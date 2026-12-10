@@ -16,9 +16,10 @@ static inline int arch_crc32c(uint32_t *crc, const void *p, size_t n)
     return 1;
 }
 
+void cpu_idle_wait(void);       /* cpu.c: hlt, or MWAIT into a deeper C-state */
 static inline void irq_enable_and_halt(void)  /* wait for an interrupt, then mask again */
 {
-    __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
+    cpu_idle_wait();
 }
 
 /* in a busy-wait loop: tell the CPU (and keep the compiler re-reading) */

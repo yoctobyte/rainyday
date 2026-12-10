@@ -8,6 +8,7 @@
 #include "../../panic.h"
 #include "../../proc.h"
 #include "irq.h"
+#include "tsc.h"
 #include "apic.h"
 #include "asm/smp.h"
 #include "../../uaccess.h"
@@ -151,6 +152,7 @@ extern uint8_t uaccess_smap;
 #define CR4_SMEP (1UL << 20)
 #define CR4_SMAP (1UL << 21)
 static int no_smep, no_smap;
+static int idle_halt_only;              /* idle=halt: hlt only, no MWAIT C-states */
 
 int cpu_protect_param(const char *w)
 {
@@ -158,6 +160,8 @@ int cpu_protect_param(const char *w)
         no_smep = 1;
     else if (strcmp(w, "nosmap") == 0)
         no_smap = 1;
+    else if (strcmp(w, "idle=halt") == 0)
+        idle_halt_only = 1;
     else
         return 0;
     return 1;
@@ -231,8 +235,75 @@ static void cpu_perf(void)
         wrmsr(MSR_PERF_CTL, (uint64_t)perf_ratio << 8);
 }
 
+/* Idle: hlt is C1, where the core still counts as busy, so the other core
+   cannot turbo past the two-core ratio (the NUC's i5-5250U: 2.5 GHz, not
+   2.7; Alpine with C1 and C1E only runs at 2.5 as well; with up to C3, at 2.7).
+   On Intel, MWAIT into C3 (hint 0x10) frees the turbo bins. Only when
+   CPUID says it is safe: MONITOR/MWAIT with C3 sub-states (leaf 5 EDX
+   bits 8-11), an invariant TSC (0x80000007 EDX bit 8: the clock keeps counting) and
+   ARAT (leaf 6 EAX bit 2: the APIC timer, the tick, keeps running);
+   not under a hypervisor. C3 takes ~40 us to leave: a CPU whose idle
+   spells have been short (I/O at full rate) stays in C1, as a governor
+   would. idle=halt on the command line: hlt only. */
+#define IDLE_DEEP_HINT 0x10
+static int idle_deep;                   /* MWAIT C3 allowed */
+static uint64_t idle_deep_after;        /* TSC cycles: idle spells longer than this on average */
+static uint64_t idle_avg[MAXCPU];       /* each CPU's recent idle spell, TSC cycles (an average) */
+static uint8_t idle_line[MAXCPU][64] __attribute__((aligned(64)));  /* what MONITOR watches */
+
+static void idle_setup(void)
+{
+    uint32_t r[4];
+    cpuid(0, 0, r);
+    int intel = r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E;
+    uint32_t maxleaf = r[0];
+    cpuid(1, 0, r);
+    if (idle_halt_only || !intel || maxleaf < 6 || !(r[2] & (1u << 3)) || (r[2] & (1u << 31)))
+        return;
+    cpuid(5, 0, r);
+    if (!(r[2] & 1) || !((r[3] >> 8) & 0xF))
+        return;                         /* (no C3 sub-state named) */
+    cpuid(6, 0, r);
+    if (!(r[0] & (1u << 2)))
+        return;                         /* (no ARAT: the tick would stop) */
+    cpuid(0x80000000, 0, r);
+    if (r[0] < 0x80000007)
+        return;
+    cpuid(0x80000007, 0, r);
+    if (!(r[3] & (1u << 8)))
+        return;                         /* (the TSC stops in C3: the clock would) */
+    uint64_t hz = tsc_rate();
+    if (!hz)
+        return;
+    idle_deep_after = hz / 5000;        /* 200 us: five times C3's exit */
+    idle_deep = 1;
+    kprintf("rainyday: idle: MWAIT C3 (hint %#x) for spells over 200 us, else hlt\n", IDLE_DEEP_HINT);
+}
+
+void cpu_idle_wait(void)
+{
+    int i = cpu_index();
+    if (!idle_deep || idle_avg[i] < idle_deep_after) {
+        uint64_t t0 = idle_deep ? cycles() : 0;
+        __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
+        if (idle_deep)
+            idle_avg[i] = (idle_avg[i] * 3 + (cycles() - t0)) / 4;
+        return;
+    }
+    uint64_t t0 = cycles();
+    /* MONITOR a line of our own (any interrupt ends the wait: an IPI, the
+       tick); sti's one-instruction shadow keeps one from coming between
+       sti and mwait unseen */
+    __asm__ volatile (".byte 0x0f, 0x01, 0xc8" : : "a"(idle_line[i]), "c"(0), "d"(0) : "memory");
+    __asm__ volatile ("sti\n\t.byte 0x0f, 0x01, 0xc9\n\tcli" : : "a"(IDLE_DEEP_HINT), "c"(0) : "memory");
+    idle_avg[i] = (idle_avg[i] * 3 + (cycles() - t0)) / 4;
+}
+
 void cpu_protect(void)
 {
+    static int idle_checked;
+    if (!idle_checked++)
+        idle_setup();
     cpu_perf();                         /* (each CPU, and again after S3) */
     uint32_t r[4];
     cpuid(1, 0, r);
