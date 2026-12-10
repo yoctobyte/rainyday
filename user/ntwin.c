@@ -420,6 +420,20 @@ int main(void)
         if (!lstrcmpW(got, L"rendered late") && tw == WAIT_OBJECT_0)
             printf("ntwin: clipboard rendered by another thread\n");
     }
+    {   /* a top-level window's title changed (SetWindowText): the host's too (not-ppm's picture by its title) */
+        HWND t = CreateWindowExW(0, L"Static", L"Titled first", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 120, 60, 0, 0,
+                                 GetModuleHandleW(0), 0);
+        BOOL st = t && SetWindowTextW(t, L"Retitled in NOT");
+        InvalidateRect(t, 0, TRUE);
+        UpdateWindow(t);
+        MSG pm;
+        while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&pm);
+        GdiFlush();
+        Sleep(300);
+        printf("ntwin: retitled %d\n", st);
+        DestroyWindow(t);
+    }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)
         printf("ntwin: window's ids, display mode, own process opened\n");

@@ -1496,6 +1496,7 @@ void nt_user_def_set_text(struct call *c)
         return;
     }
     frame_dirty(w);                     /* (its caption shows it: WM_SETTEXT's UserPaintCaption) */
+    display_titled(w);                  /* (and the host's title bar, taskbar: a top-level window's) */
     done_value(c, 1);
 }
 

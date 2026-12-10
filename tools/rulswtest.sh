@@ -175,6 +175,7 @@ if [ -e /bin/nthello.exe ]; then
    )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
+  [ -f "/tmp/disp/Retitled in NOT.ppm" ] && echo "rulsw: ntwin: the host's title followed SetWindowText"
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
   # two processes: the client's sends to the server's window (lParam's contents copied between them)
   ntxproc.exe server > /tmp/xps.out 2>&1 &
@@ -398,6 +399,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntwin status 0$'
+  need "^rulsw: ntwin: the host's title followed SetWindowText$"
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
            'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'clipboard bitmaps right' 'clipboard rendered by another thread' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'key names, keyboard type, display devices right' 'ScrollBar control' 'destroyed' 'local class beside a global one' 'hot keys registered' 'class menu name and atom set, unregistered' 'done' 'focus set to itself again: nothing sent' 'GetComboBoxInfo' "caret's window destroyed with its parent"; do
