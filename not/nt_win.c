@@ -8928,12 +8928,13 @@ static void atom_reply(struct call *c, uint16_t a, uint64_t ustr)
 #define CF_TEXT 1
 #define CF_BITMAP 2
 #define CF_OEMTEXT 7
+#define CF_DIB 8
 #define CF_UNICODETEXT 13
 #define CF_LOCALE 16
 #define CLIP_DELAYED 0                  /* (an element's data: rendered later, by the owner) */
 #define CLIP_SYNTH 1                    /* (made from another format, in user32) */
 
-static struct clipel { uint32_t fmt; uint64_t data; int global; } clip[64];
+static struct clipel { uint32_t fmt; uint64_t data; int global, made; } clip[64];   /* (made: NOT's own bitmap) */
 static int nclip;
 static uint32_t clip_open_w, clip_owner_w, clip_viewer_w;
 static struct gthr *clip_open_t;
@@ -8996,11 +8997,13 @@ static void clip_put(uint32_t fmt, uint64_t data, int global)
     if (e) {
         if (e->global && e->data != data)
             cdata_free(e->data);
+        if (e->made && e->data != data)
+            gdi_bitmap_drop(e->data);
     } else if (nclip < 64)
         e = &clip[nclip++];
     else
         return;
-    e->fmt = fmt, e->data = data, e->global = global;
+    e->fmt = fmt, e->data = data, e->global = global, e->made = 0;
 }
 
 static void clip_empty_data(void)
@@ -9008,7 +9011,34 @@ static void clip_empty_data(void)
     for (int i = 0; i < nclip; i++)
         if (clip[i].global)
             cdata_free(clip[i].data);
+        else if (clip[i].made)
+            gdi_bitmap_drop(clip[i].data);
     nclip = 0;
+}
+
+/* a synthesized CF_DIB or CF_BITMAP made from the other (rendered by now): NOT's, kept; 0: could not */
+static struct clipel *clip_make_bitmap(uint32_t fmt, uint32_t src)
+{
+    struct clipel *s = clip_find(src);
+    if (!s || s->data == CLIP_DELAYED || s->data == CLIP_SYNTH)
+        return 0;
+    if (fmt == CF_DIB) {
+        uint32_t n = 0;
+        uint8_t *d = gdi_bitmap_dib(s->data, &n);
+        uint64_t h = d ? cdata_new(d, n) : 0;
+        free(d);
+        if (!h)
+            return 0;
+        clip_put(CF_DIB, h, 1);
+    } else {
+        struct cdata *d = s->global ? cdata_get(s->data) : 0;
+        uint64_t h = d ? gdi_dib_bitmap(d->bytes, d->size) : 0;
+        if (!h)
+            return 0;
+        clip_put(CF_BITMAP, h, 0);
+        clip_find(CF_BITMAP)->made = 1;
+    }
+    return clip_find(fmt);
 }
 
 static void clip_notify(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
@@ -9179,6 +9209,11 @@ void nt_user_close_clipboard(struct call *c)
             clip_put(CF_OEMTEXT, CLIP_SYNTH, 0);
         if (!uni && (text || oem))
             clip_put(CF_UNICODETEXT, CLIP_SYNTH, 0);
+        int bmp = clip_find(CF_BITMAP) != 0, dib = clip_find(CF_DIB) != 0;
+        if (bmp && !dib)                /* (made at the first GetClipboardData of it) */
+            clip_put(CF_DIB, CLIP_SYNTH, 0);
+        if (dib && !bmp)
+            clip_put(CF_BITMAP, CLIP_SYNTH, 0);
         clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
         size_t n = 0;
         char *t = clip_text_utf8(&n);   /* (the host's clipboard offers it; no text: not ours there any more) */
@@ -9241,6 +9276,8 @@ struct clipget { uint32_t fmt, src; uint64_t gcd; };
 static void clip_get_reply(struct call *c, uint32_t fmt, uint32_t src, uint64_t gcd)
 {
     struct clipel *e = clip_find(src);
+    if (src != fmt && (fmt == CF_DIB || fmt == CF_BITMAP))
+        e = clip_make_bitmap(fmt, src);
     if (!e || e->data == CLIP_DELAYED || e->data == CLIP_SYNTH) {
         callback_finish(c, 0);
         return;
@@ -9284,7 +9321,8 @@ void nt_user_get_clipboard_data(struct call *c)
                 break;
             }
         }
-    }
+    } else if (e->data == CLIP_SYNTH && (fmt == CF_DIB || fmt == CF_BITMAP))
+        src = fmt == CF_DIB ? CF_BITMAP : CF_DIB;  /* (rendered first if delayed; made from it then) */
     e = clip_find(src);
     if (e && e->data == CLIP_DELAYED && clip_owner_w) {        /* (the owner renders it: WM_RENDERFORMAT) */
         if (thread_of(clip_owner_w) == gui_thread(c)) {

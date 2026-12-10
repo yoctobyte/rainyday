@@ -3081,34 +3081,117 @@ void nt_gdi_stretch_blt(struct call *c)
                                        (int32_t)arg(c, 9), (uint32_t)arg(c, 10), have ? &si : 0));
 }
 
-/* a DIB the caller holds (BITMAPINFO at info, its bits at bits): read in (free g->bits after) */
-static int dib_header(struct call *c, uint64_t info, struct img *g)
+/* a BITMAPINFO's bytes (n of them, from its header on: masks, colour table) into g, its bits not; *at: where a
+   packed DIB's bits start. need: the bytes it takes, as far as the first 40 tell (n < need: -1) */
+static size_t dib_need(const uint8_t *hd)
 {
-    uint8_t hd[40];
+    uint32_t size, comp, used;
+    uint16_t bpp;
+    memcpy(&size, hd, 4), memcpy(&bpp, hd + 14, 2), memcpy(&comp, hd + 16, 4), memcpy(&used, hd + 32, 4);
+    if (size < 40 || size > 4096)
+        return 0;
+    if (comp == 3)                      /* (the masks: after a BITMAPINFOHEADER, inside a V4/V5 header: at 40 either way) */
+        return size > 52 ? size : 52;
+    if (bpp <= 8)
+        return size + 4 * (used && used <= (1u << bpp) ? used : 1u << bpp);
+    return size;
+}
+
+static int dib_parse(const uint8_t *p, size_t n, struct img *g, size_t *at)
+{
     memset(g, 0, sizeof *g);
-    if (!info || peek(c->q.pid, info, hd, sizeof hd))
+    size_t need = n >= 40 ? dib_need(p) : 0;
+    if (!need || n < need)
         return -1;
-    uint32_t size = *(uint32_t *)hd, comp = *(uint32_t *)(hd + 16), used = *(uint32_t *)(hd + 32);
-    int32_t w = *(int32_t *)(hd + 4), h = *(int32_t *)(hd + 8);
-    int bpp = *(uint16_t *)(hd + 14);
-    if (size < 40 || w <= 0 || !h || w > 16384 || h > 16384 || h < -16384 ||
+    uint32_t size, comp, used;
+    int32_t w, h;
+    uint16_t bpp;
+    memcpy(&size, p, 4), memcpy(&w, p + 4, 4), memcpy(&h, p + 8, 4), memcpy(&bpp, p + 14, 2), memcpy(&comp, p + 16, 4),
+        memcpy(&used, p + 32, 4);
+    if (w <= 0 || !h || w > 16384 || h > 16384 || h < -16384 ||
         (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) ||
         (comp != 0 && !(comp == 3 && (bpp == 16 || bpp == 32))))
         return -1;                      /* (RLE, JPEG, PNG: not here) */
     g->w = w, g->h = h < 0 ? -h : h, g->topdown = h < 0, g->bpp = bpp, g->bitfields = comp == 3;
     g->stride = (((size_t)w * (size_t)bpp + 31) / 32) * 4;
-    /* (the masks: after a BITMAPINFOHEADER, inside a V4/V5 header: at 40 either way) */
-    if (g->bitfields && peek(c->q.pid, info + 40, g->masks, 12))
-        return -1;
+    if (g->bitfields)
+        memcpy(g->masks, p + 40, 12);
     if (bpp <= 8) {
-        uint32_t n = used && used <= (1u << bpp) ? used : 1u << bpp, q[256];
-        if (peek(c->q.pid, info + size, q, n * 4))
-            return -1;
-        for (uint32_t i = 0; i < n; i++)
-            g->pal[i] = q[i] & 0xFFFFFF;    /* (RGBQUAD: blue, green, red, 0: 0x00RRGGBB as it lies) */
-        g->ncolors = n;
+        g->ncolors = (uint32_t)(need - size) / 4;
+        for (uint32_t i = 0; i < g->ncolors; i++) {
+            uint32_t q;
+            memcpy(&q, p + size + 4 * i, 4);
+            g->pal[i] = q & 0xFFFFFF;   /* (RGBQUAD: blue, green, red, 0: 0x00RRGGBB as it lies) */
+        }
     }
+    if (at)                             /* (a colour table of biClrUsed before a deeper one's bits too) */
+        *at = need + (bpp > 8 && used <= 256 ? 4 * (size_t)used : 0);
     return 0;
+}
+
+/* a DIB the caller holds (BITMAPINFO at info, its bits at bits): read in (free g->bits after) */
+static int dib_header(struct call *c, uint64_t info, struct img *g)
+{
+    uint8_t hd[4096 + 1024];
+    memset(g, 0, sizeof *g);
+    if (!info || peek(c->q.pid, info, hd, 40))
+        return -1;
+    size_t need = dib_need(hd);
+    if (!need || need > sizeof hd || (need > 40 && peek(c->q.pid, info + 40, hd + 40, need - 40)))
+        return -1;
+    return dib_parse(hd, need, g, 0);
+}
+
+/* ---- the clipboard's bitmaps (nt_win.c): CF_DIB made from a CF_BITMAP, and the other way ---- */
+
+/* a bitmap as a packed DIB (BITMAPINFOHEADER, 32 bits a pixel, bottom-up), malloc'd: *n its bytes; 0: no bitmap */
+uint8_t *gdi_bitmap_dib(uint64_t h, uint32_t *n)
+{
+    struct gobj *o = h ? gobj_get(h, LO_BITMAP) : 0;
+    if (!o || !o->bm)
+        return 0;
+    int32_t w = o->bm->width, ht = o->bm->height;
+    size_t bytes = 40 + (size_t)w * (size_t)ht * 4;
+    uint8_t *d = calloc(1, bytes);
+    if (!d)
+        return 0;
+    uint32_t hd[10] = { 40, (uint32_t)w, (uint32_t)ht, 1 | 32 << 16, 0, (uint32_t)(bytes - 40), 0, 0, 0, 0 };
+    memcpy(d, hd, 40);
+    for (int32_t y = 0; y < ht; y++)
+        for (int32_t x = 0; x < w; x++) {
+            uint32_t v = o->bm->px[(size_t)y * (size_t)w + (size_t)x] & 0xFFFFFF;
+            memcpy(d + 40 + ((size_t)(ht - 1 - y) * (size_t)w + (size_t)x) * 4, &v, 4);
+        }
+    *n = (uint32_t)bytes;
+    return d;
+}
+
+/* a packed DIB (n bytes) as a bitmap of the system's; 0: not one NOT reads */
+uint64_t gdi_dib_bitmap(const uint8_t *p, size_t n)
+{
+    struct img g;
+    size_t at;
+    if (dib_parse(p, n, &g, &at) || at > n || g.stride * (size_t)g.h > n - at)
+        return 0;
+    g.bits = p + at;
+    uint64_t hb = bitmap_make(0, g.w, g.h, 32, 0);
+    struct gobj *o = hb ? gobj_get(hb, LO_BITMAP) : 0;
+    if (!o)
+        return 0;
+    for (int y = 0; y < g.h; y++)
+        for (int x = 0; x < g.w; x++)
+            o->bm->px[(size_t)y * (size_t)g.w + (size_t)x] = img_px(&g, x, y);
+    return hb;
+}
+
+/* (one of those let go: the clipboard emptied) */
+void gdi_bitmap_drop(uint64_t h)
+{
+    struct gobj *o = h ? gobj_get(h, LO_BITMAP) : 0;
+    if (o && bitmap_selected(h))
+        o->doomed = 1;                  /* (freed when let go) */
+    else if (o)
+        gobj_free(h);
 }
 
 static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_bits, struct img *g)

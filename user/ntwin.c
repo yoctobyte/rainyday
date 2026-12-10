@@ -304,6 +304,63 @@ int main(void)
             !lstrcmpW(fname, L"NtwinPrivate"))
             printf("ntwin: clipboard right\n");
     }
+    {   /* the clipboard's bitmaps: a CF_BITMAP read as CF_DIB, a CF_DIB as CF_BITMAP (win32k makes the other) */
+        HDC sdc = GetDC(0), m = CreateCompatibleDC(sdc);
+        HBITMAP b = CreateCompatibleBitmap(sdc, 4, 3);
+        HGDIOBJ old = SelectObject(m, b);
+        RECT r = { 0, 0, 4, 3 };
+        FillRect(m, &r, GetStockObject(WHITE_BRUSH));
+        SetPixel(m, 2, 1, RGB(10, 20, 30));
+        SelectObject(m, old);
+        BOOL put1 = OpenClipboard(h) && EmptyClipboard() && SetClipboardData(CF_BITMAP, b) && CloseClipboard();
+        BOOL av1 = IsClipboardFormatAvailable(CF_DIB);
+        long dw = 0, dh = 0, dbpp = 0;
+        COLORREF dpx = 1, dwh = 1;
+        if (OpenClipboard(h)) {
+            HANDLE d = GetClipboardData(CF_DIB);
+            BITMAPINFOHEADER *bi = d ? GlobalLock(d) : 0;
+            if (bi) {
+                dw = bi->biWidth, dh = bi->biHeight, dbpp = bi->biBitCount;
+                if (bi->biBitCount == 32 && bi->biCompression == BI_RGB && dw == 4 && dh == 3) {
+                    DWORD *px = (DWORD *)((BYTE *)bi + bi->biSize);
+                    DWORD v = px[(3 - 1 - 1) * 4 + 2], w = px[0];   /* (bottom-up: y 1 is row 1 from the bottom) */
+                    dpx = RGB(v >> 16 & 255, v >> 8 & 255, v & 255), dwh = RGB(w >> 16 & 255, w >> 8 & 255, w & 255);
+                }
+                GlobalUnlock(d);
+            }
+            CloseClipboard();
+        }
+        /* a 3x2 24-bit bottom-up DIB: (1,0) (the top row: the last in memory) 200,100,50; the rest black */
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + 2 * 12);
+        BYTE *p = GlobalLock(g);
+        memset(p, 0, sizeof(BITMAPINFOHEADER) + 2 * 12);
+        BITMAPINFOHEADER *hd = (BITMAPINFOHEADER *)p;
+        hd->biSize = sizeof *hd, hd->biWidth = 3, hd->biHeight = 2, hd->biPlanes = 1, hd->biBitCount = 24;
+        BYTE *top = p + sizeof *hd + 12;
+        top[3] = 50, top[4] = 100, top[5] = 200;
+        GlobalUnlock(g);
+        BOOL put2 = OpenClipboard(h) && EmptyClipboard() && SetClipboardData(CF_DIB, g) && CloseClipboard();
+        BOOL av2 = IsClipboardFormatAvailable(CF_BITMAP);
+        BITMAP bo = { 0 };
+        COLORREF bpx = 1, bblk = 1;
+        if (OpenClipboard(h)) {
+            HBITMAP cb = GetClipboardData(CF_BITMAP);
+            if (cb && GetObjectW(cb, sizeof bo, &bo)) {
+                old = SelectObject(m, cb);
+                bpx = GetPixel(m, 1, 0), bblk = GetPixel(m, 0, 1);
+                SelectObject(m, old);
+            }
+            CloseClipboard();
+        }
+        DeleteDC(m);
+        ReleaseDC(0, sdc);
+        printf("ntwin: clipboard bitmaps %d%d dib %ldx%ld %ld %06lx %06lx; %d%d bitmap %ldx%ld %06lx %06lx\n", put1, av1, dw, dh,
+               dbpp, (unsigned long)dpx, (unsigned long)dwh, put2, av2, bo.bmWidth, bo.bmHeight, (unsigned long)bpx,
+               (unsigned long)bblk);
+        if (put1 && av1 && dw == 4 && dh == 3 && dpx == RGB(10, 20, 30) && dwh == RGB(255, 255, 255) && put2 && av2 &&
+            bo.bmWidth == 3 && bo.bmHeight == 2 && bpx == RGB(200, 100, 50) && bblk == 0)
+            printf("ntwin: clipboard bitmaps right\n");
+    }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)
         printf("ntwin: window's ids, display mode, own process opened\n");

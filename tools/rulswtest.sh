@@ -56,7 +56,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lkernel32 || exit 1
@@ -397,7 +397,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'key names, keyboard type, display devices right' 'ScrollBar control' 'destroyed' 'local class beside a global one' 'hot keys registered' 'class menu name and atom set, unregistered' 'done' 'focus set to itself again: nothing sent' 'GetComboBoxInfo' "caret's window destroyed with its parent"; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'clipboard bitmaps right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'key names, keyboard type, display devices right' 'ScrollBar control' 'destroyed' 'local class beside a global one' 'hot keys registered' 'class menu name and atom set, unregistered' 'done' 'focus set to itself again: nothing sent' 'GetComboBoxInfo' "caret's window destroyed with its parent"; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'
