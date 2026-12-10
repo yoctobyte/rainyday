@@ -113,6 +113,14 @@ static DWORD WINAPI late_owner(void *p)
     return 0;
 }
 
+static char ansi_seen[64];
+static INT_PTR CALLBACK ansi_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_SETTEXT && l)
+        lstrcpynA(ansi_seen, (const char *)l, sizeof ansi_seen);
+    return m == WM_INITDIALOG;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -433,6 +441,30 @@ int main(void)
         Sleep(300);
         printf("ntwin: retitled %d\n", st);
         DestroyWindow(t);
+    }
+    {   /* a dialog an ANSI caller made (CreateDialogIndirectA): an ANSI window (win32k's IntCreateWindow: the
+           creator's kind of user32's own class procedure, DefDlgProcA), its text whole either way (PuTTY's title
+           was its first character) */
+        static WORD tpl[32];
+        DLGTEMPLATE *d = (DLGTEMPLATE *)tpl;
+        d->style = WS_POPUP | WS_CAPTION;
+        d->cx = 80;
+        d->cy = 40;
+        HWND dh = CreateDialogIndirectParamA(GetModuleHandleW(0), d, 0, ansi_dlg, 0);
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        int procA = dh && GetWindowLongPtrA(dh, GWLP_WNDPROC) == (LONG_PTR)GetProcAddress(u32, "DefDlgProcA");
+        SetWindowTextA(dh, "Narrow title");
+        WCHAR wt[64] = { 0 };
+        GetWindowTextW(dh, wt, 64);
+        int narrow = !lstrcmpW(wt, L"Narrow title") && !strcmp(ansi_seen, "Narrow title");
+        SetWindowTextW(dh, L"Wide title");
+        char at[64] = { 0 };
+        GetWindowTextA(dh, at, sizeof at);
+        printf("ntwin: ANSI dialog unicode %d DefDlgProcA %d narrow %d wide '%s'\n", dh ? IsWindowUnicode(dh) : -1,
+               procA, narrow, at);
+        if (dh && !IsWindowUnicode(dh) && procA && narrow && !strcmp(at, "Wide title"))
+            printf("ntwin: an ANSI dialog's text right\n");
+        DestroyWindow(dh);
     }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)

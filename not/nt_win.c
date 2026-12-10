@@ -41,6 +41,7 @@
 #define FNID_DESTROY 0x4000
 #define WNDS_ANSIWINDOWPROC 0x00080000u
 #define WNDS_ANSICREATOR 0x20000000u
+#define WS_EX_SETANSICREATOR 0x80000000u
 #define WNDS_DESTROYED 0x80000000u
 #define WNDS2_WIN31COMPAT 0x00000100u
 #define WNDS2_WIN40COMPAT 0x00000200u
@@ -1274,6 +1275,8 @@ void nt_user_create_window_ex(struct call *c)
 {
     struct gthr *t = gui_thread(c);
     uint32_t ex = (uint32_t)arg(c, 0), style = (uint32_t)arg(c, 4);
+    int ansi_creator = (ex & WS_EX_SETANSICREATOR) != 0;      /* (CreateWindowExA's: user32 marks it so) */
+    ex &= ~WS_EX_SETANSICREATOR;
     int32_t x = (int32_t)arg(c, 5), y = (int32_t)arg(c, 6), cx = (int32_t)arg(c, 7), cy = (int32_t)arg(c, 8);
     uint64_t parent_h = arg(c, 9), menu = arg(c, 10), hinst = arg(c, 11), param = arg(c, 12);
     uint16_t cname[256], wname[512], catom, natom;
@@ -1402,12 +1405,38 @@ void nt_user_create_window_ex(struct call *c)
     memcpy(AREA(WND(w, rcWindow)), r, 16);
     memcpy(AREA(WND(w, rcClient)), r, 16);
     A64(WND(w, lpfnWndProc)) = A64(k->off + W32K_CLS_lpfnWndProc);
+    /* an ANSI creator's window, as win32k's IntCreateWindow: user32's own classes (button to ghost) get their
+       procedure of the creator's kind; the creator marked; and the dialog, edit, button and like classes' windows
+       ANSI throughout (their procedure called with ANSI messages: CreateDialogA's dialog procedure so gets
+       SetWindowTextW's text as ANSI, converted by user32) */
+    uint32_t cfnid = A32(k->off + W32K_CLS_fnid) & 0x3FFF;
+    int unicode = 1;
+    if (cfnid >= 0x02A1 /* FNID_BUTTON */ && cfnid <= 0x02AA /* FNID_GHOST */) {
+        uint64_t pa = A64(OFF_SI + W32K_SERVERINFO_apfnClientA + 8 * (cfnid - 0x029A));
+        uint64_t pw = A64(OFF_SI + W32K_SERVERINFO_apfnClientW + 8 * (cfnid - 0x029A));
+        uint64_t *pr = &A64(WND(w, lpfnWndProc));
+        if (!ansi_creator && *pr == pa)
+            *pr = pw;
+        else if (ansi_creator && *pr == pw)
+            *pr = pa;
+    }
+    if (ansi_creator)
+        A32(WND(w, state)) |= WNDS_ANSICREATOR;
+    if (csf & CSF_ANSIPROC)
+        unicode = 0;
+    else if (ansi_creator && cfnid >= 0x02A1 && cfnid <= 0x02A9) {
+        A32(WND(w, state)) |= WNDS_ANSIWINDOWPROC;    /* (button, combobox, combolbox, dialog, edit, listbox,
+                                                           mdiclient, static, ime) */
+        unicode = 0;
+    } else
+        A32(WND(w, state)) &= ~WNDS_ANSIWINDOWPROC;
     A64(WND(w, pcls)) = SP(k->off);
     A64(WND(w, IDMenu)) = menu;
     A32(WND(w, cbwndExtra)) = extra;
     A64(WND(w, spwndLastActive)) = SP(w);
     props_init(w);
-    AREA(W32K_WND_Unicode_BIT / 8 + w)[0] |= (uint8_t)(1 << (W32K_WND_Unicode_BIT % 8));
+    if (unicode)
+        AREA(W32K_WND_Unicode_BIT / 8 + w)[0] |= (uint8_t)(1 << (W32K_WND_Unicode_BIT % 8));
     /* among its parent's children: a child window last (the bottom: creation order, a dialog's tab order), others
        first (the top), as win32k */
     uint64_t first = A64(WND(parent, spwndChild));
@@ -1491,6 +1520,14 @@ void nt_user_def_set_text(struct call *c)
     uint32_t w = wnd_of(arg(c, 0));
     uint16_t s[1024], atom;
     int n = arg(c, 1) ? read_large_string(c, arg(c, 1), s, 1024, &atom) : 0;
+    if (verbose && n >= 0) {
+        fprintf(stderr, "not:   text \"");
+        for (int i = 0; i < n && i < 80; i++)
+            fputc(s[i] >= 32 && s[i] < 127 ? s[i] : '?', stderr);
+        uint32_t lh[2] = { 0 };
+        peek(c->q.pid, arg(c, 1), lh, 8);
+        fprintf(stderr, "\" (%d; Length %u, MaximumLength %#x)\n", n, lh[0], lh[1]);
+    }
     if (!w || n < 0 || wnd_set_text(w, s, (uint32_t)n)) {
         done_value(c, 0);
         return;
