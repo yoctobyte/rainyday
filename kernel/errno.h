@@ -82,4 +82,5 @@
 #define EKEYEXPIRED   127
 #define EKEYREVOKED   128
 
+#define EOWNERDEAD    130
 #endif

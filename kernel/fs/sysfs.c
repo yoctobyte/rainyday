@@ -13,6 +13,7 @@
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
    or bus/pci/drivers/vfio-pci/bind. Values that change are made when
    read. */
+#include "config.h"
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
@@ -1306,7 +1307,7 @@ void sysfs_drm_remove(uint32_t minor, const char *slot)
    with subsystem -> class/input; class/input/{inputN,eventN}, dev/char/13:(64+N). What udev's input_id makes
    ID_INPUT_KEYBOARD and the like of, so libinput (Weston, Xorg) finds them. Values asked of input.c when read
    (arg: N << 5 | the attribute); made when a device registers, gone with it ---- */
-#ifdef CONFIG_INPUT
+#ifdef CONFIG_INPUT   /* unit-ifdef-ok: input.c's sysfs entries call into it (the INPUT unit) */
 static long gen_input(struct inode *ip, char *buf, size_t n)
 {
     long r = input_sysfs(ip->arg >> 5, ip->arg & 31, buf, n);
@@ -1668,7 +1669,7 @@ void sysfs_init(void)
         if (netdevs[i].used)
             net_if(netdevs[i].name, netdevs[i].index);
     cred_kernel(0);
-#ifdef CONFIG_INPUT
+#ifdef CONFIG_INPUT   /* unit-ifdef-ok: the same, its registration */
     for (int i = 0; i < 32; i++)        /* (the input devices made before: the PS/2 keyboard and mouse) */
         sysfs_input_add(i);
 #endif

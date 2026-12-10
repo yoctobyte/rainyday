@@ -1,0 +1,4 @@
+Linux's ntsync selftest, unmodified (GPL-2.0): tools/testing/selftests/drivers/ntsync/ntsync.c
+and the kselftest harness it includes (tools/testing/selftests/kselftest_harness.h, kselftest.h),
+from torvalds/linux.git at 15e8f9651c20 (fetched 2026-12-10). Run against Rainyday's /dev/ntsync
+(kernel/ntsync.c, ticket 0085) by user/ntsynctest.c.

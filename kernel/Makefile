@@ -43,7 +43,7 @@ unit = $(if $(filter y,$(strip $(CONFIG_$(1)))),$(2))
 CORE_SRCS := main.c kprintf.c lib/string.c lib/crc32c.c uaccess.c mm/pmm.c mm/kmalloc.c $(call unit,MMU,mm/vmalloc.c) mm/vma.c $(call unit,MMU,mm/uvm.c) $(call unit,INVARIANTS,mm/invariants.c) $(call unit,KEYS,keys.c) \
         fs/ramfs.c fs/xattr.c fs/acl.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
         $(call unit,PCI,dev/pci.c dev/hotplug.c) $(call unit,SCREEN,dev/font.c) $(call unit,VIRTIO,net/virtio_net.c) $(call unit,E1000,net/e1000.c) net/net.c net/tcp.c net/socket.c net/unix.c dev/blk.c dev/loop.c \
-        $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) $(call unit,NBD,dev/nbd.c) dev/bcache.c fs/ext2.c fs/mount.c $(call unit,MMU,elf.c) proc.c power.c ktest.c rtos.c landlock.c sysrq.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c $(call unit,FB,dev/fb.c) $(call unit,INPUT,dev/input.c dev/uinput.c) $(call unit,VFIO,dev/vfio.c) $(call unit,DRI,dev/dri.c dev/dribuf.c) $(call unit,USBFS,dev/usbfs.c) $(call unit,RULSW,rulsw.c) net/netlink.c $(call unit,NFTABLES,net/nft.c) net/packet.c net/tun.c $(call unit,SYSFS,fs/sysfs.c) $(call unit,FUSE,fs/fuse.c) fs/autofs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c $(call unit,PTRACE,ptrace.c) procvm.c prctl.c bpf.c \
+        $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) $(call unit,NBD,dev/nbd.c) dev/bcache.c fs/ext2.c fs/mount.c $(call unit,MMU,elf.c) proc.c power.c ktest.c rtos.c landlock.c sysrq.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c $(call unit,FB,dev/fb.c) $(call unit,INPUT,dev/input.c dev/uinput.c) $(call unit,VFIO,dev/vfio.c) $(call unit,DRI,dev/dri.c dev/dribuf.c) $(call unit,USBFS,dev/usbfs.c) $(call unit,RULSW,rulsw.c) $(call unit,NTSYNC,ntsync.c) net/netlink.c $(call unit,NFTABLES,net/nft.c) net/packet.c net/tun.c $(call unit,SYSFS,fs/sysfs.c) $(call unit,FUSE,fs/fuse.c) fs/autofs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c $(call unit,PTRACE,ptrace.c) procvm.c prctl.c bpf.c \
         $(call unit,SECCOMP,seccomp.c) $(call unit,AML,acpi/aml.c acpi/aml_stack.S acpi/acpi_ns.c acpi/ec.c) mqueue.c cgroup.c timex.c futex.c madvise.c numa.c random.c ns.c
 include arch/$(ARCH)/arch.mk
 MEM_SRCS ?= lib/memcpy.c          # (memset, memcpy: an arch.mk may name its own)
@@ -55,11 +55,15 @@ HDRS := $(wildcard *.h include/*.h lib/*.h mm/*.h arch/$(ARCH)/*.h arch/$(ARCH)/
 all: $(BUILD)/rainyday.elf
 
 # config.h: one #define per unit that is on (1), and per size its value
-$(CONFIG_H): config/$(PROFILE).mk Makefile
+$(CONFIG_H): config/$(PROFILE).mk Makefile FORCE   # (written only when it differs: CONFIG_X=y on the command line counts too)
 	@mkdir -p $(dir $@)
 	@{ echo '/* generated from config/$(PROFILE).mk: the units that are on, the sizes */'; \
 	   echo '#define RAINYDAY_TOOLCHAIN "$(TOOLCHAIN)"'; \
-	   $(foreach v,$(sort $(filter CONFIG_%,$(.VARIABLES))),$(if $(filter y,$(strip $($(v)))),echo '#define $(v) 1';,$(if $(filter-out n,$(strip $($(v)))),echo '#define $(v) $(strip $($(v)))';))) } > $@.tmp && mv $@.tmp $@
+	   $(foreach v,$(sort $(filter CONFIG_%,$(.VARIABLES))),$(if $(filter y,$(strip $($(v)))),echo '#define $(v) 1';,$(if $(filter-out n,$(strip $($(v)))),echo '#define $(v) $(strip $($(v)))';))) } > $@.tmp && \
+	   { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
+
+.PHONY: FORCE
+FORCE:
 
 $(BUILD)/%.o: %.c $(HDRS) $(TOOL)
 	@mkdir -p $(dir $@)

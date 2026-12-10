@@ -34,6 +34,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/dri.h"
 #include "dev/usbfs.h"
 #include "rulsw.h"
+#include "ntsync.h"
 #include <rainyday/rpusb.h>             /* (RPUSB_HOST_MAX) */
 #include "kprintf.h"
 #include "lib/string.h"
@@ -1714,6 +1715,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return tun_ioctl(f, req, arg);
     if (f->kind == FILE_SECCOMP)
         return seccomp_listener_ioctl(f, req, arg);
+    if (f->kind == FILE_NTSYNC || f->kind == FILE_NTSYNC_OBJ)
+        return ntsync_ioctl(f, req, arg);
     if (f->kind == FILE_AUTOFS)
         return autofs_dev_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
