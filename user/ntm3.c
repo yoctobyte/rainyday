@@ -434,6 +434,28 @@ void start(void)
         CloseHandle(mh);
         if (v && v[0] == 'M' && v[1] == 'Z')
             say("ntm3: a file's view after its handles closed\n");
+        /* NtAreMappedFilesTheSame: two views of this file the same; a pagefile view not */
+        LONG (WINAPI *same)(PVOID, PVOID) =
+            (LONG (WINAPI *)(PVOID, PVOID))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAreMappedFilesTheSame");
+        HANDLE fh2 = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        HANDLE mh2 = fh2 != INVALID_HANDLE_VALUE ? CreateFileMappingW(fh2, 0, PAGE_READONLY, 0, 0, 0) : 0;
+        const BYTE *v2 = mh2 ? MapViewOfFile(mh2, FILE_MAP_READ, 0, 0, 0) : 0;
+        HANDLE pg = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, 0);
+        const BYTE *pv = pg ? MapViewOfFile(pg, FILE_MAP_READ, 0, 0, 0) : 0;
+        if (same && v && v2 && pv) {
+            LONG s1 = same((PVOID)v, (PVOID)(v2 + 16)), s2 = same((PVOID)v, (PVOID)pv);
+            if (s1 == 0 && s2 == (LONG)0xC00000D4)
+                say("ntm3: mapped files the same, or not\n");
+            else
+                say_num("ntm3: mapped files the same", (unsigned long long)(ULONG)s1 << 32 | (ULONG)s2);
+        }
+        if (pv)
+            UnmapViewOfFile(pv);
+        if (v2)
+            UnmapViewOfFile(v2);
+        CloseHandle(pg);
+        CloseHandle(mh2);
+        CloseHandle(fh2);
         if (v)
             UnmapViewOfFile(v);
     }

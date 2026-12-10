@@ -182,7 +182,7 @@ handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_m
 handler nt_create_named_pipe_file, nt_fs_control_file;
 handler nt_read_file, nt_write_file, nt_close, nt_query_object, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
-        nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
+        nt_unmap_view_of_section, nt_are_mapped_files_the_same, nt_query_volume_information_file, nt_query_section,
         nt_query_directory_file, nt_open_section;
 handler nt_open_key, nt_create_key, nt_query_value_key, nt_enumerate_value_key, nt_set_value_key,
         nt_delete_value_key, nt_delete_key, nt_query_key, nt_enumerate_key, nt_flush_key, nt_notify_change_key;

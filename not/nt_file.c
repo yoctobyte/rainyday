@@ -850,17 +850,39 @@ void nt_create_section(struct call *c)
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
-/* the views mapped (per process): for NtUnmapViewOfSection */
+/* the views mapped (per process): for NtUnmapViewOfSection; their file (0 0: none, the pagefile's) for
+   NtAreMappedFilesTheSame */
 #define NVIEW 1024
-static struct view { int pid; uint64_t base, size; } views[NVIEW];
+static struct view { int pid; uint64_t base, size, dev, ino; } views[NVIEW];
 
-static void view_add(int pid, uint64_t base, uint64_t size)
+static void view_add(int pid, uint64_t base, uint64_t size, uint64_t dev, uint64_t ino)
 {
     for (int i = 0; i < NVIEW; i++)
         if (!views[i].pid) {
-            views[i] = (struct view){ pid, base, size };
+            views[i] = (struct view){ pid, base, size, dev, ino };
             return;
         }
+}
+
+static struct view *view_at(int pid, uint64_t a)
+{
+    for (int i = 0; i < NVIEW; i++)
+        if (views[i].pid == pid && a >= views[i].base && a < views[i].base + views[i].size)
+            return &views[i];
+    return 0;
+}
+
+/* NtAreMappedFilesTheSame(an image's address, a file view's address): both in views of one file. (The images
+   NOT's loader mapped at the start are not views: as another file's) */
+void nt_are_mapped_files_the_same(struct call *c)
+{
+    struct view *a = view_at(c->q.pid, arg(c, 0)), *b = view_at(c->q.pid, arg(c, 1));
+    if (!a || !b)
+        done(c, 0xC0000141 /* STATUS_INVALID_ADDRESS */);
+    else if (!a->ino || a->dev != b->dev || a->ino != b->ino)
+        done(c, 0xC00000D4 /* STATUS_NOT_SAME_DEVICE */);
+    else
+        done(c, STATUS_SUCCESS);
 }
 
 /* an image's view: p holds its file and layout */
@@ -942,7 +964,7 @@ static int img_fill(struct call *c, struct img *im, uint64_t base)
    v: 0 the view's base, 1 its size, 2 the status to give */
 static void view_finish(struct call *c)
 {
-    view_add(c->q.pid, c->v[0], c->v[1]);
+    view_add(c->q.pid, c->v[0], c->v[1], c->v[5], c->v[6]);
     if (poke(c->q.pid, arg(c, 2), &c->v[0], 8) || poke(c->q.pid, arg(c, 6), &c->v[1], 8)) {
         free(c->p);
         done(c, STATUS_ACCESS_VIOLATION);
@@ -1044,6 +1066,10 @@ void nt_map_view_of_section(struct call *c)
         return;
     }
     c->v[4] = base;
+    struct stat st;
+    c->v[5] = c->v[6] = 0;
+    if (s->path && !stat(s->path, &st))
+        c->v[5] = (uint64_t)st.st_dev, c->v[6] = (uint64_t)st.st_ino;
     if (s->x[0]) {
         struct img *im = malloc(sizeof *im);
         if (!im || img_parse(s->path, im) < 0) {

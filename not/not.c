@@ -900,6 +900,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtCreateSection", nt_create_section },
     { "NtMapViewOfSection", nt_map_view_of_section },
     { "NtUnmapViewOfSection", nt_unmap_view_of_section },
+    { "NtAreMappedFilesTheSame", nt_are_mapped_files_the_same },
     { "NtQuerySection", nt_query_section },
     { "NtQueryDirectoryFile", nt_query_directory_file },
     { "NtOpenKey", nt_open_key },
