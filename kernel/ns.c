@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include "ns.h"
 #include "proc.h"
+#include "vdso.h"
 #include "cgroup.h"
 #include "cred.h"
 #include "fs.h"
@@ -417,6 +418,8 @@ int ns_fork(struct proc *c, struct proc *p, uint64_t flags)
             }
             if (ns != &first[NS_TIME])
                 enter(c, k, ns);
+            if (!(flags & CLONE_THREAD))
+                vdso_timens(c);         /* (its memory: a copy of p's, or p's own) */
             continue;
         }
         if (k == NS_PID) {
@@ -521,6 +524,12 @@ static void set_time_children(struct proc *p, struct ns *ns)
     drop(old);
 }
 
+/* p in the first time namespace: its clocks as the host's (the vDSO's fast vvar page) */
+int timens_initial(struct proc *p)
+{
+    return ns_of(p, NS_TIME) == &first[NS_TIME];
+}
+
 struct ns *timens_children(struct proc *p)
 {
     return p && p->timens_child ? p->timens_child : ns_of(p, NS_TIME);
@@ -531,6 +540,7 @@ static void enter_time(struct proc *p, struct ns *ns)
 {
     enter(p, NS_TIME, ns);
     set_time_children(p, ns);
+    vdso_timens(p);
 }
 
 /* into a pid namespace (setns): for the children, and only one at or

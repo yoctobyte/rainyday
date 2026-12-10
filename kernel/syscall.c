@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"
+#include "vdso.h"
 #include "landlock.h"
 #include "keys.h"
 #include "cred.h"
@@ -2399,6 +2400,14 @@ void realtime_shift(int64_t ns)
     int64_t e = (int64_t)boot_epoch * 1000000000 + (int64_t)boot_epoch_ns + ns;
     boot_epoch = (uint64_t)(e / 1000000000);
     boot_epoch_ns = (uint64_t)(e % 1000000000);
+    vdso_update();
+}
+
+/* the boot time on the realtime clock (the vDSO's vvar page) */
+void realtime_base(uint64_t *sec, uint64_t *ns)
+{
+    *sec = boot_epoch;
+    *ns = boot_epoch_ns;
 }
 
 void realtime_now(int64_t *sec, int64_t *nsec)
@@ -2451,6 +2460,7 @@ static long set_realtime(int64_t sec, int64_t nsec)
     }
     boot_epoch = (uint64_t)s;
     boot_epoch_ns = (uint64_t)n;
+    vdso_update();
     return 0;
 }
 

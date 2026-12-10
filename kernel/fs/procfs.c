@@ -9,6 +9,7 @@
 #include "../fs.h"
 #include "../random.h"
 #include "../proc.h"
+#include "../vdso.h"
 #include "../cred.h"
 #include "../mm.h"
 #include "../kprintf.h"
@@ -602,7 +603,10 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             break;
         after = v->end;
         char name[128] = "";
-        if (v->ip && fs_name(0, v->ip, name, sizeof name) < 0)
+        const char *vn = vdso_name(v);  /* (an anonymous file, shown as Linux shows them) */
+        if (vn)
+            ksnprintf(name, sizeof name, "%s", vn);
+        else if (v->ip && fs_name(0, v->ip, name, sizeof name) < 0)
             ksnprintf(name, sizeof name, "(deleted)");
         else if (v == p->mm->heap)
             ksnprintf(name, sizeof name, "[heap]");
@@ -610,11 +614,11 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             ksnprintf(name, sizeof name, "[stack]");
         else if (v->file && v->file->kind == FILE_VFIO_DEV)
             ksnprintf(name, sizeof name, "anon_inode:[vfio-device]");   /* (as Linux names it) */
-        uint32_t dev = v->ip ? (v->ip->dev ? v->ip->dev : 1) : 0;
+        uint32_t dev = v->ip && !vn ? (v->ip->dev ? v->ip->dev : 1) : 0;
         APPEND("%012llx-%012llx %c%c%c%c %08llx %02x:%02x %llu%s%s\n", v->start, v->end,
                (v->prot & PROT_READ) ? 'r' : '-', (v->prot & PROT_WRITE) ? 'w' : '-',
-               (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip ? v->off : 0,
-               dev >> 8, dev & 0xFF, v->ip ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
+               (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip && !vn ? v->off : 0,
+               dev >> 8, dev & 0xFF, v->ip && !vn ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
     }
     return len;
 }

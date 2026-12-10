@@ -9,6 +9,7 @@
  */
 #include "cgroup.h"
 #include "proc.h"
+#include "vdso.h"
 #include "landlock.h"
 #include "keys.h"
 #include "invariants.h"
@@ -791,6 +792,7 @@ void ticks_catch_up(void)
     if (real > ticks) {
         uint64_t n = real - ticks;
         ticks = real;
+        vdso_tick(real);
         ticks_work(n);
     }
 }
@@ -811,6 +813,7 @@ void timer_tick(int from_user)
         ticks_catch_up();
     } else {
         ticks++;
+        vdso_tick(ticks);
         ticks_work(1);
     }
     if (current && mine)

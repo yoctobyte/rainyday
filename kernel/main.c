@@ -10,6 +10,7 @@
 #include "mm.h"
 #include "multiboot.h"
 #include "proc.h"
+#include "vdso.h"
 #include "invariants.h"
 #include "fs.h"
 #include "dev/blk.h"
@@ -407,6 +408,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
 
     boot_epoch = rtc_epoch();
     arch_init_clock();
+    vdso_init();                        /* (the clock's base set) */
     random_init();                      /* the clocks run: their jitter seeds it */
     arch_init_devices();
     iommu_irq_init();                   /* interrupt remapping (VT-d), before the PCI drivers */

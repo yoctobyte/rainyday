@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"
+#include "vdso.h"
 #include "landlock.h"
 #include "mm.h"
 #include "fs.h"
@@ -49,6 +50,8 @@ typedef struct {
 #define AT_GID    13
 #define AT_EGID   14
 #define AT_RANDOM 25
+#define AT_SYSINFO_EHDR 33
+#define AT_IGNORE 1
 #define AT_EXECFN 31
 #define AT_FLAGS  8
 #define AT_PLATFORM 15
@@ -320,6 +323,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         return -ENOMEM;
     p->mm->mmap_base = mmap_top;     /* (the search for a gap steps over the linker) */
     p->mm->stack_top = stack_top;
+    uint64_t vdso = vdso_map(p);        /* (0: none; AT_IGNORE then) */
 
     /* the stack runs code only if the program's PT_GNU_STACK says so, or
        READ_IMPLIES_EXEC (as Linux on x86-64; ticket 0061) */
@@ -383,6 +387,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         /* the ids and AT_SECURE: filled in once exec has settled them */
         AT_UID, p->uid, AT_EUID, p->euid, AT_GID, p->gid, AT_EGID, p->egid, AT_SECURE, 0,
         AT_RANDOM, random_va, AT_EXECFN, execfn_va,
+        vdso ? AT_SYSINFO_EHDR : AT_IGNORE, vdso,
         AT_NULL, 0,
     };
     size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + sizeof auxv / 8;

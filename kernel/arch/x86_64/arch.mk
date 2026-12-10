@@ -1,7 +1,7 @@
 # Rainyday x86-64: its own files and how each toolchain builds it (included by
 # the Makefile after the profile; unit() and the CONFIG_ values are set).
 # boot.S first: its .multiboot section must land in the first 8 KiB.
-ARCH_SRCS := lib/lz.c arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/uaccess.S arch/x86_64/canary.c arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/s3ctx.S arch/x86_64/tsc.c arch/x86_64/crc32c.S arch/x86_64/sp5100_tco.c arch/x86_64/itco.c \
+ARCH_SRCS := lib/lz.c arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/uaccess.S arch/x86_64/canary.c arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/s3ctx.S arch/x86_64/tsc.c arch/x86_64/crc32c.S $(call unit,VDSO,arch/x86_64/vdso.S) arch/x86_64/sp5100_tco.c arch/x86_64/itco.c \
         $(call unit,SCREEN,arch/x86_64/screen.c arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/efi.c arch/x86_64/vm.c \
         $(call unit,PCI,arch/x86_64/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c arch/x86_64/thread.c arch/x86_64/signal.c \
         $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_power.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c)

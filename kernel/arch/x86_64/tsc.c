@@ -11,6 +11,7 @@
 #include "../../kprintf.h"
 #include "../../panic.h"
 #include "../../mm.h"
+#include "../../vdso.h"
 
 #define PIT_CH2   0x42
 #define PIT_CMD   0x43
@@ -243,6 +244,7 @@ void tsc_resume(uint64_t ns)
     if (t >= tsc_base && clock_ns() >= ns)
         return;                         /* (it kept counting: woken in place, or it never slept) */
     tsc_base = t - (ns / 1000000000 * tsc_hz + ns % 1000000000 * tsc_hz / 1000000000);
+    vdso_update();
 }
 
 uint64_t clock_ns(void)
@@ -252,6 +254,13 @@ uint64_t clock_ns(void)
     uint64_t d = rdtsc() - tsc_base;
     uint64_t sec = d / tsc_hz, rem = d % tsc_hz;
     return sec * 1000000000 + rem * 1000000000 / tsc_hz;
+}
+
+int clock_base(uint64_t *base, uint64_t *hz)
+{
+    *base = tsc_base;
+    *hz = tsc_hz;
+    return tsc_hz != 0;
 }
 
 int clock_fine(void)

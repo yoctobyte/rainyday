@@ -7,5 +7,6 @@
 uint64_t clock_ns(void);        /* nanoseconds since boot */
 int clock_fine(void);           /* 1: to the counter's resolution; 0: to the tick's */
 uint64_t cycles(void);          /* the cycle counter, as it is */
+int clock_base(uint64_t *base, uint64_t *hz);  /* clock_ns()'s counter at 0 and its rate; 0: ticks only (vdso.c) */
 
 #endif
