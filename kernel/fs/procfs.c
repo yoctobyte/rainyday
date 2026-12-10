@@ -58,6 +58,10 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("Shmem:          %8lu kB\n", 0UL);
     APPEND("SwapTotal:      %8lu kB\n", 0UL);
     APPEND("SwapFree:       %8lu kB\n", 0UL);
+    /* (Linux's commit accounting: no overcommit bookkeeping here, so what is in use; the limit all of memory,
+       there being no swap. Windows programs under NOT read them as the commit charge) */
+    APPEND("CommitLimit:    %8llu kB\n", total);
+    APPEND("Committed_AS:   %8llu kB\n", total - free_kb);
     struct kmalloc_stats ks;
     kmalloc_stats(&ks);
     APPEND("Slab:           %8llu kB\n", ks.slab_frames * 4);
