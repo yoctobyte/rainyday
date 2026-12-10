@@ -8018,6 +8018,12 @@ void nt_query_information_atom(struct call *c)
 
 #define CARET_BLINK 530
 
+/* NtUserGetCaretBlinkTime(): the caret's half period (PuTTY's terminal blinks its own with it) */
+void nt_user_get_caret_blink_time(struct call *c)
+{
+    done_value(c, CARET_BLINK);
+}
+
 static void caret_flip(struct caret *k)
 {
     uint32_t w = wnd_of(k->hwnd);

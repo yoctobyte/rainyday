@@ -278,12 +278,13 @@ int main(void)
         POINT pt;
         GetCursorPos(&pt);
         DestroyCaret();
-        printf("ntwin: gui info %d %d %p/%p %p/%p %p %ld,%ld %lx; cursor %d %lx %ld,%ld; dbl %u\n", got, refused,
+        printf("ntwin: gui info %d %d %p/%p %p/%p %p %ld,%ld %lx; cursor %d %lx %ld,%ld; dbl %u blink %u\n", got, refused,
                gi.hwndActive, GetActiveWindow(), gi.hwndFocus, GetFocus(), gi.hwndCaret, gi.rcCaret.left, gi.rcCaret.top,
-               gi.flags, cur, ci.flags, ci.ptScreenPos.x, ci.ptScreenPos.y, GetDoubleClickTime());
+               gi.flags, cur, ci.flags, ci.ptScreenPos.x, ci.ptScreenPos.y, GetDoubleClickTime(), GetCaretBlinkTime());
         if (got && refused && gi.hwndActive == GetActiveWindow() && gi.hwndFocus == GetFocus() && gi.hwndCaret == h &&
             gi.rcCaret.left == 3 && gi.rcCaret.top == 4 && (gi.flags & GUI_CARETBLINKING) && cur && (ci.flags & CURSOR_SHOWING) &&
-            ci.ptScreenPos.x == pt.x && ci.ptScreenPos.y == pt.y && GetDoubleClickTime() == 500)
+            ci.ptScreenPos.x == pt.x && ci.ptScreenPos.y == pt.y && GetDoubleClickTime() == 500 &&
+            GetCaretBlinkTime() == 530)
             printf("ntwin: gui thread info, cursor info right\n");
     }
     {   /* CreateWindowExA's title (user32 hands it converted, bAnsi still set) */

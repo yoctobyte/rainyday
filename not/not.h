@@ -294,7 +294,7 @@ handler nt_user_register_window_message, nt_add_atom, nt_find_atom, nt_delete_at
 handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
         nt_user_get_cursor_frame_info, nt_user_set_cursor, nt_user_get_gui_thread_info, nt_user_get_cursor_info,
-        nt_user_get_double_click_time, nt_user_get_key_name_text, nt_user_enum_display_devices,
+        nt_user_get_double_click_time, nt_user_get_caret_blink_time, nt_user_get_key_name_text, nt_user_enum_display_devices,
         nt_user_paint_desktop, nt_user_set_shell_window_ex, nt_user_set_window_rgn,
         nt_user_enum_display_monitors, nt_user_call_hwnd_opt,
         nt_user_register_hot_key, nt_user_unregister_hot_key,
