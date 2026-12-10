@@ -567,6 +567,14 @@ void display_input(void)
     }
     if (fd >= 0)
         close(fd);
+    if (m.type == BKM_KEYMAP && m.len < sizeof body) {         /* (the host's active layout's keys) */
+        if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
+            remote_lost("a short message");
+            return;
+        }
+        win_keymap((const uint8_t *)body, m.len);
+        return;
+    }
     if (m.type == BKM_LAYOUT && m.len < sizeof body) {         /* (the host's keyboard layouts) */
         if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
             remote_lost("a short message");

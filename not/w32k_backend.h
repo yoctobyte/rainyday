@@ -69,6 +69,7 @@ void win_close(uint64_t hwnd);
 void win_state(uint64_t hwnd, int state);
 void win_workarea(const int32_t r[4]);
 void win_layout(int group, const char *body, uint32_t len);   /* BKM_LAYOUT: the host's keyboard layouts */
+void win_keymap(const uint8_t *body, uint32_t len);           /* BKM_KEYMAP: its typing keys */
 uint64_t wnd_top_hwnd(uint64_t hwnd);           /* a window's top-level window (0: no such window) */
 /* the host's file chooser (backend_proto.h's BKM_FILEDIALOG): asked of the helper (-1: no helper); its answer
    comes to host_answer (nt_host.c) */

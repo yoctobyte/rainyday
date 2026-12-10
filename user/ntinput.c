@@ -76,6 +76,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         printf("ntinput: input language %lx charset %u, now %lx, %d layouts (%lx %lx), name %ls\n", (unsigned long)(ULONG_PTR)l,
                (unsigned)w, (unsigned long)(ULONG_PTR)GetKeyboardLayout(0), n, (unsigned long)(ULONG_PTR)list[0],
                n > 1 ? (unsigned long)(ULONG_PTR)list[1] : 0ul, name);
+        BYTE ks[256] = { 0 };           /* (the layout asked: the host's keymap, BKM_KEYMAP) */
+        WCHAR u[4] = L"", su[4] = L"", ag[4] = L"";
+        int r0 = ToUnicode(0xBA, 0x1A, ks, u, 4, 0);
+        ks[VK_SHIFT] = 0x80;
+        int r1 = ToUnicode(0xBA, 0x1A, ks, su, 4, 0);
+        ks[VK_SHIFT] = 0, ks[VK_CONTROL] = ks[VK_MENU] = 0x80;
+        int r2 = ToUnicode('Q', 0x10, ks, ag, 4, 0);
+        printf("ntinput: keymap: z %x, @ %x, u-umlaut %x, scan 15 vk %x, vk Z scan %x, vk Z char %x, "
+               "oem1 %d %x, shifted %d %x, AltGr+Q %d %x\n", (unsigned)(WORD)VkKeyScanW(L'z'), (unsigned)(WORD)VkKeyScanW(L'@'),
+               (unsigned)(WORD)VkKeyScanW(0xFC), MapVirtualKeyW(0x15, MAPVK_VSC_TO_VK), MapVirtualKeyW('Z', MAPVK_VK_TO_VSC),
+               MapVirtualKeyW('Z', MAPVK_VK_TO_CHAR), r0, u[0], r1, su[0], r2, ag[0]);
         break;
     }
     case WM_CHAR:

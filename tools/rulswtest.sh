@@ -270,7 +270,10 @@ if [ -e /bin/nthello.exe ]; then
   printf 'click 1 20 20 NoAct\n' >> /tmp/disp/input; waitfor 'ntinput: noact down'
   printf 'move 60 60 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: noact left'
   # the host's keyboard layouts (as not-x11 tells XKB's): switched to the second, German: the language told
-  printf 'layout 1 us,de;,nodeadkeys\n' >> /tmp/disp/input; waitfor 'ntinput: input language'
+  # (German's keys as the host tells them, BKM_KEYMAP: Z and Y swapped, u-umlaut on [, AltGr+Q @)
+  printf 'keymap 15:5a:7a,5a 2c:59:79,59 1a:ba:fc,dc 10:51:71,51,40,0 03:32:32,22,b2,0\n' >> /tmp/disp/input
+  printf 'layout 1 us,de;,nodeadkeys\n' >> /tmp/disp/input; waitfor 'ntinput: keymap'
+  printf 'keymap\n' >> /tmp/disp/input
   printf 'layout 0 us\n' >> /tmp/disp/input; waitfor 'ntinput: input language 4090409'   # (back: the tests after expect US English)
   printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input   # (its close button, 300 wide now)
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
@@ -478,6 +481,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: noact down, posted first, active main$'
   need '^rulsw: ntinput: noact left$'
   need '^rulsw: ntinput: input language 4070407 charset 0, now 4070407, 2 layouts (4090409 4070407), name 00000407$'   # (the host's layouts: BKM_LAYOUT)
+  need '^rulsw: ntinput: keymap: z 5a, @ 651, u-umlaut ba, scan 15 vk 5a, vk Z scan 15, vk Z char 5a, oem1 1 fc, shifted 1 dc, AltGr+Q 1 40$'
+  need '^rulsw: ntinput: keymap: z 5a, @ 132, u-umlaut ffff, scan 15 vk 59, vk Z scan 2c, vk Z char 5a, oem1 1 3b, shifted 1 3a, AltGr+Q 0 0$'   # (US English's again)
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
   need '^rulsw: ntpipe: anonymous pipe right'

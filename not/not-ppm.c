@@ -13,6 +13,7 @@
      wheel D X Y TITLE (D: the turn, 120 a notch up)
      focus N TITLE (the host's focus came to it: 1, went elsewhere: 0)
      layout G NAMES[;VARIANTS] (the host's keyboard layouts, XKB's names "us,de", G the active: BKM_LAYOUT)
+     keymap SC:VK:C0,C1,C2,C3 ... (the active layout's keys, hex: scan code, VK, characters by level: BKM_KEYMAP)
    NOT_PPM_WORKAREA="L T R B": the work area told (as a window manager's panels leave it)
      cc -O2 -static -o not-ppm not-ppm.c */
 #define _GNU_SOURCE
@@ -163,6 +164,27 @@ static void input_line(char *l)
         struct iovec v[2] = { { &lm, sizeof lm }, { body, lm.len } };
         struct msghdr hm = { 0, 0, v, 2, 0, 0, 0 };
         if (sendmsg(3, &hm, MSG_NOSIGNAL) != (ssize_t)(sizeof lm + lm.len))
+            exit(0);
+        return;
+    }
+    if (!strcmp(cmd, "keymap")) {
+        uint8_t body[128 * 20];
+        uint32_t n = 0;
+        char *save = 0;
+        for (char *t = strtok_r(rest, " ", &save); t && n + 20 <= sizeof body; t = strtok_r(0, " ", &save)) {
+            unsigned sc, vk, ch[4] = { 0, 0, 0, 0 };
+            if (sscanf(t, "%x:%x:%x,%x,%x,%x", &sc, &vk, &ch[0], &ch[1], &ch[2], &ch[3]) < 3)
+                continue;
+            memset(body + n, 0, 20);
+            body[n] = (uint8_t)sc, body[n + 1] = (uint8_t)vk;
+            memcpy(body + n + 4, ch, 16);
+            n += 20;
+        }
+        fprintf(stderr, "not-ppm: input: keymap, %u keys\n", n / 20);
+        struct bkmsg km = { BKM_KEYMAP, n, 0, 0, { 0, 0, 0, 0 }, 0, 0 };
+        struct iovec v[2] = { { &km, sizeof km }, { body, n } };
+        struct msghdr hm = { 0, 0, v, 2, 0, 0, 0 };
+        if (sendmsg(3, &hm, MSG_NOSIGNAL) != (ssize_t)(sizeof km + n))
             exit(0);
         return;
     }

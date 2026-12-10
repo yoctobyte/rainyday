@@ -1168,9 +1168,44 @@ static unsigned xkb_request(uint8_t minor, void *req, size_t n, int isvoid)
     return xcb_send_request(x, isvoid ? 0 : XCB_REQUEST_CHECKED, v + 2, &pr);
 }
 
+static uint32_t vk_of(xcb_keysym_t ks);
+static uint32_t char_of(xcb_keysym_t ks);
+
+/* the active group's typing keys to NOT (BKM_KEYMAP, before BKM_LAYOUT: ToUnicode, VkKeyScan, MapVirtualKey):
+   the main block's keys and the 102nd, by their places (evdev's keycode less 8) */
+static void keymap_tell(void)
+{
+    uint8_t body[64 * 20];
+    uint32_t n = 0;
+    for (uint32_t sc = 2; sc <= 0x56 && n + 20 <= sizeof body && keysyms; sc++) {
+        if (sc > 53 && sc != 0x56)
+            continue;
+        xcb_keycode_t kc = (xcb_keycode_t)(sc + 8);
+        uint32_t vk = vk_of(keysym_at(kc, kb_group, 0)), ch[4];
+        if (!vk)
+            vk = vk_by_scan(sc);
+        for (int l = 0; l < 4; l++)
+            ch[l] = char_of(keysym_at(kc, kb_group, l));
+        if (!vk || ch[0] <= 0x20)
+            continue;
+        if (ch[2] == ch[0] && ch[3] == ch[1])
+            ch[2] = ch[3] = 0;          /* (no AltGr level: keysym_at gave its own) */
+        memset(body + n, 0, 20);
+        body[n] = (uint8_t)sc, body[n + 1] = (uint8_t)vk;
+        memcpy(body + n + 4, ch, 16);
+        n += 20;
+    }
+    struct bkmsg m = { BKM_KEYMAP, n, 0, 0, { 0, 0, 0, 0 }, 0, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+}
+
 /* the layouts' names to NOT: "us,de\n,nodeadkeys" (the property's third and fourth strings), the group */
 static void layout_tell(void)
 {
+    keymap_tell();
     char body[512];
     size_t n = 0;
     xcb_get_property_reply_t *r = a_xkb_names ? xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root,

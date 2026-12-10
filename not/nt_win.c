@@ -6570,7 +6570,7 @@ void win_layout(int group, const char *b, uint32_t len)
             post(OFF(ch), 0x0051 /* WM_INPUTLANGCHANGE */, kl_cs[kl_cur], now);
 }
 
-/* ---- the keyboard layout: US English (0x04090409), the one the backends' keys come in (the host's own layout
+/* ---- the keyboard layout: the host's keymap (BKM_KEYMAP: its typing keys) first, else US English (0x04090409) (the host's own layout
    types the characters; this answers programs that ask the layout itself: MapVirtualKey, ToUnicode, VkKeyScan) ---- */
 
 /* vk, scan code (set 1; 0x100: extended), the character unshifted and shifted (0: none) */
@@ -6631,10 +6631,71 @@ static const struct uskey *uskey_sc(uint32_t sc, int sided)
     return 0;
 }
 
+/* the host's keymap (BKM_KEYMAP: the active layout's typing keys): by scan code, its VK and characters at the four
+   levels (none, Shift, AltGr, Shift+AltGr; 0: none); asked before US English's table, which stays for the rest */
+static struct hkey { uint8_t sc, vk; uint32_t ch[4]; } hkeys[128];
+static int nhkeys;
+
+void win_keymap(const uint8_t *b, uint32_t len)
+{
+    nhkeys = 0;
+    for (uint32_t at = 0; at + 20 <= len && nhkeys < 128; at += 20) {
+        struct hkey *k = &hkeys[nhkeys];
+        k->sc = b[at], k->vk = b[at + 1];
+        memcpy(k->ch, b + at + 4, 16);
+        if (k->sc && k->vk)
+            nhkeys++;
+    }
+    if (verbose)
+        fprintf(stderr, "not: the host's keymap: %d keys\n", nhkeys);
+}
+
+static const struct hkey *hkey_vk(uint32_t vk)
+{
+    for (int i = 0; i < nhkeys; i++)
+        if (hkeys[i].vk == vk)
+            return &hkeys[i];
+    return 0;
+}
+
+static const struct hkey *hkey_sc(uint32_t sc)
+{
+    if (sc & 0xE100)                    /* (extended keys: not typing ones) */
+        return 0;
+    for (int i = 0; i < nhkeys; i++)
+        if (hkeys[i].sc == (sc & 0xFF))
+            return &hkeys[i];
+    return 0;
+}
+
+/* the host's key and level typing ch (level 0-3); 0: none */
+static const struct hkey *hkey_char(uint32_t ch, int *level)
+{
+    for (int l = 0; l < 4; l++)
+        for (int i = 0; i < nhkeys; i++)
+            if (hkeys[i].ch[l] == ch) {
+                *level = l;
+                return &hkeys[i];
+            }
+    return 0;
+}
+
+static int lower_letter(uint32_t c0, uint32_t c1)  /* (Caps Lock turns it: a letter with another case) */
+{
+    return c1 && c0 != c1 && ((c0 >= 'a' && c0 <= 'z') || (c0 >= 0xDF && c0 <= 0x24F && c0 != 0xF7) ||
+                              (c0 >= 0x3AC && c0 <= 0x3CE) || (c0 >= 0x430 && c0 <= 0x45F) || (c0 >= 0x491 && c0 <= 0x4FF));
+}
+
 /* the US English key typing ch (its virtual key, scan code; *shift 1: with shift); 0: none (the console's input,
    nt_con.c: a terminal's characters as key events) */
 int w32k_char_key(uint32_t ch, uint16_t *vk, uint16_t *sc, int *shift)
 {
+    int l;
+    const struct hkey *h = hkey_char(ch, &l);
+    if (h && l < 2) {                   /* (the host's layout's, without AltGr: a terminal has none to tell) */
+        *vk = h->vk, *sc = h->sc, *shift = l;
+        return 1;
+    }
     for (size_t i = 0; i < NUSKEYS; i++)
         if (uskeys[i].ch == ch || uskeys[i].sh == ch) {
             if (uskeys[i].vk >= 0x60 && uskeys[i].vk <= 0x6F)
@@ -6648,6 +6709,9 @@ int w32k_char_key(uint32_t ch, uint16_t *vk, uint16_t *sc, int *shift)
 /* a virtual key's scan code (US English's; 0: none) */
 uint16_t w32k_vk_scan(uint32_t vk)
 {
+    const struct hkey *h = hkey_vk(vk);
+    if (h)
+        return h->sc;
     const struct uskey *k = uskey_vk(vk);
     return k ? k->sc & 0xFF : 0;
 }
@@ -6658,17 +6722,24 @@ void nt_user_map_virtual_key_ex(struct call *c)
     uint32_t code = (uint32_t)arg(c, 0), type = (uint32_t)arg(c, 1);
     const struct uskey *k;
     uint64_t r = 0;
+    const struct hkey *h = 0;
     switch (type) {
     case 0: case 4:                     /* (4: MAPVK_VK_TO_VSC_EX, the extended prefix kept) */
-        if ((k = uskey_vk(code)))
+        if ((h = hkey_vk(code)))
+            r = h->sc;
+        else if ((k = uskey_vk(code)))
             r = type == 4 && (k->sc & 0x100) ? 0xE000u | (k->sc & 0xFF) : k->sc & 0xFF;
         break;
     case 1: case 3:
-        if ((k = uskey_sc(code, type == 3)))
+        if ((h = hkey_sc(code)))
+            r = h->vk;
+        else if ((k = uskey_sc(code, type == 3)))
             r = k->vk;
         break;
-    case 2:                             /* (letters as capitals, as Windows) */
-        if ((k = uskey_vk(code)) && k->ch)
+    case 2:                             /* (letters as capitals, as Windows; a host's letter: its Shift level) */
+        if ((h = hkey_vk(code)) && h->ch[0])
+            r = lower_letter(h->ch[0], h->ch[1]) ? h->ch[1] : h->ch[0];
+        else if ((k = uskey_vk(code)) && k->ch)
             r = k->ch >= 'a' && k->ch <= 'z' ? k->ch - 32 : k->ch;
         break;
     }
@@ -6964,6 +7035,31 @@ void nt_user_enum_display_devices(struct call *c)
 }
 
 /* the character vk types with this key state (0: none) */
+static uint32_t us_char(uint32_t vk, const uint8_t *ks);
+
+/* the character a key types (the host's keymap first): Shift, Caps Lock, AltGr (Ctrl+Alt), Ctrl's control
+   characters as US English's */
+static uint32_t typed_char(uint32_t vk, const uint8_t *ks)
+{
+    const struct hkey *h = hkey_vk(vk);
+    if (!h)
+        return us_char(vk, ks);
+    int shift = (ks[0x10] & 0x80) != 0, caps = ks[0x14] & 1, ctrl = (ks[0x11] & 0x80) != 0, alt = (ks[0x12] & 0x80) != 0;
+    if (ctrl && !alt) {                 /* (Ctrl+letter: its control character, by the VK as Windows) */
+        if (vk >= 'A' && vk <= 'Z')
+            return vk - 'A' + 1;
+        return us_char(vk, ks);
+    }
+    if (alt && !ctrl)
+        return 0;
+    int base = ctrl && alt ? 2 : 0;
+    uint32_t c0 = h->ch[base], c1 = h->ch[base + 1];
+    int up = shift;
+    if (caps && lower_letter(c0, c1))
+        up = !up;
+    return up && c1 ? c1 : c0;
+}
+
 static uint32_t us_char(uint32_t vk, const uint8_t *ks)
 {
     const struct uskey *k = uskey_vk(vk);
@@ -7003,7 +7099,7 @@ void nt_user_to_unicode_ex(struct call *c)
         done_value(c, 0);
         return;
     }
-    uint32_t ch = ((uint32_t)arg(c, 1) & 0x8000) ? 0 : us_char((uint32_t)arg(c, 0) & 0xFF, ks);
+    uint32_t ch = ((uint32_t)arg(c, 1) & 0x8000) ? 0 : typed_char((uint32_t)arg(c, 0) & 0xFF, ks);
     int n = (int)arg(c, 4);
     if (!ch || n < 1) {
         done_value(c, 0);
@@ -7017,6 +7113,13 @@ void nt_user_to_unicode_ex(struct call *c)
 void nt_user_vk_key_scan_ex(struct call *c)
 {
     uint32_t ch = (uint32_t)arg(c, 0) & 0xFFFF;
+    int l;
+    const struct hkey *h = hkey_char(ch, &l);
+    if (h) {                            /* (the host's: Shift 1, AltGr as Ctrl+Alt 6) */
+        static const uint16_t lv[4] = { 0, 0x100, 0x600, 0x700 };
+        done_value(c, lv[l] | h->vk);
+        return;
+    }
     for (size_t i = 0; i < NUSKEYS; i++) {
         if (uskeys[i].ch == ch) {
             done_value(c, uskeys[i].vk);

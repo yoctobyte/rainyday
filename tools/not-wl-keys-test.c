@@ -42,14 +42,38 @@ static int load(const char *symbols)
     return 1;
 }
 
-/* the BKM_LAYOUT told: its body, its group */
+static uint8_t km[64 * 20];             /* (the BKM_KEYMAP told before it) */
+static uint32_t kmn;
+
+/* the keymap's key at scan code sc: VK, the characters at levels 0 and 2 (AltGr); 0: not in it */
+static int km_key(uint32_t sc, uint32_t *vk, uint32_t *c0, uint32_t *c2)
+{
+    for (uint32_t at = 0; at + 20 <= kmn; at += 20)
+        if (km[at] == sc) {
+            *vk = km[at + 1];
+            memcpy(c0, km + at + 4, 4);
+            memcpy(c2, km + at + 12, 4);
+            return 1;
+        }
+    return 0;
+}
+
+/* the BKM_LAYOUT told (its BKM_KEYMAP first, kept): its body, its group */
 static int told(const char *want, int group)
 {
     struct bkmsg m;
     char b[256] = "";
     struct pollfd p = { peer, POLLIN, 0 };
-    if (poll(&p, 1, 1000) != 1 || recv(peer, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m || m.type != BKM_LAYOUT ||
-        m.len >= sizeof b || recv(peer, b, m.len, MSG_WAITALL) != (ssize_t)m.len)
+    for (;;) {
+        if (poll(&p, 1, 1000) != 1 || recv(peer, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m)
+            return 0;
+        if (m.type != BKM_KEYMAP)
+            break;
+        if (m.len > sizeof km || recv(peer, km, m.len, MSG_WAITALL) != (ssize_t)m.len)
+            return 0;
+        kmn = m.len;
+    }
+    if (m.type != BKM_LAYOUT || m.len >= sizeof b || recv(peer, b, m.len, MSG_WAITALL) != (ssize_t)m.len)
         return 0;
     if (strcmp(b, want) || m.kind != group)
         printf("not-wl-keys-test: (told \"%s\" group %d)\n", b, m.kind);
@@ -68,7 +92,13 @@ int main(void)
     }
     ok("layouts told (us,de; de's variant)", told("us,de\n,nodeadkeys", 0));
     ok("first group: US y", char_of(21) == 'y');
+    uint32_t kv, k0, k2;
+    ok("its keymap told: y at 0x15 (VK_Y)", km_key(0x15, &kv, &k0, &k2) && kv == 'Y' && k0 == 'y');
     kgroup = 1;
+    layout_tell();                      /* (as the modifiers event's group switch does) */
+    ok("German's told on the switch", told("us,de\n,nodeadkeys", 1));
+    ok("German's keymap: z at 0x15 (VK_Z), @ with AltGr on Q",
+       km_key(0x15, &kv, &k0, &k2) && kv == 'Z' && k0 == 'z' && km_key(0x10, &kv, &k0, &k2) && k2 == '@');
     ok("second group: German z on US y's key", char_of(21) == 'z');
     ok("German u diaeresis", char_of(26) == 0xFC);
     mods = 1;
@@ -87,6 +117,7 @@ int main(void)
     }
     ok("Russian told (an option's file skipped)", told("ru\n", 0));
     ok("Cyrillic short i on Q's key", char_of(16) == 0x439);
+    ok("Russian's keymap: short i at 0x10, VK_Q", km_key(0x10, &kv, &k0, &k2) && kv == 'Q' && k0 == 0x439);
     mods = 1;
     ok("its capital", char_of(16) == 0x419);
     mods = 0;

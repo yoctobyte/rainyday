@@ -379,8 +379,38 @@ static uint8_t kmap_known[4][256];      /* the keymap has the key (its character
 static int kmap_have, kgroup;
 static char kl_text[256] = "us\n";      /* (BKM_LAYOUT's body) */
 
+/* the active group's typing keys to NOT (BKM_KEYMAP, before BKM_LAYOUT: ToUnicode, VkKeyScan, MapVirtualKey) */
+static void keymap_tell(void)
+{
+    uint8_t body[64 * 20];
+    uint32_t n = 0;
+    for (uint32_t key = 2; key <= 0x56 && n + 20 <= sizeof body; key++) {
+        if (key > 53 && key != 0x56)
+            continue;                   /* (the main block's and the 102nd key: those layouts move) */
+        int g = kmap_known[kgroup][key] ? kgroup : 0;
+        uint32_t ch[4], vk = vk_tab[key];
+        memcpy(ch, kmap[g][key], sizeof ch);
+        if (ch[0] >= 'a' && ch[0] <= 'z')
+            vk = ch[0] - 32;
+        if (!vk || ch[0] <= 0x20)
+            continue;
+        if (ch[2] == ch[0] && ch[3] == ch[1])
+            ch[2] = ch[3] = 0;          /* (no AltGr level: nothing typed with it) */
+        memset(body + n, 0, 20);
+        body[n] = (uint8_t)key, body[n + 1] = (uint8_t)vk;
+        memcpy(body + n + 4, ch, 16);
+        n += 20;
+    }
+    struct bkmsg m = { BKM_KEYMAP, n, 0, 0, { 0, 0, 0, 0 }, 0, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (greeted && kmap_have && sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+}
+
 static void layout_tell(void)
 {
+    keymap_tell();
     size_t n = strlen(kl_text);
     struct bkmsg m = { BKM_LAYOUT, (uint32_t)n, 0, 0, { 0, 0, 0, 0 }, kgroup, 0 };
     struct iovec v[2] = { { &m, sizeof m }, { kl_text, n } };

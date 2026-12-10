@@ -50,6 +50,22 @@ static void sendm(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_
 
 /* the helper's next message of that type (others, the helper's own say (WORKAREA, FOCUS, CONFIGURE): skipped);
    its body into body (n bytes room); its length */
+static uint8_t keymap_last[BKM_MAX];   /* (the last BKM_KEYMAP's body, kept as it passes) */
+static uint32_t keymap_n;
+
+/* the last keymap's key at scan code sc: its VK, its unshifted and shifted characters; 0: not in it */
+static int keymap_key(uint32_t sc, uint32_t *vk, uint32_t *c0, uint32_t *c1)
+{
+    for (uint32_t at = 0; at + 20 <= keymap_n; at += 20)
+        if (keymap_last[at] == sc) {
+            *vk = keymap_last[at + 1];
+            memcpy(c0, keymap_last + at + 4, 4);
+            memcpy(c1, keymap_last + at + 8, 4);
+            return 1;
+        }
+    return 0;
+}
+
 static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
 {
     char skip[BKM_MAX];
@@ -58,6 +74,10 @@ static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
             (r->len && recv(sock, skip, r->len, MSG_WAITALL) != (ssize_t)r->len)) {
             fprintf(stderr, "not-x11-test: the helper went\n");
             exit(1);
+        }
+        if (r->type == BKM_KEYMAP) {
+            memcpy(keymap_last, skip, r->len);
+            keymap_n = r->len;
         }
         if (r->type == type) {
             if (body && n)
@@ -449,6 +469,10 @@ int main(int argc, char **argv)
         snprintf(cmd, sizeof cmd, "%s group 1", getenv("XKEYMINI"));
         sh(cmd);
         check("keyboard: the host's switch told (group 1)", wait_layout("us,de\n,nodeadkeys", 1));
+        uint32_t kv, k0, k1;
+        check("keyboard: German's keymap told (Z at 0x15, u diaeresis at 0x1A)",
+              keymap_key(0x15, &kv, &k0, &k1) && kv == 'Z' && k0 == 'z' && k1 == 'Z' &&
+              keymap_key(0x1A, &kv, &k0, &k1) && k0 == 0xFC && k1 == 0xDC);
         key_by_place(29, &vk, &ch);         /* (US English's Y: German's Z) */
         printf("not-x11-test: German's key 29: vk %#x char %#x\n", vk, ch);
         check("keyboard: the second layout's key (German z)", vk == 'Z' && ch == 'z');
@@ -465,6 +489,8 @@ int main(int argc, char **argv)
         check("keyboard: the first layout's key (US y)", vk == 'Y' && ch == 'y');
         sh("setxkbmap -layout ru");
         check("keyboard: Russian told", wait_layout("ru\n", 0));
+        check("keyboard: Russian's keymap told (short i at 0x10, VK_Q)",
+              keymap_key(0x10, &kv, &k0, &k1) && kv == 'Q' && k0 == 0x439 && k1 == 0x419);
         key_by_place(24, &vk, &ch);         /* (US English's Q: Russian's short i) */
         printf("not-x11-test: Russian's key 24: vk %#x char %#x\n", vk, ch);
         check("keyboard: a Cyrillic letter, its virtual key by place (VK_Q)", vk == 'Q' && ch == 0x439);
