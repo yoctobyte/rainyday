@@ -276,6 +276,30 @@ static int icmperr(void)
     bad |= one_err(pg, EHOSTUNREACH, 3, 1, "ping, no ARP answer");
     printf("icmperr: after %ld s\n", (long)(time(0) - t0));
     close(pg);
+    /* a protocol nobody takes (253, through IP_HDRINCL): protocol unreachable, seen by a raw ICMP socket */
+    int ic = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), rw = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
+    if (ic < 0 || rw < 0) {
+        perror("icmperr: raw sockets");
+        bad = 1;
+    } else {
+        unsigned char pk[28] = { 0x45, 0, 0, 28, 0x12, 0x34, 0, 0, 64, 253, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1 };
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sendto(rw, pk, sizeof pk, 0, (struct sockaddr *)&a, sizeof a);
+        unsigned char r[128];
+        int got = 0;
+        for (int i = 0; i < 5 && !got; i++) {
+            struct pollfd q2 = { ic, POLLIN, 0 };
+            if (poll(&q2, 1, 400) <= 0)
+                continue;
+            ssize_t k = recv(ic, r, sizeof r, 0);
+            if (k >= 20 + 8 + 20) {
+                unsigned char *m = r + (r[0] & 15) * 4;
+                got = m[0] == 3 && m[1] == 2 && m[8 + 9] == 253;
+            }
+        }
+        printf("icmperr: protocol 253: %s\n", got ? "protocol unreachable" : "no answer");
+        bad |= !got;
+    }
     printf("icmperr: %s\n", bad ? "FAIL" : "ok");
     return bad;
 }

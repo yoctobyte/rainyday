@@ -310,8 +310,9 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
 /* ---- raw IP sockets ---- */
 
 /* an IPv4 packet for this host: a copy to each raw socket of its protocol */
-void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst)
+int raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst)
 {
+    int took = 0;
     struct netdev *d = net_addr_dev(dst);
     struct bpf_ctx c = { ETH_P_IP, PACKET_HOST, d ? d->index : IFINDEX_LO };
     for (struct socket *s = sock_first(); s; s = s->next) {
@@ -328,7 +329,9 @@ void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint
         memset(&meta, 0, sizeof meta);
         meta.src = src;
         dgram_deliver(s, &meta, pkt, keep);
+        took = 1;
     }
+    return took;
 }
 
 long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n)

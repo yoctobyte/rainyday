@@ -764,7 +764,7 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
         return;
     if (!nft_hook(NFT_INPUT, p, total, iif, 0))
         return;
-    raw_ip_rx(p, total, h->proto, src, dst);
+    int raw = raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
     size_t plen = total - hl;
     switch (h->proto) {
@@ -774,6 +774,10 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
             icmp_error(p, total, 3, 3); /* (no socket: port unreachable, as Linux) */
         break;
     case IPPROTO_TCP:  tcp_rx(src, dst, payload, plen); break;
+    default:
+        if (!raw)
+            icmp_error(p, total, 3, 2); /* (a protocol nobody takes: protocol unreachable, as Linux) */
+        break;
     }
 }
 

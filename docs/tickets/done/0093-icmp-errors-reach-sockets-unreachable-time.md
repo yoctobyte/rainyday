@@ -46,3 +46,5 @@ Done when: all of the above, with those tests.
 - 2026-12-10: opened.
 - 2026-12-10: Kernel: ICMP errors (3, 11, 12) to UDP, ping and TCP sockets (Linux's errno table, hard/soft); IP_RECVERR + recvmsg(MSG_ERRQUEUE) with sock_extended_err and the offender; POLLERR; port unreachable sent (rate limited, quoting up to 576 bytes); an unanswered ARP (3 s) tells its sender host unreachable. nettest icmperr (tests/net.sh) passes on gcc and pxx kernels and matches Linux. Left: protocol unreachable; TCP's case untested; NOT's ping under rulswtest.
 - 2026-12-10: Neighbours: RTM_GETNEIGH dumps the ARP cache, /proc/net/arp added (ip neigh, busybox arp, NOT's arp -a). NOT's ping shows 'Destination host unreachable' from an unanswered ARP (rulswtest, gcc and pxx kernels).
+- 2026-12-10: Protocol unreachable sent for a protocol no raw socket takes (nettest icmperr: proto 253 via IP_HDRINCL, seen by a raw ICMP socket; gcc and pxx). Done. Not covered by a test: TCP's side (tcp_icmp_err: hard errors end a connect at once, soft ones are told when the retries run out), written to Linux's table.
+- 2026-12-10: open -> done.

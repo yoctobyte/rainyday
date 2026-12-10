@@ -159,7 +159,7 @@ uint32_t packet_name(const struct dgram *d, void *out, uint32_t room);
 long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long addr, uint64_t alen);
 struct netdev;
 void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing);
-void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst);
+int raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst);    /* 1: a raw socket took it */
 long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n);
 long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len);
 
