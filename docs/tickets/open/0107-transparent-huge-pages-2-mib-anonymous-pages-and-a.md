@@ -1,0 +1,49 @@
+---
+id: 0107
+type: feature
+area: mm
+prio: 30
+parent: 
+blocked-by:
+owner:
+created: 2026-12-10
+summary: Linux's 3x faster page faults on the NUC are THP (one fault maps 2 MiB) and the zero page; Rainyday's own 4 KiB fault is already faster than Linux's 4 KiB one
+---
+
+# 0107 Transparent huge pages (2 MiB anonymous pages) and a shared zero page for read faults
+
+Measured on the NUC (0081, 2026-12-10), a static program that mmaps 256 MiB,
+writes a byte per page, then munmaps it:
+
+| per page | Rainyday 94d70ec | Alpine, THP never | Alpine, THP always (default) |
+|---|---|---|---|
+| write fault | 1215 ns | 1438 ns | 464 ns |
+| munmap | 152 ns | 201 ns | 15 ns |
+| read fault | 1208 ns | 780 ns (zero page) | 9 ns |
+
+Probes in the fault path (a throwaway build): ~600 ns inside trap(), of
+which zeroing the page ~310 ns; the rest is the exception's entry and
+exit. Nothing there to win by much: the gap is huge pages, and Linux
+mapping its shared zero page on a read fault instead of allocating.
+Large pages also cut TLB misses (pointer chase over 256 MiB: 92 vs 86 ns).
+
+Work: anonymous private regions get a 2 MiB page on a fault when the
+aligned 2 MiB around the address lies in the region and a contiguous,
+aligned 2 MiB is free (frames_alloc_contig is a slow search now: a buddy
+or a free list of 2 MiB blocks needed); split back to 4 KiB pages on a
+partial munmap/mprotect/madvise(DONTNEED), on copy-on-write after fork
+(or copy the whole 2 MiB), mremap; /proc/PID/smaps AnonHugePages;
+madvise(MADV_HUGEPAGE/NOHUGEPAGE), prctl THP_DISABLE;
+/sys/kernel/mm/transparent_hugepage/enabled (always, madvise, never).
+The zero page: a read fault on anonymous private memory maps one shared,
+read-only zeroed frame; the first write copies (a fresh zeroed frame).
+Check against mm/invariants.c and the 0053 gate model (frame counts).
+
+Done when: faultbench (above) within ~20% of Alpine's THP numbers on the
+NUC; the mm tests (memtest, madvtest, maptest, vmatest, mprottest,
+mmaptest, bigmemtest, pagemaptest, dmaforktest, numatest) pass; no 2 MiB
+page reaches a gated device's DMA unless the IOMMU maps it as such.
+
+## Log
+
+- 2026-12-10: opened.
