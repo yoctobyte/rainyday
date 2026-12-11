@@ -438,6 +438,8 @@ static int rd_cancel_transfer(struct usbi_transfer *itransfer)
     memset(&h, 0, sizeof h);
     h.magic = RPUSB_MAGIC;
     h.op = RPUSB_CANCEL;
+    h.tag = (uint64_t)(uintptr_t)itransfer;     /* (as SUBMIT's: this one alone) */
+    h.arg[0] = RPUSB_CANCEL_ONE;
     h.arg[1] = t->type == LIBUSB_TRANSFER_TYPE_CONTROL ? 0 : t->endpoint;
     usbi_mutex_lock(&hp->ev_lock);
     int bad = hp->ev < 0 || rd_write(hp->ev, &h, sizeof h) < 0;

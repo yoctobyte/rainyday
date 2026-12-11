@@ -27,9 +27,10 @@
    COMPLETE  tag, status, arg0 bytes moved; then for isochronous the
              packets' (length moved, status) pairs (uint32 each); then IN
              data (control: after its setup, not repeated)
-   CANCEL    arg1 endpoint: what is queued there ends (NetBSD aborts a
-             pipe, not one transfer: libusb's programs cancel them all
-             when they stop anyway)
+   CANCEL    arg1 endpoint: what is queued there ends; with arg0 bit 0
+             (RPUSB_CANCEL_ONE), only the transfer with this tag (the rest
+             go on; one that ended already: nothing). Its COMPLETE comes
+             with RPUSB_E_CANCELLED
 
    The kernel's link (/dev/usb-host) is one descriptor, one message a
    read() or write(), whole. rumpusb tells the kernel of each device, ADD
@@ -54,6 +55,7 @@ enum {
     RPUSB_EVENTS, RPUSB_SUBMIT, RPUSB_COMPLETE, RPUSB_CANCEL,
     RPUSB_ADD, RPUSB_REMOVE,
 };
+#define RPUSB_CANCEL_ONE 1u             /* CANCEL's arg0: the tag's transfer alone */
 #define RPUSB_HOST_MAX (RPUSB_URB_MAX + 65536u)   /* the kernel link: the most one message is */
 #define RPUSB_URB_MAX (1u << 20)        /* the kernel link: the most one transfer moves */
 

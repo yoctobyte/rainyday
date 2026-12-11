@@ -103,6 +103,7 @@ int rumpns_rdusb_reset(uint32_t id);
 int rumpns_rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t niso,
                         const uint32_t *isolens, const void *setup, const void *out, uint32_t flags);
 int rumpns_rdusb_cancel(uint32_t id, int ep);
+int rumpns_rdusb_cancel_one(uint32_t id, uint64_t tag, int ep);
 
 #define NCLIENT 64
 #define NFLIGHT 8192
@@ -123,6 +124,21 @@ static unsigned char announced[64];     /* the kernel was told of rdusb id N */
 struct flight { int used, client; unsigned gen; uint64_t tag; };
 static struct flight flights[NFLIGHT];
 static int flight_next;
+
+/* CANCEL: arg0 bit 0, the transfer with the client's tag alone (rdusb's
+   tag is its flight); else everything on the endpoint */
+static void cancel(uint32_t dev, int client, const struct rpusb_hdr *h)
+{
+    int one = -1;
+    if (h->arg[0] & 1)
+        for (int f = 0; f < NFLIGHT && one < 0; f++)
+            if (flights[f].used && flights[f].client == client && flights[f].tag == h->tag)
+                one = f;
+    if (!(h->arg[0] & 1))
+        rumpns_rdusb_cancel(dev, (int)h->arg[1]);
+    else if (one >= 0)
+        rumpns_rdusb_cancel_one(dev, (uint64_t)one, (int)h->arg[1]);
+}
 
 /* completions from NetBSD's side (its softint threads), for the server */
 struct done { struct done *next; size_t len; struct rpusb_hdr h; };   /* (then h.len bytes) */
@@ -380,7 +396,7 @@ static int client_msg(int i)
         }
         case RPUSB_CANCEL:
             rump_schedule();
-            rumpns_rdusb_cancel((uint32_t)c->dev, (int)h.arg[1]);
+            cancel((uint32_t)c->dev, i, &h);
             rump_unschedule();
             free(p);
             return 0;
@@ -478,7 +494,7 @@ static int kernel_msg(void)
     case RPUSB_SET_ALT: st = rumpns_rdusb_set_alt(dev, (int)h.arg[0], (int)h.arg[1]); break;
     case RPUSB_CLEAR_HALT: st = rumpns_rdusb_clear_halt(dev, (int)h.arg[0]); break;
     case RPUSB_RESET: st = rumpns_rdusb_reset(dev); break;
-    case RPUSB_CANCEL: rumpns_rdusb_cancel(dev, (int)h.arg[1]); answer = 0; break;
+    case RPUSB_CANCEL: cancel(dev, KCLIENT, &h); answer = 0; break;
     case RPUSB_SUBMIT: {
         answer = 0;
         uint32_t type = h.arg[0], ep = h.arg[1], len = h.arg[2], niso = h.arg[3];

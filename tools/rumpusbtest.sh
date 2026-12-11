@@ -61,6 +61,7 @@ if [ -x /bin/listdevs-linux ]; then
   /bin/usbreset-linux 46f4:0001 2>&1 | sed 's/^/kusb: /'
   /bin/xusb-linux 46f4:0001 2>&1 | grep -a 'RAINYDAY' | sed 's/^/kusb: after the resets: /'
   echo "kusb: nodes after: $(cd /dev/bus/usb 2>/dev/null && ls */* | tr '\n' ' ')"
+  /bin/usbdiscardtest                   # (its own lines, unbuffered: QMP waits for its ready)
   echo "kusb: rumpusb still up: $(kill -0 $! 2>/dev/null && echo yes || echo no)"
 fi
 if [ -x /bin/usbhid ]; then             # the class drivers over usbfs (ticket 0089)
@@ -82,7 +83,11 @@ EOF
 chmod 755 "$work/run.sh"
 extra=()
 [[ -n $lu ]] && extra=("bin/listdevs=$lu/listdevs" "bin/xusb=$lu/xusb" "bin/usbreset=$lu/usbreset")
-[[ -n $ku ]] && extra+=("bin/listdevs-linux=$ku/listdevs" "bin/xusb-linux=$ku/xusb" "bin/usbreset-linux=$ku/usbreset")
+if [[ -n $ku ]]; then                   # (and DISCARDURB: one URB of three, user/usbdiscardtest.c)
+  gcc -O2 -Wall -static -o "$work/usbdiscardtest" "$here/../user/usbdiscardtest.c" || exit 1
+  extra+=("bin/listdevs-linux=$ku/listdevs" "bin/xusb-linux=$ku/xusb" "bin/usbreset-linux=$ku/usbreset"
+          "bin/usbdiscardtest=$work/usbdiscardtest")
+fi
 if [[ -n ${USBHID:-} ]]; then           # USBHID=drivers/build/usbhid: usbhid -b, keys typed through QMP
   gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
   extra+=("bin/usbhid=$USBHID" "bin/inputtest=$work/inputtest")
@@ -96,7 +101,7 @@ timeout 180 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 "${machine[@]}" -m 5
   -device "$dev,id=hc" -device usb-kbd,bus=hc.0 -device usb-tablet,bus=hc.0 \
   -drive "if=none,id=stick,format=raw,file=$work/stick.img" -device usb-storage,bus=hc.0,drive=stick \
   -append "vfio-pci.ids=$id ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
-if [[ -n ${USBHID:-} ]]; then           # (as usbtest.sh: a key and the tablet once inputtest is ready)
+if [[ -n ${USBHID:-} || -n $ku ]]; then # (as usbtest.sh: a key and the tablet once inputtest is ready)
   python3 -I - "$work" <<'PYEOF'
 import socket, sys, time, json
 w = sys.argv[1]
@@ -117,9 +122,16 @@ def cmd(c, **a):
         if 'return' in r or 'error' in r: return r
 cmd('qmp_capabilities')
 def ev(*e): cmd('input-send-event', events=list(e))
-for _ in range(1500):
-    if b'inputtest: ready' in log() or b'RUSB-DONE' in log(): break
+for _ in range(1500):                   # (usbdiscardtest first, if it runs: the tablet moved)
+    if b'usbdiscardtest: ready' in log() or b'inputtest: ready' in log() or b'RUSB-DONE' in log(): break
     time.sleep(0.1)
+if b'usbdiscardtest: ready' in log():
+    for x in (3000, 6000, 9000, 12000):
+        time.sleep(0.3)
+        ev({'type': 'abs', 'data': {'axis': 'x', 'value': x}}, {'type': 'abs', 'data': {'axis': 'y', 'value': x}})
+    for _ in range(1500):
+        if b'inputtest: ready' in log() or b'RUSB-DONE' in log(): break
+        time.sleep(0.1)
 time.sleep(0.3)
 ev({'type': 'key', 'data': {'down': True, 'key': {'type': 'qcode', 'data': 'a'}}}); time.sleep(0.2)
 ev({'type': 'key', 'data': {'down': False, 'key': {'type': 'qcode', 'data': 'a'}}}); time.sleep(0.2)
@@ -131,7 +143,7 @@ fi
 wait
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
-grep -a '^rusb:\|^lusb:\|^kusb:\|^hidb:\|^inputtest:' "$c"
+grep -a '^rusb:\|^lusb:\|^kusb:\|^hidb:\|^inputtest:\|^usbdiscardtest:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rumpusbtest: missing: $1"; ok=0; }; }
 need '^rusb: rumpusb: up$'
@@ -161,6 +173,7 @@ if [[ -n $ku ]]; then
   need '^kusb: usbreset: reset 2: done; product '
   need '^kusb: usbreset: ok$'
   need '^kusb: after the resets: .*RAINYDAY-RPUSB-B'
+  need '^usbdiscardtest: ok'
   # (a reset keeps the device: the same nodes before and after)
   [[ $(grep -a '^kusb: nodes:' "$c" | cut -d: -f3-) == $(grep -a '^kusb: nodes after:' "$c" | cut -d: -f3-) ]] ||
     { echo "rumpusbtest: /dev/bus/usb changed across the resets"; ok=0; }

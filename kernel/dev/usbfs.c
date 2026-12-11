@@ -22,9 +22,9 @@
    directory removed, what was in flight done with ENODEV and reapable,
    every call after that ENODEV, poll POLLERR | POLLHUP.
 
-   Not offered: streams, cancelling one transfer alone
-   (DISCARDURB ends everything queued on its endpoint: NetBSD aborts
-   pipes), signals on completion (signr ignored).
+   Not offered: streams, signals on completion (signr ignored).
+   DISCARDURB ends that URB alone (rumpusb aborts the pipe and sends the
+   others again: NetBSD cannot abort one transfer).
 
    Under the big kernel lock, as the rest; a sleep gives it up, so every
    state is looked at again after one. */
@@ -837,12 +837,20 @@ static long do_reap(struct usb_client *c, unsigned long arg, int wait, int nonbl
     return r;
 }
 
-/* DISCARDURB: its endpoint's queue ended (its end comes back cancelled) */
+/* DISCARDURB: that URB alone (its end comes back cancelled; the others
+   on its endpoint go on: rumpusb's RPUSB_CANCEL_ONE) */
 static long do_discard(struct usb_client *c, unsigned long arg)
 {
     for (struct kurb *k = c->d->h->inflight; k; k = k->next)
         if (k->c == c && k->uurb == arg) {
-            hsend(c->d, RPUSB_CANCEL, k->ltype == 2 ? 0 : k->ep);
+            struct usbdev *d = c->d;
+            struct hmsg *m;
+            if (d->gone || d->h->dead || !(m = msg_new(d, RPUSB_CANCEL, 0)))
+                return 0;               /* (gone: it ends anyway) */
+            m->h.tag = k->tag;
+            m->h.arg[0] = RPUSB_CANCEL_ONE;
+            m->h.arg[1] = k->ltype == 2 ? 0 : k->ep;
+            enqueue(d->h, m);
             return 0;
         }
     return -EINVAL;

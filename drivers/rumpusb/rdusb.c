@@ -58,6 +58,11 @@ struct rdx {
 	int type, in;
 	uint32_t len;
 	uint16_t *frlen;                    /* (isochronous: asked, then moved) */
+	uint16_t *asked;                    /* (isochronous: asked, kept for a resubmission) */
+	uint16_t uflags;
+	int requeue;                        /* rdx_abort: not the one cancelled: to be sent again */
+	int aborting;                       /* rdx_abort: its callback not yet run */
+	int again;                          /* rdx_abort: its callback said cancelled; it goes again */
 	uint32_t *iso;                      /* (isochronous: the completion's pairs) */
 	usb_device_request_t req;
 };
@@ -113,6 +118,7 @@ int rdusb_reset(uint32_t);
 int rdusb_submit(uint32_t, uint64_t, int, int, uint32_t, uint32_t, const uint32_t *,
     const void *, const void *, uint32_t);
 int rdusb_cancel(uint32_t, int);
+int rdusb_cancel_one(uint32_t, uint64_t, int);
 
 /* rumpusb.c: a transfer done (tag, status, bytes; isochronous: n pairs of
    (bytes, status); the IN data) */
@@ -513,20 +519,25 @@ rdusb_free_kept(struct rdusb_softc *sc, struct usbd_pipe *pipe)
 		usbd_destroy_xfer(x->xfer);
 		if (x->frlen)
 			kmem_free(x->frlen, x->nframes * sizeof(uint16_t));
+		if (x->asked)
+			kmem_free(x->asked, x->nframes * sizeof(uint16_t));
 		if (x->iso)
 			kmem_free(x->iso, x->nframes * 2 * sizeof(uint32_t));
 		kmem_free(x, sizeof *x);
 	}
 }
 
-/* one endpoint's pipe (index i) aborted, its transfers ended, closed */
+static void rdx_abort(struct rdusb_softc *, struct usbd_pipe *, int, uint64_t);
+
+/* one endpoint's pipe (index i) aborted, its transfers ended (each one's
+   end said, and back on sc_free: rdx_abort), closed */
 static void
 rdusb_close_pipe(struct rdusb_softc *sc, int i)
 {
 	struct usbd_pipe *p = sc->sc_pipe_ep[i];
 	if (!p)
 		return;
-	usbd_abort_pipe(p);
+	rdx_abort(sc, p, 0, 0);
 	rdusb_free_kept(sc, p);
 	usbd_close_pipe(p);
 	sc->sc_pipe_ep[i] = NULL;
@@ -560,7 +571,7 @@ rdusb_close(uint32_t id)
 	if (!sc)
 		return;
 	rdusb_close_pipes(sc, NULL);
-	usbd_abort_default_pipe(sc->sc_udev);
+	rdx_abort(sc, usbd_get_pipe0(sc->sc_udev), 0, 0);
 	rdusb_free_kept(sc, NULL);
 	sc->sc_open = 0;
 }
@@ -698,6 +709,13 @@ rdusb_xfer_done(struct usbd_xfer *xfer, void *priv, usbd_status status)
 {
 	struct rdx *x = priv;
 	struct rdusb_softc *sc = x->sc;
+	if (x->aborting) {
+		x->aborting = 0;
+		if (x->requeue && status == USBD_CANCELLED) {
+			x->again = 1;               /* (rdx_abort sends it again, in its turn) */
+			return;
+		}
+	}
 	uint32_t actual = 0;
 	void *buf = NULL;
 	usbd_get_xfer_status(xfer, NULL, &buf, &actual, NULL);
@@ -759,9 +777,27 @@ rdusb_rdx(struct rdusb_softc *sc, struct usbd_pipe *pipe, uint32_t len, uint32_t
 	}
 	if (nframes) {
 		x->frlen = kmem_zalloc(nframes * sizeof(uint16_t), KM_SLEEP);
+		x->asked = kmem_zalloc(nframes * sizeof(uint16_t), KM_SLEEP);
 		x->iso = kmem_zalloc(nframes * 2 * sizeof(uint32_t), KM_SLEEP);
 	}
 	return x;
+}
+
+/* x set up to go (again: its OUT data and setup packet are still in place) */
+static void
+rdx_setup(struct rdx *x)
+{
+	struct rdusb_softc *sc = x->sc;
+	uint8_t *buf = usbd_get_buffer(x->xfer);
+	if (x->type == RPUSB_T_CONTROL) {
+		usbd_setup_default_xfer(x->xfer, sc->sc_udev, x, USBD_DEFAULT_TIMEOUT, &x->req,
+		    x->len ? buf : NULL, x->len, x->uflags, rdusb_xfer_done);
+	} else if (x->type == RPUSB_T_ISOC) {
+		for (uint32_t j = 0; j < x->nframes; j++)
+			x->frlen[j] = x->asked[j];
+		usbd_setup_isoc_xfer(x->xfer, x, x->frlen, x->nframes, x->uflags | USBD_SHORT_XFER_OK, rdusb_xfer_done);
+	} else
+		usbd_setup_xfer(x->xfer, x, buf, x->len, x->uflags, USBD_NO_TIMEOUT, rdusb_xfer_done);
 }
 
 /* a transfer: type, endpoint, length; isochronous: niso packets of the
@@ -795,8 +831,7 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 		x->in = (x->req.bmRequestType & UT_READ) != 0;
 		if (!x->in && len)
 			memcpy(buf, out, len);
-		usbd_setup_default_xfer(x->xfer, sc->sc_udev, x, USBD_DEFAULT_TIMEOUT, &x->req,
-		    len ? buf : NULL, len, x->in ? USBD_SHORT_XFER_OK : 0, rdusb_xfer_done);
+		x->uflags = x->in ? USBD_SHORT_XFER_OK : 0;
 	} else {
 		x->in = UE_GET_DIR(ep) == UE_DIR_IN;
 		if (!x->in && len)
@@ -805,13 +840,12 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 			uflags |= USBD_SHORT_XFER_OK;
 		if (!x->in && (flags & 2))      /* (flag 2: end with a zero-length packet) */
 			uflags |= USBD_FORCE_SHORT_XFER;
-		if (type == RPUSB_T_ISOC) {
+		if (type == RPUSB_T_ISOC)
 			for (uint32_t j = 0; j < niso; j++)
-				x->frlen[j] = isolens[j];
-			usbd_setup_isoc_xfer(x->xfer, x, x->frlen, niso, uflags | USBD_SHORT_XFER_OK, rdusb_xfer_done);
-		} else
-			usbd_setup_xfer(x->xfer, x, buf, len, uflags, USBD_NO_TIMEOUT, rdusb_xfer_done);
+				x->asked[j] = isolens[j];
+		x->uflags = uflags;
 	}
+	rdx_setup(x);
 	usbd_status st = usbd_transfer(x->xfer);
 	if (st != USBD_IN_PROGRESS && st != USBD_NORMAL_COMPLETION) {
 		/* refused at once (an aborting pipe, the controller's no): no
@@ -825,6 +859,92 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 	return 0;
 }
 
+/* x ended here, with status (it never reached its callback) */
+static void
+rdx_end(struct rdx *x, int status)
+{
+	struct rdusb_softc *sc = x->sc;
+	rumpcomp_rdusb_complete(x->tag, status, 0, NULL, 0, NULL, 0);
+	mutex_enter(&sc->sc_lock);
+	x->next = sc->sc_free;
+	sc->sc_free = x;
+	mutex_exit(&sc->sc_lock);
+}
+
+/* The pipe aborted: what of ours is on it ends cancelled, except, with
+   one (keep_all_but), the others, which are sent again in their order,
+   unseen by their clients.
+   NetBSD's abort (usbd_ar_pipe) calls back only for transfers the
+   controller had begun; one still queued behind them (NOT_STARTED: a
+   serialised pipe, as xHCI's interrupt pipes, starts one at a time) is
+   taken off the queue without a word, so its client would wait for it
+   forever. So ours are listed first, and those the abort passed over in
+   silence are ended (or sent again) here.
+   NetBSD cannot abort one transfer alone either (xhci_abortx empties the
+   endpoint's whole ring; usbd_xfer_abort is the pipe methods' own), hence
+   the resending. What a resent IN transfer had received before the abort
+   is lost, as in any abort: only the oldest can have begun. A pipe with a
+   transfer not ours on it (NetBSD's own control requests) is aborted
+   whole, the one asked for included. */
+static void
+rdx_abort(struct rdusb_softc *sc, struct usbd_pipe *pipe, int one, uint64_t tag)
+{
+	kmutex_t *bl = pipe->up_dev->ud_bus->ub_lock;
+	struct usbd_xfer *xfer;
+	int n = 0, foreign = 0, found = 0;
+	mutex_enter(bl);
+	SIMPLEQ_FOREACH(xfer, &pipe->up_queue, ux_next) {
+		struct rdx *x = xfer->ux_priv;
+		if (xfer->ux_callback != rdusb_xfer_done || !x || x->sc != sc)
+			foreign = 1;
+		else {
+			n++;
+			found |= x->tag == tag;
+		}
+	}
+	mutex_exit(bl);
+	if (one && !found)
+		return;                         /* (ended already: its completion is on its way) */
+	struct rdx **list = n ? kmem_alloc(n * sizeof *list, KM_SLEEP) : NULL;
+	int k = 0;
+	mutex_enter(bl);
+	SIMPLEQ_FOREACH(xfer, &pipe->up_queue, ux_next) {
+		struct rdx *x = xfer->ux_priv;
+		if (xfer->ux_callback != rdusb_xfer_done || !x || x->sc != sc || k == n)
+			continue;
+		x->aborting = 1;
+		x->again = 0;
+		x->requeue = one && !foreign && x->tag != tag;
+		list[k++] = x;
+	}
+	mutex_exit(bl);
+	if (pipe == usbd_get_pipe0(sc->sc_udev))
+		usbd_abort_default_pipe(sc->sc_udev);
+	else
+		usbd_abort_pipe(pipe);
+	for (int i = 0; i < k; i++) {
+		struct rdx *x = list[i];
+		if (x->again || (x->aborting && x->requeue)) {
+			x->aborting = x->again = x->requeue = 0;
+			rdx_setup(x);
+			usbd_status st = usbd_transfer(x->xfer);
+			if (st != USBD_IN_PROGRESS && st != USBD_NORMAL_COMPLETION)
+				rdx_end(x, rdusb_errno(st));
+		} else if (x->aborting) {       /* (passed over in silence) */
+			x->aborting = x->requeue = 0;
+			rdx_end(x, RPUSB_E_CANCELLED);
+		}
+	}
+	if (list)
+		kmem_free(list, n * sizeof *list);
+}
+
+static struct usbd_pipe *
+rdusb_ep_pipe(struct rdusb_softc *sc, int ep)
+{
+	return (ep & 15) == 0 ? usbd_get_pipe0(sc->sc_udev) : sc->sc_pipe_ep[ep_index(ep)];
+}
+
 /* what is queued on an endpoint ends (its completions: cancelled) */
 int
 rdusb_cancel(uint32_t id, int ep)
@@ -832,10 +952,23 @@ rdusb_cancel(uint32_t id, int ep)
 	struct rdusb_softc *sc = rdusb_get(id);
 	if (!sc)
 		return RPUSB_E_NODEV;
-	if ((ep & 15) == 0)
-		usbd_abort_default_pipe(sc->sc_udev);
-	else if (sc->sc_pipe_ep[ep_index(ep)])
-		usbd_abort_pipe(sc->sc_pipe_ep[ep_index(ep)]);
+	struct usbd_pipe *pipe = rdusb_ep_pipe(sc, ep);
+	if (pipe)
+		rdx_abort(sc, pipe, 0, 0);
+	return 0;
+}
+
+/* one transfer cancelled (the client's tag), the rest on its endpoint
+   going on, as Linux's usbfs and libusb cancel one (rdx_abort) */
+int
+rdusb_cancel_one(uint32_t id, uint64_t tag, int ep)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	struct usbd_pipe *pipe = rdusb_ep_pipe(sc, ep);
+	if (pipe)
+		rdx_abort(sc, pipe, 1, tag);
 	return 0;
 }
 
