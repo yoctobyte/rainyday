@@ -1037,6 +1037,23 @@ int usbhost_poll(struct file *f)
     return (h->queue ? POLLIN : 0) | POLLOUT;
 }
 
+/* the size of the message a read would take now, waited for as usbhost_read
+   waits: what rw_user's buffer needs, where the most a message may be is a
+   megabyte and most are a header and a few bytes (ticket 0082: a megabyte
+   allocated, mapped and unmapped for each read was most of rumpusb's
+   kernel time) */
+long usbhost_next_len(struct file *f)
+{
+    struct usb_host *h = f->priv;
+    while (!h->queue) {
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (sleep_on(h) < 0)
+            return -EINTR;
+    }
+    return (long)(sizeof h->queue->h + h->queue->h.len);
+}
+
 long usbhost_read(struct file *f, void *buf, uint64_t n)
 {
     struct usb_host *h = f->priv;

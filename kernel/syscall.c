@@ -713,6 +713,25 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
     uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX
                   : f->kind == FILE_BLOCK ? BLK_RAW_MAX : RW_BOUNCE;     /* (a disk: its large requests) */
     uint64_t room = total < most ? total : most;
+    if (!write && f->kind == FILE_USBHOST) {
+        /* its next message's size, not the most one may be (a megabyte) */
+        for (int tries = 0;; tries++) {
+            long need = usbhost_next_len(f);
+            if (need < 0)
+                return need;
+            if ((uint64_t)need > total)
+                break;                  /* (too small a buffer: usbhost_read says EINVAL) */
+            char *k = kmalloc((uint64_t)need);
+            if (!k)
+                return -ENOMEM;
+            long r = usbhost_read(f, k, (uint64_t)need);
+            if (r > 0 && seg_copy(v, cnt, 0, k, (uint64_t)r, 1))
+                r = -EFAULT;
+            kfree(k);
+            if (r != -EINVAL || tries >= 8)
+                return r;               /* (EINVAL: another reader took it, and the next is bigger) */
+        }
+    }
     char *k = kmalloc(room ? room : 1);
     if (!k)
         return -ENOMEM;

@@ -19,6 +19,7 @@ int usbfs_poll(struct file *f);
 int usbhost_open(struct file **out, int flags);
 void usbhost_close(struct file *f);
 long usbhost_read(struct file *f, void *buf, uint64_t n);
+long usbhost_next_len(struct file *f);  /* the next message's size, waited for (as a read) */
 long usbhost_write(struct file *f, const void *buf, uint64_t n);
 int usbhost_poll(struct file *f);
 void usbfs_make_nodes(void);
@@ -33,6 +34,7 @@ static inline int usbfs_poll(struct file *f) { (void)f; return 0; }
 static inline int usbhost_open(struct file **out, int flags) { (void)out; (void)flags; return -6; }
 static inline void usbhost_close(struct file *f) { (void)f; }
 static inline long usbhost_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
+static inline long usbhost_next_len(struct file *f) { (void)f; return -19; }
 static inline long usbhost_write(struct file *f, const void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
 static inline int usbhost_poll(struct file *f) { (void)f; return 0; }
 static inline void usbfs_make_nodes(void) {}
