@@ -5374,7 +5374,10 @@ static long syscall_dispatch1(struct trapframe *tf)
 {
     struct proc *me = current;
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
+    uint64_t lock0 = kprof_on ? clock_ns() : 0;
     bkl_lock();                         /* released on the way out, in user_return */
+    if (lock0)
+        kprof_add(me, 300000 + (int)tf_nr(tf), clock_ns() - lock0);
     ticks_catch_up();
     me->orig_nr = tf_nr(tf);
     long r;

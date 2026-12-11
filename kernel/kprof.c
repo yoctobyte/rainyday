@@ -5,8 +5,9 @@
    sleeping not) is added up by process and syscall number, and each
    trap's and device interrupt's handling time by vector. /proc/kprof (root, 0600):
    write 1 to clear and start, 0 to stop; read: one line each,
-   "name tgid what count ns", what a syscall number or vecN (a trap or
-   interrupt from that process's user mode, or from idle: "-").
+   "name tgid what count ns", what a syscall number, vecN (a trap or
+   interrupt from that process's user mode, or from idle: "-"), or lockN
+   (syscall N's wait for the big lock at entry: within N's own time).
    tools/kprof.sh sorts and names them. Off: one test per call.
    Called with the big lock held (both ends of a syscall, the interrupt
    path), so the table needs no lock of its own. */
@@ -18,7 +19,7 @@
 #define KPROF_SLOTS 1024
 
 struct slot {
-    int tgid, what;                     /* what: a syscall number; 100000 + a trap's vector */
+    int tgid, what;                     /* a syscall number; 100000 + a trap's vector; 300000 + a syscall's lock wait */
     char name[16];
     uint64_t n, ns;
 };
@@ -64,7 +65,9 @@ int kprof_line(int k, char *b, int n)
         if (!s->n || k--)
             continue;
         char what[16];
-        if (s->what >= 100000)
+        if (s->what >= 300000)
+            ksnprintf(what, sizeof what, "lock%d", s->what - 300000);
+        else if (s->what >= 100000)
             ksnprintf(what, sizeof what, "vec%d", s->what - 100000);
         else
             ksnprintf(what, sizeof what, "%d", s->what);

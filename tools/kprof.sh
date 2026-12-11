@@ -17,13 +17,15 @@ for l in open(rep):
     f = l.split()
     if len(f) != 5: continue
     name, tgid, what, cnt, ns = f[0], f[1], f[2], int(f[3]), int(f[4])
-    if what.startswith('vec'):
+    if what.startswith('lock'):
+        w = 'lock wait: ' + names.get(what[4:], what[4:])
+    elif what.startswith('vec'):
         v = what[3:]; w = vec.get(v, 'irq %d' % (int(v) - 32) if 32 <= int(v) < 48 else 'vector ' + v)
     else:
         w = names.get(what, 'syscall ' + what)
     rows.append((ns, name, tgid, w, cnt))
 rows.sort(reverse=True)
-tot = sum(r[0] for r in rows)
+tot = sum(r[0] for r in rows if not r[3].startswith('lock wait'))   # (a lock wait is in its syscall's time)
 print('kprof: %.3f s of kernel time in all%s' % (tot / 1e9, ' (%.1f%% of one CPU)' % (100 * tot / 1e9 / secs) if secs else ''))
 for ns, name, tgid, w, cnt in rows[:n]:
     print('%9.1f ms %5.1f%%  %-16s %6s  %-20s %9d calls %8.2f us' % (ns / 1e6, 100 * ns / max(tot, 1), name, tgid, w, cnt, ns / 1e3 / cnt))
