@@ -37,8 +37,8 @@
 #define MAX_BUF 8
 #define MAX_CLIENT 8
 #define MAX_WAIT 8
-#define ISO_PK 32                       /* packets a transfer */
-#define ISO_URBS 5
+#define ISO_PK 64                       /* packets a transfer (8 ms at high speed) */
+#define ISO_URBS 8                      /* (64 ms queued: rumpusb's round trip is longer than a kernel driver's) */
 
 struct frame {
     int index, w, h;
@@ -99,6 +99,7 @@ struct cam {
     int cur_alt;                        /* the streaming setting chosen (0: bulk) */
     long iso_err0;                      /* usbdev_iso_errors at STREAMON */
     uint32_t bad;                       /* frames in error this stream */
+    uint32_t torn;                      /* MJPEG frames without their start or end marker */
     int dropping;                       /* a frame lost its start: skip to the next */
     struct waiter wait[MAX_WAIT];
     int nwait;
@@ -372,8 +373,8 @@ static void stream_off(struct cam *c)
     usbdev_stream_stop(c->u, c->ep);
     if (!c->bulk)
         usbdev_set_interface(c->u, c->vs_if, 0);
-    printf("usbhid: video%d: stream off: %u frames, %u in error, %ld iso packets in error\n", c->num, c->seq, c->bad,
-           usbdev_iso_errors(c->u) - c->iso_err0);
+    printf("usbhid: video%d: stream off: %u frames, %u in error, %u torn, %ld iso packets in error\n", c->num, c->seq,
+           c->bad, c->torn, usbdev_iso_errors(c->u) - c->iso_err0);
     c->streaming = 0;
     c->active = -1;
     for (int i = 0; i < c->nbuf; i++)
@@ -393,6 +394,7 @@ static int stream_on(struct cam *c)
     c->dropping = 0;
     c->seq = 0;                         /* (as Linux: each stream counts from 0) */
     c->bad = 0;
+    c->torn = 0;
     c->iso_err0 = usbdev_iso_errors(c->u);
     if (c->bulk) {
         if (!payload || payload > 65536)
@@ -749,6 +751,18 @@ static void frame_done(struct cam *c)
     uint32_t want = sizeimage(c, c->cf, c->cfr);
     if (c->fmt[c->cf].bpp && b->used != want)
         b->flags |= V4L2_BUF_FLAG_ERROR;        /* (an uncompressed frame short or long) */
+    if (c->fmt[c->cf].fourcc == V4L2_PIX_FMT_MJPEG) {
+        const uint8_t *m = c->mem + b->off;
+        uint32_t e = b->used;
+        while (e > 2 && m[e - 1] == 0)
+            e--;
+        if (e < 4 || m[0] != 0xFF || m[1] != 0xD8 || m[e - 2] != 0xFF || m[e - 1] != 0xD9) {
+            c->torn++;
+            if (c->torn <= 3)
+                printf("usbhid: video%d: frame %u torn: %u bytes, starts %02x%02x, ends %02x%02x\n", c->num, c->seq,
+                       b->used, m[0], m[1], m[e - 2], m[e - 1]);
+        }
+    }
     if (b->flags & V4L2_BUF_FLAG_ERROR)
         c->bad++;
     clock_gettime(CLOCK_MONOTONIC, &b->ts);
