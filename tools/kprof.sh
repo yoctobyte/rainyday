@@ -1,13 +1,30 @@
 #!/usr/bin/env bash
-# tools/kprof.sh KERNEL.elf SAMPLES [N]: /proc/kprof's samples (kernel/kprof.c)
-# as the N (default 30) functions with the most, with their share.
-#   on the box: echo 1 > /proc/kprof; ...load...; echo 0 > /proc/kprof; cat /proc/kprof > s
+# tools/kprof.sh REPORT [SECONDS [N]]: /proc/kprof's report (kernel/kprof.c)
+# as its N (default 30) costliest lines: process, syscall (named) or trap
+# vector, calls, total and per call; with SECONDS, a share of one CPU.
+#   on the box: echo 1 > /proc/kprof; ...load...; echo 0 > /proc/kprof; cat /proc/kprof > r
 set -euo pipefail
-elf=$1 samples=$2 n=${3:-30}
-total=$(wc -l < "$samples")
-echo "kprof: $total samples"
-sort "$samples" | uniq -c | awk '{ print $2, $1 }' > "${samples}.u"
-cut -d' ' -f1 "${samples}.u" | sed 's/^/0x/' | addr2line -f -e "$elf" | paste - - | cut -f1 |
-  paste -d' ' - "${samples}.u" | awk '{ c[$1] += $3 } END { for (f in c) print c[f], f }' | sort -rn | head -"$n" |
-  awk -v t="$total" '{ printf "%6d %5.1f%%  %s\n", $1, 100 * $1 / t, $2 }'
-rm -f "${samples}.u"
+exec python3 - "$@" <<'PY'
+import re, sys
+rep, secs, n = sys.argv[1], float(sys.argv[2]) if len(sys.argv) > 2 else 0, int(sys.argv[3]) if len(sys.argv) > 3 else 30
+names = {}
+for l in open('/usr/include/x86_64-linux-gnu/asm/unistd_64.h'):
+    m = re.match(r'#define __NR_(\w+) (\d+)', l)
+    if m: names[m.group(2)] = m.group(1)
+vec = {'14': 'page fault', '6': '#UD', '13': '#GP', '7': '#NM'}
+rows = []
+for l in open(rep):
+    f = l.split()
+    if len(f) != 5: continue
+    name, tgid, what, cnt, ns = f[0], f[1], f[2], int(f[3]), int(f[4])
+    if what.startswith('vec'):
+        v = what[3:]; w = vec.get(v, 'irq %d' % (int(v) - 32) if 32 <= int(v) < 48 else 'vector ' + v)
+    else:
+        w = names.get(what, 'syscall ' + what)
+    rows.append((ns, name, tgid, w, cnt))
+rows.sort(reverse=True)
+tot = sum(r[0] for r in rows)
+print('kprof: %.3f s of kernel time in all%s' % (tot / 1e9, ' (%.1f%% of one CPU)' % (100 * tot / 1e9 / secs) if secs else ''))
+for ns, name, tgid, w, cnt in rows[:n]:
+    print('%9.1f ms %5.1f%%  %-16s %6s  %-20s %9d calls %8.2f us' % (ns / 1e6, 100 * ns / max(tot, 1), name, tgid, w, cnt, ns / 1e3 / cnt))
+PY

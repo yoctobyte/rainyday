@@ -47,6 +47,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "asm/clock.h"
 #include "ns.h"
 #include "uabi.h"
+#include "kprof.h"
 
 
 #define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
@@ -5349,7 +5350,23 @@ static void trace_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint6
     }
 }
 
+static long syscall_dispatch1(struct trapframe *tf);
+
 long syscall_dispatch(struct trapframe *tf)
+{
+    if (!kprof_on)
+        return syscall_dispatch1(tf);
+    /* its CPU time: all of it from here to the return is the kernel's */
+    struct proc *me = current;
+    uint64_t nr = tf_nr(tf), u0, s0, u1, s1;
+    thread_times(me, &u0, &s0);
+    long r = syscall_dispatch1(tf);
+    thread_times(me, &u1, &s1);
+    kprof_add(me, (int)nr, u1 + s1 - u0 - s0);
+    return r;
+}
+
+static long syscall_dispatch1(struct trapframe *tf)
 {
     struct proc *me = current;
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */

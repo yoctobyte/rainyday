@@ -524,10 +524,9 @@ void trap(struct trapframe *tf)
         return;
     }
     int user = (tf->cs & 3) != 0;
-    if (tf->vector == 32 && !user)
-        kprof_sample(tf->rip);          /* (before the lock: waiting for it shows) */
     if (user && current)
         acct_enter(current);            /* (waiting for the lock is the kernel's time) */
+    uint64_t prof0 = kprof_on && tf->vector != 32 ? clock_ns() : 0;    /* (not the timer's) */
     int took = !bkl_mine();             /* from user mode, or an idle CPU woken */
     if (took) {
         bkl_lock();
@@ -589,6 +588,8 @@ void trap(struct trapframe *tf)
         dump(tf);
         panic("unhandled trap");
     }
+    if (prof0)
+        kprof_add(user ? current : 0, 100000 + (int)tf->vector, clock_ns() - prof0);
     if (user) {
         user_return(tf);                /* (it lets the lock go) */
     } else if (took) {

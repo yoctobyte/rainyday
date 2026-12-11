@@ -1,5 +1,5 @@
-/* kproftest: /proc/kprof (ticket 0082) samples the kernel while it works,
-   gives addresses in the kernel's text, stops when told, and is root's only */
+/* kproftest: /proc/kprof (ticket 0082) counts a process's syscalls and
+   their kernel time while on, stops when told, and is root's only */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
@@ -25,24 +25,29 @@ int main(void)
         clock_gettime(CLOCK_MONOTONIC, &t);
     } while ((t.tv_sec - t0.tv_sec) * 1000000000L + t.tv_nsec - t0.tv_nsec < 1000000000L);
     (void)!write(fd, "0", 1);
-    char buf[17 * 64];
+    /* the report: this process's read(2)s, counted, their time taken */
+    static char rep[65536];
     lseek(fd, 0, SEEK_SET);
-    long n = read(fd, buf, sizeof buf), kern = 0, lines = n / 17;
-    for (long i = 0; i < lines; i++)
-        if (buf[i * 17] == 'f' && buf[i * 17 + 16] == '\n')
-            kern++;
-    /* stopped: nothing more */
-    long total = 0, r;
-    lseek(fd, 0, SEEK_SET);
-    char big[4096];
-    while ((r = read(fd, big, sizeof big)) > 0) total += r;
-    usleep(100000);
-    long total2 = 0;
-    lseek(fd, 0, SEEK_SET);
-    while ((r = read(fd, big, sizeof big)) > 0) total2 += r;
+    long n = 0, r;
+    while ((r = read(fd, rep + n, sizeof rep - 1 - n)) > 0) n += r;
+    rep[n] = 0;
+    char key[64];
+    snprintf(key, sizeof key, "kproftest %d 0 ", getpid());
+    char *l = strstr(rep, key);
+    unsigned long long cnt = 0, ns = 0;
     int fails = 0;
-    if (lines < 5 || kern != lines) { printf("kproftest: FAIL %ld samples, %ld in kernel text\n", lines, kern); fails++; }
-    if (total != total2 || total % 17) { printf("kproftest: FAIL not stopped (%ld, %ld)\n", total, total2); fails++; }
+    if (!l || sscanf(l + strlen(key), "%llu %llu", &cnt, &ns) != 2 || cnt < 1000 || ns == 0 || ns / cnt > 1000000) {
+        printf("kproftest: FAIL no line for our reads (%llu calls, %llu ns)\n%.400s\n", cnt, ns, rep);
+        fails++;
+    }
+    /* stopped: the report stays as it was */
+    for (int i = 0; i < 100; i++) (void)!read(z, b, sizeof b);
+    static char rep2[65536];
+    lseek(fd, 0, SEEK_SET);
+    long n2 = 0;
+    while ((r = read(fd, rep2 + n2, sizeof rep2 - 1 - n2)) > 0) n2 += r;
+    rep2[n2] = 0;
+    if (n2 != n || strcmp(rep, rep2)) { printf("kproftest: FAIL not stopped\n"); fails++; }
     if (fork() == 0) {
         (void)!setuid(65534);
         int f = open("/proc/kprof", O_RDONLY);
@@ -52,6 +57,6 @@ int main(void)
     wait(&st);
     if (WEXITSTATUS(st)) { printf("kproftest: FAIL a non-root user opened it\n"); fails++; }
     if (fails) return 1;
-    printf("kproftest: ok (%ld samples)\n", total / 17);
+    printf("kproftest: ok (%llu reads, %llu ns each)\n", cnt, ns / cnt);
     return 0;
 }

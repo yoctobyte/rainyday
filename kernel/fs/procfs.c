@@ -1217,29 +1217,33 @@ static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n,
 }
 
 /* /proc/kprof (root: 0600): the kernel's sampling profiler (kprof.c):
-   write '1' to clear and start, '0' to stop; read: a sample a line */
+   write '1' to clear and start, '0' to stop; read: the report (made at
+   offset 0, read on from there) */
 static long kprof_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
+    static char rep[64 * 1024];
+    static uint64_t replen;
     if (write) {
         if (n)
             kprof_set(((const char *)buf)[0] == '1');
         return (long)n;
     }
-    char *b = buf;
-    uint64_t done = 0;
-    while (done < n) {
-        uint64_t k = (off + done) / 17, at = (off + done) % 17, pc = kprof_get(k);
-        if (!pc)
-            break;
-        char line[18];
-        ksnprintf(line, sizeof line, "%016llx\n", (unsigned long long)pc);
-        uint64_t m = 17 - at < n - done ? 17 - at : n - done;
-        for (uint64_t i = 0; i < m; i++)
-            b[done + i] = line[at + i];
-        done += m;
+    if (off == 0) {
+        replen = 0;
+        for (int k = 0;; k++) {
+            int m = kprof_line(k, rep + replen, (int)(sizeof rep - replen));
+            if (m <= 0 || replen + (uint64_t)m >= sizeof rep)
+                break;
+            replen += (uint64_t)m;
+        }
     }
-    return (long)done;
+    if (off >= replen)
+        return 0;
+    uint64_t m = replen - off < n ? replen - off : n;
+    for (uint64_t i = 0; i < m; i++)
+        ((char *)buf)[i] = rep[off + i];
+    return (long)m;
 }
 
 /* /proc/kmsg (root: 0400): the log as syslog 2 reads it, consumed,
