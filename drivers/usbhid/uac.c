@@ -69,6 +69,8 @@ struct card {
     unsigned rate[2];
     unsigned fbytes[2];
     unsigned acc;                       /* playback: the rate's remainder over the packets */
+    unsigned long pk[2], bytes[2];      /* this stream's packets and bytes */
+    long err0[2];                       /* usbdev_iso_errors at its start */
 };
 
 static struct card *cards[UAC_MAX];
@@ -357,6 +359,8 @@ static void fill(void *arg, uint8_t *buf, int *lens, int npk, int pkmax)
             n = (unsigned)pkmax / fb;
         alsa_pull(c->ac, buf, n);
         lens[i] = (int)(n * fb);
+        c->pk[ALSA_PLAY]++;
+        c->bytes[ALSA_PLAY] += n * fb;
         buf += n * fb;
     }
 }
@@ -382,6 +386,11 @@ static int start(void *drv, int st, unsigned rate, unsigned ch, int format)
     int ival = a->ep[6] ? a->ep[6] : 1;
     c->pps = usbdev_speed(c->u) >= 3 ? 8000 >> (ival - 1 < 3 ? ival - 1 : 3) : 1000;
     c->on[st] = a;
+    c->pk[st] = c->bytes[st] = 0;
+    c->err0[st] = usbdev_iso_errors(c->u);
+    printf("usbhid: card %d: %s %u Hz, %u ch, %d-byte samples: interface %d setting %d, endpoint %02x (%d bytes)%s\n",
+           alsa_card_num(c->ac), st ? "capture" : "playback", rate, ch, a->bytes, a->ifno, a->alt, a->ep[2],
+           le16(a->ep + 4) & 0x7FF, a->freq_ctl ? ", rate set" : "");
     c->rate[st] = rate;
     c->fbytes[st] = ch * (unsigned)a->bytes;
     int r;
@@ -406,6 +415,8 @@ static void stop(void *drv, int st)
     if (!a)
         return;
     c->on[st] = 0;
+    printf("usbhid: card %d: %s stopped: %lu packets, %lu bytes, %ld iso packets in error\n", alsa_card_num(c->ac),
+           st ? "capture" : "playback", c->pk[st], c->bytes[st], usbdev_iso_errors(c->u) - c->err0[st]);
     usbdev_stream_stop(c->u, a->ep[2]);
     usbdev_set_interface(c->u, a->ifno, 0);
 }
@@ -418,6 +429,8 @@ int uac_report(struct usbdev *u, int ep, const uint8_t *buf, int len)
         struct card *c = cards[i];
         if (!c || c->u != u || !c->on[ALSA_CAPT] || c->on[ALSA_CAPT]->ep[2] != ep)
             continue;
+        c->pk[ALSA_CAPT]++;
+        c->bytes[ALSA_CAPT] += (unsigned long)len;
         if (len > 0 && c->fbytes[ALSA_CAPT])
             alsa_push(c->ac, buf, (unsigned)len / c->fbytes[ALSA_CAPT]);
         return 1;

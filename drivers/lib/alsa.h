@@ -31,6 +31,7 @@ struct alsa_caps {                      /* a stream's (none: formats 0) */
 
 struct alsa_ctl {
     char name[44];                      /* "PCM Playback Volume" */
+    int index;                          /* the same name's 0, 1, ... (alsa_card_new numbers them) */
     int type;                           /* SNDRV_CTL_ELEM_TYPE_BOOLEAN or _INTEGER */
     int count;                          /* values: 1, or one a channel */
     long min, max, step;

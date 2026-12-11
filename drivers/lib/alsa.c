@@ -962,9 +962,6 @@ static long pcm_ioctl(struct alsa_card *c, int st, const struct drihost_req *q, 
         struct snd_pcm_channel_info *i = a;
         if (s->state == SNDRV_PCM_STATE_OPEN)
             return -EBADFD;
-        /* (_IOR, yet Linux reads the channel asked for from it: so must we) */
-        if (access_client(c, q->id, q->arg, i, sizeof *i, 0) < 0)
-            return -EFAULT;
         if (i->channel >= (unsigned)s->ch)
             return -EINVAL;
         i->offset = 0;
@@ -1109,7 +1106,7 @@ static int ctl_find(struct alsa_card *c, const struct snd_ctl_elem_id *id)
     if (id->numid)
         return id->numid <= (unsigned)c->nctl ? (int)id->numid - 1 : -1;
     for (int i = 0; i < c->nctl; i++)
-        if (id->iface == SNDRV_CTL_ELEM_IFACE_MIXER && id->index == 0 &&
+        if (id->iface == SNDRV_CTL_ELEM_IFACE_MIXER && id->index == (unsigned)c->ctl[i].index &&
             !strncmp((const char *)id->name, c->ctl[i].name, sizeof id->name))
             return i;
     return -1;
@@ -1120,6 +1117,7 @@ static void ctl_id(struct alsa_card *c, int i, struct snd_ctl_elem_id *id)
     id->numid = (unsigned)i + 1;
     id->iface = SNDRV_CTL_ELEM_IFACE_MIXER;
     snprintf((char *)id->name, sizeof id->name, "%s", c->ctl[i].name);
+    id->index = (unsigned)c->ctl[i].index;
 }
 
 static long ctl_ioctl(struct alsa_card *c, const struct drihost_req *q, void *a)
@@ -1220,9 +1218,7 @@ static long ctl_ioctl(struct alsa_card *c, const struct drihost_req *q, void *a)
         *(int *)a = SNDRV_CTL_POWER_D0;
         return 0;
     case SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE: {
-        int *d = a;                     /* (_IOR, yet it says where to start: read as Linux does) */
-        if (access_client(c, q->id, q->arg, d, sizeof *d, 0) < 0)
-            return -EFAULT;
+        int *d = a;
         *d = *d < 0 && (c->s[0].present || c->s[1].present) ? 0 : -1;
         return 0;
     }
@@ -1250,6 +1246,16 @@ void alsa_ctl_changed(struct alsa_card *c, int i, const long *v)
 }
 
 /* ---- serving ---- */
+
+/* declared _IOR, yet Linux reads them from the program too (READI's buffer
+   and count, the channel asked about, where to start the next device):
+   the kernel copies an _IOR's argument out only, so it is fetched here */
+static int reads_ior(uint32_t cmd)
+{
+    return cmd == SNDRV_PCM_IOCTL_READI_FRAMES || cmd == SNDRV_PCM_IOCTL_READN_FRAMES ||
+           cmd == SNDRV_PCM_IOCTL_CHANNEL_INFO || cmd == SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE ||
+           cmd == SNDRV_CTL_IOCTL_HWDEP_NEXT_DEVICE || cmd == SNDRV_CTL_IOCTL_RAWMIDI_NEXT_DEVICE;
+}
 
 static int node_stream(uint32_t minor)   /* -1: the control node */
 {
@@ -1319,6 +1325,10 @@ void alsa_serve(int fd)
             }
             memset(arg, 0, size);
             memcpy(arg, buf + sizeof q, q.size < size ? q.size : size);
+            if (reads_ior(q.cmd) && access_client(c, q.id, q.arg, arg, size, 0) < 0) {
+                reply(c, q.id, -EFAULT, 0, 0);
+                break;
+            }
             int deferred = 0;
             long r;
             if (st < 0)
@@ -1408,6 +1418,10 @@ struct alsa_card *alsa_card_new(const struct alsa_names *nm, const struct alsa_c
     }
     for (int i = 0; i < nctl; i++) {
         c->ctl[i] = ctls[i];
+        c->ctl[i].index = 0;            /* (a name again: the next index, as Linux's elements) */
+        for (int j = 0; j < i; j++)
+            if (!strcmp(c->ctl[j].name, c->ctl[i].name))
+                c->ctl[i].index++;
         if (c->ctl[i].count > 8)
             c->ctl[i].count = 8;
         for (int j = 0; j < c->ctl[i].count; j++)
