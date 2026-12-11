@@ -33,6 +33,27 @@ static int net_ifs(void)
     return n;
 }
 
+/* an interface whose device link is the function slot */
+static int if_of(const char *slot)
+{
+    DIR *d = opendir("/sys/class/net");
+    struct dirent *e;
+    int n = 0;
+    while (d && (e = readdir(d))) {
+        char p[300], t[256];
+        snprintf(p, sizeof p, "/sys/class/net/%s/device", e->d_name);
+        ssize_t k = readlink(p, t, sizeof t - 1);
+        if (k <= 0)
+            continue;
+        t[k] = 0;
+        const char *b = strrchr(t, '/');
+        n += strcmp(b ? b + 1 : t, slot) == 0;
+    }
+    if (d)
+        closedir(d);
+    return n;
+}
+
 /* the next pci event; its action in act, its slot in slot */
 static int next(char *act, char *slot)
 {
@@ -162,6 +183,11 @@ int main(int argc, char **argv)
             return 1;
         }
         printf("hotplugtest: %s is %s's, %d interface(s)\n", slot, drv, net_ifs());
+        /* its interface under it, as Linux's: class/net/X/device -> the function */
+        if (!if_of(slot)) {
+            printf("hotplugtest: FAILED: no interface's device link names %s\n", slot);
+            return 1;
+        }
         if (round == 0) {
             /* given to the gate as on Linux: the kernel driver's unbind first */
             char ub[96];

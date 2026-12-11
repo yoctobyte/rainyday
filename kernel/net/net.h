@@ -49,6 +49,7 @@ struct netdev {
        cannot be changed */
     int (*set_mac)(struct netdev *d, const uint8_t *mac);
     void *priv;                  /* the driver's */
+    char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
 };
 
 /* what is not an Ethernet interface's own */

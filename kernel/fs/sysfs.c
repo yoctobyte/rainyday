@@ -342,10 +342,27 @@ static long gen_rtc(struct inode *ip, char *buf, size_t n)
     return put(buf, n, "%lu\n", rtc_epoch());
 }
 
-static void net_if(const char *name, int index)
+/* an interface's directory: under its PCI function, as Linux's
+   (devices/pci0000:00/SLOT/net/NAME, with device -> the function), or
+   devices/virtual/net/NAME (lo, a TUN, a userland driver's) */
+static void net_dir(char *d, int n, const char *name, const char *slot)
+{
+    if (slot && *slot)
+        ksnprintf(d, n, "devices/pci0000:00/%s/net/%s", slot, name);
+    else
+        ksnprintf(d, n, "devices/virtual/net/%s", name);
+}
+
+static void net_if(const char *name, int index, const char *slot)
 {
     char d[96], p[160], t[128];
-    ksnprintf(d, sizeof d, "devices/virtual/net/%s", name);
+    net_dir(d, sizeof d, name, slot);
+    if (slot && *slot) {
+        ksnprintf(p, sizeof p, "%s/device", d);
+        mkdirs(d);
+        ksnprintf(t, sizeof t, "../../../%s", slot);
+        mklink(p, t);
+    }
     ksnprintf(p, sizeof p, "%s/statistics", d);
     mkdirs(p);
     for (int k = 0; k < NA_FILES; k++) {
@@ -364,7 +381,7 @@ void sysfs_net_add(struct netdev *nd)
     if (!sysroot)
         return;                         /* (sysfs_init makes the boot ones) */
     cred_kernel(1);
-    net_if(nd->name, nd->index);
+    net_if(nd->name, nd->index, nd->slot);
     cred_kernel(0);
 }
 
@@ -373,8 +390,14 @@ void sysfs_net_remove(struct netdev *nd)
     if (!sysroot)
         return;
     char d[96], p[160];
-    ksnprintf(d, sizeof d, "devices/virtual/net/%s", nd->name);
+    net_dir(d, sizeof d, nd->name, nd->slot);
     cred_kernel(1);
+    if (nd->slot[0]) {
+        ksnprintf(p, sizeof p, "%s/device", d);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    fs_unlink(fs_ipath(sysroot), p);
     for (int k = 0; k < NA_FILES; k++) {
         ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
         fs_unlink(fs_ipath(sysroot), p);
@@ -382,6 +405,10 @@ void sysfs_net_remove(struct netdev *nd)
     ksnprintf(p, sizeof p, "%s/statistics", d);
     fs_rmdir(fs_ipath(sysroot), p);
     fs_rmdir(fs_ipath(sysroot), d);
+    if (nd->slot[0]) {                  /* (SLOT/net: its function's, empty now) */
+        ksnprintf(p, sizeof p, "devices/pci0000:00/%s/net", nd->slot);
+        fs_rmdir(fs_ipath(sysroot), p);
+    }
     ksnprintf(p, sizeof p, "class/net/%s", nd->name);
     fs_unlink(fs_ipath(sysroot), p);
     cred_kernel(0);
@@ -1664,10 +1691,10 @@ void sysfs_init(void)
         if (d->rw)
             block_device(d);
 
-    net_if("lo", LO_INDEX);
+    net_if("lo", LO_INDEX, 0);
     for (int i = 0; i < NETDEV_MAX; i++)
         if (netdevs[i].used)
-            net_if(netdevs[i].name, netdevs[i].index);
+            net_if(netdevs[i].name, netdevs[i].index, netdevs[i].slot);
     cred_kernel(0);
 #ifdef CONFIG_INPUT   /* unit-ifdef-ok: the same, its registration */
     for (int i = 0; i < 32; i++)        /* (the input devices made before: the PS/2 keyboard and mouse) */

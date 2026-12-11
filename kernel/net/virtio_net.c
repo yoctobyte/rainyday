@@ -193,6 +193,7 @@ static int take(const struct pci_dev *d)
     if (!(ndev = netdev_new("eth")))
         return -1;
     if (pci) {
+        ksnprintf(ndev->slot, sizeof ndev->slot, "0000:%02x:%02x.%x", d->bus, d->dev, d->fn);
         pci_claim(d, "virtio-pci");
         pci_set_pm(d, net_suspend, net_resume, 0);
         pci_set_release(d, net_release, 0);

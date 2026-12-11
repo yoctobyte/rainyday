@@ -600,6 +600,7 @@ static int card(struct card *c, struct pci_dev *d)
 
     if (!(c->dev = netdev_new("eth")))
         return -1;
+    ksnprintf(c->dev->slot, sizeof c->dev->slot, "0000:%02x:%02x.%x", d->bus, d->dev, d->fn);
     memcpy(c->dev->mac, c->mac, 6);
     c->dev->send = e1000_send;
     c->dev->priv = c;
