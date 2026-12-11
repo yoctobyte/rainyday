@@ -37,6 +37,7 @@
 #define _GNU_SOURCE
 #include "../lib/uinputdev.h"
 #include "../lib/usbfs.h"
+#include "acm.h"
 #include "../lib/vfiodev.h"
 #include "../lib/nbdkeeper.h"
 #include "../lib/confine.h"
@@ -81,6 +82,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
     (void)x;
     storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
     ether_attach(u);                    /* (its network function, if any) */
+    acm_attach(u);                      /* (its serial port, if any) */
     const uint8_t *dd = usbdev_device_desc(u);
     int len;
     const uint8_t *c = usbdev_config_desc(u, &len);
@@ -144,7 +146,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
 static void report(struct usbhc *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
 {
     (void)x;
-    if (ether_report(u, ep, buf, len))
+    if (ether_report(u, ep, buf, len) || acm_report(u, ep, buf, len))
         return;
     struct dev *v = usbdev_priv(u);
     for (int i = 0; v && i < v->n; i++)
@@ -164,6 +166,7 @@ static void detach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
     storage_detach(u);
+    acm_detach(u);
     ether_detach(u);
     struct dev *v = usbdev_priv(u);
     if (!v)
@@ -238,6 +241,7 @@ static const int allowed[] = {
    first, then the user's ids, no new privileges, the filter */
 static int drop(struct vfiodev *d, const char *user)
 {
+    acm_preopen();
     if (vfiodev_dma_reserve(d, 4u << 20) < 0 || uinputdev_preopen(8) < 0) {
         fprintf(stderr, "usbhid: DMA memory or /dev/uinput: %s\n", strerror(errno));
         return -1;
@@ -277,6 +281,7 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
         fprintf(stderr, "usbhid: /dev/uinput: %s\n", strerror(errno));
         return fail();
     }
+    acm_preopen();                      /* (serial ports' ttys: none without it) */
     if (!getenv("USBHID_UNCONFINED")) {     /* (for debugging by hand only) */
         if (confine_root_with(rw, ro) < 0 || confine_drop_caps() < 0) {
             fprintf(stderr, "usbhid: confining: %s\n", strerror(errno));
@@ -311,21 +316,26 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
 static int serve(struct usbhc *x, int polled)
 {
     while (!stop) {
-        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX];
+        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX + ACM_MAX];
         int n = usbhc_fds(x, p, USB_FDS);
         int disks = n;
         n += storage_fds(p + n, STORAGE_MAX);
         int nics = n;
         n += ether_fds(p + n, ETHER_MAX);
+        int ttys = n;
+        n += acm_fds(p + n, ACM_MAX);
         poll(p, (nfds_t)n, polled ? 5 : 100);
         if (usbhc_run(x, 0) < 0)
             return 1;
         for (int i = disks; i < nics; i++)
             if (p[i].revents)
                 storage_serve(p[i].fd);
-        for (int i = nics; i < n; i++)
+        for (int i = nics; i < ttys; i++)
             if (p[i].revents)
                 ether_serve(p[i].fd);
+        for (int i = ttys; i < n; i++)
+            if (p[i].revents)
+                acm_serve(p[i].fd);
         storage_tick();
     }
     return 0;
