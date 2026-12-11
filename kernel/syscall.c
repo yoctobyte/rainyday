@@ -798,6 +798,10 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
             break;
         }
         long w = file_write(out, buf, (uint64_t)r, &out->off);
+        /* what the output did not take is not sent: a file's offset goes
+           back to it (a socket or pipe that took part of a chunk) */
+        if (w < r && in->kind == FILE_INODE)
+            *offv -= (uint64_t)(r - (w > 0 ? w : 0));
         if (w < 0) {
             if (!done)
                 done = w;

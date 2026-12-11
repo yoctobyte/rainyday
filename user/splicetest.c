@@ -10,6 +10,8 @@
 #include <signal.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int bad;
@@ -104,6 +106,48 @@ int main(int argc, char **argv)
     check("copy_file_range of pipes: EINVAL", copy_file_range(rp[0], 0, rp[1], 0, 1, 0) == -1 && errno == EINVAL);
     close(rp[0]);
     close(rp[1]);
+
+    /* sendfile into a socket that takes part of a chunk (its buffer full,
+       a slow reader): every byte arrives, in order (the file's offset
+       went past what was not sent: bytes lost, an early 0) */
+    {
+        enum { SN = 70677 };
+        static unsigned char want[SN], got[SN + 1000];
+        for (int i = 0; i < SN; i++)
+            want[i] = (unsigned char)(i * 7 + i / 4096);
+        int f = open(path, O_RDWR | O_TRUNC);
+        int sp[2];
+        int ok = f >= 0 && write(f, want, SN) == SN && lseek(f, 0, SEEK_SET) == 0 &&
+                 socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0;
+        pid_t c = ok ? fork() : -1;
+        if (c == 0) {
+            close(sp[0]);
+            long left = SN;
+            while (left > 0) {
+                long r = sendfile(sp[1], f, 0, (size_t)left);
+                if (r <= 0)
+                    _exit(1);
+                left -= r;
+            }
+            _exit(0);
+        }
+        long n = 0, r;
+        if (ok) {
+            close(sp[1]);
+            while (n <= SN && (r = read(sp[0], got + n, 1000)) > 0) {
+                n += r;
+                usleep(1000);
+            }
+            close(sp[0]);
+        }
+        int st = 0;
+        if (c > 0)
+            waitpid(c, &st, 0);
+        if (f >= 0)
+            close(f);
+        check("sendfile into a slow socket: every byte, in order",
+              c > 0 && n == SN && !memcmp(got, want, SN) && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
 
     unlink(path);
     unlink(path2);
