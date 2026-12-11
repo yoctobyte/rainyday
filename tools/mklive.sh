@@ -154,6 +154,17 @@ for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do
   [[ -d $fwsrc/$fw ]] && fwcopy "$fwsrc/$fw" "$t/lib/firmware/$fw"
 done
 if ((${#gpus[@]})); then
+  # their complete source beside them (GPL-2.0; ticket 0088): GPUSRC= a
+  # tarball made for these binaries, else drivers/gpu/srcs.sh makes one
+  # (kept in GPUDIR, made again when a binary is newer)
+  gsrc=${GPUSRC:-$gpudir/drmhost-sources.tar.gz}
+  if [[ -z ${GPUSRC:-} ]]; then
+    bins=(); for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do [[ -x $b && -f $b ]] && bins+=("$b"); done
+    stale=0; for b in "${bins[@]}"; do [[ $b -nt $gsrc ]] && stale=1; done
+    ((stale)) && { echo "mklive: the display drivers' sources (drivers/gpu/srcs.sh)..." >&2; "$here/../drivers/gpu/srcs.sh" "$gsrc" "${bins[@]}" >&2; }
+  fi
+  [[ -s $gsrc ]] || { echo "mklive: no source for the display drivers ($gsrc): not shipping them without it" >&2; exit 1; }
+  install -D -m 644 "$gsrc" "$t/usr/src/drmhost-sources.tar.gz"
   install -D -m 644 "$work/gpu-ids" "$t/usr/share/rainyday/gpu/ids"
   install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
   # and two DRM clients to see a driver work: gfxdemo (moving pictures,
@@ -322,7 +333,8 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/rainyday.tar.gz" HEAD
     echo "(https://kernel.org), built as drivers/gpu in the Rainyday sources says"
     echo "(drivers/gpu/README.md), from these commits:$(for r in drm-kmod freebsd-src linux-6.14; do
       printf ' %s %s' "$r" "$(git -C "${GPUREF:-$HOME/gpu-ref}/$r" rev-parse --short HEAD 2>/dev/null || echo '?')"; done);"
-    echo "MIT, BSD and GPL-2.0."
+    echo "MIT, BSD and GPL-2.0. Their complete source: /usr/src/drmhost-sources.tar.gz"
+    echo "(every upstream file they were built from) with drivers/gpu in rainyday.tar.gz."
     echo "Their firmware in /lib/firmware: linux-firmware"
     echo "(https://gitlab.com/kernel-firmware/linux-firmware), each file under its own"
     echo "licence (WHENCE there)."
