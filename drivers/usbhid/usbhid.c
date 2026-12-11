@@ -7,7 +7,7 @@
    TAP the same helper makes; on xHCI so far).
    Runs on Rainyday and on Linux.
 
-   usbhid [-v] [-w] [-u USER] [GROUP]
+   usbhid [-v] [-w] [-c CLASSES] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller
    (xHCI, class 0c0330; EHCI, 0c0320; OHCI, 0c0310; UHCI, 0c0300) in /dev/vfio that nobody else
    holds: one usbhid per controller, each started the same way.
@@ -30,6 +30,12 @@
    through clock_nanosleep, fstat through newfstatat; pxx's ppoll, ...).
    Instances share the user; the filter keeps them from signalling one
    another, and nothing on the list reaches another process.
+   -c CLASSES: only these class drivers (a comma list of hid, storage,
+   net, serial, video; default all), so that streaming ones run in a
+   process of their own: one class driver's synchronous waits (a card
+   reader's medium polled) never stall another's stream, and each is
+   isolated from the rest. Interfaces are claimed by whoever drives them,
+   so instances with different classes share the devices.
    -v: the HID fields found, and each report. -w: run under init's
    respawn: with no controller, wait for ever instead of exiting (and
    after a failure, wait 5 s before exiting).
@@ -78,13 +84,42 @@ static void on_signal(int s) { (void)s; stop = 1; }
 
 static void emit(void *arg, int type, int code, int value) { uinputdev_event(arg, type, code, value); }
 
+enum { C_HID = 1, C_STORAGE = 2, C_NET = 4, C_SERIAL = 8, C_VIDEO = 16, C_ALL = 31 };
+static int classes = C_ALL;             /* -c */
+
+static int parse_classes(const char *s)
+{
+    static const struct { const char *n; int c; } k[] = {
+        { "hid", C_HID }, { "storage", C_STORAGE }, { "net", C_NET }, { "serial", C_SERIAL }, { "video", C_VIDEO } };
+    int m = 0;
+    while (*s) {
+        size_t l = strcspn(s, ",");
+        int found = 0;
+        for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
+            if (strlen(k[i].n) == l && !strncmp(s, k[i].n, l)) {
+                m |= k[i].c;
+                found = 1;
+            }
+        if (!found)
+            return -1;
+        s += l + (s[l] == ',');
+    }
+    return m;
+}
+
 static void attach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
-    storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
-    ether_attach(u);                    /* (its network function, if any) */
-    acm_attach(u);                      /* (its serial port, if any) */
-    uvc_attach(u);                      /* (its camera, if any) */
+    if (classes & C_STORAGE)
+        storage_attach(u);              /* (its storage interface, if any; HID ones below) */
+    if (classes & C_NET)
+        ether_attach(u);                /* (its network function, if any) */
+    if (classes & C_SERIAL)
+        acm_attach(u);                  /* (its serial port, if any) */
+    if (classes & C_VIDEO)
+        uvc_attach(u);                  /* (its camera, if any) */
+    if (!(classes & C_HID))
+        return;
     const uint8_t *dd = usbdev_device_desc(u);
     int len;
     const uint8_t *c = usbdev_config_desc(u, &len);
@@ -245,8 +280,10 @@ static const int allowed[] = {
    first, then the user's ids, no new privileges, the filter */
 static int drop(struct vfiodev *d, const char *user)
 {
-    acm_preopen();
-    uvc_preopen();
+    if (classes & C_SERIAL)
+        acm_preopen();
+    if (classes & C_VIDEO)
+        uvc_preopen();
     if (vfiodev_dma_reserve(d, 4u << 20) < 0 || uinputdev_preopen(8) < 0) {
         fprintf(stderr, "usbhid: DMA memory or /dev/uinput: %s\n", strerror(errno));
         return -1;
@@ -287,8 +324,10 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
         fprintf(stderr, "usbhid: /dev/uinput: %s\n", strerror(errno));
         return fail();
     }
-    acm_preopen();                      /* (serial ports' ttys: none without it) */
-    uvc_preopen();                      /* (cameras' /dev/videoN: likewise) */
+    if (classes & C_SERIAL)
+        acm_preopen();                  /* (serial ports' ttys: none without it) */
+    if (classes & C_VIDEO)
+        uvc_preopen();                  /* (cameras' /dev/videoN: likewise) */
     if (!getenv("USBHID_UNCONFINED")) {     /* (for debugging by hand only) */
         if (confine_root_with(rw, ro) < 0 || confine_drop_caps() < 0) {
             fprintf(stderr, "usbhid: confining: %s\n", strerror(errno));
@@ -374,7 +413,14 @@ int main(int argc, char **argv)
             wait_mode = 1;
         else if (!strcmp(argv[1], "-u") && argc > 2)
             user = argv[2], argc--, argv++;
-    if (nbdkeeper_start() < 0)          /* (first, while root, holding nothing yet) */
+        else if (!strcmp(argv[1], "-c") && argc > 2) {
+            if ((classes = parse_classes(argv[2])) <= 0) {
+                fprintf(stderr, "usbhid: -c %s: classes are hid, storage, net, serial, video\n", argv[2]);
+                return 2;
+            }
+            argc--, argv++;
+        }
+    if ((classes & (C_STORAGE | C_NET)) && nbdkeeper_start() < 0)   /* (first, while root, holding nothing yet) */
         fprintf(stderr, "usbhid: no helper for disks: %s\n", strerror(errno));
     static const struct usb_ops ops = { attach, report, detach };
     if (bus)
