@@ -674,7 +674,7 @@ static void stop(struct usbhc *h)
     free(e);
 }
 
-static const struct usbhc_ops hc_ops = { "EHCI", run, fd, stop, dev_new, dev_free };
+static const struct usbhc_ops hc_ops = { "EHCI", run, fd, stop, dev_new, dev_free, 0 };
 
 /* take the controller from the firmware (the legacy support capability, in
    configuration space) */

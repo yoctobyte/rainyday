@@ -30,6 +30,10 @@ int usbhc_run(struct usbhc *h, int ms);
 /* its interrupt's descriptor, to wait on with others (POLLIN), then
    usbhc_run(h, 0); -1: none (it is polled: come back within a few ms) */
 int usbhc_fd(struct usbhc *h);
+/* all its descriptors to wait on (POLLIN for fd's, as each says), up to
+   max; their count */
+struct pollfd;
+int usbhc_fds(struct usbhc *h, struct pollfd *p, int max);
 
 /* for attach(): the device's descriptors and requests */
 const uint8_t *usbdev_device_desc(struct usbdev *u);           /* 18 bytes */

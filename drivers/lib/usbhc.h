@@ -7,6 +7,7 @@
 #define USBHC_H
 
 #include "usb.h"
+#include <poll.h>
 
 #define USB_ROOT_PORTS 64
 #define USB_HUB_PORTS 15                /* (a hub's ports: at most 15 in an xHCI route string's nibble) */
@@ -31,6 +32,9 @@ struct usbhc_ops {
     void (*dev_new)(struct usbhc *h, struct usbdev *hub, int port, int speed);
     /* a device gone: usbdev_unlink, then the controller's part freed */
     void (*dev_free)(struct usbhc *h, struct usbdev *u);
+    /* optional: several descriptors to wait on (usbfs: one per device);
+       without it, fd's one */
+    int (*fds)(struct usbhc *h, struct pollfd *p, int max);
 };
 
 struct usbdev {

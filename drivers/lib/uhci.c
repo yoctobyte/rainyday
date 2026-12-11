@@ -594,7 +594,7 @@ static void stop(struct usbhc *h)
     free(c);
 }
 
-static const struct usbhc_ops hc_ops = { "UHCI", run, fd, stop, dev_new, dev_free };
+static const struct usbhc_ops hc_ops = { "UHCI", run, fd, stop, dev_new, dev_free, 0 };
 
 struct usbhc *uhci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why)
 {

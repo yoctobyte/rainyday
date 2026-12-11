@@ -36,6 +36,7 @@
    SIGTERM or SIGINT: stop the controller, remove the devices, exit. */
 #define _GNU_SOURCE
 #include "../lib/uinputdev.h"
+#include "../lib/usbfs.h"
 #include "../lib/vfiodev.h"
 #include "../lib/nbdkeeper.h"
 #include "../lib/confine.h"
@@ -243,6 +244,59 @@ static int drop(struct vfiodev *d, const char *user)
     return confine_become("usbhid", user, allowed, (int)(sizeof allowed / sizeof allowed[0]));
 }
 
+static int fail(void);
+static int serve(struct usbhc *x, int polled);
+
+/* -b: the devices through the kernel's usbfs (/dev/bus/usb, or ROOT),
+   another process driving the controller (rumpusb: ticket 0089). Not
+   confined yet: it opens device nodes as they come. */
+static int run_usbfs(const struct usb_ops *ops, const char *root)
+{
+    const char *why = "";
+    struct usbhc *x = usbfs_open(root, ops, &why);
+    if (!x) {
+        fprintf(stderr, "usbhid: usbfs: %s\n", why);
+        return fail();
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigaction(SIGTERM, &sa, 0);
+    sigaction(SIGINT, &sa, 0);
+    printf("usbhid: %s: running (usbfs)\n", root ? root : "/dev/bus/usb");
+    int r = serve(x, 0);
+    usbhc_stop(x);
+    return r ? fail() : 0;
+}
+
+#define USB_FDS 32                      /* (usbfs: one per device) */
+
+/* the main loop: the controller (or usbfs's devices), the disks' and the
+   network adapters' requests; polled: the controller has no descriptor
+   to wait on, so come back within a few ms. Nonzero: it died. */
+static int serve(struct usbhc *x, int polled)
+{
+    while (!stop) {
+        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX];
+        int n = usbhc_fds(x, p, USB_FDS);
+        int disks = n;
+        n += storage_fds(p + n, STORAGE_MAX);
+        int nics = n;
+        n += ether_fds(p + n, ETHER_MAX);
+        poll(p, (nfds_t)n, polled ? 5 : 100);
+        if (usbhc_run(x, 0) < 0)
+            return 1;
+        for (int i = disks; i < nics; i++)
+            if (p[i].revents)
+                storage_serve(p[i].fd);
+        for (int i = nics; i < n; i++)
+            if (p[i].revents)
+                ether_serve(p[i].fd);
+        storage_tick();
+    }
+    return 0;
+}
+
 static int fail(void)
 {
     if (wait_mode)
@@ -254,8 +308,11 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
     const char *why = "", *user = 0;
+    int bus = 0;
     for (; argc > 1 && argv[1][0] == '-'; argc--, argv++)
-        if (!strcmp(argv[1], "-v"))
+        if (!strcmp(argv[1], "-b"))
+            bus = 1;
+        else if (!strcmp(argv[1], "-v"))
             verbose = 1;
         else if (!strcmp(argv[1], "-w"))
             wait_mode = 1;
@@ -263,6 +320,9 @@ int main(int argc, char **argv)
             user = argv[2], argc--, argv++;
     if (nbdkeeper_start() < 0)          /* (first, while root, holding nothing yet) */
         fprintf(stderr, "usbhid: no helper for disks: %s\n", strerror(errno));
+    static const struct usb_ops ops = { attach, report, detach };
+    if (bus)
+        return run_usbfs(&ops, argc > 1 ? argv[1] : 0);
     struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_usb(&why, wait_mode);
     if (!d) {
         if (wait_mode && errno == ENODEV)
@@ -271,7 +331,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "usbhid: no device: %s: %s\n", why, strerror(errno));
         return fail();
     }
-    static const struct usb_ops ops = { attach, report, detach };
     struct usbhc *x = usbhc_open(d, &ops, &why);
     if (!x) {
         fprintf(stderr, "usbhid: %s: the controller: %s\n", vfiodev_name(d), why);
@@ -289,33 +348,7 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, 0);
     printf("usbhid: %s: running (%s, %s, %s%s%s)\n", vfiodev_name(d), usbhc_kind(x), usbhc_fd(x) >= 0 ? "interrupts" : "polled", vfiodev_iommu(d) ? "IOMMU" : "no IOMMU",
            user ? ", as " : "", user ? user : "");
-    int r = 0;
-    while (!stop) {
-        struct pollfd p[1 + STORAGE_MAX + ETHER_MAX];
-        int n = 0, xfd = usbhc_fd(x);
-        if (xfd >= 0) {
-            p[0].fd = xfd;
-            p[0].events = POLLIN;
-            p[0].revents = 0;
-            n = 1;
-        }
-        int disks = n;
-        n += storage_fds(p + n, STORAGE_MAX);
-        int nics = n;
-        n += ether_fds(p + n, ETHER_MAX);
-        poll(p, (nfds_t)n, xfd >= 0 ? 100 : 5);
-        if (usbhc_run(x, 0) < 0) {
-            r = 1;
-            break;
-        }
-        for (int i = disks; i < nics; i++)
-            if (p[i].revents)
-                storage_serve(p[i].fd);
-        for (int i = nics; i < n; i++)
-            if (p[i].revents)
-                ether_serve(p[i].fd);
-        storage_tick();
-    }
+    int r = serve(x, usbhc_fd(x) < 0);
     usbhc_stop(x);
     vfiodev_close(d);
     return r ? fail() : 0;

@@ -33,6 +33,19 @@ struct usbhc *usbhc_open(struct vfiodev *d, const struct usb_ops *ops, const cha
 const char *usbhc_kind(struct usbhc *h) { return h->ops->kind; }
 int usbhc_run(struct usbhc *h, int ms) { return h->ops->run(h, ms); }
 int usbhc_fd(struct usbhc *h) { return h->ops->fd(h); }
+
+int usbhc_fds(struct usbhc *h, struct pollfd *p, int max)
+{
+    if (h->ops->fds)
+        return h->ops->fds(h, p, max);
+    int fd = h->ops->fd(h);
+    if (fd < 0 || max < 1)
+        return 0;
+    p[0].fd = fd;
+    p[0].events = POLLIN;
+    p[0].revents = 0;
+    return 1;
+}
 void usbhc_stop(struct usbhc *h) { h->ops->stop(h); }
 
 const uint8_t *usbdev_device_desc(struct usbdev *u) { return u->dev; }

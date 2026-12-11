@@ -651,7 +651,7 @@ static void stop(struct usbhc *h)
     free(x);
 }
 
-static const struct usbhc_ops hc_ops = { "xHCI", run, fd, stop, dev_attach, dev_free };
+static const struct usbhc_ops hc_ops = { "xHCI", run, fd, stop, dev_attach, dev_free, 0 };
 
 /* take the controller from the firmware (USB legacy support capability) */
 static void bios_handoff(struct xhci *x)

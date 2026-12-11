@@ -640,7 +640,7 @@ static void stop(struct usbhc *h)
     free(c);
 }
 
-static const struct usbhc_ops hc_ops = { "OHCI", run, fd, stop, dev_new, dev_free };
+static const struct usbhc_ops hc_ops = { "OHCI", run, fd, stop, dev_new, dev_free, 0 };
 
 struct usbhc *ohci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why)
 {

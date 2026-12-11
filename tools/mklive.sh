@@ -14,8 +14,10 @@
 # USBDRIVER=rumpusb: drivers/build/rumpusb (RUMPUSB=... another) instead:
 # NetBSD's USB stack takes the controllers (rumpusb.1 and .2, each the first
 # nobody holds) and serves every device as the kernel's /dev/bus/usb
-# (usbfs: Linux's libusb unchanged), no keyboards or mice of its own (ticket
-# 0080; it runs as root: /dev/usb-host wants CAP_SYS_ADMIN).
+# (usbfs: Linux's libusb unchanged; ticket 0080; it runs as root:
+# /dev/usb-host wants CAP_SYS_ADMIN); keyboards, mice, USB disks and network
+# adapters through usbhid's class drivers over usbfs (usbhid-bus: usbhid -b,
+# ticket 0089), the rest left to libusb programs.
 # Network cards no kernel driver takes: when drivers/build/rumpnic was
 # built (RUMPNIC=... another), rc.live gives them to the gate
 # (rainyday-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
@@ -70,6 +72,9 @@ rumpusb=
 if [[ ${USBDRIVER:-usbhid} == rumpusb ]]; then
   rumpusb=${RUMPUSB:-$here/../drivers/build/rumpusb}
   [[ -x $rumpusb ]] || { echo "mklive: USBDRIVER=rumpusb, but no $rumpusb"; exit 1; }
+  # the class drivers (keyboards, mice, disks, USB network adapters) as
+  # usbfs clients of rumpusb's devices: usbhid -b (ticket 0089)
+  [[ -x $usbhid ]] && install -m 755 "$usbhid" "$t/usr/sbin/usbhid-bus"
   usbhid=/nonexistent
   install -m 755 "$rumpusb" "$t/usr/sbin/rumpusb"
   mkdir -p "$t/usr/share/rainyday"
@@ -181,6 +186,8 @@ ln -sf /sbin/init "$t/init"
       ln -sf rumpusb "$t/usr/sbin/rumpusb.$i"
       echo "::respawn:/bin/sh -c '/usr/sbin/rumpusb.$i -S - >> /var/log/rumpusb.$i.log 2>&1; sleep 30'"   # (what took what: its log)
     done
+    # (root and not confined yet: it opens device nodes as they come)
+    [[ -x $t/usr/sbin/usbhid-bus ]] && echo "::respawn:/bin/sh -c '/usr/sbin/usbhid-bus -b -w >> /var/log/usbhid-bus.log 2>&1'"
   fi
   if [[ -x $rumpnic ]]; then
     for i in 1 2; do
