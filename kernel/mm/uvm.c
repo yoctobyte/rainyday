@@ -24,6 +24,24 @@ static int same_region(struct proc *p, uint64_t va, const struct vma *v, const s
 
 static int fault(struct proc *p, uint64_t va, int write, int force);
 
+/* The zero page (ticket 0107): a read fault on private anonymous memory
+   maps this one zeroed frame, read-only, as Linux's ZERO_PAGE; the first
+   write copies it as any shared page (copy on write: shared_frame, as the
+   kernel keeps a reference of its own, so it is never the last sharer and
+   never freed). Only for private anonymous regions: a shared region is
+   written in place, and a file's pages are the file's. What writes into a
+   page without a write fault (elf.c's copy_out, a debugger) goes through
+   uvm_access, which copies a shared frame first. Its users count in its
+   32-bit, saturating refs. */
+static uint64_t zero_pa;
+
+static uint64_t zero_page(void)
+{
+    if (!zero_pa)
+        zero_pa = frame_alloc();        /* (kept for good: its one reference is the kernel's) */
+    return zero_pa;
+}
+
 /* a page someone else maps too (a file's cache, the other side of a fork):
    written, it is copied first. A device's users (frame_pin: DMA) are not
    someone else: copying would leave the device the old page (ticket 0056) */
@@ -94,7 +112,8 @@ again:;
         uint64_t npa = frame_alloc();
         if (!npa)
             return -1;
-        memcpy(P2V(npa), P2V(old), PAGE_SIZE);
+        if (old != zero_pa)
+            memcpy(P2V(npa), P2V(old), PAGE_SIZE);      /* (frame_alloc's are zeroed) */
         vm_unmap(p->mm->pml4, va);
         frame_free(old);
         if (vm_map(p->mm->pml4, va, npa, PTE_U | PTE_W | nx(v)) < 0) {
@@ -158,6 +177,14 @@ again:;
             return 0;
         }
         /* past the end of the file, or a hole: zeros */
+    } else if (!write && !force && !v->shared && (v->prot & PROT_READ)) {
+        uint64_t z = zero_page();       /* read first: the zero page, read-only */
+        if (z) {
+            if (vm_map(p->mm->pml4, va, z, user) < 0)
+                return -1;
+            frame_ref(z);
+            return 0;
+        }
     }
     uint64_t pa = frame_alloc();
     if (!pa)

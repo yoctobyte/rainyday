@@ -61,27 +61,17 @@ typedef struct {
 #define AT_HWCAP2 26
 #define AT_MINSIGSTKSZ 51
 
-/* Copy n bytes to user address va of p, faulting pages in as needed. */
+/* Copy n bytes to user address va of p, faulting pages in as needed,
+   whatever the region allows (a read-only segment's bytes too). As a
+   debugger's write (uvm_access, force): a page shared with anyone (the
+   zero page, a file's cached page) is copied first, never written in
+   place (ticket 0107). */
 static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
 {
-    const char *s = src;
-    while (n) {
-        uint64_t pa = uvm_lookup(p, va);
-        if (!pa) {
-            if (uvm_fault(p, va, 1) < 0 && uvm_fault(p, va, 0) < 0)
-                return -EFAULT;
-            pa = uvm_lookup(p, va);
-        }
-        size_t off = va & (PAGE_SIZE - 1);
-        size_t chunk = PAGE_SIZE - off;
-        if (chunk > n)
-            chunk = n;
-        memcpy((char *)P2V(pa) + off, s, chunk);
-        va += chunk;
-        s += chunk;
-        n -= chunk;
-    }
-    return 0;
+    if (!n)
+        return 0;
+    long r = uvm_access(p, p->mm, va, (void *)src, n, 1, 1);
+    return r == (long)n ? 0 : -EFAULT;
 }
 
 /* Copy file bytes [off, off+n) to user address va of p. */
