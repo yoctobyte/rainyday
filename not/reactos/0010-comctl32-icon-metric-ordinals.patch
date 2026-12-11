@@ -1,0 +1,23 @@
+comctl32: Vista's LoadIconMetric, LoadIconWithScaleDown, TaskDialog and
+TaskDialogIndirect exported, at Windows' ordinals
+
+Windows' comctl32 6.0 exports LoadIconMetric as ordinal 380,
+LoadIconWithScaleDown as 381, TaskDialog as 344 and TaskDialogIndirect
+as 345 (Wine's spec too). ReactOS builds all four (commctrl.c,
+taskdialog.c). It marks the first two -version=0x600+, which its build
+(export version 0x502) leaves out, and does not list the task dialogs at
+all. Programs that import them by ordinal (Notepad++: 381, SumatraPDF:
+345) fail to load with STATUS_ORDINAL_NOT_FOUND. Rainyday ticket 0106.
+
+--- a/dll/win32/comctl32/comctl32.spec
++++ b/dll/win32/comctl32/comctl32.spec
+@@ -181,5 +181,7 @@
+ 
+ ; Exported in v6 but not v5
+ @ stdcall DrawShadowText(long wstr long ptr long long long long long)
+-@ stdcall -version=0x600+ LoadIconWithScaleDown(long wstr long long long)
+-@ stdcall -version=0x600+ LoadIconMetric(long wstr long long)
++381 stdcall LoadIconWithScaleDown(long wstr long long long)
++380 stdcall LoadIconMetric(long wstr long long)
++344 stdcall TaskDialog(ptr ptr wstr wstr wstr long wstr ptr)
++345 stdcall TaskDialogIndirect(ptr ptr ptr ptr)

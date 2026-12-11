@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# NOT's everyday-apps acceptance set (ticket 0106): each program of tools/apps.list (fetched by tools/apps-fetch.sh,
+# never shipped) run in rulswtest's APP mode, one VM each (the lock taken for each), with a file of user/apps/ to
+# open. Checked: no unhandled exception, the program still running at the end (a GUI program) or its exit status
+# (a console one), its window by title, and what each program shows (7-Zip: the archive it made and listed;
+# JPEGView: the picture's red). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
+# The windows' pictures are kept in CACHE/shot/NAME.
+#   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all)
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); ROS_SYSTEM32 as rulswtest's (default the ISO's)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$1 bb=$2; shift 2
+cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
+"$here/apps-fetch.sh" "$cache" "$@" > /dev/null || exit 1
+names=("$@")
+((${#names[@]})) || mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .)
+failed=()
+for name in "${names[@]}"; do
+  dir=$cache/x/$name
+  w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-apps.XXXXXX")
+  tar -C "$dir" --exclude=.done -cf "$w/app.tar" .
+  # its DLLs: what its programs and DLLs import (delay-loaded too) that it does not carry itself
+  dlls=$(cd "$dir" && for f in $(find . -maxdepth 2 -iname '*.exe' -o -maxdepth 2 -iname '*.dll'); do
+           x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | sed -n 's/.*DLL Name: //p'; "$here/pe-delay-imports.py" "$f"
+         done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
+  pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
+  status=137 title= out=() secs=45     # (137: killed at the end, still running: a GUI program's)
+  case $name in
+    putty)      app='putty.exe' title='PuTTY Configuration' ;;
+    7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
+                app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
+    notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='hello.txt - Notepad++' ;;
+    sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' ;;
+    jpegview)   app='JPEGView.exe C:/apps/redblue.jxl' title='redblue.jxl*' ;;
+    *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
+  esac
+  shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
+  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=1G APPWINRT=1 APPREG=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+    APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl" \
+    APPPRE="$pre" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
+  why=()
+  grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
+  grep -aq 'unhandled exception' "$shot/out" && why+=("$(grep -a -m1 -o 'unhandled exception .*' "$shot/out")")
+  for l in "${out[@]}"; do grep -aq -- "^$l" "$shot/out" || why+=("no line: $l"); done
+  if [[ -n $title ]]; then
+    pic=$(cd "$shot" && for f in *.ppm; do [[ $f == $title.ppm ]] && echo "$f"; done | head -1)
+    [[ -n $pic ]] || why+=("no window \"$title\" (windows: $(cd "$shot" && ls *.ppm 2>/dev/null | tr '\n' ' '))")
+    if [[ -n $pic && $name == jpegview ]]; then   # (the picture: a red rectangle on blue, as the program shows it)
+      python3 -I - "$shot/$pic" <<'EOP' || why+=("no red and blue in its window")
+import sys
+d = open(sys.argv[1], 'rb').read().split(b'\n', 3)[3]
+px = [d[i:i + 3] for i in range(0, len(d) - 2, 3)]
+red = sum(1 for p in px if p[0] > 200 and p[1] < 60 and p[2] < 60)
+blue = sum(1 for p in px if p[2] > 200 and p[0] < 60 and p[1] < 60)
+sys.exit(0 if red > 500 and blue > 500 else 1)
+EOP
+    fi
+  fi
+  grep -a 'not implemented' "$shot/out" | sed 's/^rulsw: log: //' | sort | uniq -c | sed "s/^/apps-check: $name: /"
+  if ((${#why[@]})); then
+    failed+=("$name"); printf 'apps-check: %s: FAIL: %s\n' "$name" "$(IFS=';'; echo "${why[*]}")"
+  else
+    echo "apps-check: $name: PASS"
+  fi
+  rm -rf -- "$w"
+done
+if ((${#failed[@]})); then echo "apps-check: FAILED: ${failed[*]}"; exit 1; fi
+echo "apps-check: PASS"

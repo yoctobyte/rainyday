@@ -94,9 +94,14 @@ if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's 
   cp "$mesa/libgallium_wgl.dll" "$d/system32/libgallium_wgl.dll"
 fi
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
-for f in "$patched"/*.dll "$patched"/*.exe; do        # (only those the closure took; patched programs too: taskmgr's, msconfig's pages)
+for f in "$patched"/*.dll "$patched"/*.exe; do        # (those the closure took, and DLLs the ISO lacks; patched programs too: taskmgr's, msconfig's pages)
   [[ -f $f ]] || continue
   lf=$(ls "$d/system32" | grep -ix -- "${f##*/}" | head -1) || true
   [[ -n $lf ]] && cp "$f" "$d/system32/$lf"
+  [[ $f == *.dll ]] && ! ls "$s32" | grep -iqx -- "${f##*/}" && cp "$f" "$d/system32/"   # (one ReactOS's ISO lacks: dwmapi, 0014)
+  for a in "$d"/winsxs/*_*/; do        # (the side-by-side copies too: comctl32, 0010)
+    lf=$(ls "$a" | grep -ix -- "${f##*/}" | head -1) || true
+    [[ -n $lf ]] && cp "$f" "$a$lf"
+  done
 done
 echo "not-bundle: $root: $(wc -w <<< "$seen") files from system32, $(du -sh "$d" | cut -f1)"

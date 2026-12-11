@@ -137,7 +137,10 @@ fi
 appsxs=()                               # (APP: the side-by-side assemblies too, comctl32 v6: m2 below)
 if [[ -n ${APP:-} ]]; then
   for f in "$appdir"/../winsxs/*_*/*; do
-    [[ -f $f ]] && appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$f")
+    [[ -f $f ]] || continue
+    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/${f##*/}  # (a patched one: comctl32, 0010)
+    [[ $f == *.dll && -f $p ]] || p=$f
+    appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$p")
   done
 fi
 ros=${ROS_SYSTEM32:-}
@@ -166,8 +169,13 @@ if [[ -n $ros ]]; then
     src=$ros/$f
     p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
     [[ $f != kernel32.dll && -f $p ]] && src=$p
+    [[ $f == shell32.dll && ${APPWINRT:-0} != 1 ]] && src=$ros/$f   # (the patched one imports the patched kernel32's
+                                        #  condition variables: taken only with it, APPWINRT)
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
+  done
+  for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
+    [[ -f $p ]] && ! ls "$ros" | grep -iqx -- "${p##*/}" && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
@@ -712,7 +720,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: app ipconfig.exe> .IPv4 Address[. ]*: 10.0.2.15$'
   need '^rulsw: app ipconfig.exe> .Default Gateway[. ]*: 10.0.2.2$'
   need '^rulsw: app route.exe print: status 0$'
-  need '^rulsw: app route.exe> 0x2 .*52 54 00 12 34 56 .*eth0 (Linux'
+  need '^rulsw: app route.exe> 0x2 .*52 54 00 12 34 56 .*\(eth0 (Linux\|Network controller (1af4:1000)\|Virtio\)'   # (its device's name: the virtio function's once Rainyday links the NIC to it, 0105)
   need '^rulsw: app route.exe> *0.0.0.0 *0.0.0.0 *10.0.2.2 *10.0.2.15 '
   need '^rulsw: app netstat.exe> *TCP *0.0.0.0:7777 *0.0.0.0:0 *LISTENING'
   need '^rulsw: app arp.exe> *10.0.2.2 *52-55-0a-00-02-02 *dynamic'

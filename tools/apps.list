@@ -1,0 +1,8 @@
+# NOT's everyday-apps acceptance set (ticket 0106): fetched on the fly by tools/apps-fetch.sh, never shipped.
+# Each line: NAME  SHA256  URL  LICENCE (tab-separated). The x64 builds (NOT loads PE32+ only).
+# IrfanView is left out: its site refuses scripted downloads (and it is free for non-commercial use only).
+putty	16cbe40fb24ce2d422afddb5a90a5801ced32ef52c22c2fc77b25a90837f28ad	https://the.earth.li/~sgtatham/putty/0.83/w64/putty.exe	MIT (PuTTY's own sha256sums agree)
+7zip	78afa2a1c773caf3cf7edf62f857d2a8a5da55fb0fff5da416074c0d28b2b55f	https://www.7-zip.org/a/7z2501-x64.exe	LGPL-2.1-or-later, BSD-3-Clause parts, unRAR restriction
+notepadpp	63e57c907ba20e3a29753810945b42528beff1c029c2f0723a2882458994ed8e	https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7.5/npp.8.7.5.portable.x64.zip	GPL-3.0-or-later (its checksums file agrees)
+sumatrapdf	66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989	https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip	GPL-3.0
+jpegview	06855623d543edc829f29dbb85b19e7431a5c27bd4d18e131db75171fd107a16	https://github.com/sylikc/jpegview/releases/download/v1.3.46/JPEGView64_1.3.46.7z	GPL-2.0 (its SHA256SUMS agrees; its codec DLLs are VS 2015+ /MD C++: msvcp140)

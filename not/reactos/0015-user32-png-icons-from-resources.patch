@@ -1,0 +1,48 @@
+user32: LoadImage reads PNG icons out of resources
+
+Vista's icons keep their larger images (and often all of them) as PNG.
+ReactOS's user32 turns a PNG image into a BMP icon (libpng) when it loads
+an icon from a file and in CreateIconFromResourceEx, but LoadImage and
+LoadIcon from a module's resources do not: the image's bitmap header is
+not found and the call returns NULL with no error. Notepad++ (2020 PNG
+icon images) stops at "LoadIcon() function return null". Here the
+resource path converts a PNG image as the other two do. Rainyday ticket
+0106.
+
+--- a/win32ss/user/user32/windows/cursoricon.c
++++ b/win32ss/user/user32/windows/cursoricon.c
+@@ -1915,6 +1915,34 @@
+         &cursorData,
+         (BITMAPINFO*)bits);
+ 
++#ifdef __REACTOS__
++    if (!bStatus)
++    {
++        /* A PNG image (Vista's icons): made a BMP icon first, as the file path and
++           CreateIconFromResourceEx do (Rainyday, its 0015) */
++        DWORD cbBits = SizeofResource(hinst, hrsrc), BmpIconSize;
++        PBYTE pbBmpIcon;
++        if (dir->idType == 2)
++            cbBits = cbBits > 2 * sizeof(SHORT) ? cbBits - 2 * sizeof(SHORT) : 0;
++        pbBmpIcon = CURSORICON_ConvertPngToBmpIcon(bits, cbBits, &BmpIconSize);
++        if (pbBmpIcon)
++        {
++            CURSORICONFILEDIR *pngdir = (CURSORICONFILEDIR *)pbBmpIcon;
++            SHORT xHotspot = cursorData.xHotspot, yHotspot = cursorData.yHotspot;
++            ZeroMemory(&cursorData, sizeof(cursorData));
++            cursorData.CURSORF_flags = CURSORF_FROMRESOURCE;
++            cursorData.xHotspot = xHotspot;
++            cursorData.yHotspot = yHotspot;
++            cursorData.cx = cxDesired;
++            cursorData.cy = cyDesired;
++            cursorData.rt = (USHORT)((ULONG_PTR)(bIcon ? RT_ICON : RT_CURSOR));
++            bStatus = CURSORICON_GetCursorDataFromBMI(&cursorData,
++                (BITMAPINFO*)&pbBmpIcon[pngdir->idEntries[0].dwDIBOffset]);
++            HeapFree(GetProcessHeap(), 0, pbBmpIcon);
++        }
++    }
++#endif
++
+     FreeResource( handle );
+ 
+     if(!bStatus)

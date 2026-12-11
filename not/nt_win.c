@@ -2310,6 +2310,20 @@ void nt_user_validate_rect(struct call *c)
 #define RDW_FRAME 0x0400u
 #define RDW_ERASENOW 0x0200u
 
+/* NtUserLockWindowUpdate(hwnd): one window at a time locked, none with 0. Its drawing is not held back
+   (NOT draws each window's own surface: nothing of one window spills into another's) */
+void nt_user_lock_window_update(struct call *c)
+{
+    static uint64_t locked;
+    uint64_t h = arg(c, 0);
+    if (h && locked && locked != h && wnd_of(locked)) {
+        done_value(c, 0);
+        return;
+    }
+    locked = h;
+    done_value(c, 1);
+}
+
 void nt_user_redraw_window(struct call *c)
 {
     uint32_t w = arg(c, 0) ? wnd_of(arg(c, 0)) : desk_wnd, flags = (uint32_t)arg(c, 3);
@@ -7909,6 +7923,7 @@ void nt_user_system_parameters_info(struct call *c)
         { 0x1016, 0 },    /* SPI_GETTOOLTIPANIMATION */
         { 0x1018, 0 },    /* SPI_GETTOOLTIPFADE */
         { 0x101A, 0 },    /* SPI_GETCURSORSHADOW */
+        { 0x1020, 0 },    /* SPI_GETMOUSEVANISH */
         { 0x1022, 0 },    /* SPI_GETFLATMENU */
         { 0x1024, 0 },    /* SPI_GETDROPSHADOW */
         { 0x103E, 0 },    /* SPI_GETUIEFFECTS */

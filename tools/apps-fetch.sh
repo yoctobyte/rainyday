@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# The everyday-apps acceptance set (ticket 0106): each program of tools/apps.list fetched (once: kept while its
+# SHA-256 matches), checked against its pinned hash, and unpacked into CACHE/x/NAME (7z unpacks the zips, the 7z
+# archives and 7-Zip's installer; a bare .exe is copied). Never shipped: fetched where it runs.
+#   tools/apps-fetch.sh [CACHE] [NAME...]     (default CACHE /scratch/rainyday/us/apps)
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+cache=${1:-/scratch/rainyday/us/apps}; shift || true
+mkdir -p "$cache/dl" "$cache/x"
+while IFS=$'\t' read -r name sha url lic; do
+  [[ -z $name || $name == \#* ]] && continue
+  [[ $# -gt 0 && " $* " != *" $name "* ]] && continue
+  f=$cache/dl/$name-${url##*/}
+  if [[ ! -f $f ]] || ! echo "$sha  $f" | sha256sum -c --quiet - 2>/dev/null; then
+    curl -fsSL --max-time 600 -o "$f.part" "$url" || { echo "apps-fetch: $name: download failed ($url)"; exit 1; }
+    echo "$sha  $f.part" | sha256sum -c --quiet - || { echo "apps-fetch: $name: SHA-256 differs: not used"; rm -f "$f.part"; exit 1; }
+    mv "$f.part" "$f"
+  fi
+  if [[ ! -f $cache/x/$name/.done ]]; then
+    rm -rf "$cache/x/$name"; mkdir -p "$cache/x/$name"
+    case $f in
+      *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
+      *.exe) cp "$f" "$cache/x/$name/${url##*/}" ;;
+    esac
+    echo "$sha" > "$cache/x/$name/.done"
+  fi
+  echo "apps-fetch: $name: $cache/x/$name ($lic)"
+done < "$here/apps.list"

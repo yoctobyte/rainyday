@@ -11,7 +11,7 @@ trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntdevs.exe" "$here/../user/ntdevs.c" -lsetupapi || exit 1
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPSHOT="$w/shot" APPDLLS='devmgmt.exe' APP='ntdevs.exe show' APPFILES="ntdevs.exe=$w/ntdevs.exe" \
+  APPSECS=150 APPLOG="$w/not.log" APPSHOT="$w/shot" APPDLLS='devmgmt.exe' APP='ntdevs.exe show' APPFILES="ntdevs.exe=$w/ntdevs.exe" \
   APPPRE='cp /tmp/ntdevs.exe .' "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1
 for l in 'rulsw: app status 0' 'rulsw: app> device: Computer: ACPI x64-based PC' 'rulsw: app> devmgmt started'; do
@@ -27,4 +27,5 @@ grep -a 'app> \|not implemented\|unhandled' "$w/out" | grep -v 'app> registered'
 pic=$w/shot/"ReactOS Device Manager.ppm"
 [[ -f $pic ]] || { echo "ntdevs-check: no Device Manager window"; ok=0; }
 [[ -n ${3:-} && -f $pic ]] && cp "$pic" "$3"
+((ok)) || grep -a 'Failed to snap\|LdrpMapDll\|hard error' "$w/not.log"
 if ((ok)); then echo "ntdevs-check: PASS"; else echo "ntdevs-check: FAILED"; exit 1; fi

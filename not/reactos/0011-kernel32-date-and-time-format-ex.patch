@@ -1,0 +1,52 @@
+kernel32: GetDateFormatEx and GetTimeFormatEx exported
+
+Vista's locale-name forms of GetDateFormat and GetTimeFormat are in
+winnls/string/lcformat.c but compiled only for Vista and marked
+-version=0x600+, which ReactOS's build (export version 0x502) leaves out.
+Notepad++ imports them. Here they are compiled and exported in every
+build (LocaleNameToLCID, which they call, comes from kernel32_vista).
+On top of 0008. Rainyday ticket 0106.
+
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -441,7 +441,7 @@
+ @ stdcall -norelay GetCurrentThread()
+ @ stdcall -norelay GetCurrentThreadId()
+ @ stdcall GetDateFormatA(long long ptr str ptr long)
+-@ stdcall -version=0x600+ GetDateFormatEx(wstr long ptr wstr wstr long wstr)
++@ stdcall GetDateFormatEx(wstr long ptr wstr wstr long wstr)
+ @ stdcall GetDateFormatW(long long ptr wstr ptr long)
+ @ stdcall GetDefaultCommConfigA(str ptr long)
+ @ stdcall GetDefaultCommConfigW(wstr ptr long)
+@@ -644,7 +644,7 @@
+ @ stdcall GetTickCount()
+ @ stdcall -ret64 GetTickCount64()
+ @ stdcall GetTimeFormatA(long long ptr str ptr long)
+-@ stdcall -version=0x600+ GetTimeFormatEx(wstr long ptr wstr wstr long)
++@ stdcall GetTimeFormatEx(wstr long ptr wstr wstr long)
+ @ stdcall GetTimeFormatW(long long ptr wstr ptr long)
+ @ stdcall GetTimeZoneInformation(ptr)
+ @ stdcall -stub GetTimeZoneInformationForYear(long ptr ptr)
+--- a/dll/win32/kernel32/winnls/string/lcformat.c
++++ b/dll/win32/kernel32/winnls/string/lcformat.c
+@@ -951,7 +951,10 @@
+                                 lpFormat, lpDateStr, cchOut);
+ }
+ 
+-#if _WIN32_WINNT >= 0x600
++#if _WIN32_WINNT < 0x600   /* (in every build, from kernel32_vista: Rainyday, its 0011) */
++LCID WINAPI LocaleNameToLCID(LPCWSTR, DWORD);
++#endif
++#if 1   /* (in every build: Rainyday, its 0011) */
+ /******************************************************************************
+  * GetDateFormatEx [KERNEL32.@]
+  *
+@@ -1059,7 +1062,7 @@
+                                 lpFormat, lpTimeStr, cchOut);
+ }
+ 
+-#if _WIN32_WINNT >= 0x600
++#if 1   /* (in every build: Rainyday, its 0011) */
+ /******************************************************************************
+  * GetTimeFormatEx [KERNEL32.@]
+  *
