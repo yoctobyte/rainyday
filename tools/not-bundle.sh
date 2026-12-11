@@ -34,7 +34,8 @@ peimports() {                           # (imports, delay-loaded ones, export fo
   "$here/pe-delay-imports.py" "$1"
 }
 todo=("$@" lpk.dll ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls
-      msafd.dll mswsock.dll wshtcpip.dll)  # (Winsock's provider and helper: ws2_32 loads them by name)
+      msafd.dll mswsock.dll wshtcpip.dll rasadhlp.dll   # (Winsock's provider and helpers: ws2_32 loads them by name)
+      schannel.dll rsaenh.dll)  # (TLS: secur32 loads schannel by name; crypt32 hashes with rsaenh: 0102)
 inf=${ROS_INF:-$s32/../inf/syssetup.inf}
 if [[ -f $inf ]]; then                  # (ReactOS's second setup stage: its COM DLLs registered, not-register)
   install -D -m 644 "$inf" "$d/inf/syssetup.inf"

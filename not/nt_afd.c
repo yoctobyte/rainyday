@@ -84,6 +84,7 @@ struct afd {
     struct obj *es_ev;
     struct iocp *port;                  /* (FileCompletionInformation) */
     uint64_t key;
+    uint32_t skip;                      /* (FileCompletionNotificationInformation: 1, no packet for a success at once) */
     void *ctx;                          /* SET_CONTEXT's (msafd's shared data) */
     uint32_t ctxlen;
     struct acc *accq;
@@ -334,6 +335,17 @@ int afd_set_info(struct call *c, struct handle *h)
 {
     struct afd *a = afd_of(h);
     uint32_t cls = (uint32_t)arg(c, 4), len = (uint32_t)arg(c, 3);
+    if (cls == 41 && a) {               /* FileCompletionNotificationInformation (SetFileCompletionNotificationModes) */
+        uint32_t f;
+        if (len < 4 || peek(c->q.pid, arg(c, 2), &f, 4)) {
+            done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
+            return 1;
+        }
+        a->skip = f;                    /* (2, the handle's own event not set: NOT never sets it) */
+        write_iosb(c->q.pid, arg(c, 1), STATUS_SUCCESS, 0);
+        done(c, STATUS_SUCCESS);
+        return 1;
+    }
     if (cls != 30 || !a)
         return 0;
     uint64_t b[2];
@@ -514,6 +526,8 @@ static void answer(struct call *c, struct aop *o, uint32_t st, uint64_t info)
         return;
     }
     if (o) {
+        if (st == STATUS_SUCCESS && o->a && (o->a->skip & 1))
+            o->port = 0;                /* (FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: the caller has it from the call) */
         op_signal(o, st, info);
         op_free(o);
     } else

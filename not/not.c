@@ -399,7 +399,7 @@ static void duplicated_fd(struct call *c, int64_t r)
 
 /* NtDuplicateObject(source process, source, target process, target*, access, attributes, options):
    from this process, into it or one it made (a file's fd: into one not started yet); objects, threads (this
-   one too: -2), directories, keyed events, processes */
+   one too: -2), directories, keyed events, processes, keys (its path: crypt32's registry stores) */
 void nt_duplicate_object(struct call *c)
 {
     uint64_t src = arg(c, 1);
@@ -422,7 +422,7 @@ void nt_duplicate_object(struct call *c)
     int fdk = s->kind == H_FILE || s->kind == H_SECTION;   /* (files, sections: an fd of the client's, if any) */
     if ((s->fd >= 0 && !fdk) ||
         (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE &&
-         s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && s->kind != H_AFD && !s->o) ||
+         s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && s->kind != H_AFD && s->kind != H_KEY && !s->o) ||
         (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) || (s->fd >= 0 && !proc_is_pending(tpid))))) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);

@@ -7407,6 +7407,19 @@ WINE REGISTRY Version 2
 [SYSTEM\\ControlSet001\\Services\\DcomLaunch\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\dcomlaunch.dll"
 
+[SYSTEM\\ControlSet001\\Services\\Dnscache] 0
+"DisplayName"="DNS Client"
+"Description"="Resolves names for the system: the hosts file, then DNS (0102: as ReactOS's nettcpip.inf adds it, but as LocalSystem: NOT logs no NetworkService on)"
+"ErrorControl"=dword:00000001
+"Group"="TDI"
+"ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k NetworkService"
+"ObjectName"="LocalSystem"
+"Start"=dword:00000002
+"Type"=dword:00000020
+
+[SYSTEM\\ControlSet001\\Services\\Dnscache\\Parameters] 0
+"ServiceDll"=str(2):"%SystemRoot%\\system32\\dnsrslvr.dll"
+
 [SYSTEM\\ControlSet001\\Services\\EventLog] 0
 "DisplayName"="Event Logger"
 "Description"="Logs events or messages sent by the operating system in a database accessible via the event log viewer."

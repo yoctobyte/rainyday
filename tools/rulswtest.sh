@@ -80,6 +80,10 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntaudio.exe" "$here/../user/ntaudio.c" -lwinmm -ldsound -ldxguid || exit 1   # (0101: sound)
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
+https=1                                   # (its server: static OpenSSL; certificates made new for each run)
+gcc -O2 -Wall -static -o "$work/https-srv" "$here/../user/https-srv.c" -lssl -lcrypto -lz -lzstd -pthread 2> "$work/https-srv.log" &&
+  "$here/https-test-certs.sh" "$work/https" || { https=0; echo "rulswtest: no static OpenSSL: no HTTPS server ($work/https-srv.log)"; }   # (tools/nthttps-check.sh's)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../user/ntwaitbench.c" -lkernel32 || exit 1   # (0085: waits timed)
 $CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
@@ -88,7 +92,7 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
-           msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll                     # (Winsock's provider, ws2_32 loads it by name)
+           msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll rasadhlp.dll                     # (Winsock's provider, ws2_32 loads it by name)
            ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe
            winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll)                    # (sound: winmm, its wave mapper; NOT's driver beside)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
@@ -161,6 +165,9 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
+  [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
+    "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
+    "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
   [[ -n ${BBTELNETD:-} ]] && m2+=("usr/lib/bbtel/busybox=$BBTELNETD")    # (BBTELNETD=a busybox with devpts' telnetd: ReactOS's telnet to it)
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
@@ -193,7 +200,8 @@ mkdir -p /sys; mount -t sysfs sysfs /sys       # (NOT reads the machine's identi
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
-NOT_START=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+[ -x /bin/https-srv ] && cd /etc/rainyday-https && https-srv 8443 srv.pem srv.key 8444 rogue.pem rogue.key > /tmp/https.out 2>&1 & cd /   # (0102: HTTPS on 8443, a rogue CA's on 8444)
+NOT_CA_FILE=/etc/rainyday-https/ca.pem NOT_START=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 notpid=$!
 true # APP
@@ -269,7 +277,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
-  timeout 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
+  timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -450,6 +458,7 @@ wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 for f in /tmp/bg-*.out; do [ -f "\$f" ] && sed "s|^|rulsw: \${f#/tmp/}> |" "\$f"; done
 [ -f /tmp/audio/audio.log ] && sed 's/^/rulsw: app audio: /' /tmp/audio/audio.log
+[ -f /tmp/https.out ] && sed 's/^/rulsw: app https-srv: /' /tmp/https.out
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
 sed 's/^/rulsw: log: /' /tmp/not.log
 for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; gzip -c "\$f" | base64; echo "rulsw-app-shot-end"; done
@@ -476,7 +485,7 @@ if [[ -n ${APP:-} ]]; then
     awk -v d="$APPSHOT" '/^rulsw-app-shot /{f=d "/" substr($0, 16) ".b64"; next} /^rulsw-app-shot-end/{f=""} f{print > f}' "$c"
     for f in "$APPSHOT"/*.b64; do [[ -f $f ]] && base64 -d < "$f" | gunzip > "${f%.b64}" && rm -f -- "$f"; done   # (gzipped in the VM: a whole desktop's picture fits the time)
   fi
-  grep -a '^rulsw: app' "$c"
+  grep -a '^rulsw: \(app\|bg-\)' "$c"     # (its output, and APPBG's and APPPRE's /tmp/bg-*.out)
   grep -a '^rulsw: log: ' "$c" | grep -aiE 'ros:|exception|hard error|fail|denied' | tail -n 30
   [[ -n ${APPLOG:-} ]] && grep -a '^rulsw: log: ' "$c" | sed 's/^rulsw: log: //' > "$APPLOG"   # (APPLOG=FILE: NOT's whole log kept)
   echo "rulswtest: calls NOT lacks:"; grep -a 'not implemented\|declined' "$c" | sed 's/^rulsw: log: //' | sort | uniq -c | sort -rn | head -40

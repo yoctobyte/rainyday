@@ -351,6 +351,9 @@ void w32k_gone(int pid);
 uint64_t not_mono(void);
 
 int w32k_procs(void);
+void sha1(const uint8_t *p, size_t n, uint8_t out[20]);
+const char *certs_file(void);
+int certs_each(void (*fn)(const uint8_t *der, size_t n, const uint8_t sha[20], void *arg), void *arg);
 
 void views_process_gone(int pid);
 

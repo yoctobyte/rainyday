@@ -825,6 +825,76 @@ static void sam_setup_check(void)
     changed(s);
 }
 
+/* ---- the host's root certificates (0102: nt_certs.c): in the registry's Root stores, the machine's and the
+   user's: ReactOS's crypt32 (the live CD's, older Wine code) takes the user's (its machine Root: Unix bundle files),
+   newer ones the machine's. Their keys volatile: made anew from the host's at each start, so a root the host no
+   longer trusts goes (and one a program adds lasts till NOT stops: the host's store is the one to change) ---- */
+
+static void free_tree(struct rkey *k)
+{
+    while (k->sub) {
+        struct rkey *s = k->sub;
+        k->sub = s->next;
+        free_tree(s);
+    }
+    free_key(k);
+}
+
+static void drop_key(const char *path)       /* (with its subkeys) */
+{
+    struct rkey *k = walk(path, 0, 0, 0), *par;
+    if (!k || !(par = k->parent))
+        return;
+    for (struct rkey **p = &par->sub; *p; p = &(*p)->next)
+        if (*p == k) {
+            *p = k->next;
+            break;
+        }
+    changed(par);
+    free_tree(k);
+}
+
+static void root_add(const uint8_t *der, size_t n, const uint8_t sha[20], void *arg)
+{
+    char path[256];
+    int l = snprintf(path, sizeof path, "%s\\", (const char *)arg);
+    for (int i = 0; i < 20; i++)
+        l += snprintf(path + l, sizeof path - (size_t)l, "%02X", sha[i]);
+    struct rkey *k = walk(path, 2, 1, 0);
+    uint8_t *b = malloc(n + 12);
+    if (!k || !b) {
+        free(b);
+        return;
+    }
+    uint32_t h[3] = { 0x20, 1, (uint32_t)n };    /* (CERT_CERT_PROP_ID, 1, its length; then the certificate) */
+    memcpy(b, h, 12);
+    memcpy(b + 12, der, n);
+    set_value(k, "Blob", 3, b, (uint32_t)(n + 12));
+    free(b);
+}
+
+static void host_roots(void)
+{
+    static const char *sc[] = { "\\Registry\\Machine\\SOFTWARE\\Microsoft\\SystemCertificates",
+                                "\\Registry\\User\\.DEFAULT\\Software\\Microsoft\\SystemCertificates" };
+    int n = 0;
+    for (int i = 0; i < 2; i++) {
+        char root[160], auth[160];
+        snprintf(root, sizeof root, "%s\\Root\\Certificates", sc[i]);
+        snprintf(auth, sizeof auth, "%s\\AuthRoot\\Certificates", sc[i]);
+        drop_key(root);
+        drop_key(auth);                 /* (none of the host's: nothing kept from before) */
+        walk(root, 2, 1, 0);
+        walk(auth, 2, 1, 0);
+        n = certs_each(root_add, root);
+    }
+    const char *f = certs_file();
+    if (n < 0)
+        fprintf(stderr, "not: no root certificates (%s): HTTPS trusts nobody\n", f ? f : "no bundle: NOT_CA_FILE");
+    else
+        fprintf(stderr, "not: %d root certificates from %s\n", n, f);
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
@@ -837,6 +907,7 @@ void reg_init(void)
     identity();
     adapters();
     hardware();
+    host_roots();
 }
 
 /* from NOT's loop: changes written about a second after the first */
