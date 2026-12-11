@@ -1,0 +1,136 @@
+/* pollwaketest: keyed wakeups of pollers (ticket 0082). An eventfd's
+   changes wake only those that looked at it: poll, select, epoll_wait,
+   poll on an epoll, a blocking read, a writer waiting for room each still
+   wake when they should; a poller on something else is left asleep (its
+   resumes counted by /proc/kprof's lock-hold lines) */
+#define _GNU_SOURCE
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/select.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { printf("pollwaketest: FAIL "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
+
+static void later_write(int fd, uint64_t v)
+{
+    if (fork() == 0) {
+        usleep(50000);
+        (void)!write(fd, &v, 8);
+        _exit(0);
+    }
+}
+
+static void later_read(int fd)
+{
+    if (fork() == 0) {
+        usleep(50000);
+        uint64_t v;
+        (void)!read(fd, &v, 8);
+        _exit(0);
+    }
+}
+
+static void reap(void) { while (wait(0) > 0) {} }
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    uint64_t v;
+    int e = eventfd(0, 0);
+    /* poll */
+    later_write(e, 1);
+    struct pollfd p = { e, POLLIN, 0 };
+    CHECK(poll(&p, 1, 5000) == 1 && (p.revents & POLLIN), "poll woken by the eventfd");
+    (void)!read(e, &v, 8);
+    reap();
+    /* select */
+    later_write(e, 1);
+    fd_set r; FD_ZERO(&r); FD_SET(e, &r);
+    struct timeval tv = { 5, 0 };
+    CHECK(select(e + 1, &r, 0, 0, &tv) == 1, "select woken");
+    (void)!read(e, &v, 8);
+    reap();
+    /* epoll_wait */
+    int ep = epoll_create1(0);
+    struct epoll_event ev = { EPOLLIN, { .fd = e } }, out;
+    epoll_ctl(ep, EPOLL_CTL_ADD, e, &ev);
+    later_write(e, 1);
+    CHECK(epoll_wait(ep, &out, 1, 5000) == 1, "epoll_wait woken");
+    reap();
+    (void)!read(e, &v, 8);
+    /* poll on the epoll */
+    later_write(e, 1);
+    struct pollfd pe = { ep, POLLIN, 0 };
+    CHECK(poll(&pe, 1, 5000) == 1, "poll on an epoll woken");
+    (void)!read(e, &v, 8);
+    reap();
+    /* a blocking read */
+    later_write(e, 7);
+    CHECK(read(e, &v, 8) == 8 && v == 7, "a blocking read woken");
+    reap();
+    /* a writer waiting for room, woken by a read; and a poller for room */
+    v = UINT64_MAX - 1;
+    CHECK(write(e, &v, 8) == 8, "filled");
+    later_read(e);
+    v = 1;
+    CHECK(write(e, &v, 8) == 8, "a writer waiting for room woken");
+    reap();
+    (void)!read(e, &v, 8);
+    v = UINT64_MAX - 1;
+    (void)!write(e, &v, 8);
+    later_read(e);
+    struct pollfd po = { e, POLLOUT, 0 };
+    CHECK(poll(&po, 1, 5000) == 1 && (po.revents & POLLOUT), "poll for room woken");
+    reap();
+    /* a poller on a pipe sleeps through an eventfd's changes */
+    int kp = open("/proc/kprof", O_RDWR);
+    if (kp >= 0) {
+        int pp[2];
+        (void)!pipe(pp);
+        (void)!write(kp, "1", 1);
+        pid_t c = fork();
+        if (c == 0) {
+            struct pollfd q = { pp[0], POLLIN, 0 };
+            _exit(poll(&q, 1, 60000) == 1 ? 0 : 1);
+        }
+        usleep(100000);
+        int e2 = eventfd(0, 0);
+        for (int i = 0; i < 300; i++) {     /* (paced: each wakeup has time to be run) */
+            v = 1;
+            (void)!write(e2, &v, 8);
+            (void)!read(e2, &v, 8);
+            usleep(200);
+        }
+        (void)!write(pp[1], "x", 1);
+        int st;
+        waitpid(c, &st, 0);
+        (void)!write(kp, "0", 1);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "the pipe's poller woken by the pipe");
+        static char rep[65536];
+        long n = 0, k;
+        lseek(kp, 0, SEEK_SET);
+        while ((k = read(kp, rep + n, sizeof rep - 1 - n)) > 0) n += k;
+        rep[n] = 0;
+        char key[64];
+        unsigned long long cnt = 0, ns;
+        snprintf(key, sizeof key, " %d hold7 ", c);
+        char *l = strstr(rep, key);
+        if (l)
+            sscanf(l + strlen(key), "%llu %llu", &cnt, &ns);
+        CHECK(l && cnt < 30, "the pipe's poller resumed %llu times by 600 eventfd changes", cnt);
+        printf("pollwaketest: the pipe's poller ran %llu times\n", cnt);
+    }
+    if (fails)
+        return 1;
+    printf("pollwaketest: ok\n");
+    return 0;
+}

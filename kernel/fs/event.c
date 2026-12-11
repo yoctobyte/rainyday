@@ -167,7 +167,7 @@ void eventfd_signal(struct file *f)
     struct eventfd *e = f->priv;
     if (e->count < UINT64_MAX - 1)
         e->count++;
-    wakeup(&poll_chan);
+    poll_wake_key(e);
 }
 
 long sys_timerfd_create(int clock, int flags)
@@ -362,6 +362,7 @@ int event_poll(struct file *f)
         return mqueue_poll(f);
     case FILE_EVENTFD: {
         struct eventfd *e = f->priv;
+        poll_key(e);                    /* (its changes: poll_wake_key(e)) */
         return (e->count ? POLLIN : 0) | (e->count < UINT64_MAX - 1 ? POLLOUT : 0);
     }
     case FILE_TIMERFD: {
@@ -373,6 +374,7 @@ int event_poll(struct file *f)
         return signals_for(f->priv) ? POLLIN : 0;
     case FILE_EPOLL: {
         struct epoll *ep = f->priv;
+        poll_key_all();                 /* (its members' keys may go unlooked at: a cached answer) */
         if (!ep_active)
             ep_gen++;                   /* (a check begins here: poll, select) */
         if (ep->gen == ep_gen)
@@ -433,7 +435,7 @@ long event_read(struct file *f, void *buf, uint64_t n)
         uint64_t v = e->semaphore ? 1 : e->count;
         e->count -= v;
         memcpy(buf, &v, 8);
-        wakeup(&poll_chan);             /* a writer waiting for room */
+        poll_wake_key(e);                   /* a writer waiting for room */
         return 8;
     }
     case FILE_TIMERFD: {
@@ -501,7 +503,7 @@ long event_write(struct file *f, const void *buf, uint64_t n)
     }
     e->count += v;
     if (v)
-        wakeup(&poll_chan);
+        poll_wake_key(e);
     return 8;
 }
 
@@ -785,7 +787,7 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
         kfree(k);
         if (got || timeout == 0 || (deadline && ticks >= deadline))
             return got;
-        if (sleep_until(&poll_chan, deadline) < 0)
+        if (poll_sleep(deadline) < 0)
             return -EINTR;
     }
 }

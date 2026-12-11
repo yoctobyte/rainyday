@@ -684,6 +684,41 @@ void wakeup(void *chan)
             proc_runnable(p);
 }
 
+static uint64_t poll_bit(const void *obj)
+{
+    return 1ULL << (((uint64_t)(unsigned long)obj >> 4) * 0x9E3779B97F4A7C15ULL >> 58);
+}
+
+void poll_key(const void *obj)
+{
+    if (current)
+        current->poll_keys |= poll_bit(obj);
+}
+
+void poll_key_all(void)
+{
+    if (current)
+        current->poll_keys = ~0ULL;
+}
+
+void poll_wake_key(const void *obj)
+{
+    uint64_t bit = poll_bit(obj);
+    for (struct proc *p = waitq[whash(&poll_chan)]; p; p = p->wnext)
+        if (p->chan == &poll_chan && p->state == P_SLEEPING && (!p->poll_keyed || (p->poll_keys & bit)))
+            proc_runnable(p);
+}
+
+int poll_sleep(uint64_t deadline)
+{
+    struct proc *p = current;
+    p->poll_keyed = 1;
+    int r = sleep_until(&poll_chan, deadline);
+    p->poll_keyed = 0;
+    p->poll_keys = 0;
+    return r;
+}
+
 /* CPU time, measured with the clock (the cycle counter, once measured)
    where the kernel is entered and left and where processes switch: from a
    return to user mode until the next way in is user time; from there, or

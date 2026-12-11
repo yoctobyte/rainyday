@@ -224,6 +224,8 @@ struct proc {
     void *chan;                 /* what a sleeping process waits for */
     int nointr;                 /* that sleep is one signals do not end (D: SysRq's w) */
     struct proc *wnext, *wprev; /* the sleepers hashed by chan (wakeup looks at those alone) */
+    uint64_t poll_keys;         /* poll, select, epoll_wait asleep: the keyed files looked at (poll_key) */
+    int poll_keyed;             /* ... and only their keyed wakeups wake it (else all do) */
     int wlinked;
     /* proc.c's indexes, so that no common path scans the table (0043):
        the run queue (on it while runnable), the deadlines list (while
@@ -486,6 +488,19 @@ void sleep_nointr(void *chan);                 /* until a wakeup (or any signal)
 void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
+/* Keyed wakeups of pollers (ticket 0082). Every poller sleeps on poll_chan
+   and wakeup(&poll_chan) wakes them all. A file whose changes are many
+   (an eventfd: a device's interrupts) instead names itself: its poll calls
+   poll_key(obj), adding obj's bit to the poller's set; its changes call
+   poll_wake_key(obj), which wakes the sleepers on poll_chan that looked at
+   obj (by the bit: perhaps a few more) and every sleeper there that is
+   not a poller (a blocking read, say). poll_sleep: a poller's sleep, its
+   set kept for poll_wake, then emptied for the next look. A file that
+   cannot say what it depends on (epoll in poll) calls poll_key_all. */
+void poll_key(const void *obj);
+void poll_key_all(void);
+void poll_wake_key(const void *obj);
+int poll_sleep(uint64_t deadline);
 void timer_tick(int from_user);
 int defer_register(void (*fn)(void));   /* deferred work, run by the scheduler under the big lock; its bit */
 void defer_raise(int bit);              /* soon (from an interrupt too) */

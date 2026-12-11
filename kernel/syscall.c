@@ -3479,7 +3479,7 @@ static long do_poll(unsigned long ufds, uint64_t n, int64_t timeout_ticks)
         }
         if (count || timeout_ticks == 0 || (deadline && ticks >= deadline))
             break;
-        if (sleep_until(&poll_chan, deadline) < 0) {
+        if (poll_sleep(deadline) < 0) {
             kfree(fds);
             return -EINTR;
         }
@@ -3697,7 +3697,7 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
                 return -EFAULT;
             return count;
         }
-        if (sleep_until(&poll_chan, deadline) < 0)
+        if (poll_sleep(deadline) < 0)
             return -EINTR;
     }
 }
