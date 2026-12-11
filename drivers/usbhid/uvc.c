@@ -37,8 +37,9 @@
 #define MAX_BUF 8
 #define MAX_CLIENT 8
 #define MAX_WAIT 8
-#define ISO_PK 64                       /* packets a transfer (8 ms at high speed) */
-#define ISO_URBS 8                      /* (64 ms queued: rumpusb's round trip is longer than a kernel driver's) */
+#define ISO_PK 32                       /* packets a transfer (4 ms at high speed) */
+#define ISO_URBS 5                      /* (as Linux's uvcvideo. More does not fit: NetBSD's xhci rings
+                                           hold 256 TRBs an endpoint, and 8 x 64 packets never started) */
 
 struct frame {
     int index, w, h;
