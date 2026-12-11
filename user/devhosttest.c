@@ -8,7 +8,11 @@
    PVERSION are answered through them; a second registration gets the next
    number; a user may not register, but a server that gave up root may
    through DRIHOST_NEW of a file root opened; when the server goes, the
-   nodes do. */
+   nodes do. /sys as Linux's (what udev, PipeWire and PulseAudio find cards
+   by): class/sound/card0 with controlC0 and the pcm nodes under it (dev,
+   uevent's DEVNAME, subsystem sound), class/video4linux/videoN, dev/char
+   links; the card's uevent takes "change" (udev's 78-sound-card.rules);
+   netlink carries the add events; all gone with their servers. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -17,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <linux/netlink.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -127,9 +134,67 @@ static void stop(const char *path, pid_t s)
     waitpid(s, &st, 0);
 }
 
+static char *slurp(const char *path, char *buf, size_t n)
+{
+    int fd = open(path, O_RDONLY);
+    long k = fd < 0 ? -1 : read(fd, buf, n - 1);
+    if (fd >= 0)
+        close(fd);
+    buf[k > 0 ? k : 0] = 0;
+    return buf;
+}
+
+/* the uevents waiting on s: 1 if one names devpath with subsys and the action */
+static int saw(int s, const char *action, const char *devpath, const char *subsys)
+{
+    static char got[64][160];
+    static int ngot;
+    char m[2048];
+    long k;
+    while ((k = recv(s, m, sizeof m - 1, MSG_DONTWAIT)) > 0) {
+        m[k] = 0;
+        const char *sub = "";
+        for (long i = 0; i < k; i += (long)strlen(m + i) + 1)
+            if (!strncmp(m + i, "SUBSYSTEM=", 10))
+                sub = m + i + 10;
+        if (ngot < 64)
+            snprintf(got[ngot++], sizeof got[0], "%.120s %.30s", m, sub);
+    }
+    char want[160];
+    snprintf(want, sizeof want, "%s@%s %s", action, devpath, subsys);
+    for (int i = 0; i < ngot; i++)
+        if (!strcmp(got[i], want))
+            return 1;
+    return 0;
+}
+
+static void sysfs_node(const char *cls, const char *name, const char *dev, const char *devname)
+{
+    char p[160], b[256], want[64];
+    snprintf(p, sizeof p, "/sys/class/%s/%s/dev", cls, name);
+    snprintf(want, sizeof want, "%s\n", dev);
+    CHECK(!strcmp(slurp(p, b, sizeof b), want), "%s: '%s' (wanted %s)", p, b, dev);
+    snprintf(p, sizeof p, "/sys/class/%s/%s/uevent", cls, name);
+    snprintf(want, sizeof want, "DEVNAME=%s\n", devname);
+    CHECK(strstr(slurp(p, b, sizeof b), want) != 0, "%s: '%s'", p, b);
+    snprintf(p, sizeof p, "/sys/class/%s/%s/subsystem", cls, name);
+    long k = readlink(p, b, sizeof b - 1);
+    b[k > 0 ? k : 0] = 0;
+    const char *base = strrchr(b, '/');
+    CHECK(base && !strcmp(base + 1, cls), "%s -> '%s'", p, b);
+    snprintf(p, sizeof p, "/sys/dev/char/%s", dev);
+    CHECK(access(p, F_OK) == 0, "no %s", p);
+}
+
 int main(void)
 {
     int v0, v1, s0;
+    mkdir("/sys", 0755);                /* (the units' busybox has no mount: ours, if not there yet) */
+    if (access("/sys/class", F_OK) < 0)
+        mount("sysfs", "/sys", "sysfs", 0, 0);
+    int ue = socket(AF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT);
+    struct sockaddr_nl sa = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+    CHECK(ue >= 0 && bind(ue, (struct sockaddr *)&sa, sizeof sa) == 0, "uevent socket: %s", strerror(errno));
     pid_t vs = start(DRIHOST_KIND_VIDEO, &v0), vs2 = start(DRIHOST_KIND_VIDEO, &v1);
     pid_t ss = start(DRIHOST_KIND_SOUND, &s0);
     CHECK(vs > 0 && vs2 > 0 && ss > 0, "no servers");
@@ -140,6 +205,22 @@ int main(void)
     node("/dev/snd/controlC0", 116, 0, 18);
     node("/dev/snd/pcmC0D0p", 116, 16, 18);
     node("/dev/snd/pcmC0D0c", 116, 24, 18);
+
+    char b[256];
+    CHECK(!strcmp(slurp("/sys/class/sound/card0/number", b, sizeof b), "0\n"), "card0/number: '%s'", b);
+    sysfs_node("sound", "controlC0", "116:0", "snd/controlC0");
+    sysfs_node("sound", "pcmC0D0p", "116:16", "snd/pcmC0D0p");
+    sysfs_node("sound", "pcmC0D0c", "116:24", "snd/pcmC0D0c");
+    sysfs_node("video4linux", "video1", "81:1", "video1");
+    CHECK(access("/sys/devices/virtual/sound/card0/pcmC0D0p/dev", F_OK) == 0, "pcmC0D0p not under card0");
+    int w = open("/sys/class/sound/card0/uevent", O_WRONLY);
+    CHECK(w >= 0 && write(w, "change", 6) == 6, "card0/uevent: change not taken: %s", strerror(errno));
+    if (w >= 0)
+        close(w);
+    CHECK(saw(ue, "add", "/devices/virtual/sound/card0", "sound"), "no add event for card0");
+    CHECK(saw(ue, "add", "/devices/virtual/sound/card0/pcmC0D0p", "sound"), "no add event for pcmC0D0p");
+    CHECK(saw(ue, "add", "/devices/virtual/video4linux/video1", "video4linux"), "no add event for video1");
+    CHECK(saw(ue, "change", "/devices/virtual/sound/card0", "sound"), "no change event for card0");
 
     int fd = open("/dev/video1", O_RDWR);
     struct v4l2_capability cap;
@@ -205,6 +286,10 @@ int main(void)
     CHECK(access("/dev/video0", F_OK) < 0 && access("/dev/video1", F_OK) < 0 &&
           access("/dev/snd/controlC0", F_OK) < 0 && access("/dev/snd/pcmC0D0p", F_OK) < 0,
           "nodes left after their servers went");
+    CHECK(access("/sys/class/sound/card0", F_OK) < 0 && access("/sys/class/sound/pcmC0D0p", F_OK) < 0 &&
+          access("/sys/class/video4linux/video1", F_OK) < 0 && access("/sys/dev/char/116:16", F_OK) < 0 &&
+          access("/sys/devices/virtual/sound/card0", F_OK) < 0, "/sys entries left after their servers went");
+    CHECK(saw(ue, "remove", "/devices/virtual/sound/card0", "sound"), "no remove event for card0");
     /* and the number is free again */
     vs = start(DRIHOST_KIND_VIDEO, &v0);
     CHECK(vs > 0 && v0 == 0, "video0 not free again (%d)", v0);

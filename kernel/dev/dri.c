@@ -894,6 +894,10 @@ static void kind_nodes(int kind, int n, int make)
             ip->gid = kind == DRIHOST_KIND_VIDEO ? 27 : 18;
     }
     cred_kernel(0);
+    if (make)                           /* (/sys and the events after the nodes: udev finds them made) */
+        sysfs_class_add(kind, n);
+    else
+        sysfs_class_remove(kind, n);
 }
 
 long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)

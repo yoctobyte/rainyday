@@ -23,6 +23,7 @@
 #include "../kprintf.h"
 #include "../power.h"
 #include "../dev/rtc.h"
+#include <rainyday/drihost.h>
 #include "../lib/string.h"
 #include "../errno.h"
 #include "../tty.h"
@@ -1022,6 +1023,184 @@ static void drm_uevent(const char *action, uint32_t minor, const char *dir, int 
         nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
 }
 
+/* ---- sound cards and video devices served by a process (dev/dri.c), as
+   Linux's classes: devices/virtual/sound/cardN (number; its uevent written
+   "change" by udev's 78-sound-card.rules once controlCN is there: then
+   SOUND_INITIALIZED, what PipeWire and PulseAudio wait for) with
+   controlCN, pcmCND0p, pcmCND0c under it, and devices/virtual/video4linux/
+   videoN (index); each node with dev, uevent (MAJOR, MINOR, DEVNAME) and
+   subsystem -> class/sound or class/video4linux; class/ and dev/char/
+   links to them. Made when a server registers, gone when it ends. */
+enum { CL_CARD, CL_NUMBER, CL_DEV, CL_UEVENT, CL_INDEX };
+static const struct { const char *fmt; uint32_t sub; } snd_nodes[] = {
+    { "controlC%d", 0 }, { "pcmC%dD0p", 16 }, { "pcmC%dD0c", 24 } };
+
+/* arg: what << 20 | video << 19 | minor (the card's number for CL_CARD, CL_NUMBER) */
+static long gen_class(struct inode *ip, char *buf, size_t n)
+{
+    uint32_t a = (uint32_t)ip->arg, minor = a & 0x7FFFF, video = a >> 19 & 1;
+    int k = 0;
+    char name[24];
+    if (video)
+        ksnprintf(name, sizeof name, "video%u", minor);
+    else
+        for (unsigned i = 0; i < 3; i++)
+            if (minor % 32 == snd_nodes[i].sub)
+                ksnprintf(name, sizeof name, snd_nodes[i].fmt, (int)(minor / 32));
+    switch (a >> 20) {
+    case CL_CARD: k = 0; break;
+    case CL_NUMBER: k = ksnprintf(buf, n, "%u\n", minor); break;
+    case CL_INDEX: k = ksnprintf(buf, n, "0\n"); break;
+    case CL_DEV: k = ksnprintf(buf, n, "%u:%u\n", video ? 81u : 116u, minor); break;
+    default:
+        k = ksnprintf(buf, n, "MAJOR=%u\nMINOR=%u\nDEVNAME=%s%s\n", video ? 81u : 116u, minor, video ? "" : "snd/", name);
+    }
+    return k < (int)n ? k : (long)n;
+}
+
+/* an event for dir (major 0: a node-less device, the card) */
+static void class_uevent(const char *action, const char *dir, const char *subsys, uint32_t major, uint32_t minor,
+                         const char *devname)
+{
+    char b[512], head[160];
+    int k = 0;
+    ksnprintf(head, sizeof head, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=%s", subsys, 0);
+    if (major) {
+        uev_add(b, sizeof b, &k, "MAJOR=%llu", 0, major);
+        uev_add(b, sizeof b, &k, "MINOR=%llu", 0, minor);
+        uev_add(b, sizeof b, &k, "DEVNAME=%s", devname, 0);
+    }
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+/* one node's directory (dev, uevent, subsystem), its class and dev/char links */
+static void class_node(const char *dir, const char *name, const char *cls, int depth, uint32_t major, uint32_t minor,
+                       int video)
+{
+    char p[192], t[192];
+    mkdirs(dir);
+    ksnprintf(p, sizeof p, "%s/dev", dir);
+    gen_file(p, gen_class, (int)(CL_DEV << 20 | video << 19 | minor));
+    ksnprintf(p, sizeof p, "%s/uevent", dir);
+    gen_file(p, gen_class, (int)(CL_UEVENT << 20 | video << 19 | minor));
+    if (video) {
+        ksnprintf(p, sizeof p, "%s/index", dir);
+        gen_file(p, gen_class, (int)(CL_INDEX << 20 | video << 19 | minor));
+    }
+    int o = 0;
+    for (int i = 0; i < depth; i++)
+        o += ksnprintf(t + o, sizeof t - (size_t)o, "../");
+    ksnprintf(t + o, sizeof t - (size_t)o, "class/%s", cls);
+    ksnprintf(p, sizeof p, "%s/subsystem", dir);
+    mklink(p, t);
+    mkdirs("class");
+    ksnprintf(p, sizeof p, "class/%s", cls);
+    mkdirs(p);
+    ksnprintf(p, sizeof p, "class/%s/%s", cls, name);
+    ksnprintf(t, sizeof t, "../../%s", dir);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "dev/char/%u:%u", major, minor);
+    mklink(p, t);
+}
+
+static void class_node_gone(const char *dir, const char *name, const char *cls, uint32_t major, uint32_t minor)
+{
+    static const char *const files[] = { "dev", "uevent", "subsystem", "index", "number" };
+    char p[192];
+    for (unsigned k = 0; k < sizeof files / sizeof files[0]; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    fs_rmdir(fs_ipath(sysroot), dir);
+    ksnprintf(p, sizeof p, "class/%s/%s", cls, name);
+    fs_unlink(fs_ipath(sysroot), p);
+    if (major) {
+        ksnprintf(p, sizeof p, "dev/char/%u:%u", major, minor);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+}
+
+void sysfs_class_add(int kind, int n)
+{
+    if (!sysroot || n < 0)
+        return;
+    char dir[96], node[128], name[24], p[160], t[160], dn[32];
+    cred_kernel(1);
+    if (kind != DRIHOST_KIND_SOUND) {
+        ksnprintf(name, sizeof name, "video%d", n);
+        ksnprintf(dir, sizeof dir, "devices/virtual/video4linux/%s", name);
+        class_node(dir, name, "video4linux", 4, 81, (uint32_t)n, 1);
+        cred_kernel(0);
+        class_uevent("add", dir, "video4linux", 81, (uint32_t)n, name);
+        return;
+    }
+    ksnprintf(name, sizeof name, "card%d", n);
+    ksnprintf(dir, sizeof dir, "devices/virtual/sound/%s", name);
+    mkdirs(dir);                        /* the card: no node of its own */
+    ksnprintf(p, sizeof p, "%s/uevent", dir);
+    gen_file(p, gen_class, (int)(CL_CARD << 20 | n));
+    ksnprintf(p, sizeof p, "%s/number", dir);
+    gen_file(p, gen_class, (int)(CL_NUMBER << 20 | n));
+    ksnprintf(p, sizeof p, "%s/subsystem", dir);
+    mklink(p, "../../../../class/sound");
+    mkdirs("class/sound");
+    ksnprintf(p, sizeof p, "class/sound/%s", name);
+    ksnprintf(t, sizeof t, "../../%s", dir);
+    mklink(p, t);
+    cred_kernel(0);
+    class_uevent("add", dir, "sound", 0, 0, 0);
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t minor = (uint32_t)n * 32 + snd_nodes[i].sub;
+        char nn[24];
+        ksnprintf(nn, sizeof nn, snd_nodes[i].fmt, n);
+        ksnprintf(node, sizeof node, "%s/%s", dir, nn);
+        cred_kernel(1);
+        class_node(node, nn, "sound", 5, 116, minor, 0);
+        cred_kernel(0);
+        ksnprintf(dn, sizeof dn, "snd/%s", nn);
+        class_uevent("add", node, "sound", 116, minor, dn);
+    }
+}
+
+void sysfs_class_remove(int kind, int n)
+{
+    if (!sysroot || n < 0)
+        return;
+    char dir[96], node[128], name[24], dn[32];
+    if (kind != DRIHOST_KIND_SOUND) {
+        ksnprintf(name, sizeof name, "video%d", n);
+        ksnprintf(dir, sizeof dir, "devices/virtual/video4linux/%s", name);
+        cred_kernel(1);
+        class_node_gone(dir, name, "video4linux", 81, (uint32_t)n);
+        cred_kernel(0);
+        class_uevent("remove", dir, "video4linux", 81, (uint32_t)n, name);
+        return;
+    }
+    ksnprintf(name, sizeof name, "card%d", n);
+    ksnprintf(dir, sizeof dir, "devices/virtual/sound/%s", name);
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t minor = (uint32_t)n * 32 + snd_nodes[i].sub;
+        char nn[24];
+        ksnprintf(nn, sizeof nn, snd_nodes[i].fmt, n);
+        ksnprintf(node, sizeof node, "%s/%s", dir, nn);
+        cred_kernel(1);
+        class_node_gone(node, nn, "sound", 116, minor);
+        cred_kernel(0);
+        ksnprintf(dn, sizeof dn, "snd/%s", nn);
+        class_uevent("remove", node, "sound", 116, minor, dn);
+    }
+    cred_kernel(1);
+    class_node_gone(dir, name, "sound", 0, 0);
+    cred_kernel(0);
+    class_uevent("remove", dir, "sound", 0, 0, 0);
+}
+
 /* ---- power supplies: ACPI's batteries and AC adapter (acpi/power.h), as
    Linux's power_supply class: devices/LNXSYSTM:00/LNXSYBUS:00/HID:NN/
    power_supply/NAME, one file an attribute, asked of the firmware when
@@ -1226,6 +1405,8 @@ static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
         memcpy(sub, "platform", 9);
     else if (strncmp(dir, "devices/virtual/input/", 22) == 0)
         memcpy(sub, "input", 6);        /* (inputN, and its eventN under it) */
+    else if (strncmp(dir, "devices/virtual/sound/", 22) == 0)
+        memcpy(sub, "sound", 6);        /* (cardN, and its controlCN and pcm nodes under it) */
     else if (strncmp(dir, "devices/pci", 11) == 0 && prev && strncmp(prev + 1, "pci", 3) == 0)
         memcpy(sub, "pci", 4);           /* (a function: right under the host bridge) */
     else if (last && prev) {

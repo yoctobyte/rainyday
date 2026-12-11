@@ -370,6 +370,8 @@ void sysfs_net_remove(struct netdev *d);
 void sysfs_drm_add(uint32_t minor, const char *slot);      /* dev/dri.c: cardN or renderD(128+N); slot: its PCI function, or 0 */
 void sysfs_drm_remove(uint32_t minor, const char *slot);
 void sysfs_drm_change(uint32_t minor, const char *slot);   /* a display plugged or unplugged: the uevent */
+void sysfs_class_add(int kind, int n);           /* dev/dri.c: sound card N (DRIHOST_KIND_SOUND) or videoN came */
+void sysfs_class_remove(int kind, int n);
 void sysfs_input_add(int num);                   /* dev/input.c: inputN and its eventN came */
 void sysfs_input_remove(int num);
 void sysfs_pci_add(int i);                       /* hotplug: the PCI function at place i (pci_nth) came */
@@ -378,6 +380,8 @@ void sysfs_pci_remove(int i);                    /* or is going */
 /* no /sys: a sysfs mount is an empty directory */
 static inline void sysfs_init(void) {}
 static inline void sysfs_input_add(int num) { (void)num; }
+static inline void sysfs_class_add(int kind, int n) { (void)kind; (void)n; }
+static inline void sysfs_class_remove(int kind, int n) { (void)kind; (void)n; }
 static inline void sysfs_input_remove(int num) { (void)num; }
 static inline void sysfs_net_add(struct netdev *d) { (void)d; }
 static inline void sysfs_net_remove(struct netdev *d) { (void)d; }
