@@ -683,6 +683,30 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
     }
     return done;
 #else
+    /* /dev/null and /dev/zero take a write without looking at it, as
+       Linux; /dev/zero's read is a copy from zeros kept for it, not a
+       memset and a copy (ticket 0081: dd to /dev/null ran at a third of
+       Linux's rate). The access mode is checked as for any file. */
+    if (f->kind == FILE_NULL || f->kind == FILE_ZERO) {
+        static const char zeros[RW_BOUNCE];
+        long r = write ? file_write(f, zeros, 0, off) : file_read(f, (void *)zeros, 0, off);
+        if (r < 0)
+            return r;
+        if (write)
+            return (long)total;
+        if (f->kind == FILE_ZERO) {
+            uint64_t done = 0;
+            while (done < total) {
+                uint64_t want = total - done < RW_BOUNCE ? total - done : RW_BOUNCE;
+                if (seg_copy(v, cnt, done, (char *)zeros, want, 1))
+                    return done ? (long)done : -EFAULT;
+                done += want;
+                if (done < total && syscall_break())
+                    break;              /* (a signal: what was done, as before) */
+            }
+            return (long)done;
+        }
+    }
     /* (/dev/fuse and /dev/usb-host move one message a call, however big:
        in one piece) */
     uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX

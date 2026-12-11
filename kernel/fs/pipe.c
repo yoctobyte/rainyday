@@ -23,9 +23,24 @@ struct pipe {
     struct inode *ip;           /* a named pipe's inode */
     uint64_t ropens, wopens;    /* opens so far, for a FIFO open waiting on the other side */
     uint64_t id;                /* its name in /proc (pipe:[id]) and fstat's st_ino */
+    int polled;                 /* pipe_poll looked at it since the last poll wakeup */
 };
 
 int poll_chan;
+
+/* Pollers (poll, select, epoll) all sleep on poll_chan, so waking it wakes
+   every one in the system. A pipe wakes them only if one looked at it
+   (pipe_poll) since it last did: each poller looks at its files again,
+   under the lock, before it sleeps, so none is missed. Waking them on
+   every read and write made each 4 KiB through a pipe cost ~14 context
+   switches on a live system (ssh, init, acpid, dhcp, drivers: ticket 0081). */
+static void poll_wake(struct pipe *pp)
+{
+    if (pp->polled) {
+        pp->polled = 0;
+        wakeup(&poll_chan);
+    }
+}
 
 /* a number for a pipe or socket, as Linux's pipefs and sockfs inode
    numbers: what /proc shows of it instead of a kernel address */
@@ -105,7 +120,7 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
     ring_out(pp, pp->r, buf, done);
     pp->r += done;
     wakeup(pp);
-    wakeup(&poll_chan);
+    poll_wake(pp);
     return (long)done;
 }
 
@@ -132,7 +147,7 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
         done += k;
     }
     wakeup(pp);
-    wakeup(&poll_chan);
+    poll_wake(pp);
     return (long)done;
 }
 
@@ -206,7 +221,7 @@ long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock)
         }
         out->w += n;
         wakeup(out);
-        wakeup(&poll_chan);
+        poll_wake(out);
         return (long)n;
     }
 }
@@ -298,6 +313,7 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
 int pipe_poll(struct pipe *pp, int write_end)
 {
     int ev = 0;
+    pp->polled = 1;
     if (write_end == 2) {               /* a FIFO open both ways */
         if (pp->w != pp->r)
             ev |= POLLIN;
