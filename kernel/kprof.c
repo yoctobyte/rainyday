@@ -15,6 +15,7 @@
 #include "proc.h"
 #include "kprof.h"
 #include "kprintf.h"
+uint64_t clock_ns(void);
 
 #define KPROF_SLOTS 1024
 
@@ -26,6 +27,27 @@ struct slot {
 
 static struct slot slots[KPROF_SLOTS];
 int kprof_on;
+
+/* the big lock's holding, in pieces: each piece is added to what held it
+   (a syscall, a trap, the scheduler) when the next begins or the lock is
+   let go. Only the holder calls it, so one set of variables does */
+static uint64_t hold_t0;
+static int hold_what;
+static struct proc *hold_p;
+
+void kprof_hold(struct proc *p, int what)
+{
+    if (!kprof_on) {
+        hold_what = 0;
+        return;
+    }
+    uint64_t now = clock_ns();
+    if (hold_what)
+        kprof_add(hold_p, hold_what, now - hold_t0);
+    hold_what = what;
+    hold_p = p;
+    hold_t0 = now;
+}
 
 void kprof_add(struct proc *p, int what, uint64_t ns)
 {
@@ -51,6 +73,7 @@ void kprof_add(struct proc *p, int what, uint64_t ns)
 void kprof_set(int run)
 {
     kprof_on = 0;
+    hold_what = 0;
     if (run)
         for (int i = 0; i < KPROF_SLOTS; i++)
             slots[i].n = 0;
@@ -65,7 +88,13 @@ int kprof_line(int k, char *b, int n)
         if (!s->n || k--)
             continue;
         char what[16];
-        if (s->what >= 300000)
+        if (s->what >= KPROF_HOLD_SCHED)
+            ksnprintf(what, sizeof what, "sched");
+        else if (s->what >= KPROF_HOLD_TRAP)
+            ksnprintf(what, sizeof what, "hvec%d", s->what - KPROF_HOLD_TRAP);
+        else if (s->what >= KPROF_HOLD_SYS)
+            ksnprintf(what, sizeof what, "hold%d", s->what - KPROF_HOLD_SYS);
+        else if (s->what >= 300000)
             ksnprintf(what, sizeof what, "lock%d", s->what - 300000);
         else if (s->what >= 100000)
             ksnprintf(what, sizeof what, "vec%d", s->what - 100000);

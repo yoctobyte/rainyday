@@ -544,6 +544,8 @@ void trap(struct trapframe *tf)
     int took = !bkl_mine();             /* from user mode, or an idle CPU woken */
     if (took) {
         bkl_lock();
+        if (kprof_on)
+            kprof_hold(user ? current : 0, KPROF_HOLD_TRAP + (int)tf->vector);
         ticks_catch_up();
     }
     if (user && current) {
@@ -608,6 +610,7 @@ void trap(struct trapframe *tf)
         user_return(tf);                /* (it lets the lock go) */
     } else if (took) {
         smp_kick();
+        kprof_hold(0, 0);
         bkl_unlock();
     }
 }

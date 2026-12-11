@@ -16,6 +16,7 @@
 #include "asm/clock.h"
 #include "cred.h"
 #include "mm.h"
+#include "kprof.h"
 #include "fs.h"
 #include "errno.h"
 #include "kmalloc.h"
@@ -524,9 +525,11 @@ void scheduler(void)
                freed), and the lock free while halted */
             uvm_leave();
             c->idle = 1;
+            kprof_hold(0, 0);
             bkl_unlock();
             irq_enable_and_halt();
             bkl_lock();
+            kprof_hold(0, KPROF_HOLD_SCHED);
             c->idle = 0;
             continue;
         }
@@ -541,6 +544,7 @@ void scheduler(void)
         cpu_set_kernel_stack(p->kstack_top);
         arch_switch_in(p);
         p->acct_since = clock_ns();
+        kprof_hold(p, (int64_t)p->orig_nr >= 0 ? KPROF_HOLD_SYS + (int)p->orig_nr : KPROF_HOLD_TRAP + 255);
         swtch(&c->sched_ctx, p->ctx);
         c->cur = 0;
         if (p->state == P_ZOMBIE && p->reap_self)
@@ -554,6 +558,7 @@ void sched(void)
     kstack_check(p);
     acct_kernel(p);
     arch_switch_out(p);
+    kprof_hold(0, KPROF_HOLD_SCHED);
     swtch(&p->ctx, this_cpu->sched_ctx);
 }
 
@@ -888,6 +893,7 @@ void user_return(struct trapframe *tf)
     if (zero_watch_on)
         zero_watch("return", (long)p->orig_nr);
     smp_kick();
+    kprof_hold(0, 0);
     bkl_unlock();                       /* (interrupts stay off until iretq) */
 }
 

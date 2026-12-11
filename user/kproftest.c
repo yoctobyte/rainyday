@@ -40,6 +40,14 @@ int main(void)
         printf("kproftest: FAIL no line for our reads (%llu calls, %llu ns)\n%.400s\n", cnt, ns, rep);
         fails++;
     }
+    /* the big lock's holding in our reads: counted, no longer than the reads */
+    snprintf(key, sizeof key, "kproftest %d hold0 ", getpid());
+    unsigned long long hc = 0, hns = 0;
+    l = strstr(rep, key);
+    if (!l || sscanf(l + strlen(key), "%llu %llu", &hc, &hns) != 2 || hc < cnt / 2 || hns == 0 || hns > ns + ns / 2) {
+        printf("kproftest: FAIL no lock-hold line for our reads (%llu, %llu ns; reads %llu ns)\n", hc, hns, ns);
+        fails++;
+    }
     /* stopped: the report stays as it was */
     for (int i = 0; i < 100; i++) (void)!read(z, b, sizeof b);
     static char rep2[65536];
