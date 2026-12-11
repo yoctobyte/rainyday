@@ -885,6 +885,8 @@ void user_return(struct trapframe *tf)
     }
     acct_kernel(p);                     /* user time from here */
     invariants_check();                 /* (invariants=N: the core looked at, under the lock) */
+    if (zero_watch_on)
+        zero_watch("return", (long)p->orig_nr);
     smp_kick();
     bkl_unlock();                       /* (interrupts stay off until iretq) */
 }

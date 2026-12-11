@@ -6,6 +6,7 @@
  */
 #include "../proc.h"
 #include "../mm.h"
+#include "../kprintf.h"
 #include "vm.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -34,6 +35,34 @@ static int fault(struct proc *p, uint64_t va, int write, int force);
    uvm_access, which copies a shared frame first. Its users count in its
    32-bit, saturating refs. */
 static uint64_t zero_pa;
+
+/* zerowatch (a boot parameter, ticket 0109): at each entry from user mode
+   and each return to it, is the zero page still zero? The first time it
+   is not, who was running, and where (entry: its user mode since its last
+   return wrote it; return: the kernel did, in that syscall or trap) is
+   said, with the first bytes; then it is zeroed again and watched on */
+int zero_watch_on;
+
+void zero_watch(const char *where, long nr)
+{
+    if (!zero_pa)
+        return;
+    const uint64_t *z = P2V(zero_pa);
+    uint64_t any = 0;
+    for (int i = 0; i < (int)(PAGE_SIZE / 8); i++)
+        any |= z[i];
+    if (!any)
+        return;
+    int first = 0;
+    while (first < (int)(PAGE_SIZE / 8) && !z[first])
+        first++;
+    struct proc *p = current;
+    static int said;
+    if (said++ < 8)
+        kprintf("zerowatch: the zero page written, seen at %s of pid %d (%s), call %ld; first word %d: %016llx\n",
+                where, p ? p->pid : 0, p ? p->name : "-", nr, first, (unsigned long long)z[first]);
+    memset((void *)z, 0, PAGE_SIZE);
+}
 
 static uint64_t zero_page(void)
 {

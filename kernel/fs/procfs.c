@@ -1204,6 +1204,13 @@ static long sysctl_sysrq(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     return sysctl_int(&sysrq_mask, off, buf, n, write);
 }
 
+/* /proc/sys/kernel/zerowatch: the zero page watched (mm/uvm.c; ticket 0109) */
+static long sysctl_zerowatch(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    return sysctl_int(&zero_watch_on, off, buf, n, write);
+}
+
 /* /proc/sysrq-trigger (root: 0200): a write's first byte is a SysRq key,
    whatever the mask */
 static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
@@ -1517,6 +1524,8 @@ void procfs_init(void)
         ip->rw = sysctl_probe;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/sysrq", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_sysrq;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/zerowatch", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_zerowatch;
     if (fs_create(fs_ipath(mount_procroot()), "kprof", S_IFREG | 0600, &ip) == 0)
         ip->rw = kprof_rw;
     if (fs_create(fs_ipath(mount_procroot()), "sysrq-trigger", S_IFREG | 0200, &ip) == 0)

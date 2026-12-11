@@ -180,6 +180,8 @@ static void parse_cmdline(char *s)
                 kprintf("rainyday: cannot use '%s' (seconds)\n", w);
             else
                 opt_panic = neg ? -1 : n;
+        } else if (strcmp(w, "zerowatch") == 0) {
+            zero_watch_on = 1;
         } else if (memcmp(w, "invariants=", 11) == 0) {
             if (invariants_param(w + 11) < 0)
                 kprintf("rainyday: cannot use '%s' (a number; the unit INVARIANTS left out?)\n", w);
