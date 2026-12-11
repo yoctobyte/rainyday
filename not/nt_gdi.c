@@ -83,7 +83,69 @@ struct gobj {
     int32_t brush_org[2];               /* DCs: the brush origin, as the batch has it (DC_ATTR's is ahead of it) */
     struct rset *vis;                   /* (GetDCEx's region or update, device coordinates: SelectClipRgn's
                                            NULL does not take it away) */
+    struct gpath *path;                 /* DCs: BeginPath's (logical coordinates) */
 };
+
+/* ---- paths: BeginPath..EndPath record what LineTo, PolyDraw, Polygon, PolylineTo and Rectangle would draw (logical
+   coordinates); FillPath, StrokePath, StrokeAndFillPath, PathToRegion, SelectClipPath use it up ---- */
+
+#define PT_CLOSEFIGURE 1
+#define PT_LINETO 2
+#define PT_BEZIERTO 4
+#define PT_MOVETO 6
+
+struct gpath {
+    int open;                           /* (between BeginPath and EndPath) */
+    uint32_t n, cap;
+    int32_t *pt;                        /* x y pairs */
+    uint8_t *ty;                        /* PT_* each */
+};
+
+static void path_free(struct gobj *dc)
+{
+    if (dc->path) {
+        free(dc->path->pt);
+        free(dc->path->ty);
+        free(dc->path);
+        dc->path = 0;
+    }
+}
+
+/* the DC's path being recorded (0: none) */
+static struct gpath *path_open(struct gobj *dc)
+{
+    return dc && dc->path && dc->path->open ? dc->path : 0;
+}
+
+static int path_add(struct gpath *p, int32_t x, int32_t y, uint8_t type)
+{
+    if (p->n == p->cap) {
+        uint32_t cap = p->cap ? p->cap * 2 : 64;
+        int32_t *pt = cap <= (1u << 22) ? realloc(p->pt, 8 * (size_t)cap) : 0;
+        uint8_t *ty = pt ? realloc(p->ty, cap) : 0;
+        if (pt)
+            p->pt = pt;
+        if (!ty)
+            return -1;
+        p->ty = ty, p->cap = cap;
+    }
+    p->pt[2 * p->n] = x, p->pt[2 * p->n + 1] = y, p->ty[p->n++] = type;
+    return 0;
+}
+
+/* a figure going on from cur (the DC's current position): a new one there unless the path's last point is it */
+static void path_from(struct gpath *p, const int32_t *cur)
+{
+    if (!p->n || (p->ty[p->n - 1] & PT_CLOSEFIGURE) || p->pt[2 * p->n - 2] != cur[0] || p->pt[2 * p->n - 1] != cur[1])
+        path_add(p, cur[0], cur[1], PT_MOVETO);
+}
+
+/* a closed figure of n points */
+static void path_polygon(struct gpath *p, const int32_t *q, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        path_add(p, q[2 * i], q[2 * i + 1], i == 0 ? PT_MOVETO : i + 1 == n ? PT_LINETO | PT_CLOSEFIGURE : PT_LINETO);
+}
 
 #define DCX_CLIPCHILDREN 0x8u
 #define DCX_CLIPSIBLINGS 0x10u
@@ -243,6 +305,7 @@ static void gobj_free(uint64_t h)
     dib_free(o);
     rs_free(o->rs);
     rs_free(o->vis);
+    path_free(o);
     while (o->saves) {
         struct dcsave *d = o->saves;
         o->saves = d->next;
@@ -2563,6 +2626,7 @@ void gdi_gone(int pid)
             memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
             free(gobjs[i]->lf);
             dib_free(gobjs[i]);
+            path_free(gobjs[i]);
             free(gobjs[i]);
             gobjs[i] = 0;
         }
@@ -4009,7 +4073,11 @@ void nt_gdi_line_to(struct call *c)
         return;
     }
     int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent), x = (int32_t)arg(c, 1), y = (int32_t)arg(c, 2);
-    if (!canvas_of(dc, &v, &di)) {
+    struct gpath *gp = path_open(dc);
+    if (gp) {                           /* (recorded, not drawn) */
+        path_from(gp, cur);
+        path_add(gp, x, y, PT_LINETO);
+    } else if (!canvas_of(dc, &v, &di)) {
         int phase = 0;
         line(&v, cur[0], cur[1], x, y, &p, &phase);
         canvas_done(&v);
@@ -4033,6 +4101,14 @@ void nt_gdi_rectangle(struct call *c)
     int32_t l = (int32_t)arg(c, 1), t = (int32_t)arg(c, 2), r = (int32_t)arg(c, 3), b = (int32_t)arg(c, 4);
     if (l > r) { int32_t k = l; l = r; r = k; }
     if (t > b) { int32_t k = t; t = b; b = k; }
+    struct gpath *gp = path_open(dc);
+    if (gp) {                           /* (recorded: its corners, r and b included, as Windows' path) */
+        int32_t q[8] = { l, t, r, t, r, b, l, b };
+        path_polygon(gp, q, 4);
+        canvas_done(&v);
+        done_value(c, 1);
+        return;
+    }
     int pen = p.color != ~0u;
     if (!pen)
         r--, b--;                       /* (a null pen: one smaller, as Windows) */
@@ -4087,9 +4163,14 @@ void nt_gdi_ellipse(struct call *c)
     done_value(c, 1);
 }
 
-/* a polygon's inside (points pt, n of them), the brush, by the fill mode (1 ALTERNATE, 2 WINDING) */
-static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t color, int r2, int winding)
+/* polygons' inside (nc of them, counts[i] points each, one after another in pt), the brush, by the fill mode (1
+   ALTERNATE, 2 WINDING) over them all */
+static void poly_fill_n(struct canvas *v, const int32_t *pt, const uint32_t *counts, uint32_t nc, uint32_t color, int r2,
+                        int winding)
 {
+    uint32_t n = 0;
+    for (uint32_t j = 0; j < nc; j++)
+        n += counts[j];
     if (n < 3 || color == ~0u)
         return;
     int32_t ymin = INT32_MAX, ymax = INT32_MIN;
@@ -4101,14 +4182,16 @@ static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t 
     int *dir = malloc(sizeof *dir * n);
     for (int32_t y = ymin; xs && dir && y < ymax; y++) {
         double sy = y + 0.5;
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < n; i++) {
-            double x0 = pt[2 * i], y0 = pt[2 * i + 1], x1 = pt[2 * ((i + 1) % n)], y1 = pt[2 * ((i + 1) % n) + 1];
-            if ((y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy)) {
-                xs[k] = x0 + (sy - y0) * (x1 - x0) / (y1 - y0);
-                dir[k++] = y1 > y0 ? 1 : -1;
+        uint32_t k = 0, at = 0;
+        for (uint32_t j = 0; j < nc; at += counts[j++])
+            for (uint32_t i = 0, m = counts[j]; m >= 2 && i < m; i++) {     /* (each polygon's edges, closed) */
+                const int32_t *a = pt + 2 * (at + i), *b = pt + 2 * (at + (i + 1) % m);
+                double x0 = a[0], y0 = a[1], x1 = b[0], y1 = b[1];
+                if ((y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy)) {
+                    xs[k] = x0 + (sy - y0) * (x1 - x0) / (y1 - y0);
+                    dir[k++] = y1 > y0 ? 1 : -1;
+                }
             }
-        }
         for (uint32_t i = 1; i < k; i++)    /* (a few: insertion) */
             for (uint32_t j = i; j > 0 && xs[j - 1] > xs[j]; j--) {
                 double t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t;
@@ -4124,6 +4207,11 @@ static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t 
     }
     free(xs);
     free(dir);
+}
+
+static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t color, int r2, int winding)
+{
+    poly_fill_n(v, pt, &n, 1, color, r2, winding);
 }
 
 /* NtGdiPolyPolyDraw(hdc, points, counts, ncounts, type): polygons (1), polylines (2), PolylineTo (4), a region (6) */
@@ -4174,12 +4262,26 @@ void nt_gdi_poly_poly_draw(struct call *c)
     }
     int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent);
     uint32_t at = 0;
+    struct gpath *gp = path_open(dc);
     for (uint32_t k = 0; k < nc; k++) {
         const int32_t *q = pt + 2 * at;
         uint32_t n = counts[k];
         int phase = 0;
-        if (type == 1) {
-            poly_fill(&v, q, n, br, p.rop2, a[W32K_DC_ATTR_jFillMode] == 2);
+        if (gp) {                       /* (recorded, not drawn) */
+            if (type == 1)
+                path_polygon(gp, q, n);
+            else if (type == 2)
+                for (uint32_t i = 0; i < n; i++)
+                    path_add(gp, q[2 * i], q[2 * i + 1], i ? PT_LINETO : PT_MOVETO);
+            else {
+                path_from(gp, cur);
+                for (uint32_t i = 0; i < n; i++)
+                    path_add(gp, q[2 * i], q[2 * i + 1], PT_LINETO);
+                if (n)
+                    cur[0] = q[2 * n - 2], cur[1] = q[2 * n - 1];
+            }
+        } else if (type == 1) {
+            poly_fill(&v, q, n, br, p.rop2, *(uint32_t *)(a + W32K_DC_ATTR_lFillMode) == 2 /* WINDING: gdi32 sets lFillMode */);
             for (uint32_t i = 0; i < n && n > 1; i++)
                 line(&v, q[2 * i], q[2 * i + 1], q[2 * ((i + 1) % n)], q[2 * ((i + 1) % n) + 1], &p, &phase);
         } else if (type == 2) {
@@ -4195,6 +4297,270 @@ void nt_gdi_poly_poly_draw(struct call *c)
     }
     canvas_done(&v);
     free(pt);
+    done_value(c, 1);
+}
+
+/* ---- paths used ---- */
+
+/* a path flattened: its figures as polygons (Beziers as 16 lines each), one after another; closed[i]: the figure
+   closed (CloseFigure, a polygon) */
+struct flat { int32_t *pt; uint32_t *counts; uint8_t *closed; uint32_t n, nc; };
+
+static void flat_free(struct flat *f)
+{
+    free(f->pt);
+    free(f->counts);
+    free(f->closed);
+    memset(f, 0, sizeof *f);
+}
+
+static int flat_add(struct flat *f, uint32_t *cap, int32_t x, int32_t y)
+{
+    if (f->n == *cap) {
+        int32_t *q = realloc(f->pt, 16 * (size_t)*cap + 64);
+        if (!q)
+            return -1;
+        f->pt = q, *cap = *cap * 2 + 8;
+    }
+    f->pt[2 * f->n] = x, f->pt[2 * f->n + 1] = y, f->n++;
+    f->counts[f->nc - 1]++;
+    return 0;
+}
+
+static int path_flatten(const struct gpath *p, struct flat *f)
+{
+    uint32_t cap = 0, figs = 0;
+    memset(f, 0, sizeof *f);
+    for (uint32_t i = 0; i < p->n; i++)
+        figs += p->ty[i] == PT_MOVETO || i == 0;
+    f->counts = calloc(figs + 1, sizeof *f->counts);
+    f->closed = calloc(figs + 1, 1);
+    if (!f->counts || !f->closed)
+        return flat_free(f), -1;
+    for (uint32_t i = 0; i < p->n; i++) {
+        uint8_t t = p->ty[i] & ~PT_CLOSEFIGURE;
+        if (t == PT_MOVETO || i == 0) {
+            f->nc++;
+            if (flat_add(f, &cap, p->pt[2 * i], p->pt[2 * i + 1]))
+                return flat_free(f), -1;
+        } else if (t == PT_BEZIERTO && i + 2 < p->n && f->n) {
+            double x0 = f->pt[2 * f->n - 2], y0 = f->pt[2 * f->n - 1];
+            const int32_t *q = p->pt + 2 * i;
+            for (int k = 1; k <= 16; k++) {
+                double u = k / 16.0, w = 1 - u;
+                double x = w * w * w * x0 + 3 * w * w * u * q[0] + 3 * w * u * u * q[2] + u * u * u * q[4];
+                double y = w * w * w * y0 + 3 * w * w * u * q[1] + 3 * w * u * u * q[3] + u * u * u * q[5];
+                if (flat_add(f, &cap, (int32_t)(x < 0 ? x - 0.5 : x + 0.5), (int32_t)(y < 0 ? y - 0.5 : y + 0.5)))
+                    return flat_free(f), -1;
+            }
+            i += 2;
+            t = p->ty[i] & ~PT_CLOSEFIGURE;
+        } else if (flat_add(f, &cap, p->pt[2 * i], p->pt[2 * i + 1]))
+            return flat_free(f), -1;
+        if (p->ty[i] & PT_CLOSEFIGURE)
+            f->closed[f->nc - 1] = 1;
+    }
+    return 0;
+}
+
+/* the DC's path, closed (EndPath's), flattened; 0 when it has none */
+static int path_done(struct gobj *dc, struct flat *f)
+{
+    return dc && dc->path && !dc->path->open && !path_flatten(dc->path, f) ? 0 : -1;
+}
+
+/* fill (the brush, the fill mode), stroke (the pen) the DC's closed path: used up */
+static void path_draw(struct call *c, int fill, int stroke)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    struct pen pn;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    struct flat f;
+    if (!a || dc_tools(dc, &pn, &br, &di) || path_done(dc, &f)) {
+        done_value(c, 0);
+        return;
+    }
+    if (!canvas_of(dc, &v, &di)) {
+        if (fill)
+            poly_fill_n(&v, f.pt, f.counts, f.nc, br, pn.rop2, *(uint32_t *)(a + W32K_DC_ATTR_lFillMode) == 2 /* WINDING: gdi32 sets lFillMode */);
+        if (stroke)
+            for (uint32_t k = 0, at = 0; k < f.nc; at += f.counts[k++]) {
+                const int32_t *q = f.pt + 2 * at;
+                uint32_t m = f.counts[k];
+                int phase = 0, closed = f.closed[k] || fill;
+                for (uint32_t i = 0; i + 1 < m + (closed && m > 2); i++)
+                    line(&v, q[2 * i], q[2 * i + 1], q[2 * ((i + 1) % m)], q[2 * ((i + 1) % m) + 1], &pn, &phase);
+            }
+        canvas_done(&v);
+    }
+    flat_free(&f);
+    path_free(dc);
+    done_value(c, 1);
+}
+
+/* NtGdiBeginPath(hdc): a new path (the one before discarded) */
+void nt_gdi_begin_path(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    if (!dc) {
+        done_value(c, 0);
+        return;
+    }
+    path_free(dc);
+    dc->path = calloc(1, sizeof *dc->path);
+    if (dc->path)
+        dc->path->open = 1;
+    done_value(c, dc->path != 0);
+}
+
+/* NtGdiEndPath(hdc): the path closed, to be used */
+void nt_gdi_end_path(struct call *c)
+{
+    struct gpath *p = path_open(gobj_get(arg(c, 0), LO_DC));
+    if (p)
+        p->open = 0;
+    done_value(c, p != 0);
+}
+
+/* NtGdiAbortPath(hdc) */
+void nt_gdi_abort_path(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    path_free(dc);
+    done_value(c, dc != 0);
+}
+
+/* NtGdiCloseFigure(hdc): the figure being recorded closed */
+void nt_gdi_close_figure(struct call *c)
+{
+    struct gpath *p = path_open(gobj_get(arg(c, 0), LO_DC));
+    if (p && p->n)
+        p->ty[p->n - 1] |= PT_CLOSEFIGURE;
+    done_value(c, p && p->n);
+}
+
+void nt_gdi_fill_path(struct call *c) { path_draw(c, 1, 0); }
+void nt_gdi_stroke_path(struct call *c) { path_draw(c, 0, 1); }
+void nt_gdi_stroke_and_fill_path(struct call *c) { path_draw(c, 1, 1); }
+
+/* the DC's closed path as a region (device coordinates, by its fill mode): used up; 0 when none */
+static struct rset *path_region(struct gobj *dc)
+{
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    struct flat f;
+    if (!a || path_done(dc, &f))
+        return 0;
+    int32_t dx, dy;
+    dc_org(dc, &dx, &dy);
+    for (uint32_t i = 0; i < f.n; i++)
+        f.pt[2 * i] += dx, f.pt[2 * i + 1] += dy;
+    struct rset *rs = rs_polygons(f.pt, f.counts, f.nc, *(uint32_t *)(a + W32K_DC_ATTR_lFillMode) == 2 /* WINDING: gdi32 sets lFillMode */);
+    flat_free(&f);
+    path_free(dc);
+    return rs;
+}
+
+/* NtGdiPathToRegion(hdc): a region of the path */
+void nt_gdi_path_to_region(struct call *c)
+{
+    struct rset *rs = path_region(gobj_get(arg(c, 0), LO_DC));
+    if (!rs) {
+        done_value(c, 0);
+        return;
+    }
+    region_new_done(c, rs);
+}
+
+/* NtGdiSelectClipPath(hdc, mode): the clip combined with the path's region (RGN_AND..RGN_COPY) */
+void nt_gdi_select_clip_path(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint32_t mode = (uint32_t)arg(c, 1);
+    struct rset *r = dc && mode >= 1 && mode <= 5 ? path_region(dc) : 0;
+    if (!r) {
+        done_value(c, 0);
+        return;
+    }
+    struct rset *cur = mode != 5 ? clip_get(dc) : 0;
+    struct rset *n = mode == 5 || cur ? rs_combine(mode == 5 ? r : cur, mode == 5 ? 0 : r, (int)mode) : 0;
+    rs_free(r);
+    rs_free(cur);
+    if (n)
+        clip_set_rs(dc, n);
+    done_value(c, n != 0);
+}
+
+/* NtGdiPolyDraw(hdc, points, types, count): PT_MOVETO, PT_LINETO, PT_BEZIERTO (3 points), each maybe
+   PT_CLOSEFIGURE: recorded in a path, else drawn with the pen; the current position follows */
+void nt_gdi_poly_draw(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    uint32_t n = (uint32_t)arg(c, 3);
+    int32_t *pt = n && n <= 65536 ? malloc(8 * (size_t)n) : 0;
+    uint8_t *ty = pt ? malloc(n) : 0;
+    if (!a || !ty || peek(c->q.pid, arg(c, 1), pt, 8 * (size_t)n) || peek(c->q.pid, arg(c, 2), ty, n)) {
+        free(pt);
+        free(ty);
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {     /* (well formed: Beziers in threes; else nothing, as Windows) */
+        uint8_t t = ty[i] & ~PT_CLOSEFIGURE;
+        if (t == PT_BEZIERTO) {
+            if (i + 2 >= n || (ty[i + 1] & ~PT_CLOSEFIGURE) != PT_BEZIERTO || (ty[i + 2] & ~PT_CLOSEFIGURE) != PT_BEZIERTO)
+                t = 0;
+            i += 2;
+        }
+        if (t != PT_MOVETO && t != PT_LINETO && t != PT_BEZIERTO) {
+            free(pt);
+            free(ty);
+            done_value(c, 0);
+            return;
+        }
+    }
+    int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent);
+    struct gpath *gp = path_open(dc), tmp = { 0, 0, 0, 0, 0 };
+    struct gpath *p = gp ? gp : &tmp;  /* (drawn: through a path of its own, flattened) */
+    int32_t start[2] = { cur[0], cur[1] };
+    if (ty[0] != PT_MOVETO)
+        path_from(p, cur);
+    for (uint32_t i = 0; i < n; i++) {
+        path_add(p, pt[2 * i], pt[2 * i + 1], ty[i]);
+        if ((ty[i] & ~PT_CLOSEFIGURE) == PT_MOVETO)
+            start[0] = pt[2 * i], start[1] = pt[2 * i + 1];
+        if (ty[i] & PT_CLOSEFIGURE)        /* (closed: the position back at the figure's start) */
+            cur[0] = start[0], cur[1] = start[1];
+        else
+            cur[0] = pt[2 * i], cur[1] = pt[2 * i + 1];
+    }
+    if (!gp) {
+        struct pen pn;
+        uint32_t br;
+        struct dcinfo di;
+        struct canvas v;
+        struct flat f;
+        if (!dc_tools(dc, &pn, &br, &di) && !path_flatten(p, &f)) {
+            if (!canvas_of(dc, &v, &di)) {
+                for (uint32_t k = 0, at = 0; k < f.nc; at += f.counts[k++]) {
+                    const int32_t *q = f.pt + 2 * at;
+                    uint32_t m = f.counts[k];
+                    int phase = 0;
+                    for (uint32_t i = 0; i + 1 < m + (f.closed[k] && m > 2); i++)
+                        line(&v, q[2 * i], q[2 * i + 1], q[2 * ((i + 1) % m)], q[2 * ((i + 1) % m) + 1], &pn, &phase);
+                }
+                canvas_done(&v);
+            }
+            flat_free(&f);
+        }
+        free(tmp.pt);
+        free(tmp.ty);
+    }
+    free(pt);
+    free(ty);
     done_value(c, 1);
 }
 

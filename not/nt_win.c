@@ -4031,6 +4031,35 @@ static void sys_closed(struct call *c, void *state, const void *res, uint32_t le
     callback_finish(c, 1);
 }
 
+/* WM_PRINT (DefWindowProc's, as win32k's DefWndPrint): WM_ERASEBKGND, then WM_PRINTCLIENT, with its DC (PRF_NONCLIENT,
+   PRF_CHILDREN, PRF_OWNED: not done, as ReactOS's) */
+struct defprint { uint64_t result_at, hdc; uint32_t w, flags; };
+
+static void print_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct defprint *s = state;
+    uint64_t zero = 0;
+    cbwnd_clear(c);
+    if (s->result_at)
+        poke(c->q.pid, s->result_at, &zero, 8);
+    if (!callback_running(c))
+        free(s);                        /* (no callback ran: s is no callback's) */
+    callback_finish(c, 1);
+}
+
+static void print_erased(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct defprint *s = state;
+    cbwnd_clear(c);
+    if ((s->flags & 4 /* PRF_CLIENT */) && wnd_of(hwnd_of(s->w))) {    /* (s goes on: the callback's state still) */
+        wnd_call(c, s->w, 0x0318 /* WM_PRINTCLIENT */, s->hdc, s->flags, 0, -1, print_done, s);
+        return;
+    }
+    print_done(c, s, 0, 0, 0);
+}
+
 static void def_window_proc(struct call *c, uint32_t w)
 {
     uint32_t msg = (uint32_t)arg(c, 1);
@@ -4146,6 +4175,19 @@ static void def_window_proc(struct call *c, uint32_t w)
             s->result_at = arg(c, 4);
             wnd_call(c, w, 0x0010 /* WM_CLOSE */, 0, 0, 0, -1, sys_closed, s);
             return;
+        }
+    } else if (msg == 0x0317 /* WM_PRINT */) {
+        if (!((lp & 1 /* PRF_CHECKVISIBLE */) && !visible(w))) {
+            struct defprint *s = calloc(1, sizeof *s);
+            if (s) {
+                s->result_at = arg(c, 4), s->hdc = wp, s->w = w, s->flags = (uint32_t)lp;
+                if (lp & 8) {               /* PRF_ERASEBKGND */
+                    wnd_call(c, w, 0x0014 /* WM_ERASEBKGND */, wp, 0, 0, -1, print_erased, s);
+                    return;
+                }
+                print_erased(c, s, 0, 0, 0);
+                return;
+            }
         }
     } else if (msg >= 0x0132 && msg <= 0x0138) {      /* WM_CTLCOLOR*: the system's colours */
         result = gdi_ctlcolor_default(wp, msg);
