@@ -126,8 +126,22 @@ static void load_idt(void)
     __asm__ volatile ("lidt %0" : : "m"(ptr));
 }
 
+/* CR0.WP on every CPU (boot.S sets it on the first; the others copy its
+   CR0; a resume or a loader could leave it off): without it the kernel's
+   writes for a program ignore read-only pages, and copy on write with
+   them (ticket 0109) */
+static void ensure_wp(int cpu)
+{
+    uint64_t cr0 = read_cr0();
+    if (!(cr0 & (1 << 16))) {
+        __asm__ volatile ("movq %0, %%cr0" : : "r"(cr0 | (1 << 16)) : "memory");
+        kprintf("cpu%d: CR0.WP was off: on now\n", cpu);
+    }
+}
+
 static void init_syscall(int cpu)
 {
+    ensure_wp(cpu);
     uint64_t efer = rdmsr(MSR_EFER) | 1;   /* SCE (boot.S sets it too) */
     if (nx_supported)
         efer |= 1 << 11;                /* NXE: PTE_NX means no execute (vm.c) */

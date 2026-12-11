@@ -336,6 +336,16 @@ efi_call:
         ret
 
 start64:                                /* the higher half */
+        /* CR0 as start32 sets it, whichever way we came: write protection
+           (WP: the kernel's own writes obey a page's read-only bit, which
+           copy on write depends on), MP, no EM. Under UEFI (efi_start64)
+           CR0 is the firmware's, and its WP may be off (the NUC's was:
+           every write the kernel made for a program went through
+           read-only pages, past copy on write; ticket 0109) */
+        movq %cr0, %rax
+        andq $~CR0_EM, %rax
+        orq $(CR0_WP | CR0_MP), %rax
+        movq %rax, %cr0
         lgdt boot_gdt_ptr64
         movw $KERNEL_DS, %ax
         movw %ax, %ds
