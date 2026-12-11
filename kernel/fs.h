@@ -239,6 +239,7 @@ struct file {
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
 #define DEV_RULSW   DEV(10, 249)        /* /dev/rulsw: NOT (rulsw.c; Rainyday's own) */
 #define DEV_NTSYNC  DEV(10, 248)        /* /dev/ntsync (ntsync.c; Linux's is a dynamic misc minor) */
+#define DEV_TTYHOST DEV(10, 247)        /* /dev/tty-host: a pty a userland driver serves as a device tty (tty.c; Rainyday's own) */
 #define DEV_USBHOST DEV(10, 251)        /* /dev/usb-host: the process serving usbfs (dev/usbfs.c; Rainyday's own) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */

@@ -243,6 +243,7 @@ static void make_dev(void)
         { "kmsg",    S_IFCHR | 0644, DEV_KMSG },
         { "urandom", S_IFCHR | 0666, DEV_URANDOM },
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
+        { "tty-host", S_IFCHR | 0600, DEV_TTYHOST },
         { "rtc0",    S_IFCHR | 0600, DEV_RTC },
         { "loop-control", S_IFCHR | 0660, DEV_LOOP_CONTROL },
         { "fuse",    S_IFCHR | 0666, DEV_FUSE },

@@ -125,6 +125,28 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    if (rdev == DEV_TTYHOST) {           /* a pty a driver serves as a device's tty */
+        struct tty *t = tty_host_open(err);
+        struct file *f = t ? file_new(FILE_PTM, flags) : 0;
+        if (!f) {
+            if (t) {
+                pty_close_master(t);
+                *err = -ENOMEM;
+            }
+            return 0;
+        }
+        f->tty = t;
+        f->inode = ip;
+        return f;
+    }
+    if ((rdev >> 8) == 166 || (rdev >> 8) == 188) {     /* ttyACMn, ttyUSBn: a tty-host's */
+        struct tty *t = tty_alias(rdev);
+        if (!t) {
+            *err = -ENXIO;
+            return 0;
+        }
+        return open_tty(t, flags, err, ip, 0);
+    }
     if ((rdev >> 8) == PTS_MAJOR) {
         struct tty *t = pty_slave((int)(rdev & 0xFF));
         if (!t) {

@@ -1778,6 +1778,28 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
             file_close(s);
         return fd;
     }
+    if (req == 0x54E1 && f->kind == FILE_PTM) {
+        /* TTYHOST_NEW (Rainyday's): another tty-host master, made through
+           one (whose opener had CAP_SYS_ADMIN): a confined driver makes one
+           per device as they come (arg: O_NONBLOCK, O_CLOEXEC) */
+        if (!f->tty->host)
+            return -ENOTTY;
+        struct tty *t = tty_host_new();
+        if (!t)
+            return -ENOSPC;
+        struct file *n = file_new(FILE_PTM, O_RDWR | (int)(arg & O_NONBLOCK));
+        if (!n) {
+            pty_close_master(t);
+            return -ENOMEM;
+        }
+        n->tty = t;
+        n->inode = f->inode;
+        file_hold_inode(n, f->inode);   /* (as an open of /dev/tty-host: its node held) */
+        int fd = fd_install(n, 0, (arg & O_CLOEXEC) != 0);
+        if (fd < 0)
+            file_close(n);
+        return fd;
+    }
     if (req == TIOCSCTTY && (f->flags & O_ACCMODE) == O_WRONLY && !capable(CAP_SYS_ADMIN))
         return -EPERM;                  /* (as Linux: not through a write-only descriptor) */
     return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);

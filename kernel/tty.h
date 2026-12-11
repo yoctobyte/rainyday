@@ -50,6 +50,19 @@ struct tty {
     uint64_t mhead, mtail;
     int locked, master_open, master_closed;
     int slave_refs, slave_ever;
+    /* packet mode (TIOCPKT, as Linux): each master read is a status byte,
+       then data if it is 0; pktctl: control bits waiting to be read */
+    int packet;
+    uint8_t pktctl;
+    /* a tty-host master (/dev/tty-host: a userland driver's device, as a
+       USB modem): termios or modem lines the slave changes come to the
+       master as TIOCPKT_IOCTL; modem lines: the slave's DTR/RTS, the
+       device's DCD/DSR/CTS/RI (set through the master). alias: its name
+       in /dev (ttyACM0: major 166, Linux's), removed when the master closes */
+    int host;
+    uint32_t mctrl;
+    uint32_t alias_rdev;
+    char alias[16];
     /* a console: its number (0: a pty), its open files, and what a
        display server set (KDSETMODE, KDSKBMODE, VT_SETMODE) */
     int cons, opens;
@@ -62,6 +75,9 @@ struct tty {
 extern struct tty console_tty;
 
 struct tty *tty_cons(int n, int create);        /* console n (0: none, or no memory) */
+struct tty *tty_host_open(int *err);            /* /dev/tty-host: a pty master a driver serves (CAP_SYS_ADMIN) */
+struct tty *tty_host_new(void);                 /* another (TTYHOST_NEW, through one) */
+struct tty *tty_alias(uint32_t rdev);           /* the tty-host tty named by rdev (ttyACMn, ttyUSBn), or 0 */
 int tty_ep_console(int ep);                     /* the console an endpoint is on (0: none) */
 int tty_attach(int ep, int n);                  /* endpoint ep to console n (0: none) */
 int tty_switch(int n);                          /* the screen to console n (VT_ACTIVATE) */

@@ -18,6 +18,22 @@
 #include "kprintf.h"
 #include "lib/string.h"
 
+#define TIOCMGET  0x5415
+#define TIOCMBIS  0x5416
+#define TIOCMBIC  0x5417
+#define TIOCMSET  0x5418
+#define TIOCM_DTR 0x002
+#define TIOCM_RTS 0x004
+#define TIOCM_CTS 0x020
+#define TIOCM_CAR 0x040
+#define TIOCM_RNG 0x080
+#define TIOCM_DSR 0x100
+#define TIOCPKT_IOCTL 64
+#define TTYHOST_ALIAS 0x54E0            /* (Rainyday's: the name for a tty-host's tty, in /dev) */
+#ifndef POLLPRI
+#define POLLPRI 0x002
+#endif
+
 #define VINTR 0
 #define VQUIT 1
 #define VERASE 2
@@ -658,6 +674,85 @@ struct tty *pty_slave(int index)
     return ptys[index];
 }
 
+/* /dev/tty-host (ticket 0089): a pty whose master a userland driver
+   serves as a device's tty (a USB modem: CDC-ACM). Packet mode from the
+   start; the slave's termios and modem-line changes come to the master as
+   TIOCPKT_IOCTL (it reads them with TCGETS2 and TIOCMGET); the slave stays
+   for the next opener when one closes it. Only for CAP_SYS_ADMIN at open:
+   the master may then name the tty in /dev (TTYHOST_ALIAS). */
+struct tty *tty_host_new(void)
+{
+    struct tty *t = pty_open_master();
+    if (!t)
+        return 0;
+    t->host = 1;
+    t->packet = 1;
+    t->locked = 0;
+    return t;
+}
+
+struct tty *tty_host_open(int *err)
+{
+    if (!capable(CAP_SYS_ADMIN)) {
+        *err = -EPERM;
+        return 0;
+    }
+    struct tty *t = tty_host_new();
+    if (!t)
+        *err = -ENOSPC;
+    return t;
+}
+
+struct tty *tty_alias(uint32_t rdev)
+{
+    for (int i = 0; i < NPTY; i++)
+        if (ptys[i] && ptys[i]->alias_rdev == rdev && !ptys[i]->master_closed)
+            return ptys[i];
+    return 0;
+}
+
+/* the slave changed what the driver must pass on to the device */
+static void host_notify(struct tty *t)
+{
+    if (t->host && t->packet) {
+        t->pktctl |= TIOCPKT_IOCTL;
+        wake_tty(t);
+    }
+}
+
+/* TTYHOST_ALIAS: the name prefix ("ttyACM": major 166, "ttyUSB": 188),
+   the lowest number free; that number, or an error */
+static long host_alias(struct tty *t, unsigned long arg)
+{
+    char want[16];
+    if (!t->host || t->alias_rdev)
+        return t->host ? -EBUSY : -ENOTTY;
+    if (copy_from_user(want, arg, sizeof want))
+        return -EFAULT;
+    want[15] = 0;
+    uint32_t major = !strcmp(want, "ttyACM") ? 166 : !strcmp(want, "ttyUSB") ? 188 : 0;
+    if (!major)
+        return -EINVAL;
+    for (uint32_t n = 0; n < 256; n++) {
+        if (tty_alias(DEV(major, n)))
+            continue;
+        char name[16];
+        ksnprintf(name, sizeof name, "%s%u", want, n);
+        cred_kernel(1);
+        struct inode *node;
+        int r = fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(major, n));
+        if (r == 0 && fs_lookup(fs_ipath(mount_devroot()), name, &node) == 0)
+            node->gid = 20;             /* group dialout, as udev's rules make it */
+        cred_kernel(0);
+        if (r < 0 && r != -EEXIST)
+            return r;
+        memcpy(t->alias, name, sizeof name);
+        t->alias_rdev = DEV(major, n);
+        return (long)n;
+    }
+    return -ENOSPC;
+}
+
 static void pty_maybe_free(struct tty *t)
 {
     if (!t->master_closed || t->slave_refs > 0)
@@ -677,6 +772,12 @@ static void pty_maybe_free(struct tty *t)
 void pty_close_master(struct tty *t)
 {
     t->master_closed = 1;
+    if (t->alias_rdev) {                /* (a device's name goes with it: new opens fail) */
+        cred_kernel(1);
+        fs_unlink(fs_ipath(mount_devroot()), t->alias);
+        cred_kernel(0);
+        t->alias_rdev = 0;
+    }
     if (t->sid)
         signal_send_group(t->fg_pgrp, SIGHUP);
     wake_tty(t);
@@ -710,15 +811,24 @@ void tty_slave_ref(struct tty *t, int delta)
 
 long pty_master_read(struct tty *t, char *buf, uint64_t n, int nonblock)
 {
-    while (t->mhead == t->mtail) {
-        if (t->slave_ever && t->slave_refs == 0)
-            return -EIO;                /* no slave left: like Linux */
+    while (t->mhead == t->mtail && !(t->packet && t->pktctl)) {
+        if (t->slave_ever && t->slave_refs == 0 && !t->host)
+            return -EIO;                /* no slave left: like Linux (a device's stays for the next opener) */
         if (nonblock)
             return -EAGAIN;
         if (sleep_on(t) < 0)
             return -EINTR;
     }
+    if (n == 0)
+        return 0;
     uint64_t done = 0;
+    if (t->packet) {                    /* the status byte: control bits alone, or 0 and data */
+        buf[done++] = (char)t->pktctl;
+        if (t->pktctl) {
+            t->pktctl = 0;
+            return 1;
+        }
+    }
     while (done < n && t->mhead != t->mtail)
         buf[done++] = t->mring[t->mhead++ % TTY_RING];
     return (long)done;
@@ -737,7 +847,9 @@ int pty_master_poll(struct tty *t)
     t->polled = 1;
     if (t->mhead != t->mtail)
         ev |= POLLIN;
-    if (t->slave_ever && t->slave_refs == 0)
+    if (t->packet && t->pktctl)
+        ev |= POLLIN | POLLPRI;
+    if (t->slave_ever && t->slave_refs == 0 && !t->host)
         ev |= POLLHUP;
     return ev;
 }
@@ -916,11 +1028,39 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case TCSETS:
     case TCSETSW:
     case TCSETSF:
-        return set_termios(t, req, arg, 0);
     case TCSETS2:
     case TCSETSW2:
     case TCSETSF2:
-        return set_termios(t, req, arg, 1);
+        r = set_termios(t, req, arg, req == TCSETS2 || req == TCSETSW2 || req == TCSETSF2);
+        if (r == 0 && !master)
+            host_notify(t);
+        return r;
+    /* modem lines: a tty-host's only (other ptys have none, as Linux's) */
+    case TIOCMGET:
+        if (!t->host)
+            return -ENOTTY;
+        return put_user(t->mctrl, arg);
+    case TIOCMSET:
+    case TIOCMBIS:
+    case TIOCMBIC: {
+        if (!t->host)
+            return -ENOTTY;
+        uint32_t v;
+        if (get_user(v, arg))
+            return -EFAULT;
+        /* the slave sets DTR and RTS; the driver (master) the device's lines */
+        uint32_t mask = master ? (TIOCM_CAR | TIOCM_RNG | TIOCM_DSR | TIOCM_CTS) : (TIOCM_DTR | TIOCM_RTS);
+        uint32_t old = t->mctrl;
+        v &= mask;
+        t->mctrl = req == TIOCMSET ? (t->mctrl & ~mask) | v : req == TIOCMBIS ? t->mctrl | v : t->mctrl & ~v;
+        if (t->mctrl != old && !master)
+            host_notify(t);
+        return 0;
+    }
+    case TTYHOST_ALIAS:
+        if (!master)
+            return -ENOTTY;
+        return host_alias(t, arg);
     case TCGETS2: {
         struct { struct ktermios tio; uint32_t ispeed, ospeed; } out;
         out.tio = t->tio;
@@ -1118,20 +1258,23 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         }
         p->ctty = 0;
         return 0;
-    case 0x80045438:                    /* TIOCGPKT: packet mode, never on here */
+    case 0x80045438:                    /* TIOCGPKT */
         if (!master)
             return -ENOTTY;
         {
-            int32_t off = 0;
-            return put_user(off, arg);
+            int32_t on = t->packet;
+            return put_user(on, arg);
         }
-    case 0x5420: {                      /* TIOCPKT: only off (no packet mode) */
+    case 0x5420: {                      /* TIOCPKT: packet mode on or off (a tty-host's stays on) */
         if (!master)
             return -ENOTTY;
         int32_t on;
         if (get_user(on, arg))
             return -EFAULT;
-        return on ? -EOPNOTSUPP : 0;
+        t->packet = on != 0 || t->host;
+        if (!t->packet)
+            t->pktctl = 0;
+        return 0;
     }
     case TIOCGPTN:
         if (!master)
