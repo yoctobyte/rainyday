@@ -2557,6 +2557,7 @@ void nt_gdi_delete_object_app(struct call *c)
 /* a process gone: its objects, its file */
 void gdi_gone(int pid)
 {
+    font_gone(pid);                     /* (its own fonts: FR_PRIVATE's, memory's) */
     for (uint32_t i = 0; i < NGOBJ; i++)
         if (gobjs[i] && gobjs[i]->pid == pid) {
             memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
@@ -4577,4 +4578,146 @@ void gdi_scroll(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy)
         for (int32_t y = d[1]; y < d[3]; y++)
             memmove(&s->px[(size_t)y * s->width + (size_t)d[0]], &s->px[(size_t)(y - dy) * s->width + (size_t)(d[0] - dx)], n);
     display_damage(top, d);
+}
+
+/* ---- fonts a program adds (ticket 0103; nt_font.c, parsed by nt_fontd.c's helper) ---- */
+
+#define FR_PRIVATE 0x10
+
+/* the '|'-separated NT names gdi32 passes (cwc characters at addr), each as a Linux path, to fn; its sum */
+static int each_font_file(struct call *c, uint64_t addr, uint64_t cwc, int (*fn)(const char *, int), int pid)
+{
+    char names[8192], lin[4096];
+    if (!cwc || cwc > 2048 || read_wstr(c, addr, (uint32_t)cwc * 2, names, sizeof names))
+        return 0;
+    int sum = 0;
+    for (char *p = names, *bar; *p; p = bar ? bar + 1 : p + strlen(p)) {
+        bar = strchr(p, '|');
+        if (bar)
+            *bar = 0;
+        if (*p && !nt_to_linux(p, lin, sizeof lin))
+            sum += fn(lin, pid);
+        if (!bar)
+            break;
+    }
+    return sum;
+}
+
+/* NtGdiAddFontResourceW(files, cwc, count, flags, pid/tid, design vector): the faces added (0: none) */
+void nt_gdi_add_font_resource_w(struct call *c)
+{
+    int pid = (arg(c, 3) & FR_PRIVATE) ? c->q.pid : 0;
+    done_value(c, (uint64_t)each_font_file(c, arg(c, 0), arg(c, 1), font_add_file, pid));
+}
+
+/* NtGdiRemoveFontResourceW(the same): TRUE if any was there */
+void nt_gdi_remove_font_resource_w(struct call *c)
+{
+    int pid = (arg(c, 3) & FR_PRIVATE) ? c->q.pid : 0;
+    done_value(c, each_font_file(c, arg(c, 0), arg(c, 1), font_remove_file, pid) > 0);
+}
+
+/* NtGdiAddFontMemResourceEx(bytes, size, design vector, its size, DWORD *faces): a handle (0: none) */
+void nt_gdi_add_font_mem_resource_ex(struct call *c)
+{
+    uint64_t n = (uint32_t)arg(c, 1), mem = 0;
+    uint8_t *b = n >= 12 && n <= (64u << 20) ? malloc(n) : 0;
+    uint32_t faces = 0;
+    if (b && !peek(c->q.pid, arg(c, 0), b, n))
+        faces = (uint32_t)font_add_mem(b, n, c->q.pid, &mem);
+    free(b);
+    if (!faces || (arg(c, 4) && poke(c->q.pid, arg(c, 4), &faces, 4))) {
+        if (faces)
+            font_remove_mem(mem, c->q.pid);
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, mem);
+}
+
+/* NtGdiRemoveFontMemResourceEx(handle) */
+void nt_gdi_remove_font_mem_resource_ex(struct call *c)
+{
+    done_value(c, (uint64_t)font_remove_mem(arg(c, 0), c->q.pid));
+}
+
+/* NtGdiGetFontResourceInfoInternalW(file, cwc, count, room, DWORD *bytes, buffer, type): what an added
+   file holds, as ReactOS's win32k answers: 0 its faces' count, 1 its title ("Family Style & ..."), 2 its
+   faces' LOGFONTWs, 3 a 1, 4 its path */
+void nt_gdi_get_font_resource_info_internal_w(struct call *c)
+{
+    char name[8192], lin[4096];
+    uint64_t cwc = arg(c, 1);
+    uint32_t room = (uint32_t)arg(c, 3), type = (uint32_t)arg(c, 6), size = 0;
+    uint16_t fam[64][32], sty[64][32];
+    int wt[64], it[64], cs[64], pf[64], n = 0;
+    if (cwc && cwc <= 2048 && !read_wstr(c, arg(c, 0), (uint32_t)cwc * 2, name, sizeof name) &&
+        !nt_to_linux(name, lin, sizeof lin))
+        n = font_file_faces(lin, c->q.pid, fam, sty, wt, it, cs, pf, 64);
+    if (!n) {
+        done_value(c, 0);
+        return;
+    }
+    uint8_t *o = calloc(1, 64 * 92 + 8192);
+    if (!o) {
+        done_value(c, 0);
+        return;
+    }
+    if (type == 0 || type == 3) {
+        size = 4;
+        *(uint32_t *)o = type ? 1 : (uint32_t)n;
+    } else if (type == 1) {
+        uint16_t *w = (uint16_t *)o;
+        int k = 0;
+        for (int i = 0; i < n && k < 3000; i++) {
+            if (i)
+                w[k++] = ' ', w[k++] = '&', w[k++] = ' ';
+            for (int j = 0; j < 32 && fam[i][j]; j++)
+                w[k++] = fam[i][j];
+            static const uint16_t reg[] = { 'R', 'e', 'g', 'u', 'l', 'a', 'r', 0 };
+            int regular = 1;
+            for (int j = 0; j < 8; j++)
+                if ((sty[i][j] | 0x20) != (reg[j] | 0x20) && !(j == 7 && !sty[i][j]))
+                    regular = 0;
+            if (sty[i][0] && !regular) {
+                w[k++] = ' ';
+                for (int j = 0; j < 32 && sty[i][j]; j++)
+                    w[k++] = sty[i][j];
+            }
+        }
+        w[k++] = 0, w[k++] = 0;
+        size = (uint32_t)k * 2;
+    } else if (type == 2) {
+        for (int i = 0; i < n; i++) {
+            uint8_t *l = o + 92 * i;                    /* LOGFONTW */
+            *(int32_t *)(l + 16) = wt[i];
+            l[20] = (uint8_t)it[i], l[23] = (uint8_t)cs[i];
+            l[24] = 7 /* OUT_TT_ONLY_PRECIS */, l[27] = (uint8_t)pf[i];
+            memcpy(l + 28, fam[i], 64);
+            ((uint16_t *)(l + 28))[31] = 0;
+        }
+        size = (uint32_t)n * 92;
+    } else if (type == 4 && !strncmp(name, "\\??\\", 4)) {
+        char *p = name + 4;
+        int k = 0;
+        for (; *p && k < 4000; p++)
+            ((uint16_t *)o)[k++] = (uint8_t)*p;         /* (ASCII's; the rest as bytes) */
+        size = (uint32_t)(k + 1) * 2;
+    } else {
+        free(o);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t ret = 1, said = size;
+    if (room && arg(c, 5)) {
+        if (room >= size) {
+            if (poke(c->q.pid, arg(c, 5), o, size))
+                ret = 0;
+        } else if (type == 1 || type == 2)
+            said = 1024;                                /* (win32k's, "confirmed") */
+    }
+    free(o);
+    if (arg(c, 4) && poke(c->q.pid, arg(c, 4), &said, 4))
+        ret = 0;
+    done_value(c, ret);
 }

@@ -17,8 +17,10 @@
    the bold file, italic the italic one, where the face has them; an
    unknown name: Tahoma (fixed pitch asked: Courier New).
 
-   The font files are the system's, not a program's: a program's own fonts
-   (AddFontResource) would be parsed outside NOT (later). */
+   The font files above are the system's. A program's own fonts (AddFontResource, AddFontMemResourceEx:
+   ticket 0103) are parsed and drawn by a sealed helper (nt_fontd.c): NOT keeps their bytes (GetFontData)
+   and what the helper said of them, checked. They come first for their family names: everyone's (public)
+   and the asking process's own (FR_PRIVATE, memory fonts); a process's own go with it. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <fcntl.h>
@@ -197,10 +199,67 @@ struct glyph {
     struct glyph *next;
 };
 
+/* ---- fonts added at run time ---- */
+
+struct added {
+    struct face face;                   /* (its metrics as the helper gave them; data, len: NOT's copy) */
+    struct fontd_info info;
+    int id;                             /* (the helper's) */
+    unsigned gen;
+    char path[4096];                    /* its file ("": from memory) */
+    uint64_t mem;                       /* AddFontMemResourceEx's handle (0: from a file) */
+    int pid;                            /* 0: everyone's; else the process's own */
+    int refs;                           /* (added this many times: removed as often) */
+    struct added *next;
+};
+static struct added *addeds;
+static uint64_t next_mem = 1;
+
+static int ascii_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+static int name_eq(const uint16_t *a, const uint16_t *b)    /* (case aside, ASCII's) */
+{
+    for (int i = 0; i < 32; i++) {
+        if (ascii_lower(a[i]) != ascii_lower(b[i]))
+            return 0;
+        if (!a[i])
+            return 1;
+    }
+    return 1;
+}
+
+static int seen_by(const struct added *a, int pid)
+{
+    return (!a->pid || a->pid == pid) && fontd_alive(a->gen);
+}
+
+static int added_bold(const struct added *a) { return a->info.bold || a->info.weight >= 600; }
+
+/* the added face for a logical font: its family name's, the style nearest */
+static struct added *added_for(const struct logfont *lf, int pid)
+{
+    struct added *best = 0;
+    int bs = -1, bold = lf->weight >= 600, italic = lf->italic != 0;
+    for (struct added *a = addeds; a; a = a->next) {
+        if (!seen_by(a, pid) || !name_eq(a->info.family, lf->face))
+            continue;
+        int sc = (added_bold(a) == bold) * 2 + ((a->info.italic != 0) == italic) + (a->pid ? 4 : 0);
+        if (sc > bs)
+            bs = sc, best = a;
+    }
+    return best;
+}
+
+static int ff_of_class(int c)           /* (OS/2 sFamilyClass to TEXTMETRIC's family) */
+{
+    return c >= 1 && c <= 7 ? FF_ROMAN : c == 8 ? FF_SWISS : c == 10 ? FF_SCRIPT : c == 12 ? FF_DECORATIVE : 0;
+}
+
 struct font {
     struct logfont lf;
     int fam, style;
     struct face *face;
+    struct added *add;                  /* (an added face's: drawn by the helper) */
     float scale;
     struct textmetric tm;
     int underline_pos, underline_size;  /* below the baseline, thickness */
@@ -212,8 +271,41 @@ static struct font *fonts;
 static int iround(float v) { return v < 0 ? -(int)(-v + 0.5f) : (int)(v + 0.5f); }
 
 /* family i's first name, if its regular face is there (1; *fixed its pitch); 0: not there; -1: no such family */
+static void ascii_name(const uint16_t *w, char *out, int max)
+{
+    int k = 0;
+    for (; k < max - 1 && k < 32 && w[k]; k++)
+        out[k] = w[k] < 128 ? (char)w[k] : '?';
+    out[k] = 0;
+}
+
+/* the i-th family of the added faces the serving process sees (each family once) */
+static struct added *added_family(int i)
+{
+    int pid = serving_pid();
+    for (struct added *a = addeds; a; a = a->next) {
+        if (!seen_by(a, pid))
+            continue;
+        int first = 1;
+        for (struct added *b = addeds; b != a; b = b->next)
+            if (seen_by(b, pid) && name_eq(b->info.family, a->info.family))
+                first = 0;
+        if (first && !i--)
+            return a;
+    }
+    return 0;
+}
+
 int font_family(int i, char *out, int max, int *fixed)
 {
+    if (i >= 0 && (size_t)i >= NFAM) {
+        struct added *a = added_family(i - (int)NFAM);
+        if (!a)
+            return -1;
+        ascii_name(a->info.family, out, max);
+        *fixed = a->info.fixed != 0;
+        return 1;
+    }
     if (i < 0 || (size_t)i >= NFAM)
         return -1;
     if (!face_load(i, 0))
@@ -232,17 +324,39 @@ int font_family(int i, char *out, int max, int *fixed)
 int font_has_family(const char *name)
 {
     size_t n = strlen(name);
+    char an[64];
+    for (struct added *a = addeds; a; a = a->next)
+        if (seen_by(a, serving_pid()) && (ascii_name(a->info.family, an, sizeof an), !strcasecmp(an, name)))
+            return 1;
     for (size_t i = 0; i < NFAM; i++)
         if (!strncasecmp(families[i].names, name, n) && (!families[i].names[n] || families[i].names[n] == '|'))
             return face_load((int)i, 0) != 0;
     return 0;
 }
 
+static struct font *realize_added(const struct logfont *lf, struct added *a);
+
+static struct font *realize_metrics(struct font *f, const struct logfont *lf, int bold, int fixed, int ff, int symbol);
+
+static struct font *realize_added(const struct logfont *lf, struct added *a)
+{
+    struct font *f = calloc(1, sizeof *f);
+    if (!f)
+        return 0;
+    f->lf = *lf;
+    f->fam = -1, f->face = &a->face, f->add = a;
+    f->style = added_bold(a) | (a->info.italic ? 2 : 0);
+    return realize_metrics(f, lf, added_bold(a), a->info.fixed, ff_of_class(a->info.ff), a->info.symbol);
+}
+
 struct font *font_realize(const struct logfont *lf)
 {
+    struct added *a = addeds ? added_for(lf, serving_pid()) : 0;
     for (struct font *f = fonts; f; f = f->next)
-        if (!memcmp(&f->lf, lf, sizeof *lf))
+        if (f->add == a && !memcmp(&f->lf, lf, sizeof *lf))
             return f;
+    if (a)
+        return realize_added(lf, a);
     int fam = family_of(lf->face, (lf->pitch_family & 3) == 1 /* FIXED_PITCH */);
     if (families[fam].like >= 0 && !face_load(fam, 0))
         fam = families[fam].like;       /* (Georgia without its file: Times New Roman) */
@@ -274,6 +388,13 @@ struct font *font_realize(const struct logfont *lf)
         return 0;
     f->lf = *lf;
     f->fam = fam, f->style = style, f->face = fc;
+    return realize_metrics(f, lf, bold, families[fam].fixed, families[fam].ff, families[fam].symbol);
+}
+
+static struct font *realize_metrics(struct font *f, const struct logfont *lf, int bold, int fixed, int ff, int symbol)
+{
+    struct face *fc = f->face;
+    int style = f->style;
     int h = lf->height;
     float cell = (float)(fc->win_ascent + fc->win_descent);
     if (h < 0)
@@ -303,8 +424,8 @@ struct font *font_realize(const struct logfont *lf)
     t->default_char = 0x1F;
     t->break_char = 0x20;
     /* TMPF_FIXED_PITCH (1) set means variable pitch; TMPF_VECTOR 2, TMPF_TRUETYPE 4; the family */
-    t->pitch_and_family = (uint8_t)((families[fam].fixed ? 0 : 1) | 2 | 4 | families[fam].ff);
-    t->char_set = families[fam].symbol ? 2 /* SYMBOL_CHARSET */ : 0;
+    t->pitch_and_family = (uint8_t)((fixed ? 0 : 1) | 2 | 4 | ff);
+    t->char_set = symbol ? 2 /* SYMBOL_CHARSET */ : 0;
     t->digitized_aspect = 96;
     f->underline_size = iround((float)fc->em * f->scale / 14.0f);
     if (f->underline_size < 1)
@@ -323,6 +444,12 @@ const struct textmetric *font_metrics(struct font *f)
 /* the face name the realised font has (UTF-16, without its 0): its length */
 int font_face_name(struct font *f, uint16_t *out, int max)
 {
+    if (f->add) {
+        int i = 0;
+        for (; i < 32 && f->add->info.family[i] && i < max; i++)
+            out[i] = f->add->info.family[i];
+        return i;
+    }
     const char *n = families[f->fam].names;
     int i = 0;
     for (; n[i] && n[i] != '|' && i < max; i++)
@@ -340,6 +467,15 @@ static struct glyph *glyph(struct font *f, uint32_t ch)
     if (!g)
         return 0;
     g->ch = ch;
+    if (f->add) {                       /* (the helper's: checked there) */
+        fontd_glyph(f->add->id, f->add->gen, f->scale, ch, f->tm.char_set == 2, &g->advance, &g->w, &g->h, &g->x,
+                    &g->y, &g->bits);
+        if (!g->bits)
+            g->w = g->h = 0;
+        g->next = *slot;
+        *slot = g;
+        return g;
+    }
     stbtt_fontinfo *in = &f->face->info;
     int gi;
     if (ch & FONT_GLYPH_INDEX)                      /* (an index already: Uniscribe's) */
@@ -391,6 +527,8 @@ void font_underline(struct font *f, int *pos, int *size)
 
 int font_glyph_index(struct font *f, uint32_t ch)
 {
+    if (f->add)
+        return fontd_index(f->add->id, f->add->gen, ch, f->tm.char_set == 2);
     stbtt_fontinfo *in = &f->face->info;
     int gi = stbtt_FindGlyphIndex(in, (int)ch);
     if (!gi && f->tm.char_set == 2)
@@ -405,6 +543,8 @@ long font_data(struct font *f, uint32_t tag, uint32_t offset, uint8_t *buf, uint
     size_t size = fc->len;
     if (tag) {                          /* (GDI's DWORD: the tag's bytes in order, as in the file's directory) */
         const uint8_t *d = fc->data + fc->info.fontstart;
+        if ((size_t)fc->info.fontstart + 12 > fc->len)
+            return -1;
         int nt = be16(d + 4), found = 0;
         for (int i = 0; i < nt && (size_t)(fc->info.fontstart + 12 + 16 * (i + 1)) <= fc->len; i++) {
             const uint8_t *e = d + 12 + 16 * i;
@@ -428,5 +568,154 @@ long font_data(struct font *f, uint32_t tag, uint32_t offset, uint8_t *buf, uint
     if (n > size - offset)
         n = (uint32_t)(size - offset);
     memcpy(buf, at + offset, n);
+    return n;
+}
+
+/* ---- adding and removing (AddFontResource, AddFontMemResourceEx) ---- */
+
+static int add_bytes(uint8_t *data, size_t n, const char *path, uint64_t mem, int pid)
+{
+    struct fontd_info info;
+    unsigned gen;
+    int faces = 0, total = 1;
+    for (int i = 0; i < total && i < 64; i++) {
+        int id = fontd_load(data, n, i, &info, &gen);
+        if (id < 0) {
+            if (!i)
+                break;
+            continue;
+        }
+        total = info.faces;
+        struct added *a = calloc(1, sizeof *a);
+        uint8_t *copy = i ? malloc(n) : data;               /* (each face its bytes: the first takes these) */
+        if (!a || !copy) {
+            free(a);
+            fontd_free(id, gen);
+            continue;
+        }
+        if (i)
+            memcpy(copy, data, n);
+        a->info = info, a->id = id, a->gen = gen, a->mem = mem, a->pid = pid, a->refs = 1;
+        snprintf(a->path, sizeof a->path, "%s", path);
+        struct face *fc = &a->face;
+        fc->file = a->path, fc->tried = 1, fc->data = copy, fc->len = n;
+        fc->info.fontstart = (int)info.fontstart;
+        fc->em = info.em, fc->win_ascent = info.win_ascent, fc->win_descent = info.win_descent;
+        fc->line_gap = info.line_gap, fc->avg_width = info.avg_width, fc->max_width = info.max_width;
+        a->next = addeds;
+        addeds = a;
+        faces++;
+    }
+    if (!faces)
+        free(data);
+    return faces;
+}
+
+int font_add_file(const char *path, int pid)
+{
+    int n = 0;
+    for (struct added *a = addeds; a; a = a->next)
+        if (a->pid == pid && !a->mem && !strcmp(a->path, path) && fontd_alive(a->gen))
+            a->refs++, n++;
+    if (n)
+        return n;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 12 || st.st_size > (64 << 20)) {
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    uint8_t *b = malloc((size_t)st.st_size);
+    size_t got = 0;
+    while (b && got < (size_t)st.st_size) {
+        ssize_t r = read(fd, b + got, (size_t)st.st_size - got);
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (!b || got != (size_t)st.st_size) {
+        free(b);
+        return 0;
+    }
+    return add_bytes(b, got, path, 0, pid);
+}
+
+int font_add_mem(const uint8_t *data, size_t n, int pid, uint64_t *mem)
+{
+    uint8_t *b = n >= 12 && n <= (64u << 20) ? malloc(n) : 0;
+    if (!b)
+        return 0;
+    memcpy(b, data, n);
+    uint64_t h = next_mem++;
+    int faces = add_bytes(b, n, "", h, pid);
+    *mem = faces ? h : 0;
+    return faces;
+}
+
+static void drop(struct added *a)
+{
+    for (struct font **p = &fonts; *p;) {
+        struct font *f = *p;
+        if (f->add != a) {
+            p = &f->next;
+            continue;
+        }
+        *p = f->next;
+        for (int i = 0; i < 256; i++)
+            for (struct glyph *g = f->hash[i], *nx; g; g = nx) {
+                nx = g->next;
+                free(g->bits);
+                free(g);
+            }
+        free(f);
+    }
+    fontd_free(a->id, a->gen);
+    free(a->face.data);
+    free(a);
+}
+
+/* drop each added face that matches (one reference each: dropped when none is left); how many matched */
+static int remove_where(const char *path, uint64_t mem, int pid, int all)
+{
+    int n = 0;
+    for (struct added **p = &addeds; *p;) {
+        struct added *a = *p;
+        int hit = all ? a->pid == pid : a->pid == pid && (mem ? a->mem == mem : !a->mem && !strcmp(a->path, path));
+        if (hit)
+            n++;
+        if (hit && (all || --a->refs <= 0 || !fontd_alive(a->gen))) {
+            *p = a->next;
+            drop(a);
+        } else
+            p = &a->next;
+    }
+    return n;
+}
+
+int font_remove_file(const char *path, int pid) { return remove_where(path, 0, pid, 0) > 0; }
+int font_remove_mem(uint64_t mem, int pid) { return mem && remove_where(0, mem, pid, 0) > 0; }
+void font_gone(int pid)
+{
+    if (pid)
+        remove_where(0, 0, pid, 1);
+}
+
+int font_file_faces(const char *path, int pid, uint16_t (*family)[32], uint16_t (*style)[32], int *weight,
+                    int *italic, int *charset, int *pitch_family, int max)
+{
+    int n = 0;
+    for (struct added *a = addeds; a && n < max; a = a->next) {
+        if (a->mem || strcmp(a->path, path) || !seen_by(a, pid))
+            continue;
+        memcpy(family[n], a->info.family, sizeof family[n]);
+        memcpy(style[n], a->info.style, sizeof style[n]);
+        weight[n] = a->info.weight ? a->info.weight : added_bold(a) ? 700 : 400;
+        italic[n] = a->info.italic != 0;
+        charset[n] = a->info.symbol ? 2 : 0;
+        pitch_family[n] = (a->info.fixed ? 1 : 2) | ff_of_class(a->info.ff);
+        n++;
+    }
     return n;
 }

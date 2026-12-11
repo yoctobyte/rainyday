@@ -86,7 +86,9 @@ gcc -O2 -Wall -static -o "$work/https-srv" "$here/../user/https-srv.c" -lssl -lc
   "$here/https-test-certs.sh" "$work/https" || { https=0; echo "rulswtest: no static OpenSSL: no HTTPS server ($work/https-srv.log)"; }   # (tools/nthttps-check.sh's)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../user/ntwaitbench.c" -lkernel32 || exit 1   # (0085: waits timed)
 $CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
-ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntfonts.exe" "$here/../user/ntfonts.c" -lgdi32 || exit 1   # (0103: fonts a program adds)
+ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf      # (ReactOS's: what the text test draws with;
+           SourceSansPro-Regular.ttf)                                              #  and ntfonts' own, staged apart too)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
@@ -164,10 +166,11 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
+  [[ -f ${fonts:-}/SourceSansPro-Regular.ttf ]] && m2+=("etc/rainyday-fonts/priv.ttf=$fonts/SourceSansPro-Regular.ttf")   # (ntfonts': outside Fonts)
   [[ -n ${BBTELNETD:-} ]] && m2+=("usr/lib/bbtel/busybox=$BBTELNETD")    # (BBTELNETD=a busybox with devpts' telnetd: ReactOS's telnet to it)
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
@@ -278,6 +281,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
+  timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -587,6 +591,18 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: keymap: z 5a, @ 132, u-umlaut ffff, scan 15 vk 59, vk Z scan 2c, vk Z char 5a, oem1 1 3b, shifted 1 3a, AltGr+Q 0 0$'   # (US English's again)
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
+  if [[ -f $fonts/SourceSansPro-Regular.ttf ]]; then    # (0103: a program's own font, from its file and from memory)
+    sz=$(stat -c %s "$fonts/SourceSansPro-Regular.ttf")
+    need '^rulsw: ntfonts status 0$'; need '^rulsw: ntfonts: AddFontResourceEx 1$'
+    for k in file memory; do
+      need "^rulsw: ntfonts: $k: face of $sz bytes, enumerated 1\$"; need "^rulsw: ntfonts: $k: drawn, ink yes, unlike Tahoma's 1\$"
+    done
+    need '^rulsw: ntfonts: file: resource info 1: 1 LOGFONTs, the first Source Sans Pro weight 400; title 1: Source Sans Pro$'
+    need '^rulsw: ntfonts: RemoveFontResourceEx 1$'; need '^rulsw: ntfonts: AddFontMemResourceEx a handle, 1 faces'
+    need '^rulsw: ntfonts: RemoveFontMemResourceEx 1$'; need '^rulsw: ntfonts: done$'
+    [[ $(grep -a '^rulsw: ntfonts: \(before\|removed\): face of [0-9]* bytes, enumerated 0$' "$c" | grep -vc " $sz bytes") == 3 ]] ||
+      { echo "rulswtest: missing: ntfonts' font not there before added, gone when removed"; ok=0; }
+  fi
   need '^rulsw: ntaudio status 0$'; need '^rulsw: ntaudio: 1 wave out, 1 mixer$'; need '^rulsw: ntaudio: mixer "Master Volume", 2 controls, volume set 0x8000 read 0x8000$'
   need '^rulsw: ntaudio: 3 buffers done, position 13230 samples$'; need '^rulsw: ntaudio: waveOutClose 0$'; need '^rulsw: audio: volume 32768 32768 mute 0$'
   for k in tone PlaySound; do    # (0101: the samples the helper took, as the program gave them)

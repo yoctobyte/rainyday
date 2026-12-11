@@ -318,6 +318,7 @@ void handles_take_fds(int pid, struct fdmove *f, int *n, int max)
 }
 
 static struct call *serving;            /* the call being served (its handler, its delegated calls' results) */
+int serving_pid(void) { return serving ? serving->q.pid : 0; }
 
 uint64_t handle_new(int pid, int kind, struct handle **out_h)
 {
@@ -792,6 +793,11 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiGetDCObject", nt_gdi_get_dc_object },
     { "NtGdiGetGlyphIndicesW", nt_gdi_get_glyph_indices_w },
     { "NtGdiGetFontData", nt_gdi_get_font_data },
+    { "NtGdiAddFontResourceW", nt_gdi_add_font_resource_w },
+    { "NtGdiRemoveFontResourceW", nt_gdi_remove_font_resource_w },
+    { "NtGdiAddFontMemResourceEx", nt_gdi_add_font_mem_resource_ex },
+    { "NtGdiRemoveFontMemResourceEx", nt_gdi_remove_font_mem_resource_ex },
+    { "NtGdiGetFontResourceInfoInternalW", nt_gdi_get_font_resource_info_internal_w },
     { "NtUserDestroyCursor", nt_user_destroy_cursor },
     { "NtUserGetIconSize", nt_user_get_icon_size },
     { "NtUserGetIconInfo", nt_user_get_icon_info },
