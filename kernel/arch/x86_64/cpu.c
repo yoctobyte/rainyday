@@ -8,6 +8,7 @@
 #include "../../panic.h"
 #include "../../proc.h"
 #include "irq.h"
+#include "../../kprof.h"
 #include "tsc.h"
 #include "apic.h"
 #include "asm/smp.h"
@@ -523,6 +524,8 @@ void trap(struct trapframe *tf)
         return;
     }
     int user = (tf->cs & 3) != 0;
+    if (tf->vector == 32 && !user)
+        kprof_sample(tf->rip);          /* (before the lock: waiting for it shows) */
     if (user && current)
         acct_enter(current);            /* (waiting for the lock is the kernel's time) */
     int took = !bkl_mine();             /* from user mode, or an idle CPU woken */

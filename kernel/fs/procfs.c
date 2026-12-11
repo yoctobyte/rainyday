@@ -5,6 +5,7 @@
 #include "../cgroup.h"
 #include "config.h"
 #include "../sysrq.h"
+#include "../kprof.h"
 #include "../dev/input.h"
 #include "../fs.h"
 #include "../random.h"
@@ -1215,6 +1216,32 @@ static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     return (long)n;
 }
 
+/* /proc/kprof (root: 0600): the kernel's sampling profiler (kprof.c):
+   write '1' to clear and start, '0' to stop; read: a sample a line */
+static long kprof_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (write) {
+        if (n)
+            kprof_set(((const char *)buf)[0] == '1');
+        return (long)n;
+    }
+    char *b = buf;
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t k = (off + done) / 17, at = (off + done) % 17, pc = kprof_get(k);
+        if (!pc)
+            break;
+        char line[18];
+        ksnprintf(line, sizeof line, "%016llx\n", (unsigned long long)pc);
+        uint64_t m = 17 - at < n - done ? 17 - at : n - done;
+        for (uint64_t i = 0; i < m; i++)
+            b[done + i] = line[at + i];
+        done += m;
+    }
+    return (long)done;
+}
+
 /* /proc/kmsg (root: 0400): the log as syslog 2 reads it, consumed,
    waiting for more (systemd-nspawn binds its own over it) */
 size_t klog_copy(char *dst, size_t n, int all);
@@ -1486,6 +1513,8 @@ void procfs_init(void)
         ip->rw = sysctl_probe;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/sysrq", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_sysrq;
+    if (fs_create(fs_ipath(mount_procroot()), "kprof", S_IFREG | 0600, &ip) == 0)
+        ip->rw = kprof_rw;
     if (fs_create(fs_ipath(mount_procroot()), "sysrq-trigger", S_IFREG | 0200, &ip) == 0)
         ip->rw = sysrq_trigger;
     if (fs_create(fs_ipath(mount_procroot()), "kmsg", S_IFREG | 0400, &ip) == 0)
