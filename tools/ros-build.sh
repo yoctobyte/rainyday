@@ -24,12 +24,14 @@ git -C "$src" clean -qfd dll
 for p in "$here"/../not/reactos/*.patch; do git -C "$src" apply "$p"; done
 cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
 [[ -f $src/output-MinGW-amd64/build.ninja ]] || (cd "$src" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
-dlls="kernel32 comdlg32 ws2_32 iphlpapi winmm comctl32 shell32 uxtheme dwmapi" # (the patched ones, each dll/win32/NAME; comctl32 also winsxs's)
+dlls="kernel32 comdlg32 ws2_32 iphlpapi winmm comctl32 shell32 shlwapi shcore uxtheme dwmapi"   # (the patched ones, each dll/win32/NAME; comctl32 also winsxs's; shlwapi: with shell32 from the same tree, its QuerySourceCreateFromKey, 0112)
 mods="win32ss/user/user32"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll)
+files="dll/win32/kernelbase/kernelbase_ros.dll"   # (others: by their path, the target their name; shlwapi's imports)
 progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (patched programs: each DIR/NAME, NAME.exe)
-nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $progs; do echo "${p##*/}"; done)
+nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $progs; do echo "${p##*/}"; done) $(for f in $files; do f=${f##*/}; echo "${f%.*}"; done)
 mkdir -p "$out"
 for d in $dlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
 for m in $mods; do cp "$src/output-MinGW-amd64/$m/${m##*/}.dll" "$out/"; done
+for f in $files; do cp "$src/output-MinGW-amd64/$f" "$out/"; done
 for p in $progs; do cp "$src/output-MinGW-amd64/$p/${p##*/}.exe" "$out/"; done
 echo "ros-build: $out: $(cd "$out" && echo *)"

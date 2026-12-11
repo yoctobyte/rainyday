@@ -2374,6 +2374,21 @@ void nt_user_get_update_rect(struct call *c)
     done_value(c, u != 0);
 }
 
+/* NtUserGetUpdateRgn(hwnd, hrgn, erase): what needs painting, into hrgn (client coordinates; NOT keeps it a
+   rectangle); NULLREGION 1, SIMPLEREGION 2, ERROR 0 */
+void nt_user_get_update_rgn(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    struct upd *u = w ? upd_find(w) : 0;
+    int32_t z[4] = { 0, 0, 0, 0 };
+    const int32_t *r = u ? u->r : z;
+    if (!w || !gdi_region_set_rect(arg(c, 1), r)) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, r[0] < r[2] && r[1] < r[3] ? 2 : 1);
+}
+
 /* NtUserBeginPaint(hwnd, PAINTSTRUCT *): a DC on the client area; what needs painting validated,
    erased first if asked (WM_ERASEBKGND: the procedure's, or DefWindowProc's class brush) */
 struct begin { uint64_t ps, hdc; int32_t r[4]; uint32_t w; int erase; };

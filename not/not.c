@@ -847,6 +847,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserRedrawWindow", nt_user_redraw_window },
     { "NtUserLockWindowUpdate", nt_user_lock_window_update },
     { "NtUserGetUpdateRect", nt_user_get_update_rect },
+    { "NtUserGetUpdateRgn", nt_user_get_update_rgn },
     { "NtUserBeginPaint", nt_user_begin_paint },
     { "NtUserEndPaint", nt_user_end_paint },
     { "NtUserGetDC", nt_user_get_dc },

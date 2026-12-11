@@ -169,8 +169,8 @@ if [[ -n $ros ]]; then
     src=$ros/$f
     p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
     [[ $f != kernel32.dll && -f $p ]] && src=$p
-    [[ $f == shell32.dll && ${APPWINRT:-0} != 1 ]] && src=$ros/$f   # (the patched one imports the patched kernel32's
-                                        #  condition variables: taken only with it, APPWINRT)
+    [[ " shell32.dll shlwapi.dll " == *" $f "* && ${APPWINRT:-0} != 1 ]] && src=$ros/$f   # (the patched ones import the
+                                        #  patched kernel32's condition variables: taken only with it, APPWINRT)
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done

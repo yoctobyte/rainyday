@@ -1,0 +1,18 @@
+comctl32: GetWindowSubclass without the reference data
+
+GetWindowSubclass wrote *pdwRef without looking: Windows (and current Wine)
+take NULL there, to ask only whether the subclass is set. Notepad++ asks so
+in its dialogs' WM_INITDIALOG and faulted writing 0. Rainyday ticket 0112.
+
+--- a/dll/win32/comctl32/commctrl.c
++++ b/dll/win32/comctl32/commctrl.c
+@@ -1375,6 +1375,9 @@
+    while (proc) {
+       if ((proc->id == uID) &&
+          (proc->subproc == pfnSubclass)) {
++#ifdef __REACTOS__
++         if (pdwRef)
++#endif
+          *pdwRef = proc->ref;
+          return TRUE;
+       }

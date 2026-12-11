@@ -30,7 +30,7 @@ for name in "${names[@]}"; do
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
-    notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='hello.txt - Notepad++' ;;
+    notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
                 title='redblue.jxl*' colours='red blue' ;;

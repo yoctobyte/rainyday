@@ -163,6 +163,29 @@ static void to_dispatcher(struct call *c, uint64_t f)
     cont(c, j);
 }
 
+/* the process's modules (PEB->Ldr): "module NAME BASE SIZE" lines, for tools/unwind.py */
+static void modules_dump(struct call *c)
+{
+    uint64_t peb = 0, ldr = 0, head, e;
+    if (peek(c->q.pid, c->q.teb + 0x60, &peb, 8) || !peb || peek(c->q.pid, peb + 0x18, &ldr, 8) || !ldr)
+        return;
+    head = ldr + 0x10;                  /* InLoadOrderModuleList */
+    if (peek(c->q.pid, head, &e, 8))
+        return;
+    for (int i = 0; e && e != head && i < 256; i++) {
+        uint64_t base = 0, name[2] = { 0, 0 };
+        uint32_t size = 0;
+        char m[128];
+        if (peek(c->q.pid, e + 0x30, &base, 8) || peek(c->q.pid, e + 0x40, &size, 4) ||
+            peek(c->q.pid, e + 0x58, name, 16))
+            return;
+        if (!read_wstr(c, name[1], (uint32_t)(name[0] & 0xFFFF), m, sizeof m))
+            fprintf(stderr, "not:   module %s %#llx %#x\n", m, (unsigned long long)base, size);
+        if (peek(c->q.pid, e, &e, 8))
+            return;
+    }
+}
+
 /* where an address is: "module+offset" from the process's loader list (PEB->Ldr), else "" */
 static void where(struct call *c, uint64_t a, char *out, size_t n)
 {
@@ -191,23 +214,21 @@ static void where(struct call *c, uint64_t a, char *out, size_t n)
     }
 }
 
-static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
+/* an exception's registers (the first four arguments, rbx, the stack; an access violation's address) and what
+   looks like return addresses on its stack (up to k) */
+static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ctx, int most)
 {
     char m[160];
     uint32_t code = *(const uint32_t *)rec, np = *(const uint32_t *)(rec + 0x18);
-    uint64_t addr = *(const uint64_t *)(rec + 0x10), rsp = *(const uint64_t *)(ctx + CTX_RSP);
-    where(c, addr, m, sizeof m);
-    fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid, code,
-            (unsigned long long)addr, m);
-    /* (the registers a crash is read by: the first four arguments, the stack; an access violation's address) */
-    fprintf(stderr, "not:   rcx %#llx rdx %#llx r8 %#llx r9 %#llx rsp %#llx", *(const unsigned long long *)(ctx + 0x80),
+    uint64_t rsp = *(const uint64_t *)(ctx + CTX_RSP);
+    fprintf(stderr, "not:   rcx %#llx rdx %#llx r8 %#llx r9 %#llx rbx %#llx rsp %#llx", *(const unsigned long long *)(ctx + 0x80),
             *(const unsigned long long *)(ctx + 0x88), *(const unsigned long long *)(ctx + 0xB8),
-            *(const unsigned long long *)(ctx + 0xC0), (unsigned long long)rsp);
+            *(const unsigned long long *)(ctx + 0xC0), *(const unsigned long long *)(ctx + 0x90), (unsigned long long)rsp);
     if (code == 0xC0000005u && np >= 2)
         fprintf(stderr, "; %s %#llx", *(const uint64_t *)(rec + 0x20) ? "writing" : "reading",
                 *(const unsigned long long *)(rec + 0x28));
     fprintf(stderr, "\n");
-    for (int i = 0, k = 0; rsp && i < 1024 && k < 16; i++) {    /* (what looks like return addresses on its stack) */
+    for (int i = 0, k = 0; rsp && i < 1024 && k < most; i++) {  /* (what looks like return addresses on its stack) */
         uint64_t v;
         if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
             break;
@@ -217,8 +238,18 @@ static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
             k++;
         }
     }
+}
+
+static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
+{
+    char m[160];
+    uint64_t addr = *(const uint64_t *)(rec + 0x10);
+    where(c, addr, m, sizeof m);
+    fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid,
+            *(const uint32_t *)rec, (unsigned long long)addr, m);
+    exception_regs(c, rec, ctx, 16);
     process_gone(c->q.pid);
-    delegate(c, 0, L_exit_group, code, 0, 0, 0, 0, 0);
+    delegate(c, 0, L_exit_group, *(const uint32_t *)rec, 0, 0, 0, 0, 0);
 }
 
 /* v: 0 vector, 1 error, 2 cr2, 3 the frame */
@@ -269,8 +300,31 @@ static void fault_saved(struct call *c, int64_t r)
     *(uint32_t *)(rec + 0) = code;
     *(uint64_t *)(rec + 0x10) = rip;
     *(uint32_t *)(rec + 0x18) = np;
-    if (verbose)
+    if (verbose) {                      /* (each one's registers: the first of a cascade is the one that tells) */
+        static uint8_t ctx[CTX_SIZE];
         fprintf(stderr, "not:   %d/%d: exception %#x at %#llx\n", c->q.pid, c->q.tid, code, (unsigned long long)rip);
+        if (!peek(c->q.pid, f, ctx, sizeof ctx)) {
+            exception_regs(c, rec, ctx, 8);
+            static int dumps;           /* (the first two's stacks whole, rip and rsp first: tools/unwind.py walks them) */
+            uint64_t sp = *(const uint64_t *)(ctx + CTX_RSP), st[16];
+            if (dumps < 2 && sp) {
+                dumps++;
+                fprintf(stderr, "not:   stackdump %#llx %#llx regs", (unsigned long long)rip, (unsigned long long)sp);
+                for (int i = 0; i < 16; i++)    /* (rax..r15, as CONTEXT keeps them) */
+                    fprintf(stderr, " %llx", *(const unsigned long long *)(ctx + 0x78 + 8 * i));
+                fprintf(stderr, "\n");
+                modules_dump(c);
+                for (uint64_t o = 0; o < 0x2000; o += sizeof st) {
+                    if (peek(c->q.pid, sp + o, st, sizeof st))
+                        break;
+                    fprintf(stderr, "not:   stackdump+%#llx", (unsigned long long)o);
+                    for (int i = 0; i < 16; i++)
+                        fprintf(stderr, " %llx", (unsigned long long)st[i]);
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
+    }
     if (poke(c->q.pid, f + CTX_SIZE, rec, sizeof rec)) {
         done(c, STATUS_UNSUCCESSFUL);
         return;
