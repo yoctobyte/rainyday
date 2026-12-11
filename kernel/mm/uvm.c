@@ -38,7 +38,7 @@ static uint64_t zero_pa;
 static uint64_t zero_page(void)
 {
     if (!zero_pa)
-        zero_pa = frame_alloc();        /* (kept for good: its one reference is the kernel's) */
+        frame_kept = zero_pa = frame_alloc();   /* (kept for good: its one reference is the kernel's) */
     return zero_pa;
 }
 

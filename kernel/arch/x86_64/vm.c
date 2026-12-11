@@ -4,6 +4,7 @@
 #include "../../lib/string.h"
 #include "x86.h"
 #include "../../panic.h"
+#include "../../kprintf.h"
 #include "asm/smp.h"
 
 extern uint64_t boot_pml4[512];         /* boot.S, in the kernel image */
@@ -233,6 +234,15 @@ void frame_free_flushed(uint64_t pa)
     }
     if (n_frames == DEFER_FRAMES)
         defer_flush();
+    if (pa == frame_kept) {
+        /* (the zero page: who frees it, if once too often; ticket 0109) */
+        int pending = 0;
+        for (int i = 0; i < n_frames; i++)
+            pending += defer_frames[i] == pa;
+        static int said;
+        if (frame_refs(pa) - pending <= 1 && !said++)
+            kprintf("vm: the zero page freed once too often (deferred, from %p)\n", __builtin_return_address(0));
+    }
     defer_frames[n_frames++] = pa;
 }
 

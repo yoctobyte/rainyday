@@ -1,6 +1,7 @@
 /* Rainyday: physical frame allocator. A free list threaded through the free
    frames themselves, reached through the direct map. */
 #include "../mm.h"
+#include "../kprintf.h"
 #include "../multiboot.h"
 #include "../lib/string.h"
 #include "../panic.h"
@@ -70,6 +71,8 @@ static uint16_t *bulk_refs(uint64_t pa)
     return 0;
 }
 #endif
+
+uint64_t frame_kept;                    /* a frame never freed: the zero page (mm/uvm.c) */
 
 void frame_ref(uint64_t pa)
 {
@@ -142,6 +145,14 @@ void frame_free(uint64_t pa)
         return;                         /* (stuck: see frame_ref) */
     if (*r > 1) {
         (*r)--;
+        return;
+    }
+    if (pa == frame_kept) {
+        /* the zero page's last reference is the kernel's own: a free here
+           is one too many somewhere (ticket 0109). Kept, and said once */
+        static int said;
+        if (!said++)
+            kprintf("pmm: the zero page freed once too often (from %p)\n", __builtin_return_address(0));
         return;
     }
     *r = 0;

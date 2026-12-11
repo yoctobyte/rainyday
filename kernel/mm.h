@@ -32,6 +32,7 @@ void pmm_init(uint64_t first_free);             /* the RAM in boot.mmap */
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed; 0: none */
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
+extern uint64_t frame_kept;             /* never freed: the zero page (a free too many is said) */
 void frame_ref(uint64_t pa);            /* one more user */
 int frame_adopt(uint64_t pa);           /* a boot module's RAM page taken as allocated (one user); -1: not RAM */
 int frame_refs(uint64_t pa);
