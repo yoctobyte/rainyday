@@ -59,7 +59,7 @@ ifndef PXX
 $(RUMPNIC): rumpnic/rumpnic.c lib/rumphost.c lib/rumphost.h lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h $(addprefix $(RUMP)/,$(RUMP_LIBS))
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/rumphost.c lib/vfiodev.c lib/confine.c \
-	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
+	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a -Wl,--wrap=dlopen
 rumpnic: $(RUMPNIC)
 endif
 endif
@@ -74,7 +74,7 @@ ifndef PXX
 $(RUMPUSB): rumpusb/rumpusb.c lib/rumphost.c lib/rumphost.h lib/vfiodev.c lib/vfiodev.h $(addprefix $(RUMP)/,$(RUMPUSB_LIBS))
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpusb/rumpusb.c lib/rumphost.c lib/vfiodev.c \
-	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMPUSB_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
+	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMPUSB_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a -Wl,--wrap=dlopen
 rumpusb: $(RUMPUSB)
 endif
 endif

@@ -21,6 +21,21 @@
 #include "vfiodev.h"
 #include "rumphost.h"
 
+/* dlopen, for librumpuser alone (linked with -Wl,--wrap=dlopen): these
+   drivers are static, and rumpuser_dl_bootstrap tells a static glibc
+   program by a link map of one object. With a vDSO (Rainyday's since
+   ticket 0096, as Linux's) glibc lists it as a second, and librumpuser
+   then walked the static program's dynamic section that is not there:
+   SIGSEGV at start (ticket 0082's soak). dlopen(NULL) answering NULL is its
+   own "statically linked" way out; nothing else here loads anything.
+   (Around NetBSD's code, not a patch to it: the owner's rule.) */
+void *__wrap_dlopen(const char *file, int mode)
+{
+    (void)file;
+    (void)mode;
+    return NULL;
+}
+
 struct vfiodev *rumphost_gate;
 const char *rumphost_who = "rump";
 #define gate rumphost_gate
