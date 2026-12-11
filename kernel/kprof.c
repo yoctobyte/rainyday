@@ -88,7 +88,9 @@ int kprof_line(int k, char *b, int n)
         if (!s->n || k--)
             continue;
         char what[16];
-        if (s->what >= KPROF_HOLD_SCHED)
+        if (s->what & KPROF_WAKE)
+            ksnprintf(what, sizeof what, "wake%x", s->what & 0x3FFFFFF);
+        else if (s->what >= KPROF_HOLD_SCHED)
             ksnprintf(what, sizeof what, "sched");
         else if (s->what >= KPROF_HOLD_TRAP)
             ksnprintf(what, sizeof what, "hvec%d", s->what - KPROF_HOLD_TRAP);

@@ -677,6 +677,8 @@ int sleep_on(void *chan)
 
 void wakeup(void *chan)
 {
+    if (kprof_on && chan == &poll_chan)  /* who wakes every poller: by the caller's place */
+        kprof_add(0, KPROF_WAKE | (int)((uint64_t)(unsigned long)__builtin_return_address(0) & 0x3FFFFFF), 0);
     for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
         if (p->chan == chan && p->state == P_SLEEPING)
             proc_runnable(p);
