@@ -22,3 +22,4 @@ Done when: a full not-bundle install starts eventlog and rpcss; eventvwr lists t
 ## Log
 
 - 2026-12-10: opened.
+- 2026-12-11: From 0098: cryptdlg's and w32time's registration need services.exe (and lsass) running while not-register runs; once services work under NOT, not-register could start them first.

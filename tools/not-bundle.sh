@@ -37,7 +37,7 @@ inf=${ROS_INF:-$s32/../inf/syssetup.inf}
 if [[ -f $inf ]]; then                  # (ReactOS's second setup stage: its COM DLLs registered, not-register)
   install -D -m 644 "$inf" "$d/inf/syssetup.inf"
   install -D -m 755 "$here/../not/not-register" "$root/usr/lib/not/not-register"
-  todo+=(regsvr32.exe atl100.dll $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p'))
+  todo+=(regsvr32.exe atl100.dll stdole2.tlb stdole32.tlb mshtml.tlb $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p'))
 else
   echo "not-bundle: no syssetup.inf ($inf): COM DLLs not registered (ROS_INF=)" >&2
 fi
@@ -51,7 +51,7 @@ while ((${#todo[@]})); do
   [[ -z $lf || $seen == *" $lf "* ]] && continue
   seen+="$lf "
   cp "$s32/$lf" "$d/system32/"
-  case $lf in *.nls) continue;; esac
+  case $lf in *.nls|*.tlb) continue;; esac
   for i in $(peimports "$s32/$lf" | sort -u); do todo+=("$i"); done
 done
 chmod 755 "$d"/system32/*.exe "$d"/system32/*.EXE 2>/dev/null || true    # (run as programs: binfmt_misc)

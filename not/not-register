@@ -20,14 +20,17 @@ log=$state/register.log
 cd "$s32" || exit 1
 ok=0 bad=0 none=0
 : > "$log"
-# lines "11,SUBDIR,NAME.DLL,FLAGS" (11: system32) between [OleControlDlls] and the next section
-for e in $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,\([^,]*\),\([^,]*\),.*/\1:\2/p'); do
-    sub=${e%%:*} dll=${e#*:}
+# lines "11,SUBDIR,NAME.DLL,FLAGS" (11: system32) between [OleControlDlls] and the next section; FLAGS (setupapi's
+# FLG_REGSVR_*): 1 DllRegisterServer, 2 DllInstall, 3 both
+for e in $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,\([^,]*\),\([^,]*\),\([0-9]*\).*/\1:\2:\3/p'); do
+    sub=${e%%:*} rest=${e#*:}
+    dll=${rest%%:*} fl=${rest#*:}
     f=${sub:+$sub/}$dll
+    case $fl in 2) how="/n /i";; 3) how="/i";; *) how=;; esac
     if [ ! -f "$f" ]; then
         none=$((none + 1)); echo "$f: not here" | tee -a "$log"; continue
     fi
-    timeout 60 ./regsvr32.exe /s "$f" > /dev/null 2>&1
+    timeout 60 ./regsvr32.exe /s $how "$f" > /dev/null 2>&1
     st=$?
     if [ $st = 0 ]; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
     echo "$f: $st" | tee -a "$log"   # (regsvr32's: 3 not loaded, 4 no DllRegisterServer, 5 it failed)

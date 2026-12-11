@@ -95,7 +95,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
       appinf=$work/inf/syssetup.inf
       7z e -y -o"$work/inf" "${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso | head -1)}" reactos/inf/syssetup.inf >/dev/null || { echo "rulswtest: APPREG: no syssetup.inf"; exit 1; }
     fi
-    APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
+    APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll stdole2.tlb stdole32.tlb mshtml.tlb $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
   fi
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
