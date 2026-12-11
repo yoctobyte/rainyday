@@ -1,0 +1,15 @@
+#!/bin/sh
+# not-start: what NOT starts once it is ready (tickets 0098, 0099), as Windows's session manager would: ReactOS's
+# service manager (services.exe, which starts the services set to start: eventlog, rpcss, DCOM's launcher...) and
+# lsass, then not-register (ReactOS's COM DLLs registered, at the first start only). NOT_SERVICES=0: no services.
+root=${NOT_ROOT:-/usr/lib/not}
+s32=$root/c/ReactOS/system32
+if [ "${NOT_SERVICES:-1}" != 0 ] && [ -x "$s32/services.exe" ]; then
+    cd "$s32" || exit 1
+    ./services.exe > /dev/null 2>&1 &
+    sleep 2                      # (lsass after the service manager: services.exe waits for both)
+    [ -x lsass.exe ] && ./lsass.exe > /dev/null 2>&1 &
+    sleep 2
+fi
+[ "${NOT_REGISTER:-1}" != 0 ] && [ -x "$root/not-register" ] && "$root/not-register" > /dev/null 2>&1
+exit 0

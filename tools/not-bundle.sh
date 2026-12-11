@@ -41,6 +41,8 @@ if [[ -f $inf ]]; then                  # (ReactOS's second setup stage: its COM
 else
   echo "not-bundle: no syssetup.inf ($inf): COM DLLs not registered (ROS_INF=)" >&2
 fi
+todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs and DLLs, not-start starts them: 0099)
+install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
 for f in "$s32"/../winsxs/*_*/*.dll; do
   [[ -f $f ]] && for i in $(peimports "$f" | sort -u); do todo+=("$i"); done
 done

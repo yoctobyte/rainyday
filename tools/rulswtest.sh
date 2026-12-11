@@ -28,6 +28,7 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
+#   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
 #     (programs that open the service manager, msconfig say, need APPBG="services.exe lsass.exe": it waits for both)
@@ -97,6 +98,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
     fi
     APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll stdole2.tlb stdole32.tlb mshtml.tlb $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
   fi
+  [[ " ${APPBG:-} " == *" services.exe "* || ${APPSTART:-0} == 1 ]] && APPDLLS="${APPDLLS:-} $("$here/not-service-files.sh")"   # (its services' files: 0099)
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
   peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
@@ -183,7 +185,7 @@ mkdir -p /sys; mount -t sysfs sysfs /sys       # (NOT reads the machine's identi
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
-NOT_REGISTER=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+NOT_START=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 notpid=$!
 true # APP
@@ -410,6 +412,7 @@ EOS
 if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NOT's log)
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
+  [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-start=$here/../not/not-start")
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
@@ -435,6 +438,7 @@ EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
 [[ -n ${NOT_VERBOSE_AT:-} ]] && sed -i "s| not > /tmp/not.log| NOT_VERBOSE_AT=$NOT_VERBOSE_AT not > /tmp/not.log|" "$work/run.sh"   # (verbose from the Nth button press on)
+[[ ${APPSTART:-0} == 1 ]] && sed -i "s|NOT_START=0 NOT_TEST=1|NOT_REGISTER=0 NOT_TEST=1|" "$work/run.sh"   # (APPSTART=1: NOT runs not-start: the services)
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)

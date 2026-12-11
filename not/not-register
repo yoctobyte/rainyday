@@ -5,8 +5,8 @@
 # DllRegisterServer; NOT's registry starts without that. This runs
 # ReactOS's own regsvr32 /s on each DLL listed there, under a running NOT
 # (it writes into NOT's registry, which NOT saves), once: then
-# /var/lib/not/registered. NOT starts it at its first start (NOT_REGISTER=0:
-# not); by hand it can be run again (-f).
+# /var/lib/not/registered. not-start runs it after the service manager is up
+# (NOT_REGISTER=0: not); by hand it can be run again (-f).
 #   not-register [-f]
 root=${NOT_ROOT:-/usr/lib/not}
 s32=$root/c/ReactOS/system32

@@ -1149,15 +1149,16 @@ static void on_usr1(int sig)
     verbose_flip = 1;
 }
 
-/* ReactOS's second setup stage (ticket 0098): not-register, beside NOT's helpers, registers ReactOS's COM DLLs
-   in NOT's registry on its first start; in the background (it runs NT programs, which NOT serves), detached */
-static void register_start(void)
+/* not-start, beside NOT's helpers (tickets 0098, 0099): ReactOS's service manager and lsass started, then its COM
+   DLLs registered (not-register, the first start only); in the background (it runs NT programs, which NOT serves),
+   detached. NOT_START=0: not at all (NOT_SERVICES=0, NOT_REGISTER=0: either left out) */
+static void session_start(void)
 {
-    const char *r = getenv("NOT_ROOT"), *no = getenv("NOT_REGISTER");
+    const char *r = getenv("NOT_ROOT"), *no = getenv("NOT_START");
     char path[512];
     if (no && !strcmp(no, "0"))
         return;
-    snprintf(path, sizeof path, "%s/not-register", r ? r : "/usr/lib/not");
+    snprintf(path, sizeof path, "%s/not-start", r ? r : "/usr/lib/not");
     if (access(path, X_OK))
         return;
     pid_t p = fork();
@@ -1321,7 +1322,7 @@ int main(int argc, char **argv)
         sigaction(SIGTERM, &sa, 0);
     }
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
-    register_start();
+    session_start();
     int stats = getenv("NOT_STATS") != 0;     /* (NOT_STATS: where its time goes, said every second) */
     uint64_t st_t[4] = { 0 }, st_n = 0, st_last = mono_ns(CLOCK_MONOTONIC), st_a = 0, st_k[8] = { 0 };
     static uint64_t st_nr[NT_NCALLS + 1], st_nrn[NT_NCALLS + 1];
