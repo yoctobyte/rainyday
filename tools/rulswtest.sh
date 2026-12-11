@@ -87,6 +87,7 @@ gcc -O2 -Wall -static -o "$work/https-srv" "$here/../user/https-srv.c" -lssl -lc
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../user/ntwaitbench.c" -lkernel32 || exit 1   # (0085: waits timed)
 $CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntfonts.exe" "$here/../user/ntfonts.c" -lgdi32 || exit 1   # (0103: fonts a program adds)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntgl.exe" "$here/../user/ntgl.c" -lopengl32 -lgdi32 || exit 1   # (0104: OpenGL in a window)
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf      # (ReactOS's: what the text test draws with;
            SourceSansPro-Regular.ttf)                                              #  and ntfonts' own, staged apart too)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
@@ -96,7 +97,8 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll rasadhlp.dll                     # (Winsock's provider, ws2_32 loads it by name)
            ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe
-           winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll)                    # (sound: winmm, its wave mapper; NOT's driver beside)                                      # (and programs over it)
+           winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll
+           opengl32.dll)                                                      # (its software GL 1.1: ntgl)                    # (sound: winmm, its wave mapper; NOT's driver beside)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -166,7 +168,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
@@ -282,6 +284,7 @@ if [ -e /bin/nthello.exe ]; then
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
   timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
+  timeout -s KILL 60 ntgl.exe > /tmp/gl.out 2>&1; echo "rulsw: ntgl status $?"; sed "s/^/rulsw: /" /tmp/gl.out
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -603,6 +606,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ $(grep -a '^rulsw: ntfonts: \(before\|removed\): face of [0-9]* bytes, enumerated 0$' "$c" | grep -vc " $sz bytes") == 3 ]] ||
       { echo "rulswtest: missing: ntfonts' font not there before added, gone when removed"; ok=0; }
   fi
+  need '^rulsw: ntgl status 0$'; need '^rulsw: ntgl: pixel format [1-9][0-9]*, set 1, context made, current 1$'   # (0104: GL)
+  need '^rulsw: ntgl: back buffer at the middle 255,0,0$'; need '^rulsw: ntgl: window at the middle 0000ff, at a corner ff0000$'
   need '^rulsw: ntaudio status 0$'; need '^rulsw: ntaudio: 1 wave out, 1 mixer$'; need '^rulsw: ntaudio: mixer "Master Volume", 2 controls, volume set 0x8000 read 0x8000$'
   need '^rulsw: ntaudio: 3 buffers done, position 13230 samples$'; need '^rulsw: ntaudio: waveOutClose 0$'; need '^rulsw: audio: volume 32768 32768 mute 0$'
   for k in tone PlaySound; do    # (0101: the samples the helper took, as the program gave them)

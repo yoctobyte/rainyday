@@ -22,3 +22,15 @@ Done when: a GL test program draws a triangle seen in the window's picture; then
 ## Log
 
 - 2026-12-10: opened.
+- 2026-12-11: **OpenGL: done, in software.**
+  - ReactOS's opengl32 has its own software GL 1.1 (Mesa 2.6, through SetDIBitsToDevice); it needs no ICD.
+    It worked once NOT answered NtGdiGetDCDword (GetObjectType's memory-DC question) and NtGdiExtEscape
+    (opengl32 asking the display driver for an ICD: none, 0).
+  - user/ntgl.c is in rulswtest: a red triangle on blue, read back from the back buffer and, after
+    SwapBuffers, from the window.
+- 2026-12-11: **Direct3D 9: not yet.**
+  - user/ntd3d9.c (not in the suite yet): Direct3DCreate9 fails. wined3d (d3dwine.dll) skips every
+    PFD_GENERIC_FORMAT pixel format by design (GDI software GL 1.1), so it finds none ("No suitable pixel
+    formats found"). GL 1.1 would be far too little for it anyway.
+  - It needs a modern GL behind opengl32: the host's (this ticket's first idea) or, where there is no GPU
+    (the test VM), a modern software one: Mesa's softpipe or llvmpipe, built for Windows.

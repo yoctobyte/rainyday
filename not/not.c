@@ -798,6 +798,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiAddFontMemResourceEx", nt_gdi_add_font_mem_resource_ex },
     { "NtGdiRemoveFontMemResourceEx", nt_gdi_remove_font_mem_resource_ex },
     { "NtGdiGetFontResourceInfoInternalW", nt_gdi_get_font_resource_info_internal_w },
+    { "NtGdiGetDCDword", nt_gdi_get_dc_dword },
+    { "NtGdiExtEscape", nt_gdi_ext_escape },
     { "NtUserDestroyCursor", nt_user_destroy_cursor },
     { "NtUserGetIconSize", nt_user_get_icon_size },
     { "NtUserGetIconInfo", nt_user_get_icon_info },

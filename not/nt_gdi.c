@@ -4721,3 +4721,39 @@ void nt_gdi_get_font_resource_info_internal_w(struct call *c)
         ret = 0;
     done_value(c, ret);
 }
+
+/* NtGdiGetDCDword(hdc, which, DWORD *): one of a DC's numbers (GETDCDWORD; gdi32's GetObjectType asks
+   whether it is a memory DC, GetMapMode-alikes the rest) */
+void nt_gdi_get_dc_dword(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    uint32_t v = 0;
+    if (!a || !arg(c, 2)) {
+        done_value(c, 0);
+        return;
+    }
+    switch ((uint32_t)arg(c, 1)) {
+    case 0: break;                                          /* GdiGetJournal */
+    case 1: v = *(uint32_t *)(a + W32K_DC_ATTR_lRelAbs); break;
+    case 2: v = *(uint32_t *)(a + W32K_DC_ATTR_lBreakExtra); break;
+    case 3: v = *(uint32_t *)(a + W32K_DC_ATTR_cBreak); break;
+    case 4: v = 1; break;                                   /* GdiGetArcDirection: AD_COUNTERCLOCKWISE (no paths) */
+    case 5: v = (uint32_t)dc->nsaves; break;                /* GdiGetEMFRestorDc */
+    case 6: v = 0; break;                                   /* GdiGetFontLanguageInfo: nothing special */
+    case 7: v = dc->memory ? 1 : 0; break;                  /* GdiGetIsMemDc: DCTYPE_MEMORY */
+    case 8: v = *(uint32_t *)(a + W32K_DC_ATTR_iMapMode); break;
+    case 9: v = *(uint32_t *)(a + W32K_DC_ATTR_lTextExtra); break;
+    default:
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, !poke(c->q.pid, arg(c, 2), &v, 4));
+}
+
+/* NtGdiExtEscape(hdc, driver, its length, escape, in size, in, out size, out): a display driver's own
+   requests (opengl32 asks for an ICD: OPENGL_GETINFO). NOT's display has none: 0, not supported */
+void nt_gdi_ext_escape(struct call *c)
+{
+    done_value(c, 0);
+}
