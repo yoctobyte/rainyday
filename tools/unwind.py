@@ -136,7 +136,7 @@ def main():
     regs[4] = dp['rsp']
     for depth in range(64):
         name, base, pe = mod(rip)
-        print('#%-2d %#x %s' % (depth, rip, '%s+%#x' % (name, rip - base) if name else '?'))
+        print('#%-2d %#x %-28s rsp %#x' % (depth, rip, '%s+%#x' % (name, rip - base) if name else '?', regs[4]))
         if not pe:
             print('    (no file for it: the walk ends)' if name else '    (in no module: the walk ends)')
             break

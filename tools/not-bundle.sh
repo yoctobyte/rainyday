@@ -104,4 +104,7 @@ for f in "$patched"/*.dll "$patched"/*.exe; do        # (those the closure took,
     [[ -n $lf ]] && cp "$f" "$a$lf"
   done
 done
+if [[ -f $s32/winprint.dll ]]; then   # (the spooler's print processor, where ReactOS's setup puts it: 0111)
+  mkdir -p "$d/system32/spool/prtprocs/x64" && cp "$s32/winprint.dll" "$d/system32/spool/prtprocs/x64/"
+fi
 echo "not-bundle: $root: $(wc -w <<< "$seen") files from system32, $(du -sh "$d" | cut -f1)"

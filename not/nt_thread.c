@@ -610,6 +610,9 @@ static void teb_mapped(struct call *c, int64_t r)
     uint64_t teb = (uint64_t)r, it[5];             /* INITIAL_TEB: OldStackBase, OldStackLimit, StackBase, StackLimit, AllocatedStackBase */
     c->v[0] = teb;
     memcpy(it, ctx + CTX_SIZE, sizeof it);
+    if (verbose)
+        fprintf(stderr, "not:   new thread: rip %#llx rsp %#llx, stack %#llx-%#llx\n", (unsigned long long)*(uint64_t *)(ctx + CTX_RIP),
+                (unsigned long long)*(uint64_t *)(ctx + CTX_RSP), (unsigned long long)it[3], (unsigned long long)it[2]);
     uint64_t peb = peb_of(c), thunk = ntdll_sym(c, "LdrInitializeThunk"), apc = ntdll_sym(c, "KiUserApcDispatcher"),
              testalert = ntdll_sym(c, "NtTestAlert"), nbase = ntdll_base(c);
     uint8_t stub[10] = { 0 };
@@ -643,7 +646,10 @@ static void teb_mapped(struct call *c, int64_t r)
     /* (the kernel's home space below the start, as Windows' and ReactOS's KiInitializeContextThread take: the
        first frame's caller then reads a zero return address in the fresh stack, where an unwind stops, not the
        byte past the stack's top) */
-    *(uint64_t *)(ctx + CTX_RSP) -= 5 * 8;
+    /* (only from an aligned start: the ISO's kernel32 gives StackBase - 0x28 itself, already as after a call; another
+       0x28 off left the thread's stack 8 bytes off and its first movdqa to a stack slot faulted: spoolsv, 0111) */
+    if (!(*(uint64_t *)(ctx + CTX_RSP) & 15))
+        *(uint64_t *)(ctx + CTX_RSP) -= 5 * 8;
     uint64_t rsp = *(uint64_t *)(ctx + CTX_RSP), rip = *(uint64_t *)(ctx + CTX_RIP);
     uint64_t f = (rsp - APC_FRAME) & ~15ull;
     *(uint64_t *)(ctx + CTX_P1) = 0;

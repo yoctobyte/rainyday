@@ -6870,6 +6870,14 @@ WINE REGISTRY Version 2
 [SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows NT x86\\Print Processors\\winprint] 0
 "Driver"="winprint.dll"
 
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows x64] 0
+"Directory"="x64"
+
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows x64\\Print Processors] 0
+
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows x64\\Print Processors\\winprint] 0
+"Driver"="winprint.dll"
+
 [SYSTEM\\ControlSet001\\Control\\Print\\Monitors] 0
 
 [SYSTEM\\ControlSet001\\Control\\Print\\Monitors\\Local Port] 0

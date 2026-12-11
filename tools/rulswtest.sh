@@ -450,6 +450,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
   [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-start=$here/../not/not-start")
+  [[ ${APPSTART:-0} == 1 && -f $ros/winprint.dll ]] && m2+=("usr/lib/not/c/ReactOS/system32/spool/prtprocs/x64/winprint.dll=$ros/winprint.dll")   # (the spooler's print processor, where setup puts it: 0111)
   m2+=("usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")   # (sound: 0101)
   if [[ ${APPWINRT:-0} == 1 ]]; then
     ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
