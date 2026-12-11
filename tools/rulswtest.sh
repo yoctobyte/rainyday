@@ -28,6 +28,8 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
+#   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
+#     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
@@ -98,6 +100,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
     fi
     APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll stdole2.tlb stdole32.tlb mshtml.tlb $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
   fi
+  [[ ${APPWINRT:-0} == 1 ]] && APPDLLS="${APPDLLS:-} ucrtbase.dll"
   [[ " ${APPBG:-} " == *" services.exe "* || ${APPSTART:-0} == 1 ]] && APPDLLS="${APPDLLS:-} $("$here/not-service-files.sh")"   # (its services' files: 0099)
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
@@ -413,6 +416,13 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
   [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-start=$here/../not/not-start")
+  if [[ ${APPWINRT:-0} == 1 ]]; then
+    ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
+    for f in "$work"/winrt/*.dll; do m2+=("usr/lib/not/c/ReactOS/system32/${f##*/}=$f"); done
+    pk=${ROS_PATCHED-/scratch/rainyday/ros-patched}/kernel32.dll
+    [[ -f $pk ]] || { echo "rulswtest: APPWINRT: no patched kernel32 ($pk: tools/ros-build.sh)"; exit 1; }
+    m2+=("usr/lib/not/c/ReactOS/system32/kernel32.dll=$pk")
+  fi
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
@@ -502,7 +512,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' 'tagged handle bits ignored' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'mapped files the same, or not' 'temp file names unique' 'byte-range locks right' 'a lock waits till the range is let go' 'files and sections duplicated' 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'mapped files the same, or not' 'file information by handle, its index' 'temp file names unique' 'byte-range locks right' 'a lock waits till the range is let go' 'files and sections duplicated' 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done

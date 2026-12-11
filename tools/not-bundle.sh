@@ -9,6 +9,8 @@
 #   NOTCC="gcc ..."   how NOT is built (default static gcc); X11=0: no not-x11
 #   ROS_INF=file      ReactOS's syssetup.inf (default $ROS_SYSTEM32/../inf/syssetup.inf): with it, the COM DLLs
 #                     it lists, regsvr32 and not-register, which registers them at NOT's first start (0098)
+#   WINE_PE=dir       Wine's 64-bit PE DLLs (default the host's wine package's): with them, the VS 2015+ runtime
+#                     (tools/not-winrt.sh: Wine's vcruntime140, msvcp140, the UCRT's API sets over ucrtbase; 0100)
 #   ROS_PATCHED=dir   Rainyday's patched DLLs (tools/ros-build.sh; default /scratch/rainyday/ros-patched):
 #                     each replaces the ISO's (comdlg32: the host desktop's file chooser), and patched programs
 set -euo pipefail
@@ -43,6 +45,8 @@ else
 fi
 todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs and DLLs, not-start starts them: 0099)
 install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
+winepe=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+[[ -f $winepe/vcruntime140.dll ]] && todo+=(ucrtbase.dll)   # (the runtime's base: not-winrt below)
 for f in "$s32"/../winsxs/*_*/*.dll; do
   [[ -f $f ]] && for i in $(peimports "$f" | sort -u); do todo+=("$i"); done
 done
@@ -69,6 +73,11 @@ if ls "$od"/OpenDyslexic-*.otf >/dev/null 2>&1; then
   cp "$od/OpenDyslexic-OFL.txt" "$d/Fonts/" 2>/dev/null || echo "not-bundle: OpenDyslexic without its licence (tools/fetch-fonts.sh)" >&2
 else
   echo "not-bundle: no OpenDyslexic in $od (tools/fetch-fonts.sh): NOT draws its UI in Tahoma" >&2
+fi
+if [[ -f $winepe/vcruntime140.dll ]]; then
+  ROS_SYSTEM32=$s32 WINE_PE=$winepe "$here/not-winrt.sh" "$d/system32" >/dev/null
+else
+  echo "not-bundle: no Wine PE DLLs in $winepe (WINE_PE=): no VS 2015+ runtime" >&2
 fi
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}

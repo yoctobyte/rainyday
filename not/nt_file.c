@@ -662,6 +662,11 @@ void nt_query_information_file(struct call *c)
         b[21] = S_ISDIR(st.st_mode);
         n = 0x18;
         break;
+    case 6:                             /* FileInternalInformation: IndexNumber (GetFileInformationByHandle's file
+                                           index: the inode, the same file's whatever its name) */
+        *(uint64_t *)b = (uint64_t)st.st_ino;
+        n = 8;
+        break;
     case 0x22:                          /* FileNetworkOpenInformation */
         basic_info(&st, b);
         *(uint64_t *)(b + 0x20) = (uint64_t)st.st_blocks * 512;

@@ -448,6 +448,21 @@ void start(void)
         const BYTE *v2 = mh2 ? MapViewOfFile(mh2, FILE_MAP_READ, 0, 0, 0) : 0;
         HANDLE pg = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, 0);
         const BYTE *pv = pg ? MapViewOfFile(pg, FILE_MAP_READ, 0, 0, 0) : 0;
+        {   /* GetFileInformationByHandle: a file's index the same through two handles, another file's not (0100:
+               Python's os.stat) */
+            BY_HANDLE_FILE_INFORMATION i1 = { 0 }, i2 = { 0 }, i3 = { 0 };
+            WCHAR k32[MAX_PATH];
+            GetSystemDirectoryW(k32, MAX_PATH);
+            lstrcatW(k32, L"\\kernel32.dll");
+            HANDLE fh3 = CreateFileW(k32, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+            if (GetFileInformationByHandle(fh2, &i1) && GetFileInformationByHandle(fh2, &i2) &&
+                fh3 != INVALID_HANDLE_VALUE && GetFileInformationByHandle(fh3, &i3) &&
+                i1.nFileIndexLow == i2.nFileIndexLow && i1.nFileIndexHigh == i2.nFileIndexHigh &&
+                (i1.nFileIndexLow != i3.nFileIndexLow || i1.nFileIndexHigh != i3.nFileIndexHigh) && i1.nFileSizeLow > 0)
+                say("ntm3: file information by handle, its index\n");
+            if (fh3 != INVALID_HANDLE_VALUE)
+                CloseHandle(fh3);
+        }
         if (same && v && v2 && pv) {
             LONG s1 = same((PVOID)v, (PVOID)(v2 + 16)), s2 = same((PVOID)v, (PVOID)pv);
             if (s1 == 0 && s2 == (LONG)0xC00000D4)

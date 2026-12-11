@@ -22,3 +22,4 @@ Done when: the set (7-Zip, Notepad++, IrfanView, SumatraPDF, a VS 2015+ program,
 ## Log
 
 - 2026-12-10: opened.
+- 2026-12-11: From 0100: Wine's msvcp140 is in place (tools/not-winrt.sh) but no real C++ program built with the shared runtime (/MD) has run on it yet: pick one for the acceptance set.
