@@ -157,8 +157,23 @@ void vm_detect_nx(void)
     }
 }
 
+/* the zero page is never writable through a user's map: one that would
+   make it so is refused the write bit, and said once (ticket 0109: some
+   path wrote everyone's zero page) */
+static uint64_t kept_ro(uint64_t pa, uint64_t flags, const char *how, void *from)
+{
+    if (pa == frame_kept && pa && (flags & PTE_W) && (flags & PTE_U)) {
+        static int said;
+        if (!said++)
+            kprintf("vm: the zero page made writable by %s (from %p)\n", how, from);
+        flags &= ~PTE_W;
+    }
+    return flags;
+}
+
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
+    flags = kept_ro(pa, flags, "vm_map", __builtin_return_address(0));
     if (!nx_supported)
         flags &= ~PTE_NX;
     uint64_t *e = walk(pml4, va, 1);
@@ -299,6 +314,7 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
         return 0;
     if (!nx_supported)
         flags &= ~PTE_NX;               /* (a reserved bit there: as vm_map) */
+    flags = kept_ro(PTE_ADDR(*e), flags, "vm_protect", __builtin_return_address(0));
     *e = PTE_ADDR(*e) | flags | PTE_P;
     invlpg(va);
     shoot_or_note(pml4);
