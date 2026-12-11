@@ -28,6 +28,7 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
+#   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
 #     (programs that open the service manager, msconfig say, need APPBG="services.exe lsass.exe": it waits for both)
 set -uo pipefail
@@ -87,6 +88,15 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
+  appinf=
+  if [[ ${APPREG:-0} == 1 ]]; then      # (APPREG=1: ReactOS's COM DLLs registered first, not-register: syssetup.inf's list)
+    appinf=$ROS_SYSTEM32/../inf/syssetup.inf
+    if [[ ! -f $appinf ]]; then
+      appinf=$work/inf/syssetup.inf
+      7z e -y -o"$work/inf" "${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso | head -1)}" reactos/inf/syssetup.inf >/dev/null || { echo "rulswtest: APPREG: no syssetup.inf"; exit 1; }
+    fi
+    APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
+  fi
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
   peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
@@ -173,7 +183,7 @@ mkdir -p /sys; mount -t sysfs sysfs /sys       # (NOT reads the machine's identi
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
-NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+NOT_REGISTER=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 notpid=$!
 true # APP
@@ -399,9 +409,11 @@ EOS
 [[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"     # (SHOT=FILE.ppm: nttext's window kept there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NOT's log)
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
+  [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
+if [ -x /usr/lib/not/not-register ]; then /usr/lib/not/not-register | sed 's/^/rulsw: app> registered: /'; fi
 ${APPPRE:-}
 for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-\$b.out 2>&1 & sleep 2; done
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
@@ -428,7 +440,7 @@ fi
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
-timeout $((180 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
+timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900)) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
@@ -457,6 +469,7 @@ need '^rulsw: without not: rulsw: PR_RULSW_ENTER: No such device or address$'
 need '^rulsw: hello from an NT process$'
 need '^rulsw: NtWriteFile status 0, iosb 0 32$'
 need '^rulsw: NtClose of a bad handle 0xc0000008$'
+grep -aq '^rulsw: log: not: views full' "$c" && { echo "rulswtest: NOT's view table filled (views not let go)"; ok=0; }
 need '^rulsw: NtYieldExecution 0xc0000002$'
 need '^rulsw: NtWriteFile of a bad buffer 0xc0000005$'
 need '^rulsw: exit 42$'
@@ -482,7 +495,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'another thread cannot have it, exit 60' 'mutex released twice, a third time not owned' \
            'its owner exited: abandoned' 'semaphore counts, its limit kept' 'wait-all took both' \
            "periodic timer's APCs ran" 'timer signaled when due, stays so' 'signal and wait answered' \
-           'pulse released the waiter, left it reset' 'duplicated handle, same event' \
+           'pulse released the waiter, left it reset' 'duplicated handle, same event' 'tagged handle bits ignored' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
            'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'mapped files the same, or not' 'temp file names unique' 'byte-range locks right' 'a lock waits till the range is let go' 'files and sections duplicated' 'done'; do

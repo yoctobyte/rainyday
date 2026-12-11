@@ -877,6 +877,14 @@ static void view_add(int pid, uint64_t base, uint64_t size, uint64_t dev, uint64
             views[i] = (struct view){ pid, base, size, dev, ino };
             return;
         }
+    fprintf(stderr, "not: views full: %d's view at %#llx not kept\n", pid, (unsigned long long)base);
+}
+
+void views_process_gone(int pid)        /* (its address space gone with it: a later process with its pid starts empty) */
+{
+    for (int i = 0; i < NVIEW; i++)
+        if (views[i].pid == pid)
+            views[i].pid = 0;
 }
 
 static struct view *view_at(int pid, uint64_t a)

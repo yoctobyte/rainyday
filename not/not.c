@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include "not.h"
 #include "w32k.h"
 void gdi_batch_flush(struct call *c);
@@ -230,7 +231,8 @@ static struct client *client(int pid)
 struct handle *handle_get(int pid, uint64_t h, int kind)
 {
     struct client *cl = client(pid);
-    if (!cl || h % 4 || h / 4 >= NHANDLE || !h)
+    h &= ~(uint64_t)3;                  /* (the low two bits: the caller's tags, NT ignores them: OBJ_HANDLE_TAGBITS) */
+    if (!cl || h / 4 >= NHANDLE || !h)
         return 0;
     struct handle *x = &cl->h[h / 4];
     return x->kind != H_FREE && (kind < 0 || x->kind == kind) ? x : 0;
@@ -474,6 +476,7 @@ void process_gone(int pid)
     con_process_gone(pid);
     token_process_gone(pid);
     file_locks_process_gone(pid);
+    views_process_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
         return;
@@ -1139,6 +1142,39 @@ static uint64_t mono_ns(int clock)
 
 static uint64_t mono_cache;
 
+static volatile sig_atomic_t verbose_flip;      /* (SIGUSR1: verbose on or off, from then: one program's calls logged) */
+static void on_usr1(int sig)
+{
+    (void)sig;
+    verbose_flip = 1;
+}
+
+/* ReactOS's second setup stage (ticket 0098): not-register, beside NOT's helpers, registers ReactOS's COM DLLs
+   in NOT's registry on its first start; in the background (it runs NT programs, which NOT serves), detached */
+static void register_start(void)
+{
+    const char *r = getenv("NOT_ROOT"), *no = getenv("NOT_REGISTER");
+    char path[512];
+    if (no && !strcmp(no, "0"))
+        return;
+    snprintf(path, sizeof path, "%s/not-register", r ? r : "/usr/lib/not");
+    if (access(path, X_OK))
+        return;
+    pid_t p = fork();
+    if (p == 0) {
+        if (fork() == 0) {              /* (a grandchild: nobody's to wait for) */
+            setsid();
+            for (int fd = 3; fd < 1024; fd++)
+                close(fd);              /* (not /dev/rulsw, not the display's sockets: NOT's own) */
+            execl(path, path, (char *)0);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (p > 0)
+        waitpid(p, 0, 0);
+}
+
 uint64_t not_mono(void)
 {
     return mono_cache ? mono_cache : (mono_cache = mono_ns(CLOCK_MONOTONIC));
@@ -1265,6 +1301,7 @@ int main(int argc, char **argv)
         }
     }
     verbose = argc > 1 && !strcmp(argv[1], "-v") ? 1 : argc > 1 && !strcmp(argv[1], "-vv") ? 2 : 0;
+    signal(SIGUSR1, on_usr1);
     dev = open("/dev/rulsw", O_RDWR);
     if (dev < 0) {
         perror("not: /dev/rulsw");
@@ -1284,6 +1321,7 @@ int main(int argc, char **argv)
         sigaction(SIGTERM, &sa, 0);
     }
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
+    register_start();
     int stats = getenv("NOT_STATS") != 0;     /* (NOT_STATS: where its time goes, said every second) */
     uint64_t st_t[4] = { 0 }, st_n = 0, st_last = mono_ns(CLOCK_MONOTONIC), st_a = 0, st_k[8] = { 0 };
     static uint64_t st_nr[NT_NCALLS + 1], st_nrn[NT_NCALLS + 1];
@@ -1291,9 +1329,13 @@ int main(int argc, char **argv)
         if (stats) {
             uint64_t t = mono_ns(CLOCK_MONOTONIC);
             if (t - st_last >= 1000000000ull && st_n) {
-                fprintf(stderr, "not: stats: %llu requests; per request: ticks %llu ns, poll %llu ns, serving %llu ns\n",
+                int ncl = 0;
+                for (int i = 0; i < NPROC; i++)
+                    ncl += clients[i].pid != 0;
+                fprintf(stderr, "not: stats: %llu requests; per request: ticks %llu ns, poll %llu ns, serving %llu ns; "
+                        "%d processes, %d with win32k\n",
                         (unsigned long long)st_n, (unsigned long long)(st_t[0] / st_n),
-                        (unsigned long long)(st_t[1] / st_n), (unsigned long long)(st_t[2] / st_n));
+                        (unsigned long long)(st_t[1] / st_n), (unsigned long long)(st_t[2] / st_n), ncl, w32k_procs());
                 fprintf(stderr, "not: stats: ticks: waits %llu reg %llu timers %llu pipes %llu ports %llu procs %llu kusd %llu fds %llu ns\n",
                         (unsigned long long)(st_k[0] / st_n), (unsigned long long)(st_k[1] / st_n), (unsigned long long)(st_k[2] / st_n),
                         (unsigned long long)(st_k[3] / st_n), (unsigned long long)(st_k[4] / st_n), (unsigned long long)(st_k[5] / st_n),
@@ -1328,6 +1370,11 @@ int main(int argc, char **argv)
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
 #define ST_LAP(i) do { if (stats) { uint64_t t_ = mono_ns(CLOCK_MONOTONIC); st_k[i] += t_ - st_l; st_l = t_; } } while (0)
         uint64_t st_l = st_a;
+        if (verbose_flip) {
+            verbose_flip = 0;
+            verbose = !verbose;
+            fprintf(stderr, "not: verbose %s\n", verbose ? "on" : "off");
+        }
         int ms = waits_expire(), am = afd_tick(), cm = con_tick();
         ST_LAP(0);
         if (am >= 0 && (ms < 0 || am < ms))

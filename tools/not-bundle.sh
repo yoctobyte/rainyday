@@ -7,6 +7,8 @@
 #   tools/not-bundle.sh ROOT PROG.EXE...
 #   ROS_SYSTEM32=dir  ReactOS's system32 (its ../winsxs, ../Fonts beside it)
 #   NOTCC="gcc ..."   how NOT is built (default static gcc); X11=0: no not-x11
+#   ROS_INF=file      ReactOS's syssetup.inf (default $ROS_SYSTEM32/../inf/syssetup.inf): with it, the COM DLLs
+#                     it lists, regsvr32 and not-register, which registers them at NOT's first start (0098)
 #   ROS_PATCHED=dir   Rainyday's patched DLLs (tools/ros-build.sh; default /scratch/rainyday/ros-patched):
 #                     each replaces the ISO's (comdlg32: the host desktop's file chooser), and patched programs
 set -euo pipefail
@@ -31,6 +33,14 @@ peimports() {                           # (imports, delay-loaded ones, export fo
 }
 todo=("$@" lpk.dll ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls
       msafd.dll mswsock.dll wshtcpip.dll)  # (Winsock's provider and helper: ws2_32 loads them by name)
+inf=${ROS_INF:-$s32/../inf/syssetup.inf}
+if [[ -f $inf ]]; then                  # (ReactOS's second setup stage: its COM DLLs registered, not-register)
+  install -D -m 644 "$inf" "$d/inf/syssetup.inf"
+  install -D -m 755 "$here/../not/not-register" "$root/usr/lib/not/not-register"
+  todo+=(regsvr32.exe atl100.dll $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p'))
+else
+  echo "not-bundle: no syssetup.inf ($inf): COM DLLs not registered (ROS_INF=)" >&2
+fi
 for f in "$s32"/../winsxs/*_*/*.dll; do
   [[ -f $f ]] && for i in $(peimports "$f" | sort -u); do todo+=("$i"); done
 done

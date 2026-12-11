@@ -350,6 +350,10 @@ void w32k_gone(int pid);
    microseconds in a VM, and NOT's timers, deadlines and ticks need no more than this */
 uint64_t not_mono(void);
 
+int w32k_procs(void);
+
+void views_process_gone(int pid);
+
 #endif
 
 /* nt_png.c: the clipboard's images (pixels 0x00RRGGBB) */

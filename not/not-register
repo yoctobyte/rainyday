@@ -1,0 +1,37 @@
+#!/bin/sh
+# not-register: ReactOS's second setup stage, for NOT (ticket 0098). ReactOS
+# setup registers its COM DLLs (syssetup.inf's [OleControlDlls]: script
+# engines, shell objects, OLE controls) by calling each one's
+# DllRegisterServer; NOT's registry starts without that. This runs
+# ReactOS's own regsvr32 /s on each DLL listed there, under a running NOT
+# (it writes into NOT's registry, which NOT saves), once: then
+# /var/lib/not/registered. NOT starts it at its first start (NOT_REGISTER=0:
+# not); by hand it can be run again (-f).
+#   not-register [-f]
+root=${NOT_ROOT:-/usr/lib/not}
+s32=$root/c/ReactOS/system32
+inf=$root/c/ReactOS/inf/syssetup.inf
+state=${NOT_STATE:-/var/lib/not}
+mark=$state/registered
+log=$state/register.log
+[ "$1" = -f ] && rm -f "$mark"
+[ -f "$mark" ] && exit 0
+[ -f "$inf" ] && [ -x "$s32/regsvr32.exe" ] || exit 0   # (a bundle without them: nothing to register)
+cd "$s32" || exit 1
+ok=0 bad=0 none=0
+: > "$log"
+# lines "11,SUBDIR,NAME.DLL,FLAGS" (11: system32) between [OleControlDlls] and the next section
+for e in $(tr -d '\r' < "$inf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,\([^,]*\),\([^,]*\),.*/\1:\2/p'); do
+    sub=${e%%:*} dll=${e#*:}
+    f=${sub:+$sub/}$dll
+    if [ ! -f "$f" ]; then
+        none=$((none + 1)); echo "$f: not here" | tee -a "$log"; continue
+    fi
+    timeout 60 ./regsvr32.exe /s "$f" > /dev/null 2>&1
+    st=$?
+    if [ $st = 0 ]; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+    echo "$f: $st" | tee -a "$log"   # (regsvr32's: 3 not loaded, 4 no DllRegisterServer, 5 it failed)
+done
+echo "not-register: $ok registered, $bad failed, $none not here" | tee -a "$log"
+sleep 2                          # (NOT saves its registry a second after the last change)
+touch "$mark"

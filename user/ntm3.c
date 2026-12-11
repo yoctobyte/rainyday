@@ -312,6 +312,12 @@ void start(void)
     if (DuplicateHandle(GetCurrentProcess(), pe, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
         SetEvent(dup) && CloseHandle(dup) && WaitForSingleObject(pe, 0) == WAIT_OBJECT_0)
         say("ntm3: duplicated handle, same event\n");
+    {   /* a handle's low two bits: the caller's tags, ignored (ATL's registrar closes keys so) */
+        HANDLE te = CreateEventA(0, TRUE, FALSE, 0);
+        if (te && SetEvent((HANDLE)((ULONG_PTR)te | 1)) && WaitForSingleObject(te, 0) == WAIT_OBJECT_0 &&
+            CloseHandle((HANDLE)((ULONG_PTR)te | 2)) && WaitForSingleObject(te, 0) == WAIT_FAILED)
+            say("ntm3: tagged handle bits ignored\n");
+    }
     HANDLE ne = CreateEventA(0, TRUE, FALSE, "ntm3 event"), no = OpenEventA(EVENT_ALL_ACCESS, FALSE, "ntm3 event");
     if (ne && no && SetEvent(no) && WaitForSingleObject(ne, 0) == WAIT_OBJECT_0 &&
         !OpenEventA(EVENT_ALL_ACCESS, FALSE, "ntm3 none") && GetLastError() == ERROR_FILE_NOT_FOUND)

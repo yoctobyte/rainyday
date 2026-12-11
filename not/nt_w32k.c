@@ -181,6 +181,14 @@ uint64_t w32k_view(int pid)
     return 0;
 }
 
+int w32k_procs(void)                    /* (the processes with the area mapped: NOT_STATS says) */
+{
+    int n = 0;
+    for (int i = 0; i < NPROC; i++)
+        n += procs[i].pid != 0;
+    return n;
+}
+
 void w32k_gone(int pid)
 {
     win_gone(pid);
