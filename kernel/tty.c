@@ -445,7 +445,10 @@ static void line_done(struct tty *t, int eof)
 static void wake_tty(struct tty *t)
 {
     wakeup(t);
-    wakeup(&poll_chan);
+    if (t->polled) {                    /* (pollers: only if one looked, as a pipe) */
+        t->polled = 0;
+        wakeup(&poll_chan);
+    }
 }
 
 void tty_input(struct tty *t, char c)
@@ -535,6 +538,7 @@ static int hung_up(struct tty *t)
 
 int tty_poll(struct tty *t)
 {
+    t->polled = 1;
     if (hung_up(t))
         return POLLIN | POLLHUP | POLLOUT;
     return (ready(t) ? POLLIN : 0) | POLLOUT;
@@ -730,6 +734,7 @@ long pty_master_write(struct tty *t, const char *buf, uint64_t n)
 int pty_master_poll(struct tty *t)
 {
     int ev = POLLOUT;
+    t->polled = 1;
     if (t->mhead != t->mtail)
         ev |= POLLIN;
     if (t->slave_ever && t->slave_refs == 0)

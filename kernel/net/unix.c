@@ -59,7 +59,7 @@ long unix_proc(char *buf, size_t n)
 static void poke(struct socket *s)
 {
     wakeup(s);
-    wakeup(&poll_chan);
+    sock_poll_wake(s);
 }
 
 static int is_stream(struct socket *s)
@@ -1065,6 +1065,8 @@ long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int pee
 int unix_poll(struct socket *s)
 {
     int ev = 0;
+    if (s->peer)
+        s->peer->polled = 1;            /* (its ring is this one's room) */
     if (s->listening)
         return s->acc_head ? POLLIN : 0;
     if (is_stream(s)) {

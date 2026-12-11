@@ -31,6 +31,7 @@ struct ktermios {
 #define NEP      (1 + NSERIAL)
 
 struct tty {
+    int polled;                         /* tty_poll or pty_master_poll looked since the last poll wakeup */
     struct ktermios tio;
     uint32_t ispeed, ospeed;            /* when c_cflag says BOTHER (termios2) */
     uint16_t winsize[4];

@@ -118,7 +118,8 @@ static void wake(struct tcb *t)
         wakeup(t->sock);
     if (t->listener)
         wakeup(t->listener);
-    wakeup(&poll_chan);
+    sock_poll_wake(t->sock);
+    sock_poll_wake(t->listener);
 }
 
 static uint32_t rbuf_free(struct tcb *t)

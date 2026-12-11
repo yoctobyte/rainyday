@@ -67,6 +67,7 @@ struct tcb;
 struct inode;
 
 struct socket {
+    int polled;                 /* sock_poll looked at it since the last poll wakeup (sock_poll_wake) */
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
     struct ns *net;             /* its network namespace (held): where it was made */
@@ -147,6 +148,7 @@ void sock_close(struct socket *s);
 long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock);
 long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock);
 int sock_poll(struct socket *s);
+void sock_poll_wake(struct socket *s);     /* wake the pollers, if one looked at s */
 void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len);
 void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len);
 struct socket *sock_first(void);    /* every AF_INET, AF_NETLINK and AF_PACKET socket */

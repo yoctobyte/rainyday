@@ -92,7 +92,7 @@ void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *da
     s->rq_tail = d;
     s->rq_count++;
     wakeup(s);
-    wakeup(&poll_chan);
+    sock_poll_wake(s);
 }
 
 void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,
@@ -233,7 +233,7 @@ static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, c
     if (s->recverr || (fatal && s->connected))
         s->err = err;
     wakeup(s);
-    wakeup(&poll_chan);
+    sock_poll_wake(s);
 }
 
 void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
@@ -430,8 +430,21 @@ long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock)
     return send_to(s, buf, n, nonblock, 0, 0, 0);
 }
 
+/* Pollers all sleep on poll_chan: a socket wakes them only if one looked
+   at it since it last did (as a pipe: fs/pipe.c). A unix socket's poll
+   also marks its peer (a writer's room is in the peer's ring), a TCP
+   socket's state is woken through its own socket or its listener. */
+void sock_poll_wake(struct socket *s)
+{
+    if (s && s->polled) {
+        s->polled = 0;
+        wakeup(&poll_chan);
+    }
+}
+
 int sock_poll(struct socket *s)
 {
+    s->polled = 1;
     if (s->domain == AF_UNIX)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
