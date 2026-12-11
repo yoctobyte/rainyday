@@ -13,6 +13,8 @@
 # TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
 # BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
 # ISO=1           booted from an ISO by GRUB (a framebuffer: fbtest maps /dev/fb0)
+# UEFI=1          that ISO under UEFI (OVMF): GRUB's EFI way in (boot.S efi_start64), which
+#                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
@@ -42,9 +44,15 @@ done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
 cl=${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}
-if [[ ${ISO:-} == 1 ]]; then          # booted by GRUB: a framebuffer, the screen's console
+if [[ ${ISO:-} == 1 || ${UEFI:-} == 1 ]]; then   # booted by GRUB: a framebuffer, the screen's console
   "$here/mkiso.sh" "$kernel" "$work/u.cpio" "$work/u.iso" "$cl" >/dev/null || exit 1
   boot=(-cdrom "$work/u.iso")
+  if [[ ${UEFI:-} == 1 ]]; then
+    ovmf=${OVMF:-/usr/share/OVMF}
+    cp "$ovmf/OVMF_VARS_4M.fd" "$work/vars.fd"
+    boot+=(-machine q35 -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd"
+           -drive "if=pflash,format=raw,file=$work/vars.fd")
+  fi
 else
   boot=(-kernel "$kernel" -initrd "$work/u.cpio" -append "$cl")
 fi
