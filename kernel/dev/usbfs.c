@@ -507,6 +507,8 @@ long usbfs_read(struct file *f, uint64_t *off, void *buf, uint64_t n)
 {
     struct usb_client *c = f->priv;
     struct usbdev *d = c->d;
+    if (d->gone)
+        return -ENODEV;                 /* (unplugged: as Linux's, not its old descriptors) */
     if (*off >= d->desclen)
         return 0;
     if (n > d->desclen - *off)

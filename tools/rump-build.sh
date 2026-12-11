@@ -112,6 +112,15 @@ grep -q NUSB_DMA "$nb/sys/rump/dev/lib/libusb/Makefile" ||
 grep -q rdusb.c "$nb/sys/rump/dev/lib/libusb/Makefile" ||
   sed -i "s|^CPPFLAGS+= -DNUSB_DMA=1|.PATH: $here/../drivers/rumpusb\nSRCS+=\trdusb.c\n&|" "$nb/sys/rump/dev/lib/libusb/Makefile"
 
+# 5a4. Hubs on hubs: rump's USB.ioconf attaches uhub only at a bus (its root
+#      hub), not at a hub ("not compatible with ugen": ugenhc, the fake host
+#      controller rumpusb does not use). Without it rdusb took every external
+#      hub as a plain device and what was behind it never enumerated (QEMU's
+#      own hub, a laptop dock's, a keyboard's; ticket 0089). Configuration, not
+#      driver code: one attachment line.
+grep -q '^uhub\*[[:space:]]*at uhub?' "$nb/sys/rump/dev/lib/libusb/USB.ioconf" ||
+  printf '%s\n' '' '# Rainyday (tools/rump-build.sh 5a4): hubs on hubs' 'uhub*	at uhub? port ?' >> "$nb/sys/rump/dev/lib/libusb/USB.ioconf"
+
 # 5b. rumpuser_dl.c includes <sys/evcnt.h>, which a Linux host lacks: tools'
 #     compat/include gets NetBSD's own, and a sys/stdint.h that picks the host's
 #     <stdint.h> for hosted librumpuser and NetBSD's for the rest (compat/include

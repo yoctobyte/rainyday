@@ -818,6 +818,12 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 		return err;
 	if (type == RPUSB_T_ISOC && (niso == 0 || niso > RPUSB_MAX_ISO))
 		return RPUSB_E_INVAL;
+	if (len == 0 && (type == RPUSB_T_BULK || type == RPUSB_T_INTR) && UE_GET_DIR(ep) == UE_DIR_IN) {
+		/* asked for nothing: done with nothing (Linux's usbfs lets it be
+		   sent; NetBSD's controllers assert on an IN of length 0) */
+		rumpcomp_rdusb_complete(tag, 0, 0, NULL, 0, NULL, 0);
+		return 0;
+	}
 	struct rdx *x = rdusb_rdx(sc, pipe, len, type == RPUSB_T_ISOC ? niso : 0, &err);
 	if (!x)
 		return err;
@@ -838,7 +844,9 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 			memcpy(buf, out, len);
 		if (x->in && !(flags & 1))      /* (rpusb flag 1: a short transfer is an error) */
 			uflags |= USBD_SHORT_XFER_OK;
-		if (!x->in && (flags & 2))      /* (flag 2: end with a zero-length packet) */
+		if (!x->in && ((flags & 2) || len == 0))   /* (flag 2: end with a zero-length packet;
+						   a zero-length OUT is one: NetBSD's controllers
+						   assert on a length 0 without the flag) */
 			uflags |= USBD_FORCE_SHORT_XFER;
 		if (type == RPUSB_T_ISOC)
 			for (uint32_t j = 0; j < niso; j++)
