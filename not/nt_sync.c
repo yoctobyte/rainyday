@@ -697,6 +697,19 @@ void nt_delay_execution(struct call *c)
     waiter_add(w);
 }
 
+/* a wait nothing ends (not an APC either): only the thread's end */
+void wait_forever(struct call *c)
+{
+    struct waiter *w = calloc(1, sizeof *w);
+    if (!w) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    w->c = c;
+    w->all = 1;
+    waiter_add(w);
+}
+
 /* ---- keyed events: H_KEYED ---- */
 
 /* NtCreateKeyedEvent(handle*, access, oa, flags), NtOpenKeyedEvent(handle*, access, oa) */

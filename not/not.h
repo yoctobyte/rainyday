@@ -222,7 +222,14 @@ handler nt_device_io_control_file;
 int host_gone(uint64_t tag);                    /* a call it holds went (RULSW_GONE): freed, 1 */
 void host_answer(uint64_t cookie, int kind, int32_t index, const char *body, uint32_t len);
 void reg_init(void);                            /* the registry read in (nt_reg.c) */
-void reg_tick(void);                            /* changes written, a second after */
+void reg_tick(void);
+void reg_put(const char *path, const char *name, uint32_t type, const void *data, uint32_t len);  /* volatile */
+void reg_drop(const char *path);                /* (with its subkeys) */
+void pnp_init(void);                            /* the device tree, from the host's (nt_pnp.c) */
+const char *pnp_net_instance(const char *ifname);   /* a network interface's device (its ID), 0 none */
+void nt_plug_play_control(struct call *c);
+void nt_get_plug_play_event(struct call *c);
+void wait_forever(struct call *c);              /* a wait nothing ends but the thread's end (nt_sync.c) */                            /* changes written, a second after */
 size_t to_utf16(const char *s, uint16_t *o, size_t max);    /* UTF-8 to UTF-16 units (nt_file.c) */
 handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_terminate_thread,
         nt_queue_apc_thread, nt_get_context_thread, nt_alert_thread;

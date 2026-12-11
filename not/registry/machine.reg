@@ -5259,6 +5259,34 @@ WINE REGISTRY Version 2
 "SilentInstall"="1"
 "UpperFilters"=str(7):"partmgr\0"
 
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E966-E325-11CE-BFC1-08002BE10318}] 0
+@="Computer"
+"Class"="Computer"
+"Icon"="-27"
+
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E96A-E325-11CE-BFC1-08002BE10318}] 0
+@="IDE ATA/ATAPI controllers"
+"Class"="HDC"
+"Icon"="-9"
+"Installer32"="syssetup.dll,HdcClassInstaller"
+
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E96C-E325-11CE-BFC1-08002BE10318}] 0
+@="Sound, video and game controllers"
+"Class"="MEDIA"
+"Icon"="3004"
+"Installer32"="MmSys.Cpl,MediaClassInstaller"
+
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}] 0
+@="Network adapters"
+"Class"="Net"
+"Icon"="-5"
+"Installer32"="NetCfgx.dll,NetClassInstaller"
+
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E97B-E325-11CE-BFC1-08002BE10318}] 0
+@="SCSI and RAID controllers"
+"Class"="SCSIAdapter"
+"Icon"="-10"
+
 [SYSTEM\\ControlSet001\\Control\\Class\\{4D36E968-E325-11CE-BFC1-08002BE10318}] 0
 @="Display adapters"
 "Class"="Display"
@@ -7799,7 +7827,7 @@ WINE REGISTRY Version 2
 "Group"="PlugPlay"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k DcomLaunch"
 "ObjectName"="LocalSystem"
-"Start"=dword:00000003
+"Start"=dword:00000002
 "Type"=dword:00000020
 
 [SYSTEM\\ControlSet001\\Services\\PlugPlay\\Parameters] 0

@@ -684,7 +684,9 @@ void nt_terminate_process(struct call *c)
 /* NtRaiseHardError(status, nparams, unicode mask, params*, options, response*): told, answered OK */
 void nt_raise_hard_error(struct call *c)
 {
-    fprintf(stderr, "not: %d: hard error %#x\n", c->q.pid, (uint32_t)arg(c, 0));
+    char name[96] = "?";
+    image_name(c->q.pid, name, sizeof name);
+    fprintf(stderr, "not: %d: hard error %#x (%s)\n", c->q.pid, (uint32_t)arg(c, 0), name);
     uint32_t response = 6;              /* ResponseOk */
     if (arg(c, 5))
         poke(c->q.pid, arg(c, 5), &response, 4);

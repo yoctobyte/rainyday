@@ -598,8 +598,9 @@ static void adapters(void)
                               "{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s\\Connection", d);
         walk(p, 2, 1, 0);
         set_sz(p, "Name", f->name);
-        char pnp[64];
-        snprintf(pnp, sizeof pnp, "ROOT\\LINUXNET\\%s", f->name);    /* (its device: Enum's, the description) */
+        char pnp[200];                  /* (its device: the device tree's, nt_pnp.c) */
+        const char *dev = pnp_net_instance(f->name);
+        snprintf(pnp, sizeof pnp, "%s", dev ? dev : "");
         set_sz(p, "PnpInstanceID", pnp);
         snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
                               "{4D36E972-E325-11CE-BFC1-08002bE10318}\\%04d", cls++);
@@ -612,9 +613,12 @@ static void adapters(void)
         const char *drv = strrchr(target, '/');
         snprintf(v, sizeof v, "%s (Linux %s)", f->name, drv ? drv + 1 : f->arptype == 1 ? "Ethernet" : "network");
         set_sz(p, "DriverDesc", v);
-        snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\%s", pnp);
-        walk(p, 2, 1, 0);
-        set_sz(p, "DeviceDesc", v);
+        if (!strncmp(pnp, "ROOT\\LINUXNET\\", 14)) {     /* (a device of its own: described as the adapter;
+                                                               a PCI or USB one keeps its name) */
+            snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\%s", pnp);
+            walk(p, 2, 1, 0);
+            set_sz(p, "DeviceDesc", v);
+        }
     }
 }
 
@@ -895,6 +899,20 @@ static void host_roots(void)
         fprintf(stderr, "not: %d root certificates from %s\n", n, f);
 }
 
+/* for the device tree (nt_pnp.c): a value in a volatile key, made with its parents;
+   a key dropped with its subkeys */
+void reg_put(const char *path, const char *name, uint32_t type, const void *data, uint32_t len)
+{
+    struct rkey *k = walk(path, 2, 1, 0);
+    if (k)
+        set_value(k, name, type, data, len);
+}
+
+void reg_drop(const char *path)
+{
+    drop_key(path);
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
@@ -905,6 +923,7 @@ void reg_init(void)
     sam_setup_start();
     user_keys();
     identity();
+    pnp_init();                         /* (before the adapters: their devices) */
     adapters();
     hardware();
     host_roots();

@@ -911,6 +911,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserProcessConnect", nt_user_process_connect },
     { "NtUserInitializeClientPfnArrays", nt_user_initialize_client_pfn_arrays },
     { "NtQuerySymbolicLinkObject", nt_query_symbolic_link_object },
+    { "NtPlugPlayControl", nt_plug_play_control },
+    { "NtGetPlugPlayEvent", nt_get_plug_play_event },
     { "NtQueryDefaultLocale", nt_query_default_locale },
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
     { "NtQueryInstallUILanguage", nt_query_install_ui_language },
