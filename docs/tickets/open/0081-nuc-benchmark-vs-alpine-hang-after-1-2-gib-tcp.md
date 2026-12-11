@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-05
-summary: Umbrella: performance against Alpine on the NUC (the owner's yardstick). Mostly solved: disk raw 479/502 MB/s, ext4 300/326 write and 475/476 read, TCP 858/936 send and 929/935 receive, no hangs. Open: user code 25-30% slower, pipes half speed, the last TCP send gap.
+summary: Umbrella: performance against Alpine on the NUC (the owner's yardstick). At par or better (2026-12-11): TCP 925/937 Mb/s (Alpine 925/935), disk raw 488/502, ext4 339/326 write and 492/476 read, sha256 127/125 MB/s, awk 17.66/17.64 s, pipe ping-pong 4.5/4.8 us, dd|cat 1M 2592/2179 MB/s. Open: 4 KiB pipe writes (~2.2 vs 4.8 GB/s: rw_user's bounce, 0024's rule), page faults (Linux's THP: 0107).
 ---
 
 # 0081 NUC benchmark vs Alpine: hang after ~1.2 GiB TCP receive, TCP send 20 Mb/s, AHCI read 8x slow, no turbo
