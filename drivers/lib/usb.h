@@ -71,6 +71,13 @@ int usbdev_set_interface(struct usbdev *u, int ifno, int alt);
    payload, a sound card's samples). Packets in error are counted
    (usbdev_iso_errors), not reported. 0, or -1 (ENOSYS as above) */
 int usbdev_iso_in_stream(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs);
+/* an isochronous OUT endpoint (its descriptor) always written: nurbs
+   transfers of npk packets kept queued, each filled by fill(arg, buf,
+   lens, npk, pkmax) just before it goes (again): the packets' lengths
+   (each at most pkmax) in lens, their bytes one after another in buf; a
+   sound card's samples. 0, or -1 (ENOSYS: usbfs only so far) */
+typedef void (*usb_iso_fill)(void *arg, uint8_t *buf, int *lens, int npk, int pkmax);
+int usbdev_iso_out_stream(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs, usb_iso_fill fill, void *arg);
 /* the iso packets in error so far on endpoint addr (any: -1) */
 long usbdev_iso_errors(struct usbdev *u);
 /* a stream's transfers on endpoint addr (bulk or iso) given back and

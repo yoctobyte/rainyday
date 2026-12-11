@@ -31,7 +31,7 @@
    Instances share the user; the filter keeps them from signalling one
    another, and nothing on the list reaches another process.
    -c CLASSES: only these class drivers (a comma list of hid, storage,
-   net, serial, video; default all), so that streaming ones run in a
+   net, serial, video, sound; default all), so that streaming ones run in a
    process of their own: one class driver's synchronous waits (a card
    reader's medium polled) never stall another's stream, and each is
    isolated from the rest. Interfaces are claimed by whoever drives them,
@@ -44,6 +44,8 @@
 #include "../lib/uinputdev.h"
 #include "../lib/usbfs.h"
 #include "acm.h"
+#include "uac.h"
+#include "../lib/alsa.h"
 #include "uvc.h"
 #include "../lib/vfiodev.h"
 #include "../lib/nbdkeeper.h"
@@ -84,13 +86,13 @@ static void on_signal(int s) { (void)s; stop = 1; }
 
 static void emit(void *arg, int type, int code, int value) { uinputdev_event(arg, type, code, value); }
 
-enum { C_HID = 1, C_STORAGE = 2, C_NET = 4, C_SERIAL = 8, C_VIDEO = 16, C_ALL = 31 };
+enum { C_HID = 1, C_STORAGE = 2, C_NET = 4, C_SERIAL = 8, C_VIDEO = 16, C_SOUND = 32, C_ALL = 63 };
 static int classes = C_ALL;             /* -c */
 
 static int parse_classes(const char *s)
 {
     static const struct { const char *n; int c; } k[] = {
-        { "hid", C_HID }, { "storage", C_STORAGE }, { "net", C_NET }, { "serial", C_SERIAL }, { "video", C_VIDEO } };
+        { "hid", C_HID }, { "storage", C_STORAGE }, { "net", C_NET }, { "serial", C_SERIAL }, { "video", C_VIDEO }, { "sound", C_SOUND } };
     int m = 0;
     while (*s) {
         size_t l = strcspn(s, ",");
@@ -118,6 +120,8 @@ static void attach(struct usbhc *x, struct usbdev *u)
         acm_attach(u);                  /* (its serial port, if any) */
     if (classes & C_VIDEO)
         uvc_attach(u);                  /* (its camera, if any) */
+    if (classes & C_SOUND)
+        uac_attach(u);                  /* (its sound card, if any) */
     if (!(classes & C_HID))
         return;
     const uint8_t *dd = usbdev_device_desc(u);
@@ -183,7 +187,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
 static void report(struct usbhc *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
 {
     (void)x;
-    if (uvc_report(u, ep, buf, len) || ether_report(u, ep, buf, len) || acm_report(u, ep, buf, len))
+    if (uvc_report(u, ep, buf, len) || uac_report(u, ep, buf, len) || ether_report(u, ep, buf, len) || acm_report(u, ep, buf, len))
         return;
     struct dev *v = usbdev_priv(u);
     for (int i = 0; v && i < v->n; i++)
@@ -205,6 +209,7 @@ static void detach(struct usbhc *x, struct usbdev *u)
     storage_detach(u);
     acm_detach(u);
     uvc_detach(u);
+    uac_detach(u);
     ether_detach(u);
     struct dev *v = usbdev_priv(u);
     if (!v)
@@ -284,6 +289,8 @@ static int drop(struct vfiodev *d, const char *user)
         acm_preopen();
     if (classes & C_VIDEO)
         uvc_preopen();
+    if (classes & C_SOUND)
+        uac_preopen();
     if (vfiodev_dma_reserve(d, 4u << 20) < 0 || uinputdev_preopen(8) < 0) {
         fprintf(stderr, "usbhid: DMA memory or /dev/uinput: %s\n", strerror(errno));
         return -1;
@@ -328,6 +335,8 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
         acm_preopen();                  /* (serial ports' ttys: none without it) */
     if (classes & C_VIDEO)
         uvc_preopen();                  /* (cameras' /dev/videoN: likewise) */
+    if (classes & C_SOUND)
+        uac_preopen();                  /* (sound cards' /dev/snd: likewise) */
     if (!getenv("USBHID_UNCONFINED")) {     /* (for debugging by hand only) */
         if (confine_root_with(rw, ro) < 0 || confine_drop_caps() < 0) {
             fprintf(stderr, "usbhid: confining: %s\n", strerror(errno));
@@ -362,7 +371,7 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
 static int serve(struct usbhc *x, int polled)
 {
     while (!stop) {
-        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX + ACM_MAX + UVC_MAX];
+        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX + ACM_MAX + UVC_MAX + ALSA_MAX];
         int n = usbhc_fds(x, p, USB_FDS);
         int disks = n;
         n += storage_fds(p + n, STORAGE_MAX);
@@ -372,6 +381,8 @@ static int serve(struct usbhc *x, int polled)
         n += acm_fds(p + n, ACM_MAX);
         int cams = n;
         n += uvc_fds(p + n, UVC_MAX);
+        int snds = n;
+        n += alsa_fds(p + n, ALSA_MAX);
         poll(p, (nfds_t)n, polled ? 5 : 100);
         if (usbhc_run(x, 0) < 0)
             return 1;
@@ -384,9 +395,12 @@ static int serve(struct usbhc *x, int polled)
         for (int i = ttys; i < cams; i++)
             if (p[i].revents)
                 acm_serve(p[i].fd);
-        for (int i = cams; i < n; i++)
+        for (int i = cams; i < snds; i++)
             if (p[i].revents)
                 uvc_serve(p[i].fd);
+        for (int i = snds; i < n; i++)
+            if (p[i].revents)
+                alsa_serve(p[i].fd);
         storage_tick();
     }
     return 0;
@@ -415,7 +429,7 @@ int main(int argc, char **argv)
             user = argv[2], argc--, argv++;
         else if (!strcmp(argv[1], "-c") && argc > 2) {
             if ((classes = parse_classes(argv[2])) <= 0) {
-                fprintf(stderr, "usbhid: -c %s: classes are hid, storage, net, serial, video\n", argv[2]);
+                fprintf(stderr, "usbhid: -c %s: classes are hid, storage, net, serial, video, sound\n", argv[2]);
                 return 2;
             }
             argc--, argv++;

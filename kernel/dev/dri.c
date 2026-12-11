@@ -308,6 +308,7 @@ long dri_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return -ENOMEM;
     q->r.cmd = (uint32_t)req;
     q->r.arg = arg;
+    q->r.flags = (uint32_t)f->flags;    /* (O_NONBLOCK now: fcntl may have changed it since open) */
     if ((dir & 1) && size && copy_from_user(q->in, arg, size)) {
         req_free(q);
         return -EFAULT;
@@ -353,6 +354,8 @@ int dri_poll(struct file *f)
     struct dri_client *c = client_of(f);
     if (c->h->dead)
         return POLLERR | POLLHUP;
+    if (c->h->kind == DRIHOST_KIND_SOUND)   /* (a PCM's: room to write is the server's to say, and an xrun) */
+        return (int)(c->events & (POLLIN | POLLOUT | POLLERR | POLLPRI));
     return (int)(c->events & POLLIN) | POLLOUT;
 }
 

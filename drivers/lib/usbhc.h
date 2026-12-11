@@ -24,6 +24,7 @@ struct usbdev_ops {
     int (*iso_in_stream)(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs);
     int (*stream_stop)(struct usbdev *u, int addr);
     long (*iso_errors)(struct usbdev *u);
+    int (*iso_out_stream)(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs, usb_iso_fill fill, void *arg);
 };
 
 struct usbhc_ops {

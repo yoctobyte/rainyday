@@ -485,7 +485,7 @@ static int u_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *s
 }
 static int u_clear_halt(struct usbdev *u, int addr) { return clear_halt((struct edev *)u, addr); }
 static const struct usbdev_ops dev_ops = { u_control, u_interrupt_in, u_bulk_open, u_bulk, u_clear_halt,
-                                           0 /* (a bulk-IN stream: not yet) */, 0, 0, 0, 0 };
+                                           0 /* (a bulk-IN stream: not yet) */, 0, 0, 0, 0, 0 };
 
 /* ---- devices ---- */
 

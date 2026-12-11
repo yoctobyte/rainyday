@@ -31,7 +31,9 @@
 struct ufs_urb {
     struct ufs_dev *d;
     int len;
-    int pk;                             /* iso: each packet's size */
+    int pk;                             /* iso: each packet's size (OUT: the most) */
+    usb_iso_fill fill;                  /* iso OUT: what fills it before each submit */
+    void *fill_arg;
     uint8_t *buf;
     struct usbdevfs_urb urb;            /* (last: an iso one's packets after it) */
 };
@@ -114,20 +116,39 @@ static int submit(struct ufs_urb *q)
 {
     q->urb.status = 0;
     q->urb.actual_length = 0;
+    int total = q->len;
+    if (q->fill) {                      /* iso OUT: its packets made now */
+        int lens[128];
+        int n = q->urb.number_of_packets;
+        q->fill(q->fill_arg, q->buf, lens, n, q->pk);
+        total = 0;
+        for (int i = 0; i < n; i++) {
+            int l = lens[i] < 0 ? 0 : lens[i] > q->pk ? q->pk : lens[i];
+            q->urb.iso_frame_desc[i].length = (unsigned)l;
+            total += l;
+        }
+    } else {
+        for (int i = 0; i < q->urb.number_of_packets; i++)
+            q->urb.iso_frame_desc[i].length = (unsigned)q->pk;
+    }
     for (int i = 0; i < q->urb.number_of_packets; i++) {
-        q->urb.iso_frame_desc[i].length = (unsigned)q->pk;
         q->urb.iso_frame_desc[i].actual_length = 0;
         q->urb.iso_frame_desc[i].status = 0;
     }
     q->urb.buffer = q->buf;
-    q->urb.buffer_length = q->len;
+    q->urb.buffer_length = total;
     q->urb.usercontext = q;
     return ioctl(q->d->fd, USBDEVFS_SUBMITURB, &q->urb);
 }
 
 /* n URBs of len bytes on endpoint ep (type: USBDEVFS_URB_TYPE_*), kept
-   queued; iso: npk packets of len bytes each */
+   queued; iso: npk packets of len bytes each (OUT: at most, fill makes them) */
+static int queue_fill(struct ufs_dev *d, int type, int ep, int len, int n, int npk, usb_iso_fill fill, void *arg);
 static int queue(struct ufs_dev *d, int type, int ep, int len, int n, int npk)
+{
+    return queue_fill(d, type, ep, len, n, npk, 0, 0);
+}
+static int queue_fill(struct ufs_dev *d, int type, int ep, int len, int n, int npk, usb_iso_fill fill, void *arg)
 {
     if (claim(d, iface_of_ep(&d->u, ep)) < 0)
         return -1;
@@ -146,6 +167,8 @@ static int queue(struct ufs_dev *d, int type, int ep, int len, int n, int npk)
         q->buf = b;
         q->len = total;
         q->pk = len;
+        q->fill = fill;
+        q->fill_arg = arg;
         q->urb.type = (unsigned char)type;
         q->urb.endpoint = (unsigned char)ep;
         if (npk) {
@@ -229,6 +252,17 @@ static int ufs_iso_in_stream(struct usbdev *u, const uint8_t *ep, int npk, int n
     return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_ISO, ep[2], mps * mult, nurbs, npk);
 }
 
+static int ufs_iso_out_stream(struct usbdev *u, const uint8_t *ep, int npk, int nurbs, usb_iso_fill fill, void *arg)
+{
+    int mps = (ep[4] | ep[5] << 8) & 0x7FF;
+    int mult = 1 + ((ep[5] >> 3) & 3);
+    if (!mps || npk < 1 || npk > 128 || nurbs < 1 || !fill || (ep[2] & 0x80)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return queue_fill((struct ufs_dev *)u, USBDEVFS_URB_TYPE_ISO, ep[2], mps * mult, nurbs, npk, fill, arg);
+}
+
 static long ufs_iso_errors(struct usbdev *u)
 {
     return ((struct ufs_dev *)u)->iso_errors;
@@ -277,7 +311,7 @@ static int ufs_stream_stop(struct usbdev *u, int addr)
 
 static const struct usbdev_ops dev_ops = {
     ufs_control, ufs_interrupt_in, ufs_bulk_open, ufs_bulk, ufs_clear_halt, ufs_bulk_in_stream,
-    ufs_set_interface, ufs_iso_in_stream, ufs_stream_stop, ufs_iso_errors,
+    ufs_set_interface, ufs_iso_in_stream, ufs_stream_stop, ufs_iso_errors, ufs_iso_out_stream,
 };
 
 /* its URBs given back (none in flight), its interfaces released, closed, freed */
@@ -473,7 +507,11 @@ static void handle(struct ufs_dev *d, struct ufs_urb *q, struct usbdevfs_urb *r)
         d->gone = 1;
         return;
     }
-    if (q->urb.type == USBDEVFS_URB_TYPE_ISO) {
+    if (q->urb.type == USBDEVFS_URB_TYPE_ISO && q->fill) {     /* OUT: sent; counted */
+        for (int i = 0; i < r->number_of_packets; i++)
+            if (r->iso_frame_desc[i].status)
+                d->iso_errors++;
+    } else if (q->urb.type == USBDEVFS_URB_TYPE_ISO) {
         uint8_t *p = q->buf;
         for (int i = 0; i < r->number_of_packets; i++, p += q->pk) {
             struct usbdevfs_iso_packet_desc *f = &r->iso_frame_desc[i];

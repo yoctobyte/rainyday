@@ -97,7 +97,7 @@ struct drihost_req {
     __u64 arg;                  /* an ioctl's argument, as the client gave it */
     __u64 offset, len;          /* read, mmap */
     __u32 size;                 /* bytes of data after this struct */
-    __u32 flags;                /* open: its flags; mmap: its prot */
+    __u32 flags;                /* open: its flags; mmap: its prot; ioctl: the file's flags now */
     __s32 pid, uid;             /* the client */
     __u32 minor;                /* the node it opened (N, or 128 + N for the render node) */
     __u32 pad;
@@ -134,7 +134,8 @@ struct drihost_access {
 
 struct drihost_ready {
     __u64 client;
-    __u32 events;               /* what poll shows the client now (POLLIN: an event to read) */
+    __u32 events;               /* what poll shows the client now (POLLIN: an event to read; a sound
+                                   server says POLLOUT, POLLERR and POLLPRI too, else POLLOUT always) */
     __u32 pad;
 };
 

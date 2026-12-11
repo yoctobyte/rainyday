@@ -100,6 +100,14 @@ int usbdev_stream_stop(struct usbdev *u, int addr)
     }
     return u->ops->stream_stop(u, addr);
 }
+int usbdev_iso_out_stream(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs, usb_iso_fill fill, void *arg)
+{
+    if (!u->ops->iso_out_stream) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return u->ops->iso_out_stream(u, ep_desc, npk, nurbs, fill, arg);
+}
 long usbdev_iso_errors(struct usbdev *u)
 {
     return u->ops->iso_errors ? u->ops->iso_errors(u) : 0;
