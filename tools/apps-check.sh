@@ -3,10 +3,11 @@
 # never shipped) run in rulswtest's APP mode, one VM each (the lock taken for each), with a file of user/apps/ to
 # open. Checked: no unhandled exception, the program still running at the end (a GUI program) or its exit status
 # (a console one), its window by title, and what each program shows (7-Zip: the archive it made and listed;
-# JPEGView: the picture's red). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
+# SumatraPDF, JPEGView: the file's red, and blue, in the window). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
+# Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all)
-#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); ROS_SYSTEM32 as rulswtest's (default the ISO's)
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_TRACE=1: NOT's call log (verbose) in its not.log; ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2; shift 2
@@ -24,18 +25,19 @@ for name in "${names[@]}"; do
            x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | sed -n 's/.*DLL Name: //p'; "$here/pe-delay-imports.py" "$f"
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
-  status=137 title= out=() secs=45     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours=     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='hello.txt - Notepad++' ;;
-    sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' ;;
-    jpegview)   app='JPEGView.exe C:/apps/redblue.jxl' title='redblue.jxl*' ;;
+    sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
+    jpegview)   app='JPEGView.exe C:/apps/redblue.jxl' title='redblue.jxl*' colours='red blue' ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
+  [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
-  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=1G APPWINRT=1 APPREG=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=1G APPWINRT=1 APPREG=1 APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
     APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl" \
     APPPRE="$pre" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
@@ -46,14 +48,14 @@ for name in "${names[@]}"; do
   if [[ -n $title ]]; then
     pic=$(cd "$shot" && for f in *.ppm; do [[ $f == $title.ppm ]] && echo "$f"; done | head -1)
     [[ -n $pic ]] || why+=("no window \"$title\" (windows: $(cd "$shot" && ls *.ppm 2>/dev/null | tr '\n' ' '))")
-    if [[ -n $pic && $name == jpegview ]]; then   # (the picture: a red rectangle on blue, as the program shows it)
-      python3 -I - "$shot/$pic" <<'EOP' || why+=("no red and blue in its window")
+    if [[ -n $pic && -n $colours ]]; then   # (the file's own colours in its window: drawn, not only a frame)
+      python3 -I - "$shot/$pic" $colours <<'EOP' || why+=("not all of $colours in its window")
 import sys
 d = open(sys.argv[1], 'rb').read().split(b'\n', 3)[3]
 px = [d[i:i + 3] for i in range(0, len(d) - 2, 3)]
 red = sum(1 for p in px if p[0] > 200 and p[1] < 60 and p[2] < 60)
 blue = sum(1 for p in px if p[2] > 200 and p[0] < 60 and p[1] < 60)
-sys.exit(0 if red > 500 and blue > 500 else 1)
+sys.exit(0 if all({'red': red, 'blue': blue}[c] > 500 for c in sys.argv[2:]) else 1)
 EOP
     fi
   fi

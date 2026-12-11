@@ -3293,7 +3293,8 @@ struct dib {
     struct img g;                       /* its format; g.bits: the bytes as last read (raw, while touched) */
     int touched;                        /* read in this call: written back before the client goes on */
     int32_t height;                     /* as created (negative: top-down) */
-    uint64_t section;                   /* (an application's section: not yet) */
+    uint64_t map, mapsize;              /* the client's mapping the bits lie in (an application's section's view:
+                                           the bits at its offset in it) */
 };
 
 #define NTOUCH 256
@@ -3406,8 +3407,8 @@ void gdi_dibs_push(void)
 /* a DIB section's memory in the client (0: none), its mapped size */
 static uint64_t dib_memory(struct gobj *o, uint64_t *size)
 {
-    *size = o->dib ? (o->dib->size + 0xFFF) & ~(uint64_t)0xFFF : 0;
-    return o->dib ? o->dib->bits : 0;
+    *size = o->dib ? o->dib->mapsize : 0;
+    return o->dib ? o->dib->map : 0;
 }
 
 /* NtGdiGetDIBitsInternal(hdc, hbm, start scan, scans, bits, bmi, usage, max bits, max info): the bitmap's pixels
@@ -3527,7 +3528,8 @@ static void dibsection_failed(struct call *c, int64_t r)
 }
 
 /* NtGdiCreateDIBSection(hdc, section, offset, bmi, usage, header size, fl, colour space, void **bits): its memory
-   mapped in the client (anonymous: the application's own sections not yet) */
+   mapped in the client: anonymous, or the application's section's view at offset (a file's: shared with the
+   file; one backed by the pagefile: anonymous, as NtMapViewOfSection's, one view not shared with another yet) */
 static void dibsection_mapped(struct call *c, int64_t r)
 {
     struct dib *d = c->p;
@@ -3544,7 +3546,8 @@ static void dibsection_mapped(struct call *c, int64_t r)
         delegate(c, dibsection_failed, L_munmap, (uint64_t)r, c->v[0], 0, 0, 0, 0);
         return;
     }
-    d->bits = (uint64_t)r;
+    d->map = (uint64_t)r, d->mapsize = c->v[0];
+    d->bits = (uint64_t)r + c->v[1];
     b->dib = d;
     if (arg(c, 8))
         poke(c->q.pid, arg(c, 8), &d->bits, 8);
@@ -3555,9 +3558,9 @@ void nt_gdi_create_dib_section(struct call *c)
 {
     struct dib *d = calloc(1, sizeof *d);
     int32_t hd[3];
-    if (!d || dib_header(c, arg(c, 3), &d->g) || peek(c->q.pid, arg(c, 3), hd, sizeof hd) || arg(c, 1)) {
-        if (d && arg(c, 1) && verbose)
-            fprintf(stderr, "not:   CreateDIBSection: an application's section: not yet\n");
+    struct handle *s = arg(c, 1) ? handle_get(c->q.pid, arg(c, 1), H_SECTION) : 0;
+    if (!d || dib_header(c, arg(c, 3), &d->g) || peek(c->q.pid, arg(c, 3), hd, sizeof hd) ||
+        (arg(c, 1) && (!s || s->x[0]))) {       /* (a section: a data one) */
         free(d);
         done_value(c, 0);
         return;
@@ -3565,10 +3568,21 @@ void nt_gdi_create_dib_section(struct call *c)
     d->pid = c->q.pid;
     d->size = d->g.stride * (size_t)d->g.h;
     d->height = hd[2];
+    uint64_t off = s ? (uint32_t)arg(c, 2) : 0;
+    if (s && off + d->size > s->x[1]) {         /* (beyond the section's end) */
+        free(d);
+        done_value(c, 0);
+        return;
+    }
     c->p = d;
-    c->v[0] = (d->size + 0xFFF) & ~(uint64_t)0xFFF;
-    delegate(c, dibsection_mapped, L_mmap, 0, c->v[0], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-             (uint64_t)-1, 0);
+    c->v[1] = off & 0xFFF;                      /* (the bits' place in the view's first page) */
+    c->v[0] = (c->v[1] + d->size + 0xFFF) & ~(uint64_t)0xFFF;
+    if (s && s->x[3] != (uint64_t)-1)
+        delegate(c, dibsection_mapped, L_mmap, 0, c->v[0], PROT_READ | PROT_WRITE, MAP_SHARED, s->x[3],
+                 off & ~(uint64_t)0xFFF);
+    else
+        delegate(c, dibsection_mapped, L_mmap, 0, c->v[0], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+                 (uint64_t)-1, 0);
 }
 
 /* NtGdiStretchDIBitsInternal(hdc, xd, yd, cxd, cyd, xs, ys, cxs, cys, bits, bmi, usage, rop, maxinfo, maxbits, xform):
