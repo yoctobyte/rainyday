@@ -76,6 +76,34 @@ int usbdev_bulk_in_stream(struct usbdev *u, const uint8_t *ep_desc, const uint8_
     }
     return u->ops->bulk_in_stream(u, ep_desc, companion, len);
 }
+int usbdev_set_interface(struct usbdev *u, int ifno, int alt)
+{
+    if (!u->ops->set_interface) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return u->ops->set_interface(u, ifno, alt);
+}
+int usbdev_iso_in_stream(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs)
+{
+    if (!u->ops->iso_in_stream) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return u->ops->iso_in_stream(u, ep_desc, npk, nurbs);
+}
+int usbdev_stream_stop(struct usbdev *u, int addr)
+{
+    if (!u->ops->stream_stop) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return u->ops->stream_stop(u, addr);
+}
+long usbdev_iso_errors(struct usbdev *u)
+{
+    return u->ops->iso_errors ? u->ops->iso_errors(u) : 0;
+}
 int usbdev_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled)
 {
     return u->ops->bulk(u, addr, buf, len, ms, stalled);

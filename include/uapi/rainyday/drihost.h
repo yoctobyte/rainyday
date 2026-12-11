@@ -201,6 +201,31 @@ struct drihost_console {
 #define DRIHOST_USERPTR  DRIHOST_IOC_(1u, 12, sizeof(struct drihost_userptr)) /* _IOW */
 #define DRIHOST_CONSOLE  DRIHOST_IOC_(1u, 13, sizeof(struct drihost_console)) /* _IOW */
 #define DRIHOST_RESERVEFD DRIHOST_IOC_(1u, 14, sizeof(struct drihost_fd))     /* _IOW */
+
+/* Other devices served the same way (ticket 0089: a USB camera's or sound
+   card's class driver): instead of DRIHOST_REGISTER,
+     ioctl(fd, DRIHOST_REGISTER_KIND, &(struct drihost_register){ kind, n })
+   n: the number wanted, or DRIHOST_ANY: the lowest free (the result).
+     DRIHOST_KIND_VIDEO  /dev/videoN (81:N; group video, 27): V4L2's
+     DRIHOST_KIND_SOUND  card N: /dev/snd/controlCN (116:N*32),
+                         pcmCND0p (116:N*32+16), pcmCND0c (116:N*32+24)
+                         (group audio, 18): ALSA's, without dynamic minors
+   The request's minor is the node's. These nodes go when the server's
+   file closes (a device unplugged); a DRM card's stay for its next server.
+   Allowed when the file's opener had CAP_SYS_ADMIN, or it was made by
+     fd = ioctl(fd, DRIHOST_NEW, O_NONBLOCK | O_CLOEXEC)
+   through one that was: a confined driver (no capability left, no /dev
+   in its root) makes one per device as they come, as TTYHOST_NEW. */
+#define DRIHOST_KIND_DRM   0
+#define DRIHOST_KIND_VIDEO 1
+#define DRIHOST_KIND_SOUND 2
+#define DRIHOST_ANY 0xFFFFFFFFu
+struct drihost_register {
+    __u32 kind;
+    __u32 n;
+};
+#define DRIHOST_REGISTER_KIND DRIHOST_IOC_(1u, 18, sizeof(struct drihost_register))  /* _IOW */
+#define DRIHOST_NEW      DRIHOST_IOC_(0u, 17, 0)                    /* _IO; arg: O_NONBLOCK, O_CLOEXEC */
 #define DRIHOST_INSTALLFD DRIHOST_IOC_(1u, 15, sizeof(struct drihost_installfd)) /* _IOW */
 #define DRIHOST_DRAWN    DRIHOST_IOC_(0u, 16, 0)                              /* _IO */
 

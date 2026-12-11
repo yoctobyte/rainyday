@@ -6,6 +6,8 @@
 #include "config.h"
 
 #define DRI_MAJOR 226                   /* /dev/dri/cardN, renderD(128+N): Linux's */
+#define VIDEO_MAJOR 81                  /* /dev/videoN: served the same way (DRIHOST_KIND_VIDEO) */
+#define SOUND_MAJOR 116                 /* /dev/snd/...: and these (DRIHOST_KIND_SOUND) */
 struct file;
 
 #ifdef CONFIG_DRI

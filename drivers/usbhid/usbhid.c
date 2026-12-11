@@ -38,6 +38,7 @@
 #include "../lib/uinputdev.h"
 #include "../lib/usbfs.h"
 #include "acm.h"
+#include "uvc.h"
 #include "../lib/vfiodev.h"
 #include "../lib/nbdkeeper.h"
 #include "../lib/confine.h"
@@ -83,6 +84,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
     storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
     ether_attach(u);                    /* (its network function, if any) */
     acm_attach(u);                      /* (its serial port, if any) */
+    uvc_attach(u);                      /* (its camera, if any) */
     const uint8_t *dd = usbdev_device_desc(u);
     int len;
     const uint8_t *c = usbdev_config_desc(u, &len);
@@ -146,7 +148,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
 static void report(struct usbhc *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
 {
     (void)x;
-    if (ether_report(u, ep, buf, len) || acm_report(u, ep, buf, len))
+    if (uvc_report(u, ep, buf, len) || ether_report(u, ep, buf, len) || acm_report(u, ep, buf, len))
         return;
     struct dev *v = usbdev_priv(u);
     for (int i = 0; v && i < v->n; i++)
@@ -167,6 +169,7 @@ static void detach(struct usbhc *x, struct usbdev *u)
     (void)x;
     storage_detach(u);
     acm_detach(u);
+    uvc_detach(u);
     ether_detach(u);
     struct dev *v = usbdev_priv(u);
     if (!v)
@@ -235,6 +238,7 @@ static const int allowed[] = {
     SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
     SYS_recvmsg,                                   /* (ether: a TAP's descriptor, from nbdkeeper) */
+    SYS_memfd_create, SYS_ftruncate,               /* (uvc: a camera's buffers) */
 };
 
 /* give up root: the DMA memory and uinput handles it will need taken
@@ -242,6 +246,7 @@ static const int allowed[] = {
 static int drop(struct vfiodev *d, const char *user)
 {
     acm_preopen();
+    uvc_preopen();
     if (vfiodev_dma_reserve(d, 4u << 20) < 0 || uinputdev_preopen(8) < 0) {
         fprintf(stderr, "usbhid: DMA memory or /dev/uinput: %s\n", strerror(errno));
         return -1;
@@ -267,6 +272,7 @@ static const int allowed_bus[] = {
     SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom, SYS_recvmsg,
     SYS_openat, SYS_open, SYS_getdents64, SYS_getdents, SYS_fcntl,
+    SYS_memfd_create, SYS_ftruncate,               /* (uvc: a camera's buffers) */
 };
 
 static int run_usbfs(const struct usb_ops *ops, const char *root)
@@ -282,6 +288,7 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
         return fail();
     }
     acm_preopen();                      /* (serial ports' ttys: none without it) */
+    uvc_preopen();                      /* (cameras' /dev/videoN: likewise) */
     if (!getenv("USBHID_UNCONFINED")) {     /* (for debugging by hand only) */
         if (confine_root_with(rw, ro) < 0 || confine_drop_caps() < 0) {
             fprintf(stderr, "usbhid: confining: %s\n", strerror(errno));
@@ -316,7 +323,7 @@ static int run_usbfs(const struct usb_ops *ops, const char *root)
 static int serve(struct usbhc *x, int polled)
 {
     while (!stop) {
-        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX + ACM_MAX];
+        struct pollfd p[USB_FDS + STORAGE_MAX + ETHER_MAX + ACM_MAX + UVC_MAX];
         int n = usbhc_fds(x, p, USB_FDS);
         int disks = n;
         n += storage_fds(p + n, STORAGE_MAX);
@@ -324,6 +331,8 @@ static int serve(struct usbhc *x, int polled)
         n += ether_fds(p + n, ETHER_MAX);
         int ttys = n;
         n += acm_fds(p + n, ACM_MAX);
+        int cams = n;
+        n += uvc_fds(p + n, UVC_MAX);
         poll(p, (nfds_t)n, polled ? 5 : 100);
         if (usbhc_run(x, 0) < 0)
             return 1;
@@ -333,9 +342,12 @@ static int serve(struct usbhc *x, int polled)
         for (int i = nics; i < ttys; i++)
             if (p[i].revents)
                 ether_serve(p[i].fd);
-        for (int i = ttys; i < n; i++)
+        for (int i = ttys; i < cams; i++)
             if (p[i].revents)
                 acm_serve(p[i].fd);
+        for (int i = cams; i < n; i++)
+            if (p[i].revents)
+                uvc_serve(p[i].fd);
         storage_tick();
     }
     return 0;

@@ -8,8 +8,8 @@ CFLAGS ?= -O2 -Wall -Wextra
 UAPI := -I../include/uapi
 LDFLAGS ?= -static -pthread
 
-USBHID_SRC := usbhid/usbhid.c usbhid/acm.c lib/usbfs.c usbhid/storage.c usbhid/ether.c lib/xhci.c lib/ehci.c lib/ohci.c lib/uhci.c lib/usb.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c lib/nbdkeeper.c lib/confine.c
-USBHID_HDR := lib/usb.h lib/usbfs.h usbhid/acm.h lib/usbhc.h usbhid/hid.h usbhid/storage.h usbhid/ether.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h lib/confine.h
+USBHID_SRC := usbhid/usbhid.c usbhid/acm.c usbhid/uvc.c lib/usbfs.c usbhid/storage.c usbhid/ether.c lib/xhci.c lib/ehci.c lib/ohci.c lib/uhci.c lib/usb.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c lib/nbdkeeper.c lib/confine.c
+USBHID_HDR := lib/usb.h lib/usbfs.h usbhid/acm.h usbhid/uvc.h lib/usbhc.h usbhid/hid.h usbhid/storage.h usbhid/ether.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h lib/confine.h
 TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
 CONFINE_TEST_SRC := lib/confine_test.c lib/confine.c lib/vfiodev.c
 

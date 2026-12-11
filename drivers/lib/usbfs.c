@@ -25,14 +25,15 @@
 #include "usbfs.h"
 
 #define MAX_DEVS 32                     /* (slots 1..MAX_DEVS: usbdev's port) */
-#define MAX_URBS 8                      /* interrupt and streaming URBs a device keeps queued */
+#define MAX_URBS 16                     /* interrupt and streaming URBs a device keeps queued */
 #define SCAN_MS 1000
 
 struct ufs_urb {
-    struct usbdevfs_urb urb;
     struct ufs_dev *d;
     int len;
+    int pk;                             /* iso: each packet's size */
     uint8_t *buf;
+    struct usbdevfs_urb urb;            /* (last: an iso one's packets after it) */
 };
 
 struct ufs_dev {
@@ -41,6 +42,7 @@ struct ufs_dev {
     uint32_t claimed;                   /* interfaces claimed (bit n: interface n) */
     struct ufs_urb *urbs[MAX_URBS];
     int nurbs, gone;
+    long iso_errors;
 };
 
 struct ufs_hc {
@@ -112,31 +114,44 @@ static int submit(struct ufs_urb *q)
 {
     q->urb.status = 0;
     q->urb.actual_length = 0;
+    for (int i = 0; i < q->urb.number_of_packets; i++) {
+        q->urb.iso_frame_desc[i].length = (unsigned)q->pk;
+        q->urb.iso_frame_desc[i].actual_length = 0;
+        q->urb.iso_frame_desc[i].status = 0;
+    }
     q->urb.buffer = q->buf;
     q->urb.buffer_length = q->len;
     q->urb.usercontext = q;
     return ioctl(q->d->fd, USBDEVFS_SUBMITURB, &q->urb);
 }
 
-/* n URBs of len bytes on endpoint ep (type: USBDEVFS_URB_TYPE_*), kept queued */
-static int queue(struct ufs_dev *d, int type, int ep, int len, int n)
+/* n URBs of len bytes on endpoint ep (type: USBDEVFS_URB_TYPE_*), kept
+   queued; iso: npk packets of len bytes each */
+static int queue(struct ufs_dev *d, int type, int ep, int len, int n, int npk)
 {
     if (claim(d, iface_of_ep(&d->u, ep)) < 0)
         return -1;
     for (int i = 0; i < n; i++) {
         if (d->nurbs >= MAX_URBS)
             return -1;
-        struct ufs_urb *q = calloc(1, sizeof *q);
-        uint8_t *b = q ? malloc((size_t)len) : 0;
+        size_t extra = (size_t)npk * sizeof(struct usbdevfs_iso_packet_desc);
+        int total = npk ? len * npk : len;
+        struct ufs_urb *q = calloc(1, sizeof *q + extra);
+        uint8_t *b = q ? malloc((size_t)total) : 0;
         if (!b) {
             free(q);
             return -1;
         }
         q->d = d;
         q->buf = b;
-        q->len = len;
+        q->len = total;
+        q->pk = len;
         q->urb.type = (unsigned char)type;
         q->urb.endpoint = (unsigned char)ep;
+        if (npk) {
+            q->urb.number_of_packets = npk;
+            q->urb.flags = USBDEVFS_URB_ISO_ASAP;
+        }
         if (submit(q) < 0) {
             free(b);
             free(q);
@@ -151,7 +166,7 @@ static int ufs_interrupt_in(struct usbdev *u, const uint8_t *ep)
 {
     int mps = (ep[4] | ep[5] << 8) & 0x7FF;
     int mult = 1 + ((ep[5] >> 3) & 3);
-    return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_INTERRUPT, ep[2], (mps ? mps : 8) * mult, 1);
+    return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_INTERRUPT, ep[2], (mps ? mps : 8) * mult, 1, 0);
 }
 
 static int ufs_bulk_open(struct usbdev *u, const uint8_t *ep, const uint8_t *companion)
@@ -186,11 +201,83 @@ static int ufs_clear_halt(struct usbdev *u, int addr)
 static int ufs_bulk_in_stream(struct usbdev *u, const uint8_t *ep, const uint8_t *companion, int len)
 {
     (void)companion;
-    return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_BULK, ep[2], len, 4);
+    return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_BULK, ep[2], len, 4, 0);
+}
+
+static int ufs_set_interface(struct usbdev *u, int ifno, int alt)
+{
+    struct ufs_dev *d = (struct ufs_dev *)u;
+    if (claim(d, ifno) < 0)
+        return -1;
+    struct usbdevfs_setinterface si = { (unsigned)ifno, (unsigned)alt };
+    int r = ioctl(d->fd, USBDEVFS_SETINTERFACE, &si);
+    if (r < 0 && errno == ENODEV)
+        d->gone = 1;
+    return r < 0 ? -1 : 0;
+}
+
+/* (the endpoint's descriptor as the interface's current setting has it:
+   usbfs checks the URB against the setting in use) */
+static int ufs_iso_in_stream(struct usbdev *u, const uint8_t *ep, int npk, int nurbs)
+{
+    int mps = (ep[4] | ep[5] << 8) & 0x7FF;
+    int mult = 1 + ((ep[5] >> 3) & 3);
+    if (!mps || npk < 1 || npk > 128 || nurbs < 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    return queue((struct ufs_dev *)u, USBDEVFS_URB_TYPE_ISO, ep[2], mps * mult, nurbs, npk);
+}
+
+static long ufs_iso_errors(struct usbdev *u)
+{
+    return ((struct ufs_dev *)u)->iso_errors;
+}
+
+static void handle(struct ufs_dev *d, struct ufs_urb *q, struct usbdevfs_urb *r);
+
+static int ufs_stream_stop(struct usbdev *u, int addr)
+{
+    struct ufs_dev *d = (struct ufs_dev *)u;
+    int mine = 0;
+    for (int i = 0; i < d->nurbs; i++)
+        if (d->urbs[i]->urb.endpoint == addr) {
+            ioctl(d->fd, USBDEVFS_DISCARDURB, &d->urbs[i]->urb);
+            d->urbs[i]->d = 0;          /* (stopping: not submitted again) */
+            mine++;
+        }
+    /* back they come (the others handled as ever meanwhile) */
+    for (int tries = 0; mine > 0 && tries < 400; ) {
+        struct usbdevfs_urb *r = 0;
+        if (ioctl(d->fd, USBDEVFS_REAPURBNDELAY, &r) == 0 && r) {
+            struct ufs_urb *q = r->usercontext;
+            if (q && !q->d)
+                mine--;
+            else if (q)
+                handle(d, q, r);
+            continue;
+        }
+        if (errno == ENODEV || errno == EBADF) {
+            d->gone = 1;
+            break;
+        }
+        usleep(2500);
+        tries++;
+    }
+    for (int i = 0; i < d->nurbs;)
+        if (!d->urbs[i]->d) {
+            free(d->urbs[i]->buf);
+            free(d->urbs[i]);
+            d->urbs[i] = d->urbs[--d->nurbs];
+        } else {
+            i++;
+        }
+    return mine ? -1 : 0;
 }
 
 static const struct usbdev_ops dev_ops = {
     ufs_control, ufs_interrupt_in, ufs_bulk_open, ufs_bulk, ufs_clear_halt, ufs_bulk_in_stream,
+    ufs_set_interface, ufs_iso_in_stream, ufs_stream_stop, ufs_iso_errors,
 };
 
 /* its URBs given back (none in flight), its interfaces released, closed, freed */
@@ -379,7 +466,32 @@ static void scan(struct ufs_hc *x)
         closedir(b);
 }
 
-/* what came back: reports handed up and the URB queued again */
+/* one URB back: its data handed up (an iso one's packet by packet), queued again */
+static void handle(struct ufs_dev *d, struct ufs_urb *q, struct usbdevfs_urb *r)
+{
+    if (r->status == -ENODEV || r->status == -ESHUTDOWN) {
+        d->gone = 1;
+        return;
+    }
+    if (q->urb.type == USBDEVFS_URB_TYPE_ISO) {
+        uint8_t *p = q->buf;
+        for (int i = 0; i < r->number_of_packets; i++, p += q->pk) {
+            struct usbdevfs_iso_packet_desc *f = &r->iso_frame_desc[i];
+            if (f->status)
+                d->iso_errors++;
+            else if (f->actual_length > 0)
+                usbhc_report(&d->u, q->urb.endpoint, p, (int)f->actual_length);
+        }
+    } else if (r->status == 0 && r->actual_length > 0) {
+        usbhc_report(&d->u, q->urb.endpoint, q->buf, r->actual_length);
+    }
+    if (r->status == -EPIPE && q->urb.type != USBDEVFS_URB_TYPE_ISO)
+        ufs_clear_halt(&d->u, q->urb.endpoint);
+    if (!d->gone && submit(q) < 0 && errno == ENODEV)
+        d->gone = 1;
+}
+
+/* what came back */
 static void reap(struct ufs_dev *d)
 {
     for (int k = 0; k < 64 && !d->gone; k++) {
@@ -390,18 +502,8 @@ static void reap(struct ufs_dev *d)
             return;                     /* (EAGAIN: none left) */
         }
         struct ufs_urb *q = r ? r->usercontext : 0;
-        if (!q)
-            continue;
-        if (r->status == -ENODEV || r->status == -ESHUTDOWN) {
-            d->gone = 1;
-            return;
-        }
-        if (r->status == 0 && r->actual_length > 0)
-            usbhc_report(&d->u, q->urb.endpoint, q->buf, r->actual_length);
-        if (r->status == -EPIPE)
-            ufs_clear_halt(&d->u, q->urb.endpoint);
-        if (submit(q) < 0 && errno == ENODEV)
-            d->gone = 1;
+        if (q && q->d)
+            handle(d, q, r);
     }
 }
 

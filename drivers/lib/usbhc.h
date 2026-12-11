@@ -19,6 +19,11 @@ struct usbdev_ops {
     int (*bulk)(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled);
     int (*clear_halt)(struct usbdev *u, int addr);
     int (*bulk_in_stream)(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *companion, int len);
+    /* optional (0: ENOSYS) */
+    int (*set_interface)(struct usbdev *u, int ifno, int alt);
+    int (*iso_in_stream)(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs);
+    int (*stream_stop)(struct usbdev *u, int addr);
+    long (*iso_errors)(struct usbdev *u);
 };
 
 struct usbhc_ops {

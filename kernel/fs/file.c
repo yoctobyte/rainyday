@@ -278,7 +278,7 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
             f->inode = ip;
             return f;
         }
-        if ((rdev >> 8) == DRI_MAJOR) {
+        if ((rdev >> 8) == DRI_MAJOR || (rdev >> 8) == VIDEO_MAJOR || (rdev >> 8) == SOUND_MAJOR) {
             struct file *f;
             if ((*err = dri_open(rdev, &f, flags)) < 0)
                 return 0;

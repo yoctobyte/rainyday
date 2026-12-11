@@ -60,5 +60,21 @@ int usbdev_clear_halt(struct usbdev *u, int addr);
    network adapter's frames). Not for an endpoint usbdev_bulk_open took.
    0, or -1 (errno ENOSYS: not on this kind of controller yet; xHCI has it) */
 int usbdev_bulk_in_stream(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *companion, int len);
+/* an interface's alternate setting (SET_INTERFACE, the host's endpoints
+   following it): a camera's bandwidth, a sound card's stream on or off.
+   0, or -1 (errno ENOSYS: not on this kind of controller yet: usbfs has it) */
+int usbdev_set_interface(struct usbdev *u, int ifno, int alt);
+/* an isochronous IN endpoint (its descriptor) always read: nurbs
+   transfers of npk packets kept queued, each packet the size the
+   descriptor allows (with a high-bandwidth endpoint's extra ones), and
+   each one that came with data going to ops->report on its own (a UVC
+   payload, a sound card's samples). Packets in error are counted
+   (usbdev_iso_errors), not reported. 0, or -1 (ENOSYS as above) */
+int usbdev_iso_in_stream(struct usbdev *u, const uint8_t *ep_desc, int npk, int nurbs);
+/* the iso packets in error so far on endpoint addr (any: -1) */
+long usbdev_iso_errors(struct usbdev *u);
+/* a stream's transfers on endpoint addr (bulk or iso) given back and
+   freed, before its interface goes back to alternate setting 0 */
+int usbdev_stream_stop(struct usbdev *u, int addr);
 
 #endif

@@ -505,7 +505,7 @@ static int u_bulk_in_stream(struct usbdev *u, const uint8_t *epd, const uint8_t 
     return bulk_in_stream((struct xdev *)u, epd, companion, len);
 }
 static const struct usbdev_ops dev_ops = { u_control, u_interrupt_in, u_bulk_open, u_bulk, u_clear_halt,
-                                           u_bulk_in_stream };
+                                           u_bulk_in_stream, 0, 0, 0, 0 /* (alternate settings, iso: usbfs only so far) */ };
 
 static void dev_free(struct usbhc *h, struct usbdev *ud)
 {

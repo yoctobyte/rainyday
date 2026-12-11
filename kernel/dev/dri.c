@@ -85,7 +85,9 @@ struct dri_client {
 
 struct dri_host {
     int refs;                           /* its file, and each client */
-    int n;                              /* cardN; -1: not registered */
+    int n;                              /* cardN (videoN, sound card N); -1: not registered */
+    int kind;                           /* DRIHOST_KIND_* */
+    int admin;                          /* opened with CAP_SYS_ADMIN (or made through one that was) */
     int dead;                           /* its file closed: everything fails ENODEV */
     uint64_t next_id;
     struct dri_req *queue, **qtail;
@@ -97,7 +99,11 @@ struct dri_host {
     uint64_t con_pages;
 };
 
-static struct dri_host *hosts[NHOST];
+#define NKIND 3                         /* DRIHOST_KIND_DRM, _VIDEO, _SOUND */
+#define NSOUND 8                        /* sound cards: N*32+31 fits a minor's 8 bits */
+static struct dri_host *hosts_of[NKIND][NHOST];
+#define hosts (hosts_of[DRIHOST_KIND_DRM])
+static void kind_nodes(int kind, int n, int make);
 static uint64_t next_client = 1;
 
 static void host_put(struct dri_host *h)
@@ -213,10 +219,21 @@ static struct dri_client *client_of(struct file *f)
 int dri_open(uint32_t rdev, struct file **out, int flags)
 {
     uint32_t minor = rdev & 0xFF;      /* (DEV(226, minor): fs.h's DEV keeps 8 bits here) */
+    uint32_t major = rdev >> 8, kind = DRIHOST_KIND_DRM;
     uint32_t n = minor >= 128 ? minor - 128 : minor;
-    if (n >= NHOST || !hosts[n] || hosts[n]->dead)
+    if (major == VIDEO_MAJOR) {
+        kind = DRIHOST_KIND_VIDEO;
+        n = minor;
+    } else if (major == SOUND_MAJOR) {
+        uint32_t sub = minor % 32;      /* (control 0, playback 16, capture 24: what make_nodes made) */
+        kind = DRIHOST_KIND_SOUND;
+        n = minor / 32;
+        if (sub != 0 && sub != 16 && sub != 24)
+            return -ENXIO;
+    }
+    if (n >= NHOST || !hosts_of[kind][n] || hosts_of[kind][n]->dead)
         return -ENXIO;
-    struct dri_host *h = hosts[n];
+    struct dri_host *h = hosts_of[kind][n];
     struct dri_client *c = kzalloc(sizeof *c);
     struct file *f = c ? file_new(FILE_DRI, flags) : 0;
     if (!f) {
@@ -389,6 +406,7 @@ int drihost_open(struct file **out, int flags)
     h->refs = 1;
     h->n = -1;
     h->qtail = &h->queue;
+    h->admin = capable(CAP_SYS_ADMIN);
     f->priv = h;
     *out = f;
     return 0;
@@ -476,7 +494,10 @@ void drihost_close(struct file *f)
         con_old.pages = h->con_pages;
         h->con_va = 0;
     }
-    if (h->n >= 0 && hosts[h->n] == h) {
+    if (h->n >= 0 && h->kind != DRIHOST_KIND_DRM && hosts_of[h->kind][h->n] == h) {
+        hosts_of[h->kind][h->n] = 0;
+        kind_nodes(h->kind, h->n, 0);   /* (its device is gone: so are they) */
+    } else if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
         sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
         sysfs_drm_remove(128u + (uint32_t)h->n, h->slot[0] ? h->slot : 0);
@@ -840,10 +861,87 @@ static void make_nodes(int n)
     cred_kernel(0);
 }
 
+/* a video or sound server's nodes, made (or, gone, removed): Linux's names,
+   numbers and groups (udev's rules: video 27, audio 18) */
+static void kind_nodes(int kind, int n, int make)
+{
+    static const struct { const char *fmt; uint32_t sub; } snd[] = {
+        { "snd/controlC%d", 0 }, { "snd/pcmC%dD0p", 16 }, { "snd/pcmC%dD0c", 24 } };
+    char name[32];
+    struct inode *ip;
+    cred_kernel(1);
+    int k = kind == DRIHOST_KIND_VIDEO ? 1 : 3;
+    if (make && kind == DRIHOST_KIND_SOUND)
+        fs_create(fs_ipath(mount_devroot()), "snd", S_IFDIR | 0755, &ip);
+    for (int i = 0; i < k; i++) {
+        uint32_t rdev;
+        if (kind == DRIHOST_KIND_VIDEO) {
+            ksnprintf(name, sizeof name, "video%d", n);
+            rdev = DEV(VIDEO_MAJOR, n);
+        } else {
+            ksnprintf(name, sizeof name, snd[i].fmt, n);
+            rdev = DEV(SOUND_MAJOR, (uint32_t)n * 32 + snd[i].sub);
+        }
+        if (!make) {
+            fs_unlink(fs_ipath(mount_devroot()), name);
+            continue;
+        }
+        if (fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, rdev) == 0 &&
+            fs_lookup(fs_ipath(mount_devroot()), name, &ip) == 0)
+            ip->gid = kind == DRIHOST_KIND_VIDEO ? 27 : 18;
+    }
+    cred_kernel(0);
+}
+
 long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct dri_host *h = f->priv;
     switch (req) {
+    case DRIHOST_NEW: {
+        if (!h->admin)
+            return -EPERM;
+        struct file *g;
+        long r = drihost_open(&g, O_RDWR | (int)(arg & O_NONBLOCK));
+        if (r < 0)
+            return r;
+        ((struct dri_host *)g->priv)->admin = 1;
+        g->inode = f->inode;
+        if (f->inode)
+            file_hold_inode(g, f->inode);   /* (as an open of /dev/dri-host: its node held) */
+        int fd = fd_install(g, 0, (arg & 02000000) != 0);   /* (O_CLOEXEC) */
+        if (fd < 0)
+            file_close(g);
+        return fd;
+    }
+    case DRIHOST_REGISTER_KIND: {
+        struct drihost_register r;
+        if (!h->admin && !capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        if (copy_from_user(&r, arg, sizeof r))
+            return -EFAULT;
+        if (r.kind == DRIHOST_KIND_DRM)
+            return drihost_ioctl(f, DRIHOST_REGISTER, r.n);
+        if (h->n >= 0 || r.kind >= NKIND)
+            return -EINVAL;
+        uint32_t most = r.kind == DRIHOST_KIND_SOUND ? NSOUND : NHOST;
+        if (r.n == DRIHOST_ANY) {
+            for (r.n = 0; r.n < most && hosts_of[r.kind][r.n]; r.n++)
+                ;
+            if (r.n == most)
+                return -ENOSPC;
+        }
+        if (r.n >= most)
+            return -EINVAL;
+        if (hosts_of[r.kind][r.n])
+            return -EBUSY;
+        hosts_of[r.kind][r.n] = h;
+        h->kind = (int)r.kind;
+        h->n = (int)r.n;
+        kind_nodes(h->kind, h->n, 1);
+        kprintf("rainyday: dri: %s%u served by pid %d\n", r.kind == DRIHOST_KIND_VIDEO ? "video" : "sound card ",
+                r.n, current->tgid);
+        return (long)r.n;
+    }
     case DRIHOST_REGISTER:
         if (!capable(CAP_SYS_ADMIN))
             return -EPERM;
