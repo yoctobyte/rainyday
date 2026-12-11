@@ -1338,10 +1338,9 @@ void alsa_serve(int fd)
             else
                 r = pcm_ioctl(c, st, &q, arg, (q.flags & O_NONBLOCK) != 0, &deferred);
             static int told;            /* (what programs ask that is not here: the first few) */
-            if ((r == -ENOTTY || r == -ENOENT) && told < 16) {
+            if (r == -ENOTTY && told < 16) {   /* (ENOENT is ordinary: mixers ask for elements by name) */
                 told++;
-                fprintf(stderr, "alsa: card %d: %s ioctl %08x: %s\n", c->num, st < 0 ? "control" : "pcm", q.cmd,
-                        r == -ENOTTY ? "not known" : "no such element or device");
+                fprintf(stderr, "alsa: card %d: %s ioctl %08x: not known\n", c->num, st < 0 ? "control" : "pcm", q.cmd);
             }
             if (!deferred)
                 reply(c, q.id, r, arg, r < 0 || !(_IOC_DIR(q.cmd) & _IOC_READ) ? 0 : size);

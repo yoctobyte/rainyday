@@ -462,9 +462,14 @@ static int walk_parent(struct path cwd, const char *path, struct inode **dir, co
     return r;
 }
 
-/* a change in a directory seen through m: -EROFS on a read-only mount */
+/* a change in a directory seen through m: -EROFS on a read-only mount.
+   Not the kernel's own (cred_kernel: /sys and /dev entries for a device a
+   confined server registers): its mounts are the caller's namespace's,
+   where sysfs may not be at all, only a read-only root (lib/confine.c) */
 static int writable(struct mount *m)
 {
+    if (cred_is_kernel())
+        return 0;
     return mount_flags(m) & MNT_RDONLY ? -EROFS : 0;
 }
 
