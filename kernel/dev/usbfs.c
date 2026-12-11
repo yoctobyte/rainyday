@@ -200,7 +200,7 @@ static void enqueue(struct usb_host *h, struct hmsg *m)
     *h->qtail = m;
     h->qtail = &m->next;
     wakeup(h);
-    wakeup(&poll_chan);
+    poll_wake_key(h);                   /* (usbhost_poll's key) */
 }
 
 static void unqueue(struct usb_host *h, struct hmsg *m)
@@ -316,7 +316,7 @@ static void kurb_finish(struct kurb *k)
     *c->dtail = k;
     c->dtail = &k->next;
     wakeup(c);
-    wakeup(&poll_chan);
+    poll_wake_key(c);                   /* (usbfs_poll's key) */
 }
 
 /* take k off its host's in-flight list */
@@ -519,6 +519,7 @@ long usbfs_read(struct file *f, uint64_t *off, void *buf, uint64_t n)
 int usbfs_poll(struct file *f)
 {
     struct usb_client *c = f->priv;
+    poll_key(c);                        /* (a finished URB: poll_wake_key(c); gone: all woken) */
     int m = c->done ? POLLOUT | POLLWRNORM : 0;
     if (c->d->gone)
         m |= POLLERR | POLLHUP;
@@ -1034,6 +1035,7 @@ void usbhost_close(struct file *f)
 int usbhost_poll(struct file *f)
 {
     struct usb_host *h = f->priv;
+    poll_key(h);                        /* (a message queued: poll_wake_key(h)) */
     return (h->queue ? POLLIN : 0) | POLLOUT;
 }
 

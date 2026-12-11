@@ -38,7 +38,7 @@ static void poll_wake(struct pipe *pp)
 {
     if (pp->polled) {
         pp->polled = 0;
-        wakeup(&poll_chan);
+        poll_wake_key(pp);              /* (only its pollers: pipe_poll's key) */
     }
 }
 
@@ -314,6 +314,7 @@ int pipe_poll(struct pipe *pp, int write_end)
 {
     int ev = 0;
     pp->polled = 1;
+    poll_key(pp);
     if (write_end == 2) {               /* a FIFO open both ways */
         if (pp->w != pp->r)
             ev |= POLLIN;

@@ -103,11 +103,16 @@ int main(void)
             _exit(poll(&q, 1, 60000) == 1 ? 0 : 1);
         }
         usleep(100000);
-        int e2 = eventfd(0, 0);
+        int e2 = eventfd(0, 0), p2[2];
+        (void)!pipe(p2);
+        struct pollfd q2 = { p2[0], POLLIN, 0 };
         for (int i = 0; i < 300; i++) {     /* (paced: each wakeup has time to be run) */
             v = 1;
             (void)!write(e2, &v, 8);
             (void)!read(e2, &v, 8);
+            (void)!poll(&q2, 1, 0);         /* (another pipe, looked at: its writes wake its pollers) */
+            (void)!write(p2[1], "y", 1);
+            (void)!read(p2[0], &v, 1);
             usleep(200);
         }
         (void)!write(pp[1], "x", 1);
@@ -126,7 +131,7 @@ int main(void)
         char *l = strstr(rep, key);
         if (l)
             sscanf(l + strlen(key), "%llu %llu", &cnt, &ns);
-        CHECK(l && cnt < 30, "the pipe's poller resumed %llu times by 600 eventfd changes", cnt);
+        CHECK(l && cnt < 30, "the pipe's poller resumed %llu times by 600 eventfd changes and 600 on another pipe", cnt);
         printf("pollwaketest: the pipe's poller ran %llu times\n", cnt);
     }
     if (fails)
