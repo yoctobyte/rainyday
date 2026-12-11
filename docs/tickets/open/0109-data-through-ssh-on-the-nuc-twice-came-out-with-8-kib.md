@@ -1,0 +1,27 @@
+---
+id: 0109
+type: bug
+area: mm
+prio: 70
+parent: 
+blocked-by:
+owner:
+created: 2026-12-11
+summary: twice on the NUC, a file read out over ssh right after boot came out with 8 KiB replaced by data from 8 KiB later; not reproduced since
+---
+
+# 0109 Data through ssh on the NUC twice came out with 8 KiB moved
+
+What and why. Data corruption on a running system: the worst kind of bug,
+even if seen twice and not since.
+
+Done when: the cause is found and fixed with a test, or enough runs (with
+the probes below) show it cannot be reproduced and the leads are closed.
+
+## Log
+
+- 2026-12-11: opened.
+- 2026-12-11: Seen twice, on the NUC (Rainyday head, 3d9939b and 60b7c59 images, each the first ssh sessions after a boot, with msibench streaming over USB). A 23.5 KB text file, freshly written on the NUC (dd from /proc/kprof to /tmp/r; md5sum on the NUC right after it: correct), read out by a new ssh session (cat, then dd: so not sendfile): the copy kept its size, but bytes 4015..12206 held the bytes of 12207..20398, which then came again in their place (8192 bytes lost, 8192 twice). Both times the same offset, 4015. The file on the NUC stayed right; every later copy was right. ssh's MAC did not fail, so the bytes were wrong before dropbear sealed them: in its read from the pipe, or in its memory. Not reproduced since: 600 local pipe copies under the same USB load, 60 ssh copies (40 under load, 20 idle), 5 replays of the exact sequence (write in one session, read in the next).
+  Ruled out by reading: the pipe copies in and out (no page handed over); rw_user's buffer is its own per call; the zero page (bc0baab) on fault, mprotect, uvm_access (debugger writes), vfio's DMA pinning (a write fault first), fork; CR0.WP is set on every CPU. New user/zeropagetest (quick list): pages read first (the zero page), then written by a store, read(2) (one page and many at once), process_vm_writev, after mprotect, mremap, fork (both sides) and MADV_DONTNEED: each keeps its own data and fresh pages still read zero; ok, also with invariants=1 (frame counts checked).
+  A separate, real sendfile bug was found and fixed on the way (9ab5274: a short write into a socket lost data); it explains a third, different-looking bad copy but not these two (dd).
+  Next: on each NUC boot, copy a known file over ssh in the first session and compare (cheap probe); look at what dropbear does first in a session (its buffers are fresh malloc pages: read before written?).
