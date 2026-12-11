@@ -54,6 +54,7 @@ static void give(uint64_t pa)           /* a RAM frame joins the allocator */
 {
     uint64_t i = fi(pa);
     ram[i / 8] |= (uint8_t)(1 << (i % 8));
+    refs[i] = 1;                        /* (its one user lets it go: a free of a count of 0 is refused) */
     frame_free(pa);
 }
 
@@ -147,6 +148,14 @@ void frame_free(uint64_t pa)
         (*r)--;
         return;
     }
+    if (*r == 0) {
+        /* a free frame freed again: on the free list twice, it would be
+           given to two users (ticket 0109). Refused, and said once */
+        static int said;
+        if (!said++)
+            kprintf("pmm: frame %p freed twice (from %p)\n", (void *)pa, __builtin_return_address(0));
+        return;
+    }
     if (pa == frame_kept) {
         /* the zero page's last reference is the kernel's own: a free here
            is one too many somewhere (ticket 0109). Kept, and said once */
@@ -178,6 +187,13 @@ uint64_t frame_alloc(void)
         return 0;
     free_list = f->next;
     free_count--;
+    if (refs[fi(V2P(f))]) {
+        /* on the free list yet someone's: given out twice (ticket 0109) */
+        static int said;
+        if (!said++)
+            kprintf("pmm: frame %p on the free list with %u users\n", (void *)V2P(f), refs[fi(V2P(f))]);
+        return frame_alloc();
+    }
     memset(f, 0, PAGE_SIZE);
     refs[fi(V2P(f))] = 1;
     return V2P(f);
