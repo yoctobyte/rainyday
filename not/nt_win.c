@@ -1698,6 +1698,8 @@ void nt_user_destroy_window(struct call *c)
     destroy_go(c, s);
 }
 
+static void style_shown(uint32_t w, int shown);
+
 /* NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, ansi): the old value */
 static void set_long(struct call *c, int wide)
 {
@@ -1725,6 +1727,9 @@ static void set_long(struct call *c, int wide)
     case -16:                           /* GWL_STYLE */
         old = A32(WND(w, style));
         A32(WND(w, style)) = (uint32_t)v;
+        if ((old ^ v) & WS_VISIBLE)     /* (WS_VISIBLE set or cleared by its style: shown, hidden, as win32k's;
+                                           JPEGView's main dialog shows itself so) */
+            style_shown(w, (v & WS_VISIBLE) != 0);
         break;
     case -20:                           /* GWL_EXSTYLE */
         old = A32(WND(w, ExStyle));
@@ -2024,6 +2029,19 @@ static void show(uint32_t w, int shown)
         validate(w);
         activate_other(w);
     }
+    if (top_level(w) == w)
+        display_shown(w, shown);
+}
+
+/* WS_VISIBLE changed by SetWindowLong(GWL_STYLE): what needs painting, the backend (nothing activated, no
+   WM_SHOWWINDOW: as win32k's) */
+static void style_shown(uint32_t w, int shown)
+{
+    if (shown) {
+        invalidate_tree(w, 0);
+        frames_dirty(w, 0);
+    } else
+        validate(w);
     if (top_level(w) == w)
         display_shown(w, shown);
 }
@@ -2500,6 +2518,24 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
     }
     if (routine == 0x1e) {              /* ONEPARAM_ROUTINE_BEGINDEFERWNDPOS (just before WINDOWFROMDC, 31) */
         done_value(c, dwp_begin(c, param));
+        return 1;
+    }
+    if (routine == W32K_ONEPARAM_ROUTINE_SHOWCURSOR) {     /* ShowCursor(show): the thread's display count, new
+                                                               (the host's pointer stays: hiding it, later) */
+        static struct { int pid, tid, n; } sc[64];
+        int i, free_i = -1;
+        for (i = 0; i < 64; i++) {
+            if (sc[i].pid == c->q.pid && sc[i].tid == c->q.tid)
+                break;
+            if (free_i < 0 && !sc[i].pid)
+                free_i = i;
+        }
+        if (i == 64)
+            i = free_i >= 0 ? free_i : (int)(c->q.tid % 64);
+        if (sc[i].pid != c->q.pid || sc[i].tid != c->q.tid)
+            sc[i].pid = c->q.pid, sc[i].tid = c->q.tid, sc[i].n = 0;
+        sc[i].n += param ? 1 : -1;
+        done_value(c, (uint64_t)(int64_t)sc[i].n);
         return 1;
     }
     if (routine == W32K_ONEPARAM_ROUTINE_MESSAGEBEEP) {    /* (no sound yet: done) */

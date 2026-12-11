@@ -32,7 +32,8 @@ for name in "${names[@]}"; do
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='hello.txt - Notepad++' ;;
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
-    jpegview)   app='JPEGView.exe C:/apps/redblue.jxl' title='redblue.jxl*' colours='red blue' ;;
+    jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
+                title='redblue.jxl*' colours='red blue' ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
