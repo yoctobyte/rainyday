@@ -137,6 +137,8 @@ static int machine_frame(struct call *c, uint64_t at, uint64_t rip, uint64_t rsp
 
 /* ---- exceptions ---- */
 
+static void where(struct call *c, uint64_t a, char *out, size_t n);
+
 /* the frame at f (CONTEXT there, the record after it) is written: on to the dispatcher */
 static void to_dispatcher(struct call *c, uint64_t f)
 {
@@ -145,8 +147,16 @@ static void to_dispatcher(struct call *c, uint64_t f)
     peek(c->q.pid, f + CTX_RSP, &rsp, 8);
     uint64_t j = (f - CTX_SIZE) & ~15ull;
     if (!disp || machine_frame(c, f + CTX_SIZE + REC_SIZE + 8, rip, rsp) || jump_ctx(c, j, disp, f)) {
-        fprintf(stderr, "not: %d/%d: no exception dispatch (dispatcher %#llx)\n", c->q.pid, c->q.tid,
-                (unsigned long long)disp);
+        char m[160];
+        uint64_t tib[3] = { 0, 0, 0 }, bottom = 0;  /* (NT_TIB: its stack's base and limit; its reserve's bottom) */
+        peek(c->q.pid, c->q.teb, tib, sizeof tib);
+        peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
+        where(c, rip, m, sizeof m);
+        fprintf(stderr, "not: %d/%d: no exception dispatch (dispatcher %#llx): at %#llx %s, rsp %#llx, the stack "
+                "%#llx..%#llx (reserved from %#llx); vector %llu, address %#llx\n", c->q.pid, c->q.tid,
+                (unsigned long long)disp, (unsigned long long)rip, m, (unsigned long long)rsp,
+                (unsigned long long)tib[2], (unsigned long long)tib[1], (unsigned long long)bottom,
+                (unsigned long long)c->v[0], (unsigned long long)c->v[2]);
         done(c, STATUS_UNSUCCESSFUL);   /* (a fault: the signal; a raise: the call fails) */
         return;
     }
@@ -181,12 +191,22 @@ static void where(struct call *c, uint64_t a, char *out, size_t n)
     }
 }
 
-static void unhandled(struct call *c, uint32_t code, uint64_t addr, uint64_t rsp)
+static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
 {
     char m[160];
+    uint32_t code = *(const uint32_t *)rec, np = *(const uint32_t *)(rec + 0x18);
+    uint64_t addr = *(const uint64_t *)(rec + 0x10), rsp = *(const uint64_t *)(ctx + CTX_RSP);
     where(c, addr, m, sizeof m);
     fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid, code,
             (unsigned long long)addr, m);
+    /* (the registers a crash is read by: the first four arguments, the stack; an access violation's address) */
+    fprintf(stderr, "not:   rcx %#llx rdx %#llx r8 %#llx r9 %#llx rsp %#llx", *(const unsigned long long *)(ctx + 0x80),
+            *(const unsigned long long *)(ctx + 0x88), *(const unsigned long long *)(ctx + 0xB8),
+            *(const unsigned long long *)(ctx + 0xC0), (unsigned long long)rsp);
+    if (code == 0xC0000005u && np >= 2)
+        fprintf(stderr, "; %s %#llx", *(const uint64_t *)(rec + 0x20) ? "writing" : "reading",
+                *(const unsigned long long *)(rec + 0x28));
+    fprintf(stderr, "\n");
     for (int i = 0, k = 0; rsp && i < 1024 && k < 16; i++) {    /* (what looks like return addresses on its stack) */
         uint64_t v;
         if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
@@ -298,6 +318,9 @@ void exception(struct call *c)
             delegate(c, grown_then_retry, L_mprotect, lo, limit - lo, PROT_READ | PROT_WRITE, 0, 0, 0);
             return;
         }
+        if (a < limit && limit - a <= (64u << 20) && (!bottom || a < bottom))   /* (a stack overflow: said) */
+            fprintf(stderr, "not: %d/%d: stack overflow: a fault at %#llx, below its reserve (%#llx..%#llx)\n",
+                    c->q.pid, c->q.tid, (unsigned long long)a, (unsigned long long)bottom, (unsigned long long)limit);
     }
     get_context(c, c->v[3], fault_saved);
 }
@@ -312,7 +335,7 @@ void nt_raise_exception(struct call *c)
     }
     uint32_t code = *(uint32_t *)rec;
     if (!(uint8_t)arg(c, 2)) {          /* the second chance: none handled it */
-        unhandled(c, code, *(uint64_t *)(rec + 0x10), *(uint64_t *)(ctx + CTX_RSP));
+        unhandled(c, rec, ctx);
         return;
     }
     if (verbose)
@@ -563,6 +586,10 @@ static void teb_mapped(struct call *c, int64_t r)
     free(t);
     /* NT's thread start: an APC to LdrInitializeThunk(0, ntdll's base, 0), the CONTEXT the caller gave
        to go on with afterwards (KiUserApcDispatcher's NtContinue) */
+    /* (the kernel's home space below the start, as Windows' and ReactOS's KiInitializeContextThread take: the
+       first frame's caller then reads a zero return address in the fresh stack, where an unwind stops, not the
+       byte past the stack's top) */
+    *(uint64_t *)(ctx + CTX_RSP) -= 5 * 8;
     uint64_t rsp = *(uint64_t *)(ctx + CTX_RSP), rip = *(uint64_t *)(ctx + CTX_RIP);
     uint64_t f = (rsp - APC_FRAME) & ~15ull;
     *(uint64_t *)(ctx + CTX_P1) = 0;

@@ -800,6 +800,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiGetFontResourceInfoInternalW", nt_gdi_get_font_resource_info_internal_w },
     { "NtGdiGetDCDword", nt_gdi_get_dc_dword },
     { "NtGdiExtEscape", nt_gdi_ext_escape },
+    { "NtGdiGetDeviceGammaRamp", nt_gdi_get_device_gamma_ramp },
+    { "NtGdiSetDeviceGammaRamp", nt_gdi_set_device_gamma_ramp },
     { "NtUserDestroyCursor", nt_user_destroy_cursor },
     { "NtUserGetIconSize", nt_user_get_icon_size },
     { "NtUserGetIconInfo", nt_user_get_icon_info },

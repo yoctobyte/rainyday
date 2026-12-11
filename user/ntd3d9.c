@@ -22,6 +22,8 @@ static HRESULT frame(IDirect3DDevice9 *d)
     IDirect3DDevice9_Clear(d, 0, 0, D3DCLEAR_TARGET, 0xFF0000FF, 1, 0);
     IDirect3DDevice9_BeginScene(d);
     IDirect3DDevice9_SetFVF(d, D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+    IDirect3DDevice9_SetRenderState(d, D3DRS_CULLMODE, D3DCULL_NONE);   /* (its winding aside) */
+    IDirect3DDevice9_SetRenderState(d, D3DRS_LIGHTING, FALSE);
     HRESULT h = IDirect3DDevice9_DrawPrimitiveUP(d, D3DPT_TRIANGLELIST, 1, v, sizeof v[0]);
     IDirect3DDevice9_EndScene(d);
     return h;
@@ -29,13 +31,25 @@ static HRESULT frame(IDirect3DDevice9 *d)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, 0, _IONBF, 0);      /* (each line out at once: a crash keeps what came before) */
     WNDCLASSW wc = { 0, proc, 0, 0, GetModuleHandleW(0), 0, LoadCursor(0, IDC_ARROW), 0, 0, L"ntd3d9" };
     RegisterClassW(&wc);
     RECT r = { 0, 0, 200, 150 };
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     HWND w = CreateWindowW(L"ntd3d9", L"ntd3d9", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 20, r.right - r.left,
                            r.bottom - r.top, 0, 0, wc.hInstance, 0);
-    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    /* (loaded one by one, each said: a DLL that fails to start is named) */
+    static const char *dlls[] = { "opengl32.dll", "d3dwine.dll", "d3d9.dll" };
+    HMODULE m9 = 0;
+    for (int i = 0; i < 3; i++) {
+        HMODULE h = LoadLibraryA(dlls[i]);
+        printf("ntd3d9: %s %s\n", dlls[i], h ? "loaded" : "not loaded");
+        if (!h)
+            return 1;
+        m9 = h;
+    }
+    IDirect3D9 *(WINAPI *create)(UINT) = (IDirect3D9 *(WINAPI *)(UINT))(void *)GetProcAddress(m9, "Direct3DCreate9");
+    IDirect3D9 *d3d = create ? create(D3D_SDK_VERSION) : 0;
     printf("ntd3d9: Direct3DCreate9 %s\n", d3d ? "made" : "none");
     if (!d3d)
         return 1;
@@ -52,12 +66,17 @@ int main(int argc, char **argv)
         return 1;
     printf("ntd3d9: DrawPrimitiveUP %08lx\n", (unsigned long)frame(d));
     printf("ntd3d9: Present %08lx\n", (unsigned long)IDirect3DDevice9_Present(d, 0, 0, 0, 0));
+    MSG m;
+    for (DWORD t = GetTickCount(); GetTickCount() - t < 1000;) {  /* (wined3d presents on its own thread: a moment) */
+        while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&m);
+        Sleep(50);
+    }
     HDC dc = GetDC(w);
     COLORREF mid = GetPixel(dc, 100, 90), corner = GetPixel(dc, 3, 3);
     ReleaseDC(w, dc);
     printf("ntd3d9: window at the middle %06lx, at a corner %06lx\n", (unsigned long)mid, (unsigned long)corner);
     DWORD end = GetTickCount() + (argc > 1 ? atoi(argv[1]) : 0) * 1000u;
-    MSG m;
     while (GetTickCount() < end) {
         while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE))
             DispatchMessageW(&m);

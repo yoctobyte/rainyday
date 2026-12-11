@@ -301,7 +301,8 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible, nt_gdi_add_font_resource_w, nt_gdi_remove_font_resource_w,
         nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex, nt_gdi_get_font_resource_info_internal_w,
-        nt_gdi_get_dc_dword, nt_gdi_ext_escape;
+        nt_gdi_get_dc_dword, nt_gdi_ext_escape, nt_gdi_get_device_gamma_ramp,
+        nt_gdi_set_device_gamma_ramp;
 handler nt_gdi_create_dib_section, nt_user_get_control_brush, nt_user_get_control_color, nt_user_set_parent, nt_user_internal_get_window_text, nt_user_invalidate_rgn;
 handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
         nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_draw_caption, nt_user_call_hwnd_param, nt_user_build_hwnd_list, nt_user_scroll_window_ex,

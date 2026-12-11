@@ -31,6 +31,7 @@
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
+#   VMMEM=SIZE: the VM's memory (QEMU's -m; default 512M)
 #   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
@@ -481,7 +482,7 @@ fi
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
-timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900)) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
+timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900)) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"

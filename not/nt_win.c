@@ -1146,6 +1146,23 @@ static void create_cbt(struct call *c, void *state, const void *res, uint32_t le
     create_step(c, s);
 }
 
+/* WM_NCCALCSIZE's answer kept inside the window and never inverted, as win32k does (ReactOS's
+   co_WinPosGetNonClientSize): a window smaller than its frame (wined3d's 10x10 one) has an empty client area,
+   not a negative one */
+static void client_clamp(int32_t *c, const int32_t *win)
+{
+    for (int i = 0; i < 2; i++) {
+        if (c[i] < win[i])
+            c[i] = win[i];
+        else if (c[i] > win[i + 2])
+            c[i] = win[i + 2];
+        if (c[i + 2] < c[i])
+            c[i + 2] = c[i];
+        else if (c[i + 2] > win[i + 2])
+            c[i + 2] = win[i + 2];
+    }
+}
+
 static void create_step(struct call *c, struct create *s)
 {
     uint32_t w = s->w;
@@ -1226,8 +1243,11 @@ static void create_next(struct call *c, void *state, const void *res, uint32_t l
         }
         break;
     case 2:                             /* WM_NCCALCSIZE: the client rectangle */
-        if (len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 16)
-            memcpy(AREA(WND(s->w, rcClient)), (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, 16);
+        if (len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 16) {
+            int32_t *rcl = (int32_t *)AREA(WND(s->w, rcClient));
+            memcpy(rcl, (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, 16);
+            client_clamp(rcl, (const int32_t *)AREA(WND(s->w, rcWindow)));
+        }
         break;
     case 3:                             /* WM_CREATE: -1 ends it */
         if ((int64_t)r == -1) {
@@ -3275,6 +3295,8 @@ static void winpos_next(struct call *c, void *state, const void *res, uint32_t l
         p->flags = *(const uint32_t *)(buf + 32);
     } else if (p->step == 2 && buf && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 16) {
         memcpy(p->client, buf, 16);     /* WM_NCCALCSIZE: the client rectangle */
+        int32_t win[4] = { p->x, p->y, p->x + p->cx, p->y + p->cy };
+        client_clamp(p->client, win);
         p->calc = 1;
     }
     winpos_step(c, p);

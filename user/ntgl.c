@@ -29,6 +29,7 @@ static void frame(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, 0, _IONBF, 0);      /* (each line out at once: a crash keeps what came before) */
     WNDCLASSW wc = { CS_OWNDC, proc, 0, 0, GetModuleHandleW(0), 0, LoadCursor(0, IDC_ARROW), 0, 0, L"ntgl" };
     RegisterClassW(&wc);
     RECT r = { 0, 0, 200, 150 };

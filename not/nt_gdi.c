@@ -4757,3 +4757,31 @@ void nt_gdi_ext_escape(struct call *c)
 {
     done_value(c, 0);
 }
+
+/* NtGdiGetDeviceGammaRamp(hdc, WORD[3][256]): the display's gamma ramp. NOT's displays apply none: the
+   identity (wined3d keeps it to restore) */
+void nt_gdi_get_device_gamma_ramp(struct call *c)
+{
+    uint16_t ramp[3][256];
+    for (int i = 0; i < 256; i++)
+        ramp[0][i] = ramp[1][i] = ramp[2][i] = (uint16_t)(i * 257);
+    done_value(c, arg(c, 1) && !poke(c->q.pid, arg(c, 1), ramp, sizeof ramp));
+}
+
+/* NtGdiSetDeviceGammaRamp(hdc, WORD[3][256]): NOT's displays apply no gamma: the identity is what they have
+   (TRUE: wined3d restores it so), another ramp they cannot apply (FALSE, as a device without gamma says) */
+void nt_gdi_set_device_gamma_ramp(struct call *c)
+{
+    uint16_t ramp[3][256];
+    if (!arg(c, 1) || peek(c->q.pid, arg(c, 1), ramp, sizeof ramp)) {
+        done_value(c, 0);
+        return;
+    }
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < 256; i++)
+            if (ramp[k][i] >> 8 != i) {
+                done_value(c, 0);
+                return;
+            }
+    done_value(c, 1);
+}
