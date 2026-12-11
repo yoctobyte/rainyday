@@ -96,6 +96,9 @@ struct cam {
     uint64_t owner;                     /* the client streaming (REQBUFS's) */
     int streaming, fid, active;         /* active: the buffer being filled, or -1 */
     uint32_t seq, payload;
+    int cur_alt;                        /* the streaming setting chosen (0: bulk) */
+    long iso_err0;                      /* usbdev_iso_errors at STREAMON */
+    uint32_t bad;                       /* frames in error this stream */
     int dropping;                       /* a frame lost its start: skip to the next */
     struct waiter wait[MAX_WAIT];
     int nwait;
@@ -369,6 +372,8 @@ static void stream_off(struct cam *c)
     usbdev_stream_stop(c->u, c->ep);
     if (!c->bulk)
         usbdev_set_interface(c->u, c->vs_if, 0);
+    printf("usbhid: video%d: stream off: %u frames, %u in error, %ld iso packets in error\n", c->num, c->seq, c->bad,
+           usbdev_iso_errors(c->u) - c->iso_err0);
     c->streaming = 0;
     c->active = -1;
     for (int i = 0; i < c->nbuf; i++)
@@ -386,6 +391,9 @@ static int stream_on(struct cam *c)
     c->fid = -1;
     c->active = -1;
     c->dropping = 0;
+    c->seq = 0;                         /* (as Linux: each stream counts from 0) */
+    c->bad = 0;
+    c->iso_err0 = usbdev_iso_errors(c->u);
     if (c->bulk) {
         if (!payload || payload > 65536)
             payload = 65536;
@@ -403,6 +411,10 @@ static int stream_on(struct cam *c)
         if (!a || usbdev_set_interface(c->u, c->vs_if, a->alt) < 0)
             return -EIO;
         c->ep = a->ep;
+        c->cur_alt = a->alt;
+        printf("usbhid: video%d: %.4s %dx%d: payload %u, frame %u; setting %d (%d bytes a microframe)\n", c->num,
+               (const char *)&c->fmt[c->cf].fourcc, c->fmt[c->cf].f[c->cfr].w, c->fmt[c->cf].f[c->cfr].h, payload,
+               framesz, a->alt, a->size);
         if (usbdev_iso_in_stream(c->u, a->desc, ISO_PK, ISO_URBS) < 0) {
             usbdev_set_interface(c->u, c->vs_if, 0);
             return errno == ENOSYS ? -ENOSYS : -EIO;
@@ -737,6 +749,8 @@ static void frame_done(struct cam *c)
     uint32_t want = sizeimage(c, c->cf, c->cfr);
     if (c->fmt[c->cf].bpp && b->used != want)
         b->flags |= V4L2_BUF_FLAG_ERROR;        /* (an uncompressed frame short or long) */
+    if (b->flags & V4L2_BUF_FLAG_ERROR)
+        c->bad++;
     clock_gettime(CLOCK_MONOTONIC, &b->ts);
     b->seq = c->seq++;
     b->state = B_DONE;
