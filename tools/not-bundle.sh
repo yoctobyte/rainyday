@@ -45,6 +45,9 @@ else
 fi
 todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs and DLLs, not-start starts them: 0099)
 install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
+NOTCC="$CC" "$here/not-audio-build.sh" "$b"     # (sound: winmm's driver and its helper, 0101)
+install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
+todo+=(winmm.dll msacm32.dll msacm32.drv)
 winepe=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
 [[ -f $winepe/vcruntime140.dll ]] && todo+=(ucrtbase.dll)   # (the runtime's base: not-winrt below)
 for f in "$s32"/../winsxs/*_*/*.dll; do
@@ -79,6 +82,7 @@ if [[ -f $winepe/vcruntime140.dll ]]; then
 else
   echo "not-bundle: no Wine PE DLLs in $winepe (WINE_PE=): no VS 2015+ runtime" >&2
 fi
+install -m 644 "$b/notaud.drv" "$d/system32/notaud.drv"
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
 for f in "$patched"/*.dll "$patched"/*.exe; do        # (only those the closure took; patched programs too: taskmgr's, msconfig's pages)

@@ -1,0 +1,44 @@
+winmm: timeSetEvent keeps its user data whole on 64-bit
+
+ReactOS keeps timeSetEvent's dwUser (a DWORD_PTR) in a DWORD: on x64 its high half
+is lost, and a callback given a pointer (DirectSound's mixer timer: its device) faults.
+Wine has it DWORD_PTR. Rainyday ticket 0101.
+
+diff --git a/dll/win32/winmm/time.c b/dll/win32/winmm/time.c
+index 832a45ba4f..4f9c75d01c 100644
+--- a/dll/win32/winmm/time.c
++++ b/dll/win32/winmm/time.c
+@@ -35,7 +35,7 @@ typedef struct tagWINE_TIMERENTRY {
+     UINT			wDelay;
+     UINT			wResol;
+     LPTIMECALLBACK              lpFunc; /* can be lots of things */
+-    DWORD			dwUser;
++    DWORD_PTR			dwUser;     /* (a pointer, on 64-bit as well: Rainyday) */
+     UINT16			wFlags;
+     UINT16			wTimerID;
+     DWORD			dwTriggerTime;
+@@ -81,7 +81,7 @@ static    LARGE_INTEGER         TIME_qpcFreq;
+ 
+ static	void	TIME_TriggerCallBack(LPWINE_TIMERENTRY lpTimer)
+ {
+-    TRACE("%04lx:CallBack => lpFunc=%p wTimerID=%04X dwUser=%08lX dwTriggerTime %ld(delta %ld)\n",
++    TRACE("%04lx:CallBack => lpFunc=%p wTimerID=%04X dwUser=%08Ix dwTriggerTime %ld(delta %ld)\n",
+ 	  GetCurrentThreadId(), lpTimer->lpFunc, lpTimer->wTimerID, lpTimer->dwUser,
+           lpTimer->dwTriggerTime, GetTickCount() - lpTimer->dwTriggerTime);
+ 
+@@ -304,13 +304,13 @@ MMRESULT WINAPI timeGetSystemTime(LPMMTIME lpTime, UINT wSize)
+  * 				TIME_SetEventInternal	[internal]
+  */
+ WORD	TIME_SetEventInternal(UINT wDelay, UINT wResol,
+-                              LPTIMECALLBACK lpFunc, DWORD dwUser, UINT wFlags)
++                              LPTIMECALLBACK lpFunc, DWORD_PTR dwUser, UINT wFlags)
+ {
+     WORD 		wNewID = 0;
+     LPWINE_TIMERENTRY	lpNewTimer;
+     LPWINE_TIMERENTRY	lpTimer;
+ 
+-    TRACE("(%u, %u, %p, %08lX, %04X);\n", wDelay, wResol, lpFunc, dwUser, wFlags);
++    TRACE("(%u, %u, %p, %08Ix, %04X);\n", wDelay, wResol, lpFunc, dwUser, wFlags);
+ 
+     if (wDelay < MMSYSTIME_MININTERVAL || wDelay > MMSYSTIME_MAXINTERVAL)
+ 	return 0;

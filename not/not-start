@@ -4,6 +4,8 @@
 # lsass, then not-register (ReactOS's COM DLLs registered, at the first start only). NOT_SERVICES=0: no services.
 root=${NOT_ROOT:-/usr/lib/not}
 s32=$root/c/ReactOS/system32
+# NOT's sound helper (0101: not-audio; NOT_AUDIO: its backend, none: no sound), the FIFO the winmm driver plays to
+[ "${NOT_AUDIO:-}" != none ] && [ -x "$root/not-audio" ] && "$root/not-audio" > /dev/null 2>&1 &
 if [ "${NOT_SERVICES:-1}" != 0 ] && [ -x "$s32/services.exe" ]; then
     cd "$s32" || exit 1
     ./services.exe > /dev/null 2>&1 &

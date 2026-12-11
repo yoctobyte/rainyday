@@ -3478,6 +3478,7 @@ WINE REGISTRY Version 2
 "midimapper"="midimap.dll"
 "wavemapper"="msacm32.drv"
 "midi"="beepmidi.dll"
+"wave"="notaud.drv"
 "msacm.msadpcm"="msadp32.acm"
 "msacm.msg711"="msg711.acm"
 "msacm.msgsm610"="msgsm32.acm"

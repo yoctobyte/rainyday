@@ -2104,3 +2104,7 @@ WINE REGISTRY Version 2
 [.DEFAULT\\SOFTWARE\\Wine\\MSHTML] 0
 "GeckoUrl"="http://source.winehq.org/winegecko.php"
 "GeckoCabDir"=str(2):"%SystemRoot%\\"
+
+;; NOT's mixer (0101: not/drv/notaud.c) shown by the volume control: its master line
+[.DEFAULT\\Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Volume Control\\NOT: the host's sound\\Master Volume] 0
+"LineStates"=hex:00,00,00,00,4d,00,61,00,73,00,74,00,65,00,72,00,20,00,56,00,6f,00,6c,00,75,00,6d,00,65,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00

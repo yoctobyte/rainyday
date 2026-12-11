@@ -30,6 +30,7 @@
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
+#   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
 #   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
@@ -77,6 +78,8 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntaudio.exe" "$here/../user/ntaudio.c" -lwinmm -ldsound -ldxguid || exit 1   # (0101: sound)
+"$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../user/ntwaitbench.c" -lkernel32 || exit 1   # (0085: waits timed)
 $CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
@@ -86,7 +89,8 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll                     # (Winsock's provider, ws2_32 loads it by name)
-           ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe)                                      # (and programs over it)
+           ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe
+           winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll)                    # (sound: winmm, its wave mapper; NOT's driver beside)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -101,6 +105,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
     APPDLLS="${APPDLLS:-} regsvr32.exe atl100.dll stdole2.tlb stdole32.tlb mshtml.tlb $(tr -d '\r' < "$appinf" | sed -n '/^\[OleControlDlls\]/,/^\[/s/^11,,\([^,]*\),.*/\1/p')"
   fi
   [[ ${APPWINRT:-0} == 1 ]] && APPDLLS="${APPDLLS:-} ucrtbase.dll"
+  APPDLLS="${APPDLLS:-} winmm.dll msacm32.dll msacm32.drv"      # (sound: winmm, its wave mapper; NOT's driver: 0101)
   [[ " ${APPBG:-} " == *" services.exe "* || ${APPSTART:-0} == 1 ]] && APPDLLS="${APPDLLS:-} $("$here/not-service-files.sh")"   # (its services' files: 0099)
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
@@ -155,7 +160,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ -n ${BBTELNETD:-} ]] && m2+=("usr/lib/bbtel/busybox=$BBTELNETD")    # (BBTELNETD=a busybox with devpts' telnetd: ReactOS's telnet to it)
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
@@ -263,6 +268,8 @@ if [ -e /bin/nthello.exe ]; then
   sed "s/^/rulsw: /" /tmp/xps.out /tmp/xpc.out
   timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
+  NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
+  timeout 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -411,11 +418,13 @@ sed 's/^/rulsw: log: /' /tmp/not.log
 echo RULSW-DONE
 poweroff -f
 EOS
-[[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"     # (SHOT=FILE.ppm: nttext's window kept there)
+[[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"
+[[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && sed -i '2i ds=ds' "$work/run.sh"   # (ntaudio's DirectSound: 0009's winmm)     # (SHOT=FILE.ppm: nttext's window kept there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NOT's log)
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
   [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-start=$here/../not/not-start")
+  m2+=("usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")   # (sound: 0101)
   if [[ ${APPWINRT:-0} == 1 ]]; then
     ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
     for f in "$work"/winrt/*.dll; do m2+=("usr/lib/not/c/ReactOS/system32/${f##*/}=$f"); done
@@ -426,6 +435,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
+NOT_AUDIO=${APPAUDIO:-file:/tmp/audio} /usr/lib/not/not-audio > /tmp/na.out 2>&1 &   # (the program's sound kept: APPAUDIO= another backend)
 if [ -x /usr/lib/not/not-register ]; then /usr/lib/not/not-register | sed 's/^/rulsw: app> registered: /'; fi
 ${APPPRE:-}
 for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-\$b.out 2>&1 & sleep 2; done
@@ -439,6 +449,7 @@ if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) ec
 wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 for f in /tmp/bg-*.out; do [ -f "\$f" ] && sed "s|^|rulsw: \${f#/tmp/}> |" "\$f"; done
+[ -f /tmp/audio/audio.log ] && sed 's/^/rulsw: app audio: /' /tmp/audio/audio.log
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
 sed 's/^/rulsw: log: /' /tmp/not.log
 for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; gzip -c "\$f" | base64; echo "rulsw-app-shot-end"; done
@@ -567,6 +578,14 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: keymap: z 5a, @ 132, u-umlaut ffff, scan 15 vk 59, vk Z scan 2c, vk Z char 5a, oem1 1 3b, shifted 1 3a, AltGr+Q 0 0$'   # (US English's again)
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
+  need '^rulsw: ntaudio status 0$'; need '^rulsw: ntaudio: 1 wave out, 1 mixer$'; need '^rulsw: ntaudio: mixer "Master Volume", 2 controls, volume set 0x8000 read 0x8000$'
+  need '^rulsw: ntaudio: 3 buffers done, position 13230 samples$'; need '^rulsw: ntaudio: waveOutClose 0$'; need '^rulsw: audio: volume 32768 32768 mute 0$'
+  for k in tone PlaySound; do    # (0101: the samples the helper took, as the program gave them)
+    l=$(grep -a "^rulsw: ntaudio: $k" "$c" | head -1); n=$(echo "$l" | sed -n 's/.* \([0-9]*\) bytes, hash \([0-9a-f]*\)$/\1 bytes, hash \2/p')
+    [[ -n $n ]] && grep -aq "^rulsw: audio: close .*, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntaudio's $k ($n)"; ok=0; }
+  done
+  need '^rulsw: ntaudio: PlaySound 1,'
+  [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound played 0, cursor moved 1, stopped 1$'   # (0009's winmm)
   need '^rulsw: ntwaitbench: round trip [0-9.]* us, wait [0-9.]* us$'; need '^rulsw: ntwaitbench: call [0-9.]* us$'     # (0085: the waits work; their times said)
   need '^rulsw: ntpipe: anonymous pipe right'
   need '^rulsw: ntpipe: message pipe right'
