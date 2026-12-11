@@ -9,6 +9,7 @@
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,4 +153,76 @@ int confine_become(const char *who, const char *user, const int *allowed, int n)
         return -1;
     }
     return 0;
+}
+
+/* mkdir -p, inside base */
+static int make_dirs(const char *base, const char *path)
+{
+    char p[512];
+    snprintf(p, sizeof p, "%s%s", base, path);
+    for (char *s = p + strlen(base) + 1; ; s++) {
+        if (*s == '/' || !*s) {
+            char c = *s;
+            *s = 0;
+            if (mkdir(p, 0755) < 0 && errno != EEXIST)
+                return -1;
+            *s = c;
+            if (!c)
+                return 0;
+        }
+    }
+}
+
+static int bind_in(const char *base, const char *path, int ro)
+{
+    char to[512];
+    snprintf(to, sizeof to, "%s%s", base, path);
+    if (make_dirs(base, path) < 0 || mount(path, to, 0, MS_BIND | MS_REC, 0) < 0)
+        return -1;
+    if (ro && mount(0, to, 0, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NOEXEC, 0) < 0)
+        return -1;
+    return 0;
+}
+
+int confine_root_with(const char *const *rw, const char *const *ro)
+{
+    /* (not / nor /dev: the paths bound in must still be there to bind) */
+    static const char *const at[] = { "/var/empty", "/tmp", "/mnt" };
+    if (unshare(CLONE_NEWNS) < 0)
+        return -1;
+    if (mount("none", "/", 0, MS_REC | MS_PRIVATE, 0) < 0 && errno != EINVAL)
+        return -1;
+    for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++) {
+        struct stat st;
+        if (stat(at[i], &st) < 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (mount("confine", at[i], "tmpfs", MS_NOSUID | MS_NOEXEC, "size=64k") < 0)
+            continue;
+        for (int k = 0; rw && rw[k]; k++)
+            if (bind_in(at[i], rw[k], 0) < 0)
+                return -1;
+        for (int k = 0; ro && ro[k]; k++)
+            if (bind_in(at[i], ro[k], 1) < 0)
+                return -1;
+        if (mount(0, at[i], 0, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NOEXEC, 0) < 0)
+            return -1;
+        if (chroot(at[i]) < 0 || chdir("/") < 0)
+            return -1;
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+int confine_drop_caps(void)
+{
+    for (int c = 0; c < 64; c++)
+        if (prctl(PR_CAPBSET_DROP, c, 0, 0, 0) < 0 && errno != EINVAL)
+            return -1;
+    struct { uint32_t version; int pid; } h = { 0x20080522, 0 };     /* _LINUX_CAPABILITY_VERSION_3 */
+    struct { uint32_t effective, permitted, inheritable; } d[2];
+    memset(d, 0, sizeof d);
+    if (syscall(SYS_capset, &h, d) < 0)
+        return -1;
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 }

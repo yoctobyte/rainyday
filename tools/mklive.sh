@@ -186,7 +186,7 @@ ln -sf /sbin/init "$t/init"
       ln -sf rumpusb "$t/usr/sbin/rumpusb.$i"
       echo "::respawn:/bin/sh -c '/usr/sbin/rumpusb.$i -S - >> /var/log/rumpusb.$i.log 2>&1; sleep 30'"   # (what took what: its log)
     done
-    # (root and not confined yet: it opens device nodes as they come)
+    # (root's ids but no capabilities, in a root of its own with only /dev/bus/usb and /sys, under seccomp)
     [[ -x $t/usr/sbin/usbhid-bus ]] && echo "::respawn:/bin/sh -c '/usr/sbin/usbhid-bus -b -w >> /var/log/usbhid-bus.log 2>&1'"
   fi
   if [[ -x $rumpnic ]]; then

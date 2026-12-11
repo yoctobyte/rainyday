@@ -26,4 +26,15 @@ int confine_empty_root(void);
    filesystem is opened before. */
 int confine_become(const char *who, const char *user, const int *allowed, int n);
 
+/* a root of its own like confine_empty_root's, but with these paths in it
+   (bind mounts, each where it was): rw writable, ro read-only, each list
+   ending with 0; the rest read-only and empty. For a driver that opens
+   what it drives as it comes (usbhid -b: /dev/bus/usb). -1, errno set */
+int confine_root_with(const char *const *rw, const char *const *ro);
+
+/* every capability gone (the bounding set too), the ids kept: root that
+   may open only what root owns, and change nothing else; with no new
+   privileges, so that nothing gets them back */
+int confine_drop_caps(void);
+
 #endif

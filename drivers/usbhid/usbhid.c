@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <stddef.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <linux/input-event-codes.h>
 #include <signal.h>
@@ -248,11 +249,44 @@ static int fail(void);
 static int serve(struct usbhc *x, int polled);
 
 /* -b: the devices through the kernel's usbfs (/dev/bus/usb, or ROOT),
-   another process driving the controller (rumpusb: ticket 0089). Not
-   confined yet: it opens device nodes as they come. */
+   another process driving the controller (rumpusb: ticket 0089). It opens
+   device nodes as they come, so it is confined around them: a root of its
+   own with only ROOT (writable) and /sys (read-only) in it, every
+   capability gone (root's ids kept: the nodes are root's, 0660), no new
+   privileges, and the list below the vfio one's plus what finding devices
+   takes (openat, getdents64). */
+static const int allowed_bus[] = {
+    SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
+    SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
+    SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall,
+    SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
+    SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+    SYS_socketpair, SYS_sendmsg, SYS_recvfrom, SYS_recvmsg,
+    SYS_openat, SYS_open, SYS_getdents64, SYS_getdents, SYS_fcntl,
+};
+
 static int run_usbfs(const struct usb_ops *ops, const char *root)
 {
     const char *why = "";
+    const char *dir = root ? root : "/dev/bus/usb";
+    struct stat st;
+    while (stat(dir, &st) < 0 && wait_mode && !stop)
+        sleep(1);                       /* (rumpusb not up yet) */
+    const char *rw[] = { dir, 0 }, *ro[] = { "/sys", 0 };
+    if (uinputdev_preopen(8) < 0) {
+        fprintf(stderr, "usbhid: /dev/uinput: %s\n", strerror(errno));
+        return fail();
+    }
+    if (!getenv("USBHID_UNCONFINED")) {     /* (for debugging by hand only) */
+        if (confine_root_with(rw, ro) < 0 || confine_drop_caps() < 0) {
+            fprintf(stderr, "usbhid: confining: %s\n", strerror(errno));
+            return fail();
+        }
+        if (confine_syscalls(allowed_bus, (int)(sizeof allowed_bus / sizeof allowed_bus[0])) < 0) {
+            fprintf(stderr, "usbhid: seccomp: %s\n", strerror(errno));
+            return fail();
+        }
+    }
     struct usbhc *x = usbfs_open(root, ops, &why);
     if (!x) {
         fprintf(stderr, "usbhid: usbfs: %s\n", why);

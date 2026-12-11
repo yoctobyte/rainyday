@@ -67,6 +67,8 @@ if [ -x /bin/usbhid ]; then             # the class drivers over usbfs (ticket 0
   /bin/usbhid -b -v > /tmp/uh.log 2>&1 &
   U=$!
   /bin/inputtest usb                    # (its own lines, unbuffered: QMP waits for its ready)
+  grep -E "^(Uid|Seccomp|CapEff|CapBnd):" /proc/$U/status | sed "s/^/hidb: driver /"
+  echo "hidb: driver root: $(ls /proc/$U/root/ 2>&1 | tr '\n' ' ')"
   i=0; while [ $i -lt 50 ] && ! [ -b /dev/nbd0 -a -s /sys/block/nbd0/size ] ; do usleep 100000; i=$((i+1)); done
   echo "hidb: disk: $(dd if=/dev/nbd0 bs=512 count=1 2>/dev/null | head -c 21)"
   kill $U; i=0; while [ $i -lt 50 ] && kill -0 $U 2>/dev/null; do usleep 100000; i=$((i+1)); done
@@ -169,6 +171,9 @@ if [[ -n ${USBHID:-} ]]; then
   need '^hidb: usbhid: port [0-9]*: .*(keyboard)'
   [[ $(grep -ac '^hidb: usbhid: port [0-9]*: .*gone' "$c") -ge 3 ]] || { echo "rumpusbtest: usbhid did not let go of all three"; ok=0; }
   need '^hidb: rumpusb still up: yes'
+  need '^hidb: driver Seccomp:[[:space:]]*2'
+  need '^hidb: driver CapEff:[[:space:]]*0000000000000000'
+  need '^hidb: driver CapBnd:[[:space:]]*0000000000000000'
 fi
 grep -aq '^RUSB-DONE' "$c" || { echo "rumpusbtest: did not finish"; ok=0; }
 if [[ $ok == 1 ]]; then echo "rumpusbtest: PASS"; else echo "rumpusbtest: FAIL"; exit 1; fi
