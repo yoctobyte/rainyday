@@ -415,3 +415,4 @@ extern int host_dpi;
 void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
 void nt_gdi_get_nearest_color(struct call *c);
+void nt_gdi_get_glyph_outline(struct call *c);

@@ -4832,6 +4832,70 @@ void nt_gdi_get_glyph_indices_w(struct call *c)
     done_value(c, bad ? 0xFFFFFFFFu : (uint64_t)n);
 }
 
+/* NtGdiGetGlyphOutline(hdc, wch, format, GLYPHMETRICS *, size, buffer, MAT2 *, ignore rotation): a glyph's box and
+   its coverage, as the DC's font draws it: GGO_METRICS, GGO_BITMAP (1 bit, rows to 4 bytes), GGO_GRAY2/4/8_BITMAP
+   (a byte a pixel, 0..4/16/64, rows to 4 bytes); GGO_GLYPH_INDEX: wch is one. No buffer: the size it takes. The
+   outlines (GGO_NATIVE, GGO_BEZIER): GDI_ERROR, not here yet; the matrix: not applied (gdiplus passes identity) */
+void nt_gdi_get_glyph_outline(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    uint32_t fmt = (uint32_t)arg(c, 2), ch = (uint16_t)arg(c, 1);
+    uint32_t kind = fmt & ~0x180u, size = (uint32_t)arg(c, 4);   /* (GGO_GLYPH_INDEX, GGO_UNHINTED off) */
+    uint64_t buf = arg(c, 5);
+    if (!f || (kind != 0 && kind != 1 && (kind < 4 || kind > 6))) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    if (fmt & 0x80)
+        ch = FONT_GLYPH_INDEX | ch;
+    int w = 0, h = 0, x = 0, y = 0;
+    const uint8_t *g = font_glyph(f, ch, &w, &h, &x, &y);
+    if (!g)
+        w = h = 0;
+    uint8_t gm[20];                     /* GLYPHMETRICS: black box, origin (x, up from the baseline), cell advance */
+    int32_t v[4] = { w ? w : 1, h ? h : 1, w ? x : 0, h ? -y : 0 };
+    int16_t inc[2] = { (int16_t)font_advance(f, ch), 0 };
+    memcpy(gm, v, 16);
+    memcpy(gm + 16, inc, 4);
+    if (arg(c, 3) && poke(c->q.pid, arg(c, 3), gm, 20)) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    if (kind == 0) {                    /* (GGO_METRICS: done) */
+        done_value(c, 1);
+        return;
+    }
+    uint32_t pitch = kind == 1 ? (((uint32_t)w + 31) / 32) * 4 : ((uint32_t)w + 3) & ~3u, need = pitch * (uint32_t)h;
+    if (!buf || !size) {
+        done_value(c, need);
+        return;
+    }
+    if (size < need) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    uint8_t *o = need ? calloc(need, 1) : 0;
+    if (need && !o) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    int top = kind == 4 ? 4 : kind == 5 ? 16 : 64;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            uint8_t p = g[j * w + i];
+            if (kind == 1) {
+                if (p >= 128)
+                    o[j * pitch + (uint32_t)i / 8] |= (uint8_t)(0x80 >> (i & 7));
+            } else
+                o[j * pitch + (uint32_t)i] = (uint8_t)((p * top + 127) / 255);
+        }
+    int bad = need && poke(c->q.pid, buf, o, need);
+    free(o);
+    done_value(c, bad ? 0xFFFFFFFFu : need);
+}
+
 /* NtGdiGetFontData(hdc, table, offset, buffer, size): the font file's bytes (no buffer: how many) */
 void nt_gdi_get_font_data(struct call *c)
 {

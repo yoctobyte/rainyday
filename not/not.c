@@ -910,6 +910,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiIntersectClipRect", nt_gdi_intersect_clip_rect },
     { "NtGdiGetRandomRgn", nt_gdi_get_random_rgn },
     { "NtGdiGetNearestColor", nt_gdi_get_nearest_color },
+    { "NtGdiGetGlyphOutline", nt_gdi_get_glyph_outline },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
     { "NtOpenThreadTokenEx", nt_open_thread_token },
