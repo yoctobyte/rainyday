@@ -1,0 +1,247 @@
+diff --git a/dll/win32/schannel/schannel_mbedtls.c b/dll/win32/schannel/schannel_mbedtls.c
+index b0a8b53bd29..c36546e90d9 100644
+--- a/dll/win32/schannel/schannel_mbedtls.c
++++ b/dll/win32/schannel/schannel_mbedtls.c
+@@ -580,6 +580,34 @@ SECURITY_STATUS schan_imp_get_connection_info(schan_imp_session session,
+     return SEC_E_OK;
+ }
+ 
++SECURITY_STATUS schan_imp_get_cipher_info(schan_imp_session session, SecPkgContext_CipherInfo *info)
++{
++    MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
++    const char *name = mbedtls_ssl_get_ciphersuite(&s->ssl);
++    SecPkgContext_ConnectionInfo conn;
++    DWORD p;
++    int i;
++
++    memset(info, 0, sizeof(*info));
++    info->dwVersion = SECPKGCONTEXT_CIPHERINFO_V1;
++    schan_imp_get_connection_info(session, &conn);
++    p = conn.dwProtocol;
++    info->dwProtocol = (p & (SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_2_SERVER)) ? 0x303 :
++                       (p & (SP_PROT_TLS1_1_CLIENT | SP_PROT_TLS1_1_SERVER)) ? 0x302 :
++                       (p & (SP_PROT_TLS1_0_CLIENT | SP_PROT_TLS1_0_SERVER)) ? 0x301 :
++                       (p & (SP_PROT_SSL3_CLIENT | SP_PROT_SSL3_SERVER)) ? 0x300 : 0;
++    if (name)
++    {
++        info->dwCipherSuite = info->dwBaseCipherSuite = mbedtls_ssl_get_ciphersuite_id(name);
++        for (i = 0; name[i] && i < SZ_ALG_MAX_SIZE - 1; i++)
++            info->szCipherSuite[i] = (unsigned char)name[i];
++    }
++    info->dwCipherLen = conn.dwCipherStrength;
++    info->dwHashLen = conn.dwHashStrength;
++    info->dwMinExchangeLen = info->dwMaxExchangeLen = conn.dwExchStrength;
++    return SEC_E_OK;
++}
++
+ SECURITY_STATUS schan_imp_get_session_peer_certificate(schan_imp_session session, HCERTSTORE store,
+                                                        PCCERT_CONTEXT *ret)
+ {
+diff --git a/dll/win32/schannel/schannel_priv.h b/dll/win32/schannel/schannel_priv.h
+index 63e82a3c8c4..a33352a214b 100644
+--- a/dll/win32/schannel/schannel_priv.h
++++ b/dll/win32/schannel/schannel_priv.h
+@@ -63,6 +63,7 @@ typedef struct schan_credentials
+     ULONG credential_use;
+     void *credentials;
+     DWORD enabled_protocols;
++    DWORD sch_flags;    /* (SCHANNEL_CRED's dwFlags: SCH_CRED_MANUAL_CRED_VALIDATION, _NO_SERVERNAME_CHECK; Rainyday) */
+ } schan_credentials;
+ 
+ struct schan_transport;
+@@ -99,6 +100,33 @@ extern void schan_imp_set_session_target(schan_imp_session session, const char *
+ extern SECURITY_STATUS schan_imp_handshake(schan_imp_session session) DECLSPEC_HIDDEN;
+ extern unsigned int schan_imp_get_session_cipher_block_size(schan_imp_session session) DECLSPEC_HIDDEN;
+ extern unsigned int schan_imp_get_max_message_size(schan_imp_session session) DECLSPEC_HIDDEN;
++/* SECPKG_ATTR_CIPHER_INFO (Vista on; not in ReactOS's sspi.h): the protocol as its wire version (0x303: TLS 1.2),
++   the suite's IANA id and name (Rainyday, 0133: aria2's WinTLS reads its protocol only from it) */
++#ifndef SECPKG_ATTR_CIPHER_INFO
++#define SECPKG_ATTR_CIPHER_INFO 0x64
++#define SECPKGCONTEXT_CIPHERINFO_V1 1
++#define SZ_ALG_MAX_SIZE 64
++typedef struct _SecPkgContext_CipherInfo
++{
++    DWORD dwVersion;
++    DWORD dwProtocol;
++    DWORD dwCipherSuite;
++    DWORD dwBaseCipherSuite;
++    WCHAR szCipherSuite[SZ_ALG_MAX_SIZE];
++    WCHAR szCipher[SZ_ALG_MAX_SIZE];
++    DWORD dwCipherLen;
++    DWORD dwCipherBlockLen;
++    WCHAR szHash[SZ_ALG_MAX_SIZE];
++    DWORD dwHashLen;
++    WCHAR szExchange[SZ_ALG_MAX_SIZE];
++    DWORD dwMinExchangeLen;
++    DWORD dwMaxExchangeLen;
++    WCHAR szCertificate[SZ_ALG_MAX_SIZE];
++    DWORD dwKeyType;
++} SecPkgContext_CipherInfo, *PSecPkgContext_CipherInfo;
++#endif
++extern SECURITY_STATUS schan_imp_get_cipher_info(schan_imp_session session,
++                                                 SecPkgContext_CipherInfo *info) DECLSPEC_HIDDEN;
+ extern SECURITY_STATUS schan_imp_get_connection_info(schan_imp_session session,
+                                                      SecPkgContext_ConnectionInfo *info) DECLSPEC_HIDDEN;
+ extern SECURITY_STATUS schan_imp_get_session_peer_certificate(schan_imp_session session, HCERTSTORE,
+diff --git a/dll/win32/schannel/schannel_wine.c b/dll/win32/schannel/schannel_wine.c
+index 540b0758074..97853853cb5 100644
+--- a/dll/win32/schannel/schannel_wine.c
++++ b/dll/win32/schannel/schannel_wine.c
+@@ -46,8 +46,75 @@ struct schan_context
+     schan_imp_session session;
+     ULONG req_ctx_attr;
+     const CERT_CONTEXT *cert;
++    DWORD sch_flags;    /* (its credential's: Rainyday) */
++    WCHAR *target;      /* (the server's name, for its certificate's check) */
+ };
+ 
++#ifndef SECURITY_FLAG_IGNORE_CERT_CN_INVALID
++#define SECURITY_FLAG_IGNORE_CERT_CN_INVALID 0x00001000
++#endif
++
++/* The server's certificate checked as Windows' Schannel does unless the caller checks it itself (the credential's
++   SCH_CRED_MANUAL_CRED_VALIDATION, or ISC_REQ_MANUAL_CRED_VALIDATION): its chain to a trusted root (crypt32's
++   stores) and, unless SCH_CRED_NO_SERVERNAME_CHECK, the target's name in it. ReactOS's mbedtls backend checks
++   nothing (MBEDTLS_SSL_VERIFY_NONE), so any certificate was taken. Revocation is not checked (no CRLs offline,
++   as SCH_CRED_IGNORE_NO_REVOCATION_CHECK). Rainyday, 0133 */
++static SECURITY_STATUS schan_verify_server_cert(struct schan_context *ctx)
++{
++    CERT_CHAIN_PARA chain_para = { sizeof(chain_para) };
++    SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl_para;
++    CERT_CHAIN_POLICY_PARA policy_para = { sizeof(policy_para) };
++    CERT_CHAIN_POLICY_STATUS policy_status = { sizeof(policy_status) };
++    PCCERT_CHAIN_CONTEXT chain = NULL;
++    PCCERT_CONTEXT cert = NULL;
++    HCERTSTORE store;
++    SECURITY_STATUS st;
++
++    store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
++    if (!store)
++        return SEC_E_INTERNAL_ERROR;
++    st = schan_imp_get_session_peer_certificate(ctx->session, store, &cert);
++    if (st != SEC_E_OK)
++    {
++        CertCloseStore(store, 0);
++        return SEC_E_CERT_UNKNOWN;
++    }
++    if (!CertGetCertificateChain(NULL, cert, NULL, store, &chain_para, 0, NULL, &chain))
++        st = SEC_E_CERT_UNKNOWN;
++    else
++    {
++        memset(&ssl_para, 0, sizeof(ssl_para));
++        ssl_para.cbSize = sizeof(ssl_para);
++        ssl_para.dwAuthType = AUTHTYPE_SERVER;
++        if (ctx->target && !(ctx->sch_flags & SCH_CRED_NO_SERVERNAME_CHECK))
++            ssl_para.pwszServerName = ctx->target;
++        else
++            ssl_para.fdwChecks = SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
++        policy_para.pvExtraPolicyPara = &ssl_para;
++        if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy_para, &policy_status))
++            st = SEC_E_CERT_UNKNOWN;
++        else
++            switch (policy_status.dwError)
++            {
++            case ERROR_SUCCESS: st = SEC_E_OK; break;
++            case CERT_E_UNTRUSTEDROOT: case CERT_E_CHAINING: st = SEC_E_UNTRUSTED_ROOT; break;
++            case CERT_E_CN_NO_MATCH: st = SEC_E_WRONG_PRINCIPAL; break;
++            case CERT_E_EXPIRED: st = SEC_E_CERT_EXPIRED; break;
++            default: st = SEC_E_CERT_UNKNOWN; break;
++            }
++        if (st != SEC_E_OK)
++            ERR("the server's certificate refused: %08x (%s)\n", policy_status.dwError, debugstr_w(ctx->target));
++        CertFreeCertificateChain(chain);
++    }
++    /* (kept for SECPKG_ATTR_REMOTE_CERT_CONTEXT) */
++    if (!ctx->cert)
++        ctx->cert = cert;
++    else
++        CertFreeCertificateContext(cert);
++    CertCloseStore(store, 0);
++    return st;
++}
++
+ static struct schan_handle *schan_handle_table;
+ static struct schan_handle *schan_free_handles;
+ static SIZE_T schan_handle_table_size;
+@@ -423,6 +490,7 @@ static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schan
+     }
+ 
+     creds->enabled_protocols = enabled_protocols;
++    creds->sch_flags = schanCred ? schanCred->dwFlags : 0;
+     phCredential->dwLower = handle;
+     phCredential->dwUpper = 0;
+ 
+@@ -806,6 +874,14 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
+         if (!ctx) return SEC_E_INSUFFICIENT_MEMORY;
+ 
+         ctx->cert = NULL;
++        ctx->sch_flags = cred->sch_flags;
++        ctx->target = NULL;
++        if (pszTargetName)
++        {
++            ctx->target = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(pszTargetName) + 1) * sizeof(WCHAR));
++            if (ctx->target)
++                lstrcpyW(ctx->target, pszTargetName);
++        }
+         handle = schan_alloc_handle(ctx, SCHAN_HANDLE_CTX);
+         if (handle == SCHAN_INVALID_HANDLE)
+         {
+@@ -886,6 +962,9 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
+ 
+     /* Perform the TLS handshake */
+     ret = schan_imp_handshake(ctx->session);
++    if (ret == SEC_E_OK && !(ctx->sch_flags & SCH_CRED_MANUAL_CRED_VALIDATION) &&
++        !(fContextReq & ISC_REQ_MANUAL_CRED_VALIDATION))
++        ret = schan_verify_server_cert(ctx);
+ 
+     if(transport.in.offset && transport.in.offset != pInput->pBuffers[0].cbBuffer) {
+         if(pInput->cBuffers<2 || pInput->pBuffers[1].BufferType!=SECBUFFER_EMPTY)
+@@ -902,9 +981,18 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
+         buffer->cbBuffer = out_buffers->offset;
+     }
+ 
+-    *pfContextAttr = 0;
++    /* What Schannel always gives (a stream, its records sequenced, replays detected, encrypted), and what was
++       asked of the rest, as newer Wine and Windows: a client that checks it got all it asked (aria2's WinTLS)
++       gave up on 0 (Rainyday, 0133) */
++    *pfContextAttr = ISC_RET_REPLAY_DETECT | ISC_RET_SEQUENCE_DETECT | ISC_RET_CONFIDENTIALITY | ISC_RET_STREAM;
++    if (ctx->req_ctx_attr & ISC_REQ_EXTENDED_ERROR)
++        *pfContextAttr |= ISC_RET_EXTENDED_ERROR;
+     if (ctx->req_ctx_attr & ISC_REQ_ALLOCATE_MEMORY)
+         *pfContextAttr |= ISC_RET_ALLOCATED_MEMORY;
++    if (ctx->req_ctx_attr & ISC_REQ_USE_SUPPLIED_CREDS)
++        *pfContextAttr |= ISC_RET_USED_SUPPLIED_CREDS;
++    if (ctx->req_ctx_attr & ISC_REQ_MANUAL_CRED_VALIDATION)
++        *pfContextAttr |= ISC_RET_MANUAL_CRED_VALIDATION;
+ 
+     return ret;
+ }
+@@ -1005,6 +1093,11 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesW(
+             SecPkgContext_ConnectionInfo *info = buffer;
+             return schan_imp_get_connection_info(ctx->session, info);
+         }
++        case SECPKG_ATTR_CIPHER_INFO:
++        {
++            SecPkgContext_CipherInfo *info = buffer;
++            return schan_imp_get_cipher_info(ctx->session, info);
++        }
+ 
+         default:
+             FIXME("Unhandled attribute %#x\n", attribute);
+@@ -1027,6 +1120,8 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesA(
+             return schan_QueryContextAttributesW(context_handle, attribute, buffer);
+         case SECPKG_ATTR_CONNECTION_INFO:
+             return schan_QueryContextAttributesW(context_handle, attribute, buffer);
++        case SECPKG_ATTR_CIPHER_INFO:   /* (its names WCHAR in both, as Windows') */
++            return schan_QueryContextAttributesW(context_handle, attribute, buffer);
+ 
+         default:
+             FIXME("Unhandled attribute %#x\n", attribute);
+@@ -1310,6 +1405,7 @@ SECURITY_STATUS SEC_ENTRY schan_DeleteSecurityContext(PCtxtHandle context_handle
+     if (ctx->cert)
+         CertFreeCertificateContext(ctx->cert);
+     schan_imp_dispose_session(ctx->session);
++    HeapFree(GetProcessHeap(), 0, ctx->target);
+     HeapFree(GetProcessHeap(), 0, ctx);
+ 
+     return SEC_E_OK;

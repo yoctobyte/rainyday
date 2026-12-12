@@ -4,7 +4,7 @@ type: bug
 area: proc
 prio: 45
 parent: 0083
-blocked-by:
+blocked-by: 0136
 owner:
 created: 2026-12-12
 summary: rulswtest's ntcon hangs in a console call after its tall-buffer step when the suite's timing shifts; NOT never answers it
@@ -50,3 +50,5 @@ SIGUSR2 dump in nt_con.c), or flip verbose by SIGUSR1 just before ntcon's tall-b
   removed one cause, not all. The dump now also shows the shown buffer (size, window, cursor, dirty count and its
   rows) to tell those apart next time. Note too: ptyrun's wait limit counts from the script's start, not the step's.
 - 2026-12-12: done -> open. reopened: a stall of the same signature once more in the suite
+- 2026-12-12: suite stall again (12-12, 0133's run): cause found, in the kernel: a pty slave's write drops what the master's 4 KB ring has no room for and returns n (kernel/tty.c pty_slave_out), so NOT never sees EAGAIN and its backlog never works. con.raw ends mid-row-20 of the tall-buffer redraw (~8 KB); NOT's dump: nothing unsent, "ready for keys" drawn. Kernel ticket 0136; 0127 blocked by it.
+- 2026-12-12: open -> blocked. on 0136 (the kernel's pty drops output)

@@ -1,0 +1,67 @@
+diff --git a/dll/win32/crypt32/chain.c b/dll/win32/crypt32/chain.c
+index 41c87b7ae7d..d11c50929ca 100644
+--- a/dll/win32/crypt32/chain.c
++++ b/dll/win32/crypt32/chain.c
+@@ -3145,6 +3145,25 @@ static BOOL WINAPI verify_basic_constraints_policy(LPCSTR szPolicyOID,
+     return TRUE;
+ }
+ 
++/* a dotted IPv4 address, four decimal parts of 0-255 and nothing else (Rainyday, 0133) */
++static BOOL parse_ipv4(LPCWSTR s, BYTE ip[4])
++{
++    int part, digits;
++    DWORD v;
++
++    for (part = 0; part < 4; part++)
++    {
++        for (v = 0, digits = 0; *s >= '0' && *s <= '9' && digits < 4; s++, digits++)
++            v = v * 10 + (*s - '0');
++        if (!digits || digits > 3 || v > 255)
++            return FALSE;
++        ip[part] = (BYTE)v;
++        if (part < 3 && *s++ != '.')
++            return FALSE;
++    }
++    return !*s;
++}
++
+ static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
+  LPCWSTR server_name)
+ {
+@@ -3207,6 +3226,18 @@ static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
+                  subjectName->rgAltEntry[i].u.pwszDNSName))
+                     matches = TRUE;
+             }
++            else if (subjectName->rgAltEntry[i].dwAltNameChoice ==
++             CERT_ALT_NAME_IP_ADDRESS)
++            {
++                /* (a server named by its IPv4 address: the iPAddress entry's 4 bytes, as Windows matches it.
++                   Rainyday, 0133) */
++                BYTE ip[4];
++
++                if (parse_ipv4(server_name, ip) &&
++                 subjectName->rgAltEntry[i].u.IPAddress.cbData == 4 &&
++                 !memcmp(subjectName->rgAltEntry[i].u.IPAddress.pbData, ip, 4))
++                    matches = TRUE;
++            }
+         }
+         LocalFree(subjectName);
+     }
+@@ -3486,6 +3517,17 @@ static BOOL WINAPI verify_ssl_policy(LPCSTR szPolicyOID,
+          CERT_TRUST_IS_UNTRUSTED_ROOT, &pPolicyStatus->lChainIndex,
+          &pPolicyStatus->lElementIndex);
+     }
++    else if (pChainContext->TrustStatus.dwErrorStatus &
++     CERT_TRUST_IS_PARTIAL_CHAIN &&
++     !(checks & SECURITY_FLAG_IGNORE_UNKNOWN_CA))
++    {
++        /* (a chain that ends short of any root, its issuer in no store: not trusted, as Windows has it; it was
++           taken, so a rogue CA's server was. Rainyday, 0133) */
++        pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;
++        find_element_with_error(pChainContext,
++         CERT_TRUST_IS_PARTIAL_CHAIN, &pPolicyStatus->lChainIndex,
++         &pPolicyStatus->lElementIndex);
++    }
+     else if (pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_CYCLIC)
+     {
+         pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;

@@ -1,0 +1,23 @@
+msvcrt: _difftime32 and _difftime64 exported
+
+Both are built (time.c; difftime on x64 is _difftime64 already) but
+marked -version=0x600+, which ReactOS's build (export version 0x502)
+leaves out. aria2 for Windows imports _difftime64 from msvcrt and does
+not load. Built without NOT, ReactOS keeps working: only exports are
+added. Rainyday ticket 0133.
+
+diff --git a/dll/win32/msvcrt/msvcrt.spec b/dll/win32/msvcrt/msvcrt.spec
+index fb113c74f32..cd3f59fbd29 100644
+--- a/dll/win32/msvcrt/msvcrt.spec
++++ b/dll/win32/msvcrt/msvcrt.spec
+@@ -406,8 +406,8 @@
+ @ varargs -version=0x600+ _cwscanf_s(wstr)
+ @ varargs -version=0x600+ _cwscanf_s_l(wstr ptr)
+ @ extern _daylight MSVCRT___daylight
+-@ cdecl -version=0x600+ _difftime32(long long)
+-@ cdecl -version=0x600+ _difftime64(int64 int64)
++@ cdecl _difftime32(long long)
++@ cdecl _difftime64(int64 int64)
+ @ extern _dstbias MSVCRT__dstbias
+ @ cdecl _dup (long) _dup
+ @ cdecl _dup2 (long long) _dup2

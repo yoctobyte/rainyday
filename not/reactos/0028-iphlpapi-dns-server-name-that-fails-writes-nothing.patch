@@ -1,0 +1,43 @@
+diff --git a/dll/win32/iphlpapi/address.c b/dll/win32/iphlpapi/address.c
+index c7092ed7edd..ccaac1251ee 100644
+--- a/dll/win32/iphlpapi/address.c
++++ b/dll/win32/iphlpapi/address.c
+@@ -240,18 +240,14 @@ EnumerateServerName(
+     PIP_ADAPTER_DNS_SERVER_ADDRESS ServerAddress = **Ptr;
+     PCWSTR Terminator;
+     NTSTATUS Status;
++    IN_ADDR Addr;
+ 
+     UNREFERENCED_PARAMETER(Interface);
+ 
+-    ServerAddress->Length = sizeof(IP_ADAPTER_DNS_SERVER_ADDRESS);
+-    ServerAddress->Address.lpSockaddr = (PVOID)(ServerAddress + 1);
+-    ServerAddress->Address.iSockaddrLength = sizeof(SOCKADDR);
+-
+-    ServerAddress->Address.lpSockaddr->sa_family = AF_INET;
+-    ((LPSOCKADDR_IN)ServerAddress->Address.lpSockaddr)->sin_port = 0;
+-
+-    Status = RtlIpv4StringToAddressW(NameServer, FALSE, &Terminator, 
+-                                     &((LPSOCKADDR_IN)ServerAddress->Address.lpSockaddr)->sin_addr);
++    /* Converted first: nothing written for a name that fails (an empty NameServer, say). The space is not
++       taken then, so what was written there would be left under the next adapter's structure (its
++       FirstUnicastAddress the stale iSockaddrLength, 0x10: Rainyday, 0133) */
++    Status = RtlIpv4StringToAddressW(NameServer, FALSE, &Terminator, &Addr);
+     if (!NT_SUCCESS(Status))
+     {
+         /* Pass along, name conversion failed */
+@@ -259,6 +255,14 @@ EnumerateServerName(
+         return;
+     }
+ 
++    ServerAddress->Length = sizeof(IP_ADAPTER_DNS_SERVER_ADDRESS);
++    ServerAddress->Address.lpSockaddr = (PVOID)(ServerAddress + 1);
++    ServerAddress->Address.iSockaddrLength = sizeof(SOCKADDR);
++
++    ServerAddress->Address.lpSockaddr->sa_family = AF_INET;
++    ((LPSOCKADDR_IN)ServerAddress->Address.lpSockaddr)->sin_port = 0;
++    ((LPSOCKADDR_IN)ServerAddress->Address.lpSockaddr)->sin_addr = Addr;
++
+     /* Go to next item */
+     ServerAddress->Next = (PVOID)(ServerAddress->Address.lpSockaddr + 1);
+     *Ptr = &ServerAddress->Next;

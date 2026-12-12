@@ -1,0 +1,304 @@
+iphlpapi: Vista's interface and address calls
+
+ReactOS has these as stubs marked -version=0x600+ (FreeMibTable,
+GetUnicastIpAddressTable, if_nametoindex, if_indextoname), or not at all
+(GetBestRoute2). curl for Windows imports if_nametoindex (for an IPv6
+address's zone). aria2 imports the rest through its c-ares (DNS servers
+sorted by their route's metric, localhost's addresses). Neither loads
+without them, and a stub's success, with nothing filled in, would crash
+the caller.
+
+rainyday_if.c: a name is an adapter's name (its GUID), its description,
+or the index in decimal, since ReactOS has no NDIS interface names.
+rainyday_vista.c: over GetIpAddrTable and GetBestRoute; IPv4's, as
+ReactOS's stack is (an empty table and ERROR_NOT_FOUND for IPv6).
+Built without NOT, ReactOS keeps working. Rainyday ticket 0133.
+
+diff --git a/dll/win32/iphlpapi/CMakeLists.txt b/dll/win32/iphlpapi/CMakeLists.txt
+index cb058313b69..e170ad31361 100644
+--- a/dll/win32/iphlpapi/CMakeLists.txt
++++ b/dll/win32/iphlpapi/CMakeLists.txt
+@@ -18,6 +18,8 @@ list(APPEND SOURCE
+     ipstats_reactos.c
+     iphlpapi_reactos.c
+     iphlpapi_main.c
++    rainyday_if.c
++    rainyday_vista.c
+     media.c
+     registry.c
+     resinfo_reactos.c
+diff --git a/dll/win32/iphlpapi/iphlpapi.spec b/dll/win32/iphlpapi/iphlpapi.spec
+index 4e91c10569c..71a12ca5ca0 100644
+--- a/dll/win32/iphlpapi/iphlpapi.spec
++++ b/dll/win32/iphlpapi/iphlpapi.spec
+@@ -37,7 +37,7 @@
+ @ stdcall EnableRouter(ptr ptr)
+ @ stdcall FlushIpNetTable(long)
+ @ stub FlushIpNetTableFromStack
+-@ stdcall -stub -version=0x600+ FreeMibTable(ptr)
++@ stdcall FreeMibTable(ptr)
+ @ stdcall GetAdapterIndex(wstr ptr)
+ @ stdcall GetAdapterOrderMap()
+ @ stdcall GetAdaptersAddresses(long long ptr ptr ptr)
+@@ -46,6 +46,7 @@
+ @ stdcall GetBestInterfaceEx(ptr ptr)
+ @ stub GetBestInterfaceFromStack
+ @ stdcall GetBestRoute(long long long)
++@ stdcall GetBestRoute2(ptr long ptr ptr long ptr ptr)
+ @ stub GetBestRouteFromStack
+ @ stdcall -stub -version=0x600+ GetCurrentThreadCompartmentId()
+ @ stdcall GetExtendedTcpTable(ptr ptr long long long long)
+@@ -101,7 +102,7 @@
+ @ stdcall GetUdpTable(ptr ptr long)
+ @ stub GetUdpTableFromStack
+ @ stdcall -stub -version=0x600+ GetUnicastIpAddressEntry(ptr)
+-@ stdcall -stub -version=0x600+ GetUnicastIpAddressTable(long ptr)
++@ stdcall GetUnicastIpAddressTable(long ptr)
+ @ stdcall GetUniDirectionalAdapterInfo(ptr ptr)
+ @ stdcall Icmp6CreateFile()
+ @ stdcall Icmp6ParseReplies(ptr long)
+@@ -111,8 +112,8 @@
+ @ stdcall IcmpParseReplies(ptr long)
+ @ stdcall IcmpSendEcho2(ptr ptr ptr ptr long ptr long ptr ptr long long)
+ @ stdcall IcmpSendEcho(ptr long ptr long ptr ptr long long)
+-@ stdcall -stub -version=0x600+ if_indextoname(long ptr)
+-@ stdcall -stub -version=0x600+ if_nametoindex(str)
++@ stdcall if_indextoname(long ptr)
++@ stdcall if_nametoindex(str)
+ @ stub InternalCreateIpForwardEntry
+ @ stub InternalCreateIpNetEntry
+ @ stub InternalDeleteIpForwardEntry
+diff --git a/dll/win32/iphlpapi/rainyday_if.c b/dll/win32/iphlpapi/rainyday_if.c
+new file mode 100644
+index 00000000000..31209005745
+--- /dev/null
++++ b/dll/win32/iphlpapi/rainyday_if.c
+@@ -0,0 +1,75 @@
++/*
++ * Rainyday: if_nametoindex and if_indextoname (Vista's), stubs in ReactOS. curl for Windows imports them (an
++ * IPv6 address's zone, fe80::1%NAME) and does not load without them. Windows' names are NDIS's
++ * (ethernet_32768...), which ReactOS has not; here a name is an adapter's name (its GUID, as GetAdaptersInfo
++ * gives it), its description, or the index itself in decimal. Rainyday ticket 0133.
++ */
++
++#include "iphlpapi_private.h"
++
++#ifndef IF_NAMESIZE
++#define IF_NAMESIZE 256
++#endif
++
++static PIP_ADAPTER_INFO RainydayAdapters(void)
++{
++    ULONG len = 0;
++    PIP_ADAPTER_INFO info = NULL;
++    int tries;
++
++    for (tries = 0; tries < 4; tries++)
++    {
++        DWORD ret = GetAdaptersInfo(info, &len);
++        if (ret == ERROR_SUCCESS)
++            return info;
++        HeapFree(GetProcessHeap(), 0, info);
++        info = NULL;
++        if (ret != ERROR_BUFFER_OVERFLOW || !len)
++            return NULL;
++        info = HeapAlloc(GetProcessHeap(), 0, len);
++        if (!info)
++            return NULL;
++    }
++    HeapFree(GetProcessHeap(), 0, info);
++    return NULL;
++}
++
++ULONG WINAPI if_nametoindex(PCSTR name)
++{
++    PIP_ADAPTER_INFO all, a;
++    ULONG index = 0;
++    const char *p;
++
++    if (!name || !*name)
++        return 0;
++    for (p = name; *p >= '0' && *p <= '9'; p++)
++        index = index * 10 + (ULONG)(*p - '0');
++    if (!*p && index)
++        return index;
++    index = 0;
++    all = RainydayAdapters();
++    for (a = all; a && !index; a = a->Next)
++        if (!_stricmp(a->AdapterName, name) || !_stricmp(a->Description, name))
++            index = a->Index;
++    HeapFree(GetProcessHeap(), 0, all);
++    return index;
++}
++
++PCHAR WINAPI if_indextoname(ULONG index, PCHAR name)
++{
++    PIP_ADAPTER_INFO all, a;
++    PCHAR ret = NULL;
++
++    if (!name)
++        return NULL;
++    all = RainydayAdapters();
++    for (a = all; a; a = a->Next)
++        if (a->Index == index)
++        {
++            lstrcpynA(name, a->AdapterName, IF_NAMESIZE);
++            ret = name;
++            break;
++        }
++    HeapFree(GetProcessHeap(), 0, all);
++    return ret;
++}
+diff --git a/dll/win32/iphlpapi/rainyday_vista.c b/dll/win32/iphlpapi/rainyday_vista.c
+new file mode 100644
+index 00000000000..8c63e4edf5b
+--- /dev/null
++++ b/dll/win32/iphlpapi/rainyday_vista.c
+@@ -0,0 +1,147 @@
++/*
++ * Rainyday: Vista's FreeMibTable, GetUnicastIpAddressTable and GetBestRoute2, stubs or missing in ReactOS. aria2
++ * for Windows (its c-ares: the DNS servers sorted by their route's metric, localhost's addresses) imports them
++ * and does not load without them; a stub's success, with nothing filled in, would crash it. ReactOS's IP stack is
++ * IPv4's: the addresses are GetIpAddrTable's, the routes GetBestRoute's; for IPv6 the table is empty and no route
++ * is found (ERROR_NOT_FOUND), which callers handle. Rainyday ticket 0133.
++ */
++
++#undef _WIN32_WINNT
++#define _WIN32_WINNT 0x600
++#include <stdarg.h>
++#include <windef.h>
++#include <winbase.h>
++#include <winsock2.h>
++#include <ws2ipdef.h>
++#include <iprtrmib.h>
++#include <wine/netioapi.h>
++
++DWORD WINAPI GetIpAddrTable(PMIB_IPADDRTABLE, PULONG, BOOL);
++DWORD WINAPI GetBestRoute(DWORD, DWORD, PMIB_IPFORWARDROW);
++
++static PMIB_IPADDRTABLE RainydayAddrs(void)
++{
++    ULONG len = 0;
++    PMIB_IPADDRTABLE t = NULL;
++    int tries;
++
++    for (tries = 0; tries < 4; tries++)
++    {
++        DWORD ret = GetIpAddrTable(t, &len, FALSE);
++        if (ret == NO_ERROR)
++            return t;
++        HeapFree(GetProcessHeap(), 0, t);
++        t = NULL;
++        if (ret != ERROR_INSUFFICIENT_BUFFER || !len)
++            return NULL;
++        t = HeapAlloc(GetProcessHeap(), 0, len);
++        if (!t)
++            return NULL;
++    }
++    HeapFree(GetProcessHeap(), 0, t);
++    return NULL;
++}
++
++static UINT8 RainydayPrefixLength(DWORD mask)
++{
++    UINT8 n = 0;
++    mask = ntohl(mask);
++    while (mask & 0x80000000u)
++    {
++        n++;
++        mask <<= 1;
++    }
++    return n;
++}
++
++VOID WINAPI FreeMibTable(PVOID Table)
++{
++    HeapFree(GetProcessHeap(), 0, Table);
++}
++
++DWORD WINAPI GetUnicastIpAddressTable(ADDRESS_FAMILY Family, PMIB_UNICASTIPADDRESS_TABLE *Table)
++{
++    PMIB_IPADDRTABLE a = NULL;
++    PMIB_UNICASTIPADDRESS_TABLE t;
++    ULONG i, n = 0;
++
++    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
++        return ERROR_INVALID_PARAMETER;
++    if (Family != AF_INET6)
++    {
++        a = RainydayAddrs();
++        if (!a)
++            return ERROR_NOT_ENOUGH_MEMORY;
++        n = a->dwNumEntries;
++    }
++    t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
++                  FIELD_OFFSET(MIB_UNICASTIPADDRESS_TABLE, Table[n ? n : 1]));
++    if (!t)
++    {
++        HeapFree(GetProcessHeap(), 0, a);
++        return ERROR_NOT_ENOUGH_MEMORY;
++    }
++    for (i = 0; i < n; i++)
++    {
++        MIB_UNICASTIPADDRESS_ROW *r = &t->Table[i];
++        r->Address.Ipv4.sin_family = AF_INET;
++        r->Address.Ipv4.sin_addr.S_un.S_addr = a->table[i].dwAddr;
++        r->InterfaceIndex = a->table[i].dwIndex;
++        r->PrefixOrigin = IpPrefixOriginManual;
++        r->SuffixOrigin = IpSuffixOriginManual;
++        r->ValidLifetime = 0xffffffff;
++        r->PreferredLifetime = 0xffffffff;
++        r->OnLinkPrefixLength = RainydayPrefixLength(a->table[i].dwMask);
++        r->DadState = IpDadStatePreferred;
++    }
++    t->NumEntries = n;
++    HeapFree(GetProcessHeap(), 0, a);
++    *Table = t;
++    return NO_ERROR;
++}
++
++DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex, const SOCKADDR_INET *SourceAddress,
++                           const SOCKADDR_INET *DestinationAddress, ULONG AddressSortOptions,
++                           PMIB_IPFORWARD_ROW2 BestRoute, SOCKADDR_INET *BestSourceAddress)
++{
++    MIB_IPFORWARDROW row;
++    PMIB_IPADDRTABLE a;
++    DWORD src = 0, ret;
++    ULONG i;
++
++    if (!DestinationAddress || !BestRoute || !BestSourceAddress)
++        return ERROR_INVALID_PARAMETER;
++    if (DestinationAddress->si_family != AF_INET)
++        return ERROR_NOT_FOUND;
++    if (SourceAddress && SourceAddress->si_family == AF_INET)
++        src = SourceAddress->Ipv4.sin_addr.S_un.S_addr;
++    ret = GetBestRoute(DestinationAddress->Ipv4.sin_addr.S_un.S_addr, src, &row);
++    if (ret != NO_ERROR)
++        return ret;
++    if (InterfaceIndex && row.dwForwardIfIndex != InterfaceIndex)
++        return ERROR_NOT_FOUND;
++    ZeroMemory(BestRoute, sizeof(*BestRoute));
++    BestRoute->InterfaceIndex = row.dwForwardIfIndex;
++    BestRoute->DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
++    BestRoute->DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr = row.dwForwardDest;
++    BestRoute->DestinationPrefix.PrefixLength = RainydayPrefixLength(row.dwForwardMask);
++    BestRoute->NextHop.Ipv4.sin_family = AF_INET;
++    BestRoute->NextHop.Ipv4.sin_addr.S_un.S_addr = row.dwForwardNextHop;
++    BestRoute->ValidLifetime = 0xffffffff;
++    BestRoute->PreferredLifetime = 0xffffffff;
++    BestRoute->Metric = row.dwForwardMetric1;
++    BestRoute->Protocol = (NL_ROUTE_PROTOCOL)row.dwForwardProto;
++    ZeroMemory(BestSourceAddress, sizeof(*BestSourceAddress));
++    BestSourceAddress->Ipv4.sin_family = AF_INET;
++    a = RainydayAddrs();
++    for (i = 0; a && i < a->dwNumEntries; i++)
++        if (a->table[i].dwIndex == row.dwForwardIfIndex)
++        {
++            BestSourceAddress->Ipv4.sin_addr.S_un.S_addr = a->table[i].dwAddr;
++            break;
++        }
++    HeapFree(GetProcessHeap(), 0, a);
++    UNREFERENCED_PARAMETER(InterfaceLuid);
++    UNREFERENCED_PARAMETER(AddressSortOptions);
++    return NO_ERROR;
++}

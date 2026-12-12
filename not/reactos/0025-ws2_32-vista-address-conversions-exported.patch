@@ -1,0 +1,31 @@
+ws2_32: Vista's address conversions exported
+
+inet_pton, inet_ntop, InetPtonW and InetNtopW are built (src/addrconv.c)
+but marked -version=0x600+, which ReactOS's build (export version 0x502)
+leaves out. curl for Windows imports inet_pton and does not load. Built
+without NOT, ReactOS keeps working: only exports are added. Rainyday
+ticket 0133.
+
+diff --git a/dll/win32/ws2_32/ws2_32.spec b/dll/win32/ws2_32/ws2_32.spec
+index 3b935d35aef..8c3a8139c97 100644
+--- a/dll/win32/ws2_32/ws2_32.spec
++++ b/dll/win32/ws2_32/ws2_32.spec
+@@ -59,8 +59,8 @@
+ @ stdcall -stub -version=0x600+ GetAddrInfoExW(wstr wstr long ptr ptr ptr ptr ptr ptr ptr)
+ @ stdcall GetAddrInfoW(wstr wstr ptr ptr)
+ @ stdcall GetNameInfoW(ptr long wstr long wstr long long)
+-@ stdcall -version=0x600+ InetNtopW(long ptr ptr long)
+-@ stdcall -version=0x600+ InetPtonW(long wstr ptr)
++@ stdcall InetNtopW(long ptr ptr long)
++@ stdcall InetPtonW(long wstr ptr)
+ @ stdcall -stub -version=0x600+ SetAddrInfoExA(str str ptr long ptr long long ptr ptr ptr ptr ptr)
+ @ stdcall -stub -version=0x600+ SetAddrInfoExW(wstr wstr ptr long ptr long long ptr ptr ptr ptr ptr)
+ @ stdcall WPUCompleteOverlappedRequest(long ptr long long ptr)
+@@ -183,5 +183,5 @@
+ @ stdcall freeaddrinfo(ptr)
+ @ stdcall getaddrinfo(str str ptr ptr)
+ @ stdcall getnameinfo(ptr long ptr long ptr long long)
+-@ stdcall -version=0x600+ inet_ntop(long ptr ptr long)
+-@ stdcall -version=0x600+ inet_pton(long str ptr)
++@ stdcall inet_ntop(long ptr ptr long)
++@ stdcall inet_pton(long str ptr)

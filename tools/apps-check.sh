@@ -53,6 +53,27 @@ for name in "${names[@]}"; do
                 out=('rulsw: bg-waveout.out> waveout status 0'
                      'rulsw: bg-post.out> tonecheck: stream [0-9]\{1,9\}: 2\.0[0-9] s, channel 1 8[67][0-9] cycles, channel 2 13[0-4][0-9] cycles, some non-zero$'
                      'rulsw: bg-post.out> tonecheck: stream 2[0-9]\{9\}: 2\.0[0-9] s, channel 1 8[67][0-9] cycles, channel 2 13[0-4][0-9] cycles, some non-zero$') ;;   # (waveOut's stream, then WASAPI's: NOT's mmdevapi's ids from 0x80000000 on)
+    curl)       # (an HTTPS download by a real program, 0133: curl for Windows (LibreSSL: curl.se's build has no
+                #  Schannel) trusts the Windows certificate store, NOT's crypt32 root store (NOT_CA_FILE's test CA), from
+                #  rulswtest's https-srv: 8443's certificate from that CA, 8444's from a rogue one, refused)
+                pre+=" && { timeout -s KILL 60 ./regsvr32.exe /s rsaenh.dll; echo \"rsaenh registered \$?\"; } > /tmp/bg-pre.out 2>&1"
+                app='bin/curl.exe -sS -o C:/apps/got.txt https://127.0.0.1:8443/' status=0 secs=120
+                post='cat ../../apps/got.txt; echo; ../../apps/curl/bin/curl.exe -V | head -1; ../../apps/curl/bin/curl.exe -sS -o NUL https://127.0.0.1:8444/; echo "rogue status $?"'
+                dlls+=" regsvr32.exe rsaenh.dll"
+                out=('rulsw: bg-pre.out> rsaenh registered 0' 'rulsw: bg-post.out> rainyday https ok 8443'
+                     'rulsw: bg-post.out> curl 8\.24\.0 .* LibreSSL/' 'rulsw: bg-post.out> rogue status 60'
+                     'rulsw: app https-srv: https-srv: 8443: TLSv1\.[23], .*: GET / HTTP/1\.1$') ;;
+    aria2)      # (an HTTPS download through Schannel, 0133: aria2's WinTLS (secur32, ReactOS's schannel over mbedtls),
+                #  the same server, CA and rogue port as curl's; schannel checks the certificate itself, as Windows': 0029, 0030)
+                pre+=" && { timeout -s KILL 60 ./regsvr32.exe /s rsaenh.dll; echo \"rsaenh registered \$?\"; } > /tmp/bg-pre.out 2>&1"
+                app='aria2c.exe -q --allow-overwrite=true -d C:/apps -o got2.txt https://127.0.0.1:8443/' status=0 secs=120
+                post='cat ../../apps/got2.txt; echo; ../../apps/aria2/aria2c.exe -q --allow-overwrite=true -d C:/apps -o rogue.txt https://127.0.0.1:8444/; echo "rogue status $?"'
+                dlls+=" regsvr32.exe rsaenh.dll schannel.dll mbedtls.dll"
+                out=('rulsw: bg-pre.out> rsaenh registered 0' 'rulsw: bg-post.out> rainyday https ok 8443'
+                     'rulsw: bg-post.out> rogue status [1-9][0-9]*'
+                     "rulsw: log: ros: [0-9]*: the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
+                     'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
+                     'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
