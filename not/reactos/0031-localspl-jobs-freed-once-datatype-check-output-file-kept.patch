@@ -1,0 +1,79 @@
+diff --git a/win32ss/printing/providers/localspl/jobs.c b/win32ss/printing/providers/localspl/jobs.c
+index 99e326ab815..a28137a2f4e 100644
+--- a/win32ss/printing/providers/localspl/jobs.c
++++ b/win32ss/printing/providers/localspl/jobs.c
+@@ -1163,11 +1163,21 @@ LocalScheduleJob(HANDLE hPrinter, DWORD dwJobID)
+     wcscpy(wcsrchr(wszFullPath, L'.'), L".SHD");
+     WriteJobShadowFile(wszFullPath, pJob);
+ 
++    // The job is the printing thread's from here on (it ends with the job freed, through SetJob's
++    // JOB_CONTROL_SENT_TO_PRINTER): the handle that added it lets go, so its ClosePrinter does not free it again.
++    if (pPrinterHandle->pJob == pJob)
++    {
++        pPrinterHandle->pJob = NULL;
++        pPrinterHandle->bStartedDoc = FALSE;
++    }
++
+     // Create the thread for performing the printing process.
+     hThread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)PrintingThreadProc, pJob, 0, NULL);
+     if (!hThread)
+     {
+         dwErrorCode = GetLastError();
++        pPrinterHandle->pJob = pJob;
++        pPrinterHandle->bStartedDoc = TRUE;
+         ERR("CreateThread failed with error %lu!\n", dwErrorCode);
+         goto Cleanup;
+     }
+diff --git a/win32ss/printing/providers/localspl/printers.c b/win32ss/printing/providers/localspl/printers.c
+index f323599e3b0..4d77bd4afe2 100644
+--- a/win32ss/printing/providers/localspl/printers.c
++++ b/win32ss/printing/providers/localspl/printers.c
+@@ -1677,7 +1677,8 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
+     }
+ 
+     // Check the validity of the datatype if we got one.
+-    if (pDocInfo1->pDatatype && !FindDatatype(pPrinterHandle->pJob->pPrintProcessor, pDocInfo1->pDatatype))
++    // (the printer's print processor: pJob is NULL here, checked just above)
++    if (pDocInfo1->pDatatype && !FindDatatype(pPrinterHandle->pPrinter->pPrintProcessor, pDocInfo1->pDatatype))
+     {
+         dwErrorCode = ERROR_INVALID_DATATYPE;
+         goto Cleanup;
+@@ -1703,6 +1704,14 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
+         goto Cleanup;
+     }
+ 
++    // Keep any given output file: the print processor hands it to the port's StartDocPort (FILE: needs it).
++    if (pDocInfo1->pOutputFile && !ReallocSplStr(&pPrinterHandle->pJob->pwszOutputFile, pDocInfo1->pOutputFile))
++    {
++        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
++        ERR("ReallocSplStr failed, last error is %lu!\n", GetLastError());
++        goto Cleanup;
++    }
++
+     // Use any given document name.
+     if (pDocInfo1->pDocName && !ReallocSplStr(&pPrinterHandle->pJob->pwszDocumentName, pDocInfo1->pDocName))
+     {
+@@ -1937,8 +1946,8 @@ static void
+ _LocalClosePrinterHandle(PLOCAL_PRINTER_HANDLE pPrinterHandle)
+ {
+     FIXME("LocalClosePrinterHandle\n");
+-    // Terminate any started job.
+-    if (pPrinterHandle->pJob)
++    // Terminate any started job. A job handle ("Printer, Job N", a print processor's) only reads its job: not freed here.
++    if (pPrinterHandle->pJob && pPrinterHandle->bStartedDoc)
+         FreeJob(pPrinterHandle->pJob);
+ 
+     // Free memory for the fields.
+diff --git a/win32ss/printing/providers/localspl/printingthread.c b/win32ss/printing/providers/localspl/printingthread.c
+index b29d186c14a..cc67fafa863 100644
+--- a/win32ss/printing/providers/localspl/printingthread.c
++++ b/win32ss/printing/providers/localspl/printingthread.c
+@@ -46,7 +46,7 @@ PrintingThreadProc(PLOCAL_JOB pJob)
+     OpenData.pDatatype = pJob->pwszDatatype;
+     OpenData.pDevMode = pJob->pDevMode;
+     OpenData.pDocumentName = pJob->pwszDocumentName;
+-    OpenData.pOutputFile = NULL;
++    OpenData.pOutputFile = pJob->pwszOutputFile;   // (the file StartDocPrinter named, or NULL)
+     OpenData.pParameters = pJob->pwszPrintProcessorParameters;
+     OpenData.pPrinterName = pJob->pPrinter->pwszPrinterName;
+ 

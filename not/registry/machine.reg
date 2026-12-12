@@ -3606,6 +3606,7 @@ WINE REGISTRY Version 2
 "COM2:"="9600,n,8,1"
 "COM3:"="9600,n,8,1"
 "COM4:"="9600,n,8,1"
+"C:\\print.prn"=""
 "FILE:"=""
 "LPT1:"=""
 "LPT2:"=""
@@ -3623,6 +3624,18 @@ WINE REGISTRY Version 2
 "Location"="At Home"
 "Name"="Dummy Printer On LPT1"
 "Port"="LPT1:"
+"Print Processor"="winprint"
+"Printer Driver"="Dummy Printer Driver"
+"Status"=dword:00000000
+
+[SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Print\\Printers\\File Printer] 0
+"Attributes"=dword:00000000
+"Datatype"="RAW"
+"Description"="Prints to C:\\print.prn"
+"Default DevMode"=hex:00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,dc,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Location"=""
+"Name"="File Printer"
+"Port"="C:\\print.prn"
 "Print Processor"="winprint"
 "Printer Driver"="Dummy Printer Driver"
 "Status"=dword:00000000
