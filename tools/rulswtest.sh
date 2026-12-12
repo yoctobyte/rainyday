@@ -508,6 +508,7 @@ if [ -f /tmp/appin ]; then   # (its input once a window is there: a loaded host 
 fi
 if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep ${APPINDELAY:-300000};; esac; done < /tmp/appin; fi
 wait \$ap; echo "rulsw: app status \$?"
+{ ${APPPOST:-true}; } > /tmp/bg-post.out 2>&1   # (APPPOST: commands after the program, their output as bg-post.out's)
 sed 's/^/rulsw: app> /' /tmp/app.out
 for f in /tmp/bg-*.out; do [ -f "\$f" ] && sed "s|^|rulsw: \${f#/tmp/}> |" "\$f"; done
 [ -f /tmp/audio/audio.log ] && sed 's/^/rulsw: app audio: /' /tmp/audio/audio.log

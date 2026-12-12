@@ -3,7 +3,7 @@
 # never shipped) run in rulswtest's APP mode, one VM each (the lock taken for each), with a file of user/apps/ to
 # open. Checked: no unhandled exception, the program still running at the end (a GUI program) or its exit status
 # (a console one), its window by title, and what each program shows (7-Zip: the archive it made and listed;
-# SumatraPDF, JPEGView: the file's red, and blue, in the window). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
+# SumatraPDF, JPEGView: the file's red, and blue, in the window; mpg123: the MP3's tones in what it played, 0132). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all)
@@ -27,7 +27,7 @@ for name in "${names[@]}"; do
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
-  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
@@ -45,6 +45,14 @@ for name in "${names[@]}"; do
                 dlls+=" mscoree.dll fusion.dll gdiplus.dll"
                 app='../nethello.exe' title='NOT .NET hello' colours=red secs=120 mem=2G reg=0 extra=300   # (no COM registered: not needed; mcs's time)
                 out=('rulsw: bg-mcs.out> mcs status 0' 'rulsw: bg-net.out> nethello: ok') ;;
+    mpg123)     # (a sound player, 0132: the MP3 through waveOut (-o win32) first, then WASAPI; not-audio keeps
+                #  both streams; tonecheck.sh counts each channel's cycles: 2 s of 440 Hz left, 660 Hz right)
+                pre+=" && cp /tmp/tone.mp3 ../../apps/ && { ../../apps/mpg123/mpg123.exe -q -o win32 'C:\\apps\\tone.mp3' > /tmp/bg-waveout.out 2>&1; echo \"waveout status \$?\" >> /tmp/bg-waveout.out; }"   # (in a file: a console program's terminal takes the console's lines)
+                app="mpg123.exe -q -o win32_wasapi 'C:\\apps\\tone.mp3'" status=0 reg=0 secs=40
+                post='sh /tmp/tonecheck.sh /tmp/audio'
+                out=('rulsw: bg-waveout.out> waveout status 0'
+                     'rulsw: bg-post.out> tonecheck: stream [0-9]\{1,9\}: 2\.0[0-9] s, channel 1 8[67][0-9] cycles, channel 2 13[0-4][0-9] cycles, some non-zero$'
+                     'rulsw: bg-post.out> tonecheck: stream 2[0-9]\{9\}: 2\.0[0-9] s, channel 1 8[67][0-9] cycles, channel 2 13[0-4][0-9] cycles, some non-zero$') ;;   # (waveOut's stream, then WASAPI's: NOT's mmdevapi's ids from 0x80000000 on)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
@@ -55,8 +63,8 @@ for name in "${names[@]}"; do
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs" \
-    APPPRE="$pre" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 tonecheck.sh=$here/../user/apps/tonecheck.sh" \
+    APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
   grep -aq 'unhandled exception' "$shot/out" && why+=("$(grep -a -m1 -o 'unhandled exception .*' "$shot/out")")

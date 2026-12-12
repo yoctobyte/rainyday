@@ -19,6 +19,9 @@ while IFS=$'\t' read -r name sha url lic; do
   if [[ ! -f $cache/x/$name/.done ]]; then
     rm -rf "$cache/x/$name"; mkdir -p "$cache/x/$name"
     case $f in
+      *mpg123-*.zip)                    # (its files below one folder: lifted out of it)
+        7z x -y -o"$cache/x/$name" "$f" > /dev/null
+        d=("$cache/x/$name"/mpg123-*); mv "$d"/* "$cache/x/$name/"; rmdir "$d" ;;
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
       *.exe|*.msi) cp "$f" "$cache/x/$name/${url##*/}" ;;
       *wine-mono-*.tar.xz)              # (wine-mono: the 64-bit runtime, its config and the 4.x assemblies, as mono-2.0)

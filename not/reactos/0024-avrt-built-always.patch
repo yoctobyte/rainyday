@@ -1,0 +1,19 @@
+avrt built always
+
+ReactOS builds avrt (Wine's: the multimedia class scheduler's calls,
+AvSetMmThreadCharacteristics...) only for Vista's exports
+(DLL_EXPORT_VERSION 0x600), and its x64 live CD has none. Programs that
+play through WASAPI import it: mpg123's output_win32_wasapi does not
+load without it. It is built for XP's exports too, like dwmapi (0014).
+Built without NOT, ReactOS only gains a DLL. Rainyday ticket 0132.
+
+diff --git a/dll/win32/CMakeLists.txt b/dll/win32/CMakeLists.txt
+--- a/dll/win32/CMakeLists.txt
++++ b/dll/win32/CMakeLists.txt
+@@ -271,5 +271,5 @@
+ add_subdirectory(dwmapi)   # (built for XP's exports too: Rainyday)
++add_subdirectory(avrt)   # (built for XP's exports too: Rainyday, 0132)
+ 
+ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+-    add_subdirectory(avrt)
+     add_subdirectory(bcryptprimitives)
