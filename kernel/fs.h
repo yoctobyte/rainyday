@@ -450,7 +450,9 @@ int fd_install_in(struct proc *p, struct file *f, int cloexec);   /* another pro
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);
 uint64_t pipe_id(struct pipe *pp);              /* its number (pipe:[id]) */
-uint64_t anon_ino_next(void);                   /* a new pipe's or socket's number */
+uint64_t anon_ino_next(void);
+uint64_t ext2_reclaim(uint64_t want);           /* out of memory: clean cached pages given back */
+extern uint64_t ext2_cached;                    /* pages in ext2's page cache */                   /* a new pipe's or socket's number */
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);

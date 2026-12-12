@@ -1761,6 +1761,8 @@ static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 
 /* ---- the page cache: file pages programs map (the ELF loader) ---- */
 
+uint64_t ext2_cached;                   /* its pages, all filesystems' (/proc/meminfo's Cached) */
+
 static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
 {
     *pa = 0;
@@ -1780,6 +1782,7 @@ static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
         return -EIO;
     }
     ip->pages[index] = *pa = frame;
+    ext2_cached++;
     return 0;
 }
 
@@ -1790,6 +1793,7 @@ static void cache_drop(struct inode *ip, uint64_t from)
         if (ip->pages[i]) {
             frame_free(ip->pages[i]);
             ip->pages[i] = 0;
+            ext2_cached--;
         }
     if (from < ip->npages)
         ip->npages = from;
@@ -1968,6 +1972,7 @@ static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero
         if (ip->pages[pg]) {
             frame_free(ip->pages[pg]);
             ip->pages[pg] = 0;
+            ext2_cached--;
         }
     touch(ip);
     inode_flush(ip);
@@ -3304,6 +3309,38 @@ static void zones_sort(struct ext2_fs *f)
 }
 
 /* mount d's ext2 filesystem: the instance in *out, its root inode in *root */
+/* the filesystems mounted (never freed: an unmounted one is gone) */
+#define EXT2_MOUNTS 32
+static struct ext2_fs *mounted[EXT2_MOUNTS];
+
+/* out of memory (ticket 0110, mm/oom.c): cached pages nothing maps, of
+   files nobody is in (their lock free), given back, up to want; how many.
+   They are clean: writes go to the disk and the page together, and a
+   shared writable mapping's changes are written back when it goes (vma.c);
+   a later fault reads them again. */
+uint64_t ext2_reclaim(uint64_t want)
+{
+    uint64_t n = 0;
+    for (int m = 0; m < EXT2_MOUNTS && n < want; m++) {
+        struct ext2_fs *fs = mounted[m];
+        if (!fs || fs->gone)
+            continue;
+        for (uint32_t i = 0; i < fs->icap && n < want; i++) {
+            struct inode *ip = fs->icache[i];
+            if (!ip || !ip->pages || info(ip)->holder)
+                continue;
+            for (uint64_t k = 0; k < ip->npages && n < want; k++)
+                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1) {
+                    frame_free(ip->pages[k]);
+                    ip->pages[k] = 0;
+                    ext2_cached--;
+                    n++;
+                }
+        }
+    }
+    return n;
+}
+
 int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inode **root)
 {
     uint8_t *sb = kmalloc(1024);
@@ -3425,6 +3462,11 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
     bsync_dev(d);
     if (why && !readonly)
         kprintf("%s: read-only (%s; ro_compat %#x)\n", f->kind, why, ro_compat);
+    for (int m = 0; m < EXT2_MOUNTS; m++)
+        if (!mounted[m] || mounted[m]->gone) {
+            mounted[m] = f;             /* (a gone one's place reused: it is never freed, and reclaims nothing) */
+            break;
+        }
     *out = f;
     *root = ip;
     return 0;

@@ -11,10 +11,12 @@
 #include "../proc.h"
 #include "../kprintf.h"
 #include "../errno.h"
+#include "../fs.h"
 
 static int victim_tgid;                 /* the last one chosen, while it dies */
 static uint64_t victim_tick;
-#define VICTIM_WAIT (5 * HZ)            /* (then another, if it still has not gone) */
+#define VICTIM_WAIT (5 * HZ)
+#define OOM_RECLAIM 256                 /* pages given back at a time (1 MiB) */            /* (then another, if it still has not gone) */
 
 static uint64_t resident(struct proc *p)
 {
@@ -43,6 +45,8 @@ int oom_victim(int tgid)
    nobody to choose */
 int oom_kill(void)
 {
+    if (ext2_reclaim(OOM_RECLAIM))
+        return 1;                       /* (the page cache's clean pages first, as Linux reclaims) */
     if (victim_tgid && alive(victim_tgid) && ticks - victim_tick < VICTIM_WAIT)
         return 1;
     victim_tgid = 0;

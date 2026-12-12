@@ -55,7 +55,7 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("MemFree:        %8llu kB\n", free_kb);
     APPEND("MemAvailable:   %8llu kB\n", free_kb);
     APPEND("Buffers:        %8lu kB\n", 0UL);
-    APPEND("Cached:         %8lu kB\n", 0UL);
+    APPEND("Cached:         %8lu kB\n", (unsigned long)(ext2_cached * 4));
     APPEND("SwapCached:     %8lu kB\n", 0UL);
     APPEND("Shmem:          %8lu kB\n", 0UL);
     APPEND("SwapTotal:      %8lu kB\n", 0UL);
