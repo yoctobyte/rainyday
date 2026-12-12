@@ -90,6 +90,7 @@ else
   echo "not-bundle: no Wine PE DLLs in $winepe (WINE_PE=): no VS 2015+ runtime" >&2
 fi
 install -m 644 "$b/notaud.drv" "$d/system32/notaud.drv"
+install -m 644 "$b/mmdevapi.dll" "$d/system32/mmdevapi.dll"   # (NOT's WASAPI: 0124)
 install -m 644 "$b/notext.dll" "$d/system32/notext.dll"     # (Windows functions ReactOS lacks: impfix.h points imports here)
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's GL for ReactOS's GL 1.1: wined3d needs it)

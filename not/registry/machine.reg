@@ -1666,6 +1666,14 @@ WINE REGISTRY Version 2
 @="C:\\ReactOS\\system32\\zipfldr.dll"
 "ThreadingModel"="Apartment"
 
+;; NOT's own mmdevapi (0124: not/drv/notmmdev.c), over notaud.drv's helper
+[SOFTWARE\\Classes\\CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E}] 0
+@="MMDeviceEnumerator class"
+
+[SOFTWARE\\Classes\\CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\mmdevapi.dll"
+"ThreadingModel"="Both"
+
 [SOFTWARE\\Classes\\CLSID\\{BD84B380-8CA2-1069-AB1D-08000948F534}] 0
 @="Fonts"
 
