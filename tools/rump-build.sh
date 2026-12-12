@@ -144,7 +144,8 @@ dirs=(lib/librumpuser .WAIT lib/librump .WAIT lib/librumpdev lib/librumpnet lib/
   sys/rump/dev/lib/libusb .WAIT sys/rump/dev/lib/libpci_usbhc
   sys/rump/net/lib/libnet sys/rump/net/lib/libnetinet sys/rump/net/lib/libbridge
   sys/rump/net/lib/libvirtif sys/rump/net/lib/liblocal
-  sys/rump/fs/lib/libnofifovfs)
+  sys/rump/fs/lib/libnofifovfs
+  sys/rump/dev/lib/libdisk sys/rump/fs/lib/libcd9660 sys/rump/fs/lib/libmsdos sys/rump/fs/lib/libudf)  # (rumpfs: 0126)
 {
   echo "# tools/rump-build.sh: what drivers/rumpnic links against"
   printf 'SUBDIR='

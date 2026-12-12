@@ -30,3 +30,10 @@ Done when: on the NUC a FAT32, exFAT, NTFS stick and an ISO 9660 image mount by 
 ## Log
 
 - 2026-12-12: opened.
+
+## Log
+
+- 2026-12-12: step 1, rumpfs (drivers/rumpfs/rumpfs.c, `make -C drivers RUMP=... rumpfs`): NetBSD's cd9660, msdosfs, udf (and libdisk, for getdisksize) linked unpatched into one static program; the device is the rump kernel's /dev/disk (etfs), FUSE requests become rump_sys_* calls; NetBSD's struct stat and mount arguments declared with their own member types (LP64 both: same layout; stat's size asserted), its errnos translated. Mounted on DIR as fuseblk.TYPE, then confined (65534, seccomp, empty root). tools/rumpfstest.sh (QEMU): ISO 9660 with Rock Ridge + Joliet and Joliet alone byte-exact (long, spaced, Unicode names; symlink; writes EROFS); FAT32 on a virtio disk byte-exact, written (file, dir, rename, delete, truncate, 2 MiB), read back after a remount, fsck.fat clean on the host and mtools reads the same bytes; the server exits on umount. PASS.
+  - Found on the way: lib/confine's empty root kept the namespace's copies of every mount, so a FUSE server confined after mounting never saw its umount (and any confined driver pinned disks mounted before it started). Now every mount not on the way to the empty root is detached (lazily) in the driver's namespace. vfiotest, rumpusbtest, rumpnictest PASS.
+  - Around NetBSD, not patches: (a) msdosfs keeps FSInfo's free count only with the fourth signature at byte 1020, which mkfs.fat does not write, so the count went stale after writes; rumpfs sets it to 0xFFFFFFFF ("unknown", Microsoft's spec) before the first change to such a disk; (b) msdosfs ignores the NT lower-case flags, so 8.3-only names are shown lower case (Linux's shortname=lower; -o shortname=upper to keep NetBSD's); (c) DESTROY unmounts in the rump kernel before answering, so umount returns with the disk whole.
+  - Not yet: UDF untested (no mkudffs here), the NUC stick, mount helpers (step 3), exFAT (step 2; NTFS through ntfs-3g already runs, tools/fuse-alpine.sh from 0057).

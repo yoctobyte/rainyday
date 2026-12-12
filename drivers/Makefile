@@ -66,7 +66,7 @@ endif
 # rumpusb: NetBSD's USB stack (xhci, ehci, ohci, uhci, hubs) in a rump kernel (drivers/rumpusb;
 # ticket 0080), with gcc; RUMP= as for rumpnic, with libusb and libpci_usbhc built
 RUMPUSB_LIBS := sys/rump/dev/lib/libpci_usbhc/librumpdev_pci_usbhc.a sys/rump/dev/lib/libusb/librumpdev_usb.a \
-	sys/rump/dev/lib/libpci/librumpdev_pci.a lib/librumpdev/librumpdev.a \
+	sys/rump/dev/lib/libpci/librumpdev_pci.a sys/rump/dev/lib/libdisk/librumpdev_disk.a lib/librumpdev/librumpdev.a \
 	sys/rump/fs/lib/libnofifovfs/librumpvfs_nofifofs.a lib/librumpvfs/librumpvfs.a lib/librump/librump.a
 RUMPUSB ?= $(OUT)/rumpusb
 ifdef RUMP
@@ -78,6 +78,21 @@ $(RUMPUSB): rumpusb/rumpusb.c lib/rumphost.c lib/rumphost.h lib/vfiodev.c lib/vf
 rumpusb: $(RUMPUSB)
 endif
 endif
+# rumpfs: removable media's filesystems (NetBSD's cd9660, msdosfs, udf) in a rump kernel, served
+# over FUSE (drivers/rumpfs; ticket 0126), with gcc; RUMP= as for rumpnic, with the three built
+RUMPFS_LIBS := sys/rump/fs/lib/libcd9660/librumpfs_cd9660.a sys/rump/fs/lib/libmsdos/librumpfs_msdos.a \
+	sys/rump/fs/lib/libudf/librumpfs_udf.a sys/rump/fs/lib/libnofifovfs/librumpvfs_nofifofs.a sys/rump/dev/lib/libdisk/librumpdev_disk.a lib/librumpdev/librumpdev.a \
+	lib/librumpvfs/librumpvfs.a lib/librump/librump.a
+RUMPFS ?= $(OUT)/rumpfs
+ifdef RUMP
+ifndef PXX
+$(RUMPFS): rumpfs/rumpfs.c lib/confine.c lib/confine.h $(addprefix $(RUMP)/,$(RUMPFS_LIBS))
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpfs/rumpfs.c lib/confine.c \
+	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMPFS_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a -Wl,--wrap=dlopen
+rumpfs: $(RUMPFS)
+endif
+endif
 # the archives rumpnic links, obj-relative (for tools/rump-pxx-build.sh)
 rump-libs:
 	@echo $(RUMP_LIBS)
@@ -87,5 +102,5 @@ all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid
 clean:
 	rm -r -f build build-pxx
 
-.PHONY: all clean rumpnic rumpusb rump-libs
+.PHONY: all clean rumpnic rumpusb rumpfs rump-libs
 .DEFAULT_GOAL := all

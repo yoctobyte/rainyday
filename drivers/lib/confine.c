@@ -109,6 +109,65 @@ int confine_syscalls(const int *allowed, int n)
    holds is a directory outside. As on Linux, only the calling thread
    moves (threads have their own root and namespace once one unshares):
    threads started before, rump's, keep the old view, behind the filter. */
+/* a mountinfo path's escapes (\040 a space, \011, \012, \134) undone in place */
+static void unescape(char *s)
+{
+    char *o = s;
+    for (; *s; s++)
+        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7' && s[3] >= '0' && s[3] <= '7') {
+            *o++ = (char)((s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0'));
+            s += 3;
+        } else
+            *o++ = *s;
+    *o = 0;
+}
+
+/* path is dir itself or beneath it */
+static int under(const char *path, const char *dir)
+{
+    size_t l = strlen(dir);
+    return strcmp(dir, "/") == 0 || (strncmp(path, dir, l) == 0 && (path[l] == 0 || path[l] == '/'));
+}
+
+/* The namespace's copies of every mount but those on the way to keep (the
+   root, what keep is on, keep's own) detached: unreachable from the chroot
+   anyway, but a copy held here would keep its filesystem mounted after the
+   rest of the system unmounted it (a FUSE server's own mount never ending,
+   a USB disk's ext2 kept by a driver started after it was mounted). The
+   deepest first; what cannot be read or detached is left. */
+static void detach_others(const char *keep)
+{
+    FILE *f = fopen("/proc/self/mountinfo", "re");
+    if (!f)
+        return;
+    char line[4096], *pts[256];
+    int n = 0;
+    while (n < 256 && fgets(line, sizeof line, f)) {
+        char *fld = line, *mp = 0;
+        for (int i = 0; i < 5 && fld; i++) {     /* id parent major:minor root MOUNTPOINT */
+            char *sp = strchr(fld, ' ');
+            if (i == 4)
+                mp = fld;
+            if (sp)
+                *sp = 0;
+            fld = sp ? sp + 1 : 0;
+        }
+        if (!mp)
+            continue;
+        unescape(mp);
+        if (under(keep, mp))
+            continue;                   /* (the root, what keep is on, keep) */
+        pts[n] = strdup(mp);
+        if (pts[n])
+            n++;
+    }
+    fclose(f);
+    for (int i = n - 1; i >= 0; i--) {  /* (mountinfo lists parents first) */
+        umount2(pts[i], MNT_DETACH);
+        free(pts[i]);
+    }
+}
+
 int confine_empty_root(void)
 {
     static const char *const at[] = { "/var/empty", "/tmp", "/mnt", "/dev", "/" };
@@ -124,6 +183,7 @@ int confine_empty_root(void)
             continue;
         if (mount("confine", at[i], "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) < 0)
             continue;
+        detach_others(at[i]);
         if (chroot(at[i]) < 0 || chdir("/") < 0)
             return -1;
         return 0;
