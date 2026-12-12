@@ -110,6 +110,43 @@ int main(int argc, char **argv)
     check("clear again", ioctl(lfd, LOOP_CLR_FD, 0) == -1 && errno == ENXIO);
     close(lfd);
     close(rfd);
+
+    /* a loop over a block device (losetup -o on a disk; ticket 0126): a
+       loop on the file, a second on that from 8 KiB in; read and written
+       through; the first bound over the second refused (a cycle) */
+    {
+        char n1[32], n2[32];
+        int a = free_loop(n1, sizeof n1, O_RDWR);
+        check("over a device: the first", a >= 0 && ioctl(a, LOOP_SET_FD, ffd) == 0);
+        int b = free_loop(n2, sizeof n2, O_RDWR);
+        struct loop_config c2;
+        memset(&c2, 0, sizeof c2);
+        c2.fd = (unsigned)a;
+        c2.info.lo_offset = 8192;
+        check("over a device: configure", b >= 0 && ioctl(b, LOOP_CONFIGURE, &c2) == 0);
+        uint64_t sz = 0;
+        check("over a device: size", ioctl(b, BLKGETSIZE64, &sz) == 0 && sz == SIZE - 8192);
+        check("over a device: read", pread(b, got, 4096, 0) == 4096 && memcmp(got, data + 8192, 4096) == 0);
+        memset(got, 0xCD, 512);
+        check("over a device: write", pwrite(b, got, 512, 512) == 512 && fsync(b) == 0 && fsync(a) == 0);
+        check("over a device: in the file", pread(ffd, back, 512, 8192 + 512) == 512 && back[0] == 0xCD && back[511] == 0xCD);
+        ioctl(b, LOOP_CLR_FD, 0);
+        close(b);
+        ioctl(a, LOOP_CLR_FD, 0);
+        close(a);
+        /* the cycle: x over a file, y over x, then x rebound over y */
+        int x = free_loop(n1, sizeof n1, O_RDWR);
+        check("cycle: x", x >= 0 && ioctl(x, LOOP_SET_FD, ffd) == 0);
+        int y = free_loop(n2, sizeof n2, O_RDWR);
+        check("cycle: y over x", y >= 0 && ioctl(y, LOOP_SET_FD, x) == 0);
+        check("cycle: x cleared", ioctl(x, LOOP_CLR_FD, 0) == 0);
+        check("cycle: x over y refused", ioctl(x, LOOP_SET_FD, y) == -1 && errno == EINVAL);
+        check("cycle: x over itself refused", ioctl(x, LOOP_SET_FD, x) == -1 && errno == EINVAL);
+        ioctl(y, LOOP_CLR_FD, 0);
+        close(y);
+        ioctl(x, LOOP_CLR_FD, 0);
+        close(x);
+    }
     close(ffd);
     unlink(file);
     if (!bad)

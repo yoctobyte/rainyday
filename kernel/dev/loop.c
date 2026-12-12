@@ -63,9 +63,15 @@ struct loop {
 static struct loop loops[NLOOP];
 
 /* the size it shows: the file's from the offset, limited, in sectors */
+static struct blkdev *backing_dev(struct loop *l)
+{
+    return l->f && l->f->kind == FILE_BLOCK ? blk_find(l->f->inode->rdev) : 0;
+}
+
 static uint64_t size_of(struct loop *l)
 {
-    uint64_t size = l->f->inode->size;
+    struct blkdev *b = backing_dev(l);
+    uint64_t size = b ? b->sectors * 512 : l->f->inode->size;
     size = size > l->offset ? size - l->offset : 0;
     if (l->sizelimit && l->sizelimit < size)
         size = l->sizelimit;
@@ -84,7 +90,18 @@ static int loop_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect,
     uint64_t off = l->offset + sector * 512, n = (uint64_t)nsect * 512;
     l->busy++;
     int r = 0;
-    if (write) {
+    struct blkdev *b = backing_dev(l);
+    if (b) {                            /* over a disk or partition (losetup -o on /dev/sdb) */
+        long got = b->gone ? -EIO : blkdev_rw(b, off, buf, n, write);
+        if (got < 0)
+            r = -EIO;
+        else if ((uint64_t)got < n) {
+            if (write)
+                r = -EIO;
+            else
+                memset((uint8_t *)buf + got, 0, n - (uint64_t)got);
+        }
+    } else if (write) {
         r = fs_write(f->inode, off, buf, n) == (long)n ? 0 : -EIO;
     } else {
         long got = fs_read(f->inode, off, buf, n);
@@ -141,8 +158,20 @@ static int bind(struct loop *l, int fd, const struct loop_info64 *info)
         return -EINVAL;
     if (f->kind == FILE_INODE && (f->inode->mode & S_IFMT) != S_IFREG)
         return -EINVAL;
-    if (f->kind == FILE_BLOCK)
-        return -EINVAL;                 /* a loop over a device: not yet */
+    if (f->kind == FILE_BLOCK) {        /* a loop over a device: not over itself, nor a loop above it */
+        struct blkdev *b = blk_find(f->inode->rdev);
+        if (!b)
+            return -ENXIO;
+        for (int depth = 0; b && depth <= NLOOP; depth++) {   /* (down a loop on a loop, in turn) */
+            if (b == l->d)
+                return -EINVAL;
+            struct blkdev *next = 0;
+            for (int i = 0; i < NLOOP; i++)
+                if (loops[i].d == b && loops[i].f && loops[i].f->kind == FILE_BLOCK)
+                    next = blk_find(loops[i].f->inode->rdev);
+            b = next;
+        }
+    }
     f->refs++;
     l->f = f;
     l->offset = info ? info->lo_offset : 0;

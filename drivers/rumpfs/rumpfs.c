@@ -950,8 +950,9 @@ int main(int argc, char **argv)
     }
     /* the device: a block device in the rump kernel (opened now, read-write
        if it may be, held: librumpuser's rumpblk) */
-    if ((errno = rump_pub_etfs_register("/dev/disk", dev, RUMP_ETFS_BLK)) != 0) {
-        fprintf(stderr, "rumpfs: %s: %s\n", dev, strerror(errno));
+    int er = rump_pub_etfs_register("/dev/disk", dev, RUMP_ETFS_BLK);
+    if (er != 0) {                      /* (a NetBSD errno) */
+        fprintf(stderr, "rumpfs: %s: %s\n", dev, strerror(rump_errno2host(er)));
         return 1;
     }
     rump_sys_mkdir(ROOT, 0755);
