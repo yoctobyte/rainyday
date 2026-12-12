@@ -1032,6 +1032,31 @@ static void drm_uevent(const char *action, uint32_t minor, const char *dir, int 
    subsystem -> class/sound or class/video4linux; class/ and dev/char/
    links to them. Made when a server registers, gone when it ends. */
 enum { CL_CARD, CL_NUMBER, CL_DEV, CL_UEVENT, CL_INDEX };
+static void usbif_add(const struct sysfs_usbif *u, char *dir, size_t n);
+static void usbif_remove(const struct sysfs_usbif *u);
+
+/* "../" for each of path's parts, then to */
+static void up_to(char *t, size_t n, const char *path, const char *to)
+{
+    size_t o = 0;
+    for (const char *c = path; *c && o + 4 < n; c++)
+        if (c == path || c[-1] == '/') {
+            memcpy(t + o, "../", 3);
+            o += 3;
+        }
+    ksnprintf(t + o, n - o, "%s", to);
+}
+
+/* where a class's devices go: under the USB interface, or devices/virtual */
+static void class_base(char *dir, size_t n, const struct sysfs_usbif *usb, const char *cls, const char *name)
+{
+    char b[96];
+    if (usb)
+        ksnprintf(b, sizeof b, "devices/usb/%s/%s:%d.%d", usb->name, usb->name, usb->config, usb->ifno);
+    else
+        ksnprintf(b, sizeof b, "devices/virtual");
+    ksnprintf(dir, n, "%s/%s/%s", b, cls, name);
+}
 static const struct { const char *fmt; uint32_t sub; } snd_nodes[] = {
     { "controlC%d", 0 }, { "pcmC%dD0p", 16 }, { "pcmC%dD0c", 24 } };
 
@@ -1080,7 +1105,7 @@ static void class_uevent(const char *action, const char *dir, const char *subsys
 }
 
 /* one node's directory (dev, uevent, subsystem), its class and dev/char links */
-static void class_node(const char *dir, const char *name, const char *cls, int depth, uint32_t major, uint32_t minor,
+static void class_node(const char *dir, const char *name, const char *cls, uint32_t major, uint32_t minor,
                        int video)
 {
     char p[192], t[192];
@@ -1093,10 +1118,8 @@ static void class_node(const char *dir, const char *name, const char *cls, int d
         ksnprintf(p, sizeof p, "%s/index", dir);
         gen_file(p, gen_class, (int)(CL_INDEX << 20 | video << 19 | minor));
     }
-    int o = 0;
-    for (int i = 0; i < depth; i++)
-        o += ksnprintf(t + o, sizeof t - (size_t)o, "../");
-    ksnprintf(t + o, sizeof t - (size_t)o, "class/%s", cls);
+    ksnprintf(p, sizeof p, "class/%s", cls);
+    up_to(t, sizeof t, dir, p);
     ksnprintf(p, sizeof p, "%s/subsystem", dir);
     mklink(p, t);
     mkdirs("class");
@@ -1126,29 +1149,32 @@ static void class_node_gone(const char *dir, const char *name, const char *cls, 
     }
 }
 
-void sysfs_class_add(int kind, int n)
+void sysfs_class_add(int kind, int n, const struct sysfs_usbif *usb)
 {
     if (!sysroot || n < 0)
         return;
-    char dir[96], node[128], name[24], p[160], t[160], dn[32];
+    char dir[160], node[192], name[24], p[192], t[192], dn[32];
     cred_kernel(1);
+    if (usb)
+        usbif_add(usb, p, sizeof p);
     if (kind != DRIHOST_KIND_SOUND) {
         ksnprintf(name, sizeof name, "video%d", n);
-        ksnprintf(dir, sizeof dir, "devices/virtual/video4linux/%s", name);
-        class_node(dir, name, "video4linux", 4, 81, (uint32_t)n, 1);
+        class_base(dir, sizeof dir, usb, "video4linux", name);
+        class_node(dir, name, "video4linux", 81, (uint32_t)n, 1);
         cred_kernel(0);
         class_uevent("add", dir, "video4linux", 81, (uint32_t)n, name);
         return;
     }
     ksnprintf(name, sizeof name, "card%d", n);
-    ksnprintf(dir, sizeof dir, "devices/virtual/sound/%s", name);
+    class_base(dir, sizeof dir, usb, "sound", name);
     mkdirs(dir);                        /* the card: no node of its own */
     ksnprintf(p, sizeof p, "%s/uevent", dir);
     gen_file(p, gen_class, (int)(CL_CARD << 20 | n));
     ksnprintf(p, sizeof p, "%s/number", dir);
     gen_file(p, gen_class, (int)(CL_NUMBER << 20 | n));
     ksnprintf(p, sizeof p, "%s/subsystem", dir);
-    mklink(p, "../../../../class/sound");
+    up_to(t, sizeof t, dir, "class/sound");
+    mklink(p, t);
     mkdirs("class/sound");
     ksnprintf(p, sizeof p, "class/sound/%s", name);
     ksnprintf(t, sizeof t, "../../%s", dir);
@@ -1161,44 +1187,59 @@ void sysfs_class_add(int kind, int n)
         ksnprintf(nn, sizeof nn, snd_nodes[i].fmt, n);
         ksnprintf(node, sizeof node, "%s/%s", dir, nn);
         cred_kernel(1);
-        class_node(node, nn, "sound", 5, 116, minor, 0);
+        class_node(node, nn, "sound", 116, minor, 0);
         cred_kernel(0);
         ksnprintf(dn, sizeof dn, "snd/%s", nn);
         class_uevent("add", node, "sound", 116, minor, dn);
     }
 }
 
-void sysfs_class_remove(int kind, int n)
+void sysfs_class_remove(int kind, int n, const struct sysfs_usbif *usb)
 {
     if (!sysroot || n < 0)
         return;
-    char dir[96], node[128], name[24], dn[32];
+    char dir[160], node[192], name[24], dn[32], p[192];
     if (kind != DRIHOST_KIND_SOUND) {
         ksnprintf(name, sizeof name, "video%d", n);
-        ksnprintf(dir, sizeof dir, "devices/virtual/video4linux/%s", name);
+        class_base(dir, sizeof dir, usb, "video4linux", name);
         cred_kernel(1);
         class_node_gone(dir, name, "video4linux", 81, (uint32_t)n);
         cred_kernel(0);
         class_uevent("remove", dir, "video4linux", 81, (uint32_t)n, name);
-        return;
-    }
-    ksnprintf(name, sizeof name, "card%d", n);
-    ksnprintf(dir, sizeof dir, "devices/virtual/sound/%s", name);
-    for (unsigned i = 0; i < 3; i++) {
-        uint32_t minor = (uint32_t)n * 32 + snd_nodes[i].sub;
-        char nn[24];
-        ksnprintf(nn, sizeof nn, snd_nodes[i].fmt, n);
-        ksnprintf(node, sizeof node, "%s/%s", dir, nn);
+    } else {
+        ksnprintf(name, sizeof name, "card%d", n);
+        class_base(dir, sizeof dir, usb, "sound", name);
+        for (unsigned i = 0; i < 3; i++) {
+            uint32_t minor = (uint32_t)n * 32 + snd_nodes[i].sub;
+            char nn[24];
+            ksnprintf(nn, sizeof nn, snd_nodes[i].fmt, n);
+            ksnprintf(node, sizeof node, "%s/%s", dir, nn);
+            cred_kernel(1);
+            class_node_gone(node, nn, "sound", 116, minor);
+            cred_kernel(0);
+            ksnprintf(dn, sizeof dn, "snd/%s", nn);
+            class_uevent("remove", node, "sound", 116, minor, dn);
+        }
         cred_kernel(1);
-        class_node_gone(node, nn, "sound", 116, minor);
+        class_node_gone(dir, name, "sound", 0, 0);
         cred_kernel(0);
-        ksnprintf(dn, sizeof dn, "snd/%s", nn);
-        class_uevent("remove", node, "sound", 116, minor, dn);
+        class_uevent("remove", dir, "sound", 0, 0, 0);
     }
-    cred_kernel(1);
-    class_node_gone(dir, name, "sound", 0, 0);
-    cred_kernel(0);
-    class_uevent("remove", dir, "sound", 0, 0, 0);
+    if (usb) {                          /* (the class's directory; the interface; the device, gone first) */
+        size_t l = strlen(dir);
+        while (l && dir[l - 1] != '/')
+            l--;
+        if (l)
+            dir[l - 1] = 0;
+        cred_kernel(1);
+        fs_rmdir(fs_ipath(sysroot), dir);
+        cred_kernel(0);
+        usbif_remove(usb);
+        ksnprintf(p, sizeof p, "devices/usb/%s", usb->name);
+        cred_kernel(1);
+        fs_rmdir(fs_ipath(sysroot), p);
+        cred_kernel(0);
+    }
 }
 
 /* ---- power supplies: ACPI's batteries and AC adapter (acpi/power.h), as
@@ -1401,12 +1442,22 @@ static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
             prev = last;
             last = q;
         }
+    int in_sound = 0, in_video = 0;     /* (a class's directory on the way: devices/.../sound/cardN/...) */
+    for (const char *q = dir; *q; q++)
+        if (*q == '/') {
+            in_sound |= strncmp(q, "/sound/card", 11) == 0;
+            in_video |= strncmp(q, "/video4linux/", 13) == 0;
+        }
     if (strncmp(dir, "devices/platform/", 17) == 0)
         memcpy(sub, "platform", 9);
+    else if (in_sound)
+        memcpy(sub, "sound", 6);        /* (cardN, and its controlCN and pcm nodes under it) */
+    else if (in_video)
+        memcpy(sub, "video4linux", 12);
+    else if (strncmp(dir, "devices/usb/", 12) == 0)
+        memcpy(sub, "usb", 4);          /* (a device, or an interface under it) */
     else if (strncmp(dir, "devices/virtual/input/", 22) == 0)
         memcpy(sub, "input", 6);        /* (inputN, and its eventN under it) */
-    else if (strncmp(dir, "devices/virtual/sound/", 22) == 0)
-        memcpy(sub, "sound", 6);        /* (cardN, and its controlCN and pcm nodes under it) */
     else if (strncmp(dir, "devices/pci", 11) == 0 && prev && strncmp(prev + 1, "pci", 3) == 0)
         memcpy(sub, "pci", 4);           /* (a function: right under the host bridge) */
     else if (last && prev) {
@@ -1649,6 +1700,7 @@ void sysfs_input_remove(int num)
 static const char *const usb_attrs[] = {
     "dev", "uevent", "busnum", "devnum", "speed", "bConfigurationValue", "descriptors",
     "idVendor", "idProduct", "bcdDevice", "bNumConfigurations", "bDeviceClass", "devpath",
+    "manufacturer", "product", "serial",        /* (only the ones it has) */
 };
 #define NUSBATTR (sizeof usb_attrs / sizeof usb_attrs[0])
 
@@ -1695,7 +1747,8 @@ void sysfs_usb_add(int idx, const char *name, uint32_t rdev)
     mkdirs(d);
     for (unsigned a = 0; a < NUSBATTR; a++) {
         ksnprintf(p, sizeof p, "%s/%s", d, usb_attrs[a]);
-        gen_file(p, gen_usb, idx << 4 | (int)a);
+        if (a < 13 || usbfs_sysfs_attr(idx, (int)a, t, sizeof t) > 0)
+            gen_file(p, gen_usb, idx << 4 | (int)a);
     }
     ksnprintf(p, sizeof p, "%s/subsystem", d);
     mklink(p, "../../../bus/usb");
@@ -1729,6 +1782,102 @@ void sysfs_usb_remove(int idx, const char *name, uint32_t rdev)
     fs_unlink(fs_ipath(sysroot), p);
     ksnprintf(p, sizeof p, "dev/char/%u:%u", rdev >> 8, rdev & 0xFF);
     fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
+}
+
+/* an interface's directory, devices/usb/NAME/NAME:C.I, made when a driver
+   puts a class device under it (dev/dri.c: DRIHOST_USBDEVICE): what
+   udev's usb_id reads (its class numbers; the device's above it) */
+static const char *const usb_if_attrs[] = {
+    "uevent", "bInterfaceNumber", "bAlternateSetting", "bInterfaceClass", "bInterfaceSubClass",
+    "bInterfaceProtocol", "bNumEndpoints",
+};
+#define NUSBIFATTR (sizeof usb_if_attrs / sizeof usb_if_attrs[0])
+
+static long gen_usb_if(struct inode *ip, char *buf, size_t n)
+{
+    return usbfs_sysfs_if_attr(ip->arg >> 12, ip->arg >> 4 & 0xFF, ip->arg & 15, buf, n);
+}
+
+static void usbif_dir(char *d, size_t n, const struct sysfs_usbif *u)
+{
+    ksnprintf(d, n, "devices/usb/%s/%s:%d.%d", u->name, u->name, u->config, u->ifno);
+}
+
+static void usbif_uevent(const char *action, const struct sysfs_usbif *u, const char *d)
+{
+    char b[512], t[256], head[96];
+    int k = 0;
+    long len = usbfs_sysfs_if_attr(u->idx, u->ifno, 0, t, sizeof t - 1);
+    t[len > 0 ? len : 0] = 0;
+    ksnprintf(head, sizeof head, "%s@/%s", action, d);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", d, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=usb", 0, 0);
+    for (char *line = t; *line;) {
+        char *e = line;
+        while (*e && *e != '\n')
+            e++;
+        char c = *e;
+        *e = 0;
+        if (*line)
+            uev_add(b, sizeof b, &k, "%s", line, 0);
+        if (!c)
+            break;
+        line = e + 1;
+    }
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+/* (called under cred_kernel(1); d: room for the directory's path) */
+static void usbif_add(const struct sysfs_usbif *u, char *d, size_t n)
+{
+    char p[192], t[96];
+    struct inode *ip;
+    usbif_dir(d, n, u);
+    if (fs_lookup(fs_ipath(sysroot), d, &ip) == 0)
+        return;                         /* (there: another class device's) */
+    mkdirs(d);
+    for (unsigned a = 0; a < NUSBIFATTR; a++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, usb_if_attrs[a]);
+        gen_file(p, gen_usb_if, u->idx << 12 | (u->ifno & 0xFF) << 4 | (int)a);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    up_to(t, sizeof t, d, "bus/usb");
+    mklink(p, t);
+    cred_kernel(0);
+    usbif_uevent("add", u, d);
+    cred_kernel(1);
+}
+
+/* (once its class device is gone: the directory left if another is in it) */
+static void usbif_remove(const struct sysfs_usbif *u)
+{
+    char d[96], p[192];
+    struct inode *ip;
+    usbif_dir(d, sizeof d, u);
+    cred_kernel(1);
+    static const char *const cls[] = { "sound", "video4linux" };
+    for (unsigned i = 0; i < 2; i++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, cls[i]);
+        if (fs_lookup(fs_ipath(sysroot), p, &ip) == 0) {
+            cred_kernel(0);
+            return;
+        }
+    }
+    cred_kernel(0);
+    usbif_uevent("remove", u, d);
+    cred_kernel(1);
+    for (unsigned a = 0; a < NUSBIFATTR; a++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, usb_if_attrs[a]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    fs_unlink(fs_ipath(sysroot), p);
+    fs_rmdir(fs_ipath(sysroot), d);
     cred_kernel(0);
 }
 

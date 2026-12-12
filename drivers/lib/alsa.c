@@ -1431,6 +1431,10 @@ struct alsa_card *alsa_card_new(const struct alsa_names *nm, const struct alsa_c
     c->drv = drv;
     c->host = (int)ioctl(factory, DRIHOST_NEW, O_NONBLOCK | O_CLOEXEC);
     struct drihost_register r = { DRIHOST_KIND_SOUND, DRIHOST_ANY };
+    if (c->host >= 0 && nm->usbfd >= 0 && nm->usbif >= 0) {   /* (/sys under the device: failing, devices/virtual) */
+        struct drihost_usbdevice ud = { nm->usbfd, (unsigned)nm->usbif };
+        ioctl(c->host, DRIHOST_USBDEVICE, &ud);
+    }
     long n = c->host < 0 ? -1 : ioctl(c->host, DRIHOST_REGISTER_KIND, &r);
     if (n < 0) {
         int e = errno;

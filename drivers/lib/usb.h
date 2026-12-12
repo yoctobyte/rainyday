@@ -39,6 +39,9 @@ int usbhc_fds(struct usbhc *h, struct pollfd *p, int max);
 const uint8_t *usbdev_device_desc(struct usbdev *u);           /* 18 bytes */
 const uint8_t *usbdev_config_desc(struct usbdev *u, int *len); /* the whole configuration */
 int usbdev_port(struct usbdev *u);
+/* the kernel's file for the device (usbfs: its /dev/bus/usb open, which
+   puts a sound card or camera under it in /sys), or -1 */
+int usbdev_kernel_fd(struct usbdev *u);
 int usbdev_speed(struct usbdev *u);     /* 1 full, 2 low, 3 high, 4+ super */
 void usbdev_set_priv(struct usbdev *u, void *p);
 void *usbdev_priv(struct usbdev *u);

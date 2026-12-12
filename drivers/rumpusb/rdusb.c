@@ -477,11 +477,24 @@ rdusb_list(void *buf, size_t len, size_t *outlen)
 		d.desclen = sc->sc_desclen;
 		usb_config_descriptor_t *cd = usbd_get_config_descriptor(sc->sc_udev);
 		d.config = cd ? cd->bConfigurationValue : 0;
-		if (off + sizeof d + d.desclen <= len) {
-			memcpy((char *)buf + off, &d, sizeof d);
-			memcpy((char *)buf + off + sizeof d, sc->sc_desc, d.desclen);
+		const char *str[3] = { sc->sc_udev->ud_vendor, sc->sc_udev->ud_product, sc->sc_udev->ud_serial };
+		size_t sl = 0;
+		for (int k = 0; k < 3; k++) {
+			size_t l = str[k] ? strlen(str[k]) : 0;
+			d.strlen[k] = l > 126 ? 126 : (uint8_t)l;
+			sl += d.strlen[k];
 		}
-		off += sizeof d + d.desclen;
+		if (off + sizeof d + d.desclen + sl <= len) {
+			char *o = (char *)buf + off;
+			memcpy(o, &d, sizeof d);
+			memcpy(o + sizeof d, sc->sc_desc, d.desclen);
+			o += sizeof d + d.desclen;
+			for (int k = 0; k < 3; k++) {
+				memcpy(o, str[k], d.strlen[k]);
+				o += d.strlen[k];
+			}
+		}
+		off += sizeof d + d.desclen + sl;
 	}
 	*outlen = off;
 	return 0;

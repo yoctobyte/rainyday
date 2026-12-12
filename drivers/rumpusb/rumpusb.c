@@ -437,7 +437,7 @@ static void announce(void)
     for (size_t off = 0; off + sizeof(struct rpusb_dev) <= need;) {
         struct rpusb_dev d;
         memcpy(&d, b + off, sizeof d);
-        size_t rl = sizeof d + d.desclen;
+        size_t rl = sizeof d + d.desclen + d.strlen[0] + d.strlen[1] + d.strlen[2];
         if (off + rl > need || d.id >= 64)
             break;
         now[d.id] = 1;

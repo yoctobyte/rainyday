@@ -48,7 +48,8 @@ udevd --daemon 2>&1 | sed 's/^/udevd: /'
 udevadm trigger --action=add 2>&1 | head -3
 udevadm settle -t 10; echo "pw: udev settled ($?)"
 echo "pw: sysfs: $(ls /sys/class/sound | tr '\n' ' ')"
-udevadm info /sys/class/sound/card0 2>&1 | grep -E 'SOUND_INITIALIZED|SUBSYSTEM|^P:|Unknown' | sed 's/^/pw: card0: /'
+udevadm info /sys/class/sound/card0 2>&1 | grep -E 'SOUND_INITIALIZED|SUBSYSTEM|^P:|ID_VENDOR=|ID_VENDOR_ID|ID_MODEL=|ID_MODEL_ID|ID_SERIAL=|ID_USB_INTERFACE_NUM|Unknown' | sed 's/^/pw: card0: /'
+echo "pw: by-id: $(ls /dev/snd/by-id 2>&1 | tr '\n' ' ')"
 udevadm info /dev/snd/pcmC0D0p 2>&1 | grep -E 'DEVNAME|TAGS|SUBSYSTEM|ID_|error|Unknown' | sed 's/^/pw: pcmC0D0p: /'
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SESSION_BUS_ADDRESS=/')"
 pipewire > /tmp/pw.log 2>&1 &

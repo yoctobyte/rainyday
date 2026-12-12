@@ -309,9 +309,15 @@ static int ufs_stream_stop(struct usbdev *u, int addr)
     return mine ? -1 : 0;
 }
 
+static int ufs_kernel_fd(struct usbdev *u)
+{
+    return ((struct ufs_dev *)u)->fd;
+}
+
 static const struct usbdev_ops dev_ops = {
     ufs_control, ufs_interrupt_in, ufs_bulk_open, ufs_bulk, ufs_clear_halt, ufs_bulk_in_stream,
     ufs_set_interface, ufs_iso_in_stream, ufs_stream_stop, ufs_iso_errors, ufs_iso_out_stream,
+    ufs_kernel_fd,
 };
 
 /* its URBs given back (none in flight), its interfaces released, closed, freed */

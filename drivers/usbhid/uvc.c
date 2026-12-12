@@ -847,6 +847,10 @@ int uvc_attach(struct usbdev *u)
     c->ival = c->fmt[0].f[0].def;
     c->host = ioctl(factory, DRIHOST_NEW, O_NONBLOCK | O_CLOEXEC);
     struct drihost_register r = { DRIHOST_KIND_VIDEO, DRIHOST_ANY };
+    if (c->host >= 0 && usbdev_kernel_fd(u) >= 0 && c->vc_if >= 0) {   /* (/sys under the device) */
+        struct drihost_usbdevice ud = { usbdev_kernel_fd(u), (unsigned)c->vc_if };
+        ioctl(c->host, DRIHOST_USBDEVICE, &ud);
+    }
     long n = c->host < 0 ? -1 : ioctl(c->host, DRIHOST_REGISTER_KIND, &r);
     if (n < 0) {
         fprintf(stderr, "usbhid: port %d: %s: no /dev/video node: %s\n", usbdev_port(u), c->name, strerror(errno));

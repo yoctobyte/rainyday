@@ -94,6 +94,7 @@ struct usbdev {
     uint32_t desclen;
     char name[24];                      /* sysfs: BUS-PORT */
     char node[24];                      /* bus/usb/BBB/DDD */
+    char str[3][128];                   /* its manufacturer, product, serial ("": none) */
     int opens;                          /* its files */
     int host_open;                      /* opened in rumpusb */
     int gone;
@@ -397,6 +398,7 @@ static long dev_add(struct usb_host *h, uint32_t hid, const unsigned char *p, ui
     if (!desc)
         return -ENOMEM;
     memcpy(desc, p + sizeof rd, rd.desclen);
+    uint32_t at = (uint32_t)sizeof rd + rd.desclen;
     struct usbdev *d = &devs[mi];
     memset(d, 0, sizeof *d);
     d->used = 1;
@@ -411,6 +413,13 @@ static long dev_add(struct usb_host *h, uint32_t hid, const unsigned char *p, ui
     d->port = rd.port;
     d->desc = desc;
     d->desclen = rd.desclen;
+    for (int k = 0; k < 3; k++) {       /* (the strings: if all came) */
+        if (rd.strlen[k] > 126 || at + rd.strlen[k] > len)
+            break;
+        for (uint32_t i = 0; i < rd.strlen[k]; i++)
+            d->str[k][i] = p[at + i] >= ' ' && p[at + i] != 0x7F ? (char)p[at + i] : '?';
+        at += rd.strlen[k];
+    }
     ksnprintf(d->name, sizeof d->name, "%d-%d", bn, rd.port);
     for (int i = 0; i < NDEV; i++)      /* (two on one bus with one port number: behind a hub) */
         if (i != mi && devs[i].used && !devs[i].gone && strcmp(devs[i].name, d->name) == 0) {
@@ -1216,8 +1225,68 @@ long usbfs_sysfs_attr(int idx, int which, char *buf, size_t n)
     case 10: return ksnprintf(buf, n, "%d\n", dd[17]);
     case 11: return ksnprintf(buf, n, "%02x\n", dd[4]);
     case 12: return ksnprintf(buf, n, "%d\n", d->port);
+    case 13: case 14: case 15:          /* manufacturer, product, serial */
+        return d->str[which - 13][0] ? ksnprintf(buf, n, "%s\n", d->str[which - 13]) : 0;
     default: return 0;
     }
+}
+
+/* interface ifno's descriptor (setting 0) in the device's configuration
+   (or its first), or 0 */
+static const unsigned char *if_desc(const struct usbdev *d, int ifno)
+{
+    const unsigned char *p = d->desc + 18, *e = d->desc + d->desclen, *first = 0;
+    while (p + 9 <= e) {                /* each configuration */
+        uint32_t tot = (uint32_t)(p[2] | p[3] << 8);
+        if (p[1] != 2 || tot < 9 || tot > (uint32_t)(e - p))
+            break;
+        if (!first)
+            first = p;
+        if (p[5] == d->config) {
+            first = p;
+            break;
+        }
+        p += tot;
+    }
+    if (!first)
+        return 0;
+    const unsigned char *c = first, *ce = first + (c[2] | c[3] << 8);
+    for (const unsigned char *x = c; x + 2 <= ce && x[0] >= 2; x += x[0])
+        if (x[1] == 4 && x[0] >= 9 && x + 9 <= ce && x[2] == ifno && x[3] == 0)
+            return x;
+    return 0;
+}
+
+long usbfs_sysfs_if_attr(int idx, int ifno, int which, char *buf, size_t n)
+{
+    struct usbdev *d = idx >= 0 && idx < NDEV && devs[idx].used ? &devs[idx] : 0;
+    const unsigned char *x = d && n ? if_desc(d, ifno) : 0;
+    if (!x)
+        return 0;
+    const unsigned char *dd = d->desc;
+    switch (which) {
+    case 0:
+        return ksnprintf(buf, n, "DEVTYPE=usb_interface\nPRODUCT=%x/%x/%x\nTYPE=%d/%d/%d\nINTERFACE=%d/%d/%d\n",
+                         dd[8] | dd[9] << 8, dd[10] | dd[11] << 8, dd[12] | dd[13] << 8, dd[4], dd[5], dd[6],
+                         x[5], x[6], x[7]);
+    case 1: return ksnprintf(buf, n, "%02x\n", x[2]);
+    case 2: return ksnprintf(buf, n, "%2d\n", x[3]);
+    case 3: return ksnprintf(buf, n, "%02x\n", x[5]);
+    case 4: return ksnprintf(buf, n, "%02x\n", x[6]);
+    case 5: return ksnprintf(buf, n, "%02x\n", x[7]);
+    case 6: return ksnprintf(buf, n, "%02x\n", x[4]);
+    default: return 0;
+    }
+}
+
+int usbfs_file_dev(struct file *f, char *name, size_t n, int *config)
+{
+    struct usb_client *c = f && f->kind == FILE_USBFS ? f->priv : 0;
+    if (!c || c->d->gone)
+        return -ENODEV;
+    ksnprintf(name, n, "%s", c->d->name);
+    *config = c->d->config ? c->d->config : 1;
+    return c->d->minor;
 }
 
 void usbfs_make_nodes(void)

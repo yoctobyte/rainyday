@@ -55,6 +55,7 @@ const uint8_t *usbdev_config_desc(struct usbdev *u, int *len)
     return u->config;
 }
 int usbdev_port(struct usbdev *u) { return u->port; }
+int usbdev_kernel_fd(struct usbdev *u) { return u->ops->kernel_fd ? u->ops->kernel_fd(u) : -1; }
 int usbdev_speed(struct usbdev *u) { return u->speed; }
 void usbdev_set_priv(struct usbdev *u, void *p) { u->priv = p; }
 void *usbdev_priv(struct usbdev *u) { return u->priv; }

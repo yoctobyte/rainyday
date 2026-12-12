@@ -94,7 +94,8 @@ struct rpusb_dev {
     uint8_t bus, addr, port, speed;     /* speed: libusb's (1 low, 2 full, 3 high, 4 super) */
     uint32_t desclen;
     uint8_t config;                     /* the active configuration's value (0: none) */
-    uint8_t pad[3];
+    uint8_t strlen[3];                  /* its manufacturer, product and serial strings (UTF-8,
+                                           unterminated): after the descriptors, in that order */
 };
 
 #endif

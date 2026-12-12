@@ -211,6 +211,11 @@ struct drihost_console {
      DRIHOST_KIND_SOUND  card N: /dev/snd/controlCN (116:N*32),
                          pcmCND0p (116:N*32+16), pcmCND0c (116:N*32+24)
                          (group audio, 18): ALSA's, without dynamic minors
+   Before it, optionally (/sys as Linux's: the card or videoN under the USB
+   interface, devices/usb/BUS-PORT/BUS-PORT:C.I, so udev names it by its
+   vendor and model):
+     ioctl(fd, DRIHOST_USBDEVICE, &(struct drihost_usbdevice){ usbfd, ifnum })
+   usbfd: the server's own open of the device's /dev/bus/usb/BBB/DDD.
    The request's minor is the node's. These nodes go when the server's
    file closes (a device unplugged); a DRM card's stay for its next server.
    Allowed when the file's opener had CAP_SYS_ADMIN, or it was made by
@@ -226,6 +231,11 @@ struct drihost_register {
     __u32 n;
 };
 #define DRIHOST_REGISTER_KIND DRIHOST_IOC_(1u, 18, sizeof(struct drihost_register))  /* _IOW */
+struct drihost_usbdevice {
+    __s32 fd;
+    __u32 ifnum;
+};
+#define DRIHOST_USBDEVICE DRIHOST_IOC_(1u, 19, sizeof(struct drihost_usbdevice))     /* _IOW */
 #define DRIHOST_NEW      DRIHOST_IOC_(0u, 17, 0)                    /* _IO; arg: O_NONBLOCK, O_CLOEXEC */
 #define DRIHOST_INSTALLFD DRIHOST_IOC_(1u, 15, sizeof(struct drihost_installfd)) /* _IOW */
 #define DRIHOST_DRAWN    DRIHOST_IOC_(0u, 16, 0)                              /* _IO */

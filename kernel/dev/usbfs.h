@@ -25,6 +25,11 @@ int usbhost_poll(struct file *f);
 void usbfs_make_nodes(void);
 /* sysfs's: attribute which (fs/sysfs.c's usb_attrs) of device idx, into buf */
 long usbfs_sysfs_attr(int idx, int which, char *buf, size_t n);
+/* and of its interface ifno (fs/sysfs.c's usb_if_attrs) */
+long usbfs_sysfs_if_attr(int idx, int ifno, int which, char *buf, size_t n);
+/* f a program's /dev/bus/usb file: its device's index, its sysfs name
+   (BUS-PORT) and configuration; -ENODEV */
+int usbfs_file_dev(struct file *f, char *name, size_t n, int *config);
 #else
 static inline int usbfs_open(uint32_t rdev, struct file **out, int flags) { (void)rdev; (void)out; (void)flags; return -6; }
 static inline void usbfs_close(struct file *f) { (void)f; }
@@ -39,6 +44,8 @@ static inline long usbhost_write(struct file *f, const void *buf, uint64_t n) { 
 static inline int usbhost_poll(struct file *f) { (void)f; return 0; }
 static inline void usbfs_make_nodes(void) {}
 static inline long usbfs_sysfs_attr(int idx, int which, char *buf, size_t n) { (void)idx; (void)which; (void)buf; (void)n; return 0; }
+static inline long usbfs_sysfs_if_attr(int idx, int ifno, int which, char *buf, size_t n) { (void)idx; (void)ifno; (void)which; (void)buf; (void)n; return 0; }
+static inline int usbfs_file_dev(struct file *f, char *name, size_t n, int *config) { (void)f; (void)name; (void)n; (void)config; return -19; }
 #endif
 
 /* fs/sysfs.c's: a device's directory and its removal (with their uevents) */

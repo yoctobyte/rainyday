@@ -485,7 +485,7 @@ int uac_attach(struct usbdev *u)
     snprintf(longname, sizeof longname, "%.40s%s%.40s at usb-rainyday-%d, %s speed", vend, vend[0] ? " " : "", prod,
              usbdev_port(u), usbdev_speed(u) >= 3 ? "high" : "full");
     snprintf(comp, sizeof comp, "USB%04x:%04x", le16(dd + 8), le16(dd + 10));
-    struct alsa_names nm = { id, "USB-Audio", prod, longname, "USB Mixer", comp };
+    struct alsa_names nm = { id, "USB-Audio", prod, longname, "USB Mixer", comp, usbdev_kernel_fd(c->u), c->ac_if };
     c->ac = alsa_card_new(&nm, &play, &capt, ctl, c->nmap, vals, &ops, c);
     if (!c->ac) {
         fprintf(stderr, "usbhid: port %d: %s: no sound card: %s\n", usbdev_port(u), prod, strerror(errno));

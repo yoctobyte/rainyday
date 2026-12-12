@@ -25,6 +25,7 @@
 #include <rainyday/drihost.h>           /* (include/uapi: shared with the servers) */
 #include "dri.h"
 #include "vfio.h"
+#include "usbfs.h"
 #include "pci.h"
 #include "fb.h"
 #include "../fs.h"
@@ -94,6 +95,7 @@ struct dri_host {
     struct dri_req *open;
     struct dri_client *clients;
     char slot[16];                      /* DRIHOST_DEVICE's PCI function ("0000:01:00.0"), or "" */
+    struct sysfs_usbif usb;             /* DRIHOST_USBDEVICE's interface (idx -1: none) */
     uint64_t console;                   /* DRIHOST_CONSOLE's buffer (its address), or 0 */
     void *con_va;                       /* a buffer in memory: mapped here (con_pages pages) */
     uint64_t con_pages;
@@ -103,7 +105,7 @@ struct dri_host {
 #define NSOUND 8                        /* sound cards: N*32+31 fits a minor's 8 bits */
 static struct dri_host *hosts_of[NKIND][NHOST];
 #define hosts (hosts_of[DRIHOST_KIND_DRM])
-static void kind_nodes(int kind, int n, int make);
+static void kind_nodes(struct dri_host *h, int make);
 static uint64_t next_client = 1;
 
 static void host_put(struct dri_host *h)
@@ -408,6 +410,7 @@ int drihost_open(struct file **out, int flags)
     }
     h->refs = 1;
     h->n = -1;
+    h->usb.idx = -1;
     h->qtail = &h->queue;
     h->admin = capable(CAP_SYS_ADMIN);
     f->priv = h;
@@ -499,7 +502,7 @@ void drihost_close(struct file *f)
     }
     if (h->n >= 0 && h->kind != DRIHOST_KIND_DRM && hosts_of[h->kind][h->n] == h) {
         hosts_of[h->kind][h->n] = 0;
-        kind_nodes(h->kind, h->n, 0);   /* (its device is gone: so are they) */
+        kind_nodes(h, 0);               /* (its device is gone: so are they) */
     } else if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
         sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
@@ -866,8 +869,9 @@ static void make_nodes(int n)
 
 /* a video or sound server's nodes, made (or, gone, removed): Linux's names,
    numbers and groups (udev's rules: video 27, audio 18) */
-static void kind_nodes(int kind, int n, int make)
+static void kind_nodes(struct dri_host *h, int make)
 {
+    int kind = h->kind, n = h->n;
     static const struct { const char *fmt; uint32_t sub; } snd[] = {
         { "snd/controlC%d", 0 }, { "snd/pcmC%dD0p", 16 }, { "snd/pcmC%dD0c", 24 } };
     char name[32];
@@ -895,9 +899,9 @@ static void kind_nodes(int kind, int n, int make)
     }
     cred_kernel(0);
     if (make)                           /* (/sys and the events after the nodes: udev finds them made) */
-        sysfs_class_add(kind, n);
+        sysfs_class_add(kind, n, h->usb.idx >= 0 ? &h->usb : 0);
     else
-        sysfs_class_remove(kind, n);
+        sysfs_class_remove(kind, n, h->usb.idx >= 0 ? &h->usb : 0);
 }
 
 long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
@@ -944,7 +948,7 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         hosts_of[r.kind][r.n] = h;
         h->kind = (int)r.kind;
         h->n = (int)r.n;
-        kind_nodes(h->kind, h->n, 1);
+        kind_nodes(h, 1);
         kprintf("rainyday: dri: %s%u served by pid %d\n", r.kind == DRIHOST_KIND_VIDEO ? "video" : "sound card ",
                 r.n, current->tgid);
         return (long)r.n;
@@ -963,6 +967,26 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         sysfs_drm_add(128u + (uint32_t)arg, h->slot[0] ? h->slot : 0);
         kprintf("rainyday: dri: card%d served by pid %d\n", (int)arg, current->tgid);
         return 0;
+    case DRIHOST_USBDEVICE: {
+        struct drihost_usbdevice u;
+        if (!h->admin && !capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        if (copy_from_user(&u, arg, sizeof u))
+            return -EFAULT;
+        if (h->n >= 0)
+            return -EBUSY;              /* (before DRIHOST_REGISTER_KIND) */
+        if (u.ifnum > 255)
+            return -EINVAL;
+        struct file *g = fd_peek(u.fd);
+        int config;
+        int idx = g ? usbfs_file_dev(g, h->usb.name, sizeof h->usb.name, &config) : -EBADF;
+        if (idx < 0)
+            return -EINVAL;             /* (only a device the server has open itself) */
+        h->usb.idx = idx;
+        h->usb.ifno = (int)u.ifnum;
+        h->usb.config = config;
+        return 0;
+    }
     case DRIHOST_DEVICE: {
         struct file *g = fd_peek((long)arg);
         struct pci_dev d;

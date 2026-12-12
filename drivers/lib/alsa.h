@@ -55,6 +55,7 @@ struct alsa_names {
     const char *longname;
     const char *mixer;                  /* "USB Mixer" */
     const char *components;             /* "USB0c45:184c" */
+    int usbfd, usbif;                   /* the USB device's kernel file and its interface (/sys), or -1 */
 };
 
 struct alsa_card;
