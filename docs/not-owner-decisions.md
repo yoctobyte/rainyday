@@ -59,3 +59,10 @@ Collected from the kernel session's notes when NOT got its own session
 - There is no M6. 0083's plan is M0–M5; M5 (Wine's higher DLLs,
   everyday apps) is not broken down yet.
 - Throughput counts, CPU overhead barely does.
+
+## Executable heap (2026-12-12, morning-list question 6)
+- Approved as is: only heaps created with HEAP_CREATE_ENABLE_EXECUTE are
+  executable (notext.dll's HeapCreate override: an executable,
+  non-growable 64 MiB heap, for wine-mono's delegate thunks and the like).
+  NX stays everywhere else. No DEP-off fallback: a fault on a heap page is
+  never answered by making it executable.
