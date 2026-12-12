@@ -105,10 +105,12 @@ int main(int argc, char **argv)
     free(w.b);
 
     w = (struct dbw){ 0, 0, 0, 1 };
-    char parent[64] = "";
+    char parent[192] = "";
     const char *pw = getenv("NOT_PARENT_WINDOW");
     if (pw && *pw)
         snprintf(parent, sizeof parent, "x11:%lx", strtoul(pw, 0, 0));
+    if (pw && !strncmp(pw, "wayland:", 8))      /* (not-wl's: an xdg-foreign handle, as the portal takes it; 0123) */
+        snprintf(parent, sizeof parent, "%s", pw);
     dbw_str(&w, parent);
     dbw_str(&w, title);
     size_t opts = dbw_array_begin(&w, 8);

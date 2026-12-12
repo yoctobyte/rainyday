@@ -45,6 +45,10 @@ out=$(NOT_PARENT_WINDOW=0x2a00007 $P open 'Open it' /home/u '' \
 [[ $(q "d['options']['current_filter'][0],d['options']['current_folder'],d['options']['modal']") == "('Text files', '/home/u\x00', True)" ]] ||
   [[ $(q "d['options']['current_filter'][0],d['options']['current_folder'].rstrip(chr(0)),d['options']['modal']") == "('Text files', '/home/u', True)" ]] || no "current filter/folder: $(last)"
 [[ $(q "'multiple' in d['options'] or 'directory' in d['options']") == False ]] || no "open: multiple/directory set"
+# a Wayland owner (not-wl's xdg-foreign handle, 0123): passed as it is
+ctl choose 'file:///w'
+out=$(NOT_PARENT_WINDOW=wayland:abc-123 $P open 'W' /x ''); st=$?
+[[ $st == 0 && $(q "d['parent']") == 'wayland:abc-123' ]] || no "wayland parent: $st $(last)"
 # several
 ctl choose 'file:///x/1 file:///x/2 https://not/local'
 out=$($P open-multiple T /x ''); st=$?

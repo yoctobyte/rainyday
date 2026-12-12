@@ -168,6 +168,7 @@ static uint32_t new_id(void)
 /* ---- the globals ---- */
 
 static uint32_t registry, compositor, subcompositor, shm, wm_base, seat, output, cursor_mgr, constraints;
+static uint32_t exporter;               /* zxdg_exporter_v2 (xdg-foreign; 0123): none, no owner for the portal's */
 static uint32_t data_mgr, data_dev;     /* the clipboard: wl_data_device_manager, the seat's wl_data_device */
 static uint32_t lock;                   /* a pointer lock for SetCursorPos: its hint set once locked, then let go */
 static int32_t lock_x, lock_y;          /* (surface-local) */
@@ -184,6 +185,8 @@ static struct win {
     int used, popup, shown, configured, want_present, maximized, minimized, activated;
     int32_t x, y, w, h;                 /* NOT's: its place on its screen, its size */
     uint32_t surface, xdg_surface, toplevel, subsurface;
+    uint32_t exported;                  /* zxdg_exported_v2: the toplevel for other clients (the portal's dialogs) */
+    char handle[128];                   /* its handle (empty: not told yet) */
     uint32_t pool, buffer;
     int32_t bw, bh;                     /* the buffer's size */
     int32_t dmg[4];                     /* what changed since the last commit (l t r b; l >= r none) */
@@ -284,6 +287,11 @@ static void map_window(struct win *w)
     if (o && o->toplevel)
         req(w->toplevel, 1, "o", o->toplevel);                          /* set_parent: a dialog's owner */
     req(w->toplevel, 3, "s", "not");                                    /* set_app_id */
+    if (exporter) {                     /* (its handle: a dialog of another client's kept over it, the portal's) */
+        w->exported = new_id();
+        w->handle[0] = 0;
+        req(exporter, 1, "no", w->exported, w->surface);                /* export_toplevel */
+    }
     if (w->title[0])
         req(w->toplevel, 2, "s", w->title);
     if (w->maximized)
@@ -299,6 +307,10 @@ static void unmap_window(struct win *w)
             unmap_window(&win[i]);
     if (w->subsurface)
         req(w->subsurface, 0, "");
+    if (w->exported)
+        req(w->exported, 0, "");
+    w->exported = 0;
+    w->handle[0] = 0;
     if (w->toplevel)
         req(w->toplevel, 0, "");
     if (w->xdg_surface)
@@ -682,6 +694,8 @@ static void global(uint32_t name, const char *iface, uint32_t ver)
         BIND(constraints, 1);
     else if (!strcmp(iface, "wl_data_device_manager") && !data_mgr)
         BIND(data_mgr, 3);
+    else if (!strcmp(iface, "zxdg_exporter_v2") && !exporter)
+        BIND(exporter, 1);
 #undef BIND
     if (seat && data_mgr && !data_dev) {
         data_dev = new_id();
@@ -957,6 +971,13 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
         return;
     }
     struct win *w;
+    for (int i = 0; i < NWIN && op == 0 && n >= 4; i++)
+        if (win[i].used && win[i].exported && obj == win[i].exported) {        /* handle */
+            uint32_t l = uval(a);
+            if (l && l <= sizeof win[i].handle && l + 4 <= n)
+                memcpy(win[i].handle, a + 4, l), win[i].handle[l - 1] = 0;
+            return;
+        }
     if ((w = win_of_toplevel(obj))) {
         if (obj == w->xdg_surface && op == 0) {         /* configure: the toplevel's state applies */
             req(w->xdg_surface, 4, "u", uval(a));       /* ack_configure */
@@ -1139,14 +1160,16 @@ static void roundtrip(void)
 /* ---- the host's file chooser (BKM_FILEDIALOG), as not-x11's: a program run as a child, its answer on its
    stdout; tried in turn: $NOT_FILE_CHOOSER (its contract: not-x11.c's), not-portal (as not-x11's), zenity,
    kdialog (one missing, or
-   refusing its options: the next; none: kind 2, comdlg32's own dialog). On our Wayland display; not kept over
-   its owner (Wayland has no transient-for across clients without xdg-foreign) ---- */
+   refusing its options: the next; none: kind 2, comdlg32's own dialog). On our Wayland display. Kept over its
+   owner only through the portal, and only with xdg-foreign: $NOT_PARENT_WINDOW wayland:HANDLE, the owner's
+   zxdg_exported_v2 handle (0123); Wayland has no transient-for across clients otherwise ---- */
 
 static char display_name[108];          /* (the display connected to: the chooser's too) */
 
 static struct {
     uint64_t cookie;                    /* 0: none asked */
     int kind, flags, index, tried;      /* kind 0 open, 1 save, 2 a folder; tried: the programs gone through */
+    uint64_t owner;                     /* NOT's window it belongs to (0: none) */
     char req[BKM_MAX];                  /* the request's body (title, directory, name, filters) */
     uint32_t reqlen;
     pid_t pid;
@@ -1327,7 +1350,13 @@ static int chooser_run(void)
             setenv("GTK_USE_PORTAL", "0", 1);
             setenv("GDK_BACKEND", "wayland", 1);
             setenv("QT_QPA_PLATFORM", "wayland", 1);
-            unsetenv("NOT_PARENT_WINDOW");
+            struct win *o = ch.owner ? win_of(ch.owner) : 0;
+            if (o && o->handle[0]) {    /* (its owner's xdg-foreign handle: the portal's, a custom chooser's) */
+                char pw[160];
+                snprintf(pw, sizeof pw, "wayland:%s", o->handle);
+                setenv("NOT_PARENT_WINDOW", pw, 1);
+            } else
+                unsetenv("NOT_PARENT_WINDOW");
             dup2(p[1], 1);
             int null = open("/dev/null", O_RDONLY);
             if (null >= 0)
@@ -1388,6 +1417,7 @@ static void chooser_ask(const struct bkmsg *m, const char *data)
         return;
     }
     ch.cookie = m->id;
+    ch.owner = m->owner;
     ch.kind = m->kind;
     ch.flags = m->a[0];
     ch.index = m->a[1];
