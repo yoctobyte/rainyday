@@ -21,6 +21,11 @@ struct vvar {
     uint64_t ticks, tick_ns;    /* the coarse clocks */
 };
 
+/* vdso=0 on the command line (Linux's): no process gets one. For programs
+   built before it that it breaks (a static rumpnic before 50e37bb took its
+   link-map entry for a dynamic program and crashed: ford's pixx image had
+   no network, 0086) */
+extern int vdso_off;
 #ifdef CONFIG_VDSO
 void vdso_init(void);           /* after the clocks are set up */
 void vdso_update(void);         /* the realtime base or the counter's base moved */

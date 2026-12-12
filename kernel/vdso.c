@@ -254,7 +254,7 @@ static struct vma *region(struct proc *p, uint64_t lo, uint64_t hi, int prot, ui
 
 uint64_t vdso_map(struct proc *p)
 {
-    if (!vdso_ip)
+    if (!vdso_ip || vdso_off)
         return 0;
     long at = uvm_place(p, 0, 2 * PAGE_SIZE, 0);
     if (at < 0)
