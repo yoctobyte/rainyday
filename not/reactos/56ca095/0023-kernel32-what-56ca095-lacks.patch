@@ -1,0 +1,482 @@
+kernel32 (56ca095 only): what 0008's exports need that this ReactOS has not yet
+
+On 56ca095, the commit of the tests' system32, some exports that 0008 opens
+have no code: thread pools and GetSystemDefaultLocaleName (taken from
+0db2415's kernel32_vista), the DEP policy calls (0db2415's client/dep.c),
+and SetSearchPathMode (its flags are checked and kept, but this
+kernel32's SearchPath does not follow them yet). Without these, a kernel32
+built from 56ca095 would offer less than the 0db2415 one did. Rainyday
+ticket 0129.
+
+diff --git a/dll/win32/kernel32/client/kusd_clock.h b/dll/win32/kernel32/client/kusd_clock.h
+new file mode 100644
+index 00000000000..f0967aa8076
+--- /dev/null
++++ b/dll/win32/kernel32/client/kusd_clock.h
+@@ -0,0 +1,51 @@
++/* The time from the CPU's time-stamp counter, by the mapping NOT
++   publishes in KUSER_SHARED_DATA (kusd.h): the reader, for Rainyday's
++   patched ReactOS (GetTickCount, GetSystemTimeAsFileTime,
++   QueryPerformanceCounter, NtQuerySystemTime) and NOT itself. Plain C,
++   no library: it builds for Windows (mingw) as for Linux. Ticket 0084. */
++#ifndef NOT_KUSD_CLOCK_H
++#define NOT_KUSD_CLOCK_H
++#include <stdint.h>
++
++/* ---- the counter's mapping (0xF00; nothing of Windows' there: its
++   fields end near 0x720) ---- */
++
++#define KUSD_CLOCK 0xF00
++struct kusd_clock {
++    uint32_t seq;                       /* odd: being written */
++    uint32_t valid;                     /* 0: use the tick fields */
++    uint64_t tsc0, ns0;                 /* the counter at a moment, and the monotonic ns then */
++    uint64_t mult;                      /* ns = ns0 + ((tsc - tsc0) * mult >> 32) */
++    int64_t real_off;                   /* the wall clock minus the monotonic one (ns) */
++};
++
++static inline uint64_t kusd_rdtsc(void)
++{
++    uint32_t lo, hi;
++    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
++    return (uint64_t)hi << 32 | lo;
++}
++
++/* the monotonic time (ns) and the wall clock's offset; 0 if the mapping is not there */
++static inline int kusd_clock_read(const volatile uint8_t *k, uint64_t *ns, int64_t *real_off)
++{
++    const volatile struct kusd_clock *c = (const volatile struct kusd_clock *)(k + KUSD_CLOCK);
++    uint32_t s;
++    uint64_t t, n;
++    do {
++        s = c->seq;
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++        if (!c->valid)
++            return 0;
++        t = kusd_rdtsc();
++        uint64_t d = (int64_t)(t - c->tsc0) > 0 ? t - c->tsc0 : 0;   /* (another CPU a hair behind) */
++        n = c->ns0 + (uint64_t)((unsigned __int128)d * c->mult >> 32);
++        if (real_off)
++            *real_off = c->real_off;
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    } while ((s & 1) || s != c->seq);
++    *ns = n;
++    return 1;
++}
++
++#endif
+diff --git a/dll/win32/kernel32/client/rainyday_nt6.c b/dll/win32/kernel32/client/rainyday_nt6.c
+index 9a5959e6344..590f21f32ec 100644
+--- a/dll/win32/kernel32/client/rainyday_nt6.c
++++ b/dll/win32/kernel32/client/rainyday_nt6.c
+@@ -173,3 +173,128 @@ SetThreadGroupAffinity(IN HANDLE hThread,
+     }
+     return OldMask != 0;
+ }
++
++/* Rainyday: the DEP policy calls, as ReactOS's later kernel32 has them (its client/dep.c, 0db2415) */
++#ifndef PROCESS_DEP_ENABLE
++#define PROCESS_DEP_ENABLE 0x00000001
++#endif
++#ifndef PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION
++#define PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION 0x00000002
++#endif
++/* PUBLIC FUNCTIONS ***********************************************************/
++
++/*
++ * @implemented
++ */
++DEP_SYSTEM_POLICY_TYPE
++WINAPI
++GetSystemDEPPolicy(VOID)
++{
++    return (DEP_SYSTEM_POLICY_TYPE)SharedUserData->NXSupportPolicy;
++}
++
++/*
++ * @implemented
++ */
++BOOL
++WINAPI
++GetProcessDEPPolicy(
++    _In_ HANDLE hProcess,
++    _Out_opt_ LPDWORD lpFlags,
++    _Out_opt_ PBOOL lpPermanent)
++{
++    ULONG ExecuteFlags;
++    NTSTATUS Status;
++
++    /* ProcessExecuteFlags is only valid for the current process */
++    UNREFERENCED_PARAMETER(hProcess);
++
++    Status = NtQueryInformationProcess(hProcess,
++                                       ProcessExecuteFlags,
++                                       &ExecuteFlags,
++                                       sizeof(ExecuteFlags),
++                                       NULL);
++    if (!NT_SUCCESS(Status))
++    {
++        BaseSetLastNTError(Status);
++        return FALSE;
++    }
++
++    if (lpFlags)
++    {
++        *lpFlags = 0;
++        if (ExecuteFlags & MEM_EXECUTE_OPTION_DISABLE)
++            *lpFlags |= PROCESS_DEP_ENABLE;
++        if (ExecuteFlags & MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION)
++            *lpFlags |= PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION;
++    }
++
++    if (lpPermanent)
++        *lpPermanent = (ExecuteFlags & MEM_EXECUTE_OPTION_PERMANENT) != 0;
++
++    return TRUE;
++}
++
++/*
++ * @implemented
++ */
++BOOL
++WINAPI
++SetProcessDEPPolicy(
++    _In_ DWORD dwFlags)
++{
++    ULONG ExecuteFlags = 0;
++    NTSTATUS Status;
++
++    if (dwFlags & PROCESS_DEP_ENABLE)
++        ExecuteFlags |= MEM_EXECUTE_OPTION_DISABLE | MEM_EXECUTE_OPTION_PERMANENT;
++    if (dwFlags & PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION)
++        ExecuteFlags |= MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION;
++
++    Status = NtSetInformationProcess(NtCurrentProcess(),
++                                     ProcessExecuteFlags,
++                                     &ExecuteFlags,
++                                     sizeof(ExecuteFlags));
++    if (!NT_SUCCESS(Status))
++    {
++        BaseSetLastNTError(Status);
++        return FALSE;
++    }
++
++    return TRUE;
++}
++
++/* Rainyday: SetSearchPathMode, which this ReactOS (56ca095) has not yet. Its flags are checked and kept as the
++   later kernel32 does (a permanent mode stays), but this kernel32's SearchPath does not follow them yet: the
++   current directory keeps its place in the search */
++static LONG RainydaySearchPathModeFlags;
++
++BOOL
++WINAPI
++SetSearchPathMode(
++    _In_ DWORD dwFlags)
++{
++    LONG OldFlags, CurrentFlags;
++
++    switch (dwFlags)
++    {
++        case BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE:
++        case BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE:
++        case BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT:
++            CurrentFlags = InterlockedCompareExchange(&RainydaySearchPathModeFlags, 0, 0);
++            do
++            {
++                if ((CurrentFlags & BASE_SEARCH_PATH_PERMANENT) && dwFlags != (DWORD)CurrentFlags)
++                {
++                    SetLastError(ERROR_ACCESS_DENIED);
++                    return FALSE;
++                }
++                OldFlags = CurrentFlags;
++                CurrentFlags = InterlockedCompareExchange(&RainydaySearchPathModeFlags, (LONG)dwFlags, OldFlags);
++            } while (CurrentFlags != OldFlags);
++            return TRUE;
++        default:
++            SetLastError(ERROR_INVALID_PARAMETER);
++            return FALSE;
++    }
++}
+diff --git a/dll/win32/kernel32/kernel32.spec b/dll/win32/kernel32/kernel32.spec
+index 9aa6c0c0794..b6decada518 100644
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -508,7 +508,9 @@
+ @ stdcall -stub GetLogicalProcessorInformationEx(long ptr ptr)
+ @ stdcall GetMaximumProcessorCount(long)
+ @ stdcall -stub GetNumaNodeProcessorMaskEx(long ptr)
++@ stdcall GetProcessDEPPolicy(ptr ptr ptr)
+ @ stdcall -stub GetProcessGroupAffinity(ptr ptr ptr)
++@ stdcall GetSystemDEPPolicy()
+ @ stdcall GetThreadGroupAffinity(ptr ptr)
+ @ stdcall IsValidLocaleName(wstr)
+ @ stdcall GetLogicalDriveStringsA(long ptr)
+@@ -568,7 +570,6 @@
+ @ stdcall GetPrivateProfileStructW(wstr wstr ptr long wstr)
+ @ stdcall GetProcAddress(long str)
+ @ stdcall GetProcessAffinityMask(long ptr ptr)
+-@ stub -version=0x600+ GetProcessDEPPolicy
+ @ stdcall GetProcessHandleCount(long ptr)
+ @ stdcall -norelay GetProcessHeap()
+ @ stdcall GetProcessHeaps(long ptr)
+@@ -600,7 +601,6 @@
+ @ stdcall GetStringTypeExA(long long str long ptr)
+ @ stdcall GetStringTypeExW(long long wstr long ptr)
+ @ stdcall GetStringTypeW(long wstr long ptr)
+-@ stub -version=0x600+ GetSystemDEPPolicy
+ @ stdcall GetSystemDefaultLCID()
+ @ stdcall GetSystemDefaultLangID()
+ @ stdcall GetSystemDefaultLocaleName(ptr long)
+@@ -1095,11 +1095,12 @@
+ @ stdcall SetPriorityClass(long long)
+ @ stdcall SetProcessAffinityMask(long long)
+ @ stub SetProcessAffinityUpdateMode
+-@ stub -version=0x600+ SetProcessDEPPolicy
++@ stdcall SetProcessDEPPolicy(long)
+ @ stdcall SetProcessPriorityBoost(long long)
+ @ stdcall SetProcessShutdownParameters(long long)
+ @ stdcall SetProcessWorkingSetSize(long long long)
+ @ stdcall SetProcessWorkingSetSizeEx(long long long long)
++@ stdcall SetSearchPathMode(long)
+ @ stdcall SetStdHandle(long long)
+ @ stub SetStdHandleEx
+ @ stdcall SetSystemFileCacheSize(long long long)
+diff --git a/dll/win32/kernel32/kernel32_vista/CMakeLists.txt b/dll/win32/kernel32/kernel32_vista/CMakeLists.txt
+index a53bd7a324e..eb2c88cd8eb 100644
+--- a/dll/win32/kernel32/kernel32_vista/CMakeLists.txt
++++ b/dll/win32/kernel32/kernel32_vista/CMakeLists.txt
+@@ -13,6 +13,7 @@ list(APPEND SOURCE
+     GetFileInformationByHandleEx.c
+     GetFinalPathNameByHandle.c
+     GetNamedPipeClientProcessId.c
++    GetSystemDefaultLocaleName.c
+     GetTickCount64.c
+     GetUserDefaultLocaleName.c
+     InitOnce.c
+@@ -42,6 +43,5 @@ add_library(kernel32_vista MODULE
+ set_module_type(kernel32_vista win32dll ENTRYPOINT DllMain 12)
+ target_link_libraries(kernel32_vista kernel32_vista_static kernel32_shared)
+ add_importlibs(kernel32_vista kernel32 ntdll_vista ntdll)
+-add_delay_importlibs(kernel32_vista ntdll_vista)
+ add_dependencies(kernel32_vista psdk)
+ add_cd_file(TARGET kernel32_vista DESTINATION reactos/system32 FOR all)
+diff --git a/dll/win32/kernel32/kernel32_vista/GetSystemDefaultLocaleName.c b/dll/win32/kernel32/kernel32_vista/GetSystemDefaultLocaleName.c
+new file mode 100644
+index 00000000000..7d13309b310
+--- /dev/null
++++ b/dll/win32/kernel32/kernel32_vista/GetSystemDefaultLocaleName.c
+@@ -0,0 +1,19 @@
++/*
++ * PROJECT:     ReactOS Win32 Base API
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
++ * PURPOSE:     Implementation of GetLocaleInfoEx (taken from wine-locale.c)
++ * COPYRIGHT:   Copyright 1995 Martin von Loewis
++ *              Copyright 1998 David Lee Lambert
++ *              Copyright 2000 Julio César Gázquez
++ *              Copyright 2002 Alexandre Julliard for CodeWeavers
++ */
++
++#include "k32_vista.h"
++#include <ndk/rtlfuncs.h>
++
++INT WINAPI GetSystemDefaultLocaleName(LPWSTR localename, INT len)
++{
++    LCID lcid = GetSystemDefaultLCID();
++    return LCIDToLocaleName(lcid, localename, len, 0);
++}
++
+diff --git a/dll/win32/kernel32/kernel32_vista/kernel32_vista.spec b/dll/win32/kernel32/kernel32_vista/kernel32_vista.spec
+index 1835aa6c176..5d5394e6096 100644
+--- a/dll/win32/kernel32/kernel32_vista/kernel32_vista.spec
++++ b/dll/win32/kernel32/kernel32_vista/kernel32_vista.spec
+@@ -12,6 +12,7 @@
+ @ stdcall AcquireSRWLockShared(ptr)
+ @ stdcall ReleaseSRWLockExclusive(ptr)
+ @ stdcall ReleaseSRWLockShared(ptr)
++@ stdcall TryAcquireSRWLockExclusive(ptr) ntdll_vista.RtlTryAcquireSRWLockExclusive
+ 
+ @ stdcall InitializeConditionVariable(ptr)
+ @ stdcall SleepConditionVariableCS(ptr ptr long)
+@@ -40,6 +41,7 @@
+ @ stdcall GetFinalPathNameByHandleA(ptr str long long)
+ @ stdcall GetFinalPathNameByHandleW(ptr wstr long long)
+ @ stdcall GetLocaleInfoEx(wstr long ptr long)
++@ stdcall GetSystemDefaultLocaleName(ptr long)
+ @ stdcall GetSystemPreferredUILanguages(long ptr wstr ptr)
+ @ stdcall GetThreadPreferredUILanguages(long ptr wstr ptr)
+ @ stdcall GetThreadUILanguage()
+@@ -58,9 +60,31 @@
+ @ stdcall SetThreadPreferredUILanguages(long wstr ptr)
+ @ stdcall CompareStringOrdinal(ptr long ptr long long)
+ 
++@ stdcall CloseThreadpool(ptr) ntdll_vista.TpReleasePool
++@ stdcall CloseThreadpoolCleanupGroup(ptr) ntdll_vista.TpReleaseCleanupGroup
++@ stdcall CloseThreadpoolCleanupGroupMembers(ptr long ptr) ntdll_vista.TpReleaseCleanupGroupMembers
++@ stdcall CloseThreadpoolIo(ptr) ntdll_vista.TpReleaseIoCompletion
++@ stdcall CloseThreadpoolTimer(ptr) ntdll_vista.TpReleaseTimer
++@ stdcall CloseThreadpoolWait(ptr) ntdll_vista.TpReleaseWait
++@ stdcall CloseThreadpoolWork(ptr) ntdll_vista.TpReleaseWork
++@ stdcall CreateThreadpool(ptr)
++@ stdcall CreateThreadpoolCleanupGroup()
++@ stdcall CreateThreadpoolTimer(ptr ptr ptr)
++@ stdcall CreateThreadpoolWait(ptr ptr ptr)
++@ stdcall CreateThreadpoolWork(ptr ptr ptr)
++@ stdcall FreeLibraryWhenCallbackReturns(ptr ptr) ntdll_vista.TpCallbackUnloadDllOnCompletion
+ @ stdcall GetNamedPipeClientProcessId(ptr ptr)
++@ stdcall GetProductInfo(long long long long ptr) ntdll_vista.RtlGetProductInfo
++@ stdcall GetSystemTimePreciseAsFileTime(ptr) kernel32.GetSystemTimeAsFileTime
+ @ stdcall GetThreadDescription(ptr ptr) # Win 10
+ @ stdcall SetThreadDescription(ptr wstr) # Win 10
+-@ stdcall GetSystemTimePreciseAsFileTime(ptr) kernel32.GetSystemTimeAsFileTime
++@ stdcall SetThreadpoolThreadMaximum(ptr long) ntdll_vista.TpSetPoolMaxThreads
++@ stdcall SetThreadpoolThreadMinimum(ptr long) ntdll_vista.TpSetPoolMinThreads
++@ stdcall SetThreadpoolTimer(ptr ptr long long) ntdll_vista.TpSetTimer
++@ stdcall SetThreadpoolWait(ptr long ptr) ntdll_vista.TpSetWait
++@ stdcall SubmitThreadpoolWork(ptr) ntdll_vista.TpPostWork
+ @ stdcall TrySubmitThreadpoolCallback(ptr ptr ptr)
+-@ stdcall FreeLibraryWhenCallbackReturns(ptr ptr) ntdll_vista.TpCallbackUnloadDllOnCompletion
++@ stdcall WaitForThreadpoolIoCallbacks(ptr long) ntdll_vista.TpWaitForIoCompletion
++@ stdcall WaitForThreadpoolTimerCallbacks(ptr long) ntdll_vista.TpWaitForTimer
++@ stdcall WaitForThreadpoolWaitCallbacks(ptr long) ntdll_vista.TpWaitForWait
++@ stdcall WaitForThreadpoolWorkCallbacks(ptr long) ntdll_vista.TpWaitForWork
+diff --git a/dll/win32/kernel32/kernel32_vista/threadpool.c b/dll/win32/kernel32/kernel32_vista/threadpool.c
+index 161bc7535c5..3e1ac80e35d 100644
+--- a/dll/win32/kernel32/kernel32_vista/threadpool.c
++++ b/dll/win32/kernel32/kernel32_vista/threadpool.c
+@@ -1,8 +1,98 @@
+ #include "k32_vista.h"
+ 
++typedef void (CALLBACK *PTP_IO_CALLBACK)(PTP_CALLBACK_INSTANCE,void*,void*,IO_STATUS_BLOCK*,PTP_IO);
++
+ extern BOOL WINAPI DECLSPEC_HOTPATCH TpSimpleTryPost( PTP_SIMPLE_CALLBACK callback, PVOID userdata,
+                                                            TP_CALLBACK_ENVIRON *environment );
+ 
++extern NTSTATUS WINAPI TpAllocWork( TP_WORK **out, PTP_WORK_CALLBACK callback, PVOID userdata,
++                                    TP_CALLBACK_ENVIRON *environment );
++extern NTSTATUS WINAPI TpAllocCleanupGroup(TP_CLEANUP_GROUP** Group);
++extern NTSTATUS WINAPI TpAllocWait(TP_WAIT** out, PTP_WAIT_CALLBACK callback, PVOID userdata, TP_CALLBACK_ENVIRON* environment);
++extern NTSTATUS WINAPI TpAllocTimer(TP_TIMER** out, PTP_TIMER_CALLBACK callback, PVOID userdata, TP_CALLBACK_ENVIRON* environment);
++extern NTSTATUS WINAPI TpAllocPool(TP_POOL** out,PVOID reserved);
++extern NTSTATUS WINAPI TpAllocIoCompletion(TP_IO **out, HANDLE file, PTP_IO_CALLBACK callback,
++                                     void *userdata, TP_CALLBACK_ENVIRON *environment);
++
++/***********************************************************************
++ *           CreateThreadpoolTimer   (kernelbase.@)
++ */
++PTP_TIMER WINAPI DECLSPEC_HOTPATCH CreateThreadpoolTimer( PTP_TIMER_CALLBACK callback, PVOID userdata,
++                                                          TP_CALLBACK_ENVIRON *environment )
++{
++    TP_TIMER *timer;
++
++    NTSTATUS status = TpAllocTimer( &timer, callback, userdata, environment );
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return FALSE;
++    }
++
++    return timer;
++}
++
++static void WINAPI tp_io_callback( TP_CALLBACK_INSTANCE *instance, void *userdata, void *cvalue, IO_STATUS_BLOCK *iosb, TP_IO *io )
++{
++    PTP_WIN32_IO_CALLBACK callback = *(void **)io;
++    callback( instance, userdata, cvalue, RtlNtStatusToDosError( iosb->Status ), iosb->Information, io );
++}
++
++/***********************************************************************
++ *           CreateThreadpoolIo   (kernelbase.@)
++ */
++PTP_IO WINAPI DECLSPEC_HOTPATCH CreateThreadpoolIo( HANDLE handle, PTP_WIN32_IO_CALLBACK callback,
++                                                    PVOID userdata, TP_CALLBACK_ENVIRON *environment )
++{
++    TP_IO *io;
++
++    NTSTATUS status = TpAllocIoCompletion( &io, handle, tp_io_callback, userdata, environment );
++    *(void **)io = callback; /* ntdll leaves us space to store our callback at the beginning of TP_IO struct */
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return FALSE;
++    }
++
++    return io;
++}
++
++/***********************************************************************
++ *           CreateThreadpoolWait   (kernelbase.@)
++ */
++PTP_WAIT WINAPI DECLSPEC_HOTPATCH CreateThreadpoolWait( PTP_WAIT_CALLBACK callback, PVOID userdata,
++                                                       TP_CALLBACK_ENVIRON *environment )
++{
++    TP_WAIT *wait;
++
++    NTSTATUS status = TpAllocWait( &wait, callback, userdata, environment );
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return FALSE;
++    }
++
++    return wait;
++}
++
++
++/***********************************************************************
++ *           CreateThreadpoolWork   (kernelbase.@)
++ */
++PTP_WORK WINAPI DECLSPEC_HOTPATCH CreateThreadpoolWork( PTP_WORK_CALLBACK callback, PVOID userdata,
++                                                        TP_CALLBACK_ENVIRON *environment )
++{
++    TP_WORK *work;
++
++    NTSTATUS status = TpAllocWork( &work, callback, userdata, environment );
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return FALSE;
++    }
++    return work;
++}
++
+ /***********************************************************************
+  *           TrySubmitThreadpoolCallback   (kernelbase.@)
+  */
+@@ -18,3 +108,36 @@ BOOL WINAPI DECLSPEC_HOTPATCH TrySubmitThreadpoolCallback( PTP_SIMPLE_CALLBACK c
+ 
+     return TRUE;
+ }
++
++/***********************************************************************
++ *           CreateThreadpoolCleanupGroup   (kernelbase.@)
++ */
++PTP_CLEANUP_GROUP WINAPI DECLSPEC_HOTPATCH CreateThreadpoolCleanupGroup(void)
++{
++    TP_CLEANUP_GROUP *group;
++    NTSTATUS status = TpAllocCleanupGroup(&group);
++
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return NULL;
++    }
++
++    return group;
++}
++
++/***********************************************************************
++ *           CreateThreadpool   (kernelbase.@)
++ */
++PTP_POOL WINAPI DECLSPEC_HOTPATCH CreateThreadpool(void *reserved)
++{
++    TP_POOL *pool = NULL;
++    NTSTATUS status = TpAllocPool(&pool, reserved);
++
++    if (!NT_SUCCESS(status))
++    {
++        SetLastError(RtlNtStatusToDosError(status));
++        return NULL;
++    }
++    return pool;
++}

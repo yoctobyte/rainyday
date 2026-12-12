@@ -1,53 +1,75 @@
 #!/usr/bin/env bash
-# Rainyday's patched ReactOS DLLs (ticket 0084): ReactOS at the commit of
-# the live CD the tests take their DLLs from, Rainyday's patches
-# (not/reactos/*.patch) on top, built with gcc (mingw-w64); the DLLs that
-# change are copied to OUT (and patched programs, ftp). The other DLLs stay the ISO's: the patched
-# ones replace them file for file (the same exports, the same ABI).
+# Rainyday's patched ReactOS DLLs (ticket 0084): ReactOS with Rainyday's patches (not/reactos/*.patch) on top,
+# built with gcc (mingw-w64); the DLLs that change are copied to OUT (and patched programs: ftp, taskmgr,
+# msconfig). The other DLLs stay the system32's: the patched ones replace them file for file.
 #   tools/ros-build.sh [OUT]    (default /scratch/rainyday/ros-patched)
-# Needs: git, cmake, ninja, bison, flex, x86_64-w64-mingw32-gcc and -g++.
-# The patches keep ReactOS working unpatched as well: each change falls
-# back to ReactOS's own way when Rainyday's NOT is not there.
+# Needs: git, cmake, ninja, bison, flex, x86_64-w64-mingw32-gcc, -g++ and -objdump.
+#
+# Two trees (0129):
+#  - the core, from the commit the system32 really is (ROS_SYSTEM32's ntoskrnl names it; ROS_COMMIT, if given,
+#    must be the same, or this stops): ntdll, kernel32, user32 and the rest share private ABIs with the system32's
+#    DLLs (0129: ntdll's and kernel32's environment variables changed together between two commits, and a ntdll
+#    from the later one under the earlier kernel32 lost variables). Where a patch was written for another commit,
+#    not/reactos/<commit, 7>/ holds its version for this one (same name); a patch only there is applied too.
+#  - the shell set, from ROS_SHELL_COMMIT (0db2415): shell32 and comdlg32, with what they import from the same
+#    tree (shlwapi, shcore, kernelbase_ros). Their patches build on Vista shell code the system32's commit has
+#    not yet (IShellItem, SHCreateItemFromParsingName...); they talk to the rest by public exports only, and
+#    tools/ros-imports-check.py checks at the end that every import of every DLL in OUT is there.
+# The patches keep ReactOS working unpatched as well: each change falls back to ReactOS's own way when
+# Rainyday's NOT is not there.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-commit=${ROS_COMMIT:-0db2415442da18342be8a834c3b97a2ea4be1740}   # (reactos-livecd-0.4.17-dev-1354-g0db2415)
-src=${ROS_SRC:-/scratch/rainyday/ros-$(echo "$commit" | cut -c1-7)}
+pdir=$here/../not/reactos
 out=${1:-/scratch/rainyday/ros-patched}
-if [[ ! -d $src/.git ]]; then
-  mkdir -p "$src"
-  git -C "$src" init -q
-  git -C "$src" remote add origin https://github.com/reactos/reactos.git
-  git -C "$src" fetch -q --filter=blob:none origin master
+sys32=${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}
+syscommit=$(strings -a "$sys32/ntoskrnl.exe" 2>/dev/null | grep -o 'Commit [0-9a-f]\{40\}' | head -1 | cut -d' ' -f2)
+[[ -n $syscommit ]] || { echo "ros-build: no commit in $sys32/ntoskrnl.exe" >&2; exit 1; }
+commit=${ROS_COMMIT:-$syscommit}
+[[ $commit == "$syscommit" ]] || {
+  echo "ros-build: ROS_COMMIT $commit is not the system32's commit ($syscommit, $sys32/ntoskrnl.exe)" >&2; exit 1; }
+shcommit=${ROS_SHELL_COMMIT:-0db2415442da18342be8a834c3b97a2ea4be1740}
+repo=${ROS_REPO:-/scratch/rainyday/ros-0db2415}   # (the clone; each commit a worktree of it: /scratch/rainyday/ros-<7>)
+if [[ ! -d $repo/.git ]]; then
+  mkdir -p "$repo"
+  git -C "$repo" init -q
+  git -C "$repo" remote add origin https://github.com/reactos/reactos.git
+  git -C "$repo" fetch -q --filter=blob:none origin master
 fi
-git -C "$src" checkout -q -f -B rainyday-patched "$commit"   # (a clean tree: the patches anew)
-git -C "$src" clean -qfd dll
-for p in "$here"/../not/reactos/*.patch; do git -C "$src" apply "$p"; done
-cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
-[[ -f $src/output-MinGW-amd64/build.ninja ]] || (cd "$src" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
-dlls="kernel32 comdlg32 ws2_32 iphlpapi winmm comctl32 shell32 shlwapi shcore uxtheme dwmapi"   # (the patched ones, each dll/win32/NAME; comctl32 also winsxs's; shlwapi: with shell32 from the same tree, its QuerySourceCreateFromKey, 0112)
-mods="win32ss/user/user32"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll)
-files="dll/win32/kernelbase/kernelbase_ros.dll"   # (others: by their path, the target their name; shlwapi's imports)
-progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (patched programs: each DIR/NAME, NAME.exe)
-nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $progs; do echo "${p##*/}"; done) $(for f in $files; do f=${f##*/}; echo "${f%.*}"; done)
+shell_patch() { grep -q '^+++ b/dll/win32/\(shell32\|comdlg32\)/' "$1"; }
+# tree COMMIT WHICH(core|shell): a clean tree of COMMIT with its patches; prints its path
+tree() {
+  local c=$1 which=$2 short=${1:0:7} t n p
+  t=/scratch/rainyday/ros-$short
+  git -C "$repo" cat-file -e "$c^{commit}" 2>/dev/null || git -C "$repo" fetch -q --filter=blob:none origin "$c"
+  [[ -e $t/.git ]] || git -C "$repo" worktree add -q -f --detach "$t" "$c"
+  git -C "$t" checkout -q -f --detach "$c"
+  git -C "$t" clean -qfd dll win32ss base
+  for n in $( (cd "$pdir" && ls *.patch; [[ -d $pdir/$short ]] && (cd "$pdir/$short" && ls *.patch)) | sort -u); do
+    p=$pdir/$short/$n; [[ -f $p ]] || p=$pdir/$n
+    shell_patch "$p" && [[ $which == core ]] && continue   # (the shell tree takes all: its import libraries
+                                                           #  then have kernel32's exports that shell32 imports)
+    git -C "$t" apply "$p" || { echo "ros-build: $n does not apply at $short (a version in not/reactos/$short/?)" >&2; return 1; }
+  done
+  [[ -f $t/output-MinGW-amd64/build.ninja ]] || (cd "$t" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
+  echo "$t"
+}
 mkdir -p "$out"
+# the core
+src=$(tree "$commit" core)
+cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
+dlls="kernel32 ws2_32 iphlpapi winmm comctl32 uxtheme dwmapi"   # (each dll/win32/NAME; comctl32 also winsxs's)
+mods="win32ss/user/user32 dll/ntdll"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll)
+progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (each DIR/NAME, NAME.exe)
+nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $progs; do echo "${p##*/}"; done)
 for d in $dlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
 for m in $mods; do cp "$src/output-MinGW-amd64/$m/${m##*/}.dll" "$out/"; done
-for f in $files; do cp "$src/output-MinGW-amd64/$f" "$out/"; done
 for p in $progs; do cp "$src/output-MinGW-amd64/$p/${p##*/}.exe" "$out/"; done
-# ntdll from the commit the tests' system32 is really from (its ntoskrnl says so: 0.4.16-dev-2669-g56ca095, not the
-# 0db2415 of the ISO's name), in a tree of its own with the patches that touch dll/ntdll only: ntdll and that
-# kernel32 go together (0129: between the two, RTL's and kernel32's environment variables changed together, and a
-# 0db2415 ntdll under the older kernel32 lost a variable whose buffer fits it exactly)
-ntcommit=${ROS_NTDLL_COMMIT:-56ca095a4c265b4755a74c54dbffab422ebbf47c}
-ntsrc=${ROS_NTDLL_SRC:-/scratch/rainyday/ros-$(echo "$ntcommit" | cut -c1-7)}
-git -C "$src" cat-file -e "$ntcommit^{commit}" 2>/dev/null || git -C "$src" fetch -q --filter=blob:none origin "$ntcommit"
-[[ -e $ntsrc/.git ]] || git -C "$src" worktree add -q -f "$ntsrc" "$ntcommit"
-git -C "$ntsrc" checkout -q -f --detach "$ntcommit"
-git -C "$ntsrc" clean -qfd dll/ntdll
-for p in "$here"/../not/reactos/*.patch; do
-  grep -q '^diff --git a/dll/ntdll/' "$p" && git -C "$ntsrc" apply "$p"
-done
-[[ -f $ntsrc/output-MinGW-amd64/build.ninja ]] || (cd "$ntsrc" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
-nice -n19 ninja -C "$ntsrc/output-MinGW-amd64" -j2 ntdll
-cp "$ntsrc/output-MinGW-amd64/dll/ntdll/ntdll.dll" "$out/"
+# the shell set
+src=$(tree "$shcommit" shell)
+sdlls="comdlg32 shell32 shlwapi shcore"   # (shlwapi: with shell32 from the same tree, its QuerySourceCreateFromKey, 0112)
+files="dll/win32/kernelbase/kernelbase_ros.dll"   # (by path: shlwapi's imports)
+nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $sdlls $(for f in $files; do f=${f##*/}; echo "${f%.*}"; done)
+for d in $sdlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
+for f in $files; do cp "$src/output-MinGW-amd64/$f" "$out/"; done
 echo "ros-build: $out: $(cd "$out" && echo *)"
+python3 -I "$here/ros-imports-check.py" "$out" "$sys32"

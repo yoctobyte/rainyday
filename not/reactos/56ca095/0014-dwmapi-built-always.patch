@@ -1,0 +1,23 @@
+dwmapi: built in every build, not only Vista's (on 56ca095)
+
+ReactOS builds dwmapi (Vista's desktop window manager API: Wine's, with
+composition off) only when its export version is 0x600 or later. Programs
+built for Vista and later import it (Notepad++: DwmGetWindowAttribute,
+DwmSetWindowAttribute...) and do not load without it. Rainyday ticket 0106.
+
+
+diff --git a/dll/win32/CMakeLists.txt b/dll/win32/CMakeLists.txt
+index a7714b1e435..38ddf721dbf 100644
+--- a/dll/win32/CMakeLists.txt
++++ b/dll/win32/CMakeLists.txt
+@@ -268,9 +268,9 @@ add_subdirectory(xinput1_3)
+ add_subdirectory(xinput9_1_0)
+ add_subdirectory(xmllite)
+ add_subdirectory(xolehlp)
++add_subdirectory(dwmapi)   # (built for XP's exports too: Rainyday)
+ 
+ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+     add_subdirectory(avrt)
+     add_subdirectory(bcryptprimitives)
+-    add_subdirectory(dwmapi)
+ endif()

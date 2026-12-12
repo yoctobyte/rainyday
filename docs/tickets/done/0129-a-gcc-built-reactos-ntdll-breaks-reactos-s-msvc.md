@@ -57,3 +57,4 @@ ntdll Debug (DBG=1) like the ISO's. Until then, 0128's ntdll is only staged with
   Follow-up: the other patched DLLs are still built from 0db2415 over a 56ca095 system32; each mixes only as far
   as its ABI with the others held still between the two (the patched kernel32 being "tried apart" may be this).
 - 2026-12-12: open -> done. Fixed: ntdll built from the system32's commit (56ca095); suite PASS with it as the default, tls-check PASS
+- 2026-12-12: follow-up done in 0130: all core DLLs from 56ca095 now, the shell set from 0db2415 with an import check
