@@ -176,7 +176,7 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
   for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
-    [[ -f $p ]] && ! ls "$ros" | grep -iqx -- "${p##*/}" && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
+    [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"

@@ -98,7 +98,7 @@ for f in "$patched"/*.dll "$patched"/*.exe; do        # (those the closure took,
   [[ -f $f ]] || continue
   lf=$(ls "$d/system32" | grep -ix -- "${f##*/}" | head -1) || true
   [[ -n $lf ]] && cp "$f" "$d/system32/$lf"
-  [[ $f == *.dll ]] && ! ls "$s32" | grep -iqx -- "${f##*/}" && cp "$f" "$d/system32/"   # (one ReactOS's ISO lacks: dwmapi, 0014)
+  [[ $f == *.dll && -z $(find "$s32" -maxdepth 1 -iname "${f##*/}" -print -quit) ]] && cp "$f" "$d/system32/"   # (one ReactOS's ISO lacks: dwmapi, 0014)
   for a in "$d"/winsxs/*_*/; do        # (the side-by-side copies too: comctl32, 0010)
     lf=$(ls "$a" | grep -ix -- "${f##*/}" | head -1) || true
     [[ -n $lf ]] && cp "$f" "$a$lf"
