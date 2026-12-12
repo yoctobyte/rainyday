@@ -9,6 +9,7 @@ for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || expo
 # focused NOT window), the manager's move told back
 # (BKM_CONFIGURE), its minimize and activate told back (BKM_STATE).
 #   tools/notx11wmtest.sh   (PANORAMA=dir of panorama's tree, default ~/panorama; KEEP=1)
+export NOT_PORTAL=0   # (never the session's desktop portal: 0122)
 here=$(cd "$(dirname "$0")" && pwd)
 P=${PANORAMA:-$HOME/panorama}
 bin=$P/work/build/ref/panorama

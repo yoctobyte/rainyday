@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # NOT into a root directory (ticket 0084): /bin/not, its helpers
-# (/usr/lib/not: peload, not-x11, not-ppm), and ReactOS's programs PROG...
+# (/usr/lib/not: peload, not-x11, not-ppm, not-portal), and ReactOS's programs PROG...
 # with every DLL they import (delay-loaded ones and export forwarders'
 # DLLs too, lpk.dll, the side-by-side assemblies: comctl32 v6 and theirs),
 # ReactOS's fonts and NOT's own (OpenDyslexic), the registry.
@@ -27,8 +27,9 @@ $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt
 $CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c"
 $CC -I"$here/../include/uapi" -I"$here/../not" -o "$b/not-ppm" "$here/../not/not-ppm.c"
 [[ ${X11:-1} == 0 ]] || $CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb-xfixes -lxcb -lXau -lXdmcp
+$CC -I"$here/../not" -o "$b/not-portal" "$here/../not/not-portal.c"     # (the desktop portal's file chooser: 0122)
 install -D -m 755 "$b/not" "$root/bin/not"
-for f in peload not-ppm not-x11; do [[ -f $b/$f ]] && install -D -m 755 "$b/$f" "$root/usr/lib/not/$f"; done
+for f in peload not-ppm not-x11 not-portal; do [[ -f $b/$f ]] && install -D -m 755 "$b/$f" "$root/usr/lib/not/$f"; done
 d=$root/usr/lib/not/c/ReactOS
 mkdir -p "$d/system32/config" "$d/Fonts" "$d/winsxs/manifests" "$root/var/lib/not"
 peimports() {                           # (imports, delay-loaded ones, export forwarders' DLLs)

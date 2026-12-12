@@ -1,0 +1,43 @@
+---
+id: 0122
+type: feature
+area: proc
+prio: 40
+parent: 0083
+blocked-by:
+owner:
+created: 2026-12-12
+summary: host desktop dialogs: xdg portal first, zenity/kdialog next, comdlg32/user32 own last; marked ReactOS patches that fall back
+---
+
+# 0122 Common dialogs from the host desktop: the portal first, then zenity/kdialog; file (also IFileDialog), folder, colour, MessageBox
+
+Owner (docs/not-owner-decisions.md): dialogs and common dialogs from the host desktop where possible (portal,
+zenity, kdialog: "fill in the void"). poke 12-12 asked for: GetOpenFileName/GetSaveFileName and IFileDialog, then the
+colour, font and folder pickers, MessageBox where it makes sense. The portal first, then zenity/kdialog, comdlg32's
+own with no host. Marked patches that fall back cleanly: unpatched ReactOS behaves as before.
+
+Already there (0084, 12-08): GetOpenFileName/GetSaveFileName via \\.\NotHost (not/reactos/0002), BKM_FILEDIALOG,
+not-x11/not-wl running $NOT_FILE_CHOOSER, zenity, kdialog in turn.
+
+Plan:
+1. not-portal (not/not-portal.c, a minimal D-Bus client of its own, no libdbus: it builds static like the other
+   helpers): org.freedesktop.portal.FileChooser OpenFile/SaveFile with the chooser contract ($NOT_FILE_CHOOSER's),
+   plus "folder". not-x11/not-wl try it after $NOT_FILE_CHOOSER, before zenity. Exit 3 when there is no session
+   bus or no portal: the next one. NOT_PORTAL=0 turns it off (not-x11 had turned the portal off on purpose: the
+   session's desktop may be on another screen than ours).
+2. Folders: SHBrowseForFolder and IFileDialog's FOS_PICKFOLDERS. BKM_FILEDIALOG kind 2; zenity --directory,
+   kdialog --getexistingdirectory, the portal's directory option.
+3. IFileDialog (comdlg32 itemdlg.c Show): the host first, the same request.
+4. ChooseColor: zenity --color-selection, kdialog --getcolor (the portal has no chooser: PickColor picks from the
+   screen). Custom colours stay the application's.
+5. MessageBox (user32): zenity/kdialog for the standard button sets and icons; the rest (MB_USERICON, help
+   button, hooks, owner-drawn) user32's own. Opt-out env.
+Font: no host program offers one (zenity, kdialog, the portal: none), so ChooseFont stays comdlg32's.
+
+Done when: each of the above asks the host first and falls back with nothing there, checked on the host with a private bus and a mock portal, with zenity under Xvfb, and in the VM (no host: the own dialogs as before).
+
+## Log
+
+- 2026-12-12: opened.
+- 2026-12-12: open -> working. Step 1 done: not/not-portal.c (with not/dbusmini.h: a D-Bus client of its own, so it builds static) asks org.freedesktop.portal.FileChooser OpenFile/SaveFile. It covers open, open-multiple, save and folder, with the filters, the one shown first, the folder, the name, modal, and the owner as x11:XID. It waits for the Request's Response and decodes the file:// URIs to paths. Exit 3 means no bus, no portal or a failed request; NOT_PORTAL=0 turns it off. not-x11 and not-wl try it after $NOT_FILE_CHOOSER, before zenity and kdialog; not-bundle installs it in /usr/lib/not. Checked on the host: tools/not-portal-test.sh (a private bus naming no service directories, so the real portal is never started; a mock portal in python3-dbus): every call and answer, cancel, failed, no portal, no bus. not-x11-test: the portal when the custom chooser declines, then zenity when the portal declines too (that test now has a private bus for all of it: zenity's GTK no longer sees the session's). Not here yet: the Wayland owner (not-wl gives none: an xdg-foreign export would be needed); the portal's window kept over the owner is the portal's job (x11:XID).

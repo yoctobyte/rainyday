@@ -11,6 +11,7 @@
 #   ROS_SYSTEM32 / ROS_ISO   ReactOS's files (as tools/rulswtest.sh)
 #   KEEP=1        keep the work directory (console, screen dump)
 set -uo pipefail
+export NOT_PORTAL=0   # (never the session's desktop portal: 0122)
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") host=${2:-$here/../drivers/gpu/build/drmhost}

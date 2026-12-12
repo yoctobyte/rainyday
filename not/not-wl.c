@@ -1136,7 +1136,8 @@ static void roundtrip(void)
 }
 
 /* ---- the host's file chooser (BKM_FILEDIALOG), as not-x11's: a program run as a child, its answer on its
-   stdout; tried in turn: $NOT_FILE_CHOOSER (its contract: not-x11.c's), zenity, kdialog (one missing, or
+   stdout; tried in turn: $NOT_FILE_CHOOSER (its contract: not-x11.c's), not-portal (as not-x11's), zenity,
+   kdialog (one missing, or
    refusing its options: the next; none: kind 2, comdlg32's own dialog). On our Wayland display; not kept over
    its owner (Wayland has no transient-for across clients without xdg-foreign) ---- */
 
@@ -1199,10 +1200,27 @@ static void patterns(const char *w, char *o, size_t n)
     o[k] = 0;
 }
 
+/* not-portal's path: $NOT_PORTAL_BIN, else beside this program; 0: not there */
+static int portal_path(char *p, size_t n)
+{
+    const char *e = getenv("NOT_PORTAL_BIN");
+    if (e && *e)
+        snprintf(p, n, "%s", e);
+    else {
+        ssize_t k = readlink("/proc/self/exe", p, n - 16);
+        if (k <= 0)
+            return 0;
+        p[k] = 0;
+        char *sl = strrchr(p, '/');
+        snprintf(sl ? sl + 1 : p, n - (size_t)(sl ? sl + 1 - p : 0), "not-portal");
+    }
+    return access(p, X_OK) == 0;
+}
+
 /* the next program tried; 0: one runs, -1: none left */
 static int chooser_run(void)
 {
-    static const char *progs[] = { "custom", "zenity", "kdialog" };
+    static const char *progs[] = { "custom", "portal", "zenity", "kdialog" };
     const char *f[64];
     int nf = 0;
     for (uint32_t at = 0; at < ch.reqlen && nf < 64; at += (uint32_t)strlen(ch.req + at) + 1)
@@ -1213,7 +1231,7 @@ static int chooser_run(void)
     int pairs = nf > 3 ? (nf - 3) / 2 : 0, first = ch.index >= 1 && ch.index <= pairs ? ch.index - 1 : 0;
     static char args[64][1024];
     char *av[80];
-    for (; ch.tried < 3; ch.tried++) {
+    for (; ch.tried < 4; ch.tried++) {
         const char *prog = progs[ch.tried];
         int na = 0, multi = ch.kind == 0 && (ch.flags & 1);
         if (ch.tried == 0) {
@@ -1224,7 +1242,15 @@ static int chooser_run(void)
             av[na++] = "sh", av[na++] = "-c", av[na++] = args[63], av[na++] = "not-chooser";
             av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
             av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
-        } else if (ch.tried == 1) {
+        } else if (ch.tried == 1) {     /* (the desktop portal: not-portal, beside us; 0122) */
+            static char pp[4096];
+            const char *off = getenv("NOT_PORTAL");
+            if ((off && !strcmp(off, "0")) || !portal_path(pp, sizeof pp))
+                continue;
+            av[na++] = pp;
+            av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
+            av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
+        } else if (ch.tried == 2) {
             av[na++] = "zenity", av[na++] = "--file-selection";
             snprintf(args[0], sizeof args[0], "--title=%s", title);
             av[na++] = args[0];
@@ -1253,11 +1279,11 @@ static int chooser_run(void)
             if (multi)
                 av[na++] = "--multiple", av[na++] = "--separate-output";
         }
-        for (int i = 0; i < pairs && ch.tried != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
+        for (int i = 0; i < pairs && ch.tried != 3 && na < 76; i++) {     /* (the filters, the one shown first first) */
             int j = (first + i) % pairs;
             char pat[512];
             patterns(f[4 + 2 * j], pat, sizeof pat);
-            snprintf(args[2 + i], sizeof args[2 + i], ch.tried == 1 ? "--file-filter=%s | %s" : "%s|%s",
+            snprintf(args[2 + i], sizeof args[2 + i], ch.tried == 2 ? "--file-filter=%s | %s" : "%s|%s",
                      f[3 + 2 * j], pat);
             av[na++] = args[2 + i];
         }

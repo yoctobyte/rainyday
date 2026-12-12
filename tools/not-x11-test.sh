@@ -9,7 +9,7 @@ set -uo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/not-x11.XXXXXX")
-trap '[[ -n ${xvfb:-} ]] && kill "$xvfb" 2>/dev/null; rm -rf -- "$work"' EXIT
+trap '[[ -n ${xvfb:-} ]] && kill "$xvfb" 2>/dev/null; [[ -n ${mockp:-} ]] && kill $mockp 2>/dev/null; [[ -n ${busd:-} ]] && kill $busd 2>/dev/null; rm -rf -- "$work"' EXIT
 cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/not-x11" "$here/../not/not-x11.c" $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) || exit 1
 cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/test" "$here/not-x11-test.c" || exit 1
 cc -O2 -Wall -Wextra -o "$work/xclipmini" "$here/xclipmini.c" $(pkg-config --cflags --libs xcb) || exit 1
@@ -28,6 +28,22 @@ EOP
 export CLIPIMG=$work/img.png
 d=${NOT_X11_DISPLAY:-:93}
 unset WAYLAND_DISPLAY                   # (all of it on Xvfb, the file chooser too, never the session's desktop)
+# (the desktop portal's part, 0122: a private session bus naming no service directories, so neither not-portal nor
+# zenity's GTK ever reach the session's real desktop; a mock portal on it, tools/not-portal-mock.py)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$work/bus
+printf '%s\n' '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">' \
+  "<busconfig><type>session</type><listen>unix:path=$work/bus</listen><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>" > "$work/bus.conf"
+if command -v dbus-daemon >/dev/null && python3 -c 'import dbus, gi' 2>/dev/null &&
+   cc -O2 -Wall -static -I"$here/../not" -o "$work/not-portal" "$here/../not/not-portal.c"; then
+  dbus-daemon --config-file="$work/bus.conf" --nofork --nopidfile & busd=$!
+  for i in $(seq 50); do [[ -S $work/bus ]] && break; sleep 0.1; done
+  export NOT_PORTAL_BIN=$work/not-portal MOCK_LOG=$work/mocklog MOCK_CTL=$work/mockctl
+  echo fail > "$MOCK_CTL"
+  python3 -u "$here/not-portal-mock.py" > "$work/mock.out" 2>&1 & mockp=$!
+  for i in $(seq 100); do grep -q ready "$work/mock.out" 2>/dev/null && break; sleep 0.1; done
+else
+  export NOT_PORTAL=0; echo "not-x11-test: (no dbus-daemon or python3-dbus: the portal's part skipped)"
+fi
 Xvfb "$d" -screen 0 640x480x24 -br -nolisten tcp > "$work/xvfb.log" 2>&1 &
 xvfb=$!
 for i in $(seq 50); do DISPLAY=$d xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done

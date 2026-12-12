@@ -371,6 +371,27 @@ int main(int argc, char **argv)
         f = fopen(mode, "w");
         fputs("pass\n", f);
         fclose(f);
+        const char *mctl = getenv("MOCK_CTL"), *mlog = getenv("MOCK_LOG");
+        if (mctl && mlog) {             /* (the portal next: not-portal and the mock portal on a private bus; 0122) */
+            f = fopen(mctl, "w");
+            fputs("choose\nfile:///etc/host%6Eame\n", f);
+            fclose(f);
+            k = choose(0, 0x10022, "Portal pick", "/etc", 0, paths, sizeof paths);
+            check("file chooser: the desktop portal, when the first declines", k == 0 && !strcmp(paths, "/etc/hostname"));
+            char lg[4096] = "";
+            f = fopen(mlog, "r");
+            size_t ln = f ? fread(lg, 1, sizeof lg - 1, f) : 0;
+            lg[ln] = 0;
+            if (f)
+                fclose(f);
+            check("file chooser: the portal asked (OpenFile, the title, the owner as x11:..., the filter)",
+                  strstr(lg, "\"OpenFile\"") && strstr(lg, "\"Portal pick\"") && strstr(lg, "\"x11:") &&
+                  strstr(lg, "\"*.log\""));
+            f = fopen(mctl, "w");
+            fputs("fail\n", f);          /* (zenity's part: the portal declines) */
+            fclose(f);
+        } else
+            printf("not-x11-test: (no mock portal: the portal's part skipped)\n");
         if (!system("command -v zenity >/dev/null && command -v xdotool >/dev/null")) {
             /* (zenity: the next one tried; its user types a path into GTK's location bar) */
             /* (and the window it is kept over: its WM_TRANSIENT_FOR, NOT's owner window, WM_CLASS "not") */
