@@ -3,6 +3,7 @@
 # winsys must learn the device). Applied by tools/mesa-build.sh with NOTGPU=1, to Mesa 24.2.8, -p1.
 # What: the vtest winsys built on Windows; its transport NtWriteFile/NtReadFile on \\.\NotGpu, a resource's memory
 # a section (IOCTL_NOTGPU_RECV_FD, not/notgpu.h); a failed connect fails the wrap; wgl tries virgl before softpipe.
+# Also: the server gone is no longer abort(): the connection is marked lost, rendering stops, the program goes on.
 --- a/src/gallium/meson.build
 +++ b/src/gallium/meson.build
 @@ -166,8 +166,8 @@
@@ -29,7 +30,7 @@
    compile_args : '-DGALLIUM_VIRGL',
 --- a/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
 +++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
-@@ -21,12 +21,25 @@
+@@ -21,30 +21,67 @@
   * USE OR OTHER DEALINGS IN THE SOFTWARE.
   */
  
@@ -55,24 +56,60 @@
  
  #include <util/format/u_format.h>
  #include <util/u_process.h>
-@@ -42,9 +55,16 @@
++#include <stdbool.h>
++#include <string.h>
+ 
+ #include "virgl_vtest_winsys.h"
+ #include "virgl_vtest_public.h"
+ 
++/* rainyday 0120 (tools/mesa-notgpu.patch): the server gone (not-gpu ended, crashed) is not the program's end:
++   the connection is marked lost, once, with a line; after it, writes are dropped, reads give zeros (no fences
++   busy, nothing pending) and new resources fail (GL_OUT_OF_MEMORY to the program). Rendering stops; the
++   program goes on. (It was abort().) */
++static bool vtest_lost;
++
++static void vtest_mark_lost(const char *what, int ret)
++{
++   if (!vtest_lost)
++      fprintf(stderr, "virgl: the rendering server is gone (%s %d): no more 3D, the program goes on\n", what, ret);
++   vtest_lost = true;
++}
++
+ /* block read/write routines */
+ static int virgl_block_write(int fd, void *buf, int size)
+ {
++   if (vtest_lost)
++      return size;
+    void *ptr = buf;
+    int left;
     int ret;
     left = size;
     do {
 +#ifdef _WIN32
 +      DWORD w = 0;
 +      ret = WriteFile(NOTGPU(fd), ptr, left, &w, NULL) ? (int)w : -1;
-+      if (ret < 0)
-+         return -EIO;
 +#else
        ret = write(fd, ptr, left);
-       if (ret < 0)
-          return -errno;
+-      if (ret < 0)
+-         return -errno;
 +#endif
++      if (ret <= 0) {
++         vtest_mark_lost("write", ret);
++         return size;
++      }
        left -= ret;
        ptr += ret;
     } while (left);
-@@ -58,7 +78,12 @@
+@@ -53,18 +90,25 @@
+ 
+ static int virgl_block_read(int fd, void *buf, int size)
+ {
++   if (vtest_lost) {
++      memset(buf, 0, size);
++      return size;
++   }
+    void *ptr = buf;
+    int left;
     int ret;
     left = size;
     do {
@@ -83,12 +120,23 @@
        ret = read(fd, ptr, left);
 +#endif
        if (ret <= 0) {
-          fprintf(stderr,
-                  "lost connection to rendering server on %d read %d %d\n",
-@@ -74,6 +99,16 @@
+-         fprintf(stderr,
+-                 "lost connection to rendering server on %d read %d %d\n",
+-                 size, ret, errno);
+-         abort();
+-         return ret < 0 ? -errno : 0;
++         vtest_mark_lost("read", ret);
++         memset(buf, 0, size);
++         return size;
+       }
+       left -= ret;
+       ptr += ret;
+@@ -74,6 +118,18 @@
  
  static int virgl_vtest_receive_fd(int socket_fd)
  {
++   if (vtest_lost)
++      return -1;
 +#ifdef _WIN32
 +    struct notgpu_fd o = { 0, 0 };
 +    DWORD got = 0;
@@ -102,7 +150,7 @@
      struct cmsghdr *cmsgh;
      struct msghdr msgh = { 0 };
      char buf[CMSG_SPACE(sizeof(int))], c;
-@@ -113,6 +148,7 @@
+@@ -113,6 +169,7 @@
      }
  
      return *((int *) CMSG_DATA(cmsgh));
@@ -110,7 +158,7 @@
  }
  
  static int virgl_vtest_send_init(struct virgl_vtest_winsys *vws)
-@@ -196,6 +232,19 @@
+@@ -196,6 +253,19 @@
  
  int virgl_vtest_connect(struct virgl_vtest_winsys *vws)
  {
@@ -130,7 +178,7 @@
     struct sockaddr_un un;
     int sock, ret;
     const char* socket_name = os_get_option("VTEST_SOCKET_NAME");
-@@ -225,6 +274,7 @@
+@@ -225,6 +295,7 @@
        vws->protocol_version = 0;
  
     return 0;

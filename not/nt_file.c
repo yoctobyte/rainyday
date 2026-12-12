@@ -310,6 +310,10 @@ static void rw(struct call *c, int write)
             delegate(c, rw_done, L_write, (uint64_t)h->fd, scratch(c, 0, u8, n), n, 0, 0, 0);
             return;
         }
+        if (write && gpu_handle(h)) {   /* (not-gpu gone: an error back, not SIGPIPE killing the program: 0120) */
+            delegate(c, rw_done, 44 /* sendto */, (uint64_t)h->fd, buf, len, 0x4000 /* MSG_NOSIGNAL */, 0, 0);
+            return;
+        }
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, 0, 0, 0);
     }
 }

@@ -33,7 +33,7 @@ int main(void)
         printf("ntgpu: no NotGpu (%lu)\n", GetLastError());
         return 1;
     }
-    uint32_t cr[2 + 2] = { 2, 8 };      /* CREATE_RENDERER, its name: "ntgpu" */
+    uint32_t cr[2 + 2] = { 8, 8 };      /* CREATE_RENDERER, its name: "ntgpu" (the length in bytes: vtest's exception) */
     memcpy(cr + 2, "ntgpu\0\0", 8);
     uint32_t pv[3] = { 1, 11, 3 }, r[3] = { 0 };
     int ver = put(cr, sizeof cr) && put(pv, sizeof pv) && get(r, sizeof r) && r[1] == 11;
