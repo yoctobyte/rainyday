@@ -21,14 +21,26 @@ printf "#!/bin/sh\nNOTGPU_LOG=@LOG@ /usr/lib/not/not-gpu.real; echo \"not-gpu \$
 /usr/lib/not/not-gpu.real 3< /dev/null > /tmp/bg-notgpu.out 2>&1; echo "not-gpu alone: status $?" >> /tmp/bg-notgpu.out
 cp /tmp/d3ddemo.exe /tmp/ntgl.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .
 timeout -s KILL 120 ./ntgl.exe > /tmp/bg-ntgl.out 2>&1; echo "ntgl status $?" >> /tmp/bg-ntgl.out'
+# E2E_KILL=SECS: not-gpu killed that long into d3ddemo (a helper's death mid-frame): the program goes on and
+# ends by itself, Mesa's one line said (not the pictures: rendering stops)
+kill=${E2E_KILL:-}
+[[ -n $kill ]] && pre+="
+(sleep $kill; pkill -KILL -f not-gpu; echo 'e2e: not-gpu killed' > /dev/console) &"
 pre=${pre//@LOG@/${NOTGPU_LOG:-}}     # (NOTGPU_LOG=debug: all of virglrenderer's messages in NOT's log)
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
   APPSECS=120 APPEXTRA=300 APPDLLS='d3d9.dll d3dwine.dll' APP='d3ddemo.exe 60' APPLOG="$w/log" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d3ddemo.exe=$w/d3ddemo.exe ntgl.exe=$w/ntgl.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
-grep -a 'bg-ntgl.out>\|bg-notgpu.out>\|d3ddemo:\|virgl' "$w/out"
+grep -a 'bg-ntgl.out>\|bg-notgpu.out>\|d3ddemo:\|virgl\|app status\|e2e: not-gpu killed' "$w/out"
 grep -a 'not-gpu\|virgl\|vtest' "$w/log" 2>/dev/null | head -${E2E_LOGLINES:-10}
 ok=1
+if [[ -n $kill ]]; then
+  grep -aq 'rulsw: app status 0' "$w/out" || { echo "notgpu-e2e: d3ddemo did not end by itself"; ok=0; }
+  grep -aq 'rulsw: app> virgl: the rendering server is gone' "$w/out" || { echo "notgpu-e2e: no lost-server line"; ok=0; }
+  grep -aq 'rulsw: app> .*d3ddemo: [0-9]* frames in' "$w/out" || { echo "notgpu-e2e: d3ddemo's frame count missing"; ok=0; }
+  if ((ok)); then echo "notgpu-e2e: PASS (not-gpu killed after ${kill}s; the program went on)"; exit 0; fi
+  echo "notgpu-e2e: FAILED"; exit 1
+fi
 grep -aq 'rulsw: bg-notgpu.out> not-gpu alone: status 0' "$w/out" || { echo "notgpu-e2e: not-gpu does not start in the VM"; ok=0; }
 grep -aq 'rulsw: bg-ntgl.out> ntgl: .*virgl' "$w/out" || { echo "notgpu-e2e: ntgl's GL is not virgl"; ok=0; }
 grep -aq 'rulsw: bg-ntgl.out> ntgl: window at the middle 0000ff, at a corner ff0000' "$w/out" || { echo "notgpu-e2e: ntgl's picture wrong"; ok=0; }
