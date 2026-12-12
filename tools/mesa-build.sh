@@ -8,19 +8,28 @@
 # each compiler's memory capped, under a timeout; cached: built once per version and options.
 #   tools/mesa-build.sh [OUTDIR]     (default /scratch/rainyday/us/mesa/out)
 #   MESA_WORK=DIR (tarball, source, build; default /scratch/rainyday/us/mesa)  MESA_PY=a venv with meson, mako
+#   NOTGPU=1: with gallium's virgl too, over NOT's \\.\NotGpu to the host's GPU (ticket 0120): tools/mesa-notgpu.patch
+#             applied to a source of its own; default OUTDIR .../out-notgpu. Without not-gpu it falls back to softpipe
 set -euo pipefail
 ver=24.2.8
 sha=999d0a854f43864fc098266aaf25600ce7961318a1e2e358bff94a7f53580e30
 work=${MESA_WORK:-/scratch/rainyday/us/mesa}
-out=${1:-$work/out}
+notgpu=${NOTGPU:-0}
+here=$(cd "$(dirname "$0")" && pwd)
+osuf= dsuf= ssuf=
+if ((notgpu)); then
+  phash=$(sha256sum < "$here/mesa-notgpu.patch" | cut -c1-12)
+  osuf=-notgpu dsuf=,virgl ssuf=" notgpu-$phash"
+fi
+out=${1:-$work/out$osuf}
 py=${MESA_PY:-/scratch/rainyday/us/venv}
-opts=(-Dplatforms=windows -Dgallium-drivers=softpipe -Dvulkan-drivers= -Dllvm=disabled -Degl=disabled
+opts=(-Dplatforms=windows -Dgallium-drivers=softpipe$dsuf -Dvulkan-drivers= -Dllvm=disabled -Degl=disabled
       -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Dosmesa=false -Dbuild-tests=false -Dzstd=disabled
       -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dmicrosoft-clc=disabled -Dshader-cache=disabled
       -Dbuildtype=release -Db_ndebug=true -Dzlib=disabled
       -Dmin-windows-version=7          # (Windows 7's API: no WaitOnAddress; ReactOS's ntdll maps its API set, but stay low)
       "-Dc_args=-Dqsort_s=rainyday_qsort_s" "-Dcpp_args=-Dqsort_s=rainyday_qsort_s")   # (ours: below)
-stamp="$ver ${opts[*]} qsort_s-3"
+stamp="$ver ${opts[*]} qsort_s-3$ssuf"
 if [[ -f $out/opengl32.dll && -f $out/libgallium_wgl.dll && -f $out/stamp && $(cat "$out/stamp") == "$stamp" ]]; then
   echo "mesa-build: $out/opengl32.dll, libgallium_wgl.dll (cached)"; exit 0
 fi
@@ -31,6 +40,14 @@ tar=$work/mesa-$ver.tar.xz
 echo "$sha  $tar" | sha256sum -c --quiet || { echo "mesa-build: $tar is not the tarball pinned here"; exit 1; }
 src=$work/mesa-$ver
 [[ -d $src ]] || tar -C "$work" -xf "$tar"
+if ((notgpu)); then                     # (the patched source: its own, made again when the patch changes)
+  psrc=$work/mesa-$ver-notgpu-$phash
+  if [[ ! -d $psrc ]]; then
+    rm -rf "$psrc.tmp" && mkdir -p "$psrc.tmp" && tar -C "$psrc.tmp" --strip-components=1 -xf "$tar"
+    patch -s -d "$psrc.tmp" -p1 < "$here/mesa-notgpu.patch" && mv "$psrc.tmp" "$psrc"
+  fi
+  src=$psrc
+fi
 cat > "$work/mingw64.txt" <<EOF
 [binaries]
 c = 'x86_64-w64-mingw32-gcc'

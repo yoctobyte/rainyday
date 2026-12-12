@@ -1,0 +1,269 @@
+# rainyday ticket 0120: Mesa's virgl driver on Windows over NOT's \\.\NotGpu (to not-gpu: virglrenderer on the
+# host's GPU). A marked patch (owner rule: no patching third-party code unless unavoidable; here wgl and the vtest
+# winsys must learn the device). Applied by tools/mesa-build.sh with NOTGPU=1, to Mesa 24.2.8, -p1.
+# What: the vtest winsys built on Windows; its transport NtWriteFile/NtReadFile on \\.\NotGpu, a resource's memory
+# a section (IOCTL_NOTGPU_RECV_FD, not/notgpu.h); a failed connect fails the wrap; wgl tries virgl before softpipe.
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -166,8 +166,8 @@
+   subdir('winsys/virgl/common')
+   if not with_platform_windows
+     subdir('winsys/virgl/drm')
+-    subdir('winsys/virgl/vtest')
+   endif
++  subdir('winsys/virgl/vtest')   # rainyday 0120: on Windows too, over NOT's \\.\NotGpu
+   subdir('drivers/virgl')
+ else
+   driver_virgl = declare_dependency()
+--- a/src/gallium/drivers/virgl/meson.build
++++ b/src/gallium/drivers/virgl/meson.build
+@@ -27,8 +27,8 @@
+ virgl_deps = [libvirgl]
+ if not with_platform_windows
+   virgl_deps += libvirgldrm
+-  virgl_deps += libvirglvtest
+ endif
++virgl_deps += libvirglvtest   # rainyday 0120: on Windows too
+ 
+ driver_virgl = declare_dependency(
+   compile_args : '-DGALLIUM_VIRGL',
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
+@@ -21,12 +21,25 @@
+  * USE OR OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#ifdef _WIN32
++/* rainyday 0120 (tools/mesa-notgpu.patch): on Windows the stream is NOT's \\.\NotGpu, to
++   its 3D helper not-gpu (virglrenderer on the host's GPU): fds are its HANDLEs; a resource's memory comes as a
++   section (IOCTL_NOTGPU_RECV_FD; rainyday's not/notgpu.h). */
++#include <windows.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#define IOCTL_NOTGPU_RECV_FD 0x00222040u
++struct notgpu_fd { uint64_t section, size; };
++#define NOTGPU(fd) ((HANDLE)(intptr_t)(fd))
++#else
+ #include <sys/socket.h>
+ #include <errno.h>
+ #include <stdio.h>
+ #include <netinet/in.h>
+ #include <sys/un.h>
+ #include <unistd.h>
++#endif
+ 
+ #include <util/format/u_format.h>
+ #include <util/u_process.h>
+@@ -42,9 +55,16 @@
+    int ret;
+    left = size;
+    do {
++#ifdef _WIN32
++      DWORD w = 0;
++      ret = WriteFile(NOTGPU(fd), ptr, left, &w, NULL) ? (int)w : -1;
++      if (ret < 0)
++         return -EIO;
++#else
+       ret = write(fd, ptr, left);
+       if (ret < 0)
+          return -errno;
++#endif
+       left -= ret;
+       ptr += ret;
+    } while (left);
+@@ -58,7 +78,12 @@
+    int ret;
+    left = size;
+    do {
++#ifdef _WIN32
++      DWORD r = 0;
++      ret = ReadFile(NOTGPU(fd), ptr, left, &r, NULL) ? (int)r : -1;
++#else
+       ret = read(fd, ptr, left);
++#endif
+       if (ret <= 0) {
+          fprintf(stderr,
+                  "lost connection to rendering server on %d read %d %d\n",
+@@ -74,6 +99,16 @@
+ 
+ static int virgl_vtest_receive_fd(int socket_fd)
+ {
++#ifdef _WIN32
++    struct notgpu_fd o = { 0, 0 };
++    DWORD got = 0;
++    if (!DeviceIoControl(NOTGPU(socket_fd), IOCTL_NOTGPU_RECV_FD, NULL, 0, &o, sizeof o, &got, NULL) ||
++        got < sizeof o || !o.section) {
++      fprintf(stderr, "virgl: no section from NotGpu (%lu)\n", GetLastError());
++      return -1;
++    }
++    return (int)(intptr_t)o.section;
++#else
+     struct cmsghdr *cmsgh;
+     struct msghdr msgh = { 0 };
+     char buf[CMSG_SPACE(sizeof(int))], c;
+@@ -113,6 +148,7 @@
+     }
+ 
+     return *((int *) CMSG_DATA(cmsgh));
++#endif
+ }
+ 
+ static int virgl_vtest_send_init(struct virgl_vtest_winsys *vws)
+@@ -196,6 +232,19 @@
+ 
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws)
+ {
++#ifdef _WIN32
++   HANDLE g = CreateFileW(L"\\\\.\\NotGpu", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++   if (g == INVALID_HANDLE_VALUE)
++      return -1;                       /* (no not-gpu here: the next driver, softpipe) */
++   vws->sock_fd = (int)(intptr_t)g;
++   virgl_vtest_send_init(vws);
++   vws->protocol_version = virgl_vtest_negotiate_version(vws);
++   if (vws->protocol_version < 2) {   /* (resources' memory shared: version 2 on) */
++      CloseHandle(g);
++      return -1;
++   }
++   return 0;
++#else
+    struct sockaddr_un un;
+    int sock, ret;
+    const char* socket_name = os_get_option("VTEST_SOCKET_NAME");
+@@ -225,6 +274,7 @@
+       vws->protocol_version = 0;
+ 
+    return 0;
++#endif
+ }
+ 
+ int virgl_vtest_send_get_caps(struct virgl_vtest_winsys *vws,
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -28,7 +28,11 @@
+ #include "util/u_inlines.h"
+ #include "util/os_time.h"
+ #include "frontend/sw_winsys.h"
++#ifdef _WIN32
++#include <windows.h>   /* rainyday 0120 (tools/mesa-notgpu.patch): sections, not os_mman (none on Windows) */
++#else
+ #include "util/os_mman.h"
++#endif
+ 
+ #include "virgl_vtest_winsys.h"
+ #include "virgl_vtest_public.h"
+@@ -180,7 +184,11 @@
+       vtws->sws->displaytarget_destroy(vtws->sws, res->dt);
+    if (vtws->protocol_version >= 2) {
+       if (res->ptr)
++#ifdef _WIN32
++         UnmapViewOfFile(res->ptr);    /* rainyday 0120 (tools/mesa-notgpu.patch): a section's view */
++#else
+          os_munmap(res->ptr, res->size);
++#endif
+    } else {
+       align_free(res->ptr);
+    }
+@@ -291,6 +299,16 @@
+          return NULL;
+       }
+ 
++#ifdef _WIN32
++      /* rainyday 0120 (tools/mesa-notgpu.patch): fd is the section's HANDLE */
++      res->ptr = MapViewOfFile((HANDLE)(intptr_t)fd, FILE_MAP_WRITE, 0, 0, 0);
++      CloseHandle((HANDLE)(intptr_t)fd);
++      if (!res->ptr) {
++         fprintf(stderr, "Client failed to map shared memory region\n");
++         FREE(res);
++         return NULL;
++      }
++#else
+       res->ptr = os_mmap(NULL, res->size, PROT_WRITE | PROT_READ, MAP_SHARED,
+                          fd, 0);
+ 
+@@ -302,6 +320,7 @@
+       }
+ 
+       close(fd);
++#endif
+    }
+ 
+    res->res_handle = handle;
+@@ -705,7 +724,10 @@
+    if (!vtws)
+       return NULL;
+ 
+-   virgl_vtest_connect(vtws);
++   if (virgl_vtest_connect(vtws) < 0) {   /* rainyday 0120 (tools/mesa-notgpu.patch): no server: no screen (was ignored) */
++      FREE(vtws);
++      return NULL;
++   }
+    vtws->sws = sws;
+ 
+    virgl_resource_cache_init(&vtws->cache, CACHE_TIMEOUT_USEC,
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -49,6 +49,13 @@
+ #include "softpipe/sp_public.h"
+ #endif
+ 
++#ifdef GALLIUM_VIRGL
++/* rainyday 0120 (tools/mesa-notgpu.patch): virgl, over NOT's \\.\NotGpu, to the host's GPU */
++#include "virgl/virgl_public.h"
++#include "virgl/vtest/virgl_vtest_public.h"
++static bool use_virgl = false;
++#endif
++
+ #ifdef GALLIUM_LLVMPIPE
+ #include "llvmpipe/lp_texture.h"
+ #include "llvmpipe/lp_screen.h"
+@@ -101,6 +108,14 @@
+          use_zink = true;
+    }
+ #endif
++#ifdef GALLIUM_VIRGL
++   if (strcmp(driver, "virgl") == 0) {
++      struct virgl_winsys *vws = virgl_vtest_winsys_wrap(winsys);
++      screen = vws ? virgl_create_screen(vws, NULL) : NULL;
++      if (screen)
++         use_virgl = true;
++   }
++#endif
+ #ifdef GALLIUM_SOFTPIPE
+    if (strcmp(driver, "softpipe") == 0) {
+       screen = softpipe_create_screen(winsys);
+@@ -128,6 +143,9 @@
+ #ifdef GALLIUM_ZINK
+       sw_only ? "" : "zink",
+ #endif
++#ifdef GALLIUM_VIRGL
++      sw_only ? "" : "virgl",   /* rainyday 0120: the host's GPU when NOT has one for us */
++#endif
+ #if defined(GALLIUM_LLVMPIPE)
+       "llvmpipe",
+ #endif
+@@ -196,6 +214,12 @@
+       screen->flush_frontbuffer(screen, ctx, res, 0, 0, hDC, 0, NULL);
+       return;
+    }
++#endif
++#ifdef GALLIUM_VIRGL
++   if (use_virgl) {                    /* (the frame read back into a GDI target, drawn on hDC) */
++      screen->flush_frontbuffer(screen, ctx, res, 0, 0, hDC, 0, NULL);
++      return;
++   }
+ #endif
+ 
+ #ifdef GALLIUM_SOFTPIPE
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -24,7 +24,8 @@
+   ],
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+-    driver_d3d12, driver_zink, winsys_d3d12_wgl
++    driver_d3d12, driver_zink, winsys_d3d12_wgl,
++    driver_virgl,   # rainyday 0120
+   ],
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
