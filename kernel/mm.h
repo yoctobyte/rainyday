@@ -31,6 +31,8 @@ static inline uint64_t image_phys(const void *p)
 void pmm_init(uint64_t first_free);             /* the RAM in boot.mmap */
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed; 0: none */
+uint64_t frame_alloc_huge(void);        /* a whole free 2 MiB block, aligned, zeroed, 512 users of one; 0: none whole */
+uint64_t frames_huge_free(void);        /* whole free 2 MiB blocks */
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 extern int zero_watch_on;                /* zerowatch: the zero page watched (mm/uvm.c) */
 void zero_watch(const char *where, long nr);

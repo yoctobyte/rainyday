@@ -1,5 +1,13 @@
-/* Rainyday: physical frame allocator. A free list threaded through the free
-   frames themselves, reached through the direct map. */
+/* Rainyday: physical frame allocator. Free frames are kept in two ways,
+   both threaded through the free frames themselves (the direct map):
+   - a list of single frames, doubly linked (any one taken out at once),
+     of 2 MiB blocks partly in use;
+   - a pool of whole free blocks (2 MiB, aligned), which frame_alloc breaks
+     only when the list is empty, and frame_alloc_huge hands out whole
+     (transparent huge pages, ticket 0107). A frame freed that makes its
+     block whole moves the block back to the pool, so single pages fill
+     the holes of blocks in use first and whole blocks stay whole: a
+     buddy allocator of two orders. */
 #include "../mm.h"
 #include "../kprintf.h"
 #include "../multiboot.h"
@@ -7,11 +15,17 @@
 #include "../panic.h"
 
 struct free_frame {
-    struct free_frame *next;
+    struct free_frame *next, *prev;
 };
 
-static struct free_frame *free_list;
-static uint64_t free_count;
+static struct free_frame list_head = { &list_head, &list_head };     /* the single frames */
+static uint64_t free_count;             /* all free frames: the list's and the pool's */
+
+#define BLOCK_FRAMES 512                /* 2 MiB */
+static uint16_t *blkfree;               /* each block's free frames (512: whole, in the pool) */
+static uint8_t *pooled;                 /* each block's: in the pool (its frames off the list) */
+static uint32_t *pool;                  /* the pool: block numbers, a stack */
+static uint64_t npool, nblocks;
 static uint64_t total_count;
 
 /* users of each frame: a frame shared between a file and the programs
@@ -37,6 +51,9 @@ static uint64_t nframes;
 static uint32_t refs_bss[RAM_SIZE / PAGE_SIZE];
 static uint16_t pins_bss[RAM_SIZE / PAGE_SIZE];
 static uint8_t ram_bss[RAM_SIZE / PAGE_SIZE / 8];
+static uint16_t blkfree_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
+static uint8_t pooled_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
+static uint32_t pool_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
 #endif
 
 static uint64_t fi(uint64_t pa)         /* the frame's index */
@@ -72,6 +89,95 @@ static uint16_t *bulk_refs(uint64_t pa)
     return 0;
 }
 #endif
+
+/* ---- the free list and the pool ---- */
+
+static void list_add(uint64_t pa)       /* at the head: the next frame_alloc's */
+{
+    struct free_frame *f = P2V(pa);
+    f->next = list_head.next;
+    f->prev = &list_head;
+    list_head.next->prev = f;
+    list_head.next = f;
+}
+
+static void list_del(uint64_t pa)
+{
+    struct free_frame *f = P2V(pa);
+    f->prev->next = f->next;
+    f->next->prev = f->prev;
+}
+
+/* a whole free block's frames off the list, into the pool */
+static void pool_block(uint64_t b)
+{
+    for (uint64_t i = b * BLOCK_FRAMES; i < (b + 1) * BLOCK_FRAMES; i++)
+        list_del(RAM_BASE + i * PAGE_SIZE);
+    pooled[b] = 1;
+    pool[npool++] = (uint32_t)b;
+}
+
+/* a pooled block broken: its frames onto the list (its lowest first out) */
+static void unpool_block(uint64_t b)
+{
+    for (uint64_t k = 0; k < npool; k++)
+        if (pool[k] == b) {
+            pool[k] = pool[--npool];
+            break;
+        }
+    pooled[b] = 0;
+    for (uint64_t i = (b + 1) * BLOCK_FRAMES; i-- > b * BLOCK_FRAMES; )
+        list_add(RAM_BASE + i * PAGE_SIZE);
+}
+
+/* the list empty: the last pooled block broken; 0 if none */
+static int unpool(void)
+{
+    if (!npool)
+        return 0;
+    unpool_block(pool[npool - 1]);
+    return 1;
+}
+
+/* a frame without users joins the free frames (refs already 0) */
+static void put_free(uint64_t pa)
+{
+    uint64_t b = fi(pa) / BLOCK_FRAMES;
+    list_add(pa);
+    free_count++;
+    if (++blkfree[b] == BLOCK_FRAMES)
+        pool_block(b);
+}
+
+/* a free frame on the list taken (refs set by the caller) */
+static void take_free(uint64_t pa)
+{
+    list_del(pa);
+    free_count--;
+    blkfree[fi(pa) / BLOCK_FRAMES]--;
+}
+
+/* a whole 2 MiB block, aligned, zeroed, each frame with one user (and freed
+   one by one like any other); 0 if the pool is empty (no compaction) */
+uint64_t frame_alloc_huge(void)
+{
+    if (!npool)
+        return 0;
+    uint64_t b = pool[--npool];
+    pooled[b] = 0;
+    blkfree[b] = 0;
+    free_count -= BLOCK_FRAMES;
+    uint64_t lo = RAM_BASE + b * BLOCK_FRAMES * PAGE_SIZE;
+    for (uint64_t i = 0; i < BLOCK_FRAMES; i++)
+        refs[b * BLOCK_FRAMES + i] = 1;
+    memset(P2V(lo), 0, BLOCK_FRAMES * PAGE_SIZE);
+    return lo;
+}
+
+uint64_t frames_huge_free(void)         /* whole blocks in the pool */
+{
+    return npool;
+}
 
 uint64_t frame_kept;                    /* a frame never freed: the zero page (mm/uvm.c) */
 
@@ -165,10 +271,7 @@ void frame_free(uint64_t pa)
         return;
     }
     *r = 0;
-    struct free_frame *f = P2V(pa);
-    f->next = free_list;
-    free_list = f;
-    free_count++;
+    put_free(pa);
 }
 
 uint64_t frame_alloc(void)
@@ -182,11 +285,10 @@ uint64_t frame_alloc(void)
         }
     }
 #endif
-    struct free_frame *f = free_list;
-    if (!f)
+    if (list_head.next == &list_head && !unpool())
         return 0;
-    free_list = f->next;
-    free_count--;
+    struct free_frame *f = list_head.next;
+    take_free(V2P(f));
     if (refs[fi(V2P(f))]) {
         /* on the free list yet someone's: given out twice (ticket 0109) */
         static int said;
@@ -215,16 +317,13 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
             continue;
         }
         uint64_t lo = RAM_BASE + first * PAGE_SIZE, hi = lo + n * PAGE_SIZE;
-        for (struct free_frame **pp = &free_list; *pp;) {
-            uint64_t pa = V2P(*pp);
-            if (pa >= lo && pa < hi)
-                *pp = (*pp)->next;
-            else
-                pp = &(*pp)->next;
-        }
-        free_count -= n;
-        for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE)
+        for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE) {
+            uint64_t b = fi(pa) / BLOCK_FRAMES;
+            if (pooled[b])
+                unpool_block(b);        /* (its frames on the list, to be taken from it) */
+            take_free(pa);
             refs[fi(pa)] = 1;
+        }
         memset(P2V(lo), 0, n * PAGE_SIZE);
         return lo;
     }
@@ -245,16 +344,16 @@ int frame_in_image(uint64_t pa)
    but those skip names (0: none), lowest first */
 void pmm_rebuild(int (*skip)(uint64_t pa))
 {
-    free_list = 0;
+    list_head.next = list_head.prev = &list_head;
     free_count = 0;
+    npool = 0;
+    for (uint64_t b = 0; b < nblocks; b++)
+        blkfree[b] = 0, pooled[b] = 0;
     for (uint64_t i = nframes; i-- > 0; ) {
         uint64_t pa = RAM_BASE + i * PAGE_SIZE;
         if (!(ram[i / 8] >> (i % 8) & 1) || refs[i] || (skip && skip(pa)))
             continue;
-        struct free_frame *f = P2V(pa);
-        f->next = free_list;
-        free_list = f;
-        free_count++;
+        put_free(pa);
     }
 }
 
@@ -264,17 +363,31 @@ const char *pmm_audit(int walk)
     /* the list itself (a miss per frame: ~0.1 s for a GiB, so only when
        asked); the count below catches a double free on its own (the frame
        pushed again: one more on the list, none more without users) */
-    for (struct free_frame *f = walk ? free_list : 0; f; f = f->next) {
+    for (struct free_frame *f = walk ? list_head.next : &list_head; f != &list_head; f = f->next) {
         uint64_t pa = V2P(f);
         if (!is_ram(pa))
             return "pmm: a frame on the free list is not RAM";
         if (refs[fi(pa)])
             return "pmm: a frame on the free list has users";
+        if (f->next->prev != f)
+            return "pmm: the free list's links disagree";
+        if (pooled[fi(pa) / BLOCK_FRAMES])
+            return "pmm: a frame on the free list is in a pooled block";
         if (++n > free_count)
             return "pmm: the free list is longer than its count (a frame on it twice: a double free)";
     }
+    if (walk)
+        for (uint64_t k = 0; k < npool; k++) {
+            uint64_t b = pool[k];
+            if (!pooled[b] || blkfree[b] != BLOCK_FRAMES)
+                return "pmm: a pooled block not whole";
+            for (uint64_t i = b * BLOCK_FRAMES; i < (b + 1) * BLOCK_FRAMES; i++)
+                if (refs[i])
+                    return "pmm: a pooled block's frame has users";
+            n += BLOCK_FRAMES;
+        }
     if (walk && n != free_count)
-        return "pmm: the free list is shorter than its count";
+        return "pmm: the free list and the pool are shorter than their count";
     for (uint64_t i = 0; i < nframes; i++) {
         if (!(ram[i / 8] >> (i % 8) & 1))
             continue;
@@ -443,11 +556,19 @@ void pmm_init(uint64_t first_free)
     refs = pmm_early_alloc(nframes * sizeof *refs);
     pins = pmm_early_alloc(nframes * sizeof *pins);
     ram = pmm_early_alloc((nframes + 7) / 8);
+    nblocks = (nframes + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
+    blkfree = pmm_early_alloc(nblocks * sizeof *blkfree);
+    pooled = pmm_early_alloc(nblocks);
+    pool = pmm_early_alloc(nblocks * sizeof *pool);
 #else
     nframes = RAM_SIZE / PAGE_SIZE;
     refs = refs_bss;
     pins = pins_bss;
     ram = ram_bss;
+    nblocks = (nframes + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
+    blkfree = blkfree_bss;
+    pooled = pooled_bss;
+    pool = pool_bss;
 #endif
     /* The free list hands out the last frame given first. Below 4 GiB
        the regions are given first to last, each high to low: the highest
