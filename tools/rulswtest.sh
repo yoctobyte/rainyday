@@ -28,8 +28,8 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
-#   PATCHED_NTDLL=1: Rainyday's patched ntdll (ROS_PATCHED; 0128, static TLS of DLLs loaded later) in system32,
-#     and nttls's check; NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
+#   PATCHED_NTDLL=0: the ISO's ntdll, not Rainyday's patched one (ROS_PATCHED; 0128, static TLS of DLLs loaded
+#     later; nttls checked with it); NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
@@ -186,8 +186,8 @@ if [[ -n $ros ]]; then
     src=$ros/$f
     p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
     [[ $f != kernel32.dll && -f $p ]] && src=$p
-    [[ $f == ntdll.dll && ${PATCHED_NTDLL:-0} != 1 ]] && src=$ros/$f   # (0128's ntdll, gcc-built: only asked for, PATCHED_NTDLL=1;
-                                        #  ReactOS's MSVC-built where.exe and cmd's for /f go wrong with it: 0129)
+    [[ $f == ntdll.dll && ${PATCHED_NTDLL:-1} == 0 ]] && src=$ros/$f   # (PATCHED_NTDLL=0: the ISO's ntdll, not 0128's;
+                                        #  that one is built from the system32's own commit, 0129)
     [[ " shell32.dll shlwapi.dll " == *" $f "* && ${APPWINRT:-0} != 1 ]] && src=$ros/$f   # (the patched ones import the
                                         #  patched kernel32's condition variables: taken only with it, APPWINRT)
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
@@ -666,7 +666,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ -n $n ]] && grep -aq "^rulsw: audio: close .*, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntaudio's $k ($n)"; ok=0; }
   done
   need '^rulsw: ntaudio: PlaySound 1,'
-  [[ $tlstest == 1 && ${PATCHED_NTDLL:-0} == 1 ]] && { need '^rulsw: nttls status 0$'; need '^rulsw: nttls: static TLS of a DLL loaded later right$'; }   # (0128: the patched ntdll's)
+  [[ $tlstest == 1 && ${PATCHED_NTDLL:-1} == 1 && -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ntdll.dll ]] && { need '^rulsw: nttls status 0$'; need '^rulsw: nttls: static TLS of a DLL loaded later right$'; }   # (0128: the patched ntdll's)
   need '^rulsw: ntwasapi status 0$'; need '^rulsw: ntwasapi: render default 0, 1 render endpoints, capture default 0x80070490$'   # (0124)
   need '^rulsw: ntwasapi: "NOT Speakers"$'; need '^rulsw: ntwasapi: 48000 Hz, 2 channels, 32 bits, initialized 0, buffer 4800 frames$'
   need '^rulsw: ntwasapi drained 1, position 24000 of 24000 frames (frequency 48000), stopped 0$'; need '^rulsw: ntwasapi endpoint volume set 0.25 read 0.25$'

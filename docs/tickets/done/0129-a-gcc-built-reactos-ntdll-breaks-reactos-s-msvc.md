@@ -40,3 +40,20 @@ ntdll Debug (DBG=1) like the ISO's. Until then, 0128's ntdll is only staged with
 ## Log
 
 - 2026-12-12: opened.
+- 2026-12-12: found and fixed (poke's 2-hour box). Not gcc and not 0022: a version mismatch. The system32 the tests
+  use (/scratch/rainyday/ros-iso/system32) is ReactOS 0.4.16-dev-2669-g56ca095 (MSVC, 2026-04-29: its ntoskrnl
+  says so), not the 0db2415 of the ISO's name that ros-build.sh builds from. Between the two, RTL's
+  RtlQueryEnvironmentVariable (ef70bdf990, 05-02) and kernel32's GetEnvironmentVariable (242937b122, 05-04) changed
+  together: the old kernel32 passes MaximumLength = (nSize - 1) chars and the old RTL accepts a value that fills
+  it without its NUL; the new RTL wants room for the NUL. So with a 0db2415 ntdll under the 56ca095 kernel32, a
+  variable asked for with exactly the size GetEnvironmentVariableW(name, NULL, 0) gave comes back empty (the size
+  again): where.exe's PATH and PATHEXT were empty, so it searched only the current directory; cmd's for /f the same.
+  Shown by a probe (RtlQueryEnvironmentVariable_U at MaximumLength 64..72; kernel32 at nSize 33..35) with both
+  ntdlls. (My earlier env probe used a fixed 2048-char buffer and could not see it; another round of probes ran
+  with the ISO's ntdll by mistake after the PATCHED_NTDLL gate went in.)
+  Fix: tools/ros-build.sh builds ntdll from the system32's own commit (ROS_NTDLL_COMMIT, default 56ca095), in a tree
+  of its own (/scratch/rainyday/ros-56ca095, a worktree) with only the patches that touch dll/ntdll; 0022 applies
+  there unchanged. That ntdll is the default again in rulswtest (PATCHED_NTDLL=0: the ISO's).
+  Follow-up: the other patched DLLs are still built from 0db2415 over a 56ca095 system32; each mixes only as far
+  as its ABI with the others held still between the two (the patched kernel32 being "tried apart" may be this).
+- 2026-12-12: open -> done. Fixed: ntdll built from the system32's commit (56ca095); suite PASS with it as the default, tls-check PASS

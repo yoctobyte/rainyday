@@ -49,3 +49,6 @@ The change, as Windows (Vista and later) does it:
   suite (0129). So rulswtest stages it only with PATCHED_NTDLL=1 and the base suite keeps the ISO's ntdll;
   ros-build.sh builds it (dll/ntdll). The owner decides whether to make it the default after 0129.
 - 2026-12-12: open -> done. tls-check PASS (full way and fallback); patched ntdll opt-in (PATCHED_NTDLL=1) until 0129
+- 2026-12-12: the limit is gone: 0129 was a version mismatch (ntdll built from 0db2415, the system32 from 56ca095),
+  not gcc. ntdll is now built from 56ca095 with 0022 and is the default in rulswtest again.
+
