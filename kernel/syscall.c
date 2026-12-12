@@ -2601,7 +2601,13 @@ static uint64_t ticks_period(int64_t sec, int64_t nsec)
    and the clock reads finer than the tick, so the wait is never short */
 static uint64_t ticks_for(int64_t sec, int64_t nsec)
 {
-    return ticks_period(sec, nsec) + 1;
+    uint64_t t = ticks_period(sec, nsec) + 1;
+    if (current && sec >= 0 && nsec >= 0 && sec < (int64_t)(1ULL << 32)) {
+        /* its exact end too: a sleep until that tick ends there (0087) */
+        current->hr_tick = ticks + t;
+        current->hr_ns = clock_ns() + (uint64_t)sec * 1000000000ULL + (uint64_t)nsec;
+    }
+    return t;
 }
 
 static int sleeper;                     /* a channel nothing wakes: timed sleeps */
@@ -2873,7 +2879,7 @@ static long sys_alarm(uint64_t sec)
 
 static long sleep_ticks(uint64_t deadline, unsigned long rem)
 {
-    while (ticks < deadline) {
+    while (!deadline_passed(deadline)) {
         if (sleep_until(&sleeper, deadline) < 0) {
             if (rem) {
                 uint64_t left = deadline - ticks;
@@ -3338,7 +3344,7 @@ static long sys_rt_sigtimedwait(unsigned long set, unsigned long info, uint64_t 
             }
             return sig;
         }
-        if (t == 0 || (t > 0 && ticks >= deadline))
+        if (t == 0 || (t > 0 && deadline_passed(deadline)))
             return -EAGAIN;
         p->sig_waiting = want;
         int r = sleep_until(&sleeper, t > 0 ? deadline : 0);
@@ -3477,7 +3483,7 @@ static long do_poll(unsigned long ufds, uint64_t n, int64_t timeout_ticks)
             if (ev)
                 count++;
         }
-        if (count || timeout_ticks == 0 || (deadline && ticks >= deadline))
+        if (count || timeout_ticks == 0 || deadline_passed(deadline))
             break;
         if (poll_sleep(deadline) < 0) {
             kfree(fds);
@@ -3690,7 +3696,7 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
                 count++;
             }
         }
-        if (count || timeout_ticks == 0 || (deadline && ticks >= deadline)) {
+        if (count || timeout_ticks == 0 || deadline_passed(deadline)) {
             memset(want_e, 0, sizeof want_e);       /* (no exceptional conditions here) */
             if ((rset && copy_to_user(rset, got_r, bytes)) || (wset && copy_to_user(wset, got_w, bytes)) ||
                 (eset && copy_to_user(eset, want_e, bytes)))
@@ -4767,7 +4773,7 @@ static long sys_mmsg(long fd, unsigned long vec, unsigned vlen, int flags, unsig
                 return -EFAULT;
             break;
         }
-        if (deadline && ticks >= deadline) {
+        if (deadline_passed(deadline)) {
             i++;
             break;
         }
@@ -5403,6 +5409,7 @@ static long syscall_dispatch1(struct trapframe *tf)
         zero_watch("entry", (long)tf_nr(tf));
     ticks_catch_up();
     me->orig_nr = tf_nr(tf);
+    me->hr_tick = 0;                    /* (a fine timeout is this call's own) */
     long r;
     int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
     if (traced || me->seccomp_mode) {

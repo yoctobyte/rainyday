@@ -785,7 +785,7 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
         if (got)
             memcpy(events, k, (uint64_t)got * sizeof *k);
         kfree(k);
-        if (got || timeout == 0 || (deadline && ticks >= deadline))
+        if (got || timeout == 0 || deadline_passed(deadline))
             return got;
         if (poll_sleep(deadline) < 0)
             return -EINTR;

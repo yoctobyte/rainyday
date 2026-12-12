@@ -241,6 +241,8 @@ struct proc {
     struct proc *fw_next, *fw_prev;
     int fw_list;                /* its futex list's index, plus one (0: on none) */
     uint64_t wake_tick;         /* timed sleep: wake at this tick (0: no timeout) */
+    uint64_t wake_ns;           /* and, finer, at this clock_ns (0: at the tick): the timer is armed for it */
+    uint64_t hr_tick, hr_ns;    /* this syscall's timeout (ticks_for): its tick, and the clock_ns it ends at */
     long sys_nr;                /* the syscall being run, for restarts */
 
     /* memory */
@@ -508,6 +510,13 @@ void poll_key_all(void);
 void poll_wake_key(const void *obj);
 int poll_sleep(uint64_t deadline);
 void timer_tick(int from_user);
+/* fine timeouts: a timed sleep whose tick came from this syscall's
+   ticks_for ends at its clock_ns, not at the tick (HZ is 100: a 10 us
+   sleep took 20 ms); the timer is armed for the earliest (0087) */
+int deadline_passed(uint64_t tick);     /* tick reached, or (its own) fine time */
+uint64_t hr_next(void);                 /* the earliest fine deadline (~0: none) */
+void arch_timer_soon(uint64_t ns);      /* arch: this CPU's timer fires by ns (weak: nothing) */
+void arch_timer_rearm(void);            /* arch: after a timer interrupt, armed for the next tick or hr_next */
 int defer_register(void (*fn)(void));   /* deferred work, run by the scheduler under the big lock; its bit */
 void defer_raise(int bit);              /* soon (from an interrupt too) */
 void ticks_catch_up(void);              /* ticks up to the clock, and what falls due */

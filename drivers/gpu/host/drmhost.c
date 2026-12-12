@@ -650,6 +650,13 @@ static void *serve(void *arg)
    request, if no other is left reading, starts one first. A worker done serving goes back to
    reading, unless IDLE_MAX others already are (then it ends). */
 #define IDLE_MAX 4
+/* at most this many workers in all: requests past them wait in the kernel's
+   queue. A request that blocks for good (a lock never let go) whose client
+   gives up and asks again (libdrm's drmIoctl retries on EINTR: Xorg's timer
+   signals) would otherwise start a thread each time, until the system's
+   process table was full (0087: xrandr on the NUC, 4096 threads) */
+#define WORKERS_MAX 64
+static int workers = 1;                 /* (atomics; main's worker counted) */
 static int readers;                     /* (workers reading, or waiting to: atomics) */
 static pthread_attr_t wattr;
 
@@ -677,10 +684,20 @@ static void *worker(void *keep)
             exit(1);
         }
         if (__atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST) == 0) {
-            pthread_t t;
-            __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
-            if (pthread_create(&t, &wattr, worker, NULL))
-                __atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST);  /* (none: this one reads again when done) */
+            if (__atomic_add_fetch(&workers, 1, __ATOMIC_SEQ_CST) > WORKERS_MAX) {
+                __atomic_sub_fetch(&workers, 1, __ATOMIC_SEQ_CST);
+                static int said;
+                if (!said++)
+                    printf("drmhost: %d workers busy: more requests wait for one (a request stuck in the driver?)\n",
+                           WORKERS_MAX);
+            } else {
+                pthread_t t;
+                __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
+                if (pthread_create(&t, &wattr, worker, NULL)) {
+                    __atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST);  /* (none: this one reads again when done) */
+                    __atomic_sub_fetch(&workers, 1, __ATOMIC_SEQ_CST);
+                }
+            }
         }
         serve(q);
         if (prof_every) {
@@ -694,8 +711,10 @@ static void *worker(void *keep)
                 prof_n = prof_read = prof_work = prof_reply = prof_ua = prof_uan = prof_drv = prof_ready = 0;
             }
         }
-        if (!keep && __atomic_load_n(&readers, __ATOMIC_SEQ_CST) >= IDLE_MAX)
+        if (!keep && __atomic_load_n(&readers, __ATOMIC_SEQ_CST) >= IDLE_MAX) {
+            __atomic_sub_fetch(&workers, 1, __ATOMIC_SEQ_CST);
             return 0;
+        }
         __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
     }
 }
@@ -919,6 +938,33 @@ static void print_id(const char *drv, unsigned v, unsigned d, unsigned sv, unsig
     printf("%04x %04x %04x %04x %06x %06x %s\n", v & 0xffff, d & 0xffff, sv & 0xffff, sd & 0xffff, cls, mask, drv);
 }
 
+/* GPU_VIDEO="CONNECTOR:MODE ..." (rainyday-gpud: the kernel command line's
+   video= options, Linux's form, e.g. DP-1:1920x1080@60e, the e forcing the
+   connector on with no screen there to say so): drm-kmod reads each as its
+   tunable kern.vt.fb.modes.CONNECTOR (drivers/video/cmdline.c), set here
+   before the driver attaches and looks at its connectors. One with no
+   connector named (video=1024x768): kern.vt.fb.default_mode. */
+int kern_setenv(const char *name, const char *value);
+static void video_options(void)
+{
+    const char *v = getenv("GPU_VIDEO");
+    if (!v)
+        return;
+    char *all = strdup(v), *save = 0;
+    for (char *o = all ? strtok_r(all, " ", &save) : 0; o; o = strtok_r(0, " ", &save)) {
+        char name[96];
+        char *colon = strchr(o, ':');
+        if (colon && colon - o < 48) {
+            snprintf(name, sizeof name, "kern.vt.fb.modes.%.*s", (int)(colon - o), o);
+            o = colon + 1;
+        } else
+            snprintf(name, sizeof name, "kern.vt.fb.default_mode");
+        if (*o && kern_setenv(name, o) == 0)
+            printf("drmhost: video: %s=%s\n", name, o);
+    }
+    free(all);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -950,6 +996,7 @@ int main(int argc, char **argv)
     const char *early = "?";
     hc_pci_open(&early);
     bsd_init();
+    video_options();
     const char *why = "?";
     int e = bsd_pci_attach(&why);
     if (e) {

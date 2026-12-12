@@ -308,7 +308,7 @@ static long wait(struct file *f, uint64_t deadline, int has_timeout)
 {
     if (f->flags & O_NONBLOCK)
         return -EAGAIN;
-    if (has_timeout && ticks >= deadline)
+    if (has_timeout && deadline_passed(deadline))
         return -ETIMEDOUT;
     if (sleep_until(&poll_chan, has_timeout ? deadline : 0) < 0)
         return -EINTR;

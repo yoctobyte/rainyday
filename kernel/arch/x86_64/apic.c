@@ -11,6 +11,8 @@
 #include "../../proc.h"
 #include "../../kprintf.h"
 #include "../../dev/iommu.h"
+#include "asm/clock.h"
+#include "asm/smp.h"
 
 #define LAPIC_ID       0x020
 #define LAPIC_TPR      0x080
@@ -102,6 +104,46 @@ static void spin_ns(uint64_t ns)
     uint64_t end = clock_ns() + ns;
     while (clock_ns() < end)
         __asm__ volatile ("pause");
+}
+
+/* Fine timeouts (0087): the timer stays periodic, but after each of its
+   interrupts its count is set to reach the next tick's boundary or the
+   earliest fine deadline (proc.c's hr_next), whichever comes first; a
+   deadline set sooner than this CPU's timer is armed for sets it again
+   at once. Writing the count restarts the timer and makes it the period,
+   so one not armed again still interrupts (at the last count) and the
+   ticks, which follow the clock, still come. Only with a fine clock: on
+   the tick-counting one each interrupt is a tick. */
+#define MIN_ARM_NS 4000                 /* (sooner: no faster than an interrupt's own cost) */
+static uint64_t armed_at[MAXCPU];       /* each CPU's next interrupt, clock_ns */
+
+static void arm(uint64_t want)
+{
+    uint64_t now = clock_ns(), tick = 1000000000ULL / HZ;
+    uint64_t at = (now / tick + 1) * tick;
+    if (want < at)
+        at = want;
+    if (at < now + MIN_ARM_NS)
+        at = now + MIN_ARM_NS;
+    uint64_t count = (at - now) * ticks_per_hz / tick;
+    if (count < 1)
+        count = 1;
+    if (count > ticks_per_hz)
+        count = ticks_per_hz;
+    armed_at[cpu_index()] = at;
+    lapic_write(LAPIC_TINIT, (uint32_t)count);
+}
+
+void arch_timer_rearm(void)
+{
+    if (active && clock_fine())
+        arm(hr_next());
+}
+
+void arch_timer_soon(uint64_t ns)
+{
+    if (active && clock_fine() && ns < armed_at[cpu_index()])
+        arm(ns);
 }
 
 /* this CPU's local APIC on, its timer ticking at HZ */

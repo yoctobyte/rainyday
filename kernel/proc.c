@@ -140,6 +140,45 @@ int proc_any_runnable(uint64_t mask)
 
 static struct proc *tl_head;
 static uint64_t next_due = ~0ULL;       /* the earliest deadline on the list (or later) */
+static uint64_t next_ns = ~0ULL;        /* the earliest fine one (wake_ns) on it (or later) */
+
+uint64_t hr_next(void)
+{
+    return next_ns;
+}
+
+__attribute__((weak)) void arch_timer_soon(uint64_t ns) { (void)ns; }
+__attribute__((weak)) void arch_timer_rearm(void) {}
+
+int deadline_passed(uint64_t tick)
+{
+    if (!tick)
+        return 0;
+    if (ticks >= tick)
+        return 1;
+    struct proc *p = current;
+    return p && p->hr_tick == tick && clock_ns() >= p->hr_ns;
+}
+
+/* the sleepers whose fine time has come woken: on each timer interrupt
+   (armed for the earliest) and each look at the ticks */
+static void hr_expire(void)
+{
+    if (next_ns == ~0ULL)
+        return;
+    uint64_t now = clock_ns();
+    if (now < next_ns)
+        return;
+    next_ns = ~0ULL;
+    for (struct proc *p = tl_head; p; p = p->tl_next) {
+        if (!p->wake_ns)
+            continue;
+        if (p->state == P_SLEEPING && now >= p->wake_ns)
+            proc_runnable(p);
+        else if (p->state == P_SLEEPING && p->wake_ns < next_ns)
+            next_ns = p->wake_ns;
+    }
+}
 
 static uint64_t due_of(struct proc *p)
 {
@@ -170,6 +209,10 @@ void proc_deadline(struct proc *p)
         return;                         /* (cleared: dropped by the next look) */
     if (d < next_due)
         next_due = d;
+    if (p->wake_ns && p->wake_ns < next_ns) {
+        next_ns = p->wake_ns;
+        arch_timer_soon(next_ns);
+    }
     if (p->on_tl)
         return;
     p->tl_prev = 0;
@@ -634,11 +677,13 @@ int sleep_until(void *chan, uint64_t tick)
         return -EINTR;
     wait_link(p, chan);
     p->wake_tick = tick;
+    p->wake_ns = tick && tick == p->hr_tick ? p->hr_ns : 0;   /* (this call's own timeout: its exact end) */
     proc_deadline(p);
     p->state = P_SLEEPING;
     sched();
     wait_unlink(p);
     p->wake_tick = 0;
+    p->wake_ns = 0;
     return signal_pending(p) ? -EINTR : 0;
 }
 
@@ -872,6 +917,7 @@ void timer_tick(int from_user)
         vdso_tick(ticks);
         ticks_work(1);
     }
+    hr_expire();                        /* (between ticks too: the timer is armed for them) */
     if (current && mine)
         cpu_limits(current);
     if (!current || (current->slice_left -= (int)mine) <= 0)
@@ -880,6 +926,7 @@ void timer_tick(int from_user)
 
 static void ticks_work(uint64_t n)
 {
+    hr_expire();
     if (ticks >= next_due) {            /* (the earliest deadline: due) */
         next_due = ~0ULL;
         struct proc *nx;

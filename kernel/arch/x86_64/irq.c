@@ -367,6 +367,7 @@ void irq_handle(int irq, int from_user)
     switch (irq) {
     case IRQ_TIMER:
         timer_tick(from_user);
+        arch_timer_rearm();             /* (the next tick, or a fine deadline before it) */
         break;
     case IRQ_COM1:
         console_irq();

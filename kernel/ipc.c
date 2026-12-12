@@ -633,7 +633,7 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
         }
         if (ops[block].flg & IPC_NOWAIT)
             return -EAGAIN;
-        if (timeout && ticks >= deadline)
+        if (timeout && deadline_passed(deadline))
             return -EAGAIN;
         struct ksem *k = &s->sems[ops[block].num];
         if (zero)

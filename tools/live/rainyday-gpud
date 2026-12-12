@@ -32,6 +32,11 @@ mkdir -p "$run"
 say() { echo "rainyday-gpud: $*" > /dev/console; echo "$*" >> "$run/gpud.log"; }
 arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^rainyday\.$1=//p" | tail -n 1; }
 
+# Linux's video=CONNECTOR:MODE options (video=DP-1:1920x1080@60e: that
+# mode, the connector forced on even with nothing there to say so), all of
+# them, for each driver (GPU_VIDEO; drmhost makes them drm's tunables)
+video=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^video=//p' | tr '\n' ' ')
+video=${video% }
 mode=$(arg graphics)
 case ${mode:=auto} in
   safe) say "safe graphics: the firmware's screen, no display driver"; exit 0 ;;
@@ -126,9 +131,9 @@ for d in /sys/bus/pci/devices/*; do
   # the driver, and what follows its end: the card given back
   (
     if [ -n "$uid" ]; then
-      GPU_PCI_RO=$ro DRM_UID=$uid DRM_GID=$gid GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+      GPU_VIDEO=$video GPU_PCI_RO=$ro DRM_UID=$uid DRM_GID=$gid GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
     else
-      GPU_PCI_RO=$ro GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+      GPU_VIDEO=$video GPU_PCI_RO=$ro GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
     fi
     p=$!
     echo "$p" > "$run/$slot.pid"
