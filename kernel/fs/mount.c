@@ -105,6 +105,8 @@ static int next_id = 1;
 static struct inode *devroot, *ptsroot, *procroot, *sysroot;
 
 struct inode *mount_devroot(void)  { return devroot; }
+static struct mount *mount_of_root(struct inode *root);
+struct mount *mount_dev(void)      { return mount_of_root(devroot); }
 struct inode *mount_ptsroot(void)  { return ptsroot; }
 struct inode *mount_procroot(void) { return procroot; }
 struct inode *mount_sysroot(void)  { return sysroot; }

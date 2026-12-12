@@ -21,3 +21,4 @@ Done when: a bind of /dev unmounts while devices are open through the original; 
 ## Log
 
 - 2026-12-12: opened.
+- 2026-12-12: open -> done. fixed: the console file (init's 0-2, the kernel's) had /dev/console's inode but no mount, so the busy check matched it by filesystem against every mount of devtmpfs (a bind too) and its name took the newest mount of the inode (the bind). It now carries devtmpfs's own mount (set when first handed out, after root= may have moved /dev). mnttest: a bind of /dev with the console and a /dev/null open through /dev unmounts, and no fd is named by the bind. Units mnttest newmnttest pivottest ttyperm vttest pidnstest nstest ok; disktest (root= on ext2) clean.

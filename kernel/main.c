@@ -275,7 +275,7 @@ static void make_dev(void)
     ntsync_make_node();                 /* /dev/ntsync (CONFIG_NTSYNC: Wine's, NOT's waits) */
     usbfs_make_nodes();                 /* usb-host (bus/usb/BBB/DDD: when rumpusb tells of a device) */
     if (fs_lookup(fs_ipath(dev), "console", &ip) == 0)
-        file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
+        file_console_node(ip);          /* what fstat and /proc/self/fd show */
 }
 
 /* root=: the first of Linux's init candidates the disk has */

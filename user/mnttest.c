@@ -326,6 +326,32 @@ int main(int argc, char **argv)
         close(go[0]), close(go[1]), close(done[0]), close(done[1]);
     }
 
+    /* a bind of /dev (a chroot's, ticket 0125): files opened through the
+       original /dev (this one's console, a /dev/null) keep their names and
+       do not keep the bind busy */
+    {
+        char bd[64], l[128], p[64];
+        snprintf(bd, sizeof bd, "%s/bdev", D);
+        int nul = open("/dev/null", O_RDONLY);
+        check("bind /dev: mkdir", mkdir(bd, 0755) == 0);
+        check("bind /dev", mount("/dev", bd, 0, MS_BIND, 0) == 0);
+        for (int fd = 0; fd <= nul && nul >= 0; fd++) {
+            snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
+            long r = readlink(p, l, sizeof l - 1);
+            if (r > 0) {
+                l[r] = 0;
+                if (strncmp(l, bd, strlen(bd)) == 0) {
+                    printf("mnttest: FAIL bind /dev: fd %d named by the bind: %s\n", fd, l);
+                    bad = 1;
+                }
+            }
+        }
+        check("bind /dev: unmounts with devices open through /dev", umount(bd) == 0);
+        rmdir(bd);
+        if (nul >= 0)
+            close(nul);
+    }
+
     check("tmpfs umount", chdir("/") == 0 && umount(D) == 0 && rmdir(D) == 0);
     if (!bad)
         printf("mnttest: ok\n");

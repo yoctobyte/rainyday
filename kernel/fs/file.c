@@ -341,8 +341,18 @@ struct file *file_open_inode(struct inode *ip, int flags)
     return f;
 }
 
+void file_console_node(struct inode *ip)
+{
+    console_file.inode = ip;            /* (its mount when first handed out: root= may move /dev before) */
+}
+
 struct file *file_console(void)
 {
+    /* the mount its node is on, once /dev is mounted (init's: the first
+       taker after): so a bind of /dev is not named for it, nor kept busy
+       by it (ticket 0125) */
+    if (console_file.inode && !console_file.mnt)
+        console_file.mnt = mount_dev();
     console_file.refs++;
     return &console_file;
 }

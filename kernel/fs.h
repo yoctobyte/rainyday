@@ -333,6 +333,7 @@ int fs_writeback(struct inode *ip);             /* mapped changes to the disk */
 struct mount *mount_on(struct mount *m, struct inode *ip);     /* the top one mounted at (m, ip) */
 struct path mount_down(struct path p);          /* through what is mounted there */
 int mount_up(struct path *p);                   /* a mount's root: to its mount point; 0: none */
+struct mount *mount_dev(void);                   /* devtmpfs's own mount (where the kernel's /dev nodes are) */
 struct mount *mount_find(struct inode *ip);     /* a mount that shows ip */
 struct path mount_ns_root(void);                /* the namespace's "/" */
 int mount_id_of(struct path p, int *is_root);   /* its mount's id; whether p is that mount's root */
@@ -409,6 +410,7 @@ int file_writes(struct file *f);
 struct file *file_open_inode(struct inode *ip, int flags);   /* also device nodes; NULL + *err */
 struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
+void file_console_node(struct inode *ip);       /* /dev/console's node, for the console file */
 struct file *file_dup(struct file *f);
 struct file *file_hold_inode(struct file *f, struct inode *ip);
 void eventfd_signal(struct file *f);       /* fs/event.c: an eventfd, one more */
