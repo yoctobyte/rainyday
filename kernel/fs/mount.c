@@ -1040,6 +1040,9 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
 
 long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint64_t flags, unsigned long data)
 {
+    if ((flags & 0xffff0000) == 0xC0ED0000)
+        flags &= ~0xffff0000UL;         /* MS_MGC_VAL, the old magic (bwrap passes it): as Linux, dropped;
+                                           its bits are MS_SLAVE's and MS_PRIVATE's among others */
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (landlock_mount() < 0)           /* (Landlock: the mount tree stays as the rules saw it) */

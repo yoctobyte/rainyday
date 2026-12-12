@@ -172,7 +172,8 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
     int kind;
     switch (rdev) {
     case DEV_NULL:    kind = FILE_NULL; break;
-    case DEV_ZERO:    kind = FILE_ZERO; break;
+    case DEV_ZERO:
+    case DEV_FULL:    kind = FILE_ZERO; break;
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
     case DEV_RTC:     kind = FILE_RTC; break;

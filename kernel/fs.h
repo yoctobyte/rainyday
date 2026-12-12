@@ -219,6 +219,7 @@ struct file {
 #define DEV(major, minor) (((major) << 8) | (minor))
 #define DEV_NULL    DEV(1, 3)
 #define DEV_ZERO    DEV(1, 5)
+#define DEV_FULL    DEV(1, 7)              /* /dev/full: /dev/zero's reads, writes ENOSPC */
 #define DEV_RANDOM  DEV(1, 8)
 #define DEV_KMSG    DEV(1, 11)
 #define DEV_URANDOM DEV(1, 9)

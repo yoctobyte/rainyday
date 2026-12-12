@@ -245,6 +245,7 @@ static void make_dev(void)
         { "zero",    S_IFCHR | 0666, DEV_ZERO },
         { "random",  S_IFCHR | 0666, DEV_RANDOM },
         { "kmsg",    S_IFCHR | 0644, DEV_KMSG },
+        { "full",    S_IFCHR | 0666, DEV_FULL },   /* (bwrap --dev wants it) */
         { "urandom", S_IFCHR | 0666, DEV_URANDOM },
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
         { "tty-host", S_IFCHR | 0600, DEV_TTYHOST },

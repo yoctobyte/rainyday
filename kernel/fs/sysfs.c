@@ -1997,6 +1997,7 @@ void sysfs_init(void)
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);
     device("mem", "zero", 0, DEV_ZERO, 0);
+    device("mem", "full", 0, DEV_FULL, 0);
     device("mem", "random", 0, DEV_RANDOM, 0);
     device("mem", "kmsg", 0, DEV_KMSG, 0);
     device("mem", "urandom", 0, DEV_URANDOM, 0);
