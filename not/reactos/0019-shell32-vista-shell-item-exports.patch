@@ -1,0 +1,40 @@
+shell32: Vista's shell item calls exported (Rainyday 0122, with 0018)
+
+ReactOS builds SHCreateItemFromIDList, SHCreateShellItemArray(FromDataObject,
+FromIDLists) and SHGetIDListFromObject (CShellItem.cpp, CShellItemArray) but
+exports them only for NT6: comdlg32's IFileDialog (0018) finds them at run
+time. Extra exports: nothing changes for programs that do not call them.
+
+--- a/dll/win32/shell32/shell32.spec
++++ b/dll/win32/shell32/shell32.spec
+@@ -503,7 +503,7 @@
+ @ stub -version=0x600+ SHCreateDefaultPropertiesOp # Vista:327
+ @ stdcall SHCreateDirectoryExA(long str ptr) # 2k3:278, Vista:328
+ @ stdcall SHCreateDirectoryExW(long wstr ptr) # 2k3:279, Vista:329
+-@ stdcall -version=0x600+ SHCreateItemFromIDList(ptr ptr ptr) # Vista:330
++@ stdcall SHCreateItemFromIDList(ptr ptr ptr) # Vista:330
+ @ stdcall SHCreateItemFromParsingName(wstr ptr ptr ptr) # Vista:331
+ @ stdcall -version=0x600+ SHCreateItemFromRelativeName(ptr wstr ptr ptr ptr) # Vista:332
+ @ stdcall -version=0x600+ SHCreateItemInKnownFolder(ptr long wstr ptr ptr) # Vista:333
+@@ -512,9 +512,9 @@
+ @ stdcall SHCreateProcessAsUserW(ptr) # 2k3:281, Vista:336
+ @ stdcall SHCreateQueryCancelAutoPlayMoniker(ptr) # 2k3:282, Vista:337
+ @ stdcall SHCreateShellItem(ptr ptr ptr ptr) # 2k3:283, Vista:338
+-@ stdcall -version=0x600+ SHCreateShellItemArray(ptr ptr long ptr ptr) # Vista:339
+-@ stdcall -version=0x600+ SHCreateShellItemArrayFromDataObject(ptr ptr ptr) # Vista:340
+-@ stdcall -version=0x600+ SHCreateShellItemArrayFromIDLists(long ptr ptr) # Vista:341
++@ stdcall SHCreateShellItemArray(ptr ptr long ptr ptr) # Vista:339
++@ stdcall SHCreateShellItemArrayFromDataObject(ptr ptr ptr) # Vista:340
++@ stdcall SHCreateShellItemArrayFromIDLists(long ptr ptr) # Vista:341
+ @ stdcall -version=0x600+ SHCreateShellItemArrayFromShellItem(ptr ptr ptr) # Vista:342
+ @ stdcall SHEmptyRecycleBinA(long str long) # 2k3:284, Vista:343
+ @ stdcall SHEmptyRecycleBinW(long wstr long) # 2k3:285, Vista:344
+@@ -543,7 +543,7 @@
+ @ stdcall SHGetFolderPathAndSubDirW(long long long long wstr ptr) # 2k3:306, Vista:367
+ @ stdcall -version=0x600+ SHGetFolderPathEx(ptr long ptr ptr long) # Vista:368
+ @ stdcall SHGetFolderPathW(long long long long ptr) # 2k3:307, Vista:369
+-@ stdcall -version=0x600+ SHGetIDListFromObject(ptr ptr) # Vista:370
++@ stdcall SHGetIDListFromObject(ptr ptr) # Vista:370
+ @ stdcall SHGetIconOverlayIndexA(str long) # 2k3:308, Vista:371
+ @ stdcall SHGetIconOverlayIndexW(wstr long) # 2k3:309, Vista:372
+ @ stdcall SHGetInstanceExplorer(long) shcore.GetProcessReference # 2k3:310, Vista:373

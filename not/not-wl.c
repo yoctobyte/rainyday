@@ -1145,7 +1145,7 @@ static char display_name[108];          /* (the display connected to: the choose
 
 static struct {
     uint64_t cookie;                    /* 0: none asked */
-    int kind, flags, index, tried;      /* kind 0 open, 1 save; tried: the programs gone through */
+    int kind, flags, index, tried;      /* kind 0 open, 1 save, 2 a folder; tried: the programs gone through */
     char req[BKM_MAX];                  /* the request's body (title, directory, name, filters) */
     uint32_t reqlen;
     pid_t pid;
@@ -1240,7 +1240,7 @@ static int chooser_run(void)
                 continue;
             snprintf(args[63], sizeof args[63], "%s \"$@\"", e);    /* (a command line: the arguments after it) */
             av[na++] = "sh", av[na++] = "-c", av[na++] = args[63], av[na++] = "not-chooser";
-            av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
+            av[na++] = ch.kind == 2 ? "folder" : ch.kind ? "save" : multi ? "open-multiple" : "open";
             av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
         } else if (ch.tried == 1) {     /* (the desktop portal: not-portal, beside us; 0122) */
             static char pp[4096];
@@ -1248,13 +1248,15 @@ static int chooser_run(void)
             if ((off && !strcmp(off, "0")) || !portal_path(pp, sizeof pp))
                 continue;
             av[na++] = pp;
-            av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
+            av[na++] = ch.kind == 2 ? "folder" : ch.kind ? "save" : multi ? "open-multiple" : "open";
             av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
         } else if (ch.tried == 2) {
             av[na++] = "zenity", av[na++] = "--file-selection";
             snprintf(args[0], sizeof args[0], "--title=%s", title);
             av[na++] = args[0];
-            if (ch.kind)
+            if (ch.kind == 2)
+                av[na++] = "--directory";
+            else if (ch.kind)
                 av[na++] = "--save", av[na++] = "--confirm-overwrite";
             if (multi)
                 av[na++] = "--multiple", av[na++] = "--separator=\n";
@@ -1263,8 +1265,8 @@ static int chooser_run(void)
             /* (no --attach: zenity 4 ignores it and means to drop it; NOT's own WM_TRANSIENT_FOR does it) */
         } else {
             av[na++] = "kdialog", av[na++] = "--title", av[na++] = (char *)title;
-            av[na++] = ch.kind ? "--getsavefilename" : "--getopenfilename";
-            snprintf(args[0], sizeof args[0], "%s/%s", dir, name);
+            av[na++] = ch.kind == 2 ? "--getexistingdirectory" : ch.kind ? "--getsavefilename" : "--getopenfilename";
+            snprintf(args[0], sizeof args[0], ch.kind == 2 ? "%s" : "%s/%s", dir, name);
             av[na++] = args[0];
             args[1][0] = 0;             /* (its filter: "*.txt *.log|Name" lines) */
             for (int i = 0; i < pairs; i++) {
@@ -1279,7 +1281,7 @@ static int chooser_run(void)
             if (multi)
                 av[na++] = "--multiple", av[na++] = "--separate-output";
         }
-        for (int i = 0; i < pairs && ch.tried != 3 && na < 76; i++) {     /* (the filters, the one shown first first) */
+        for (int i = 0; i < pairs && ch.tried != 3 && ch.kind != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
             int j = (first + i) % pairs;
             char pat[512];
             patterns(f[4 + 2 * j], pat, sizeof pat);

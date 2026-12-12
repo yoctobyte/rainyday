@@ -42,7 +42,7 @@ enum {
     BKM_FOCUS,              /* both ways: kind 1 (NOT -> helper: activated, asked of the manager; helper -> NOT:
                                the host's focus came to it), 0 (helper -> NOT: went to no NOT window) */
     BKM_FILEDIALOG,         /* NOT -> helper: the host's file chooser, for comdlg32 (nt_host.c): id a cookie, owner
-                               the window it belongs to (0: none), kind 0 open, 1 save, a: flags (1 several files,
+                               the window it belongs to (0: none), kind 0 open, 1 save, 2 a folder (0122), a: flags (1 several files,
                                2 they must exist, 4 ask before overwriting), the filter shown first (1..); body,
                                UTF-8, each ending in 0: the title, the directory (Linux; empty: the helper's
                                choice), the name proposed, then the filter's pairs (a name, its patterns,

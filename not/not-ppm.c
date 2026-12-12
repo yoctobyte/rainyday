@@ -384,7 +384,8 @@ int main(int argc, char **argv)
                 write_ppm(w);
             break;
         case BKM_FILEDIALOG: {          /* (logged: title, directory, name, filters; answered by the test) */
-            fprintf(stderr, "not-ppm: file dialog %s flags %d filter %d:", m.kind ? "save" : "open", m.a[0], m.a[1]);
+            fprintf(stderr, "not-ppm: file dialog %s flags %d filter %d:", m.kind == 2 ? "folder" : m.kind ? "save" : "open",
+                    m.a[0], m.a[1]);
             for (uint32_t at = 0; at < m.len; at += (uint32_t)strnlen(buf + at, m.len - at) + 1)
                 fprintf(stderr, " \"%.*s\"", (int)strnlen(buf + at, m.len - at), buf + at);
             fprintf(stderr, "\n");

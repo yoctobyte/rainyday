@@ -1,0 +1,379 @@
+diff --git a/dll/win32/comdlg32/CMakeLists.txt b/dll/win32/comdlg32/CMakeLists.txt
+index 7ac0beb2bd..4910b13b01 100644
+--- a/dll/win32/comdlg32/CMakeLists.txt
++++ b/dll/win32/comdlg32/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ 
+ add_definitions(
+-    -D_WINE)
++    -D_WINE
++    -DRAINYDAY_ITEMDLG)   # (Rainyday: IFileDialog built, its dialogs the host's or the classic ones: 0018)
+ 
+ spec2def(comdlg32.dll comdlg32.spec ADD_IMPORTLIB)
+ 
+diff --git a/dll/win32/comdlg32/cdlg32.c b/dll/win32/comdlg32/cdlg32.c
+index 2c9bffc3e2..1deb290ea8 100644
+--- a/dll/win32/comdlg32/cdlg32.c
++++ b/dll/win32/comdlg32/cdlg32.c
+@@ -239,12 +239,19 @@ static const IClassFactoryVtbl CDLGCF_Vtbl =
+  */
+ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
+ {
+-#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
++#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) || defined(RAINYDAY_ITEMDLG)   /* (Rainyday: IFileDialog, 0018) */
+     static IClassFactoryImpl FileOpenDlgClassFactory = {{&CDLGCF_Vtbl}, FileOpenDialog_Constructor};
+     static IClassFactoryImpl FileSaveDlgClassFactory = {{&CDLGCF_Vtbl}, FileSaveDialog_Constructor};
+ 
+     TRACE("%s, %s, %p\n", debugstr_guid(rclsid), debugstr_guid(riid), ppv);
+ 
++#ifdef RAINYDAY_ITEMDLG
++    {
++        extern BOOL rainyday_itemdlg_ok(void);
++        if (!rainyday_itemdlg_ok())         /* (a shell32 without Vista's shell item calls: no IFileDialog) */
++            return CLASS_E_CLASSNOTAVAILABLE;
++    }
++#endif
+     if(IsEqualGUID(&CLSID_FileOpenDialog, rclsid))
+         return IClassFactory_QueryInterface(&FileOpenDlgClassFactory.IClassFactory_iface, riid, ppv);
+ 
+diff --git a/dll/win32/comdlg32/itemdlg.c b/dll/win32/comdlg32/itemdlg.c
+index ca1b261e27..27535bc6b2 100644
+--- a/dll/win32/comdlg32/itemdlg.c
++++ b/dll/win32/comdlg32/itemdlg.c
+@@ -18,7 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-#if (DLL_EXPORT_VERSION >= 0x600) && defined(__REACTOS__)
++#if ((DLL_EXPORT_VERSION >= 0x600) || defined(RAINYDAY_ITEMDLG)) && defined(__REACTOS__)   /* (Rainyday: built always, 0018) */
+ 
+ #include <stdarg.h>
+ 
+@@ -34,6 +34,56 @@
+ #include "cdlg.h"
+ #include "filedlgbrowser.h"
+ 
++#ifdef RAINYDAY_ITEMDLG
++/* Rainyday (0018): Vista's shell item calls, shell32's (Rainyday's 0019 exports them; ReactOS's own shell32 has
++   them built but not exported), found at run time: comdlg32 still loads beside a shell32 without them, and then
++   offers no IFileDialog (DllGetClassObject: rainyday_itemdlg_ok) */
++static FARPROC rainyday_shell(const char *name)
++{
++    HMODULE h = GetModuleHandleW(L"shell32.dll");
++    return h ? GetProcAddress(h, name) : NULL;
++}
++BOOL rainyday_itemdlg_ok(void)
++{
++    return rainyday_shell("SHCreateItemFromIDList") && rainyday_shell("SHCreateShellItemArray") &&
++           rainyday_shell("SHCreateShellItemArrayFromDataObject") && rainyday_shell("SHCreateShellItemArrayFromIDLists") &&
++           rainyday_shell("SHGetIDListFromObject");
++}
++static HRESULT WINAPI rd_SHCreateItemFromIDList(PCIDLIST_ABSOLUTE p, REFIID r, void **v)
++{
++    HRESULT (WINAPI *f)(PCIDLIST_ABSOLUTE, REFIID, void **) = (void *)rainyday_shell("SHCreateItemFromIDList");
++    return f ? f(p, r, v) : (*v = NULL, E_NOTIMPL);
++}
++static HRESULT WINAPI rd_SHCreateShellItemArray(PCIDLIST_ABSOLUTE parent, IShellFolder *sf, UINT n,
++                                                PCUITEMID_CHILD_ARRAY a, IShellItemArray **out)
++{
++    HRESULT (WINAPI *f)(PCIDLIST_ABSOLUTE, IShellFolder *, UINT, PCUITEMID_CHILD_ARRAY, IShellItemArray **) =
++        (void *)rainyday_shell("SHCreateShellItemArray");
++    return f ? f(parent, sf, n, a, out) : (*out = NULL, E_NOTIMPL);
++}
++static HRESULT WINAPI rd_SHCreateShellItemArrayFromDataObject(IDataObject *d, REFIID r, void **v)
++{
++    HRESULT (WINAPI *f)(IDataObject *, REFIID, void **) = (void *)rainyday_shell("SHCreateShellItemArrayFromDataObject");
++    return f ? f(d, r, v) : (*v = NULL, E_NOTIMPL);
++}
++static HRESULT WINAPI rd_SHCreateShellItemArrayFromIDLists(UINT n, PCIDLIST_ABSOLUTE_ARRAY a, IShellItemArray **out)
++{
++    HRESULT (WINAPI *f)(UINT, PCIDLIST_ABSOLUTE_ARRAY, IShellItemArray **) =
++        (void *)rainyday_shell("SHCreateShellItemArrayFromIDLists");
++    return f ? f(n, a, out) : (*out = NULL, E_NOTIMPL);
++}
++static HRESULT WINAPI rd_SHGetIDListFromObject(IUnknown *u, PIDLIST_ABSOLUTE *p)
++{
++    HRESULT (WINAPI *f)(IUnknown *, PIDLIST_ABSOLUTE *) = (void *)rainyday_shell("SHGetIDListFromObject");
++    return f ? f(u, p) : (*p = NULL, E_NOTIMPL);
++}
++#define SHCreateItemFromIDList rd_SHCreateItemFromIDList
++#define SHCreateShellItemArray rd_SHCreateShellItemArray
++#define SHCreateShellItemArrayFromDataObject rd_SHCreateShellItemArrayFromDataObject
++#define SHCreateShellItemArrayFromIDLists rd_SHCreateShellItemArrayFromIDLists
++#define SHGetIDListFromObject rd_SHGetIDListFromObject
++#endif
++
+ #include "wine/debug.h"
+ #include "wine/list.h"
+ 
+@@ -2524,6 +2574,248 @@ static ULONG WINAPI IFileDialog2_fnRelease(IFileDialog2 *iface)
+     return ref;
+ }
+ 
++/* Rainyday: the host desktop's chooser for IFileDialog, asked of NOT
++   (Rainyday's userland OT server) through \\.\NotHost as GetOpenFileName's
++   (filedlg.c; not/nt_host.c has the layout): open, save, a folder
++   (FOS_PICKFOLDERS), several (FOS_ALLOWMULTISELECT). Without that device
++   (ReactOS itself), with no chooser on the host, or with the application's
++   own controls (IFileDialogCustomize), the dialog below, as before; built
++   with RAINYDAY_ITEMDLG (ReactOS's NT 5.2 comdlg32 had no IFileDialog: its
++   shell has no explorer browser for the dialog below), the classic ones
++   instead: GetOpenFileName, GetSaveFileName, SHBrowseForFolder. The
++   application's OnFileOk still decides: refused, it is as cancelled. */
++#include <winioctl.h>
++#define RAINYDAY_IOCTL_FILE_DIALOG CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define RAINYDAY_IN_CHARS 16384
++#define RAINYDAY_OUT_CHARS 65536
++typedef struct { DWORD Size, Save, Flags, FilterIndex; ULONGLONG Owner; DWORD Bytes, Reserved; } RAINYDAY_FD_IN;
++typedef struct { DWORD Result, FilterIndex, Bytes, Reserved; } RAINYDAY_FD_OUT;
++
++static BOOL rainyday_put(WCHAR *buf, DWORD *at, LPCWSTR s)
++{
++    DWORD n = s ? lstrlenW(s) : 0;
++    if (*at + n + 1 > RAINYDAY_IN_CHARS)
++        return FALSE;
++    if (n)
++        memcpy(buf + *at, s, n * sizeof(WCHAR));
++    buf[*at + n] = 0;
++    *at += n + 1;
++    return TRUE;
++}
++
++/* the chosen paths (each ending in 0, an empty one last) as the results */
++static HRESULT rainyday_results(FileDialogImpl *This, WCHAR *paths)
++{
++    PIDLIST_ABSOLUTE pidls[256];
++    UINT n = 0, i;
++    HRESULT hr = E_FAIL;
++    WCHAR one[MAX_PATH + 16];
++    for (WCHAR *p = paths; *p && n < 256; p += lstrlenW(p) + 1)
++    {
++        lstrcpynW(one, p, MAX_PATH);
++        if (This->dlg_type == ITEMDLG_TYPE_SAVE && This->default_ext && *This->default_ext &&
++            !wcschr(PathFindFileNameW(one), '.') && lstrlenW(one) + lstrlenW(This->default_ext) + 2 < MAX_PATH)
++        {
++            lstrcatW(one, L".");
++            lstrcatW(one, This->default_ext);   /* (a name without an extension: the default one, saving) */
++        }
++        if ((pidls[n] = SHSimpleIDListFromPath(one)))
++            n++;                            /* (as the dialog does: a file to be, saving, too) */
++    }
++    if (n)
++        hr = SHCreateShellItemArrayFromIDLists(n, (PCIDLIST_ABSOLUTE_ARRAY)pidls, &This->psia_results);
++    for (i = 0; i < n; i++)
++        ILFree(pidls[i]);
++    return hr;
++}
++
++/* the paths chosen as the results, the application's OnFileOk asked: its HRESULT (cancelled when refused) */
++static HRESULT rainyday_finish(FileDialogImpl *This, WCHAR *paths)
++{
++    if (This->psia_results)
++    {
++        IShellItemArray_Release(This->psia_results);
++        This->psia_results = NULL;
++    }
++    if (FAILED(rainyday_results(This, paths)))
++        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
++    if (events_OnFileOk(This) == S_OK)
++        return S_OK;
++    IShellItemArray_Release(This->psia_results);
++    This->psia_results = NULL;
++    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
++}
++
++#ifdef RAINYDAY_ITEMDLG
++static int CALLBACK rainyday_browse_first(HWND h, UINT msg, LPARAM lp, LPARAM data)
++{
++    if (msg == BFFM_INITIALIZED && data)
++        SendMessageW(h, BFFM_SETSELECTIONW, TRUE, data);
++    return 0;
++}
++
++/* the classic dialogs in place of the dialog below (no explorer browser): GetOpenFileName, GetSaveFileName,
++   SHBrowseForFolder (each asks the host first itself) */
++static HRESULT rainyday_classic(FileDialogImpl *This, HWND owner)
++{
++    WCHAR *dirw = NULL, *buf, *filters = NULL, *p;
++    HRESULT hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
++    IShellItem *folder = This->psi_setfolder ? This->psi_setfolder : This->psi_folder ? This->psi_folder :
++                         This->psi_defaultfolder;
++    DWORD n = 0, k, i;
++    if (folder)
++        IShellItem_GetDisplayName(folder, SIGDN_FILESYSPATH, &dirw);
++    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (32768 + 2) * sizeof(WCHAR));
++    if (!buf)
++        goto end;
++    if (This->options & FOS_PICKFOLDERS)
++    {
++        BROWSEINFOW bi = { 0 };
++        WCHAR name[MAX_PATH];
++        PIDLIST_ABSOLUTE pidl;
++        bi.hwndOwner = owner;
++        bi.pszDisplayName = name;
++        bi.lpszTitle = This->custom_title;
++        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
++        bi.lpfn = rainyday_browse_first;
++        bi.lParam = (LPARAM)dirw;
++        pidl = SHBrowseForFolderW(&bi);
++        if (pidl && SHGetPathFromIDListW(pidl, buf))
++            hr = rainyday_finish(This, buf);
++        ILFree(pidl);
++        goto end;
++    }
++    for (i = 0; i < This->filterspec_count; i++)
++        n += lstrlenW(This->filterspecs[i].pszName) + lstrlenW(This->filterspecs[i].pszSpec) + 2;
++    if (n && (filters = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (n + 1) * sizeof(WCHAR))))
++        for (i = 0, p = filters; i < This->filterspec_count; i++)
++        {
++            lstrcpyW(p, This->filterspecs[i].pszName), p += lstrlenW(p) + 1;
++            lstrcpyW(p, This->filterspecs[i].pszSpec), p += lstrlenW(p) + 1;
++        }
++    {
++        OPENFILENAMEW ofn = { sizeof(ofn) };
++        BOOL save = This->dlg_type == ITEMDLG_TYPE_SAVE, ok;
++        WCHAR *paths;
++        if (This->set_filename)
++            lstrcpynW(buf, This->set_filename, 32768);
++        ofn.hwndOwner = owner;
++        ofn.lpstrFilter = filters;
++        ofn.nFilterIndex = This->filterspec_count ? This->filetypeindex + 1 : 0;
++        ofn.lpstrFile = buf;
++        ofn.nMaxFile = 32768;
++        ofn.lpstrInitialDir = dirw;
++        ofn.lpstrTitle = This->custom_title;
++        ofn.lpstrDefExt = This->default_ext;
++        ofn.Flags = OFN_EXPLORER | OFN_HIDEREADONLY |
++                    (This->options & FOS_ALLOWMULTISELECT ? OFN_ALLOWMULTISELECT : 0) |
++                    (This->options & FOS_FILEMUSTEXIST ? OFN_FILEMUSTEXIST : 0) |
++                    (This->options & FOS_PATHMUSTEXIST ? OFN_PATHMUSTEXIST : 0) |
++                    (This->options & FOS_OVERWRITEPROMPT ? OFN_OVERWRITEPROMPT : 0) |
++                    (This->options & FOS_NOCHANGEDIR ? OFN_NOCHANGEDIR : 0);
++        ok = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
++        if (!ok)
++            goto end;
++        if (ofn.nFilterIndex && ofn.nFilterIndex <= This->filterspec_count)
++            This->filetypeindex = ofn.nFilterIndex - 1;
++        paths = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (32768 + MAX_PATH + 2) * sizeof(WCHAR));
++        if (!paths)
++            goto end;
++        if (ofn.nFileOffset && !buf[ofn.nFileOffset - 1])
++        {                                   /* (several: the directory, then the names) */
++            WCHAR *q = paths;
++            for (p = buf + ofn.nFileOffset; *p && q - paths + MAX_PATH * 2 < 32768; p += lstrlenW(p) + 1)
++            {
++                k = lstrlenW(buf);
++                lstrcpyW(q, buf);
++                if (k && q[k - 1] != '\\')
++                    q[k++] = '\\';
++                lstrcpyW(q + k, p);
++                q += lstrlenW(q) + 1;
++            }
++            *q = 0;
++        }
++        else
++            lstrcpynW(paths, buf, 32768);
++        hr = rainyday_finish(This, paths);
++        HeapFree(GetProcessHeap(), 0, paths);
++    }
++end:
++    CoTaskMemFree(dirw);
++    HeapFree(GetProcessHeap(), 0, filters);
++    HeapFree(GetProcessHeap(), 0, buf);
++    return hr;
++}
++#endif
++
++/* S_OK: the host's chooser answered (*ret its HRESULT); S_FALSE: the dialog below */
++static HRESULT rainyday_show(FileDialogImpl *This, HWND owner, HRESULT *ret)
++{
++    RAINYDAY_FD_IN *in = NULL;
++    RAINYDAY_FD_OUT *out = NULL;
++    WCHAR *s, *dirw = NULL, *filter;
++    DWORD at = 0, got = 0;
++    HANDLE dev;
++    HRESULT handled = S_FALSE;
++    BOOL ok;
++    UINT i;
++    IShellItem *folder = This->psi_setfolder ? This->psi_setfolder : This->psi_folder ? This->psi_folder :
++                         This->psi_defaultfolder;
++
++    if (!list_empty(&This->cctrls))
++        return S_FALSE;                     /* (the application's own controls: only the dialog has them) */
++    dev = CreateFileW(L"\\\\.\\NotHost", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++    if (dev == INVALID_HANDLE_VALUE)
++        return S_FALSE;
++    in = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*in) + RAINYDAY_IN_CHARS * sizeof(WCHAR));
++    out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*out) + (RAINYDAY_OUT_CHARS + 2) * sizeof(WCHAR));
++    if (!in || !out)
++        goto end;
++    if (folder)
++        IShellItem_GetDisplayName(folder, SIGDN_FILESYSPATH, &dirw);
++    s = (WCHAR *)(in + 1);
++    ok = rainyday_put(s, &at, This->custom_title) && rainyday_put(s, &at, dirw) &&
++         rainyday_put(s, &at, This->set_filename);
++    for (i = 0; ok && !(This->options & FOS_PICKFOLDERS) && i < This->filterspec_count; i++)
++        ok = rainyday_put(s, &at, This->filterspecs[i].pszName) && rainyday_put(s, &at, This->filterspecs[i].pszSpec);
++    ok = ok && rainyday_put(s, &at, NULL);
++    if (!ok)
++        goto end;
++    in->Size = sizeof(*in);
++    in->Save = This->options & FOS_PICKFOLDERS ? 2 : This->dlg_type == ITEMDLG_TYPE_SAVE ? 1 : 0;
++    in->Flags = (This->options & FOS_ALLOWMULTISELECT ? OFN_ALLOWMULTISELECT : 0) |
++                (This->options & FOS_FILEMUSTEXIST ? OFN_FILEMUSTEXIST : 0) |
++                (This->options & FOS_OVERWRITEPROMPT ? OFN_OVERWRITEPROMPT : 0);
++    in->FilterIndex = This->filterspec_count ? This->filetypeindex + 1 : 0;
++    in->Owner = (ULONG_PTR)owner;
++    in->Bytes = at * sizeof(WCHAR);
++    if (!DeviceIoControl(dev, RAINYDAY_IOCTL_FILE_DIALOG, in, sizeof(*in) + in->Bytes,
++                         out, sizeof(*out) + RAINYDAY_OUT_CHARS * sizeof(WCHAR), &got, NULL) ||
++        got < sizeof(*out) || out->Result > 1)
++        goto end;                           /* (no chooser on the host: the dialog below) */
++    handled = S_OK;
++    *ret = HRESULT_FROM_WIN32(ERROR_CANCELLED);
++    if (out->Result == 0 && out->Bytes <= got - sizeof(*out))
++    {
++        s = (WCHAR *)(out + 1);
++        s[out->Bytes / sizeof(WCHAR)] = 0;
++        s[out->Bytes / sizeof(WCHAR) + 1] = 0;
++        if (out->FilterIndex && out->FilterIndex <= This->filterspec_count)
++        {
++            This->filetypeindex = out->FilterIndex - 1;
++            filter = This->filterspecs[This->filetypeindex].pszSpec;
++            set_current_filter(This, filter);
++        }
++        *ret = rainyday_finish(This, s);
++    }
++end:
++    CoTaskMemFree(dirw);
++    HeapFree(GetProcessHeap(), 0, in);
++    HeapFree(GetProcessHeap(), 0, out);
++    CloseHandle(dev);
++    return handled;
++}
++
+ static HRESULT WINAPI IFileDialog2_fnShow(IFileDialog2 *iface, HWND hwndOwner)
+ {
+     FileDialogImpl *This = impl_from_IFileDialog2(iface);
+@@ -2531,6 +2823,15 @@ static HRESULT WINAPI IFileDialog2_fnShow(IFileDialog2 *iface, HWND hwndOwner)
+ 
+     This->opendropdown_has_selection = FALSE;
+ 
++    {
++        HRESULT host;
++        if (rainyday_show(This, hwndOwner, &host) == S_OK)
++            return host;                    /* (Rainyday: the host's chooser answered) */
++#ifdef RAINYDAY_ITEMDLG
++        return rainyday_classic(This, hwndOwner);
++#endif
++    }
++
+     return create_dialog(This, hwndOwner);
+ }
+ 
+@@ -4835,4 +5136,4 @@ HRESULT FileSaveDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv)
+     return FileDialog_constructor(pUnkOuter, riid, ppv, ITEMDLG_TYPE_SAVE);
+ }
+ 
+-#endif /* (DLL_EXPORT_VERSION >= 0x600) && defined(__REACTOS__) */
++#endif /* ((DLL_EXPORT_VERSION >= 0x600) || defined(RAINYDAY_ITEMDLG)) && defined(__REACTOS__) */

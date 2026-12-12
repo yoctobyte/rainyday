@@ -1,0 +1,141 @@
+diff --git a/dll/win32/shell32/brfolder.cpp b/dll/win32/shell32/brfolder.cpp
+index d85c749602..b0668d7dd7 100644
+--- a/dll/win32/shell32/brfolder.cpp
++++ b/dll/win32/shell32/brfolder.cpp
+@@ -1456,6 +1456,125 @@ SHBrowseForFolderA(LPBROWSEINFOA lpbi)
+     return pidl;
+ }
+ 
++/* Rainyday: the host desktop's folder chooser, asked of NOT (Rainyday's
++   userland OT server) through its device \\.\NotHost, as comdlg32's file
++   dialog does (Rainyday's not/nt_host.c has the request's layout; Save 2:
++   a folder). Without that device (ReactOS itself), with no chooser on the
++   host, or when the application wants what only the dialog below does
++   (computers, printers, files, a validated edit box, a root that is no
++   folder), the dialog below, as before. The application's callback is
++   asked for its first folder (BFFM_INITIALIZED on a hidden window: its
++   BFFM_SETSELECTION kept); nothing else of it is called. */
++#include <winioctl.h>
++#define RAINYDAY_IOCTL_FILE_DIALOG CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define RAINYDAY_CHARS 4096
++typedef struct { DWORD Size, Save, Flags, FilterIndex; ULONGLONG Owner; DWORD Bytes, Reserved; } RAINYDAY_FD_IN;
++typedef struct { DWORD Result, FilterIndex, Bytes, Reserved; } RAINYDAY_FD_OUT;
++
++static LRESULT CALLBACK RainydayInitProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
++{
++    WCHAR *dir = (WCHAR *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
++    if (dir && (msg == BFFM_SETSELECTIONW || msg == BFFM_SETSELECTIONA) && lp)
++    {
++        if (!wp)                            /* (a PIDL) */
++            SHGetPathFromIDListW((LPCITEMIDLIST)lp, dir);
++        else if (msg == BFFM_SETSELECTIONW)
++            lstrcpynW(dir, (LPCWSTR)lp, MAX_PATH);
++        else
++            MultiByteToWideChar(CP_ACP, 0, (LPCSTR)lp, -1, dir, MAX_PATH);
++        return TRUE;
++    }
++    return DefWindowProcW(hwnd, msg, wp, lp);
++}
++
++/* the callback's first folder into dir (MAX_PATH), if it gives one */
++static void RainydayCallbackDir(LPBROWSEINFOW lpbi, WCHAR *dir)
++{
++    WNDCLASSW wc = { 0 };
++    wc.lpfnWndProc = RainydayInitProc;
++    wc.hInstance = shell32_hInstance;
++    wc.lpszClassName = L"RainydayBrowseInit";
++    RegisterClassW(&wc);                    /* (already there: fine) */
++    HWND h = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, shell32_hInstance, NULL);
++    if (!h)
++        return;
++    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)dir);
++    lpbi->lpfn(h, BFFM_INITIALIZED, 0, lpbi->lParam);
++    SetWindowLongPtrW(h, GWLP_USERDATA, 0);
++    DestroyWindow(h);
++}
++
++/* TRUE: the host's chooser answered (*ret its folder, NULL cancelled); FALSE: the dialog below */
++static BOOL RainydayHostBrowse(LPBROWSEINFOW lpbi, PIDLIST_ABSOLUTE *ret)
++{
++    WCHAR dir[MAX_PATH] = L"";
++    if (lpbi->ulFlags & (BIF_BROWSEFORCOMPUTER | BIF_BROWSEFORPRINTER | BIF_BROWSEINCLUDEFILES | BIF_VALIDATE))
++        return FALSE;
++    if (lpbi->pidlRoot && !ILIsEmpty(lpbi->pidlRoot) && !SHGetPathFromIDListW(lpbi->pidlRoot, dir))
++        return FALSE;                       /* (a root that is no folder: Control Panel, Network...) */
++    HANDLE dev = CreateFileW(L"\\\\.\\NotHost", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++    if (dev == INVALID_HANDLE_VALUE)
++        return FALSE;
++    if (lpbi->lpfn)
++        RainydayCallbackDir(lpbi, dir);
++    if (!dir[0])
++        GetCurrentDirectoryW(MAX_PATH, dir);
++    BOOL handled = FALSE;
++    DWORD got = 0, at = 0;
++    RAINYDAY_FD_IN *in = (RAINYDAY_FD_IN *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
++                                                     sizeof(*in) + RAINYDAY_CHARS * sizeof(WCHAR));
++    RAINYDAY_FD_OUT *out = (RAINYDAY_FD_OUT *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
++                                                       sizeof(*out) + (RAINYDAY_CHARS + 2) * sizeof(WCHAR));
++    if (in && out)
++    {
++        WCHAR *s = (WCHAR *)(in + 1);
++        LPCWSTR parts[3] = { lpbi->lpszTitle ? lpbi->lpszTitle : L"", dir, L"" };
++        for (int i = 0; i < 3; i++)         /* (the title, the folder, no name; then no filters: one more 0) */
++        {
++            int n = lstrlenW(parts[i]);
++            if (at + n + 2 > RAINYDAY_CHARS)
++                n = 0;
++            memcpy(s + at, parts[i], n * sizeof(WCHAR));
++            s[at + n] = 0;
++            at += n + 1;
++        }
++        s[at++] = 0;
++        in->Size = sizeof(*in);
++        in->Save = 2;
++        in->Owner = (ULONG_PTR)lpbi->hwndOwner;
++        in->Bytes = at * sizeof(WCHAR);
++        if (DeviceIoControl(dev, RAINYDAY_IOCTL_FILE_DIALOG, in, sizeof(*in) + in->Bytes,
++                            out, sizeof(*out) + RAINYDAY_CHARS * sizeof(WCHAR), &got, NULL) &&
++            got >= sizeof(*out) && out->Result <= 1)
++        {
++            handled = TRUE;
++            *ret = NULL;
++            WCHAR *path = (WCHAR *)(out + 1);
++            path[min(out->Bytes / sizeof(WCHAR), (DWORD)RAINYDAY_CHARS)] = 0;
++            if (out->Result == 0 && path[0] && SUCCEEDED(SHParseDisplayName(path, NULL, ret, 0, NULL)) && *ret)
++            {
++                if (lpbi->pszDisplayName)   /* (its name, as the dialog gives it: the folder's display name) */
++                {
++                    SHFILEINFOW fi;
++                    if (SHGetFileInfoW((LPCWSTR)*ret, 0, &fi, sizeof(fi), SHGFI_PIDL | SHGFI_DISPLAYNAME))
++                        lstrcpynW(lpbi->pszDisplayName, fi.szDisplayName, MAX_PATH);
++                    else
++                        lstrcpynW(lpbi->pszDisplayName, PathFindFileNameW(path), MAX_PATH);
++                }
++                SHFILEINFOW fi;
++                lpbi->iImage = SHGetFileInfoW((LPCWSTR)*ret, 0, &fi, sizeof(fi), SHGFI_PIDL | SHGFI_SYSICONINDEX)
++                               ? fi.iIcon : 0;
++            }
++        }
++    }
++    if (in)
++        HeapFree(GetProcessHeap(), 0, in);
++    if (out)
++        HeapFree(GetProcessHeap(), 0, out);
++    CloseHandle(dev);
++    return handled;
++}
++
+ /*************************************************************************
+  * SHBrowseForFolderW [SHELL32.@]
+  */
+@@ -1469,6 +1588,10 @@ SHBrowseForFolderW(LPBROWSEINFOW lpbi)
+     COleInit OleInit;
+     BrFolder info = { lpbi };
+ 
++    PIDLIST_ABSOLUTE host;
++    if (RainydayHostBrowse(lpbi, &host))
++        return host;                        /* (Rainyday: the host's chooser answered) */
++
+     INT id = ((lpbi->ulFlags & BIF_USENEWUI) ? IDD_BROWSE_FOR_FOLDER_NEW : IDD_BROWSE_FOR_FOLDER);
+     INT_PTR ret = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(id), lpbi->hwndOwner,
+                                   BrFolderDlgProc, (LPARAM)&info);

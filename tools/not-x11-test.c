@@ -368,6 +368,17 @@ int main(int argc, char **argv)
         fclose(f);
         k = choose(1, 0, "Save it", "/tmp", 0, paths, sizeof paths);
         check("file chooser: cancelled", k == 1 && !paths[0]);
+        f = fopen(mode, "w");               /* (a folder: kind 2, "folder" in the contract; 0122) */
+        fputs("/etc\n", f);
+        fclose(f);
+        k = choose(2, 0, "A folder", "/usr", 0, paths, sizeof paths);
+        f = fopen(argsf, "r");
+        got = f ? fread(args, 1, sizeof args - 1, f) : 0;
+        args[got] = 0;
+        if (f)
+            fclose(f);
+        check("file chooser: a folder (asked as \"folder\", no filters)", k == 0 && !strcmp(paths, "/etc") &&
+              !strncmp(args, "folder\nA folder\n/usr\n\n", 22) && !strstr(args, "*.txt"));
         f = fopen(mode, "w");
         fputs("pass\n", f);
         fclose(f);

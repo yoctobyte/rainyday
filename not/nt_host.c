@@ -8,7 +8,8 @@
    comdlg32 shows its own dialog, as before.
 
    IOCTL_NOT_FILE_DIALOG (CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)):
-     in:  struct host_fd_in, then UTF-16 strings, each ending in 0: the title, the initial directory
+     in:  struct host_fd_in (save: 0 open, 1 save, 2 a folder: shell32's SHBrowseForFolder, IFileDialog's
+          FOS_PICKFOLDERS; 0122), then UTF-16 strings, each ending in 0: the title, the initial directory
           (DOS), the file name proposed, then the filter's pairs (a name, its patterns ";"-separated),
           an empty string after the last
      out: struct host_fd_out, then the chosen paths (DOS), UTF-16, each ending in 0, an empty one last */
@@ -180,8 +181,8 @@ void nt_device_io_control_file(struct call *c)
                      (in.flags & OFN_OVERWRITEPROMPT ? 4 : 0);
     uint64_t cookie = ++cookies;
     if (verbose)
-        fprintf(stderr, "not:   file dialog %s \"%s\" in %s\n", in.save ? "save" : "open", title, lin);
-    if (slot < 0 || display_file_dialog(cookie, in.owner ? wnd_top_hwnd(in.owner) : 0, in.save != 0, flags,
+        fprintf(stderr, "not:   file dialog %s \"%s\" in %s\n", in.save == 2 ? "folder" : in.save ? "save" : "open", title, lin);
+    if (slot < 0 || display_file_dialog(cookie, in.owner ? wnd_top_hwnd(in.owner) : 0, in.save == 2 ? 2 : in.save != 0, flags,
                                         in.filter_index, body, (uint32_t)o) < 0) {
         free(body);
         reply(c, HOST_NONE, 0, 0, 0);   /* (no helper: comdlg32's own dialog) */

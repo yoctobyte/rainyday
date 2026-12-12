@@ -8109,3 +8109,1209 @@ WINE REGISTRY Version 2
 "SetupType"=dword:00000000
 "SystemPrefix"=hex:
 "SystemSetupInProgress"=dword:00000000
+
+[SOFTWARE\\Classes\\ATL.Registrar] 0
+
+[SOFTWARE\\Classes\\ATL.Registrar\\CLSID] 0
+@="{44EC053A-400F-11D0-9DCD-00A0C90391D3}"
+
+[SOFTWARE\\Classes\\CLSID\\CLSID] 0
+@="{0000031A-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\CLSID\\{0000002F-0000-0000-C000-000000000046}] 0
+@="CLSID_RecordInfo"
+
+[SOFTWARE\\Classes\\CLSID\\{0000002F-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000300-0000-0000-C000-000000000046}] 0
+@="StdOleLink"
+
+[SOFTWARE\\Classes\\CLSID\\{00000300-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000301-A8F2-4877-BA0A-FD2B6645FB94}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{00000301-A8F2-4877-BA0A-FD2B6645FB94}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000303-0000-0000-C000-000000000046}] 0
+@="FileMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000303-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000303-0000-0000-C000-000000000046}\\ProgID] 0
+@="file"
+
+[SOFTWARE\\Classes\\CLSID\\{00000304-0000-0000-C000-000000000046}] 0
+@="ItemMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000304-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000305-0000-0000-C000-000000000046}] 0
+@="AntiMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000305-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000306-0000-0000-C000-000000000046}] 0
+@="PointerMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000306-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000308-0000-0000-C000-000000000046}] 0
+@="PackagerMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000308-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000309-0000-0000-C000-000000000046}] 0
+@="CompositeMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000309-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0000030B-0000-0000-C000-000000000046}] 0
+@="DfMarshal"
+
+[SOFTWARE\\Classes\\CLSID\\{0000030B-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000315-0000-0000-C000-000000000046}] 0
+@="Picture (Metafile)"
+
+[SOFTWARE\\Classes\\CLSID\\{00000315-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000315-0000-0000-C000-000000000046}\\ProgID] 0
+@="StaticMetafile"
+
+[SOFTWARE\\Classes\\CLSID\\{00000316-0000-0000-C000-000000000046}] 0
+@="Picture (Device Independent Bitmap)"
+
+[SOFTWARE\\Classes\\CLSID\\{00000316-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000316-0000-0000-C000-000000000046}\\ProgID] 0
+@="StaticDib"
+
+[SOFTWARE\\Classes\\CLSID\\{0000031A-0000-0000-C000-000000000046}] 0
+@="ClassMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{0000031A-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0000031A-0000-0000-C000-000000000046}\\ProgID] 0
+@="CLSID"
+
+[SOFTWARE\\Classes\\CLSID\\{00000320-0000-0000-C000-000000000046}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{00000320-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00000327-0000-0000-C000-000000000046}] 0
+@="ObjrefMoniker"
+
+[SOFTWARE\\Classes\\CLSID\\{00000327-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020000-0000-0000-C000-000000000046}] 0
+@="Microsoft AVI Files"
+
+[SOFTWARE\\Classes\\CLSID\\{00020000-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\avifil32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020001-0000-0000-C000-000000000046}] 0
+@="AVI Compressed Stream"
+
+[SOFTWARE\\Classes\\CLSID\\{00020001-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\avifil32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020003-0000-0000-C000-000000000046}] 0
+@="Microsoft Wave File"
+
+[SOFTWARE\\Classes\\CLSID\\{00020003-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\avifil32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0002000D-0000-0000-C000-000000000046}] 0
+@="IAVIStream & IAVIFile Proxy"
+
+[SOFTWARE\\Classes\\CLSID\\{0002000D-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\avifil32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0002000F-0000-0000-C000-000000000046}] 0
+@="ACM Compressed Audio Stream"
+
+[SOFTWARE\\Classes\\CLSID\\{0002000F-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\avifil32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020420-0000-0000-C000-000000000046}] 0
+@="PSDispatch"
+
+[SOFTWARE\\Classes\\CLSID\\{00020420-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020421-0000-0000-C000-000000000046}] 0
+@="PSEnumVariant"
+
+[SOFTWARE\\Classes\\CLSID\\{00020421-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020422-0000-0000-C000-000000000046}] 0
+@="PSTypeInfo"
+
+[SOFTWARE\\Classes\\CLSID\\{00020422-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020423-0000-0000-C000-000000000046}] 0
+@="PSTypeLib"
+
+[SOFTWARE\\Classes\\CLSID\\{00020423-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020424-0000-0000-C000-000000000046}] 0
+@="PSOAInterface"
+
+[SOFTWARE\\Classes\\CLSID\\{00020424-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{00020425-0000-0000-C000-000000000046}] 0
+@="PSTypeComp"
+
+[SOFTWARE\\Classes\\CLSID\\{00020425-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0002E005-0000-0000-C000-000000000046}] 0
+@="Component Categories Manager"
+
+[SOFTWARE\\Classes\\CLSID\\{0002E005-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ole32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101C-0000-0000-C000-000000000046}] 0
+@="Msi install server"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101C-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101C-0000-0000-C000-000000000046}\\ProgID] 0
+@="IMsiServer"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101D-0000-0000-C000-000000000046}] 0
+@="Microsoft Windows Installer Message RPC"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101D-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+
+[SOFTWARE\\Classes\\CLSID\\{000C101D-0000-0000-C000-000000000046}\\ProgID] 0
+@="WindowsInstaller.Message"
+
+[SOFTWARE\\Classes\\CLSID\\{000C103E-0000-0000-C000-000000000046}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{000C103E-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1082-0000-0000-C000-000000000046}] 0
+@="MsiTransform"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1082-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1084-0000-0000-C000-000000000046}] 0
+@="MsiDatabase"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1084-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1086-0000-0000-C000-000000000046}] 0
+@="MsiPatch"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1086-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1090-0000-0000-C000-000000000046}] 0
+@="Microsoft Windows Installer"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1090-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1090-0000-0000-C000-000000000046}\\ProgID] 0
+@="WindowsInstaller.Installer"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1094-0000-0000-C000-000000000046}] 0
+@="MsiServerX3"
+
+[SOFTWARE\\Classes\\CLSID\\{000C1094-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msi.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{0131BE10-2001-4C5F-A9B0-CC88FAB64CE8}] 0
+@="WIC TIFF Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{0131BE10-2001-4C5F-A9B0-CC88FAB64CE8}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{03022430-ABC4-11D0-BDE2-00AA001A1953}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{03022430-ABC4-11D0-BDE2-00AA001A1953}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleacc.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{05300401-BCBC-11D0-85E3-00C04FD85AB4}] 0
+@="MHTML Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{05300401-BCBC-11D0-85E3-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{080D0D78-F421-11D0-A36E-00C04FB950DC}] 0
+@="ADs LDAP Pathname Descriptor Object"
+
+[SOFTWARE\\Classes\\CLSID\\{080D0D78-F421-11D0-A36E-00C04FB950DC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\activeds.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{080D0D78-F421-11D0-A36E-00C04FB950DC}\\ProgID] 0
+@="Pathname"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35203-8F91-11CE-9DE3-00AA004BB851}] 0
+@="Standard Font"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35203-8F91-11CE-9DE3-00AA004BB851}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35203-8F91-11CE-9DE3-00AA004BB851}\\ProgID] 0
+@="StdFont"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35204-8F91-11CE-9DE3-00AA004BB851}] 0
+@="Standard Picture"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35204-8F91-11CE-9DE3-00AA004BB851}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{0BE35204-8F91-11CE-9DE3-00AA004BB851}\\ProgID] 0
+@="StdPicture"
+
+[SOFTWARE\\Classes\\CLSID\\{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}] 0
+@="HNetCfg.FwOpenPort"
+
+[SOFTWARE\\Classes\\CLSID\\{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}\\ProgID] 0
+@="HNetCfg.FwOpenPort"
+
+[SOFTWARE\\Classes\\CLSID\\{0DF2C7EC-3435-11D0-81D0-00C04FD85AB4}] 0
+@="CLSID_ISMTPTransport2"
+
+[SOFTWARE\\Classes\\CLSID\\{0DF2C7EC-3435-11D0-81D0-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{114F5598-0B22-40A0-86A1-C83EA495ADBD}] 0
+@="WIC GIF Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{114F5598-0B22-40A0-86A1-C83EA495ADBD}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{1767B93A-B021-44EA-920F-863C11F4F768}] 0
+@="WIC Application Extension Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{1767B93A-B021-44EA-920F-863C11F4F768}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{17D6CCD8-3B7B-11D2-B9E0-00C04FD8DBF7}] 0
+@="DsObjectPicker"
+
+[SOFTWARE\\Classes\\CLSID\\{17D6CCD8-3B7B-11D2-B9E0-00C04FD8DBF7}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\objsel.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{1A34F5C1-4A5A-46DC-B644-1F4567E7A676}] 0
+@="WIC JPEG Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{1A34F5C1-4A5A-46DC-B644-1F4567E7A676}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{1A3F11DC-B514-4B17-8C5F-2154513852F1}] 0
+@="WIC Default Format Converter"
+
+[SOFTWARE\\Classes\\CLSID\\{1A3F11DC-B514-4B17-8C5F-2154513852F1}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{275C23E2-3747-11D0-9FEA-00AA003F8646}] 0
+@="Multi Language Support"
+
+[SOFTWARE\\Classes\\CLSID\\{275C23E2-3747-11D0-9FEA-00AA003F8646}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\mlang.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{27949969-876A-41D7-9447-568F6A35A4DC}] 0
+@="WIC PNG Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{27949969-876A-41D7-9447-568F6A35A4DC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{2C5BC43E-3369-4C33-AB0C-BE9469677AF4}] 0
+@="HNetCfg.FwRule"
+
+[SOFTWARE\\Classes\\CLSID\\{2C5BC43E-3369-4C33-AB0C-BE9469677AF4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{2C5BC43E-3369-4C33-AB0C-BE9469677AF4}\\ProgID] 0
+@="HNetCfg.FwRule"
+
+[SOFTWARE\\Classes\\CLSID\\{304CE942-6E39-40D8-943A-B913C40C9CD4}] 0
+@="HNetCfg.FwMgr"
+
+[SOFTWARE\\Classes\\CLSID\\{304CE942-6E39-40D8-943A-B913C40C9CD4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{304CE942-6E39-40D8-943A-B913C40C9CD4}\\ProgID] 0
+@="HNetCfg.FwMgr"
+
+[SOFTWARE\\Classes\\CLSID\\{317D06E8-5F24-433D-BDF7-79CE68D8ABC2}] 0
+@="WIC Imaging Factory 2"
+
+[SOFTWARE\\Classes\\CLSID\\{317D06E8-5F24-433D-BDF7-79CE68D8ABC2}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{32557D3B-69DC-4F95-836E-F5972B2F6159}] 0
+@="WIC Comment Extension Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{32557D3B-69DC-4F95-836E-F5972B2F6159}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{3692CA39-E082-4350-9E1F-3704CB083CD5}] 0
+@="WIC Png gAMA Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{3692CA39-E082-4350-9E1F-3704CB083CD5}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{381DDA3C-9CE9-4834-A23E-1F98F8FC52BE}] 0
+@="WIC GIF Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{381DDA3C-9CE9-4834-A23E-1F98F8FC52BE}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{389EA17B-5078-4CDE-B6EF-25C15175C751}] 0
+@="WIC PNG Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{389EA17B-5078-4CDE-B6EF-25C15175C751}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{3C374A40-BAE4-11CF-BF7D-00AA006946EE}] 0
+@="Microsoft Url History Service"
+
+[SOFTWARE\\Classes\\CLSID\\{3C374A40-BAE4-11CF-BF7D-00AA006946EE}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ieframe.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{3DD53D40-7B8B-11D0-B013-00AA0059CE02}] 0
+@="CDL: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{3DD53D40-7B8B-11D0-B013-00AA0059CE02}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{3F4DACA4-160D-11D2-A8E9-00104B365C9F}] 0
+@="VBScript Regular Expression"
+
+[SOFTWARE\\Classes\\CLSID\\{3F4DACA4-160D-11D2-A8E9-00104B365C9F}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\vbscript.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{3F4DACA4-160D-11D2-A8E9-00104B365C9F}\\ProgID] 0
+@="VBScript.RegExp"
+
+[SOFTWARE\\Classes\\CLSID\\{41070793-59E4-479A-A1F7-954ADC2EF5FC}] 0
+@="WIC LSD Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{41070793-59E4-479A-A1F7-954ADC2EF5FC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{44EC053A-400F-11D0-9DCD-00A0C90391D3}] 0
+@="Registrar Class"
+
+[SOFTWARE\\Classes\\CLSID\\{44EC053A-400F-11D0-9DCD-00A0C90391D3}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\atl.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{44EC053A-400F-11D0-9DCD-00A0C90391D3}\\ProgID] 0
+@="ATL.Registrar"
+
+[SOFTWARE\\Classes\\CLSID\\{46763EE0-CAB2-11CE-8C20-00AA0051E5D4}] 0
+@="Obsolete Font"
+
+[SOFTWARE\\Classes\\CLSID\\{46763EE0-CAB2-11CE-8C20-00AA0051E5D4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{46763EE0-CAB2-11CE-8C20-00AA0051E5D4}\\ProgID] 0
+@="OldFont"
+
+[SOFTWARE\\Classes\\CLSID\\{4955DD33-B159-11D0-8FCF-00AA006BCC59}] 0
+@="CActiveIMMApp"
+
+[SOFTWARE\\Classes\\CLSID\\{4955DD33-B159-11D0-8FCF-00AA006BCC59}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msimtf.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{4B59AFCC-B8C3-408A-B670-89E5FAB6FDA7}] 0
+@="WIC Png tEXt Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{4B59AFCC-B8C3-408A-B670-89E5FAB6FDA7}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{4DB1AD10-3391-11D2-9A33-00C04FA36145}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{4DB1AD10-3391-11D2-9A33-00C04FA36145}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\sti.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{50D5107A-D278-4871-8989-F4CEAAF59CFC}] 0
+@="CActiveIMMAppEx_Trident"
+
+[SOFTWARE\\Classes\\CLSID\\{50D5107A-D278-4871-8989-F4CEAAF59CFC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msimtf.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{5A580C11-E5EB-11D1-A86E-0000F8084F96}] 0
+@="CLSID_IHTTPMailTransport"
+
+[SOFTWARE\\Classes\\CLSID\\{5A580C11-E5EB-11D1-A86E-0000F8084F96}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{5CE34C0D-0DC9-4C1F-897C-DAA1B78CEE7C}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{5CE34C0D-0DC9-4C1F-897C-DAA1B78CEE7C}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\qmgrprxy.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{5D02926A-212E-11D0-9DF9-00A0C922E6EC}] 0
+@="Microsoft InfoTech IStorage System"
+
+[SOFTWARE\\Classes\\CLSID\\{5D02926A-212E-11D0-9DF9-00A0C922E6EC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\itss.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{5D02926A-212E-11D0-9DF9-00A0C922E6EC}\\ProgID] 0
+@="MSITFS1.0"
+
+[SOFTWARE\\Classes\\CLSID\\{5D02926A-212E-11D0-9DF9-00A0C922E6EC}\\VersionIndependentProgID] 0
+@="MSITFS"
+
+[SOFTWARE\\Classes\\CLSID\\{699745C2-5066-4B82-A8E3-D40478DBEC8C}] 0
+@="WIC Unknown Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{699745C2-5066-4B82-A8E3-D40478DBEC8C}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{69BE8BB4-D66D-47C8-865A-ED1589433782}] 0
+@="WIC BMP Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{69BE8BB4-D66D-47C8-865A-ED1589433782}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{6B462062-7CBF-400D-9FDB-813DD10F2778}] 0
+@="WIC BMP Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{6B462062-7CBF-400D-9FDB-813DD10F2778}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{7447A267-0015-42C8-A8F1-FB3B94C68361}] 0
+@="WIC IMD Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{7447A267-0015-42C8-A8F1-FB3B94C68361}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="StdHlink"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hlink.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="StdHlinkBrowseContext"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hlink.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E0-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="URL Moniker"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E0-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E2-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="http: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E2-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E3-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="ftp: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E3-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E4-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="gopher: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E4-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E5-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="https: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E5-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E6-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="mk: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E6-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="file:, local: Asynchronous Pluggable Protocol Handler"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9F1-BAF9-11CE-8C82-00AA004BA90B}] 0
+@="URLMoniker ProxyStub Factory"
+
+[SOFTWARE\\Classes\\CLSID\\{79EAC9F1-BAF9-11CE-8C82-00AA004BA90B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}] 0
+@="Security Manager"
+
+[SOFTWARE\\Classes\\CLSID\\{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}] 0
+@="URL Zone Manager"
+
+[SOFTWARE\\Classes\\CLSID\\{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{871C5380-42A0-1069-A2EA-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ieframe.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{877A0BB7-A313-4491-87B5-2E6D0594F520}] 0
+@="WIC Png hIST Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{877A0BB7-A313-4491-87B5-2E6D0594F520}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{8F6B0360-B80D-11D0-A9B3-006097942311}] 0
+@="AP lzdhtml encoding/decoding Filter"
+
+[SOFTWARE\\Classes\\CLSID\\{8F6B0360-B80D-11D0-A9B3-006097942311}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{8F914656-9D0A-4EB2-9019-0BF96D8A9EE6}] 0
+@="WIC Ifd Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{8F914656-9D0A-4EB2-9019-0BF96D8A9EE6}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9053699F-A341-429D-9E90-EE437CF80C73}] 0
+@="WIC DDS Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{9053699F-A341-429D-9E90-EE437CF80C73}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9456A480-E88B-43EA-9E73-0B2D9B71B1CA}] 0
+@="WIC JPEG Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{9456A480-E88B-43EA-9E73-0B2D9B71B1CA}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148290-B9C8-11D0-A4CC-0000F80149F6}] 0
+@="Microsoft InfoTech Protocol for IE 3.0"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148290-B9C8-11D0-A4CC-0000F80149F6}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\itss.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148290-B9C8-11D0-A4CC-0000F80149F6}\\ProgID] 0
+@="MSITFS1.0"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148290-B9C8-11D0-A4CC-0000F80149F6}\\VersionIndependentProgID] 0
+@="MSITFS"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148291-B9C8-11D0-A4CC-0000F80149F6}] 0
+@="Microsoft InfoTech Protocol for IE 4.0"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148291-B9C8-11D0-A4CC-0000F80149F6}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\itss.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148291-B9C8-11D0-A4CC-0000F80149F6}\\ProgID] 0
+@="MSITFS1.0"
+
+[SOFTWARE\\Classes\\CLSID\\{9D148291-B9C8-11D0-A4CC-0000F80149F6}\\VersionIndependentProgID] 0
+@="MSITFS"
+
+[SOFTWARE\\Classes\\CLSID\\{9D745ED8-C514-4D1D-BF42-751FED2D5AC7}] 0
+@="HNetCfg.FwProduct"
+
+[SOFTWARE\\Classes\\CLSID\\{9D745ED8-C514-4D1D-BF42-751FED2D5AC7}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{9D745ED8-C514-4D1D-BF42-751FED2D5AC7}\\ProgID] 0
+@="HNetCfg.FwProduct"
+
+[SOFTWARE\\Classes\\CLSID\\{A4A1A128-768F-41E0-BF75-E4FDDD701CBA}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{A4A1A128-768F-41E0-BF75-E4FDDD701CBA}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ieproxy.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{A61DDE94-66CE-4AC1-881B-71680588895E}] 0
+@="WIC DDS Encoder"
+
+[SOFTWARE\\Classes\\CLSID\\{A61DDE94-66CE-4AC1-881B-71680588895E}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B11FC79A-67CC-43E6-A9CE-E3D54945D304}] 0
+@="WIC TGA Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{B11FC79A-67CC-43E6-A9CE-E3D54945D304}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B196B286-BAB4-101A-B69C-00AA00341D07}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{B196B286-BAB4-101A-B69C-00AA00341D07}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B323F8E0-2E68-11D0-90EA-00AA0060F86C}] 0
+@="StillImage"
+
+[SOFTWARE\\Classes\\CLSID\\{B323F8E0-2E68-11D0-90EA-00AA0060F86C}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\sti.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B54E85D9-FE23-499F-8B88-6ACEA713752B}] 0
+@="WIC TIFF Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{B54E85D9-FE23-499F-8B88-6ACEA713752B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3741-5B07-11CF-A4B0-00AA004A55E8}] 0
+@="VB Script Language"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3741-5B07-11CF-A4B0-00AA004A55E8}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\vbscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3741-5B07-11CF-A4B0-00AA004A55E8}\\ProgID] 0
+@="VBScript"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3742-5B07-11CF-A4B0-00AA004A55E8}] 0
+@="VB Script Language Authoring"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3742-5B07-11CF-A4B0-00AA004A55E8}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\vbscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3742-5B07-11CF-A4B0-00AA004A55E8}\\ProgID] 0
+@="VBScript Author"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3743-5B07-11CF-A4B0-00AA004A55E8}] 0
+@="VB Script Language Encoding"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3743-5B07-11CF-A4B0-00AA004A55E8}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\vbscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B54F3743-5B07-11CF-A4B0-00AA004A55E8}\\ProgID] 0
+@="VBScript.Encode"
+
+[SOFTWARE\\Classes\\CLSID\\{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}] 0
+@="PSFactoryBuffer"
+
+[SOFTWARE\\Classes\\CLSID\\{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\actxprxy.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{B92E345D-F52D-41F3-B562-081BC772E3B9}] 0
+@="WIC GCE Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{B92E345D-F52D-41F3-B562-081BC772E3B9}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{BB847B8A-054A-11D2-A894-0000F8084F96}] 0
+@="CLSID_IPropFindRequest"
+
+[SOFTWARE\\Classes\\CLSID\\{BB847B8A-054A-11D2-A894-0000F8084F96}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{C04D65CF-B70D-11D0-B188-00AA0038C969}] 0
+@="Multi Language String"
+
+[SOFTWARE\\Classes\\CLSID\\{C04D65CF-B70D-11D0-B188-00AA0038C969}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\mlang.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}] 0
+@="File Save Dialog"
+
+[SOFTWARE\\Classes\\CLSID\\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\comdlg32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{C1EE01F2-B3B6-4A6A-9DDD-E988C088EC82}] 0
+@="CActiveIMMAppEx"
+
+[SOFTWARE\\Classes\\CLSID\\{C1EE01F2-B3B6-4A6A-9DDD-E988C088EC82}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\msimtf.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{C61BFCDF-2E0F-4AAD-A8D7-E06BAFEBCDFE}] 0
+@="WIC ICO Decoder"
+
+[SOFTWARE\\Classes\\CLSID\\{C61BFCDF-2E0F-4AAD-A8D7-E06BAFEBCDFE}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{CACAF262-9370-4615-A13B-9F5539DA4C0A}] 0
+@="WIC Imaging Factory"
+
+[SOFTWARE\\Classes\\CLSID\\{CACAF262-9370-4615-A13B-9F5539DA4C0A}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{CC19079B-8272-4D73-BB70-CDB533527B61}] 0
+@="HNetCfg.FwProducts"
+
+[SOFTWARE\\Classes\\CLSID\\{CC19079B-8272-4D73-BB70-CDB533527B61}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{CC19079B-8272-4D73-BB70-CDB533527B61}\\ProgID] 0
+@="HNetCfg.FwProducts"
+
+[SOFTWARE\\Classes\\CLSID\\{D54EEE56-AAAB-11D0-9E1D-00A0C922E6EC}] 0
+@="Microsoft InfoTech IStorage for Win32 Files"
+
+[SOFTWARE\\Classes\\CLSID\\{D54EEE56-AAAB-11D0-9E1D-00A0C922E6EC}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\itss.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{D54EEE56-AAAB-11D0-9E1D-00A0C922E6EC}\\ProgID] 0
+@="MSITFS1.0"
+
+[SOFTWARE\\Classes\\CLSID\\{D54EEE56-AAAB-11D0-9E1D-00A0C922E6EC}\\VersionIndependentProgID] 0
+@="MSITFS"
+
+[SOFTWARE\\Classes\\CLSID\\{D66D6F99-CDAA-11D0-B822-00C04FC9B31F}] 0
+@="Multi Language ConvertCharset"
+
+[SOFTWARE\\Classes\\CLSID\\{D66D6F99-CDAA-11D0-B822-00C04FC9B31F}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\mlang.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{D94EDF02-EFE5-4F0D-85C8-F5A68B3000B1}] 0
+@="WIC Png tIME Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{D94EDF02-EFE5-4F0D-85C8-F5A68B3000B1}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}] 0
+@="File Open Dialog"
+
+[SOFTWARE\\Classes\\CLSID\\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\comdlg32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{DF0B3D60-548F-101B-8E65-08002B2BD119}] 0
+@="PSSupportErrorInfo"
+
+[SOFTWARE\\Classes\\CLSID\\{DF0B3D60-548F-101B-8E65-08002B2BD119}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\oleaut32.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{DF2FCE13-25EC-45BB-9D4C-CECD47C2430C}] 0
+@="CUri"
+
+[SOFTWARE\\Classes\\CLSID\\{DF2FCE13-25EC-45BB-9D4C-CECD47C2430C}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\urlmon.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{E2B3C97F-6AE1-41AC-817A-F6F92166D7DD}] 0
+@="HNetCfg.FwPolicy2"
+
+[SOFTWARE\\Classes\\CLSID\\{E2B3C97F-6AE1-41AC-817A-F6F92166D7DD}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{E2B3C97F-6AE1-41AC-817A-F6F92166D7DD}\\ProgID] 0
+@="HNetCfg.FwPolicy2"
+
+[SOFTWARE\\Classes\\CLSID\\{EA678830-235D-11D2-A8B6-0000F8084F96}] 0
+@="CLSID_IPropPatchRequest"
+
+[SOFTWARE\\Classes\\CLSID\\{EA678830-235D-11D2-A8B6-0000F8084F96}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{EC9846B3-2762-4A6B-A214-6ACB603462D2}] 0
+@="HNetCfg.FwAuthorizedApplication"
+
+[SOFTWARE\\Classes\\CLSID\\{EC9846B3-2762-4A6B-A214-6ACB603462D2}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\hnetcfg.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{EC9846B3-2762-4A6B-A214-6ACB603462D2}\\ProgID] 0
+@="HNetCfg.FwAuthorizedApplication"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}] 0
+@="JScript Language"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\jscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}\\ProgID] 0
+@="JScript"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C261-6AC0-11CF-B6D1-00AA00BBBB58}] 0
+@="JScript Language Authoring"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C261-6AC0-11CF-B6D1-00AA00BBBB58}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\jscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C261-6AC0-11CF-B6D1-00AA00BBBB58}\\ProgID] 0
+@="JScript Author"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C262-6AC0-11CF-B6D1-00AA00BBBB58}] 0
+@="JScript Language Encoding"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C262-6AC0-11CF-B6D1-00AA00BBBB58}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\jscript.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{F414C262-6AC0-11CF-B6D1-00AA00BBBB58}\\ProgID] 0
+@="JScript.Encode"
+
+[SOFTWARE\\Classes\\CLSID\\{F90B5F36-367B-402A-9DD1-BC0FD59D8F62}] 0
+@="WIC Png cHRM Metadata Reader"
+
+[SOFTWARE\\Classes\\CLSID\\{F90B5F36-367B-402A-9DD1-BC0FD59D8F62}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\windowscodecs.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FBF23B40-E3F0-101B-8488-00AA003E56F8}] 0
+@="Internet Shortcut"
+
+[SOFTWARE\\Classes\\CLSID\\{FBF23B40-E3F0-101B-8488-00AA003E56F8}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\ieframe.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{FBF23B40-E3F0-101B-8488-00AA003E56F8}\\ProgID] 0
+@="InternetShortcut"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDB-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IMimeBody"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDB-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDD-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IMimeAllocator"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDD-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDE-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IMimeSecurity"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDE-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDF-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IVirtualStream"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CDF-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE3-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IMimeMessage"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE3-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE6-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_ISMTPTransport"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE6-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE7-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IPOP3Transport"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE7-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE8-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_INNTPTransport"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE8-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE9-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IRASTransport"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CE9-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CEA-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IRangeList"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CEA-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CEB-7F86-11D0-8252-00C04FD85AB4}] 0
+@="CLSID_IIMAPTransport"
+
+[SOFTWARE\\Classes\\CLSID\\{FD853CEB-7F86-11D0-8252-00C04FD85AB4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\inetcomm.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\file] 0
+
+[SOFTWARE\\Classes\\file\\CLSID] 0
+@="{00000303-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwAuthorizedApplication] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwAuthorizedApplication\\CLSID] 0
+@="{EC9846B3-2762-4A6B-A214-6ACB603462D2}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwMgr] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwMgr\\CLSID] 0
+@="{304CE942-6E39-40D8-943A-B913C40C9CD4}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwOpenPort] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwOpenPort\\CLSID] 0
+@="{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwPolicy2] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwPolicy2\\CLSID] 0
+@="{E2B3C97F-6AE1-41AC-817A-F6F92166D7DD}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwProduct] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwProduct\\CLSID] 0
+@="{9D745ED8-C514-4D1D-BF42-751FED2D5AC7}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwProducts] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwProducts\\CLSID] 0
+@="{CC19079B-8272-4D73-BB70-CDB533527B61}"
+
+[SOFTWARE\\Classes\\HNetCfg.FwRule] 0
+
+[SOFTWARE\\Classes\\HNetCfg.FwRule\\CLSID] 0
+@="{2C5BC43E-3369-4C33-AB0C-BE9469677AF4}"
+
+[SOFTWARE\\Classes\\IMsiServer] 0
+
+[SOFTWARE\\Classes\\IMsiServer\\CLSID] 0
+@="{000C101C-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\InternetShortcut] 0
+
+[SOFTWARE\\Classes\\InternetShortcut\\CLSID] 0
+@="{FBF23B40-E3F0-101B-8488-00AA003E56F8}"
+
+[SOFTWARE\\Classes\\JScript] 0
+
+[SOFTWARE\\Classes\\JScript Author] 0
+
+[SOFTWARE\\Classes\\JScript Author\\CLSID] 0
+@="{F414C261-6AC0-11CF-B6D1-00AA00BBBB58}"
+
+[SOFTWARE\\Classes\\JScript.Encode] 0
+
+[SOFTWARE\\Classes\\JScript.Encode\\CLSID] 0
+@="{F414C262-6AC0-11CF-B6D1-00AA00BBBB58}"
+
+[SOFTWARE\\Classes\\JScript\\CLSID] 0
+@="{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}"
+
+[SOFTWARE\\Classes\\MSITFS] 0
+
+[SOFTWARE\\Classes\\MSITFS1.0] 0
+
+[SOFTWARE\\Classes\\MSITFS1.0\\CLSID] 0
+@="{5D02926A-212E-11D0-9DF9-00A0C922E6EC}"
+
+[SOFTWARE\\Classes\\MSITFS\\CLSID] 0
+@="{5D02926A-212E-11D0-9DF9-00A0C922E6EC}"
+
+[SOFTWARE\\Classes\\OldFont] 0
+
+[SOFTWARE\\Classes\\OldFont\\CLSID] 0
+@="{46763EE0-CAB2-11CE-8C20-00AA0051E5D4}"
+
+[SOFTWARE\\Classes\\Pathname] 0
+
+[SOFTWARE\\Classes\\Pathname\\CLSID] 0
+@="{080D0D78-F421-11D0-A36E-00C04FB950DC}"
+
+[SOFTWARE\\Classes\\StaticDib] 0
+
+[SOFTWARE\\Classes\\StaticDib\\CLSID] 0
+@="{00000316-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\StaticMetafile] 0
+
+[SOFTWARE\\Classes\\StaticMetafile\\CLSID] 0
+@="{00000315-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\StdFont] 0
+
+[SOFTWARE\\Classes\\StdFont\\CLSID] 0
+@="{0BE35203-8F91-11CE-9DE3-00AA004BB851}"
+
+[SOFTWARE\\Classes\\StdPicture] 0
+
+[SOFTWARE\\Classes\\StdPicture\\CLSID] 0
+@="{0BE35204-8F91-11CE-9DE3-00AA004BB851}"
+
+[SOFTWARE\\Classes\\VBScript] 0
+
+[SOFTWARE\\Classes\\VBScript Author] 0
+
+[SOFTWARE\\Classes\\VBScript Author\\CLSID] 0
+@="{B54F3742-5B07-11CF-A4B0-00AA004A55E8}"
+
+[SOFTWARE\\Classes\\VBScript.Encode] 0
+
+[SOFTWARE\\Classes\\VBScript.Encode\\CLSID] 0
+@="{B54F3743-5B07-11CF-A4B0-00AA004A55E8}"
+
+[SOFTWARE\\Classes\\VBScript.RegExp] 0
+
+[SOFTWARE\\Classes\\VBScript.RegExp\\CLSID] 0
+@="{3F4DACA4-160D-11D2-A8E9-00104B365C9F}"
+
+[SOFTWARE\\Classes\\VBScript\\CLSID] 0
+@="{B54F3741-5B07-11CF-A4B0-00AA004A55E8}"
+
+[SOFTWARE\\Classes\\WindowsInstaller.Installer] 0
+
+[SOFTWARE\\Classes\\WindowsInstaller.Installer\\CLSID] 0
+@="{000C1090-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\WindowsInstaller.Message] 0
+
+[SOFTWARE\\Classes\\WindowsInstaller.Message\\CLSID] 0
+@="{000C101D-0000-0000-C000-000000000046}"

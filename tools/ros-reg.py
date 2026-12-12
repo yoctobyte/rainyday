@@ -214,6 +214,50 @@ def parse_rgs(path, module):
     return out
 
 
+def module_idl(d, module):
+    """the classes a module's DllRegisterServer registers from its IDL files (those its CMakeLists names in
+    add_idl_reg_scripts(... registry ...): scripts the build makes, so not in the source as .rgs; comdlg32's
+    FileOpenDialog and FileSaveDialog, jscript's, urlmon's, ...): each coclass's CLSID (its helpstring), InprocServer32
+    (the module, its threading model), its ProgID and VersionIndependentProgID when it has them (ticket 0122)"""
+    lines = []
+    models = {"apartment": "Apartment", "both": "Both", "free": "Free", "neutral": "Neutral"}
+    sz = lambda t: (t + "\0").encode("utf-16-le")
+    cm = os.path.join(d, "CMakeLists.txt")
+    files = []
+    if os.path.exists(cm):              # (those its build registers: add_idl_reg_scripts(NAME registry FILES))
+        text = open(cm, errors="replace").read()
+        for m in re.finditer(r"add_idl_reg_scripts\(\s*\w+\s+registry\s+([^)]*)\)", text):
+            before = text[:m.start()]
+            cond = before.rfind("if(DLL_EXPORT_VERSION") > before.rfind("endif()")
+            if cond and os.path.basename(d) != "comdlg32":
+                continue                # (Vista's and later: not built so; comdlg32's IFileDialog is, Rainyday's 0018)
+            files += m.group(1).split()
+    for f in files:
+        if not os.path.exists(os.path.join(d, f)):
+            continue
+        text = open(os.path.join(d, f), errors="replace").read()
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        for m in re.finditer(r"\[([^\[\]]*)\]\s*coclass\s+(\w+)", text):
+            attrs = m.group(1)
+            u = re.search(r"uuid\(\s*([0-9a-fA-F-]{36})\s*\)", attrs)
+            if not u:
+                continue
+            clsid = "CLSID\\{%s}" % u.group(1).upper()
+            hs = re.search(r'helpstring\(\s*"([^"]*)"\s*\)', attrs)
+            th = re.search(r"threading\(\s*(\w+)\s*\)", attrs)
+            pid = re.search(r'progid\(\s*"([^"]*)"\s*\)', attrs)
+            vpid = re.search(r'vi_progid\(\s*"([^"]*)"\s*\)', attrs)
+            lines.append(("HKCR", clsid, "", REG_SZ, sz(hs.group(1) if hs else m.group(2))))
+            lines.append(("HKCR", clsid + "\\InprocServer32", "", REG_SZ, sz(module)))
+            if th and th.group(1).lower() in models:
+                lines.append(("HKCR", clsid + "\\InprocServer32", "ThreadingModel", REG_SZ, sz(models[th.group(1).lower()])))
+            for key, val in (("ProgID", pid), ("VersionIndependentProgID", vpid)):
+                if val:
+                    lines.append(("HKCR", clsid + "\\" + key, "", REG_SZ, sz(val.group(1))))
+                    lines.append(("HKCR", val.group(1) + "\\CLSID", "", REG_SZ, sz("{%s}" % u.group(1).upper())))
+    return lines
+
+
 def module_rgs(d):
     """the .rgs scripts a module's DllRegisterServer runs: an ATL module's (OBJECT_ENTRY classes, each its
     DECLARE_REGISTRY_RESOURCEID's script), else Wine's __wine_register_resources (every REGISTRY resource)"""
@@ -323,6 +367,7 @@ def main():
         for top in ("win32", "shellext"):
             d = os.path.join(src, "dll", top, base)
             if os.path.isdir(d):
+                lines += module_idl(d, "C:\\ReactOS\\system32\\" + mod)   # (its IDL's classes: 0122)
                 for path in module_rgs(d):
                     try:
                         lines += parse_rgs(path, "C:\\ReactOS\\system32\\" + mod)
