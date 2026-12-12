@@ -330,8 +330,9 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
    so not in itself); a full list flushes early. Under the big lock. */
 #define DEFER_PML4 4
 #define DEFER_FRAMES 256
-static int defer_depth, n_pml4, n_frames;
-static uint64_t defer_pml4[DEFER_PML4], defer_frames[DEFER_FRAMES];
+#define DEFER_HUGE 64
+static int defer_depth, n_pml4, n_frames, n_huge;
+static uint64_t defer_pml4[DEFER_PML4], defer_frames[DEFER_FRAMES], defer_huge[DEFER_HUGE];
 
 static void defer_flush(void)
 {
@@ -341,6 +342,21 @@ static void defer_flush(void)
     for (int i = 0; i < n_frames; i++)
         frame_free(defer_frames[i]);
     n_frames = 0;
+    for (int i = 0; i < n_huge; i++)
+        frames_free_huge(defer_huge[i]);
+    n_huge = 0;
+}
+
+/* a huge page's 512 frames freed after the shootdown, as frame_free_flushed */
+void frames_free_huge_flushed(uint64_t pa)
+{
+    if (!defer_depth) {
+        frames_free_huge(pa);
+        return;
+    }
+    if (n_huge == DEFER_HUGE)
+        defer_flush();
+    defer_huge[n_huge++] = pa;
 }
 
 static void shoot_or_note(uint64_t pml4)
@@ -494,9 +510,7 @@ static void free_table(uint64_t table, int level)
         if (!(t[i] & PTE_P))
             continue;
         if (level == 2 && (t[i] & PTE_PS)) {    /* a huge page: its 512 frames' references */
-            uint64_t base = t[i] & 0x000FFFFFFFE00000UL;
-            for (int k = 0; k < 512; k++)
-                frame_free(base + (uint64_t)k * PAGE_SIZE);
+            frames_free_huge(t[i] & 0x000FFFFFFFE00000UL);
             huge_pages--;
             continue;
         }

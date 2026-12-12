@@ -40,6 +40,7 @@ void tlb_defer_begin(void);
 void tlb_defer_end(void);
 void tlb_defer_now(void);
 void frame_free_flushed(uint64_t pa);
+void frames_free_huge_flushed(uint64_t pa);     /* a huge page's 512, the same way */
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
 /* 2 MiB pages (ticket 0107; vm.c): a huge page at va of the 512 frames from
    pa (both 2 MiB aligned; each frame's reference held as if mapped alone):

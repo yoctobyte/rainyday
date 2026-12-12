@@ -174,6 +174,28 @@ uint64_t frame_alloc_huge(void)
     return lo;
 }
 
+/* a huge page's 512 frames each losing a user (an unmap): a block whose
+   every frame had that one user alone goes back to the pool at once (not
+   onto the list and off it again); else one by one */
+void frames_free_huge(uint64_t pa)
+{
+    uint64_t i0 = fi(pa), b = i0 / BLOCK_FRAMES;
+    int whole = is_ram(pa) && !(i0 % BLOCK_FRAMES) && blkfree[b] == 0;
+    for (uint64_t i = i0; whole && i < i0 + BLOCK_FRAMES; i++)
+        whole = refs[i] == 1 && RAM_BASE + i * PAGE_SIZE != frame_kept;
+    if (!whole) {
+        for (uint64_t k = 0; k < BLOCK_FRAMES; k++)
+            frame_free(pa + k * PAGE_SIZE);
+        return;
+    }
+    for (uint64_t i = i0; i < i0 + BLOCK_FRAMES; i++)
+        refs[i] = 0;
+    blkfree[b] = BLOCK_FRAMES;
+    free_count += BLOCK_FRAMES;
+    pooled[b] = 1;
+    pool[npool++] = (uint32_t)b;
+}
+
 uint64_t frames_huge_free(void)         /* whole blocks in the pool */
 {
     return npool;

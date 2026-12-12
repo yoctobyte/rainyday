@@ -163,6 +163,35 @@ static int huge_from_zero(struct proc *p, struct vma *v, uint64_t va)
     return 0;
 }
 
+/* the huge zero page: 2 MiB of zeros, made on first use and kept (the
+   kernel's own reference on each frame: a write always copies), mapped
+   read-only by one entry on a read fault where a huge page could go, as
+   Linux's huge zero page; the first write makes a huge page of its own */
+static uint64_t hzero_pa;
+
+static int in_hzero(uint64_t pa)
+{
+    return hzero_pa && pa >= hzero_pa && pa < hzero_pa + HUGE_SIZE;
+}
+
+/* 0: mapped; 1: not (the 4 KiB zero page as usual) */
+static int huge_zero_fault(struct proc *p, struct vma *v, uint64_t va)
+{
+    uint64_t base = va & ~(HUGE_SIZE - 1);
+    if (!thp_ok(p, v, base) || vm_next(p->mm->pml4, base, base + HUGE_SIZE) != base + HUGE_SIZE)
+        return 1;
+    if (!hzero_pa && !(hzero_pa = frame_alloc_huge()))
+        return 1;
+    for (uint64_t k = 0; k < HUGE_SIZE; k += PAGE_SIZE)
+        frame_ref(hzero_pa + k);
+    if (vm_map_huge(p->mm->pml4, base, hzero_pa, PTE_U | nx(v)) < 0) {
+        for (uint64_t k = 0; k < HUGE_SIZE; k += PAGE_SIZE)
+            frame_free(hzero_pa + k);
+        return 1;
+    }
+    return 0;
+}
+
 /* a read fault: the zero page over the 2 MiB's other unmapped pages too
    (one fault for them all, as Linux's huge zero page) where thp_ok */
 static void zero_around(struct proc *p, struct vma *v, uint64_t va, uint64_t z)
@@ -225,6 +254,15 @@ again:;
         }
         if (old == zero_pa && huge_from_zero(p, v, va) == 0)
             return 0;
+        if (in_hzero(old)) {            /* the huge zero page written: a huge page of its own */
+            uint64_t base = va & ~(HUGE_SIZE - 1);
+            if (vm_unmap_huge(p->mm->pml4, base)) {
+                frames_free_huge(hzero_pa);     /* (its references; the kernel's stay) */
+                huge_fault(p, v, va);   /* (if not, the access faults again: 4 KiB) */
+                return 0;
+            }
+            /* (split already: this page copied as any shared one) */
+        }
         uint64_t npa = frame_alloc();
         if (!npa)
             return -ENOMEM;
@@ -294,6 +332,8 @@ again:;
         }
         /* past the end of the file, or a hole: zeros */
     } else if (!write && !force && !v->shared && (v->prot & PROT_READ)) {
+        if (huge_zero_fault(p, v, va) == 0)
+            return 0;
         uint64_t z = zero_page();       /* read first: the zero page, read-only */
         if (z) {
             if (vm_map(p->mm->pml4, va, z, user) < 0)
@@ -536,11 +576,9 @@ void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
     for (uint64_t va = vm_next(pml4, lo, hi); va < hi;) {
         uint64_t base;
         if (!(va & (HUGE_SIZE - 1)) && va + HUGE_SIZE <= hi && (base = vm_unmap_huge(pml4, va))) {
-            /* a whole huge page: its entry gone, the CPUs told, then its
-               512 frames freed (not split first: ticket 0107) */
-            tlb_defer_now();
-            for (uint64_t k = 0; k < HUGE_SIZE; k += PAGE_SIZE)
-                frame_free(base + k);
+            /* a whole huge page: its entry gone, its 512 frames freed after
+               the range's shootdown (not split first: ticket 0107) */
+            frames_free_huge_flushed(base);
             va = vm_next(pml4, va + HUGE_SIZE, hi);
             continue;
         }
