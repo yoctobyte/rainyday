@@ -7,6 +7,7 @@
    On it: virglrenderer's vtest protocol, unchanged (vtest_protocol.h), one client; resources' memory comes back
    as file descriptors (SCM_RIGHTS), shared, never copied. It ends when the socket closes.
 
+   NOTGPU_LOG=debug: all of virglrenderer's messages (else its warnings and errors) to stderr.
    NOTGPU_SOFT=1: EGL surfaceless (a software GL where there is no GPU, the test VM's); else EGL on the GPU's
    render node (NOTGPU_NODE=/dev/dri/renderD128 to pick one). NOTGPU_GLES=1: a GLES host context.
 
@@ -71,8 +72,30 @@ static const struct cmd {
 #undef H
 };
 
+/* virglrenderer's own messages (a refused resource and why...): to stderr, NOT's log; warnings and errors, all of
+   them with NOTGPU_LOG=debug. (Without a callback it says nothing.) */
+static int log_min = VIRGL_LOG_LEVEL_WARNING;
+
+static void logged(enum virgl_log_level_flags level, const char *m, void *data)
+{
+    (void)data;
+    if ((int)level >= log_min)
+        fprintf(stderr, "not-gpu: %s%s", m, *m && m[strlen(m) - 1] == '\n' ? "" : "\n");
+}
+
 static struct vtest_context *ctx;
 static struct vtest_input in;
+
+/* NOTGPU_LOG=debug: what came in, as dwords (vtest_block_read's, logged) */
+static int traced_read(struct vtest_input *i, void *buf, int size)
+{
+    int r = vtest_block_read(i, buf, size);
+    fprintf(stderr, "not-gpu: < %d bytes:", r);
+    for (int k = 0; k + 4 <= r && k < 64; k += 4)
+        fprintf(stderr, " %x", ((uint32_t *)buf)[k / 4]);
+    fprintf(stderr, "\n");
+    return r;
+}
 static int poll_fd = -1;
 
 /* one command from NOT's side: 0 done, 1 the socket closed, -1 a bad one (the program's stream ends) */
@@ -96,6 +119,8 @@ static int one(void)
         return -1;
     }
     const struct cmd *c = &cmds[h[1]];
+    if (log_min == VIRGL_LOG_LEVEL_DEBUG)
+        fprintf(stderr, "not-gpu: < %s, %u\n", c->name, h[0]);
     if (c->init_context) {
         if (vtest_lazy_init_context(ctx))
             return -1;
@@ -112,6 +137,9 @@ static int one(void)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
+    if (getenv("NOTGPU_LOG") && !strcmp(getenv("NOTGPU_LOG"), "debug"))
+        log_min = VIRGL_LOG_LEVEL_DEBUG;
+    virgl_set_log_callback(logged, 0, 0);
     int soft = getenv("NOTGPU_SOFT") && *getenv("NOTGPU_SOFT") == '1';
     int flags = VIRGL_RENDERER_USE_EGL | (soft ? VIRGL_RENDERER_USE_SURFACELESS : 0);
     if (getenv("NOTGPU_GLES") && *getenv("NOTGPU_GLES") == '1')
@@ -121,7 +149,7 @@ int main(void)
         return 1;
     }
     in.data.fd = 3;
-    in.read = vtest_block_read;
+    in.read = log_min == VIRGL_LOG_LEVEL_DEBUG ? traced_read : vtest_block_read;
     int r = 0;
     for (;;) {
         struct pollfd p[2] = { { 3, POLLIN, 0 }, { poll_fd, POLLIN, 0 } };

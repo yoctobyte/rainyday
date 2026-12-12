@@ -302,16 +302,17 @@ static void rw(struct call *c, int write)
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, (uint64_t)off, 0, 0);
     } else {                            /* (-1: at the end; -2: at the file's position) */
         c->v[0] = write ? L_write : L_read;
+        if (write && gpu_handle(h)) {   /* (not-gpu gone: an error back, not SIGPIPE killing the program: 0120;
+                                           and its bytes as they are, never a console's: 0120) */
+            delegate(c, rw_done, 44 /* sendto */, (uint64_t)h->fd, buf, len, 0x4000 /* MSG_NOSIGNAL */, 0, 0);
+            return;
+        }
         static uint8_t u8[3 * 4096];
         size_t n;
         if (write && len && fd_device_type(c->q.pid, h->fd) == 0x28 &&
             (n = oem_to_utf8(c, buf, len, u8, sizeof u8)) != 0) {
             c->v[2] = 1;
             delegate(c, rw_done, L_write, (uint64_t)h->fd, scratch(c, 0, u8, n), n, 0, 0, 0);
-            return;
-        }
-        if (write && gpu_handle(h)) {   /* (not-gpu gone: an error back, not SIGPIPE killing the program: 0120) */
-            delegate(c, rw_done, 44 /* sendto */, (uint64_t)h->fd, buf, len, 0x4000 /* MSG_NOSIGNAL */, 0, 0);
             return;
         }
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, 0, 0, 0);
@@ -719,8 +720,14 @@ static uint32_t fd_device_type(int pid, int fd)
     char p[64];
     struct stat st;
     fd_proc_path(p, sizeof p, pid, fd);
-    if (fd < 0 || stat(p, &st) < 0)
+    if (fd < 0)
         return 0x28;                    /* (FILE_DEVICE_SCREEN: a character device) */
+    if (stat(p, &st) < 0) {             /* (a socket's or pipe's link may not resolve: its name says) */
+        char l[32];
+        ssize_t n = readlink(p, l, sizeof l - 1);
+        l[n > 0 ? n : 0] = 0;
+        return !strncmp(l, "socket:[", 8) || !strncmp(l, "pipe:[", 6) ? 0x11 : n > 0 && l[0] != '/' ? 0x07 : 0x28;
+    }
     if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))
         return 0x11;                    /* FILE_DEVICE_NAMED_PIPE */
     if (S_ISCHR(st.st_mode))
