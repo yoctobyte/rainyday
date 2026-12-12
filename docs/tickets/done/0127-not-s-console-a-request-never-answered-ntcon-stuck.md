@@ -33,3 +33,14 @@ SIGUSR2 dump in nt_con.c), or flip verbose by SIGUSR1 just before ntcon's tall-b
 ## Log
 
 - 2026-12-12: opened.
+- 2026-12-12: found and fixed. The guess above was wrong: no request went unanswered. NOT's SIGUSR2 dump (new: not.c
+  keeps every call not answered yet; nt_con.c's con_dump the consoles) showed, in both stalled runs of 15 under
+  tools/ntcon-stress.sh (new: ntcon 15 times in one VM, COM DLLs staged), ntcon's ReadConsoleInput held with no
+  input: it had written "ready for keys" and was waiting for keys, but ptyrun never saw the text. nt_con.c's
+  out_flush waited at most 1 s for a terminal that took nothing (its fd non-blocking) and then dropped the rest:
+  the tall-buffer step's big redraw filled the pty while ptyrun was slow (a busy VM), and the next output was lost.
+  Now output a terminal does not take is kept in a backlog (in order, grown as needed up to 8 MB, then dropped and
+  said) and sent from the poll loop on POLLOUT; NOT never waits on a terminal, except 2 s at a console's end.
+  The same drop explains the earlier ntcon stalls under host load. Checked: ntcon-stress 15 of 15 (was 13 of 15);
+  the COM DLLs are back in rulswtest's base set and ntwasapi (0124) runs in the suite.
+- 2026-12-12: open -> done. Fixed: console output a slow terminal did not take is kept and sent on POLLOUT, never dropped. ntcon-stress 15/15, plain suite PASS with COM staged and ntwasapi in it.

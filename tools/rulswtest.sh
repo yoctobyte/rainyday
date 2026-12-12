@@ -82,6 +82,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntaudio.exe" "$here/../user/ntaudio.c" -lwinmm -ldsound -ldxguid || exit 1   # (0101: sound)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwasapi.exe" "$here/../user/ntwasapi.c" -lole32 -luuid || exit 1   # (0124: WASAPI)
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
@@ -103,7 +104,7 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll rasadhlp.dll                     # (Winsock's provider, ws2_32 loads it by name)
            ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe
-           winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll
+           winmm.dll userenv.dll msacm32.dll msacm32.drv dsound.dll ole32.dll combase.dll coml2.dll oleaut32.dll   # (COM: NOT's mmdevapi, 0124)
            opengl32.dll)                                                      # (its software GL 1.1: ntgl)                    # (sound: winmm, its wave mapper; NOT's driver beside)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
@@ -183,7 +184,7 @@ if [[ -n $ros ]]; then
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
@@ -265,7 +266,9 @@ if [ -e /bin/nthello.exe ]; then
    sed "s|^|rulsw: app ftp got> |" got.txt; kill $fp
    # NOT's console on a terminal (ptyrun's): the screen buffer, keys, a line read; then ReactOS's telnet in it
    printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > con.in
+   (sleep 35; kill -USR2 $(pidof not) 2>/dev/null) & dw=$!   # (ntcon still not done by then: NOT's waiting calls dumped, 0127)
    PTYRUN_WAIT_MS=25000 timeout 60 ptyrun /tmp/con.raw con.in 45 ntcon.exe ntcon.out 2> /tmp/pty.err; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
+   kill $dw 2>/dev/null
    sed "s|^|rulsw: app ntcon ptyrun> |" /tmp/pty.err   # (a wait it gave up on: 0118, a loaded host took over 10 s to "ready for keys")
    tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
    grep -aq second-buf /tmp/con.raw && echo "rulsw: app ntcon screen> second-buf drawn"   # (the second buffer shown)
@@ -300,6 +303,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
+  timeout -s KILL 60 ntwasapi.exe > /tmp/wa.out 2>&1; echo "rulsw: ntwasapi status $?"; sed "s/^/rulsw: /" /tmp/wa.out   # (0124: WASAPI, NOT's mmdevapi)
   timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
   timeout -s KILL 60 ntgl.exe > /tmp/gl.out 2>&1; echo "rulsw: ntgl status $?"; sed "s/^/rulsw: /" /tmp/gl.out
   timeout -s KILL 30 ntgpu.exe > /tmp/gpu.out 2>&1; echo "rulsw: ntgpu status $?"; sed "s/^/rulsw: /" /tmp/gpu.out   # (0120: the GPU's device, against the stub)
@@ -646,6 +650,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ -n $n ]] && grep -aq "^rulsw: audio: close .*, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntaudio's $k ($n)"; ok=0; }
   done
   need '^rulsw: ntaudio: PlaySound 1,'
+  need '^rulsw: ntwasapi status 0$'; need '^rulsw: ntwasapi: render default 0, 1 render endpoints, capture default 0x80070490$'   # (0124)
+  need '^rulsw: ntwasapi: "NOT Speakers"$'; need '^rulsw: ntwasapi: 48000 Hz, 2 channels, 32 bits, initialized 0, buffer 4800 frames$'
+  need '^rulsw: ntwasapi drained 1, position 24000 of 24000 frames (frequency 48000), stopped 0$'; need '^rulsw: ntwasapi endpoint volume set 0.25 read 0.25$'
+  n=$(grep -a '^rulsw: ntwasapi tone' "$c" | sed -n 's/.* \([0-9]*\) bytes, hash \([0-9a-f]*\)$/\1 bytes, hash \2/p')
+  [[ -n $n ]] && grep -aq "^rulsw: ntwasapi: audio: close .*: 48000 Hz, 2 channels, 32 bits float, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntwasapi's tone ($n)"; ok=0; }
   [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound played 0, cursor moved 1, stopped 1$'   # (0009's winmm)
   need '^rulsw: ntwaitbench: round trip [0-9.]* us, wait [0-9.]* us$'; need '^rulsw: ntwaitbench: call [0-9.]* us$'     # (0085: the waits work; their times said)
   need '^rulsw: ntpipe: anonymous pipe right'

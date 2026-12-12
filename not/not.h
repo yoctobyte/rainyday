@@ -164,6 +164,7 @@ int con_session_end(uint32_t event);    /* logoff 5, shutdown 6 to every console
 int con_pollfds(struct pollfd *pf, int max);
 void con_polled(const struct pollfd *pf, int n);
 int con_tick(void);
+void con_dump(void);                    /* (SIGUSR2: the consoles, held calls; 0127) */
 int w32k_char_key(uint32_t ch, uint16_t *vk, uint16_t *sc, int *shift);
 uint16_t w32k_vk_scan(uint32_t vk);
 struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */

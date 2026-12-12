@@ -506,6 +506,9 @@ void process_gone(int pid)
 #define NCALL 256
 static struct call *calls[NCALL];       /* waiting for a delegated call's result */
 
+static uint64_t mono_ns(int clock);
+static void live_del(uint64_t tag);
+
 static const char *call_name(uint64_t nr)
 {
     if (nr >= 0x1000 && nr - 0x1000 < W32K_NCALLS)
@@ -530,6 +533,7 @@ void done_value(struct call *c, uint64_t value)
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    live_del(c->q.tag);
     for (int i = 0; i < NCALL; i++)
         if (calls[i] == c)
             calls[i] = 0;
@@ -546,6 +550,7 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
         gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
             fprintf(stderr, "not: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+        live_del(c->q.tag);
         for (int i = 0; i < NCALL; i++)
             if (calls[i] == c)
                 calls[i] = 0;
@@ -1170,6 +1175,54 @@ static uint64_t mono_ns(int clock)
 
 static uint64_t mono_cache;
 
+/* the calls not answered yet, for SIGUSR2's dump (ticket 0127): each request's tag, who asked, what, since when;
+   copies, so a call freed without done() (a thread gone) is never read */
+#define NLIVE 2048
+static struct live { uint64_t tag, nr, a0, a1, t; int32_t pid, tid; } live[NLIVE];
+
+static void live_add(const struct rulsw_req *q)
+{
+    static int at;
+    for (int n = 0; n < NLIVE; n++, at = (at + 1) % NLIVE)
+        if (!live[at].tag) {
+            live[at] = (struct live){ q->tag, q->nr, q->arg[0], q->arg[1], mono_ns(CLOCK_MONOTONIC), q->pid, q->tid };
+            return;
+        }
+}
+
+static void live_del(uint64_t tag)
+{
+    for (int i = 0; tag && i < NLIVE; i++)
+        if (live[i].tag == tag)
+            live[i].tag = 0;
+}
+
+static volatile sig_atomic_t dump_asked;
+static void on_usr2(int sig)
+{
+    (void)sig;
+    dump_asked = 1;
+}
+
+/* SIGUSR2: every call older than a second, then the consoles' own state (nt_con.c) */
+static void live_dump(void)
+{
+    uint64_t now = mono_ns(CLOCK_MONOTONIC);
+    int n = 0;
+    fprintf(stderr, "not: dump: calls waiting over 1 s:\n");
+    for (int i = 0; i < NLIVE; i++)
+        if (live[i].tag && kill(live[i].pid, 0) && errno == ESRCH)
+            live[i].tag = 0;            /* (its process gone without a GONE for it: NtContinue's, a thread's end) */
+        else if (live[i].tag && now - live[i].t > 1000000000ull && strcmp(call_name(live[i].nr), "NtContinue")) {
+            fprintf(stderr, "not: dump:   %d/%d %s (%#llx %#llx) for %llu ms\n", live[i].pid, live[i].tid,
+                    call_name(live[i].nr), (unsigned long long)live[i].a0, (unsigned long long)live[i].a1,
+                    (unsigned long long)((now - live[i].t) / 1000000));
+            n++;
+        }
+    fprintf(stderr, "not: dump: %d\n", n);
+    con_dump();
+}
+
 /* NOT_TRACE="NAME,NAME..." (prefixes; "wndproc": the window procedures called; "exception": the faults): those calls logged, verbose or not
    (a lighter log than verbose's, which a slow console cuts short) */
 int traced(const char *name)
@@ -1348,6 +1401,7 @@ int main(int argc, char **argv)
     }
     verbose = argc > 1 && !strcmp(argv[1], "-v") ? 1 : argc > 1 && !strcmp(argv[1], "-vv") ? 2 : 0;
     signal(SIGUSR1, on_usr1);
+    signal(SIGUSR2, on_usr2);           /* (the waiting calls dumped: 0127) */
     dev = open("/dev/rulsw", O_RDWR);
     if (dev < 0) {
         perror("not: /dev/rulsw");
@@ -1416,6 +1470,10 @@ int main(int argc, char **argv)
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
 #define ST_LAP(i) do { if (stats) { uint64_t t_ = mono_ns(CLOCK_MONOTONIC); st_k[i] += t_ - st_l; st_l = t_; } } while (0)
         uint64_t st_l = st_a;
+        if (dump_asked) {
+            dump_asked = 0;
+            live_dump();
+        }
         if (verbose_flip) {
             verbose_flip = 0;
             verbose = !verbose;
@@ -1500,6 +1558,7 @@ int main(int argc, char **argv)
                 continue;
             }
             c->q = q;
+            live_add(&q);
             call(c);
         } else if (q.kind == RULSW_RESULT) {
             struct call *c = call_of(q.tag);
@@ -1510,6 +1569,7 @@ int main(int argc, char **argv)
             c->k(c, q.result);
             serving = 0;
         } else if (q.kind == RULSW_GONE) {
+            live_del(q.tag);
             w32k_call_gone(q.tag);
             if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag) || ports_gone(q.tag))
                 continue;

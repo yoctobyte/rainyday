@@ -111,6 +111,8 @@ static struct con {
     uint64_t ib_at;
     char out[16384];
     size_t nout;
+    char *bl;                           /* what the terminal took not yet (its writes would block): sent when it can, */
+    size_t nbl, cbl;                    /* in order, never dropped (0127: a slow reader lost "ready for keys") */
     int hung;                           /* the terminal hung up: reads answered empty */
     uint64_t kill_at;                   /* a close, logoff or shutdown event sent: who is left then is ended */
 } cons[NCON];
@@ -173,20 +175,59 @@ static struct con *con_of_handle(uint64_t h, int *out)
 
 /* ---- the terminal: VT out ---- */
 
-static void out_flush(struct con *k)
+#define BL_MAX (8u << 20)              /* (a terminal that took nothing of 8 MB: given up on, said once) */
+
+/* as much as the terminal takes now; 1: all of it */
+static int out_write(struct con *k, const char *d, size_t *n)
 {
     size_t at = 0;
-    while (at < k->nout) {
-        ssize_t n = write(k->fd, k->out + at, k->nout - at);
-        if (n > 0)
-            at += (size_t)n;
-        else if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
-            struct pollfd p = { k->fd, POLLOUT, 0 };
-            if (poll(&p, 1, 1000) <= 0)
-                break;                  /* (a terminal not draining: what is left is dropped) */
-        } else
+    while (at < *n) {
+        ssize_t w = write(k->fd, d + at, *n - at);
+        if (w > 0)
+            at += (size_t)w;
+        else if (w < 0 && errno == EINTR)
+            continue;
+        else if (w < 0 && errno == EAGAIN)
             break;
+        else {                          /* (gone: nothing more will be taken) */
+            at = *n;
+            break;
+        }
     }
+    *n -= at;
+    if (*n && at)
+        memmove((char *)d, d + at, *n);
+    return !*n;
+}
+
+/* the backlog first, then the staged output; what is not taken joins the backlog (the poll loop's POLLOUT
+   sends it: con_pollfds); NOT never waits on a terminal */
+static void out_flush(struct con *k)
+{
+    if (k->nbl && !out_write(k, k->bl, &k->nbl)) {
+        /* (still backed up: the new output after it) */
+    } else if (k->nout) {
+        size_t n = k->nout;
+        out_write(k, k->out, &n);
+        k->nout = n;
+    }
+    if (!k->nout)
+        return;
+    if (k->nbl + k->nout > k->cbl) {
+        size_t c = k->cbl ? k->cbl : 65536;
+        while (c < k->nbl + k->nout)
+            c *= 2;
+        char *b = c <= BL_MAX ? realloc(k->bl, c) : 0;
+        if (!b) {
+            fprintf(stderr, "not: console %d: its terminal takes nothing: %zu bytes dropped\n", (int)(k - cons),
+                    k->nbl + k->nout);
+            k->nbl = k->nout = 0;
+            return;
+        }
+        k->bl = b, k->cbl = c;
+    }
+    memcpy(k->bl + k->nbl, k->out, k->nout);
+    k->nbl += k->nout;
     k->nout = 0;
 }
 
@@ -870,12 +911,20 @@ static void con_free(struct con *k)
     if (!k->shown_vis)
         emit(k, "\033[?25h", 6);
     out_flush(k);
+    for (int t = 0; k->nbl && t < 20; t++) {    /* (the console's end: its backlog given 2 s to go) */
+        struct pollfd q = { k->fd, POLLOUT, 0 };
+        if (poll(&q, 1, 100) > 0 && (q.revents & (POLLHUP | POLLERR)))
+            break;
+        out_flush(k);
+    }
     if (k->saved_ok)
         tcsetattr(k->fd, TCSANOW, &k->saved);
     close(k->fd);
     for (int b = 0; b < NSB; b++)
         free(k->sb[b].cells);
     free(k->dirty);
+    free(k->bl);
+    k->bl = 0, k->nbl = k->cbl = 0;
     memset(k, 0, sizeof *k);
 }
 
@@ -1058,19 +1107,23 @@ int con_pollfds(struct pollfd *pf, int max)
 {
     int n = 0;
     for (int i = 0; i < NCON && n < max; i++)
-        if (cons[i].used && cons[i].has_in)
-            pf[n++] = (struct pollfd){ cons[i].fd, POLLIN, 0 };
+        if (cons[i].used && (cons[i].has_in || cons[i].nbl))
+            pf[n++] = (struct pollfd){ cons[i].fd, (short)((cons[i].has_in ? POLLIN : 0) | (cons[i].nbl ? POLLOUT : 0)), 0 };
     return n;
 }
 
 void con_polled(const struct pollfd *pf, int n)
 {
     for (int j = 0; j < n; j++) {
-        if (!(pf[j].revents & (POLLIN | POLLHUP | POLLERR)))
-            continue;
         for (int i = 0; i < NCON; i++) {
             struct con *k = &cons[i];
             if (!k->used || k->fd != pf[j].fd)
+                continue;
+            if (k->nbl && (pf[j].revents & POLLOUT))
+                out_flush(k);           /* (the backlog: what it takes now) */
+            if (k->nbl && !k->has_in && (pf[j].revents & (POLLHUP | POLLERR)))
+                k->nbl = 0;             /* (an output terminal gone: nobody to take it) */
+            if (!k->has_in || !(pf[j].revents & (POLLIN | POLLHUP | POLLERR)))
                 continue;
             ssize_t r = read(k->fd, k->ib + k->nib, sizeof k->ib - (size_t)k->nib);
             if (r > 0) {
@@ -1657,4 +1710,22 @@ answer:
     free(p);
     return 1;
 #undef HANDLE_
+}
+
+/* SIGUSR2's dump (not.c, ticket 0127): each console's processes, modes, input and the calls it holds */
+void con_dump(void)
+{
+    for (int i = 0; i < NCON; i++) {
+        struct con *k = &cons[i];
+        if (!k->used)
+            continue;
+        fprintf(stderr, "not: dump: console %d: fd %d, in mode %#x, %d records, %d typed, line %d, %d bytes unmade, "
+                        "%zu out, hung %d, shown %d, terminal %dx%d\n", i, k->fd, k->in_mode, k->nrec, k->nready,
+                k->nline, k->nib, k->nout + k->nbl, k->hung, k->shown, k->tw, k->th);
+        for (int j = 0; j < NATT; j++)
+            if (k->att[j].pid)
+                fprintf(stderr, "not: dump:   process %d\n", k->att[j].pid);
+        for (struct pend *p = k->pends; p; p = p->next)
+            fprintf(stderr, "not: dump:   held: api %u of %d\n", p->api, p->pid);
+    }
 }
