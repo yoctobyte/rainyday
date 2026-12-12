@@ -15,6 +15,7 @@
 #include "../../uaccess.h"
 #include "../../rulsw.h"
 #include "../../lib/string.h"
+#include "../../errno.h"
 
 struct tss {
     uint32_t reserved0;
@@ -504,6 +505,20 @@ extern char uaccess_start[], uaccess_fault[];    /* uaccess.S: the copies that m
    panic, to be found; else said, and a page that is there (SMAP refused
    it: mapping it would not help, it would fault again) kills the process,
    a page that is not is mapped as before */
+/* a page fault with no memory for the page: 1, handled (the access goes
+   again once a process killed for it is gone; or this process is the one,
+   and dies on the way out); 0: as a bad access (nobody to kill; or the
+   kernel's copy for a process being killed: -EFAULT, so its call ends) */
+static int oom_fault(int user)
+{
+    if (!oom_kill())
+        return 0;
+    if (oom_victim(current->tgid))
+        return user;
+    yield();
+    return 1;
+}
+
 static int stray_user_access(struct trapframe *tf)
 {
     if (tf->vector != 14 || (tf->cs & 3) || read_cr2() >= USER_TOP ||
@@ -551,13 +566,18 @@ void trap(struct trapframe *tf)
     if (user && current) {
         current->orig_nr = (uint64_t)-1;      /* not a syscall */
     }
+    int pf = -1;                        /* a user address's page fault: uvm_fault's answer */
+    if (tf->vector == 14 && current && read_cr2() < USER_TOP && !stray_user_access(tf) &&
+        (tf->error & (PF_FETCH | PF_PRESENT)) != (PF_FETCH | PF_PRESENT))
+        pf = uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0);
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);
     } else if (tf->vector >= VEC_MSI0 && tf->vector < VEC_MSI0 + NMSI) {
         msi_handle((int)tf->vector - VEC_MSI0);
-    } else if (tf->vector == 14 && current && read_cr2() < USER_TOP && !stray_user_access(tf) &&
-               (tf->error & (PF_FETCH | PF_PRESENT)) != (PF_FETCH | PF_PRESENT) &&
-               uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
+    } else if (pf == -ENOMEM && oom_fault(user)) {
+        /* no memory for the page: a process killed to make room (ticket
+           0110); the access is tried again, or this one dies of it */
+    } else if (pf == 0) {
         /* (code from a page that is there but not executable: no fault
            mends that; it goes on to SIGSEGV below, not round again) */
         /* a user page the process may touch, now mapped (the kernel takes

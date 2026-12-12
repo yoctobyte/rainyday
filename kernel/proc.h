@@ -390,7 +390,9 @@ int uvm_may_grow(struct proc *p, uint64_t n, int data);
    instead of reading what a program put there (ticket 0030) */
 #define MMAP_MIN_ADDR 0x10000
 int uvm_low_ok(uint64_t addr);          /* 1: addr may be mapped (EPERM else) */
-int uvm_fault(struct proc *p, uint64_t va, int write);
+int uvm_fault(struct proc *p, uint64_t va, int write);   /* 0; -1: not allowed; -ENOMEM: no memory */
+int oom_kill(void);                     /* mm/oom.c: a process killed to make room (1), or nobody to (0) */
+int oom_victim(int tgid);               /* that process the one being killed */
 long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force);
 struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */
 void mm_drop(struct mm *m);

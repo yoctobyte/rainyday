@@ -97,7 +97,9 @@ static uint64_t nx(const struct vma *v)
     return (v->prot & PROT_EXEC) ? 0 : PTE_NX;
 }
 
-/* force: a debugger's read of a PROT_NONE region */
+/* force: a debugger's read of a PROT_NONE region. 0; -1: the access is
+   not allowed (SIGSEGV); -ENOMEM: no memory for the page (ticket 0110:
+   the caller makes room, mm/oom.c, and tries again) */
 static int fault(struct proc *p, uint64_t va, int write, int force)
 {
     int tries = 0;
@@ -120,7 +122,7 @@ again:;
         frame_ref(pa);
         if (vm_map(p->mm->pml4, va, pa, f) < 0) {
             frame_free(pa);
-            return -1;
+            return -ENOMEM;
         }
         return 0;
     }
@@ -140,14 +142,14 @@ again:;
         }
         uint64_t npa = frame_alloc();
         if (!npa)
-            return -1;
+            return -ENOMEM;
         if (old != zero_pa)
             memcpy(P2V(npa), P2V(old), PAGE_SIZE);      /* (frame_alloc's are zeroed) */
         vm_unmap(p->mm->pml4, va);
         frame_free(old);
         if (vm_map(p->mm->pml4, va, npa, PTE_U | PTE_W | nx(v)) < 0) {
             frame_free(npa);
-            return -1;
+            return -ENOMEM;
         }
         return 0;
     }
@@ -186,22 +188,22 @@ again:;
                 return -1;
             }
             if (r < 0)
-                return -1;
+                return r == -ENOMEM ? -ENOMEM : -1;
         }
         if (fpa && (v->shared || !write)) {
             if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : user) < 0)
-                return -1;
+                return -ENOMEM;
             frame_ref(fpa);
             return 0;
         }
         if (fpa) {
             uint64_t npa = frame_alloc();
             if (!npa)
-                return -1;
+                return -ENOMEM;
             memcpy(P2V(npa), P2V(fpa), PAGE_SIZE);
             if (vm_map(p->mm->pml4, va, npa, flags) < 0) {
                 frame_free(npa);
-                return -1;
+                return -ENOMEM;
             }
             return 0;
         }
@@ -210,17 +212,17 @@ again:;
         uint64_t z = zero_page();       /* read first: the zero page, read-only */
         if (z) {
             if (vm_map(p->mm->pml4, va, z, user) < 0)
-                return -1;
+                return -ENOMEM;
             frame_ref(z);
             return 0;
         }
     }
     uint64_t pa = frame_alloc();
     if (!pa)
-        return -1;
+        return -ENOMEM;
     if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
         frame_free(pa);
-        return -1;
+        return -ENOMEM;
     }
     return 0;
 }
