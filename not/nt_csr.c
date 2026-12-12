@@ -69,6 +69,8 @@ static int static_data(struct call *c, uint64_t at)
     for (int i = 0; csd[i]; i++)
         *(uint16_t *)(b + 0x3A + 2 * i) = (uint8_t)csd[i];             /* CSDVersion */
     sys_basic_info(b + 0x140);                  /* SysInfo */
+    *(uint32_t *)(b + 0x1AFC) = 0xFFFFFFFF;     /* TermsrvClientTimeZoneId: TIME_ZONE_ID_INVALID, no terminal server's
+                                                   zone (else kernel32 takes ktTermsrvClientBias, 0, for the local time) */
     int bad = poke(c->q.pid, at, blk, BLOCK);
     free(blk);
     return bad;

@@ -36,6 +36,12 @@ Collected from the kernel session's notes when NOT got its own session
 - 2026-12-10, tab overlap: "scale dialogs". Dialog units follow the real
   face; apps with fixed-pixel layouts get marked patches (taskmgr,
   msconfig: not/reactos/0006, 0007).
+- 2026-12-10 (passed on by poke on 12-12): NOT follows the host's own
+  settings: keyboard layout and layout switching, locale, time zone,
+  fonts/DPI and colours come from the host desktop, live where the host
+  changes them, with no ReactOS tool (input.dll, intl.cpl, timedate.cpl)
+  running in the background. (How this fits the OpenDyslexic default
+  above is on the open-questions list.)
 
 ## Patching
 - ReactOS/Wine userland may be forked and patched, but only as marked

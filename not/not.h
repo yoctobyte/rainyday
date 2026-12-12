@@ -396,3 +396,12 @@ struct ipinfo {
 const struct ipinfo *ipinfo_get(void);
 int ipinfo_shown(const struct ipinfo *s, int out[IPINFO_MAXIF]);
 void ipinfo_adapter(const struct ipif *f, char out[40]);
+
+/* the host's time zone (nt_tz.c, 0117) */
+void tz_tick(void);
+void tz_now(int64_t *bias, uint32_t *id);
+void tz_rtl(uint8_t *z);
+
+/* the host's locale (nt_locale.c, 0117) */
+uint32_t host_user_lcid(void);
+uint16_t host_ui_lang(void);

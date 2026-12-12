@@ -120,7 +120,7 @@ static void serverinfo_fill(void)
     *(uint16_t *)(area + si + W32K_SERVERINFO_dmLogPixels) = 96;
     area[si + W32K_SERVERINFO_Planes] = 1;
     area[si + W32K_SERVERINFO_BitsPixel] = 32;
-    *(uint16_t *)(area + si + W32K_SERVERINFO_UILangID) = 0x0409;
+    *(uint16_t *)(area + si + W32K_SERVERINFO_UILangID) = host_ui_lang();   /* (the host's: 0117) */
     SET64(si + W32K_SERVERINFO_cHandleEntries, N_HE);
     SET32(si + W32K_SERVERINFO_cbHandleTable, N_HE * W32K_USER_HANDLE_ENTRY_SIZE);
     for (int i = 0; i < 256; i++) {             /* (OEM and ANSI the same: the terminal is UTF-8) */

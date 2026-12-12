@@ -77,6 +77,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntcon.exe" "$here/../user/nt
 $CC -o "$work/ptyrun" "$here/ptyrun.c" || exit 1          # (a terminal for the console's tests)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpath.exe" "$here/../user/ntpath.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthost.exe" "$here/../user/nthost.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
@@ -178,7 +179,7 @@ if [[ -n $ros ]]; then
   for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
@@ -216,7 +217,7 @@ rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
 [ -x /bin/https-srv ] && cd /etc/rainyday-https && https-srv 8443 srv.pem srv.key 8444 rogue.pem rogue.key > /tmp/https.out 2>&1 & cd /   # (0102: HTTPS on 8443, a rogue CA's on 8444)
-NOT_CA_FILE=/etc/rainyday-https/ca.pem NOT_START=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+TZ='CET-1CEST,M3.5.0,M10.5.0/3' LC_TIME=nl_NL.UTF-8 NOT_CA_FILE=/etc/rainyday-https/ca.pem NOT_START=0 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 notpid=$!
 true # APP
@@ -302,6 +303,7 @@ if [ -e /bin/nthello.exe ]; then
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   timeout 60 nttext.exe > /tmp/text.out 2>&1; echo "rulsw: nttext status $?"; sed "s/^/rulsw: /" /tmp/text.out
   timeout 30 ntpath.exe > /tmp/path.out 2>&1; echo "rulsw: ntpath status $?"; sed "s/^/rulsw: /" /tmp/path.out   # (GDI paths: 0115)
+  timeout 30 nthost.exe > /tmp/host.out 2>&1; echo "rulsw: nthost status $?"; sed "s/^/rulsw: /" /tmp/host.out   # (the host's settings: 0117)
   # (its frame, drawn by NOT (WM_NCPAINT): 320x160, the classic scheme; px X Y: the pixel, rrggbb)
   T="/tmp/disp/Text in NOT.ppm"
   px() { od -An -tx1 -j $((15 + 3 * ($2 * 320 + $1))) -N 3 "$T" | tr -d ' '; }
@@ -585,6 +587,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ppm red ff0000$'
   need '^rulsw: nttext status 0$'
   need '^rulsw: ntpath: ok 15$'
+  need '^rulsw: nthost: ok$'
   need '^rulsw: nttext: Verdana drawn by Arial$'
   need '^rulsw: ntinput status 0$'
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \

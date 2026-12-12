@@ -1423,6 +1423,16 @@ int main(int argc, char **argv)
                 kusd_update(kusd);
                 last_tick = now;
             }
+            static uint64_t last_tz;    /* (the host's time zone, once a second: changes, DST: nt_tz.c, 0117) */
+            if (!last_tz || now - last_tz >= 1000000000) {
+                int64_t bias;
+                uint32_t id;
+                tz_tick();
+                tz_now(&bias, &id);
+                kusd_time(kusd, 0x020, (uint64_t)bias);     /* TimeZoneBias */
+                kusd_w32(kusd, 0x240, id);                  /* TimeZoneId */
+                last_tz = now;
+            }
             clock_publish(kusd);
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */

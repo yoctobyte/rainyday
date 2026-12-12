@@ -464,12 +464,10 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }
-    case 0x2c: {                        /* SystemCurrentTimeZoneInformation (RTL_TIME_ZONE_INFORMATION, 172): UTC, as
-                                           the shared page's bias */
-        uint8_t z[172] = { 0 };
-        static const char nm[] = "Coordinated Universal Time";
-        for (int i = 0; nm[i]; i++)
-            z[4 + 2 * i] = (uint8_t)nm[i], z[88 + 2 * i] = (uint8_t)nm[i];     /* StandardName, DaylightName */
+    case 0x2c: {                        /* SystemCurrentTimeZoneInformation (RTL_TIME_ZONE_INFORMATION, 172): the
+                                           host's zone (nt_tz.c, 0117) */
+        uint8_t z[172];
+        tz_rtl(z);
         if (len < sizeof z) {
             done(c, STATUS_INFO_LENGTH_MISMATCH);
             return;
@@ -477,14 +475,17 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, z, sizeof z, retlen));
         return;
     }
-    case 3: {                           /* SystemTimeOfDayInformation: BootTime, CurrentTime, TimeZoneBias (UTC
-                                           here, as the shared page), TimeZoneId, ...; as much as asked for (48) */
+    case 3: {                           /* SystemTimeOfDayInformation: BootTime, CurrentTime, TimeZoneBias and
+                                           TimeZoneId (the host's zone, as the shared page), ...; as much as asked for (48) */
         struct timespec rt, bt;
         clock_gettime(CLOCK_REALTIME, &rt);
         clock_gettime(CLOCK_BOOTTIME, &bt);
         uint64_t now = (uint64_t)rt.tv_sec * 10000000 + (uint64_t)rt.tv_nsec / 100 + 116444736000000000ull;
         uint64_t up = (uint64_t)bt.tv_sec * 10000000 + (uint64_t)bt.tv_nsec / 100;
-        uint64_t b[6] = { now - up, now, 0, 0, 0, 0 };
+        int64_t bias;
+        uint32_t id;
+        tz_now(&bias, &id);
+        uint64_t b[6] = { now - up, now, (uint64_t)bias, id, 0, 0 };
         if (len > sizeof b) {
             done(c, STATUS_INFO_LENGTH_MISMATCH);
             return;
@@ -771,21 +772,24 @@ void nt_query_system_time(struct call *c)
 }
 
 /* NtQueryDefaultLocale(user, lcid*), NtQueryDefaultUILanguage(langid*): en-US */
+/* NtQueryDefaultLocale(user, lcid*): the user's: the host's (nt_locale.c, 0117); the system's: en-US (NOT's code
+   page tables are 1252's) */
 void nt_query_default_locale(struct call *c)
 {
-    uint32_t v = 0x409;
+    uint32_t v = (uint8_t)arg(c, 0) ? host_user_lcid() : 0x409;
     done(c, poke(c->q.pid, arg(c, 1), &v, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 void nt_query_default_ui_language(struct call *c)
 {
-    uint16_t v = 0x409;
+    uint16_t v = host_ui_lang();        /* (the host's: nt_locale.c, 0117) */
     done(c, poke(c->q.pid, arg(c, 0), &v, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 void nt_query_install_ui_language(struct call *c)
 {
-    nt_query_default_ui_language(c);
+    uint16_t v = 0x409;                 /* (what ReactOS was installed as) */
+    done(c, poke(c->q.pid, arg(c, 0), &v, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 /* NtOpenSymbolicLinkObject(handle*, access, oa): the drive letters NOT
