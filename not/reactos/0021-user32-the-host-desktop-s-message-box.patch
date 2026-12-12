@@ -1,0 +1,90 @@
+diff --git a/win32ss/user/user32/windows/messagebox.c b/win32ss/user/user32/windows/messagebox.c
+index 2b4f909465..765463ec11 100644
+--- a/win32ss/user/user32/windows/messagebox.c
++++ b/win32ss/user/user32/windows/messagebox.c
+@@ -104,6 +104,73 @@ static const MSGBTNINFO MsgBtnInfo[] =
+ 
+ /* INTERNAL FUNCTIONS ********************************************************/
+ 
++/* Rainyday: the host desktop's message box, asked of NOT (Rainyday's
++   userland OT server) through its device \\.\NotHost, as comdlg32's
++   file chooser is (Rainyday's not/nt_host.c has the request: Save 4, the
++   strings the caption and the text, Flags the MB_ style; the answer the
++   button's ID in FilterIndex). Without that device (ReactOS itself), with
++   no host program to show it, with NOT_HOST_MESSAGEBOX=0 in NOT's
++   environment, and for what the host's boxes do not have (an icon of the
++   program's own, a Help button, a time limit), the box below, as before. */
++#define RAINYDAY_IOCTL_FILE_DIALOG 0x222004     /* CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS) */
++#define RAINYDAY_MB_CHARS 8192
++typedef struct { DWORD Size, Save, Flags, FilterIndex; ULONGLONG Owner; DWORD Bytes, Reserved; } RAINYDAY_MB_IN;
++typedef struct { DWORD Result, FilterIndex, Bytes, Reserved; } RAINYDAY_MB_OUT;
++
++/* the button's ID; 0: the box below */
++static int RainydayHostMessageBox(CONST MSGBOXPARAMSW *p, LPCWSTR caption, UINT timeout)
++{
++    UINT type = p->dwStyle & MB_TYPEMASK;
++    RAINYDAY_MB_IN *in;
++    RAINYDAY_MB_OUT out;
++    LPCWSTR text = p->lpszText;
++    DWORD nc, nt, got = 0, i;
++    WCHAR *s;
++    HANDLE dev;
++    int ret = 0;
++
++    if (timeout != (UINT)-1 || (p->dwStyle & (MB_USERICON | MB_HELP)) || type >= ARRAYSIZE(MsgBtnInfo) ||
++        (text && IS_INTRESOURCE(text)) || IS_INTRESOURCE(caption))
++        return 0;
++    nc = min(lstrlenW(caption), 1024);
++    nt = text ? min(lstrlenW(text), RAINYDAY_MB_CHARS - 1024 - 4) : 0;
++    dev = CreateFileW(L"\\\\.\\NotHost", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++    if (dev == INVALID_HANDLE_VALUE)
++        return 0;
++    in = HeapAlloc(GetProcessHeap(), 0, sizeof(*in) + RAINYDAY_MB_CHARS * sizeof(WCHAR));
++    if (in)
++    {
++        s = (WCHAR *)(in + 1);
++        memcpy(s, caption, nc * sizeof(WCHAR));
++        s[nc] = 0;
++        if (nt)
++            memcpy(s + nc + 1, text, nt * sizeof(WCHAR));
++        s[nc + 1 + nt] = 0;
++        in->Size = sizeof(*in);
++        in->Save = 4;
++        in->Flags = p->dwStyle;
++        in->FilterIndex = 0;
++        in->Owner = (ULONG_PTR)p->hwndOwner;
++        in->Bytes = (nc + nt + 2) * sizeof(WCHAR);
++        in->Reserved = 0;
++        if (DeviceIoControl(dev, RAINYDAY_IOCTL_FILE_DIALOG, in, sizeof(*in) + in->Bytes, &out, sizeof(out), &got, NULL) &&
++            got >= sizeof(out) && out.Result <= 1)
++        {
++            for (i = 0; i < MsgBtnInfo[type].btnCnt; i++)       /* (only one of its own buttons) */
++                if ((DWORD)MsgBtnInfo[type].btnIdx[i] == out.FilterIndex)
++                    ret = out.FilterIndex;
++            if (!ret)                   /* (closed: Cancel if it has one, else its last) */
++                ret = MsgBtnInfo[type].btnIdx[MsgBtnInfo[type].btnCnt - 1];
++            for (i = 0; i < MsgBtnInfo[type].btnCnt && out.Result == 1; i++)
++                if (MsgBtnInfo[type].btnIdx[i] == IDCANCEL)
++                    ret = IDCANCEL;
++        }
++        HeapFree(GetProcessHeap(), 0, in);
++    }
++    CloseHandle(dev);
++    return ret;
++}
++
+ static UINT
+ LoadAllocStringW(
+     IN HINSTANCE hInstance OPTIONAL,
+@@ -536,6 +603,11 @@ MessageBoxTimeoutIndirectW(
+         return 0;
+     }
+ 
++    ret = RainydayHostMessageBox(lpMsgBoxParams, lpMsgBoxParams->lpszCaption ? lpMsgBoxParams->lpszCaption : L"Error",
++                                 dwTimeout);
++    if (ret)
++        return ret;                     /* (Rainyday: the host's box answered) */
++
+     ZeroMemory(&mbd, sizeof(mbd));
+     memcpy(&mbd.mbp, lpMsgBoxParams, sizeof(mbd.mbp));
+     mbd.wLanguageId = (WORD)lpMsgBoxParams->dwLanguageId;

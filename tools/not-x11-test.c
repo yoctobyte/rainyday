@@ -205,6 +205,31 @@ static int choose(int save, uint64_t owner, const char *title, const char *dir, 
     return r.id == cookie ? r.kind : -1;
 }
 
+/* a colour or message box asked (BKM_FILEDIALOG kind 3 or 4: two strings, a[0] the style) and answered: its kind;
+   body as text, a[0] in *a0 */
+static int ask2(int kind, const char *s0, const char *s1, int style, const char *drive, char *body, size_t n, int *a0)
+{
+    static uint64_t cookie = 900;
+    char b[512];
+    int k = snprintf(b, sizeof b, "%s%c%s%c", s0, 0, s1, 0);
+    struct bkmsg m = { BKM_FILEDIALOG, (uint32_t)k, ++cookie, 0x10022, { style, 0, 0, 0 }, kind, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { b, (size_t)k } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (drive)
+        if (system(drive)) {
+        }
+    if (sendmsg(sock, &h, 0) != (ssize_t)(sizeof m + (size_t)k))
+        exit(1);
+    struct bkmsg r;
+    char got[BKM_MAX] = "";
+    alarm(30);                          /* (a dialog nobody answers: the test ends, it does not hang) */
+    uint32_t len = wait_for(BKM_FILEDIALOG, &r, got, sizeof got - 1);
+    alarm(0);
+    snprintf(body, n, "%.*s", (int)strnlen(got, len), got);
+    *a0 = r.a[0];
+    return r.id == cookie ? r.kind : -1;
+}
+
 /* the helper's next BKM_LAYOUT told that (body, active group), others skipped; 5 s at most */
 static int wait_layout(const char *want, int group)
 {
@@ -298,6 +323,7 @@ static void rect(uint32_t *px, int stride, int l, int t, int r, int b, uint32_t 
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* (each check's line out as it comes: a hang still shows how far) */
     int sv[2];
     if (argc < 2 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
         return 2;
@@ -382,6 +408,40 @@ int main(int argc, char **argv)
         f = fopen(mode, "w");
         fputs("pass\n", f);
         fclose(f);
+        {                               /* (a colour, a message box: the custom one's contract; 0122) */
+            char body[64];
+            int a0 = 0;
+            f = fopen(mode, "w");
+            fputs("#336699\n", f);
+            fclose(f);
+            k = ask2(3, "Pick colour", "#102030", 0, 0, body, sizeof body, &a0);
+            f = fopen(argsf, "r");
+            got = f ? fread(args, 1, sizeof args - 1, f) : 0;
+            args[got] = 0;
+            if (f)
+                fclose(f);
+            check("colour: the custom one asked (color, title, the colour) and answered", k == 0 &&
+                  !strcmp(body, "#336699") && !strncmp(args, "color\nPick colour\n#102030\n", 26));
+            f = fopen(mode, "w");
+            fputs("7\n", f);
+            fclose(f);
+            k = ask2(4, "Cap", "Text here", 0x24 /* MB_YESNO | MB_ICONQUESTION */, 0, body, sizeof body, &a0);
+            f = fopen(argsf, "r");
+            got = f ? fread(args, 1, sizeof args - 1, f) : 0;
+            args[got] = 0;
+            if (f)
+                fclose(f);
+            check("message box: the custom one asked (message, caption, text, style) and its button: IDNO",
+                  k == 0 && a0 == 7 && !strncmp(args, "message\nCap\nText here\n36\n", 25));
+            f = fopen(mode, "w");
+            fputs("cancel\n", f);
+            fclose(f);
+            k = ask2(4, "Cap", "Closed", 3 /* MB_YESNOCANCEL */, 0, body, sizeof body, &a0);
+            check("message box: closed is its Cancel (IDCANCEL)", k == 0 && a0 == 2);
+            f = fopen(mode, "w");
+            fputs("pass\n", f);            /* (what follows: the first declines) */
+            fclose(f);
+        }
         const char *mctl = getenv("MOCK_CTL"), *mlog = getenv("MOCK_LOG");
         if (mctl && mlog) {             /* (the portal next: not-portal and the mock portal on a private bus; 0122) */
             f = fopen(mctl, "w");
@@ -421,6 +481,16 @@ int main(int argc, char **argv)
             if (t)
                 fclose(t);
             check("file chooser: kept over its owner (WM_TRANSIENT_FOR: NOT's window)", strstr(tc, "\"not\"") != 0);
+            {                           /* (zenity's message box and colour chooser, Return pressed: 0122) */
+                char body[64];
+                int a0 = 0;
+                k = ask2(4, "Zenity box", "Yes, no or cancel?", 3, "(w=$(xdotool search --sync --onlyvisible --name "
+                         "'^Zenity box$' | head -1); sleep 1; xdotool windowfocus --sync $w; xdotool key --window $w "
+                         "Return) >/dev/null 2>&1 &", body, sizeof body, &a0);
+                check("message box: zenity's, its first button (IDYES)", k == 0 && a0 == 6);
+                /* (zenity's colour chooser not driven here: GTK's takes no Return; its answers' forms are
+                   tools/hostdlg-test.c's) */
+            }
         } else
             printf("not-x11-test: (no zenity or xdotool: that part skipped)\n");
     }

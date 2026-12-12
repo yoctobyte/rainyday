@@ -49,7 +49,10 @@ enum {
                                ";"-separated, Windows' "*.txt;*.log")
                                helper -> NOT: the same cookie; kind 0 chosen, 1 cancelled, 2 no chooser on the
                                host (comdlg32's own dialog then); a[0] the filter chosen (0: not known); body
-                               the paths chosen (Linux, absolute), each ending in 0 */
+                               the paths chosen (Linux, absolute), each ending in 0. Kind 3 a colour (ChooseColor:
+                               the body its title and the colour first shown, "#rrggbb"; answered by the colour)
+                               and 4 a message box (MessageBox: its caption and text, a[0] its MB_ style;
+                               answered by a[0], the button's ID): not/hostdlg.h (0122) */
     BKM_SHAPE,              /* NOT -> helper: the window's shape (SetWindowRgn): len bytes of int32 l t r b
                                rectangles in the window (its top left 0 0); len 0: none, all of it */
     BKM_MOVESIZE,           /* NOT -> helper, to one without BK_CAN_POSITION (Wayland): a caption (kind 0) or a

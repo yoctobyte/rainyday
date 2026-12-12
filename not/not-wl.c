@@ -40,6 +40,7 @@
 #include "backend_proto.h"
 #include "keysyms.h"
 #include "hostlook.h"
+#include "hostdlg.h"
 
 enum { BK_TOPLEVEL, BK_POPUP };
 
@@ -1154,6 +1155,8 @@ static struct {
     uint32_t outlen;
 } ch = { .fd = -1 };
 
+static void chooser_reply(int kind, const char *body, uint32_t n, int32_t a0);
+
 static void chooser_answer(int kind)
 {
     char body[sizeof ch.out];
@@ -1171,8 +1174,14 @@ static void chooser_answer(int kind)
     }
     if (kind == 0 && !n)
         kind = 1;
-    struct bkmsg m = { BKM_FILEDIALOG, n, ch.cookie, 0, { 0, 0, 0, 0 }, kind, 0 };
-    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    chooser_reply(kind, body, n, 0);
+}
+
+/* the answer to NOT: kind 0 chosen, 1 cancelled, 2 none here; body (n bytes); a0 its a[0] */
+static void chooser_reply(int kind, const char *body, uint32_t n, int32_t a0)
+{
+    struct bkmsg m = { BKM_FILEDIALOG, n, ch.cookie, 0, { a0, 0, 0, 0 }, kind, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { (void *)body, n } };
     struct msghdr h = { 0, 0, v, n ? 2 : 1, 0, 0, 0 };
     if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
         exit(0);
@@ -1234,7 +1243,17 @@ static int chooser_run(void)
     for (; ch.tried < 4; ch.tried++) {
         const char *prog = progs[ch.tried];
         int na = 0, multi = ch.kind == 0 && (ch.flags & 1);
-        if (ch.tried == 0) {
+        if (ch.kind >= 3) {             /* (a colour, a message box: hostdlg.h's; 0122) */
+            if (ch.tried == 0) {
+                const char *e = getenv("NOT_FILE_CHOOSER");
+                if (!e || !*e)
+                    continue;
+                snprintf(args[63], sizeof args[63], "%s \"$@\"", e);
+                av[na++] = "sh", av[na++] = "-c", av[na++] = args[63], av[na++] = "not-chooser";
+            }
+            if (!(na = hostdlg_argv(ch.tried, ch.kind, f, nf, (uint32_t)ch.flags, args, av, na)))
+                continue;
+        } else if (ch.tried == 0) {
             const char *e = getenv("NOT_FILE_CHOOSER");
             if (!e || !*e)
                 continue;
@@ -1281,7 +1300,7 @@ static int chooser_run(void)
             if (multi)
                 av[na++] = "--multiple", av[na++] = "--separate-output";
         }
-        for (int i = 0; i < pairs && ch.tried != 3 && ch.kind != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
+        for (int i = 0; i < pairs && ch.tried != 3 && ch.kind < 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
             int j = (first + i) % pairs;
             char pat[512];
             patterns(f[4 + 2 * j], pat, sizeof pat);
@@ -1343,7 +1362,16 @@ static void chooser_read(void)
     while (waitpid(ch.pid, &st, 0) < 0 && errno == EINTR)
         ;
     int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-    if (code == 0 || code == 1) {
+    if (ch.kind >= 3) {                 /* (a colour, a message box: hostdlg.h reads the answer) */
+        char body[8];
+        uint32_t bn;
+        int32_t a0;
+        int r = hostdlg_parse(ch.tried, ch.kind, code, ch.out, ch.outlen, (uint32_t)ch.flags, body, &bn, &a0);
+        if (r >= 0) {
+            chooser_reply(r, body, bn, a0);
+            return;
+        }
+    } else if (code == 0 || code == 1) {
         chooser_answer(code);
         return;
     }

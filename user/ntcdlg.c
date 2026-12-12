@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <commdlg.h>
 #include <stdio.h>
 
 static int CALLBACK first_folder(HWND h, UINT msg, LPARAM lp, LPARAM data)
@@ -83,6 +84,34 @@ static void item(int n, int save, int folders)
     d->lpVtbl->Release(d);
 }
 
+/* ChooseColor, the first colour #102030: the one chosen, or none */
+static void colour(int n)
+{
+    static COLORREF custom[16];
+    CHOOSECOLORW cc = { sizeof cc };
+    cc.rgbResult = RGB(0x10, 0x20, 0x30);
+    cc.lpCustColors = custom;
+    cc.Flags = CC_RGBINIT;
+    printf("ntcdlg: asking %d\n", n);
+    fflush(stdout);
+    if (ChooseColorW(&cc))
+        printf("ntcdlg: %d colour %02x%02x%02x\n", n, GetRValue(cc.rgbResult), GetGValue(cc.rgbResult),
+               GetBValue(cc.rgbResult));
+    else
+        printf("ntcdlg: %d none\n", n);
+    fflush(stdout);
+}
+
+/* MessageBox yes/no/cancel: the button */
+static void box(int n)
+{
+    printf("ntcdlg: asking %d\n", n);
+    fflush(stdout);
+    int r = MessageBoxW(NULL, L"Save the changes?", L"Box", MB_YESNOCANCEL | MB_ICONQUESTION);
+    printf("ntcdlg: %d button %d\n", n, r);
+    fflush(stdout);
+}
+
 int main(void)
 {
     CoInitialize(NULL);
@@ -91,6 +120,9 @@ int main(void)
     item(3, 0, 0);
     item(4, 1, 0);
     item(5, 0, 1);
+    colour(6);
+    box(7);
+    box(8);
     printf("ntcdlg: done\n");
     fflush(stdout);
     return 0;

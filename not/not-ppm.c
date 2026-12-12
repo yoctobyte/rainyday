@@ -115,12 +115,18 @@ static void say(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t 
 
 /* the file chooser asked for (BKM_FILEDIALOG): its cookie, until the test's "choose" line answers it */
 static uint64_t chooser;
+static int chooser_kind;                /* (3 a colour: "choose #rrggbb"; 4 a message box: "choose ID", the button) */
 
 static void choose(int kind, const char *paths)
 {
     char body[BKM_MAX - sizeof(struct bkmsg)];
     uint32_t n = 0;
-    for (const char *p = paths; kind == 0 && *p;) {     /* (the paths: space-separated) */
+    int32_t a0 = 0;
+    if (kind == 0 && chooser_kind == 3)
+        n = (uint32_t)snprintf(body, 16, "%.7s", paths) + 1;
+    if (kind == 0 && chooser_kind == 4)
+        a0 = atoi(paths);
+    for (const char *p = paths; kind == 0 && chooser_kind < 3 && *p;) {     /* (the paths: space-separated) */
         size_t k = strcspn(p, " ");
         if (k && n + k + 1 < sizeof body) {
             memcpy(body + n, p, k);
@@ -130,7 +136,7 @@ static void choose(int kind, const char *paths)
         p += k;
         p += strspn(p, " ");
     }
-    struct bkmsg m = { BKM_FILEDIALOG, n, chooser, 0, { 0, 0, 0, 0 }, kind, 0 };
+    struct bkmsg m = { BKM_FILEDIALOG, n, chooser, 0, { a0, 0, 0, 0 }, kind, 0 };
     chooser = 0;
     struct iovec v[2] = { { &m, sizeof m }, { body, n } };
     struct msghdr h = { 0, 0, v, n ? 2 : 1, 0, 0, 0 };
@@ -384,12 +390,13 @@ int main(int argc, char **argv)
                 write_ppm(w);
             break;
         case BKM_FILEDIALOG: {          /* (logged: title, directory, name, filters; answered by the test) */
-            fprintf(stderr, "not-ppm: file dialog %s flags %d filter %d:", m.kind == 2 ? "folder" : m.kind ? "save" : "open",
+            fprintf(stderr, "not-ppm: file dialog %s flags %d filter %d:", m.kind == 4 ? "message" : m.kind == 3 ? "colour" : m.kind == 2 ? "folder" : m.kind ? "save" : "open",
                     m.a[0], m.a[1]);
             for (uint32_t at = 0; at < m.len; at += (uint32_t)strnlen(buf + at, m.len - at) + 1)
                 fprintf(stderr, " \"%.*s\"", (int)strnlen(buf + at, m.len - at), buf + at);
             fprintf(stderr, "\n");
             chooser = m.id;
+            chooser_kind = m.kind;
             const char *e = getenv("NOT_PPM_CHOOSER");
             if (!e || strcmp(e, "wait"))
                 choose(2, "");          /* (no chooser: comdlg32's own dialog) */

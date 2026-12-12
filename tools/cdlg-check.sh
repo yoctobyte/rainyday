@@ -7,7 +7,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-cdlg.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntcdlg.exe" "$here/../user/ntcdlg.c" -lshell32 -lole32 -luuid || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntcdlg.exe" "$here/../user/ntcdlg.c" -lshell32 -lole32 -luuid -lcomdlg32 || exit 1
 cat > "$w/in" <<I
 sleep 3
 choose /usr/lib/not/c/ReactOS/system32
@@ -19,11 +19,17 @@ sleep 2
 choose /tmp/fresh
 sleep 2
 choose /usr/lib/not/c/ReactOS/system32
+sleep 2
+choose #336699
+sleep 2
+choose 7
+sleep 2
+choose-cancel
 I
 flock /tmp/rainyday-vm.lock nice -n 10 env APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=40 APPDLLS='comdlg32.dll' APP='ntcdlg.exe' APPIN="$w/in" APPLOG="$w/log" APPFILES="ntcdlg.exe=$w/ntcdlg.exe" \
+  APPSECS=60 APPDLLS='comdlg32.dll' APP='ntcdlg.exe' APPIN="$w/in" APPLOG="$w/log" APPFILES="ntcdlg.exe=$w/ntcdlg.exe" \
   APPPRE='cp /tmp/ntcdlg.exe .' "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
-[[ -n ${CDLG_OUT:-} ]] && cp "$w/out" "$CDLG_OUT"   # (CDLG_OUT=FILE: the VM's whole output kept)
+[[ -n ${CDLG_OUT:-} ]] && cp "$w/out" "$CDLG_OUT" && cp "$w/log" "$CDLG_OUT.log"   # (CDLG_OUT=FILE: the VM's whole output kept)
 grep -a 'rulsw: app status\|rulsw: app> ntcdlg' "$w/out"; grep -a 'not-ppm: file dialog' "$w/log"
 fail=0
 need() { grep -aq -- "$1" "$w/out" || { echo "cdlg-check: missing: $1"; fail=1; }; }
@@ -38,6 +44,11 @@ needlog '^not-ppm: file dialog save flags 4 filter 1: "Save it" "/usr/lib/not/c/
 need '^rulsw: app> ntcdlg: 4 result Z:\\tmp\\fresh.reg$'
 needlog '^not-ppm: file dialog folder flags 2 filter 0: "A folder" "/usr/lib/not/c/ReactOS" ""$'
 need '^rulsw: app> ntcdlg: 5 result C:\\ReactOS\\system32$'
+needlog '^not-ppm: file dialog colour flags 0 filter 0: "" "#102030"$'
+need '^rulsw: app> ntcdlg: 6 colour 336699$'
+needlog '^not-ppm: file dialog message flags 35 filter 0: "Box" "Save the changes?"$'
+need '^rulsw: app> ntcdlg: 7 button 7$'
+need '^rulsw: app> ntcdlg: 8 button 2$'
 need '^rulsw: app> ntcdlg: done$'
 if ((fail)); then grep -a 'hard error\|not implemented\|LDR' "$w/out" | head -10; echo "cdlg-check: FAILED"; exit 1; fi
 echo "cdlg-check: PASS"

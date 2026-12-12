@@ -9,7 +9,9 @@
 
    IOCTL_NOT_FILE_DIALOG (CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)):
      in:  struct host_fd_in (save: 0 open, 1 save, 2 a folder: shell32's SHBrowseForFolder, IFileDialog's
-          FOS_PICKFOLDERS; 0122), then UTF-16 strings, each ending in 0: the title, the initial directory
+          FOS_PICKFOLDERS; 3 a colour: comdlg32's ChooseColor, the strings its title and the colour first shown,
+          "#rrggbb"; 4 a message box: user32's MessageBox, the strings its caption and text, flags its MB_ style;
+          0122: 3 and 4 answered by their text, out's filter_index the button pressed), then UTF-16 strings, each ending in 0: the title, the initial directory
           (DOS), the file name proposed, then the filter's pairs (a name, its patterns ";"-separated),
           an empty string after the last
      out: struct host_fd_out, then the chosen paths (DOS), UTF-16, each ending in 0, an empty one last */
@@ -41,7 +43,7 @@ enum { HOST_CHOSEN, HOST_CANCELLED, HOST_NONE };
 
 /* the questions out with the helper: their thread waits in the call */
 #define NHOST 16
-static struct { struct call *c; uint64_t cookie; } asks[NHOST];
+static struct { struct call *c; uint64_t cookie; int kind; } asks[NHOST];   /* (kind: the request's, 0-4) */
 static uint64_t cookies;
 
 void host_device_open(struct call *c)
@@ -113,6 +115,25 @@ static int dos_linux(const char *dos, char *lin, size_t n)
     return nt_to_linux(nt, lin, n) ? -1 : 0;
 }
 
+/* the question to the helper (kind 0-4; flags' low half its a[0], the high its a[1]); its thread waits; no helper,
+   or too many out: answered at once, no chooser (the DLL's own dialog) */
+static void host_ask(struct call *c, int kind, uint64_t owner, uint64_t flags, const char *body, uint32_t len)
+{
+    int slot = -1;
+    for (int i = 0; i < NHOST && slot < 0; i++)
+        if (!asks[i].c)
+            slot = i;
+    uint64_t cookie = ++cookies;
+    if (slot < 0 || display_file_dialog(cookie, owner ? wnd_top_hwnd(owner) : 0, kind, (uint32_t)flags,
+                                        (uint32_t)(flags >> 32), body, len) < 0) {
+        reply(c, HOST_NONE, 0, 0, 0);
+        return;
+    }
+    asks[slot].c = c;
+    asks[slot].cookie = cookie;
+    asks[slot].kind = kind;
+}
+
 /* NtDeviceIoControlFile(handle, event, apc, apc context, iosb, code, in, in length, out, out length) */
 void nt_device_io_control_file(struct call *c)
 {
@@ -150,8 +171,24 @@ void nt_device_io_control_file(struct call *c)
         done(c, w && body ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
         return;
     }
-    /* the helper's body (backend_proto.h): title, directory (Linux), name, then the filter's pairs */
     const uint16_t *at = w, *end = w + in.bytes / 2;
+    if (in.save == 3 || in.save == 4) { /* (a colour, a message box: their strings as they are) */
+        const char *mb = getenv("NOT_HOST_MESSAGEBOX");
+        if (in.save == 4 && mb && !strcmp(mb, "0")) {
+            free(w);                    /* (NOT_HOST_MESSAGEBOX=0: user32's own boxes) */
+            free(body);
+            reply(c, HOST_NONE, 0, 0, 0);
+            return;
+        }
+        size_t o = 0;
+        for (char f[4096]; o + 4100 < 65536 && next_str(&at, end, f, sizeof f) >= 0;)
+            o += (size_t)snprintf(body + o, 65536 - o, "%s%c", f, 0);
+        free(w);
+        host_ask(c, in.save, in.owner, in.save == 4 ? in.flags : 0, body, (uint32_t)o);
+        free(body);
+        return;
+    }
+    /* the helper's body (backend_proto.h): title, directory (Linux), name, then the filter's pairs */
     char title[512], dir[1024], name[512], lin[PATH_MAX];
     if (next_str(&at, end, title, sizeof title) < 0)
         title[0] = 0;
@@ -173,24 +210,12 @@ void nt_device_io_control_file(struct call *c)
     for (char f[1024]; o + 2048 < 65536 && next_str(&at, end, f, sizeof f) > 0;)
         o += (size_t)snprintf(body + o, 65536 - o, "%s%c", f, 0);
     free(w);
-    int slot = -1;
-    for (int i = 0; i < NHOST && slot < 0; i++)
-        if (!asks[i].c)
-            slot = i;
     uint32_t flags = (in.flags & OFN_ALLOWMULTISELECT ? 1 : 0) | (in.flags & OFN_FILEMUSTEXIST ? 2 : 0) |
                      (in.flags & OFN_OVERWRITEPROMPT ? 4 : 0);
-    uint64_t cookie = ++cookies;
     if (verbose)
         fprintf(stderr, "not:   file dialog %s \"%s\" in %s\n", in.save == 2 ? "folder" : in.save ? "save" : "open", title, lin);
-    if (slot < 0 || display_file_dialog(cookie, in.owner ? wnd_top_hwnd(in.owner) : 0, in.save == 2 ? 2 : in.save != 0, flags,
-                                        in.filter_index, body, (uint32_t)o) < 0) {
-        free(body);
-        reply(c, HOST_NONE, 0, 0, 0);   /* (no helper: comdlg32's own dialog) */
-        return;
-    }
+    host_ask(c, in.save == 2 ? 2 : in.save != 0, in.owner, flags | (uint64_t)in.filter_index << 32, body, (uint32_t)o);
     free(body);
-    asks[slot].c = c;
-    asks[slot].cookie = cookie;
 }
 
 /* the helper's answer: kind HOST_*, the filter chosen, the paths (Linux, each ending in 0) */
@@ -202,9 +227,21 @@ void host_answer(uint64_t cookie, int kind, int32_t index, const char *body, uin
     if (i == NHOST)
         return;                         /* (its thread went meanwhile) */
     struct call *c = asks[i].c;
+    int askkind = asks[i].kind;
     asks[i].c = 0;
     uint16_t *w = kind == HOST_CHOSEN ? malloc(65536 * 2) : 0;
     size_t n = 0;
+    if (w && askkind >= 3) {            /* (a colour's text, a message box's nothing: the button in index) */
+        char t[64];
+        snprintf(t, sizeof t, "%.*s", (int)strnlen(body, len), body);
+        n = askkind == 3 ? to_utf16(t, w, 63) : 0;
+        w[n++] = 0;
+        w[n++] = 0;
+        reply(c, (askkind == 3 && n <= 2) || (askkind == 4 && index <= 0) ? HOST_CANCELLED : HOST_CHOSEN,
+              (uint32_t)index, w, (uint32_t)(n * 2));
+        free(w);
+        return;
+    }
     for (uint32_t at = 0; w && at < len;) {
         const char *p = body + at;
         size_t k = strnlen(p, len - at);
