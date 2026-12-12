@@ -1,7 +1,7 @@
 /* rumpfs: removable media's filesystems (ISO 9660, FAT, UDF) served from a
    rump kernel over FUSE (ticket 0126).
 
-   rumpfs [-r] [-v] [-u USER | -U] [-o OPTS] TYPE DEVICE DIR
+   rumpfs [-d] [-r] [-v] [-u USER | -U] [-o OPTS] TYPE DEVICE DIR
 
    NetBSD's own filesystems (sys/fs/cd9660, msdosfs, udf), unchanged, in a
    rump kernel in this process: DEVICE (a disk, a partition, an image file)
@@ -19,7 +19,10 @@
    stored; by default lower case, below). -u USER (a name or UID[:GID]): the
    user it serves as, by default 65534:65534; -U: stays root (tests). -v:
    each request on stderr. It stays in the foreground until DIR is
-   unmounted (then it exits 0); a mount helper runs it with &.
+   unmounted (then it exits 0); -d: in the background once mounted (the
+   mount helpers, mount.vfat and the others: mount(8) returns when the
+   filesystem is there, with its error if it is not). The child does it
+   all (a rump kernel's threads do not survive a fork).
 
    The nodes: each nodeid a path in the rump kernel's tree (the kernel
    sends no FORGET: they last as long as this process), renames moving the
@@ -152,7 +155,7 @@ struct nb_statvfs {                     /* (the counts: the rest is not read) */
 
 #define ROOT "/m"                       /* where the filesystem is, in the rump kernel */
 
-static int verbose;
+static int verbose, ready = -1;
 static int fuse = -1;
 
 static int err(void) { return -rump_errno2host(errno); }
@@ -899,8 +902,10 @@ int main(int argc, char **argv)
 {
     const char *user = "65534:65534", *opts = "";
     int ch;
-    while ((ch = getopt(argc, argv, "rvu:Uo:")) != -1)
+    int daemon = 0;
+    while ((ch = getopt(argc, argv, "drvu:Uo:")) != -1)
         switch (ch) {
+        case 'd': daemon = 1; break;
         case 'r': readonly = 1; break;
         case 'v': verbose = 1; break;
         case 'u': user = optarg; break;
@@ -914,6 +919,22 @@ int main(int argc, char **argv)
     if (strstr(opts, "ro") == opts || strstr(opts, ",ro"))
         readonly = 1;
 
+    if (daemon) {
+        int p[2];
+        if (pipe(p) < 0)
+            return 1;
+        pid_t c = fork();
+        if (c < 0)
+            return 1;
+        if (c > 0) {                    /* the caller: the child's word (mounted) or its end */
+            close(p[1]);
+            char b;
+            return read(p[0], &b, 1) == 1 ? 0 : 1;
+        }
+        close(p[0]);
+        ready = p[1];
+        setsid();
+    }
     struct stat ds;
     if (stat(dev, &ds) < 0) {
         fprintf(stderr, "rumpfs: %s: %s\n", dev, strerror(errno));
@@ -987,6 +1008,11 @@ int main(int argc, char **argv)
     }
     if (verbose)
         fprintf(stderr, "rumpfs: %s (%s%s) on %s\n", dev, got, readonly ? ", read-only" : "", dir);
+    if (ready >= 0) {
+        if (write(ready, "m", 1) != 1)
+            return 1;
+        close(ready);
+    }
     r = serve();
     if (!unmounted && rump_sys_unmount(ROOT, 0) < 0)    /* (the server's own end: FAT's last writes) */
         fprintf(stderr, "rumpfs: unmounting: %s\n", strerror(rump_errno2host(errno)));

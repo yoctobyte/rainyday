@@ -1,0 +1,16 @@
+#!/bin/sh
+# mount.vfat, mount.msdos, mount.iso9660, mount.udf (links to this): mount(8)'s
+# helper for removable media's filesystems, served by rumpfs (NetBSD's in a
+# confined rump kernel, over FUSE; ticket 0126). mount SPEC DIR [-o OPTS]
+type=${0##*/mount.}
+spec=$1 dir=$2; shift 2
+opts=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) opts=$2; shift 2 ;;
+    -o*) opts=${1#-o}; shift ;;
+    *) shift ;;
+  esac
+done
+case $type in msdos|fat) type=vfat ;; esac
+exec /usr/sbin/rumpfs -d ${opts:+-o "$opts"} "$type" "$spec" "$dir"

@@ -92,6 +92,16 @@ if [[ -x $usbhid || -n $rumpusb ]]; then
   }
   gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0310:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
 fi
+# removable media's filesystems (ISO 9660, FAT, UDF): drivers/build/rumpfs,
+# when built (ticket 0126), and mount(8)'s helpers for them
+rumpfs=${RUMPFS:-$here/../drivers/build/rumpfs}
+if [[ -x $rumpfs ]]; then
+  install -m 755 "$rumpfs" "$t/usr/sbin/rumpfs"
+  mkdir -p "$t/sbin" "$t/usr/share/rainyday"
+  install -m 755 "$here/live/mount.rumpfs" "$t/sbin/mount.rumpfs"
+  for ty in vfat msdos iso9660 udf; do ln -sf mount.rumpfs "$t/sbin/mount.$ty"; done
+  install -m 644 "$here/../drivers/rumpfs/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd-fs"
+fi
 rumpnic=${RUMPNIC:-$here/../drivers/build/rumpnic}
 if [[ -x $rumpnic ]]; then
   install -m 755 "$rumpnic" "$t/usr/sbin/rumpnic"
