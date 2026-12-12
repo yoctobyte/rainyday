@@ -168,8 +168,8 @@ static void enqueue(struct dri_host *h, struct dri_req *q)
     q->next = 0;
     *h->qtail = q;
     h->qtail = &q->next;
-    wakeup(h);
-    wakeup(&poll_chan);
+    wakeup_one(h);                      /* (one reader: each takes one request; 0087) */
+    poll_wake_key(h);                   /* (the server's own pollers, not the system's) */
 }
 
 static void unqueue(struct dri_host *h, struct dri_req *q)
@@ -354,6 +354,7 @@ long dri_read(struct file *f, void *buf, uint64_t n)
 int dri_poll(struct file *f)
 {
     struct dri_client *c = client_of(f);
+    poll_key(c);                        /* (woken by its own events: DRIHOST_READY) */
     if (c->h->dead)
         return POLLERR | POLLHUP;
     if (c->h->kind == DRIHOST_KIND_SOUND)   /* (a PCM's: room to write is the server's to say, and an xrun) */
@@ -543,6 +544,7 @@ void dri_buf_gone(const void *owner, uint64_t id)
 int drihost_poll(struct file *f)
 {
     struct dri_host *h = f->priv;
+    poll_key(h);
     return (h->queue ? POLLIN : 0) | POLLOUT;
 }
 
@@ -554,13 +556,18 @@ long drihost_read(struct file *f, void *buf, uint64_t n)
     while (!h->queue) {
         if (f->flags & O_NONBLOCK)
             return -EAGAIN;
-        if (sleep_on(h) < 0)
+        if (sleep_on(h) < 0) {
+            if (h->queue)
+                wakeup_one(h);          /* (woken for one it does not take: another reader) */
             return -EINTR;
+        }
     }
     struct dri_req *q = h->queue;
     if (n < sizeof q->r + q->r.size)
         return -EINVAL;                 /* (it stays queued) */
     unqueue(h, q);
+    if (h->queue)
+        wakeup_one(h);                  /* (more waiting: the next reader) */
     memcpy(buf, &q->r, sizeof q->r);
     if (q->r.size)
         memcpy((char *)buf + sizeof q->r, q->in, q->r.size);
@@ -1065,7 +1072,7 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         for (struct dri_client *c = h->clients; c; c = c->next)
             if (c->id == rd.client) {
                 c->events = rd.events;
-                wakeup(&poll_chan);
+                poll_wake_key(c);
                 return 0;
             }
         return -ENOENT;

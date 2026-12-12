@@ -684,6 +684,19 @@ void wakeup(void *chan)
             proc_runnable(p);
 }
 
+/* one of chan's sleepers, the longest asleep there (the list's last: a
+   sleeper links itself in at the head), where each takes one piece of work
+   and wakes the next if more is left (dri-host's readers: 0087) */
+void wakeup_one(void *chan)
+{
+    struct proc *one = 0;
+    for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
+        if (p->chan == chan && p->state == P_SLEEPING)
+            one = p;
+    if (one)
+        proc_runnable(one);
+}
+
 static uint64_t poll_bit(const void *obj)
 {
     return 1ULL << (((uint64_t)(unsigned long)obj >> 4) * 0x9E3779B97F4A7C15ULL >> 58);

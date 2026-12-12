@@ -493,6 +493,7 @@ void sleep_nointr(void *chan);                 /* until a wakeup (or any signal)
 void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
+void wakeup_one(void *chan);            /* one sleeper (the longest asleep): each takes one piece of work */
 /* Keyed wakeups of pollers (ticket 0082). Every poller sleeps on poll_chan
    and wakeup(&poll_chan) wakes them all. A file whose changes are many
    (an eventfd: a device's interrupts) instead names itself: its poll calls

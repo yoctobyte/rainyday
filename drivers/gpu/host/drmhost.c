@@ -141,6 +141,18 @@ static void client_put(struct client *c)
 
 static pthread_mutex_t wlock = PTHREAD_MUTEX_INITIALIZER;
 
+/* DRMHOST_PROF=N (0087): every N requests, the mean time of each part of
+   serving one to the log: the read, the driver's work, the reply (in ns) */
+static long prof_every;
+static uint64_t prof_n, prof_read, prof_work, prof_reply, prof_ua, prof_uan, prof_drv, prof_ready;
+static __thread uint64_t prof_t;
+static uint64_t mono(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 static void reply(uint64_t id, long long result, const void *data, size_t size)
 {
     size_t n = sizeof(struct drihost_reply) + size;
@@ -151,9 +163,16 @@ static void reply(uint64_t id, long long result, const void *data, size_t size)
     memcpy(b, &r, sizeof r);
     if (size)
         memcpy(b + sizeof r, data, size);
+    uint64_t t0 = prof_every ? mono() : 0;
+    if (prof_every && prof_t) {
+        __atomic_add_fetch(&prof_work, t0 - prof_t, __ATOMIC_RELAXED);
+        prof_t = 0;
+    }
     pthread_mutex_lock(&wlock);
     ssize_t w = write(host, b, n);
     pthread_mutex_unlock(&wlock);
+    if (prof_every)
+        __atomic_add_fetch(&prof_reply, mono() - t0, __ATOMIC_RELAXED);
     if (w != (ssize_t)n && verbose)
         fprintf(stderr, "drmhost: reply %llu: %s\n", (unsigned long long)id, w < 0 ? strerror(errno) : "short");
     free(b);
@@ -211,7 +230,13 @@ static int ua_client(void *ctx, void *uaddr, void *kaddr, size_t len, int out)
                                 .len = len, .write = (uint32_t)out };
     if (!len)
         return 0;
-    return ioctl(host, DRIHOST_ACCESS, &a) < 0 ? 14 : 0;   /* EFAULT */
+    uint64_t t0 = prof_every ? mono() : 0;
+    int r = ioctl(host, DRIHOST_ACCESS, &a) < 0 ? 14 : 0;   /* EFAULT */
+    if (prof_every) {
+        __atomic_add_fetch(&prof_ua, mono() - t0, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&prof_uan, 1, __ATOMIC_RELAXED);
+    }
+    return r;
 }
 
 /* this process's memory (a read's buffer here) */
@@ -523,12 +548,18 @@ static void do_ioctl(struct client *c, struct drihost_req *q, const void *in)
         memcpy(k, in, q->size < len ? q->size : len);
     uint64_t id = q->id;
     long iarg = (long)q->arg;           /* (no argument struct: FreeBSD passes the integer by pointer) */
+    uint64_t t0 = prof_every ? mono() : 0;
     int e = bsd_file_ioctl(c->fp, cmd, len ? (void *)k : (void *)&iarg, ua_client, &id);
+    if (prof_every)
+        __atomic_add_fetch(&prof_drv, mono() - t0, __ATOMIC_RELAXED);
     if (verbose > 1)
         fprintf(stderr, "drmhost: ioctl %#x: %d\n", q->cmd, e);
     reply(q->id, e ? -lx_errno(e) : 0, k, !e && o ? len : 0);
     free(k);
+    t0 = prof_every ? mono() : 0;
     ready(c);
+    if (prof_every)
+        __atomic_add_fetch(&prof_ready, mono() - t0, __ATOMIC_RELAXED);
 }
 
 static void do_read(struct client *c, struct drihost_req *q)
@@ -613,12 +644,12 @@ static void *serve(void *arg)
    Each request is served on a thread of its own (a driver's ioctl may
    sleep: a fence wait, a lock; the others go on meanwhile). The threads
    are kept, not made per request (a thread's making, its stack's mapping
-   and unmapping cost far more than most ioctls: 0087). Idle workers take
-   turns reading the next request; the one that takes it, if no other is
-   left reading, starts one first. A worker done serving goes back to
+   and unmapping cost far more than most ioctls: 0087). Idle workers all
+   wait in read, side by side (the kernel wakes one for each request: no
+   lock of ours to take turns at, no futex calls); the one that takes a
+   request, if no other is left reading, starts one first. A worker done serving goes back to
    reading, unless IDLE_MAX others already are (then it ends). */
 #define IDLE_MAX 4
-static pthread_mutex_t rlock = PTHREAD_MUTEX_INITIALIZER;
 static int readers;                     /* (workers reading, or waiting to: atomics) */
 static pthread_attr_t wattr;
 
@@ -632,11 +663,15 @@ static void *worker(void *keep)
             exit(1);
         }
         ssize_t r;
-        pthread_mutex_lock(&rlock);
+        uint64_t t1 = prof_every ? mono() : 0;
         do
-            r = read(host, q, bufsz);
+            r = read(host, q, bufsz);   /* (each reader its own request: the kernel wakes one) */
         while (r < 0 && errno == EINTR);
-        pthread_mutex_unlock(&rlock);
+        if (prof_every) {
+            uint64_t t2 = mono();
+            __atomic_add_fetch(&prof_read, t2 - t1, __ATOMIC_RELAXED);
+            prof_t = t2;
+        }
         if (r < (ssize_t)sizeof *q) {
             printf("drmhost: read /dev/dri-host: %s\n", r < 0 ? strerror(errno) : "short");
             exit(1);
@@ -648,6 +683,17 @@ static void *worker(void *keep)
                 __atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST);  /* (none: this one reads again when done) */
         }
         serve(q);
+        if (prof_every) {
+            uint64_t n = __atomic_add_fetch(&prof_n, 1, __ATOMIC_RELAXED);
+            if (n % (uint64_t)prof_every == 0) {
+                fprintf(stderr, "drmhost: prof %llu requests: read (blocked) %llu, to the reply %llu (driver %llu; client accesses %llu each, %llu ns all), reply %llu, ready %llu ns each\n",
+                        (unsigned long long)n, (unsigned long long)(prof_read / n),
+                        (unsigned long long)(prof_work / n), (unsigned long long)(prof_drv / n),
+                        (unsigned long long)(prof_uan * 100 / n), (unsigned long long)(prof_ua / n),
+                        (unsigned long long)(prof_reply / n), (unsigned long long)(prof_ready / n));
+                prof_n = prof_read = prof_work = prof_reply = prof_ua = prof_uan = prof_drv = prof_ready = 0;
+            }
+        }
         if (!keep && __atomic_load_n(&readers, __ATOMIC_SEQ_CST) >= IDLE_MAX)
             return 0;
         __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
@@ -885,6 +931,7 @@ int main(int argc, char **argv)
     signal(SIGSEGV, crashed);
     signal(SIGPIPE, SIG_IGN);
     verbose = getenv("GPU_VERBOSE") ? atoi(getenv("GPU_VERBOSE")) : 0;
+    prof_every = getenv("DRMHOST_PROF") ? atol(getenv("DRMHOST_PROF")) : 0;
     if (verbose < 1 && getenv("GPU_VERBOSE"))
         verbose = 1;
     int n = getenv("DRM_CARD") ? atoi(getenv("DRM_CARD")) : 0;
