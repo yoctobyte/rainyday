@@ -33,3 +33,4 @@ with the master read slowly arrives whole; rulswtest's ntcon (and tools/ntcon-st
 
 - 2026-12-12: opened.
 - 2026-12-12: open -> done. fixed in 654ad03: blocking writers wait, O_NONBLOCK short/EAGAIN, POLLOUT means room; user/ptyfulltest.c (gcc+pxx ok). tools/ptytest.sh fails the same on a Dec 11 kernel: not this change
+- 2026-12-12: tools/ptytest.sh PASS on 654ad03 with /bin/busybox (the payload busybox has no sh/telnetd: that was the earlier FAIL)
