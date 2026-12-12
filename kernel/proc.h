@@ -225,6 +225,7 @@ struct proc {
     struct thread_arch arch;    /* the arch's per-thread state (FPU, TLS) */
     void *chan;                 /* what a sleeping process waits for */
     int nointr;                 /* that sleep is one signals do not end (D: SysRq's w) */
+    int killable;               /* that sleep ends only for SIGKILL (sleep_killable) */
     struct proc *wnext, *wprev; /* the sleepers hashed by chan (wakeup looks at those alone) */
     uint64_t poll_keys;         /* poll, select, epoll_wait asleep: the keyed files looked at (poll_key) */
     int poll_keyed;             /* ... and only their keyed wakeups wake it (else all do) */
@@ -494,6 +495,9 @@ int sleep_on(void *chan);               /* -EINTR when a signal is pending */
 void sleep_nointr(void *chan);                 /* until a wakeup (or any signal); loop */
 void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */
 int sleep_until(void *chan, uint64_t tick);
+/* until a wakeup; of signals only SIGKILL ends it (-EINTR): Linux's
+   TASK_KILLABLE, for work that must not be given up and asked again */
+int sleep_killable(void *chan);
 void wakeup(void *chan);
 void wakeup_one(void *chan);            /* one sleeper (the longest asleep): each takes one piece of work */
 /* Keyed wakeups of pollers (ticket 0082). Every poller sleeps on poll_chan

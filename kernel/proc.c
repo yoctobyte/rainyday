@@ -715,6 +715,20 @@ void sleep_nointr_until(void *chan, uint64_t tick)
     p->wake_tick = 0;
 }
 
+int sleep_killable(void *chan)
+{
+    struct proc *p = current;
+    if (p->sig_pending & SIGBIT(SIGKILL))
+        return -EINTR;
+    wait_link(p, chan);
+    p->state = P_SLEEPING;
+    p->killable = 1;
+    sched();
+    p->killable = 0;
+    wait_unlink(p);
+    return (p->sig_pending & SIGBIT(SIGKILL)) ? -EINTR : 0;
+}
+
 int sleep_on(void *chan)
 {
     return sleep_until(chan, 0);

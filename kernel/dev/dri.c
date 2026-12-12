@@ -184,7 +184,12 @@ static void unqueue(struct dri_host *h, struct dri_req *q)
 }
 
 /* send q and wait for its answer; its result (q is the caller's to free
-   unless it returns -EINTR with q left to the server) */
+   unless it returns -EINTR with q left to the server). A signal ends the
+   wait only while q is queued (the server never saw it: asked again, it
+   is asked once); once taken, only SIGKILL does, as a Linux ioctl runs to
+   its end in the caller. (An X server's GETCONNECTOR, its signals and
+   libdrm's asking again on EINTR queued the same probe 63 times, each
+   abandoned one still run: xrandr waited minutes; 0087.) */
 static long call(struct dri_client *c, struct dri_req *q, int *kept)
 {
     struct dri_host *h = c->h;
@@ -195,9 +200,12 @@ static long call(struct dri_client *c, struct dri_req *q, int *kept)
     q->mm = q->r.op == DRIHOST_IOCTL ? mm_hold(current) : 0;
     enqueue(h, q);
     while (q->state != Q_DONE) {
-        if (sleep_on(q) < 0 && q->state != Q_DONE) {
+        int r = q->state == Q_QUEUED ? sleep_on(q) : sleep_killable(q);
+        if (r < 0 && q->state != Q_DONE) {
             if (q->state == Q_QUEUED) {
                 unqueue(h, q);          /* (the server never saw it) */
+            } else if (!(current->sig_pending & SIGBIT(SIGKILL))) {
+                continue;               /* (taken meanwhile: waited for, killable) */
             } else {
                 q->abandoned = 1;       /* its answer frees it; no more access to us */
                 q->caller = 0;

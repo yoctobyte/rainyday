@@ -134,7 +134,14 @@ static int serve(int ready_fd)
                 struct drihost_access a = { q.id, (uint64_t)(uintptr_t)v.name, (uint64_t)(uintptr_t)&c, 1, 0, 0 };
                 if (ioctl(h, DRIHOST_ACCESS, &a) != -1 || errno != ENOENT)
                     printf("dritest: FAIL: DRIHOST_ACCESS after the answer\n");
-            } else if (q.cmd == 0x6403) {       /* (the test's own: a slow one, given up by its caller) */
+            } else if (q.cmd == 0x6404) {       /* (the test's own: a slow one, its caller signalled meanwhile) */
+                usleep(300000);
+                int one = 1;
+                struct drihost_access a = { q.id, q.arg, (uint64_t)(uintptr_t)&one, sizeof one, 1, 0 };
+                if (ioctl(h, DRIHOST_ACCESS, &a) != 0)
+                    printf("dritest: FAIL: DRIHOST_ACCESS to a client a signal reached: %s\n", strerror(errno));
+                reply(h, q.id, 0, 0, 0);
+            } else if (q.cmd == 0x6403) {       /* (the test's own: a slow one, its caller killed) */
                 usleep(400000);
                 char c;
                 struct drihost_access a = { q.id, q.arg, (uint64_t)(uintptr_t)&c, 1, 0, 0 };
@@ -244,15 +251,28 @@ int main(void)
     CHECK(read(fd, evb, sizeof evb) == 5 && !memcmp(evb, "EVENT", 5), "the event read");
     CHECK(ioctl(fd, 0x6402, 0) == -1 && errno == EINVAL, "an ioctl the server refuses");
 
-    /* a call given up (a signal) while the server holds it */
+    /* a signal while the server holds a call: it is waited for (as a
+       Linux ioctl runs to its end; given up and asked again, the server
+       ran it twice: 0087) */
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = onalarm;            /* (no SA_RESTART) */
     sigaction(SIGALRM, &sa, 0);
     ualarm(100000, 0);
     int x = 0;
-    CHECK(ioctl(fd, 0x6403, &x) == -1 && errno == EINTR, "a call interrupted (%s)", strerror(errno));
-    usleep(500000);                     /* (its late answer comes and goes) */
+    CHECK(ioctl(fd, 0x6404, &x) == 0 && x == 1, "a call a signal reached: %s, %d", strerror(errno), x);
+    /* SIGKILL gives it up: the server's late answer comes and goes */
+    pid_t k = fork();
+    if (k == 0) {
+        ioctl(fd, 0x6403, &x);
+        _exit(3);
+    }
+    usleep(100000);
+    kill(k, SIGKILL);
+    int kst;
+    waitpid(k, &kst, 0);
+    CHECK(WIFSIGNALED(kst) && WTERMSIG(kst) == SIGKILL, "a caller killed in its call (%x)", kst);
+    usleep(500000);
     v.name = name;
     CHECK(ioctl(fd, DRM_IOCTL_VERSION, &v) == 0, "a call after the interrupted one: %s", strerror(errno));
 
