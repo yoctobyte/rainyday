@@ -1,0 +1,220 @@
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index 5606ae5c93..cc2e69d786 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -647,6 +647,169 @@ Exit:
+     DPRINT("LdrpInitializeThread() done\n");
+ }
+ 
++/* Rainyday: static TLS (__declspec(thread)) for a DLL loaded after the
++   process started (LoadLibrary), which ReactOS gives none: a new slot in
++   the TLS vector, and every thread's vector replaced by a larger one with
++   that slot's data block, as Windows does it, through
++   NtSetInformationProcess(ProcessTlsInformation) (Rainyday's NOT does that
++   for the process's threads: not/nt_proc.c). Where that is not done (a
++   kernel without it), the fallback: this thread's vector only, the other
++   threads already running having none for the DLL (said); threads made
++   later get it from LdrpAllocateTls either way. Called with the loader
++   lock held, so no thread starts meanwhile. The DLL is pinned (its slot is
++   never reused), as DLLs with TLS at the process's start are. */
++#define RAINYDAY_TLS_REPLACE_VECTOR 1
++typedef struct
++{
++    ULONG Flags;
++    PVOID NewTlsData;
++    PVOID OldTlsData;
++    HANDLE ThreadId;
++} RAINYDAY_THREAD_TLS_INFORMATION;
++typedef struct
++{
++    ULONG Flags;
++    ULONG OperationType;
++    ULONG ThreadDataCount;
++    ULONG TlsVectorLength;
++    RAINYDAY_THREAD_TLS_INFORMATION ThreadData[1];
++} RAINYDAY_PROCESS_TLS_INFORMATION;
++
++static PVOID
++LdrpRainydayTlsBlock(PIMAGE_TLS_DIRECTORY Dir)
++{
++    SIZE_T Raw = Dir->EndAddressOfRawData - Dir->StartAddressOfRawData;
++    PVOID Block = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Raw + Dir->SizeOfZeroFill + 1);
++    if (Block)
++        RtlCopyMemory(Block, (PVOID)Dir->StartAddressOfRawData, Raw);
++    return Block;
++}
++
++/* NewCount vectors of n + 1 entries, the last one a fresh block each */
++static RAINYDAY_PROCESS_TLS_INFORMATION *
++LdrpRainydayTlsVectors(PIMAGE_TLS_DIRECTORY Dir, ULONG n, ULONG Count)
++{
++    ULONG i;
++    SIZE_T Size = FIELD_OFFSET(RAINYDAY_PROCESS_TLS_INFORMATION, ThreadData) +
++                  Count * sizeof(RAINYDAY_THREAD_TLS_INFORMATION);
++    RAINYDAY_PROCESS_TLS_INFORMATION *Info = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Size);
++    if (!Info)
++        return NULL;
++    Info->OperationType = RAINYDAY_TLS_REPLACE_VECTOR;
++    Info->ThreadDataCount = Count;
++    Info->TlsVectorLength = n;
++    for (i = 0; i < Count; i++)
++    {
++        PVOID *Vector = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, (n + 1) * sizeof(PVOID));
++        if (!Vector)
++            break;
++        Vector[n] = LdrpRainydayTlsBlock(Dir);
++        if (!Vector[n])
++        {
++            RtlFreeHeap(RtlGetProcessHeap(), 0, Vector);
++            break;
++        }
++        Info->ThreadData[i].NewTlsData = Vector;
++    }
++    if (i < Count)
++        Info->ThreadDataCount = i;      /* (out of memory: as many as there are) */
++    return Info;
++}
++
++static VOID
++LdrpRainydayTlsFree(RAINYDAY_PROCESS_TLS_INFORMATION *Info, ULONG From, ULONG n)
++{
++    ULONG i;
++    for (i = From; i < Info->ThreadDataCount; i++)
++    {
++        PVOID *Vector = Info->ThreadData[i].NewTlsData;
++        if (Vector)
++        {
++            RtlFreeHeap(RtlGetProcessHeap(), 0, Vector[n]);
++            RtlFreeHeap(RtlGetProcessHeap(), 0, Vector);
++        }
++    }
++    RtlFreeHeap(RtlGetProcessHeap(), 0, Info);
++}
++
++static VOID
++LdrpRainydayLateTls(PLDR_DATA_TABLE_ENTRY LdrEntry)
++{
++    PIMAGE_TLS_DIRECTORY TlsDirectory;
++    PLDRP_TLS_DATA TlsData;
++    RAINYDAY_PROCESS_TLS_INFORMATION *Info = NULL;
++    PVOID *Mine = NULL, *Old;
++    ULONG Size, n = LdrpNumberOfTlsEntries, Count = 8, Used = 0, i, Tries, Made = 0;
++    NTSTATUS Status = STATUS_UNSUCCESSFUL;
++    PTEB Teb = NtCurrentTeb();
++
++    TlsDirectory = RtlImageDirectoryEntryToData(LdrEntry->DllBase, TRUE, IMAGE_DIRECTORY_ENTRY_TLS, &Size);
++    if (!TlsDirectory || LdrEntry->TlsIndex)
++        return;
++    TlsData = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(LDRP_TLS_DATA));
++    if (!TlsData)
++        return;
++
++    /* every thread's vector, larger (more threads than vectors: asked again with as many as said) */
++    for (Tries = 0; Tries < 4; Tries++)
++    {
++        Info = LdrpRainydayTlsVectors(TlsDirectory, n, Count);
++        if (!Info || !Info->ThreadDataCount)
++            break;
++        Made = Info->ThreadDataCount;
++        Status = NtSetInformationProcess(NtCurrentProcess(), ProcessTlsInformation, Info,
++                                         FIELD_OFFSET(RAINYDAY_PROCESS_TLS_INFORMATION, ThreadData) +
++                                         Made * sizeof(RAINYDAY_THREAD_TLS_INFORMATION));
++        if (Status != STATUS_INFO_LENGTH_MISMATCH || Info->ThreadDataCount <= Made)
++            break;
++        Count = Info->ThreadDataCount + 4;
++        Info->ThreadDataCount = Made;   /* (all of them freed: none was used) */
++        LdrpRainydayTlsFree(Info, 0, n);
++        Info = NULL;
++    }
++    if (Info && NT_SUCCESS(Status))
++    {
++        Used = Info->ThreadDataCount <= Made ? Info->ThreadDataCount : Made;   /* (the ones taken: never freed) */
++        for (i = 0; i < Used; i++)
++            if (Info->ThreadData[i].NewTlsData == Teb->ThreadLocalStoragePointer)
++                Mine = Teb->ThreadLocalStoragePointer;
++    }
++    if (Info)
++    {
++        Info->ThreadDataCount = Made;
++        LdrpRainydayTlsFree(Info, Used, n);     /* (the vectors not taken; the old ones are kept: a thread may be reading one) */
++        Info = NULL;
++    }
++    if (!Mine)
++    {
++        /* the fallback: this thread's vector not replaced (a kernel without ProcessTlsInformation): this thread's only */
++        Mine = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, (n + 1) * sizeof(PVOID));
++        if (Mine)
++            Mine[n] = LdrpRainydayTlsBlock(TlsDirectory);
++        if (!Mine || !Mine[n])
++        {
++            if (Mine)
++                RtlFreeHeap(RtlGetProcessHeap(), 0, Mine);
++            RtlFreeHeap(RtlGetProcessHeap(), 0, TlsData);
++            DPRINT1("LDR: no memory for %wZ's TLS\n", &LdrEntry->BaseDllName);
++            return;
++        }
++        Old = Teb->ThreadLocalStoragePointer;
++        if (Old)
++            RtlCopyMemory(Mine, Old, n * sizeof(PVOID));
++        Teb->ThreadLocalStoragePointer = Mine;
++        DPRINT1("LDR: %wZ's TLS: this thread's only (ProcessTlsInformation %lx)\n", &LdrEntry->BaseDllName, Status);
++    }
++    LdrEntry->LoadCount = -1;
++    LdrEntry->TlsIndex = -1;
++    TlsData->TlsDirectory = *TlsDirectory;
++    InsertTailList(&LdrpTlsList, &TlsData->TlsLinks);
++    *(PLONG)TlsData->TlsDirectory.AddressOfIndex = n;
++    TlsData->TlsDirectory.Characteristics = n;
++    LdrpNumberOfTlsEntries = n + 1;
++    LdrpImageHasTls = TRUE;
++}
++
+ NTSTATUS
+ NTAPI
+ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
+@@ -745,6 +908,10 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
+             }
+         }
+ 
++        /* Rainyday: its static TLS, loaded after the process's start */
++        if (!Context && !(LdrEntry->Flags & LDRP_ENTRY_PROCESSED))
++            LdrpRainydayLateTls(LdrEntry);
++
+         /* Set the flag */
+         LdrEntry->Flags |= LDRP_ENTRY_PROCESSED;
+         NextEntry = NextEntry->Flink;
+@@ -842,7 +1009,7 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
+             _SEH2_TRY
+             {
+                 /* Check if it has TLS */
+-                if (LdrEntry->TlsIndex && Context)
++                if (LdrEntry->TlsIndex)     /* (Rainyday: also a DLL loaded later, now it has TLS) */
+                 {
+                     /* Call TLS */
+                     LdrpCallTlsInitializers(LdrEntry, DLL_PROCESS_ATTACH);
+@@ -1406,11 +1573,16 @@ LdrpFreeTls(VOID)
+     PLDRP_TLS_DATA TlsData;
+     PVOID *TlsVector;
+     PTEB Teb = NtCurrentTeb();
++    SIZE_T Length;
+ 
+     /* Get a pointer to the vector array */
+     TlsVector = Teb->ThreadLocalStoragePointer;
+     if (!TlsVector) return;
+ 
++    /* Rainyday: its length (a thread already running when a DLL with TLS was loaded, where its vector could not be
++       made larger: the fallback of LdrpRainydayLateTls, it has none for that DLL) */
++    Length = RtlSizeHeap(RtlGetProcessHeap(), 0, TlsVector) / sizeof(PVOID);
++
+     /* Loop through it */
+     ListHead = &LdrpTlsList;
+     NextEntry = ListHead->Flink;
+@@ -1420,7 +1592,7 @@ LdrpFreeTls(VOID)
+         NextEntry = NextEntry->Flink;
+ 
+         /* Free each entry */
+-        if (TlsVector[TlsData->TlsDirectory.Characteristics])
++        if (TlsData->TlsDirectory.Characteristics < Length && TlsVector[TlsData->TlsDirectory.Characteristics])
+         {
+             RtlFreeHeap(RtlGetProcessHeap(),
+                         0,

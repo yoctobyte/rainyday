@@ -1724,8 +1724,26 @@ void con_dump(void)
                 k->nline, k->nib, k->nout + k->nbl, k->hung, k->shown, k->tw, k->th);
         for (int j = 0; j < NATT; j++)
             if (k->att[j].pid)
-                fprintf(stderr, "not: dump:   process %d\n", k->att[j].pid);
+                fprintf(stderr, "not: dump:   process %d%s\n", k->att[j].pid, pid_gone(k->att[j].pid) ? " (gone)" : "");
         for (struct pend *p = k->pends; p; p = p->next)
             fprintf(stderr, "not: dump:   held: api %u of %d\n", p->api, p->pid);
+        struct sbuf *b = &k->sb[k->shown];
+        fprintf(stderr, "not: dump:   shown buffer %dx%d fit %d window %d,%d cursor %d,%d (drawn at %d,%d) dirty %d, "
+                        "terminal cursor %d,%d shown %d\n", b->w, b->h, b->fit, b->wx, b->wy, b->cx, b->cy, b->lcx,
+                b->lcy, k->ndirty, k->px, k->py, k->shown_vis);
+        for (int y = 0; b->cells && y < b->h && y < 100; y++) {
+            char l[81];
+            int n = 0, any = 0;
+            for (int x = 0; x < b->w && x < 80; x++) {
+                uint16_t ch = b->cells[y * b->w + x].ch;
+                l[n++] = ch >= 32 && ch < 127 ? (char)ch : ch ? '?' : ' ';
+                any |= ch && ch != ' ';
+            }
+            while (n && l[n - 1] == ' ')
+                n--;
+            l[n] = 0;
+            if (any)
+                fprintf(stderr, "not: dump:   row %d: %s\n", y, l);
+        }
     }
 }

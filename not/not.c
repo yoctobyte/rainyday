@@ -1214,8 +1214,11 @@ static void live_dump(void)
         if (live[i].tag && kill(live[i].pid, 0) && errno == ESRCH)
             live[i].tag = 0;            /* (its process gone without a GONE for it: NtContinue's, a thread's end) */
         else if (live[i].tag && now - live[i].t > 1000000000ull && strcmp(call_name(live[i].nr), "NtContinue")) {
-            fprintf(stderr, "not: dump:   %d/%d %s (%#llx %#llx) for %llu ms\n", live[i].pid, live[i].tid,
-                    call_name(live[i].nr), (unsigned long long)live[i].a0, (unsigned long long)live[i].a1,
+            uint32_t api = 0;           /* (a port's message: its CSR API number, server << 16 | call) */
+            if (!strcmp(call_name(live[i].nr), "NtRequestWaitReplyPort"))
+                peek(live[i].pid, live[i].a1 + 0x30, &api, 4);
+            fprintf(stderr, "not: dump:   %d/%d %s (%#llx %#llx) api %#x for %llu ms\n", live[i].pid, live[i].tid,
+                    call_name(live[i].nr), (unsigned long long)live[i].a0, (unsigned long long)live[i].a1, api,
                     (unsigned long long)((now - live[i].t) / 1000000));
             n++;
         }
@@ -1559,6 +1562,14 @@ int main(int argc, char **argv)
             }
             c->q = q;
             live_add(&q);
+            {                           /* (the thread's TEB: thread_seen, once for each tid and TEB) */
+                static struct { int tid; uint64_t teb; } last[1024];
+                unsigned j = (unsigned)q.tid & 1023;
+                if (last[j].tid != q.tid || last[j].teb != q.teb) {
+                    last[j].tid = q.tid, last[j].teb = q.teb;
+                    thread_seen(q.pid, q.tid, q.teb);
+                }
+            }
             call(c);
         } else if (q.kind == RULSW_RESULT) {
             struct call *c = call_of(q.tag);

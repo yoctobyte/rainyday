@@ -44,3 +44,9 @@ SIGUSR2 dump in nt_con.c), or flip verbose by SIGUSR1 just before ntcon's tall-b
   The same drop explains the earlier ntcon stalls under host load. Checked: ntcon-stress 15 of 15 (was 13 of 15);
   the COM DLLs are back in rulswtest's base set and ntwasapi (0124) runs in the suite.
 - 2026-12-12: open -> done. Fixed: console output a slow terminal did not take is kept and sent on POLLOUT, never dropped. ntcon-stress 15/15, plain suite PASS with COM staged and ntwasapi in it.
+- 2026-12-12: reopened. One stall again in the suite after the fix (1 of 6 suite runs; ntcon-stress 30/30): the
+  same signature, ntcon in ReadConsoleInput (api 513 held), nothing unsent (staged or backlog), and "ready for
+  keys" not in ptyrun's log by its 45 s end. So the text was never rendered or never written; the backlog fix
+  removed one cause, not all. The dump now also shows the shown buffer (size, window, cursor, dirty count and its
+  rows) to tell those apart next time. Note too: ptyrun's wait limit counts from the script's start, not the step's.
+- 2026-12-12: done -> open. reopened: a stall of the same signature once more in the suite

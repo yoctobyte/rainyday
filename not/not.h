@@ -263,6 +263,8 @@ void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct ca
 int thread_exited(int pid, uint64_t tid);       /* 1: gone (a wait on it is satisfied) */
 uint32_t thread_exit_status(int pid, uint64_t tid);
 uint64_t thread_teb(int pid, uint64_t tid);
+void thread_seen(int pid, int tid, uint64_t teb);      /* (each call's thread: its TEB kept) */
+uint32_t threads_tls_replace(int pid, uint64_t info, uint32_t len);   /* (ProcessTlsInformation: 0022) */
 int thread_count(int pid);                      /* those not gone */
 int apc_pending(int pid, int tid);
 void apc_deliver(struct call *c, uint32_t status);  /* into its first queued APC; c answered */

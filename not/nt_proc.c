@@ -129,9 +129,19 @@ void nt_is_process_in_job(struct call *c)
     done(c, 0x00000123u);               /* STATUS_PROCESS_NOT_IN_JOB */
 }
 
-/* NtSetInformationProcess(handle, class, info, length): taken note of, nothing more yet */
+/* NtSetInformationProcess(handle, class, info, length): ProcessTlsInformation done; the others taken note of */
 void nt_set_information_process(struct call *c)
 {
+    if (arg(c, 1) == 35) {              /* ProcessTlsInformation: this process's threads' TLS vectors (0022) */
+        uint64_t h = arg(c, 0);
+        const char *e = getenv("NOT_TLS_INFO");     /* (=0: refused, as a kernel without it: ntdll's fallback tried) */
+        if (e && !strcmp(e, "0")) {
+            done(c, STATUS_INVALID_INFO_CLASS);
+            return;
+        }
+        done(c, h == (uint64_t)-1 ? threads_tls_replace(c->q.pid, arg(c, 2), (uint32_t)arg(c, 3)) : 0xC00000BBu);
+        return;
+    }
     if (verbose)
         fprintf(stderr, "not: NtSetInformationProcess: class %#llx accepted\n", (unsigned long long)arg(c, 1));
     done(c, STATUS_SUCCESS);

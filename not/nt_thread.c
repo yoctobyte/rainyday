@@ -422,6 +422,9 @@ void nt_raise_exception(struct call *c)
 /* ---- threads ---- */
 
 #define NTHREAD 512
+#define NSEEN 4096                      /* (every thread's TEB from its calls: thread_seen) */
+#define SEEN_PROBE 16
+static struct { int pid, tid; uint64_t teb; } seen[NSEEN];
 static struct thr {
     int pid, tid;
     int suspend, gone;
@@ -493,10 +496,106 @@ uint32_t thread_exit_status(int pid, uint64_t tid)
     return t ? t->status : STATUS_PENDING;
 }
 
+/* every thread's TEB, from its calls (a process's first thread is made by peload, not NtCreateThread: known
+   only so): by tid, probed from tid's slot on (a slot cleared leaves no hole: lookups go the whole way) */
+
+void thread_seen(int pid, int tid, uint64_t teb)
+{
+    int h = tid & (NSEEN - 1), empty = -1;
+    for (int i = 0; i < SEEN_PROBE; i++) {
+        int j = (h + i) & (NSEEN - 1);
+        if (seen[j].tid == tid) {
+            seen[j].pid = pid, seen[j].teb = teb;   /* (a tid used again) */
+            return;
+        }
+        if (!seen[j].tid && empty < 0)
+            empty = j;
+    }
+    int j = empty >= 0 ? empty : h;     /* (all taken: the first given up; it is NtCreateThread's or comes again) */
+    seen[j].pid = pid, seen[j].tid = tid, seen[j].teb = teb;
+}
+
+static uint64_t seen_teb(int pid, int tid)
+{
+    for (int i = 0; i < SEEN_PROBE; i++) {
+        int j = (tid + i) & (NSEEN - 1);
+        if (seen[j].tid == tid && seen[j].pid == pid)
+            return seen[j].teb;
+    }
+    return 0;
+}
+
 uint64_t thread_teb(int pid, uint64_t tid)
 {
     struct thr *t = thread(pid, (int)tid, 0);
-    return t ? t->teb : 0;
+    return t && t->teb ? t->teb : seen_teb(pid, (int)tid);
+}
+
+static int task_alive(int pid, int tid)
+{
+    char p[48];
+    snprintf(p, sizeof p, "/proc/%d/task/%d", pid, tid);
+    return access(p, F_OK) == 0;
+}
+
+/* NtSetInformationProcess(ProcessTlsInformation, 35), ReplaceVector (ntdll's static TLS for a DLL loaded later,
+   not/reactos/0022): PROCESS_TLS_INFORMATION at info: Flags, OperationType (1), ThreadDataCount, TlsVectorLength,
+   then THREAD_TLS_INFORMATION's (Flags, NewTlsData, OldTlsData, ThreadId: 32 bytes). Each of the process's
+   running threads gets one NewTlsData as its vector (TEB + 0x58), its old one's first TlsVectorLength entries
+   copied into it first; OldTlsData and ThreadId said. ThreadDataCount comes back as the number given out (the
+   first ones); more threads than that: STATUS_INFO_LENGTH_MISMATCH, ThreadDataCount the number needed, nothing
+   done. A thread not started yet (no vector) is given one as well: LdrpAllocateTls replaces it then. */
+uint32_t threads_tls_replace(int pid, uint64_t info, uint32_t len)
+{
+    uint32_t h[4];
+    if (len < 16 || peek(pid, info, h, 16))
+        return STATUS_INFO_LENGTH_MISMATCH;
+    if (h[1] != 1)
+        return 0xC00000BBu;             /* STATUS_NOT_SUPPORTED (ReplaceIndex: ntdll does not ask it) */
+    uint32_t count = h[2], vlen = h[3];
+    if (vlen > 65536 || len < 16 + (uint64_t)count * 32)
+        return STATUS_INFO_LENGTH_MISMATCH;
+    int tids[NTHREAD + 64], n = 0;
+    uint64_t tebs[NTHREAD + 64];
+    for (int i = 0; i < NTHREAD; i++)   /* (NtCreateThread's first: its TEB is sure; a tid used again included) */
+        if (thr[i].pid == pid && !thr[i].gone && thr[i].teb && task_alive(pid, thr[i].tid))
+            tids[n] = thr[i].tid, tebs[n++] = thr[i].teb;
+    for (int i = 0; i < NSEEN && n < NTHREAD + 64; i++) {
+        if (seen[i].pid != pid || !seen[i].tid || !seen[i].teb || !task_alive(pid, seen[i].tid))
+            continue;
+        int dup = 0;
+        for (int k = 0; k < n && !dup; k++)
+            dup = tids[k] == seen[i].tid;
+        if (!dup)
+            tids[n] = seen[i].tid, tebs[n++] = seen[i].teb;
+    }
+    if ((uint32_t)n > count) {
+        uint32_t need = (uint32_t)n;
+        poke(pid, info + 8, &need, 4);
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    uint64_t *old = vlen ? malloc(vlen * 8) : 0;
+    if (vlen && !old)
+        return 0xC000009Au;             /* STATUS_INSUFFICIENT_RESOURCES */
+    uint32_t given = 0;
+    for (int k = 0; k < n; k++) {
+        uint64_t at = info + 16 + (uint64_t)given * 32, nv, ov;
+        if (peek(pid, at + 8, &nv, 8) || !nv || peek(pid, tebs[k] + 0x58, &ov, 8))
+            continue;
+        if (ov && vlen && (peek(pid, ov, old, vlen * 8) || poke(pid, nv, old, vlen * 8)))
+            continue;                   /* (its old entries not read: the thread left as it was) */
+        if (poke(pid, tebs[k] + 0x58, &nv, 8))
+            continue;
+        uint64_t t[2] = { ov, NT_ID(tids[k]) };
+        poke(pid, at + 16, t, 16);
+        given++;
+        if (verbose)
+            fprintf(stderr, "not:   tls: thread %d: vector %#llx (was %#llx, %u entries)\n", tids[k],
+                    (unsigned long long)nv, (unsigned long long)ov, vlen);
+    }
+    free(old);
+    poke(pid, info + 8, &given, 4);
+    return STATUS_SUCCESS;
 }
 
 /* one of the process's threads still running, other than its first (pid's: 0 none) */
@@ -547,6 +646,9 @@ void threads_gone(int pid)
     for (int i = 0; i < 64; i++)
         if (ntdll_cache[i].pid == pid)
             ntdll_cache[i].pid = 0;
+    for (int i = 0; i < NSEEN; i++)
+        if (seen[i].pid == pid)
+            seen[i].pid = seen[i].tid = 0, seen[i].teb = 0;
 }
 
 /* NtCreateThread(handle*, access, oa, process, clientid*, context*, initialteb*, suspended)

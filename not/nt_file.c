@@ -1355,6 +1355,8 @@ void nt_query_directory_file(struct call *c)
         }
         free(h->name);                  /* (the pattern lives in name; a directory's own name is not needed after its open) */
         h->name = strdup(pat);
+        if (verbose)
+            fprintf(stderr, "not:   pattern \"%s\"\n", pat);
     } else if (first) {
         free(h->name);
         h->name = strdup("*");

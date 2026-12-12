@@ -28,6 +28,8 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
+#   PATCHED_NTDLL=1: Rainyday's patched ntdll (ROS_PATCHED; 0128, static TLS of DLLs loaded later) in system32,
+#     and nttls's check; NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
@@ -83,6 +85,15 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntaudio.exe" "$here/../user/ntaudio.c" -lwinmm -ldsound -ldxguid || exit 1   # (0101: sound)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwasapi.exe" "$here/../user/ntwasapi.c" -lole32 -luuid || exit 1   # (0124: WASAPI)
+tlstest=0                               # (0128: a DLL's static TLS, loaded later: clang makes the MSVC model, gcc emutls)
+if command -v clang > /dev/null && clang --target=x86_64-w64-windows-gnu --sysroot=/usr/x86_64-w64-mingw32 -O2 -c \
+     -o "$work/nttlsdll.o" "$here/../user/nttlsdll.c" 2> /dev/null; then
+  ${PECC:-x86_64-w64-mingw32-gcc} -shared -s -o "$work/nttlsdll.dll" "$work/nttlsdll.o" || exit 1
+  ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttls.exe" "$here/../user/nttls.c" || exit 1
+  tlstest=1
+else
+  echo "rulswtest: no clang for x86_64-w64-windows-gnu: nttls (0128) not run"
+fi
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
@@ -175,6 +186,8 @@ if [[ -n $ros ]]; then
     src=$ros/$f
     p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
     [[ $f != kernel32.dll && -f $p ]] && src=$p
+    [[ $f == ntdll.dll && ${PATCHED_NTDLL:-0} != 1 ]] && src=$ros/$f   # (0128's ntdll, gcc-built: only asked for, PATCHED_NTDLL=1;
+                                        #  ReactOS's MSVC-built where.exe and cmd's for /f go wrong with it: 0129)
     [[ " shell32.dll shlwapi.dll " == *" $f "* && ${APPWINRT:-0} != 1 ]] && src=$ros/$f   # (the patched ones import the
                                         #  patched kernel32's condition variables: taken only with it, APPWINRT)
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
@@ -185,6 +198,7 @@ if [[ -n $ros ]]; then
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
+  [[ $tlstest == 1 ]] && m2+=("bin/nttls.exe=$work/nttls.exe" "bin/nttlsdll.dll=$work/nttlsdll.dll")   # (0128)
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
@@ -303,6 +317,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
+  [ -f /bin/nttls.exe ] && { timeout -s KILL 30 nttls.exe > /tmp/tls.out 2>&1; echo "rulsw: nttls status $?"; sed "s/^/rulsw: /" /tmp/tls.out; }   # (0128)
   timeout -s KILL 60 ntwasapi.exe > /tmp/wa.out 2>&1; echo "rulsw: ntwasapi status $?"; sed "s/^/rulsw: /" /tmp/wa.out   # (0124: WASAPI, NOT's mmdevapi)
   timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
   timeout -s KILL 60 ntgl.exe > /tmp/gl.out 2>&1; echo "rulsw: ntgl status $?"; sed "s/^/rulsw: /" /tmp/gl.out
@@ -507,6 +522,7 @@ EOA
 fi
 [[ -n ${NOT_VERBOSE_AT:-} ]] && sed -i "s| not > /tmp/not.log| NOT_VERBOSE_AT=$NOT_VERBOSE_AT not > /tmp/not.log|" "$work/run.sh"   # (verbose from the Nth button press on)
 [[ ${APPSTART:-0} == 1 ]] && sed -i "s|NOT_START=0 NOT_TEST=1|NOT_REGISTER=0 NOT_TEST=1|" "$work/run.sh"   # (APPSTART=1: NOT runs not-start: the services)
+[[ -n ${NOT_TLS_INFO:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TLS_INFO=$NOT_TLS_INFO not > /tmp/not.log|" "$work/run.sh"   # (0128's fallback)
 [[ -n ${NOT_TRACE:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TRACE=$NOT_TRACE not > /tmp/not.log|" "$work/run.sh"   # (NOT_TRACE=prefixes: those calls logged, not.c)
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
@@ -650,6 +666,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ -n $n ]] && grep -aq "^rulsw: audio: close .*, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntaudio's $k ($n)"; ok=0; }
   done
   need '^rulsw: ntaudio: PlaySound 1,'
+  [[ $tlstest == 1 && ${PATCHED_NTDLL:-0} == 1 ]] && { need '^rulsw: nttls status 0$'; need '^rulsw: nttls: static TLS of a DLL loaded later right$'; }   # (0128: the patched ntdll's)
   need '^rulsw: ntwasapi status 0$'; need '^rulsw: ntwasapi: render default 0, 1 render endpoints, capture default 0x80070490$'   # (0124)
   need '^rulsw: ntwasapi: "NOT Speakers"$'; need '^rulsw: ntwasapi: 48000 Hz, 2 channels, 32 bits, initialized 0, buffer 4800 frames$'
   need '^rulsw: ntwasapi drained 1, position 24000 of 24000 frames (frequency 48000), stopped 0$'; need '^rulsw: ntwasapi endpoint volume set 0.25 read 0.25$'
