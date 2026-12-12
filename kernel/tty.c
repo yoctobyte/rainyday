@@ -552,12 +552,16 @@ static int hung_up(struct tty *t)
     return t->index >= 0 && t->master_closed;
 }
 
+static void pty_slave_out(struct tty *t, char c);
+
 int tty_poll(struct tty *t)
 {
     t->polled = 1;
     if (hung_up(t))
         return POLLIN | POLLHUP | POLLOUT;
-    return (ready(t) ? POLLIN : 0) | POLLOUT;
+    int room = t->out != pty_slave_out || !t->master_open ||
+               TTY_RING - (t->mtail - t->mhead) >= 2;
+    return (ready(t) ? POLLIN : 0) | (room ? POLLOUT : 0);
 }
 
 long tty_read(struct tty *t, char *buf, uint64_t n, int nonblock)
@@ -616,12 +620,28 @@ long tty_read(struct tty *t, char *buf, uint64_t n, int nonblock)
     return (long)done;
 }
 
-long tty_write(struct tty *t, const char *buf, uint64_t n)
+long tty_write(struct tty *t, const char *buf, uint64_t n, int nonblock)
 {
     if (hung_up(t))
         return -EIO;
-    for (uint64_t i = 0; i < n; i++)
+    for (uint64_t i = 0; i < n; i++) {
+        /* a pty's writer waits for room in the master's ring, as Linux's;
+           O_NONBLOCK or a signal: a short count, or EAGAIN/EINTR if none went (ticket 0136).
+           Echo is not held: it is dropped when the ring is full. */
+        while (t->out == pty_slave_out && t->master_open) {
+            uint64_t need = buf[i] == '\n' && (t->tio.c_oflag & OPOST) &&
+                            (t->tio.c_oflag & ONLCR) ? 2 : 1;
+            if (TTY_RING - (t->mtail - t->mhead) >= need)
+                break;
+            if (nonblock)
+                return i ? (long)i : -EAGAIN;
+            if (sleep_on(t) < 0)
+                return i ? (long)i : -EINTR;
+            if (hung_up(t))
+                return -EIO;
+        }
         out(t, buf[i]);
+    }
     return (long)n;
 }
 
@@ -831,6 +851,7 @@ long pty_master_read(struct tty *t, char *buf, uint64_t n, int nonblock)
     }
     while (done < n && t->mhead != t->mtail)
         buf[done++] = t->mring[t->mhead++ % TTY_RING];
+    wake_tty(t);                        /* (writers waiting for room) */
     return (long)done;
 }
 

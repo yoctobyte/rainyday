@@ -99,7 +99,7 @@ int console_param(const char *s);               /* rainyday.console= */
 void tty_init(void);
 void tty_input(struct tty *t, char c);
 long tty_read(struct tty *t, char *buf, uint64_t n, int nonblock);
-long tty_write(struct tty *t, const char *buf, uint64_t n);
+long tty_write(struct tty *t, const char *buf, uint64_t n, int nonblock);
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg);
 int tty_poll(struct tty *t);
 void tty_slave_ref(struct tty *t, int delta);

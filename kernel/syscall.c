@@ -548,7 +548,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     if ((f->flags & O_ACCMODE) == 0)
         return -EBADF;
     switch (f->kind) {
-    case FILE_CONSOLE: return tty_write(f->tty, (const char *)buf, n);
+    case FILE_CONSOLE: return tty_write(f->tty, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_PTM:     return pty_master_write(f->tty, (const char *)buf, n);
     case FILE_PIPE:    return pipe_write(f->pipe, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_SOCKET:  current->net_use = f->sock->net; return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
