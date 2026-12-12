@@ -63,6 +63,8 @@ struct vma {
                                    a sealed memfd, SHM_RDONLY, a device opened read-only */
 #define VMA_NOEXEC    64        /* never executable: a file on a noexec mount */
 #define VMA_WC       128        /* with VMA_IO: write-combining (a framebuffer, VRAM), not uncached */
+#define VMA_HUGE     256        /* madvise(MADV_HUGEPAGE): 2 MiB pages wanted (also with thp "madvise") */
+#define VMA_NOHUGE   512        /* madvise(MADV_NOHUGEPAGE): 4 KiB pages only */
 #define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
                                    they are kernel memory, and ways to hold a page (ticket 0018) */
 

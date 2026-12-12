@@ -41,6 +41,14 @@ void tlb_defer_end(void);
 void tlb_defer_now(void);
 void frame_free_flushed(uint64_t pa);
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
+/* 2 MiB pages (ticket 0107; vm.c): a huge page at va of the 512 frames from
+   pa (both 2 MiB aligned; each frame's reference held as if mapped alone):
+   0, -1 if the slot has pages or no memory; split back into 4 KiB pages by
+   any change to one of them */
+#define HUGE_SIZE (2UL << 20)
+int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
+int vm_is_huge(uint64_t pml4, uint64_t va);
+uint64_t vm_unmap_huge(uint64_t pml4, uint64_t va);     /* the whole 2 MiB; its first frame, or 0 */
 void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);
 extern int nx_supported;                /* the CPU has the no-execute bit (vm_map and vm_protect drop it otherwise) */

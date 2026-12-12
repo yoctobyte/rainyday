@@ -97,6 +97,89 @@ static uint64_t nx(const struct vma *v)
     return (v->prot & PROT_EXEC) ? 0 : PTE_NX;
 }
 
+/* ---- transparent huge pages (ticket 0107) ----
+   A write fault on private anonymous memory takes a whole 2 MiB page when
+   the aligned 2 MiB around it lies in the region, none of it is mapped
+   yet and a whole free block is there (pmm's pool); a read fault maps the
+   zero page over the 2 MiB's unmapped pages at once. thp_enabled:
+   /sys/kernel/mm/transparent_hugepage/enabled (2 always, 1 madvise: only
+   regions advised MADV_HUGEPAGE, 0 never); prctl(PR_SET_THP_DISABLE) and
+   MADV_NOHUGEPAGE turn it off. */
+int thp_enabled = 2;
+uint64_t thp_faults, thp_fallbacks;     /* (vmstat's thp_fault_alloc, thp_fault_fallback) */
+
+static int thp_ok(struct proc *p, struct vma *v, uint64_t base)
+{
+    if (v->ip || v->shared || (v->flags & (VMA_IO | VMA_NOHUGE)) || p->thp_disable)
+        return 0;
+    if (!(v->prot & PROT_WRITE) || !(v->prot & PROT_READ))
+        return 0;
+    if (thp_enabled == 0 || (thp_enabled == 1 && !(v->flags & VMA_HUGE)))
+        return 0;
+    return base >= v->start && base + HUGE_SIZE <= v->end;
+}
+
+/* 0: a huge page mapped; 1: not (4 KiB as usual) */
+static int huge_fault(struct proc *p, struct vma *v, uint64_t va)
+{
+    uint64_t base = va & ~(HUGE_SIZE - 1);
+    if (!thp_ok(p, v, base) || vm_next(p->mm->pml4, base, base + HUGE_SIZE) != base + HUGE_SIZE)
+        return 1;
+    uint64_t pa = frame_alloc_huge();
+    if (!pa) {
+        thp_fallbacks++;
+        return 1;
+    }
+    if (vm_map_huge(p->mm->pml4, base, pa, PTE_U | PTE_W | nx(v)) < 0) {
+        for (uint64_t k = 0; k < HUGE_SIZE; k += PAGE_SIZE)
+            frame_free(pa + k);
+        thp_fallbacks++;
+        return 1;
+    }
+    thp_faults++;
+    return 0;
+}
+
+/* a write to the zero page where the 2 MiB around holds nothing else (read
+   first, zero_around's): the zero pages taken away and a huge page made
+   instead (Linux's huge zero page, written). 1: not so (copy the one page,
+   as usual); 0: done, or the zero pages gone and the fault to be taken
+   again (the access faults afresh) */
+static int huge_from_zero(struct proc *p, struct vma *v, uint64_t va)
+{
+    uint64_t base = va & ~(HUGE_SIZE - 1), pml4 = p->mm->pml4;
+    if (!thp_ok(p, v, base) || !frames_huge_free())
+        return 1;
+    for (uint64_t a = vm_next(pml4, base, base + HUGE_SIZE); a < base + HUGE_SIZE;
+         a = vm_next(pml4, a + PAGE_SIZE, base + HUGE_SIZE))
+        if (PTE_ADDR(vm_entry(pml4, a)) != zero_pa)
+            return 1;
+    tlb_defer_begin();
+    for (uint64_t a = vm_next(pml4, base, base + HUGE_SIZE); a < base + HUGE_SIZE;
+         a = vm_next(pml4, a + PAGE_SIZE, base + HUGE_SIZE))
+        frame_free_flushed(vm_unmap(pml4, a));
+    tlb_defer_end();
+    huge_fault(p, v, va);               /* (if it cannot, the access faults again: a 4 KiB page) */
+    return 0;
+}
+
+/* a read fault: the zero page over the 2 MiB's other unmapped pages too
+   (one fault for them all, as Linux's huge zero page) where thp_ok */
+static void zero_around(struct proc *p, struct vma *v, uint64_t va, uint64_t z)
+{
+    uint64_t base = va & ~(HUGE_SIZE - 1);
+    if (!thp_ok(p, v, base))
+        return;
+    uint64_t f = PTE_U | nx(v);
+    for (uint64_t a = base; a < base + HUGE_SIZE; a += PAGE_SIZE) {
+        if (a == va || (vm_entry(p->mm->pml4, a) & PTE_P))
+            continue;
+        if (vm_map(p->mm->pml4, a, z, f) < 0)
+            return;
+        frame_ref(z);
+    }
+}
+
 /* force: a debugger's read of a PROT_NONE region. 0; -1: the access is
    not allowed (SIGSEGV); -ENOMEM: no memory for the page (ticket 0110:
    the caller makes room, mm/oom.c, and tries again) */
@@ -140,6 +223,8 @@ again:;
             vm_protect(p->mm->pml4, va, PTE_U | PTE_W | nx(v));     /* the last sharer (or a device's) keeps it */
             return 0;
         }
+        if (old == zero_pa && huge_from_zero(p, v, va) == 0)
+            return 0;
         uint64_t npa = frame_alloc();
         if (!npa)
             return -ENOMEM;
@@ -214,9 +299,12 @@ again:;
             if (vm_map(p->mm->pml4, va, z, user) < 0)
                 return -ENOMEM;
             frame_ref(z);
+            zero_around(p, v, va, z);
             return 0;
         }
     }
+    if (!v->ip && !force && huge_fault(p, v, va) == 0)
+        return 0;
     uint64_t pa = frame_alloc();
     if (!pa)
         return -ENOMEM;
@@ -444,9 +532,21 @@ void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
     if (lo > hi || hi > USER_TOP)
         return;                         /* (ticket 0019: as vma.c's range_sane) */
     tlb_defer_begin();                  /* (one shootdown for the range) */
-    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi;
-         va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
-        frame_free_flushed(vm_unmap(p->mm->pml4, va));
+    uint64_t pml4 = p->mm->pml4;
+    for (uint64_t va = vm_next(pml4, lo, hi); va < hi;) {
+        uint64_t base;
+        if (!(va & (HUGE_SIZE - 1)) && va + HUGE_SIZE <= hi && (base = vm_unmap_huge(pml4, va))) {
+            /* a whole huge page: its entry gone, the CPUs told, then its
+               512 frames freed (not split first: ticket 0107) */
+            tlb_defer_now();
+            for (uint64_t k = 0; k < HUGE_SIZE; k += PAGE_SIZE)
+                frame_free(base + k);
+            va = vm_next(pml4, va + HUGE_SIZE, hi);
+            continue;
+        }
+        frame_free_flushed(vm_unmap(pml4, va));
+        va = vm_next(pml4, va + PAGE_SIZE, hi);
+    }
     tlb_defer_end();
 }
 

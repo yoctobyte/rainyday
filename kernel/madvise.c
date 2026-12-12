@@ -62,7 +62,8 @@ static int discards(int advice)
 static int marks(int advice)
 {
     return advice == MADV_DONTFORK || advice == MADV_DOFORK || advice == MADV_WIPEONFORK ||
-           advice == MADV_KEEPONFORK || advice == MADV_DONTDUMP || advice == MADV_DODUMP;
+           advice == MADV_KEEPONFORK || advice == MADV_DONTDUMP || advice == MADV_DODUMP ||
+           advice == MADV_HUGEPAGE || advice == MADV_NOHUGEPAGE;
 }
 
 static int anon_private(struct vma *v)
@@ -147,6 +148,12 @@ static long advise_region(struct proc *p, struct vma *v, uint64_t lo, uint64_t h
         return 0;
     case MADV_DONTDUMP:
         v->flags |= VMA_DONTDUMP;
+        return 0;
+    case MADV_HUGEPAGE:                 /* (huge pages: anonymous private memory; ticket 0107) */
+        v->flags = (v->flags | VMA_HUGE) & ~VMA_NOHUGE;
+        return 0;
+    case MADV_NOHUGEPAGE:
+        v->flags = (v->flags | VMA_NOHUGE) & ~VMA_HUGE;
         return 0;
     case MADV_DODUMP:
         v->flags &= ~VMA_DONTDUMP;

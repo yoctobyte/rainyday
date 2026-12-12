@@ -114,17 +114,154 @@ uint64_t vm_create(void)
     return pml4;
 }
 
+/* ---- transparent huge pages (ticket 0107) ----
+   A program's 2 MiB page is one page-directory entry (PS) over 512 frames
+   in a row, each holding the reference a 4 KiB entry would: so freeing,
+   copy on write, pins and the frame counts stay per 4 KiB page, and a huge
+   entry is split into a table of 512 entries (the same frames and flags)
+   by anything that changes one 4 KiB page of it (vm_map, vm_unmap,
+   vm_protect). Reading (vm_entry, vm_lookup, vm_next) sees through it as
+   512 pages. A split needs a frame for the table: a few are kept aside
+   (split_reserve), filled before a huge page is made, so a split in
+   munmap or mprotect does not fail for want of memory. */
+static void shoot_or_note(uint64_t pml4);
+#define HUGE (2UL << 20)
+#define SPLIT_RESERVE 16
+static uint64_t split_reserve[SPLIT_RESERVE];
+static int nreserve;
+uint64_t huge_pages;                    /* huge entries in programs' tables (meminfo's AnonHugePages) */
+
+static int reserve_fill(void)
+{
+    while (nreserve < SPLIT_RESERVE) {
+        uint64_t t = frame_alloc();
+        if (!t)
+            break;
+        split_reserve[nreserve++] = t;
+    }
+    return nreserve;
+}
+
+/* a huge entry made a table of 512 (the same frames, flags, accessed and
+   dirty bits); -1: no frame for it */
+static int split(uint64_t pml4, uint64_t *pde, uint64_t va)
+{
+    uint64_t t = nreserve ? split_reserve[--nreserve] : frame_alloc();
+    if (!t)
+        return -1;
+    page_tables++;
+    uint64_t base = *pde & 0x000FFFFFFFE00000UL;
+    uint64_t fl = *pde & (PTE_P | PTE_W | PTE_U | PTE_PWT | PTE_PCD | (1UL << 5) | (1UL << 6) | PTE_NX);
+    uint64_t *pt = P2V(t);
+    for (int i = 0; i < 512; i++)
+        pt[i] = (base + (uint64_t)i * PAGE_SIZE) | fl;
+    *pde = t | PTE_P | PTE_W | PTE_U;
+    huge_pages--;
+    invlpg(va & ~(HUGE - 1));           /* (the 2 MiB translation: one invlpg anywhere in it) */
+    shoot_or_note(pml4);
+    return 0;
+}
+
+/* the page-directory entry for va (tables above made if create); 0: none */
+static uint64_t *walk_pd(uint64_t pml4, uint64_t va, int create)
+{
+    if (va >= USER_TOP)
+        return 0;
+    uint64_t *table = P2V(pml4);
+    for (int shift = 39; shift > 21; shift -= 9) {
+        uint64_t *e = &table[(va >> shift) & 511];
+        if (*e & PTE_PS)
+            return 0;
+        if (!(*e & PTE_P)) {
+            if (!create)
+                return 0;
+            uint64_t t = frame_alloc();
+            if (!t)
+                return 0;
+            page_tables++;
+            *e = t | PTE_P | PTE_W | PTE_U;
+        }
+        table = P2V(PTE_ADDR(*e));
+    }
+    return &table[(va >> 21) & 511];
+}
+
+/* a huge page at va (2 MiB aligned) of the 512 frames from pa (2 MiB
+   aligned, each with the reference its mapping holds): 0; -1 if the slot
+   holds pages already, or no memory for the tables or the split reserve */
+int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
+{
+    if ((va | pa) & (HUGE - 1))
+        return -1;
+    if (reserve_fill() < SPLIT_RESERVE / 2)
+        return -1;
+    if (!nx_supported)
+        flags &= ~PTE_NX;
+    uint64_t *pde = walk_pd(pml4, va, 1);
+    if (!pde)
+        return -1;
+    if (*pde & PTE_P) {
+        if (*pde & PTE_PS)
+            return -1;
+        uint64_t *pt = P2V(PTE_ADDR(*pde));     /* a table left empty (after munmap): freed */
+        for (int i = 0; i < 512; i++)
+            if (pt[i])
+                return -1;
+        frame_free(PTE_ADDR(*pde));
+        page_tables--;
+        *pde = 0;
+        invlpg(va);
+        shoot_or_note(pml4);            /* (no CPU walks the old table after) */
+    }
+    *pde = pa | flags | PTE_P | PTE_PS;
+    huge_pages++;
+    return 0;
+}
+
+/* 1: va is in a huge page */
+int vm_is_huge(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pde = walk_pd(pml4, va, 0);
+    return pde && (*pde & (PTE_P | PTE_PS)) == (PTE_P | PTE_PS);
+}
+
+/* the huge page at va (2 MiB aligned) unmapped whole: its first frame (the
+   caller frees the 512), or 0 if va is not one */
+uint64_t vm_unmap_huge(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pde = walk_pd(pml4, va, 0);
+    if (!pde || (va & (HUGE - 1)) || (*pde & (PTE_P | PTE_PS)) != (PTE_P | PTE_PS))
+        return 0;
+    uint64_t base = *pde & 0x000FFFFFFFE00000UL;
+    *pde = 0;
+    huge_pages--;
+    invlpg(va);
+    shoot_or_note(pml4);
+    return base;
+}
+
 /* The entry for va at the last level, creating tables on the way if asked.
    A program's space: only its user half (the kernel half is shared by all
    and changed only through the kernel's own, ioremap and vmalloc). A large
-   page is not a table: no entry (ticket 0019). */
-static uint64_t *walk(uint64_t pml4, uint64_t va, int create)
+   page is not a table: no entry (ticket 0019); a program's huge page is
+   split when split is asked (a change to one of its pages), else no entry
+   either (vm_entry and vm_lookup read it themselves). */
+static uint64_t *walk(uint64_t pml4, uint64_t va, int create, int splitting)
 {
     if (va >= USER_TOP && pml4 != vm_kernel_pml4())
         return 0;
     uint64_t *table = P2V(pml4);
     for (int shift = 39; shift > 12; shift -= 9) {
         uint64_t *e = &table[(va >> shift) & 511];
+        if ((*e & PTE_PS) && shift == 21 && splitting && va < USER_TOP && pml4 != vm_kernel_pml4() &&
+            (*e & PTE_P)) {
+            if (split(pml4, e, va) < 0) {
+                static int said;
+                if (!said++)
+                    kprintf("vm: no memory to split a huge page (%#lx)\n", (unsigned long)va);
+                return 0;
+            }
+        }
         if (*e & PTE_PS)
             return 0;
         if (!(*e & PTE_P)) {
@@ -176,7 +313,7 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     flags = kept_ro(pa, flags, "vm_map", __builtin_return_address(0));
     if (!nx_supported)
         flags &= ~PTE_NX;
-    uint64_t *e = walk(pml4, va, 1);
+    uint64_t *e = walk(pml4, va, 1, 1);
     if (!e)
         return -1;
     *e = pa | flags | PTE_P;
@@ -263,7 +400,7 @@ void frame_free_flushed(uint64_t pa)
 
 uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 {
-    uint64_t *e = walk(pml4, va, 0);
+    uint64_t *e = walk(pml4, va, 0, 1);
     if (!e || !(*e & PTE_P))
         return 0;
     uint64_t pa = PTE_ADDR(*e);
@@ -284,8 +421,13 @@ uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
         int shift = 39;
         for (; shift > 12; shift -= 9) {
             uint64_t e = table[(va >> shift) & 511];
-            if (!(e & PTE_P) || (e & PTE_PS))
+            if (!(e & PTE_P))
                 break;
+            if (e & PTE_PS) {
+                if (shift == 21)
+                    return va;          /* (a huge page: each of its pages is mapped) */
+                break;
+            }
             table = P2V(PTE_ADDR(e));
         }
         if (shift == 12 && (table[(va >> 12) & 511] & PTE_P))
@@ -299,17 +441,40 @@ uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
     return end;
 }
 
+/* a huge page's entry as its 4 KiB page at va would have it */
+static uint64_t huge_entry(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pde = walk_pd(pml4, va, 0);
+    if (!pde || (*pde & (PTE_P | PTE_PS)) != (PTE_P | PTE_PS))
+        return 0;
+    return ((*pde & 0x000FFFFFFFE00000UL) + (va & (HUGE - 1) & ~0xFFFUL)) | (*pde & ~0x000FFFFFFFFFF000UL & ~PTE_PS);
+}
+
 /* The page table entry for va (0: none). */
 uint64_t vm_entry(uint64_t pml4, uint64_t va)
 {
-    uint64_t *e = walk(pml4, va, 0);
+    uint64_t h = va < USER_TOP && pml4 != vm_kernel_pml4() ? huge_entry(pml4, va) : 0;
+    if (h)
+        return h;
+    uint64_t *e = walk(pml4, va, 0, 0);
     return e ? *e : 0;
 }
 
 /* Change the flags of a present page; 0 when there is none. */
 int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
 {
-    uint64_t *e = walk(pml4, va, 0);
+    uint64_t *e = walk(pml4, va, 0, 1);
+    if (!e && vm_is_huge(pml4, va)) {
+        /* no memory to split it: the whole 2 MiB made no more than both
+           allow (a write taken away, never given: copy on write holds;
+           a fault after gives the rest back, page by page) */
+        uint64_t *pde = walk_pd(pml4, va, 0);
+        uint64_t keep = *pde & flags & (PTE_W | PTE_U);
+        *pde = (*pde & ~(PTE_W | PTE_U)) | keep | ((flags & PTE_NX) && nx_supported ? PTE_NX : 0);
+        invlpg(va);
+        shoot_or_note(pml4);
+        return 1;
+    }
     if (!e || !(*e & PTE_P))
         return 0;
     if (!nx_supported)
@@ -328,6 +493,13 @@ static void free_table(uint64_t table, int level)
     for (int i = 0; i < 512; i++) {
         if (!(t[i] & PTE_P))
             continue;
+        if (level == 2 && (t[i] & PTE_PS)) {    /* a huge page: its 512 frames' references */
+            uint64_t base = t[i] & 0x000FFFFFFFE00000UL;
+            for (int k = 0; k < 512; k++)
+                frame_free(base + (uint64_t)k * PAGE_SIZE);
+            huge_pages--;
+            continue;
+        }
         if (level > 1)
             free_table(PTE_ADDR(t[i]), level - 1);
         else
@@ -350,7 +522,10 @@ void vm_destroy(uint64_t pml4)
 
 uint64_t vm_lookup(uint64_t pml4, uint64_t va)
 {
-    uint64_t *e = walk(pml4, va, 0);
+    uint64_t h = va < USER_TOP && pml4 != vm_kernel_pml4() ? huge_entry(pml4, va) : 0;
+    if (h)
+        return PTE_ADDR(h);
+    uint64_t *e = walk(pml4, va, 0, 0);
     if (!e || !(*e & PTE_P))
         return 0;
     return PTE_ADDR(*e);

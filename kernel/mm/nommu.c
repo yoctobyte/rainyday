@@ -20,6 +20,8 @@
 #endif
 
 uint64_t page_tables;                   /* (none: /proc/meminfo's PageTables is 0) */
+uint64_t huge_pages;                    /* (none either: AnonHugePages 0) */
+int thp_enabled;                        /* (never: sysfs shows it) */
 int randomize_va_space;                 /* (no address-space layout to randomise) */
 
 int uvm_fault(struct proc *p, uint64_t va, int write)

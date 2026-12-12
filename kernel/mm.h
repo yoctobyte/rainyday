@@ -75,6 +75,7 @@ void *kpages_alloc(uint64_t pages);     /* 0: no memory or no room */
 void kpages_free(void *p, uint64_t pages);
 void *kpages_map(const uint64_t *pa, uint64_t pages);   /* those frames (one more user each), together */
 uint64_t kpages_span(void);             /* the address range used so far */
+extern uint64_t huge_pages;             /* programs' 2 MiB pages mapped (ticket 0107; 0 without an MMU) */
 extern uint64_t page_tables;            /* frames holding page tables (0 without an MMU) */
 
 /* A device's registers at [pa, pa + size): in the direct map when they

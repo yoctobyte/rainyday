@@ -637,6 +637,38 @@ static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint6
     ip->arg = arg;
 }
 
+/* /sys/kernel/mm/transparent_hugepage/enabled and defrag (ticket 0107):
+   Linux's "always [madvise] never" form, the setting in brackets; enabled
+   written (as root) sets mm/uvm.c's thp_enabled. defrag: no compaction
+   here, so only shown */
+extern int thp_enabled;
+static long thp_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    static const char *const forms[3] = { "always madvise [never]\n", "always [madvise] never\n",
+                                          "[always] madvise never\n" };
+    if (ip->arg == 1) {                 /* defrag */
+        if (!write)
+            return text_at("always defer defer+madvise madvise [never]\n", off, buf, n);
+        return -EINVAL;
+    }
+    if (!write)
+        return text_at(forms[thp_enabled], off, buf, n);
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[16];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0)
+        return -EINVAL;
+    if (strcmp(want, "always") == 0)
+        thp_enabled = 2;
+    else if (strcmp(want, "madvise") == 0)
+        thp_enabled = 1;
+    else if (strcmp(want, "never") == 0)
+        thp_enabled = 0;
+    else
+        return -EINVAL;
+    return (long)n;
+}
+
 /* /sys/power/state: the sleep states there are ("mem": S3); "mem"
    written, the machine sleeps until woken (power.c) */
 static long power_state(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
@@ -1951,6 +1983,10 @@ void sysfs_init(void)
     mklink("devices/system/cpu/cpu0/node0", "../../node/node0");
     pci_functions();
     text("kernel/uevent_helper", "\n");
+    mkdirs("kernel/mm/transparent_hugepage");
+    rw_file("kernel/mm/transparent_hugepage/enabled", 0644, thp_rw, 0);
+    rw_file("kernel/mm/transparent_hugepage/defrag", 0644, thp_rw, 1);
+    text("kernel/mm/transparent_hugepage/hpage_pmd_size", "%lu\n", 2UL << 20);
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
     rw_file("power/resume", 0644, power_resume, 0);
