@@ -69,6 +69,9 @@ enum {
                                a key: scan code (set 1), VK, 2 spare, then the characters (uint32 each, 0: none) at
                                its levels: none, Shift, AltGr, Shift+AltGr. NOT answers ToUnicode, VkKeyScan,
                                MapVirtualKey from it (US English's for keys not in it) */
+    BKM_SETTINGS,           /* helper -> NOT: the host desktop's look, at start and when it changes: body lines
+                               "key=value": scheme=light|dark, accent=RRGGBB, dpi=N (a key not told keeps its value;
+                               nt_hostset.c) */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };

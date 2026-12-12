@@ -39,6 +39,7 @@
 
 #include "backend_proto.h"
 #include "keysyms.h"
+#include "hostlook.h"
 
 enum { BK_TOPLEVEL, BK_POPUP };
 
@@ -1574,10 +1575,13 @@ int main(int argc, char **argv)
     layout_tell();                              /* (the keymap's, if it came first; else US English's, then its) */
     if (out_w > 0)
         tell(BKM_WORKAREA, 0, 0, 0, 0, out_w, out_h, 0);
+    look_start(sock);                           /* (the host's look: hostlook.h, 0117) */
+    atexit(look_stop);
     for (;;) {
         flush_out();
-        struct pollfd p[4] = { { sock, POLLIN, 0 }, { wl, POLLIN, 0 }, { ch.fd, POLLIN, 0 }, { sel_fd, POLLIN, 0 } };
-        int r = poll(p, 4, clip_dirty ? 30 : -1);
+        struct pollfd p[5] = { { sock, POLLIN, 0 }, { wl, POLLIN, 0 }, { ch.fd, POLLIN, 0 }, { sel_fd, POLLIN, 0 },
+                               { look_fd, POLLIN, 0 } };
+        int r = poll(p, 5, clip_dirty ? 30 : -1);
         if (r < 0) {
             if (errno == EINTR)
                 continue;
@@ -1595,5 +1599,7 @@ int main(int argc, char **argv)
             chooser_read();
         if (sel_fd >= 0 && (p[3].revents & (POLLIN | POLLHUP | POLLERR)))
             sel_read();
+        if (look_fd >= 0 && (p[4].revents & (POLLIN | POLLHUP | POLLERR)))
+            look_read(sock);
     }
 }

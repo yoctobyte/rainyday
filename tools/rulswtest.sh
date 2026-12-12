@@ -303,7 +303,13 @@ if [ -e /bin/nthello.exe ]; then
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   timeout 60 nttext.exe > /tmp/text.out 2>&1; echo "rulsw: nttext status $?"; sed "s/^/rulsw: /" /tmp/text.out
   timeout 30 ntpath.exe > /tmp/path.out 2>&1; echo "rulsw: ntpath status $?"; sed "s/^/rulsw: /" /tmp/path.out   # (GDI paths: 0115)
-  timeout 30 nthost.exe > /tmp/host.out 2>&1; echo "rulsw: nthost status $?"; sed "s/^/rulsw: /" /tmp/host.out   # (the host's settings: 0117)
+  echo 'settings scheme=dark accent=3584E4 dpi=120' >> /tmp/disp/input; usleep 500000   # (the host's look: 0117)
+  timeout 40 nthost.exe > /tmp/host.out 2>&1 &
+  hp=$!
+  i=0; while [ $i -lt 150 ] && ! grep -q 'waiting for a change' /tmp/host.out; do usleep 100000; i=$((i+1)); done
+  echo 'settings scheme=light accent=E01B24 dpi=96' >> /tmp/disp/input
+  wait $hp; echo "rulsw: nthost status $?"; sed "s/^/rulsw: /" /tmp/host.out   # (the host's settings: 0117)
+  echo 'settings scheme=light accent=none dpi=96' >> /tmp/disp/input; usleep 300000   # (back to the classic colours)
   # (its frame, drawn by NOT (WM_NCPAINT): 320x160, the classic scheme; px X Y: the pixel, rrggbb)
   T="/tmp/disp/Text in NOT.ppm"
   px() { od -An -tx1 -j $((15 + 3 * ($2 * 320 + $1))) -N 3 "$T" | tr -d ' '; }

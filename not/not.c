@@ -853,6 +853,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserMoveWindow", nt_user_move_window },
     { "NtUserCallHwndLock", nt_user_call_hwnd_lock },
     { "NtUserInvalidateRect", nt_user_invalidate_rect },
+    { "NtUserSetSysColors", nt_user_set_sys_colors },
     { "NtUserValidateRect", nt_user_validate_rect },
     { "NtUserRedrawWindow", nt_user_redraw_window },
     { "NtUserLockWindowUpdate", nt_user_lock_window_update },

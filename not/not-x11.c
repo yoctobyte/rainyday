@@ -48,6 +48,7 @@
 
 #include "backend_proto.h"
 #include "keysyms.h"
+#include "hostlook.h"
 
 enum { BK_TOPLEVEL, BK_POPUP };
 #define BK_CAN_POSITION 1u
@@ -1174,6 +1175,35 @@ static uint32_t vk_by_scan(uint32_t sc)
 /* ---- XKB, spoken by hand (no xcb-xkb where NOT's helper is built): UseExtension (key events' state then
    carries the group), StateNotify (the group switched: the host's layout switch), NewKeyboardNotify and
    MapNotify (the keymap changed: setxkbmap's, xmodmap's); _XKB_RULES_NAMES, the root's: the layouts' and variants' names, told NOT (BKM_LAYOUT) ---- */
+/* the X server's Xft.dpi (the root's RESOURCE_MANAGER: the desktop's DPI for X programs) into look_xft_dpi; 1 if it
+   changed */
+static int xft_dpi(void)
+{
+    xcb_get_property_reply_t *r = xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root, XCB_ATOM_RESOURCE_MANAGER,
+                                                                             XCB_ATOM_STRING, 0, 65536), 0);
+    int d = 0;
+    if (r) {
+        int n = xcb_get_property_value_length(r);
+        char *s = malloc((size_t)n + 1);
+        if (s) {
+            memcpy(s, xcb_get_property_value(r), (size_t)n);
+            s[n] = 0;
+            char *at = strstr(s, "Xft.dpi:");
+            if (at && (at == s || at[-1] == '\n')) {
+                double v = atof(at + 8);
+                if (v >= 48 && v <= 480)
+                    d = (int)(v + .5);
+            }
+            free(s);
+        }
+        free(r);
+    }
+    if (d == look_xft_dpi)
+        return 0;
+    look_xft_dpi = d;
+    return 1;
+}
+
 static xcb_extension_t xkb_id = { "XKEYBOARD", 0 };
 static xcb_atom_t a_xkb_names;
 
@@ -1547,6 +1577,8 @@ static void event(xcb_generic_event_t *e)
                 workarea();
             if (pe->atom == a_xkb_names && a_xkb_names)
                 layout_tell();
+            if (pe->atom == XCB_ATOM_RESOURCE_MANAGER && xft_dpi())
+                look_tell(sock);
             break;
         }
         struct win *w = win_of_xw(pe->window);
@@ -1622,7 +1654,10 @@ int main(int argc, char **argv)
     say(&hello);
     workarea();
     layout_tell();
-    struct pollfd p[3] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 }, { -1, POLLIN, 0 } };
+    xft_dpi();                          /* (the host's look: hostlook.h, 0117) */
+    look_start(sock);
+    atexit(look_stop);
+    struct pollfd p[4] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 }, { -1, POLLIN, 0 }, { -1, POLLIN, 0 } };
     if (argc > 1 && argv[1][0])
         setenv("DISPLAY", argv[1], 1);  /* (the file chooser's display: ours) */
     for (;;) {
@@ -1637,9 +1672,12 @@ int main(int argc, char **argv)
             return 1;
         }
         p[2].fd = ch.fd;
-        if (poll(p, 3, settling() ? 50 : -1) < 0 && errno != EINTR)
+        p[3].fd = look_fd;
+        if (poll(p, 4, settling() ? 50 : -1) < 0 && errno != EINTR)
             return 1;
         settle(now_ms());
+        if (look_fd >= 0 && (p[3].revents & (POLLIN | POLLHUP | POLLERR)))
+            look_read(sock);
         if (ch.fd >= 0 && (p[2].revents & (POLLIN | POLLHUP | POLLERR)))
             chooser_read();
         if ((p[0].revents & (POLLIN | POLLHUP)) && !receive())

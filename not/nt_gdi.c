@@ -357,6 +357,23 @@ void gdi_file_mapped(int pid, uint64_t base)
     g->client = base;
 }
 
+/* the system colours idx[i] set to rgb[i] (COLORREF): gpsi's tables and the colours' brushes (their handles stay:
+   programs keep GetSysColorBrush's). The windows told and repainted: the caller's (win_syscolors_changed) */
+void syscolors_set(int n, const int *idx, const uint32_t *rgb)
+{
+    for (int i = 0; i < n; i++) {
+        if (idx[i] < 0 || idx[i] >= 31)
+            continue;
+        uint32_t k = (uint32_t)idx[i], v = rgb[i] & 0xFFFFFF;
+        A32(OFF_SI + W32K_SERVERINFO_argbSystem + 4 * k) = v;
+        A32(OFF_SI + W32K_SERVERINFO_argbSystemUnmatched + 4 * k) = v;
+        uint64_t hbr = A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * k);
+        struct gobj *g = hbr ? gobjs[hbr & 0xFFFF] : 0;
+        if (g && g->type == LO_BRUSH)
+            g->color = v;
+    }
+}
+
 /* ---- the system's objects: stock objects, the system colours' brushes ---- */
 
 static uint64_t stock[21];   /* (20: DEFAULT_BITMAP, a memory DC's first: 1x1 monochrome) */
@@ -3876,7 +3893,7 @@ void nt_gdi_get_device_caps(struct call *c)
     case 38: v = 0x1 | 0x8 | 0x80 | 0x200 | 0x800 | 0x2000; break;   /* RASTERCAPS: BITBLT, BITMAP64, DI_BITMAP, DIBTODEV, STRETCHBLT, STRETCHDIB */
     case 40: case 42: v = 36; break;    /* ASPECTX, ASPECTY */
     case 44: v = 51; break;             /* ASPECTXY */
-    case 88: case 90: v = 96; break;    /* LOGPIXELSX, LOGPIXELSY */
+    case 88: case 90: v = host_dpi; break;      /* LOGPIXELSX, LOGPIXELSY: the host's (nt_hostset.c, 0117) */
     case 108: v = 24; break;            /* COLORRES */
     case 116: v = 60; break;            /* VREFRESH */
     case 26: case 28: case 30: case 32: case 34: case 36:   /* the curve, line, polygon, text, clip caps: (later) */

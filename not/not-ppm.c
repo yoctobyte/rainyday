@@ -14,6 +14,7 @@
      focus N TITLE (the host's focus came to it: 1, went elsewhere: 0)
      layout G NAMES[;VARIANTS] (the host's keyboard layouts, XKB's names "us,de", G the active: BKM_LAYOUT)
      keymap SC:VK:C0,C1,C2,C3 ... (the active layout's keys, hex: scan code, VK, characters by level: BKM_KEYMAP)
+     settings KEY=VALUE ... (the host desktop's look: scheme=dark accent=RRGGBB dpi=N: BKM_SETTINGS)
    NOT_PPM_WORKAREA="L T R B": the work area told (as a window manager's panels leave it)
      cc -O2 -static -o not-ppm not-ppm.c */
 #define _GNU_SOURCE
@@ -164,6 +165,22 @@ static void input_line(char *l)
         struct iovec v[2] = { { &lm, sizeof lm }, { body, lm.len } };
         struct msghdr hm = { 0, 0, v, 2, 0, 0, 0 };
         if (sendmsg(3, &hm, MSG_NOSIGNAL) != (ssize_t)(sizeof lm + lm.len))
+            exit(0);
+        return;
+    }
+    if (!strcmp(cmd, "settings")) {     /* (the host desktop's look: one "key=value" a line) */
+        char body[512];
+        int m = 0;
+        char *save = 0;
+        for (char *t = strtok_r(rest, " ", &save); t && m < (int)sizeof body - 2; t = strtok_r(0, " ", &save))
+            m += snprintf(body + m, sizeof body - (size_t)m, "%s\n", t);
+        if (m > (int)sizeof body - 1)
+            m = (int)sizeof body - 1;
+        fprintf(stderr, "not-ppm: input: settings\n");
+        struct bkmsg sm = { BKM_SETTINGS, (uint32_t)m, 0, 0, { 0, 0, 0, 0 }, 0, 0 };
+        struct iovec v[2] = { { &sm, sizeof sm }, { body, (size_t)m } };
+        struct msghdr hm = { 0, 0, v, 2, 0, 0, 0 };
+        if (sendmsg(3, &hm, MSG_NOSIGNAL) != (ssize_t)(sizeof sm + (size_t)m))
             exit(0);
         return;
     }

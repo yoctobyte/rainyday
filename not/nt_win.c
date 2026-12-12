@@ -1982,6 +1982,37 @@ static void invalidate_tree(uint32_t w, int depth)
         invalidate_tree(OFF(ch), depth + 1);
 }
 
+/* the system colours changed (syscolors_set: the host's, nt_hostset.c, or SetSysColors): each top-level window told
+   (WM_SYSCOLORCHANGE, posted) and repainted, frames too */
+static struct qmsg *post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp);
+
+void win_syscolors_changed(void)
+{
+    for (uint64_t ch = desk_wnd ? A64(WND(desk_wnd, spwndChild)) : 0; ch; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t w = OFF(ch);
+        if (!(A32(WND(w, style)) & WS_VISIBLE))
+            continue;
+        post(w, 0x0015 /* WM_SYSCOLORCHANGE */, 0, 0);
+        frame_dirty(w);
+        invalidate_tree(w, 0);
+    }
+    display_flush();
+}
+
+/* NtUserSetSysColors(count, elements*, colours*, flags): session-wide, as Windows' (the host's next change wins) */
+void nt_user_set_sys_colors(struct call *c)
+{
+    int32_t n = (int32_t)arg(c, 0), idx[31];
+    uint32_t rgb[31];
+    if (n <= 0 || n > 31 || peek(c->q.pid, arg(c, 1), idx, 4 * (size_t)n) || peek(c->q.pid, arg(c, 2), rgb, 4 * (size_t)n)) {
+        done_value(c, 0);
+        return;
+    }
+    syscolors_set(n, idx, rgb);
+    win_syscolors_changed();
+    done_value(c, 1);
+}
+
 /* WM_SIZE and WM_MOVE owed to w (WNDS_SENDSIZEMOVEMSGS: an overlapped window first shown), sent; then the call
    returns value. 0: none owed */
 struct sizemove { uint32_t w; int step; uint64_t value; };

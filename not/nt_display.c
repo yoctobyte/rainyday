@@ -584,6 +584,15 @@ void display_input(void)
         display_flush();
         return;
     }
+    if (m.type == BKM_SETTINGS && m.len < sizeof body) {       /* (the host desktop's look: 0117) */
+        if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
+            remote_lost("a short message");
+            return;
+        }
+        host_settings((const char *)body, m.len);
+        display_flush();
+        return;
+    }
     if (m.type == BKM_FILEDIALOG && m.len <= sizeof body) {    /* (the chooser's answer: its paths) */
         if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
             remote_lost("a short message");

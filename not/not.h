@@ -405,3 +405,10 @@ void tz_rtl(uint8_t *z);
 /* the host's locale (nt_locale.c, 0117) */
 uint32_t host_user_lcid(void);
 uint16_t host_ui_lang(void);
+
+/* the system colours and the host's look (nt_gdi.c, nt_win.c, nt_hostset.c, 0117) */
+void syscolors_set(int n, const int *idx, const uint32_t *rgb);
+void win_syscolors_changed(void);
+void nt_user_set_sys_colors(struct call *c);
+extern int host_dpi;
+void host_settings(const char *body, size_t len);

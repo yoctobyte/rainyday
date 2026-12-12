@@ -2,7 +2,10 @@
    GetTimeZoneInformation gives that zone (bias -60, CET/CEST, the last Sundays of March and October), GetLocalTime is
    the system time plus 60 or 120 minutes as the zone's id says, and FileTimeToLocalFileTime agrees. And
    LC_TIME=nl_NL.UTF-8 (no LANG): the user's locale Dutch (0x413: decimal comma, d-M-yyyy), the UI language and the
-   system's still English. */
+   system's still English. The look: told "settings scheme=dark accent=3584E4 dpi=120" before it starts, the system
+   colours are the dark scheme's with that accent (the selection's, GetSysColorBrush's too) and LOGPIXELSY is 120; then
+   with a window up it says "waiting for a change", is told "scheme=light accent=E01B24" and sees WM_SYSCOLORCHANGE
+   and the light scheme with the new accent. */
 #include <windows.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -13,6 +16,21 @@ static void check(int ok, const char *what)
 {
     printf("nthost: %s %s\n", what, ok ? "right" : "WRONG");
     bad += !ok;
+}
+
+static int changed;
+
+static LRESULT CALLBACK wproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_SYSCOLORCHANGE)
+        changed = 1;
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static int brush_is(int i, COLORREF c)
+{
+    LOGBRUSH lb;
+    return GetObjectW(GetSysColorBrush(i), sizeof lb, &lb) == sizeof lb && lb.lbColor == c;
 }
 
 static ULONGLONG ft_of(const SYSTEMTIME *st)
@@ -55,6 +73,38 @@ int main(void)
            GetUserDefaultLCID(), GetUserDefaultUILanguage(), GetSystemDefaultLCID(), dec, date, mon);
     check(GetUserDefaultLCID() == 0x413 && !wcscmp(dec, L",") && !wcscmp(mon, L"maart"), "user locale");
     check(GetUserDefaultUILanguage() == 0x409 && GetSystemDefaultLCID() == 0x409, "UI language and system locale");
+    HDC dc = GetDC(0);
+    int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    ReleaseDC(0, dc);
+    printf("nthost: look: window %06lx text %06lx highlight %06lx button %06lx, dpi %d\n", GetSysColor(COLOR_WINDOW),
+           GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_BTNFACE), dpi);
+    check(GetSysColor(COLOR_WINDOW) == 0x1E1E1E && GetSysColor(COLOR_WINDOWTEXT) == 0xF0F0F0 &&
+              GetSysColor(COLOR_HIGHLIGHT) == 0xE48435 && brush_is(COLOR_HIGHLIGHT, 0xE48435) &&
+              brush_is(COLOR_WINDOW, 0x1E1E1E),
+          "dark scheme with the accent");
+    check(dpi == 120, "dpi");
+    WNDCLASSW wc = { 0 };
+    wc.lpfnWndProc = wproc;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.lpszClassName = L"nthost";
+    RegisterClassW(&wc);
+    HWND w = CreateWindowW(L"nthost", L"nthost", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 200, 100, 0, 0, wc.hInstance, 0);
+    printf("nthost: waiting for a change\n");
+    fflush(stdout);
+    DWORD until = GetTickCount() + 15000;
+    MSG m;
+    while (!changed && (int)(until - GetTickCount()) > 0) {
+        if (PeekMessageW(&m, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&m);
+        else
+            MsgWaitForMultipleObjects(0, 0, FALSE, 100, QS_ALLINPUT);
+    }
+    printf("nthost: changed: told %d, window %06lx highlight %06lx\n", changed, GetSysColor(COLOR_WINDOW),
+           GetSysColor(COLOR_HIGHLIGHT));
+    check(changed && GetSysColor(COLOR_WINDOW) == 0xFFFFFF && GetSysColor(COLOR_HIGHLIGHT) == 0x241BE0 &&
+              brush_is(COLOR_HIGHLIGHT, 0x241BE0),
+          "live change");
+    DestroyWindow(w);
     printf(bad ? "nthost: %d wrong\n" : "nthost: ok\n", bad);
     return bad;
 }
