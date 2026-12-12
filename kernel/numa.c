@@ -179,7 +179,7 @@ long sys_get_mempolicy(unsigned long upolicy, uint64_t umask, uint64_t maxnode, 
         if (!v)
             return -EFAULT;
         if (flags & MPOL_F_NODE) {
-            if (uvm_fault(current, addr, 0) < 0)
+            if (uvm_fault_wait(current, addr, 0) < 0)
                 return -EFAULT;
             policy = 0;                 /* the node the page is on */
         } else {

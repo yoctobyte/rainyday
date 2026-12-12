@@ -28,6 +28,11 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
     return -1;                          /* nothing is filled in on demand */
 }
 
+int uvm_fault_wait(struct proc *p, uint64_t va, int write)
+{
+    return uvm_fault(p, va, write);
+}
+
 /* a debugger's or /proc/<pid>/mem's access to t's memory: within its regions */
 long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force)
 {

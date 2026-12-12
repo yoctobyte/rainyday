@@ -156,9 +156,11 @@ static long advise_region(struct proc *p, struct vma *v, uint64_t lo, uint64_t h
         int write = advice == MADV_POPULATE_WRITE;
         if (v->prot == 0 || (write && !(v->prot & PROT_WRITE)))
             return -EINVAL;
-        for (uint64_t va = lo; va < hi; va += PAGE_SIZE)
-            if (uvm_fault(p, va, write) < 0)
-                return -EFAULT;
+        for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+            int r = uvm_fault_wait(p, va, write);
+            if (r < 0)
+                return r == -ENOMEM ? -ENOMEM : -EFAULT;   /* (Linux's: out of memory, ENOMEM) */
+        }
         return 0;
     }
     }

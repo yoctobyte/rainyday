@@ -66,7 +66,7 @@ static int key_of(struct proc *p, uint64_t uaddr, int private, struct futex_q *k
     uint64_t page = uaddr & ~0xFFFUL;
     uint64_t pa = uvm_lookup(p, page);
     if (!pa) {
-        if (uvm_fault(p, uaddr, 0) < 0)
+        if (uvm_fault_wait(p, uaddr, 0) < 0)
             return -EFAULT;
         pa = uvm_lookup(p, page);
     }

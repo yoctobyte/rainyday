@@ -73,3 +73,19 @@ int oom_kill(void)
     signal_send_process(best, SIGKILL);
     return 1;
 }
+
+/* uvm_fault for the kernel's own use of the caller's memory (a syscall's:
+   futex, madvise's populate): out of memory, a process killed and the
+   fault tried again as the trap does; -ENOMEM if nobody can be, or the
+   caller is the one being killed */
+int uvm_fault_wait(struct proc *p, uint64_t va, int write)
+{
+    for (;;) {
+        int r = uvm_fault(p, va, write);
+        if (r != -ENOMEM || p != current)
+            return r;
+        if (!oom_kill() || oom_victim(p->tgid))
+            return -ENOMEM;
+        yield();
+    }
+}
