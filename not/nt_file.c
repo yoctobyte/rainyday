@@ -28,6 +28,8 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include "not.h"
+#include "pe_il.h"
+#include "impfix.h"
 
 static const char *root(void)
 {
@@ -59,6 +61,15 @@ void profiles_init(void)
             mkdir(p, 0755);
         }
     }
+}
+
+/* a program's name (.exe, .com, .scr): NOT makes such files runnable (mode +x, as umask allows), so a program an
+   installer put there starts from a Linux shell or menu as on Windows (NOT's own CreateProcess needs no mode) */
+static int runnable_name(const char *p)
+{
+    size_t n = strlen(p);
+    return n > 4 && p[n - 4] == '.' && (!strcasecmp(p + n - 3, "exe") || !strcasecmp(p + n - 3, "com") ||
+                                        !strcasecmp(p + n - 3, "scr"));
 }
 
 /* a component of dir, without regard to case: its real name into out */
@@ -535,7 +546,8 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
     c->v[0] = info;
     c->v[1] = (uint64_t)isdir;
     c->p = nm;
-    delegate(c, open_done, L_openat, (uint64_t)-100 /* AT_FDCWD */, path, (uint64_t)flags, 0644, 0, 0);
+    delegate(c, open_done, L_openat, (uint64_t)-100 /* AT_FDCWD */, path, (uint64_t)flags,
+             runnable_name(nm->lin) ? 0755 : 0644, 0, 0);
 }
 
 /* NtCreateFile(handle*, access, oa, iosb, allocsize, attrs, share, disposition, options, ea, ealen) */
@@ -830,11 +842,14 @@ void nt_create_section(struct call *c)
         return;
     }
     if (f && (attrs & SEC_IMAGE)) {
-        uint8_t hdr[0x400];
+        uint8_t hdr[4096];
         int fd = open(f->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+        int il = n > 0 ? pe_il64(hdr, (size_t)n, fd, 0, 0) : 0;   /* (a .NET image: seen as PE32+) */
         if (fd >= 0)
             close(fd);
+        if (il < 0)
+            n = -1;
         uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
         if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
             memcmp(hdr + pe, "PE\0\0", 4) || *(uint16_t *)(hdr + pe + 0x18) != 0x20B) {
@@ -919,7 +934,12 @@ struct img {
     uint64_t want, size;
     uint32_t hsize;
     int nsec, next;
-    struct { uint32_t va, vsize, raw, rawsize, ch; } sec[96];
+    struct { uint32_t va, vsize, raw, rawsize, ch; } sec[97];
+    int il;                             /* a .NET image made PE32+ (pe_il.h): its headers from hdr, not the file */
+    uint32_t ilrva;                     /* (a program's: its start page, from page) */
+    uint8_t hdr[4096], page[4096];
+    int fixed;                          /* imports pointed elsewhere (impfix.h): its headers from hdr, fix's page */
+    struct impfix fix;
 };
 
 static int img_parse(const char *path, struct img *im)
@@ -927,10 +947,23 @@ static int img_parse(const char *path, struct img *im)
     uint8_t hdr[4096];
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+    im->ilrva = 0;
+    im->il = n >= 0x200 ? pe_il64(hdr, (size_t)n, fd, im->page, &im->ilrva) : 0;
+    im->fixed = 0;
+    const char *bn = strrchr(path, '/');
+    if (n >= 0x200 && im->il == 0 && strcasecmp(bn ? bn + 1 : path, "notext.dll")) {   /* (imports ReactOS's DLL
+                                           lacks: from its _vista sibling or notext.dll; its overrides) */
+        char sys32[PATH_MAX];
+        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root());
+        im->fixed = imp_fix(fd, hdr, (size_t)n, sys32, &im->fix);
+        if (im->fixed && verbose)
+            fprintf(stderr, "not:   %s: %d imports from the _vista DLL or notext.dll\n", path, im->fix.n);
+    }
     if (fd >= 0)
         close(fd);
-    if (n < 0x200)
+    if (n < 0x200 || im->il < 0)
         return -1;
+    memcpy(im->hdr, hdr, sizeof hdr);
     uint32_t pe = *(uint32_t *)(hdr + 0x3C);
     if (pe > (uint32_t)n - 0x108)
         return -1;
@@ -952,6 +985,16 @@ static int img_parse(const char *path, struct img *im)
         im->sec[i].raw = *(uint32_t *)(s + 20);
         im->sec[i].ch = *(uint32_t *)(s + 36);
     }
+    if (im->il > 0 && im->ilrva) {     /* (the start page: a section of no file bytes, read and run) */
+        im->sec[nsec].va = im->ilrva, im->sec[nsec].vsize = 0x1000;
+        im->sec[nsec].raw = im->sec[nsec].rawsize = 0, im->sec[nsec].ch = 0x60000000;
+        im->nsec++;
+    }
+    if (im->fixed) {                    /* (the descriptors' page: read only) */
+        im->sec[nsec].va = im->fix.rva, im->sec[nsec].vsize = 0x1000;
+        im->sec[nsec].raw = im->sec[nsec].rawsize = 0, im->sec[nsec].ch = 0x40000000;
+        im->nsec++;
+    }
     return 0;
 }
 
@@ -963,7 +1006,7 @@ static int img_fill(struct call *c, struct img *im, uint64_t base)
         return -1;
     static uint8_t buf[1 << 20];
     int bad = 0;
-    struct { uint32_t off, raw, n; } parts[97];
+    struct { uint32_t off, raw, n; } parts[98];
     int np = 0;
     parts[np++] = (typeof(parts[0])){ 0, 0, im->hsize };
     for (int i = 0; i < im->nsec; i++) {
@@ -973,6 +1016,13 @@ static int img_fill(struct call *c, struct img *im, uint64_t base)
         if ((uint64_t)im->sec[i].va + take > im->size)
             bad = 1;
         parts[np++] = (typeof(parts[0])){ im->sec[i].va, im->sec[i].raw, take };
+    }
+    if (im->il > 0 || im->fixed) {      /* (the headers as made PE32+ or with the imports moved, the start page) */
+        uint32_t hn = im->hsize < sizeof im->hdr ? im->hsize : (uint32_t)sizeof im->hdr;
+        bad |= poke(c->q.pid, base, im->hdr, hn) != 0;
+        if (im->il > 0 && im->ilrva)
+            bad |= poke(c->q.pid, base + im->ilrva, im->page, sizeof im->page) != 0;
+        parts[0].n = 0;
     }
     for (int i = 0; i < np && !bad; i++)
         for (uint32_t done_n = 0; done_n < parts[i].n;) {
@@ -984,6 +1034,11 @@ static int img_fill(struct call *c, struct img *im, uint64_t base)
             }
             done_n += k;
         }
+    if (im->fixed && !bad) {            /* (the descriptors' page, the import entries changed) */
+        bad |= poke(c->q.pid, base + im->fix.rva, im->fix.page, sizeof im->fix.page) != 0;
+        for (int i = 0; i < im->fix.n && !bad; i++)
+            bad |= poke(c->q.pid, base + im->fix.patch[i].rva, &im->fix.patch[i].v, 8) != 0;
+    }
     close(fd);
     return bad ? -1 : 0;
 }
@@ -1050,6 +1105,7 @@ static void img_mapped(struct call *c, int64_t r)
                      MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
             return;
         }
+        fprintf(stderr, "not: %d: image %s: no room (%lld)\n", c->q.pid, im->path, (long long)r);
         free(im);
         done(c, c->v[4] ? STATUS_CONFLICTING_ADDRESSES : STATUS_NO_MEMORY);
         return;
@@ -1058,6 +1114,7 @@ static void img_mapped(struct call *c, int64_t r)
     c->v[1] = im->size;
     c->v[2] = (uint64_t)r == im->want ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE;
     if (img_fill(c, im, (uint64_t)r) < 0) {
+        fprintf(stderr, "not: %d: image %s: not filled\n", c->q.pid, im->path);
         free(im);
         done(c, STATUS_INVALID_IMAGE_FORMAT);   /* (the client keeps the mapping: rare) */
         return;
@@ -1101,6 +1158,7 @@ void nt_map_view_of_section(struct call *c)
     if (s->x[0]) {
         struct img *im = malloc(sizeof *im);
         if (!im || img_parse(s->path, im) < 0) {
+            fprintf(stderr, "not: %d: image %s: not mapped (its headers)\n", c->q.pid, s->path ? s->path : "?");
             free(im);
             done(c, STATUS_INVALID_IMAGE_FORMAT);
             return;
@@ -1155,9 +1213,12 @@ void nt_query_section(struct call *c)
         return;
     }
     if ((uint32_t)arg(c, 1) == 1 && s->x[0]) {    /* SectionImageInformation */
-        uint8_t hdr[4096], b[0x40] = { 0 };
+        uint8_t hdr[4096], b[0x40] = { 0 }, page[4096];
+        uint32_t prva;
         int fd = open(s->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+        if (n >= 0x200)
+            pe_il64(hdr, (size_t)n, fd, page, &prva);
         if (fd >= 0)
             close(fd);
         if (n < 0x200) {
@@ -1380,6 +1441,9 @@ static void renamed(struct call *c, int64_t r)
 {
     struct names2 { char nt[1024], lin[PATH_MAX]; } *nm = c->p;
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    struct stat st;
+    if (r >= 0 && runnable_name(nm->lin) && !stat(nm->lin, &st) && S_ISREG(st.st_mode))
+        chmod(nm->lin, st.st_mode | (st.st_mode & 0444) >> 2);     /* (a program now: runnable from Linux too) */
     if (r >= 0 && h) {
         free(h->name);
         free(h->path);

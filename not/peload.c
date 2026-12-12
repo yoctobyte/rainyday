@@ -35,6 +35,8 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include "pe_il.h"
+#include "impfix.h"
 #include <asm/prctl.h>
 #include <rainyday/rulsw.h>
 
@@ -71,10 +73,24 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         die(path, strerror(errno));
-    uint8_t hdr[4096];
+    uint8_t hdr[4096], ilpage[4096];
     ssize_t n = pread(fd, hdr, sizeof hdr, 0);
     if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z')
         die(path, "not an MZ file");
+    uint32_t ilrva = 0;
+    char mono[PATH_MAX];                /* (wine-mono where ReactOS's mscoree looks first: its libmono loaded with it) */
+    snprintf(mono, sizeof mono, "%s/c/ReactOS/mono/mono-2.0/bin/libmono-2.0-x86_64.dll", root);
+    int il = pe_il64x(hdr, (size_t)n, fd, ilpage, &ilrva,      /* (a .NET program: as PE32+, started in mscoree) */
+                      access(mono, R_OK) ? 0 : "C:\\ReactOS\\mono\\mono-2.0\\bin\\libmono-2.0-x86_64.dll");
+    if (il < 0)
+        die(path, "a 32-bit-only .NET program");
+    static struct impfix fix;           /* (imports ReactOS's DLL lacks: from its _vista sibling or notext.dll) */
+    int fixed = 0;
+    if (!il) {
+        char sys32[PATH_MAX];
+        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root);
+        fixed = imp_fix(fd, hdr, (size_t)n, sys32, &fix);
+    }
     uint32_t pe = u32(hdr + 0x3C);
     if (pe + 24 + 240 > (uint32_t)n || memcmp(hdr + pe, "PE\0\0", 4))
         die(path, "not a PE file (a DOS program?)");
@@ -106,6 +122,13 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
             die(path, "short read of a section");
     }
     close(fd);
+    if (il > 0 && ilrva)
+        memcpy(base + ilrva, ilpage, sizeof ilpage);
+    if (fixed) {
+        memcpy(base + fix.rva, fix.page, sizeof fix.page);
+        for (int i = 0; i < fix.n; i++)
+            memcpy(base + fix.patch[i].rva, &fix.patch[i].v, 8);
+    }
     const uint8_t *moh = base + (oh - hdr);
     im->base = base;
     im->size = size;
@@ -131,6 +154,8 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
                 uint16_t e = u16(blk + k);
                 if (e >> 12 == 10)          /* IMAGE_REL_BASED_DIR64 */
                     *(uint64_t *)(base + page + (e & 0xFFF)) += (uint64_t)delta;
+                else if (e >> 12 == 3 && il > 0)   /* HIGHLOW: a .NET program's i386 stub (not run) */
+                    continue;
                 else if (e >> 12 != 0)
                     die(path, "a relocation type not handled");
             }
@@ -148,6 +173,10 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
         if (vsize && mprotect(base + lo, hi - lo, prot) < 0)
             die(path, "mprotect of a section");
     }
+    if (fixed && mprotect(base + fix.rva, 0x1000, PROT_READ) < 0)
+        die(path, "mprotect of the imports' page");
+    if (il > 0 && ilrva && mprotect(base + ilrva, 0x1000, PROT_READ | PROT_EXEC) < 0)
+        die(path, "mprotect of the .NET start");
     mprotect(base, 0x1000, PROT_READ);
 }
 

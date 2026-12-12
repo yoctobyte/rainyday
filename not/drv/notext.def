@@ -1,0 +1,16 @@
+LIBRARY notext.dll
+EXPORTS
+    CancelIoEx = notext_CancelIoEx
+    CancelSynchronousIo = notext_CancelSynchronousIo
+    FlushProcessWriteBuffers = notext_FlushProcessWriteBuffers
+    GetCurrentProcessorNumberEx = notext_GetCurrentProcessorNumberEx
+    TryAcquireSRWLockExclusive = notext_TryAcquireSRWLockExclusive
+    K32EnumProcessModules = psapi.EnumProcessModules
+    K32EnumProcesses = psapi.EnumProcesses
+    K32GetModuleBaseNameA = psapi.GetModuleBaseNameA
+    K32GetModuleBaseNameW = psapi.GetModuleBaseNameW
+    K32GetModuleFileNameExA = psapi.GetModuleFileNameExA
+    K32GetModuleFileNameExW = psapi.GetModuleFileNameExW
+    K32GetModuleInformation = psapi.GetModuleInformation
+    inet_pton = notext_inet_pton
+    ovr_kernel32_HeapCreate = notext_HeapCreate

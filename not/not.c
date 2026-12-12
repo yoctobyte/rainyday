@@ -700,6 +700,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserPostThreadMessage", nt_user_post_thread_message },
     { "NtUserPeekMessage", nt_user_peek_message },
     { "NtUserGetMessage", nt_user_get_message },
+    { "NtUserWaitMessage", nt_user_wait_message },
     { "NtUserMessageCall", nt_user_message_call },
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },
@@ -908,6 +909,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiExtSelectClipRgn", nt_gdi_ext_select_clip_rgn },
     { "NtGdiIntersectClipRect", nt_gdi_intersect_clip_rect },
     { "NtGdiGetRandomRgn", nt_gdi_get_random_rgn },
+    { "NtGdiGetNearestColor", nt_gdi_get_nearest_color },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
     { "NtOpenThreadTokenEx", nt_open_thread_token },
@@ -1087,7 +1089,7 @@ static void call(struct call *c)
         again++;
     else if (verbose)
         last = c->q;
-    if (verbose && !same)
+    if ((verbose && !same) || (!verbose && traced(name)))
         fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
@@ -1166,6 +1168,23 @@ static uint64_t mono_ns(int clock)
 }
 
 static uint64_t mono_cache;
+
+/* NOT_TRACE="NAME,NAME..." (prefixes; "wndproc": the window procedures called; "exception": the faults): those calls logged, verbose or not
+   (a lighter log than verbose's, which a slow console cuts short) */
+int traced(const char *name)
+{
+    static const char *t;
+    static int init;
+    if (!init)
+        init = 1, t = getenv("NOT_TRACE");
+    for (const char *p = t; p && *p;) {
+        size_t n = strcspn(p, ",");
+        if (n && !strncmp(name, p, n))
+            return 1;
+        p += n + (p[n] == ',');
+    }
+    return 0;
+}
 
 static volatile sig_atomic_t verbose_flip;      /* (SIGUSR1: verbose on or off, from then: one program's calls logged) */
 static void on_usr1(int sig)

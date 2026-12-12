@@ -71,6 +71,7 @@ struct call *remote_req(struct call *held);
 int thread_inject(int pid, uint64_t entry, uint64_t param);    /* NOT's own thread in pid: entry(param) */
 void remote_end(struct call *held);                   /* nt_thread.c: a running thread's tid, not pid's (0: none) */
 int poke(int pid, uint64_t addr, const void *buf, size_t n);
+int traced(const char *name);
 void done(struct call *c, uint32_t status);     /* the answer; c is freed */
 void done_value(struct call *c, uint64_t value);/* (win32k's calls: a value, 64 bits, not a status) */
 /* k 0: a call that does not come back (exit_group); c is freed */
@@ -412,3 +413,5 @@ void win_syscolors_changed(void);
 void nt_user_set_sys_colors(struct call *c);
 extern int host_dpi;
 void host_settings(const char *body, size_t len);
+void nt_user_wait_message(struct call *c);
+void nt_gdi_get_nearest_color(struct call *c);

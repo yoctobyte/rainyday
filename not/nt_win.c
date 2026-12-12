@@ -247,7 +247,7 @@ struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time;
                                                     decides, in its thread, when taken; sx sy the screen point) */
 
 /* a GetMessage/PeekMessage: where its MSG goes, its window, range, PeekMessage's flags */
-struct rq { uint64_t at, hwnd; uint32_t lo, hi, flags; int peek; };
+struct rq { uint64_t at, hwnd; uint32_t lo, hi, flags; int peek; };   /* (peek 2: WaitMessage's: no message out) */
 struct sentmsg;
 struct waiter;
 
@@ -555,7 +555,7 @@ void nt_user_register_class_ex_wow(struct call *c)
     }
     struct cls *k = class_clash(c->q.pid, vatom, hmod, (style & CS_GLOBALCLASS) != 0);
     if (k) {
-        if (verbose)
+        if (verbose || traced("NtUserRegisterClass"))
             fprintf(stderr, "not:   class %s (%#x) exists (module %#lx, its %#lx)\n", name, vatom, (unsigned long)hmod, (unsigned long)k->hmod);
         set_last_error(c, ERROR_CLASS_ALREADY_EXISTS);
         done_value(c, 0);
@@ -602,7 +602,7 @@ void nt_user_register_class_ex_wow(struct call *c)
     AREA(o + W32K_CLS_Unicode_BIT / 8)[0] |= (uint8_t)((unicode ? 1 : 0) << (W32K_CLS_Unicode_BIT % 8));
     if (k->global)
         AREA(o + W32K_CLS_Global_BIT / 8)[0] |= (uint8_t)(1 << (W32K_CLS_Global_BIT % 8));
-    if (verbose)
+    if (verbose || traced("NtUserRegisterClass"))
         fprintf(stderr, "not:   class %s (%#x, version's %#x), fnid %#x, module %#lx\n", name, atom, vatom, fnid, (unsigned long)hmod);
     done_value(c, atom);
 }
@@ -951,6 +951,10 @@ static void wnd_call_raw(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, 
     }
     uint64_t hwnd = hwnd_of(w), base = w32k_view(c->q.pid);
     *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Proc) = A64(WND(w, lpfnWndProc));
+    if (traced("wndproc"))
+        fprintf(stderr, "not: %d/%d wndproc %#llx(%#llx, %#x, %#llx, %#llx)\n", c->q.pid, c->q.tid,
+                (unsigned long long)A64(WND(w, lpfnWndProc)), (unsigned long long)hwnd, msg,
+                (unsigned long long)wp, (unsigned long long)lp);
     *(uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_IsAnsiProc) = (A32(WND(w, state)) & WNDS_ANSIWINDOWPROC) != 0;
     *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd) = hwnd;
     *(uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Msg) = msg;
@@ -1339,7 +1343,7 @@ void nt_user_create_window_ex(struct call *c)
             vatom = 0;
     }
     struct cls *k = vatom ? class_find(c->q.pid, vatom, hinst) : 0;
-    if (!k && verbose) {
+    if (!k && (verbose || traced("NtUserCreateWindowEx"))) {
         char u8[512];
         size_t o = 0;
         for (int i = 0; i < cn && o + 4 < sizeof u8; i++)
@@ -1352,7 +1356,7 @@ void nt_user_create_window_ex(struct call *c)
         done_value(c, 0);
         return;
     }
-    if (verbose) {
+    if (verbose || traced("NtUserCreateWindowEx")) {
         char cu[256], wu[256];
         size_t o = 0, p = 0;
         for (int i = 0; i < cn && o + 4 < sizeof cu; i++)
@@ -2908,7 +2912,7 @@ static void retrieve(struct call *c, const struct rq *r)
         callback_finish(c, bad_v);
         return;
     }
-    int remove = r->peek ? (r->flags & 1) != 0 : 1;   /* (PM_REMOVE) */
+    int remove = r->peek == 2 ? 0 : r->peek ? (r->flags & 1) != 0 : 1;   /* (PM_REMOVE) */
     if (sent_first(c, t, r))
         return;
     struct qmsg *m;
@@ -2929,12 +2933,17 @@ static void retrieve(struct call *c, const struct rq *r)
         m = &paint, paint = tm;
     if (!m) {
         queue_bits(t);
-        if (r->peek) {
+        if (r->peek == 1) {
             callback_finish(c, 0);
             return;
         }
         t->getting = c;                 /* (waits: answered when a message comes, or a timer's due) */
         t->getting_rq = *r;
+        return;
+    }
+    if (r->peek == 2) {                 /* (WaitMessage: one is there) */
+        queue_bits(t);
+        callback_finish(c, 1);
         return;
     }
     if (remove && m != &quit && m != &paint && input_hooked(c, m, r))
@@ -3020,6 +3029,14 @@ static void restart(struct call *c, const struct rq *r, void *st)
 void nt_user_peek_message(struct call *c)
 {
     struct rq r = { arg(c, 0), arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), (uint32_t)arg(c, 4), 1 };
+    retrieve(c, &r);
+}
+
+/* NtUserWaitMessage(): till a message is in the thread's queue (sent ones run meanwhile), as GetMessage waits; none
+   taken */
+void nt_user_wait_message(struct call *c)
+{
+    struct rq r = { 0, 0, 0, 0, 0, 2 };
     retrieve(c, &r);
 }
 

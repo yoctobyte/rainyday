@@ -20,7 +20,10 @@ while IFS=$'\t' read -r name sha url lic; do
     rm -rf "$cache/x/$name"; mkdir -p "$cache/x/$name"
     case $f in
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
-      *.exe) cp "$f" "$cache/x/$name/${url##*/}" ;;
+      *.exe|*.msi) cp "$f" "$cache/x/$name/${url##*/}" ;;
+      *wine-mono-*.tar.xz)              # (wine-mono: the 64-bit runtime, its config and the 4.x assemblies, as mono-2.0)
+        tar -C "$cache/x/$name" --strip-components=1 -xJf "$f" --exclude='*-api' --exclude=msbuild --exclude=xbuild \
+          --exclude=xbuild-frameworks --exclude=lldb --exclude='lib/x86' --exclude='libmono-2.0-x86.dll' --exclude=support ;;
     esac
     echo "$sha" > "$cache/x/$name/.done"
   fi

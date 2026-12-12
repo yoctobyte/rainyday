@@ -7,7 +7,8 @@
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all)
-#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_TRACE=1: NOT's call log (verbose) in its not.log; ROS_SYSTEM32 as rulswtest's (default the ISO's)
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
+#   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2; shift 2
@@ -19,17 +20,31 @@ failed=()
 for name in "${names[@]}"; do
   dir=$cache/x/$name
   w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-apps.XXXXXX")
-  tar -C "$dir" --exclude=.done -cf "$w/app.tar" .
+  tar -C "$dir" --exclude=.done --format=ustar -cf "$w/app.tar" .   # (ustar: busybox tar reads its long paths)
   # its DLLs: what its programs and DLLs import (delay-loaded too) that it does not carry itself
   dlls=$(cd "$dir" && for f in $(find . -maxdepth 2 -iname '*.exe' -o -maxdepth 2 -iname '*.dll'); do
            x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | sed -n 's/.*DLL Name: //p'; "$here/pe-delay-imports.py" "$f"
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
-  status=137 title= out=() secs=45 colours=     # (137: killed at the end, still running: a GUI program's)
+  [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
+    7zipmsi)    # (an installer: ReactOS's msiexec installs the MSI unattended, then the installed 7z.exe works)
+                pre+=" && ./msiexec.exe /i 'C:\\apps\\7zipmsi\\7z2501-x64.msi' /qn 'INSTALLDIR=C:\\apps\\7zi'; echo \"rulsw: app> msiexec status \$?\"; ls ../../apps/7zi | sed 's/^/rulsw: app> installed: /'"
+                pre+=" && ../../apps/7zi/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
+                dlls+=" msiexec.exe msi.dll cabinet.dll"
+                app='../7zi/7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> msiexec status 0' 'rulsw: app> installed: 7z.exe' 'rulsw: app> .*hello.txt') ;;
+    winforms)   # (.NET: wine-mono where ReactOS's mscoree looks, C:\ReactOS\mono\mono-2.0; its mcs, a .NET program,
+                #  compiles user/apps/nethello.cs; that WinForms program runs: its window, red, and what it wrote)
+                pre+=" && mkdir -p ../mono && mv ../../apps/winforms ../mono/mono-2.0 && mkdir ../../apps/winforms && cp /tmp/nethello.cs ../../apps/"
+                pre+=" && { timeout 240 ../mono/mono-2.0/lib/mono/4.5/mcs.exe -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll -out:'C:\\apps\\nethello.exe' 'C:\\apps\\nethello.cs' 2>&1; echo \"mcs status \$?\"; } > /tmp/bg-mcs.out"
+                pre+=" && { (sleep 115; cat ../../apps/nethello.out > /tmp/bg-net.out 2>&1) & }"
+                dlls+=" mscoree.dll fusion.dll gdiplus.dll"
+                app='../nethello.exe' title='NOT .NET hello' colours=red secs=120 mem=2G reg=0 extra=300   # (no COM registered: not needed; mcs's time)
+                out=('rulsw: bg-mcs.out> mcs status 0' 'rulsw: bg-net.out> nethello: ok') ;;
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
@@ -38,9 +53,9 @@ for name in "${names[@]}"; do
   esac
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
-  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=1G APPWINRT=1 APPREG=1 APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs" \
     APPPRE="$pre" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")

@@ -300,9 +300,26 @@ static void fault_saved(struct call *c, int64_t r)
     *(uint32_t *)(rec + 0) = code;
     *(uint64_t *)(rec + 0x10) = rip;
     *(uint32_t *)(rec + 0x18) = np;
-    if (verbose) {                      /* (each one's registers: the first of a cascade is the one that tells) */
+    if (verbose || traced("exception")) {   /* (each one's registers: the first of a cascade is the one that tells) */
         static uint8_t ctx[CTX_SIZE];
         fprintf(stderr, "not:   %d/%d: exception %#x at %#llx\n", c->q.pid, c->q.tid, code, (unsigned long long)rip);
+        if (np >= 2) {                  /* (the mapping the address is in, as Linux has it) */
+            char mp[64], l[256];
+            snprintf(mp, sizeof mp, "/proc/%d/maps", c->q.pid);
+            FILE *m = fopen(mp, "r");
+            int found = 0;
+            while (m && fgets(l, sizeof l, m)) {
+                unsigned long long lo, hi;
+                if (sscanf(l, "%llx-%llx", &lo, &hi) == 2 && info[1] >= lo && info[1] < hi) {
+                    fprintf(stderr, "not:   %#llx in %s", (unsigned long long)info[1], l);
+                    found = 1;
+                }
+            }
+            if (m)
+                fclose(m);
+            if (!found)
+                fprintf(stderr, "not:   %#llx: in no mapping%s\n", (unsigned long long)info[1], m ? "" : " (no maps)");
+        }
         if (!peek(c->q.pid, f, ctx, sizeof ctx)) {
             exception_regs(c, rec, ctx, 8);
             static int dumps;           /* (the first two's stacks whole, rip and rsp first: tools/unwind.py walks them) */

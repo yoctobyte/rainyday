@@ -2090,6 +2090,18 @@ void nt_gdi_offset_clip_rgn(struct call *c)
 
 /* NtGdiGetRandomRgn(hdc, hrgn, which): CLIPRGN (1), APIRGN (3): the DC's clip into hrgn (1; 0: none);
    SYSRGN (4): its visible rectangle, in screen coordinates */
+/* NtGdiGetNearestColor(hdc, COLORREF): NOT's DCs are true colour: the colour itself (a palette index's, PALETTEINDEX:
+   CLR_INVALID, no palettes here) */
+void nt_gdi_get_nearest_color(struct call *c)
+{
+    uint32_t cr = (uint32_t)arg(c, 1);
+    if (!gobj_get(arg(c, 0), LO_DC) || (cr >> 24) == 1) {
+        done_value(c, 0xFFFFFFFF);
+        return;
+    }
+    done_value(c, cr & 0xFFFFFF);
+}
+
 void nt_gdi_get_random_rgn(struct call *c)
 {
     struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *rg = gobj_get(arg(c, 1), LO_REGION);

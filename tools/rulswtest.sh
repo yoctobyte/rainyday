@@ -21,7 +21,7 @@
 #   NOTPXX=pxx's compiler: NOT, peload and not-ppm built by pxx
 #   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
 #   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
-#     system32, with the DLLs it needs) for APPSECS (default 8) seconds;
+#     system32, with the DLLs it needs) for APPSECS (default 8) seconds; (APPEXTRA=N: the VM N s longer, for slow APPPRE steps)
 #     APPPRE="shell commands": run in the VM first (a server for the
 #     program, say: "busybox telnetd -p 2323 -l /bin/sh");
 #     APPIN=FILE: not-ppm input lines given it after 3 seconds (a line
@@ -83,6 +83,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntaudio.exe" "$here/../user/ntaudio.c" -lwinmm -ldsound -ldxguid || exit 1   # (0101: sound)
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
 https=1                                   # (its server: static OpenSSL; certificates made new for each run)
 gcc -O2 -Wall -static -o "$work/https-srv" "$here/../user/https-srv.c" -lssl -lcrypto -lz -lzstd -pthread 2> "$work/https-srv.log" &&
@@ -179,6 +180,7 @@ if [[ -n $ros ]]; then
   for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
+  m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
@@ -496,12 +498,13 @@ EOA
 fi
 [[ -n ${NOT_VERBOSE_AT:-} ]] && sed -i "s| not > /tmp/not.log| NOT_VERBOSE_AT=$NOT_VERBOSE_AT not > /tmp/not.log|" "$work/run.sh"   # (verbose from the Nth button press on)
 [[ ${APPSTART:-0} == 1 ]] && sed -i "s|NOT_START=0 NOT_TEST=1|NOT_REGISTER=0 NOT_TEST=1|" "$work/run.sh"   # (APPSTART=1: NOT runs not-start: the services)
+[[ -n ${NOT_TRACE:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TRACE=$NOT_TRACE not > /tmp/not.log|" "$work/run.sh"   # (NOT_TRACE=prefixes: those calls logged, not.c)
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
-timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900)) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
+timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900 + ${APPEXTRA:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"

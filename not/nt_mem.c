@@ -146,6 +146,8 @@ static void alloc_mapped_anywhere(struct call *c, int64_t r)
     }
     c->v[4] = (uint64_t)r;
     c->v[6] = ((uint64_t)r + GRAN - 1) & ~(GRAN - 1);
+    if (traced("vm"))
+        fprintf(stderr, "not: %d/%d vm   at %#llx\n", c->q.pid, c->q.tid, (unsigned long long)c->v[6]);
     if (c->v[6] > c->v[4])
         delegate(c, alloc_head_cut, L_munmap, c->v[4], c->v[6] - c->v[4], 0, 0, 0, 0);
     else
@@ -340,6 +342,9 @@ void nt_allocate_virtual_memory(struct call *c)
         size = end - base;
     }
     int prot = type & MEM_COMMIT ? lp : PROT_NONE;
+    if (traced("vm"))
+        fprintf(stderr, "not: %d/%d vm alloc %#llx+%#llx type %#x protect %#x\n", c->q.pid, c->q.tid,
+                (unsigned long long)base, (unsigned long long)size, type, protect);
     c->v[0] = base;
     c->v[1] = size;
     c->v[2] = type;
@@ -469,6 +474,9 @@ void nt_protect_virtual_memory(struct call *c)
         return;
     }
     uint64_t end = (base + size + 0xFFF) & ~0xFFFull, lo, hi;
+    if (traced("vm"))
+        fprintf(stderr, "not: %d/%d vm protect %#llx+%#llx %#x\n", c->q.pid, c->q.tid, (unsigned long long)base,
+                (unsigned long long)size, (uint32_t)arg(c, 3));
     c->v[0] = base & ~0xFFFull;
     c->v[1] = end - c->v[0];
     char perms[5] = "---p";

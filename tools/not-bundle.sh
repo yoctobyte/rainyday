@@ -49,6 +49,7 @@ fi
 todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs and DLLs, not-start starts them: 0099)
 install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
 NOTCC="$CC" "$here/not-audio-build.sh" "$b"     # (sound: winmm's driver and its helper, 0101)
+x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll   # (0119)
 install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
 todo+=(winmm.dll msacm32.dll msacm32.drv)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
@@ -88,6 +89,7 @@ else
   echo "not-bundle: no Wine PE DLLs in $winepe (WINE_PE=): no VS 2015+ runtime" >&2
 fi
 install -m 644 "$b/notaud.drv" "$d/system32/notaud.drv"
+install -m 644 "$b/notext.dll" "$d/system32/notext.dll"     # (Windows functions ReactOS lacks: impfix.h points imports here)
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's GL for ReactOS's GL 1.1: wined3d needs it)
   cp "$mesa/opengl32.dll" "$d/system32/$(ls "$d/system32" | grep -ix opengl32.dll | head -1 || echo opengl32.dll)"
