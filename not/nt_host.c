@@ -122,6 +122,11 @@ void nt_device_io_control_file(struct call *c)
         afd_ioctl(c, s);                /* (Winsock's: nt_afd.c) */
         return;
     }
+    struct handle *g = h || s ? 0 : handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (gpu_handle(g)) {
+        gpu_ioctl(c, g);                /* (\Device\NotGpu's: nt_gpu.c) */
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;

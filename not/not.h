@@ -416,3 +416,7 @@ void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
 void nt_gdi_get_nearest_color(struct call *c);
 void nt_gdi_get_glyph_outline(struct call *c);
+/* \Device\NotGpu (nt_gpu.c, ticket 0120) */
+int gpu_open(struct call *c, const char *nt);   /* 0: not its name */
+int gpu_handle(struct handle *h);
+void gpu_ioctl(struct call *c, struct handle *h);

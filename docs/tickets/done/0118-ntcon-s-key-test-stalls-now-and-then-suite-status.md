@@ -21,3 +21,8 @@ Done when: the cause is fixed; 20 ntcon runs under load without a stall.
 ## Log
 
 - 2026-12-12: opened.
+- 2026-12-12: Cause: the test harness, not NOT. ptyrun gives each 'wait' 10 s, counted from when the step starts. The first wait ('ready for keys') starts with the program, so on a loaded host (load 16-20, the VM starved) ntcon's earlier steps can take more than 10 s to reach it. ptyrun then stops its script and never sends the keys; ntcon times out its 10 s WaitForSingleObject and blocks in ReadConsoleInput; ptyrun kills it at 30 s and returns 124. ptyrun's 'never saw' line went to stderr, which the suite didn't capture. Evidence:
+- 12 loop runs in the VM with two CPU hogs: all passed, 7-8 s each.
+- With PTYRUN_WAIT_MS=2000, run 1 reached the keys inside 2 s and run 2 reproduced the exact signature: status 124 at 30 s, ntcon.out ending at 'a buffer taller than the window right', ptyrun saying 'never saw "ready for keys"'.
+Fix: ptyrun takes PTYRUN_WAIT_MS (default 10 s as before); rulswtest gives ntcon's two ptyrun runs 25 s a wait (45 s for the program, 60 s overall) and prints ptyrun's stderr as 'rulsw: app ntcon ptyrun>'.
+- 2026-12-12: open -> done. harness: ptyrun's wait 10 s on a loaded host; 25 s for ntcon, its stderr shown

@@ -1,7 +1,7 @@
 /* ptyrun: a program on a pseudo-terminal, as a person at a terminal would run it (ticket 0084: NOT's consoles,
    tested in the VM by tools/rulswtest.sh). Its output, raw (VT sequences and all), into LOG; its input from
    SCRIPT, lines of:
-     wait TEXT      till the output has TEXT (since the start; 10 s at most)
+     wait TEXT      till the output has TEXT (since the start; 10 s at most, PTYRUN_WAIT_MS=ms)
      send TEXT      the bytes typed (C escapes: \r \n \t \e \\ \xHH)
      sleep MS
      kill           the program ended (SIGKILL; its status then 137)
@@ -87,6 +87,7 @@ int main(int argc, char **argv)
         execvp(argv[4], argv + 4);
         _exit(127);
     }
+    long long wait_ms = getenv("PTYRUN_WAIT_MS") ? atoll(getenv("PTYRUN_WAIT_MS")) : 10000;   /* (a wait's limit) */
     char line[1024], waitfor[1024] = "";
     long long wait_end = 0, sleep_end = 0;
     int status = -1, running = 1, scripting = 1;
@@ -109,7 +110,7 @@ int main(int argc, char **argv)
                 size_t n = strcspn(line + 5, "\n");
                 memcpy(waitfor, line + 5, n);
                 waitfor[n] = 0;
-                wait_end = t + 10000;
+                wait_end = t + wait_ms;
             } else if (!strncmp(line, "send ", 5)) {
                 size_t n = unescape(line + 5, b);
                 if (write(m, b, n) != (ssize_t)n)

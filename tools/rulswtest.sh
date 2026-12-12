@@ -92,6 +92,8 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../u
 $CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntfonts.exe" "$here/../user/ntfonts.c" -lgdi32 || exit 1   # (0103: fonts a program adds)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntgl.exe" "$here/../user/ntgl.c" -lopengl32 -lgdi32 || exit 1   # (0104: OpenGL in a window)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntgpu.exe" "$here/../user/ntgpu.c" || exit 1   # (0120: \\.\NotGpu)
+$CC -o "$work/notgpu-stub" "$here/../user/notgpu-stub.c" || exit 1   # (not-gpu's stand-in here: no GL in this VM)
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf      # (ReactOS's: what the text test draws with;
            SourceSansPro-Regular.ttf)                                              #  and ntfonts' own, staged apart too)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
@@ -181,7 +183,7 @@ if [[ -n $ros ]]; then
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/not-audio=$work/not-audio")
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
     "etc/rainyday-https/rogue.pem=$work/https/rogue.pem" "etc/rainyday-https/rogue.key=$work/https/rogue.key")
@@ -263,11 +265,13 @@ if [ -e /bin/nthello.exe ]; then
    sed "s|^|rulsw: app ftp got> |" got.txt; kill $fp
    # NOT's console on a terminal (ptyrun's): the screen buffer, keys, a line read; then ReactOS's telnet in it
    printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > con.in
-   timeout 40 ptyrun /tmp/con.raw con.in 30 ntcon.exe ntcon.out; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
+   PTYRUN_WAIT_MS=25000 timeout 60 ptyrun /tmp/con.raw con.in 45 ntcon.exe ntcon.out 2> /tmp/pty.err; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
+   sed "s|^|rulsw: app ntcon ptyrun> |" /tmp/pty.err   # (a wait it gave up on: 0118, a loaded host took over 10 s to "ready for keys")
    tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
    grep -aq second-buf /tmp/con.raw && echo "rulsw: app ntcon screen> second-buf drawn"   # (the second buffer shown)
    printf 'wait waiting for close\nsleep 300\nhangup\n' > close.in   # (the terminal closed: CTRL_CLOSE_EVENT, 0091)
-   timeout 40 ptyrun /tmp/close.raw close.in 30 ntcon.exe ntclose.out close; echo "rulsw: app ntcon close: status $?"; sed "s|^|rulsw: app |" ntclose.out
+   PTYRUN_WAIT_MS=25000 timeout 60 ptyrun /tmp/close.raw close.in 45 ntcon.exe ntclose.out close 2> /tmp/pty.err; echo "rulsw: app ntcon close: status $?"; sed "s|^|rulsw: app |" ntclose.out
+   sed "s|^|rulsw: app ntcon close ptyrun> |" /tmp/pty.err
    busybox tcpsvd 127.0.0.1 2323 sh -c 'tr -d "\\000" | tr "\\r" "\\n" | sh -i 2>&1' 2> /tmp/td.err & tp=$!; sleep 1
                                         # (a shell over the socket; telnet's Enter, CR NUL, as a newline)
    printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo hi-$((6*7))\\r\nwait hi-42\nsleep 300\nkill\n' > tel.in
@@ -298,6 +302,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
   timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
   timeout -s KILL 60 ntgl.exe > /tmp/gl.out 2>&1; echo "rulsw: ntgl status $?"; sed "s/^/rulsw: /" /tmp/gl.out
+  timeout -s KILL 30 ntgpu.exe > /tmp/gpu.out 2>&1; echo "rulsw: ntgpu status $?"; sed "s/^/rulsw: /" /tmp/gpu.out   # (0120: the GPU's device, against the stub)
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -631,6 +636,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ $(grep -a '^rulsw: ntfonts: \(before\|removed\): face of [0-9]* bytes, enumerated 0$' "$c" | grep -vc " $sz bytes") == 3 ]] ||
       { echo "rulswtest: missing: ntfonts' font not there before added, gone when removed"; ok=0; }
   fi
+  need '^rulsw: ntgpu: device right (the helper started, messages both ways, memory shared as a section)$'   # (0120: \\.\NotGpu)
   need '^rulsw: ntgl status 0$'; need '^rulsw: ntgl: pixel format [1-9][0-9]*, set 1, context made, current 1$'   # (0104: GL)
   need '^rulsw: ntgl: back buffer at the middle 255,0,0$'; need '^rulsw: ntgl: window at the middle 0000ff, at a corner ff0000$'
   need '^rulsw: ntaudio status 0$'; need '^rulsw: ntaudio: 1 wave out, 1 mixer$'; need '^rulsw: ntaudio: mixer "Master Volume", 2 controls, volume set 0x8000 read 0x8000$'

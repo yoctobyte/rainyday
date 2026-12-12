@@ -472,6 +472,10 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
         host_device_open(c);
         return;
     }
+    if (!st && gpu_open(c, nm->nt)) {  /* (the host's GPU: nt_gpu.c) */
+        free(nm);
+        return;
+    }
     if (!st && afd_open(c, nm->nt, create ? arg(c, 9) : 0, create ? (uint32_t)arg(c, 10) : 0)) {
         free(nm);                       /* (Winsock's \Device\Afd: nt_afd.c) */
         return;
