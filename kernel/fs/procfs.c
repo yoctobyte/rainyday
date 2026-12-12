@@ -713,6 +713,7 @@ static void dynlinks_drop(struct inode *dir)
         kfree(d);
         ip->gen = gen_gone;
         ip->magic = ip->magic ? magic_gone : 0;
+        ip->fifo = 0;                   /* (a descriptor's pipe: fd_target's) */
         ip->nlink = 0;
         inode_reclaim(ip);
     }
@@ -754,6 +755,54 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "/dev/null");
 }
 
+/* what a pipe's or socket's link is, followed (ticket 0121): an inode of
+   the fd directory's, one per descriptor, with no name a path can reach
+   ("fd/N"), as Linux's pipefs and sockfs inodes are: S_IFIFO 0600 or
+   S_IFSOCK 0777, the pipe's or socket's number. Opened, a pipe's joins
+   the pipe (fifo_open: ip->fifo, set here as it is followed), as Linux's
+   does; a socket's is ENXIO. */
+static struct inode *fd_target(struct inode *link, struct file *f)
+{
+    struct inode *dir = link->dparent, *ip = 0;
+    if (!dir)
+        return 0;
+    for (struct dentry *d = dir->children; d && !ip; d = d->next)
+        if ((d->inode->mode & S_IFMT) != S_IFLNK && d->inode->arg == link->arg && d->inode->hidden)
+            ip = d->inode;
+    if (!ip) {
+        char name[24];
+        int k = ksnprintf(name, sizeof name, "fd/%d", link->arg & (NFILE - 1));
+        struct dentry *d = kmalloc(sizeof *d);
+        char *copy = kmalloc((size_t)k + 1);
+        ip = kzalloc(sizeof *ip);
+        if (!ip || !d || !copy) {
+            kfree(ip);
+            kfree(d);
+            kfree(copy);
+            return 0;
+        }
+        memcpy(copy, name, (size_t)k + 1);
+        ip->heap = 1;
+        ip->nlink = 1;
+        ip->hidden = 1;
+        ip->arg = link->arg;
+        ip->dev = dir->dev;
+        ip->dparent = dir;
+        d->name = copy;
+        d->inode = ip;
+        d->next = dir->children;
+        dir->children = d;
+    }
+    int pipe = f->kind == FILE_PIPE;
+    ip->mode = pipe ? S_IFIFO | 0600 : S_IFSOCK | 0777;
+    ip->ino = pipe ? pipe_id(f->pipe) : f->sock->id;
+    struct proc *p = proc_find(link->arg >> FD_BITS);
+    ip->uid = p ? p->euid : link->uid;  /* (the process's: Linux's pipefs inode is its maker's) */
+    ip->gid = p ? p->egid : link->gid;
+    ip->fifo = pipe ? f->pipe : 0;
+    return ip;
+}
+
 /* followed: a file with no name left (unlinked, still open) is the file
    itself, as Linux's magic link (systemd's fd_reopen; its text names
    nothing), and so is a symlink (an O_PATH one: not followed on, systemd
@@ -765,6 +814,13 @@ static int fd_magic(struct inode *ip, struct path *to)
     if (!p || !ptrace_may_access_fs(p))
         return MAGIC_TEXT;              /* (the text's own refusal) */
     struct file *f = p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
+    if (f && ((f->kind == FILE_PIPE && !f->inode) || f->kind == FILE_SOCKET)) {
+        struct inode *t = fd_target(ip, f);
+        if (!t)
+            return -ENOMEM;
+        *to = (struct path){ 0, t };
+        return 0;
+    }
     if (!f || f->kind != FILE_INODE || !f->inode)
         return MAGIC_TEXT;
     if (f->inode->nlink && (f->inode->mode & S_IFMT) != S_IFLNK)

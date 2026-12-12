@@ -407,6 +407,17 @@ static int ids_case(void)
         printf("accesstest: FAIL ids: fd link %s, st_ino %llu\n", link, (unsigned long long)st.st_ino);
         e = 1;
     }
+    /* stat through the link: the socket itself (ticket 0121), as Linux's */
+    struct stat ls;
+    if (stat(path, &ls) < 0 || !S_ISSOCK(ls.st_mode) || ls.st_ino != st.st_ino) {
+        printf("accesstest: FAIL stat of a socket's fd link: errno %d, mode %o, ino %llu (want %llu)\n", errno,
+               ls.st_mode, (unsigned long long)ls.st_ino, (unsigned long long)st.st_ino);
+        e = 1;
+    }
+    if (open(path, O_RDWR) >= 0 || errno != ENXIO) {
+        printf("accesstest: FAIL open of a socket's fd link: errno %d (want ENXIO)\n", errno);
+        e = 1;
+    }
     int pp[2];
     if (pipe(pp) == 0) {
         snprintf(path, sizeof path, "/proc/self/fd/%d", pp[0]);
@@ -418,6 +429,21 @@ static int ids_case(void)
                 printf("accesstest: FAIL ids: fd link %s, st_ino %llu\n", link, (unsigned long long)st.st_ino);
                 e = 1;
             }
+            if (stat(path, &ls) < 0 || !S_ISFIFO(ls.st_mode) || ls.st_ino != st.st_ino) {
+                printf("accesstest: FAIL stat of a pipe's fd link: errno %d, mode %o, ino %llu (want %llu)\n", errno,
+                       ls.st_mode, (unsigned long long)ls.st_ino, (unsigned long long)st.st_ino);
+                e = 1;
+            }
+            /* opened: the same pipe (what /dev/stdin is for a shell's pipeline) */
+            snprintf(path, sizeof path, "/proc/self/fd/%d", pp[1]);
+            int w = open(path, O_WRONLY);
+            char got[8] = "";
+            if (w < 0 || write(w, "hi", 2) != 2 || read(pp[0], got, sizeof got) != 2 || memcmp(got, "hi", 2) != 0) {
+                printf("accesstest: FAIL open of a pipe's fd link: errno %d\n", errno);
+                e = 1;
+            }
+            if (w >= 0)
+                close(w);
         }
     }
     /* /proc/net/unix: the first column (Num) is no address */
