@@ -1,5 +1,6 @@
 /* Rainyday: printf for the kernel, to the console or into a buffer. What
    goes to the console is also kept in the kernel log (dmesg). */
+#include "pstore.h"
 #include <stdint.h>
 #include <stddef.h>
 #include "kprintf.h"
@@ -41,11 +42,14 @@ static void log_putc(char c)
         char stamp[40];
         uint64_t t = ticks;             /* 100 Hz */
         int n = ksnprintf(stamp, sizeof stamp, "<%d>[%5llu.%06llu] ", log_prio, t / 100, (t % 100) * 10000);
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n; i++) {
             log_byte(stamp[i]);
+            pstore_putc(stamp[i]);
+        }
         log_midline = 1;
     }
     log_byte(c);
+    pstore_putc(c);
     if (c == '\n')
         log_midline = 0;
 }

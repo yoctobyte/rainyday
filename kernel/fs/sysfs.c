@@ -13,6 +13,7 @@
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
    or bus/pci/drivers/vfio-pci/bind. Values that change are made when
    read. */
+#include "../pstore.h"
 #include "config.h"
 #include <stdint.h>
 #include "../fs.h"
@@ -1949,6 +1950,14 @@ void sysfs_init(void)
 {
     sysroot = mount_sysroot();
     cred_kernel(1);
+    if (pstore_old_len()) {             /* the run before's log (ticket 0148), where Linux's pstore has it */
+        struct inode *ip = 0;
+        mkdirs("fs/pstore");
+        if (fs_create(fs_ipath(sysroot), "fs/pstore/console-ramoops-0", S_IFREG | 0400, &ip) >= 0 || ip) {
+            ip->rw = pstore_old_rw;
+            ip->size = pstore_old_len();
+        }
+    }
     static const char *const dirs[] = {
         "block", "bus", "class", "dev/block", "dev/char", "devices/system/cpu/cpu0",
         "firmware", "fs/cgroup", "kernel", "module", "power",

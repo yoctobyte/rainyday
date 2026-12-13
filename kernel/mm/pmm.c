@@ -8,6 +8,7 @@
      block whole moves the block back to the pool, so single pages fill
      the holes of blocks in use first and whole blocks stay whole: a
      buddy allocator of two orders. */
+#include "../pstore.h"
 #include "../mm.h"
 #include "../kprintf.h"
 #include "../multiboot.h"
@@ -471,7 +472,7 @@ void pmm_release(uint64_t lo, uint64_t hi)
     lo = PAGE_ROUND_UP(lo);
     hi = PAGE_ROUND_DOWN(hi);
     for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
-        if (fi(pa - PAGE_SIZE) >= nframes || is_ram(pa - PAGE_SIZE))
+        if (fi(pa - PAGE_SIZE) >= nframes || is_ram(pa - PAGE_SIZE) || pstore_holds(pa - PAGE_SIZE))
             continue;                   /* (not RAM: a module in flash; or adopted, a file's) */
         give(pa - PAGE_SIZE);
         total_count++;
@@ -533,6 +534,11 @@ void *pmm_early_alloc(uint64_t bytes)
                 c = PAGE_ROUND_UP(boot.mods[i].end);
                 moved = 1;
             }
+        uint64_t past = pstore_past(c, bytes);  /* (the ramoops area: past it) */
+        if (past) {
+            c = past;
+            moved = 1;
+        }
         if (moved)
             continue;
         if (fits(c, bytes))
@@ -619,7 +625,7 @@ void pmm_init(uint64_t first_free)
             /* the modules stay (wherever the loader put them: under
                PVH, near the top) until pmm_release */
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
-                if (!in_module(pa - PAGE_SIZE) && !early_taken(pa - PAGE_SIZE))
+                if (!in_module(pa - PAGE_SIZE) && !early_taken(pa - PAGE_SIZE) && !pstore_holds(pa - PAGE_SIZE))
                     give(pa - PAGE_SIZE);
         }
     total_count = free_count;

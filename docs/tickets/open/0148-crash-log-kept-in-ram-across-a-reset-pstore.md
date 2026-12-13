@@ -43,3 +43,4 @@ log up to the hang; a normal reboot shows the previous run's end too.
 ## Log
 
 - 2026-12-13: opened.
+- 2026-12-13: first step: ramoops.mem_address=/mem_size=/console_size= (Linux's options): the area kept from the allocator (pmm_init, the early tables, pmm_release), this run's log mirrored into it in Linux's persistent_ram layout (sig DBGC, start, size, ring; console zone at the area's end, as Linux places it with ftrace/pmsg 0); the last run's log at /sys/fs/pstore/console-ramoops-0. tools/pstoretest.sh (QEMU: marker, reboot, found on the second boot) passes. Not yet: Alpine reading our area, ford/NUC warm-reset survival, the EFI-variable copy.

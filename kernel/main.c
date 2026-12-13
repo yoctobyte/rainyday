@@ -1,4 +1,5 @@
 /* Rainyday kernel entry. */
+#include "pstore.h"
 #include "config.h"
 #include <stdint.h>
 #include "random.h"
@@ -379,7 +380,9 @@ void kmain(uint64_t info_phys, uint64_t magic)
         kprintf("rainyday: the image at %#llx (the loader moved it from 1 MiB)\n",
                 (unsigned long long)(kernel_delta + 0x100000));
 #endif
+    pstore_reserve(boot.cmdline);       /* (ramoops.*: an area the allocator leaves alone, ticket 0148) */
     pmm_init(image_phys(_end));         /* (and not the modules; below a relocated image: left alone) */
+    pstore_init();                      /* (the last run's log out of it; this run's into it) */
     uvm_init();
     print_free("");
 
