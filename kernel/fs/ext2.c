@@ -2977,12 +2977,12 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
         h->magic = EXT_MAGIC;
         h->max = 4;
     }
-    uint32_t major = (rdev >> 8) & 0xFFF, minor = rdev & 0xFF;
+    uint32_t major = DEV_MAJOR(rdev), minor = DEV_MINOR(rdev);
     if ((mode & S_IFMT) == S_IFCHR || (mode & S_IFMT) == 0060000) {
         if (major < 256 && minor < 256)
             r->block[0] = (major << 8) | minor;
         else
-            r->block[1] = (minor & 0xFF) | (major << 8);
+            r->block[1] = rdev;         /* (the same encoding: DEV) */
     }
     bdirty(b);
     brelse(b);

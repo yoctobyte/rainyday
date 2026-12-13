@@ -216,7 +216,14 @@ struct file {
 };
 
 /* device numbers */
-#define DEV(major, minor) (((major) << 8) | (minor))
+/* a device number as Linux's 32-bit dev_t to user space (new_encode_dev):
+   minor's low 8 bits, major 12 bits, minor's high 12; for minors under
+   256 just (major << 8) | minor, so a comparison with a kernel device's
+   DEV() holds as it did. Bigger minors (mknod's: udev's tests) keep their
+   high bits, above the major, and never look like a smaller device. */
+#define DEV(major, minor) ((((minor) & 0xFFu) | (((major) & 0xFFFu) << 8) | (((minor) & 0xFFF00u) << 12)))
+#define DEV_MAJOR(d) (((d) >> 8) & 0xFFFu)
+#define DEV_MINOR(d) (((d) & 0xFFu) | (((d) >> 12) & 0xFFF00u))
 #define DEV_NULL    DEV(1, 3)
 #define DEV_ZERO    DEV(1, 5)
 #define DEV_FULL    DEV(1, 7)              /* /dev/full: /dev/zero's reads, writes ENOSPC */

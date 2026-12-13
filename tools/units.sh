@@ -21,7 +21,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1"); shift
-quick="timextest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest ipctest
+quick="timextest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest devnumtest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
 fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest dotnametest epollnesttest epolledgetest cgrouptest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest"

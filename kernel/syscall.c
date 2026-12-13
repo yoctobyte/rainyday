@@ -1235,10 +1235,10 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     *(uint32_t *)(b + 104) = (uint32_t)st.ctime_ns;
     *(int64_t *)(b + 112) = (int64_t)st.mtime;
     *(uint32_t *)(b + 120) = (uint32_t)st.mtime_ns;
-    *(uint32_t *)(b + 128) = st.rdev >> 8;
-    *(uint32_t *)(b + 132) = st.rdev & 0xFF;
-    *(uint32_t *)(b + 136) = (uint32_t)(st.dev >> 8);  /* the filesystem's device */
-    *(uint32_t *)(b + 140) = (uint32_t)(st.dev & 0xFF);
+    *(uint32_t *)(b + 128) = DEV_MAJOR(st.rdev);
+    *(uint32_t *)(b + 132) = DEV_MINOR(st.rdev);
+    *(uint32_t *)(b + 136) = DEV_MAJOR(st.dev);      /* the filesystem's device */
+    *(uint32_t *)(b + 140) = DEV_MINOR(st.dev);
     return copy_to_user(out, b, sizeof b);
 }
 
