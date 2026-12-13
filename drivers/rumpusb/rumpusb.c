@@ -4,7 +4,7 @@
    and what is plugged in are found, and NetBSD's autoconfiguration says so
    (a device with no NetBSD driver in this kernel: "... not configured").
    Later steps serve the devices to programs (libusb; ticket 0080).
-     rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [GROUP]
+     rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [-i USEC] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller there
    (PCI class 0c03). -v: NetBSD's autoconfiguration messages in full.
    -s: an MSi2500 SDR found streams for so many seconds, each reported
@@ -16,6 +16,15 @@
    drivers/lib/rpusb.h has what is said. And where the kernel has usbfs
    (/dev/usb-host there; -K: not used), its devices are the kernel's
    /dev/bus/usb too, for programs that use Linux's libusb unchanged.
+   -i: an xHCI's interrupt moderation, in microseconds (default 40, as
+   Linux's xhci; 0: NetBSD's own). NetBSD puts Intel's at 250 us (a
+   LynxPoint rate), and with one transfer at a time (a stick's commands,
+   a control request) every transfer waited for it: ~250 us each against
+   Linux's ~40 (ticket 0082). Set here, after NetBSD started the
+   controller, in the interrupter's IMOD register, which its driver writes
+   only when it starts or resumes (and then puts back what it read: this).
+   EHCI's like setting (USBCMD's threshold, NetBSD 2 microframes, Linux 1)
+   is left: USBCMD is written by its driver as it runs.
    The host side (the rump kernel's memory, the PCI hypercalls) is
    lib/rumphost.c, as rumpnic's.
    RDUSB_LAT=N in the environment (debug, ticket 0082): every N transfers,
@@ -667,6 +676,23 @@ static int serve(const char *path, mode_t mode, int kernel)
     return 0;
 }
 
+/* an xHCI's first interrupter: an interrupt at most every us
+   microseconds (IMOD's interval, 250 ns units; its counter left 0) */
+static void xhci_moderation(struct vfiodev *d, int us)
+{
+    uint64_t size;
+    volatile uint8_t *bar = vfiodev_bar(d, 0, &size);
+    if (!bar || size < 0x20)
+        return;
+    uint32_t rts = *(volatile uint32_t *)(bar + 0x18) & ~0x1Fu;     /* RTSOFF */
+    if (rts + 0x28 > size)
+        return;
+    volatile uint32_t *imod = (volatile uint32_t *)(bar + rts + 0x24);  /* IMOD(0) */
+    uint32_t was = *imod & 0xFFFF, want = (uint32_t)us * 4 > 0xFFFF ? 0xFFFF : (uint32_t)us * 4;
+    *imod = want;
+    printf("rumpusb: interrupt moderation %u us (NetBSD's: %u us)\n", want / 4, was / 4);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -675,16 +701,17 @@ int main(int argc, char **argv)
     signal(SIGBUS, crashed);
     const char *sock = RPUSB_SOCKET;
     mode_t mode = 0600;
-    int kernel = 1;
-    for (int c; (c = getopt(argc, argv, "vs:S:m:K")) != -1;)
+    int kernel = 1, imod_us = 40;
+    for (int c; (c = getopt(argc, argv, "vs:S:m:Ki:")) != -1;)
         switch (c) {
         case 'v': verbose = 1; break;
         case 's': rumpns_rdusb_stream_seconds = atoi(optarg); break;
         case 'S': sock = optarg; break;
         case 'm': mode = (mode_t)strtoul(optarg, 0, 8) & 0777; break;
         case 'K': kernel = 0; break;
+        case 'i': imod_us = atoi(optarg); break;
         default:
-            fprintf(stderr, "usage: rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [GROUP]\n");
+            fprintf(stderr, "usage: rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [-i USEC] [GROUP]\n");
             return 2;
         }
     const char *why = "";
@@ -714,6 +741,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpusb: rump_init: %d\n", e);
         return 1;
     }
+    if (imod_us > 0 && vfiodev_cfg_read32(d, 8) >> 8 == 0x0C0330)
+        xhci_moderation(d, imod_us);
     printf("rumpusb: up\n");
     if ((strcmp(sock, "-") != 0 || kernel) && serve(strcmp(sock, "-") ? sock : 0, mode, kernel) < 0)
         return 1;
