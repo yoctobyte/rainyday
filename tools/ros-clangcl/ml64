@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# ml64 for ReactOS's clang-cl build on Linux (0139 experiment): the cl shim's GNU-form asm straight to clang's
+# assembler; real MASM (.asm sources) through ReactOS's asmpp first, as the gcc build does (includes: X.inc.h).
+obj= src=
+while (($#)); do case $1 in /Fo) obj=$2; shift;; /Fo*) obj=${1#/Fo};; /Ta) src=$2; shift;; esac; shift; done
+[[ -n $obj && -n $src ]] || { echo "ml64 shim: no /Fo or /Ta" >&2; exit 2; }
+cc=(x86_64-w64-mingw32-gcc -c)   # (GNU as: clang's assembler rejects asmpp's .func and .if ne)
+if [[ $(head -1 "$src") == "# rainyday-gnu-asm" ]]; then exec "${cc[@]}" -x assembler "$src" -o "$obj"; fi
+d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
+${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/host-tools/bin/asmpp "$src" > "$d/s.s" || exit 1
+sed -i -E 's/^[[:space:]]*alias[[:space:]]*<([^>]*)>[[:space:]]*=[[:space:]]*<([^>]*)>/.weak \1\n.set \1, \2/I' "$d/s.s"   # (MASM ALIAS: a COFF weak external)
+for inc in $(grep -o '#include "[^"]*\.inc\.h"' "$d/s.s" | sed 's/.*"\(.*\)\.h"/\1/'); do
+  ${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/host-tools/bin/asmpp "$(dirname "$src")/$inc" > "$d/$inc.h" || exit 1
+done
+exec "${cc[@]}" -x assembler-with-cpp -D__ASM__ -I"$d" -I"$(dirname "$src")" -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/sdk/include/asm   -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/sdk/include/asm "$d/s.s" -o "$obj"

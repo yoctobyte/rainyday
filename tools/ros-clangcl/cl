@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# cl for ReactOS's clang-cl build on Linux (0139 experiment). The asm preprocessing (/EP /D_USE_ML) gets asm.inc's
+# GNU form instead of its MASM one (clang's assembler takes that; llvm-ml64 does not take ReactOS's MASM), marked
+# for the ml64 shim. Anything else: clang-cl.
+if [[ " $* " == *" /EP "* && " $* " == *" /D_USE_ML "* ]]; then
+  a=(); src=
+  for x in "$@"; do case $x in
+    /nologo|/X|/EP|/c|/D_USE_ML) ;;
+    /D*) a+=("-D${x#/D}");; /I*) a+=("-I${x#/I}");; -D*|-I*) a+=("$x");;
+    *) src=$x;; esac; done
+  echo "# rainyday-gnu-asm"
+  # (asm.inc's GNU form needs the GNU-form ksamd64.inc: the gcc build's, same values; and MSVC's _M_AMD64)
+  exec clang --target=x86_64-w64-windows-gnu -E -P -x assembler-with-cpp -D_M_AMD64 -D_M_X64 -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-MinGW-amd64/sdk/include/asm "${a[@]}" "$src"
+fi
+exec /usr/bin/clang-cl "$@"

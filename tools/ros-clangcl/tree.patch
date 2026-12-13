@@ -1,0 +1,498 @@
+diff --git a/sdk/cmake/host-tools.cmake b/sdk/cmake/host-tools.cmake
+index 4f346d029bd..1b3b8e1e15b 100644
+--- a/sdk/cmake/host-tools.cmake
++++ b/sdk/cmake/host-tools.cmake
+@@ -80,7 +80,7 @@ function(setup_host_tools)
+     endif()
+ 
+     # CMake might choose clang if it finds it in the PATH. Always prefer cl for host tools
+-    if (MSVC)
++    if (MSVC AND CMAKE_HOST_WIN32)
+         list(APPEND CMAKE_HOST_TOOLS_EXTRA_ARGS
+             -DCMAKE_C_COMPILER=cl
+             -DCMAKE_CXX_COMPILER=cl)
+diff --git a/sdk/cmake/msvc.cmake b/sdk/cmake/msvc.cmake
+index 6fec570869c..278255f07cd 100644
+--- a/sdk/cmake/msvc.cmake
++++ b/sdk/cmake/msvc.cmake
+@@ -77,8 +77,8 @@ add_compile_options(/Zc:threadSafeInit-)
+ if(ARCH STREQUAL "amd64" AND MSVC_VERSION GREATER 1922)
+     if (NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+         add_compile_options(/d2FH4-)
++        add_link_options(/d2:-FH4-)
+     endif()
+-    add_link_options(/d2:-FH4-)
+ endif()
+ 
+ # Workaround: Newer ARM64 builds do not inline interlocked functions by default.
+diff --git a/sdk/include/vcruntime/emmintrin.h b/sdk/include/vcruntime/emmintrin.h
+index dbdd3e41809..c9751656965 100644
+--- a/sdk/include/vcruntime/emmintrin.h
++++ b/sdk/include/vcruntime/emmintrin.h
+@@ -913,20 +913,26 @@ __INTRIN_INLINE_SSE2 int _mm_cvttsd_si32(__m128d a)
+     return __builtin_ia32_cvttsd2si((__v2df)a);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m64 _mm_cvtpd_pi32(__m128d a)
+ {
+     return (__m64)__builtin_ia32_cvtpd2pi((__v2df)a);
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m64 _mm_cvttpd_pi32(__m128d a)
+ {
+     return (__m64)__builtin_ia32_cvttpd2pi((__v2df)a);
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m128d _mm_cvtpi32_pd(__m64 a)
+ {
+     return __builtin_ia32_cvtpi2pd((__v2si)a);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 double _mm_cvtsd_f64(__m128d a)
+ {
+@@ -1139,10 +1145,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_add_epi32(__m128i a, __m128i b)
+     return (__m128i)((__v4su)a + (__v4su)b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m64 _mm_add_si64(__m64 a, __m64 b)
+ {
+     return (__m64)__builtin_ia32_paddq((__v1di)a, (__v1di)b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_add_epi64(__m128i a, __m128i b)
+ {
+@@ -1185,21 +1193,26 @@ __INTRIN_INLINE_SSE2 __m128i _mm_adds_epu16(__m128i a, __m128i b)
+ #endif
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_avg_epu8(__m128i a, __m128i b)
+ {
+     return (__m128i)__builtin_ia32_pavgb128((__v16qi)a, (__v16qi)b);
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_avg_epu16(__m128i a, __m128i b)
+ {
+     return (__m128i)__builtin_ia32_pavgw128((__v8hi)a, (__v8hi)b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_madd_epi16(__m128i a, __m128i b)
+ {
+     return (__m128i)__builtin_ia32_pmaddwd128((__v8hi)a, (__v8hi)b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_max_epi16(__m128i a, __m128i b)
+ {
+ #if HAS_BUILTIN(__builtin_elementwise_max)
+@@ -1208,7 +1221,9 @@ __INTRIN_INLINE_SSE2 __m128i _mm_max_epi16(__m128i a, __m128i b)
+     return (__m128i)__builtin_ia32_pmaxsw128((__v8hi)a, (__v8hi)b);
+ #endif
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_max_epu8(__m128i a, __m128i b)
+ {
+ #if HAS_BUILTIN(__builtin_elementwise_max)
+@@ -1217,7 +1232,9 @@ __INTRIN_INLINE_SSE2 __m128i _mm_max_epu8(__m128i a, __m128i b)
+     return (__m128i)__builtin_ia32_pmaxub128((__v16qi)a, (__v16qi)b);
+ #endif
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_min_epi16(__m128i a, __m128i b)
+ {
+ #if HAS_BUILTIN(__builtin_elementwise_min)
+@@ -1226,7 +1243,9 @@ __INTRIN_INLINE_SSE2 __m128i _mm_min_epi16(__m128i a, __m128i b)
+     return (__m128i)__builtin_ia32_pminsw128((__v8hi)a, (__v8hi)b);
+ #endif
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_min_epu8(__m128i a, __m128i b)
+ {
+ #if HAS_BUILTIN(__builtin_elementwise_min)
+@@ -1235,36 +1254,45 @@ __INTRIN_INLINE_SSE2 __m128i _mm_min_epu8(__m128i a, __m128i b)
+     return (__m128i)__builtin_ia32_pminub128((__v16qi)a, (__v16qi)b);
+ #endif
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_mulhi_epi16(__m128i a, __m128i b)
+ {
+     return (__m128i)__builtin_ia32_pmulhw128((__v8hi)a, (__v8hi)b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_mulhi_epu16(__m128i a, __m128i b)
+ {
+     return (__m128i)__builtin_ia32_pmulhuw128((__v8hi)a, (__v8hi)b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_mullo_epi16(__m128i a, __m128i b)
+ {
+     return (__m128i)((__v8hu)a * (__v8hu)b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m64 _mm_mul_su32(__m64 a, __m64 b)
+ {
+     return (__m64)__builtin_ia32_pmuludq((__v2si)a, (__v2si)b);
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_mul_epu32(__m128i a, __m128i b)
+ {
+     return __builtin_ia32_pmuludq128((__v4si)a, (__v4si)b);
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_sad_epu8(__m128i a, __m128i b)
+ {
+     return __builtin_ia32_psadbw128((__v16qi)a, (__v16qi)b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_sub_epi8(__m128i a, __m128i b)
+ {
+@@ -1281,10 +1309,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_sub_epi32(__m128i a, __m128i b)
+     return (__m128i)((__v4su)a - (__v4su)b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMXSSE2 __m64 _mm_sub_si64(__m64 a, __m64 b)
+ {
+     return (__m64)__builtin_ia32_psubq((__v1di)a, (__v1di)b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_sub_epi64(__m128i a, __m128i b)
+ {
+@@ -1590,10 +1620,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_set_epi64x(long long q1, long long q0)
+     return __extension__(__m128i)(__v2di){q0, q1};
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_set_epi64(__m64 q1, __m64 q0)
+ {
+     return _mm_set_epi64x((long long)q1, (long long)q0);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_set_epi32(int i3, int i2, int i1, int i0)
+ {
+@@ -1623,10 +1655,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_set1_epi64x(long long q)
+     return _mm_set_epi64x(q, q);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_set1_epi64(__m64 q)
+ {
+     return _mm_set_epi64(q, q);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_set1_epi32(int i)
+ {
+@@ -1644,10 +1678,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_set1_epi8(char b)
+                         b, b, b, b, b);
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_setr_epi64(__m64 q0, __m64 q1)
+ {
+     return _mm_set_epi64(q1, q0);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_setr_epi32(int i0, int i1, int i2, int i3)
+ {
+@@ -1785,10 +1821,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_packus_epi16(__m128i a, __m128i b)
+     ((__m128i)__builtin_ia32_vec_set_v8hi((__v8hi)(__m128i)(a), (int)(b),        \
+                                           (int)(imm)))
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 int _mm_movemask_epi8(__m128i a)
+ {
+     return __builtin_ia32_pmovmskb128((__v16qi)a);
+ }
++#endif
+ 
+ #define _mm_shuffle_epi32(a, imm)                                              \
+     ((__m128i)__builtin_ia32_pshufd((__v4si)(__m128i)(a), (int)(imm)))
+@@ -1879,15 +1917,19 @@ __INTRIN_INLINE_SSE2 __m128i _mm_unpacklo_epi64(__m128i a, __m128i b)
+ #endif
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m64 _mm_movepi64_pi64(__m128i a)
+ {
+     return (__m64)a[0];
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE2 __m128i _mm_movpi64_epi64(__m64 a)
+ {
+     return __extension__(__m128i)(__v2di){(long long)a, 0};
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE2 __m128i _mm_move_epi64(__m128i a)
+ {
+diff --git a/sdk/include/vcruntime/xmmintrin.h b/sdk/include/vcruntime/xmmintrin.h
+index 37c7fefd105..7272bda3743 100644
+--- a/sdk/include/vcruntime/xmmintrin.h
++++ b/sdk/include/vcruntime/xmmintrin.h
+@@ -873,10 +873,12 @@ __INTRIN_INLINE_SSE long long _mm_cvtss_si64(__m128 __a)
+ #endif
+ 
+ // _mm_cvt_ps2pi
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_cvtps_pi32(__m128 __a)
+ {
+     return (__m64)__builtin_ia32_cvtps2pi((__v4sf)__a);
+ }
++#endif
+ 
+ // _mm_cvtt_ss2si
+ __INTRIN_INLINE_SSE int _mm_cvttss_si32(__m128 __a)
+@@ -892,10 +894,12 @@ __INTRIN_INLINE_SSE long long _mm_cvttss_si64(__m128 __a)
+ #endif
+ 
+ // _mm_cvtt_ps2pi
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_cvttps_pi32(__m128 __a)
+ {
+     return (__m64)__builtin_ia32_cvttps2pi((__v4sf)__a);
+ }
++#endif
+ 
+ // _mm_cvt_si2ss
+ __INTRIN_INLINE_SSE __m128 _mm_cvtsi32_ss(__m128 __a, int __b)
+@@ -913,16 +917,19 @@ __INTRIN_INLINE_SSE __m128 _mm_cvtsi64_ss(__m128 __a, long long __b)
+ #endif
+ 
+ // _mm_cvt_pi2ps
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m128 _mm_cvtpi32_ps(__m128 __a, __m64 __b)
+ {
+     return __builtin_ia32_cvtpi2ps((__v4sf)__a, (__v2si)__b);
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE float _mm_cvtss_f32(__m128 __a)
+ {
+     return __a[0];
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m128 _mm_loadh_pi(__m128 __a, const __m64 *__p)
+ {
+ #ifdef  __clang__
+@@ -937,7 +944,9 @@ __INTRIN_INLINE_SSE __m128 _mm_loadh_pi(__m128 __a, const __m64 *__p)
+     return (__m128)__builtin_ia32_loadhps(__a, __p);
+ #endif
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m128 _mm_loadl_pi(__m128 __a, const __m64 *__p)
+ {
+ #ifdef  __clang__
+@@ -952,6 +961,7 @@ __INTRIN_INLINE_SSE __m128 _mm_loadl_pi(__m128 __a, const __m64 *__p)
+     return (__m128)__builtin_ia32_loadlps(__a, __p);
+ #endif
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE __m128 _mm_load_ss(const float *__p)
+ {
+@@ -1023,6 +1033,7 @@ __INTRIN_INLINE_SSE __m128 _mm_setzero_ps(void)
+     return __extension__ (__m128){ 0, 0, 0, 0 };
+ }
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE void _mm_storeh_pi(__m64 *__p, __m128 __a)
+ {
+ #ifdef __clang__
+@@ -1035,7 +1046,9 @@ __INTRIN_INLINE_SSE void _mm_storeh_pi(__m64 *__p, __m128 __a)
+     __builtin_ia32_storehps(__p, __a);
+ #endif
+ }
++#endif
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE void _mm_storel_pi(__m64 *__p, __m128 __a)
+ {
+ #ifdef __clang__
+@@ -1048,6 +1061,7 @@ __INTRIN_INLINE_SSE void _mm_storel_pi(__m64 *__p, __m128 __a)
+     __builtin_ia32_storelps(__p, __a);
+ #endif
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE void _mm_store_ss(float *__p, __m128 __a)
+ {
+@@ -1118,6 +1132,7 @@ __INTRIN_INLINE_SSE void _mm_storer_ps(float *__p, __m128 __a)
+ 
+ #endif /* _MSC_VER */
+ 
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE void _mm_stream_pi(__m64 *__p, __m64 __a)
+ {
+ #ifdef __clang__
+@@ -1126,6 +1141,7 @@ __INTRIN_INLINE_SSE void _mm_stream_pi(__m64 *__p, __m64 __a)
+     __builtin_ia32_movntq((long long unsigned int *)__p, (long long unsigned int)__a);
+ #endif
+ }
++#endif
+ 
+ __INTRIN_INLINE_SSE void _mm_stream_ps(float *__p, __m128 __a)
+ {
+@@ -1151,89 +1167,115 @@ __INTRIN_INLINE_SSE void _mm_sfence(void)
+     ((__m64)__builtin_ia32_vec_set_v4hi((__v4hi)a, (int)d, (int)n))
+ #else
+ // _m_pextrw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE int _mm_extract_pi16(__m64 const __a, int const __n)
+ {
+     return (unsigned short)__builtin_ia32_vec_ext_v4hi((__v4hi)__a, __n);
+ }
++#endif
+ 
+ // _m_pinsrw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_insert_pi16 (__m64 const __a, int const __d, int const __n)
+ {
+     return (__m64)__builtin_ia32_vec_set_v4hi ((__v4hi)__a, __d, __n);
+ }
++#endif
+ 
+ #endif
+ 
+ // _m_pmaxsw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_max_pi16(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pmaxsw((__v4hi)__a, (__v4hi)__b);
+ }
++#endif
+ 
+ // _m_pmaxub
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_max_pu8(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pmaxub((__v8qi)__a, (__v8qi)__b);
+ }
++#endif
+ 
+ // _m_pminsw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_min_pi16(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pminsw((__v4hi)__a, (__v4hi)__b);
+ }
++#endif
+ 
+ // _m_pminub
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_min_pu8(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pminub((__v8qi)__a, (__v8qi)__b);
+ }
++#endif
+ 
+ // _m_pmovmskb
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE int _mm_movemask_pi8(__m64 __a)
+ {
+     return __builtin_ia32_pmovmskb((__v8qi)__a);
+ }
++#endif
+ 
+ // _m_pmulhuw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_mulhi_pu16(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pmulhuw((__v4hi)__a, (__v4hi)__b);
+ }
++#endif
+ 
+ #ifdef __clang__
+ #define _m_pshufw(a, n) \
+     ((__m64)__builtin_ia32_pshufw((__v4hi)(__m64)(a), (n)))
+ #else
+ // _m_pshufw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_MMX __m64 _mm_shuffle_pi16 (__m64 __a, int const __n)
+ {
+     return (__m64) __builtin_ia32_pshufw ((__v4hi)__a, __n);
+ }
+ #endif
++#endif
+ 
+ // _m_maskmovq
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE void _mm_maskmove_si64(__m64 __d, __m64 __n, char *__p)
+ {
+     __builtin_ia32_maskmovq((__v8qi)__d, (__v8qi)__n, __p);
+ }
++#endif
+ 
+ // _m_pavgb
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_avg_pu8(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pavgb((__v8qi)__a, (__v8qi)__b);
+ }
++#endif
+ 
+ // _m_pavgw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_avg_pu16(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_pavgw((__v4hi)__a, (__v4hi)__b);
+ }
++#endif
+ 
+ // _m_psadbw
++#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
+ __INTRIN_INLINE_SSE __m64 _mm_sad_pu8(__m64 __a, __m64 __b)
+ {
+     return (__m64)__builtin_ia32_psadbw((__v8qi)__a, (__v8qi)__b);
+ }
++#endif
+ 
+ #endif // __GNUC__
+ 
+diff --git a/sdk/lib/CMakeLists.txt b/sdk/lib/CMakeLists.txt
+index 6e26638a3ab..b4320750df4 100644
+--- a/sdk/lib/CMakeLists.txt
++++ b/sdk/lib/CMakeLists.txt
+@@ -16,7 +16,7 @@ add_subdirectory(cryptlib)
+ add_subdirectory(cpprt)
+ 
+ if(MSVC)
+-    add_subdirectory(RunTmChk)
++    add_subdirectory(runtmchk)
+ else()
+     add_subdirectory(gcc-compat)
+ endif()

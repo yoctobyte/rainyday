@@ -1,0 +1,3 @@
+#!/bin/sh
+# rc for the clang-cl build (0139 experiment): llvm-rc, UTF-8 sources (ReactOS's .rc are)
+exec /usr/lib/llvm-21/bin/llvm-rc /C 65001 "$@"

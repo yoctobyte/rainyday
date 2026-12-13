@@ -44,3 +44,48 @@ DLLs come from a compiler with real SEH. A test: an exception in a DLL's DLL_THR
 
 - 2026-12-13: opened.
 - 2026-12-13: Where it bites: rulswtest keeps the ISO's MSVC kernel32, so kernel32's gcc scopes don't run (a probe test of IsBad*Ptr and lstrlen on a bad pointer passed on the MSVC one; dropped). Empty or inverted scopes in the gcc DLLs that do run: ntdll LdrpSnapIAT 175 (forwarder snap), LdrpRunShimEngineInitRoutine, AVrfpLoadAndInitializeProvider, RtlMultipleFreeHeap; user32 IconTitleWndProc; msvcrt __CxxFrameHandler and __RTCastToVoid; ws2_32 getsockopt; kernelbase_ros lstrlenA. The pattern in LdrpSnapIAT 175 (a loop): gcc made begin_try's block a small entry stub, placed after the try, which jumps back into the body. The LdrpSnapThunk call lies just before end_try, but not after begin_try. A label is a join point that bb-reorder can put anywhere, so no flag fixes it (tried: -fno-reorder-blocks, -fno-thread-jumps, -freorder-blocks-algorithm=simple). It needs one of the redesigns above, or another compiler (morning list, 12-13).
+- 2026-12-13: the facts for the owner's choice (poke: time-boxed, about 2 h; used about 1h40).
+  **clang-cl.** ntdll and user32 from 56ca095 (with our patches) build with the host's clang 21 (Ubuntu
+  llvm-21, nothing built), lld-link and llvm-lib/-rc/-mt: tools/ros-clangcl/ (build.sh,
+  toolchain-clangcl.cmake, shims cl/ml64/rc, tree.patch). What it took:
+  - ReactOS's MSVC toolchain file with USE_CLANG_CL. The tools are given by path, because `link` is coreutils'
+    on Linux, and the compiler test is skipped (there is no MSVC CRT).
+  - tree.patch: sdk/lib/CMakeLists.txt RunTmChk -> runtmchk (case); host-tools.cmake forces `cl` only on a
+    Windows host; msvc.cmake's /d2:-FH4- link flag (MSVC's only) not with clang; xmmintrin.h and emmintrin.h:
+    the inline __m64 (MMX) functions are not offered on clang >= 20, which removed those builtins.
+  - asm: llvm-ml64 does not take ReactOS's MASM (OPTION DOTNAME, its macros), and clang's own assembler does
+    not take asmpp's output (.func, `.if x ne 0`). So the shims use the gcc build's way: asm.inc's GNU form
+    (the cl shim, for /EP /D_USE_ML), real .asm through ReactOS's asmpp (with its .inc.h includes and MASM
+    ALIAS as a COFF weak external), and binutils' as. All C goes through clang-cl. The GNU-form ksamd64.inc
+    comes from the gcc build dir.
+  - llvm-rc needs /C 65001 (ReactOS's .rc files are UTF-8).
+  - kernel32 (an import library ntdll and user32 need): our patch 0008 made BaseProcessInitPostImport
+    unconditional, so at 0x502 it is exported twice. gcc tolerates that; MSVC's import stubs do not (fixed
+    in the tree for the test; 0008 would need it).
+  Build time: ntdll and user32 from an empty build dir, configure and host tools included, 166 s; 78 s with
+  the host tools already built (-j2, nice, host load about 12). For scale, gcc rebuilt ntdll, kernel32 and
+  user32 after a header change in 194 s.
+  Scopes (tools/seh-scopes.py: the real __C_specific_handler tables, from .pdata/.xdata): clang-cl ntdll
+  has 45 functions and 60 scopes, none empty. It splits a try whose blocks are not together into several
+  scope records, as MSVC does. gcc's has 43 and 50, 4 empty. user32: clang-cl 42 and 62, none empty; gcc 36
+  and 49, 1 empty; the ISO's MSVC one 35 and 48, none empty.
+  At run time, with the clang-cl ntdll and user32 in place of gcc's: rulswtest PASS, ntinitfault PASS,
+  ntmissing PASS. New test tools/ntthreadfault-check.sh (a DLL_THREAD_ATTACH fault): gcc's ntdll does not
+  find the handler (unhandled 0xc0000005 at the DLL). clang-cl's ntdll finds it, as the ISO's MSVC one does,
+  but then both end in an int3 after RtlUnwindEx returns. That is the same for MSVC, so it is NOT's or the
+  thread start's (0140), not the compiler's.
+  Not done: the other DLLs of the set (crypt32, msvcrt and the rest) with clang-cl, the apps, and ros-build
+  with clang-cl. Expect more of the same kind: case, asm, MSVC-only flags.
+  **The nested-function redesign, roughly.** What it means: each try body becomes a gcc nested function
+  that the try calls. The scope then covers one call, inside a single basic block, which gcc cannot spread.
+  The filter and finally stay as they are now (0035). The size:
+  - The macros are about 150 lines.
+  - The sources: in the DLLs we build, 248 _SEH2_TRY and 212 Wine __TRY. Bodies that leave other than by
+    falling off the end must be rewritten: 70 bare `return`s, 73 `break`/`continue` and 9 `goto`s, in 26
+    files. Locals written in a body are reached through the static chain (r10, no trampoline while the
+    nested function's address is not taken). Each body also needs noinline.
+  - Risks: silent miscompiles where a rewrite is missed (break/continue in a body inside a loop), and ReactOS
+    upstream never took this route on amd64.
+  My estimate: 2 to 4 days with a checker like tools/pseh-check.py's body check over every object. The
+  clang-cl route instead touches the build: 2 to 3 days to bring ros-build's whole set and the apps to PASS.
+  It also gives the compilers ReactOS itself uses on amd64 (MSVC).

@@ -1,0 +1,15 @@
+# ReactOS with clang-cl on Linux (ticket 0139's experiment): ReactOS's MSVC toolchain, LLVM's tools by path.
+# The tool directory (tools/ros-clangcl/build.sh makes it) comes in as ROS_CLANGCL_TOOLS.
+set(USE_CLANG_CL 1)
+include(${ROS_TREE}/toolchain-msvc.cmake)
+set(CMAKE_LINKER ${ROS_CLANGCL_TOOLS}/link)
+set(CMAKE_AR ${ROS_CLANGCL_TOOLS}/lib)
+set(CMAKE_C_COMPILER_AR ${ROS_CLANGCL_TOOLS}/lib)
+set(CMAKE_CXX_COMPILER_AR ${ROS_CLANGCL_TOOLS}/lib)
+set(CMAKE_RC_COMPILER ${ROS_CLANGCL_TOOLS}/rc)
+set(CMAKE_MC_COMPILER ${ROS_CLANGCL_TOOLS}/mc)
+set(CMAKE_MT ${ROS_CLANGCL_TOOLS}/mt)
+set(CMAKE_ASM_MASM_COMPILER ${ROS_CLANGCL_TOOLS}/ml64)
+set(CMAKE_C_COMPILER_WORKS 1)      # (no MSVC CRT to link a test program against)
+set(CMAKE_CXX_COMPILER_WORKS 1)
+set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ARCH USE_CLANG_CL ROS_TREE ROS_CLANGCL_TOOLS)
