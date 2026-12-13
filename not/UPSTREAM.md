@@ -59,9 +59,14 @@ a byte escape in comdlg32's Romanian strings. The rest of the clang-cl build is 
 ## notext.dll (layer 5)
 
 `not/drv/notext.def`: CancelIoEx, CancelSynchronousIo, FlushProcessWriteBuffers, GetCurrentProcessorNumberEx,
-TryAcquireSRWLockExclusive, the K32* process-module calls, inet_pton, and a HeapCreate override.
+TryAcquireSRWLockExclusive, the K32* process-module calls, inet_pton, and a HeapCreate override. For Wine's
+Direct3D DLLs (0145): SetThreadDescription, ResolveDelayLoadedAPI (delay-loaded imports), and gdi32's
+D3DKMTOpenAdapterFromGdiDisplayName, D3DKMTOpenAdapterFromLuid, D3DKMTCreateDevice, D3DKMTCloseAdapter,
+D3DKMTDestroyDevice, D3DKMTSetVidPnSourceOwner (one adapter, fixed handles), D3DKMTQueryVideoMemoryInfo,
+D3DKMTCreateDCFromMemory, D3DKMTDestroyDCFromMemory ("not supported": wined3d's own fallbacks).
 
 ## Open
 
 - One ReactOS commit instead of two: blocked (0149): no current x64 system32 upstream; options for the owner.
-- Wine 11.0's Direct3D 10/11, DXGI and Direct2D (0145): 12 more exports in notext.dll, no Wine patches.
+- Wine 11.0's Direct3D 10/11, DXGI and Direct2D (0145): notext.dll's exports in; D3D11 runs (the host's Wine
+  10 DLLs for now); Wine 11.0's own build and into the image next.

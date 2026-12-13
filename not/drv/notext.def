@@ -14,3 +14,14 @@ EXPORTS
     K32GetModuleInformation = psapi.GetModuleInformation
     inet_pton = notext_inet_pton
     ovr_kernel32_HeapCreate = notext_HeapCreate
+    SetThreadDescription = notext_SetThreadDescription
+    ResolveDelayLoadedAPI = notext_ResolveDelayLoadedAPI
+    D3DKMTOpenAdapterFromGdiDisplayName = notext_D3DKMTOpenAdapterFromGdiDisplayName
+    D3DKMTOpenAdapterFromLuid = notext_D3DKMTOpenAdapterFromLuid
+    D3DKMTCreateDevice = notext_D3DKMTCreateDevice
+    D3DKMTCloseAdapter = notext_D3DKMTCloseAdapter
+    D3DKMTDestroyDevice = notext_D3DKMTDestroyDevice
+    D3DKMTSetVidPnSourceOwner = notext_D3DKMTSetVidPnSourceOwner
+    D3DKMTQueryVideoMemoryInfo = notext_D3DKMTQueryVideoMemoryInfo
+    D3DKMTCreateDCFromMemory = notext_D3DKMTCreateDCFromMemory
+    D3DKMTDestroyDCFromMemory = notext_D3DKMTDestroyDCFromMemory

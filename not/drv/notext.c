@@ -177,6 +177,114 @@ INT WSAAPI notext_inet_pton(INT af, PCSTR src, PVOID dst)
     return -1;
 }
 
+/* ---- kernel32: Windows 8 and 10 calls Wine 11's DLLs import (0145) ---- */
+
+/* SetThreadDescription: a name for debuggers only; NOT keeps none */
+HRESULT WINAPI notext_SetThreadDescription(HANDLE thread, PCWSTR desc)
+{
+    (void)thread; (void)desc;
+    return S_OK;
+}
+
+/* ResolveDelayLoadedAPI: the step behind a delay-loaded import (d2d1's, mf's): the DLL loaded on first use, the
+   one function the thunk is for looked up and written into the thunk; failing that, the program's hooks as on
+   Windows (its DLL hook, then the system one), whose answer goes in the thunk instead */
+typedef PVOID (WINAPI *notext_dll_hook)(ULONG, void *);
+typedef PVOID (WINAPI *notext_sys_hook)(LPCSTR, LPCSTR);
+struct notext_dlinfo {   /* (DELAYLOAD_INFO) */
+    ULONG Size;
+    const IMAGE_DELAYLOAD_DESCRIPTOR *DelayloadDescriptor;
+    IMAGE_THUNK_DATA *ThunkAddress;
+    LPCSTR TargetDllName;
+    ULONG ImportDescribedByName;
+    union { LPCSTR Name; ULONG Ordinal; } Description;
+    PVOID TargetModuleBase;
+    PVOID Unused;
+    ULONG LastError;
+};
+PVOID WINAPI notext_ResolveDelayLoadedAPI(PVOID base, const IMAGE_DELAYLOAD_DESCRIPTOR *d, notext_dll_hook dllhook,
+                                          notext_sys_hook syshook, IMAGE_THUNK_DATA *thunk, ULONG flags)
+{
+    BYTE *b = base;
+    HMODULE *mh = (HMODULE *)(b + d->ModuleHandleRVA);
+    IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(b + d->ImportAddressTableRVA);
+    IMAGE_THUNK_DATA *names = (IMAGE_THUNK_DATA *)(b + d->ImportNameTableRVA);
+    LPCSTR dll = (LPCSTR)(b + d->DllNameRVA), fn;
+    ULONGLONG o = names[thunk - iat].u1.Ordinal;
+    FARPROC f = 0;
+    (void)flags;
+    fn = IMAGE_SNAP_BY_ORDINAL(o) ? (LPCSTR)(ULONG_PTR)IMAGE_ORDINAL(o) : (LPCSTR)((IMAGE_IMPORT_BY_NAME *)(b + (DWORD)o))->Name;
+    if (!*mh) {
+        HMODULE m = LoadLibraryA(dll);
+        if (m && InterlockedCompareExchangePointer((PVOID *)mh, m, 0))
+            FreeLibrary(m);   /* (another thread loaded it first: the one count is enough) */
+    }
+    if (*mh && (f = GetProcAddress(*mh, fn))) {
+        thunk->u1.Function = (ULONG_PTR)f;
+        return (PVOID)f;
+    }
+    struct notext_dlinfo in = { sizeof in, d, thunk, dll, !IMAGE_SNAP_BY_ORDINAL(o), { 0 }, *mh, 0, GetLastError() };
+    PVOID r = 0;
+    if (IMAGE_SNAP_BY_ORDINAL(o)) in.Description.Ordinal = (ULONG)IMAGE_ORDINAL(o); else in.Description.Name = fn;
+    if (dllhook)
+        r = dllhook(4 /* DELAYLOAD_GPA_FAILURE */, &in);
+    if (!r && syshook)
+        r = syshook(dll, fn);
+    if (r)
+        thunk->u1.Function = (ULONG_PTR)r;
+    return r;
+}
+
+/* ---- gdi32: the D3DKMT calls Wine 11's wined3d asks the display's adapter with (0145) ----
+   NOT has no kernel display driver to open. wined3d only goes on when these work, so they describe one adapter
+   and one device by fixed handles, and say "not supported" where wined3d has its own way: video memory (it
+   then assumes an amount) and a DC over a texture's memory (no GDI drawing on Direct3D surfaces). Layouts as
+   Windows' d3dkmthk.h. */
+#define NOTEXT_KMT_ADAPTER 0x40000001u
+#define NOTEXT_KMT_DEVICE  0x40000002u
+static const LUID notext_kmt_luid = { 0x4e4f5401, 0 };   /* ("NOT", 1) */
+struct notext_kmt_open_gdi { WCHAR DeviceName[32]; UINT hAdapter; LUID AdapterLuid; UINT VidPnSourceId; };
+struct notext_kmt_open_luid { LUID AdapterLuid; UINT hAdapter; };
+struct notext_kmt_create_device { union { UINT hAdapter; void *pAdapter; } a; UINT Flags; UINT hDevice; };
+#define NOTEXT_STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
+#define NOTEXT_STATUS_NOT_SUPPORTED     ((NTSTATUS)0xC00000BBL)
+
+NTSTATUS WINAPI notext_D3DKMTOpenAdapterFromGdiDisplayName(struct notext_kmt_open_gdi *o)
+{
+    static const WCHAR pre[] = L"\\\\.\\DISPLAY";
+    int i;
+    for (i = 0; pre[i]; i++)
+        if (o->DeviceName[i] != pre[i])
+            return NOTEXT_STATUS_INVALID_PARAMETER;
+    o->hAdapter = NOTEXT_KMT_ADAPTER;
+    o->AdapterLuid = notext_kmt_luid;
+    o->VidPnSourceId = o->DeviceName[i] >= L'1' && o->DeviceName[i] <= L'9' ? o->DeviceName[i] - L'1' : 0;
+    return 0;
+}
+
+NTSTATUS WINAPI notext_D3DKMTOpenAdapterFromLuid(struct notext_kmt_open_luid *o)
+{
+    if (o->AdapterLuid.LowPart != notext_kmt_luid.LowPart || o->AdapterLuid.HighPart != notext_kmt_luid.HighPart)
+        return NOTEXT_STATUS_INVALID_PARAMETER;
+    o->hAdapter = NOTEXT_KMT_ADAPTER;
+    return 0;
+}
+
+NTSTATUS WINAPI notext_D3DKMTCreateDevice(struct notext_kmt_create_device *c)
+{
+    if (c->a.hAdapter != NOTEXT_KMT_ADAPTER)
+        return NOTEXT_STATUS_INVALID_PARAMETER;
+    c->hDevice = NOTEXT_KMT_DEVICE;
+    return 0;
+}
+
+NTSTATUS WINAPI notext_D3DKMTCloseAdapter(const UINT *h) { return *h == NOTEXT_KMT_ADAPTER ? 0 : NOTEXT_STATUS_INVALID_PARAMETER; }
+NTSTATUS WINAPI notext_D3DKMTDestroyDevice(const UINT *h) { return *h == NOTEXT_KMT_DEVICE ? 0 : NOTEXT_STATUS_INVALID_PARAMETER; }
+NTSTATUS WINAPI notext_D3DKMTSetVidPnSourceOwner(const void *o) { (void)o; return 0; }   /* (one owner: the program) */
+NTSTATUS WINAPI notext_D3DKMTQueryVideoMemoryInfo(void *q) { (void)q; return NOTEXT_STATUS_NOT_SUPPORTED; }
+NTSTATUS WINAPI notext_D3DKMTCreateDCFromMemory(void *c) { (void)c; return NOTEXT_STATUS_NOT_SUPPORTED; }
+NTSTATUS WINAPI notext_D3DKMTDestroyDCFromMemory(const void *d) { (void)d; return NOTEXT_STATUS_INVALID_PARAMETER; }
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
     (void)r;

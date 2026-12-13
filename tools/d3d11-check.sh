@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Direct3D 11 through NOT (ticket 0145): user/d3d11tri.c, a red triangle over a blue clear through Wine's d3d11,
+# dxgi, d3dcompiler_47 and wined3d (beside the program, as a program's own DLLs) over Mesa's opengl32 (softpipe:
+# tools/mesa-build.sh), in rulswtest's APP mode, 2 GiB (as tools/d3ddemo-check.sh). Checks the device, the
+# feature level and the picture read back from the back buffer, and that its window was there.
+# softpipe stops wined3d at feature level 9_3 (no polygon offset clamp), where Wine's d3d11 takes a shader's
+# Direct3D 9 part, which Wine's d3dcompiler_47 does not write: so by default the device is checked and the
+# triangle is not. NOTGPU=1: through not-gpu instead (as tools/notgpu-e2e-check.sh: Mesa's virgl, the test-only
+# Alpine overlay's llvmpipe, 3 GiB), whose GL takes wined3d to 11_0, and the triangle is checked.
+#   tools/d3d11-check.sh KERNEL BUSYBOX
+#   WINE_PE=dir: Wine's x86_64 PE DLLs (default the host's Wine, the first trial; 0145: Wine 11.0's own build)
+#   WINEDEBUG=channels: Wine's debug output in the program (+d3d_caps, say)
+#   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+wine=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+gpu=${NOTGPU:-0}
+if ((gpu)); then
+  mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
+  ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay}
+  [[ -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1
+  [[ -f $ov/alp.tar ]] || "$here/notgpu-overlay.sh" "$ov" || exit 1
+else
+  mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
+  [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
+fi
+w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-d3d11.XXXXXX")
+trap 'rm -rf -- "$w"' EXIT
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/d3d11tri.exe" "$here/../user/d3d11tri.c" -ld3d11 -ld3dcompiler_47 -ldxguid -lgdi32 || exit 1
+wdlls="d3d11.dll dxgi.dll wined3d.dll d3dcompiler_47.dll"
+files="d3d11tri.exe=$w/d3d11tri.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
+for d in $wdlls; do [[ -f $wine/$d ]] || { echo "d3d11-check: no $wine/$d"; exit 1; }; files+=" $d=$wine/$d"; done
+pre="cp /tmp/d3d11tri.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll $(for d in $wdlls; do printf '/tmp/%s ' $d; done)."
+mem=2G extra=0
+if ((gpu)); then   # (not-gpu from the overlay, as notgpu-e2e-check.sh)
+  files+=" alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh"
+  pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
+'"$pre"
+  mem=3G extra=300
+fi
+mkdir -p "$w/shot"
+flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPEXTRA=$extra APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  APPSECS=150 APPSHOT="$w/shot" APPDLLS='advapi32.dll gdi32.dll user32.dll' APP="d3d11tri.exe 30${WINEDEBUG:+ $WINEDEBUG}" APPFILES="$files" \
+  APPPRE="$pre" \
+  "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+ok=1
+need=('rulsw: app> d3d11tri: device 00000000')
+((gpu)) && need+=('rulsw: app status 0' 'rulsw: app> d3d11tri: feature level b000' 'rulsw: app> d3d11tri: ok')
+for l in "${need[@]}"; do
+  grep -aqxF "$l" "$w/out" || { echo "d3d11-check: missing: $l"; ok=0; }
+done
+[[ -f "$w/shot/NOT d3d11 triangle.ppm" ]] || { echo "d3d11-check: no window \"NOT d3d11 triangle\" ($(cd "$w/shot" && ls))"; ok=0; }
+grep -a 'd3d11tri:\|virgl\|not implemented\|unhandled\|no exception dispatch\|imports from the _vista' "$w/out"
+[[ -n ${D3D11_LOG:-} ]] && cp "$w/out" "$D3D11_LOG"
+if ((ok)); then echo "d3d11-check: PASS"; else echo "d3d11-check: FAILED"; exit 1; fi
