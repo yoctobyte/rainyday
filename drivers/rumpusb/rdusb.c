@@ -1151,3 +1151,50 @@ RUMP_COMPONENT(RUMP_COMPONENT_DEV)
 	    (error = config_cfdata_attach(rdusb_cfdata, 1)) != 0)
 		printf("rdusb: not registered: %d\n", error);
 }
+
+/* Devices left on a root hub's ports by an earlier rumpusb (a restart: the
+   controller reset, the ports still powered and connected) show no
+   change, and NetBSD's hub driver looks only at ports whose change bits
+   say something happened: they would never be found. As Linux's hub
+   activation, every root port that is connected but has no device is
+   marked for a reattach (NetBSD's own up_reattach, as usb_needs_reattach
+   does) and its bus explored again. After rump_init (the first explore
+   done); returns how many ports were marked. */
+int
+rdusb_rescan_roots(void)
+{
+	int marked = 0;
+	deviter_t di;
+	for (device_t dv = deviter_first(&di, DEVITER_F_ROOT_FIRST); dv; dv = deviter_next(&di)) {
+		if (!device_is_a(dv, "usb"))
+			continue;
+		/* usb.c's softc begins with its bus (struct usb_softc: sc_bus first) */
+		struct usbd_bus *bus = *(struct usbd_bus **)device_private(dv);
+		struct usbd_device *root = bus ? bus->ub_roothub : NULL;
+		if (!root || !root->ud_hub)
+			continue;
+		int n = root->ud_hub->uh_hubdesc.bNbrPorts, mark = 0;
+		for (int port = 1; port <= n; port++) {
+			struct usbd_port *up = &root->ud_hub->uh_ports[port - 1];
+			usb_port_status_t ps;
+			if (up->up_dev || usbd_get_port_status(root, port, &ps))
+				continue;
+			if (!(UGETW(ps.wPortStatus) & UPS_CURRENT_CONNECT_STATUS))
+				continue;
+			mutex_enter(bus->ub_lock);
+			up->up_reattach = 1;
+			mutex_exit(bus->ub_lock);
+			printf("%s: port %d: connected, not found: looked at again\n", device_xname(dv), port);
+			mark++;
+		}
+		if (mark) {
+			mutex_enter(bus->ub_lock);
+			bus->ub_needsexplore = 1;
+			cv_signal(&bus->ub_needsexplore_cv);
+			mutex_exit(bus->ub_lock);
+		}
+		marked += mark;
+	}
+	deviter_release(&di);
+	return marked;
+}

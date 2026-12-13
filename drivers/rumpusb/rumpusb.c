@@ -106,6 +106,7 @@ static void crashed(int sig)
 
 /* rdusb.c's, in the rump kernel (called with the rump CPU: rump_schedule) */
 int rumpns_rdusb_list(void *buf, size_t len, size_t *outlen);
+int rumpns_rdusb_rescan_roots(void);
 int rumpns_rdusb_open(uint32_t id);
 void rumpns_rdusb_close(uint32_t id);
 int rumpns_rdusb_set_config(uint32_t id, int value);
@@ -743,6 +744,9 @@ int main(int argc, char **argv)
     }
     if (imod_us > 0 && vfiodev_cfg_read32(d, 8) >> 8 == 0x0C0330)
         xhci_moderation(d, imod_us);
+    rump_schedule();
+    rumpns_rdusb_rescan_roots();        /* (a restart's devices, still connected: rdusb.c) */
+    rump_unschedule();
     printf("rumpusb: up\n");
     if ((strcmp(sock, "-") != 0 || kernel) && serve(strcmp(sock, "-") ? sock : 0, mode, kernel) < 0)
         return 1;
