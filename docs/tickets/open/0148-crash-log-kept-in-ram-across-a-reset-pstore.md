@@ -1,0 +1,45 @@
+---
+id: 0148
+type: feature
+area: dev
+prio: 60
+parent: 
+blocked-by:
+owner:
+created: 2026-12-13
+summary: Linux's ramoops idea: the log ring mirrored to a reserved RAM area; after a warm reset or the watchdog's, the next boot (Rainyday or Alpine) reads the last run's log; maybe an EFI variable for power cuts
+---
+
+# 0148 crash log kept in RAM across a reset (pstore/ramoops): the log ring in reserved memory, read after a warm reset or watchdog; an EFI variable copy for power cuts if cheap
+
+Asked by the owner through poke (2026-12-13), "totally worth it": a hung
+or crashed boot on ford or the NUC leaves nothing to read; after the
+watchdog resets the box (0073) the next boot could show what happened.
+
+Plan:
+- A fixed area (default 1 MiB) the kernel mirrors its log ring into as it
+  writes (a header: magic, boot id, sizes, a checksum; then the text). The
+  address: one the firmware leaves alone across a warm reset, which differs
+  per box. Try in order: an e820/EFI reserved or unusable range we may use
+  (a boot option names it: rainyday.pstore=ADDR,SIZE, also Linux's
+  ramoops.mem_address/mem_size so Alpine reads the same area), else the
+  top of RAM below 4 GiB taken out of the allocator. Linux's ramoops format
+  (its persistent_ram header, the dmesg zone) so Alpine's pstore shows it
+  under /sys/fs/pstore without anything of ours.
+- At boot: if the area holds a valid previous log, copy it out first
+  (/sys/fs/pstore/dmesg-ramoops-0 as Linux's, or /proc/rainyday/lastlog),
+  then start the new one.
+- Survival: check per box that a warm reset (reboot, the TCO watchdog)
+  keeps the contents (ford: AMD, the NUC: Intel); some firmware clears or
+  trains memory over it. A cold power cut loses it: then, if cheap, at a
+  panic or the watchdog's last pet, the log's tail into an EFI variable
+  (Linux's efi-pstore), only where runtime services are there and the
+  write is small; never on every line (flash wear).
+
+Done when: on ford and the NUC, ktest=hang, the watchdog's reset, and the
+next boot (Rainyday, and Alpine with ramoops options) shows the hung run's
+log up to the hang; a normal reboot shows the previous run's end too.
+
+## Log
+
+- 2026-12-13: opened.
