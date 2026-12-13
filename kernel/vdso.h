@@ -26,6 +26,7 @@ struct vvar {
    link-map entry for a dynamic program and crashed: ford's pixx image had
    no network, 0086) */
 extern int vdso_off;
+extern int vdso_slow;                   /* vdso.fast=0: the vDSO there, its reads all system calls (a check) */
 #ifdef CONFIG_VDSO
 void vdso_init(void);           /* after the clocks are set up */
 void vdso_update(void);         /* the realtime base or the counter's base moved */

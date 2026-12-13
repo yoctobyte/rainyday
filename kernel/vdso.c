@@ -196,7 +196,7 @@ void vdso_update(void)
     vv->epoch_ns = ns;
     vv->ticks = ticks;
     vv->tick_ns = 1000000000 / HZ;
-    vv->mode = 1;
+    vv->mode = !vdso_slow;              /* (vdso.fast=0: mapped, but every read the system call) */
     barrier();
     vv->seq++;
 }

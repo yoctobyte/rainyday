@@ -164,6 +164,8 @@ static void parse_cmdline(char *s)
                 kprintf("rainyday: cannot use '%s'\n", w);
         } else if (strcmp(w, "kmalloc.poison=1") == 0) {
             kmalloc_poison_on();
+        } else if (strcmp(w, "vdso.fast=0") == 0) {
+            vdso_slow = 1;
         } else if (strcmp(w, "vdso=0") == 0) {
             vdso_off = 1;
         } else if (strcmp(w, "uaccess.strict=1") == 0) {

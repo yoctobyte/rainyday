@@ -5,7 +5,7 @@
 #include "asm/layout.h"
 
 int uaccess_strict, selftest_probe, uaccess_probing;
-int vdso_off;                           /* (vdso.h: here, with or without CONFIG_VDSO) */
+int vdso_off, vdso_slow;                           /* (vdso.h: here, with or without CONFIG_VDSO) */
 
 /* all of [va, va + n) in the user half */
 static int user_range(uint64_t va, uint64_t n)
