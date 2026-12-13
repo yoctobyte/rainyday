@@ -1,0 +1,45 @@
+---
+id: 0139
+type: bug
+area: proc
+prio: 40
+parent: 0083
+blocked-by:
+owner:
+created: 2026-12-13
+summary: ReactOS's gcc amd64 PSEH takes a try's scope from two labels; gcc puts some of the body's blocks (calls under an if, cold paths) outside them, so an exception there is not caught (ntdll's DLL_THREAD_ATTACH call, among others)
+---
+
+# 0139 gcc lays out parts of a PSEH try body outside its scope (amd64)
+
+Found in 0138. In ReactOS's PSEH2 for gcc on amd64 (sdk/lib/pseh/include/pseh/pseh2_64.h), a try's scope
+in __C_specific_handler's table is [__seh2$$begin_try__N, __seh2$$end_try__N). The two are labels at the
+body's start and end in the C code. gcc does not keep a body's blocks between them. Calls under an `if`, the
+cold paths and threaded jumps go elsewhere in the function, often after its end. An exception raised there
+is not seen by the try's filter, and it goes on up, usually to an unhandled-exception end. ReactOS's amd64
+builds are MSVC's, so this gcc path is less tried.
+
+Measured with tools/pseh-check.py OBJ:SRC (an object built with -g; each instruction of the body's lines
+must be in the scope). It is the same with and without 0035. ntdll's ldr/ldrinit.c has 4 of 9 tries with
+code outside. One is 598, LdrpInitializeThread's DLL_THREAD_ATTACH call of each DLL's entry point: 11 of its
+16 instructions, the call among them. ldr/ldrapi.c has 3 of 7. Neither -fno-reorder-blocks,
+-fno-thread-jumps nor -freorder-blocks-algorithm=simple fixes it. Also: scopes of one byte or less in the
+built DLLs (tools/pseh-check.py DLL). ntdll has 4 (175 628 2741 4188), kernel32 about 15, user32 1, both
+before and after 0035.
+
+Ways out, to weigh:
+- A try body that gcc cannot spread: an asm goto at the start and end of each basic block is not possible
+  from a macro. A body in a nested function (as i386's PSEH once did) is one call, inside the scope, but
+  `return` and `goto` out of a body then need _SEH2_YIELD/_SEH2_LEAVE. ReactOS's code mostly uses them.
+- A state variable (MSVC x86's trylevel): the scope covers more, and the filter stub checks a frame slot set
+  on entry to and exit from the body. break, continue, return and goto out of a body are the risk.
+- Another compiler for the ReactOS DLLs, with real SEH (clang-cl or MSVC targets): an owner question, and a
+  big one.
+
+Done when: tools/pseh-check.py OBJ:SRC finds no body code outside its scope in ntdll's ldr/*.c, or the
+DLLs come from a compiler with real SEH. A test: an exception in a DLL's DLL_THREAD_ATTACH is caught
+(the thread goes on, as on Windows).
+
+## Log
+
+- 2026-12-13: opened.
