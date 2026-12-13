@@ -28,6 +28,7 @@
 #include <sys/kthread.h>
 #include <sys/atomic.h>
 #include <sys/kmem.h>
+#include <sys/time.h>
 
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
@@ -339,25 +340,39 @@ rdusb_stream(void *arg)
 		rdusb_isoc_start(sc, i);
 	if (msi_cmd(sc, 0x43, 0))
 		goto stop;
-	uint64_t b0 = 0, l0 = 0, total0 = 0;
+	/* the rates by the clock, not by the sleeps: kpause's second is
+	   ticks, which came out ~1% short (rates ~1% high; ticket 0082) */
+	uint64_t b0 = 0, l0 = 0, total0 = 0, us0 = 0, ust0 = 0;
+	struct timeval tv;
+	microuptime(&tv);
+	us0 = (uint64_t)tv.tv_sec * 1000000 + (uint64_t)tv.tv_usec;
 	for (int s = 1; s <= secs; s++) {
 		kpause("rdusb", false, hz, NULL);
 		uint64_t b = sc->sc_bytes, l = sc->sc_lost;
-		aprint_normal_dev(self, "msi2500: second %d: %llu bytes (%llu.%02llu MB/s), %llu packets, %llu samples lost, %llu errors, %llu transfers\n",
-		    s, (unsigned long long)(b - b0), (unsigned long long)((b - b0) / 1000000),
-		    (unsigned long long)((b - b0) / 10000 % 100), (unsigned long long)sc->sc_packets,
+		microuptime(&tv);
+		uint64_t us = (uint64_t)tv.tv_sec * 1000000 + (uint64_t)tv.tv_usec;
+		uint64_t dt = us > us0 ? us - us0 : 1;
+		uint64_t rate = (b - b0) * 1000000 / dt;            /* bytes a second */
+		aprint_normal_dev(self, "msi2500: second %d: %llu bytes in %llu us (%llu.%02llu MB/s), %llu packets, %llu samples lost, %llu errors, %llu transfers\n",
+		    s, (unsigned long long)(b - b0), (unsigned long long)dt,
+		    (unsigned long long)(rate / 1000000), (unsigned long long)(rate / 10000 % 100),
+		    (unsigned long long)sc->sc_packets,
 		    (unsigned long long)(l - l0), (unsigned long long)sc->sc_errors,
 		    (unsigned long long)sc->sc_xfers);
 		b0 = b;
 		l0 = l;
-		if (s == 1)
+		us0 = us;
+		if (s == 1) {
 			total0 = b;
+			ust0 = us;
+		}
 	}
-	if (secs > 1)
+	if (secs > 1 && us0 > ust0) {
+		uint64_t rate = (sc->sc_bytes - total0) * 1000000 / (us0 - ust0);
 		aprint_normal_dev(self, "msi2500: seconds 2-%d: %llu.%02llu MB/s average, %llu samples lost in all\n", secs,
-		    (unsigned long long)((sc->sc_bytes - total0) / (secs - 1) / 1000000),
-		    (unsigned long long)((sc->sc_bytes - total0) / (secs - 1) / 10000 % 100),
+		    (unsigned long long)(rate / 1000000), (unsigned long long)(rate / 10000 % 100),
 		    (unsigned long long)sc->sc_lost);
+	}
 	msi_cmd(sc, 0x45, 0);
 	msi_cmd(sc, 0x41, 0x01000003);      /* (Linux: the tuner off) */
 stop:
