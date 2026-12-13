@@ -912,6 +912,30 @@ static void set_dword(struct rkey *k, const char *name, uint32_t v)
     set_value(k, name, REG_DWORD, &v, 4);
 }
 
+/* the user's default printer (HKCU ...\Windows, Device: "NAME,winspool,PORT"): the host's CUPS default when
+   there is one; else File Printer (the PDF file) when it was a host's printer (its port in the FIFO dir, DOS),
+   or ReactOS's own default, a printer on LPT1 (nowhere) */
+static void default_printer(const char *dos, const char *name, const char *port)
+{
+    static const char *key = "\\Registry\\User\\.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
+    char now[300] = "", dev[600];
+    struct rkey *k = walk(key, 0, 0, 0);
+    struct rval *v = k ? value(k, "Device") : 0;
+    if (v && v->type == REG_SZ)
+        for (uint32_t i = 0; i + 1 < v->len && i / 2 < sizeof now - 1; i += 2)
+            now[i / 2] = v->data[i + 1] ? '?' : (char)v->data[i];
+    if (name[0])
+        snprintf(dev, sizeof dev, "%s,winspool,%s", name, port);
+    else {
+        char *c = strstr(now, ",winspool,");
+        if (now[0] && !(c && !strncasecmp(c + 10, dos, strlen(dos))) && strncasecmp(now, "Dummy Printer On LPT1,", 22))
+            return;
+        snprintf(dev, sizeof dev, "File Printer,winspool,C:\\print.prn");
+    }
+    if (strcmp(now, dev))
+        set_sz(key, "Device", dev);
+}
+
 static void host_printers(void)
 {
     const char *dir = getenv("NOT_PRINT_DIR") ? getenv("NOT_PRINT_DIR") : "/run/not-print";
@@ -934,11 +958,23 @@ static void host_printers(void)
                 v = &(*v)->next;
         }
     const char *cups = getenv("NOT_PRINT_CUPS");
-    if ((cups && !strcmp(cups, "0")) || !ports)
+    char deflt[128] = "", defport[400] = "";
+    if ((cups && !strcmp(cups, "0")) || !ports) {
+        default_printer(dos, "", "");
         return;
-    FILE *f = popen("lpstat -e 2>/dev/null", "r");
-    if (!f)
+    }
+    FILE *f = popen("lpstat -d 2>/dev/null", "r");   /* ("system default destination: NAME") */
+    if (f) {
+        char l[200];
+        if (fgets(l, sizeof l, f) && strchr(l, ':'))
+            sscanf(strchr(l, ':') + 1, " %127s", deflt);
+        pclose(f);
+    }
+    f = popen("lpstat -e 2>/dev/null", "r");
+    if (!f) {
+        default_printer(dos, "", "");
         return;
+    }
     struct rkey *model = walk(PRINTERS "\\File Printer", 0, 0, 0);
     struct rval *dm = model ? value(model, "Default DevMode") : 0;
     char name[128];
@@ -956,6 +992,8 @@ static void host_printers(void)
         if (!ok || !strcasecmp(name, "File Printer") || (mkfifo(fifo, 0600) && errno != EEXIST))
             continue;
         set_sz(PORTS, port, "");
+        if (!strcmp(name, deflt))
+            snprintf(defport, sizeof defport, "%s", port);
         drop_key(key);
         struct rkey *k = walk(key, 2, 1, 0);
         if (!k)
@@ -978,6 +1016,7 @@ static void host_printers(void)
         n++;
     }
     pclose(f);
+    default_printer(dos, defport[0] ? deflt : "", defport);
     if (n)
         fprintf(stderr, "not: %d printers from the host's CUPS\n", n);
 }

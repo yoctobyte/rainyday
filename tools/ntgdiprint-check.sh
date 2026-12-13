@@ -4,7 +4,8 @@
 # it to the port, C:\print.prn. The file comes out of the VM (base64) and is rendered here (pdftoppm, 30 dpi):
 # page 1 black from 1 to 2 inches with text at 3 inches, page 2 red from 2 to 3 inches. One VM (the lock taken here).
 #   tools/ntgdiprint-check.sh KERNEL BUSYBOX     (ROS_SYSTEM32, ROS_PATCHED as rulswtest's)
-#   CUPS=1: to a host printer instead: stand-ins for lpstat (one destination, rainyday-test) and lp (keeps the job)
+#   It prints to the default printer (File Printer). CUPS=1: to a host printer instead: stand-ins for lpstat (one
+#   destination, rainyday-test, the default) and lp (keeps the job)
 #     in the VM's /bin, so NOT makes the printer and not-print hands the job to lp. (Never the real host's CUPS:
 #     everything runs in the VM.)
 #   TRACE=1: NOT's verbose log from the program's start; KEEP=FILE: the VM's output kept
@@ -17,6 +18,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -municode -o "$w/ntgdiprint.exe" "$her
 cat > "$w/lpstat" <<'EOS'
 #!/bin/sh
 [ "$1" = -e ] && echo rainyday-test
+[ "$1" = -d ] && echo "system default destination: rainyday-test"
 EOS
 cat > "$w/lp" <<'EOS'
 #!/bin/sh
@@ -24,8 +26,8 @@ cat > "$w/lp" <<'EOS'
 mkdir -p /tmp/lp; cp "$3" /tmp/lp/job; echo "$*" > /tmp/lp/args
 EOS
 chmod 755 "$w/lpstat" "$w/lp"
-f='/usr/lib/not/c/print.prn' printer= bin=
-if [[ ${CUPS:-0} == 1 ]]; then f=/tmp/lp/job printer=' rainyday-test' bin="lpstat=$w/lpstat lp=$w/lp"; fi
+f='/usr/lib/not/c/print.prn' def='File Printer' bin=   # (to the default printer: File Printer, or CUPS's)
+if [[ ${CUPS:-0} == 1 ]]; then f=/tmp/lp/job def=rainyday-test bin="lpstat=$w/lpstat lp=$w/lp"; fi
 cat > "$w/post.sh" <<EOS
 f=$f
 i=0; while [ \$i -lt 20 ] && [ "${CUPS:-0}" = 1 ] && [ ! -f /tmp/lp/args ]; do sleep 1; i=\$((i + 1)); done   # (lp after the queue)
@@ -34,11 +36,12 @@ if [ -f \$f ]; then echo "size \$(wc -c < \$f)"; head -c 8 \$f; echo; echo "pdf-
 EOS
 flock /tmp/rainyday-vm.lock nice -n 10 env APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" APPSECS=180 \
   APPDLLS='winspool.drv' APPFILES="ntgdiprint.exe=$w/ntgdiprint.exe post.sh=$w/post.sh" APPBIN="$bin" \
-  APPPRE="cp /tmp/ntgdiprint.exe .${TRACE:+ && kill -USR1 \$(pidof not)}" APPPOST='. /tmp/post.sh' APP="ntgdiprint.exe$printer" \
+  APPPRE="cp /tmp/ntgdiprint.exe .${TRACE:+ && kill -USR1 \$(pidof not)}" APPPOST='. /tmp/post.sh' APP="ntgdiprint.exe" \
   "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 [[ -n ${KEEP:-} ]] && cp "$w/out" "$KEEP"
 ok=1
 for l in 'rulsw: app status 0' 'rulsw: app> ntgdiprint: StartDoc 1' 'rulsw: app> ntgdiprint: jobs left 0' 'rulsw: app> ntgdiprint: ok' \
+         "rulsw: app> ntgdiprint: default printer $def" \
          'rulsw: bg-post.out> %PDF-1.4'; do
   grep -aqxF "$l" "$w/out" || { echo "ntgdiprint-check: missing: $l"; ok=0; }
 done

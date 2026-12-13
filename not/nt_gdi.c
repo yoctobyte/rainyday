@@ -2814,7 +2814,8 @@ static uint64_t dc_printer(struct call *c)
    are made against it); with a spooler handle and not the display, a printer's (gdi32's printer DCs: 0137) */
 void nt_gdi_open_dcw(struct call *c)
 {
-    done_value(c, !arg(c, 4) && arg(c, 5) ? dc_printer(c) : dc_plain(c, 0));
+    /* (display: a BOOL, 32 bits: its register's upper half is junk) */
+    done_value(c, !(uint32_t)arg(c, 4) && arg(c, 5) ? dc_printer(c) : dc_plain(c, 0));
 }
 
 /* where a printer DC's document is written for gdi32's EndDoc: system32\spool\PRINTERS\not-HDC.pdf */

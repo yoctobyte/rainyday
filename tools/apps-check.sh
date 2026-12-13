@@ -3,22 +3,24 @@
 # never shipped) run in rulswtest's APP mode, one VM each (the lock taken for each), with a file of user/apps/ to
 # open. Checked: no unhandled exception, the program still running at the end (a GUI program) or its exit status
 # (a console one), its window by title, and what each program shows (7-Zip: the archive it made and listed;
-# SumatraPDF, JPEGView: the file's red, and blue, in the window; mpg123: the MP3's tones in what it played, 0132). ReactOS's COM DLLs are registered first (APPREG: as installed; WIC for JPEGView).
+# SumatraPDF, JPEGView: the file's red, and blue, in the window; mpg123: the MP3's tones in what it played, 0132;
+# sumatrapdf-print: SumatraPDF's printing, the PDF NOT made rendered and checked, 0137). ReactOS's COM DLLs are
+# registered first (APPREG: as installed; WIC for JPEGView).
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
-#   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all)
+#   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all, and sumatrapdf-print: NAME-print, NAME's program printing)
 #   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
-"$here/apps-fetch.sh" "$cache" "$@" > /dev/null || exit 1
+"$here/apps-fetch.sh" "$cache" "${@%-print}" > /dev/null || exit 1
 names=("$@")
-((${#names[@]})) || mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .)
+((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print); }
 failed=()
 for name in "${names[@]}"; do
-  dir=$cache/x/$name
+  dir=$cache/x/${name%-print}   # (NAME-print: NAME's program again, printing: 0137)
   w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-apps.XXXXXX")
   tar -C "$dir" --exclude=.done --format=ustar -cf "$w/app.tar" .   # (ustar: busybox tar reads its long paths)
   # its DLLs: what its programs and DLLs import (delay-loaded too) that it does not carry itself
@@ -27,7 +29,7 @@ for name in "${names[@]}"; do
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
-  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
@@ -76,6 +78,11 @@ for name in "${names[@]}"; do
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
+    sumatrapdf-print)   # (a program's printing, 0137: SumatraPDF prints hello.pdf to File Printer, C:\print.prn;
+                #  NOT draws the pages as PDF; the PDF rendered here has the file's red and its text)
+                app='SumatraPDF-3.5.2-64.exe -print-to "File Printer" -silent C:/apps/hello.pdf' status=0 secs=90
+                post='f=/usr/lib/not/c/print.prn; i=0; s=x; while [ $i -lt 30 ]; do t=$(wc -c < $f 2>/dev/null); [ -n "$t" ] && [ "$t" = "$s" ] && [ "$t" -gt 0 ] && break; s=$t; sleep 1; i=$((i + 1)); done; echo "print size $(wc -c < $f)"; head -c 8 $f; echo; echo pdf-begin; base64 $f; echo pdf-end'
+                out=('rulsw: bg-post.out> %PDF-1\.4$') print=1 ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
                 title='redblue.jxl*' colours='red blue' ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
@@ -90,6 +97,20 @@ for name in "${names[@]}"; do
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
   grep -aq 'unhandled exception' "$shot/out" && why+=("$(grep -a -m1 -o 'unhandled exception .*' "$shot/out")")
   for l in "${out[@]}"; do grep -aq -- "^$l" "$shot/out" || why+=("no line: $l"); done
+  if ((print)); then   # (the printed PDF: its first page has the file's red box and its text)
+    sed -n 's/^rulsw: bg-post.out> //; /^pdf-begin/,/^pdf-end/p' "$shot/out" | grep -v '^pdf-' | base64 -d > "$shot/print.pdf" 2>/dev/null
+    if pdftoppm -r 30 -f 1 -l 1 "$shot/print.pdf" "$shot/print" 2>/dev/null; then
+      python3 -I - "$shot"/print-*1.ppm <<'EOP' || why+=("the printed page lacks the file's red or its text")
+import sys
+d = open(sys.argv[1], 'rb').read().split(b'\n', 3)[3]
+px = [d[i:i + 3] for i in range(0, len(d) - 2, 3)]
+red = sum(1 for p in px if p[0] > 200 and p[1] < 60 and p[2] < 60)
+dark = sum(1 for p in px if max(p) < 80)
+print('apps-check: printed page: %d red, %d dark' % (red, dark))
+sys.exit(0 if red > 100 and dark > 10 else 1)
+EOP
+    else why+=("no printed PDF pdftoppm reads"); fi
+  fi
   if [[ -n $title ]]; then
     pic=$(cd "$shot" && for f in *.ppm; do [[ $f == $title.ppm ]] && echo "$f"; done | head -1)
     [[ -n $pic ]] || why+=("no window \"$title\" (windows: $(cd "$shot" && ls *.ppm 2>/dev/null | tr '\n' ' '))")

@@ -27,12 +27,17 @@ static int wait_spooler(void)
 
 int wmain(int argc, wchar_t **argv)
 {
-    const wchar_t *name = argc > 1 ? argv[1] : L"File Printer";
+    wchar_t def[256];
+    DWORD n = 256;
     int bad = 0;
     if (!wait_spooler()) {
         printf("ntgdiprint: Spooler not running\n");
         return 1;
     }
+    if (!GetDefaultPrinterW(def, &n))
+        swprintf(def, 256, L"(none: %lu)", GetLastError());
+    printf("ntgdiprint: default printer %ls\n", def);
+    const wchar_t *name = argc > 1 ? argv[1] : def;   /* (the default printer: File Printer, or the host's) */
     HDC dc = CreateDCW(L"WINSPOOL", name, 0, 0);
     if (!dc) {
         printf("ntgdiprint: CreateDC failed: %lu\n", GetLastError());

@@ -2027,7 +2027,7 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows] 0
 "DebugOptions"="2048"
-"Device"="Dummy Printer On LPT1,winspool,LPT1:"
+"Device"="File Printer,winspool,C:\\print.prn"
 "Documents"=""
 "DosPrint"="no"
 "load"=""

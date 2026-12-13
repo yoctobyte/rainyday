@@ -1,0 +1,239 @@
+diff --git a/win32ss/printing/base/winspool/printers.c b/win32ss/printing/base/winspool/printers.c
+index 8e10c2e682e..9b9d81fc67f 100644
+--- a/win32ss/printing/base/winspool/printers.c
++++ b/win32ss/printing/base/winspool/printers.c
+@@ -38,6 +38,145 @@ static DEVQUERYPRINT fpDevQueryPrint;
+ typedef BOOL (WINAPI *DEVQUERYPRINTEX) (PDEVQUERYPRINT_INFO);
+ static DEVQUERYPRINTEX fpDevQueryPrintEx;
+ 
++PRINTER_INFO_9W * get_devmodeW(HANDLE hprn);
++#ifndef DC_COLLATE   // (wingdi.h's, past WINVER 0x502)
++#define DC_COLLATE 22
++#define DC_PRINTRATE 26
++#define DC_PRINTRATEUNIT 27
++#define DC_PRINTERMEM 28
++#define DC_MEDIAREADY 29
++#define DC_STAPLE 30
++#define DC_PRINTRATEPPM 31
++#define DC_COLORDEVICE 32
++#define DC_NUP 33
++#define DC_MEDIATYPENAMES 34
++#define DC_MEDIATYPES 35
++#endif
++
++//
++// A printer without a UI driver (Rainyday NOT's, 0137: NOT's win32k draws the pages): its DEVMODE and its
++// capabilities answered here, as a driver's DrvDocumentPropertySheets and DrvDeviceCapabilities would.
++//
++static const struct { WORD id; POINT size; PCWSTR name; } DriverlessPapers[] = {   // (sizes: 0.1 mm)
++    { DMPAPER_A4, { 2100, 2970 }, L"A4" }, { DMPAPER_LETTER, { 2159, 2794 }, L"Letter" },
++    { DMPAPER_LEGAL, { 2159, 3556 }, L"Legal" }, { DMPAPER_A3, { 2970, 4200 }, L"A3" },
++    { DMPAPER_A5, { 1480, 2100 }, L"A5" } };
++#define DRIVERLESS_DPI 300
++#define DRIVERLESS_FIELDS (DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES | DM_PRINTQUALITY | DM_COLOR | DM_YRESOLUTION)
++
++static VOID
++IntDriverlessDevModeDefaults(PDEVMODEW pdm)
++{
++    if (pdm->dmSize < FIELD_OFFSET(DEVMODEW, dmICMMethod))
++        return;
++    if (!pdm->dmSpecVersion) pdm->dmSpecVersion = DM_SPECVERSION;
++    if (!(pdm->dmFields & DM_ORIENTATION)) pdm->dmOrientation = DMORIENT_PORTRAIT;
++    if (!(pdm->dmFields & DM_PAPERSIZE)) pdm->dmPaperSize = DMPAPER_A4;
++    if (!(pdm->dmFields & DM_COPIES)) pdm->dmCopies = 1;
++    if (!(pdm->dmFields & DM_PRINTQUALITY)) pdm->dmPrintQuality = DRIVERLESS_DPI;
++    if (!(pdm->dmFields & DM_COLOR)) pdm->dmColor = DMCOLOR_COLOR;
++    if (!(pdm->dmFields & DM_YRESOLUTION)) pdm->dmYResolution = DRIVERLESS_DPI;
++    pdm->dmFields |= DRIVERLESS_FIELDS;
++}
++
++static VOID
++IntDriverlessMergeDevMode(PDEVMODEW pdmOut, const DEVMODEW *pdmIn)
++{
++    DWORD f = pdmIn->dmFields;
++
++    if (pdmIn->dmSize < FIELD_OFFSET(DEVMODEW, dmICMMethod) || pdmOut->dmSize < FIELD_OFFSET(DEVMODEW, dmICMMethod))
++        return;
++    if (f & DM_ORIENTATION) pdmOut->dmOrientation = pdmIn->dmOrientation;
++    if (f & DM_PAPERSIZE) pdmOut->dmPaperSize = pdmIn->dmPaperSize;
++    if (f & DM_PAPERLENGTH) pdmOut->dmPaperLength = pdmIn->dmPaperLength;
++    if (f & DM_PAPERWIDTH) pdmOut->dmPaperWidth = pdmIn->dmPaperWidth;
++    if (f & DM_SCALE) pdmOut->dmScale = pdmIn->dmScale;
++    if (f & DM_COPIES) pdmOut->dmCopies = pdmIn->dmCopies;
++    if (f & DM_DEFAULTSOURCE) pdmOut->dmDefaultSource = pdmIn->dmDefaultSource;
++    if (f & DM_PRINTQUALITY) pdmOut->dmPrintQuality = pdmIn->dmPrintQuality;
++    if (f & DM_COLOR) pdmOut->dmColor = pdmIn->dmColor;
++    if (f & DM_DUPLEX) pdmOut->dmDuplex = pdmIn->dmDuplex;
++    if (f & DM_YRESOLUTION) pdmOut->dmYResolution = pdmIn->dmYResolution;
++    if (f & DM_COLLATE) pdmOut->dmCollate = pdmIn->dmCollate;
++    pdmOut->dmFields |= f & (DRIVERLESS_FIELDS | DM_PAPERLENGTH | DM_PAPERWIDTH | DM_SCALE | DM_DEFAULTSOURCE | DM_DUPLEX | DM_COLLATE);
++}
++
++// fMode 0: the DEVMODE's size; else IDOK, the printer's DEVMODE (with pdmIn's fields, DM_IN_BUFFER) in pdmOut
++static LONG
++IntDriverlessDocumentProperties(PDOCUMENTPROPERTYHEADER pdphdr)
++{
++    PRINTER_INFO_9W *pi9 = get_devmodeW(pdphdr->hPrinter);
++    LONG Result = -1;
++    DWORD cb;
++
++    if (!pi9 || !pi9->pDevMode)
++        goto Done;
++    cb = pi9->pDevMode->dmSize + pi9->pDevMode->dmDriverExtra;
++    if (!pdphdr->fMode || !pdphdr->pdmOut)
++    {
++        Result = pdphdr->fMode ? IDOK : (LONG)cb;
++        goto Done;
++    }
++    if (pdphdr->fMode & DM_OUT_BUFFER)
++    {
++        CopyMemory(pdphdr->pdmOut, pi9->pDevMode, cb);
++        IntDriverlessDevModeDefaults(pdphdr->pdmOut);
++        if ((pdphdr->fMode & DM_IN_BUFFER) && pdphdr->pdmIn)
++            IntDriverlessMergeDevMode(pdphdr->pdmOut, pdphdr->pdmIn);
++    }
++    Result = IDOK;
++Done:
++    if (pi9)
++        HeapFree(hProcessHeap, 0, pi9);
++    return Result;
++}
++
++static DWORD
++IntDriverlessDeviceCapabilities(WORD fwCapability, PVOID pOutput)
++{
++    DWORD i, n = _countof(DriverlessPapers);
++
++    switch (fwCapability)
++    {
++        case DC_PAPERS:
++            if (pOutput) for (i = 0; i < n; i++) ((WORD *)pOutput)[i] = DriverlessPapers[i].id;
++            return n;
++        case DC_PAPERSIZE:
++            if (pOutput) for (i = 0; i < n; i++) ((POINT *)pOutput)[i] = DriverlessPapers[i].size;
++            return n;
++        case DC_PAPERNAMES:    // (64 WCHARs each)
++            if (pOutput)
++                for (i = 0; i < n; i++)
++                {
++                    ZeroMemory((PWSTR)pOutput + 64 * i, 64 * sizeof(WCHAR));
++                    StringCchCopyW((PWSTR)pOutput + 64 * i, 64, DriverlessPapers[i].name);
++                }
++            return n;
++        case DC_ENUMRESOLUTIONS:
++            if (pOutput) { ((LONG *)pOutput)[0] = DRIVERLESS_DPI; ((LONG *)pOutput)[1] = DRIVERLESS_DPI; }
++            return 1;
++        case DC_MINEXTENT: return MAKELONG(1480, 2100);
++        case DC_MAXEXTENT: return MAKELONG(2970, 4200);
++        case DC_FIELDS: return DRIVERLESS_FIELDS;
++        case DC_SIZE: return sizeof(DEVMODEW);
++        case DC_VERSION: return DM_SPECVERSION;
++        case DC_DRIVER: return 1;
++        case DC_COPIES: return 1;
++        case DC_ORIENTATION: return 90;
++        case DC_COLORDEVICE: return 1;
++        case DC_TRUETYPE: return DCTT_BITMAP;
++        case DC_BINS: case DC_BINNAMES: case DC_EXTRA: case DC_DUPLEX: case DC_COLLATE: case DC_STAPLE:
++        case DC_FILEDEPENDENCIES: case DC_MEDIAREADY: case DC_MEDIATYPES: case DC_MEDIATYPENAMES:
++            return 0;
++        case DC_NUP:
++            if (pOutput) ((DWORD *)pOutput)[0] = 1;
++            return 1;
++        case DC_PRINTRATE: case DC_PRINTRATEUNIT: case DC_PRINTERMEM: case DC_PRINTRATEPPM:
++            return 0;
++    }
++    return GDI_ERROR;
++}
++
+ //
+ //  PrintUI.dll
+ //
+@@ -591,17 +730,19 @@ DeviceCapabilitiesW(LPCWSTR pDevice, LPCWSTR pPort, WORD fwCapability, LPWSTR pO
+     {
+         hLibrary = LoadPrinterDriver( hPrinter );
+ 
+-        if ( hLibrary )
+-        {
+-            fpDeviceCapabilities = (PVOID)GetProcAddress( hLibrary, "DrvDeviceCapabilities" );
++        fpDeviceCapabilities = hLibrary ? (PVOID)GetProcAddress( hLibrary, "DrvDeviceCapabilities" ) : NULL;
+ 
+-            if ( fpDeviceCapabilities )
+-            {
+-                iDevCap = fpDeviceCapabilities( hPrinter, (PWSTR)pDevice, fwCapability, pOutput, (PDEVMODE)pDevMode );
+-            }
++        if ( fpDeviceCapabilities )
++        {
++            iDevCap = fpDeviceCapabilities( hPrinter, (PWSTR)pDevice, fwCapability, pOutput, (PDEVMODE)pDevMode );
++        }
++        else
++        {
++            iDevCap = IntDriverlessDeviceCapabilities( fwCapability, pOutput );   // (no UI driver: Rainyday NOT, 0137)
++        }
+ 
++        if ( hLibrary )
+             FreeLibrary(hLibrary);
+-        }
+ 
+         ClosePrinter( hPrinter );
+     }
+@@ -934,43 +1075,29 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
+         {
+             HMODULE hLibrary = LoadPrinterDriver( pdphdr->hPrinter );
+ 
+-            if ( hLibrary )
+-            {
+-                fpDocumentPropertySheets = (PVOID)GetProcAddress( hLibrary, "DrvDocumentPropertySheets" );
++            fpDocumentPropertySheets = hLibrary ? (PVOID)GetProcAddress( hLibrary, "DrvDocumentPropertySheets" ) : NULL;
+ 
+-                if ( fpDocumentPropertySheets )
+-                {
+-                    FIXME("DPS : fpDocumentPropertySheets(%p, 0x%lx) pdmOut %p\n", pCPSUIInfo, lparam, pdphdr->pdmOut);
+-                    Result = fpDocumentPropertySheets( pCPSUIInfo, lparam );
+-                    FIXME("DPS : fpDocumentPropertySheets result %d cbOut %d\n",Result, pdphdr->cbOut);
+-                }
+-                else
+-                {
+-                    //
+-                    // ReactOS backup!!! Currently no supporting UI driver.
+-                    //
+-                    PRINTER_INFO_9W * pi9 = get_devmodeW( pdphdr->hPrinter );
+-                    if ( pi9 )
+-                    {
+-                        Result = pi9->pDevMode->dmSize + pi9->pDevMode->dmDriverExtra;
+-                        FIXME("IDPS : Using ReactOS backup!!! DevMode Size %d\n",Result);
+-                        HeapFree(hProcessHeap, 0, pi9);
+-                    }
+-                }
++            if ( fpDocumentPropertySheets )
++            {
++                FIXME("DPS : fpDocumentPropertySheets(%p, 0x%lx) pdmOut %p\n", pCPSUIInfo, lparam, pdphdr->pdmOut);
++                Result = fpDocumentPropertySheets( pCPSUIInfo, lparam );
++                FIXME("DPS : fpDocumentPropertySheets result %d cbOut %d\n",Result, pdphdr->cbOut);
++            }
++            else
++            {
++                // No UI driver: the printer's own DEVMODE, filled in (Rainyday NOT, 0137; was its size only)
++                Result = IntDriverlessDocumentProperties( pdphdr );
++            }
+ 
++            if ( hLibrary )
+                 FreeLibrary(hLibrary);
+ 
+-                if ( Result > 0 )
+-                {
+-                    IntFixUpDevModeNames( pdphdr );
+-                }
+-
+-                return Result;
+-            }
+-            else
++            if ( Result > 0 )
+             {
+-                SetLastError(ERROR_INVALID_HANDLE);
++                IntFixUpDevModeNames( pdphdr );
+             }
++
++            return Result;
+         }
+         else
+         {

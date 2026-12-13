@@ -75,3 +75,32 @@ file a viewer opens, with the document's text in it; checked in apps-check.
     - The default printer from `lpstat -d` (HKCU Windows\Device).
     - Flate instead of RunLength.
     - NOT_PRINT_FORMAT, if the owner picks PWG or PostScript.
+- 2026-12-13: A real program's printing works: SumatraPDF prints hello.pdf (`-print-to "File Printer" -silent`).
+  - It first failed with "Printer with given name doesn't exist": its NewPrinter needs DocumentPropertiesW and
+    DeviceCapabilitiesW (DC_PAPERS, DC_PAPERNAMES and DC_PAPERSIZE agreeing and non-zero).
+  - In ReactOS's winspool both go through the driver's UI DLL (DrvDocumentPropertySheets, DrvDeviceCapabilities).
+    localspl names printui.dll, which has neither.
+    - DeviceCapabilities answered GDI_ERROR.
+    - DocumentProperties' "ReactOS backup" gave the DEVMODE's size but never the DEVMODE.
+  - Patch 0033 (winspool): without a UI driver, DocumentProperties gives the printer's Default DevMode. Fields it
+    leaves unset get defaults: A4, portrait, 300 dpi, colour, one copy. With DM_IN_BUFFER, the caller's fields are
+    merged in.
+  - DeviceCapabilities answers from a table:
+    - Papers: A4, Letter, Legal, A3, A5 (the sizes NOT's printer DCs know).
+    - 300 dpi, colour, no bins, no duplex.
+  - ros-build gains a drvs list: winspool.drv.
+  - apps-check gains sumatrapdf-print. The PDF NOT made has 1 A4 page; Sumatra auto-rotates the landscape
+    file, as Windows does. It is rendered and checked for the file's red box and its text: PASS.
+  - ros-build applies 0033 in every tree. The suite, ntgdiprint-check, ntprint-check and apps-check (all 11,
+    sumatrapdf-print with them) pass with it.
+- 2026-12-13: The default printer.
+  - ReactOS's default (HKCU ...\Windows, Device) was "Dummy Printer On LPT1", whose port goes nowhere. It is
+    File Printer now: user.reg for new installs, and nt_reg.c's default_printer for existing hives.
+  - With the host's CUPS, the default is CUPS's own (`lpstat -d`). It falls back to File Printer when that
+    printer is gone.
+  - ntgdiprint now prints to the default printer. It checks "File Printer", or with CUPS=1 "rainyday-test"
+    (the stand-in lpstat's default).
+  - Bug found on the way: NtGdiOpenDCW's display argument, a BOOL, arrives with junk in its register's upper
+    half. NOT tested all 64 bits, so a printer DC came out a display DC whenever the junk was there; calling
+    GetDefaultPrinterW first was enough. NOT now looks at the low 32 bits only.
+- 2026-12-13: open -> done. Done when met: SumatraPDF's printing in apps-check (sumatrapdf-print). Follow-ups if wanted: Flate; NOT_PRINT_FORMAT when the owner picks the format (morning list).
