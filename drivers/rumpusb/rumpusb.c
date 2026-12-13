@@ -17,7 +17,11 @@
    (/dev/usb-host there; -K: not used), its devices are the kernel's
    /dev/bus/usb too, for programs that use Linux's libusb unchanged.
    The host side (the rump kernel's memory, the PCI hypercalls) is
-   lib/rumphost.c, as rumpnic's. */
+   lib/rumphost.c, as rumpnic's.
+   RDUSB_LAT=N in the environment (debug, ticket 0082): every N transfers,
+   their average times on the host's clock: submit to callback, submit to
+   the controller's interrupt, the interrupt to its handler's start, the
+   handler, its unschedule, and from then to the callback. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +45,7 @@
 #include <sys/un.h>
 
 static int verbose;
+extern int rumpns_rdusb_lat;                /* (rdusb.c: RDUSB_LAT=N, a debug count) */
 extern int rumpns_rdusb_stream_seconds;     /* (rdusb.c, in the rump kernel) */
 
 /* the first USB host controller in /dev/vfio that we can have */
@@ -695,6 +700,8 @@ int main(int argc, char **argv)
         return 1;
     }
     vfiodev_bus_master(d, 1);
+    if (getenv("RDUSB_LAT"))
+        rumpns_rdusb_lat = atoi(getenv("RDUSB_LAT"));
     if (!getenv("RUMP_MEMLIMIT"))
         setenv("RUMP_MEMLIMIT", "40m", 1);
     if (!getenv("RUMP_VERBOSE"))

@@ -38,7 +38,21 @@
 #include "../lib/rpusb.h"
 
 #include <rump-sys/kern.h>
+#include <rump/rumpuser.h>
 
+/* (rdusb_lat) the host's monotonic clock, us: rump's own ticks at 100 Hz */
+static uint64_t
+rdusb_us(void)
+{
+	int64_t sec;
+	long nsec;
+	rumpuser_clock_gettime(RUMPUSER_CLOCK_ABSMONO, &sec, &nsec);
+	return (uint64_t)sec * 1000000 + (uint64_t)nsec / 1000;
+}
+
+int rdusb_lat;                          /* (debug, RDUSB_LAT=N: submit-to-callback times, every N) */
+static uint64_t rdusb_lat_sum, rdusb_lat_n, rdusb_lat_min = ~0ull, rdusb_lat_irq, rdusb_lat_sched, rdusb_lat_hand, rdusb_lat_uns, rdusb_lat_cb;
+extern volatile uint64_t rumpcomp_irq_us, rumpcomp_irq_sched_us, rumpcomp_irq_done_us, rumpcomp_irq_unsched_us;   /* (rumphost.c: the last interrupt's arrival, its handler's start) */
 int rdusb_stream_seconds;               /* set by the host program (rumpns_rdusb_stream_seconds) */
 
 #define NXFER 8                         /* transfers in flight (Linux's msi2500: 8 URBs) */
@@ -70,6 +84,7 @@ struct rdx {
 					       softint, where transfers end) */
 	uint32_t bigsize;
 	uint32_t off;                       /* (big: moved so far; the piece under way starts here) */
+	uint64_t t0;                        /* (rdusb_lat) */
 	uint32_t uflags_last;               /* (big: the last piece's flags: its zero-length packet) */
 	uint16_t *frlen;                    /* (isochronous: asked, then moved) */
 	uint16_t *asked;                    /* (isochronous: asked, kept for a resubmission) */
@@ -768,6 +783,35 @@ rdusb_xfer_done(struct usbd_xfer *xfer, void *priv, usbd_status status)
 {
 	struct rdx *x = priv;
 	struct rdusb_softc *sc = x->sc;
+	if (rdusb_lat) {
+		uint64_t now = rdusb_us(), us = now - x->t0;
+		if (rumpcomp_irq_us > x->t0) {
+			rdusb_lat_irq += rumpcomp_irq_us - x->t0;
+			rdusb_lat_sched += rumpcomp_irq_sched_us - rumpcomp_irq_us;
+			if (rumpcomp_irq_done_us > rumpcomp_irq_sched_us)
+				rdusb_lat_hand += rumpcomp_irq_done_us - rumpcomp_irq_sched_us;
+			if (rumpcomp_irq_unsched_us > rumpcomp_irq_done_us) {
+				rdusb_lat_uns += rumpcomp_irq_unsched_us - rumpcomp_irq_done_us;
+				rdusb_lat_cb += now - rumpcomp_irq_unsched_us;
+			}
+		}
+		rdusb_lat_sum += us;
+		if (us < rdusb_lat_min)
+			rdusb_lat_min = us;
+		if (++rdusb_lat_n == (uint64_t)rdusb_lat) {
+			printf("rdusb: %llu transfers, submit to callback %llu us each, least %llu; "
+			    "submit to interrupt %llu, interrupt to its handler %llu, the handler %llu, "
+			    "its unschedule %llu, then to the callback %llu\n",
+			    (unsigned long long)rdusb_lat_n, (unsigned long long)(rdusb_lat_sum / rdusb_lat_n),
+			    (unsigned long long)rdusb_lat_min, (unsigned long long)(rdusb_lat_irq / rdusb_lat_n),
+			    (unsigned long long)(rdusb_lat_sched / rdusb_lat_n),
+			    (unsigned long long)(rdusb_lat_hand / rdusb_lat_n), (unsigned long long)(rdusb_lat_uns / rdusb_lat_n),
+			    (unsigned long long)(rdusb_lat_cb / rdusb_lat_n));
+			rdusb_lat_sum = rdusb_lat_n = rdusb_lat_irq = rdusb_lat_sched = 0;
+			rdusb_lat_hand = rdusb_lat_uns = rdusb_lat_cb = 0;
+			rdusb_lat_min = ~0ull;
+		}
+	}
 	if (x->aborting) {
 		x->aborting = 0;
 		if (x->requeue && status == USBD_CANCELLED) {
@@ -952,6 +996,8 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 		}
 	}
 	rdx_setup(x);
+	if (rdusb_lat)
+		x->t0 = rdusb_us();
 	usbd_status st = usbd_transfer(x->xfer);
 	if (st != USBD_IN_PROGRESS && st != USBD_NORMAL_COMPLETION) {
 		/* refused at once (an aborting pipe, the controller's no): no

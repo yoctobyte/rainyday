@@ -132,6 +132,14 @@ int rumpcomp_pci_irq_map(unsigned bus, unsigned dev, unsigned fun, int line, uns
 
 /* the interrupt thread: each time the device interrupts, its handler, in
    the rump kernel */
+volatile uint64_t rumpcomp_irq_us, rumpcomp_irq_sched_us, rumpcomp_irq_done_us, rumpcomp_irq_unsched_us;   /* (debug: rdusb's RDUSB_LAT) */
+static uint64_t host_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
+}
+
 static void *irq_thread(void *unused)
 {
     (void)unused;
@@ -149,9 +157,13 @@ static void *irq_thread(void *unused)
             fprintf(stderr, "%s: interrupt: %s\n", rumphost_who, strerror(errno));
             return 0;
         }
+        rumpcomp_irq_us = host_us();
         rumpuser_component_schedule(0);
+        rumpcomp_irq_sched_us = host_us();
         irq_handler(irq_arg);
+        rumpcomp_irq_done_us = host_us();
         rumpuser_component_unschedule();
+        rumpcomp_irq_unsched_us = host_us();
         vfiodev_irq_done(gate, 0);
     }
 }
