@@ -677,6 +677,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   n=$(grep -a '^rulsw: ntwasapi tone' "$c" | sed -n 's/.* \([0-9]*\) bytes, hash \([0-9a-f]*\)$/\1 bytes, hash \2/p')
   [[ -n $n ]] && grep -aq "^rulsw: ntwasapi: audio: close .*: 48000 Hz, 2 channels, 32 bits float, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntwasapi's tone ($n)"; ok=0; }
   [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound played 0, cursor moved 1, stopped 1$'   # (0009's winmm)
+  [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound took its time 1$'   # (0141: not-audio's file backend paced)
   need '^rulsw: ntwaitbench: round trip [0-9.]* us, wait [0-9.]* us$'; need '^rulsw: ntwaitbench: call [0-9.]* us$'     # (0085: the waits work; their times said)
   need '^rulsw: ntpipe: anonymous pipe right'
   need '^rulsw: ntpipe: message pipe right'

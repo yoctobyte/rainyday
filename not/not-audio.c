@@ -2,7 +2,8 @@
    comes in frames through a FIFO; each stream is played by the host's own player, which talks to its sound server
    (PipeWire: pw-cat; PulseAudio: pacat), fed through a pipe: the player reads as fast as it plays, which holds the
    FIFO, and so the program, back. Or kept: the file backend writes each stream's samples to DIR/stream-ID.raw and
-   a line for each in DIR/audio.log (its format; at its close its bytes and their FNV-1a hash), for the tests.
+   a line for each in DIR/audio.log (its format; at its close its bytes and their FNV-1a hash), for the tests,
+   taking them at the pace they would play, as the null sink does.
    The master volume (stream 0's VOLUME frames: the mixer's) is applied here, to 16-bit and float samples.
    With no sound server and no sound card, or when a stream's player goes: the null sink, the samples dropped at
    the pace they would have played (programs' positions and timing as with a card; 0124).
@@ -34,6 +35,8 @@ static struct stream {
     uint16_t ch, bits, isfloat;
     uint64_t bytes, hash;
     int null;                           /* the null sink's: no player, paced by the clock */
+    int paced;                          /* the file backend's: kept, and paced as the null sink is (0141: unpaced,
+                                           a DirectSound buffer played out before a program could see it move) */
     double due;                         /* (null) when what it was given has played (CLOCK_MONOTONIC seconds) */
     double t0;                          /* (null) its first samples' time */
 } st[NSTREAM];
@@ -164,6 +167,7 @@ static void open_stream(uint32_t id, const uint8_t *p)
         char f[4200];
         snprintf(f, sizeof f, "%s/stream-%u.raw", dir, id);
         s->fd = open(f, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        s->paced = 1;
         logf_("open %u: %u Hz, %u channels, %u bits%s\n", id, s);
         return;
     }
@@ -291,6 +295,8 @@ int main(int argc, char **argv)
                     s->hash = (s->hash ^ buf[i]) * 0x100000001b3ull;
                 s->bytes += len;
                 scale(s, buf, len);
+                if (s->paced)           /* (the file backend: kept, and taken at the pace it would play, 0141) */
+                    null_take(s, len);
                 if (writen(s->fd, buf, len) < 0) {
                     fprintf(stderr, "not-audio: stream %u: its player went: the null sink for it\n", id);
                     close(s->fd);

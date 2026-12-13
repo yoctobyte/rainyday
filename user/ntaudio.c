@@ -133,8 +133,11 @@ int main(int argc, char **argv)
                         moved = 1;
                     IDirectSoundBuffer_GetStatus(b, &st);
                 }
+                DWORD took = GetTickCount() - t0;   /* (0.5 s of sound: played at its pace, 0141) */
                 printf("ntaudio: DirectSound played %#lx, cursor moved %lu, stopped %d\n", hr, moved,
                        !(st & DSBSTATUS_PLAYING));
+                printf("ntaudio: DirectSound took its time %d\n", took >= 200 && took < 3000);
+                printf("ntaudio: DirectSound took %lu ms\n", took);   /* (for the record; not compared) */
                 IDirectSoundBuffer_Release(b);
             }
             IDirectSound_Release(ds);
