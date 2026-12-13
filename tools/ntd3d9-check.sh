@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Direct3D 9 through NOT (ticket 0104): user/ntd3d9.c draws a red triangle on blue through ReactOS's d3d9
-# (Wine's, on wined3d: d3dwine.dll) over Mesa's opengl32 (softpipe: tools/mesa-build.sh, built first if not
+# Direct3D 9 through NOT (ticket 0104): user/ntd3d9.c draws a red triangle on blue through d3d9
+# (Wine 11.0's, tools/wine-build.sh, on its wined3d; until 0145 ReactOS's, on d3dwine.dll) over Mesa's opengl32 (softpipe: tools/mesa-build.sh, built first if not
 # yet), in rulswtest's APP mode. Checks each step, the window read back, and keeps the picture.
 # The VM has 2 GiB: softpipe and wined3d together do not fit in the suite's 512 MiB. One VM (the lock taken here).
 #   tools/ntd3d9-check.sh KERNEL BUSYBOX [PICTURE.ppm]
@@ -14,7 +14,7 @@ trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid || exit 1
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPSHOT="$w/shot" APPDLLS='d3d9.dll d3dwine.dll' APP='ntd3d9.exe 5' \
+  APPSECS=150 APPSHOT="$w/shot" APPDLLS='d3d9.dll' APP='ntd3d9.exe 5' \
   APPFILES="ntd3d9.exe=$w/ntd3d9.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
   APPPRE='cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .' "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1

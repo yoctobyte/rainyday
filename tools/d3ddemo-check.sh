@@ -14,7 +14,7 @@ trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/d3ddemo.exe" "$here/../user/d3ddemo.c" -ld3d9 -lgdi32 -lm || exit 1
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPSHOT="$w/shot" APPDLLS='d3d9.dll d3dwine.dll' APP='d3ddemo.exe 60' \
+  APPSECS=150 APPSHOT="$w/shot" APPDLLS='d3d9.dll' APP='d3ddemo.exe 60' \
   APPFILES="d3ddemo.exe=$w/d3ddemo.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
   APPPRE='cp /tmp/d3ddemo.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .' "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1

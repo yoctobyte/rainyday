@@ -29,9 +29,12 @@ static HRESULT frame(IDirect3DDevice9 *d)
     return h;
 }
 
+#define printf(...) (printf(__VA_ARGS__), fflush(stdout))   /* (a crash keeps what came before) */
+
 int main(int argc, char **argv)
 {
-    setvbuf(stdout, 0, _IONBF, 0);      /* (each line out at once: a crash keeps what came before) */
+    setvbuf(stdout, 0, _IOFBF, 4096);   /* (each line out at once, flushed whole: printf below; unbuffered, msvcrt
+                                           writes a character at a time, and wined3d's thread's messages land inside) */
     WNDCLASSW wc = { 0, proc, 0, 0, GetModuleHandleW(0), 0, LoadCursor(0, IDC_ARROW), 0, 0, L"ntd3d9" };
     RegisterClassW(&wc);
     RECT r = { 0, 0, 200, 150 };
@@ -39,7 +42,7 @@ int main(int argc, char **argv)
     HWND w = CreateWindowW(L"ntd3d9", L"ntd3d9", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 20, r.right - r.left,
                            r.bottom - r.top, 0, 0, wc.hInstance, 0);
     /* (loaded one by one, each said: a DLL that fails to start is named) */
-    static const char *dlls[] = { "opengl32.dll", "d3dwine.dll", "d3d9.dll" };
+    static const char *dlls[] = { "opengl32.dll", "wined3d.dll", "d3d9.dll" };   /* (wined3d: Wine 11.0's, 0145) */
     HMODULE m9 = 0;
     for (int i = 0; i < 3; i++) {
         HMODULE h = LoadLibraryA(dlls[i]);

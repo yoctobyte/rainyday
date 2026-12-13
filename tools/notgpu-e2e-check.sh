@@ -28,7 +28,7 @@ kill=${E2E_KILL:-}
 (sleep $kill; pkill -KILL -f not-gpu; echo 'e2e: not-gpu killed' > /dev/console) &"
 pre=${pre//@LOG@/${NOTGPU_LOG:-}}     # (NOTGPU_LOG=debug: all of virglrenderer's messages in NOT's log)
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=120 APPEXTRA=300 APPDLLS='d3d9.dll d3dwine.dll' APP='d3ddemo.exe 60' APPLOG="$w/log" \
+  APPSECS=120 APPEXTRA=300 APPDLLS='d3d9.dll' APP='d3ddemo.exe 60' APPLOG="$w/log" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d3ddemo.exe=$w/d3ddemo.exe ntgl.exe=$w/ntgl.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 grep -a 'bg-ntgl.out>\|bg-notgpu.out>\|d3ddemo:\|virgl\|app status\|e2e: not-gpu killed' "$w/out"

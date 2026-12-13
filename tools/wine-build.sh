@@ -7,11 +7,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$here/../not/upstream.conf"; }
 tag=$(pin WINE_TAG) url=$(pin WINE_TARBALL_URL) sha=$(pin WINE_SHA256) key=$(pin WINE_SIGNING_KEY)
-dlls="d3d11 dxgi wined3d d3dcompiler_47 d3d10 d3d10_1 d3d10core d3dcompiler_39 d2d1 dwrite
+dlls="d3d11 dxgi wined3d d3dcompiler_47 d3d10 d3d10_1 d3d10core d3dcompiler_39 d2d1 dwrite d3d8 d3d9 ddraw
       vcruntime140 vcruntime140_1 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids"
                                             # (each dlls/NAME: the VS 2015+ runtime, tools/not-winrt.sh: 0100; Direct3D 10
                                             # and 11, and Direct2D over them; dwrite: its PE half, which d2d1 needs
-                                            # (no fonts: their part is in Wine's Unix side): 0145)
+                                            # (no fonts: their part is in Wine's Unix side); d3d8, d3d9, ddraw: in place
+                                            # of ReactOS's, on its 2018 wined3d (d3dwine.dll): 0145)
 work=${WINE_WORK:-/scratch/rainyday/us/wine}
 out=${1:-$work/out}
 mkdir -p "$work" "$out"
@@ -36,5 +37,6 @@ cd "$b"
   > configure.log 2>&1 || { echo "wine-build: configure failed: $b/configure.log"; exit 1; }
 nice -n19 make -j2 $(for d in $dlls; do echo "dlls/$d/x86_64-windows/$d.dll"; done) > make.log 2>&1 ||
   { echo "wine-build: make failed: $b/make.log"; tail -5 make.log; exit 1; }
-for d in $dlls; do cp "dlls/$d/x86_64-windows/$d.dll" "$out/"; done
+for d in $dlls; do cp "dlls/$d/x86_64-windows/$d.dll" "$out/"; done   # (as built: stripped of its debug information,
+                                        #  dwrite.dll no longer loads under NOT, 0150; wined3d's is 29 MB with it)
 echo "wine-build: $out: $(cd "$out" && echo *) ($tag)"

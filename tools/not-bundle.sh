@@ -57,7 +57,9 @@ x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/no
 install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
 todo+=(winmm.dll msacm32.dll msacm32.drv)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
-[[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] && todo+=(opengl32.dll d3d9.dll d3dwine.dll)   # (3D: 0104)
+[[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] && todo+=(opengl32.dll)   # (3D: 0104)
+[[ -f $mesa/opengl32.dll && ! -f ${WINE_OUT:-/scratch/rainyday/us/wine/out}/d3d9.dll ]] && todo+=(d3d9.dll d3dwine.dll)   # (ReactOS's
+                                        #  Direct3D 9, on its 2018 wined3d, only without Wine's: 0145)
 wineout=${WINE_OUT:-/scratch/rainyday/us/wine/out}
 wdlls=$(cd "$wineout" 2>/dev/null && ls *.dll 2>/dev/null | grep -v '^vcruntime140\|^msvcp140' || true)   # (the runtime: not-winrt's)
 for f in $wdlls; do for i in $(peimports "$wineout/$f" | sort -u); do todo+=("$i"); done; done   # (what they import from ReactOS)

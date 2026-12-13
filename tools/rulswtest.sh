@@ -31,6 +31,8 @@
 #     APPBIN="NAME=HOSTFILE ...": commands put in /bin (executable host files: stand-ins for lp, say)
 #   PATCHED_NTDLL=0: the ISO's ntdll, not Rainyday's patched one (ROS_PATCHED; 0128, static TLS of DLLs loaded
 #     later; nttls checked with it); NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
+#   WINE_OUT=dir: Wine's DLLs taken whole (tools/wine-build.sh; default /scratch/rainyday/us/wine/out; empty: none):
+#     APP's DLLs from there in place of ReactOS's of the name, as the image has them (d3d9's, ddraw's: 0145)
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
@@ -143,8 +145,21 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
   for f in "$appdir"/../winsxs/*_*/*.dll; do      # (the side-by-side assemblies' DLLs need theirs too)
     [[ -f $f ]] && for d in $(peimports "$f" | sort -u); do todo+=("$d"); done
   done
+  wineout=${WINE_OUT-/scratch/rainyday/us/wine/out}   # (Wine's DLLs taken whole, tools/wine-build.sh: as the image has
+  wineown() {                           #  them, not-bundle; in ReactOS's ones' place, d3d9's say; the runtime: APPWINRT's)
+    [[ -n $wineout ]] || return 1
+    case ${1,,} in vcruntime140*|msvcp140*) return 1;; esac
+    ls "$wineout" 2>/dev/null | grep -ix -- "$1" | head -1
+  }
+  wine_files=()
   while ((${#todo[@]})); do
     f=${todo[0]}; todo=("${todo[@]:1}")
+    if wf=$(wineown "$f") && [[ -n $wf ]]; then
+      [[ " ${wine_files[*]} " == *" $wf "* ]] && continue
+      wine_files+=("$wf")
+      for d in $(peimports "$wineout/$wf" | sort -u); do todo+=("$d"); done
+      continue
+    fi
     lf=$(ls "$appdir" | grep -ix -- "$f" | head -1)
     [[ -z $lf || $seen == *" $lf "* ]] && continue
     seen+="$lf "
@@ -196,6 +211,9 @@ if [[ -n $ros ]]; then
   done
   for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
+  done
+  for f in ${wine_files[@]+"${wine_files[@]}"}; do   # (Wine's, as the image's: 0145; a ReactOS one of the name not taken)
+    m2+=("usr/lib/not/c/ReactOS/system32/$f=$wineout/$f")
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
