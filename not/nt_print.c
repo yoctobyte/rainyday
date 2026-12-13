@@ -1,15 +1,16 @@
 /* Printed documents (ticket 0137): a printer DC's pages, each a bitmap, as one PDF.
    Each page is one RGB image filling a page the paper's size (the pixels over the dots an inch, in points). The
-   image is in PDF's own RunLengthDecode filter: no compression library, and a printed page is mostly runs of
-   white (a blank A4 page at 300 dpi: 26 MB of pixels, 400 KB of runs). Pages are encoded as they end, so a
-   document keeps no page's pixels. NOT_PRINT_FORMAT picks the format: pdf (the default, and the only one yet). */
+   image is Flate-compressed (0143: NOT's own deflate, nt_deflate.c, NOT links no zlib) after PNG row filters
+   (PDF's /Predictor 15); 0137's RunLengthDecode made a blank A4 page at 300 dpi 400 KB. Pages are encoded as
+   they end, so a document keeps no page's pixels. NOT_PRINT_FORMAT picks the format: pdf (the default, and the only one yet). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nt_print.h"
+#include "nt_deflate.h"
 
 struct page {
-    uint8_t *img;                       /* the image's bytes, RunLengthDecode's */
+    uint8_t *img;                       /* the image's bytes: a zlib stream of PNG-filtered rows */
     size_t n;
 };
 
@@ -32,60 +33,34 @@ int prdoc_pages(const struct prdoc *d)
     return d ? d->npages : 0;
 }
 
-/* RunLengthDecode: a length byte 0..127 then that many + 1 bytes as they are; 129..255 then one byte repeated
-   257 - length times; 128 the end */
-struct rle {
-    uint8_t *p;
-    size_t n, cap;
-    uint8_t lit[128];
-    int nlit;
-};
-
-static int rle_put(struct rle *r, const uint8_t *b, size_t n)
+/* a row's PNG filter (PDF's /Predictor 15: each row says its own): None, Sub, Up or Paeth, whichever leaves the
+   smallest sum of bytes taken as signed (PNG's own heuristic); out[0] the filter, then the row */
+static void png_row(const uint8_t *row, const uint8_t *up, size_t n, uint8_t *out, uint8_t *tmp)
 {
-    if (r->n + n > r->cap) {
-        size_t c = r->cap ? r->cap * 2 : 65536;
-        while (c < r->n + n)
-            c *= 2;
-        uint8_t *q = realloc(r->p, c);
-        if (!q)
-            return -1;
-        r->p = q, r->cap = c;
-    }
-    memcpy(r->p + r->n, b, n);
-    r->n += n;
-    return 0;
-}
-
-static int rle_flush(struct rle *r)
-{
-    if (!r->nlit)
-        return 0;
-    uint8_t l = (uint8_t)(r->nlit - 1);
-    int e = rle_put(r, &l, 1) || rle_put(r, r->lit, (size_t)r->nlit);
-    r->nlit = 0;
-    return e ? -1 : 0;
-}
-
-static int rle_encode(struct rle *r, const uint8_t *s, size_t n)
-{
-    size_t i = 0;
-    while (i < n) {
-        size_t run = 1;
-        while (i + run < n && run < 128 && s[i + run] == s[i])
-            run++;
-        if (run >= 3) {                 /* (a run of 3 or more: 2 bytes) */
-            uint8_t b[2] = { (uint8_t)(257 - run), s[i] };
-            if (rle_flush(r) || rle_put(r, b, 2))
-                return -1;
-            i += run;
+    long best = -1;
+    for (int f = 0; f < 5; f++) {
+        if (f == 3)                     /* (Average: seldom the best for printed pages) */
             continue;
+        long sum = 0;
+        for (size_t i = 0; i < n; i++) {
+            int a = i >= 3 ? row[i - 3] : 0, b = up[i], c = i >= 3 ? up[i - 3] : 0, v = row[i];
+            if (f == 1)
+                v -= a;
+            else if (f == 2)
+                v -= b;
+            else if (f == 4) {
+                int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+                v -= pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            }
+            tmp[i] = (uint8_t)v;
+            sum += (int8_t)tmp[i] < 0 ? -(int8_t)tmp[i] : (int8_t)tmp[i];
         }
-        r->lit[r->nlit++] = s[i++];
-        if (r->nlit == 128 && rle_flush(r))
-            return -1;
+        if (best < 0 || sum < best) {
+            best = sum;
+            out[0] = (uint8_t)f;
+            memcpy(out + 1, tmp, n);
+        }
     }
-    return 0;
 }
 
 int prdoc_page(struct prdoc *d, const uint32_t *px)
@@ -99,24 +74,28 @@ int prdoc_page(struct prdoc *d, const uint32_t *px)
             return -1;
         d->pages = q, d->cap = c;
     }
-    struct rle r = { 0 };
-    uint8_t *row = malloc((size_t)d->w * 3);
-    int e = !row;
-    for (int32_t y = 0; y < d->h && !e; y++) {         /* (rows run on into each other: runs of white cross them) */
+    size_t n = (size_t)d->w * 3;
+    uint8_t *row = malloc(n), *up = calloc(1, n), *out = malloc(n + 1), *tmp = malloc(n);
+    struct zdef *z = zdef_new();
+    int e = !row || !up || !out || !tmp || !z;
+    for (int32_t y = 0; y < d->h && !e; y++) {
         const uint32_t *s = px + (size_t)y * (size_t)d->w;
         for (int32_t x = 0; x < d->w; x++)
             row[x * 3] = (uint8_t)(s[x] >> 16), row[x * 3 + 1] = (uint8_t)(s[x] >> 8), row[x * 3 + 2] = (uint8_t)s[x];
-        e = rle_encode(&r, row, (size_t)d->w * 3) != 0;
+        png_row(row, up, n, out, tmp);
+        e = zdef_write(z, out, n + 1) != 0;
+        uint8_t *t = up;
+        up = row, row = t;
     }
-    uint8_t end = 128;
-    e = e || rle_flush(&r) || rle_put(&r, &end, 1);
-    free(row);
-    if (e) {
-        free(r.p);
+    uint8_t *img = 0;
+    size_t in = 0;
+    e = e || zdef_end(z, &img, &in) != 0;
+    free(row), free(up), free(out), free(tmp);
+    zdef_free(z);
+    if (e)
         return -1;
-    }
-    d->pages[d->npages].img = r.p;
-    d->pages[d->npages].n = r.n;
+    d->pages[d->npages].img = img;
+    d->pages[d->npages].n = in;
     d->npages++;
     return 0;
 }
@@ -155,8 +134,9 @@ int prdoc_finish(struct prdoc *d, const char *path)
         fprintf(f, "%d 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", ct, cn, content);
         off[im] = ftell(f);
         fprintf(f, "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB"
-                   " /BitsPerComponent 8 /Filter /RunLengthDecode /Length %zu >>\nstream\n",
-                im, (int)d->w, (int)d->h, d->pages[i].n);
+                   " /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3"
+                   " /BitsPerComponent 8 /Columns %d >> /Length %zu >>\nstream\n",
+                im, (int)d->w, (int)d->h, (int)d->w, d->pages[i].n);
         fwrite(d->pages[i].img, 1, d->pages[i].n, f);
         fputs("\nendstream\nendobj\n", f);
     }
