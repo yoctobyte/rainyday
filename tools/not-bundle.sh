@@ -13,6 +13,8 @@
 #                     (tools/not-winrt.sh: Wine's vcruntime140, msvcp140, the UCRT's API sets over ucrtbase; 0100)
 #   MESA_OUT=dir      Mesa's GL (tools/mesa-build.sh; default /scratch/rainyday/us/mesa/out): with it, its
 #                     opengl32 (GL 3.3, softpipe) in ReactOS's one's place, and Direct3D 9 (d3d9, wined3d) over it (0104)
+#   WINE_OUT=dir      Wine's DLLs taken whole (tools/wine-build.sh, at not/upstream.conf's WINE_TAG; default
+#                     /scratch/rainyday/us/wine/out): with them, Direct3D 10 and 11, DXGI, Direct2D (0145)
 #   ROS_PATCHED=dir   Rainyday's patched DLLs (tools/ros-build.sh; default /scratch/rainyday/ros-patched):
 #                     each replaces the ISO's (comdlg32: the host desktop's file chooser), and patched programs
 set -euo pipefail
@@ -56,6 +58,9 @@ install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
 todo+=(winmm.dll msacm32.dll msacm32.drv)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
 [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] && todo+=(opengl32.dll d3d9.dll d3dwine.dll)   # (3D: 0104)
+wineout=${WINE_OUT:-/scratch/rainyday/us/wine/out}
+wdlls=$(cd "$wineout" 2>/dev/null && ls *.dll 2>/dev/null || true)
+for f in $wdlls; do for i in $(peimports "$wineout/$f" | sort -u); do todo+=("$i"); done; done   # (what they import from ReactOS)
 winepe=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
 [[ -f $winepe/vcruntime140.dll ]] && todo+=(ucrtbase.dll)   # (the runtime's base: not-winrt below)
 for f in "$s32"/../winsxs/*_*/*.dll; do
@@ -98,6 +103,8 @@ if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's 
   cp "$mesa/opengl32.dll" "$d/system32/$(ls "$d/system32" | grep -ix opengl32.dll | head -1 || echo opengl32.dll)"
   cp "$mesa/libgallium_wgl.dll" "$d/system32/libgallium_wgl.dll"
 fi
+for f in $wdlls; do install -m 644 "$wineout/$f" "$d/system32/$f"; done   # (Wine's, as they are: 0145)
+[[ -n $wdlls ]] || echo "not-bundle: no Wine DLLs in $wineout (tools/wine-build.sh): no Direct3D 10/11, Direct2D" >&2
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
 for f in "$patched"/*.dll "$patched"/*.exe; do        # (those the closure took, and DLLs the ISO lacks; patched programs too: taskmgr's, msconfig's pages)
   [[ -f $f ]] || continue
