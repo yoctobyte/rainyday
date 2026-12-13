@@ -11,8 +11,10 @@
 #   NOTGPU=1: with gallium's virgl too, over NOT's \\.\NotGpu to the host's GPU (ticket 0120): tools/mesa-notgpu.patch
 #             applied to a source of its own; default OUTDIR .../out-notgpu. Without not-gpu it falls back to softpipe
 set -euo pipefail
-ver=24.2.8
-sha=999d0a854f43864fc098266aaf25600ce7961318a1e2e358bff94a7f53580e30
+pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$(dirname "$0")/../not/upstream.conf"; }   # (not/upstream.conf: 0146)
+ver=$(pin MESA_VERSION)
+sha=$(pin MESA_SHA256)
+[[ -n $ver && -n $sha ]] || { echo "mesa-build: no MESA_VERSION/MESA_SHA256 in not/upstream.conf"; exit 1; }
 work=${MESA_WORK:-/scratch/rainyday/us/mesa}
 notgpu=${NOTGPU:-0}
 here=$(cd "$(dirname "$0")" && pwd)

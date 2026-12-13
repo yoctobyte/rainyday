@@ -29,7 +29,10 @@ syscommit=$(strings -a "$sys32/ntoskrnl.exe" 2>/dev/null | grep -o 'Commit [0-9a
 commit=${ROS_COMMIT:-$syscommit}
 [[ $commit == "$syscommit" ]] || {
   echo "ros-build: ROS_COMMIT $commit is not the system32's commit ($syscommit, $sys32/ntoskrnl.exe)" >&2; exit 1; }
-shcommit=${ROS_SHELL_COMMIT:-0db2415442da18342be8a834c3b97a2ea4be1740}
+pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$here/../not/upstream.conf"; }   # (not/upstream.conf: 0146)
+[[ $commit == "$(pin ROS_CORE_COMMIT)" ]] || {
+  echo "ros-build: the system32's commit $commit is not not/upstream.conf's ROS_CORE_COMMIT" >&2; exit 1; }
+shcommit=${ROS_SHELL_COMMIT:-$(pin ROS_SHELL_COMMIT)}
 repo=${ROS_REPO:-/scratch/rainyday/ros-0db2415}   # (the clone; each commit a worktree of it: /scratch/rainyday/ros-<7>)
 if [[ ! -d $repo/.git ]]; then
   mkdir -p "$repo"
