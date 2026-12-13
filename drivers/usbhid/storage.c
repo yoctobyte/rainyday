@@ -21,7 +21,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define CHUNK 65536                     /* data per SCSI command */
+/* data per SCSI command, as Linux's usb-storage: 240 sectors (120 KiB;
+   some sticks fail with more), 2048 (1 MiB) on SuperSpeed */
+#define CHUNK_HS (240 * 512)
+#define CHUNK_SS (2048 * 512)
 #define CBW_SIG 0x43425355u             /* "USBC" */
 #define CSW_SIG 0x53425355u             /* "USBS" */
 
@@ -29,6 +32,7 @@ struct disk {
     struct usbdev *u;
     int iface, ep_in, ep_out, lun;
     uint32_t tag;
+    uint32_t chunk;                     /* the most data per command (CHUNK_HS or CHUNK_SS) */
     int removable;                      /* INQUIRY's RMB: asked about its medium */
     int type;                           /* the SCSI peripheral type */
     int online;                         /* a medium, and a block device for it */
@@ -94,7 +98,7 @@ static int bot(struct disk *d, const uint8_t *cdb, int cdb_len, int in, uint8_t 
     }
     int ep = in ? d->ep_in : d->ep_out;
     for (uint32_t done = 0; done < len;) {
-        int k = len - done > CHUNK ? CHUNK : (int)(len - done);
+        int k = len - done > d->chunk ? (int)d->chunk : (int)(len - done);
         int r = usbdev_bulk(d->u, ep, data + done, k, 20000, &stalled);
         if (r < 0 && stalled) {
             usbdev_clear_halt(d->u, ep);        /* (then the status says why) */
@@ -205,8 +209,8 @@ static int disk_rw(struct disk *d, uint64_t off, uint8_t *buf, uint64_t len, int
             continue;
         }
         uint64_t n = len / bs;
-        if (n > CHUNK / bs)
-            n = CHUNK / bs;
+        if (n > d->chunk / bs)
+            n = d->chunk / bs;
         int e = rw_blocks(d, lba, (uint32_t)n, buf, write);
         if (e)
             return e;
@@ -380,6 +384,7 @@ int storage_attach(struct usbdev *u)
         d->ep_in = in[2];
         d->ep_out = out[2];
         d->lun = lun;
+        d->chunk = usbdev_speed(u) >= 4 ? CHUNK_SS : CHUNK_HS;
         d->fd = d->nbd = -1;
         if (identify(d) < 0) {
             free(d);

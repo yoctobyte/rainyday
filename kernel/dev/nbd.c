@@ -24,6 +24,8 @@
 #define NBD_MAJOR 43
 #define NBD_MINORS 32                   /* per device, as Linux numbers them: nbd1 is 43:32 */
 
+#define NBD_MAX_SECT 2048               /* 1 MiB a request: one round trip to the server, which splits
+                                           it as its device wants (usb storage: 120 KiB commands) */
 #define NBD_SET_SOCK        0xab00
 #define NBD_SET_BLKSIZE     0xab01
 #define NBD_SET_SIZE        0xab02
@@ -158,6 +160,8 @@ void nbd_init(void)
         char name[8];
         ksnprintf(name, sizeof name, "nbd%d", i);
         nbds[i].d = blk_add(name, DEV(NBD_MAJOR, i * NBD_MINORS), 0, 0, nbd_rw, &nbds[i]);
+        if (nbds[i].d)
+            nbds[i].d->max_sectors = NBD_MAX_SECT;
         nbds[i].bsize = 1024;
     }
 }

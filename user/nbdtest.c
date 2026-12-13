@@ -173,6 +173,19 @@ int main(void)
     check("fsync", fsync(fd) == 0);
     check("the write reached the server", memcmp(img + (5 << 20), b, 65536) == 0);
     check("past the end", pread(fd, b, 512, IMG) == 0);
+    /* big requests (up to the disk's 1 MiB), on and off sector edges */
+    uint8_t *w = malloc((1 << 20) + 1024), *r = malloc((1 << 20) + 1024);
+    for (int i = 0; i < (1 << 20) + 1024; i++)
+        w[i] = (uint8_t)(i * 7 + (i >> 9));
+    check("pwrite 1 MiB", pwrite(fd, w, 1 << 20, 1 << 20) == 1 << 20);
+    check("pwrite 1 MiB + 777 at 4 MiB + 333", pwrite(fd, w + 5, (1 << 20) + 777, (4 << 20) + 333) == (1 << 20) + 777);
+    check("fsync", fsync(fd) == 0);
+    check("the big writes reached the server",
+          memcmp(img + (1 << 20), w, 1 << 20) == 0 && memcmp(img + (4 << 20) + 333, w + 5, (1 << 20) + 777) == 0);
+    check("pread 1 MiB + 777 at 4 MiB + 333", pread(fd, r, (1 << 20) + 777, (4 << 20) + 333) == (1 << 20) + 777
+          && memcmp(r, w + 5, (1 << 20) + 777) == 0);
+    free(w);
+    free(r);
     close(fd);
 
     check("NBD_DISCONNECT", ioctl(nbd_fd, NBD_DISCONNECT) == 0);

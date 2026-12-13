@@ -77,6 +77,7 @@ one() {
 [ -n "${X:-}" ] && one exfat /mnt/x mount.exfat-fuse "$X" /mnt/x
 [ -n "${F:-}" ] && one fat /mnt/f sh -c "rumpfs vfat $F /mnt/f &"
 echo "uf: rumpusb up $(pidof rumpusb | wc -w) usbhid up $(pidof usbhid | wc -w)"
+tail -n 15 /tmp/ru.log /tmp/uh.log | sed 's/^/uf-log: /'
 kill $(pidof usbhid) 2>/dev/null; sleep 1; sync
 echo "uf: done"
 poweroff -f

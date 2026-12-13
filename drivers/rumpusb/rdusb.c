@@ -45,6 +45,13 @@ int rdusb_stream_seconds;               /* set by the host program (rumpns_rdusb
 #define NFRAME 8                        /* frames (microframes) in each (msi2500: 8 packets) */
 
 #define RDUSB_MAXDEV 16
+/* the most one NetBSD transfer moves on a bulk or interrupt pipe: its
+   xhci takes one TRB per transfer (KASSERT len <= 0x10000; past it the
+   whole rump kernel panics). A client's larger transfer (usbfs says
+   there is no limit, so libusb sends 256 KiB ones: HackRF's) goes as
+   pieces of this size in turn, ended by a short one, as Linux's xhci
+   does with its TRBs */
+#define RDX_PIECE 65536
 #define RDUSB_NEP 32                    /* endpoints: (address & 15) | (IN ? 16 : 0) */
 
 /* a transfer a client submitted (kept, with its usbd_xfer, for the next
@@ -58,6 +65,12 @@ struct rdx {
 	uint64_t tag;
 	int type, in;
 	uint32_t len;
+	uint8_t *big;                       /* (len > RDX_PIECE: the whole data, sent or received in pieces) */
+	uint8_t *bigbuf;                    /* big's room, kept with the transfer (no kmem_free in a
+					       softint, where transfers end) */
+	uint32_t bigsize;
+	uint32_t off;                       /* (big: moved so far; the piece under way starts here) */
+	uint32_t uflags_last;               /* (big: the last piece's flags: its zero-length packet) */
 	uint16_t *frlen;                    /* (isochronous: asked, then moved) */
 	uint16_t *asked;                    /* (isochronous: asked, kept for a resubmission) */
 	uint16_t uflags;
@@ -551,6 +564,8 @@ rdusb_free_kept(struct rdusb_softc *sc, struct usbd_pipe *pipe)
 			kmem_free(x->asked, x->nframes * sizeof(uint16_t));
 		if (x->iso)
 			kmem_free(x->iso, x->nframes * 2 * sizeof(uint32_t));
+		if (x->bigbuf)
+			kmem_free(x->bigbuf, x->bigsize);
 		kmem_free(x, sizeof *x);
 	}
 }
@@ -732,6 +747,22 @@ rdusb_clear_halt(uint32_t id, int ep)
 	return 0;
 }
 
+static void rdx_setup(struct rdx *);
+
+/* the piece of a big transfer under way */
+static uint32_t
+rdx_piece(struct rdx *x)
+{
+	uint32_t left = x->len - x->off;
+	return left < RDX_PIECE ? left : RDX_PIECE;
+}
+
+static void
+rdx_unbig(struct rdx *x)
+{
+	x->big = NULL;                      /* (its room stays: rdusb_free_kept frees it) */
+}
+
 static void
 rdusb_xfer_done(struct usbd_xfer *xfer, void *priv, usbd_status status)
 {
@@ -762,6 +793,22 @@ rdusb_xfer_done(struct usbd_xfer *xfer, void *priv, usbd_status status)
 		}
 		rumpcomp_rdusb_complete(x->tag, st, total, iso, n,
 		    x->in && st == 0 ? usbd_get_buffer(xfer) : NULL, x->in && st == 0 ? x->len : 0);
+	} else if (x->big) {
+		if (st == 0 && x->in && actual)
+			memcpy(x->big + x->off, usbd_get_buffer(xfer), actual);
+		uint32_t piece = rdx_piece(x);
+		if (st == 0)
+			x->off += actual;
+		if (st == 0 && actual == piece && x->off < x->len) {
+			rdx_setup(x);               /* (the next piece) */
+			usbd_status ts = usbd_transfer(x->xfer);
+			if (ts == USBD_IN_PROGRESS || ts == USBD_NORMAL_COMPLETION)
+				return;
+			st = rdusb_errno(ts);
+		}
+		rumpcomp_rdusb_complete(x->tag, st, x->off, NULL, 0, x->in && x->off ? x->big : NULL,
+		    x->in ? x->off : 0);
+		rdx_unbig(x);
 	} else {
 		const uint8_t *data = NULL;
 		uint32_t dlen = 0;
@@ -783,6 +830,8 @@ static struct rdx *
 rdusb_rdx(struct rdusb_softc *sc, struct usbd_pipe *pipe, uint32_t len, uint32_t nframes, int *err)
 {
 	uint32_t want = len ? len : 1;
+	if (!nframes && pipe != usbd_get_pipe0(sc->sc_udev) && want > RDX_PIECE)
+		want = RDX_PIECE;               /* (a big one goes in pieces) */
 	mutex_enter(&sc->sc_lock);
 	for (struct rdx **pp = &sc->sc_free; *pp; pp = &(*pp)->next) {
 		struct rdx *x = *pp;
@@ -824,6 +873,12 @@ rdx_setup(struct rdx *x)
 		for (uint32_t j = 0; j < x->nframes; j++)
 			x->frlen[j] = x->asked[j];
 		usbd_setup_isoc_xfer(x->xfer, x, x->frlen, x->nframes, x->uflags | USBD_SHORT_XFER_OK, rdusb_xfer_done);
+	} else if (x->big) {
+		uint32_t piece = rdx_piece(x);
+		if (!x->in)
+			memcpy(buf, x->big + x->off, piece);
+		usbd_setup_xfer(x->xfer, x, buf, piece, x->off + piece == x->len ? x->uflags_last : x->uflags,
+		    USBD_NO_TIMEOUT, rdusb_xfer_done);
 	} else
 		usbd_setup_xfer(x->xfer, x, buf, x->len, x->uflags, USBD_NO_TIMEOUT, rdusb_xfer_done);
 }
@@ -858,6 +913,17 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 	x->tag = tag;
 	x->type = type;
 	x->len = len;
+	x->big = NULL;
+	x->off = 0;
+	if ((type == RPUSB_T_BULK || type == RPUSB_T_INTR) && len > RDX_PIECE) {
+		if (x->bigsize < len) {
+			if (x->bigbuf)
+				kmem_free(x->bigbuf, x->bigsize);
+			x->bigbuf = kmem_alloc(len, KM_SLEEP);
+			x->bigsize = len;
+		}
+		x->big = x->bigbuf;
+	}
 	uint8_t *buf = usbd_get_buffer(x->xfer);
 	uint16_t uflags = 0;
 	if (type == RPUSB_T_CONTROL) {
@@ -869,7 +935,7 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 	} else {
 		x->in = UE_GET_DIR(ep) == UE_DIR_IN;
 		if (!x->in && len)
-			memcpy(buf, out, len);
+			memcpy(x->big ? x->big : buf, out, len);
 		if (x->in && !(flags & 1))      /* (rpusb flag 1: a short transfer is an error) */
 			uflags |= USBD_SHORT_XFER_OK;
 		if (!x->in && ((flags & 2) || len == 0))   /* (flag 2: end with a zero-length packet;
@@ -880,6 +946,10 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 			for (uint32_t j = 0; j < niso; j++)
 				x->asked[j] = isolens[j];
 		x->uflags = uflags;
+		if (x->big) {                   /* (the zero-length packet ends the last piece only) */
+			x->uflags_last = uflags;
+			x->uflags = uflags & ~USBD_FORCE_SHORT_XFER;
+		}
 	}
 	rdx_setup(x);
 	usbd_status st = usbd_transfer(x->xfer);
@@ -887,6 +957,7 @@ rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t
 		/* refused at once (an aborting pipe, the controller's no): no
 		   callback runs for it (usbd_transfer), so its end is said here */
 		rumpcomp_rdusb_complete(tag, rdusb_errno(st), 0, NULL, 0, NULL, 0);
+		rdx_unbig(x);
 		mutex_enter(&sc->sc_lock);
 		x->next = sc->sc_free;
 		sc->sc_free = x;
@@ -900,7 +971,9 @@ static void
 rdx_end(struct rdx *x, int status)
 {
 	struct rdusb_softc *sc = x->sc;
-	rumpcomp_rdusb_complete(x->tag, status, 0, NULL, 0, NULL, 0);
+	uint32_t moved = x->big ? x->off : 0;      /* (a big one's pieces before: theirs) */
+	rumpcomp_rdusb_complete(x->tag, status, moved, NULL, 0, x->in && moved ? x->big : NULL, x->in ? moved : 0);
+	rdx_unbig(x);
 	mutex_enter(&sc->sc_lock);
 	x->next = sc->sc_free;
 	sc->sc_free = x;
