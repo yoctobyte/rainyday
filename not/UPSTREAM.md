@@ -64,6 +64,8 @@ Direct3D DLLs (0145): SetThreadDescription, ResolveDelayLoadedAPI (delay-loaded 
 D3DKMTOpenAdapterFromGdiDisplayName, D3DKMTOpenAdapterFromLuid, D3DKMTCreateDevice, D3DKMTCloseAdapter,
 D3DKMTDestroyDevice, D3DKMTSetVidPnSourceOwner (one adapter, fixed handles), D3DKMTQueryVideoMemoryInfo,
 D3DKMTCreateDCFromMemory, D3DKMTDestroyDCFromMemory, D3DKMTEscape ("not supported": wined3d's own fallbacks).
+For dwrite's PE half: RtlFindExportedRoutineByName (an export-table lookup), and gdi32's GetFontRealizationInfo,
+GetFontFileInfo, GetFontFileData (failing: no DirectWrite fonts from GDI ones).
 
 ## Open
 

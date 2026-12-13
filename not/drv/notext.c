@@ -10,6 +10,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <winternl.h>
+#include <string.h>
 
 /* ---- kernel32 ---- */
 
@@ -286,6 +287,50 @@ NTSTATUS WINAPI notext_D3DKMTCreateDCFromMemory(void *c) { (void)c; return NOTEX
 NTSTATUS WINAPI notext_D3DKMTDestroyDCFromMemory(const void *d) { (void)d; return NOTEXT_STATUS_INVALID_PARAMETER; }
 /* (Wine 11's wined3d sends its own drivers an escape, a full-screen window's present rectangle; it ignores the answer) */
 NTSTATUS WINAPI notext_D3DKMTEscape(const void *e) { (void)e; return NOTEXT_STATUS_NOT_SUPPORTED; }
+
+/* ---- dwrite's (Wine 11's PE half; 0145) ---- */
+
+/* RtlFindExportedRoutineByName: a module's export by name, from its export table (no forwarders followed, as
+   on Windows). Wine's DLLs look for their Unix side's entry in ntdll with it: not there, so they go without. */
+PVOID NTAPI notext_RtlFindExportedRoutineByName(PVOID base, PCSTR name)
+{
+    BYTE *b = base;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!dd->Size)
+        return 0;
+    IMAGE_EXPORT_DIRECTORY *ex = (IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
+    DWORD *names = (DWORD *)(b + ex->AddressOfNames), *funcs = (DWORD *)(b + ex->AddressOfFunctions);
+    WORD *ords = (WORD *)(b + ex->AddressOfNameOrdinals);
+    DWORD lo = 0, hi = ex->NumberOfNames;
+    while (lo < hi) {   /* (the names are sorted) */
+        DWORD mid = (lo + hi) / 2;
+        int c = strcmp((const char *)(b + names[mid]), name);
+        if (!c) {
+            DWORD rva = funcs[ords[mid]];
+            if (rva >= dd->VirtualAddress && rva < dd->VirtualAddress + dd->Size)
+                return 0;   /* (a forwarder) */
+            return b + rva;
+        }
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+
+/* gdi32's font-file calls behind DirectWrite's GDI interop (a DirectWrite font from a GDI one): Windows 10's,
+   which ReactOS's GDI has not got: they fail, and that one way of making a font face with them */
+BOOL WINAPI notext_GetFontRealizationInfo(HDC dc, void *info) { (void)dc; (void)info; return FALSE; }
+BOOL WINAPI notext_GetFontFileInfo(DWORD id, DWORD i, void *info, SIZE_T size, SIZE_T *needed)
+{
+    (void)id; (void)i; (void)info; (void)size;
+    if (needed) *needed = 0;
+    return FALSE;
+}
+BOOL WINAPI notext_GetFontFileData(DWORD id, DWORD i, UINT64 off, void *buf, SIZE_T size)
+{
+    (void)id; (void)i; (void)off; (void)buf; (void)size;
+    return FALSE;
+}
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
