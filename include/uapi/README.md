@@ -7,6 +7,10 @@ Headers a program compiles against to talk to Rainyday's kernel: `linux/vfio.h`
 (`kernel/dev/vfio.c`, `kernel/seccomp.c`) both include them, so the two
 cannot disagree.
 
+`sound/asound.h` is ALSA's interface to sound cards, which a process serves
+on Rainyday (`drivers/lib/alsa.c`, usbhid's USB Audio); `tools/asoundabi.sh`
+checks every number and layout in it against Linux's own header.
+
 `rainyday/drihost.h` is Rainyday's own, not Linux's: `/dev/dri-host`, through
 which a process serves a DRM device (`kernel/dev/dri.c`, `docs/gpu.md`). Unit
 tests find it through `-idirafter`, behind the system's own headers.
