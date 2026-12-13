@@ -116,6 +116,45 @@ void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint3
         }
 }
 
+/* NETLINK_USERSOCK, as Linux's: messages between programs, to one socket
+   by its port or to the groups named, within the sender's network
+   namespace; the kernel (port 0) takes none (ECONNREFUSED: after the
+   groups have it, as Linux's netlink_sendmsg unicasts to the port named
+   after its broadcast). Anyone may open one and send to a port; groups,
+   joined or sent to, are CAP_NET_ADMIN's (Linux's USERSOCK has no
+   NONROOT flags). systemd's test-resolved-link opens one (as a netlink of
+   family AF_INET, 2). */
+static long usersock_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen)
+{
+    uint32_t sa[3];
+    if (!addr || alen < 12 || copy_from_user(sa, addr, sizeof sa))
+        return -ECONNREFUSED;
+    if (sa[2] && !capable(CAP_NET_ADMIN))
+        return -EPERM;
+    if (n > 0xFFFF)
+        return -EMSGSIZE;
+    struct dgram meta;
+    memset(&meta, 0, sizeof meta);
+    meta.nl_port = s->lip;
+    meta.cr_pid = current->tgid;
+    meta.cr_uid = current->uid;
+    meta.cr_gid = current->gid;
+    int found = 0;
+    for (struct socket *o = sockets; o; o = o->next) {
+        if (o->domain != AF_NETLINK || o->proto != NETLINK_USERSOCK || o->net != net_now())
+            continue;
+        if (sa[1] && o->lip == sa[1]) {
+            meta.nl_groups = 0;
+            dgram_deliver(o, &meta, (const uint8_t *)b, n);
+            found = 1;
+        } else if (o != s && (o->nl_groups & sa[2])) {     /* (not back to the sender, as Linux) */
+            meta.nl_groups = o->nl_groups & sa[2] & -(o->nl_groups & sa[2]);
+            dgram_deliver(o, &meta, (const uint8_t *)b, n);
+        }
+    }
+    return !found ? -ECONNREFUSED : (long)n;      /* (port 0, the kernel's: nobody) */
+}
+
 /* a process's hotplug event (udevd passing on what it made of the
    kernel's): to the groups its address names, or to one socket by its
    port (udevd's manager hands a worker its event so: refused before, each
@@ -587,7 +626,7 @@ long sys_socket(int domain, int type, int proto)
     if (domain == AF_NETLINK) {
         if (type != SOCK_RAW && type != SOCK_DGRAM)
             return -EINVAL;
-        if (proto != 0 && proto != NETLINK_KOBJECT_UEVENT && proto != NETLINK_GENERIC &&
+        if (proto != 0 && proto != NETLINK_USERSOCK && proto != NETLINK_KOBJECT_UEVENT && proto != NETLINK_GENERIC &&
             proto != NETLINK_NETFILTER && proto != 4 /* NETLINK_SOCK_DIAG: unix_diag */)   /* NETLINK_ROUTE; hotplug events; generic (its controller); nftables (netlink.c) */
             return -EPROTONOSUPPORT;
         struct socket *s = sock_new(type, proto);
@@ -721,7 +760,10 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         }
         /* groups: the hotplug events (1: the kernel's, 2: udevd's); route's
            (links, addresses, routes changed) */
-        s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT || s->proto == NETLINK_ROUTE ? sa[2] : 0;
+        if (s->proto == NETLINK_USERSOCK && sa[2] && !capable(CAP_NET_ADMIN))
+            return -EPERM;              /* (its groups: CAP_NET_ADMIN's, as Linux) */
+        s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT || s->proto == NETLINK_ROUTE ||
+                       s->proto == NETLINK_USERSOCK ? sa[2] : 0;
         return 0;
     }
     if (s->domain == AF_PACKET)
@@ -874,7 +916,8 @@ static long send_k(struct socket *s, const char *b, uint64_t n, int nb, uint64_t
     if (s->domain == AF_UNIX)
         return unix_send(s, b, n, nb, addr, alen);
     if (s->domain == AF_NETLINK)
-        return s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, b, n, addr, alen) : nl_send(s, b, n);
+        return s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, b, n, addr, alen) :
+               s->proto == NETLINK_USERSOCK ? usersock_send(s, b, n, addr, alen) : nl_send(s, b, n);
     if (s->domain == AF_PACKET)
         return packet_send(s, b, n, addr, alen);
     return send_to(s, b, n, nb, has_dst, ip, port);
@@ -1407,7 +1450,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (s->domain == AF_UNIX) {
             r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
         } else if (s->domain == AF_NETLINK) {
-            r = s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen)
+            r = s->proto == NETLINK_USERSOCK ? usersock_send(s, tmp, total, m->name, m->namelen) :
+                s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen)
                                                     : nl_send(s, tmp, total);
         } else if (s->domain == AF_PACKET) {
             r = packet_send(s, tmp, total, m->name, m->namelen);

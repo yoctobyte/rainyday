@@ -193,8 +193,8 @@ int cgroup_clone_into(struct inode *dir)
     struct cgroup *cg = dir ? dir->cg : 0;
     if (!cg || cg->dead)
         return -EBADF;
-    if (cg->children || (cg->pids_on && cg != &root_cg))
-        return -EBUSY;                  /* (no processes where child cgroups or controllers are, as Linux) */
+    if (cg->pids_on && cg != &root_cg)
+        return -EBUSY;                  /* (no processes where controllers are on for children, as Linux) */
     int r = may_move(cg_of(current), cg);
     if (r)
         return r;
@@ -422,8 +422,12 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_PROCS:
             if ((r = number(w, &v)) < 0)
                 return r;
-            if ((cg->children || cg->pids_on) && cg != &root_cg)
-                return -EBUSY;          /* only leaves hold processes (no controllers on in them) */
+            /* no internal processes: refused only where controllers are
+               on for the children (subtree_control), as Linux's
+               cgroup_migrate_vet_dst; a cgroup with children and none on
+               may hold processes (systemd's test-cgroup-setup) */
+            if (cg->pids_on && cg != &root_cg)
+                return -EBUSY;
             struct proc *p = v ? proc_find_user(v) : current;   /* (as the writer's pid namespace numbers it) */
             if (!p || !live(p))
                 return -ESRCH;

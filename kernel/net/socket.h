@@ -240,6 +240,7 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
 /* netlink multicast: to every socket of that protocol listening to one
    of groups; port 0 and the kernel's credentials when the kernel sends */
 #define NETLINK_ROUTE 0
+#define NETLINK_USERSOCK 2          /* between programs only: the kernel takes nothing */
 #define NETLINK_KOBJECT_UEVENT 15
 #define NETLINK_GENERIC 16
 #define NETLINK_NETFILTER 12

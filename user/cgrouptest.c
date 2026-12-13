@@ -130,6 +130,21 @@ static void cpustat(void)
         printf("cgrouptest: cpu.stat usage %llu -> %llu\n", before, after);
     check("its CPU time stays in cpu.stat", after >= before + 150000);
     check("rmdir c", rmdir(CG "/c") == 0);
+
+    /* a cgroup with a child cgroup but no controllers on for it takes
+       processes (only subtree_control makes it EBUSY, as Linux) */
+    check("mkdir c/k", mkdir(CG "/c", 0755) == 0 && mkdir(CG "/c/k", 0755) == 0);
+    pid_t k = fork();
+    if (k == 0) {
+        pause();
+        _exit(0);
+    }
+    check("into c, which has a child", put_pid(CG "/c/cgroup.procs", k) == 0);
+    check("and on into c/k", put_pid(CG "/c/k/cgroup.procs", k) == 0);
+    check("back to the root", put_pid(CG "/cgroup.procs", k) == 0);
+    kill(k, SIGKILL);
+    waitpid(k, 0, 0);
+    check("rmdir c/k, c", rmdir(CG "/c/k") == 0 && rmdir(CG "/c") == 0);
 }
 
 static void pids(void)
