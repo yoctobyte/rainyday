@@ -284,6 +284,8 @@ NTSTATUS WINAPI notext_D3DKMTSetVidPnSourceOwner(const void *o) { (void)o; retur
 NTSTATUS WINAPI notext_D3DKMTQueryVideoMemoryInfo(void *q) { (void)q; return NOTEXT_STATUS_NOT_SUPPORTED; }
 NTSTATUS WINAPI notext_D3DKMTCreateDCFromMemory(void *c) { (void)c; return NOTEXT_STATUS_NOT_SUPPORTED; }
 NTSTATUS WINAPI notext_D3DKMTDestroyDCFromMemory(const void *d) { (void)d; return NOTEXT_STATUS_INVALID_PARAMETER; }
+/* (Wine 11's wined3d sends its own drivers an escape, a full-screen window's present rectangle; it ignores the answer) */
+NTSTATUS WINAPI notext_D3DKMTEscape(const void *e) { (void)e; return NOTEXT_STATUS_NOT_SUPPORTED; }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {

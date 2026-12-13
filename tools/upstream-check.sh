@@ -29,6 +29,7 @@ for t in "$ROS_CORE_COMMIT" "$ROS_SHELL_COMMIT"; do
   h=$(git -C "$d" rev-parse HEAD 2>/dev/null)
   [[ $h == "$t" ]] && ok "tree $d at its pin" || no "tree $d is at $h, not $t"
 done
+hash_is "${WINE_WORK:-/scratch/rainyday/us/wine}/${WINE_TARBALL_URL##*/}" "$WINE_SHA256" "Wine $WINE_TAG"
 hash_is "${MESA_WORK:-/scratch/rainyday/us/mesa}/mesa-$MESA_VERSION.tar.xz" "$MESA_SHA256" "Mesa $MESA_VERSION"
 hash_is "/scratch/rainyday/us/virgl/virglrenderer-$VIRGLRENDERER_VERSION.tar.bz2" "$VIRGLRENDERER_SHA256" "virglrenderer $VIRGLRENDERER_VERSION"
 grep -q "wine-mono-$WINE_MONO_VERSION-" "$here/apps.list" && ok "wine-mono $WINE_MONO_VERSION is apps.list's" ||

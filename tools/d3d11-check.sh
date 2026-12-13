@@ -8,12 +8,13 @@
 # triangle is not. NOTGPU=1: through not-gpu instead (as tools/notgpu-e2e-check.sh: Mesa's virgl, the test-only
 # Alpine overlay's llvmpipe, 3 GiB), whose GL takes wined3d to 11_0, and the triangle is checked.
 #   tools/d3d11-check.sh KERNEL BUSYBOX
-#   WINE_PE=dir: Wine's x86_64 PE DLLs (default the host's Wine, the first trial; 0145: Wine 11.0's own build)
+#   WINE_PE=dir: Wine's x86_64 PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG)
 #   WINEDEBUG=channels: Wine's debug output in the program (+d3d_caps, say)
 #   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-wine=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
+[[ -n ${WINE_PE:-} || -f $wine/wined3d.dll ]] || "$here/wine-build.sh" "$wine" || exit 1
 gpu=${NOTGPU:-0}
 if ((gpu)); then
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}

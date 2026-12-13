@@ -63,7 +63,7 @@ TryAcquireSRWLockExclusive, the K32* process-module calls, inet_pton, and a Heap
 Direct3D DLLs (0145): SetThreadDescription, ResolveDelayLoadedAPI (delay-loaded imports), and gdi32's
 D3DKMTOpenAdapterFromGdiDisplayName, D3DKMTOpenAdapterFromLuid, D3DKMTCreateDevice, D3DKMTCloseAdapter,
 D3DKMTDestroyDevice, D3DKMTSetVidPnSourceOwner (one adapter, fixed handles), D3DKMTQueryVideoMemoryInfo,
-D3DKMTCreateDCFromMemory, D3DKMTDestroyDCFromMemory ("not supported": wined3d's own fallbacks).
+D3DKMTCreateDCFromMemory, D3DKMTDestroyDCFromMemory, D3DKMTEscape ("not supported": wined3d's own fallbacks).
 
 ## Open
 

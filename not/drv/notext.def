@@ -25,3 +25,4 @@ EXPORTS
     D3DKMTQueryVideoMemoryInfo = notext_D3DKMTQueryVideoMemoryInfo
     D3DKMTCreateDCFromMemory = notext_D3DKMTCreateDCFromMemory
     D3DKMTDestroyDCFromMemory = notext_D3DKMTDestroyDCFromMemory
+    D3DKMTEscape = notext_D3DKMTEscape

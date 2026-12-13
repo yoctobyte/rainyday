@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Wine's PE DLLs NOT takes whole (ticket 0145; not/UPSTREAM.md's layer 6): from the release tarball not/upstream.conf
+# pins (its SHA-256; its signature checked when gpg has WINE_SIGNING_KEY, said when not), configured without the
+# Unix side's libraries (only the x86_64 PE half is built) and only the DLLs listed here, unchanged.
+#   tools/wine-build.sh [OUTDIR]     (default /scratch/rainyday/us/wine/out; WINE_WORK=dir: tarball, source, build)
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$here/../not/upstream.conf"; }
+tag=$(pin WINE_TAG) url=$(pin WINE_TARBALL_URL) sha=$(pin WINE_SHA256) key=$(pin WINE_SIGNING_KEY)
+dlls="d3d11 dxgi wined3d d3dcompiler_47"    # (each dlls/NAME; Direct3D 11 and what it needs: 0145)
+work=${WINE_WORK:-/scratch/rainyday/us/wine}
+out=${1:-$work/out}
+mkdir -p "$work" "$out"
+tar=$work/${url##*/}
+[[ -f $tar ]] || curl -sSfL -o "$tar.part" "$url" && { [[ -f $tar ]] || mv "$tar.part" "$tar"; }
+echo "$sha  $tar" | sha256sum -c --quiet || { echo "wine-build: $tar is not the tarball pinned in not/upstream.conf"; exit 1; }
+[[ -f $tar.sign ]] || curl -sSfL -o "$tar.sign" "$url.sign" || true
+if gpg --list-keys "$key" > /dev/null 2>&1; then
+  gpg --verify "$tar.sign" "$tar" 2>&1 | grep -q "Good signature" || { echo "wine-build: $tar's signature is not good"; exit 1; }
+else
+  echo "wine-build: note: gpg does not have $key: the signature is not checked (the SHA-256 is)" >&2
+fi
+src=$work/$tag
+[[ -d $src ]] || tar -C "$work" -xf "$tar"
+b=$work/build-$tag
+mkdir -p "$b"
+cd "$b"
+[[ -f Makefile ]] || nice -n19 "$src/configure" --enable-archs=x86_64 --without-x --without-freetype --without-gstreamer \
+  --without-alsa --without-pulse --without-oss --without-cups --without-dbus --without-gnutls --without-krb5 --without-sane \
+  --without-usb --without-v4l2 --without-wayland --without-vulkan --without-opencl --without-pcap --without-gphoto \
+  --without-udev --without-unwind --without-sdl --without-capi --without-netapi --without-fontconfig --without-xinerama \
+  > configure.log 2>&1 || { echo "wine-build: configure failed: $b/configure.log"; exit 1; }
+nice -n19 make -j2 $(for d in $dlls; do echo "dlls/$d/x86_64-windows/$d.dll"; done) > make.log 2>&1 ||
+  { echo "wine-build: make failed: $b/make.log"; tail -5 make.log; exit 1; }
+for d in $dlls; do cp "dlls/$d/x86_64-windows/$d.dll" "$out/"; done
+echo "wine-build: $out: $(cd "$out" && echo *) ($tag)"
