@@ -751,6 +751,15 @@ static void teb_mapped(struct call *c, int64_t r)
     }
     *(uint64_t *)(t + 0x08) = it[2];               /* StackBase */
     *(uint64_t *)(t + 0x10) = it[3];               /* StackLimit */
+    {   /* kernel32's guard page under it (BaseCreateStack): NT's kernel moves StackLimit down when the stack
+           touches it, NOT keeps no guard pages, and the page is plain memory here. Counted in from the start, so
+           a stack that grows into it is still inside [StackLimit, StackBase), as RtlUnwindEx checks (0140:
+           an exception's unwind on a new thread returned, its frames there). Below it the reserve faults, and
+           exception() grows the stack and moves StackLimit. */
+        uint8_t b;
+        if (it[3] - 0x1000 >= it[4] && !peek(c->q.pid, it[3] - 0x1000, &b, 1))
+            *(uint64_t *)(t + 0x10) = it[3] - 0x1000;
+    }
     *(uint64_t *)(t + 0x30) = teb;                 /* Self */
     *(uint64_t *)(t + 0x40) = NT_ID(c->q.pid);  /* ClientId (the thread's id: once made) */
     *(uint64_t *)(t + 0x60) = peb;

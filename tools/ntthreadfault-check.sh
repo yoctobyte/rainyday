@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A DLL whose DllMain faults on DLL_THREAD_ATTACH (ticket 0139): user/ntthreadfault.c. ntdll catches the access
 # violation in LdrpInitializeThread and the new thread runs its routine (exit code 5), as on Windows; the process
-# ends with status 0 and no unhandled exception. One VM (the lock taken here).
+# ends with status 0 and no unhandled exception. Needs a real-SEH ntdll (0139); with the ISO's: 0140. One VM (the lock taken here).
 #   tools/ntthreadfault-check.sh KERNEL BUSYBOX     (ROS_SYSTEM32, ROS_PATCHED as rulswtest's); KEEP=FILE: the VM's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

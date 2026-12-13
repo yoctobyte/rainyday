@@ -89,3 +89,4 @@ DLLs come from a compiler with real SEH. A test: an exception in a DLL's DLL_THR
   My estimate: 2 to 4 days with a checker like tools/pseh-check.py's body check over every object. The
   clang-cl route instead touches the build: 2 to 3 days to bring ros-build's whole set and the apps to PASS.
   It also gives the compilers ReactOS itself uses on amd64 (MSVC).
+- 2026-12-13: Owner's decision: ReactOS's DLLs move to clang-cl (tools/ros-clangcl), with our wrapper where it can do the job and a small compatibility patch file where it can't. No rewriting of ReactOS sources (the nested-function and state-variable routes are out), and no Windows-ABI or SEH mode in PXX. clang is already on PXX's corpus plan (frank-user); a PXX-built clang can replace the host's later. Next: ros-build with clang-cl for the whole set, then the suite, the checks and the apps. Patch 0035 goes once ntdll is clang-cl's.

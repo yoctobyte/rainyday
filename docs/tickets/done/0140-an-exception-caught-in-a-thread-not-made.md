@@ -27,3 +27,5 @@ Done when: tools/ntthreadfault-check.sh passes with the ISO's ntdll (ROS_PATCHED
 ## Log
 
 - 2026-12-13: opened.
+- 2026-12-13: Fixed in not/nt_thread.c: a new thread's TEB StackLimit counts kernel32's guard page in (BaseCreateStack puts it under a 4 KiB commit; NT's kernel would move StackLimit when the stack touched it, and NOT keeps no guard pages). The exception's frames there are now inside [StackLimit, StackBase), so RtlUnwindEx reaches the handler. Below the guard page the reserve faults as before and exception() grows the stack. ntthreadfault-check PASS with the ISO's MSVC ntdll and with clang-cl's; gcc's ntdll still misses the handler (0139, its scopes). Suite, ntinitfault and all 11 apps PASS (one suite run lost the DirectSound 'played' line, a timing flake: the rerun passed). Tried first and dropped: real PAGE_GUARD pages (PROT_NONE plus a table); NOT's own writes into those stacks then failed, and winforms, mpg123 and curl broke. Not done: a guard page off a stack still never raises STATUS_GUARD_PAGE_VIOLATION (nothing in the suite or apps needs it).
+- 2026-12-13: open -> done.

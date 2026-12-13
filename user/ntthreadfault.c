@@ -1,7 +1,9 @@
 /* A DLL whose DllMain faults on DLL_THREAD_ATTACH (ticket 0139): ntdll's LdrpInitializeThread catches it with
    its _SEH2_EXCEPT and the new thread goes on to its routine, as on Windows. With gcc's PSEH that call lies
    outside the try's scope (tools/pseh-check.py OBJ:SRC on ldr/ldrinit.c, try 598), so the thread's start
-   ends the process instead. Built twice by tools/ntthreadfault-check.sh: with -DDLL the DLL, else the program. */
+   ends the process instead. With a real-SEH ntdll (MSVC's, clang-cl's) the handler is found, and the unwind
+   must then find its frames inside the TEB's stack limits: the exception's frames go below a new thread's
+   4 KiB commit, into kernel32's guard page (0140). Built twice by tools/ntthreadfault-check.sh: with -DDLL the DLL, else the program. */
 #include <stdio.h>
 #include <windows.h>
 
