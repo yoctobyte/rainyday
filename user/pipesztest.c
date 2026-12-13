@@ -1,0 +1,66 @@
+/* pipesztest: F_GETPIPE_SZ and F_SETPIPE_SZ (systemd's test-fiber-ops
+   asks for 1 byte: a page, as Linux rounds it). The pipe then holds that
+   much: a nonblocking write past it is EAGAIN; poll says no room; less
+   than it holds is EBUSY. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void)
+{
+    int p[2], e = 0;
+    static char b[65536];
+    if (pipe2(p, O_NONBLOCK) < 0)
+        return 1;
+    long def = fcntl(p[0], F_GETPIPE_SZ);
+    if (def != 65536) {
+        printf("pipesztest: FAIL the default size %ld (want 65536)\n", def);
+        e = 1;
+    }
+    long r = fcntl(p[1], F_SETPIPE_SZ, 1);
+    if (r != 4096 || fcntl(p[0], F_GETPIPE_SZ) != 4096) {
+        printf("pipesztest: FAIL F_SETPIPE_SZ 1: %ld errno %d (want 4096)\n", r, errno);
+        e = 1;
+    }
+    r = fcntl(p[1], F_SETPIPE_SZ, 5000);
+    if (r != 8192) {
+        printf("pipesztest: FAIL F_SETPIPE_SZ 5000: %ld (want 8192)\n", r);
+        e = 1;
+    }
+    fcntl(p[1], F_SETPIPE_SZ, 4096);
+    long w = write(p[1], b, sizeof b);
+    long w2 = write(p[1], b, 1);
+    struct pollfd pf = { p[1], POLLOUT, 0 };
+    int pr = poll(&pf, 1, 0);
+    if (w != 4096 || w2 != -1 || errno != EAGAIN || pr != 0) {
+        printf("pipesztest: FAIL a 4096-byte pipe took %ld, then %ld (errno %d), poll %d\n", w, w2, errno, pr);
+        e = 1;
+    }
+    if (read(p[0], b, 100) != 100 || (r = fcntl(p[1], F_SETPIPE_SZ, 4096)) != 4096) {
+        printf("pipesztest: FAIL setting the size it has: %ld\n", r);
+        e = 1;
+    }
+    {
+        int q[2];
+        if (pipe(q) == 0) {
+            if (write(q[1], b, 10000) != 10000)
+                return 1;
+            r = fcntl(q[1], F_SETPIPE_SZ, 4096);
+            if (r != -1 || errno != EBUSY) {
+                printf("pipesztest: FAIL shrinking under what it holds: %ld errno %d (want EBUSY)\n", r, errno);
+                e = 1;
+            }
+        }
+    }
+    if (fcntl(open("/dev/null", O_RDONLY), F_GETPIPE_SZ) != -1 || errno != EBADF) {
+        printf("pipesztest: FAIL F_GETPIPE_SZ on a file: errno %d (want EBADF)\n", errno);
+        e = 1;
+    }
+    if (!e)
+        printf("pipesztest: ok\n");
+    return e;
+}

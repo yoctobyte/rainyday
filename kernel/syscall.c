@@ -1691,6 +1691,11 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
            as on Linux, so this reaches all of them */
         f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
         return 0;
+    case 1031:                          /* F_SETPIPE_SZ */
+    case 1032:                          /* F_GETPIPE_SZ */
+        if (f->kind != FILE_PIPE)
+            return -EBADF;
+        return pipe_size(f->pipe, cmd == 1031, arg);
     case 1033:                          /* F_ADD_SEALS: a memfd's */
     case 1034: {                        /* F_GET_SEALS */
         struct inode *ip = f->kind == FILE_INODE ? f->inode : 0;

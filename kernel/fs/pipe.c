@@ -24,6 +24,7 @@ struct pipe {
     uint64_t ropens, wopens;    /* opens so far, for a FIFO open waiting on the other side */
     uint64_t id;                /* its name in /proc (pipe:[id]) and fstat's st_ino */
     int polled;                 /* pipe_poll looked at it since the last poll wakeup */
+    uint64_t cap;               /* what it holds at most: PIPE_SIZE, or less (F_SETPIPE_SZ) */
 };
 
 int poll_chan;
@@ -78,6 +79,8 @@ static struct pipe *pipe_alloc(void)
     struct pipe *pp = kmalloc(sizeof *pp);
     if (pp)
         memset((char *)pp + sizeof pp->buf, 0, sizeof *pp - sizeof pp->buf);
+    if (pp)
+        pp->cap = PIPE_SIZE;
     return pp;
 }
 _Static_assert(__builtin_offsetof(struct pipe, buf) == 0, "the ring first");
@@ -132,7 +135,7 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
             signal_send(current, SIGPIPE);
             return done ? (long)done : -EPIPE;
         }
-        uint64_t room = PIPE_SIZE - (pp->w - pp->r);
+        uint64_t room = pp->cap - (pp->w - pp->r);
         if (room == 0 || (n <= PIPE_BUF && room < n)) {     /* (a small write: whole or not yet) */
             if (nonblock)
                 return done ? (long)done : -EAGAIN;
@@ -175,8 +178,8 @@ long pipe_wait_room(struct pipe *pp, int nonblock)
             signal_send(current, SIGPIPE);
             return -EPIPE;
         }
-        if (pp->w - pp->r < PIPE_SIZE)
-            return (long)(PIPE_SIZE - (pp->w - pp->r));
+        if (pp->w - pp->r < pp->cap)
+            return (long)(pp->cap - (pp->w - pp->r));
         if (nonblock)
             return -EAGAIN;
         wakeup(pp);
@@ -324,14 +327,14 @@ int pipe_poll(struct pipe *pp, int write_end)
     if (write_end == 2) {               /* a FIFO open both ways */
         if (pp->w != pp->r)
             ev |= POLLIN;
-        if (PIPE_SIZE - (pp->w - pp->r) >= PIPE_BUF)
+        if (pp->cap - (pp->w - pp->r) >= PIPE_BUF)
             ev |= POLLOUT;
         return ev;
     }
     if (write_end) {
         if (pp->readers == 0)
             ev |= POLLERR;
-        else if (PIPE_SIZE - (pp->w - pp->r) >= PIPE_BUF)
+        else if (pp->cap - (pp->w - pp->r) >= PIPE_BUF)
             ev |= POLLOUT;                /* (room for a PIPE_BUF write whole, as write takes it: Linux's free slot) */
     } else {
         if (pp->w != pp->r)
@@ -340,4 +343,25 @@ int pipe_poll(struct pipe *pp, int write_end)
             ev |= POLLHUP;
     }
     return ev;
+}
+
+/* F_GETPIPE_SZ, F_SETPIPE_SZ: what it holds. A size asked is rounded up to
+   a power of two of pages, as Linux's; up to the ring's own (PIPE_SIZE):
+   more is EPERM, as Linux's past pipe-max-size for a user (its ring is
+   fixed here); less than it holds now is EBUSY. Its new size returned. */
+long pipe_size(struct pipe *pp, int set, uint64_t want)
+{
+    if (!set)
+        return (long)pp->cap;
+    uint64_t n = PIPE_BUF;
+    while (n < want && n < PIPE_SIZE * 2)
+        n <<= 1;
+    if (n > PIPE_SIZE)
+        return -EPERM;
+    if (pp->w - pp->r > n)
+        return -EBUSY;
+    pp->cap = n;
+    wakeup(pp);
+    wakeup(&poll_chan);
+    return (long)n;
 }
