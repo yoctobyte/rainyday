@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cl for ReactOS's clang-cl build on Linux (0139 experiment). The asm preprocessing (/EP /D_USE_ML) gets asm.inc's
+# cl for ReactOS's clang-cl build on Linux (0139, 0142). The asm preprocessing (/EP /D_USE_ML) gets asm.inc's
 # GNU form instead of its MASM one (clang's assembler takes that; llvm-ml64 does not take ReactOS's MASM), marked
 # for the ml64 shim. Anything else: clang-cl.
 if [[ " $* " == *" /EP "* && " $* " == *" /D_USE_ML "* ]]; then
@@ -8,8 +8,15 @@ if [[ " $* " == *" /EP "* && " $* " == *" /D_USE_ML "* ]]; then
     /nologo|/X|/EP|/c|/D_USE_ML) ;;
     /D*) a+=("-D${x#/D}");; /I*) a+=("-I${x#/I}");; -D*|-I*) a+=("$x");;
     *) src=$x;; esac; done
+  # (asm.inc's GNU form needs ksamd64.inc in GNU form too: this build's own, made from its MASM form, the values
+  #  the same; and MSVC's _M_AMD64)
+  b=${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64; ks=$b/sdk/include/asm/ksamd64.inc; g=$b/gnu-inc
+  if [[ -f $ks && ( ! -f $g/ksamd64.inc || $ks -nt $g/ksamd64.inc ) ]]; then
+    mkdir -p "$g"
+    sed -E 's/^([[:space:]]*[A-Za-z_][A-Za-z0-9_]*)[[:space:]]+equ[[:space:]]+0*([0-9A-Fa-f]+)h[[:space:]]*$/\1 = 0x\2/; s/^;(.*)$/\/*\1 *\//' "$ks" > "$g/ksamd64.inc.$$" &&
+      mv "$g/ksamd64.inc.$$" "$g/ksamd64.inc"
+  fi
   echo "# rainyday-gnu-asm"
-  # (asm.inc's GNU form needs the GNU-form ksamd64.inc: the gcc build's, same values; and MSVC's _M_AMD64)
-  exec clang --target=x86_64-w64-windows-gnu -E -P -x assembler-with-cpp -D_M_AMD64 -D_M_X64 -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-MinGW-amd64/sdk/include/asm "${a[@]}" "$src"
+  exec clang --target=x86_64-w64-windows-gnu -E -P -x assembler-with-cpp -D_M_AMD64 -D_M_X64 -I"$g" "${a[@]}" "$src"
 fi
 exec /usr/bin/clang-cl "$@"

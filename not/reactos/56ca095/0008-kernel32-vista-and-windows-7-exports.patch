@@ -249,7 +249,7 @@ index ecd51f8447e..974ef3dc0e9 100644
  @ stdcall AreFileApisANSI()
  @ stdcall AssignProcessToJobObject(ptr ptr)
  @ stdcall AttachConsole(long)
-@@ -29,14 +29,14 @@
+@@ -29,14 +29,13 @@
  @ stdcall BaseCleanupAppcompatCacheSupport(ptr)
  @ stdcall BaseDumpAppcompatCache()
  @ stdcall BaseFlushAppcompatCache()
@@ -257,7 +257,7 @@ index ecd51f8447e..974ef3dc0e9 100644
 +@ stub BaseGenerateAppCompatData
  @ stdcall BaseInitAppcompatCacheSupport()
  @ stdcall BaseIsAppcompatInfrastructureDisabled() IsShimInfrastructureDisabled
- @ stdcall -version=0x501-0x502 BaseProcessInitPostImport()
+-@ stdcall -version=0x501-0x502 BaseProcessInitPostImport()
 -@ stdcall -version=0x600+ BaseProcessInitPostImport() # HACK: This export is dynamicaly imported by ntdll
 +@ stdcall BaseProcessInitPostImport() # HACK: This export is dynamicaly imported by ntdll
  ;@ stdcall -version=0x502 -arch=x86_64 BaseProcessStart()

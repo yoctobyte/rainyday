@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Rainyday's patched ReactOS DLLs (ticket 0084): ReactOS with Rainyday's patches (not/reactos/*.patch) on top,
-# built with gcc (mingw-w64); the DLLs that change are copied to OUT (and patched programs: ftp, taskmgr,
-# msconfig). The other DLLs stay the system32's: the patched ones replace them file for file.
+# built with clang-cl (0142: the compiler's own SEH; gcc's PSEH emulation on amd64 loses try scopes, 0139) through
+# tools/ros-clangcl; the DLLs that change are copied to OUT (and patched programs: ftp, taskmgr, msconfig). The
+# other DLLs stay the system32's: the patched ones replace them file for file.
 #   tools/ros-build.sh [OUT]    (default /scratch/rainyday/ros-patched)
-# Needs: git, cmake, ninja, bison, flex, x86_64-w64-mingw32-gcc, -g++ and -objdump.
+# Needs: git, cmake, ninja, bison, flex, clang-cl, lld-link and llvm-{lib,rc,mt,ml} 20 or later, binutils'
+# x86_64-w64-mingw32 windmc, gcc (as an assembler) and -objdump.
 #
 # Two trees (0129):
 #  - the core, from the commit the system32 really is (ROS_SYSTEM32's ntoskrnl names it; ROS_COMMIT, if given,
@@ -50,7 +52,6 @@ tree() {
                                                            #  then have kernel32's exports that shell32 imports)
     git -C "$t" apply "$p" || { echo "ros-build: $n does not apply at $short (a version in not/reactos/$short/?)" >&2; return 1; }
   done
-  [[ -f $t/output-MinGW-amd64/build.ninja ]] || (cd "$t" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
   echo "$t"
 }
 mkdir -p "$out"
@@ -61,17 +62,17 @@ dlls="kernel32 ws2_32 iphlpapi winmm comctl32 uxtheme dwmapi avrt msvcrt schanne
 mods="win32ss/user/user32 dll/ntdll win32ss/printing/providers/localspl win32ss/gdi/gdi32"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll; localspl: 0134; gdi32: 0137)
 drvs="win32ss/printing/base/winspool"   # (patched .drv DLLs: each DIR/NAME, NAME.drv; winspool: 0137)
 progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (each DIR/NAME, NAME.exe)
-nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $drvs $progs; do echo "${p##*/}"; done)
-for d in $dlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
-for m in $mods; do cp "$src/output-MinGW-amd64/$m/${m##*/}.dll" "$out/"; done
-for m in $drvs; do cp "$src/output-MinGW-amd64/$m/${m##*/}.drv" "$out/"; done
-for p in $progs; do cp "$src/output-MinGW-amd64/$p/${p##*/}.exe" "$out/"; done
+ROS_TREE=$src nice -n19 "$here/ros-clangcl/build.sh" $dlls $(for p in $mods $drvs $progs; do echo "${p##*/}"; done) >&2
+for d in $dlls; do cp "$src/output-clangcl-amd64/dll/win32/$d/$d.dll" "$out/"; done
+for m in $mods; do cp "$src/output-clangcl-amd64/$m/${m##*/}.dll" "$out/"; done
+for m in $drvs; do cp "$src/output-clangcl-amd64/$m/${m##*/}.drv" "$out/"; done
+for p in $progs; do cp "$src/output-clangcl-amd64/$p/${p##*/}.exe" "$out/"; done
 # the shell set
 src=$(tree "$shcommit" shell)
 sdlls="comdlg32 shell32 shlwapi shcore"   # (shlwapi: with shell32 from the same tree, its QuerySourceCreateFromKey, 0112)
 files="dll/win32/kernelbase/kernelbase_ros.dll"   # (by path: shlwapi's imports)
-nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $sdlls $(for f in $files; do f=${f##*/}; echo "${f%.*}"; done)
-for d in $sdlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
-for f in $files; do cp "$src/output-MinGW-amd64/$f" "$out/"; done
+ROS_TREE=$src nice -n19 "$here/ros-clangcl/build.sh" $sdlls $(for f in $files; do f=${f##*/}; echo "${f%.*}"; done) >&2
+for d in $sdlls; do cp "$src/output-clangcl-amd64/dll/win32/$d/$d.dll" "$out/"; done
+for f in $files; do cp "$src/output-clangcl-amd64/$f" "$out/"; done
 echo "ros-build: $out: $(cd "$out" && echo *)"
 python3 -I "$here/ros-imports-check.py" "$out" "$sys32"
