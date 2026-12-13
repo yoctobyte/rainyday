@@ -7,12 +7,14 @@
 #    kernelbase import renamed kernel32 (WaitOnAddress, the thread pool: Rainyday's kernel32 has them)
 #   tools/not-winrt.sh OUTDIR
 #   ROS_SYSTEM32=dir  ReactOS's system32 (ucrtbase)
-#   WINE_PE=dir       Wine's 64-bit PE DLLs (default the host's wine package's)
+#   WINE_PE=dir       Wine's 64-bit PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG, built
+#                     first if not yet; until 0145 the host's wine package's)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
 s32=${ROS_SYSTEM32:?ROS_SYSTEM32: ReactOS system32}
-wine=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
+[[ -n ${WINE_PE:-} || -f $wine/vcruntime140.dll ]] || "$here/wine-build.sh" "$wine" >&2 || exit 1
 CC=${MINGW_CC:-x86_64-w64-mingw32-gcc}
 pt="python3 -I $here/pe-tool.py"
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-winrt.XXXXXX")

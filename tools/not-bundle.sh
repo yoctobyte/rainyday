@@ -9,7 +9,7 @@
 #   NOTCC="gcc ..."   how NOT is built (default static gcc); X11=0: no not-x11
 #   ROS_INF=file      ReactOS's syssetup.inf (default $ROS_SYSTEM32/../inf/syssetup.inf): with it, the COM DLLs
 #                     it lists, regsvr32 and not-register, which registers them at NOT's first start (0098)
-#   WINE_PE=dir       Wine's 64-bit PE DLLs (default the host's wine package's): with them, the VS 2015+ runtime
+#   WINE_PE=dir       Wine's 64-bit PE DLLs (default WINE_OUT, below): with them, the VS 2015+ runtime
 #                     (tools/not-winrt.sh: Wine's vcruntime140, msvcp140, the UCRT's API sets over ucrtbase; 0100)
 #   MESA_OUT=dir      Mesa's GL (tools/mesa-build.sh; default /scratch/rainyday/us/mesa/out): with it, its
 #                     opengl32 (GL 3.3, softpipe) in ReactOS's one's place, and Direct3D 9 (d3d9, wined3d) over it (0104)
@@ -59,9 +59,9 @@ todo+=(winmm.dll msacm32.dll msacm32.drv)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
 [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] && todo+=(opengl32.dll d3d9.dll d3dwine.dll)   # (3D: 0104)
 wineout=${WINE_OUT:-/scratch/rainyday/us/wine/out}
-wdlls=$(cd "$wineout" 2>/dev/null && ls *.dll 2>/dev/null || true)
+wdlls=$(cd "$wineout" 2>/dev/null && ls *.dll 2>/dev/null | grep -v '^vcruntime140\|^msvcp140' || true)   # (the runtime: not-winrt's)
 for f in $wdlls; do for i in $(peimports "$wineout/$f" | sort -u); do todo+=("$i"); done; done   # (what they import from ReactOS)
-winepe=${WINE_PE:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+winepe=${WINE_PE:-$wineout}
 [[ -f $winepe/vcruntime140.dll ]] && todo+=(ucrtbase.dll)   # (the runtime's base: not-winrt below)
 for f in "$s32"/../winsxs/*_*/*.dll; do
   [[ -f $f ]] && for i in $(peimports "$f" | sort -u); do todo+=("$i"); done

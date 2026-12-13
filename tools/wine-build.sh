@@ -7,7 +7,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$here/../not/upstream.conf"; }
 tag=$(pin WINE_TAG) url=$(pin WINE_TARBALL_URL) sha=$(pin WINE_SHA256) key=$(pin WINE_SIGNING_KEY)
-dlls="d3d11 dxgi wined3d d3dcompiler_47 d3d10 d3d10_1 d3d10core d3dcompiler_39 d2d1 dwrite"   # (each dlls/NAME: Direct3D 10
+dlls="d3d11 dxgi wined3d d3dcompiler_47 d3d10 d3d10_1 d3d10core d3dcompiler_39 d2d1 dwrite
+      vcruntime140 vcruntime140_1 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids"
+                                            # (each dlls/NAME: the VS 2015+ runtime, tools/not-winrt.sh: 0100; Direct3D 10
                                             # and 11, and Direct2D over them; dwrite: its PE half, which d2d1 needs
                                             # (no fonts: their part is in Wine's Unix side): 0145)
 work=${WINE_WORK:-/scratch/rainyday/us/wine}

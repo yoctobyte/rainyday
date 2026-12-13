@@ -14,7 +14,7 @@ on top of upstream code has a place and a reason. The versions and hashes are in
 | 3 | Our ReactOS patches | `not/reactos/NNNN-*.patch` (all trees; a commit's own version in `not/reactos/<commit>/`). | yes |
 | 4 | Build compatibility | `tools/ros-clangcl/` (wrapper) and its `tree.patch`: ReactOS built with clang-cl on Linux. | yes |
 | 5 | notext.dll | `not/drv/notext.c`: exports ReactOS's DLLs lack, which NOT's loader adds (impfix). | yes |
-| 6 | Whole DLLs from elsewhere | wine-mono (.NET), Mesa (opengl32); Wine's DLLs at `WINE_TAG` (0145, planned). Taken as they are. | no |
+| 6 | Whole DLLs from elsewhere | wine-mono (.NET), Mesa (opengl32); Wine's at `WINE_TAG` (tools/wine-build.sh): Direct3D 10/11, DXGI, Direct2D, dwrite's PE half (0145), the VS 2015+ runtime (0100). Taken as they are. | no |
 
 ## Where a change goes (in this order)
 
@@ -70,5 +70,5 @@ GetFontFileInfo, GetFontFileData (failing: no DirectWrite fonts from GDI ones).
 ## Open
 
 - One ReactOS commit instead of two: blocked (0149): no current x64 system32 upstream; options for the owner.
-- Wine 11.0's Direct3D 10/11, DXGI and Direct2D (0145): notext.dll's exports in; D3D11 runs (the host's Wine
-  10 DLLs for now); Wine 11.0's own build and into the image next.
+- Wine 11.0 (0145): Direct3D 11 and Direct2D run, built from the signed tarball and in the image (not-bundle).
+  Not yet: ReactOS's own d3d8/d3d9/ddraw onto Wine 11's wined3d; DirectWrite's fonts (Wine's Unix side: not ours).
