@@ -39,6 +39,37 @@ static uint32_t ring;                   /* the data's room */
 static char *old;                       /* the last run's log */
 static uint64_t old_len;
 static int on, skipping;                /* (skipping: inside a line's "<p>") */
+static uint32_t flushed;                /* the data written back to RAM up to here */
+
+/* The area is mapped write-back (the direct map), and a reset (the
+   watchdog's) does not write the caches back: a line still there is lost
+   (on ford the hung run's last line, "ktest: hang", was). So at each line's
+   end its bytes and the header go out to RAM (Linux maps its area uncached
+   instead). */
+static void flush_range(volatile const void *p, size_t n)
+{
+#if defined(__x86_64__)
+    for (uintptr_t a = (uintptr_t)p & ~(uintptr_t)63; a < (uintptr_t)p + n; a += 64)
+        __asm__ volatile ("clflush (%0)" : : "r"(a) : "memory");
+#else
+    (void)p, (void)n;
+#endif
+}
+
+static void flush_written(void)
+{
+    uint32_t s = z->start;
+    if (s < flushed) {                  /* (wrapped) */
+        flush_range(&z->data[flushed], ring - flushed);
+        flushed = 0;
+    }
+    flush_range(&z->data[flushed], s - flushed);
+    flush_range(z, sizeof *z);
+#if defined(__x86_64__)
+    __asm__ volatile ("mfence" : : : "memory");
+#endif
+    flushed = s;
+}
 
 static uint64_t memparse(const char *s, const char **end)
 {
@@ -177,6 +208,8 @@ void pstore_putc(char c)
     z->start = s + 1 == ring ? 0 : s + 1;
     if (z->size < ring)
         z->size = z->size + 1;
+    if (c == '\n')
+        flush_written();
 }
 
 uint64_t pstore_old_len(void)
