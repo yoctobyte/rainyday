@@ -152,6 +152,8 @@ EOP
 done
 wait $q
 rm -f -- "$mon"
-tr -d '\r' < "$work/console" | sed 's/\x1b\[[?0-9;]*[a-zA-Z]//g' > "$work/out"   # (pacman's ESC[?25l too)
+# terminal escapes out: CSI (pacman's ESC[?25l, systemd's ESC[!p), OSC and DCS up to their
+# terminator (systemd's ESC]3008;...ESC\ context marks run into the next line), ESC 7/8
+tr -d '\r' < "$work/console" | perl -pe 's/\e[P\]][^\a\e]*(?:\a|\e\\)//g; s/\e\[[?!>0-9;]*[a-zA-Z]//g; s/\e[78]//g' > "$work/out"
 sed -n '/^sdrun: start/,/^sdrun: exit/p' "$work/out" | grep -av '^rainyday:\|^sdrun: start'   # (the command's output and its exit)
 grep -aq '^sdrun: exit' "$work/out" || { echo "sdrun: no exit (timeout or hang)"; grep -a 'FAILED\|panic' "$work/out" | head; exit 1; }
