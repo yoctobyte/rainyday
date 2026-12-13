@@ -16,7 +16,8 @@
    -r: read-only (ISO 9660 and UDF always are here). -o: uid=N, gid=N,
    umask=, fmask=, dmask= (octal) for FAT's files, which have no owner,
    and for ISO 9660 without Rock Ridge; shortname=upper (FAT: 8.3 names as
-   stored; by default lower case, below). -u USER (a name or UID[:GID]): the
+   stored; by default lower case, below); FAT's times are local time (the
+   zone of TZ or /etc/localtime), tz=UTC or time_offset=MINUTES as Linux's. -u USER (a name or UID[:GID]): the
    user it serves as, by default 65534:65534; -U: stays root (tests). -v:
    each request on stderr. It stays in the foreground until DIR is
    unmounted (then it exits 0); -d: in the background once mounted (the
@@ -836,6 +837,27 @@ static unsigned long opt(const char *opts, const char *name, int base, unsigned 
     return dflt;
 }
 
+/* FAT keeps local time. As Linux's vfat (which uses the system's time
+   zone): the local offset now, east of UTC in seconds (NetBSD's gmtoff:
+   added when written, taken off when read); -o tz=UTC: none;
+   -o time_offset=MINUTES: that. (Read before the confinement: TZ or
+   /etc/localtime.) */
+static int fat_gmtoff(const char *opts)
+{
+    if (strstr(opts, "tz=UTC"))
+        return 0;
+    for (const char *p = opts; p && *p;) {
+        if (strncmp(p, "time_offset=", 12) == 0)
+            return (int)strtol(p + 12, 0, 10) * 60;
+        p = strchr(p, ',');
+        if (p)
+            p++;
+    }
+    time_t now = time(0);
+    struct tm tm;
+    return localtime_r(&now, &tm) ? (int)tm.tm_gmtoff : 0;
+}
+
 static int mount_type(const char *type, const char *opts, int ro)
 {
     uint32_t uid = (uint32_t)opt(opts, "uid", 10, 0), gid = (uint32_t)opt(opts, "gid", 10, 0);
@@ -865,6 +887,7 @@ static int mount_type(const char *type, const char *opts, int ro)
         a.dirmask = 0777 & ~dm;
         a.flags = MSDOSFSMNT_VERSIONED | MSDOSFSMNT_UTF8;
         a.version = MSDOSFSMNT_VERSION;
+        a.gmtoff = fat_gmtoff(opts);
         return rump_sys_mount("msdos", ROOT, ro ? RUMP_MNT_RDONLY : 0, &a, sizeof a);
     }
     if (strcmp(type, "udf") == 0) {

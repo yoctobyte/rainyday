@@ -74,9 +74,10 @@ rumpfs udf /tmp/u.iso /mnt/a & sleep 2
 grep -E ' /mnt/a ' /proc/mounts | sed 's/^/rf: udf mount /'
 sums /mnt/a > /tmp/u.sums; cmp -s /tmp/u.sums /root/sums && echo "rf: udf sums same" || { echo "rf: udf sums differ"; diff /root/sums /tmp/u.sums | head -5; }
 umount /mnt/a; sleep 1
-rumpfs vfat /dev/vda /mnt/f & sleep 2
+TZ=CET-1 rumpfs vfat /dev/vda /mnt/f & sleep 2
 sums /mnt/f > /tmp/f.sums; cmp -s /tmp/f.sums /root/sums && echo "rf: fat sums same" || { echo "rf: fat sums differ"; diff /root/sums /tmp/f.sums | head -5; }
 echo "written in the guest" > /mnt/f/guest.txt
+echo "rf: fat utc hour $(date -u +%H)"
 mkdir /mnt/f/gdir && echo x > /mnt/f/gdir/x.txt
 mv /mnt/f/sub/inner.txt /mnt/f/gdir/moved.txt
 rm /mnt/f/hello.txt
@@ -121,5 +122,10 @@ export MTOOLS_SKIP_CHECK=1
 [[ $(mtype -i "$work/fat.img" ::/guest.txt) == "written in the guest" ]] || { echo "rumpfstest: guest.txt not as written"; fail=1; }
 mcopy -n -i "$work/fat.img" ::/two.bin "$work/two.out" && cmp -s "$work/two.bin" "$work/two.out" || { echo "rumpfstest: two.bin differs on the host"; fail=1; }
 mdir -i "$work/fat.img" ::/hello.txt > /dev/null 2>&1 && { echo "rumpfstest: hello.txt not deleted"; fail=1; }
+# FAT keeps local time: written under TZ=CET-1, guest.txt's stored hour is UTC's + 1
+uh=$(grep -a '^rf: fat utc hour' "$work/console" | tr -d '\r' | awk '{print $5}')
+sh=$(mdir -i "$work/fat.img" ::/guest.txt 2>/dev/null | awk 'tolower($0) ~ /^guest/ {for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+:[0-9]+$/) {split($i, t, ":"); print t[1]}}')
+if [[ -n $uh && -n $sh ]] && (( (10#$uh + 1) % 24 == 10#$sh )); then echo "rumpfstest: FAT time local (UTC $uh h, stored $sh h)"
+else echo "rumpfstest: FAT time not local: UTC ${uh:-?} h, stored ${sh:-?} h"; fail=1; fi
 [[ $fail == 0 ]] && echo "rumpfstest: PASS" || echo "rumpfstest: FAIL"
 [[ $fail == 0 ]]
