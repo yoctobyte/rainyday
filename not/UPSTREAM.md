@@ -63,5 +63,5 @@ TryAcquireSRWLockExclusive, the K32* process-module calls, inet_pton, and a Heap
 
 ## Open
 
-- One ReactOS commit instead of two (the owner's next step after this list): drops the shell tree.
+- One ReactOS commit instead of two: blocked (0149): no current x64 system32 upstream; options for the owner.
 - Wine 11.0's Direct3D 10/11, DXGI and Direct2D (0145): 12 more exports in notext.dll, no Wine patches.
