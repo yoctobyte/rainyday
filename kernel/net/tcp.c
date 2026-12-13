@@ -1012,9 +1012,24 @@ uint16_t ephemeral_port(int type)
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
 {
     if (s->tcb) {
-        if (s->tcb->state == SYN_SENT)
+        struct tcb *o = s->tcb;
+        if (o->state == SYN_SENT)
             return -EALREADY;
-        return s->tcb->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
+        if (o->state != CLOSED || s->connected)
+            return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
+        /* a connect that failed (refused, timed out): its error once, if
+           not taken yet (SO_ERROR, a nonblocking connect's), then the
+           socket is closed again and may try anew, as Linux's TCP_CLOSE
+           (systemd's test-resolved-stream connects until its server
+           listens) */
+        if (o->err) {
+            int e = o->err;
+            o->err = 0;
+            return -e;
+        }
+        o->sock = 0;
+        s->tcb = 0;
+        tcb_free(o);
     }
     if ((ip >> 24) == 127 ? !loopback_ok() : !net_src_for(ip))
         return -ENETUNREACH;

@@ -591,6 +591,8 @@ void trap(struct trapframe *tf)
         /* an NT process's exception or int 0x2d: answered by NOT (rulsw.c) */
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
+        if (tf->vector == 14 && pf == -EFAULT)
+            sig = SIGBUS;               /* a file's page past its end (uvm.c), as Linux */
         struct k_sigaction *a = &current->sighand->act[sig];
         if (user && current->tracer) {
             /* the tracer sees the fault; the signal must not be blocked or
@@ -601,7 +603,7 @@ void trap(struct trapframe *tf)
         } else if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
             if (!user || kprintf_ratelimit()) {
                 kprintf("rainyday: pid %d (%s): %s at rip %#llx", current->pid, current->name,
-                        sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
+                        sig == SIGSEGV ? "segmentation fault" : sig == SIGBUS && tf->vector == 14 ? "bus error (past a file's end)" : exception_names[tf->vector],
                         tf->rip);
                 if (tf->vector == 14)
                     kprintf(", address %#llx", read_cr2());
@@ -613,8 +615,8 @@ void trap(struct trapframe *tf)
         k.code = sig == SIGSEGV ? 1 : sig == SIGFPE ? 1 : sig == SIGILL ? 2 : SI_KERNEL;
         if (tf->vector == 1)
             k.code = 2;                 /* TRAP_TRACE: a single step */
-        if (tf->vector == 14) {         /* SEGV_ACCERR for a page that is there */
-            k.code = (tf->error & 1) ? 2 : 1;
+        if (tf->vector == 14) {         /* SEGV_ACCERR for a page that is there; BUS_ADRERR */
+            k.code = sig == SIGBUS ? 2 : (tf->error & 1) ? 2 : 1;
             k.addr = read_cr2();
         } else {
             k.addr = tf->rip;

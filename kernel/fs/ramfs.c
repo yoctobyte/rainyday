@@ -864,7 +864,19 @@ static void drop_pages(struct inode *ip, uint64_t keep)
         ip->npages = keep;
 }
 
+static int truncate_to(struct inode *ip, uint64_t size);
+
+/* (a shrink takes the cut pages out of every mapping: uvm_file_shrunk) */
 int fs_truncate(struct inode *ip, uint64_t size)
+{
+    uint64_t was = ip->size;
+    int r = truncate_to(ip, size);
+    if (r == 0 && size < was)
+        uvm_file_shrunk(ip, size);
+    return r;
+}
+
+static int truncate_to(struct inode *ip, uint64_t size)
 {
     if (ip->ops)
         return ip->ops->truncate(ip, size);

@@ -690,6 +690,28 @@ long unix_socketpair(int type, struct socket **a, struct socket **b)
     return 0;
 }
 
+/* recvfrom's and recvmsg's sender, as Linux's unix_copy_addr: a connected
+   socket's peer's bound name; none (length 0) for an unnamed peer (a
+   socketpair: systemd's dhcp6 tests tell it by namelen 0) or a datagram
+   on an unconnected socket (its sender is not kept with it here; most
+   senders are unbound). At most room bytes to uaddr; the full length. */
+uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room)
+{
+    struct socket *p = s->peer;
+    if (!uaddr || !p || s->peer_gone || !p->unamelen)
+        return 0;
+    struct sockaddr_un_k sa;
+    memset(&sa, 0, sizeof sa);
+    sa.family = AF_UNIX;
+    memcpy(sa.path, p->uname, p->unamelen);
+    uint32_t full = 2 + p->unamelen + (p->uname[0] ? 1 : 0);
+    uint32_t k = room < full ? room : full;
+    if (k > sizeof sa)
+        k = sizeof sa;
+    copy_to_user(uaddr, &sa, k);
+    return full;
+}
+
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
 {
     if (peer) {

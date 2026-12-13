@@ -284,6 +284,13 @@ again:;
         /* a file's page, from the page cache: a shared mapping uses it
            itself; a private one reads it, and copies it on a write */
         uint64_t index = (va - v->start + v->off) / PAGE_SIZE, fpa = 0;
+        /* a regular file's page wholly past its end: SIGBUS, as Linux
+           (-EFAULT here: the trap's BUS_ADRERR). A file cut short under a
+           mapping (uvm_file_shrunk) faults so; systemd's journal reader
+           counts on it (test-journal-interleaving). The ELF loader maps a
+           file only up to its segments' last file page, inside the file. */
+        if (index * PAGE_SIZE >= v->ip->size && (v->ip->mode & S_IFMT) == S_IFREG)
+            return -EFAULT;
         if (index * PAGE_SIZE < v->ip->size) {
             /* fs_page may sleep on the disk: the region may change under
                it, its file be let go. Held, and looked at again after. */
@@ -565,6 +572,25 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
          va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
         n++;
     return n;
+}
+
+/* A file cut short: every mapping's pages of it from the new end on go,
+   private copies too (Linux's truncate: unmap_mapping_range with
+   even_cows), so the next touch faults, and past the end that is SIGBUS.
+   Threads sharing a space walk it again: dropping twice changes nothing. */
+void uvm_file_shrunk(struct inode *ip, uint64_t size)
+{
+    uint64_t from = PAGE_ROUND_UP(size);
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED || !p->mm)
+            continue;
+        for (struct vma *v = p->mm->vmas; v; v = v->next) {
+            if (v->ip != ip || v->off + (v->end - v->start) <= from)
+                continue;
+            uvm_discard(p, from > v->off ? v->start + (from - v->off) : v->start, v->end);
+        }
+    }
 }
 
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)

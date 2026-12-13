@@ -431,6 +431,8 @@ uint64_t uvm_lookup(struct proc *p, uint64_t va);   /* the frame in memory at va
 uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi);   /* pages in memory there */
 uint64_t uvm_next(struct proc *p, uint64_t va, uint64_t end);      /* the first mapped page there, or end */
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi);   /* free those pages; the regions stay */
+struct inode;
+void uvm_file_shrunk(struct inode *ip, uint64_t size);  /* a file cut short: its mapped pages past the end go */
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write);   /* frame pa at page va (the old one freed) */
 int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);   /* mremap's: the pages in memory move */
 /* where a new mapping of len bytes goes: at addr if fixed (1: MAP_FIXED,

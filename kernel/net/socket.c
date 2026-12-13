@@ -971,10 +971,9 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     if (r < 0 || !addr)
         return r;
     if (s->domain == AF_UNIX) {
-        uint32_t len;                   /* an unnamed sender */
-        uint16_t family = AF_UNIX;
-        if (get_user(len, lenp) == 0 && len >= 2 && put_user(family, addr) == 0) {
-            len = 2;
+        uint32_t len;                   /* (unix.c: the peer's name, or none) */
+        if (get_user(len, lenp) == 0) {
+            len = unix_sender(s, addr, len);
             put_user(len, lenp);
         }
     } else if (s->type == SOCK_STREAM) {
@@ -1282,10 +1281,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         }
         int named = r >= 0 && m->name;
         if (named && s->domain == AF_UNIX) {
-            uint16_t family = AF_UNIX;
-            if (m->namelen >= 2)
-                put_user(family, m->name);
-            m->namelen = 2;
+            m->namelen = unix_sender(s, m->name, m->namelen);
         } else if (named && s->domain == AF_NETLINK) {
             uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
             copy_to_user(m->name, sa, m->namelen < 12 ? m->namelen : 12);

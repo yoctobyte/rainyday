@@ -294,3 +294,10 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   listener was ECONNREFUSED; the name stayed taken after the listener closed).
   rtnltest, unixdiagtest (new, quick list), unixqtest. test-local-addresses and
   test-socket-netlink pass; network-tables, in-addr-util, firewall-util pass.
+- 2026-12-13: systemd's own unit tests, a batch (every fourth of 376, 94 run; sdrun.sh fixed first: systemd's OSC 3008 marks ran into 'sdrun: start', so every output was dropped while the run said exit 0). Seven failed; fixed:
+  - test-event (pidfd): a pidfd's fdinfo said Pid: -1 from exit on; Linux keeps the pid until reaped (sd_event_add_child_pidfd reads it for a child already gone: ESRCH). pidtest.
+  - test-journal-interleaving: a file mapping past the file's end read zeros; now SIGBUS (BUS_ADRERR) for a regular file's page wholly past its end, and a shrinking truncate takes the cut pages out of every mapping (private copies too, as Linux's unmap_mapping_range), so the journal's SIGBUS handling sees the vacuumed file. sigbustest (new; passes on Linux).
+  - test-dhcp6-client: recvmsg/recvfrom on AF_UNIX gave the sender as an unnamed name of length 2; Linux gives length 0 for an unnamed peer (the test tells its socketpair by that) and a connected peer's bound name otherwise. Unconnected datagrams: still 0 (the sender is not kept with a datagram). unixfromtest (new).
+  - test-resolved-stream: a TCP connect refused left the socket refusing every later connect; now a socket whose connect failed (never connected) gives its error once and may connect again, as Linux's TCP_CLOSE. tcpretrytest (new).
+  - test-nss-hosts: my harness (run as ./name); passes run by its path.
+  Left: test-namespace-util wants EINVAL where we give EPERM: an owner joining a user namespace gains no capabilities here (our namespaces' model), so the next setns of its mount namespace is refused; the join fails either way. test-udev.py: 4 of 167 cases (DRIVERS match, devnode substitution): next.

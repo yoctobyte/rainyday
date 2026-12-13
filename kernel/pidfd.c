@@ -88,11 +88,13 @@ int pidfd_target(int fd, int *thread)
 }
 
 /* /proc/<pid>/fdinfo's lines for a pidfd: the process as the reader's pid
-   namespace numbers it (0: not in it), -1 once it has exited, as Linux */
+   namespace numbers it (0: not in it), -1 once it is reaped, as Linux (a
+   zombie still shows its pid: systemd's sd_event_add_child_pidfd reads it
+   from here for a child that already exited, test-event's pidfd case) */
 long pidfd_fdinfo(struct file *f, char *buf, size_t n)
 {
     struct pidfd *d = f->priv;
-    int vpid = running(d) ? pid_vnr(d->pid) : -1;
+    int vpid = !reaped(d) ? pid_vnr(d->pid) : -1;
     return ksnprintf(buf, n, "Pid:\t%d\nNSpid:\t%d\n", vpid, vpid);
 }
 

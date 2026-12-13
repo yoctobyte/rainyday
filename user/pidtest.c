@@ -72,6 +72,22 @@ static void *thread_main(void *arg)
     return 0;
 }
 
+/* a pidfd's "Pid:" in /proc/self/fdinfo (systemd's pidfd_get_pid); -2: none */
+static int fdinfo_pid(int fd)
+{
+    char path[64], buf[256];
+    snprintf(path, sizeof path, "/proc/self/fdinfo/%d", fd);
+    FILE *f = fopen(path, "r");
+    int pid = -2;
+    if (!f)
+        return -2;
+    while (fgets(buf, sizeof buf, f))
+        if (sscanf(buf, "Pid: %d", &pid) == 1)
+            break;
+    fclose(f);
+    return pid;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "exec-me") == 0)
@@ -89,11 +105,13 @@ int main(int argc, char **argv)
     check("quiet while running", ready(pfd, 0) == 0);
     int ev = ready(pfd, 2000);
     check("readable at exit", (ev & POLLIN) && !(ev & POLLHUP));
+    check("fdinfo: a zombie keeps its pid", fdinfo_pid(pfd) == c);
     siginfo_t si;
     memset(&si, 0, sizeof si);
     check("waitid P_PIDFD", waitid(P_PIDFD, pfd, &si, WEXITED) == 0 && si.si_pid == c &&
                             si.si_code == CLD_EXITED && si.si_status == 7);
     check("hangs up when reaped", (ready(pfd, 0) & POLLHUP) != 0);
+    check("fdinfo: -1 once reaped", fdinfo_pid(pfd) == -1);
     check("reaped: ESRCH", syscall(SYS_pidfd_send_signal, pfd, 0, 0, 0) == -1 && errno == ESRCH);
     close(pfd);
     check("no such pid", pidfd_open(999999, 0) == -1 && errno == ESRCH);

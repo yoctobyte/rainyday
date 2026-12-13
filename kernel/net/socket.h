@@ -196,6 +196,7 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len);
 struct socket *unix_accept(struct socket *s, int nonblock, int *err);
 long unix_socketpair(int type, struct socket **a, struct socket **b);
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer);
+uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room);   /* recvfrom/recvmsg: the peer's name; 0: none */
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen);
 long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);

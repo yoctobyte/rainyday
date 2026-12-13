@@ -158,6 +158,11 @@ static void release(uint64_t lo, uint64_t hi)
             frame_free(V2P((void *)(unsigned long)va));
 }
 
+void uvm_file_shrunk(struct inode *ip, uint64_t size)
+{
+    (void)ip; (void)size;              /* (no page tables: a mapping is the file's own memory) */
+}
+
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
 {
     lo = PAGE_ROUND_DOWN(lo);
