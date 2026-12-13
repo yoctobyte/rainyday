@@ -38,9 +38,11 @@
 #include "w32k_backend.h"
 #include "nt_font.h"
 #include "nt_rgn.h"
+#include "nt_print.h"
 
 #define GDI_HANDLE_STOCK 0x00800000u
 #define LO_DC 0x00010000u
+#define LO_ALTDC 0x00210000u               /* (printer DCs' handles: gdi32 keeps an LDC for them; their objects LO_DC) */
 #define LO_BRUSH 0x00100000u
 #define LO_PEN 0x00300000u
 #define LO_FONT 0x000A0000u
@@ -84,6 +86,15 @@ struct gobj {
     struct rset *vis;                   /* (GetDCEx's region or update, device coordinates: SelectClipRgn's
                                            NULL does not take it away) */
     struct gpath *path;                 /* DCs: BeginPath's (logical coordinates) */
+    struct prdc *prn;                   /* printer DCs: the page and the document (0137) */
+};
+
+/* a printer DC (0137): a memory DC whose bitmap is the page, the paper's size at dpi dots an inch; EndPage adds
+   the page to the document, EndDoc writes it where gdi32's EndDoc takes it from (prn_path) */
+struct prdc {
+    int32_t w, h, dpi;
+    uint64_t page;                      /* (the page's bitmap: the DC's own, freed with it) */
+    struct prdoc *doc;                  /* (StartDoc..EndDoc) */
 };
 
 /* ---- paths: BeginPath..EndPath record what LineTo, PolyDraw, Polygon, PolylineTo and Rectangle would draw (logical
@@ -217,7 +228,9 @@ static struct gobj *gobj_get(uint64_t h, uint32_t type)
 {
     uint32_t i = (uint32_t)(h & 0xFFFF);
     struct gobj *o = gobjs[i];
-    if (!o || ((h >> 16) & 0x7F) != (type >> 16) || (uint16_t)(h >> 16) != *(uint16_t *)AREA(GE(i) + W32K_GDI_TABLE_ENTRY_FullUnique))
+    uint32_t ht = (uint32_t)(h >> 16) & 0x7F;
+    if (!o || (ht != (type >> 16) && !(type == LO_DC && ht == (LO_ALTDC >> 16))) ||
+        (uint16_t)(h >> 16) != *(uint16_t *)AREA(GE(i) + W32K_GDI_TABLE_ENTRY_FullUnique))
         return 0;
     if (o->dib)
         dib_pull(o);                    /* (a DIB section: the client's bits first, once a call) */
@@ -306,6 +319,11 @@ static void gobj_free(uint64_t h)
     rs_free(o->rs);
     rs_free(o->vis);
     path_free(o);
+    if (o->prn) {
+        gobj_free(o->prn->page);
+        prdoc_free(o->prn->doc);
+        free(o->prn);
+    }
     while (o->saves) {
         struct dcsave *d = o->saves;
         o->saves = d->next;
@@ -2707,15 +2725,16 @@ static void dc_vis(struct gobj *dc, int32_t w, int32_t h)
 }
 
 /* a DC on no window: the display's (OpenDC: draws nowhere) or a memory DC (its bitmap) */
-static uint64_t dc_plain(struct call *c, int memory)
+static uint64_t dc_make(struct call *c, int memory, uint32_t htype)
 {
     struct gobj *o;
     uint32_t a = attr_alloc(c->q.pid, W32K_DC_ATTR_SIZE);
-    uint64_t h = a ? gobj_new(LO_DC, c->q.pid, 0, &o) : 0;
+    uint64_t h = a ? gobj_new(htype, c->q.pid, 0, &o) : 0;
     if (!h) {
         attr_free(c->q.pid, a);
         return 0;
     }
+    o->type = LO_DC;
     o->memory = memory;
     gobj_attr(h, o, a);
     uint8_t *d = attr_ptr(c->q.pid, a);
@@ -2735,10 +2754,138 @@ static uint64_t dc_plain(struct call *c, int memory)
     return h;
 }
 
-/* NtGdiOpenDCW(device, devmode, ...): the display's DC (user32's cursors and icons are made against it) */
+static uint64_t dc_plain(struct call *c, int memory)
+{
+    return dc_make(c, memory, LO_DC);
+}
+
+/* a printer DC (0137): the paper from the DEVMODE (dmPaperSize, dmOrientation; else A4 upright) at NOT_PRINT_DPI
+   dots an inch (300), a white page */
+static uint64_t dc_printer(struct call *c)
+{
+    uint8_t dm[80] = { 0 };
+    int land = 0, paper = 9;
+    if (arg(c, 1) && !peek(c->q.pid, arg(c, 1), dm, sizeof dm)) {
+        uint32_t fields = *(uint32_t *)(dm + 72);       /* (DEVMODEW: dmFields, dmOrientation, dmPaperSize) */
+        if (fields & 1)
+            land = *(int16_t *)(dm + 76) == 2;
+        if (fields & 2)
+            paper = *(int16_t *)(dm + 78);
+    }
+    int dpi = getenv("NOT_PRINT_DPI") ? atoi(getenv("NOT_PRINT_DPI")) : 300;
+    if (dpi < 72 || dpi > 600)
+        dpi = 300;
+    double win = 210 / 25.4, hin = 297 / 25.4;          /* (DMPAPER_A4, and what is not known) */
+    if (paper == 1)
+        win = 8.5, hin = 11;                            /* DMPAPER_LETTER */
+    else if (paper == 5)
+        win = 8.5, hin = 14;                            /* DMPAPER_LEGAL */
+    else if (paper == 8)
+        win = 297 / 25.4, hin = 420 / 25.4;             /* DMPAPER_A3 */
+    else if (paper == 11)
+        win = 148 / 25.4, hin = 210 / 25.4;             /* DMPAPER_A5 */
+    int32_t w = (int32_t)(win * dpi + 0.5), h = (int32_t)(hin * dpi + 0.5);
+    if (land) {
+        int32_t t = w;
+        w = h, h = t;
+    }
+    struct prdc *p = calloc(1, sizeof *p);
+    uint64_t page = p ? bitmap_make(c->q.pid, w, h, 32, 0) : 0;
+    uint64_t hdc = page ? dc_make(c, 1, LO_ALTDC) : 0;
+    struct gobj *o = hdc ? gobj_get(hdc, LO_DC) : 0, *b = page ? gobj_get(page, LO_BITMAP) : 0;
+    if (!o || !b) {
+        if (page)
+            gobj_free(page);
+        if (hdc)
+            gobj_free(hdc);
+        free(p);
+        return 0;
+    }
+    for (size_t i = 0; i < (size_t)w * (size_t)h; i++)
+        b->bm->px[i] = 0xFFFFFF;
+    p->w = w, p->h = h, p->dpi = dpi, p->page = page;
+    o->prn = p;
+    o->hbm = page;
+    dc_vis(o, w, h);
+    return hdc;
+}
+
+/* NtGdiOpenDCW(device, devmode, output, type, display, hspool, umpd): the display's DC (user32's cursors and icons
+   are made against it); with a spooler handle and not the display, a printer's (gdi32's printer DCs: 0137) */
 void nt_gdi_open_dcw(struct call *c)
 {
-    done_value(c, dc_plain(c, 0));
+    done_value(c, !arg(c, 4) && arg(c, 5) ? dc_printer(c) : dc_plain(c, 0));
+}
+
+/* where a printer DC's document is written for gdi32's EndDoc: system32\spool\PRINTERS\not-HDC.pdf */
+static void prn_path(uint64_t hdc, char *out, size_t n)
+{
+    const char *r = getenv("NOT_ROOT");
+    snprintf(out, n, "%s/c/ReactOS/system32/spool/PRINTERS/not-%08x.pdf", r ? r : "/usr/lib/not", (uint32_t)hdc);
+}
+
+static struct gobj *prn_dc(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    return dc && dc->prn ? dc : 0;
+}
+
+/* NtGdiStartDoc(hdc, docinfo, banding, job): a new document; no banding (the whole page at once) */
+void nt_gdi_start_doc(struct call *c)
+{
+    struct gobj *dc = prn_dc(c);
+    if (!dc) {
+        done_value(c, 0);
+        return;
+    }
+    prdoc_free(dc->prn->doc);
+    dc->prn->doc = prdoc_new(dc->prn->w, dc->prn->h, dc->prn->dpi);
+    uint32_t no = 0;
+    if (arg(c, 2))
+        poke(c->q.pid, arg(c, 2), &no, 4);
+    done_value(c, dc->prn->doc ? 1 : 0);
+}
+
+/* NtGdiStartPage(hdc): the page white again */
+void nt_gdi_start_page(struct call *c)
+{
+    struct gobj *dc = prn_dc(c), *b = dc && dc->prn->doc ? gobj_get(dc->prn->page, LO_BITMAP) : 0;
+    if (b)
+        for (size_t i = 0; i < (size_t)dc->prn->w * (size_t)dc->prn->h; i++)
+            b->bm->px[i] = 0xFFFFFF;
+    done_value(c, b ? 1 : 0);
+}
+
+/* NtGdiEndPage(hdc): the page added to the document */
+void nt_gdi_end_page(struct call *c)
+{
+    struct gobj *dc = prn_dc(c), *b = dc && dc->prn->doc ? gobj_get(dc->prn->page, LO_BITMAP) : 0;
+    done_value(c, b && !prdoc_page(dc->prn->doc, b->bm->px) ? 1 : 0);
+}
+
+/* NtGdiEndDoc(hdc): the document written (prn_path), for gdi32's EndDoc to send to the job */
+void nt_gdi_end_doc(struct call *c)
+{
+    struct gobj *dc = prn_dc(c);
+    char path[512];
+    prn_path(arg(c, 0), path, sizeof path);
+    int ok = dc && dc->prn->doc && !prdoc_finish(dc->prn->doc, path);
+    if (dc) {
+        prdoc_free(dc->prn->doc);
+        dc->prn->doc = 0;
+    }
+    done_value(c, ok);
+}
+
+/* NtGdiAbortDoc(hdc): the document dropped */
+void nt_gdi_abort_doc(struct call *c)
+{
+    struct gobj *dc = prn_dc(c);
+    if (dc) {
+        prdoc_free(dc->prn->doc);
+        dc->prn->doc = 0;
+    }
+    done_value(c, dc ? 1 : 0);
 }
 
 /* NtGdiCreateCompatibleDC(hdc): a memory DC, the 1x1 monochrome bitmap in it */
@@ -3884,6 +4031,45 @@ const uint32_t *gdi_surface(uint32_t top, int *width, int *height, int *fd, uint
     return s->px;
 }
 
+/* a printer DC's GetDeviceCaps: the page all printable (no margins), dpi dots an inch both ways */
+static int64_t prn_cap(const struct prdc *p, int32_t i)
+{
+    switch (i) {
+    case 0: return 0x4000;              /* DRIVERVERSION */
+    case 2: return 2;                   /* TECHNOLOGY: DT_RASPRINTER */
+    case 4: return p->w * 254 / (p->dpi * 10);  /* HORZSIZE (mm) */
+    case 6: return p->h * 254 / (p->dpi * 10);  /* VERTSIZE */
+    case 8: case 110: case 118: return p->w;    /* HORZRES, PHYSICALWIDTH, DESKTOPHORZRES */
+    case 10: case 111: case 117: return p->h;   /* VERTRES, PHYSICALHEIGHT, DESKTOPVERTRES */
+    case 12: return 24;                 /* BITSPIXEL */
+    case 14: return 1;                  /* PLANES */
+    case 24: return -1;                 /* NUMCOLORS */
+    case 38: return 0x1 | 0x8 | 0x80 | 0x200 | 0x800 | 0x2000;   /* RASTERCAPS, as the display's */
+    case 40: case 42: return p->dpi;    /* ASPECTX, ASPECTY */
+    case 44: return p->dpi * 1414 / 1000;   /* ASPECTXY */
+    case 88: case 90: return p->dpi;    /* LOGPIXELSX, LOGPIXELSY */
+    case 108: return 24;                /* COLORRES */
+    default: return 0;                  /* (PHYSICALOFFSETX/Y, SCALINGFACTORX/Y: 0) */
+    }
+}
+
+/* NtGdiGetDeviceCapsAll(hdc, devcaps): gdi32's cache of a printer DC's caps (DEVCAPS: ULONGs in this order) */
+void nt_gdi_get_device_caps_all(struct call *c)
+{
+    struct gobj *dc = prn_dc(c);
+    static const int32_t idx[] = { 0, 2, -1, -1, 4, 6, 8, 10, 12, 14, -2, -2, 24, 38, 40, 42, 44, 88, 90, -1, 108,
+                                   110, 111, 112, 113, -1, -1, 118, 117, -1, -1, -1, -1, -1, -1, -1 };
+    uint32_t caps[36] = { 0 };
+    if (!dc || !arg(c, 1)) {
+        done_value(c, 0);
+        return;
+    }
+    for (int k = 0; k < 36; k++)
+        caps[k] = idx[k] >= 0 ? (uint32_t)prn_cap(dc->prn, idx[k]) : idx[k] == -2 ? (uint32_t)-1 : 0;
+    caps[2] = caps[4] * 1000, caps[3] = caps[5] * 1000;     /* (ulHorzSizeM, ulVertSizeM: micrometres) */
+    done_value(c, poke(c->q.pid, arg(c, 1), caps, sizeof caps) ? 0 : 1);
+}
+
 /* NtGdiGetDeviceCaps(hdc, index): the display's (a memory DC with a monochrome bitmap: 1 bit a pixel) */
 void nt_gdi_get_device_caps(struct call *c)
 {
@@ -3892,6 +4078,10 @@ void nt_gdi_get_device_caps(struct call *c)
             sy = (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4);
     struct gobj *bm = dc && dc->memory ? dc_bitmap(dc) : 0;
     int64_t v = 0;
+    if (dc && dc->prn) {
+        done_value(c, (uint64_t)prn_cap(dc->prn, i));
+        return;
+    }
     switch (i) {
     case 0: v = 0x4000; break;          /* DRIVERVERSION */
     case 2: v = 1; break;               /* TECHNOLOGY: DT_RASDISPLAY */

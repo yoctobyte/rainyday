@@ -1,0 +1,158 @@
+diff --git a/win32ss/gdi/gdi32/objects/dc.c b/win32ss/gdi/gdi32/objects/dc.c
+index d1ace6718ba..15eebf25770 100644
+--- a/win32ss/gdi/gdi32/objects/dc.c
++++ b/win32ss/gdi/gdi32/objects/dc.c
+@@ -56,9 +56,28 @@ IntCreateDICW(
+     // Handle Print device or something else.
+     if (!Display)
+     {
+-        // WIP - GDI Print Commit coming in soon.
+-        DPRINT1("Not a DISPLAY device! %wZ\n", &Device);
+-        return NULL; // Return NULL until then.....
++        // A printer's DC (Rainyday NOT, 0137): its spooler handle to win32k, which draws the pages; an LDC for
++        // StartDoc..EndDoc (the handle is an ALTDC's).
++        PLDC pldc;
++
++        if (!ghSpooler || Default || !Device.Buffer || !fpOpenPrinterW((LPWSTR)Device.Buffer, &hspool, NULL))
++        {
++            DPRINT1("Not a DISPLAY device nor a printer! %wZ\n", &Device);
++            return NULL;
++        }
++        hdc = NtGdiOpenDCW(&Device, (PDEVMODEW)lpInitData, (lpwszOutput ? &Output : NULL), iType, FALSE, hspool, &UMdhpdev);
++        pldc = hdc ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LDC)) : NULL;
++        if (!pldc)
++        {
++            if (hdc) NtGdiDeleteObjectApp(hdc);
++            fpClosePrinter(hspool);
++            return NULL;
++        }
++        pldc->hDC = hdc;
++        pldc->iType = LDC_LDC;
++        pldc->hPrinter = hspool;
++        GdiSetLDC(hdc, pldc);
++        return hdc;
+     }
+ 
+     hdc = NtGdiOpenDCW((Default ? NULL : &Device),
+diff --git a/win32ss/gdi/gdi32/objects/printdrv.c b/win32ss/gdi/gdi32/objects/printdrv.c
+index 067a427e702..e41d8edfa52 100644
+--- a/win32ss/gdi/gdi32/objects/printdrv.c
++++ b/win32ss/gdi/gdi32/objects/printdrv.c
+@@ -107,7 +107,8 @@ IntEndPage(
+         return Ret;
+     }
+ 
+-    if (pldc->Flags & LDC_KILL_DOCUMENT || pldc->Flags & LDC_INIT_PAGE)
++    // (a page must have been started: StartPage sets LDC_INIT_PAGE; was refused when set. Rainyday NOT, 0137)
++    if (pldc->Flags & LDC_KILL_DOCUMENT || !(pldc->Flags & LDC_INIT_PAGE))
+     {
+         SetLastError(ERROR_INVALID_PARAMETER);
+         return SP_ERROR;
+@@ -160,7 +161,11 @@ DocumentEventEx(
+     PVOID   pvOut
+ )
+ {
+-    return fpDocumentEvent(hPrinter,hdc,iEsc,cbIn,pvIn,cbOut,pvOut);
++    int Ret = fpDocumentEvent(hPrinter,hdc,iEsc,cbIn,pvIn,cbOut,pvOut);
++
++    // A driver that does not handle the event is no failure (Windows goes on): winspool's DocumentEvent answers
++    // DOCUMENTEVENT_UNSUPPORTED, which is SP_ERROR's value (Rainyday NOT, 0137).
++    return Ret == DOCUMENTEVENT_UNSUPPORTED ? DOCUMENTEVENT_SUCCESS : Ret;
+ }
+ 
+ BOOL
+@@ -351,6 +356,45 @@ AbortDoc(
+     return Ret;
+ }
+ 
++/* Rainyday NOT (0137): the document win32k wrote for a printer DC's EndDoc sent to its job, then deleted */
++static
++BOOL
++IntSendDocument(HDC hdc, HANDLE hPrinter)
++{
++    typedef BOOL (WINAPI *WRITEPRINTER)(HANDLE, PVOID, DWORD, PDWORD);
++    WRITEPRINTER fpWritePrinter = (WRITEPRINTER)GetProcAddress(ghSpooler, "WritePrinter");
++    WCHAR wszPath[MAX_PATH], wszName[48];
++    BYTE Buffer[65536];
++    DWORD cbRead, cbWritten;
++    BOOL Good = TRUE;
++    HANDLE hFile;
++    UINT cch = GetSystemDirectoryW(wszPath, MAX_PATH - 40), i;
++
++    if (!fpWritePrinter || !cch || cch >= MAX_PATH - 40) return FALSE;
++    wcscpy(wszName, L"\\spool\\PRINTERS\\not-00000000.pdf");
++    for (i = 0; i < 8; i++)        // (the handle's 32 bits in hex, as win32k names the file)
++        wszName[27 - i] = L"0123456789abcdef"[((ULONG)(ULONG_PTR)hdc >> (4 * i)) & 15];
++    wcscat(wszPath, wszName);
++    hFile = CreateFileW(wszPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
++    if (hFile == INVALID_HANDLE_VALUE)
++    {
++        DPRINT1("No document for %p: %S (%lu)\n", hdc, wszPath, GetLastError());
++        return FALSE;
++    }
++    while (Good && ReadFile(hFile, Buffer, sizeof(Buffer), &cbRead, NULL) && cbRead)
++    {
++        DWORD Off = 0;
++        while (Good && Off < cbRead)
++        {
++            Good = fpWritePrinter(hPrinter, Buffer + Off, cbRead - Off, &cbWritten) && cbWritten;
++            Off += cbWritten;
++        }
++    }
++    CloseHandle(hFile);
++    DeleteFileW(wszPath);
++    return Good;
++}
++
+ /*
+  * @unimplemented
+  */
+@@ -395,8 +439,11 @@ EndDoc(
+ 
+         Good = NtGdiEndDoc(hdc);
+ 
++        // The document win32k drew (Rainyday NOT, 0137) is in system32\spool\PRINTERS\not-HDC.pdf: into the job.
++        if (Good) Good = IntSendDocument(hdc, pldc->hPrinter);
++
+ //      if (pldc->pUMPDev)
+-        Good = EndDocPrinterEx(NULL,pldc->hPrinter);
++        Good = EndDocPrinterEx(NULL,pldc->hPrinter) && Good;
+ 
+         if (Good)
+         {
+@@ -549,10 +596,10 @@ StartDocW(
+     Ret = SP_ERROR;
+ 
+     PrnJobNo = StartDocPrinterWEx(NULL, pldc->hPrinter, 1, (LPBYTE)&di1W);
+-    if (PrnJobNo <= 0)
++    if (PrnJobNo > 0)       // (was <= 0: win32k told of the document only when the job failed; Rainyday NOT, 0137)
+     {
+-        Ret = NtGdiStartDoc( hdc, &diW, &Banding, PrnJobNo);
+-        if (Ret)
++        Ret = NtGdiStartDoc( hdc, &diW, &Banding, PrnJobNo) ? PrnJobNo : SP_ERROR;
++        if (Ret != SP_ERROR)
+         {
+             if (pldc->pAbortProc)
+             {
+diff --git a/win32ss/gdi/gdi32/wine/rosglue.c b/win32ss/gdi/gdi32/wine/rosglue.c
+index 80d6b73fbb5..6b2c5f059ad 100644
+--- a/win32ss/gdi/gdi32/wine/rosglue.c
++++ b/win32ss/gdi/gdi32/wine/rosglue.c
+@@ -405,13 +405,13 @@ METADC_RosGlueDeleteDC(
+ 
+         if ( pWineDc )
+         {
+-            // Handle Printer LDC
++            // Handle Printer LDC (Rainyday NOT, 0137: its spooler handle closed; no EMF in it)
+             if (pWineDc->iType != LDC_EMFLDC)
+             {
+-               //return IntDeleteDC(hdc);
++                if (pWineDc->hPrinter) fpClosePrinter(pWineDc->hPrinter);
+             }
+-
+-            EMFDC_DeleteDC( pWineDc );
++            else
++                EMFDC_DeleteDC( pWineDc );
+ 
+             /* Get rid of the LDC */
+             ASSERT(GdiGetLDC(pWineDc->hDC) == pWineDc);

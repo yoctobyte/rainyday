@@ -28,6 +28,7 @@
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
+#     APPBIN="NAME=HOSTFILE ...": commands put in /bin (executable host files: stand-ins for lp, say)
 #   PATCHED_NTDLL=0: the ISO's ntdll, not Rainyday's patched one (ROS_PATCHED; 0128, static TLS of DLLs loaded
 #     later; nttls checked with it); NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
@@ -484,6 +485,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
   [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-start=$here/../not/not-start")
+  [[ ${APPSTART:-0} == 1 ]] && m2+=("usr/lib/not/not-print=$here/../not/not-print")   # (the host's printers' FIFOs to lp: 0137)
   [[ ${APPSTART:-0} == 1 && -f $ros/winprint.dll ]] && m2+=("usr/lib/not/c/ReactOS/system32/spool/prtprocs/x64/winprint.dll=$ros/winprint.dll")   # (the spooler's print processor, where setup puts it: 0111)
   m2+=("usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")   # (sound: 0101)
   if [[ ${APPWINRT:-0} == 1 ]]; then
@@ -494,6 +496,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
     m2+=("usr/lib/not/c/ReactOS/system32/kernel32.dll=$pk")
   fi
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
+  for ab in ${APPBIN:-}; do m2+=("bin/${ab%%=*}=${ab#*=}"); done   # (APPBIN="NAME=HOSTFILE ...": commands in /bin, stand-ins: lp, lpstat)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
 NOT_AUDIO=${APPAUDIO:-file:/tmp/audio} /usr/lib/not/not-audio > /tmp/na.out 2>&1 &   # (the program's sound kept: APPAUDIO= another backend)

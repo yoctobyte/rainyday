@@ -32,7 +32,7 @@ env -i PATH=/usr/bin:/bin HOME="$w" XDG_RUNTIME_DIR="$w" WLR_BACKENDS=headless W
 sp=$!
 for _ in $(seq 50); do [[ -S $w/wayland-1 ]] && break; sleep 0.2; done
 [[ -S $w/wayland-1 ]] || { echo "not-wl-foreign-test: sway did not start"; tail -5 "$w/sway.log"; exit 1; }
-env -i PATH=/usr/bin:/bin HOME="$w" XDG_RUNTIME_DIR="$w" WAYLAND_DISPLAY=wayland-1 NOT_PORTAL=0 \
+env -i PATH=/usr/bin:/bin HOME="$w" XDG_RUNTIME_DIR="$w" WAYLAND_DISPLAY=wayland-1 NOT_PORTAL=0 NOT_PRINT_CUPS=0 \
   NOT_FILE_CHOOSER="$w/chooser" CHOOSER_MODE="$w/mode" CHOOSER_PARENTS="$w/parents" \
   timeout 120 "$w/not-wl-test" "$w/not-wl" > "$w/out" 2>&1
 fail=0

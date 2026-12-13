@@ -1,0 +1,22 @@
+#!/bin/sh
+# not-print (ticket 0137): the host's printers' jobs to its CUPS. NOT makes each CUPS destination a Windows printer
+# whose port is a FIFO here (NOT_PRINT_DIR, /run/not-print/NAME: nt_reg.c); the spooler writes each job to it (the
+# pages NOT's printer DCs make: a PDF), and this hands it to lp -d NAME. Started by not-start; nothing to do
+# without lp or printers.
+dir=${NOT_PRINT_DIR:-/run/not-print}
+command -v lp > /dev/null 2>&1 || exit 0
+for f in "$dir"/*; do
+    [ -p "$f" ] || continue
+    name=${f##*/}
+    (
+        while :; do
+            t=$(mktemp "${TMPDIR:-/tmp}/not-print.XXXXXX") || exit 1
+            cat "$f" > "$t"               # (waits for a job; its end when the spooler closes the port)
+            if [ -s "$t" ]; then
+                lp -d "$name" "$t" > /dev/null 2>&1 || echo "not-print: lp -d $name failed" >&2
+            fi
+            rm -f "$t"
+        done
+    ) &
+done
+exit 0

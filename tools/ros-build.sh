@@ -58,7 +58,7 @@ mkdir -p "$out"
 src=$(tree "$commit" core)
 cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
 dlls="kernel32 ws2_32 iphlpapi winmm comctl32 uxtheme dwmapi avrt msvcrt schannel crypt32"   # (each dll/win32/NAME; comctl32 also winsxs's; avrt: not on the CD, 0132; msvcrt, schannel, crypt32: 0133)
-mods="win32ss/user/user32 dll/ntdll win32ss/printing/providers/localspl"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll; localspl: 0134)
+mods="win32ss/user/user32 dll/ntdll win32ss/printing/providers/localspl win32ss/gdi/gdi32"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll; localspl: 0134; gdi32: 0137)
 progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (each DIR/NAME, NAME.exe)
 nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $mods $progs; do echo "${p##*/}"; done)
 for d in $dlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done

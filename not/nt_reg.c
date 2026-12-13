@@ -899,6 +899,89 @@ static void host_roots(void)
         fprintf(stderr, "not: %d root certificates from %s\n", n, f);
 }
 
+/* ---- the host's printers (0137): each CUPS destination (lpstat -e) a Windows printer, volatile, made anew at each
+   start. Its port is a FIFO, NOT_PRINT_DIR/NAME (/run/not-print; Z:\run\not-print\NAME), that not-print reads each
+   job from and hands to lp -d NAME. The pages are what NOT's printer DCs make (nt_print.c: PDF), which CUPS takes.
+   NOT_PRINT_CUPS=0: none. The printers' settings are "File Printer"'s (machine.reg). ---- */
+
+#define PRINTERS "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Print\\Printers"
+#define PORTS "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Ports"
+
+static void set_dword(struct rkey *k, const char *name, uint32_t v)
+{
+    set_value(k, name, REG_DWORD, &v, 4);
+}
+
+static void host_printers(void)
+{
+    const char *dir = getenv("NOT_PRINT_DIR") ? getenv("NOT_PRINT_DIR") : "/run/not-print";
+    char dos[300], *q = dos;
+    q += snprintf(dos, sizeof dos, "Z:");
+    for (const char *p = dir; *p && q < dos + sizeof dos - 2; p++)
+        *q++ = *p == '/' ? '\\' : *p;
+    *q = 0;
+    struct rkey *ports = walk(PORTS, 0, 0, 0);
+    if (ports)                          /* (the ports of the last start's printers gone) */
+        for (struct rval **v = &ports->vals; *v;) {
+            if (!strncasecmp((*v)->name, dos, strlen(dos)) && (*v)->name[strlen(dos)] == '\\') {
+                struct rval *d = *v;
+                *v = d->next;
+                free(d->name);
+                free(d->data);
+                free(d);
+                changed(ports);
+            } else
+                v = &(*v)->next;
+        }
+    const char *cups = getenv("NOT_PRINT_CUPS");
+    if ((cups && !strcmp(cups, "0")) || !ports)
+        return;
+    FILE *f = popen("lpstat -e 2>/dev/null", "r");
+    if (!f)
+        return;
+    struct rkey *model = walk(PRINTERS "\\File Printer", 0, 0, 0);
+    struct rval *dm = model ? value(model, "Default DevMode") : 0;
+    char name[128];
+    int n = 0;
+    mkdir(dir, 0755);
+    while (fgets(name, sizeof name, f)) {
+        name[strcspn(name, "\r\n")] = 0;
+        int ok = name[0] != 0;
+        for (char *c = name; *c; c++)   /* (CUPS's names: letters, digits, - _ . and no more) */
+            ok &= (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_' || *c == '.';
+        char fifo[400], port[400], key[300];
+        snprintf(fifo, sizeof fifo, "%s/%s", dir, name);
+        snprintf(port, sizeof port, "%s\\%s", dos, name);
+        snprintf(key, sizeof key, PRINTERS "\\%s", name);
+        if (!ok || !strcasecmp(name, "File Printer") || (mkfifo(fifo, 0600) && errno != EEXIST))
+            continue;
+        set_sz(PORTS, port, "");
+        drop_key(key);
+        struct rkey *k = walk(key, 2, 1, 0);
+        if (!k)
+            continue;
+        set_dword(k, "Attributes", 0);
+        set_dword(k, "Status", 0);
+        set_sz(key, "Datatype", "RAW");
+        set_sz(key, "Description", "The host's printer (CUPS)");
+        set_sz(key, "Location", "");
+        set_sz(key, "Name", name);
+        set_sz(key, "Port", port);
+        set_sz(key, "Print Processor", "winprint");
+        set_sz(key, "Printer Driver", "Dummy Printer Driver");
+        if (dm)
+            set_value(k, "Default DevMode", REG_BINARY, dm->data, dm->len);
+        else {
+            uint8_t zero[220] = { 0 };
+            set_value(k, "Default DevMode", REG_BINARY, zero, sizeof zero);
+        }
+        n++;
+    }
+    pclose(f);
+    if (n)
+        fprintf(stderr, "not: %d printers from the host's CUPS\n", n);
+}
+
 /* for the device tree (nt_pnp.c): a value in a volatile key, made with its parents;
    a key dropped with its subkeys */
 void reg_put(const char *path, const char *name, uint32_t type, const void *data, uint32_t len)
@@ -927,6 +1010,7 @@ void reg_init(void)
     adapters();
     hardware();
     host_roots();
+    host_printers();
 }
 
 /* from NOT's loop: changes written about a second after the first */

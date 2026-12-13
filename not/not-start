@@ -6,6 +6,8 @@ root=${NOT_ROOT:-/usr/lib/not}
 s32=$root/c/ReactOS/system32
 # NOT's sound helper (0101: not-audio; NOT_AUDIO: its backend, none: no sound), the FIFO the winmm driver plays to
 [ "${NOT_AUDIO:-}" != none ] && [ -x "$root/not-audio" ] && "$root/not-audio" > /dev/null 2>&1 &
+# the host's printers' jobs to its CUPS (0137: their FIFOs made by NOT)
+[ "${NOT_PRINT_CUPS:-1}" != 0 ] && [ -x "$root/not-print" ] && "$root/not-print" &
 if [ "${NOT_SERVICES:-1}" != 0 ] && [ -x "$s32/services.exe" ]; then
     cd "$s32" || exit 1
     mkdir -p spool/PRINTERS      # (the spooler's spool files, made by ReactOS's setup: 0134)

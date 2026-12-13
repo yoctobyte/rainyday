@@ -49,6 +49,7 @@ else
 fi
 todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs and DLLs, not-start starts them: 0099)
 install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
+install -D -m 755 "$here/../not/not-print" "$root/usr/lib/not/not-print"   # (the host's printers' jobs to CUPS: 0137)
 NOTCC="$CC" "$here/not-audio-build.sh" "$b"     # (sound: winmm's driver and its helper, 0101)
 x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll   # (0119)
 install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"

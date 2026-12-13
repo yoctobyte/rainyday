@@ -6,6 +6,7 @@
 # the file chooser's last part (skipped without them); setxkbmap and
 # libXtst for the keyboard layouts' part (skipped without them).
 set -uo pipefail
+export NOT_PRINT_CUPS=0   # (never the host's printers: 0137)
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/not-x11.XXXXXX")

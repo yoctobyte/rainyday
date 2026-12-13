@@ -296,6 +296,7 @@ const char *token_user_sid(void);
 void token_domain_sid(uint8_t *d);               /* S-1-5-21-...: the one user's SID */
 void token_process_gone(int pid);
 handler nt_gdi_open_dcw;
+handler nt_gdi_start_doc, nt_gdi_start_page, nt_gdi_end_page, nt_gdi_end_doc, nt_gdi_abort_doc, nt_gdi_get_device_caps_all;   /* (0137) */
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
 /* nt_win.c: windows, classes, messages */
 handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_existing_cursor_icon,

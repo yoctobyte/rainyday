@@ -12,6 +12,7 @@
 #   KEEP=1        keep the work directory (console, screen dump)
 set -uo pipefail
 export NOT_PORTAL=0   # (never the session's desktop portal: 0122)
+export NOT_PRINT_CUPS=0   # (never the host's printers: 0137)
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") host=${2:-$here/../drivers/gpu/build/drmhost}

@@ -29,3 +29,49 @@ file a viewer opens, with the document's text in it; checked in apps-check.
 ## Log
 
 - 2026-12-12: opened, from 0134.
+- 2026-12-12: poke: go. NOT draws the pages as PDF and hands them to the host's CUPS when there is one (lp/IPP), so
+  the host's printers show as Windows printers; a PDF file is the fallback. The default format stays the owner's
+  question, so either answer must be a small switch. Tests must never reach the owner's real printers: they use a
+  stand-in lp, or no CUPS.
+- 2026-12-12: What ReactOS's gdi32 (56ca095) does for a printer DC:
+  - IntCreateDICW returns NULL for every DC that isn't the display ("WIP - GDI Print Commit coming in soon").
+    The LDC it should make (LocalAlloc, pdcattr->pvLDC, iType LDC_LDC, hPrinter, pwszPort) is #if 0.
+  - StartDocW, StartPage, EndPage (IntEndPage), EndDoc and AbortDoc refuse a direct DC handle (LO_DC_TYPE): a
+    printer DC must be an LO_ALTDC_TYPE handle with an LDC.
+  - StartDocW calls NtGdiStartDoc only when StartDocPrinter *failed* (PrnJobNo <= 0): inverted.
+  - winspool's DocumentEvent is a stub that returns DOCUMENTEVENT_UNSUPPORTED (-1, the same as SP_ERROR), so
+    StartDocW stops at its first DocumentEventEx. Windows carries on when the driver doesn't support an event.
+  Plan:
+  (1) gdi32 patch: printer DCs (OpenPrinter, NtGdiOpenDCW with hspool, an LDC), StartDocW's test the right way
+      round, UNSUPPORTED taken as "no driver event".
+  (2) NOT's win32k: a printer DC is an ALTDC whose page is a bitmap (A4/Letter at 300 dpi from the DEVMODE),
+      with printer device caps (DT_RASPRINTER, PHYSICALWIDTH, LOGPIXELS). EndPage adds the page to a PDF;
+      EndDoc finishes it.
+  (3) gdi32's EndDoc writes the PDF to the job (WritePrinter), so the spooler takes it to any port (File
+      Printer: a PDF file).
+  (4) The host's CUPS: printers from lpstat at the start; a port that a helper (not-print) sends on with
+      lp -d.
+- 2026-12-13: (1)-(4) work.
+  - gdi32 patch 0032 (all trees): printer DCs, StartDocW the right way round, UNSUPPORTED taken as success,
+    IntEndPage's LDC_INIT_PAGE test the right way round, and EndDoc sending the PDF with WritePrinter.
+    ros-build builds gdi32.
+  - NOT: not/nt_print.c writes the PDF (one RGB image a page, RunLengthDecode).
+    - nt_gdi.c: printer DCs (A4, Letter, Legal, A3 or A5 from the DEVMODE; NOT_PRINT_DPI, default 300).
+    - Handlers: NtGdiStartDoc, StartPage, EndPage, EndDoc, AbortDoc and GetDeviceCapsAll.
+  - The host's CUPS: nt_reg.c's host_printers makes a printer for each name `lpstat -e` gives.
+    - Each printer's port is a FIFO in NOT_PRINT_DIR (default /run/not-print). not/not-print, run by not-start,
+      sends what comes out of it on with `lp -d NAME`.
+    - NOT_PRINT_CUPS=0 turns this off. The host-run tests set it, so they never reach the owner's printers.
+  - rulswtest: APPBIN (stand-in commands in /bin), and not-print staged with APPSTART=1.
+  - tools/ntgdiprint-check.sh, run with user/ntgdiprint.c:
+    - Two pages: black bar and text, then a red square. EndDoc goes to File Printer.
+    - The PDF is rendered with pdftoppm, and its colours and text band are checked: PASS (1112836 bytes, 2 A4
+      pages).
+    - CUPS=1 uses a stand-in lpstat and lp: `lp -d rainyday-test` gets the same PDF: PASS.
+  - The suite, ntprint-check and apps-check (all 10) pass with the new gdi32. One suite run missed
+    ntaudio's DirectSound cursor move (cursor moved 0); the rerun passed, so it is noted as timing, not fixed.
+  - Left:
+    - A real program's Print menu in apps-check (Done when).
+    - The default printer from `lpstat -d` (HKCU Windows\Device).
+    - Flate instead of RunLength.
+    - NOT_PRINT_FORMAT, if the owner picks PWG or PostScript.

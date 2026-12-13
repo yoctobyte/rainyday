@@ -709,6 +709,12 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserMessageCall", nt_user_message_call },
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },
+    { "NtGdiStartDoc", nt_gdi_start_doc },      /* (printer DCs: 0137) */
+    { "NtGdiStartPage", nt_gdi_start_page },
+    { "NtGdiEndPage", nt_gdi_end_page },
+    { "NtGdiEndDoc", nt_gdi_end_doc },
+    { "NtGdiAbortDoc", nt_gdi_abort_doc },
+    { "NtGdiGetDeviceCapsAll", nt_gdi_get_device_caps_all },
     { "NtUserShowWindow", nt_user_show_window },
     { "NtUserSetWindowPos", nt_user_set_window_pos },
     { "NtUserDeferWindowPos", nt_user_defer_window_pos },
