@@ -297,7 +297,13 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
     wakeup(&poll_chan);
     if (acc == 2 || nonblock)
         return f;
-    /* wait for the other side to have opened */
+    /* an anonymous pipe reopened through /proc/<pid>/fd (bash's <(cmd):
+       /dev/fd/63) waits for nobody, as Linux's fifo_open (!is_pipe): a
+       writer gone already leaves its data and then end of file (cat
+       <(echo hi) hung, systemd's test-sysusers.sh with it) */
+    if (pp->ip != ip)
+        return f;
+    /* a named pipe: wait for the other side to have opened */
     uint64_t seen = acc == 0 ? pp->wopens : pp->ropens;
     while (acc == 0 ? (pp->writers == 0 && pp->wopens == seen)
                     : (pp->readers == 0 && pp->ropens == seen)) {

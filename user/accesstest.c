@@ -444,6 +444,27 @@ static int ids_case(void)
             }
             if (w >= 0)
                 close(w);
+            /* the read end opened after every writer is gone (bash's
+               <(echo hi): cat opens /dev/fd/63 once the subshell exited):
+               no wait for a writer, the data, then end of file */
+            if (write(pp[1], "yo", 2) == 2) {
+                close(pp[1]);
+                pp[1] = -1;
+                snprintf(path, sizeof path, "/proc/self/fd/%d", pp[0]);
+                alarm(5);
+                int rd = open(path, O_RDONLY);
+                long n1 = rd >= 0 ? read(rd, got, sizeof got) : -1, n2 = rd >= 0 ? read(rd, got + 2, 4) : -1;
+                alarm(0);
+                if (rd < 0 || n1 != 2 || memcmp(got, "yo", 2) != 0 || n2 != 0) {
+                    printf("accesstest: FAIL a pipe's read end reopened with no writer: errno %d, %ld, %ld\n", errno, n1, n2);
+                    e = 1;
+                }
+                if (rd >= 0)
+                    close(rd);
+            }
+            close(pp[0]);
+            if (pp[1] >= 0)
+                close(pp[1]);
         }
     }
     /* /proc/net/unix: the first column (Num) is no address */
