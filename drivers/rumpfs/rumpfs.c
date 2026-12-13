@@ -898,6 +898,28 @@ static void usage(void)
     exit(2);
 }
 
+/* the sector size of a UDF image: its anchor volume descriptor pointer
+   (tag identifier 2, the tag's own location 256) at sector 256. NetBSD's
+   udf takes the sector size from the disk, and rump's block device says
+   512 unless RUMP_BLKSECTSHIFT is set before rump_init: an optical image
+   (2048) was 'no udf filesystem'. 0: no UDF anchor found */
+static int udf_sector_shift(const char *dev)
+{
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    static const int shifts[] = { 11, 9, 12 };   /* (optical first) */
+    int found = 0;
+    for (unsigned i = 0; i < 3 && !found; i++) {
+        unsigned char t[16];
+        if (pread(fd, t, sizeof t, (off_t)256 << shifts[i]) == (ssize_t)sizeof t &&
+            t[0] == 2 && t[1] == 0 && (t[12] | t[13] << 8 | t[14] << 16 | (uint32_t)t[15] << 24) == 256)
+            found = shifts[i];
+    }
+    close(fd);
+    return found;
+}
+
 int main(int argc, char **argv)
 {
     const char *user = "65534:65534", *opts = "";
@@ -944,6 +966,14 @@ int main(int argc, char **argv)
         setenv("RUMP_MEMLIMIT", "64m", 1);
     if (!getenv("RUMP_NCPU"))
         setenv("RUMP_NCPU", "1", 1);
+    if ((!strcmp(type, "udf") || !strcmp(type, "auto")) && !getenv("RUMP_BLKSECTSHIFT")) {
+        int sh = udf_sector_shift(dev);
+        if (sh > 9) {
+            char b[12];
+            snprintf(b, sizeof b, "%d", sh);
+            setenv("RUMP_BLKSECTSHIFT", b, 1);
+        }
+    }
     if ((errno = rump_init()) != 0) {
         fprintf(stderr, "rumpfs: rump_init: %s\n", strerror(errno));
         return 1;

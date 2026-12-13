@@ -10,8 +10,11 @@
 # delete, a truncate, a 2 MiB copy), unmounted, mounted again and read back.
 # After QEMU, the FAT disk is checked here (fsck.fat -n) and the files
 # written in the guest are taken out (mtools) and compared. Also: rumpfs
-# confined (its user 65534; /proc/PID/status). Needs xorriso, mkfs.fat,
-# mtools, fsck.fat; drivers/build/rumpfs (make -C drivers RUMP=... rumpfs).
+# confined (its user 65534; /proc/PID/status). UDF: the guest makes a UDF
+# image of the Joliet tree with Alpine's genisoimage -udf (cdrkit, run in
+# the guest only; fetched once into $RAINYDAY_PAYLOAD/alpine-udf), mounted
+# as udf and compared too. Needs xorriso, mkfs.fat,
+# mtools, fsck.fat, curl (once); drivers/build/rumpfs (make -C drivers RUMP=... rumpfs).
 # Prints "rumpfstest: PASS" or what failed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,6 +39,16 @@ truncate -s 64M "$work/fat.img"
 mkfs.fat -F 32 -n RDFAT "$work/fat.img" > /dev/null || { echo "rumpfstest: mkfs.fat failed"; exit 1; }
 MTOOLS_SKIP_CHECK=1 mcopy -s -i "$work/fat.img" "$t"/* ::/ || { echo "rumpfstest: mcopy failed"; exit 1; }
 head -c 2097152 /dev/urandom > "$work/two.bin"
+# Alpine's genisoimage and what it links (musl, zlib, libbz2), for the guest
+pay=${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/alpine-udf
+mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24
+mkdir -p "$pay" "$work/alp"
+for p in main/musl-1.2.6-r3 main/zlib-1.4-r0 main/libbz2-1.0.8-r6 community/cdrkit-1.1.11-r6; do
+  f=$pay/${p#*/}.apk
+  [[ -s $f ]] || curl -sfL -o "$f" "$mirror/${p%%/*}/x86_64/${p#*/}.apk" || { echo "rumpfstest: cannot fetch ${p#*/}"; exit 1; }
+  tar -xzf "$f" -C "$work/alp" 2>/dev/null
+done
+a=$work/alp
 
 cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
@@ -55,6 +68,11 @@ df /mnt/i | tail -1 | sed 's/^/rf: rr df /'
 umount /mnt/i; sleep 1; echo "rf: rr gone $(pidof rumpfs | wc -w)"
 rumpfs auto /root/j.iso /mnt/a & sleep 2
 sums /mnt/a > /tmp/j.sums; cmp -s /tmp/j.sums /root/sums && echo "rf: joliet sums same" || { echo "rf: joliet sums differ"; diff /root/sums /tmp/j.sums | head -5; }
+genisoimage -quiet -udf -V RDUDF -o /tmp/u.iso /mnt/a 2>/tmp/gi.err; echo "rf: genisoimage $? $(head -c 200 /tmp/gi.err)"
+umount /mnt/a; sleep 1
+rumpfs udf /tmp/u.iso /mnt/a & sleep 2
+grep -E ' /mnt/a ' /proc/mounts | sed 's/^/rf: udf mount /'
+sums /mnt/a > /tmp/u.sums; cmp -s /tmp/u.sums /root/sums && echo "rf: udf sums same" || { echo "rf: udf sums differ"; diff /root/sums /tmp/u.sums | head -5; }
 umount /mnt/a; sleep 1
 rumpfs vfat /dev/vda /mnt/f & sleep 2
 sums /mnt/f > /tmp/f.sums; cmp -s /tmp/f.sums /root/sums && echo "rf: fat sums same" || { echo "rf: fat sums differ"; diff /root/sums /tmp/f.sums | head -5; }
@@ -72,7 +90,10 @@ umount /mnt/f; sleep 1
 echo "rf: done"
 EOF
 "$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx53fd}" "$work/run.sh" \
-  "bin/rumpfs=$rumpfs" "root/rr.iso=$work/rr.iso" "root/j.iso=$work/j.iso" "root/sums=$work/sums" "root/two.bin=$work/two.bin" >/dev/null || exit 1
+  "bin/rumpfs=$rumpfs" "root/rr.iso=$work/rr.iso" "root/j.iso=$work/j.iso" "root/sums=$work/sums" "root/two.bin=$work/two.bin" \
+  "bin/genisoimage=$a/usr/bin/genisoimage" "lib/ld-musl-x86_64.so.1=$a/lib/ld-musl-x86_64.so.1" \
+  "lib/libc.musl-x86_64.so.1=$a/lib/ld-musl-x86_64.so.1" "usr/lib/libz.so.1=$(realpath "$a/usr/lib/libz.so.1")" \
+  "usr/lib/libbz2.so.1=$(realpath "$a/usr/lib/libbz2.so.1")" >/dev/null || exit 1
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -smp 2 -m 1G \
   -serial file:"$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -drive file="$work/fat.img",format=raw,if=virtio \
@@ -87,6 +108,9 @@ need '^rf: rr write 1'
 need '^rf: rr uid 65534 seccomp 2'
 need '^rf: rr gone 0'
 need '^rf: joliet sums same'
+need '^rf: genisoimage 0'
+need '^rf: udf mount /tmp/u.iso /mnt/a fuseblk'
+need '^rf: udf sums same'
 need '^rf: fat sums same'
 need '^rf: fat gone 0'
 sum2=$(md5sum < "$work/two.bin" | cut -d' ' -f1)
