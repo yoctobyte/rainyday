@@ -1,0 +1,36 @@
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index aa80726..a23d071 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2878,8 +2878,10 @@ LdrpInit(PCONTEXT Context,
+     /* Return */
+     if (!NT_SUCCESS(LoaderStatus))
+     {
+-        /* Fail */
++        /* Fail: the process ends with the status, as on Windows (was raised: nothing handles it, and the walk
++           of the frames below the loader's first one faulted. Rainyday NOT, 0135) */
+         LdrpInitFailure(LoaderStatus);
++        NtTerminateProcess(NtCurrentProcess(), LoaderStatus);
+         RtlRaiseStatus(LoaderStatus);
+     }
+ }
+diff --git a/dll/ntdll/ldr/ldrpe.c b/dll/ntdll/ldr/ldrpe.c
+index a09362c..963190a 100644
+--- a/dll/ntdll/ldr/ldrpe.c
++++ b/dll/ntdll/ldr/ldrpe.c
+@@ -1077,11 +1077,13 @@ FailurePath:
+             {
+                 /* Free our second string. Return entrypoint error */
+                 RtlFreeUnicodeString(&HardErrorEntryPointName);
+-                RtlRaiseStatus(STATUS_ENTRYPOINT_NOT_FOUND);
++                // (returned, as Windows does: the callers took the raise's code as the status; a raise's walk
++                //  of the frames is not needed for that. Rainyday NOT, 0135)
++                return STATUS_ENTRYPOINT_NOT_FOUND;
+             }
+ 
+             /* Return ordinal error */
+-            RtlRaiseStatus(STATUS_ORDINAL_NOT_FOUND);
++            return STATUS_ORDINAL_NOT_FOUND;
+         }
+         else
+         {
