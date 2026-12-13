@@ -494,6 +494,8 @@ static long console_mem(struct dri_host *h, struct file *g, const struct drihost
     return 0;
 }
 
+static void make_nodes(int n, int make);
+
 void drihost_close(struct file *f)
 {
     struct dri_host *h = f->priv;
@@ -514,6 +516,7 @@ void drihost_close(struct file *f)
         kind_nodes(h, 0);               /* (its device is gone: so are they) */
     } else if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
+        make_nodes(h->n, 0);
         sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
         sysfs_drm_remove(128u + (uint32_t)h->n, h->slot[0] ? h->slot : 0);
     }
@@ -869,16 +872,25 @@ static long access_client(struct dri_host *h, unsigned long arg)
     return r;
 }
 
-static void make_nodes(int n)
+/* a DRM server's nodes, made, or (its server gone) removed, as Linux's
+   drm_dev_unregister: a card nobody serves is not offered (X chose
+   modesetting on a /dev/dri/card0 whose driver had ended, not the
+   framebuffer; ticket 0065). Opens already made keep their files. */
+static void make_nodes(int n, int make)
 {
     struct inode *ip;
-    char name[24];
-    cred_kernel(1);                     /* (the kernel's nodes, not the server's) */
-    fs_create(fs_ipath(mount_devroot()), "dri", S_IFDIR | 0755, &ip);
+    char name[24], rname[24];
     ksnprintf(name, sizeof name, "dri/card%d", n);
-    fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(DRI_MAJOR, n));
-    ksnprintf(name, sizeof name, "dri/renderD%d", 128 + n);
-    fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0666, DEV(DRI_MAJOR, 128 + n));
+    ksnprintf(rname, sizeof rname, "dri/renderD%d", 128 + n);
+    cred_kernel(1);                     /* (the kernel's nodes, not the server's) */
+    if (make) {
+        fs_create(fs_ipath(mount_devroot()), "dri", S_IFDIR | 0755, &ip);
+        fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(DRI_MAJOR, n));
+        fs_mknod(fs_ipath(mount_devroot()), rname, S_IFCHR | 0666, DEV(DRI_MAJOR, 128 + n));
+    } else {
+        fs_unlink(fs_ipath(mount_devroot()), name);
+        fs_unlink(fs_ipath(mount_devroot()), rname);
+    }
     cred_kernel(0);
 }
 
@@ -977,7 +989,7 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return -EBUSY;
         hosts[arg] = h;
         h->n = (int)arg;
-        make_nodes((int)arg);           /* (there already when a server restarts) */
+        make_nodes((int)arg, 1);
         sysfs_drm_add((uint32_t)arg, h->slot[0] ? h->slot : 0);
         sysfs_drm_add(128u + (uint32_t)arg, h->slot[0] ? h->slot : 0);
         kprintf("rainyday: dri: card%d served by pid %d\n", (int)arg, current->tgid);

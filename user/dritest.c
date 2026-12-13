@@ -301,7 +301,10 @@ int main(void)
     pf.revents = 0;
     CHECK(poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP), "poll once the server is gone (%x)", pf.revents);
     close(fd);
-    CHECK(open("/dev/dri/card0", O_RDWR) == -1 && errno == ENXIO, "open with no server (%s)", strerror(errno));
+    /* no server: no nodes, as Linux's drm_dev_unregister (a fallback to the
+       framebuffer must not find a card nobody serves; ticket 0065) */
+    CHECK(open("/dev/dri/card0", O_RDWR) == -1 && errno == ENOENT, "open with no server (%s)", strerror(errno));
+    CHECK(access("/dev/dri/renderD128", F_OK) == -1, "renderD128 still there with no server");
     /* the first server's add and remove, the second's add and remove */
     for (int k = 0; k < 2; k++) {
         uevent_expect(ev, "remove@/devices/virtual/drm/card0", "ACTION=remove", "SUBSYSTEM=drm");
