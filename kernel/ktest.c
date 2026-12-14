@@ -150,17 +150,20 @@ out:
     kprintf("ktest: rtos %s\n", bad ? "FAILED" : "ok");
 }
 
-/* ktest=hang: 10 s after init starts, the kernel stops for good (a
+/* ktest=hang (or hangN: N s, up to 3600, e.g. hang90 to let a boot get
+   where it fails first; a crash log, ticket 0148, then shows how far it
+   got): 10 s after init starts, the kernel stops for good (a
    kernel thread spins holding the big lock, its interrupts masked: no
    process, tick work or other CPU gets anywhere). For a hardware
    watchdog: the machine must reset by itself (sp5100_tco: watchdog=
    seconds later). Only with one running: else nothing would bring the
    machine back. Never "ok": the next boot is the answer. */
 static uint64_t hang_chan;
+static unsigned hang_secs = 10;
 static void hang(void *a)
 {
     (void)a;
-    sleep_nointr_until(&hang_chan, ticks + 10 * HZ);
+    sleep_nointr_until(&hang_chan, ticks + (uint64_t)hang_secs * HZ);
     kprintf("ktest: hang: the kernel stops now (a watchdog must reset the machine)\n");
     for (;;)
         __asm__ volatile("" ::: "memory");
@@ -175,7 +178,12 @@ void ktest_start(void)
     }
     if (!which)
         return;
-    if (strcmp(which, "hang") == 0) {
+    if (memcmp(which, "hang", 4) == 0 && (which[4] == 0 || (which[4] >= '0' && which[4] <= '9'))) {
+        unsigned n = 0;
+        for (const char *c = which + 4; *c >= '0' && *c <= '9' && n <= 3600; c++)
+            n = n * 10 + (unsigned)(*c - '0');
+        if (which[4])
+            hang_secs = n > 3600 ? 3600 : n;
         if (!arch_watchdog_running())
             kprintf("ktest: hang not done: no hardware watchdog running (nothing would reset the machine)\n");
         else if (!kthread_create(hang, 0, "ktest-hang", 90))
