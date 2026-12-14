@@ -225,6 +225,21 @@ PVOID WINAPI notext_ResolveDelayLoadedAPI(PVOID base, const IMAGE_DELAYLOAD_DESC
         return (PVOID)f;
     }
     struct notext_dlinfo in = { sizeof in, d, thunk, dll, !IMAGE_SNAP_BY_ORDINAL(o), { 0 }, *mh, 0, GetLastError() };
+    {   /* (said on stderr, as a debugger would show it: which DLL and function, and why) */
+        char m[320], num[12];
+        int k = 11;
+        DWORD w, e = in.LastError;
+        num[k] = 0;
+        do num[--k] = (char)('0' + e % 10); while ((e /= 10) && k);
+        lstrcpynA(m, "notext: delay load of ", sizeof m);
+        lstrcatA(m, dll);
+        lstrcatA(m, "!");
+        lstrcatA(m, IMAGE_SNAP_BY_ORDINAL(o) ? "(ordinal)" : fn);
+        lstrcatA(m, *mh ? " failed: no such function, error " : " failed: not loaded, error ");
+        lstrcatA(m, num + k);
+        lstrcatA(m, "\r\n");
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), m, lstrlenA(m), &w, 0);
+    }
     PVOID r = 0;
     if (IMAGE_SNAP_BY_ORDINAL(o)) in.Description.Ordinal = (ULONG)IMAGE_ORDINAL(o); else in.Description.Name = fn;
     if (dllhook)
