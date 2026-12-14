@@ -6,9 +6,12 @@
 # Made rootless: Alpine's apk.static (tools/gfxroot.sh's) into a build root, bwrap for building inside it.
 #   tools/notgpu-overlay.sh [OUTDIR]   (default /scratch/rainyday/us/notgpu-overlay: alp.tar, not-gpu.sh)
 #   ALPINE=v3.24  NOTGPU_ROOT=DIR (the build root; default /scratch/rainyday/us/alpine-notgpu)
+#   NOTGPU_HW=1: for a real GPU instead (the NUC's, 0120): Mesa's hardware drivers too (iris, crocus: Intel's), and
+#     the wrapper on the GPU's render node (NOTGPU_NODE, default /dev/dri/renderD128), not llvmpipe surfaceless
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:-/scratch/rainyday/us/notgpu-overlay}
+hw=${NOTGPU_HW:-0}
+out=${1:-/scratch/rainyday/us/notgpu-overlay$( ((hw)) && echo -hw)}
 R=${NOTGPU_ROOT:-/scratch/rainyday/us/alpine-notgpu}
 rel=${ALPINE:-v3.24}
 G=$HOME/.cache/rainyday-gfx
@@ -30,23 +33,34 @@ mkdir -p "$R/src"
 [[ -d $R/src/virglrenderer-1.3.0 ]] || tar -C "$R/src" -xjf /scratch/rainyday/us/virgl/virglrenderer-1.3.0.tar.bz2
 cp "$here/../not/not-gpu.c" "$R/src/"
 bwrap --bind "$R" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --die-with-parent /bin/sh -c '
-  set -e; cd /src; S=virglrenderer-1.3.0; B=b
+  set -e; cd /src; HW='"$hw"'; S=virglrenderer-1.3.0; B=b
   [ -f $B/build.ninja ] || meson setup $B $S -Dplatforms=egl -Dvenus=false -Dtests=false -Dvideo=false -Dbuildtype=release > setup.log
   ulimit -v 3000000; nice -n 19 samu -C $B -j2 > build.log
   nice -n 19 gcc -O2 -Wall -std=gnu11 -imacros $B/config.h $(pkg-config --cflags libdrm) -I$S/src/drm/drm-uapi -I$S/src \
     -I$S/src/mesa -I$S/src/mesa/util -I$S/src/mesa/compat -I$S/src/mesa/pipe -I$S/vtest -I$B/src -I$S/src/gallium/include \
     -o not-gpu not-gpu.c $B/vtest/libvtest.a $B/src/gallium/libgallium.a $B/src/mesa/libmesa.a /usr/lib/libvirglrenderer.so.1 \
     -lepoxy -lpthread -lm
-  for f in /src/not-gpu /usr/lib/libEGL.so.1 /usr/lib/libGL.so.1 /usr/lib/dri/swrast_dri.so; do /lib/ld-musl-x86_64.so.1 --list $f; done 2>/dev/null |
+  hwd=""; [ "$HW" = 1 ] && for d in iris crocus; do [ -e /usr/lib/dri/${d}_dri.so ] && hwd="$hwd /usr/lib/dri/${d}_dri.so"; done
+  for f in /src/not-gpu /usr/lib/libEGL.so.1 /usr/lib/libGL.so.1 /usr/lib/dri/swrast_dri.so $hwd; do /lib/ld-musl-x86_64.so.1 --list $f; done 2>/dev/null |
     awk "{print \$3}" | grep "^/" | sort -u > /tmp/list
   echo /lib/ld-musl-x86_64.so.1 >> /tmp/list; echo /usr/lib/libEGL.so.1 >> /tmp/list; echo /usr/lib/libGL.so.1 >> /tmp/list
   echo /usr/lib/dri/swrast_dri.so >> /tmp/list    # (libGL: epoxy opens it for a desktop GL context)
+  for d in $hwd; do echo $d >> /tmp/list; done   # (NOTGPU_HW: the GPU drivers Mesa opens by name)
   cp /tmp/list /src/closure.list'
 (( $(wc -l < "$R/src/closure.list") > 10 )) || { echo "notgpu-overlay: not-gpu's libraries not found"; exit 1; }
 rm -rf "$out/root" && mkdir -p "$out/root"
 while read -r f; do mkdir -p "$out/root$(dirname "$f")"; cp -L "$R$f" "$out/root$f"; done < "$R/src/closure.list"
 cp "$R/src/not-gpu" "$out/root/not-gpu"
 tar -C "$out/root" -cf "$out/alp.tar" .
+if ((hw)); then
+cat > "$out/not-gpu.sh" <<'W'
+#!/bin/sh
+# test-only (0120): not-gpu from the Alpine overlay at /opt/alp, on the GPU's render node (its Mesa driver by name)
+A=/opt/alp
+export LIBGL_DRIVERS_PATH=$A/usr/lib/dri NOTGPU_NODE=${NOTGPU_NODE:-/dev/dri/renderD128} NOTGPU_LOG=${NOTGPU_LOG:-}
+exec $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib:$A/usr/lib $A/not-gpu
+W
+else
 cat > "$out/not-gpu.sh" <<'W'
 #!/bin/sh
 # test-only (0120): not-gpu from the Alpine overlay at /opt/alp (llvmpipe, EGL surfaceless: no GPU in the VM)
@@ -54,5 +68,6 @@ A=/opt/alp
 export LIBGL_DRIVERS_PATH=$A/usr/lib/dri NOTGPU_SOFT=1 NOTGPU_LOG=${NOTGPU_LOG:-} LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 exec $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib:$A/usr/lib $A/not-gpu
 W
+fi
 chmod +x "$out/not-gpu.sh"
 echo "notgpu-overlay: $out/alp.tar ($(du -h "$out/alp.tar" | cut -f1)), $out/not-gpu.sh"
