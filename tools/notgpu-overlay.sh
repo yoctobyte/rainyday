@@ -40,7 +40,7 @@ bwrap --bind "$R" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --die-wit
     -I$S/src/mesa -I$S/src/mesa/util -I$S/src/mesa/compat -I$S/src/mesa/pipe -I$S/vtest -I$B/src -I$S/src/gallium/include \
     -o not-gpu not-gpu.c $B/vtest/libvtest.a $B/src/gallium/libgallium.a $B/src/mesa/libmesa.a /usr/lib/libvirglrenderer.so.1 \
     -lepoxy -lpthread -lm
-  hwd=""; [ "$HW" = 1 ] && for d in iris crocus; do [ -e /usr/lib/dri/${d}_dri.so ] && hwd="$hwd /usr/lib/dri/${d}_dri.so"; done
+  hwd=""; [ "$HW" = 1 ] && for d in /usr/lib/dri/iris_dri.so /usr/lib/dri/crocus_dri.so /usr/lib/gbm/dri_gbm.so; do [ -e $d ] && hwd="$hwd $d"; done   # (gbm/dri_gbm.so: libgbm'"'"'s backend, which virglrenderer'"'"'s render-node path needs)
   for f in /src/not-gpu /usr/lib/libEGL.so.1 /usr/lib/libGL.so.1 /usr/lib/dri/swrast_dri.so $hwd; do /lib/ld-musl-x86_64.so.1 --list $f; done 2>/dev/null |
     awk "{print \$3}" | grep "^/" | sort -u > /tmp/list
   echo /lib/ld-musl-x86_64.so.1 >> /tmp/list; echo /usr/lib/libEGL.so.1 >> /tmp/list; echo /usr/lib/libGL.so.1 >> /tmp/list
@@ -57,7 +57,7 @@ cat > "$out/not-gpu.sh" <<'W'
 #!/bin/sh
 # test-only (0120): not-gpu from the Alpine overlay at /opt/alp, on the GPU's render node (its Mesa driver by name)
 A=/opt/alp
-export LIBGL_DRIVERS_PATH=$A/usr/lib/dri NOTGPU_NODE=${NOTGPU_NODE:-/dev/dri/renderD128} NOTGPU_LOG=${NOTGPU_LOG:-}
+export LIBGL_DRIVERS_PATH=$A/usr/lib/dri GBM_BACKENDS_PATH=$A/usr/lib/gbm NOTGPU_NODE=${NOTGPU_NODE:-/dev/dri/renderD128} NOTGPU_LOG=${NOTGPU_LOG:-}
 exec $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib:$A/usr/lib $A/not-gpu
 W
 else

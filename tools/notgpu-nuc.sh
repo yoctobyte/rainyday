@@ -41,15 +41,17 @@ prepare() {
 echo "ngt: $(uname -a)"
 echo "ngt: render nodes: $(ls /dev/dri 2>&1 | tr '\n' ' ')"
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config
+export EGL_LOG_LEVEL=debug MESA_DEBUG=1   # (not-gpu's EGL and GBM say why, in NOT's log)
+dmesg 2>/dev/null | grep -ai "drm\|i915" | tail -8 | sed "s/^/ngt: kmsg: /"
 NOT_START=0 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" not > /tmp/not.log 2>&1 &
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
 grep -q ready /tmp/not.log || { echo "ngt: NOT did not start"; tail -5 /tmp/not.log; exit 1; }
 cd /usr/lib/not/c/ReactOS/system32 && cp /tmp/ngt/*.exe .
 for p in "ntgl.exe" "d3ddemo.exe 60" "d3d11tri.exe 600" "d2drect.exe"; do
   timeout -s KILL 150 ./$p > /tmp/ngt/out 2>&1; s=$?
-  sed "s/^/ngt: /" /tmp/ngt/out | grep -v "^ngt: [0-9a-f]*:fixme:" ; echo "ngt: ${p%% *} status $s"
+  sed "s/^/ngt: /" /tmp/ngt/out | grep -v "^ngt: [0-9a-f]*:fixme:" ; echo "ngt: ${p%%.exe*} status $s"
 done
-echo "ngt: not-gpu: $(grep -c 'not-gpu' /tmp/not.log) lines in NOT's log"; grep -a 'not-gpu\|virgl' /tmp/not.log | head -5 | sed 's/^/ngt: log: /'
+echo "ngt: not-gpu: $(grep -c 'not-gpu' /tmp/not.log) lines in NOT's log"; grep -ai 'not-gpu\|virgl\|egl\|gbm\|mesa\|libdrm\|dri' /tmp/not.log | sort | uniq -c | sort -rn | head -40 | sed 's/^/ngt: log: /'
 echo "ngt: end"
 R
   chmod 755 "$P/root/tmp/ngt/run.sh"
