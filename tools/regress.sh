@@ -151,7 +151,7 @@ s_alpine() {
 s_blk() {
   for k in $KS; do
     timeout 400 nice tools/blktest.sh "$(kname "$k")" "$BB" > "$work/b.log" 2>&1
-    check "block devices $k" "$work/b.log" BLK-DONE 'loop image: e2fsck: clean'
+    check "block devices $k" "$work/b.log" BLK-DONE 'loop image: e2fsck: clean' 'raw write seen: RAW-OK!'
   done
 }
 s_devices() {

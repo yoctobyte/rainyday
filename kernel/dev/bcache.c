@@ -131,13 +131,24 @@ static void unhash(struct buf *b)
         }
 }
 
+/* b valid (its block's contents) or not; its disk counts its valid
+   buffers, so a raw write to a disk with none walks nothing */
+static void set_valid(struct buf *b, int v)
+{
+    if (v && !b->valid)
+        b->dev->disk->ncached++;
+    else if (!v && b->valid)
+        b->dev->disk->ncached--;
+    b->valid = v;
+}
+
 /* an unpinned buffer: no longer d's block */
 static void forget(struct buf *b)
 {
     if (b->valid)
         unhash(b);
     clear_dirty(b);
-    b->valid = 0;
+    set_valid(b, 0);
     b->dev = 0;
 }
 
@@ -229,7 +240,8 @@ static struct buf *bget(struct blkdev *d, uint64_t blockno)
         }
         if (v->valid)
             unhash(v);
-        v->valid = 0;
+        if (v->dev)
+            set_valid(v, 0);
         v->dev = d;
         v->blockno = blockno;
         v->refs = 1;
@@ -269,7 +281,7 @@ static int read_run(struct blkdev *d, struct buf *b)
     for (int i = 0; i < k; i++) {
         if (r == 0) {
             memcpy(run[i]->data, staging + (uint64_t)i * bs, bs);
-            run[i]->valid = 1;
+            set_valid(run[i], 1);
         } else if (i) {
             unhash(run[i]);
         }
@@ -296,7 +308,7 @@ struct buf *bread(struct blkdev *d, uint64_t blockno)
             b->refs--;
             return 0;
         }
-        b->valid = 1;
+        set_valid(b, 1);
         d->last_read = blockno + (r > 0 ? (uint64_t)r : 1);
     }
     return b;
@@ -314,7 +326,7 @@ struct buf *bget_whole(struct blkdev *d, uint64_t blockno)
         return bread(d, blockno);
     }
     if (b)
-        b->valid = 1;
+        set_valid(b, 1);
     return b;
 }
 
@@ -326,7 +338,7 @@ struct buf *bget_zero(struct blkdev *d, uint64_t blockno)
     if (!b)
         return 0;
     memset(b->data, 0, d->bsize);
-    b->valid = 1;
+    set_valid(b, 1);
     set_dirty(b);
     return b;
 }
@@ -347,7 +359,7 @@ void brelse(struct buf *b)
    device, mkfs and dd) */
 void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n)
 {
-    if (!pool)
+    if (!pool || !d->disk->ncached)     /* (a raw disk's writes: nothing of it cached) */
         return;
     uint64_t lo = d->start + sector, hi = lo + n;       /* on the disk */
     for (int i = 0; i < nbuf; i++) {

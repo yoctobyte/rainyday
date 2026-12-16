@@ -38,7 +38,8 @@ start=34816, size=32768
 EOF
 put "$work/vdc.img" 2048 32768 ext4 4096 vdc1
 put "$work/vdc.img" 34816 32768 ext2 1024 vdc2
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/blk.sh" > /dev/null
+debugfs -R "bmap /vdc2.txt 0" "$work/vdc2.fs" 2> /dev/null > "$work/vdc2.blk"    # (tests/blk.sh's raw write)
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/blk.sh" "etc/vdc2.blk=$work/vdc2.blk" > /dev/null
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 drives=()

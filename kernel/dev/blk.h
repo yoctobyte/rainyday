@@ -34,6 +34,7 @@ struct blkdev {
     int gone;                           /* its disk was removed: its I/O fails (EIO), its slot never reused */
     void *pm;                           /* its driver's suspend argument (pci_set_pm's): hibernation keeps it going */
     uint32_t max_sectors;               /* the disk's most in one transfer (0: BLK_MAX_SECTORS) */
+    uint64_t ncached;                   /* the disk's: the cache's valid buffers of it (bcache.c) */
 };
 
 /* the most sectors one blk_io of d may move (its disk's) */

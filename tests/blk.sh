@@ -18,6 +18,11 @@ ln /m/vda/vda.txt /m/vdb1/link 2> /dev/null || echo "link across: refused"
 mkdir -p /m/again
 mount /dev/vda /m/again && cat /m/again/new.txt && umount /m/again && cat /m/vda/new.txt
 blockdev --rereadpt /dev/vdb 2> /dev/null || echo "reread while mounted: refused"
+# a raw write to a mounted filesystem's partition: the cache forgets the
+# block, so the file shows the new bytes (vdc2.txt's block from the host)
+b=$(cat /etc/vdc2.blk)
+printf 'RAW-OK!\n' | dd of=/dev/vdc2 bs=1024 seek="$b" conv=notrunc 2> /dev/null
+echo "raw write seen: $(cat /m/vdc2/vdc2.txt)"
 umount /m/vdb1 /m/vdb5
 blockdev --rereadpt /dev/vdb && echo "reread: ok" && ls /dev/vdb*
 # a filesystem in a file (on vda), through a loop device
