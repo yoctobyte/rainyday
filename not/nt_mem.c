@@ -80,10 +80,12 @@ static int region(int pid, uint64_t addr, uint64_t *lo, uint64_t *hi, char perms
     if (!f)
         return -1;
     uint64_t prev_end = 0x10000;
+    long seen = 0;
     *mapped = 0;
     *lo = prev_end;
     *hi = 0x7FFFFFFF0000ull;
     while (fgets(line, sizeof line, f)) {
+        seen += (long)strlen(line);
         unsigned long long a, b, off, ino;
         char p[5] = { 0 };
         unsigned dmaj, dmin;
@@ -104,6 +106,12 @@ static int region(int pid, uint64_t addr, uint64_t *lo, uint64_t *hi, char perms
         }
         prev_end = b;
         *lo = b;
+    }
+    if (!*mapped && seen >= 32000) {   /* (0150: the kernel's maps cut at 32 KiB: the address past it, not unmapped) */
+        static int said;
+        if (!said++)
+            fprintf(stderr, "not: %d: /proc/%d/maps ends at %ld bytes, before %#llx\n", pid, pid, seen,
+                    (unsigned long long)addr);
     }
     fclose(f);
     return 0;
@@ -483,6 +491,9 @@ void nt_protect_virtual_memory(struct call *c)
     int mapped = 0, file = 0;
     region(pid, c->v[0], &lo, &hi, perms, &mapped, &file);
     c->v[2] = mapped ? nt_prot(perms) : 0x01;
+    if (!mapped && getenv("NOT_MAPS_CHECK"))   /* (0150: maps said "not mapped"; mprotect's answer says if it was) */
+        fprintf(stderr, "not: %d/%d: protect %#llx: not in maps (a gap %#llx-%#llx)\n", c->q.pid, c->q.tid,
+                (unsigned long long)c->v[0], (unsigned long long)lo, (unsigned long long)hi);
     c->q.arg[3] = c->q.arg[2];          /* (alloc_finish: base through 1, size through 3) */
     if (other) {
         c->v[3] = (uint64_t)lp;

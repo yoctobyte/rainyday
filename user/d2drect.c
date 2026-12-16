@@ -27,8 +27,28 @@ static int fail(const char *what, HRESULT hr)
     return 1;
 }
 
+/* each access fault said as it happens, caught or not (0150: a DLL whose load faults inside the loader): where
+   (module and offset) and what it touched */
+static LONG CALLBACK said(EXCEPTION_POINTERS *e)
+{
+    EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        HMODULE m = 0;
+        char n[MAX_PATH] = "?";
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)r->ExceptionAddress, &m);
+        if (m)
+            GetModuleFileNameA(m, n, sizeof n);
+        printf("d2drect: fault at %p (%s+0x%llx), %s %p\n", r->ExceptionAddress, n,
+               (unsigned long long)((char *)r->ExceptionAddress - (char *)m),
+               r->ExceptionInformation[0] ? "writing" : "reading", (void *)r->ExceptionInformation[1]);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int main(void)
 {
+    AddVectoredExceptionHandler(1, said);
     setvbuf(stdout, 0, _IONBF, 0);   /* (each line out before anything that may go wrong) */
     WNDCLASSA wc = { 0 };
     wc.lpfnWndProc = wndproc;
