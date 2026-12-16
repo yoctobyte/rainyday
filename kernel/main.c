@@ -200,6 +200,9 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "rainyday.console=", 17) == 0) {
             if (console_param(w + 17) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
+        } else if (memcmp(w, "rainyday.logtty=", 16) == 0) {
+            if (logtty_param(w + 16) < 0)
+                kprintf("rainyday: cannot use '%s'\n", w);
         } else if (memcmp(w, "nilix.console=", 14) == 0) {      /* (the name before 2026-11-18) */
             if (console_param(w + 14) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);

@@ -88,6 +88,7 @@ void tty_screen_reply(int n, char c);           /* the screen's answer to a quer
 void tty_kbrequest(void);                       /* Alt+Up: KDSIGACCEPT's process signalled */
 int tty_kbmode(void);                           /* the keyboard's console's KDSKBMODE */
 int console_param(const char *s);               /* rainyday.console= */
+int logtty_param(const char *s);                /* rainyday.logtty=ttyACMn|ttyUSBn: the log there (0147) */
 
 /* KDSKBMODE: what the keyboard types into the console */
 #define K_RAW       0                   /* scan codes as the keyboard sends them (set 1) */

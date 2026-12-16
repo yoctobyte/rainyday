@@ -26,7 +26,9 @@ void klog_end(uint64_t *pos, uint64_t *seq);    /* past the newest */
 /* the record at *pos into out (n bytes): its length, 0 none yet, -EPIPE
    overwritten (moved to the oldest), -EINVAL n too small */
 long klog_record(uint64_t *pos, uint64_t *seq, char *out, size_t n);
-void klog_inject(const char *s, size_t n);      /* a write: "<N>text", one record per line */
+void klog_inject(const char *s, size_t n);
+size_t klog_raw(uint64_t *pos, char *dst, size_t n, uint64_t *lost);   /* the raw bytes from *pos on */
+void logtty_kick(void);                         /* (tty.c) a line more for the USB serial console */      /* a write: "<N>text", one record per line */
 int klog_grew(void);                            /* new since asked last (the tick wakes pollers) */
 
 #endif

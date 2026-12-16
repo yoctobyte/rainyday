@@ -50,8 +50,10 @@ static void log_putc(char c)
     }
     log_byte(c);
     pstore_putc(c);
-    if (c == '\n')
+    if (c == '\n') {
         log_midline = 0;
+        logtty_kick();                  /* (a USB serial console, ticket 0147) */
+    }
 }
 
 /* copy out up to n bytes of the log: from the start of what is kept
@@ -66,6 +68,23 @@ size_t klog_copy(char *dst, size_t n, int all)
         dst[k++] = log_buf[from++ % LOG_SIZE];
     if (!all)
         log_read = from;
+    return k;
+}
+
+/* the log's bytes from *pos on, as written ("<p>" and all), up to n; a
+   *pos the ring has passed moves to its oldest byte, the bytes skipped
+   added to *lost */
+size_t klog_raw(uint64_t *pos, char *dst, size_t n, uint64_t *lost)
+{
+    uint64_t p = *pos;
+    if (p < log_tail) {
+        *lost += log_tail - p;
+        p = log_tail;
+    }
+    size_t k = 0;
+    while (p < log_head && k < n)
+        dst[k++] = log_buf[p++ % LOG_SIZE];
+    *pos = p;
     return k;
 }
 

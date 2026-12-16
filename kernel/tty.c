@@ -740,6 +740,90 @@ static void host_notify(struct tty *t)
     }
 }
 
+/* ---- the kernel log on a USB serial port (rainyday.logtty=, ticket 0147) ----
+   When the tty-host tty of that name appears (usbhid's ttyACMn/ttyUSBn),
+   the log goes to it from the oldest line kept (the boot's, if the ring
+   still holds them), then each new line. Never waits on the driver: the
+   port's output ring is topped up from the log as the driver reads it;
+   what the log ring overwrote meanwhile is skipped, and said. A replug
+   goes on where the last one stopped. Lines as the log keeps them, without
+   their "<p>", each ended by CR LF. */
+static char logtty_want[16];
+static struct tty *logtty;
+static uint64_t logtty_pos, logtty_lost, logtty_said;
+static int logtty_bol = 1, logtty_skip, logtty_busy;
+
+int logtty_param(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 7 || n >= sizeof logtty_want || (memcmp(s, "ttyACM", 6) != 0 && memcmp(s, "ttyUSB", 6) != 0))
+        return -1;
+    for (size_t i = 6; i < n; i++)
+        if (s[i] < '0' || s[i] > '9')
+            return -1;
+    memcpy(logtty_want, s, n + 1);
+    return 0;
+}
+
+static void logtty_put(struct tty *t, char c)
+{
+    t->mring[t->mtail++ % TTY_RING] = c;
+}
+
+static void logtty_fill(void)
+{
+    struct tty *t = logtty;
+    if (!t || logtty_busy)
+        return;
+    logtty_busy = 1;                    /* (nothing here prints; a guard all the same) */
+    uint64_t was = t->mtail;
+    for (;;) {
+        uint64_t room = TTY_RING - (t->mtail - t->mhead);
+        if (logtty_lost > logtty_said) {
+            char m[64];
+            int k = ksnprintf(m, sizeof m, "\r\n[logtty: %llu bytes of the log lost]\r\n",
+                              (unsigned long long)(logtty_lost - logtty_said));
+            if (room < (uint64_t)k)
+                break;
+            for (int i = 0; i < k; i++)
+                logtty_put(t, m[i]);
+            logtty_said = logtty_lost;
+            logtty_bol = 1;             /* (the next whole line's "<p>" goes) */
+            continue;
+        }
+        if (room < 2)
+            break;
+        char b[128];
+        size_t want = room / 2 < sizeof b ? (size_t)(room / 2) : sizeof b;   /* (each byte at most 2: LF as CR LF) */
+        size_t n = klog_raw(&logtty_pos, b, want, &logtty_lost);
+        if (!n)
+            break;
+        for (size_t i = 0; i < n; i++) {
+            char c = b[i];
+            if (logtty_bol && c == '<')
+                logtty_skip = 1;
+            logtty_bol = c == '\n';
+            if (logtty_skip) {
+                if (c == '>')
+                    logtty_skip = 0;
+                continue;
+            }
+            if (c == '\n')
+                logtty_put(t, '\r');
+            logtty_put(t, c);
+        }
+    }
+    if (t->mtail != was)
+        wake_tty(t);
+    logtty_busy = 0;
+}
+
+void logtty_kick(void)
+{
+    if (logtty)
+        logtty_fill();
+}
+
 /* TTYHOST_ALIAS: the name prefix ("ttyACM": major 166, "ttyUSB": 188),
    the lowest number free; that number, or an error */
 static long host_alias(struct tty *t, unsigned long arg)
@@ -768,6 +852,10 @@ static long host_alias(struct tty *t, unsigned long arg)
             return r;
         memcpy(t->alias, name, sizeof name);
         t->alias_rdev = DEV(major, n);
+        if (logtty_want[0] && !logtty && strcmp(name, logtty_want) == 0) {
+            logtty = t;
+            logtty_fill();
+        }
         return (long)n;
     }
     return -ENOSPC;
@@ -792,6 +880,8 @@ static void pty_maybe_free(struct tty *t)
 void pty_close_master(struct tty *t)
 {
     t->master_closed = 1;
+    if (t == logtty)
+        logtty = 0;                     /* (unplugged: the place in the log is kept) */
     if (t->alias_rdev) {                /* (a device's name goes with it: new opens fail) */
         cred_kernel(1);
         fs_unlink(fs_ipath(mount_devroot()), t->alias);
@@ -851,6 +941,8 @@ long pty_master_read(struct tty *t, char *buf, uint64_t n, int nonblock)
     }
     while (done < n && t->mhead != t->mtail)
         buf[done++] = t->mring[t->mhead++ % TTY_RING];
+    if (t == logtty)
+        logtty_fill();
     wake_tty(t);                        /* (writers waiting for room) */
     return (long)done;
 }

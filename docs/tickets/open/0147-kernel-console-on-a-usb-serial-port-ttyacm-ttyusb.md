@@ -39,3 +39,4 @@ what the ring dropped.
 ## Log
 
 - 2026-12-13: opened.
+- 2026-12-16: 2026-12-16: the kernel side: rainyday.logtty=ttyACMn|ttyUSBn. When usbhid's tty-host tty of that name appears, the log goes there from the oldest line kept (the boot's from 0.000000, as the 64 KiB ring still holds them), then each new line; without '<p>', CR LF. It never waits on the driver: the port's output ring (4 KiB) is topped up from the log ring as the driver reads; what the log ring overwrote meanwhile is skipped and said ('[logtty: N bytes of the log lost]'); an unplug keeps the place, a replug goes on from it. tools/logttytest.sh (QEMU usb-serial, an FTDI, on xHCI; rumpusb + usbhid -b): boot lines, a later line, a line written while unplugged and one after the replug all arrive, CR LF: ok on gcc and pxx kernels. Left: a getty on the same port (the image's inittab), and the hardware check (an ESP32-S3 on the NUC or ford, never the NUC's C3; none is plugged in now: needs the owner).
