@@ -111,6 +111,7 @@ if [[ -x $rumpnic ]]; then
   install -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd"
   install -m 755 "$here/live/rainyday-gate-nics" "$t/usr/sbin/rainyday-gate-nics"
   install -m 755 "$here/live/rainyday-netwatch" "$t/usr/sbin/rainyday-netwatch"
+  install -m 755 "$here/live/rainyday-ttylogin" "$t/usr/sbin/rainyday-ttylogin"
   grep -q '^drv-net:' "$t/etc/passwd" || {
     echo 'drv-net:x:151:151:network card driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
     echo 'drv-net:x:151:' >> "$t/etc/group"
@@ -227,6 +228,7 @@ ln -sf /sbin/init "$t/init"
     install -D -m 755 "$here/live/acpi-power-button" "$t/etc/acpi/PWRF/00000080"
     echo "::respawn:/sbin/acpid -f"
   fi
+  echo "::once:/usr/sbin/rainyday-ttylogin"   # (rainyday.logtty=ttyACMn|ttyUSBn: a root login there too)
   echo "::once:/usr/sbin/rainyday-netwatch"   # (rainyday.netwatch=MIN[:DEV]: a dead network reboots)
   echo "::once:/etc/rc.run"
   echo "::ctrlaltdel:/sbin/reboot"

@@ -1,0 +1,13 @@
+#!/bin/sh
+# rainyday.logtty=ttyACMn|ttyUSBn (ticket 0147): the kernel log goes to that
+# USB serial port; this puts a root login on it too, as on tty1. The port
+# comes and goes with usbhid (an unplug ends the login): wait for it, log
+# in, wait again. Without the option: nothing.
+n=$(sed -n 's/.*rainyday\.logtty=\(tty[A-Z]*[0-9]*\).*/\1/p' /proc/cmdline)
+[ -n "$n" ] || exit 0
+while :; do
+  while [ ! -c "/dev/$n" ]; do sleep 1; done
+  # (setsid -c: the port its controlling terminal, so ^C reaches the shell)
+  setsid -c /bin/login -f root <>"/dev/$n" >&0 2>&0
+  sleep 1
+done
