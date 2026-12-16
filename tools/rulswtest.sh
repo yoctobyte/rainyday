@@ -73,6 +73,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenutext.exe" "$here/../user/ntmenutext.c" || exit 1   # (0154: menu text set, read back)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
@@ -218,7 +219,7 @@ if [[ -n $ros ]]; then
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
   m2+=("usr/lib/not/c/ReactOS/system32/vulkan-1.dll=$work/vulkan-1.dll")   # (not/drv/notvk.c: a program importing Vulkan loads; no driver)
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntmenutext.exe=$work/ntmenutext.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
   [[ $tlstest == 1 ]] && m2+=("bin/nttls.exe=$work/nttls.exe" "bin/nttlsdll.dll=$work/nttlsdll.dll")   # (0128)
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
@@ -325,6 +326,7 @@ if [ -e /bin/nthello.exe ]; then
    fi
    )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
+  timeout 30 ntmenutext.exe > /tmp/mt.out; echo "rulsw: ntmenutext status $?"; sed "s/^/rulsw: /" /tmp/mt.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   [ -f "/tmp/disp/Retitled in NOT.ppm" ] && echo "rulsw: ntwin: the host's title followed SetWindowText"
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
@@ -625,6 +627,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntreg status 0$'
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
+  need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)
   need '^rulsw: ntwin status 0$'
   need "^rulsw: ntwin: the host's title followed SetWindowText$"
   need '^rulsw: ntwin: an ANSI dialog'"'"'s text right$'

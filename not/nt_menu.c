@@ -291,8 +291,22 @@ void nt_user_thunked_menu_item_info(struct call *c)
         uint16_t tmp[512];
         if (arg(c, 5) && !peek(c->q.pid, arg(c, 5), &u, sizeof u) && u.buf && u.len) {
             uint32_t n = u.len / 2 < 512 ? u.len / 2 : 511;
-            if (!peek(c->q.pid, u.buf, tmp, (size_t)n * 2))
+            if (!peek(c->q.pid, u.buf, tmp, (size_t)n * 2)) {
                 text_set(it, tmp, n);
+                if (traced("menutext")) {   /* (NOT_TRACE=menutext: each item's text as set, 0154) */
+                    char u8[1600];
+                    size_t o = 0;
+                    for (uint32_t i = 0; i < n && o + 4 < sizeof u8; i++) {
+                        uint16_t ch = tmp[i];
+                        if (ch < 0x80) u8[o++] = (char)ch;
+                        else if (ch < 0x800) { u8[o++] = (char)(0xC0 | ch >> 6); u8[o++] = (char)(0x80 | (ch & 0x3F)); }
+                        else { u8[o++] = (char)(0xE0 | ch >> 12); u8[o++] = (char)(0x80 | ((ch >> 6) & 0x3F)); u8[o++] = (char)(0x80 | (ch & 0x3F)); }
+                    }
+                    u8[o] = 0;
+                    fprintf(stderr, "not: %d/%d menu %#x item %u%s: \"%s\" (%u chars, mask %#x)\n", c->q.pid, c->q.tid, m, id,
+                            bypos ? " (by position)" : "", u8, n, mask);
+                }
+            }
         } else
             text_free(it);
     }

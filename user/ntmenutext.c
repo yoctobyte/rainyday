@@ -1,0 +1,48 @@
+/* ntmenutext: menu item text set and read back (0154: WinMerge's menu bar, a toolbar that reads the menu's labels
+   back, showed some of its Dutch labels garbled). A menu bar of eight items in English, relabelled in Dutch from
+   the last to the first by SetMenuItemInfoW (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP | MIIM_ID | MIIM_STATE, as
+   WinMerge's), then each label read back by GetMenuStringW and GetMenuItemInfoW. Prints each, and "ok" when all
+   match. */
+#include <windows.h>
+#include <stdio.h>
+
+static const WCHAR *en[] = { L"&File", L"&Edit", L"&View", L"&Merge", L"&Tools", L"&Plugins", L"&Window", L"&Help" };
+static const WCHAR *nl[] = { L"Bestand", L"Bewerken", L"Beeld", L"Samenvoegen", L"Gereedschap", L"Plugins",
+                             L"Venster", L"Help" };
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    HMENU bar = CreateMenu();
+    for (int i = 0; i < 8; i++)
+        AppendMenuW(bar, MF_POPUP | MF_STRING, (UINT_PTR)CreatePopupMenu(), en[i]);
+    for (int i = 7; i >= 0; i--) {
+        MENUITEMINFOW mi = { sizeof mi };
+        mi.fMask = MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP | MIIM_ID | MIIM_STATE;
+        GetMenuItemInfoW(bar, i, TRUE, &mi);   /* (its type, state and id kept: as a program changing only the text) */
+        mi.fMask = MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP | MIIM_ID | MIIM_STATE;
+        mi.dwTypeData = (LPWSTR)nl[i];
+        mi.cch = lstrlenW(nl[i]);
+        if (!SetMenuItemInfoW(bar, i, TRUE, &mi))
+            printf("ntmenutext: item %d: SetMenuItemInfoW failed (%lu)\n", i, (unsigned long)GetLastError());
+    }
+    int ok = 1;
+    for (int i = 0; i < 8; i++) {
+        WCHAR a[64] = { 0 }, b[64] = { 0 };
+        int na = GetMenuStringW(bar, i, a, 64, MF_BYPOSITION);
+        MENUITEMINFOW mi = { sizeof mi };
+        mi.fMask = MIIM_STRING;
+        mi.dwTypeData = b;
+        mi.cch = 64;
+        GetMenuItemInfoW(bar, i, TRUE, &mi);
+        int good = !lstrcmpW(a, nl[i]) && !lstrcmpW(b, nl[i]) && na == lstrlenW(nl[i]);
+        ok &= good;
+        char sa[64], sb[64];
+        WideCharToMultiByte(CP_UTF8, 0, a, -1, sa, sizeof sa, 0, 0);
+        WideCharToMultiByte(CP_UTF8, 0, b, -1, sb, sizeof sb, 0, 0);
+        printf("ntmenutext: item %d: \"%s\" (%d) / \"%s\"%s\n", i, sa, na, sb, good ? "" : "  WRONG");
+    }
+    DestroyMenu(bar);
+    printf("ntmenutext: %s\n", ok ? "ok" : "differs");
+    return ok ? 0 : 1;
+}
