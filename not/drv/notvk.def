@@ -1,0 +1,16 @@
+LIBRARY vulkan-1.dll
+EXPORTS
+    vkCreateInstance
+    vkDestroyInstance
+    vkEnumerateInstanceExtensionProperties
+    vkEnumerateInstanceLayerProperties
+    vkEnumerateInstanceVersion
+    vkGetInstanceProcAddr
+    vkEnumeratePhysicalDevices
+    vkGetPhysicalDeviceProperties
+    vkGetPhysicalDeviceProperties2
+    vkGetPhysicalDeviceDisplayPropertiesKHR
+    vkGetPhysicalDeviceDisplayPlanePropertiesKHR
+    vkGetDisplayPlaneSupportedDisplaysKHR
+    vkGetDisplayModePropertiesKHR
+    vkCreateDisplayPlaneSurfaceKHR

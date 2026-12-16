@@ -347,6 +347,164 @@ BOOL WINAPI notext_GetFontFileData(DWORD id, DWORD i, UINT64 off, void *buf, SIZ
     return FALSE;
 }
 
+/* ---- round 3's programs (12-16: mpv, WinMerge, KeePassXC): Windows 7 to 10 calls ReactOS has not got. Those
+   of user32, advapi32, shell32 and ole32 looked up when first called (notext.dll imports kernel32, ntdll and ws2_32
+   only: it loads before the rest) ---- */
+static FARPROC late(const char *dll, const char *fn)
+{
+    HMODULE m = GetModuleHandleA(dll);
+    if (!m)
+        m = LoadLibraryA(dll);
+    return m ? GetProcAddress(m, fn) : 0;
+}
+
+/* CreateFile2 (Windows 8): CreateFileW, its extended parameters taken apart */
+typedef struct { DWORD dwSize, dwFileAttributes, dwFileFlags, dwSecurityQosFlags;
+                 LPSECURITY_ATTRIBUTES lpSecurityAttributes; HANDLE hTemplateFile; } notext_cf2;
+HANDLE WINAPI notext_CreateFile2(LPCWSTR name, DWORD access, DWORD share, DWORD disp, const notext_cf2 *x)
+{
+    DWORD fl = x ? x->dwFileAttributes | x->dwFileFlags | x->dwSecurityQosFlags : FILE_ATTRIBUTE_NORMAL;
+    return CreateFileW(name, access, share, x ? x->lpSecurityAttributes : 0, disp, fl, x ? x->hTemplateFile : 0);
+}
+
+/* RegDeleteKeyValueW (Vista): the subkey opened, its value deleted */
+LONG WINAPI notext_RegDeleteKeyValueW(HKEY key, LPCWSTR sub, LPCWSTR value)
+{
+    LONG (WINAPI *open)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY) = (void *)late("advapi32.dll", "RegOpenKeyExW");
+    LONG (WINAPI *del)(HKEY, LPCWSTR) = (void *)late("advapi32.dll", "RegDeleteValueW");
+    LONG (WINAPI *close)(HKEY) = (void *)late("advapi32.dll", "RegCloseKey");
+    HKEY k = key;
+    if (!open || !del || !close)
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    if (sub && *sub) {
+        LONG r = open(key, sub, 0, KEY_SET_VALUE, &k);
+        if (r)
+            return r;
+    }
+    LONG r = del(k, value);
+    if (k != key)
+        close(k);
+    return r;
+}
+
+/* the network-change notifications (Vista's iphlpapi): accepted, none ever sent (NOT's network does not change
+   under a program) */
+DWORD WINAPI notext_NotifyIpInterfaceChange(USHORT family, void *cb, void *ctx, BOOLEAN initial, HANDLE *h)
+{
+    (void)family; (void)cb; (void)ctx; (void)initial;
+    if (h)
+        *h = (HANDLE)(ULONG_PTR)0x4e4f5403;
+    return NO_ERROR;
+}
+DWORD WINAPI notext_CancelMibChangeNotify2(HANDLE h) { (void)h; return NO_ERROR; }
+
+/* SHGetKnownFolderPath (Vista): the known folders that have a CSIDL, through SHGetFolderPathW; the path in
+   CoTaskMemAlloc's memory, as Windows gives it */
+HRESULT WINAPI notext_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *out)
+{
+    static const struct { DWORD d1; WORD d2, d3; BYTE d4[8]; int csidl; } kf[] = {
+        { 0x3EB685DB, 0x65F9, 0x4CF6, { 0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D }, 0x1a },  /* RoamingAppData */
+        { 0xF1B32785, 0x6FBA, 0x4FCF, { 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91 }, 0x1c },  /* LocalAppData */
+        { 0xFDD39AD0, 0x238F, 0x46AF, { 0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7 }, 0x05 },  /* Documents */
+        { 0xB4BFCC3A, 0xDB2C, 0x424C, { 0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41 }, 0x10 },  /* Desktop */
+        { 0x5E6C858F, 0x0E22, 0x4760, { 0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73 }, 0x28 },  /* Profile */
+        { 0x62AB5D82, 0xFDC1, 0x4DC3, { 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97 }, 0x23 },  /* ProgramData */
+        { 0x905E63B6, 0xC1BF, 0x494E, { 0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A }, 0x26 },  /* ProgramFiles */
+        { 0xFD228CB7, 0xAE11, 0x4AE3, { 0x86, 0x4C, 0x16, 0xF3, 0x91, 0x0A, 0xB8, 0xFE }, 0x14 },  /* Fonts */
+        { 0xF38BF404, 0x1D43, 0x42F2, { 0x93, 0x05, 0x67, 0xDE, 0x0B, 0x28, 0xFC, 0x23 }, 0x24 },  /* Windows */
+        { 0x1AC14E77, 0x02E7, 0x4E5D, { 0xB7, 0x44, 0x2E, 0xB1, 0xAE, 0x51, 0x98, 0xB7 }, 0x25 },  /* System */
+    };
+    HRESULT (WINAPI *get)(HWND, int, HANDLE, DWORD, LPWSTR) = (void *)late("shell32.dll", "SHGetFolderPathW");
+    void *(WINAPI *alloc)(SIZE_T) = (void *)late("ole32.dll", "CoTaskMemAlloc");
+    if (!out)
+        return E_INVALIDARG;
+    *out = 0;
+    for (unsigned i = 0; i < sizeof kf / sizeof kf[0]; i++)
+        if (id && id->Data1 == kf[i].d1 && id->Data2 == kf[i].d2 && id->Data3 == kf[i].d3 && !memcmp(id->Data4, kf[i].d4, 8)) {
+            WCHAR p[MAX_PATH];
+            if (!get || !alloc)
+                return E_FAIL;
+            HRESULT h = get(0, kf[i].csidl | (flags & 0x8000 /* KF_FLAG_CREATE */ ? 0x8000 /* CSIDL_FLAG_CREATE */ : 0), token, 0, p);
+            if (FAILED(h))
+                return h;
+            SIZE_T n = (lstrlenW(p) + 1) * sizeof(WCHAR);
+            if (!(*out = alloc(n)))
+                return E_OUTOFMEMORY;
+            memcpy(*out, p, n);
+            return S_OK;
+        }
+    return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);   /* (as Windows says for a folder it has not got) */
+}
+
+/* shell32's Windows 7 taskbar identity and property stores: no taskbar here, no property system */
+HRESULT WINAPI notext_SetCurrentProcessExplicitAppUserModelID(PCWSTR id) { (void)id; return S_OK; }
+HRESULT WINAPI notext_SHGetPropertyStoreFromParsingName(PCWSTR path, void *bc, int flags, REFIID iid, void **out)
+{
+    (void)path; (void)bc; (void)flags; (void)iid;
+    if (out)
+        *out = 0;
+    return E_NOTIMPL;
+}
+
+/* user32's per-monitor DPI (Windows 10): one DPI here, the system's: the plain calls */
+BOOL WINAPI notext_AdjustWindowRectExForDpi(RECT *r, DWORD style, BOOL menu, DWORD exstyle, UINT dpi)
+{
+    BOOL (WINAPI *f)(RECT *, DWORD, BOOL, DWORD) = (void *)late("user32.dll", "AdjustWindowRectEx");
+    (void)dpi;
+    return f ? f(r, style, menu, exstyle) : FALSE;
+}
+int WINAPI notext_GetSystemMetricsForDpi(int i, UINT dpi)
+{
+    int (WINAPI *f)(int) = (void *)late("user32.dll", "GetSystemMetrics");
+    (void)dpi;
+    return f ? f(i) : 0;
+}
+
+/* touch input (Windows 7): no touch screen; a window registered for it gets none */
+BOOL WINAPI notext_RegisterTouchWindow(HWND w, ULONG flags) { (void)w; (void)flags; return TRUE; }
+BOOL WINAPI notext_UnregisterTouchWindow(HWND w) { (void)w; return TRUE; }
+BOOL WINAPI notext_GetTouchInputInfo(HANDLE h, UINT n, void *in, int size)
+{
+    (void)h; (void)n; (void)in; (void)size;
+    SetLastError(ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+BOOL WINAPI notext_CloseTouchInputHandle(HANDLE h) { (void)h; return TRUE; }
+
+/* the display-configuration calls (Windows 7): not supported, which their callers take for "ask GDI instead" */
+LONG WINAPI notext_GetDisplayConfigBufferSizes(UINT32 flags, UINT32 *np, UINT32 *nm)
+{
+    (void)flags;
+    if (np) *np = 0;
+    if (nm) *nm = 0;
+    return ERROR_NOT_SUPPORTED;
+}
+LONG WINAPI notext_QueryDisplayConfig(UINT32 flags, UINT32 *np, void *p, UINT32 *nm, void *m, void *topo)
+{
+    (void)flags; (void)np; (void)p; (void)nm; (void)m; (void)topo;
+    return ERROR_NOT_SUPPORTED;
+}
+LONG WINAPI notext_DisplayConfigGetDeviceInfo(void *req) { (void)req; return ERROR_NOT_SUPPORTED; }
+
+/* a window kept off screen captures (Windows 7): nothing captures here */
+BOOL WINAPI notext_SetWindowDisplayAffinity(HWND w, DWORD a) { (void)w; (void)a; return TRUE; }
+
+/* power-setting notifications (Vista): accepted, none sent (NOT has no power events for programs) */
+HANDLE WINAPI notext_RegisterPowerSettingNotification(HANDLE to, const GUID *g, DWORD flags)
+{
+    (void)to; (void)g; (void)flags;
+    return (HANDLE)(ULONG_PTR)0x4e4f5404;
+}
+BOOL WINAPI notext_UnregisterPowerSettingNotification(HANDLE h) { (void)h; return TRUE; }
+
+/* BCryptDeriveKeyPBKDF2 (Windows 7): ReactOS's bcrypt has no PBKDF2; its callers are told so */
+LONG WINAPI notext_BCryptDeriveKeyPBKDF2(void *alg, PUCHAR pw, ULONG npw, PUCHAR salt, ULONG nsalt, ULONGLONG iter,
+                                          PUCHAR key, ULONG nkey, ULONG flags)
+{
+    (void)alg; (void)pw; (void)npw; (void)salt; (void)nsalt; (void)iter; (void)key; (void)nkey; (void)flags;
+    return (LONG)0xC00000BB;   /* STATUS_NOT_SUPPORTED */
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
     (void)r;

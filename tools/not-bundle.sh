@@ -54,6 +54,7 @@ install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
 install -D -m 755 "$here/../not/not-print" "$root/usr/lib/not/not-print"   # (the host's printers' jobs to CUPS: 0137)
 NOTCC="$CC" "$here/not-audio-build.sh" "$b"     # (sound: winmm's driver and its helper, 0101)
 x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll   # (0119)
+x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/vulkan-1.dll" "$here/../not/drv/notvk.c" "$here/../not/drv/notvk.def"   # (Vulkan's loader with no driver)
 install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
 todo+=(winmm.dll msacm32.dll msacm32.drv)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
@@ -100,6 +101,7 @@ fi
 install -m 644 "$b/notaud.drv" "$d/system32/notaud.drv"
 install -m 644 "$b/mmdevapi.dll" "$d/system32/mmdevapi.dll"   # (NOT's WASAPI: 0124)
 install -m 644 "$b/notext.dll" "$d/system32/notext.dll"     # (Windows functions ReactOS lacks: impfix.h points imports here)
+install -m 644 "$b/vulkan-1.dll" "$d/system32/vulkan-1.dll"   # (not/drv/notvk.c: programs importing Vulkan load; Vulkan says no driver)
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's GL for ReactOS's GL 1.1: wined3d needs it)
   cp "$mesa/opengl32.dll" "$d/system32/$(ls "$d/system32" | grep -ix opengl32.dll | head -1 || echo opengl32.dll)"

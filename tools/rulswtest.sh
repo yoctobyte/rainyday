@@ -99,6 +99,7 @@ else
 fi
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/vulkan-1.dll" "$here/../not/drv/notvk.c" "$here/../not/drv/notvk.def" || exit 1   # (Vulkan's loader, no driver: round 3)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
 https=1                                   # (its server: static OpenSSL; certificates made new for each run)
 gcc -O2 -Wall -static -o "$work/https-srv" "$here/../user/https-srv.c" -lssl -lcrypto -lz -lzstd -pthread 2> "$work/https-srv.log" &&
@@ -216,6 +217,7 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$wineout/$f")
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
+  m2+=("usr/lib/not/c/ReactOS/system32/vulkan-1.dll=$work/vulkan-1.dll")   # (not/drv/notvk.c: a program importing Vulkan loads; no driver)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
   [[ $tlstest == 1 ]] && m2+=("bin/nttls.exe=$work/nttls.exe" "bin/nttlsdll.dll=$work/nttlsdll.dll")   # (0128)
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"

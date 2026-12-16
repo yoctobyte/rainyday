@@ -66,6 +66,18 @@ D3DKMTDestroyDevice, D3DKMTSetVidPnSourceOwner (one adapter, fixed handles), D3D
 D3DKMTCreateDCFromMemory, D3DKMTDestroyDCFromMemory, D3DKMTEscape ("not supported": wined3d's own fallbacks).
 For dwrite's PE half: RtlFindExportedRoutineByName (an export-table lookup), and gdi32's GetFontRealizationInfo,
 GetFontFileInfo, GetFontFileData (failing: no DirectWrite fonts from GDI ones).
+For round 3's programs (12-16: mpv, WinMerge, KeePassXC): CreateFile2 (CreateFileW), RegDeleteKeyValueW,
+NotifyIpInterfaceChange and CancelMibChangeNotify2 (accepted, never sent), SHGetKnownFolderPath (the known folders
+with a CSIDL, through SHGetFolderPathW), SetCurrentProcessExplicitAppUserModelID, SHGetPropertyStoreFromParsingName
+(E_NOTIMPL), AdjustWindowRectExForDpi and GetSystemMetricsForDpi (one DPI: the plain calls), RegisterTouchWindow,
+UnregisterTouchWindow, GetTouchInputInfo, CloseTouchInputHandle (no touch), GetDisplayConfigBufferSizes,
+QueryDisplayConfig, DisplayConfigGetDeviceInfo ("not supported"), SetWindowDisplayAffinity,
+RegisterPowerSettingNotification and UnregisterPowerSettingNotification (accepted, never sent),
+BCryptDeriveKeyPBKDF2 ("not supported"). Called through user32, advapi32, shell32, ole32 looked up when first
+used: notext.dll itself imports kernel32, ntdll and ws2_32 only.
+
+`not/drv/notvk.c` (layer 5 too, a whole DLL of ours): vulkan-1.dll, Vulkan's loader as on a machine with no
+Vulkan driver (vkCreateInstance VK_ERROR_INCOMPATIBLE_DRIVER), so that a program importing Vulkan (mpv) loads.
 
 ## Open
 

@@ -15,21 +15,21 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
-"$here/apps-fetch.sh" "$cache" "${@%-print}" > /dev/null || exit 1
+"$here/apps-fetch.sh" "$cache" "${@%-*}" > /dev/null || exit 1
 names=("$@")
 ((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print); }
 failed=()
 for name in "${names[@]}"; do
-  dir=$cache/x/${name%-print}   # (NAME-print: NAME's program again, printing: 0137)
+  dir=$cache/x/${name%-*}   # (NAME-WHAT: NAME's program again, another way: -print printing, 0137)
   w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-apps.XXXXXX")
   tar -C "$dir" --exclude=.done --format=ustar -cf "$w/app.tar" .   # (ustar: busybox tar reads its long paths)
   # its DLLs: what its programs and DLLs import (delay-loaded too) that it does not carry itself
   dlls=$(cd "$dir" && for f in $(find . -maxdepth 2 -iname '*.exe' -o -maxdepth 2 -iname '*.dll'); do
            x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | sed -n 's/.*DLL Name: //p'; "$here/pe-delay-imports.py" "$f"
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
-  pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello.pdf /tmp/redblue.jxl ../../apps/"
+  pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
-  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
@@ -87,13 +87,35 @@ for name in "${names[@]}"; do
                 out=('rulsw: bg-post.out> %PDF-1\.4$') print=1 ;;
     jpegview)   app='JPEGView.exe "C:\apps\redblue.jxl"'   # (its own path parsing: backslashes)
                 title='redblue.jxl*' colours='red blue' ;;
+    # round 3 (12-16, 0152): DirectDraw and Direct3D 9 (DOSBox-X), and a desktop program (WinMerge). gl=1: Mesa's opengl32 (softpipe) in
+    #  system32, for Wine's wined3d under their d3d9/d3d11/ddraw (Wine 11.0's: rulswtest's APP closure, 0145)
+    dosboxx)    # (a DOS program's VGA picture through DOSBox-X's SDL 1 on SDL's windib (GDI) driver, its surface output:
+                #  redblue.com fills mode 13h half red, half blue; the window titled by the program running)
+                app='dosbox-x.exe -nopromptfolder -set "sdl videodriver=windib" -set "sdl output=surface" -c "mount c C:/apps" -c "c:" -c "redblue.com"'
+                title='DOSBox-X*REDBLUE*' colours='red blue' mem=2G secs=40 ;;
+    dosboxx-ddraw)  # (not in the default set: 0153. DirectDraw: SDL's directx driver; hangs in DirectDraw's set-up)
+                app='dosbox-x.exe -nopromptfolder -set "sdl videodriver=directx" -set "sdl output=surface" -c "mount c C:/apps" -c "c:" -c "redblue.com"'
+                title='DOSBox-X*REDBLUE*' colours='red blue' gl=1 mem=2G secs=40 dlls+=" ddraw.dll" ;;
+    dosboxx-d3d9)   # (not in the default set: 0153. Direct3D 9: DOSBox-X's direct3d output; its DOS side stops before
+                #  the first command, the window black)
+                app='dosbox-x.exe -nopromptfolder -set "sdl videodriver=windib" -set "sdl output=direct3d" -c "mount c C:/apps" -c "c:" -c "redblue.com"'
+                title='DOSBox-X*REDBLUE*' colours='red blue' gl=1 mem=2G secs=40 dlls+=" d3d9.dll" ;;
+    winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
+                app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
+  files=
+  if ((gl)); then
+    mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
+    [[ -f $mesa/opengl32.dll ]] || "$here/mesa-build.sh" "$mesa" > /dev/null || exit 1
+    files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
+    pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ."
+  fi
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 tonecheck.sh=$here/../user/apps/tonecheck.sh" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
@@ -123,7 +145,8 @@ d = open(sys.argv[1], 'rb').read().split(b'\n', 3)[3]
 px = [d[i:i + 3] for i in range(0, len(d) - 2, 3)]
 red = sum(1 for p in px if p[0] > 200 and p[1] < 60 and p[2] < 60)
 blue = sum(1 for p in px if p[2] > 200 and p[0] < 60 and p[1] < 60)
-sys.exit(0 if all({'red': red, 'blue': blue}[c] > 500 for c in sys.argv[2:]) else 1)
+yellow = sum(1 for p in px if p[0] > 200 and p[1] > 160 and p[2] < 80)
+sys.exit(0 if all({'red': red, 'blue': blue, 'yellow': yellow}[c] > 500 for c in sys.argv[2:]) else 1)
 EOP
     fi
   fi

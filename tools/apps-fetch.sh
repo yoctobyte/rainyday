@@ -19,9 +19,12 @@ while IFS=$'\t' read -r name sha url lic; do
   if [[ ! -f $cache/x/$name/.done ]]; then
     rm -rf "$cache/x/$name"; mkdir -p "$cache/x/$name"
     case $f in
-      *mpg123-*.zip|*curl-*-win64-mingw.zip|*aria2-*-win-64bit-*.zip)   # (their files below one folder: lifted out of it)
+      *mpg123-*.zip|*curl-*-win64-mingw.zip|*aria2-*-win-64bit-*.zip|*winmerge-*-x64-exe.zip|*KeePassXC-*-x64.zip)   # (their files below one folder: lifted out of it)
         7z x -y -o"$cache/x/$name" "$f" > /dev/null
-        d=("$cache/x/$name"/*/); mv "$d"/* "$cache/x/$name/"; rmdir "$d" ;;
+        d=("$cache/x/$name"/*/); mv "$d"/* "$cache/x/$name/"; mv "$d"/.[!.]* "$cache/x/$name/" 2>/dev/null || true; rmdir "$d" ;;   # (KeePassXC: its .portable too)
+      *dosbox-x-vsbuild-win64-*.zip)     # (DOSBox-X: its SDL 1 build, which has SDL's DirectDraw driver, lifted out)
+        7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
+        mv "$cache/x/$name.t/bin/x64/Release"/* "$cache/x/$name/"; rm -rf "$cache/x/$name.t" ;;
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
       *.exe|*.msi) cp "$f" "$cache/x/$name/${url##*/}" ;;
       *wine-mono-*.tar.xz)              # (wine-mono: the 64-bit runtime, its config and the 4.x assemblies, as mono-2.0)
