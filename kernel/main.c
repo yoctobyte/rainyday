@@ -384,8 +384,9 @@ void kmain(uint64_t info_phys, uint64_t magic)
 #endif
     pstore_reserve(boot.cmdline);       /* (ramoops.*: an area the allocator leaves alone, ticket 0148) */
     pmm_init(image_phys(_end));         /* (and not the modules; below a relocated image: left alone) */
-    pstore_init();                      /* (the last run's log out of it; this run's into it) */
     uvm_init();
+    pstore_init();                      /* (the last run's log out of it; this run's into it; after uvm_init:
+                                           a copy over 2 KiB is a vmalloc block, whose slot vm_init sets up) */
     print_free("");
 
     static char cmdline[sizeof boot.cmdline];

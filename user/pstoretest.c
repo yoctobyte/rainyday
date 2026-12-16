@@ -38,6 +38,15 @@ int main(void)
             printf("pstoretest: FAIL no /dev/kmsg\n");
             return 1;
         }
+        /* 8 KiB of lines more: a log from before past kmalloc's small
+           classes (2 KiB), so its copy is a large block (the NUC's panic,
+           12-16: that copy made before vm_init lost its mapping) */
+        for (int i = 0; i < 128; i++) {
+            char l[80];
+            int m = snprintf(l, sizeof l, "pstoretest: filler line %03d .........................................\n", i);
+            if (write(k, l, (size_t)m) < 0)
+                break;
+        }
         printf("pstoretest: first run, marker written; rebooting\n");
         fflush(stdout);
         sync();
