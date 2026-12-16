@@ -137,7 +137,6 @@ static int machine_frame(struct call *c, uint64_t at, uint64_t rip, uint64_t rsp
 
 /* ---- exceptions ---- */
 
-static void where(struct call *c, uint64_t a, char *out, size_t n);
 
 /* the frame at f (CONTEXT there, the record after it) is written: on to the dispatcher */
 static void to_dispatcher(struct call *c, uint64_t f)
@@ -151,7 +150,7 @@ static void to_dispatcher(struct call *c, uint64_t f)
         uint64_t tib[3] = { 0, 0, 0 }, bottom = 0;  /* (NT_TIB: its stack's base and limit; its reserve's bottom) */
         peek(c->q.pid, c->q.teb, tib, sizeof tib);
         peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
-        where(c, rip, m, sizeof m);
+        nt_where(c, rip, m, sizeof m);
         fprintf(stderr, "not: %d/%d: no exception dispatch (dispatcher %#llx): at %#llx %s, rsp %#llx, the stack "
                 "%#llx..%#llx (reserved from %#llx); vector %llu, address %#llx\n", c->q.pid, c->q.tid,
                 (unsigned long long)disp, (unsigned long long)rip, m, (unsigned long long)rsp,
@@ -187,7 +186,7 @@ static void modules_dump(struct call *c)
 }
 
 /* where an address is: "module+offset" from the process's loader list (PEB->Ldr), else "" */
-static void where(struct call *c, uint64_t a, char *out, size_t n)
+void nt_where(struct call *c, uint64_t a, char *out, size_t n)
 {
     uint64_t peb = 0, ldr = 0, head, e;
     out[0] = 0;
@@ -232,7 +231,7 @@ static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ct
         uint64_t v;
         if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
             break;
-        where(c, v, m, sizeof m);
+        nt_where(c, v, m, sizeof m);
         if (m[0]) {
             fprintf(stderr, "not:   stack +%#x: %s\n", 8 * i, m);
             k++;
@@ -244,7 +243,7 @@ static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
 {
     char m[160];
     uint64_t addr = *(const uint64_t *)(rec + 0x10);
-    where(c, addr, m, sizeof m);
+    nt_where(c, addr, m, sizeof m);
     fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid,
             *(const uint32_t *)rec, (unsigned long long)addr, m);
     exception_regs(c, rec, ctx, 16);

@@ -21,7 +21,7 @@
 #   NOTPXX=pxx's compiler: NOT, peload and not-ppm built by pxx
 #   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
 #   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
-#     system32, with the DLLs it needs) for APPSECS (default 8) seconds; (APPEXTRA=N: the VM N s longer, for slow APPPRE steps)
+#     system32, with the DLLs it needs) for APPSECS (default 8) seconds; (APPEXTRA=N: the VM N s longer, for slow APPPRE steps; VMMON=path: a qemu monitor socket there)
 #     APPPRE="shell commands": run in the VM first (a server for the
 #     program, say: "busybox telnetd -p 2323 -l /bin/sh");
 #     APPIN=FILE: not-ppm input lines given it after 3 seconds (a line
@@ -556,7 +556,7 @@ sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser an
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900 + ${APPEXTRA:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
-  -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on \
+  -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on ${VMMON:+-monitor unix:$VMMON,server=on,wait=off} \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out

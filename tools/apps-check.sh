@@ -9,7 +9,7 @@
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all, and sumatrapdf-print: NAME-print, NAME's program printing)
-#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SECS=N: each program's time; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -104,6 +104,8 @@ for name in "${names[@]}"; do
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
+  secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
+  [[ ${APPS_MEM_WATCH:-0} == 1 ]] && pre+=" && { (while sleep 5; do echo \"rulsw: app mem \$(grep MemAvailable /proc/meminfo) vmas \$(for f in /proc/[0-9]*/maps; do wc -l < \$f; done 2>/dev/null | sort -n | tail -1)\"; [ -f /tmp/mapsdone ] || for f in /proc/[0-9]*/maps; do [ \$(wc -l < \$f) -gt 5000 ] && { sed 's/^/rulsw: app maps /' \$f; touch /tmp/mapsdone; break; }; done 2>/dev/null; done) & }"   # (APPS_MEM_WATCH=1: the VM's free memory every 5 s, on its console: 0153)
   files=
   if ((gl)); then
     mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
