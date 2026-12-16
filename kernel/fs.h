@@ -213,6 +213,10 @@ struct file {
     uint64_t seen;              /* inode->changes: the count it has told of */
     uint32_t rblocked, wblocked;    /* reads and writes it said EAGAIN to: where an
                                        edge-triggered epoll may tell again (fs/event.c) */
+    char *gen;                  /* a generated file's text, made at a read from 0 and served
+                                   to the reads after it (as Linux's seq_file: a reader in
+                                   pieces sees one whole text; ticket 0151) */
+    uint64_t gen_len;
 };
 
 /* device numbers */
@@ -273,6 +277,7 @@ struct inode *fs_kernel_file(struct inode *dir, const char *name, uint32_t mode)
 void fs_inode_free(struct inode *ip);   /* an inode nothing reaches: freed */
 void inode_reclaim(struct inode *ip);   /* freed if nothing names or holds it (not a directory) */
 int fs_symlink(struct path cwd, const char *path, const char *target);
+long fs_gen(struct inode *ip, char **out);    /* a generated file's text (kmalloc'd), its length */
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
 #define XATTR_CREATE    1

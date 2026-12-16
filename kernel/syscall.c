@@ -523,8 +523,24 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
         return -EINVAL;
     if ((f->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
-    long r = f->mm ? procfs_mem_rw(f, *off, buf, n, 0) :
-             f->pagemap ? procfs_pagemap_rw(f, *off, (void *)buf, n, 0) : fs_read(f->inode, *off, (void *)buf, n);
+    long r;
+    if (!f->mm && !f->pagemap && f->inode->gen && !f->inode->ops && !f->inode->rw) {
+        if (!f->gen || *off == 0) {     /* (a read from 0 makes it anew, as seq_file after a seek to 0) */
+            char *g;
+            long len = fs_gen(f->inode, &g);
+            if (len < 0)
+                return len;
+            kfree(f->gen);
+            f->gen = g, f->gen_len = (uint64_t)len;
+        }
+        r = 0;
+        if (f->gen_len > *off) {
+            r = (long)(f->gen_len - *off < n ? f->gen_len - *off : n);
+            memcpy(buf, f->gen + *off, (size_t)r);
+        }
+    } else
+        r = f->mm ? procfs_mem_rw(f, *off, buf, n, 0) :
+            f->pagemap ? procfs_pagemap_rw(f, *off, (void *)buf, n, 0) : fs_read(f->inode, *off, (void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
         fsn_inode(f->inode, FSN_ACCESS);

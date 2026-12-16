@@ -392,6 +392,7 @@ void file_put(struct file *f)
         mount_ctx_close(f->priv);
     if (f->kind == FILE_INODE && f->priv)
         mount_anon_close(f->priv);      /* fsmount's, open_tree's: a tree not attached goes */
+    kfree(f->gen);                      /* (a generated file's text, ticket 0151) */
     lock_close_file(f);                 /* (before the inode may go) */
     if (f->kind == FILE_INODE && f->inode) {
         if (file_writes(f))

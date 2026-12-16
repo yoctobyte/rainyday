@@ -40,3 +40,5 @@ Done when: tools/d3d11-check.sh NOTGPU=1 with 0150's stripped dwrite.dll passes 
 ## Log
 
 - 2026-12-16: opened.
+- 2026-12-16: 2026-12-16 (kernel session): fixed. fs_gen: a generated file's text in a buffer as big as it needs (from 32 KiB, doubled while the generator's length says it did not fit, up to 16 MiB). read(): one text per open file, made at a read from offset 0 and served to the reads after it (as seq_file: a reader in pieces sees one whole text; a read from 0 again, after a seek, makes it anew); freed with the file. user/mapsbigtest (in the quick list): 3000 regions, maps 144 KiB read in 1000-byte pieces: all there, in order; then 20 reads in 512-byte pieces while a thread maps and unmaps: each one text, in order, none twice. ok on gcc and pxx; on 320adb4 it fails (the text cut at 32 KiB mid-line). Other gen readers (sendfile, splice, the kernel's own fs_read) get the whole text too, made per call.
+- 2026-12-16: open -> done.

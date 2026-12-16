@@ -657,7 +657,34 @@ int fs_unlink(struct path cwd, const char *path)
     return -ENOENT;
 }
 
-#define GEN_MAX 32768
+/* a generated file's whole text (ticket 0151): into a buffer as big as it
+   needs, from 32 KiB, doubled while the text does not fit (a generator
+   returns the length it would have written, as snprintf), up to GEN_CAP;
+   *out the kmalloc'd text (the caller frees it), its length the result */
+#define GEN_FIRST (32u << 10)
+#define GEN_CAP   (16u << 20)
+
+long fs_gen(struct inode *ip, char **out)
+{
+    *out = 0;
+    for (size_t size = GEN_FIRST;; size *= 2) {
+        char *g = kmalloc(size);
+        if (!g)
+            return -ENOMEM;
+        long len = ip->gen(ip, g, size);
+        if (len < 0) {                  /* (a generator may fail: its error) */
+            kfree(g);
+            return len;
+        }
+        if ((size_t)len < size - 1 || size >= GEN_CAP) {
+            if ((size_t)len > size - 1)
+                len = (long)(size - 1);
+            *out = g;
+            return len;
+        }
+        kfree(g);
+    }
+}
 
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
@@ -665,17 +692,11 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
         return ip->ops->read(ip, off, buf, n);
     if (ip->rw)
         return ip->rw(ip, off, buf, n, 0);
-    if (ip->gen) {
-        char *g = kmalloc(GEN_MAX);
-        if (!g)
-            return -ENOMEM;
-        long len = ip->gen(ip, g, GEN_MAX);
-        if (len < 0) {                  /* (a generator may fail: its error) */
-            kfree(g);
+    if (ip->gen) {                      /* (by an open file: syscall.c's, one text per open) */
+        char *g;
+        long len = fs_gen(ip, &g);
+        if (len < 0)
             return len;
-        }
-        if (len > GEN_MAX - 1)
-            len = GEN_MAX - 1;
         long r = 0;
         if ((uint64_t)len > off) {
             r = (long)((uint64_t)len - off < n ? (uint64_t)len - off : n);
