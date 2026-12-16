@@ -5,7 +5,10 @@
    small pieces, it must hold every region, in order, each once, the
    highest one too. Then, read in pieces while another thread maps and
    unmaps: the pieces are one text (one generation per open file, as
-   Linux's seq_file): its lines in order, none twice. */
+   Linux's seq_file): its lines in order, none twice. Last, 20000 regions
+   more: one read takes well under 2 s (the kernel found each line's
+   region by a walk of the whole list, n^2 under the kernel lock: with
+   NOT's many regions every CPU stopped for minutes; 0153). */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdint.h>
@@ -15,6 +18,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <time.h>
 
 #define N 1500
 static char text[4 << 20];
@@ -109,6 +113,24 @@ int main(void)
         return 1;
     }
     printf("mapsbigtest: 20 reads in 512-byte pieces while a thread maps and unmaps: each one whole text\n");
+    enum { M = 10000 };
+    char *more = mmap(0, (size_t)(2 * M) * pg, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (more == MAP_FAILED) {
+        printf("mapsbigtest: FAIL mmap 2\n");
+        return 1;
+    }
+    for (int i = 0; i < M; i++)
+        mprotect(more + (size_t)(2 * i) * pg, pg, PROT_READ);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    len = readall(65536);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double secs = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+    if (len < 0 || !ordered(&lines) || lines < 2 * (N + M) || secs > 2.0) {
+        printf("mapsbigtest: FAIL %d lines (want %d or more) in %.2f s\n", lines, 2 * (N + M), secs);
+        return 1;
+    }
+    printf("mapsbigtest: %d lines (%ld bytes) read in %.3f s\n", lines, len, secs);
     printf("mapsbigtest: ok\n");
     return 0;
 }

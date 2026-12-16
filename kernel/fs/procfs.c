@@ -588,6 +588,29 @@ static long gen_pid_environ(struct inode *ip, char *buf, size_t n)
 }
 
 /* the regions, lowest first: range, rwxp/s, file offset, dev, inode, name */
+/* by start, a heap sort (no recursion, n log n) */
+static void vma_sort(struct vma **a, uint64_t n)
+{
+    for (uint64_t i = n / 2; i-- > 0;)
+        for (uint64_t r = i, c; (c = 2 * r + 1) < n; r = c) {
+            if (c + 1 < n && a[c + 1]->start > a[c]->start)
+                c++;
+            if (a[r]->start >= a[c]->start)
+                break;
+            struct vma *t = a[r]; a[r] = a[c]; a[c] = t;
+        }
+    for (uint64_t e = n; e-- > 1;) {
+        struct vma *t = a[0]; a[0] = a[e]; a[e] = t;
+        for (uint64_t r = 0, c; (c = 2 * r + 1) < e; r = c) {
+            if (c + 1 < e && a[c + 1]->start > a[c]->start)
+                c++;
+            if (a[r]->start >= a[c]->start)
+                break;
+            t = a[r]; a[r] = a[c]; a[c] = t;
+        }
+    }
+}
+
 static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
@@ -595,15 +618,23 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
         return 0;
     if (!ptrace_may_access_fs(p))
         return -EACCES;                 /* (its layout: for those who may trace it) */
+    /* the list is in no order: sorted once (picking the next lowest for
+       each line was n^2 under the kernel lock, which stopped every other
+       CPU for minutes with NOT's many thousand regions; 0153) */
+    uint64_t nv = 0;
+    for (struct vma *w = p->mm->vmas; w; w = w->next)
+        nv += w->start < w->end;
+    struct vma **vs = nv ? kmalloc(nv * sizeof *vs) : 0;
+    if (nv && !vs)
+        return -ENOMEM;
+    uint64_t k = 0;
+    for (struct vma *w = p->mm->vmas; w; w = w->next)
+        if (w->start < w->end)
+            vs[k++] = w;
+    vma_sort(vs, nv);
     long len = 0;
-    for (uint64_t after = 0;;) {
-        struct vma *v = 0;
-        for (struct vma *w = p->mm->vmas; w; w = w->next)
-            if (w->start < w->end && w->start >= after && (!v || w->start < v->start))
-                v = w;
-        if (!v)
-            break;
-        after = v->end;
+    for (k = 0; k < nv && len < (long)n; k++) {      /* (past n: fs_gen asks again, larger) */
+        struct vma *v = vs[k];
         char name[128] = "";
         const char *vn = vdso_name(v);  /* (an anonymous file, shown as Linux shows them) */
         if (vn)
@@ -622,6 +653,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
                (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip && !vn ? v->off : 0,
                dev >> 8, dev & 0xFF, v->ip && !vn ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
     }
+    kfree(vs);
     return len;
 }
 
