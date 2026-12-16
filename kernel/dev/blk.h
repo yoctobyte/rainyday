@@ -35,6 +35,7 @@ struct blkdev {
     void *pm;                           /* its driver's suspend argument (pci_set_pm's): hibernation keeps it going */
     uint32_t max_sectors;               /* the disk's most in one transfer (0: BLK_MAX_SECTORS) */
     uint64_t ncached;                   /* the disk's: the cache's valid buffers of it (bcache.c) */
+    uint64_t nmine;                     /* this device's own of them (a partition's, or the disk's alone) */
 };
 
 /* the most sectors one blk_io of d may move (its disk's) */
@@ -120,6 +121,9 @@ void *bcache_empty_data(int i);         /* buffer i's data when it holds nothing
 
 /* a block device as a file (/dev/vda): blkdev.c */
 long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write);
+/* the same from a block device file: small I/O through the block cache
+   (direct: O_DIRECT, always around it) */
+long blkdev_file_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write, int direct);
 long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);
 uint64_t blkdev_size(struct blkdev *d);
 

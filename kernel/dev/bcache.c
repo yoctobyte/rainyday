@@ -97,6 +97,14 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
             lru.next = b;
         }
     }
+    if (d->disk->ncached != d->nmine) {
+        /* another device's blocks of this disk (a raw device's writes,
+           blkdev.c): written and forgotten, so d never reads past them */
+        bsync_dev(d);
+        for (int i = 0; i < nbuf; i++)
+            if (bufs[i].valid && bufs[i].dev != d && bufs[i].dev->disk == d->disk && !bufs[i].refs)
+                forget(&bufs[i]);
+    }
     if (block_size == d->bsize)
         return 0;
     if (d->bsize) {
@@ -136,9 +144,9 @@ static void unhash(struct buf *b)
 static void set_valid(struct buf *b, int v)
 {
     if (v && !b->valid)
-        b->dev->disk->ncached++;
+        b->dev->disk->ncached++, b->dev->nmine++;
     else if (!v && b->valid)
-        b->dev->disk->ncached--;
+        b->dev->disk->ncached--, b->dev->nmine--;
     b->valid = v;
 }
 

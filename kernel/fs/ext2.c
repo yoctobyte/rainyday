@@ -3318,6 +3318,16 @@ static struct ext2_fs *mounted[EXT2_MOUNTS];
    They are clean: writes go to the disk and the page together, and a
    shared writable mapping's changes are written back when it goes (vma.c);
    a later fault reads them again. */
+/* a filesystem mounted from a device of disk other than d (a raw
+   device's I/O then goes around the block cache: blkdev.c) */
+int ext2_on_disk(struct blkdev *disk, struct blkdev *d)
+{
+    for (int m = 0; m < EXT2_MOUNTS; m++)
+        if (mounted[m] && !mounted[m]->gone && mounted[m]->bdev->disk == disk && mounted[m]->bdev != d)
+            return 1;
+    return 0;
+}
+
 uint64_t ext2_reclaim(uint64_t want)
 {
     uint64_t n = 0;

@@ -386,8 +386,12 @@ void file_put(struct file *f)
         pty_close_master(f->tty);
     if (f->kind == FILE_MQUEUE)
         mqueue_close(f);
-    if (f->kind == FILE_BLOCK && f->inode)
-        loop_open(blk_find(f->inode->rdev), -1);
+    if (f->kind == FILE_BLOCK && f->inode) {
+        struct blkdev *d = blk_find(f->inode->rdev);
+        if (d && d->nmine && (f->flags & 3) != 0)
+            bsync_dev(d);               /* (its writes in the cache: out at close, as Linux's last close) */
+        loop_open(d, -1);
+    }
     if (f->kind == FILE_FSCTX)
         mount_ctx_close(f->priv);
     if (f->kind == FILE_INODE && f->priv)

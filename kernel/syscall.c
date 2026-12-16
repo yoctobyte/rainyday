@@ -60,6 +60,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #define O_TRUNC      01000
 #define O_APPEND     02000
 #define O_DIRECTORY  0200000
+#define O_DIRECT     040000
 #define O_CLOEXEC    02000000
 #define O_NONBLOCK   04000
 #define O_NOFOLLOW   0400000
@@ -512,7 +513,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
         return event_read(f, (void *)buf, n);
     case FILE_EPOLL:   return -EINVAL;
     case FILE_BLOCK: {
-        long r = blkdev_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 0);
+        long r = blkdev_file_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 0, f->flags & O_DIRECT);
         if (r > 0)
             *off += (uint64_t)r;
         return r;
@@ -593,7 +594,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         return event_write(f, (const void *)buf, n);
     case FILE_INOTIFY: return -EINVAL;
     case FILE_BLOCK: {
-        long r = blkdev_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 1);
+        long r = blkdev_file_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 1, f->flags & O_DIRECT);
         if (r > 0)
             *off += (uint64_t)r;
         return r;

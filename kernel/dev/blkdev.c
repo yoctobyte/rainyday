@@ -11,6 +11,7 @@
 #include "../lib/string.h"
 #include "../proc.h"
 #include "../uaccess.h"
+#include "../fs.h"
 
 #define SECTOR 512
 
@@ -79,6 +80,56 @@ long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write)
     }
     kfree(bounce);
     return done ? (long)done : err;
+}
+
+/* A block device file's small reads and writes go through the block
+   cache, as Linux's page cache over a block device: a FUSE filesystem's
+   server (fuse-exfat, ntfs-3g) writes a cluster at a time with its FAT or
+   bitmap between, each a command to a USB stick otherwise (0126: exFAT
+   16 MiB in 25 s, Alpine 2). Written out by fsync, sync, the last close,
+   BLKFLSBUF, or when the cache needs the buffer. Large I/O (RAW_CACHED or
+   more), O_DIRECT, and a disk with a filesystem mounted from another of
+   its devices, or with another device's blocks cached, go around it as
+   before (written through, the cache's copies forgotten), so no two
+   devices' buffers of one disk ever hold the same sectors. */
+#define RAW_BSIZE  4096
+#define RAW_CACHED (64 * 1024)
+
+static long cached_rw(struct blkdev *d, uint64_t off, uint8_t *buf, uint64_t n, int write)
+{
+    uint32_t bs = d->bsize;
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t pos = off + done, bno = pos / bs, in = pos % bs, chunk = bs - in;
+        if (chunk > n - done)
+            chunk = n - done;
+        struct buf *b = write && in == 0 && chunk == bs ? bget_whole(d, bno) : bread(d, bno);
+        if (!b)
+            return done ? (long)done : -EIO;
+        if (write) {
+            memcpy(b->data + in, buf + done, chunk);
+            bdirty(b);
+        } else {
+            memcpy(buf + done, b->data + in, chunk);
+        }
+        brelse(b);
+        done += chunk;
+    }
+    return (long)done;
+}
+
+long blkdev_file_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write, int direct)
+{
+    uint64_t size = blkdev_size(d);
+    if (direct || n >= RAW_CACHED || (write && d->readonly) || off >= size || n > size - off || !n ||
+        d->disk->ncached != d->nmine || ext2_on_disk(d->disk, d))
+        return blkdev_rw(d, off, buf, n, write);
+    if (!d->bsize && bcache_init(d, RAW_BSIZE) < 0)
+        return blkdev_rw(d, off, buf, n, write);
+    uint64_t whole = size / d->bsize * d->bsize;        /* (a last part block: around the cache) */
+    if (off + n > whole)
+        return blkdev_rw(d, off, buf, n, write);
+    return cached_rw(d, off, buf, n, write);
 }
 
 /* ioctl numbers (Linux, x86-64) */
