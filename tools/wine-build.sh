@@ -37,6 +37,9 @@ cd "$b"
   > configure.log 2>&1 || { echo "wine-build: configure failed: $b/configure.log"; exit 1; }
 nice -n19 make -j2 $(for d in $dlls; do echo "dlls/$d/x86_64-windows/$d.dll"; done) > make.log 2>&1 ||
   { echo "wine-build: make failed: $b/make.log"; tail -5 make.log; exit 1; }
-for d in $dlls; do cp "dlls/$d/x86_64-windows/$d.dll" "$out/"; done   # (as built: stripped of its debug information,
-                                        #  dwrite.dll no longer loads under NOT, 0150; wined3d's is 29 MB with it)
+for d in $dlls; do   # (stripped of their debug information: 60 MB to 13; WINE_DEBUGINFO=1 keeps it. A kernel before
+                     #  0151 cuts /proc/PID/maps at 32 KiB, and a DLL mapped past it then faults in its load: 0150)
+  if [[ ${WINE_DEBUGINFO:-0} == 1 ]]; then cp "dlls/$d/x86_64-windows/$d.dll" "$out/"
+  else x86_64-w64-mingw32-strip --strip-debug -o "$out/$d.dll" "dlls/$d/x86_64-windows/$d.dll" || exit 1; fi
+done
 echo "wine-build: $out: $(cd "$out" && echo *) ($tag)"
