@@ -1,7 +1,7 @@
 /* ntmenutext: menu item text set and read back (0154: WinMerge's menu bar, a toolbar that reads the menu's labels
    back, showed some of its Dutch labels garbled). A menu bar of eight items in English, relabelled in Dutch from
    the last to the first by SetMenuItemInfoW (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP | MIIM_ID | MIIM_STATE, as
-   WinMerge's), then each label read back by GetMenuStringW and GetMenuItemInfoW. Prints each, and "ok" when all
+   WinMerge's), then each label read back by GetMenuStringW and GetMenuItemInfoW (MIIM_STRING, and MIIM_TYPE as WinMerge reads it). Prints each, and "ok" when all
    match. */
 #include <windows.h>
 #include <stdio.h>
@@ -35,7 +35,16 @@ int main(void)
         mi.dwTypeData = b;
         mi.cch = 64;
         GetMenuItemInfoW(bar, i, TRUE, &mi);
-        int good = !lstrcmpW(a, nl[i]) && !lstrcmpW(b, nl[i]) && na == lstrlenW(nl[i]);
+        WCHAR c3[256] = { 0 };    /* (WinMerge's MenuBar.cpp: MIIM_TYPE | MIIM_STATE | MIIM_SUBMENU, 256 chars) */
+        MENUITEMINFOW m3 = { sizeof m3, MIIM_TYPE | MIIM_STATE | MIIM_SUBMENU, MFT_STRING };
+        m3.dwTypeData = c3;
+        m3.cch = 256;
+        GetMenuItemInfoW(bar, i, TRUE, &m3);
+        char s3[256];
+        WideCharToMultiByte(CP_UTF8, 0, c3, -1, s3, sizeof s3, 0, 0);
+        if (lstrcmpW(c3, nl[i]))
+            printf("ntmenutext: item %d: MIIM_TYPE gave \"%s\" (cch %u, type %#x)  WRONG\n", i, s3, m3.cch, m3.fType);
+        int good = !lstrcmpW(a, nl[i]) && !lstrcmpW(b, nl[i]) && na == lstrlenW(nl[i]) && !lstrcmpW(c3, nl[i]);
         ok &= good;
         char sa[64], sb[64];
         WideCharToMultiByte(CP_UTF8, 0, a, -1, sa, sizeof sa, 0, 0);

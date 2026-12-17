@@ -204,9 +204,12 @@ int main(void)
     DEVMODEW dm1 = { .dmSize = sizeof dm1 };
     BOOL eds1 = EnumDisplaySettingsW(0, 1, &dm1);
     HANDLE me = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, GetCurrentProcessId());
+    DWORD gdi_0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    HBRUSH own = CreateSolidBrush(RGB(1, 2, 3));   /* (one of its own: what else is there depends on what loaded) */
     DWORD gdi_n = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), user_n = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
-    printf("ntwin: gui resources %lu gdi, %lu user\n", gdi_n, user_n);
-    if (gdi_n >= 1 && user_n >= 3)      /* (h, k1, k2 at least) */
+    DeleteObject(own);
+    printf("ntwin: gui resources %lu gdi (%lu before a brush), %lu user\n", gdi_n, gdi_0, user_n);
+    if (gdi_n == gdi_0 + 1 && user_n >= 3)      /* (the brush counted; h, k1, k2 at least) */
         printf("ntwin: GetGuiResources\n");
     {
         WNDCLASSEXW sc = { sizeof sc, 0, szproc, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"ntwinsz", 0 };
