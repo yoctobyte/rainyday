@@ -140,7 +140,29 @@ void smp_stopped_here(void)
         __asm__ volatile ("cli; hlt");
 }
 
-/* something is runnable and a CPU is halted: wake it */
+/* An idle CPU stays awake this long before it halts, watching its idle
+   flag (ticket 0157). Work is often handed straight back (an NT call and
+   NOT's answer, a pipe's two ends): a halted virtual CPU takes the
+   hypervisor's wakeup, tens of microseconds, each time; one awake sees
+   the flag cleared at once. As Linux's guest haltpoll. Interrupts stay
+   masked meanwhile (a device's waits at most this long). */
+#define IDLE_POLL_NS 50000
+
+int idle_poll(void)
+{
+    struct cpu *c = this_cpu;
+    if (ncpu < 2)
+        return 0;
+    __atomic_store_n(&c->polling, 1, __ATOMIC_SEQ_CST);
+    for (uint64_t until = clock_ns() + IDLE_POLL_NS; c->idle && clock_ns() < until; )
+        __asm__ volatile ("pause" ::: "memory");
+    /* polling off before the last look: a kick after it sends the IPI,
+       one before it cleared idle (smp_kick: the other order) */
+    __atomic_store_n(&c->polling, 0, __ATOMIC_SEQ_CST);
+    return !__atomic_load_n(&c->idle, __ATOMIC_SEQ_CST);
+}
+
+/* something is runnable and a CPU is idle: wake it (halted: by IPI) */
 void smp_kick(void)
 {
     if (ncpu < 2)
@@ -152,8 +174,9 @@ void smp_kick(void)
     if (idle < 0)
         return;
     if (proc_any_runnable(1ULL << idle)) {
-        cpus[idle].idle = 0;            /* (one message is enough) */
-        apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);
+        __atomic_store_n(&cpus[idle].idle, 0, __ATOMIC_SEQ_CST);   /* (one message is enough) */
+        if (!__atomic_load_n(&cpus[idle].polling, __ATOMIC_SEQ_CST))
+            apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);       /* (awake: it sees idle cleared) */
     }
 }
 

@@ -18,6 +18,7 @@ struct cpu {
     uint64_t sched_ctx;                 /* the scheduler loop's saved stack */
     int need_resched;
     volatile int idle;                  /* halted, with nothing to run */
+    volatile int polling;               /* idle, but awake a while first (idle_poll): no IPI needed */
     volatile int online;
     volatile int flush;                 /* asked by another CPU: 1 reload CR3, 2 leave it */
     uint32_t apic_id;

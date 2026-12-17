@@ -486,6 +486,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
 void proc_start_init(const char *path, char *const argv[], const char *cwd);
 void scheduler(void) __attribute__((noreturn));
 void sched(void);                       /* give up the CPU (state already set) */
+int idle_poll(void);                    /* an idle CPU awake a while before it halts: 1 if work came (the arch's; weak: 0) */
 void yield(void);
 /* in a system call that may run long (gigabytes generated or copied): the
    CPU given up if its time is up; 2 if SIGKILL is pending, 1 another

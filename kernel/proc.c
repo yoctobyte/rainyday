@@ -521,6 +521,10 @@ static void run_deferred(void)
             deferred[i]();
 }
 
+/* an idle CPU's wait before it halts: 1 if work came meanwhile (the
+   arch's; none: halt at once) */
+__attribute__((weak)) int idle_poll(void) { return 0; }
+
 void scheduler(void)
 {
     struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
@@ -570,7 +574,8 @@ void scheduler(void)
             c->idle = 1;
             kprof_hold(0, 0);
             bkl_unlock();
-            irq_enable_and_halt();
+            if (!idle_poll())           /* (a while awake first: work handed over soon skips the halt) */
+                irq_enable_and_halt();
             bkl_lock();
             kprof_hold(0, KPROF_HOLD_SCHED);
             c->idle = 0;

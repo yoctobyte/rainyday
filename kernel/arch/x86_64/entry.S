@@ -280,7 +280,28 @@ syscall_common:
         movq %rax, 14 * 8(%rsp)         /* the frame's rax: the result */
         movq %rsp, %rdi
         call user_return                /* preemption, signals */
-        jmp trap_exit
+        /* back by SYSRET when the frame is what SYSCALL left (rcx the rip,
+           r11 the flags, the user segments, no RF or TF, a canonical rip
+           below 2^47: Intel's SYSRET faults in ring 0 otherwise); a frame
+           a signal, ptrace or NOT changed goes by IRETQ. SYSRET is the
+           cheaper by a few hundred cycles (ticket 0157). */
+        movq 17*8(%rsp), %rcx           /* rip */
+        cmpq %rcx, 12*8(%rsp)
+        jne trap_exit
+        movq 19*8(%rsp), %r11           /* rflags */
+        cmpq %r11, 4*8(%rsp)
+        jne trap_exit
+        testq $0x10100, %r11            /* RF, TF */
+        jnz trap_exit
+        cmpq $USER_CS, 18*8(%rsp)
+        jne trap_exit
+        cmpq $USER_DS, 21*8(%rsp)
+        jne trap_exit
+        shrq $47, %rcx
+        jnz trap_exit
+        POP_REGS                        /* (rcx the rip, r11 the flags again) */
+        movq 5*8(%rsp), %rsp            /* past vector, error, rip, cs, rflags: the user's rsp */
+        sysretq
 
         .globl trap_return
 trap_return:                            /* (struct trapframe *tf) */

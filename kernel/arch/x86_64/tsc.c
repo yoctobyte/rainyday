@@ -20,6 +20,7 @@
 
 static uint64_t tsc_hz;         /* 0: not measured; the tick count stands in */
 static uint64_t tsc_base;       /* the counter at boot (when measured) */
+static uint64_t tsc_inv;        /* floor((2^64 - 1) / tsc_hz): clock_ns's divisions as multiplications */
 
 static inline uint64_t rdtsc(void)
 {
@@ -229,6 +230,7 @@ void tsc_init(void)
         panic("tsc_init: no way to tell the TSC's rate (no PIT, no hypervisor or CPUID leaf)");
     if (best < 1000000)                 /* nothing sensible: the PIT's ticks it is */
         return;
+    tsc_inv = ~0ULL / best;
     tsc_hz = best;
     tsc_base = rdtsc() - ticks * (best / HZ);
     kprintf("rainyday: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
@@ -247,13 +249,30 @@ void tsc_resume(uint64_t ns)
     vdso_update();
 }
 
+/* x / tsc_hz exactly, by the reciprocal: its estimate is at most a few
+   short, then made up (a division is tens of cycles, and clock_ns runs
+   several times in every system call and switch: ticket 0157) */
+static uint64_t div_hz(uint64_t x, uint64_t *rem)
+{
+    uint64_t q, lo;
+    __asm__ ("mulq %3" : "=d"(q), "=a"(lo) : "a"(x), "rm"(tsc_inv) : "cc");
+    (void)lo;
+    uint64_t r = x - q * tsc_hz;
+    while (r >= tsc_hz) {
+        q++;
+        r -= tsc_hz;
+    }
+    *rem = r;
+    return q;
+}
+
 uint64_t clock_ns(void)
 {
     if (!tsc_hz)
         return ticks * (1000000000 / HZ);
-    uint64_t d = rdtsc() - tsc_base;
-    uint64_t sec = d / tsc_hz, rem = d % tsc_hz;
-    return sec * 1000000000 + rem * 1000000000 / tsc_hz;
+    uint64_t d = rdtsc() - tsc_base, rem, r2;
+    uint64_t sec = div_hz(d, &rem);
+    return sec * 1000000000 + div_hz(rem * 1000000000, &r2);   /* (rem < tsc_hz < 2^34: no overflow) */
 }
 
 int clock_base(uint64_t *base, uint64_t *hz)

@@ -27,3 +27,4 @@ Done when: user/rulswbatchtest passes (quick list), and NOT's single-request rea
 
 - 2026-12-17: opened.
 - 2026-12-17: batched read and write, keyed poll wake (rulsw.c); rulswbatchtest ok in units (3 NT children: one read takes 3 calls, one write answers 3, stop at an unknown tag, half a reply left over, EINVAL under one reply, delegated exits carry the statuses). Left open for NOT's side and a kprof re-run (rainyday-userspace).
+- 2026-12-17: open -> done. NOT reads 16 at a time since 80130df (rainyday-userspace): process_vm_readv per request 4.56 -> 0.79 us, all NOT syscalls 9.5 -> 6.0, their kernel time 26.6 -> 16.1 us (ntbench, kprof; plexus loaded, ratios). rulswtest, d3d8-ddraw, sdlrender, winmerge and dosboxx PASS on e40f961.
