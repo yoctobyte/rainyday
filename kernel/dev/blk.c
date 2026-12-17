@@ -10,6 +10,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../cred.h"
+#include "../uaccess.h"
 
 static struct blkdev devs[NBLKDEV];
 static int ndevs;
@@ -47,6 +48,9 @@ struct blkdev *blk_add_part(struct blkdev *disk, int partno, uint64_t start, uin
     if (partno < 1 || partno >= VD_MINORS || start >= disk->sectors || sectors == 0 ||
         sectors > disk->sectors - start)
         return 0;
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno == partno)
+            return 0;                   /* (a table naming one twice: the first) */
     struct blkdev *d = slot_new();
     if (!d)
         return 0;
@@ -55,7 +59,7 @@ struct blkdev *blk_add_part(struct blkdev *disk, int partno, uint64_t start, uin
     size_t k = strlen(disk->name);
     int digit = k && disk->name[k - 1] >= '0' && disk->name[k - 1] <= '9';
     ksnprintf(d->name, sizeof d->name, "%s%s%d", disk->name, digit ? "p" : "", partno);
-    d->rdev = disk->rdev + (uint32_t)partno;
+    d->rdev = (disk->part_rdev ? disk->part_rdev : disk->rdev) + (uint32_t)partno;
     d->start = start;
     d->sectors = sectors;
     d->readonly = disk->readonly;
@@ -131,10 +135,12 @@ void blk_publish(struct blkdev *d)
     cred_kernel(1);
     fs_mknod(fs_ipath(mount_devroot()), d->name, S_IFBLK | 0660, d->rdev);
     cred_kernel(0);
+    sysfs_block_add(d);                 /* (after boot: at boot sysfs_init makes them) */
 }
 
 static void unpublish(struct blkdev *d)
 {
+    sysfs_block_remove(d);
     cred_kernel(1);
     fs_unlink(fs_ipath(mount_devroot()), d->name);
     cred_kernel(0);
@@ -235,27 +241,150 @@ void blk_scan_all(void)
             blk_publish(&devs[i]);
 }
 
-/* BLKRRPART: the table read again (not while a partition is mounted) */
+/* a partition gone: its blocks forgotten (written first by the caller),
+   its node and /sys entries, its slot free */
+static void drop_part(struct blkdev *d)
+{
+    bcache_forget(d, 0, d->sectors);
+    unpublish(d);
+    d->rw = 0;
+    d->rdev = 0;
+    d->name[0] = 0;
+    d->opens = 0;
+}
+
+/* held: open, or a filesystem mounted on it (Linux: open_partitions) */
+static int part_busy(struct blkdev *d)
+{
+    return d->opens > 0 || mount_uses(d);
+}
+
+/* BLKRRPART: the table read again (not while a partition is held) */
 int blk_rescan(struct blkdev *disk)
 {
-    if (disk->partno)
+    if (disk->partno || disk->noparts)
         return -EINVAL;
     for (int i = 0; i < ndevs; i++)
-        if (devs[i].rw && devs[i].disk == disk && devs[i].partno && mount_uses(&devs[i]))
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno && part_busy(&devs[i]))
             return -EBUSY;
     bsync_dev(disk);
     for (int i = 0; i < ndevs; i++)
-        if (devs[i].rw && devs[i].disk == disk && devs[i].partno) {
-            bcache_forget(&devs[i], 0, devs[i].sectors);
-            unpublish(&devs[i]);
-            devs[i].rw = 0;
-            devs[i].rdev = 0;
-            devs[i].name[0] = 0;
-        }
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno)
+            drop_part(&devs[i]);
     scan(disk);
     for (int i = 0; i < ndevs; i++)
         if (devs[i].rw && devs[i].disk == disk && devs[i].partno)
             blk_publish(&devs[i]);
+    return 0;
+}
+
+int blk_parts_held(struct blkdev *disk)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno && part_busy(&devs[i]))
+            return 1;
+    return 0;
+}
+
+void blk_drop_parts(struct blkdev *disk)
+{
+    bsync_dev(disk);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno)
+            drop_part(&devs[i]);
+}
+
+/* ---- BLKPG: one partition added, removed or resized (what parted,
+   sfdisk and systemd-repart tell the kernel instead of BLKRRPART) ---- */
+
+#define BLKPG                   0x1269
+#define BLKPG_ADD_PARTITION     1
+#define BLKPG_DEL_PARTITION     2
+#define BLKPG_RESIZE_PARTITION  3
+
+struct blkpg_ioctl_arg {
+    int32_t op, flags, datalen;
+    uint64_t data;                      /* (a user pointer) */
+};
+
+struct blkpg_partition {
+    int64_t start, length;              /* in bytes */
+    int32_t pno;
+    char devname[64], volname[64];
+};
+
+static struct blkdev *part_of(struct blkdev *disk, int pno)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno == pno)
+            return &devs[i];
+    return 0;
+}
+
+/* another partition of disk over sectors [start, start+n) (Linux's partition_overlaps) */
+static int overlaps(struct blkdev *disk, uint64_t start, uint64_t n, int skip)
+{
+    for (int i = 0; i < ndevs; i++) {
+        struct blkdev *p = &devs[i];
+        if (p->rw && p->disk == disk && p->partno && p->partno != skip &&
+            p->start + p->sectors > start && start + n > p->start)
+            return 1;
+    }
+    return 0;
+}
+
+long blk_pg(struct blkdev *disk, unsigned long arg)
+{
+    struct blkpg_ioctl_arg a;
+    struct blkpg_partition pp;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EACCES;
+    if (copy_from_user(&a, arg, sizeof a) || copy_from_user(&pp, (unsigned long)a.data, sizeof pp))
+        return -EFAULT;
+    if (disk->partno || disk->noparts)
+        return -EINVAL;
+    int pno = pp.pno;
+    if (pno <= 0 || pno >= VD_MINORS)
+        return -EINVAL;
+    if (a.op == BLKPG_DEL_PARTITION) {
+        struct blkdev *p = part_of(disk, pno);
+        if (!p)
+            return -ENXIO;
+        if (part_busy(p))
+            return -EBUSY;
+        bsync_dev(disk);
+        drop_part(p);
+        return 0;
+    }
+    if (a.op != BLKPG_ADD_PARTITION && a.op != BLKPG_RESIZE_PARTITION)
+        return -EINVAL;
+    if (pp.start < 0 || pp.length <= 0 || pp.start + pp.length < 0 || (pp.start | pp.length) & 511)
+        return -EINVAL;
+    uint64_t start = (uint64_t)pp.start / 512, n = (uint64_t)pp.length / 512;
+    if (a.op == BLKPG_ADD_PARTITION) {
+        if (part_of(disk, pno) || overlaps(disk, start, n, 0))
+            return -EBUSY;
+        struct blkdev *p = blk_add_part(disk, pno, start, n);
+        if (!p)
+            return -EINVAL;             /* (past the disk's end, or no slot) */
+        blk_publish(p);
+        return 0;
+    }
+    struct blkdev *p = part_of(disk, pno);
+    if (!p)
+        return -ENXIO;
+    if (start != p->start)
+        return -EINVAL;
+    if (overlaps(disk, start, n, pno))
+        return -EBUSY;
+    if (start + n > disk->sectors || start + n < start)
+        return -EINVAL;
+    if (n < p->sectors) {
+        bsync_dev(p);
+        bcache_forget(p, n, p->sectors - n);
+    }
+    p->sectors = n;
+    sysfs_block_change(p);
     return 0;
 }
 

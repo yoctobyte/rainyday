@@ -299,38 +299,156 @@ static long gen_loop_file(struct inode *ip, char *buf, size_t n)
     return k < (int)n ? k : (long)n;
 }
 
+/* a block device's directory: devices/virtual/block/NAME, a partition's
+   under its disk's (as Linux's: sd-device finds a disk's partitions
+   there). Its files are made when read, from the device: a partition can
+   come and go after boot (BLKRRPART, BLKPG, a loop's partition scan) */
+enum { BK_DEV, BK_UEVENT, BK_PARTITION, BK_START, BK_PARTSCAN, BK_EXT_RANGE };
+static uint64_t uevent_seq;
+static void uev_add(char *b, size_t size, int *k, const char *fmt, const char *s, unsigned long long n);
+
+static long gen_blk(struct inode *ip, char *buf, size_t n)
+{
+    struct blkdev *d = blk_find((uint32_t)ip->arg & 0xFFFFFu);
+    if (!d)
+        return 0;
+    int k;
+    switch (ip->arg >> 24) {
+    case BK_DEV: k = ksnprintf(buf, n, "%u:%u\n", DEV_MAJOR(d->rdev), DEV_MINOR(d->rdev)); break;
+    case BK_PARTITION: k = ksnprintf(buf, n, "%d\n", d->partno); break;
+    case BK_START: k = ksnprintf(buf, n, "%llu\n", (unsigned long long)d->start); break;
+    case BK_PARTSCAN: k = ksnprintf(buf, n, "%d\n", !d->noparts); break;     /* (Linux 6.10's, and loop/partscan) */
+    case BK_EXT_RANGE: k = ksnprintf(buf, n, "%d\n", d->noparts ? 1 : VD_MINORS); break;
+    default:
+        k = ksnprintf(buf, n, "MAJOR=%u\nMINOR=%u\nDEVNAME=%s\nDEVTYPE=%s\n", DEV_MAJOR(d->rdev),
+                      DEV_MINOR(d->rdev), d->name, d->partno ? "partition" : "disk");
+        if (d->partno && k < (int)n)
+            k += ksnprintf(buf + k, n - (size_t)k, "PARTN=%d\n", d->partno);
+    }
+    return k < (int)n ? k : (long)n;
+}
+
+static void block_dir(struct blkdev *d, char *dir, size_t n)
+{
+    if (d->partno)
+        ksnprintf(dir, n, "devices/virtual/block/%s/%s", d->disk->name, d->name);
+    else
+        ksnprintf(dir, n, "devices/virtual/block/%s", d->name);
+}
+
 static void block_device(struct blkdev *d)
 {
-    char p[128];
-    device("block", d->name, 1, d->rdev, d->partno ? "partition" : "disk");
-    ksnprintf(p, sizeof p, "devices/virtual/block/%s/size", d->name);
-    gen_file(p, gen_disk_size, d->rdev);
-    ksnprintf(p, sizeof p, "devices/virtual/block/%s/ro", d->name);
-    gen_file(p, gen_disk_ro, d->rdev);
-    if ((d->rdev >> 8) == LOOP_MAJOR) {
-        ksnprintf(p, sizeof p, "devices/virtual/block/%s/loop", d->name);
-        mkdirs(p);
-        ksnprintf(p, sizeof p, "devices/virtual/block/%s/loop/backing_file", d->name);
-        gen_file(p, gen_loop_file, d->rdev);
-    }
+    char dir[96], p[160], t[160];
+    uint32_t a = d->rdev & 0xFFFFFu;
+    block_dir(d, dir, sizeof dir);
+    mkdirs(dir);
+    ksnprintf(p, sizeof p, "%s/dev", dir);
+    gen_file(p, gen_blk, (int)(BK_DEV << 24 | a));
+    ksnprintf(p, sizeof p, "%s/uevent", dir);
+    gen_file(p, gen_blk, (int)(BK_UEVENT << 24 | a));
+    ksnprintf(p, sizeof p, "%s/size", dir);
+    gen_file(p, gen_disk_size, (int)a);
+    ksnprintf(p, sizeof p, "%s/ro", dir);
+    gen_file(p, gen_disk_ro, (int)a);
+    mkdirs("class/block");
+    subsystem_link(dir, "block");
+    ksnprintf(t, sizeof t, "../../%s", dir);
+    ksnprintf(p, sizeof p, "class/block/%s", d->name);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "dev/block/%u:%u", DEV_MAJOR(d->rdev), DEV_MINOR(d->rdev));
+    mklink(p, t);
     if (d->partno) {
-        ksnprintf(p, sizeof p, "devices/virtual/block/%s/partition", d->name);
-        text(p, "%d\n", d->partno);
-        ksnprintf(p, sizeof p, "devices/virtual/block/%s/start", d->name);
-        text(p, "%llu\n", d->start);
+        ksnprintf(p, sizeof p, "%s/partition", dir);
+        gen_file(p, gen_blk, (int)(BK_PARTITION << 24 | a));
+        ksnprintf(p, sizeof p, "%s/start", dir);
+        gen_file(p, gen_blk, (int)(BK_START << 24 | a));
         return;
     }
-    ksnprintf(p, sizeof p, "devices/virtual/block/%s/removable", d->name);
+    ksnprintf(p, sizeof p, "block/%s", d->name);
+    ksnprintf(t, sizeof t, "../%s", dir);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "%s/partscan", dir);
+    gen_file(p, gen_blk, (int)(BK_PARTSCAN << 24 | a));
+    ksnprintf(p, sizeof p, "%s/ext_range", dir);
+    gen_file(p, gen_blk, (int)(BK_EXT_RANGE << 24 | a));
+    if (DEV_MAJOR(d->rdev) == LOOP_MAJOR) {
+        ksnprintf(p, sizeof p, "%s/loop", dir);
+        mkdirs(p);
+        ksnprintf(p, sizeof p, "%s/loop/backing_file", dir);
+        gen_file(p, gen_loop_file, (int)a);
+        ksnprintf(p, sizeof p, "%s/loop/partscan", dir);
+        gen_file(p, gen_blk, (int)(BK_PARTSCAN << 24 | a));
+    }
+    ksnprintf(p, sizeof p, "%s/removable", dir);
     text(p, "0\n");
     static const char *const q[] = { "logical_block_size", "physical_block_size", "hw_sector_size" };
-    ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue", d->name);
+    ksnprintf(p, sizeof p, "%s/queue", dir);
     mkdirs(p);
     for (unsigned i = 0; i < 3; i++) {
-        ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue/%s", d->name, q[i]);
+        ksnprintf(p, sizeof p, "%s/queue/%s", dir, q[i]);
         text(p, "512\n");
     }
-    ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue/rotational", d->name);
+    ksnprintf(p, sizeof p, "%s/queue/rotational", dir);
     text(p, "0\n");
+}
+
+static void block_uevent(const char *action, struct blkdev *d)
+{
+    char dir[96], b[512], head[160];
+    int k = 0;
+    block_dir(d, dir, sizeof dir);
+    ksnprintf(head, sizeof head, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=%s", "block", 0);
+    uev_add(b, sizeof b, &k, "MAJOR=%llu", 0, DEV_MAJOR(d->rdev));
+    uev_add(b, sizeof b, &k, "MINOR=%llu", 0, DEV_MINOR(d->rdev));
+    uev_add(b, sizeof b, &k, "DEVNAME=%s", d->name, 0);
+    uev_add(b, sizeof b, &k, "DEVTYPE=%s", d->partno ? "partition" : "disk", 0);
+    if (d->partno)
+        uev_add(b, sizeof b, &k, "PARTN=%llu", 0, (unsigned long long)d->partno);
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+void sysfs_block_add(struct blkdev *d)
+{
+    if (!sysroot)
+        return;                         /* (at boot: sysfs_init makes them all) */
+    cred_kernel(1);
+    block_device(d);
+    cred_kernel(0);
+    block_uevent("add", d);
+}
+
+void sysfs_block_change(struct blkdev *d)
+{
+    if (sysroot)
+        block_uevent("change", d);
+}
+
+/* (a partition's: a disk's own stay, as its slot does) */
+void sysfs_block_remove(struct blkdev *d)
+{
+    if (!sysroot || !d->partno)
+        return;
+    block_uevent("remove", d);
+    static const char *const files[] = { "dev", "uevent", "size", "ro", "subsystem", "partition", "start" };
+    char dir[96], p[160];
+    block_dir(d, dir, sizeof dir);
+    cred_kernel(1);
+    for (unsigned k = 0; k < sizeof files / sizeof files[0]; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    fs_rmdir(fs_ipath(sysroot), dir);
+    ksnprintf(p, sizeof p, "class/block/%s", d->name);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "dev/block/%u:%u", DEV_MAJOR(d->rdev), DEV_MINOR(d->rdev));
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
 }
 
 static long gen_rtc(struct inode *ip, char *buf, size_t n)
@@ -1020,8 +1138,7 @@ static void drm_paths(uint32_t minor, const char *slot, char *dir, char *name, s
    (NETLINK_KOBJECT_UEVENT, group 1): "ACTION@DEVPATH", then KEY=VALUE
    strings, each ended by a NUL. What udevd and libudev (Xorg, Weston,
    wlroots) listen to for a card coming, going, or a display plugged in
-   (change with HOTPLUG=1). */
-static uint64_t uevent_seq;
+   (change with HOTPLUG=1). uevent_seq: declared above, with the block devices */
 
 /* one "KEY=value" (a NUL after it) at *k, if it fits: *k past the end if
    not (the message then not sent: never a size that wraps, 0032) */
@@ -1483,6 +1600,8 @@ static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
         }
     if (strncmp(dir, "devices/platform/", 17) == 0)
         memcpy(sub, "platform", 9);
+    else if (strncmp(dir, "devices/virtual/block/", 22) == 0)
+        memcpy(sub, "block", 6);        /* (a disk, or a partition under it) */
     else if (in_sound)
         memcpy(sub, "sound", 6);        /* (cardN, and its controlCN and pcm nodes under it) */
     else if (in_video)

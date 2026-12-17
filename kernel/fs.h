@@ -394,6 +394,10 @@ void sysfs_input_add(int num);                   /* dev/input.c: inputN and its 
 void sysfs_input_remove(int num);
 void sysfs_pci_add(int i);                       /* hotplug: the PCI function at place i (pci_nth) came */
 void sysfs_pci_remove(int i);                    /* or is going */
+struct blkdev;
+void sysfs_block_add(struct blkdev *d);          /* dev/blk.c: a partition (or disk) made after boot: its entries, "add" */
+void sysfs_block_remove(struct blkdev *d);       /* going: "remove", its entries */
+void sysfs_block_change(struct blkdev *d);       /* a "change" event (a partition resized) */
 #else
 /* no /sys: a sysfs mount is an empty directory */
 static inline void sysfs_init(void) {}
@@ -409,6 +413,10 @@ static inline void sysfs_drm_remove(uint32_t minor, const char *slot) { (void)mi
 static inline void sysfs_drm_change(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
 static inline void sysfs_pci_add(int i) { (void)i; }
 static inline void sysfs_pci_remove(int i) { (void)i; }
+struct blkdev;
+static inline void sysfs_block_add(struct blkdev *d) { (void)d; }
+static inline void sysfs_block_remove(struct blkdev *d) { (void)d; }
+static inline void sysfs_block_change(struct blkdev *d) { (void)d; }
 #endif
 void mount_shutdown(void);
 int mount_describe(struct proc *p, char *buf, size_t n);  /* p's namespace's (0: the caller's) */

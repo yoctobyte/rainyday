@@ -11,6 +11,7 @@
 #define VD_MAJOR        254             /* vda, vdb, ...: 16 minors each */
 #define VD_MINORS       16
 #define LOOP_MAJOR      7               /* loop0 .. loop7 (dev/loop.c) */
+#define BLKEXT_MAJOR    259             /* partitions of a disk with no minors for them (a loop's), as Linux's */
 #define DEV_LOOP_CONTROL DEV(10, 237)
 #define NBLKDEV         64
 
@@ -36,6 +37,9 @@ struct blkdev {
     uint32_t max_sectors;               /* the disk's most in one transfer (0: BLK_MAX_SECTORS) */
     uint64_t ncached;                   /* the disk's: the cache's valid buffers of it (bcache.c) */
     uint64_t nmine;                     /* this device's own of them (a partition's, or the disk's alone) */
+    uint32_t part_rdev;                 /* the disk's: partition n is part_rdev + n (0: rdev + n) */
+    int noparts;                        /* the disk's: no partitions (a loop without LO_FLAGS_PARTSCAN) */
+    int opens;                          /* descriptors of this device open */
 };
 
 /* the most sectors one blk_io of d may move (its disk's) */
@@ -74,6 +78,9 @@ static inline void nvme_shutdown(void) { }
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
+int blk_parts_held(struct blkdev *disk);        /* one of its partitions open or mounted */
+void blk_drop_parts(struct blkdev *disk);       /* its partitions gone, held or not (a loop let go) */
+long blk_pg(struct blkdev *disk, unsigned long arg);   /* BLKPG: a partition added, removed or resized */
 void blk_hot_add(struct blkdev *disk);          /* a disk added after boot: its partitions, the nodes */
 void blk_remove(struct blkdev *disk);           /* the disk went: it and its partitions gone, their nodes */
 int mount_uses(struct blkdev *d);               /* (fs/mount.c) a filesystem on it is mounted */

@@ -145,6 +145,7 @@ long blkdev_file_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int w
 #define BLKPBSZGET    0x127B
 #define BLKDISCARDZEROES 0x127C
 #define BLKGETSIZE64  0x80081272
+#define BLKPG         0x1269
 
 long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
 {
@@ -182,6 +183,8 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
         return bsync_dev(d);
     case BLKRRPART:
         return blk_rescan(d);
+    case BLKPG:
+        return blk_pg(d, arg);
     case HDIO_GETGEO: {                 /* a made-up but consistent geometry */
         /* struct hd_geometry { u8 heads, sectors; u16 cylinders; unsigned long start; } */
         uint8_t g[2 * UWORD];

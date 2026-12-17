@@ -166,6 +166,7 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
             return 0;
         }
         f->inode = ip;
+        blk_find(rdev)->opens++;        /* (a partition held: BLKPG and BLKRRPART refuse to drop it) */
         loop_open(blk_find(rdev), 1);
         return f;
     }
@@ -390,6 +391,8 @@ void file_put(struct file *f)
         struct blkdev *d = blk_find(f->inode->rdev);
         if (d && d->nmine && (f->flags & 3) != 0)
             bsync_dev(d);               /* (its writes in the cache: out at close, as Linux's last close) */
+        if (d && d->opens > 0)
+            d->opens--;
         loop_open(d, -1);
     }
     if (f->kind == FILE_FSCTX)

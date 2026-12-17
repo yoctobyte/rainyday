@@ -121,6 +121,10 @@ void loop_init(void)
         char name[8];
         ksnprintf(name, sizeof name, "loop%d", i);
         loops[i].d = blk_add(name, DEV(LOOP_MAJOR, i), 0, 0, loop_rw, &loops[i]);
+        if (loops[i].d) {               /* loopNpM: 259:(N*16+M), its own minors none */
+            loops[i].d->part_rdev = DEV(BLKEXT_MAJOR, i * VD_MINORS);
+            loops[i].d->noparts = 1;
+        }
     }
 }
 
@@ -134,6 +138,8 @@ static void unbind(struct loop *l)
     l->clearing = 2;
     while (l->busy)
         sleep_nointr(&l->busy);
+    blk_drop_parts(d);                  /* (written above) */
+    d->noparts = 1;
     bcache_forget(d, 0, d->sectors);
     d->bsize = 0;
     d->sectors = 0;
@@ -145,6 +151,15 @@ static void unbind(struct loop *l)
     l->name[0] = 0;
     l->clearing = 0;
     file_close(f);
+}
+
+/* LO_FLAGS_PARTSCAN: its partitions found (loop0p1 ..), as Linux's loop_reread_partitions */
+static void partscan(struct loop *l)
+{
+    if (!(l->flags & LO_FLAGS_PARTSCAN) || !l->d->noparts)
+        return;
+    l->d->noparts = 0;
+    blk_rescan(l->d);
 }
 
 static int bind(struct loop *l, int fd, const struct loop_info64 *info)
@@ -185,6 +200,7 @@ static int bind(struct loop *l, int fd, const struct loop_info64 *info)
         l->name[0] = 0;
     l->d->readonly = (l->flags & LO_FLAGS_READ_ONLY) != 0;
     l->d->sectors = size_of(l);
+    partscan(l);
     return 0;
 }
 
@@ -276,11 +292,15 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             l->offset = i->lo_offset;
             l->sizelimit = i->lo_sizelimit;
             d->sectors = size_of(l);
+            if (!d->noparts)
+                blk_rescan(d);          /* (its table moved with it) */
         }
-        l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | (i->lo_flags & LO_SETTABLE);
+        l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | (i->lo_flags & LO_SETTABLE) |
+                   (l->flags & LO_FLAGS_PARTSCAN);     /* (once on, as Linux: not cleared) */
         i->lo_file_name[sizeof i->lo_file_name - 1] = 0;
         if (i->lo_file_name[0])
             ksnprintf(l->name, sizeof l->name, "%s", (const char *)i->lo_file_name);
+        partscan(l);
         return 0;
     }
     case LOOP_SET_STATUS: {
@@ -289,7 +309,9 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             return -EFAULT;
         if (!l->f)
             return -ENXIO;
-        l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | ((uint32_t)i->lo_flags & LO_SETTABLE);
+        l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | ((uint32_t)i->lo_flags & LO_SETTABLE) |
+                   (l->flags & LO_FLAGS_PARTSCAN);
+        partscan(l);
         return 0;
     }
     case LOOP_SET_CAPACITY:
@@ -330,6 +352,8 @@ long loop_ctl_ioctl(uint64_t req, uint64_t arg)
    LO_FLAGS_AUTOCLEAR goes */
 void loop_open(struct blkdev *d, int delta)
 {
+    if (d)
+        d = d->disk;                    /* (a partition's opens hold its loop) */
     if (!d || (d->rdev >> 8) != LOOP_MAJOR)
         return;
     struct loop *l = d->priv;
@@ -339,10 +363,13 @@ void loop_open(struct blkdev *d, int delta)
 
 void loop_released(struct blkdev *d)
 {
+    if (d)
+        d = d->disk;
     if (!d || (d->rdev >> 8) != LOOP_MAJOR)
         return;
     struct loop *l = d->priv;
-    if (l->f && !l->clearing && (l->flags & LO_FLAGS_AUTOCLEAR) && l->opens <= 0 && !mount_uses(d))
+    if (l->f && !l->clearing && (l->flags & LO_FLAGS_AUTOCLEAR) && l->opens <= 0 && !mount_uses(d) &&
+        !blk_parts_held(d))
         unbind(l);
 }
 
