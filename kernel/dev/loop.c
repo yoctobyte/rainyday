@@ -140,7 +140,7 @@ static void unbind(struct loop *l)
         sleep_nointr(&l->busy);
     blk_drop_parts(d);                  /* (written above) */
     d->noparts = 1;
-    bcache_forget(d, 0, d->sectors);
+    bcache_drop_disk(d);                /* (no sleep from here to the size's change) */
     d->bsize = 0;
     d->sectors = 0;
     d->readonly = 0;
@@ -348,8 +348,9 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             return 0;
         if (mount_uses(d) || blk_parts_held(d) || l->clearing)
             return -EBUSY;
-        bsync_dev(d);
-        bcache_forget(d, 0, d->sectors);
+        bcache_drop_disk(d);            /* (written, waited for, forgotten: none comes back before the next sleep) */
+        if (mount_uses(d) || blk_parts_held(d) || l->clearing || !l->f)
+            return -EBUSY;              /* (taken meanwhile) */
         d->bsize = 0;                   /* (the cache's blocks of it: made again at their size) */
         d->lbsize = arg > 512 ? (uint32_t)arg : 0;
         d->sectors = size_of(l);

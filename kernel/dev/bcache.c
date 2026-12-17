@@ -170,6 +170,8 @@ static struct buf *lookup(struct blkdev *d, uint64_t blockno)
 
 static int run_max(struct blkdev *d)
 {
+    if (!spb(d))
+        return 1;                       /* (no block size: bwrite and bread refuse it) */
     int m = (int)(blk_max(d) / spb(d));
     return m < RUN ? m : RUN;
 }
@@ -179,6 +181,13 @@ static int bwrite(struct buf *b)
 {
     struct blkdev *d = b->dev;
     uint32_t n = spb(d), bs = d->bsize;
+    if (!n) {
+        /* its device's block size was taken away under it (it should
+           not be: bcache_drop_disk first): the data is gone, not written
+           at a size it was not made for (ticket 0159) */
+        clear_dirty(b);
+        return -EIO;
+    }
     int max = run_max(d);
     if (staging_busy) {                 /* (another request has staging and run: this block alone) */
         int r = blk_io(d, b->blockno * n, b->data, n, 1);
@@ -397,6 +406,30 @@ static int sync_some(struct blkdev *disk)
         }
     }
     return err;
+}
+
+/* every block of d's disk written and forgotten, held ones waited for:
+   until the caller sleeps again none comes back, so it may change the
+   disk's block size, binding or size (a loop's: ticket 0159) */
+void bcache_drop_disk(struct blkdev *d)
+{
+    if (!pool)
+        return;
+    for (int tries = 0;; tries++) {
+        sync_some(d->disk);
+        int busy = 0;
+        for (int i = 0; i < nbuf; i++) {
+            struct buf *b = &bufs[i];
+            if (b->valid && b->dev->disk == d->disk && (b->refs || (b->dirty && tries < 8)))
+                busy = 1;
+        }
+        if (!busy)
+            break;
+        sleep_nointr_until(&tries, ticks + 1);   /* (a reader or writer in its I/O: let it finish; a tick, so interrupts come) */
+    }
+    for (int i = 0; i < nbuf; i++)
+        if (bufs[i].valid && bufs[i].dev->disk == d->disk)
+            forget(&bufs[i]);           /* (a block that would not write after 8 tries: lost, as an I/O error) */
 }
 
 int bsync(void)
