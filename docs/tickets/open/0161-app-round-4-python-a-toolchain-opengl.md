@@ -28,3 +28,7 @@ Done when: apps-check python and w64devkit pass (pyhello's seven steps; make bui
   - The trim keeps all of include/, not just *.h (stdio.h includes swprintf.inl); 180 MB.
   - w64devkit's own sh.exe still crashes (0162); make runs its recipes through cmd.
   - Left: NtQueryInformationFile class 0xe (FilePositionInformation) on a pipe, logged by Python, harmless here.
+- 2026-12-17: a real OpenGL program: Teeworlds 0.7.5 win64 (zlib; data CC-BY-SA-3.0; its SHA-256 the same as WinGet's; Neverball's Windows build is 32-bit only). apps-check teeworlds PASS: SDL2's window and GL context on Mesa's WGL, its first-run language menu drawn (text, flags, cursor), checked by the new `white` colour class. Not yet compared with a reference render:
+  - a dark strip behind the menu's first row;
+  - the background in visible bands of colour, where a smooth gradient is expected.
+  Either could be Mesa or NOT's present path.

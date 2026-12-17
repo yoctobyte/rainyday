@@ -110,6 +110,9 @@ for name in "${names[@]}"; do
                 app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
                 out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
                      'rulsw: bg-post.out> pyhello: ok') ;;
+    teeworlds)  # (OpenGL from a real program, 0161: Teeworlds 0.7.5, SDL2's window and GL context on Mesa's WGL
+                #  (softpipe); its first-run menu drawn by OpenGL alone: white, its text and flags from textures)
+                app='teeworlds.exe' title='Teeworlds' colours=white gl=1 mem=2G secs=90 ;;
     w64devkit)  # (a toolchain, 0161: w64devkit's make builds user/apps/cc (gcc for each file; cc1, as, collect2, ld:
                 #  processes of their own, through pipes and temporary files), then the program it made runs; in the
                 #  pre step with their output in a file, as mpg123's)
@@ -165,7 +168,8 @@ px = [d[i:i + 3] for i in range(0, len(d) - 2, 3)]
 red = sum(1 for p in px if p[0] > 200 and p[1] < 60 and p[2] < 60)
 blue = sum(1 for p in px if p[2] > 200 and p[0] < 60 and p[1] < 60)
 yellow = sum(1 for p in px if p[0] > 200 and p[1] > 160 and p[2] < 80)
-sys.exit(0 if all({'red': red, 'blue': blue, 'yellow': yellow}[c] > 500 for c in sys.argv[2:]) else 1)
+white = sum(1 for p in px if min(p) > 200)
+sys.exit(0 if all({'red': red, 'blue': blue, 'yellow': yellow, 'white': white}[c] > 500 for c in sys.argv[2:]) else 1)
 EOP
     fi
   fi
