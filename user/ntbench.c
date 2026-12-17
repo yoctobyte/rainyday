@@ -91,6 +91,14 @@ int main(int argc, char **argv)
     BENCH("textout", TextOutW(a, 0, 0, text, 32));
     BENCH("drawtext", DrawTextW(a, text, 32, &r, DT_LEFT | DT_SINGLELINE));
     BENCH("bitblt", BitBlt(b, 0, 0, 200, 150, a, 0, 0, SRCCOPY));
+    static DWORD frame[200 * 150];   /* (a program's own frame, presented: SDL's and Mesa's GDI way) */
+    BITMAPINFO bi = { .bmiHeader = { sizeof bi.bmiHeader, 200, -150, 1, 32, BI_RGB } };
+    BENCH("stretchdib", StretchDIBits(b, 0, 0, 200, 150, 0, 0, 200, 150, frame, &bi, DIB_RGB_COLORS, SRCCOPY));
+    void *dbits = 0;                    /* (a DIB section drawn from: its bits read in, and written back) */
+    HBITMAP dib = CreateDIBSection(0, &bi, DIB_RGB_COLORS, &dbits, 0, 0);
+    HDC e = CreateCompatibleDC(0);
+    SelectObject(e, dib);
+    BENCH("dibsection", BitBlt(b, 0, 0, 200, 150, e, 0, 0, SRCCOPY));
     BENCH("wintext", { HDC d = GetDC(w); TextOutW(d, 0, 0, text, 32); ReleaseDC(w, d); });
     BENCH("send", SendMessageW(w, WM_USER + 1, 1, 0));
     BENCH("xsend", SendMessageW(other, WM_USER + 1, 1, 0));

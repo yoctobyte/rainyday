@@ -3106,17 +3106,28 @@ static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t 
     int32_t x0 = t.ox + di.ox + dx, y0 = t.oy + di.oy + dy, x1 = x0 + dw, y1 = y0 + dh;
     int32_t cx0 = x0 < t.clip[0] ? t.clip[0] : x0, cy0 = y0 < t.clip[1] ? t.clip[1] : y0;
     int32_t cx1 = x1 > t.clip[2] ? t.clip[2] : x1, cy1 = y1 > t.clip[3] ? t.clip[3] : y1;
-    if (rop == 0xCC0020 && src && src->px && !src->mono && !di.mono && sw == dw && sh == dh && alpha != 1) {
-        /* (the common case, a same-size SRCCOPY from a colour surface: whole rows, no ROP, no scaling) */
+    if (rop == 0xCC0020 && src && !src->mono && !di.mono && sw == dw && sh == dh && alpha != 1 &&
+        (src->px || (src->bits && src->bpp == 32 && !src->bitfields))) {
+        /* (the common case, a same-size SRCCOPY from a colour surface or a 32-bit BI_RGB DIB's bits (StretchDIBits,
+           SetDIBitsToDevice): whole rows, no ROP, no scaling) */
         int32_t a = cx0 > x0 - sx ? cx0 : x0 - sx, b = cx1 < x0 - sx + src->w ? cx1 : x0 - sx + src->w;   /* (in the source) */
         for (int32_t y = cy0; y < cy1 && a < b; y++) {
             int32_t yy = sy + (y - y0);
             if (yy < 0 || yy >= src->h)
                 continue;
             uint32_t *row = t.s->px + (size_t)y * (size_t)t.s->width;
-            const uint32_t *from = src->px + (size_t)yy * (size_t)src->w + (size_t)(sx - x0);
-            for (int32_t x = a; x < b; x++)
-                row[x] = from[x] & 0xFFFFFF;
+            if (src->px) {
+                const uint32_t *from = src->px + (size_t)yy * (size_t)src->w + (size_t)(sx - x0);
+                for (int32_t x = a; x < b; x++)
+                    row[x] = from[x] & 0xFFFFFF;
+            } else {                            /* (a client's bits, not aligned perhaps: by bytes) */
+                const uint8_t *from = src->bits + (size_t)(src->topdown ? yy : src->h - 1 - yy) * src->stride;
+                for (int32_t x = a; x < b; x++) {
+                    uint32_t v;
+                    memcpy(&v, from + 4 * (size_t)(x - (x0 - sx)), 4);
+                    row[x] = v & 0xFFFFFF;
+                }
+            }
             if (alpha == 2)
                 memset(t.s->a + (size_t)y * (size_t)t.s->width + (size_t)a, 255, (size_t)(b - a));
         }
@@ -3572,9 +3583,18 @@ static void dib_pull(struct gobj *o)
         return;
     }
     d->g.bits = raw;
-    for (int y = 0; y < d->g.h; y++)
-        for (int x = 0; x < d->g.w; x++)
-            o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] = img_px(&d->g, x, y);
+    if (d->g.bpp == 32 && !d->g.bitfields)    /* (32-bit BGRx, the usual: by rows, 0155) */
+        for (int y = 0; y < d->g.h; y++) {
+            const uint8_t *row = raw + (size_t)(d->g.topdown ? y : d->g.h - 1 - y) * d->g.stride;
+            uint32_t *px = o->bm->px + (size_t)y * (size_t)d->g.w;
+            memcpy(px, row, 4 * (size_t)d->g.w);
+            for (int x = 0; x < d->g.w; x++)
+                px[x] &= 0xFFFFFF;
+        }
+    else
+        for (int y = 0; y < d->g.h; y++)
+            for (int x = 0; x < d->g.w; x++)
+                o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] = img_px(&d->g, x, y);
     alpha_take(o->bm, &d->g);
     if (ntouched == NTOUCH)
         gdi_dibs_push();
@@ -3639,7 +3659,19 @@ void gdi_dibs_push(void)
         struct dib *d = o->dib;
         uint8_t *raw = (uint8_t *)d->g.bits;
         int changed = 0;
-        for (int y = 0; y < d->g.h && raw; y++) {
+        int fast = raw && d->g.bpp == 32 && !d->g.bitfields;  /* (32-bit BGRx, the usual: by rows, 0155) */
+        for (int y = 0; fast && y < d->g.h; y++) {
+            uint32_t *row = (uint32_t *)(raw + (size_t)(d->g.topdown ? y : d->g.h - 1 - y) * d->g.stride);
+            const uint32_t *px = o->bm->px + (size_t)y * (size_t)d->g.w;
+            const uint8_t *a = o->bm->a ? o->bm->a + (size_t)y * (size_t)d->g.w : 0;
+            for (int x = 0; x < d->g.w; x++) {
+                /* (the fourth byte: the alpha plane's when there is one, else as the client left it, as raw_put) */
+                uint32_t v = (px[x] & 0xFFFFFF) | (a ? (uint32_t)a[x] << 24 : row[x] & 0xFF000000u);
+                if (row[x] != v)
+                    row[x] = v, changed = 1;
+            }
+        }
+        for (int y = 0; !fast && y < d->g.h && raw; y++) {
             uint8_t *row = raw + (size_t)(d->g.topdown ? y : d->g.h - 1 - y) * d->g.stride;
             for (int x = 0; x < d->g.w; x++) {
                 uint32_t p = o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] & 0xFFFFFF;
