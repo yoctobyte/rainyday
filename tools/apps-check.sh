@@ -102,6 +102,23 @@ for name in "${names[@]}"; do
                 title='DOSBox-X*REDBLUE*' colours='red blue' gl=1 mem=2G secs=40 dlls+=" d3d9.dll" ;;
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
+    python)     # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
+                #  hashlib (OpenSSL), zlib, lzma, sqlite3, threads, a subprocess, a TCP socket, time; the UCRT's API sets
+                #  and Wine's PathCch (api-ms-win-core-path-l1-1-0) from not-winrt)
+                #  (run first with its output in a file, as mpg123: a console program's own output goes to its console)
+                pre+=" && cp /tmp/pyhello.py ../../apps/ && { timeout -s KILL 200 ../../apps/python/python.exe C:/apps/pyhello.py > /tmp/bg-py.out 2>&1; echo \"pyhello status \$?\" >> /tmp/bg-py.out; }"
+                app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
+                out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
+                     'rulsw: bg-post.out> pyhello: ok') ;;
+    w64devkit)  # (a toolchain, 0161: w64devkit's make builds user/apps/cc (gcc for each file; cc1, as, collect2, ld:
+                #  processes of their own, through pipes and temporary files), then the program it made runs; in the
+                #  pre step with their output in a file, as mpg123's)
+                pre+=" && mkdir -p ../../apps/cc && cp /tmp/cc-main.c ../../apps/cc/main.c && cp /tmp/cc-sum.c ../../apps/cc/sum.c && cp /tmp/cc-sum.h ../../apps/cc/sum.h && cp /tmp/cc-Makefile ../../apps/cc/Makefile"
+                pre+=" && { timeout -s KILL 400 ../../apps/w64devkit/bin/make.exe -C C:/apps/cc > /tmp/bg-cc.out 2>&1; echo \"make status \$?\" >> /tmp/bg-cc.out; timeout -s KILL 60 ../../apps/cc/cchello.exe >> /tmp/bg-cc.out 2>&1; echo \"cchello status \$?\" >> /tmp/bg-cc.out; }"
+                app='bin/make.exe --version' status=0 reg=0 secs=30 extra=460 mem=3G dlls+=" cmd.exe"   # (cmd.exe: make's recipes as batch files, no sh.exe)
+                out=('rulsw: bg-cc.out> make status 0'
+                     'rulsw: bg-cc.out> cchello: sum to 1000 is 500500; built by gcc 16\.'
+                     'rulsw: bg-cc.out> cchello status 0') ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
@@ -117,7 +134,7 @@ for name in "${names[@]}"; do
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")

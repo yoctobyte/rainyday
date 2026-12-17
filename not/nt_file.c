@@ -688,6 +688,17 @@ void nt_query_information_file(struct call *c)
         *(uint64_t *)b = (uint64_t)st.st_ino;
         n = 8;
         break;
+    case 8:                             /* FileAccessInformation: the access the handle was granted */
+        *(uint32_t *)b = h->access ? h->access : 0x1FFFFF;
+        n = 4;
+        break;
+    case 0x3b:                          /* FileIdInformation (Windows 8: GetFileInformationByHandleEx's FileIdInfo,
+                                           CPython's os.stat): VolumeSerialNumber as FileFsVolumeInformation's, FileId
+                                           128 bits, the inode in its low half (as FileInternalInformation's) */
+        *(uint64_t *)b = (uint32_t)(st.st_dev * 2654435761u) ^ 0x52594E44u;
+        *(uint64_t *)(b + 8) = (uint64_t)st.st_ino;
+        n = 0x18;
+        break;
     case 0x22:                          /* FileNetworkOpenInformation */
         basic_info(&st, b);
         *(uint64_t *)(b + 0x20) = (uint64_t)st.st_blocks * 512;
@@ -868,7 +879,9 @@ void nt_create_section(struct call *c)
         uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
         if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
             memcmp(hdr + pe, "PE\0\0", 4) || *(uint16_t *)(hdr + pe + 0x18) != 0x20B) {
-            done(c, STATUS_INVALID_IMAGE_FORMAT);
+            /* (no MZ at all: kernel32 then runs a .bat or .cmd through cmd.exe, as make's recipes, 0161) */
+            done(c, n >= 0 && (n < 2 || hdr[0] != 'M' || hdr[1] != 'Z') ? STATUS_INVALID_IMAGE_NOT_MZ
+                                                                   : STATUS_INVALID_IMAGE_FORMAT);
             return;
         }
     } else if (f && !size) {

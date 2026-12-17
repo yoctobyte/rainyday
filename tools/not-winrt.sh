@@ -5,6 +5,7 @@
 #  - Wine's vcruntime140(_1) and msvcp140(_1, _2, _atomic_wait, _codecvt_ids), as they are, over ReactOS's ucrtbase
 #    and Rainyday's kernel32 (tools/ros-build.sh: its Vista and Windows 7 exports, not/reactos/0008); msvcp140_atomic_wait's
 #    kernelbase import renamed kernel32 (WaitOnAddress, the thread pool: Rainyday's kernel32 has them)
+#  - api-ms-win-core-path-l1-1-0.dll: Wine's PathCch* (kernelbase's path.c, that part as it is; WINE_SRC: its tree)
 #   tools/not-winrt.sh OUTDIR
 #   ROS_SYSTEM32=dir  ReactOS's system32 (ucrtbase)
 #   WINE_PE=dir       Wine's 64-bit PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG, built
@@ -36,4 +37,20 @@ for s in conio convert environment filesystem heap locale math multibyte private
   { echo "LIBRARY $n.dll"; echo EXPORTS; cat "$b/ucrt.exp"; } > "$b/$n.def"
   $CC -shared -nostdlib -Wl,--entry,DllMain -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
 done
+# api-ms-win-core-path-l1-1-0.dll (Windows 8's PathCch*, PathAlloc*: Python 3.9+ imports it; ReactOS has none, 0161):
+# Wine's own, the section of kernelbase's path.c that is that API set, as it is, built as the DLL of that name
+wsrc=${WINE_SRC:-$(dirname "$wine")/wine-11.0}
+if [[ -f $wsrc/dlls/kernelbase/path.c ]]; then
+  { printf '%s\n' '#include <stdarg.h>' '#include <stdbool.h>' '#include <string.h>' '#include <wchar.h>' '#include <ctype.h>' \
+      '#include <windows.h>' '#undef WINPATHCCHAPI' '#define WINPATHCCHAPI' '#include <pathcch.h>' '#include <shlwapi.h>' \
+      '#define STRSAFE_E_INSUFFICIENT_BUFFER ((HRESULT)0x8007007AL)' '#define TRACE(...) ((void)0)' \
+      '#define debugstr_w(s) ""' '#define wine_dbgstr_w(s) ""'
+    awk '/^static bool is_slash\( char c \)/{f=1} f{print} f && /^HRESULT WINAPI PathCchStripToRoot/{g=1} g && /^}/{exit}' \
+      "$wsrc/dlls/kernelbase/path.c"; } > "$b/pathcch.c"
+  { echo "LIBRARY api-ms-win-core-path-l1-1-0.dll"; echo EXPORTS
+    grep -o '^[A-Z]* WINAPI [A-Za-z]*' "$b/pathcch.c" | awk '{print $3}'; } > "$b/pathcch.def"
+  $CC -O2 -w -shared -o "$out/api-ms-win-core-path-l1-1-0.dll" "$b/pathcch.c" "$b/pathcch.def" -lshlwapi
+else
+  echo "not-winrt: no Wine source at $wsrc: no api-ms-win-core-path-l1-1-0.dll" >&2
+fi
 echo "not-winrt: $out: $(ls "$out" | wc -l) DLLs"

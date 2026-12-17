@@ -61,7 +61,7 @@ mkdir -p "$out"
 # the core
 src=$(tree "$commit" core)
 cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
-dlls="kernel32 ws2_32 iphlpapi winmm comctl32 uxtheme dwmapi avrt msvcrt schannel crypt32"   # (each dll/win32/NAME; comctl32 also winsxs's; avrt: not on the CD, 0132; msvcrt, schannel, crypt32: 0133)
+dlls="kernel32 ws2_32 iphlpapi winmm comctl32 uxtheme dwmapi avrt msvcrt schannel crypt32 advapi32"   # (advapi32: SDDL's OW, 0161; each dll/win32/NAME; comctl32 also winsxs's; avrt: not on the CD, 0132; msvcrt, schannel, crypt32: 0133)
 mods="win32ss/user/user32 dll/ntdll win32ss/printing/providers/localspl win32ss/gdi/gdi32"     # (patched DLLs elsewhere: each DIR/NAME, NAME.dll; localspl: 0134; gdi32: 0137)
 drvs="win32ss/printing/base/winspool"   # (patched .drv DLLs: each DIR/NAME, NAME.drv; winspool: 0137)
 progs="base/applications/network/ftp base/applications/taskmgr base/applications/msconfig"  # (each DIR/NAME, NAME.exe)

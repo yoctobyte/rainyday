@@ -288,6 +288,11 @@ void nt_request_wait_reply_port(struct call *c)
             else
                 st = poke(c->q.pid, reply + MSG_DATA + 8, cp, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
         }
+    } else if (api == (CONSRV << 16 | 596)) {   /* ConsolepGetSelectionInfo: ConsoleHandle, Info (Data + 8): flags 0,
+                                                   CONSOLE_NO_SELECTION (NOT's consoles: the terminal's own selection, 0161) */
+        uint8_t info[12] = { 0 };
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + MSG_DATA + 8, info, sizeof info) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (CONSRV << 16 | 593)) {   /* ConsolepGetLangId: ConsoleHandle, LangId (Data + 8): en-US */
         uint16_t lang = 0x409;
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);

@@ -25,6 +25,17 @@ while IFS=$'\t' read -r name sha url lic; do
       *dosbox-x-vsbuild-win64-*.zip)     # (DOSBox-X: its SDL 1 build, which has SDL's DirectDraw driver, lifted out)
         7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
         mv "$cache/x/$name.t/bin/x64/Release"/* "$cache/x/$name/"; rm -rf "$cache/x/$name.t" ;;
+      *w64devkit-x64-*.7z.exe)          # (w64devkit, 0161: its C toolchain only, the rest of its 750 MB left out: make, busybox's
+                                        #  sh, gcc's driver, cc1, as, ld and gcc's default libraries; every header)
+        7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
+        (cd "$cache/x/$name.t/w64devkit" && g=$(echo lib/gcc/x86_64-w64-mingw32/*/) && e=$(echo libexec/gcc/x86_64-w64-mingw32/*/) &&
+         { ls bin/{gcc,cc,as,ld,ar,make,busybox}.exe;   # (not its sh.exe, unabashed: it fails on NOT, 0162; make takes an sh.exe on PATH for every recipe)
+           ls "$e"{cc1.exe,collect2.exe,lto-wrapper.exe}
+           { ls "$g"*.o "$g"{libgcc.a,libgcc_eh.a,libssp.a,libssp_nonshared.a} 2>/dev/null || true; }; find "$g"{include,include-fixed} -type f
+           { ls lib/*.o lib/lib{mingw32,mingwex,msvcrt,ucrt,ucrtbase,moldname,kernel32,advapi32,shell32,user32,gdi32,ntdll,pthread,winpthread}.a 2>/dev/null || true; }
+           find include -path include/ddk -prune -o -type f -print; } |
+         tar -cf - -T - | tar -C "$cache/x/$name" -xf -)
+        rm -rf "$cache/x/$name.t" ;;
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
       *.exe|*.msi) cp "$f" "$cache/x/$name/${url##*/}" ;;
       *wine-mono-*.tar.xz)              # (wine-mono: the 64-bit runtime, its config and the 4.x assemblies, as mono-2.0)

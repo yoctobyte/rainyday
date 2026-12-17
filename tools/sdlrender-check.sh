@@ -2,7 +2,7 @@
 # SDL 2's renderer on Direct3D 9 and Direct3D 11 through NOT (ticket 0152): user/sdlrender.c with SDL's own
 # SDL2.dll (2.32.10, libsdl-org's mingw build, unchanged: its D3D11 renderer's shaders compiled by Microsoft's fxc,
 # with their Direct3D 9 part), over Wine 11's d3d9, d3d11 and dxgi on
-# wined3d and Mesa's opengl32 (softpipe: tools/mesa-build.sh), in rulswtest's APP mode: direct3d first (APPPRE),
+# wined3d and Mesa's opengl32 (softpipe: tools/mesa-build.sh), in rulswtest's APP mode: direct3d first (APPPRE), opengl next (SDL's own GL renderer on Mesa's WGL, 0161),
 # then direct3d11. Each must get the backend asked for and read back red at the middle, blue at a corner; on
 # softpipe direct3d11's draws come out empty (wined3d at feature level 9_3, as tools/d3d11-check.sh's triangle), so
 # there only its device and blue clear are checked. NOTGPU=1: through not-gpu (Mesa's virgl over the host's GL,
@@ -42,13 +42,14 @@ wdlls="d3d9.dll d3d11.dll dxgi.dll wined3d.dll"
 files="sdlrender.exe=$w/sdlrender.exe SDL2.dll=$X/bin/SDL2.dll opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
 for d in $wdlls; do [[ -f $wine/$d ]] || { echo "sdlrender-check: no $wine/$d"; exit 1; }; files+=" $d=$wine/$d"; done
 pre="cp /tmp/sdlrender.exe /tmp/SDL2.dll /tmp/opengl32.dll /tmp/libgallium_wgl.dll $(for d in $wdlls; do printf '/tmp/%s ' $d; done).
-timeout -s KILL 90 ./sdlrender.exe direct3d 3 > /tmp/bg-d3d9.out 2>&1; echo \"sdlrender status \$?\" >> /tmp/bg-d3d9.out"
-mem=2G extra=100
+timeout -s KILL 90 ./sdlrender.exe direct3d 3 > /tmp/bg-d3d9.out 2>&1; echo \"sdlrender status \$?\" >> /tmp/bg-d3d9.out
+timeout -s KILL 90 ./sdlrender.exe opengl 3 > /tmp/bg-gl.out 2>&1; echo \"sdlrender status \$?\" >> /tmp/bg-gl.out"
+mem=2G extra=200     # (0161: OpenGL straight from the program, SDL's opengl renderer on Mesa's WGL, after direct3d)
 if ((gpu)); then
   files+=" alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh"
   pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 '"$pre"
-  mem=3G extra=300
+  mem=3G extra=400
 fi
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPEXTRA=$extra APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
@@ -57,6 +58,7 @@ flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPEXTRA=$extra APPWINRT=1
 ok=1
 for l in 'rulsw: bg-d3d9.out> sdlrender: renderer direct3d' 'rulsw: bg-d3d9.out> sdlrender: ok' \
          'rulsw: bg-d3d9.out> sdlrender status 0' \
+         'rulsw: bg-gl.out> sdlrender: renderer opengl' 'rulsw: bg-gl.out> sdlrender: ok' 'rulsw: bg-gl.out> sdlrender status 0' \
          'rulsw: app> sdlrender: renderer direct3d11'; do
   grep -aqxF "$l" "$w/out" || { echo "sdlrender-check: missing: $l"; ok=0; }
 done

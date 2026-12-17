@@ -14,6 +14,10 @@ EXPORTS
     K32GetModuleInformation = psapi.GetModuleInformation
     inet_pton = notext_inet_pton
     ovr_kernel32_HeapCreate = notext_HeapCreate
+    ovr_kernel32_CreateWaitableTimerExW = notext_CreateWaitableTimerExW
+    ovr_kernel32_InitializeProcThreadAttributeList = notext_InitializeProcThreadAttributeList
+    ovr_kernel32_UpdateProcThreadAttribute = notext_UpdateProcThreadAttribute
+    ovr_kernel32_DeleteProcThreadAttributeList = notext_DeleteProcThreadAttributeList
     SetThreadDescription = notext_SetThreadDescription
     ResolveDelayLoadedAPI = notext_ResolveDelayLoadedAPI
     D3DKMTOpenAdapterFromGdiDisplayName = notext_D3DKMTOpenAdapterFromGdiDisplayName
@@ -34,6 +38,16 @@ EXPORTS
     RegDeleteKeyValueW = notext_RegDeleteKeyValueW
     NotifyIpInterfaceChange = notext_NotifyIpInterfaceChange
     CancelMibChangeNotify2 = notext_CancelMibChangeNotify2
+    _time32 = notext__time32
+    AddDllDirectory = notext_AddDllDirectory
+    RemoveDllDirectory = notext_RemoveDllDirectory
+    CopyFile2 = notext_CopyFile2
+    PssCaptureSnapshot = notext_PssCaptureSnapshot
+    PssQuerySnapshot = notext_PssQuerySnapshot
+    PssFreeSnapshot = notext_PssFreeSnapshot
+    SetWaitableTimerEx = notext_SetWaitableTimerEx
+    GetIfTable2Ex = notext_GetIfTable2Ex
+    ConvertInterfaceLuidToNameW = notext_ConvertInterfaceLuidToNameW
     SHGetKnownFolderPath = notext_SHGetKnownFolderPath
     SetCurrentProcessExplicitAppUserModelID = notext_SetCurrentProcessExplicitAppUserModelID
     SHGetPropertyStoreFromParsingName = notext_SHGetPropertyStoreFromParsingName

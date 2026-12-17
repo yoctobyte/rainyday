@@ -47,20 +47,28 @@ static int imf_off(const struct impfix_sec *s, int ns, uint32_t rva, uint32_t *o
 
 /* a system32 DLL's exported names (sorted), kept: the files do not change while NOT runs */
 struct imf_dll { char name[64]; int found, n; uint32_t ordbase; char **names; };
-static struct imf_dll imf_dlls[48];
+#define IMF_NDLL 512                    /* (each name asked for, a _vista sibling found or not too: 48 ran out under
+                                           CPython, its iphlpapi imports then left unfixed, 0161) */
+static struct imf_dll imf_dlls[IMF_NDLL];
 
 static int imf_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static struct imf_dll *imf_load(const char *sys32, const char *name)
 {
     struct imf_dll *d = 0;
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < IMF_NDLL; i++) {
         if (imf_dlls[i].name[0] && !strcasecmp(imf_dlls[i].name, name))
             return &imf_dlls[i];
         if (!imf_dlls[i].name[0] && !d)
             d = &imf_dlls[i];
     }
-    if (!d || strlen(name) >= sizeof d->name)
+    if (!d) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "not: impfix: its DLL cache full (%d): imports of %s and later DLLs left as they are\n", IMF_NDLL, name);
+        return 0;
+    }
+    if (strlen(name) >= sizeof d->name)
         return 0;
     snprintf(d->name, sizeof d->name, "%s", name);
     char path[4096] = "";

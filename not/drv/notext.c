@@ -398,6 +398,262 @@ DWORD WINAPI notext_NotifyIpInterfaceChange(USHORT family, void *cb, void *ctx, 
 }
 DWORD WINAPI notext_CancelMibChangeNotify2(HANDLE h) { (void)h; return NO_ERROR; }
 
+/* ---- Windows 8's, that CPython 3.9+ imports (0161) ---- */
+
+/* AddDllDirectory, RemoveDllDirectory: the process's list of added directories, each one's cookie its entry.
+   (ReactOS's LoadLibraryExW passes over LOAD_LIBRARY_SEARCH_* and searches as before: its program's own folder
+   first, where a program's DLLs usually are; LOAD_LIBRARY_SEARCH_USER_DIRS taking the list: when one needs it) */
+static struct { WCHAR *dir; } dlldirs[64];
+static CRITICAL_SECTION dlldirs_cs;
+static LONG dlldirs_init;
+
+static void dlldirs_lock(void)
+{
+    if (InterlockedCompareExchange(&dlldirs_init, 1, 0) == 0) {
+        InitializeCriticalSection(&dlldirs_cs);
+        InterlockedExchange(&dlldirs_init, 2);
+    }
+    while (dlldirs_init != 2)
+        Sleep(0);
+    EnterCriticalSection(&dlldirs_cs);
+}
+
+void *WINAPI notext_AddDllDirectory(PCWSTR dir)
+{
+    if (!dir || !((dir[0] && dir[1] == L':' && (dir[2] == L'\\' || dir[2] == L'/')) || (dir[0] == L'\\' && dir[1] == L'\\'))) {
+        SetLastError(ERROR_INVALID_PARAMETER);     /* (a full path only, as Windows) */
+        return 0;
+    }
+    if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES)
+        return 0;                                   /* (its error: the file system's) */
+    size_t n = lstrlenW(dir) + 1;
+    WCHAR *copy = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
+    if (!copy) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    memcpy(copy, dir, n * sizeof(WCHAR));
+    dlldirs_lock();
+    for (int i = 0; i < 64; i++)
+        if (!dlldirs[i].dir) {
+            dlldirs[i].dir = copy;
+            LeaveCriticalSection(&dlldirs_cs);
+            return &dlldirs[i];
+        }
+    LeaveCriticalSection(&dlldirs_cs);
+    HeapFree(GetProcessHeap(), 0, copy);
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
+}
+
+BOOL WINAPI notext_RemoveDllDirectory(void *cookie)
+{
+    BOOL ok = FALSE;
+    dlldirs_lock();
+    for (int i = 0; i < 64; i++)
+        if (cookie == &dlldirs[i] && dlldirs[i].dir) {
+            HeapFree(GetProcessHeap(), 0, dlldirs[i].dir);
+            dlldirs[i].dir = 0;
+            ok = TRUE;
+        }
+    LeaveCriticalSection(&dlldirs_cs);
+    if (!ok)
+        SetLastError(ERROR_INVALID_PARAMETER);
+    return ok;
+}
+
+/* CopyFile2: CopyFileExW with its extended parameters' copy flags, cancel flag and progress routine (a
+   COPYFILE2 progress routine takes other arguments: not called, the copy going on as CopyFile2 without one) */
+typedef struct { DWORD dwSize, dwCopyFlags; BOOL *pfCancel; void *pProgressRoutine; void *pvCallbackContext; } notext_copyfile2_params;
+
+HRESULT WINAPI notext_CopyFile2(PCWSTR from, PCWSTR to, const notext_copyfile2_params *p)
+{
+    DWORD flags = p ? p->dwCopyFlags & (COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_RESTARTABLE | COPY_FILE_OPEN_SOURCE_FOR_WRITE |
+                                         COPY_FILE_ALLOW_DECRYPTED_DESTINATION | COPY_FILE_COPY_SYMLINK) : 0;
+    if (CopyFileExW(from, to, 0, 0, p ? p->pfCancel : 0, flags))
+        return S_OK;
+    return HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* PssCaptureSnapshot, PssQuerySnapshot, PssFreeSnapshot: a snapshot of the process's information only
+   (PSS_QUERY_PROCESS_INFORMATION: what CPython's os.getppid asks); the rest of what may be captured, its
+   address space, handles and threads, is not (PSS_CAPTURE_NONE and the information flags taken; others refused) */
+typedef struct {
+    DWORD Version, ExitStatus; void *PebBaseAddress; ULONG_PTR AffinityMask; LONG BasePriority;
+    DWORD ProcessId, ParentProcessId, Flags; FILETIME CreateTime, ExitTime, KernelTime, UserTime; DWORD PriorityClass;
+    ULONG_PTR PeakVirtualSize, VirtualSize; DWORD PageFaultCount;
+    ULONG_PTR PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+              QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage, PrivateUsage;
+    DWORD ExecuteFlags; WCHAR ImageFileName[MAX_PATH];
+} notext_pss_process_information;
+
+#define NOTEXT_PSS_MAGIC 0x53535054u    /* (TPSS) */
+struct notext_pss { DWORD magic; notext_pss_process_information pi; };
+
+DWORD WINAPI notext_PssCaptureSnapshot(HANDLE process, DWORD flags, DWORD ctxflags, HANDLE *snapshot)
+{
+    (void)ctxflags;
+    if (!snapshot)
+        return ERROR_INVALID_PARAMETER;
+    if (flags & 0x000000FFu)            /* (PSS_CAPTURE_VA_CLONE .. PSS_CAPTURE_THREAD_CONTEXT: not captured) */
+        return ERROR_NOT_SUPPORTED;
+    struct notext_pss *s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *s);
+    if (!s)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    s->magic = NOTEXT_PSS_MAGIC;
+    notext_pss_process_information *pi = &s->pi;
+    pi->Version = 1;
+    PROCESS_BASIC_INFORMATION b;
+    ULONG_PTR ext[6];                   /* (its InheritedFromUniqueProcessId: the parent) */
+    NTSTATUS st = NtQueryInformationProcess(process, ProcessBasicInformation, &b, sizeof b, 0);
+    if (st < 0) {
+        HeapFree(GetProcessHeap(), 0, s);
+        return RtlNtStatusToDosError(st);
+    }
+    memcpy(ext, &b, sizeof ext);
+    pi->ExitStatus = (DWORD)ext[0];
+    pi->PebBaseAddress = b.PebBaseAddress;
+    pi->AffinityMask = ext[2];
+    pi->BasePriority = (LONG)ext[3];
+    pi->ProcessId = (DWORD)ext[4];
+    pi->ParentProcessId = (DWORD)ext[5];
+    GetProcessTimes(process, &pi->CreateTime, &pi->ExitTime, &pi->KernelTime, &pi->UserTime);
+    pi->PriorityClass = GetPriorityClass(process);
+    DWORD n = MAX_PATH;
+    BOOL (WINAPI *image)(HANDLE, DWORD, LPWSTR, PDWORD) = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "QueryFullProcessImageNameW");
+    if (image)
+        image(process, 0, pi->ImageFileName, &n);
+    *snapshot = s;
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI notext_PssQuerySnapshot(HANDLE snapshot, DWORD what, void *buf, DWORD len)
+{
+    struct notext_pss *s = snapshot;
+    if (!s || s->magic != NOTEXT_PSS_MAGIC || !buf)
+        return ERROR_INVALID_PARAMETER;
+    if (what != 0)                      /* (PSS_QUERY_PROCESS_INFORMATION only: nothing else captured) */
+        return ERROR_NOT_FOUND;
+    if (len != sizeof s->pi)
+        return ERROR_BAD_LENGTH;
+    memcpy(buf, &s->pi, sizeof s->pi);
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI notext_PssFreeSnapshot(HANDLE process, HANDLE snapshot)
+{
+    (void)process;
+    struct notext_pss *s = snapshot;
+    if (!s || s->magic != NOTEXT_PSS_MAGIC)
+        return ERROR_INVALID_PARAMETER;
+    s->magic = 0;
+    HeapFree(GetProcessHeap(), 0, s);
+    return ERROR_SUCCESS;
+}
+
+/* SetWaitableTimerEx: SetWaitableTimer, its tolerable delay a hint only (none: on time) and no wake context
+   (resuming from sleep: NOT's machine does not suspend under its programs) */
+BOOL WINAPI notext_SetWaitableTimerEx(HANDLE timer, const LARGE_INTEGER *due, LONG period, PTIMERAPCROUTINE fn,
+                                      void *arg, void *wake, ULONG delay)
+{
+    (void)wake; (void)delay;
+    return SetWaitableTimer(timer, due, period, fn, arg, FALSE);
+}
+
+/* msvcrt's _time32 (Windows' 64-bit msvcrt has it; ReactOS's has time and _time64 only): the seconds since 1970
+   in 32 bits, as time() gives them (binutils' as and ld, w64devkit's: 0161) */
+int WINAPI notext__time32(int *t)
+{
+    FILETIME f;
+    GetSystemTimeAsFileTime(&f);
+    ULONGLONG v = ((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10000000ull - 11644473600ull;
+    int r = (int)v;
+    if (t)
+        *t = r;
+    return r;
+}
+
+/* CreateWaitableTimerExW (an override: ReactOS's kernel32 has it as a stub that raises): CreateWaitableTimerW,
+   manual reset as its flags ask; CREATE_WAITABLE_TIMER_HIGH_RESOLUTION's precision is the timer's own already
+   (NOT's waits are its clock's), and the access asked is what the handle gets on Windows, here all of it */
+HANDLE WINAPI notext_CreateWaitableTimerExW(SECURITY_ATTRIBUTES *sa, PCWSTR name, DWORD flags, DWORD access)
+{
+    (void)access;
+    if (flags & ~3u) {                  /* (CREATE_WAITABLE_TIMER_MANUAL_RESET 1, _HIGH_RESOLUTION 2: none else) */
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return CreateWaitableTimerW(sa, flags & 1, name);
+}
+
+/* InitializeProcThreadAttributeList, UpdateProcThreadAttribute, DeleteProcThreadAttributeList (overrides: our
+   kernel32 has them as stubs; its CreateProcess takes EXTENDED_STARTUPINFO_PRESENT as it is)
+   (CPython's subprocess: a STARTUPINFOEX with PROC_THREAD_ATTRIBUTE_HANDLE_LIST, 0161). The list as Wine keeps it;
+   the attributes are kept, not acted on: a handle list narrows the inheritable handles a child gets, and NOT's
+   child gets every inheritable one (more than Windows would give it, never fewer); a parent process, a job list
+   and the rest: as if not asked */
+struct notext_attr { DWORD_PTR attr; SIZE_T size; void *value; };
+struct notext_attr_list { DWORD mask, size, count, pad; DWORD_PTR unk; struct notext_attr attrs[]; };
+
+BOOL WINAPI notext_InitializeProcThreadAttributeList(struct notext_attr_list *list, DWORD count, DWORD flags, SIZE_T *size)
+{
+    SIZE_T need = sizeof(struct notext_attr_list) + (SIZE_T)count * sizeof(struct notext_attr);
+    if (flags || !size) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!list || *size < need) {
+        *size = need;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    list->mask = 0, list->size = count, list->count = 0, list->pad = 0, list->unk = 0;
+    *size = need;
+    return TRUE;
+}
+
+BOOL WINAPI notext_UpdateProcThreadAttribute(struct notext_attr_list *list, DWORD flags, DWORD_PTR attr, void *value,
+                                             SIZE_T size, void *prev, SIZE_T *ret)
+{
+    (void)prev; (void)ret;
+    if (!list || flags || (attr & 0xFFFF) >= 32) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (list->mask & (1u << (attr & 0xFFFF))) {
+        SetLastError(ERROR_OBJECT_NAME_EXISTS);
+        return FALSE;
+    }
+    if (list->count >= list->size) {
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    list->mask |= 1u << (attr & 0xFFFF);
+    list->attrs[list->count].attr = attr, list->attrs[list->count].size = size, list->attrs[list->count].value = value;
+    list->count++;
+    return TRUE;
+}
+
+void WINAPI notext_DeleteProcThreadAttributeList(struct notext_attr_list *list) { (void)list; }
+
+/* GetIfTable2Ex, ConvertInterfaceLuidToNameW (Vista's iphlpapi): ReactOS's iphlpapi has no MIB_IF_ROW2 tables;
+   as Windows without an IP stack to list: ERROR_NOT_SUPPORTED, and so no LUID known */
+DWORD WINAPI notext_GetIfTable2Ex(int level, void **table)
+{
+    (void)level;
+    if (table)
+        *table = 0;
+    return ERROR_NOT_SUPPORTED;
+}
+
+DWORD WINAPI notext_ConvertInterfaceLuidToNameW(const void *luid, WCHAR *name, SIZE_T len)
+{
+    (void)luid;
+    if (name && len)
+        name[0] = 0;
+    return ERROR_INVALID_PARAMETER;
+}
+
 /* SHGetKnownFolderPath (Vista): the known folders that have a CSIDL, through SHGetFolderPathW; the path in
    CoTaskMemAlloc's memory, as Windows gives it */
 HRESULT WINAPI notext_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *out)
