@@ -70,6 +70,10 @@ uint64_t arg(struct call *c, int i)
     uint64_t v = 0;
     if (i < 4)
         return c->q.arg[i];
+    if (!c->sa_n)                       /* (the first: the next twelve in one read, a call's peeks being most of its cost) */
+        c->sa_n = peek(c->q.pid, c->q.rsp + 0x28, c->sa, sizeof c->sa) ? -1 : 12;
+    if (i - 4 < c->sa_n)
+        return c->sa[i - 4];
     peek(c->q.pid, c->q.rsp + 0x28 + 8 * (uint64_t)(i - 4), &v, 8);
     return v;
 }
@@ -516,6 +520,56 @@ static const char *call_name(uint64_t nr)
     return nr < NT_NCALLS ? nt_calls[nr].name : "(beyond the table)";
 }
 
+/* NOT_PROF=1: each call's time in NOT by number: finding its handler, running it, the display flush after; and
+   the replies' (gdi_dibs_push and the write). The program dumps it with OutputDebugString("not-prof-dump") and
+   starts again with "not-prof-reset" (0: off, one test per call) */
+static int prof_on = -1;
+static struct prof { uint64_t n, find, run, flush; } prof[NT_NCALLS + W32K_NCALLS];
+static uint64_t prof_done_n, prof_done_ns;
+
+static int prof_enabled(void)
+{
+    if (prof_on < 0)
+        prof_on = getenv("NOT_PROF") && *getenv("NOT_PROF") == '1';
+    return prof_on;
+}
+
+static struct prof *prof_of(uint64_t nr)
+{
+    if (nr >= 0x1000 && nr - 0x1000 < W32K_NCALLS)
+        return &prof[NT_NCALLS + (nr - 0x1000)];
+    return nr < NT_NCALLS ? &prof[nr] : 0;
+}
+
+static void prof_dump(void)
+{
+    int idx[NT_NCALLS + W32K_NCALLS], k = 0;
+    uint64_t all = 0;
+    for (int i = 0; i < NT_NCALLS + W32K_NCALLS; i++)
+        if (prof[i].n) {
+            idx[k++] = i;
+            all += prof[i].find + prof[i].run + prof[i].flush;
+        }
+    for (int a = 1; a < k; a++)         /* (by time, the costliest first) */
+        for (int b = a; b > 0; b--) {
+            struct prof *x = &prof[idx[b - 1]], *y = &prof[idx[b]];
+            if (x->find + x->run + x->flush >= y->find + y->run + y->flush)
+                break;
+            int t = idx[b]; idx[b] = idx[b - 1]; idx[b - 1] = t;
+        }
+    fprintf(stderr, "not: prof: %llu us in calls, %llu us in %llu replies\n", (unsigned long long)(all / 1000),
+            (unsigned long long)(prof_done_ns / 1000), (unsigned long long)prof_done_n);
+    for (int a = 0; a < k && a < 40; a++) {
+        int i = idx[a];
+        struct prof *x = &prof[i];
+        const char *name = i < NT_NCALLS ? nt_calls[i].name : w32k_calls[i - NT_NCALLS].name;
+        uint64_t t = x->find + x->run + x->flush;
+        fprintf(stderr, "not: prof %-34s %8llu calls %9llu us %7.2f us each: find %.2f run %.2f flush %.2f\n", name,
+                (unsigned long long)x->n, (unsigned long long)(t / 1000), t / 1000.0 / (double)x->n,
+                x->find / 1000.0 / (double)x->n, x->run / 1000.0 / (double)x->n, x->flush / 1000.0 / (double)x->n);
+    }
+}
+
 void done(struct call *c, uint32_t status)
 {
     done_value(c, status);
@@ -530,9 +584,14 @@ void done_value(struct call *c, uint64_t value)
     }
     if (verbose && value)
         fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
+    uint64_t pt0 = prof_on > 0 ? mono_ns(CLOCK_MONOTONIC) : 0;
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    if (pt0) {
+        prof_done_n++;
+        prof_done_ns += mono_ns(CLOCK_MONOTONIC) - pt0;
+    }
     live_del(c->q.tag);
     for (int i = 0; i < NCALL; i++)
         if (calls[i] == c)
@@ -1065,7 +1124,13 @@ static void debug_service(struct call *c)
             while (n && (text[n - 1] == '\n' || text[n - 1] == '\r'))
                 n--;
             text[n] = 0;
-            fprintf(stderr, "ros: %d: %s\n", c->q.pid, text);
+            if (prof_enabled() && !strcmp(text, "not-prof-dump"))
+                prof_dump();
+            else if (prof_enabled() && !strcmp(text, "not-prof-reset")) {
+                memset(prof, 0, sizeof prof);
+                prof_done_n = prof_done_ns = 0;
+            } else
+                fprintf(stderr, "ros: %d: %s\n", c->q.pid, text);
         }
     }
     done(c, STATUS_SUCCESS);
@@ -1118,12 +1183,35 @@ static void call(struct call *c)
         c->inherit = oa && !peek(c->q.pid, oa + 0x18, &attrs, 4) && (attrs & 2 /* OBJ_INHERIT */);
     }
     serving = c;
-    for (int i = 0; table[i].name; i++)
-        if (!strcmp(table[i].name, name) && table[i].h) {
+    struct prof *pf = prof_enabled() ? prof_of(c->q.nr) : 0;
+    uint64_t p0 = pf ? mono_ns(CLOCK_MONOTONIC) : 0, p1 = 0, p2 = 0;
+    /* (each number's handler found by name once, then kept: -1 none, else its index + 1) */
+    static int16_t by_nr[NT_NCALLS + W32K_NCALLS];
+    int slot = c->q.nr >= 0x1000 && c->q.nr - 0x1000 < W32K_NCALLS ? NT_NCALLS + (int)(c->q.nr - 0x1000)
+             : c->q.nr < NT_NCALLS ? (int)c->q.nr : -1;
+    if (slot >= 0 && !by_nr[slot]) {
+        by_nr[slot] = -1;
+        for (int i = 0; table[i].name; i++)
+            if (!strcmp(table[i].name, name) && table[i].h) {
+                by_nr[slot] = (int16_t)(i + 1);
+                break;
+            }
+    }
+    for (int i = slot >= 0 ? (by_nr[slot] > 0 ? by_nr[slot] - 1 : (int)(sizeof table / sizeof table[0]) - 1) : 0;
+         table[i].name; i++)
+        if ((slot >= 0 || !strcmp(table[i].name, name)) && table[i].h) {
+            if (pf)
+                p1 = mono_ns(CLOCK_MONOTONIC);
             table[i].h(c);
             serving = 0;                /* (c may be gone: answered) */
+            if (pf)
+                p2 = mono_ns(CLOCK_MONOTONIC);
             if (w32k)
                 display_flush();
+            if (pf) {
+                uint64_t p3 = mono_ns(CLOCK_MONOTONIC);
+                pf->n++, pf->find += p1 - p0, pf->run += p2 - p1, pf->flush += p3 - p2;
+            }
             return;
         }
     serving = 0;

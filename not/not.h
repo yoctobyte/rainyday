@@ -56,6 +56,8 @@ struct call {
     void *p;
     int busy;                                   /* a pending wait asked something of: not answered meanwhile */
     int inherit;                                /* its OBJECT_ATTRIBUTES ask OBJ_INHERIT: the handles it makes */
+    int sa_n;                                   /* (arg's cache of the stack's arguments 4..: how many read, -1 none) */
+    uint64_t sa[12];
 };
 
 extern int verbose;

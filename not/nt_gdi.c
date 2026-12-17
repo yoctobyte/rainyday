@@ -3106,6 +3106,25 @@ static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t 
     int32_t x0 = t.ox + di.ox + dx, y0 = t.oy + di.oy + dy, x1 = x0 + dw, y1 = y0 + dh;
     int32_t cx0 = x0 < t.clip[0] ? t.clip[0] : x0, cy0 = y0 < t.clip[1] ? t.clip[1] : y0;
     int32_t cx1 = x1 > t.clip[2] ? t.clip[2] : x1, cy1 = y1 > t.clip[3] ? t.clip[3] : y1;
+    if (rop == 0xCC0020 && src && src->px && !src->mono && !di.mono && sw == dw && sh == dh && alpha != 1) {
+        /* (the common case, a same-size SRCCOPY from a colour surface: whole rows, no ROP, no scaling) */
+        int32_t a = cx0 > x0 - sx ? cx0 : x0 - sx, b = cx1 < x0 - sx + src->w ? cx1 : x0 - sx + src->w;   /* (in the source) */
+        for (int32_t y = cy0; y < cy1 && a < b; y++) {
+            int32_t yy = sy + (y - y0);
+            if (yy < 0 || yy >= src->h)
+                continue;
+            uint32_t *row = t.s->px + (size_t)y * (size_t)t.s->width;
+            const uint32_t *from = src->px + (size_t)yy * (size_t)src->w + (size_t)(sx - x0);
+            for (int32_t x = a; x < b; x++)
+                row[x] = from[x] & 0xFFFFFF;
+            if (alpha == 2)
+                memset(t.s->a + (size_t)y * (size_t)t.s->width + (size_t)a, 255, (size_t)(b - a));
+        }
+        int32_t d[4] = { cx0, cy0, cx1, cy1 };
+        if (cx0 < cx1 && cy0 < cy1)
+            display_damage(t.top, d);
+        return 1;
+    }
     for (int32_t y = cy0; y < cy1; y++) {
         int32_t yy = sy + (int32_t)((int64_t)(y - y0) * sh / dh);
         uint32_t *row = t.s->px + (size_t)y * (size_t)t.s->width;
