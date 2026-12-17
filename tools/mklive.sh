@@ -3,7 +3,8 @@
 # The live image: GRUB (BIOS and UEFI) loads the kernel and, as its
 # initramfs, the whole system: USERLAND (a directory: an Alpine root with
 # what the installer needs, e2fsprogs sfdisk grub grub-bios grub-efi
-# mtools, as Alpine on Rainyday installs them: see docs/live.md), set up to
+# mtools, and ntfs-3g fuse-exfat mount umount blkid for sticks, as Alpine
+# on Rainyday installs them: see docs/live.md), set up to
 # start as a live system (root logged in on the console, the network by
 # DHCP), with the kernel in /boot and the installer, rainyday-install.
 # USB keyboards, mice and disks: the kernel keeps every xHCI, EHCI,
@@ -102,6 +103,9 @@ if [[ -x $rumpfs ]]; then
   for ty in vfat msdos iso9660 udf; do ln -sf mount.rumpfs "$t/sbin/mount.$ty"; done
   install -m 644 "$here/../drivers/rumpfs/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd-fs"
 fi
+# NTFS and exFAT: Alpine's ntfs-3g and fuse-exfat in USERLAND (docs/live.md), as their own helpers; util-linux's
+# mount(8) names blkid's "ntfs" ntfs3, the kernel's, and looks for mount.ntfs3 (ticket 0126 step 3)
+[[ -e $t/sbin/mount.ntfs-3g && ! -e $t/sbin/mount.ntfs3 ]] && ln -s mount.ntfs-3g "$t/sbin/mount.ntfs3"
 rumpnic=${RUMPNIC:-$here/../drivers/build/rumpnic}
 if [[ -x $rumpnic ]]; then
   install -m 755 "$rumpnic" "$t/usr/sbin/rumpnic"

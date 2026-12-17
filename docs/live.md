@@ -17,12 +17,18 @@ itself.
    there by Alpine's own `apk` running on Rainyday:
 
        KEEP=1 NIC=e1000e DISK=ahci SPACE=400 QEMU_EXTRA="-smp 4 -machine q35" WAIT=300 \
-         CMDS='apk add e2fsprogs sfdisk grub grub-bios grub-efi mtools; echo ALP-DONE' \
+         CMDS='apk add e2fsprogs sfdisk grub grub-bios grub-efi mtools ntfs-3g fuse-exfat mount umount blkid; echo ALP-DONE' \
          tools/alpineboot.sh kernel/build/gcc/rainyday.elf
        debugfs -R "rdump / USERLAND" WORKDIR/disk.img    # WORKDIR: the one alpineboot kept
 
-   (35.6 MiB in 41 packages; rdump's complaints about changing owners are
-   harmless: the archive makes everything root's.)
+   (44 MiB, Alpine 3.24; rdump's complaints about changing owners are
+   harmless: the archive makes everything root's.) ntfs-3g, fuse-exfat and
+   util-linux's mount, umount and blkid (ticket 0126) make a plain
+   `mount /dev/sdb1 /mnt` work by the type blkid finds: util-linux's mount
+   runs /sbin/mount.TYPE, i.e. ntfs-3g (mklive links mount.ntfs3 to it:
+   util-linux names NTFS ntfs3), fuse-exfat, or rumpfs for FAT, ISO 9660 and
+   UDF (busybox's mount never runs a helper). `tools/livemounttest.sh KERNEL
+   USERLAND` checks it.
 3. **The image**: `tools/mklive.sh kernel/build/gcc/rainyday.elf USERLAND
    rainyday-live.iso` (55 MB).
 
