@@ -169,7 +169,7 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case BLKSSZGET:
     case BLKPBSZGET:
     case BLKIOMIN:
-        i = SECTOR;
+        i = (int)blk_lbsize(d);         /* (a loop's may be set: LOOP_SET_BLOCK_SIZE) */
         return put_user(i, arg);
     case BLKIOOPT:
     case BLKALIGNOFF:

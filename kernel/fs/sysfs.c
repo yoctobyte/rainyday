@@ -303,7 +303,7 @@ static long gen_loop_file(struct inode *ip, char *buf, size_t n)
    under its disk's (as Linux's: sd-device finds a disk's partitions
    there). Its files are made when read, from the device: a partition can
    come and go after boot (BLKRRPART, BLKPG, a loop's partition scan) */
-enum { BK_DEV, BK_UEVENT, BK_PARTITION, BK_START, BK_PARTSCAN, BK_EXT_RANGE };
+enum { BK_DEV, BK_UEVENT, BK_PARTITION, BK_START, BK_PARTSCAN, BK_EXT_RANGE, BK_LBSIZE };
 static uint64_t uevent_seq;
 static void uev_add(char *b, size_t size, int *k, const char *fmt, const char *s, unsigned long long n);
 
@@ -318,6 +318,7 @@ static long gen_blk(struct inode *ip, char *buf, size_t n)
     case BK_PARTITION: k = ksnprintf(buf, n, "%d\n", d->partno); break;
     case BK_START: k = ksnprintf(buf, n, "%llu\n", (unsigned long long)d->start); break;
     case BK_PARTSCAN: k = ksnprintf(buf, n, "%d\n", !d->noparts); break;     /* (Linux 6.10's, and loop/partscan) */
+    case BK_LBSIZE: k = ksnprintf(buf, n, "%u\n", blk_lbsize(d)); break;
     case BK_EXT_RANGE: k = ksnprintf(buf, n, "%d\n", d->noparts ? 1 : VD_MINORS); break;
     default:
         k = ksnprintf(buf, n, "MAJOR=%u\nMINOR=%u\nDEVNAME=%s\nDEVTYPE=%s\n", DEV_MAJOR(d->rdev),
@@ -386,7 +387,7 @@ static void block_device(struct blkdev *d)
     mkdirs(p);
     for (unsigned i = 0; i < 3; i++) {
         ksnprintf(p, sizeof p, "%s/queue/%s", dir, q[i]);
-        text(p, "512\n");
+        gen_file(p, gen_blk, (int)(BK_LBSIZE << 24 | a));
     }
     ksnprintf(p, sizeof p, "%s/queue/rotational", dir);
     text(p, "0\n");

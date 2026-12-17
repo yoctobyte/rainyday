@@ -75,7 +75,7 @@ static uint64_t size_of(struct loop *l)
     size = size > l->offset ? size - l->offset : 0;
     if (l->sizelimit && l->sizelimit < size)
         size = l->sizelimit;
-    return size / 512;
+    return size / blk_lbsize(l->d) * blk_lbsize(l->d) / 512;   /* (whole logical blocks) */
 }
 
 /* the file's I/O may sleep (a disk under it), and LOOP_CLR_FD come from
@@ -144,6 +144,7 @@ static void unbind(struct loop *l)
     d->bsize = 0;
     d->sectors = 0;
     d->readonly = 0;
+    d->lbsize = 0;
     struct file *f = l->f;
     l->f = 0;
     l->offset = l->sizelimit = 0;
@@ -151,6 +152,12 @@ static void unbind(struct loop *l)
     l->name[0] = 0;
     l->clearing = 0;
     file_close(f);
+}
+
+/* a logical block size a loop takes: a power of two, 512 to a page (Linux's blk_validate_block_size) */
+static int block_size_ok(uint64_t bs)
+{
+    return bs >= 512 && bs <= 4096 && (bs & (bs - 1)) == 0;
 }
 
 /* LO_FLAGS_PARTSCAN: its partitions found (loop0p1 ..), as Linux's loop_reread_partitions */
@@ -243,9 +250,15 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
         if (copy_from_user(&c, arg, sizeof c))
             return -EFAULT;
         c.info.lo_file_name[sizeof c.info.lo_file_name - 1] = 0;
-        if (c.block_size && c.block_size != 512)
-            return -EINVAL;             /* (512-byte sectors only) */
-        return bind(l, (int)c.fd, &c.info);
+        if (c.block_size && !block_size_ok(c.block_size))
+            return -EINVAL;
+        if (l->f)
+            return -EBUSY;
+        d->lbsize = c.block_size > 512 ? c.block_size : 0;
+        long r = bind(l, (int)c.fd, &c.info);
+        if (r < 0)
+            d->lbsize = 0;
+        return r;
     }
     case LOOP_CLR_FD:
         if (!l->f)
@@ -322,7 +335,20 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case LOOP_SET_DIRECT_IO:
         return l->f ? 0 : -ENXIO;
     case LOOP_SET_BLOCK_SIZE:
-        return arg == 512 ? 0 : -EINVAL;
+        if (!l->f)
+            return -ENXIO;
+        if (!block_size_ok(arg))
+            return -EINVAL;
+        if (arg == blk_lbsize(d))
+            return 0;
+        if (mount_uses(d) || blk_parts_held(d) || l->clearing)
+            return -EBUSY;
+        bsync_dev(d);
+        bcache_forget(d, 0, d->sectors);
+        d->bsize = 0;                   /* (the cache's blocks of it: made again at their size) */
+        d->lbsize = arg > 512 ? (uint32_t)arg : 0;
+        d->sectors = size_of(l);
+        return 0;
     case LOOP_CHANGE_FD:
         return -EINVAL;
     }

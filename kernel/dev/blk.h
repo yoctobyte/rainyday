@@ -40,7 +40,14 @@ struct blkdev {
     uint32_t part_rdev;                 /* the disk's: partition n is part_rdev + n (0: rdev + n) */
     int noparts;                        /* the disk's: no partitions (a loop without LO_FLAGS_PARTSCAN) */
     int opens;                          /* descriptors of this device open */
+    uint32_t lbsize;                    /* the disk's logical block size (0: 512): a loop's LOOP_SET_BLOCK_SIZE */
 };
+
+/* d's logical block size: its disk's (512 unless set) */
+static inline uint32_t blk_lbsize(const struct blkdev *d)
+{
+    return d->disk && d->disk->lbsize ? d->disk->lbsize : 512;
+}
 
 /* the most sectors one blk_io of d may move (its disk's) */
 static inline uint32_t blk_max(const struct blkdev *d)

@@ -158,17 +158,34 @@ static int is_extended(uint8_t type)
     return type == 0x05 || type == 0x0F || type == 0x85;
 }
 
+/* a partition table's block numbers are in the disk's logical blocks
+   (a loop's may be 4096): k sectors each; what is read is the first
+   sector of one, or the sector holding a GPT entry */
+static uint64_t per_lba(struct blkdev *disk)
+{
+    return blk_lbsize(disk) / 512;
+}
+
+static void add_lba(struct blkdev *disk, int n, uint64_t lba, uint64_t count)
+{
+    uint64_t k = per_lba(disk);
+    if (lba > disk->sectors / k || count > disk->sectors / k)
+        return;
+    blk_add_part(disk, n, lba * k, count * k);
+}
+
 /* the logical partitions in the extended one at ext (5, 6, ...) */
 static void scan_logical(struct blkdev *disk, uint8_t *sec, uint64_t ext, uint64_t ext_count)
 {
-    uint64_t here = ext;
+    uint64_t here = ext, k = per_lba(disk);
     for (int n = 5; n < VD_MINORS; n++) {
-        if (blk_io(disk, here, sec, 1, 0) < 0 || sec[510] != 0x55 || sec[511] != 0xAA)
+        if (here > disk->sectors / k || blk_io(disk, here * k, sec, 1, 0) < 0 || sec[510] != 0x55 ||
+            sec[511] != 0xAA)
             return;
         struct mbr_entry e[2];
         memcpy(e, sec + 446, sizeof e);
         if (e[0].type && e[0].count)
-            blk_add_part(disk, n, here + e[0].lba, e[0].count);
+            add_lba(disk, n, here + e[0].lba, e[0].count);
         if (!is_extended(e[1].type) || !e[1].lba || e[1].lba >= ext_count)
             return;
         here = ext + e[1].lba;          /* the next: relative to the extended one */
@@ -177,18 +194,19 @@ static void scan_logical(struct blkdev *disk, uint8_t *sec, uint64_t ext, uint64
 
 static int scan_gpt(struct blkdev *disk, uint8_t *sec)
 {
-    if (blk_io(disk, 1, sec, 1, 0) < 0 || memcmp(sec, "EFI PART", 8) != 0)
+    uint64_t k = per_lba(disk);
+    if (blk_io(disk, k, sec, 1, 0) < 0 || memcmp(sec, "EFI PART", 8) != 0)
         return 0;
     uint64_t lba;
     uint32_t count, esize;
     memcpy(&lba, sec + 72, 8);
     memcpy(&count, sec + 80, 4);
     memcpy(&esize, sec + 84, 4);
-    if (esize < 128 || esize > 512 || (512 % esize) != 0)
+    if (esize < 128 || esize > 512 || (512 % esize) != 0 || lba > disk->sectors / k)
         return 0;
     uint32_t per = 512 / esize;
     for (uint32_t i = 0; i < count && i + 1 < VD_MINORS; i++) {
-        if (i % per == 0 && blk_io(disk, lba + i / per, sec, 1, 0) < 0)
+        if (i % per == 0 && blk_io(disk, lba * k + i / per, sec, 1, 0) < 0)
             return 1;
         uint8_t *e = sec + (i % per) * esize;
         static const uint8_t zero[16];
@@ -198,7 +216,7 @@ static int scan_gpt(struct blkdev *disk, uint8_t *sec)
         memcpy(&first, e + 32, 8);
         memcpy(&last, e + 40, 8);
         if (last >= first)
-            blk_add_part(disk, (int)(i + 1), first, last - first + 1);   /* named by its entry */
+            add_lba(disk, (int)(i + 1), first, last - first + 1);   /* named by its entry */
     }
     return 1;
 }
@@ -222,7 +240,7 @@ static void scan(struct blkdev *disk)
                 if (is_extended(e[i].type))
                     scan_logical(disk, sec, e[i].lba, e[i].count);
                 else
-                    blk_add_part(disk, i + 1, e[i].lba, e[i].count);
+                    add_lba(disk, i + 1, e[i].lba, e[i].count);
             }
         }
     }
@@ -358,7 +376,8 @@ long blk_pg(struct blkdev *disk, unsigned long arg)
     }
     if (a.op != BLKPG_ADD_PARTITION && a.op != BLKPG_RESIZE_PARTITION)
         return -EINVAL;
-    if (pp.start < 0 || pp.length <= 0 || pp.start + pp.length < 0 || (pp.start | pp.length) & 511)
+    if (pp.start < 0 || pp.length <= 0 || pp.start + pp.length < 0 ||
+        (pp.start | pp.length) & (int64_t)(blk_lbsize(disk) - 1))
         return -EINVAL;
     uint64_t start = (uint64_t)pp.start / 512, n = (uint64_t)pp.length / 512;
     if (a.op == BLKPG_ADD_PARTITION) {

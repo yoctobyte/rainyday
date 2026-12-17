@@ -250,6 +250,37 @@ int main(int argc, char **argv)
 
     check("clr fd", ioctl(lf, LOOP_CLR_FD, 0) == 0);
     check("partitions gone with the file", !exists(p1) && !exists(p2));
+
+    /* 4096-byte logical blocks: the table's numbers are in them */
+    memset(mbr, 0, sizeof mbr);
+    mbr_entry(mbr, 0, 256, 512);        /* (sectors 2048..6143, as p1 above) */
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    check("mbr 4k", pwrite(ff, mbr, 512, 0) == 512);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.fd = (uint32_t)ff;
+    cfg.block_size = 3000;
+    errno = 0;
+    check("block size 3000: EINVAL", ioctl(lf, LOOP_CONFIGURE, &cfg) < 0 && errno == EINVAL);
+    cfg.block_size = 4096;
+    cfg.info.lo_flags = LO_FLAGS_PARTSCAN;
+    check("configure 4096", ioctl(lf, LOOP_CONFIGURE, &cfg) == 0);
+    int ssz = 0;
+    check("BLKSSZGET 4096", ioctl(lf, BLKSSZGET, &ssz) == 0 && ssz == 4096);
+    check("logical_block_size", sysval("/sys/block/%s/queue/logical_block_size", n, "") == 4096);
+    check("4k p1 start", sysval("/sys/class/block/%s/start", n1, "") == 2048);
+    check("4k p1 size", sysval("/sys/class/block/%s/size", n1, "") == 4096);
+    pf = open(p1, O_RDONLY | O_CLOEXEC);
+    check("4k p1 reads the file", pf >= 0 && pread(pf, got, 512, 0) == 512 && memcmp(got, mark, 512) == 0);
+    close(pf);
+    errno = 0;
+    check("BLKPG 4k unaligned: EINVAL", pg(lf, BLKPG_ADD_PARTITION, 3, 12288LL * 512 + 512, 1LL << 20) < 0 &&
+                                        errno == EINVAL);
+    errno = 0;
+    check("set block size with p1: ok", ioctl(lf, LOOP_SET_BLOCK_SIZE, 512) == 0 &&
+                                        ioctl(lf, BLKSSZGET, &ssz) == 0 && ssz == 512);
+    check("clr fd 4k", ioctl(lf, LOOP_CLR_FD, 0) == 0);
+    check("block size reset", ioctl(lf, BLKSSZGET, &ssz) == 0 && ssz == 512);
     close(lf);
     close(ff);
     unlink(file);
