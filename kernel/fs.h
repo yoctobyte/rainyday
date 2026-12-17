@@ -20,6 +20,8 @@ struct dentry;
 struct inode;
 
 /* a disk filesystem's operations (ext2.c); ramfs inodes have none */
+struct fs_extent { uint64_t logical, physical, length; };  /* bytes: in the file, on its device */
+
 struct fs_ops {
     /* make name in dir: a file, directory, node (rdev) or symlink (link) */
     int (*create)(struct inode *dir, const char *name, size_t len, uint32_t mode, uint32_t rdev,
@@ -51,6 +53,11 @@ struct fs_ops {
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
     /* write the cached pages back (shared writable mappings change them) */
     int (*writeback)(struct inode *ip);
+    /* FS_IOC_FIEMAP, FIBMAP: the file's extents from byte start (at most
+       max, in order; written back first), how many; *last: the file has
+       none after them (0: none mapped / no such op: EOPNOTSUPP) */
+    long (*fiemap)(struct inode *ip, uint64_t start, uint64_t len, struct fs_extent *out, uint32_t max,
+                   int *last);
     int tmpfile;                /* O_TMPFILE can be made here (else EOPNOTSUPP) */
 };
 

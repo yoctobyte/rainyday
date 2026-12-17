@@ -1742,6 +1742,79 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
     return -EINVAL;
 }
 
+/* FS_IOC_FIEMAP: where a file's bytes are on its device (filefrag,
+   systemd's hibernation offset, bootloaders' installers), in pieces of
+   FIEMAP_CHUNK. FIBMAP, the old way: EINVAL (as a filesystem without it) */
+#define FS_IOC_FIEMAP        0xC020660Bu
+#define FIBMAP               1
+#define FIEMAP_FLAG_SYNC     1u
+#define FIEMAP_EXTENT_LAST   1u
+#define FIEMAP_CHUNK         64
+#define EBADR                53
+
+struct fiemap_k {
+    uint64_t start, length;
+    uint32_t flags, mapped, count, reserved;
+};
+
+struct fiemap_extent_k {
+    uint64_t logical, physical, length, reserved64[2];
+    uint32_t flags, reserved[3];
+};
+
+static long file_fiemap(struct inode *ip, uint64_t req, unsigned long arg)
+{
+    if (req == FIBMAP)
+        return -EINVAL;                 /* (none: filefrag and the rest take FIEMAP) */
+    if (!ip->ops || !ip->ops->fiemap)
+        return -EOPNOTSUPP;
+    struct fs_extent *e = kmalloc(FIEMAP_CHUNK * sizeof *e);
+    if (!e)
+        return -ENOMEM;
+    int last;
+    struct fiemap_k fm;
+    long r = copy_from_user(&fm, arg, sizeof fm);
+    if (!r && (fm.flags & ~FIEMAP_FLAG_SYNC)) {
+        fm.flags &= ~FIEMAP_FLAG_SYNC;  /* (the ones not taken: XATTR, CACHE) */
+        r = copy_to_user(arg, &fm, sizeof fm);
+        r = r ? r : -EBADR;
+    }
+    if (!r && fm.length == 0)
+        r = -EINVAL;
+    uint32_t got = 0;
+    uint64_t at = fm.start, end = fm.start + fm.length < fm.start ? ~0ull : fm.start + fm.length;
+    while (!r && at < end) {
+        uint32_t want = fm.count ? (fm.count - got < FIEMAP_CHUNK ? fm.count - got : FIEMAP_CHUNK) : FIEMAP_CHUNK;
+        if (fm.count && !want)
+            break;
+        long k = ip->ops->fiemap(ip, at, end - at, e, want, &last);
+        if (k < 0) {
+            r = k;
+            break;
+        }
+        for (long i = 0; i < k && !r; i++) {
+            if (fm.count) {
+                struct fiemap_extent_k x;
+                memset(&x, 0, sizeof x);
+                x.logical = e[i].logical;
+                x.physical = e[i].physical;
+                x.length = e[i].length;
+                x.flags = last && i == k - 1 ? FIEMAP_EXTENT_LAST : 0;
+                r = copy_to_user(arg + sizeof fm + (uint64_t)got * sizeof x, &x, sizeof x);
+            }
+            got++;
+        }
+        if (k < (long)want || !k)
+            break;
+        at = e[k - 1].logical + e[k - 1].length;
+    }
+    kfree(e);
+    if (r)
+        return r;
+    fm.mapped = got;
+    return copy_to_user(arg + 16 + 4, &fm.mapped, 4);     /* (fm_mapped_extents) */
+}
+
 static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
 {
     struct file *f = fd_get(fd);
@@ -1798,6 +1871,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return vfio_dev_ioctl(f, req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
+    if (f->kind == FILE_INODE && (req == FS_IOC_FIEMAP || req == FIBMAP))
+        return file_fiemap(f->inode, req, arg);
     if (f->kind == FILE_SOCKET)
         current->net_use = f->sock->net;    /* (its namespace's interfaces) */
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)

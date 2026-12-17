@@ -3160,6 +3160,50 @@ static long ext2_seek_data(struct inode *ip, uint64_t off, int hole)
     return r;
 }
 
+/* the extents mapped in [start, start + len): runs of blocks next to
+   each other in the file and on the disk */
+static long ext2_fiemap(struct inode *ip, uint64_t start, uint64_t len, struct fs_extent *out, uint32_t max,
+                        int *last)
+{
+    struct ext2_fs *fs = ip->sb;
+    ilock(ip);
+    long r = ext2_writeback_unl(ip);
+    *last = 0;
+    if (r < 0) {
+        iunlock(ip);
+        return r;
+    }
+    uint64_t bs = fs->bsize, nblk = (ip->size + bs - 1) / bs, n = start / bs;
+    uint64_t end = len > ip->size ? nblk : (start + len + bs - 1) / bs;
+    if (end > nblk || start + len < start)
+        end = nblk;
+    uint32_t k = 0;
+    for (; n < end; n++) {
+        uint64_t p = bmap(ip, (uint32_t)n, 0);
+        if (!p)
+            continue;
+        if (k && out[k - 1].logical + out[k - 1].length == n * bs &&
+            out[k - 1].physical + out[k - 1].length == p * bs) {
+            out[k - 1].length += bs;
+            continue;
+        }
+        if (k == max)
+            break;
+        out[k].logical = n * bs;
+        out[k].physical = p * bs;
+        out[k].length = bs;
+        k++;
+    }
+    if (n >= end) {                     /* (the last of the file's? none mapped after) */
+        uint64_t m = end;
+        while (m < nblk && !bmap(ip, (uint32_t)m, 0))
+            m++;
+        *last = m >= nblk;
+    }
+    iunlock(ip);
+    return k;
+}
+
 /* a read: relatime's atime, written back when it moved */
 static void ext2_accessed(struct inode *ip)
 {
@@ -3228,6 +3272,7 @@ static struct fs_ops ext2_ops = {
     .changed = ext2_changed,
     .accessed = ext2_accessed,
     .seek_data = ext2_seek_data,
+    .fiemap = ext2_fiemap,
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,
