@@ -229,6 +229,11 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     attr(o, IFLA_OPERSTATE, &operstate, 1);
     uint8_t linkmode = 0;
     attr(o, IFLA_LINKMODE, &linkmode, 1);
+    uint8_t carrier = lo ? 1 : d->up && !d->nocarrier;
+    attr(o, 33 /* IFLA_CARRIER */, &carrier, 1);
+    attr32(o, 27 /* IFLA_GROUP */, 0);
+    attr32(o, 31 /* IFLA_NUM_TX_QUEUES */, 1);
+    attr32(o, 32 /* IFLA_NUM_RX_QUEUES */, 1);
     attr32(o, IFLA_MTU, lo ? 65536 : ETH_MTU);
     attr(o, IFLA_QDISC, lo ? "noqueue" : "pfifo_fast", lo ? 8 : 11);
     uint8_t mac[6] = { 0 }, bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -633,6 +638,26 @@ static int change(const struct nlmsghdr *h)
 #define CTRL_ATTR_VERSION       3
 #define CTRL_ATTR_HDRSIZE       4
 #define CTRL_ATTR_MAXATTR       5
+#define CTRL_ATTR_MCAST_GROUPS  7
+#define CTRL_ATTR_MCAST_GRP_NAME 1
+#define CTRL_ATTR_MCAST_GRP_ID  2
+#define GENL_CTRL_NOTIFY_GROUP  0x10    /* nlctrl's "notify" group: its id, as Linux's (the family's) */
+
+/* a nested attribute opened at o->len; nest_end gives it its length */
+static uint32_t nest_begin(struct out *o, uint16_t type)
+{
+    uint32_t at = o->len;
+    struct rtattr *a = (struct rtattr *)(o->buf + at);
+    a->len = sizeof *a;
+    a->type = type | 0x8000;            /* NLA_F_NESTED */
+    o->len += sizeof *a;
+    return at;
+}
+
+static void nest_end(struct out *o, uint32_t at)
+{
+    ((struct rtattr *)(o->buf + at))->len = (uint16_t)(o->len - at);
+}
 
 static void ctrl_family(struct out *o, uint16_t flags)
 {
@@ -645,6 +670,14 @@ static void ctrl_family(struct out *o, uint16_t flags)
     attr32(o, CTRL_ATTR_VERSION, 2);
     attr32(o, CTRL_ATTR_HDRSIZE, 0);
     attr32(o, CTRL_ATTR_MAXATTR, 10);
+    /* its multicast groups: "notify" (families coming and going: none
+       here do, so nothing is sent to it; sd-netlink and libnl join it) */
+    uint32_t groups = nest_begin(o, CTRL_ATTR_MCAST_GROUPS);
+    uint32_t one = nest_begin(o, 1);
+    attr(o, CTRL_ATTR_MCAST_GRP_NAME, "notify", 7);
+    attr32(o, CTRL_ATTR_MCAST_GRP_ID, GENL_CTRL_NOTIFY_GROUP);
+    nest_end(o, one);
+    nest_end(o, groups);
     end(o);
 }
 
