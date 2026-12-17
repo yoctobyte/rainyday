@@ -149,7 +149,7 @@ static void enqueue(struct waiter *w)
     *qtail = w;
     qtail = &w->next;
     wakeup(&queue);
-    wakeup(&poll_chan);
+    poll_wake_key(&queue);              /* (NOT's pollers only: rulsw_poll's key) */
 }
 
 static int unlink_from(struct waiter **head, struct waiter *w)
@@ -373,9 +373,12 @@ void rulsw_close(struct file *f)
 int rulsw_poll(struct file *f)
 {
     (void)f;
+    poll_key(&queue);
     return (queue ? POLLIN : 0) | POLLOUT;
 }
 
+/* as many requests as are queued and fit (at least one: waits for it);
+   NOT's poll and read in one for a burst */
 long rulsw_read(struct file *f, void *buf, uint64_t n)
 {
     if (n < sizeof(struct rulsw_req))
@@ -386,43 +389,60 @@ long rulsw_read(struct file *f, void *buf, uint64_t n)
         if (sleep_on(&queue) < 0)
             return -EINTR;
     }
-    struct waiter *w = queue;
-    unqueue(w);
-    memcpy(buf, &w->req, sizeof w->req);
-    if (w->heap) {
-        kfree(w);
-    } else {
-        w->next = taken;
-        taken = w;
+    uint64_t done = 0;
+    while (queue && n - done >= sizeof(struct rulsw_req)) {
+        struct waiter *w = queue;
+        unqueue(w);
+        memcpy((char *)buf + done, &w->req, sizeof w->req);
+        done += sizeof w->req;
+        if (w->heap) {
+            kfree(w);
+        } else {
+            w->next = taken;
+            taken = w;
+        }
     }
-    return (long)sizeof w->req;
+    return (long)done;
 }
 
+static long answer(const struct rulsw_rep *rep)
+{
+    if (rep->magic != RULSW_MAGIC || rep->kind < RULSW_DONE || rep->kind > RULSW_INTERRUPT)
+        return -EINVAL;
+    if (rep->kind == RULSW_INTERRUPT) {
+        struct proc *p = proc_find((int)rep->tag);
+        if (!p || !rulsw_on(p) || p->state == P_ZOMBIE || p->state == P_UNUSED)
+            return -ESRCH;
+        p->rulsw_intr = 1;              /* (running: the next tick brings it in; in a call: after it) */
+        return 0;
+    }
+    for (struct waiter *w = taken; w; w = w->next)
+        if (w->req.tag == rep->tag) {
+            unlink_from(&taken, w);
+            w->rep = *rep;
+            w->answered = 1;
+            wakeup(w);
+            return 0;
+        }
+    return -ENOENT;                     /* (that thread went: RULSW_GONE is on its way) */
+}
+
+/* one reply or several: the whole ones in n (fewer than one: EINVAL),
+   up to the first refused (the count before it, or its error) */
 long rulsw_write(struct file *f, const void *buf, uint64_t n)
 {
     (void)f;
     struct rulsw_rep rep;
-    if (n != sizeof rep)
+    if (n < sizeof rep)
         return -EINVAL;
-    memcpy(&rep, buf, sizeof rep);
-    if (rep.magic != RULSW_MAGIC || rep.kind < RULSW_DONE || rep.kind > RULSW_INTERRUPT)
-        return -EINVAL;
-    if (rep.kind == RULSW_INTERRUPT) {
-        struct proc *p = proc_find((int)rep.tag);
-        if (!p || !rulsw_on(p) || p->state == P_ZOMBIE || p->state == P_UNUSED)
-            return -ESRCH;
-        p->rulsw_intr = 1;              /* (running: the next tick brings it in; in a call: after it) */
-        return (long)n;
+    uint64_t done = 0;
+    for (; n - done >= sizeof rep; done += sizeof rep) {
+        memcpy(&rep, (const char *)buf + done, sizeof rep);
+        long r = answer(&rep);
+        if (r < 0)
+            return done ? (long)done : r;
     }
-    for (struct waiter *w = taken; w; w = w->next)
-        if (w->req.tag == rep.tag) {
-            unlink_from(&taken, w);
-            w->rep = rep;
-            w->answered = 1;
-            wakeup(w);
-            return (long)n;
-        }
-    return -ENOENT;                     /* (that thread went: RULSW_GONE is on its way) */
+    return (long)done;
 }
 
 void rulsw_make_node(void)

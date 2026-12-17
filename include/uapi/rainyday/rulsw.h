@@ -1,7 +1,8 @@
 /* Rainyday: RULSW, NT processes on Rainyday (ticket 0083). The kernel
    forwards an NT process's system calls to one userland server, NOT
-   (ticket 0084), over /dev/rulsw: a read gives one request, a write
-   takes one reply. NOT answers a call either with its NT status, or by
+   (ticket 0084), over /dev/rulsw: a read gives the requests queued that
+   fit (one at least: it waits for it), a write takes the whole replies
+   in it (ticket 0156). NOT answers a call either with its NT status, or by
    asking the calling thread to run one Linux system call in its own
    context (a delegated call: NtWriteFile becomes write() on the
    client's own buffer); the result comes back as a new request with
