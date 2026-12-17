@@ -13,7 +13,7 @@
    The supervisor watches the workers' counts: none moving for 20 s is a
    hang (the last call printed). At the end every loop is cleared. Prints
    "privfuzz: ok (N calls)". Root.
-       privfuzz [SECS [SEED]] (default 20, 1) */
+       privfuzz [SECS [SEED]] (default 20, the time: printed) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -278,7 +278,8 @@ static void worker(int w, uint64_t seed, int file, time_t end)
 int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 20;
-    uint64_t seed = argc > 2 ? strtoull(argv[2], 0, 0) : 1;
+    uint64_t seed = argc > 2 ? strtoull(argv[2], 0, 0) : (uint64_t)time(0);
+    printf("privfuzz: seed %llu\n", (unsigned long long)seed);
     mkdir("/sys", 0755);
     mount("sysfs", "/sys", "sysfs", 0, 0);
     mkdir("/mnt", 0755);
