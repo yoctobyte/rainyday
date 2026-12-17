@@ -958,13 +958,34 @@ static void dmi_files(void)
         { "sys_vendor", 1, 4 }, { "product_name", 1, 5 }, { "product_version", 1, 6 }, { "product_family", 1, 0x1A },
         { "board_vendor", 2, 4 }, { "board_name", 2, 5 }, { "board_version", 2, 6 },
         { "chassis_vendor", 3, 4 }, { "chassis_version", 3, 6 } };
-    mkdirs("class/dmi/id");
-    char v[128], path[48];
+    /* devices/virtual/dmi/id, class/dmi/id a link to it (as Linux's:
+       sd-device takes a class's entries as links; a directory there it
+       finds in a full scan but not by subsystem) */
+#define DMI_ID "devices/virtual/dmi/id"
+    mkdirs(DMI_ID);
+    char v[128], path[64], alias[256];
+    static const char *const tag[] = { "bvn", "bvr", "bd", "svn", "pn", "pvr", "pfa", "rvn", "rn", "rvr",
+                                       "cvn", "cvr" };
+    int a = ksnprintf(alias, sizeof alias, "dmi");
     for (unsigned i = 0; i < sizeof id / sizeof id[0]; i++) {
         dmi_string(tp, tlen, id[i].type, id[i].k, v, sizeof v);
-        ksnprintf(path, sizeof path, "class/dmi/id/%s", id[i].name);
+        ksnprintf(path, sizeof path, DMI_ID "/%s", id[i].name);
         text(path, "%s\n", v);
+        if (a < (int)sizeof alias - 1)
+            a += ksnprintf(alias + a, sizeof alias - (size_t)a, ":%s", tag[i]);
+        for (const char *c = v; *c && a < (int)sizeof alias - 2; c++)
+            if (*c > ' ' && *c < 0x7F && *c != ':')     /* (Linux's dmi_id ascii_filter) */
+                alias[a++] = *c;
+        alias[a < (int)sizeof alias ? a : (int)sizeof alias - 1] = 0;
     }
+    if (a < (int)sizeof alias - 1)
+        alias[a++] = ':', alias[a] = 0;
+    text(DMI_ID "/modalias", "%s\n", alias);
+    text(DMI_ID "/uevent", "MODALIAS=%s\n", alias);
+    mkdirs("class/dmi");
+    subsystem_link(DMI_ID, "dmi");
+    mklink("class/dmi/id", "../../" DMI_ID);
+#undef DMI_ID
 }
 
 /* pm_freeze_timeout: how long the driver processes are waited for (ms) */
