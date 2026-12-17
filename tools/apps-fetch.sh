@@ -29,12 +29,13 @@ while IFS=$'\t' read -r name sha url lic; do
                                         #  sh, gcc's driver, cc1, as, ld and gcc's default libraries; every header)
         7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
         (cd "$cache/x/$name.t/w64devkit" && g=$(echo lib/gcc/x86_64-w64-mingw32/*/) && e=$(echo libexec/gcc/x86_64-w64-mingw32/*/) &&
-         { ls bin/{gcc,cc,as,ld,ar,make,busybox}.exe;   # (not its sh.exe, unabashed: it fails on NOT, 0162; make takes an sh.exe on PATH for every recipe)
+         { ls bin/{gcc,cc,as,ld,ar,make,busybox}.exe;   # (not its sh.exe as sh.exe: make would take it for every recipe; it is kept as sh-unabashed.exe below)
            ls "$e"{cc1.exe,collect2.exe,lto-wrapper.exe}
            { ls "$g"*.o "$g"{libgcc.a,libgcc_eh.a,libssp.a,libssp_nonshared.a} 2>/dev/null || true; }; find "$g"{include,include-fixed} -type f
            { ls lib/*.o lib/lib{mingw32,mingwex,msvcrt,ucrt,ucrtbase,moldname,kernel32,advapi32,shell32,user32,gdi32,ntdll,pthread,winpthread}.a 2>/dev/null || true; }
            find include -path include/ddk -prune -o -type f -print; } |
          tar -cf - -T - | tar -C "$cache/x/$name" -xf -)
+        mv "$cache/x/$name.t/w64devkit/bin/sh.exe" "$cache/x/$name/bin/sh-unabashed.exe"   # (unabashed: apps-check w64devkit-sh, 0162)
         rm -rf "$cache/x/$name.t" ;;
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
       *.exe|*.msi) cp "$f" "$cache/x/$name/${url##*/}" ;;

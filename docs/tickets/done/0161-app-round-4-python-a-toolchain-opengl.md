@@ -32,3 +32,5 @@ Done when: apps-check python and w64devkit pass (pyhello's seven steps; make bui
   - a dark strip behind the menu's first row;
   - the background in visible bands of colour, where a smooth gradient is expected.
   Either could be Mesa or NOT's present path.
+- 2026-12-18: Done: python, w64devkit and teeworlds in apps.list, sdlrender-check's OpenGL run, all PASS in one batch on ad82dd9 (with 0162's fiber patch). The Teeworlds gradient bands and the strip are left unexplained, noted above.
+- 2026-12-18: open -> done. round 4 complete

@@ -1,0 +1,155 @@
+From: Rainyday
+Subject: [PATCH] kernel32: amd64 fibers (BaseFiberStartup, SwitchToFiber)
+
+amd64/fiber.S had both as UNIMPLEMENTED stubs that just return: no 64-bit fiber
+ran, and CreateFiber's fiber never started. w64devkit's sh.exe (unabashed)
+switches to one at start and then crashed on the arena it should have set up
+(Rainyday ticket 0162).
+
+- BaseFiberStartup: the start address and parameter from the fiber's context
+  (Rcx, Rdx, as BaseInitializeContext leaves them) to BaseThreadStartup.
+- SwitchToFiber: in C on amd64 (fiber.c), the TEB's fields moved as
+  i386/fiber.S moves them, then BaseFiberSwitchContext, the register switch from
+  Wine's kernelbase (switch_fiber, x86_64, LGPL-2.1-or-later).
+---
+diff --git a/dll/win32/kernel32/client/amd64/fiber.S b/dll/win32/kernel32/client/amd64/fiber.S
+index 7e378d2..7b6c4e4 100644
+--- a/dll/win32/kernel32/client/amd64/fiber.S
++++ b/dll/win32/kernel32/client/amd64/fiber.S
+@@ -3,30 +3,81 @@
+  * PROJECT:     ReactOS system libraries
+  * FILE:        dll/win32/kernel32/client/amd64/fiber.S
+  * PURPOSE:     Fiber context switch code for the amd64 architecture
+- * PROGRAMMER:
++ * PROGRAMMER:  The register switch is Wine's (dlls/kernelbase/thread.c,
++ *              switch_fiber, x86_64; LGPL-2.1-or-later); SwitchToFiber itself
++ *              is in fiber.c on amd64
+  */
+ 
+ #include <asm.inc>
++#include <ksamd64.inc>
++
++EXTERN BaseThreadStartup:PROC
+ 
+ .code64
+ 
++/* A new fiber's first instruction: BaseInitializeContext left its start address in
++   its context's Rcx and its parameter in Rdx, and Rsp below its stack's top as after
++   a call (a return slot and the home space) */
+ PUBLIC BaseFiberStartup
+ FUNC BaseFiberStartup
+     .ENDPROLOG
+-    UNIMPLEMENTED BaseFiberStartup
+-    /* FIXME: TODO */
+-    ret
+ 
++    /* The fiber: the TEB's NtTib.FiberData; its FiberContext at 0x30 */
++    mov rax, gs:[HEX(20)]
++    mov rcx, [rax + HEX(30) + CxRcx]
++    mov rdx, [rax + HEX(30) + CxRdx]
++    jmp BaseThreadStartup
+ ENDFUNC
+ 
++/* VOID BaseFiberSwitchContext(PCONTEXT Old, PCONTEXT New): the non-volatile
++   registers saved into Old, as if returning from this call, and New's loaded */
++PUBLIC BaseFiberSwitchContext
++FUNC BaseFiberSwitchContext
++    .ENDPROLOG
+ 
+-PUBLIC SwitchToFiber
++    mov [rcx + CxRbx], rbx
++    lea rax, [rsp + 8]
++    mov [rcx + CxRsp], rax
++    mov [rcx + CxRbp], rbp
++    mov [rcx + CxRsi], rsi
++    mov [rcx + CxRdi], rdi
++    mov [rcx + CxR12], r12
++    mov [rcx + CxR13], r13
++    mov [rcx + CxR14], r14
++    mov [rcx + CxR15], r15
++    mov rax, [rsp]
++    mov [rcx + CxRip], rax
++    movups [rcx + CxXmm6], xmm6
++    movups [rcx + CxXmm7], xmm7
++    movups [rcx + CxXmm8], xmm8
++    movups [rcx + CxXmm9], xmm9
++    movups [rcx + CxXmm10], xmm10
++    movups [rcx + CxXmm11], xmm11
++    movups [rcx + CxXmm12], xmm12
++    movups [rcx + CxXmm13], xmm13
++    movups [rcx + CxXmm14], xmm14
++    movups [rcx + CxXmm15], xmm15
+ 
+-FUNC SwitchToFiber
+-    .ENDPROLOG
+-    UNIMPLEMENTED BaseFiberStartup
+-    /* FIXME: TODO */
+-    ret
++    mov rbx, [rdx + CxRbx]
++    mov rbp, [rdx + CxRbp]
++    mov rsi, [rdx + CxRsi]
++    mov rdi, [rdx + CxRdi]
++    mov r12, [rdx + CxR12]
++    mov r13, [rdx + CxR13]
++    mov r14, [rdx + CxR14]
++    mov r15, [rdx + CxR15]
++    movups xmm6, [rdx + CxXmm6]
++    movups xmm7, [rdx + CxXmm7]
++    movups xmm8, [rdx + CxXmm8]
++    movups xmm9, [rdx + CxXmm9]
++    movups xmm10, [rdx + CxXmm10]
++    movups xmm11, [rdx + CxXmm11]
++    movups xmm12, [rdx + CxXmm12]
++    movups xmm13, [rdx + CxXmm13]
++    movups xmm14, [rdx + CxXmm14]
++    movups xmm15, [rdx + CxXmm15]
++    mov rsp, [rdx + CxRsp]
++    jmp qword ptr [rdx + CxRip]
+ ENDFUNC
+ 
+ END
+diff --git a/dll/win32/kernel32/client/fiber.c b/dll/win32/kernel32/client/fiber.c
+index 25b0363..9c01ea1 100644
+--- a/dll/win32/kernel32/client/fiber.c
++++ b/dll/win32/kernel32/client/fiber.c
+@@ -562,4 +562,40 @@ FlsSetValue(DWORD dwFlsIndex,
+     return TRUE;
+ }
+ 
++#ifdef _M_AMD64
++VOID NTAPI BaseFiberSwitchContext(PCONTEXT Old, PCONTEXT New);   /* amd64/fiber.S */
++
++/*
++ * @implemented
++ * (amd64: here, not in fiber.S; the TEB's fields moved as i386/fiber.S moves them)
++ */
++VOID
++WINAPI
++SwitchToFiber(_In_ LPVOID lpFiber)
++{
++    PTEB Teb = NtCurrentTeb();
++    PFIBER OldFiber = Teb->NtTib.FiberData, NewFiber = lpFiber;
++
++    /* Save the current fiber's state from the TEB */
++    OldFiber->ExceptionList = Teb->NtTib.ExceptionList;
++    OldFiber->StackLimit = Teb->NtTib.StackLimit;
++    OldFiber->GuaranteedStackBytes = Teb->GuaranteedStackBytes;
++    OldFiber->FlsData = Teb->FlsData;
++    OldFiber->ActivationContextStackPointer = Teb->ActivationContextStackPointer;
++
++    /* The new fiber's into the TEB */
++    Teb->NtTib.FiberData = NewFiber;
++    Teb->NtTib.ExceptionList = NewFiber->ExceptionList;
++    Teb->NtTib.StackBase = NewFiber->StackBase;
++    Teb->NtTib.StackLimit = NewFiber->StackLimit;
++    Teb->DeallocationStack = NewFiber->DeallocationStack;
++    Teb->GuaranteedStackBytes = NewFiber->GuaranteedStackBytes;
++    Teb->ActivationContextStackPointer = NewFiber->ActivationContextStackPointer;
++    Teb->FlsData = NewFiber->FlsData;
++
++    /* Its registers: back here when this fiber is switched to again */
++    BaseFiberSwitchContext(&OldFiber->FiberContext, &NewFiber->FiberContext);
++}
++#endif
++
+ /* EOF */

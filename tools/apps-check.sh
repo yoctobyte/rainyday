@@ -17,7 +17,7 @@ kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
 "$here/apps-fetch.sh" "$cache" "${@%-*}" > /dev/null || exit 1
 names=("$@")
-((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print); }
+((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print w64devkit-sh); }
 failed=()
 for name in "${names[@]}"; do
   dir=$cache/x/${name%-*}   # (NAME-WHAT: NAME's program again, another way: -print printing, 0137)
@@ -110,6 +110,10 @@ for name in "${names[@]}"; do
                 app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
                 out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
                      'rulsw: bg-post.out> pyhello: ok') ;;
+    w64devkit-sh)   # (w64devkit's own sh.exe, unabashed, kept as sh-unabashed.exe: 64-bit fibers, ReactOS patch 0036, 0162)
+                pre+=" && { timeout -s KILL 60 ../../apps/w64devkit-sh/bin/sh-unabashed.exe -c 'echo sh says hi' > /tmp/bg-sh.out 2>&1; echo \"sh status \$?\" >> /tmp/bg-sh.out; }"
+                app='bin/make.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
+                out=('rulsw: bg-sh.out> sh says hi' 'rulsw: bg-sh.out> sh status 0') ;;
     teeworlds)  # (OpenGL from a real program, 0161: Teeworlds 0.7.5, SDL2's window and GL context on Mesa's WGL
                 #  (softpipe); its first-run menu drawn by OpenGL alone: white, its text and flags from textures)
                 app='teeworlds.exe' title='Teeworlds' colours=white gl=1 mem=2G secs=90 ;;
