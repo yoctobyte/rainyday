@@ -263,8 +263,13 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case LOOP_CLR_FD:
         if (!l->f)
             return -ENXIO;
-        if (mount_uses(d) || l->opens > 1 || l->clearing)
-            return -EBUSY;              /* (Linux: then it autoclears; here, refused) */
+        if (l->clearing)
+            return -EBUSY;
+        if (mount_uses(d) || l->opens > 1 || blk_parts_held(d)) {
+            l->flags |= LO_FLAGS_AUTOCLEAR;     /* (as Linux: held, it goes at the last close or unmount;
+                                                   a FUSE server lingers a moment after its umount) */
+            return 0;
+        }
         unbind(l);
         return 0;
     case LOOP_GET_STATUS64: {

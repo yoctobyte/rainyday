@@ -4,7 +4,8 @@
    file; LOOP_GET_STATUS64 tells what it is bound to; a bound device is
    busy, a free one has no status (ENXIO); bound to a read-only file it
    is read-only; with LO_FLAGS_AUTOCLEAR it lets go at its last close;
-   LOOP_SET_FD and LOOP_CLR_FD the old way. Prints "looptest: ok".
+   LOOP_SET_FD and LOOP_CLR_FD the old way (cleared while held: at the
+   last close). Prints "looptest: ok".
        looptest [DIR] (default /tmp) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -108,6 +109,18 @@ int main(int argc, char **argv)
     check("clear", ioctl(lfd, LOOP_CLR_FD, 0) == 0);
     check("cleared", ioctl(lfd, LOOP_GET_STATUS64, &info) == -1 && errno == ENXIO);
     check("clear again", ioctl(lfd, LOOP_CLR_FD, 0) == -1 && errno == ENXIO);
+    /* LOOP_CLR_FD while another holds it (a FUSE server not yet gone
+       after its umount): as Linux, done, but at the last close
+       (LO_FLAGS_AUTOCLEAR set) */
+    check("set fd 2", ioctl(lfd, LOOP_SET_FD, rfd) == 0);
+    int other = open(dev, O_RDONLY);
+    check("clear while held: ok", other >= 0 && ioctl(lfd, LOOP_CLR_FD, 0) == 0);
+    check("still bound, autoclear", ioctl(lfd, LOOP_GET_STATUS64, &info) == 0 && (info.lo_flags & LO_FLAGS_AUTOCLEAR));
+    close(lfd);
+    check("still bound while the other holds it", ioctl(other, LOOP_GET_STATUS64, &info) == 0);
+    close(other);
+    lfd = open(dev, O_RDONLY);
+    check("gone at the last close", lfd >= 0 && ioctl(lfd, LOOP_GET_STATUS64, &info) == -1 && errno == ENXIO);
     close(lfd);
     close(rfd);
 
