@@ -30,3 +30,4 @@ Done when: a pxx build comes within 20% of gcc's on rulswbench's baselines.
 ## Log
 
 - 2026-12-17: opened.
+- 2026-12-17: pxx session (12-17): noted, not picked up now (C++ frontend work); general codegen speed is what pxx's off-by-default register allocator work is for; the rulswbench recipe passed on to whoever takes perf.
