@@ -10,9 +10,10 @@
      post      PostMessage then PeekMessage of it
      create    CreateWindowEx then DestroyWindow of a child
    With NOT_PROF=1 in NOT's environment it asks NOT for its per-call times (OutputDebugString "not-prof-reset" at the
-   start, "not-prof-dump" at the end).  ntbench.exe [SECONDS-EACH] */
+   start, "not-prof-dump" at the end).  ntbench.exe [SECONDS-EACH [TEST]] */
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 
 static double secs_each = 1.0;
 static LARGE_INTEGER freq;
@@ -24,8 +25,12 @@ static double now(void)
     return (double)t.QuadPart / (double)freq.QuadPart;
 }
 
+static const char *only;                /* (argv[2]: that test alone) */
+
 #define BENCH(label, body)                                                          \
     do {                                                                            \
+        if (only && strcmp(only, label))                                            \
+            break;                                                                  \
         double t0 = now(), t1;                                                      \
         long n = 0;                                                                 \
         do {                                                                        \
@@ -58,6 +63,8 @@ int main(int argc, char **argv)
     setvbuf(stdout, 0, _IONBF, 0);
     if (argc > 1)
         secs_each = atof(argv[1]);
+    if (argc > 2)
+        only = argv[2];
     QueryPerformanceFrequency(&freq);
     WNDCLASSW wc = { 0, proc, 0, 0, GetModuleHandleW(0), 0, LoadCursorW(0, (LPCWSTR)IDC_ARROW),
                      (HBRUSH)(COLOR_WINDOW + 1), 0, L"ntbench" };

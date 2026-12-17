@@ -1776,11 +1776,17 @@ void nt_user_set_window_long(struct call *c) { set_long(c, 0); }
 #define NUPD 1024
 static struct upd { uint32_t w; int erase, frame; int32_t r[4]; } upd[NUPD];    /* (frame: WM_NCPAINT owed; r may be empty then) */
 
+static int upd_hi;                      /* (the slots in use lie below it: the scans stop there, 0155) */
+
 static struct upd *upd_find(uint32_t w)
 {
-    for (int i = 0; i < NUPD; i++)
+    while (upd_hi && !upd[upd_hi - 1].w)
+        upd_hi--;
+    for (int i = 0; i < upd_hi; i++)
         if (upd[i].w == w)
             return &upd[i];
+    if (!w && upd_hi < NUPD)            /* (a free slot: the next above them) */
+        return &upd[upd_hi++];
     return 0;
 }
 
@@ -1910,7 +1916,7 @@ static void paint_forget(uint32_t w)
 /* a window of the thread's that needs painting (hwnd: that one only), 0: none */
 static uint32_t paint_window(struct gthr *t, uint64_t hwnd)
 {
-    for (int i = 0; i < NUPD; i++) {
+    for (int i = 0; i < upd_hi; i++) {
         uint32_t w = upd[i].w;
         if (w && thread_of(w) == t && (!hwnd || hwnd_of(w) == hwnd) && visible(w)) {
             if (!hwnd)                  /* (parents before their children, as win32k: a parent without WS_CLIPCHILDREN

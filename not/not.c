@@ -1124,8 +1124,12 @@ static void debug_service(struct call *c)
             while (n && (text[n - 1] == '\n' || text[n - 1] == '\r'))
                 n--;
             text[n] = 0;
-            if (prof_enabled() && !strcmp(text, "not-prof-dump"))
+            if (prof_enabled() && !strcmp(text, "not-prof-dump")) {
                 prof_dump();
+                extern void _mcleanup(void) __attribute__((weak));   /* (a -pg build: its gmon.out written now) */
+                if (_mcleanup)
+                    _mcleanup();
+            }
             else if (prof_enabled() && !strcmp(text, "not-prof-reset")) {
                 memset(prof, 0, sizeof prof);
                 prof_done_n = prof_done_ns = 0;
@@ -1276,21 +1280,27 @@ static uint64_t mono_cache;
 #define NLIVE 2048
 static struct live { uint64_t tag, nr, a0, a1, t; int32_t pid, tid; } live[NLIVE];
 
+static unsigned live_slot(uint64_t tag)  /* (where a tag's search starts: each reply finds its own at once, 0155) */
+{
+    return (unsigned)((tag * 0x9E3779B97F4A7C15ull) >> 53) & (NLIVE - 1);
+}
+
 static void live_add(const struct rulsw_req *q)
 {
-    static int at;
-    for (int n = 0; n < NLIVE; n++, at = (at + 1) % NLIVE)
+    for (unsigned n = 0, at = live_slot(q->tag); n < NLIVE; n++, at = (at + 1) & (NLIVE - 1))
         if (!live[at].tag) {
-            live[at] = (struct live){ q->tag, q->nr, q->arg[0], q->arg[1], mono_ns(CLOCK_MONOTONIC), q->pid, q->tid };
+            live[at] = (struct live){ q->tag, q->nr, q->arg[0], q->arg[1], mono_cache, q->pid, q->tid };
             return;
         }
 }
 
 static void live_del(uint64_t tag)
 {
-    for (int i = 0; tag && i < NLIVE; i++)
-        if (live[i].tag == tag)
-            live[i].tag = 0;
+    for (unsigned n = 0, at = live_slot(tag); tag && n < NLIVE; n++, at = (at + 1) & (NLIVE - 1))
+        if (live[at].tag == tag) {      /* (past freed slots too: one freed after this was added may lie before it) */
+            live[at].tag = 0;
+            return;
+        }
 }
 
 static volatile sig_atomic_t dump_asked;
@@ -1638,61 +1648,69 @@ int main(int argc, char **argv)
             display_input();            /* (the display helper's input: messages queued for the windows) */
         if (!(pf[0].revents & POLLIN))
             continue;
-        ssize_t n = read(dev, &q, sizeof q);
+        static struct rulsw_req qs[16];   /* (a kernel with 0156's batches gives every queued request that fits) */
+        ssize_t n = read(dev, qs, sizeof qs);
         if (n < 0 && errno == EINTR)
             continue;
         if (stats)
             st_t[0] += st_b - st_a, st_t[1] += st_c - st_b, st_n++;
-        if (n != sizeof q || q.magic != RULSW_MAGIC) {
+        if (n < (ssize_t)sizeof q || n % (ssize_t)sizeof q) {
             perror("not: read");
             return 1;
         }
-        if (q.kind == RULSW_CALL) {
-            struct call *c = calloc(1, sizeof *c);
-            if (!c) {
-                struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = q.tag,
-                                       .status = STATUS_INSUFFICIENT_RESOURCES };
-                if (write(dev, &r, sizeof r) < 0)
-                    perror("not: write");
-                continue;
+        for (ssize_t qi = 0; qi < n / (ssize_t)sizeof q; qi++) {
+            q = qs[qi];
+            if (q.magic != RULSW_MAGIC) {
+                perror("not: read");
+                return 1;
             }
-            c->q = q;
-            live_add(&q);
-            {                           /* (the thread's TEB: thread_seen, once for each tid and TEB) */
-                static struct { int tid; uint64_t teb; } last[1024];
-                unsigned j = (unsigned)q.tid & 1023;
-                if (last[j].tid != q.tid || last[j].teb != q.teb) {
-                    last[j].tid = q.tid, last[j].teb = q.teb;
-                    thread_seen(q.pid, q.tid, q.teb);
+            if (q.kind == RULSW_CALL) {
+                struct call *c = calloc(1, sizeof *c);
+                if (!c) {
+                    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = q.tag,
+                                           .status = STATUS_INSUFFICIENT_RESOURCES };
+                    if (write(dev, &r, sizeof r) < 0)
+                        perror("not: write");
+                    continue;
+                }
+                c->q = q;
+                live_add(&q);
+                {                           /* (the thread's TEB: thread_seen, once for each tid and TEB) */
+                    static struct { int tid; uint64_t teb; } last[1024];
+                    unsigned j = (unsigned)q.tid & 1023;
+                    if (last[j].tid != q.tid || last[j].teb != q.teb) {
+                        last[j].tid = q.tid, last[j].teb = q.teb;
+                        thread_seen(q.pid, q.tid, q.teb);
+                    }
+                }
+                call(c);
+            } else if (q.kind == RULSW_RESULT) {
+                struct call *c = call_of(q.tag);
+                if (!c)
+                    continue;
+                c->q.result = q.result;
+                serving = c;
+                c->k(c, q.result);
+                serving = 0;
+            } else if (q.kind == RULSW_GONE) {
+                live_del(q.tag);
+                w32k_call_gone(q.tag);
+                if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag) || ports_gone(q.tag))
+                    continue;
+                struct call *c = call_of(q.tag);
+                if (c) {
+                    unask(c);
+                    thread_forget(c);
+                    free(c);
                 }
             }
-            call(c);
-        } else if (q.kind == RULSW_RESULT) {
-            struct call *c = call_of(q.tag);
-            if (!c)
-                continue;
-            c->q.result = q.result;
-            serving = c;
-            c->k(c, q.result);
-            serving = 0;
-        } else if (q.kind == RULSW_GONE) {
-            live_del(q.tag);
-            w32k_call_gone(q.tag);
-            if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag) || ports_gone(q.tag))
-                continue;
-            struct call *c = call_of(q.tag);
-            if (c) {
-                unask(c);
-                thread_forget(c);
-                free(c);
-            }
-        }
-        if (stats) {
-            uint64_t d = mono_ns(CLOCK_MONOTONIC) - st_c;
-            st_t[2] += d;
-            if (q.kind == RULSW_CALL || q.kind == RULSW_RESULT) {
-                uint64_t nr = q.nr < NT_NCALLS ? q.nr : NT_NCALLS;
-                st_nr[nr] += d, st_nrn[nr]++;
+            if (stats) {
+                uint64_t d = mono_ns(CLOCK_MONOTONIC) - st_c;
+                st_t[2] += d;
+                if (q.kind == RULSW_CALL || q.kind == RULSW_RESULT) {
+                    uint64_t nr = q.nr < NT_NCALLS ? q.nr : NT_NCALLS;
+                    st_nr[nr] += d, st_nrn[nr]++;
+                }
             }
         }
     }

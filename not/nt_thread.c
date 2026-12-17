@@ -93,9 +93,30 @@ static uint64_t ntdll_base(struct call *c)
     return 0;
 }
 
+static uint64_t ntdll_sym_walk(struct call *c, uint64_t b, const char *sym);
+
+/* an ntdll export's address in the caller's process: its export table walked once per process (and ntdll's base),
+   then kept (each callback, exception and APC asks; a walk is about 150 reads of the other process: 0155) */
 static uint64_t ntdll_sym(struct call *c, const char *sym)
 {
+    static struct { int pid; uint64_t base; const char *sym; uint64_t at; } cache[128];
+    static unsigned next;
     uint64_t b = ntdll_base(c);
+    if (!b)
+        return 0;
+    for (unsigned i = 0; i < 128; i++)
+        if (cache[i].pid == c->q.pid && cache[i].base == b && cache[i].sym && !strcmp(cache[i].sym, sym))
+            return cache[i].at;
+    uint64_t at = ntdll_sym_walk(c, b, sym);
+    if (at) {
+        unsigned i = next++ & 127;
+        cache[i].pid = c->q.pid, cache[i].base = b, cache[i].sym = sym, cache[i].at = at;
+    }
+    return at;
+}
+
+static uint64_t ntdll_sym_walk(struct call *c, uint64_t b, const char *sym)
+{
     uint32_t pe, dir[2], ed[10];
     if (!b || peek(c->q.pid, b + 0x3C, &pe, 4) || peek(c->q.pid, b + pe + 24 + 112, dir, 8) ||
         !dir[0] || peek(c->q.pid, b + dir[0], ed, sizeof ed))
