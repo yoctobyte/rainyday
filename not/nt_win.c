@@ -7938,6 +7938,43 @@ void nt_user_get_cursor_info(struct call *c)
     done_value(c, !poke(c->q.pid, arg(c, 0), ci, sizeof ci));
 }
 
+/* NtUserClipCursor(rect or 0), NtUserGetClipCursor(rect): the rectangle kept, cut to the screen (0: the whole
+   screen), and given back. Kept only: the host's pointer is the host desktop's, not confined (0152: SDL asks) */
+static int32_t clip_r[4];
+static int clip_set;
+
+void nt_user_clip_cursor(struct call *c)
+{
+    int32_t r[4];
+    if (!arg(c, 0)) {
+        clip_set = 0;
+        done_value(c, 1);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 0), r, sizeof r)) {
+        set_last_error(c, 998);   /* ERROR_NOACCESS */
+        done_value(c, 0);
+        return;
+    }
+    clip_r[0] = r[0] > 0 ? r[0] : 0, clip_r[1] = r[1] > 0 ? r[1] : 0;
+    clip_r[2] = r[2] < met(0) ? r[2] : met(0), clip_r[3] = r[3] < met(1) ? r[3] : met(1);
+    clip_set = clip_r[2] > clip_r[0] && clip_r[3] > clip_r[1];
+    done_value(c, 1);
+}
+
+void nt_user_get_clip_cursor(struct call *c)
+{
+    int32_t r[4] = { 0, 0, met(0), met(1) };
+    if (clip_set)
+        memcpy(r, clip_r, sizeof r);
+    if (!arg(c, 0) || poke(c->q.pid, arg(c, 0), r, sizeof r)) {
+        set_last_error(c, 998);   /* ERROR_NOACCESS */
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, 1);
+}
+
 /* NtUserGetDoubleClickTime(): the 500 ms clicks pair within */
 void nt_user_get_double_click_time(struct call *c)
 {

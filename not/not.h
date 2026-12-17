@@ -336,7 +336,7 @@ handler nt_user_create_caret, nt_user_show_caret, nt_user_hide_caret;
 handler nt_user_register_window_message, nt_add_atom, nt_find_atom, nt_delete_atom, nt_query_information_atom;
 handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
-        nt_user_get_cursor_frame_info, nt_user_set_cursor, nt_user_get_gui_thread_info, nt_user_get_cursor_info,
+        nt_user_get_cursor_frame_info, nt_user_set_cursor, nt_user_get_gui_thread_info, nt_user_get_cursor_info, nt_user_clip_cursor, nt_user_get_clip_cursor,
         nt_user_get_double_click_time, nt_user_get_caret_blink_time, nt_user_get_key_name_text, nt_user_enum_display_devices,
         nt_user_paint_desktop, nt_user_set_shell_window_ex, nt_user_set_window_rgn,
         nt_user_enum_display_monitors, nt_user_call_hwnd_opt,
