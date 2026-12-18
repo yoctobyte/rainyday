@@ -83,6 +83,28 @@ what keeps the boundary honest.
 - **pxx back ends:** kernel code finds Xtensa and RV32 bugs; they are fixed
   in pxx (lockstep), which slows Rainyday at times and improves pxx.
 
+### Rule: file data is copied, never shared with pipes or sockets
+
+Pipes and socket buffers hold bytes they copied themselves, never a
+reference to a cached file page. `splice`, `tee`, `vmsplice`, `sendfile`
+and `copy_file_range` go through a kernel buffer (`kernel/syscall.c`).
+There is no kernel TLS and no crypto on sockets; TLS is done in userspace.
+A zero-copy optimization must not undo this. In Linux this is the class
+of Dirty Pipe and Dirty Wrap (CVE-2026-145930): a write through a shared
+page lands in the cached copy of a file the writer could only read.
+Pipe and socket buffers have no page references at all, so a debug
+assertion would have nothing to check.
+
+One exception, with a boundary: GPU drivers. A client's pages can be given to the
+userland GPU driver as a userptr (`dribuf_userptr`, `kernel/dev/dribuf.c`),
+and the device may write them whatever the driver's file allows. So a
+userptr takes only pages the client may write, write-faulted: a private
+page is the client's own copy, and a shared one is a file the client may
+write anyway. A read-only file mapping or the zero page is EFAULT
+(`dribuftest`). Dma-bufs are the server's memfds or gated device memory,
+never a client's file cache. A file mmap cannot reach the GPU any other
+way.
+
 ## Drivers
 
 Existing drivers are reused rather than written again wherever that is

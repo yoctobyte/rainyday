@@ -42,6 +42,7 @@ struct arg { int64_t a, b; };
 #define FENCE2  CMD(0x45)               /* a: a second fence, never signaled */
 #define BUF2    CMD(0x47)               /* a: a second buffer (the server's own fd closed); result: its id */
 #define GONE    CMD(0x48)               /* result: the id DRIHOST_BUFGONE last named */
+#define USERRO  CMD(0x49)               /* a: a read-only page; result: the userptr's errno */
 #define RESERVE CMD(0x46)               /* a: a number filled with a fence; b: one freed; result: one left */
 
 static int reply(int h, uint64_t id, long result, const void *data, uint32_t size)
@@ -160,6 +161,12 @@ static int serve(int ready)
             CHECK(ftruncate(ufd, 4096) == -1 && write(rfd, "x", 1) == -1, "a userptr's file resized or written read-only");
             close(ufd);                 /* (mapped: the pages stay pinned until unmapped) */
             close(rfd);
+        } else if (q.cmd == USERRO) {
+            struct drihost_userptr ro = { q.id, (uint64_t)a.a, 4096, 0, 0 };
+            int rfd = ioctl(h, DRIHOST_USERPTR, &ro);
+            r = rfd >= 0 ? 0 : errno;
+            if (rfd >= 0)
+                close(rfd);
         } else if (q.cmd == LOOK) {
             r = up && up != MAP_FAILED ? (long)up[0] << 8 | up[100] : -1;
         } else if (q.cmd == BUF2) {
@@ -261,6 +268,21 @@ int main(void)
     waitpid(k, &st, 0);
     u[100] = 'P';
     CHECK(ioctl(fd, LOOK, &a) == ('U' << 8 | 'P'), "the userptr after a write and a fork (%x)", (unsigned)ioctl(fd, LOOK, &a));
+
+    /* never a page t may not write: a read-only file's cached page, the zero page */
+    static char page[4096] = "readonly";
+    int bin = open("/tmp/dribuf-ro", O_RDWR | O_CREAT | O_TRUNC, 0444);
+    if (bin >= 0 && write(bin, page, sizeof page) == sizeof page)
+        bin = (close(bin), open("/tmp/dribuf-ro", O_RDONLY));
+    char *rof = bin >= 0 ? mmap(0, 4096, PROT_READ, MAP_SHARED, bin, 0) : MAP_FAILED;
+    char *zro = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(rof != MAP_FAILED && zro != MAP_FAILED && !strcmp(rof, "readonly") && !zro[0], "read-only mappings: %s", strerror(errno));
+    a.a = (int64_t)(uintptr_t)rof;
+    CHECK(ioctl(fd, USERRO, &a) == EFAULT, "a userptr of a read-only file's page");
+    a.a = (int64_t)(uintptr_t)zro;
+    CHECK(ioctl(fd, USERRO, &a) == EFAULT, "a userptr of the zero page");
+    if (bin >= 0)
+        close(bin);
 
     long id2 = ioctl(fd, BUF2, &a);
     CHECK(id2 > 0 && a.a >= 0 && ioctl(fd, GONE, &a) == 0, "a second buffer, still open (%ld)", id2);
