@@ -715,6 +715,10 @@ uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room)
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
 {
     if (peer) {
+        /* (accept's, 2: a client gone already is still named, unnamed if it
+           was, as Linux keeps it; Go's accept fails on a family not filled) */
+        if (!s->peer && peer == 2)
+            return put_name(addr, lenp, "", 0);
         if (!s->peer)
             return -ENOTCONN;
         return put_name(addr, lenp, s->peer->uname, s->peer->unamelen);

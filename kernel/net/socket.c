@@ -912,7 +912,7 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
             return err;
         long nfd = install_socket(c, flags);
         if (nfd >= 0 && addr)
-            unix_getname(c, addr, lenp, 1);
+            unix_getname(c, addr, lenp, 2);
         return nfd;
     }
     if (s->type != SOCK_STREAM)
