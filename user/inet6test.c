@@ -114,6 +114,21 @@ int main(void)
     CHECK(sendto(u, "dg", 2, 0, (void *)&g6, sizeof g6) == -1 && errno == ENETUNREACH, "UDP to 2001:db8::1");
     CHECK(socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6) == -1, "no ICMPv6");
 
+    /* UDP: an IPv4 socket and a V6ONLY one on its port (wireguard-go's pair):
+       the datagram goes to the IPv4 one */
+    int p4 = socket(AF_INET, SOCK_DGRAM, 0), p6 = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in q4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY) };
+    socklen_t q4l = sizeof q4;
+    CHECK(bind(p4, (void *)&q4, sizeof q4) == 0 && getsockname(p4, (void *)&q4, &q4l) == 0, "UDP IPv4 bind");
+    struct sockaddr_in6 q6 = { .sin6_family = AF_INET6, .sin6_port = q4.sin_port, .sin6_addr = IN6ADDR_ANY_INIT };
+    CHECK(setsockopt(p6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) == 0 && bind(p6, (void *)&q6, sizeof q6) == 0,
+          "UDP V6ONLY on its port");
+    to.sin_port = q4.sin_port;
+    CHECK(sendto(u4, "v4", 2, 0, (void *)&to, sizeof to) == 2, "a datagram to the port");
+    struct pollfd pq = { p4, POLLIN, 0 };
+    CHECK(poll(&pq, 1, 1000) == 1 && recv(p4, g, sizeof g, 0) == 2, "the IPv4 socket has it");
+    CHECK(recv(p6, g, sizeof g, 0) == -1 && errno == EAGAIN, "the V6ONLY one not");
+
     if (!bad)
         printf("inet6test: ok\n");
     return bad;

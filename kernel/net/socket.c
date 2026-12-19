@@ -220,8 +220,8 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     int best_score = -1;
     for (struct socket *s = sockets; s; s = s->next) {
         if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
-            s->lport != dport || s->net != net_now())
-            continue;
+            s->lport != dport || s->net != net_now() || s->ghost)
+            continue;                   /* (IPV6_V6ONLY's: no IPv4 for it) */
         if (s->lip && s->lip != dst)
             continue;
         if (s->connected && (s->rip != src || s->rport != sport))

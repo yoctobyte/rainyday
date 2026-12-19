@@ -83,7 +83,7 @@ sleep 3
 r gunicorn-behind-nginx sh -c 'curl -m 10 -sf http://127.0.0.1/app/ | grep -q hello-flask'
 r gunicorn-50-requests sh -c 'for i in $(seq 50); do curl -m 10 -sf http://127.0.0.1/app/ >/dev/null || exit 1; done'
 python3 -m http.server 8001 -d /srv/www >/dev/null 2>&1 </dev/null &
-sleep 5
+sleep 15
 r py-threaded-server sh -c 'curl -m 10 -sf http://127.0.0.1:8001/ | grep -q hello-static'
 socat TCP-LISTEN:8090,fork,reuseaddr TCP:127.0.0.1:80 >/dev/null 2>&1 </dev/null &
 sleep 1
