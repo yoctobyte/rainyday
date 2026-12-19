@@ -301,7 +301,7 @@ void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
         return;
     }
     for (struct socket *s = sockets; s; s = s->next) {
-        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->net != net_now())
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->net != net_now() || s->ghost)
             continue;
         if (ip[9] == IPPROTO_UDP && s->proto == IPPROTO_UDP) {
             uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
@@ -491,6 +491,8 @@ void sock_poll_wake(struct socket *s)
 int sock_poll(struct socket *s)
 {
     s->polled = 1;
+    if (s->ghost)
+        return s->type == SOCK_STREAM ? 0 : POLLOUT;
     if (s->domain == AF_UNIX)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
@@ -648,7 +650,15 @@ long sys_socket(int domain, int type, int proto)
         struct socket *s = packet_socket(type, proto, &err);
         return s ? install_socket(s, flags) : err;
     }
-    if (domain != AF_INET)
+    /* AF_INET6: IPv4's sockets, named as IPv6 (Linux's dual stack with no
+       IPv6 address: :: takes IPv4 as ::ffff:a.b.c.d; an IPv6 address is
+       none of ours, or unreachable; IPV6_V6ONLY's binds, never hears) */
+    int v6 = domain == 10;
+    if (v6 && type != SOCK_STREAM && type != SOCK_DGRAM)
+        return -EAFNOSUPPORT;           /* (raw, ICMPv6: none) */
+    if (v6 && proto == IPPROTO_ICMP)
+        return -EPROTONOSUPPORT;
+    if (domain != AF_INET && !v6)
         return -EAFNOSUPPORT;
     if (type == SOCK_STREAM) {
         if (proto && proto != IPPROTO_TCP)
@@ -670,6 +680,7 @@ long sys_socket(int domain, int type, int proto)
     struct socket *s = sock_new(type, proto);
     if (!s)
         return -ENOMEM;
+    s->v6 = (uint8_t)v6;
     return install_socket(s, flags);
 }
 
@@ -714,8 +725,41 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
     return 0;
 }
 
-static int get_addr(unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
+/* an address from user space. An AF_INET6 socket's: :: (0), ::ffff:a.b.c.d
+   (that), else GA_V6 (an IPv6 address: none here) or GA_V6ONLY (:: on an
+   IPV6_V6ONLY socket: no IPv4) for the caller to answer */
+#define GA_V6     1
+#define GA_V6ONLY 2
+static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
 {
+    if (s->v6) {
+        uint8_t a6[24];                 /* family, port, flowinfo, address */
+        if (len < 2 || copy_from_user(a6, addr, 2))
+            return len < 2 ? -EINVAL : -EFAULT;
+        if ((a6[0] | a6[1] << 8) == 10) {
+            if (len < 24)
+                return -EINVAL;
+            if (copy_from_user(a6, addr, 24))
+                return -EFAULT;
+            *port = (uint16_t)(a6[2] << 8 | a6[3]);
+            const uint8_t *x = a6 + 8;
+            int zero10 = 1;
+            for (int i = 0; i < 10; i++)
+                zero10 &= x[i] == 0;
+            uint32_t low = (uint32_t)x[12] << 24 | (uint32_t)x[13] << 16 | (uint32_t)x[14] << 8 | x[15];
+            if (zero10 && !x[10] && !x[11] && !low) {
+                *ip = 0;
+                return s->v6only ? GA_V6ONLY : 0;
+            }
+            if (zero10 && x[10] == 0xff && x[11] == 0xff && !s->v6only) {
+                *ip = low;
+                return 0;
+            }
+            return GA_V6;
+        }
+        if (s->v6only)
+            return -EAFNOSUPPORT;
+    }
     struct sockaddr_in_k sa;            /* (family, port, address: its first 8 bytes) */
     if (len < sizeof sa - 8)
         return -EINVAL;
@@ -728,13 +772,35 @@ static int get_addr(unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *po
     return 0;
 }
 
-static int put_addr(unsigned long addr, unsigned long lenp, uint32_t ip, uint16_t port)
+/* an AF_INET6 socket's name for ip: sockaddr_in6, ::ffff:a.b.c.d (:: for 0) */
+static uint32_t name6(uint8_t *a6, uint32_t ip, uint16_t port)
+{
+    memset(a6, 0, 28);
+    a6[0] = 10;
+    a6[2] = (uint8_t)(port >> 8);
+    a6[3] = (uint8_t)port;
+    if (ip) {
+        a6[18] = a6[19] = 0xff;
+        a6[20] = (uint8_t)(ip >> 24); a6[21] = (uint8_t)(ip >> 16);
+        a6[22] = (uint8_t)(ip >> 8); a6[23] = (uint8_t)ip;
+    }
+    return 28;
+}
+
+static int put_addr(struct socket *s, unsigned long addr, unsigned long lenp, uint32_t ip, uint16_t port)
 {
     if (!addr)
         return 0;
     uint32_t len;
     if (get_user(len, lenp))
         return -EFAULT;
+    if (s->v6) {
+        uint8_t a6[28];
+        uint32_t full = name6(a6, ip, port);
+        if (copy_to_user(addr, a6, len < full ? len : full))
+            return -EFAULT;
+        return put_user(full, lenp);
+    }
     struct sockaddr_in_k sa;
     memset(&sa, 0, sizeof sa);
     sa.family = AF_INET;
@@ -777,9 +843,20 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         return packet_bind(s, addr, len);
     uint32_t ip;
     uint16_t port;
-    int r = get_addr(addr, len, &ip, &port);
+    int r = get_addr(s, addr, len, &ip, &port);
     if (r < 0)
         return r;
+    if (r == GA_V6)
+        return -EADDRNOTAVAIL;          /* (no IPv6 address is ours, ::1 neither) */
+    if (r == GA_V6ONLY) {               /* bound, an IPv4 port not taken: nothing comes */
+        if (s->lport)
+            return -EINVAL;
+        if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
+            return -EACCES;
+        s->ghost = 1;
+        s->lport = port ? port : ephemeral_port(s->type);
+        return 0;
+    }
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
         return r;                       /* (Landlock: port 0 needs its own rule, as Linux's) */
     if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
@@ -790,7 +867,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         return -EINVAL;
     if (port) {
         for (struct socket *o = sockets; o; o = o->next)
-            if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
+            if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port && !o->ghost &&
                 o->net == s->net &&
                 (!o->lip || !ip || o->lip == ip) &&
                 (s->type != SOCK_STREAM || o->listening || !s->reuseaddr || !o->reuseaddr))
@@ -815,6 +892,8 @@ long sys_listen(long fd, int backlog)
         return unix_listen(s, backlog);
     if (s->type != SOCK_STREAM)
         return -EOPNOTSUPP;
+    if (s->ghost)
+        return 0;                       /* (IPV6_V6ONLY: listens, none can come) */
     return tcp_listen(s, backlog);
 }
 
@@ -838,6 +917,13 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     }
     if (s->type != SOCK_STREAM)
         return -EOPNOTSUPP;
+    if (s->ghost) {                     /* none comes: as a quiet listener */
+        if (nonblocking(fd))
+            return -EAGAIN;
+        while (sleep_until(s, 0) >= 0)
+            ;
+        return -EINTR;
+    }
     struct tcb *t = tcp_accept(s, nonblocking(fd), &err);
     if (!t)
         return -err;
@@ -847,10 +933,11 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
         return -ENOMEM;
     }
     tcp_attach(t, ns);
+    ns->v6 = s->v6;
     ns->reuseaddr = s->reuseaddr;       /* (as Linux's: the listener's) */
     long nfd = install_socket(ns, flags);
     if (nfd >= 0)
-        put_addr(addr, lenp, ns->rip, ns->rport);
+        put_addr(ns, addr, lenp, ns->rip, ns->rport);
     return nfd;
 }
 
@@ -868,9 +955,11 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return -EOPNOTSUPP;
     uint32_t ip;
     uint16_t port;
-    int r = get_addr(addr, len, &ip, &port);
+    int r = get_addr(s, addr, len, &ip, &port);
     if (r < 0)
         return r;
+    if (r > 0 || s->ghost)
+        return -ENETUNREACH;            /* (an IPv6 address: no route) */
     if (ip == 0)
         ip = IP4(127, 0, 0, 1);
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_CONNECT_TCP, port)) < 0)
@@ -900,12 +989,12 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
     if (peer) {
         if (!s->connected && !(s->tcb && s->rport))
             return -ENOTCONN;
-        return put_addr(addr, lenp, s->rip, s->rport);
+        return put_addr(s, addr, lenp, s->rip, s->rport);
     }
     uint32_t lip = s->lip;
     if (!lip && s->connected)
         lip = net_src_for(s->rip);
-    return put_addr(addr, lenp, lip, s->lport);
+    return put_addr(s, addr, lenp, lip, s->lport);
 }
 
 #define MSG_PEEK     0x02
@@ -973,10 +1062,12 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
             r = -EFAULT;
             break;
         }
-        if (!stream && addr && s->domain == AF_INET) {
+        if (!stream && addr && s->domain == AF_INET) {   /* (AF_INET6 too: v6) */
             uint32_t ip;
             uint16_t port;
-            r = get_addr(addr, alen, &ip, &port);
+            r = get_addr(s, addr, alen, &ip, &port);
+            if (r > 0 || s->ghost)
+                r = -ENETUNREACH;
             if (r == 0)
                 r = send_k(s, tmp, k, nb, addr, alen, 1, ip, port);
         } else {
@@ -1027,7 +1118,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
             put_user(len, lenp);
         }
     } else if (s->type == SOCK_STREAM) {
-        put_addr(addr, lenp, s->rip, s->rport);
+        put_addr(s, addr, lenp, s->rip, s->rport);
     } else if (s->domain == AF_NETLINK) {
         uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
         uint32_t len;
@@ -1046,7 +1137,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
                 put_user(full, lenp);
         }
     } else {
-        put_addr(addr, lenp, from.src, from.sport);
+        put_addr(s, addr, lenp, from.src, from.sport);
     }
     return r;
 }
@@ -1342,6 +1433,11 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             uint32_t full = packet_name(&from, sa, room);
             if (copy_to_user(m->name, sa, room) == 0)
                 m->namelen = full;
+        } else if (named && s->v6) {
+            uint8_t a6[28];
+            uint32_t full = name6(a6, src, sport);
+            copy_to_user(m->name, a6, m->namelen < full ? m->namelen : full);
+            m->namelen = full;
         } else if (named) {
             struct sockaddr_in_k sa;
             memset(&sa, 0, sizeof sa);
@@ -1465,7 +1561,9 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         } else if (m->name && s->type != SOCK_STREAM) {
             uint32_t ip;
             uint16_t port;
-            r = get_addr(m->name, m->namelen, &ip, &port);
+            r = get_addr(s, m->name, m->namelen, &ip, &port);
+            if (r > 0 || s->ghost)
+                r = -ENETUNREACH;
             if (r == 0)
                 r = send_to(s, tmp, total, nb, 1, ip, port);
         } else {
@@ -1527,6 +1625,22 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     int32_t v = 0;
     if (len >= 4 && get_user(v, val))
         return -EFAULT;
+    if (level == 41 && s->v6) {         /* IPPROTO_IPV6 */
+        if (opt == 26) {                /* IPV6_V6ONLY: before bind */
+            if (len < 4)
+                return -EINVAL;
+            if (s->lport)
+                return -EINVAL;
+            s->v6only = v != 0;
+            return 0;
+        }
+        /* (traffic class, hop limits, pktinfo, multicast: nothing IPv6 flows) */
+        if (opt == 67 || opt == 16 || opt == 18 || opt == 49 || opt == 50 || opt == 66)
+            return 0;
+        return -ENOPROTOOPT;
+    }
+    if (level == 41)
+        return -ENOPROTOOPT;
     if (level == SOL_SOCKET && opt == SO_ATTACH_FILTER)
         return sock_attach_filter(s, val, len);
     if (level == 270 && opt == 3 && s->domain == AF_NETLINK) {
@@ -1619,6 +1733,13 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     uint32_t len;
     if (get_user(len, lenp))
         return -EFAULT;
+    if (level == 41 && s->v6 && opt == 26) {    /* IPV6_V6ONLY */
+        int32_t v = s->v6only;
+        uint32_t four = 4;
+        if (len < 4)
+            return -EINVAL;
+        return copy_to_user(val, &v, 4) || put_user(four, lenp) ? -EFAULT : 0;
+    }
     if (level == SOL_SOCKET && opt == SO_PEERCRED) {
         if (len < 12)
             return -EINVAL;
@@ -1699,7 +1820,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     if (level == SOL_SOCKET) {
         switch (opt) {
         case SO_TYPE:  v = s->type; break;
-        case SO_DOMAIN: v = s->domain; break;
+        case SO_DOMAIN: v = s->v6 ? 10 : s->domain; break;
         case SO_PROTOCOL: v = s->domain == AF_UNIX ? 0 : s->proto; break;
         case SO_ACCEPTCONN: v = s->listening; break;
         case 6: v = s->broadcast; break;            /* SO_BROADCAST */

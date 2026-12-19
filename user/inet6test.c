@@ -1,0 +1,120 @@
+/* Rainyday: AF_INET6 sockets with IPv4 inside. There is no IPv6 here, so
+   this is Linux's dual stack without an IPv6 address. A server on [::]
+   (Python's http.server, nginx's "listen [::]:80") takes IPv4 clients,
+   named ::ffff:a.b.c.d. IPV6_V6ONLY binds and listens beside an IPv4
+   socket on the same port, and hears nothing. ::1 and other IPv6
+   addresses are EADDRNOTAVAIL to bind and ENETUNREACH to reach. UDP the
+   same. Prints "inet6test: ok". */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int bad;
+#define CHECK(c, ...) do { if (!(c)) { int e_ = errno; printf("inet6test: FAIL " __VA_ARGS__); printf(" (errno %d)\n", e_); bad = 1; } } while (0)
+
+static int mapped(const struct sockaddr_in6 *a, const char *v4)
+{
+    char b[64];
+    char want[64];
+    snprintf(want, sizeof want, "::ffff:%s", v4);
+    return a->sin6_family == AF_INET6 && inet_ntop(AF_INET6, &a->sin6_addr, b, sizeof b) && !strcmp(b, want);
+}
+
+int main(void)
+{
+    struct ifreq ifr = { .ifr_name = "lo" };
+    int c0 = socket(AF_INET, SOCK_DGRAM, 0);
+    if (c0 >= 0 && ioctl(c0, SIOCGIFFLAGS, &ifr) == 0 && !(ifr.ifr_flags & IFF_UP)) {
+        ifr.ifr_flags |= IFF_UP;
+        ioctl(c0, SIOCSIFFLAGS, &ifr);
+    }
+
+    /* a dual-stack listener on [::]:port, an IPv4 client */
+    int l = socket(AF_INET6, SOCK_STREAM, 0), one = 1, off = 0;
+    CHECK(l >= 0, "an AF_INET6 stream socket");
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    int v = -1;
+    socklen_t vl = sizeof v;
+    CHECK(getsockopt(l, IPPROTO_IPV6, IPV6_V6ONLY, &v, &vl) == 0 && v == 0, "IPV6_V6ONLY off at first");
+    struct sockaddr_in6 a = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_ANY_INIT };
+    socklen_t al = sizeof a;
+    CHECK(bind(l, (void *)&a, sizeof a) == 0 && listen(l, 4) == 0 && getsockname(l, (void *)&a, &al) == 0 &&
+          al == sizeof a && a.sin6_family == AF_INET6 && a.sin6_port, "bind [::] and listen");
+    int port = ntohs(a.sin6_port);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    CHECK(connect(c, (void *)&to, sizeof to) == 0, "an IPv4 client to [::]");
+    struct sockaddr_in6 peer;
+    socklen_t pl = sizeof peer;
+    int s = accept(l, (void *)&peer, &pl);
+    CHECK(s >= 0 && pl == sizeof peer && mapped(&peer, "127.0.0.1"), "accepted, named ::ffff:127.0.0.1");
+    CHECK(write(c, "hi", 2) == 2, "write");
+    char buf[4] = { 0 };
+    CHECK(read(s, buf, 2) == 2 && !memcmp(buf, "hi", 2), "the data");
+    struct sockaddr_in6 me;
+    socklen_t ml = sizeof me;
+    CHECK(getsockname(s, (void *)&me, &ml) == 0 && mapped(&me, "127.0.0.1"), "its own name");
+    int d = 0;
+    socklen_t dl = sizeof d;
+    CHECK(getsockopt(s, SOL_SOCKET, SO_DOMAIN, &d, &dl) == 0 && d == AF_INET6, "SO_DOMAIN");
+
+    /* an AF_INET6 client to ::ffff:127.0.0.1 */
+    int c6 = socket(AF_INET6, SOCK_STREAM, 0);
+    struct sockaddr_in6 t6 = { .sin6_family = AF_INET6, .sin6_port = htons(port) };
+    inet_pton(AF_INET6, "::ffff:127.0.0.1", &t6.sin6_addr);
+    CHECK(connect(c6, (void *)&t6, sizeof t6) == 0, "an AF_INET6 client to ::ffff:127.0.0.1");
+    int s2 = accept(l, 0, 0);
+    CHECK(s2 >= 0, "accepted it");
+
+    /* IPV6_V6ONLY beside an IPv4 listener on one port: both bind, the IPv4 one hears */
+    int l4 = socket(AF_INET, SOCK_STREAM, 0), l6 = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in b4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY) };
+    socklen_t b4l = sizeof b4;
+    CHECK(bind(l4, (void *)&b4, sizeof b4) == 0 && listen(l4, 4) == 0 && getsockname(l4, (void *)&b4, &b4l) == 0, "an IPv4 listener");
+    CHECK(setsockopt(l6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) == 0, "IPV6_V6ONLY");
+    struct sockaddr_in6 b6 = { .sin6_family = AF_INET6, .sin6_port = b4.sin_port, .sin6_addr = IN6ADDR_ANY_INIT };
+    CHECK(bind(l6, (void *)&b6, sizeof b6) == 0 && listen(l6, 4) == 0, "[::] V6ONLY on the IPv4 listener's port");
+    int c3 = socket(AF_INET, SOCK_STREAM, 0);
+    to.sin_port = b4.sin_port;
+    CHECK(connect(c3, (void *)&to, sizeof to) == 0 && accept(l4, 0, 0) >= 0, "the IPv4 listener hears");
+    CHECK(accept(l6, 0, 0) == -1 && errno == EAGAIN, "the V6ONLY one hears nothing");
+    struct pollfd pf = { l6, POLLIN, 0 };
+    CHECK(poll(&pf, 1, 50) == 0, "nor polls readable");
+    CHECK(setsockopt(l6, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) == -1, "IPV6_V6ONLY after bind");
+
+    /* IPv6 addresses: none ours, none reachable */
+    int x = socket(AF_INET6, SOCK_STREAM, 0);
+    struct sockaddr_in6 lo6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    CHECK(bind(x, (void *)&lo6, sizeof lo6) == -1 && errno == EADDRNOTAVAIL, "bind ::1");
+    struct sockaddr_in6 g6 = { .sin6_family = AF_INET6, .sin6_port = htons(80) };
+    inet_pton(AF_INET6, "2001:db8::1", &g6.sin6_addr);
+    CHECK(connect(x, (void *)&g6, sizeof g6) == -1 && errno == ENETUNREACH, "connect to 2001:db8::1");
+
+    /* UDP on [::] */
+    int u = socket(AF_INET6, SOCK_DGRAM, 0), u4 = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in6 ua = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_ANY_INIT };
+    socklen_t ual = sizeof ua;
+    CHECK(bind(u, (void *)&ua, sizeof ua) == 0 && getsockname(u, (void *)&ua, &ual) == 0, "UDP [::]");
+    to.sin_port = ua.sin6_port;
+    CHECK(sendto(u4, "dg", 2, 0, (void *)&to, sizeof to) == 2, "an IPv4 datagram to it");
+    struct sockaddr_in6 from;
+    socklen_t fl = sizeof from;
+    char g[4] = { 0 };
+    CHECK(recvfrom(u, g, sizeof g, 0, (void *)&from, &fl) == 2 && fl == sizeof from && mapped(&from, "127.0.0.1"),
+          "received, from ::ffff:127.0.0.1");
+    CHECK(sendto(u, "dg", 2, 0, (void *)&g6, sizeof g6) == -1 && errno == ENETUNREACH, "UDP to 2001:db8::1");
+    CHECK(socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6) == -1, "no ICMPv6");
+
+    if (!bad)
+        printf("inet6test: ok\n");
+    return bad;
+}
