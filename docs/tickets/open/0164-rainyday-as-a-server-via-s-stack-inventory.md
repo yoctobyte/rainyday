@@ -53,7 +53,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
    `http.server` binds `::` and dies. Tailscale disables tunneled IPv6.
    Anything that listens on `[::]` fails, and many servers do by default.
    Also needed for the public internet. The biggest item.
-2. **Policy routing** (`ip rule`, more than one table). tailscaled with a
+2. **Policy routing: done in 9516109** (tables, rules, fwmark, SO_MARK). tailscaled with a real tun now starts, installs its rules 5210-5270, and waits at NeedsLogin. Logging in needs an auth key from the owner. At `tailscale up`, its netfilter rules go through iptables (item 4): use `--netfilter-mode=off` until then. Before: no `ip rule`, one table. tailscaled with a
    real tun stops at "router.Up: adding IP rules: operation not supported".
    A Tailscale gate in both tailnets needs it. Alternatively, run two
    tailscaleds in userspace-networking mode (works now, but has no
@@ -67,7 +67,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
 4. **iptables (the nft-backed build):** it needs nft's xtables-compat
    expressions (match/target, "Extension tcp revision 0") and base chains
    made by it. ufw (via's firewall) sits on iptables. nft itself works.
-5. **IP fragmentation:** none sent (DF always) and none reassembled.
+5. **IP fragmentation (owner 12-19: not needed now; jumbo frames are a future ticket, when a 10 Gb adapter can be tested):** none sent (DF always) and none reassembled.
    This is fine with VPN MTUs set right; it is a gap for UDP to the open
    internet.
 6. **Not tried yet:** libvirt/KVM (webvm). It needs /dev/kvm inside
@@ -94,3 +94,7 @@ QEMU's.
   socket (38a3aa3). The IPv6 stub is 99c3bb6. http.server works; it just
   starts slowly (check wait 15 s). Left: policy routing, iptables xt-compat,
   fragmentation, libvirt.
+- 2026-12-19: policy routing (9516109, fibtest). tailscaled on tailscale0:
+  Engine created, rules in place, NeedsLogin. Next: iptables-nft's two
+  kernel gaps (the xtables revision probe, base chains with a policy),
+  then a real login on an ephemeral key, if the owner wants one.
