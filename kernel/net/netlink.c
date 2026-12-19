@@ -234,7 +234,7 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     attr32(o, 27 /* IFLA_GROUP */, 0);
     attr32(o, 31 /* IFLA_NUM_TX_QUEUES */, 1);
     attr32(o, 32 /* IFLA_NUM_RX_QUEUES */, 1);
-    attr32(o, IFLA_MTU, lo ? 65536 : ETH_MTU);
+    attr32(o, IFLA_MTU, lo ? 65536 : (uint32_t)NETDEV_MTU(d));
     attr(o, IFLA_QDISC, lo ? "noqueue" : "pfifo_fast", lo ? 8 : 11);
     uint8_t mac[6] = { 0 }, bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     if (lo || !d->l3) {                 /* (a TUN has no link-layer address) */
@@ -403,6 +403,22 @@ static int ifname_attr(const struct nlmsghdr *h, uint32_t body, char out[16])
 /* a new link-layer address (ip link set X address A, SIOCSIFHWADDR):
    a unicast one, not all zeros (else EADDRNOTAVAIL, as Linux), on an
    Ethernet interface whose driver can take it */
+/* a device's MTU: 68 (IPv4's least) to ETH_MTU (nothing here sends more,
+   or fragments); lo's stays 65536. TCP's MSS and what IP sends out of it
+   follow it */
+static int set_mtu(int index, int mtu)
+{
+    if (index == LO_INDEX)
+        return mtu == 65536 ? 0 : -EINVAL;
+    struct netdev *d = nl_dev(index);
+    if (!d)
+        return -ENODEV;
+    if (mtu < 68 || mtu > ETH_MTU)
+        return -EINVAL;
+    d->mtu = mtu;
+    return 0;
+}
+
 static int set_mac(int index, const uint8_t *mac)
 {
     struct netdev *d = nl_dev(index);
@@ -549,6 +565,12 @@ static int change(const struct nlmsghdr *h)
             if (a->len - sizeof *a != 6)
                 return -EINVAL;
             int err = set_mac(i->index, mac);
+            if (err)
+                return err;
+        }
+        const uint32_t *mtu = find_attr(h, sizeof *i, IFLA_MTU, 4);
+        if (mtu) {
+            int err = set_mtu(i->index, (int)*mtu);
             if (err)
                 return err;
         }
@@ -993,6 +1015,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
 #define SIOCSIFNETMASK 0x891C
 #define SIOCGIFMETRIC 0x891D
 #define SIOCGIFMTU    0x8921
+#define SIOCSIFMTU    0x8922
 #define SIOCSIFNAME   0x8923
 #define SIOCSIFHWADDR 0x8924
 #define SIOCGIFHWADDR 0x8927
@@ -1129,7 +1152,11 @@ long net_ioctl(uint64_t req, unsigned long arg)
         break;
     case SIOCGIFNETMASK: put_in(&r.u.addr, mask); break;
     case SIOCGIFBRDADDR: put_in(&r.u.addr, lo ? 0 : ip | ~mask); break;
-    case SIOCGIFMTU:     r.u.ivalue = lo ? 65536 : ETH_MTU; break;
+    case SIOCGIFMTU:     r.u.ivalue = lo ? 65536 : NETDEV_MTU(d); break;
+    case SIOCSIFMTU:
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        return set_mtu(idx, r.u.ivalue);
     case SIOCGIFINDEX:   r.u.ivalue = idx; break;
     case SIOCGIFMETRIC:  r.u.ivalue = 0; break;
     case SIOCGIFTXQLEN:  r.u.ivalue = 1000; break;

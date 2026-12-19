@@ -42,6 +42,7 @@ struct netdev {
     int up;                      /* IFF_UP: what ip link set says, not the link */
     int nocarrier;               /* its driver says the link is down (Linux's carrier off) */
     int l3;                      /* no link layer: bare IPv4 packets (a TUN), no ARP */
+    int mtu;                     /* ip link set mtu, SIOCSIFMTU (0: ETH_MTU) */
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_dropped;
     int (*send)(struct netdev *d, const void *frame, size_t len);    /* its driver */
     /* its address changed (ip link set X address, SIOCSIFHWADDR): the
@@ -79,6 +80,7 @@ int netdev_count(void);
 /* the interface a packet to dst leaves by and the next hop on it (dst,
    or the gateway); 0: no route */
 struct netdev *net_route(uint32_t dst, uint32_t *hop);
+#define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
 /* the interface with address ip (up or not), or 0 */
 struct netdev *net_addr_dev(uint32_t ip);
 /* ip is this host's: an interface's address, or 127/8 when lo has one */

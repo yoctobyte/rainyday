@@ -56,6 +56,14 @@ _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define RTO_MIN (HZ / 5)                /* 200 ms (Linux's TCP_RTO_MIN) */
 #define MAX_RETRIES 10
 #define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
+/* the most a segment to rip may carry: MSS_OURS, less on a device of a
+   smaller MTU (a VPN's) */
+static uint16_t mss_to(uint32_t rip)
+{
+    uint32_t hop;
+    int m = NETDEV_MTU(net_route(rip, &hop)) - 40;
+    return (uint16_t)(m < MSS_OURS ? m : MSS_OURS);
+}
 #define MAX_WINDOW 65535                /* the largest window field */
 
 struct tcb {
@@ -176,8 +184,9 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
     if (flags & F_SYN) {                /* MSS option */
         seg[sizeof *h] = 2;
         seg[sizeof *h + 1] = 4;
-        seg[sizeof *h + 2] = MSS_OURS >> 8;
-        seg[sizeof *h + 3] = MSS_OURS & 0xFF;
+        uint16_t ours = mss_to(t->rip);
+        seg[sizeof *h + 2] = (uint8_t)(ours >> 8);
+        seg[sizeof *h + 3] = (uint8_t)ours;
         if (ws) {                       /* NOP, window scale */
             seg[sizeof *h + 4] = 1;
             seg[sizeof *h + 5] = 3;
@@ -486,7 +495,8 @@ static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
         if (kind == 2 && opt[i + 1] == 4 && i + 3 < len) {
             uint16_t m = (uint16_t)(opt[i + 2] << 8 | opt[i + 3]);
             /* (0 stalled the connection: output sent nothing, for ever) */
-            t->mss = m < MSS_MIN ? MSS_MIN : m < MSS_OURS ? m : MSS_OURS;
+            uint16_t most = mss_to(t->rip);
+            t->mss = m < MSS_MIN ? MSS_MIN : m < most ? m : most;
         }
         if (kind == 3 && opt[i + 1] == 3 && i + 2 < len)
             ws = opt[i + 2] > 14 ? 14 : opt[i + 2];     /* (RFC 7323: 14 at most) */

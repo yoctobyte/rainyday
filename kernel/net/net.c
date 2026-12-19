@@ -583,6 +583,10 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
         return -1;                      /* (another namespace: its loopback alone) */
     if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > ETH_MTU)
         return -1;
+    uint32_t hop;
+    struct netdev *od = local ? 0 : net_route(dst, &hop);
+    if (od && len + sizeof(struct ip_hdr) > (size_t)NETDEV_MTU(od))
+        return -1;                      /* (more than its device's MTU: DF, never fragmented) */
     if ((dst >> 24) == 127 && !loopback_ok())
         return -1;
     if (!src)

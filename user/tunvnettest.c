@@ -106,6 +106,37 @@ int main(void)
     }
     ioctl(fd, TUNSETVNETHDRSZ_, &(int){ 10 });
 
+    /* a VPN's MTU (tailscale's 1280): reported, and a SYN out of it offers 1240 */
+    int cs = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq m;
+    memset(&m, 0, sizeof m);
+    strcpy(m.ifr_name, "vpn0");
+    m.ifr_mtu = 1280;
+    CHECK(ioctl(cs, SIOCSIFMTU, &m) == 0, "SIOCSIFMTU 1280");
+    m.ifr_mtu = 0;
+    CHECK(ioctl(cs, SIOCGIFMTU, &m) == 0 && m.ifr_mtu == 1280, "SIOCGIFMTU (%d)", m.ifr_mtu);
+    m.ifr_mtu = 9000;
+    CHECK(ioctl(cs, SIOCSIFMTU, &m) == -1 && errno == EINVAL, "an MTU over 1500");
+    int tc = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in tt = { .sin_family = AF_INET, .sin_port = htons(80), .sin_addr.s_addr = htonl(0x0a4d0002) };
+    connect(tc, (void *)&tt, sizeof tt);
+    int mss = -1;
+    for (int k = 0; k < 5 && mss < 0; k++) {
+        struct pollfd pf = { fd, POLLIN, 0 };
+        ssize_t n = poll(&pf, 1, 2000) == 1 ? read(fd, p, sizeof p) : -1;
+        uint8_t *th = p + 10 + 20;
+        if (n >= 10 + 44 && p[10 + 9] == 6 && (th[13] & 0x02) && th[20] == 2)
+            mss = th[22] << 8 | th[23];
+    }
+    CHECK(mss == 1240, "the SYN's MSS on a 1280 MTU (%d)", mss);
+    close(tc);
+    char big[1300] = { 0 };
+    CHECK(sendto(u, big, sizeof big, 0, (void *)&to, sizeof to) < 0, "a datagram over the MTU sent");
+    struct pollfd pq = { fd, POLLIN, 0 };
+    ssize_t nb = 0;
+    while (poll(&pq, 1, 300) == 1 && (nb = read(fd, p, sizeof p)) > 0)
+        CHECK(nb <= 10 + 1280, "a %zd-byte packet out of a 1280 MTU", nb - 10);
+
     /* into the interface: a UDP datagram to 10.77.0.1:4001, from .2 */
     int rx = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(4001), .sin_addr.s_addr = htonl(0x0a4d0001) };
