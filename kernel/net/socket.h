@@ -68,6 +68,7 @@ struct inode;
 
 struct socket {
     int polled;                 /* sock_poll looked at it since the last poll wakeup (sock_poll_wake) */
+    int async, owner;           /* O_ASYNC (FIOASYNC) on a file of it; F_SETOWN's: SIGIO at a wakeup */
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
     struct ns *net;             /* its network namespace (held): where it was made */

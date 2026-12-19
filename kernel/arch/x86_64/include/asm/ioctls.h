@@ -16,6 +16,7 @@
 #define TIOCSWINSZ  0x5414
 #define FIONREAD    0x541B
 #define FIONBIO     0x5421
+#define FIOASYNC    0x5452
 #define TIOCNOTTY   0x5422
 #define TIOCGSID    0x5429
 #define TCGETS2     0x802C542A          /* termios2: struct ktermios and two speeds */

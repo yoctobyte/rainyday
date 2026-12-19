@@ -17,6 +17,7 @@
 #define TIOCSWINSZ  0x40087467          /* _IOW('t', 103, struct winsize) */
 #define FIONREAD    0x8004667F          /* _IOR('f', 127, int) */
 #define FIONBIO     0x4004667E          /* _IOW('f', 126, int) */
+#define FIOASYNC    0x4004667D          /* _IOW('f', 125, int) */
 #define TIOCNOTTY   0x5422              /* _IO('T', 34) */
 #define TIOCGSID    0x80045429          /* _IOR('T', 41, pid_t) */
 #define TCGETS2     0x802C542A          /* _IOR('T', 42, struct termios2) */

@@ -59,6 +59,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #define O_EXCL       0200
 #define O_TRUNC      01000
 #define O_APPEND     02000
+#define O_ASYNC      020000
 #define O_DIRECTORY  0200000
 #define O_DIRECT     040000
 #define O_CLOEXEC    02000000
@@ -1706,8 +1707,41 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
     case F_SETFL:
         /* the boot console is one open file shared by init's descendants,
            as on Linux, so this reaches all of them */
-        f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
+        f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK | O_ASYNC)) | ((int)arg & (O_APPEND | O_NONBLOCK | O_ASYNC));
+        if (f->sock)                    /* (SIGIO for sockets only: elsewhere the flag is kept, no signal) */
+            f->sock->async = !!(f->flags & O_ASYNC);
         return 0;
+    case 8:                             /* F_SETOWN: a pid, or minus a process group */
+    case 9:                             /* F_GETOWN */
+        if (cmd == 9)
+            return f->owner > 0 ? pid_vnr(f->owner) : f->owner;
+        if ((long)arg > 0) {
+            struct proc *o = proc_find_user((int)arg);
+            if (!o)
+                return -ESRCH;
+            f->owner = o->pid;          /* (kept as the kernel's pid: SIGIO finds it) */
+        } else
+            f->owner = (int)arg;
+        if (f->sock)
+            f->sock->owner = f->owner;
+        return 0;
+    case 15:                            /* F_SETOWN_EX: { type, pid } (glibc's F_GETOWN is F_GETOWN_EX) */
+    case 16: {                          /* F_GETOWN_EX */
+        int32_t ex[2];
+        if (cmd == 16) {
+            /* (a thread owner, F_OWNER_TID 0, is kept as its process) */
+            ex[0] = f->owner < 0 ? 2 : 1;       /* F_OWNER_PGRP, F_OWNER_PID */
+            ex[1] = f->owner < 0 ? -f->owner : f->owner ? pid_vnr(f->owner) : 0;
+            return copy_to_user(arg, ex, sizeof ex) ? -EFAULT : 0;
+        }
+        if (copy_from_user(ex, arg, sizeof ex))
+            return -EFAULT;
+        if (ex[0] < 0 || ex[0] > 2 || ex[1] < 0)
+            return -EINVAL;
+        if (ex[0] == 2)
+            return sys_fcntl(fd, 8, (uint64_t)(int64_t)-ex[1]);
+        return sys_fcntl(fd, 8, (uint64_t)ex[1]);
+    }
     case 1031:                          /* F_SETPIPE_SZ */
     case 1032:                          /* F_GETPIPE_SZ */
         if (f->kind != FILE_PIPE)
@@ -1828,6 +1862,15 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         if (get_user(on, arg))
             return -EFAULT;
         f->flags = on ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
+        return 0;
+    }
+    case FIOASYNC: {                    /* as F_SETFL's O_ASYNC (nginx: its channel to a worker) */
+        int32_t on;
+        if (get_user(on, arg))
+            return -EFAULT;
+        f->flags = on ? (f->flags | O_ASYNC) : (f->flags & ~O_ASYNC);
+        if (f->sock)
+            f->sock->async = !!on;
         return 0;
     }
     }

@@ -475,6 +475,13 @@ long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock)
    socket's state is woken through its own socket or its listener. */
 void sock_poll_wake(struct socket *s)
 {
+    if (s && s->async && s->owner) {    /* O_ASYNC: SIGIO to the owner at each change, as Linux's */
+        struct proc *p = s->owner > 0 ? proc_find(s->owner) : 0;
+        if (p)
+            signal_send_process(p, SIGIO);
+        else if (s->owner < 0)
+            signal_send_group(-s->owner, SIGIO);
+    }
     if (s && s->polled) {
         s->polled = 0;
         wakeup(&poll_chan);

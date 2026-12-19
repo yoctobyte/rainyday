@@ -224,6 +224,7 @@ struct file {
                                    to the reads after it (as Linux's seq_file: a reader in
                                    pieces sees one whole text; ticket 0151) */
     uint64_t gen_len;
+    int owner;                  /* F_SETOWN: a pid, or minus a process group (SIGIO's, for a socket) */
 };
 
 /* device numbers */
