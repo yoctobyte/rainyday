@@ -22,6 +22,8 @@
 #define IFF_TUN    0x0001
 #define IFF_TAP    0x0002
 #define IFF_NO_PI  0x1000
+#define IFF_ONE_QUEUE 0x2000          /* (ignored, as on Linux: OpenVPN asks for it) */
+#define IFF_VNET_HDR  0x4000          /* a virtio_net_hdr before each one (wireguard-go, tailscale) */
 #define TUN_PI     4
 #define TUN_QUEUE  64                   /* frames waiting to be read; more are dropped */
 
@@ -31,6 +33,8 @@
 #define TUNSETOFFLOAD  0x400454d0UL     /* _IOW('T', 208, unsigned int) */
 #define TUNSETCARRIER  0x400454e2UL     /* _IOW('T', 226, int) */
 #define TUNGETIFF      0x800454d2UL     /* _IOR('T', 210, unsigned int) */
+#define TUNGETVNETHDRSZ 0x800454d7UL    /* _IOR('T', 215, int) */
+#define TUNSETVNETHDRSZ 0x400454d8UL    /* _IOW('T', 216, int) */
 
 struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF reads it */
     char name[16];
@@ -40,7 +44,8 @@ struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF rea
 
 struct tun {
     struct netdev *dev;                 /* 0 until TUNSETIFF */
-    int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI */
+    int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI, IFF_VNET_HDR */
+    int vnet_sz;                        /* the virtio_net_hdr's size (TUNSETVNETHDRSZ; 10) */
     unsigned head, tail;                /* the queue: tail - head frames */
     uint8_t *frame[TUN_QUEUE];
     uint16_t len[TUN_QUEUE];
@@ -54,6 +59,7 @@ int tun_open(struct file **out, int flags)
         kfree(t);
         return -ENOMEM;
     }
+    t->vnet_sz = 10;
     f->priv = t;
     *out = f;
     return 0;
@@ -114,17 +120,22 @@ long tun_read(struct file *f, void *buf, uint64_t n)
             return -EBADFD;
     }
     unsigned slot = t->head % TUN_QUEUE;
-    size_t len = t->len[slot], pi = (t->flags & IFF_NO_PI) ? 0 : TUN_PI, k = len;
+    /* IFF_VNET_HDR: a header after the tun_pi, all zero: no offload, the
+       checksums done (as no offload was taken: TUNSETOFFLOAD) */
+    size_t vh = (t->flags & IFF_VNET_HDR) ? (size_t)t->vnet_sz : 0;
+    size_t len = t->len[slot], pi = ((t->flags & IFF_NO_PI) ? 0 : TUN_PI) + vh, k = len;
     uint8_t *fr = t->frame[slot];
     if (pi + k > n)
         k = n > pi ? (size_t)n - pi : 0;        /* the rest of it is lost, as on Linux */
     if (pi) {
         if (n < pi)
             return -EINVAL;
+        memset((uint8_t *)buf + pi - vh, 0, vh);
         uint16_t proto = (t->flags & IFF_TAP) ? (uint16_t)(fr[12] << 8 | fr[13]) : ETH_P_IP;
         uint8_t h[TUN_PI] = { pi + len > n ? 1 : 0, 0, (uint8_t)(proto >> 8), (uint8_t)proto };   /* (1: TUN_PKT_STRIP) */
         t->head++;                      /* (taken before the copies: they may sleep) */
-        memcpy(buf, h, TUN_PI);
+        if (pi > vh)
+            memcpy(buf, h, TUN_PI);
     } else {
         t->head++;
     }
@@ -139,8 +150,12 @@ long tun_write(struct file *f, const void *buf, uint64_t n)
     struct tun *t = f->priv;
     if (!t->dev)
         return -EBADFD;
-    size_t pi = (t->flags & IFF_NO_PI) ? 0 : TUN_PI;
+    size_t vh = (t->flags & IFF_VNET_HDR) ? (size_t)t->vnet_sz : 0;
+    size_t pi = ((t->flags & IFF_NO_PI) ? 0 : TUN_PI) + vh;
     if (n < pi)
+        return -EINVAL;
+    const uint8_t *hv = (const uint8_t *)buf + pi - vh;
+    if (vh && (hv[0] || hv[1]))         /* (flags, gso_type: no offload was offered) */
         return -EINVAL;
     const uint8_t *p = (const uint8_t *)buf + pi;
     size_t len = (size_t)n - pi;
@@ -187,7 +202,7 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
         return -EPERM;                  /* (devices are the first namespace's: one made from
                                            another was the host's, the second audit) */
     int kind = r->flags & (IFF_TUN | IFF_TAP);
-    if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI)))
+    if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI | IFF_ONE_QUEUE | IFF_VNET_HDR)))
         return -EINVAL;
     char want[16], name[16];
     memcpy(want, r->name, 15);
@@ -216,7 +231,7 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
         d->set_mac = tap_set_mac;
     d->priv = t;
     t->dev = d;
-    t->flags = r->flags;
+    t->flags = r->flags & ~IFF_ONE_QUEUE;
     sysfs_net_add(d);
     memcpy(r->name, d->name, 16);
     return 0;
@@ -243,8 +258,21 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return copy_to_user(arg, &r, sizeof r);
     }
     case TUNGETFEATURES: {
-        uint32_t feat = IFF_TUN | IFF_TAP | IFF_NO_PI;
+        uint32_t feat = IFF_TUN | IFF_TAP | IFF_NO_PI | IFF_ONE_QUEUE | IFF_VNET_HDR;
         return put_user(feat, arg);
+    }
+    case TUNGETVNETHDRSZ: {
+        int32_t sz = t->vnet_sz;
+        return put_user(sz, arg);
+    }
+    case TUNSETVNETHDRSZ: {
+        int32_t sz;
+        if (get_user(sz, arg))
+            return -EFAULT;
+        if (sz < 10 || sz > 64)
+            return -EINVAL;
+        t->vnet_sz = sz;
+        return 0;
     }
     case TUNSETPERSIST:                 /* off is what there is */
         return arg ? -EINVAL : 0;
