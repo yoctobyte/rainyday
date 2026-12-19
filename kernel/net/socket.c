@@ -337,7 +337,9 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     uint32_t src = s->lip ? s->lip : net_src_for(dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
+    net_tx_mark = s->mark;
     int sent = ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
+    net_tx_mark = 0;
     if (sent < 0)
         return sent == IP_FILTERED ? -EPERM : -ENETUNREACH;     /* (filtered: EPERM, as Linux) */
     return (long)n;
@@ -377,7 +379,9 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     msg[2] = msg[3] = 0;
     uint16_t sum = inet_checksum(msg, n, 0);
     memcpy(msg + 2, &sum, 2);
+    net_tx_mark = s->mark;
     int sent = ip_send(0, dst, IPPROTO_ICMP, msg, n);
+    net_tx_mark = 0;
     if (sent == IP_FILTERED)
         return -EPERM;
     if (sent < 0)
@@ -1693,6 +1697,14 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->hdrincl = v != 0;
         return 0;
     }
+    if (level == SOL_SOCKET && opt == 36) {     /* SO_MARK: CAP_NET_ADMIN, as Linux */
+        if (len < 4)
+            return -EINVAL;
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        s->mark = (uint32_t)v;
+        return 0;
+    }
     if (level == SOL_SOCKET && opt == 2) {      /* SO_REUSEADDR */
         if (len < 4)
             return -EINVAL;
@@ -1823,6 +1835,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         case SO_DOMAIN: v = s->v6 ? 10 : s->domain; break;
         case SO_PROTOCOL: v = s->domain == AF_UNIX ? 0 : s->proto; break;
         case SO_ACCEPTCONN: v = s->listening; break;
+        case 36: v = (int32_t)s->mark; break;       /* SO_MARK */
         case 6: v = s->broadcast; break;            /* SO_BROADCAST */
         case 2: v = s->reuseaddr; break;            /* SO_REUSEADDR */
         case SO_ERROR:

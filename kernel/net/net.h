@@ -80,6 +80,32 @@ int netdev_count(void);
 /* the interface a packet to dst leaves by and the next hop on it (dst,
    or the gateway); 0: no route */
 struct netdev *net_route(uint32_t dst, uint32_t *hop);
+
+/* policy routing (net/fib.c) */
+enum { RTN_UNICAST = 1, RTN_BLACKHOLE = 6, RTN_UNREACHABLE = 7, RTN_PROHIBIT = 8, RTN_THROW = 9 };
+enum { FR_TO_TBL = 1, FR_BLACKHOLE = 6, FR_UNREACHABLE = 7, FR_PROHIBIT = 8 };
+enum { FRH_PRIO = 1, FRH_TABLE = 2, FRH_MARK = 4, FRH_ACTION = 8, FRH_SUPPRESS = 16 };
+struct fib_route {
+    uint8_t used, plen, type, scope, protocol;
+    uint32_t dst, gw, prefsrc, table, metric;
+    int oif;
+};
+struct fib_rule {
+    uint8_t used;
+    uint32_t prio, table;
+    uint8_t action, invert;
+    uint32_t fwmark, fwmask;
+    int suppress_plen;                  /* -1: none */
+};
+extern uint32_t net_tx_mark;
+struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop);
+int fib_route_add(const struct fib_route *r, int replace, int excl);
+int fib_route_del(const struct fib_route *r, int any_metric);
+const struct fib_route *fib_route_at(int i);
+void fib_dev_gone(int index);
+int fib_rule_add(const struct fib_rule *u, int excl);
+int fib_rule_del(const struct fib_rule *u, unsigned has);
+const struct fib_rule *fib_rule_at(int i);
 #define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
 /* the interface with address ip (up or not), or 0 */
 struct netdev *net_addr_dev(uint32_t ip);

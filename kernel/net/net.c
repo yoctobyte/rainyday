@@ -113,6 +113,7 @@ static void forget_dev(int index);
 
 void netdev_free(struct netdev *d)
 {
+    fib_dev_gone(d->index);             /* (its routes go with it) */
     if (netif.gw_index == d->index) {
         netif.gw = 0;
         netif.gw_index = 0;
@@ -153,19 +154,7 @@ static int any_up(void)
 
 struct netdev *net_route(uint32_t dst, uint32_t *hop)
 {
-    for (int i = 0; i < NETDEV_MAX; i++) {     /* on a subnet of ours */
-        struct netdev *d = &netdevs[i];
-        if (d->used && d->up && d->ip && (dst & d->mask) == (d->ip & d->mask)) {
-            *hop = dst;
-            return d;
-        }
-    }
-    struct netdev *d = netdev_by_index(netif.gw_index);
-    if (d && d->up && netif.gw) {
-        *hop = netif.gw;
-        return d;
-    }
-    return 0;
+    return fib_lookup(dst, net_tx_mark, hop);   /* (net/fib.c: tables and rules) */
 }
 
 struct netdev *net_addr_dev(uint32_t ip)

@@ -55,6 +55,8 @@ static int nl_used(int i)
 #define RTM_GETROUTE 26
 #define RTM_NEWNEIGH 28
 #define RTM_GETNEIGH 30
+#define RTM_NEWRULE 32
+#define RTM_DELRULE 33
 #define RTM_GETRULE 34
 #define RTM_GETQDISC 38
 
@@ -78,6 +80,12 @@ static int nl_used(int i)
 #define RTA_GATEWAY 5
 #define RTA_PREFSRC 7
 #define RTA_TABLE 15
+#define RTA_PRIORITY 6
+#define FRA_PRIORITY 6
+#define FRA_FWMARK 10
+#define FRA_SUPPRESS_PREFIXLEN 14
+#define FRA_TABLE 15
+#define FRA_FWMASK 16
 
 /* interface flags */
 #define IFF_UP 0x1
@@ -302,6 +310,50 @@ static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len
     end(o);
 }
 
+/* a route of the tables (net/fib.c) */
+static void fib_route_msg(struct out *o, const struct fib_route *f, uint16_t flags)
+{
+    struct rtmsg *r = begin(o, RTM_NEWROUTE, flags, sizeof *r);
+    r->family = AF_INET;
+    r->dst_len = f->plen;
+    r->table = f->table < 256 ? (uint8_t)f->table : 252;    /* (RT_TABLE_COMPAT: the attribute says) */
+    r->protocol = f->protocol ? f->protocol : 4;
+    r->scope = f->scope;
+    r->type = f->type;
+    attr32(o, RTA_TABLE, f->table);
+    if (f->plen)
+        attr_ip(o, RTA_DST, f->dst);
+    if (f->gw)
+        attr_ip(o, RTA_GATEWAY, f->gw);
+    if (f->prefsrc)
+        attr_ip(o, RTA_PREFSRC, f->prefsrc);
+    if (f->metric)
+        attr32(o, RTA_PRIORITY, f->metric);
+    if (f->oif)
+        attr32(o, RTA_OIF, (uint32_t)f->oif);
+    end(o);
+}
+
+static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags)
+{
+    uint8_t *f = begin(o, RTM_NEWRULE, flags, 12);   /* struct fib_rule_hdr */
+    f[0] = AF_INET;
+    f[4] = u->table < 256 ? (uint8_t)u->table : 252;
+    f[7] = u->action;
+    if (u->invert)
+        f[8] = 2;                       /* FIB_RULE_INVERT */
+    attr32(o, FRA_PRIORITY, u->prio);
+    if (u->action == FR_TO_TBL)
+        attr32(o, FRA_TABLE, u->table);
+    if (u->fwmask) {
+        attr32(o, FRA_FWMARK, u->fwmark);
+        attr32(o, FRA_FWMASK, u->fwmask);
+    }
+    if (u->suppress_plen >= 0)
+        attr32(o, FRA_SUPPRESS_PREFIXLEN, (uint32_t)u->suppress_plen);
+    end(o);
+}
+
 static void dump(struct out *o, uint16_t type, uint8_t family)
 {
     switch (type) {
@@ -333,8 +385,19 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
             if (d->used && d->up && d->ip)
                 route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
         }
+        if (net_in_first())
+            for (int i = 0; i < 256; i++)
+                if (fib_route_at(i))
+                    fib_route_msg(o, fib_route_at(i), NLM_F_MULTI);
         break;
     }
+    case RTM_GETRULE:
+        if ((family && family != AF_INET) || !net_in_first())
+            break;
+        for (int i = 0; i < 64; i++)
+            if (fib_rule_at(i))
+                fib_rule_msg(o, fib_rule_at(i), NLM_F_MULTI);
+        break;
     case RTM_GETNEIGH: {                /* the ARP cache (the devices: the first namespace's) */
         if ((family && family != AF_INET) || !net_in_first())
             break;
@@ -621,6 +684,48 @@ static int change(const struct nlmsghdr *h)
         d->mask = mask_of(a->prefixlen);
         return 0;
     }
+    case RTM_NEWRULE:
+    case RTM_DELRULE: {
+        if (h->len < sizeof *h + 12)
+            return -EINVAL;
+        const uint8_t *fh = (const uint8_t *)(h + 1);   /* struct fib_rule_hdr */
+        if (fh[0] != AF_INET)
+            return -EAFNOSUPPORT;
+        if (!net_in_first())
+            return -EOPNOTSUPP;
+        if (fh[1] || fh[2] || fh[3])
+            return -EOPNOTSUPP;         /* (from/to/tos selectors: none here) */
+        const uint32_t *prio = find_attr(h, 12, FRA_PRIORITY, 4);
+        const uint32_t *tab = find_attr(h, 12, FRA_TABLE, 4);
+        const uint32_t *mark = find_attr(h, 12, FRA_FWMARK, 4);
+        const uint32_t *mask = find_attr(h, 12, FRA_FWMASK, 4);
+        const uint32_t *sup = find_attr(h, 12, FRA_SUPPRESS_PREFIXLEN, 4);
+        if (find_attr(h, 12, 1, 0) || find_attr(h, 12, 2, 0) || find_attr(h, 12, 3, 0))
+            return -EOPNOTSUPP;         /* (FRA_DST, FRA_SRC, FRA_IIFNAME) */
+        struct fib_rule u;
+        memset(&u, 0, sizeof u);
+        u.action = fh[7];
+        u.table = tab ? *tab : fh[4];
+        u.invert = (fh[8] & 2) != 0;
+        u.fwmark = mark ? *mark : 0;
+        u.fwmask = mask ? *mask : mark ? 0xFFFFFFFFu : 0;
+        u.suppress_plen = sup ? (int)*sup : -1;
+        u.prio = prio ? *prio : 0;
+        if (h->type == RTM_DELRULE)
+            return fib_rule_del(&u, (prio ? FRH_PRIO : 0) | (u.table ? FRH_TABLE : 0) | (mark ? FRH_MARK : 0) |
+                                    (u.action ? FRH_ACTION : 0) | (sup ? FRH_SUPPRESS : 0));
+        if (!u.action)
+            u.action = FR_TO_TBL;
+        if (u.action != FR_TO_TBL && u.action != FR_BLACKHOLE && u.action != FR_UNREACHABLE && u.action != FR_PROHIBIT)
+            return -EINVAL;
+        if (u.action == FR_TO_TBL && !u.table)
+            return -EINVAL;
+        if (!prio) {                    /* (none: just above the first after 0, as Linux) */
+            const struct fib_rule *a = fib_rule_at(1);
+            u.prio = a && a->prio > 0 ? a->prio - 1 : 0;
+        }
+        return fib_rule_add(&u, (h->flags & 0x200) != 0);
+    }
     case RTM_NEWROUTE:
     case RTM_DELROUTE: {
         if (h->len < sizeof *h + sizeof(struct rtmsg))
@@ -628,10 +733,52 @@ static int change(const struct nlmsghdr *h)
         const struct rtmsg *r = (const void *)(h + 1);
         if (r->family != AF_INET)
             return -EAFNOSUPPORT;
-        if (r->dst_len != 0)
-            return 0;                   /* the subnet's route is the address's */
         const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY, 4);
         const uint32_t *oif = find_attr(h, sizeof *r, RTA_OIF, 4);
+        const uint32_t *tab = find_attr(h, sizeof *r, RTA_TABLE, 4);
+        const uint32_t *dst = find_attr(h, sizeof *r, RTA_DST, 4);
+        const uint32_t *met = find_attr(h, sizeof *r, RTA_PRIORITY, 4);
+        const uint32_t *src = find_attr(h, sizeof *r, RTA_PREFSRC, 4);
+        uint32_t table = tab ? *tab : r->table ? r->table : 254;
+        if (r->dst_len > 32)
+            return -EINVAL;
+        /* main's default route by a gateway, unmetered: netif's, as before
+           (DHCP's); anything else: the tables (net/fib.c) */
+        int classic = table == 254 && r->dst_len == 0 && (h->type == RTM_DELROUTE || (gw && r->type <= 1)) &&
+                      !(met && *met);
+        if (!classic) {
+            if (!net_in_first())
+                return -EOPNOTSUPP;     /* (another namespace's: its loopback alone) */
+            struct fib_route f;
+            memset(&f, 0, sizeof f);
+            f.plen = r->dst_len;
+            f.dst = dst ? ntohl(*dst) & (r->dst_len ? ~(0xFFFFFFFFu >> r->dst_len) : 0) : 0;
+            f.gw = gw ? ntohl(*gw) : 0;
+            f.prefsrc = src ? ntohl(*src) : 0;
+            f.table = table;
+            f.metric = met ? *met : 0;
+            f.oif = oif ? (int)*oif : 0;
+            f.type = r->type ? r->type : RTN_UNICAST;
+            f.scope = r->scope;
+            f.protocol = r->protocol;
+            if (h->type == RTM_DELROUTE)
+                return fib_route_del(&f, !met);
+            if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE &&
+                f.type != RTN_PROHIBIT && f.type != RTN_THROW)
+                return -EINVAL;
+            if (f.type == RTN_UNICAST) {
+                if (f.gw && !f.oif) {   /* the gateway's interface: the one on its subnet */
+                    uint32_t hop;
+                    struct netdev *gd = fib_lookup(f.gw, 0, &hop);
+                    if (!gd || hop != f.gw)
+                        return -ENETUNREACH;
+                    f.oif = gd->index;
+                }
+                if (!f.oif || !nl_dev(f.oif))
+                    return -ENODEV;
+            }
+            return fib_route_add(&f, (h->flags & 0x100) != 0, (h->flags & 0x200) != 0);
+        }
         if (h->type == RTM_DELROUTE) {
             if (!net_in_first())
                 return -ESRCH;          /* (no default route here) */
@@ -909,6 +1056,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
             case RTM_GETADDR:
             case RTM_GETROUTE:
             case RTM_GETNEIGH:
+            case RTM_GETRULE:
                 if (h->flags & NLM_F_DUMP) {
                     dump(o, h->type, family);
                 } else if (h->type == RTM_GETLINK && h->len >= sizeof *h + sizeof(struct ifinfomsg)) {
@@ -929,7 +1077,6 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     reply_error(o, h, -EOPNOTSUPP);
                 }
                 break;
-            case RTM_GETRULE:
             case RTM_GETQDISC:
             case 42:                    /* RTM_GETTCLASS */
             case 46:                    /* RTM_GETTFILTER */

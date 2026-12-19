@@ -198,7 +198,10 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
         memcpy(seg + hl, data, len);
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
-    return ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
+    net_tx_mark = t->sock ? t->sock->mark : 0;
+    int r = ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
+    net_tx_mark = 0;
+    return r;
 }
 
 /* RSTs for segments nothing here has (to other hosts: 200 a second at most) */
