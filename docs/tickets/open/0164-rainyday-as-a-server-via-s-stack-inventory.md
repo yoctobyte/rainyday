@@ -1,0 +1,90 @@
+---
+id: 0164
+type: research
+area: net
+prio: 30
+parent: 
+blocked-by:
+owner:
+created: 2026-12-19
+summary: via's stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing
+---
+
+# 0164 Rainyday as a server: via's stack, inventory
+
+Owner 2026-12-19: could Rainyday take over server tasks? via is the example:
+nginx, Python apps, VPN tunnels. Don't build everything yet; first test what
+works and list what is missing. amd64 hardware dodges the aarch64 port (see
+0163 part 2).
+
+How it was tested: Alpine 3.24 on the pxx kernel in QEMU (1 CPU, 1 GB, user
+net), `tools/alpineboot.sh` with `CMDS='sh /root/srv.sh'`. The guest script
+is `tools/srvcheck-guest.sh`: apk add, then one `SRV ok|FAIL` line per
+check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
+
+## Works (run 7, on 5860cb8)
+
+- **nginx:** static files, TLS (ed25519), HTTP/2, sendfile of 8 MB, basic
+  auth, reload, and proxy_pass to gunicorn.
+- **Python 3.12:** sqlite3, ssl, asyncio, threads, multiprocessing (with
+  /dev/shm mounted), subprocess, a venv with pip installing flask and
+  gunicorn from PyPI, gunicorn -w 2 behind nginx (50 requests).
+- **Firewall:** nft tables, chains and rules, and a drop that takes effect.
+- **Other:** socat as a TCP forwarder (via's systemd-socket-proxyd role),
+  outbound HTTPS.
+- **OpenVPN 2.7:** p2p over UDP, both ends "Initialization Sequence
+  Completed".
+- **Tailscale:** tailscaled with `--tun=userspace-networking` (no tun, no
+  routes, needs no kernel support) starts; not logged in.
+
+## Fixed on the way
+
+- 48ee64a: FIOASYNC, O_ASYNC, F_SETOWN and SIGIO on sockets. nginx
+  served nothing because its workers never started.
+- 273cbc9, 09ea7ce: TUN flags IFF_ONE_QUEUE and IFF_VNET_HDR, and
+  offloads (checksum, TSO4 segmentation). TUNSETIFF had refused OpenVPN,
+  wireguard-go and tailscaled.
+- 5860cb8: per-device MTU (SIOCSIFMTU, ip link set mtu). TCP's MSS follows
+  it, and IP sends nothing over it.
+
+## Missing, roughly in order of what via needs
+
+1. **IPv6: none at all** (AF_INET6 is EAFNOSUPPORT). Python's
+   `http.server` binds `::` and dies. Tailscale disables tunneled IPv6.
+   Anything that listens on `[::]` fails, and many servers do by default.
+   Also needed for the public internet. The biggest item.
+2. **Policy routing** (`ip rule`, more than one table). tailscaled with a
+   real tun stops at "router.Up: adding IP rules: operation not supported".
+   A Tailscale gate in both tailnets needs it. Alternatively, run two
+   tailscaleds in userspace-networking mode (works now, but has no
+   tailnet IPs on the host: SOCKS/HTTP proxy only).
+3. **wireguard-go:** the device starts (tun, offloads, MTU), but `wg set`
+   gets EPROTO from its UAPI socket and the daemon then exits. The likely
+   cause is wireguard-go reading the request off the unix stream socket
+   (Go's netpoll, edge-triggered epoll). Not yet found; the strace recipe
+   is in the log below. Kernel WireGuard is absent, which is fine:
+   userspace is how Tailscale runs it anyway.
+4. **iptables (the nft-backed build):** it needs nft's xtables-compat
+   expressions (match/target, "Extension tcp revision 0") and base chains
+   made by it. ufw (via's firewall) sits on iptables. nft itself works.
+5. **IP fragmentation:** none sent (DF always) and none reassembled.
+   This is fine with VPN MTUs set right; it is a gap for UDP to the open
+   internet.
+6. **Not tried yet:** libvirt/KVM (webvm). It needs /dev/kvm inside
+   Rainyday, i.e. nested virtualization or the hardware, plus bridges or
+   veth. There are no veth, bridges, or moving interfaces between network
+   namespaces (RTM_NEWLINK kind: EOPNOTSUPP). Also not tried: cloudflared
+   (outbound only, should be easy) and systemd units with their
+   sandboxing (0070; OpenRC is used here).
+
+Done when: each item has a decision (do it, ticket it, or work around it),
+and a run of `srvcheck-guest.sh` on the NUC (amd64 hardware) matches
+QEMU's.
+
+## Log
+
+- 2026-12-19: opened. Seven runs: nginx, Python, OpenVPN and nft pass;
+  four kernel fixes (above). wireguard-go strace recipe:
+  `strace -f -o /tmp/st wireguard-go -f wg0 & wg set wg0 listen-port 51820
+  private-key K`, then look at the UAPI connection's reads (fd after
+  accept4 on wg0.sock). Logs are in /scratch/rainyday/srv/run*.log, vpn*.log.
