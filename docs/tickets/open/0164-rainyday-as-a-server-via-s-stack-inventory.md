@@ -49,7 +49,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
 
 ## Missing, roughly in order of what via needs
 
-1. **IPv6: none at all** (AF_INET6 is EAFNOSUPPORT). Python's
+1. **IPv6: none at all.** Since 99c3bb6, AF_INET6 sockets are a dual-stack stub with IPv4 inside, so [::] servers work; real IPv6 is still missing. Before that, AF_INET6 was EAFNOSUPPORT. Python's
    `http.server` binds `::` and dies. Tailscale disables tunneled IPv6.
    Anything that listens on `[::]` fails, and many servers do by default.
    Also needed for the public internet. The biggest item.
@@ -58,7 +58,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
    A Tailscale gate in both tailnets needs it. Alternatively, run two
    tailscaleds in userspace-networking mode (works now, but has no
    tailnet IPs on the host: SOCKS/HTTP proxy only).
-3. **wireguard-go:** the device starts (tun, offloads, MTU), but `wg set`
+3. **wireguard-go: works since 467df44 and 38a3aa3** (handshake and transfer between two local interfaces). Before: the device started (tun, offloads, MTU), but `wg set`
    gets EPROTO from its UAPI socket and the daemon then exits. The likely
    cause is wireguard-go reading the request off the unix stream socket
    (Go's netpoll, edge-triggered epoll). Not yet found; the strace recipe
@@ -88,3 +88,9 @@ QEMU's.
   `strace -f -o /tmp/st wireguard-go -f wg0 & wg set wg0 listen-port 51820
   private-key K`, then look at the UAPI connection's reads (fd after
   accept4 on wg0.sock). Logs are in /scratch/rainyday/srv/run*.log, vpn*.log.
+- 2026-12-19: wireguard-go fixed. (1) accept of an already-closed unix client left
+  the peer name unwritten; Go failed the accept and wireguard-go exited
+  (467df44). (2) UDP delivery gave datagrams to the IPV6_V6ONLY twin
+  socket (38a3aa3). The IPv6 stub is 99c3bb6. http.server works; it just
+  starts slowly (check wait 15 s). Left: policy routing, iptables xt-compat,
+  fragmentation, libvirt.
