@@ -31,6 +31,10 @@
 #define TUNSETPERSIST  0x400454cbUL     /* _IOW('T', 203, int) */
 #define TUNGETFEATURES 0x800454cfUL     /* _IOR('T', 207, unsigned int) */
 #define TUNSETOFFLOAD  0x400454d0UL     /* _IOW('T', 208, unsigned int) */
+#define TUN_F_CSUM     0x01
+#define TUN_F_TSO4     0x02
+#define TUN_F_TSO6     0x04
+#define TUN_F_TSO_ECN  0x08
 #define TUNSETCARRIER  0x400454e2UL     /* _IOW('T', 226, int) */
 #define TUNGETIFF      0x800454d2UL     /* _IOR('T', 210, unsigned int) */
 #define TUNGETVNETHDRSZ 0x800454d7UL    /* _IOR('T', 215, int) */
@@ -46,6 +50,7 @@ struct tun {
     struct netdev *dev;                 /* 0 until TUNSETIFF */
     int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI, IFF_VNET_HDR */
     int vnet_sz;                        /* the virtio_net_hdr's size (TUNSETVNETHDRSZ; 10) */
+    unsigned offload;                   /* TUNSETOFFLOAD's: TUN_F_CSUM, TUN_F_TSO4 (what may be written) */
     unsigned head, tail;                /* the queue: tail - head frames */
     uint8_t *frame[TUN_QUEUE];
     uint16_t len[TUN_QUEUE];
@@ -144,6 +149,71 @@ long tun_read(struct file *f, void *buf, uint64_t n)
     return (long)(pi + k);
 }
 
+/* An offloaded packet written to a TUN (TUNSETOFFLOAD took TUN_F_CSUM,
+   and TSO4 for GSO): its virtio_net_hdr asks for the checksum from
+   csum_start (NEEDS_CSUM), or for the TCP/IPv4 packet to be cut into
+   segments of gso_size (wireguard-go coalesces what it decrypts so). Each
+   one is made whole here, as Linux's GSO would, and received as
+   written. (A write is at most 64 KiB here: a coalesced packet of the
+   whole 64 KiB, with its header, would be cut by the write; wireguard-go
+   keeps them under it.) */
+#define VNET_F_NEEDS_CSUM 1
+#define VNET_GSO_TCPV4    1
+static long offloaded(struct netdev *d, const uint8_t *hv, const uint8_t *p, size_t len, unsigned off)
+{
+    static uint8_t seg[ETH_MTU];
+    unsigned flags = hv[0], gso = hv[1] & 0x7F;
+    unsigned gso_size = (unsigned)(hv[4] | hv[5] << 8);
+    unsigned cstart = (unsigned)(hv[6] | hv[7] << 8), coff = (unsigned)(hv[8] | hv[9] << 8);
+    if (gso == 0) {                     /* a checksum only */
+        if (!(flags & VNET_F_NEEDS_CSUM) || len > ETH_MTU || cstart + coff + 2 > len)
+            return -EINVAL;
+        memcpy(seg, p, len);
+        /* (the field holds the pseudo-header's sum: summed with the rest) */
+        uint16_t c = inet_checksum(seg + cstart, len - cstart, 0);
+        memcpy(seg + cstart + coff, &c, 2);
+        net_rx_l3(d, seg, len);
+        return 0;
+    }
+    if (gso != VNET_GSO_TCPV4 || !(off & TUN_F_TSO4) || len < 40 || (p[0] >> 4) != 4 || p[9] != 6)
+        return -EINVAL;
+    size_t ihl = (size_t)(p[0] & 15) * 4, thl = len > ihl + 12 ? (size_t)(p[ihl + 12] >> 4) * 4 : 0;
+    size_t h = ihl + thl;
+    if (ihl < 20 || thl < 20 || h > len || !gso_size || h + gso_size > ETH_MTU)
+        return -EINVAL;
+    uint32_t seq0 = (uint32_t)p[ihl + 4] << 24 | (uint32_t)p[ihl + 5] << 16 | (uint32_t)p[ihl + 6] << 8 | p[ihl + 7];
+    unsigned id0 = (unsigned)(p[4] << 8 | p[5]);
+    size_t data = len - h, at = 0;
+    for (unsigned i = 0; at < data || (i == 0 && data == 0); i++) {
+        size_t m = data - at < gso_size ? data - at : gso_size, sl = h + m;
+        memcpy(seg, p, h);
+        memcpy(seg + h, p + h + at, m);
+        seg[2] = (uint8_t)(sl >> 8); seg[3] = (uint8_t)sl;
+        seg[4] = (uint8_t)((id0 + i) >> 8); seg[5] = (uint8_t)(id0 + i);
+        seg[10] = seg[11] = 0;
+        uint16_t c = inet_checksum(seg, ihl, 0);
+        memcpy(seg + 10, &c, 2);
+        uint32_t sq = seq0 + (uint32_t)at;
+        seg[ihl + 4] = (uint8_t)(sq >> 24); seg[ihl + 5] = (uint8_t)(sq >> 16);
+        seg[ihl + 6] = (uint8_t)(sq >> 8); seg[ihl + 7] = (uint8_t)sq;
+        if (at + m < data)
+            seg[ihl + 13] &= (uint8_t)~0x09;    /* FIN and PSH: the last segment's */
+        if (i)
+            seg[ihl + 13] &= (uint8_t)~0x80;    /* CWR: the first's */
+        seg[ihl + 16] = seg[ihl + 17] = 0;
+        size_t tl = sl - ihl;
+        uint32_t ps = (uint32_t)(seg[12] << 8 | seg[13]) + (uint32_t)(seg[14] << 8 | seg[15]) +
+                      (uint32_t)(seg[16] << 8 | seg[17]) + (uint32_t)(seg[18] << 8 | seg[19]) + 6 + (uint32_t)tl;
+        c = inet_checksum(seg + ihl, tl, ps);
+        memcpy(seg + ihl + 16, &c, 2);
+        net_rx_l3(d, seg, sl);
+        at += m;
+        if (!data)
+            break;
+    }
+    return 0;
+}
+
 /* one frame (TAP) or packet (TUN), received by the interface */
 long tun_write(struct file *f, const void *buf, uint64_t n)
 {
@@ -155,15 +225,23 @@ long tun_write(struct file *f, const void *buf, uint64_t n)
     if (n < pi)
         return -EINVAL;
     const uint8_t *hv = (const uint8_t *)buf + pi - vh;
-    if (vh && (hv[0] || hv[1]))         /* (flags, gso_type: no offload was offered) */
-        return -EINVAL;
     const uint8_t *p = (const uint8_t *)buf + pi;
     size_t len = (size_t)n - pi;
+    struct netdev *d = t->dev;
+    if (vh && (hv[0] || hv[1])) {       /* (flags, gso_type) */
+        if ((t->flags & IFF_TAP) || !(t->offload & TUN_F_CSUM))
+            return -EINVAL;
+        if (!d->up) {
+            d->rx_dropped++;
+            return (long)n;
+        }
+        long e = offloaded(d, hv, p, len, t->offload);
+        return e < 0 ? e : (long)n;
+    }
     if (len > (t->flags & IFF_TAP ? ETH_HLEN : 0) + ETH_MTU)
         return -EINVAL;
     static uint8_t copy[ETH_HLEN + ETH_MTU];    /* (the stack keeps no pointer into it) */
     memcpy(copy, p, len);
-    struct netdev *d = t->dev;
     if (!d->up) {
         d->rx_dropped++;
         return (long)n;
@@ -276,8 +354,15 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
     }
     case TUNSETPERSIST:                 /* off is what there is */
         return arg ? -EINVAL : 0;
-    case TUNSETOFFLOAD:                 /* none offered: whole, checksummed frames */
-        return arg ? -EINVAL : 0;
+    case TUNSETOFFLOAD:
+        /* what the process may write: checksums left to do, TCP/IPv4 to
+           cut (TSO6 taken too, for wireguard-go's set, though no IPv6
+           comes); UDP's (USO) not. What is read is always whole. */
+        if (arg & ~(unsigned long)(TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6 | TUN_F_TSO_ECN) ||
+            ((arg & (TUN_F_TSO4 | TUN_F_TSO6 | TUN_F_TSO_ECN)) && !(arg & TUN_F_CSUM)))
+            return -EINVAL;
+        t->offload = (unsigned)arg;
+        return 0;
     case TUNSETCARRIER: {               /* the link, as the process behind it knows it */
         if (!t->dev)
             return -EBADFD;

@@ -4,9 +4,13 @@
    more), all zero because no offload is offered. Before this, TUNSETIFF
    said EINVAL to all three VPNs. A UDP datagram sent out of the
    interface is read with the header; one written with the header is
-   received by a socket; a header asking for GSO or checksum offload is
-   EINVAL; TUNSETOFFLOAD with offloads is EINVAL (wireguard-go then goes
-   without). Needs root (CAP_NET_ADMIN). Prints "tunvnettest: ok". */
+   received by a socket; a header asking for GSO or a checksum is EINVAL
+   until TUNSETOFFLOAD takes CSUM and TSO4 (wireguard-go needs them once
+   it has the header; UDP's USO is refused, as it then goes without).
+   Then a UDP datagram with its checksum left to do arrives, and a
+   coalesced TCP/IPv4 packet is cut in gso_size segments (to a closed
+   port: a reset for each). Needs root (CAP_NET_ADMIN). Prints
+   "tunvnettest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -77,7 +81,7 @@ int main(void)
     strcpy(r.ifr_name, "vpn0");
     r.ifr_flags = IFF_TUN_ | IFF_NO_PI_ | IFF_VNET_HDR_ | IFF_ONE_QUEUE_;
     CHECK(ioctl(fd, TUNSETIFF_, &r) == 0, "TUNSETIFF with IFF_VNET_HDR | IFF_ONE_QUEUE");
-    CHECK(ioctl(fd, TUNSETOFFLOAD_, 0x1UL) == -1 && errno == EINVAL && ioctl(fd, TUNSETOFFLOAD_, 0UL) == 0, "TUNSETOFFLOAD");
+    CHECK(ioctl(fd, TUNSETOFFLOAD_, 0x27UL) == -1 && errno == EINVAL && ioctl(fd, TUNSETOFFLOAD_, 0UL) == 0, "TUNSETOFFLOAD with USO");
     CHECK(up("vpn0", 0x0a4d0001) == 0, "vpn0 up as 10.77.0.1/24");
 
     /* out of the interface: the header, then the packet */
@@ -127,6 +131,45 @@ int main(void)
     w[1] = 0;
     w[0] = 1;                           /* VIRTIO_NET_HDR_F_NEEDS_CSUM */
     CHECK(write(fd, w, sizeof w) == -1 && errno == EINVAL, "a header asking for a checksum");
+
+    /* offloads taken: the checksum left to do */
+    CHECK(ioctl(fd, TUNSETOFFLOAD_, 0x07UL) == 0, "TUNSETOFFLOAD CSUM | TSO4 | TSO6");
+    w[0] = 1;
+    w[6] = 20; w[8] = 6;                /* csum_start: the UDP header; csum_offset: its checksum */
+    uint32_t ps = (10 << 8 | 77) + 2 + (10 << 8 | 77) + 1 + 17 + 12;
+    ps = (ps & 0xffff) + (ps >> 16);
+    ip[26] = (uint8_t)(ps >> 8); ip[27] = (uint8_t)ps;  /* the pseudo-header's sum, as a sender leaves it */
+    memcpy(ip + 28, "csum", 4);
+    CHECK(write(fd, w, sizeof w) == (ssize_t)sizeof w, "a write with NEEDS_CSUM");
+    memset(got, 0, sizeof got);
+    CHECK(poll(&pr, 1, 2000) == 1 && recv(rx, got, sizeof got, 0) == 4 && !memcmp(got, "csum", 4), "the checksummed datagram received");
+
+    /* a coalesced TCP packet: 3000 bytes in segments of 1000, to port 9 (closed) */
+    static uint8_t g[10 + 40 + 3000];
+    memset(g, 0, sizeof g);
+    g[0] = 1; g[1] = 1;                 /* NEEDS_CSUM, GSO_TCPV4 */
+    g[2] = 40; g[4] = 1000 & 0xff; g[5] = 1000 >> 8; g[6] = 20; g[8] = 16;
+    uint8_t *q = g + 10;
+    q[0] = 0x45; q[2] = (sizeof g - 10) >> 8; q[3] = (sizeof g - 10) & 0xff; q[8] = 64; q[9] = 6;
+    memcpy(q + 12, ip + 12, 8);
+    q[20] = 0x30; q[21] = 0x39; q[22] = 0; q[23] = 9;
+    q[24] = 0; q[25] = 1; q[26] = 0; q[27] = 0;   /* seq 65536 */
+    q[32] = 5 << 4; q[33] = 0x08; q[34] = 0xff; q[35] = 0xff;   /* PSH only: no ACK */
+    CHECK(write(fd, g, sizeof g) == (ssize_t)sizeof g, "a GSO write");
+    int rsts = 0;
+    unsigned acks = 0;
+    for (;;) {
+        struct pollfd pf = { fd, POLLIN, 0 };
+        ssize_t n = poll(&pf, 1, 1000) == 1 ? read(fd, p, sizeof p) : -1;
+        if (n < 0)
+            break;
+        uint8_t *t = p + 10 + 20;
+        if (n >= 10 + 40 && p[10 + 9] == 6 && (t[13] & 0x04)) {
+            rsts++;
+            acks |= 1u << (((unsigned)(t[8] << 24 | t[9] << 16 | t[10] << 8 | t[11]) - 65536) / 1000);
+        }
+    }
+    CHECK(rsts == 3 && acks == (1u << 1 | 1u << 2 | 1u << 3), "a reset for each of 3 segments (%d, acks %#x)", rsts, acks);
 
     if (!bad)
         printf("tunvnettest: ok\n");
