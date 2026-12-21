@@ -257,6 +257,22 @@ static void deliver6(struct socket *s, const uint8_t *src, uint16_t sport, int i
     dgram_deliver(s, &meta, data, len);
 }
 
+static int joined(struct socket *s, const uint8_t *g, int iif)
+{
+    for (int i = 0; i < 8; i++)
+        if (s->mc6[i].used && in6_eq(s->mc6[i].g, g) && (!s->mc6[i].index || iif == 1 || s->mc6[i].index == iif))
+            return 1;
+    return 0;
+}
+
+int sock6_mc_joined(const uint8_t *g, int iif)
+{
+    for (struct socket *s = sockets; s; s = s->next)
+        if (s->domain == AF_INET && s->v6 && s->net == net_now() && joined(s, g, iif))
+            return 1;
+    return 0;
+}
+
 int udp6_rx(const uint8_t *pkt, const uint8_t *seg, size_t len, int iif)
 {
     const uint8_t *src = pkt + 8, *dst = pkt + 24;
@@ -268,9 +284,15 @@ int udp6_rx(const uint8_t *pkt, const uint8_t *seg, size_t len, int iif)
         return 1;
     if (!h->sum || inet_checksum(seg, ulen, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)ulen)) != 0)
         return 1;                       /* (IPv6: a checksum always, RFC 8200) */
-    if (in6_is_mc(dst))
-        return 1;                       /* (multicast groups: not joined here yet) */
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
+    if (in6_is_mc(dst)) {               /* to every socket on the port that joined the group */
+        for (struct socket *s = sockets; s; s = s->next)
+            if (s->domain == AF_INET && s->type == SOCK_DGRAM && s->proto == IPPROTO_UDP && s->lport == dport &&
+                s->net == net_now() && takes6(s) && (!s->in6 || in6_is_any(s->lip6) || in6_eq(s->lip6, dst)) &&
+                joined(s, dst, iif))
+                deliver6(s, src, sport, iif, seg + sizeof *h, ulen - sizeof *h);
+        return 1;
+    }
     struct socket *best = 0;
     int best_score = -1;
     for (struct socket *s = sockets; s; s = s->next) {
@@ -316,7 +338,9 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
     net_tx_mark = s->mark;
-    int sent = ip6_send(src, dst, (int)scope, IPPROTO_UDP, 0, seg, sizeof *h + n);
+    int mc = in6_is_mc(dst);            /* (multicast: IPV6_MULTICAST_IF's interface, hop limit 1 by default) */
+    int sent = ip6_send(src, dst, mc && !scope ? s->mcif6 : (int)scope, IPPROTO_UDP,
+                        mc ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6, seg, sizeof *h + n);
     net_tx_mark = 0;
     if (sent == IP_FILTERED)
         return -EPERM;
@@ -2021,8 +2045,51 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
             s->hlim6 = v < 0 ? 0 : v;
             return 0;
         }
-        /* (traffic class, multicast hops, recvpktinfo, recvhoplimit, recvtclass: taken, not told) */
-        if (opt == 67 || opt == 18 || opt == 49 || opt == 50 || opt == 51 || opt == 66)
+        if (opt == 20 || opt == 21) {   /* IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP: struct ipv6_mreq */
+            uint8_t mr[20];
+            if (len < 20)
+                return -EINVAL;
+            if (copy_from_user(mr, val, 20))
+                return -EFAULT;
+            int idx;
+            memcpy(&idx, mr + 16, 4);
+            if (!in6_is_mc(mr))
+                return -EINVAL;
+            if (idx && idx != 1 && !netdev_by_index(idx))
+                return -ENODEV;
+            for (int i = 0; i < 8; i++)
+                if (s->mc6[i].used && in6_eq(s->mc6[i].g, mr) && s->mc6[i].index == idx) {
+                    if (opt == 21)
+                        s->mc6[i].used = 0;
+                    return opt == 20 ? -EADDRINUSE : 0;
+                }
+            if (opt == 21)
+                return -EADDRNOTAVAIL;
+            for (int i = 0; i < 8; i++)
+                if (!s->mc6[i].used) {
+                    memcpy(s->mc6[i].g, mr, 16);
+                    s->mc6[i].index = idx;
+                    s->mc6[i].used = 1;
+                    return 0;
+                }
+            return -ENOBUFS;            /* (eight a socket, here) */
+        }
+        if (opt == 17) {                /* IPV6_MULTICAST_IF */
+            if (len < 4)
+                return -EINVAL;
+            if (v && !netdev_by_index(v))
+                return -ENODEV;
+            s->mcif6 = v;
+            return 0;
+        }
+        if (opt == 18) {                /* IPV6_MULTICAST_HOPS: -1 the default (1) */
+            if (len < 4 || v < -1 || v > 255)
+                return -EINVAL;
+            s->mchops6 = v <= 0 ? 0 : v;
+            return 0;
+        }
+        /* (traffic class, multicast loop, recvpktinfo, recvhoplimit, recvtclass: taken, not told) */
+        if (opt == 67 || opt == 19 || opt == 49 || opt == 50 || opt == 51 || opt == 66)
             return 0;
         return -ENOPROTOOPT;
     }

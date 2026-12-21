@@ -153,6 +153,21 @@ int main(void)
     poll(&pe, 1, 500);
     CHECK(recv(uc, g, sizeof g, MSG_DONTWAIT) == -1 && errno == ECONNREFUSED, "ECONNREFUSED (ICMPv6 port unreachable)");
     close(uc);
+    /* multicast: a socket joins ff02::fb (any interface); another sends to it: the copy comes back to the member */
+    int mr = socket(AF_INET6, SOCK_DGRAM, 0), ms = socket(AF_INET6, SOCK_DGRAM, 0);
+    struct sockaddr_in6 mb = { .sin6_family = AF_INET6, .sin6_port = htons(5353), .sin6_addr = IN6ADDR_ANY_INIT };
+    struct ipv6_mreq mq = { .ipv6mr_interface = 0 };
+    inet_pton(AF_INET6, "ff02::fb", &mq.ipv6mr_multiaddr);
+    CHECK(setsockopt(mr, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0 && bind(mr, (void *)&mb, sizeof mb) == 0 &&
+          setsockopt(mr, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mq, sizeof mq) == 0, "join ff02::fb");
+    struct sockaddr_in6 mt = mb;
+    mt.sin6_addr = mq.ipv6mr_multiaddr;
+    CHECK(sendto(ms, "md", 2, 0, (void *)&mt, sizeof mt) == 2, "to ff02::fb");
+    struct pollfd pm = { mr, POLLIN, 0 };
+    CHECK(poll(&pm, 1, 1000) == 1 && recv(mr, g, sizeof g, 0) == 2 && !memcmp(g, "md", 2), "the member has it");
+    CHECK(setsockopt(mr, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &mq, sizeof mq) == 0, "leave");
+    CHECK(sendto(ms, "m2", 2, 0, (void *)&mt, sizeof mt) == 2 && poll(&pm, 1, 300) == 0, "not after leaving");
+    close(mr), close(ms);
     char dv[8] = { 0 };
     int df = open("/proc/sys/net/ipv6/conf/all/disable_ipv6", O_RDONLY);
     CHECK(df >= 0 && read(df, dv, sizeof dv) > 0 && dv[0] == '0', "disable_ipv6 0");

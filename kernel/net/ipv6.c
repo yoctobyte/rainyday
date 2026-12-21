@@ -203,6 +203,10 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
     *err = -ENETUNREACH;
     if (in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2)) {
         struct netdev *d = oif ? dev_of(oif) : 0;
+        if (!d && !oif && in6_is_mc(dst))       /* (a link's group, no interface named: the first one up, as Linux's ff00::/8 routes) */
+            for (int i = 0; i < NETDEV_MAX && !d; i++)
+                if (netdevs[i].used && dev_ok(&netdevs[i]))
+                    d = &netdevs[i];
         if (!d) {
             *err = -EINVAL;             /* (a link's address needs its interface: Linux's EINVAL) */
             return 0;
@@ -520,6 +524,8 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
         loop6(pkt, len);                /* (interface-local: stays here) */
         return 0;
     }
+    if (in6_is_mc(dst) && sock6_mc_joined(dst, d->index))
+        loop6(pkt, len);                /* (a group joined here too: a copy to ourselves, IPV6_MULTICAST_LOOP's default) */
     return out_dev(d, hop, pkt, len);
 }
 
@@ -728,6 +734,8 @@ static int to_us6(struct netdev *d, const uint8_t *dst, int iif)
     static const uint8_t all1[16] = { 0xFF, 1, [15] = 1 }, all2[16] = { 0xFF, 2, [15] = 1 };
     if (in6_eq(dst, all1) || in6_eq(dst, all2))
         return 1;
+    if (sock6_mc_joined(dst, d ? iif : 1))
+        return 1;                       /* (a group a socket joined) */
     if (in6_is_mc(dst) && dst[1] == 2 && dst[11] == 1 && dst[12] == 0xFF) {  /* solicited-node */
         for (int i = 0; i < A6_MAX; i++)
             if (addrs[i].used && (!d || addrs[i].index == iif) && memcmp(addrs[i].a + 13, dst + 13, 3) == 0)
