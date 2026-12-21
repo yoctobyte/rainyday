@@ -152,8 +152,8 @@ int main(void)
     CHECK(nl >= 0 && fa >= 0 && fb >= 0, "netlink and two TUNs");
     int ia = (int)if_nametoindex("fa0"), ib = (int)if_nametoindex("fb0");
 
-    int w0 = where("100.100.1.1", 0);   /* (Linux: ENETUNREACH; here UDP drops it unsent) */
-    CHECK(w0 == ENETUNREACH || w0 == -1, "no route at first (%d)", w0);
+    int w0 = where("100.100.1.1", 0);   /* (out of eth0 by its DHCP default route, if the VM has a NIC) */
+    CHECK(w0 == ENETUNREACH || w0 == -1, "neither TUN at first (%d)", w0);
     CHECK(route(RTM_NEWROUTE, 254, 0, 0, ia, RTN_UNICAST) == 0, "main: default dev fa0");
     CHECK(where("100.100.1.1", 0) == 'a', "by main's default");
     CHECK(route(RTM_NEWROUTE, 52, "100.64.0.0", 10, ib, RTN_UNICAST) == 0, "table 52: 100.64/10 dev fb0");
