@@ -1,0 +1,33 @@
+From: Rainyday
+Subject: [PATCH] rtl: heap: big blocks get their own virtual allocation
+
+With the default VirtualMemoryThreshold (512 KiB less a page) a block up to
+that size was carved from a heap segment. Freed, it was decommitted but for a
+page kept at each end, and the hole left never fits the next block of the same
+size: RtlpFindAndCommitPages commits fresh pages above it instead. Mesa's
+softpipe (260 KiB tile caches, DOSBox-X on Direct3D 9 and DirectDraw) grew one
+heap by a region each time, 10000 regions in a minute, until the process
+stalled (Rainyday ticket 0153).
+
+A heap created without a VirtualMemoryThreshold now takes 128 KiB less a page,
+as glibc's malloc maps blocks of 128 KiB: such a block is its own allocation,
+released whole when freed. An explicit threshold is still honoured.
+---
+--- a/sdk/lib/rtl/heap.c
++++ b/sdk/lib/rtl/heap.c
+@@ -1521,8 +1521,13 @@
+ 
+     MaxBlockSize = 0x80000 - PAGE_SIZE;
+ 
+-    if (!Parameters->VirtualMemoryThreshold ||
+-        Parameters->VirtualMemoryThreshold > MaxBlockSize)
++    /* Rainyday: by default a block of 128 KiB or more gets its own virtual allocation (as
++       glibc's malloc maps them), released whole when freed. Kept in a segment, a freed big
++       block is decommitted but for a page at each end, and that hole never fits the next
++       block of its size: the segment grows at fresh addresses (ticket 0153). */
++    if (!Parameters->VirtualMemoryThreshold)
++        Parameters->VirtualMemoryThreshold = 0x20000 - PAGE_SIZE;
++    else if (Parameters->VirtualMemoryThreshold > MaxBlockSize)
+     {
+         Parameters->VirtualMemoryThreshold = MaxBlockSize;
+     }

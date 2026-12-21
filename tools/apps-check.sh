@@ -130,6 +130,8 @@ for name in "${names[@]}"; do
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
   [[ ${APPS_MEM_WATCH:-0} == 1 ]] && pre+=" && { (while sleep 5; do echo \"rulsw: app mem \$(grep MemAvailable /proc/meminfo) vmas \$(for f in /proc/[0-9]*/maps; do wc -l < \$f; done 2>/dev/null | sort -n | tail -1)\"; [ -f /tmp/mapsdone ] || for f in /proc/[0-9]*/maps; do [ \$(wc -l < \$f) -gt 5000 ] && { sed 's/^/rulsw: app maps /' \$f; touch /tmp/mapsdone; break; }; done 2>/dev/null; done) & }"   # (APPS_MEM_WATCH=1: the VM's free memory every 5 s, on its console: 0153)
+  [[ -n ${APPS_MAPS_AT:-} ]] && pre+=" && { (sleep ${APPS_MAPS_AT}; m=; n=0; for f in /proc/[0-9]*/maps; do c=\$(wc -l < \$f); [ \$c -gt \$n ] && n=\$c m=\$f; done 2>/dev/null; sed 's/^/rulsw: app maps /' \$m) & }"
+   # (APPS_MAPS_AT=N: N s in, the biggest process's maps once, on its console: to place a sampled RIP, 0153)
   files=
   if ((gl)); then
     mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}

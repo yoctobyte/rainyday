@@ -421,7 +421,9 @@ int main(int argc, char **argv)
     W64(peb, 0xC0, -25920000000000ll);          /* CriticalSectionTimeout: 30 days */
     W64(peb, 0xC8, 0x100000);                   /* HeapSegmentReserve */
     W64(peb, 0xD0, 0x2000);                     /* HeapSegmentCommit */
-    W64(peb, 0xD8, 0x10000);                    /* HeapDeCommitTotalFreeThreshold */
+    W64(peb, 0xD8, 0x1000000);                  /* HeapDeCommitTotalFreeThreshold: 16 MiB, not Windows' 64 KiB: a heap keeps
+                                                   and reuses freed blocks until it holds this much free (0153, with
+                                                   ReactOS patch 0037: both thresholds needed to decommit) */
     W64(peb, 0xE0, 0x1000);                     /* HeapDeCommitFreeBlockThreshold */
     W32(peb, 0xEC, (0x1000 - 0x400) / 8);       /* MaximumNumberOfHeaps */
     W64(peb, 0xF0, peb + 0x400);                /* ProcessHeaps */

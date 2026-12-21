@@ -1,0 +1,35 @@
+From: Rainyday
+Subject: [PATCH] rtl: heap: decommit a free block only past both thresholds
+
+RtlFreeHeap decommitted a free block when it was past DeCommitFreeBlockThreshold
+OR the heap's free total past DeCommitTotalFreeThreshold. With the defaults
+(4 KiB, 64 KiB) every freed block of a page or more was decommitted, keeping a
+page or two, and the freed memory was handed back at once. (Rainyday ticket
+0153; the region growth seen there was 0038's, this alone did not stop it.)
+
+Both thresholds are minimums that must be met (the load config's
+DeCommitFreeBlockThreshold and DeCommitTotalFreeThreshold): the block is
+decommitted only when both hold. Rainyday's PEB also raises the free total
+threshold, so freed blocks are kept and reused until a heap holds that much
+free memory.
+---
+diff --git a/sdk/lib/rtl/heap.c b/sdk/lib/rtl/heap.c
+index b38f4c9..d9444c1 100644
+--- a/sdk/lib/rtl/heap.c
++++ b/sdk/lib/rtl/heap.c
+@@ -2381,8 +2381,13 @@ BOOLEAN NTAPI RtlFreeHeap(
+                                                            FALSE);
+         }
+ 
+-        /* See if we should decommit this block */
+-        if ((BlockSize >= Heap->DeCommitFreeBlockThreshold) ||
++        /* See if we should decommit this block: a big one, and only once the heap holds
++           enough free memory (both: the two thresholds as documented, a minimum block size and a
++           minimum free total; Wine's heap decommits only a subheap's tail. With either, every free block
++           past the block threshold was decommitted, and a freed block of N pages left a
++           hole of N-1 or N-2 that the next request of N pages never fits: the heap grew
++           at fresh addresses, a region each time) */
++        if ((BlockSize >= Heap->DeCommitFreeBlockThreshold) &&
+             (Heap->TotalFreeSize + BlockSize >= Heap->DeCommitTotalFreeThreshold))
+         {
+             RtlpDeCommitFreeBlock(Heap, (PHEAP_FREE_ENTRY)HeapEntry, BlockSize);

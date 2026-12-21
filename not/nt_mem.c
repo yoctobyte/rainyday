@@ -320,6 +320,25 @@ static int other_process(struct call *c)
     return !pid ? -1 : pid == c->q.pid ? 0 : pid;
 }
 
+/* (NOT_TRACE=vmstack: the call's first 8 return addresses in modules on its stack, with WHAT, BASE and SIZE: 0153) */
+static void vm_stack_log(struct call *c, const char *what, uint64_t base, uint64_t size)
+{
+    uint64_t st[128];
+    char line[1024], m[160];
+    size_t o = (size_t)snprintf(line, sizeof line, "not: %d/%d %s %#llx+%#llx:", c->q.pid, c->q.tid, what,
+                                (unsigned long long)base, (unsigned long long)size);
+    int k = 0;
+    if (!peek(c->q.pid, c->q.rsp, st, sizeof st))
+        for (int i = 0; i < 128 && k < 8 && o < sizeof line - 1; i++) {
+            nt_where(c, st[i], m, sizeof m);
+            if (m[0]) {
+                o += (size_t)snprintf(line + o, sizeof line - o, " %s", m);
+                k++;
+            }
+        }
+    fprintf(stderr, "%s\n", line);
+}
+
 void nt_allocate_virtual_memory(struct call *c)
 {
     if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 0))      /* (a process made, not started yet) */
@@ -353,22 +372,8 @@ void nt_allocate_virtual_memory(struct call *c)
     if (traced("vm"))
         fprintf(stderr, "not: %d/%d vm alloc %#llx+%#llx type %#x protect %#x\n", c->q.pid, c->q.tid,
                 (unsigned long long)base, (unsigned long long)size, type, protect);
-    if (traced("vmstack")) {   /* (NOT_TRACE=vmstack: who allocates: the first return addresses in modules on the stack, 0153) */
-        uint64_t st[128];
-        char line[1024], m[160];
-        size_t o = (size_t)snprintf(line, sizeof line, "not: %d/%d vmstack %#llx+%#llx:", c->q.pid, c->q.tid,
-                                    (unsigned long long)base, (unsigned long long)size);
-        int k = 0;
-        if (!peek(c->q.pid, c->q.rsp, st, sizeof st))
-            for (int i = 0; i < 128 && k < 8 && o < sizeof line - 1; i++) {
-                nt_where(c, st[i], m, sizeof m);
-                if (m[0]) {
-                    o += (size_t)snprintf(line + o, sizeof line - o, " %s", m);
-                    k++;
-                }
-            }
-        fprintf(stderr, "%s\n", line);
-    }
+    if (traced("vmstack"))     /* (NOT_TRACE=vmstack: who allocates: the first return addresses in modules on the stack, 0153) */
+        vm_stack_log(c, "vmstack", base, size);
     c->v[0] = base;
     c->v[1] = size;
     c->v[2] = type;
@@ -450,6 +455,8 @@ void nt_free_virtual_memory(struct call *c)
         uint64_t end = (base + size + 0xFFF) & ~0xFFFull;
         c->v[0] = base & ~0xFFFull;
         c->v[1] = end - c->v[0];
+        if (traced("vmstack"))
+            vm_stack_log(c, "vmdecommit", c->v[0], c->v[1]);
         c->q.arg[3] = c->q.arg[2];
         if (other) {
             remote_run(other, c, rfree_go);
