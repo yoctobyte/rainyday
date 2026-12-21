@@ -28,6 +28,7 @@
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_conntrack_common.h>
+#include <linux/netfilter/nf_tables_compat.h>
 
 static int bad;
 static void check(const char *what, int ok)
@@ -731,6 +732,80 @@ int main(void)
     m_table(NFT_MSG_DELTABLE, "nftrej");
     batch_end();
     check("the reject table deleted", talk() == 0);
+
+    /* iptables-nft's: the revision probe, then a rule of an xtables match and target */
+    {
+        uint32_t rev = htonl(0), type = htonl(0);
+        begin(NFNL_SUBSYS_NFT_COMPAT << 8 | NFNL_MSG_COMPAT_GET, 0, NFPROTO_IPV4);
+        astr(NFTA_COMPAT_NAME, "tcp");
+        attr(NFTA_COMPAT_REV, &rev, 4);
+        attr(NFTA_COMPAT_TYPE, &type, 4);
+        end();
+        check("compat probe: tcp revision 0 there", talk() == 0);
+        begin(NFNL_SUBSYS_NFT_COMPAT << 8 | NFNL_MSG_COMPAT_GET, 0, NFPROTO_IPV4);
+        astr(NFTA_COMPAT_NAME, "nosuchmatch");
+        attr(NFTA_COMPAT_REV, &rev, 4);
+        attr(NFTA_COMPAT_TYPE, &type, 4);
+        end();
+        check("compat probe: an unknown match ENOENT", talk() == -ENOENT);
+
+        batch_begin();
+        m_table(NFT_MSG_NEWTABLE, "nftxt");
+        m_chain("nftxt", "in", NF_INET_LOCAL_IN, NF_ACCEPT);
+        rule_begin("nftxt", "in");
+        size_t el = expr("match"), d = nest(NFTA_EXPR_DATA);
+        astr(NFTA_MATCH_NAME, "tcp");
+        a32(NFTA_MATCH_REV, 0);
+        uint16_t tcpinfo[6] = { 0, 65535, 7502, 7502, 0, 0 };   /* spts, dpts; option, flags, invflags: 0 */
+        attr(NFTA_MATCH_INFO, tcpinfo, sizeof tcpinfo);
+        nest_end(d);
+        nest_end(el);
+        el = expr("target");
+        d = nest(NFTA_EXPR_DATA);
+        astr(NFTA_TARGET_NAME, "REJECT");
+        a32(NFTA_TARGET_REV, 0);
+        uint32_t with = 7;              /* IPT_TCP_RESET */
+        attr(NFTA_TARGET_INFO, &with, 4);
+        nest_end(d);
+        nest_end(el);
+        rule_end();
+        batch_end();
+        check("an xtables tcp match and REJECT target taken", talk() == 0);
+        int l = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1;
+        setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7502), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bind(l, (struct sockaddr *)&a, sizeof a);
+        listen(l, 4);
+        int c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        errno = 0;
+        int r = connect(c, (struct sockaddr *)&a, sizeof a);
+        check("xtables REJECT --reject-with tcp-reset: ECONNREFUSED", r < 0 && errno == ECONNREFUSED);
+        close(c);
+        a.sin_port = htons(7503);       /* another port: the match is not taken */
+        bind(l = (close(l), socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), (struct sockaddr *)&a, sizeof a);
+        listen(l, 4);
+        c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        check("xtables tcp match: another port passes", connect(c, (struct sockaddr *)&a, sizeof a) == 0);
+        close(c);
+        close(l);
+
+        batch_begin();
+        rule_begin("nftxt", "in");
+        el = expr("match");
+        d = nest(NFTA_EXPR_DATA);
+        astr(NFTA_MATCH_NAME, "nosuchmatch");
+        a32(NFTA_MATCH_REV, 0);
+        attr(NFTA_MATCH_INFO, tcpinfo, 4);
+        nest_end(d);
+        nest_end(el);
+        rule_end();
+        batch_end();
+        check("an unknown xtables match refused: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+        batch_begin();
+        m_table(NFT_MSG_DELTABLE, "nftxt");
+        batch_end();
+        check("the xtables table deleted", talk() == 0);
+    }
 
     batch_begin();
     m_table(NFT_MSG_DELTABLE, "nfttest");
