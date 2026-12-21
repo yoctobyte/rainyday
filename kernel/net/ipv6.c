@@ -953,11 +953,3 @@ void ip6_dev_gone(int index)
     if (index >= NETDEV_INDEX0 && index < NETDEV_INDEX0 + NETDEV_MAX)
         ll_done[index - NETDEV_INDEX0] = 0;
 }
-
-/* ---- the upper layers, until sockets speak IPv6 (0165 step 4) ---- */
-
-int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len)
-{
-    (void)pkt; (void)len; (void)nh; (void)l4; (void)l4len;
-    return 0;
-}

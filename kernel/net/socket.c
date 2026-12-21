@@ -381,6 +381,54 @@ static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, con
     return sent < 0 ? sent : (long)n;
 }
 
+/* raw IPv6 sockets of other protocols: the upper layer's bytes in (no
+   IPv6 header, as Linux's), out with the kernel's header; IPV6_CHECKSUM:
+   a checksum at that offset, made going out, checked coming in */
+int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len)
+{
+    (void)len;
+    int n = 0;
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->domain != AF_INET || !s->v6 || s->type != SOCK_RAW || s->proto != nh || nh == IPPROTO_ICMPV6 ||
+            s->net != net_now())
+            continue;
+        if (s->in6 && !in6_is_any(s->lip6) && !in6_eq(s->lip6, pkt + 24))
+            continue;
+        if (s->csum6 >= 0 && ((size_t)s->csum6 + 2 > l4len ||
+                              inet_checksum(l4, l4len, pseudo6_sum(pkt + 8, pkt + 24, nh, (uint32_t)l4len)) != 0))
+            continue;
+        deliver6(s, pkt + 8, 0, 0, l4, l4len);
+        n++;
+    }
+    return n;
+}
+
+static long raw6_send(struct socket *s, const uint8_t *dst, uint32_t scope, const char *buf, uint64_t n)
+{
+    if (n > 65535)
+        return -EMSGSIZE;
+    uint8_t src[16];
+    if (!in6_is_any(s->lip6))
+        memcpy(src, s->lip6, 16);
+    else if (!ip6_src_for(dst, (int)scope, src))
+        return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
+    static uint8_t m[65536];
+    memcpy(m, buf, n);
+    if (s->csum6 >= 0) {
+        if ((uint64_t)s->csum6 + 2 > n)
+            return -EINVAL;
+        m[s->csum6] = m[s->csum6 + 1] = 0;
+        uint16_t c = inet_checksum(m, n, pseudo6_sum(src, dst, (uint8_t)s->proto, (uint32_t)n));
+        memcpy(m + s->csum6, &c, 2);
+    }
+    net_tx_mark = s->mark;
+    int sent = ip6_send(src, dst, in6_is_mc(dst) && !scope ? s->mcif6 : (int)scope, (uint8_t)s->proto, s->hlim6, m, n);
+    net_tx_mark = 0;
+    if (sent == IP_FILTERED)
+        return -EPERM;
+    return sent < 0 ? sent : (long)n;
+}
+
 void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len)
 {
     const uint8_t *src = pkt + 8, *dst = pkt + 24;
@@ -665,6 +713,7 @@ static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
             return -EDESTADDRREQ;
         if (s->in6)
             return s->proto == IPPROTO_ICMPV6 ? icmp6_send(s, s->rip6, s->scope6, buf, n)
+                   : s->type == SOCK_RAW      ? raw6_send(s, s->rip6, s->scope6, buf, n)
                                               : udp6_send(s, s->rip6, s->scope6, s->rport, buf, n);
         dst = s->rip;
         dport = s->rport;
@@ -943,8 +992,8 @@ long sys_socket(int domain, int type, int proto)
        IPv6 address: :: takes IPv4 as ::ffff:a.b.c.d; an IPv6 address is
        none of ours, or unreachable; IPV6_V6ONLY's binds, never hears) */
     int v6 = domain == 10;
-    if (v6 && type == SOCK_RAW && proto != IPPROTO_ICMPV6)
-        return -EPROTONOSUPPORT;        /* (raw IPv6: ICMPv6's alone) */
+    if (v6 && type == SOCK_RAW && (proto == 255 || proto == IPPROTO_TCP))
+        return -EPROTONOSUPPORT;        /* (IPPROTO_RAW's header-included sends; raw TCP: not here) */
     if (v6 && proto == IPPROTO_ICMP)
         return -EPROTONOSUPPORT;
     if (!v6 && proto == IPPROTO_ICMPV6)
@@ -972,6 +1021,7 @@ long sys_socket(int domain, int type, int proto)
     if (!s)
         return -ENOMEM;
     s->v6 = (uint8_t)v6;
+    s->csum6 = v6 && type == SOCK_RAW && proto == IPPROTO_ICMPV6 ? 2 : -1;     /* (ICMPv6's: always, as Linux) */
     return install_socket(s, flags);
 }
 
@@ -1417,6 +1467,8 @@ static long send6(struct socket *s, const char *b, uint64_t n, uint16_t port)
         return -ENETUNREACH;
     if (s->proto == IPPROTO_ICMPV6)
         return icmp6_send(s, a.a, a.scope, b, n);
+    if (s->type == SOCK_RAW)
+        return raw6_send(s, a.a, a.scope, b, n);
     if (s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP)
         return -EAFNOSUPPORT;
     return udp6_send(s, a.a, a.scope, port, b, n);
@@ -2076,6 +2128,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
                     return 0;
                 }
             return -ENOBUFS;            /* (eight a socket, here) */
+        }
+        if (opt == 7 && s->type == SOCK_RAW) {      /* IPV6_CHECKSUM: an offset (even), -1 none */
+            if (len < 4 || (v >= 0 && (v & 1)) || s->proto == IPPROTO_ICMPV6)
+                return -EINVAL;
+            s->csum6 = v < 0 ? -1 : v;
+            return 0;
         }
         if (opt == 17) {                /* IPV6_MULTICAST_IF */
             if (len < 4)

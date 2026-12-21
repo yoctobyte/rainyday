@@ -316,7 +316,7 @@ int raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint3
     struct netdev *d = net_addr_dev(dst);
     struct bpf_ctx c = { ETH_P_IP, PACKET_HOST, d ? d->index : IFINDEX_LO };
     for (struct socket *s = sock_first(); s; s = s->next) {
-        if (s->domain != AF_INET || s->type != SOCK_RAW || s->proto != proto || s->net != net_now())
+        if (s->domain != AF_INET || s->v6 || s->type != SOCK_RAW || s->proto != proto || s->net != net_now())
             continue;
         if (s->lip && s->lip != dst)
             continue;

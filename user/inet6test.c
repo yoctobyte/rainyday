@@ -168,6 +168,18 @@ int main(void)
     CHECK(setsockopt(mr, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &mq, sizeof mq) == 0, "leave");
     CHECK(sendto(ms, "m2", 2, 0, (void *)&mt, sizeof mt) == 2 && poll(&pm, 1, 300) == 0, "not after leaving");
     close(mr), close(ms);
+    /* raw IPv6, another protocol (253, for experiments): its bytes over ::1, no header; IPV6_CHECKSUM at 2 */
+    int r1 = socket(AF_INET6, SOCK_RAW, 253), r2 = socket(AF_INET6, SOCK_RAW, 253);
+    int coff = 2;
+    CHECK(r1 >= 0 && r2 >= 0 && setsockopt(r1, IPPROTO_IPV6, IPV6_CHECKSUM, &coff, sizeof coff) == 0 &&
+          setsockopt(r2, IPPROTO_IPV6, IPV6_CHECKSUM, &coff, sizeof coff) == 0, "raw IPv6 sockets, IPV6_CHECKSUM");
+    struct sockaddr_in6 rt = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    unsigned char rb[8] = { 'r', 'w', 0, 0, 'a', 'b', 'c', 'd' }, rr[16];
+    CHECK(sendto(r1, rb, sizeof rb, 0, (void *)&rt, sizeof rt) == sizeof rb, "a raw send to ::1");
+    struct pollfd pr = { r2, POLLIN, 0 };
+    CHECK(poll(&pr, 1, 1000) == 1 && recv(r2, rr, sizeof rr, 0) == sizeof rb && rr[0] == 'r' && !memcmp(rr + 4, "abcd", 4) &&
+          (rr[2] | rr[3]), "received, the payload alone, its checksum filled");
+    close(r1), close(r2);
     char dv[8] = { 0 };
     int df = open("/proc/sys/net/ipv6/conf/all/disable_ipv6", O_RDONLY);
     CHECK(df >= 0 && read(df, dv, sizeof dv) > 0 && dv[0] == '0', "disable_ipv6 0");
