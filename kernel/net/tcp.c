@@ -68,6 +68,9 @@ static uint16_t mss_to6(const uint8_t *rip6, int scope)
     int m = NETDEV_MTU(ip6_route(rip6, scope, hop, &err)) - 60;
     if (in6_eq(rip6, in6_loopback) || ip6_is_ours(rip6))
         m = ETH_MTU - 60;
+    int pm = ip6_pmtu(rip6);
+    if (pm && pm - 60 < m)
+        m = pm - 60;
     return (uint16_t)(m < MSS_OURS ? m : MSS_OURS);
 }
 
@@ -523,13 +526,25 @@ void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, in
     }
 }
 
-/* an ICMPv6 error about one of our IPv6 segments (lip6:lport to rip6:rport) */
-void tcp_icmp_err6(const uint8_t *lip6, uint16_t lport, const uint8_t *rip6, uint16_t rport, int err, int fatal)
+/* an ICMPv6 error about one of our IPv6 segments (lip6:lport to rip6:rport);
+   err EMSGSIZE: a Packet Too Big, the path's MTU now pmtu: smaller segments,
+   what was sent sent again at once */
+void tcp_icmp_err6(const uint8_t *lip6, uint16_t lport, const uint8_t *rip6, uint16_t rport, int err, int fatal,
+                   uint32_t pmtu)
 {
     for (struct tcb *t = tcbs; t; t = t->next) {
         if (t->state == LISTEN || !t->v6 || t->lport != lport || t->rport != rport || !in6_eq(t->rip6, rip6) ||
             (!in6_is_any(t->lip6) && !in6_eq(t->lip6, lip6)) || t->net != net_now())
             continue;
+        if (err == EMSGSIZE) {
+            uint32_t m = (pmtu < 1280 ? 1280 : pmtu) - 60;
+            if (m < t->mss) {
+                t->mss = (uint16_t)m;
+                t->snd_nxt = t->snd_una;        /* (go back: what was too big goes again, smaller) */
+                output(t);
+            }
+            return;
+        }
         if (fatal && (t->state == SYN_SENT || t->state == SYN_RCVD)) {
             t->err = err;
             if (t->state == SYN_RCVD)

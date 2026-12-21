@@ -453,7 +453,7 @@ void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
     if (msg[0] == 1)
         err = msg[1] < 7 ? un[msg[1]] : EHOSTUNREACH, fatal = 1;
     else if (msg[0] == 2)
-        err = EMSGSIZE, fatal = 0;      /* (packet too big: no path MTU kept yet) */
+        err = EMSGSIZE, fatal = 0;      /* (packet too big: the path's MTU kept, ip6_pmtu) */
     else if (msg[0] == 3)
         err = EHOSTUNREACH, fatal = 0;
     else if (msg[0] == 4)
@@ -461,13 +461,16 @@ void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
     else
         return;
     const uint8_t *isrc = ip + 8, *idst = ip + 24;
+    uint32_t pmtu = (uint32_t)msg[4] << 24 | (uint32_t)msg[5] << 16 | (uint32_t)msg[6] << 8 | msg[7];
+    if (msg[0] == 2)
+        ip6_pmtu_set(idst, pmtu);
     uint8_t nh = ip[6];
     if (nh != IPPROTO_TCP && nh != IPPROTO_UDP)
         return;                         /* (past extension headers: not looked into) */
     const uint8_t *l4 = ip + 40;
     uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
     if (nh == IPPROTO_TCP) {
-        tcp_icmp_err6(isrc, sport, idst, dport, err, fatal);
+        tcp_icmp_err6(isrc, sport, idst, dport, err, fatal, pmtu);
         return;
     }
     for (struct socket *s = sockets; s; s = s->next) {

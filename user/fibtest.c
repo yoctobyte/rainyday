@@ -316,6 +316,47 @@ int main(void)
     CHECK(rule6(RTM_DELRULE, 5270, 52, 0, 0) == 0 && rule6(RTM_DELRULE, 5210, 254, 0x80000, 0xff0000) == 0,
           "IPv6 rules deleted");
     CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 main again");
+    {   /* path MTU: a 1400-byte datagram out of fa0, a Packet Too Big (1280) back: the next one EMSGSIZE */
+        int u6 = socket(AF_INET6, SOCK_DGRAM, 0);
+        struct sockaddr_in6 to = { .sin6_family = AF_INET6, .sin6_port = htons(9) };
+        inet_pton(AF_INET6, "2001:db8:ff::7", &to.sin6_addr);
+        static uint8_t big[1400], pk[2048];
+        uint8_t q;
+        while (read(fa, &q, 1) > 0)
+            ;
+        CHECK(sendto(u6, big, sizeof big, 0, (void *)&to, sizeof to) == (ssize_t)sizeof big, "1400 bytes to 2001:db8:ff::7");
+        struct pollfd pf = { fa, POLLIN, 0 };
+        ssize_t n = poll(&pf, 1, 500) == 1 ? read(fa, pk, sizeof pk) : -1;
+        CHECK(n == 40 + 8 + 1400, "it went out of fa0 (%zd)", n);
+        if (n > 0) {
+            static uint8_t m[1280];
+            size_t q6 = 1280 - 40 - 8;
+            memset(m, 0, 48);
+            m[0] = 0x60;
+            m[4] = (uint8_t)((8 + q6) >> 8), m[5] = (uint8_t)(8 + q6);
+            m[6] = 58, m[7] = 64;
+            inet_pton(AF_INET6, "2001:db8:ff::99", m + 8);  /* a router on the way */
+            memcpy(m + 24, pk + 8, 16);                     /* to our address */
+            m[40] = 2;                                      /* packet too big */
+            m[44] = 0, m[45] = 0, m[46] = 0x05, m[47] = 0x00;       /* MTU 1280 */
+            memcpy(m + 48, pk, q6);
+            uint32_t sum = 0;
+            for (int i = 8; i < 40; i += 2)
+                sum += (uint32_t)(m[i] << 8 | m[i + 1]);
+            sum += (uint32_t)(8 + q6) + 58;
+            for (size_t i = 40; i < 40 + 8 + q6; i += 2)
+                sum += (uint32_t)(m[i] << 8 | m[i + 1]);
+            while (sum >> 16)
+                sum = (sum & 0xFFFF) + (sum >> 16);
+            m[42] = (uint8_t)(~sum >> 8), m[43] = (uint8_t)~sum;
+            CHECK(write(fa, m, 40 + 8 + q6) == (ssize_t)(40 + 8 + q6), "a Packet Too Big written");
+            errno = 0;
+            CHECK(sendto(u6, big, sizeof big, 0, (void *)&to, sizeof to) == -1 && errno == EMSGSIZE,
+                  "then 1400 bytes: EMSGSIZE");
+            CHECK(sendto(u6, big, 1200, 0, (void *)&to, sizeof to) == 1200, "1200 still go");
+        }
+        close(u6);
+    }
 
     close(fb);
     CHECK(route(RTM_DELROUTE, 52, "100.64.0.0", 10, 0, RTN_UNICAST) == -ESRCH, "fb0's route gone with it");

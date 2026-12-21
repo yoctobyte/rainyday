@@ -230,6 +230,8 @@ void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif);
 int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len);
 void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len);
 void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len);
-int sock6_mc_joined(const uint8_t *g, int iif);  /* a socket joined group g on iif (1, lo: on any) */
+int sock6_mc_joined(const uint8_t *g, int iif);
+int ip6_pmtu(const uint8_t *dst);       /* a Packet Too Big's MTU toward dst, or 0 */
+void ip6_pmtu_set(const uint8_t *dst, uint32_t mtu);  /* a socket joined group g on iif (1, lo: on any) */
 
 #endif

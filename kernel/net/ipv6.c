@@ -356,6 +356,53 @@ int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
     return 1;
 }
 
+/* ---- path MTU (RFC 8201): what a Packet Too Big said, ten minutes ---- */
+
+#define PMTU_MAX 32
+static struct {
+    uint8_t used;
+    uint8_t dst[16];
+    uint32_t mtu;
+    uint64_t until;
+} pmtus[PMTU_MAX];
+
+/* the MTU toward dst: a Packet Too Big's, or 0 (the interface's) */
+int ip6_pmtu(const uint8_t *dst)
+{
+    for (int i = 0; i < PMTU_MAX; i++)
+        if (pmtus[i].used && in6_eq(pmtus[i].dst, dst)) {
+            if (ticks >= pmtus[i].until) {
+                pmtus[i].used = 0;
+                return 0;
+            }
+            return (int)pmtus[i].mtu;
+        }
+    return 0;
+}
+
+void ip6_pmtu_set(const uint8_t *dst, uint32_t mtu)
+{
+    if (mtu < 1280)
+        mtu = 1280;                     /* (IPv6's minimum: no less, RFC 8200) */
+    int at = -1;
+    for (int i = 0; i < PMTU_MAX; i++)
+        if (pmtus[i].used && in6_eq(pmtus[i].dst, dst))
+            at = i;
+    for (int i = 0; i < PMTU_MAX && at < 0; i++)
+        if (!pmtus[i].used || ticks >= pmtus[i].until)
+            at = i;
+    if (at < 0) {
+        at = 0;
+        for (int i = 1; i < PMTU_MAX; i++)
+            if (pmtus[i].until < pmtus[at].until)
+                at = i;
+    }
+    pmtus[at].used = 1;
+    memcpy(pmtus[at].dst, dst, 16);
+    pmtus[at].mtu = mtu;
+    pmtus[at].until = ticks + 600 * HZ;
+}
+
 /* ---- checksums ---- */
 
 uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_t len)
@@ -464,7 +511,8 @@ static void nd_solicit(struct netdev *d, const uint8_t *target)
 /* a whole packet out of d to the next hop (resolved, or parked while asked) */
 static int out_dev(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len)
 {
-    if (len > (size_t)NETDEV_MTU(d))
+    int pm = ip6_pmtu(pkt + 24);
+    if (len > (size_t)NETDEV_MTU(d) || (pm && len > (size_t)pm))
         return -EMSGSIZE;
     if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, d->index) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, d->index))
         return IP_FILTERED;
