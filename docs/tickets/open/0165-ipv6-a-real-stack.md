@@ -1,0 +1,47 @@
+---
+id: 0165
+type: feature
+area: net
+prio: 45
+parent: 0164
+blocked-by:
+owner:
+created: 2026-12-21
+summary: IPv6 for real: addresses, neighbour discovery, ICMPv6, SLAAC, UDP and TCP over IPv6, routes, ip6 nftables
+---
+# IPv6, a real stack
+
+Today (99c3bb6) AF_INET6 is a dual-stack stub with IPv4 inside: `::` and
+`::ffff:a.b.c.d` work, every other IPv6 address is refused. The owner
+(12-21) wants the real thing, so a server can run on today's networks.
+
+## Steps
+
+1. **Wire and addresses.** ETH_P_IPV6 in and out on e1000, virtio-net and
+   tun. Per interface: a link-local address from the MAC (EUI-64), ::1
+   on lo, static addresses by RTM_NEWADDR/DELADDR (AF_INET6), told by
+   `ip -6 addr`. Duplicate address detection (one NS, as Linux's default).
+2. **Neighbour discovery and ICMPv6:** NS/NA (the ARP of IPv6), the
+   solicited-node multicast groups, echo, errors (unreachable, packet too
+   big, time exceeded), router solicitation and advertisement.
+3. **SLAAC:** a router's prefix makes an address and a default route
+   (QEMU's slirp advertises fec0::/64, so it can be tested).
+4. **UDP and ICMPv6 sockets** with real addresses; the IPv4-mapped form
+   stays, so dual-stack servers work as now. Then **TCP** over IPv6
+   (the pseudo-header, the MSS from the MTU).
+5. **Routes:** the FIB gets IPv6 tables (`ip -6 route`, `ip -6 rule`), so
+   Tailscale and WireGuard can route IPv6 too.
+6. **nftables:** ip6 tables run (today they are kept, never run), and
+   inet tables see IPv6.
+7. **/proc/sys/net/ipv6** (disable_ipv6, forwarding, ...), what
+   tailscaled and systemd-networkd read.
+
+Not now: fragmentation (owner 12-19: not needed), extension headers
+beyond skipping them, mobile IPv6, privacy addresses (maybe later).
+
+## Done when
+
+Rainyday in QEMU gets an address by SLAAC, pings6 out, serves nginx on
+`[::]:443` to a client over IPv6, and ufw's ip6 rules are enforced.
+
+## Log
