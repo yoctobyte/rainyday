@@ -7,6 +7,7 @@
 #include "../errno.h"
 #include "../random.h"
 #include "../lib/string.h"
+#include "../kmalloc.h"
 #include "../ns.h"
 #include "nft.h"
 
@@ -490,6 +491,7 @@ static uint16_t ip_ident(uint32_t src, uint32_t dst, uint8_t proto)
 static struct {
     size_t len;
     struct ns *net;                     /* the namespace it was sent in (held) */
+    uint8_t *big;                       /* past ETH_MTU: its own buffer (lo takes 64 KiB, as Linux's) */
     uint8_t data[ETH_MTU];
 } loopq[LOOP_SLOTS];
 static unsigned loop_head, loop_tail;
@@ -513,12 +515,16 @@ static void loop_run(void)
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
         struct ns *net = loopq[s].net, *was = net_ctx;
-        memcpy(copy, loopq[s].data, n);
+        uint8_t *big = loopq[s].big, *p = big ? big : copy;
+        loopq[s].big = 0;
+        if (!big)
+            memcpy(copy, loopq[s].data, n);
         net_ctx = net;                  /* (received in the namespace it was sent in) */
-        if ((copy[0] >> 4) == 6)
-            ip6_rx_local(0, copy, n, 1);
+        if ((p[0] >> 4) == 6)
+            ip6_rx_local(0, p, n, 1);
         else
-            net_rx_ip_local(copy, n, 1);    /* (in on lo) */
+            net_rx_ip_local(p, n, 1);   /* (in on lo) */
+        kfree(big);
         net_ctx = was;
         net_put(net);
     }
@@ -542,8 +548,15 @@ static int loop_send(const uint8_t *pkt, size_t len)
 {
     if (loop_tail - loop_head >= LOOP_SLOTS)
         return -1;
+    uint8_t *big = 0;
+    if (len > ETH_MTU && !(big = kmalloc(len)))
+        return -1;
     unsigned slot = loop_tail++ % LOOP_SLOTS;
-    memcpy(loopq[slot].data, pkt, len);
+    loopq[slot].big = big;
+    if (big)
+        memcpy(big, pkt, len);
+    else
+        memcpy(loopq[slot].data, pkt, len);
     loopq[slot].len = len;
     loopq[slot].net = net_now();
     net_hold(loopq[slot].net);
@@ -552,6 +565,8 @@ static int loop_send(const uint8_t *pkt, size_t len)
 }
 
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local);
+static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, size_t total);
+static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, size_t total);
 
 int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len)
 {
@@ -560,7 +575,7 @@ int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void
 
 int net_loop_send(const uint8_t *pkt, size_t len)
 {
-    return len <= ETH_MTU ? loop_send(pkt, len) : -1;
+    return len <= 40 + 65535 ? loop_send(pkt, len) : -1;
 }
 
 int loopback_ok(void)
@@ -577,18 +592,22 @@ void lo_set_up(int up)
         *lo_addr_of(n) = 1;             /* Linux's inetdev gives lo 127.0.0.1/8 */
 }
 
+int ip_dontfrag;                        /* the sender's IP_MTU_DISCOVER DO/PROBE: too big is EMSGSIZE */
+
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
-    uint8_t pkt[ETH_MTU];
+    uint8_t small[ETH_MTU];
+    static uint8_t large[65536];        /* (past a frame: fragmented on the way out, ip_route) */
+    uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
     if (!net_in_first() && (dst >> 24) != 127)
         return -1;                      /* (another namespace: its loopback alone) */
-    if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > ETH_MTU)
-        return -1;
+    if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > 65535)
+        return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
     struct netdev *od = local ? 0 : net_route(dst, &hop);
-    if (od && len + sizeof(struct ip_hdr) > (size_t)NETDEV_MTU(od))
-        return -1;                      /* (more than its device's MTU: DF, never fragmented) */
+    if (od && len + sizeof(struct ip_hdr) > (size_t)NETDEV_MTU(od) && (proto == IPPROTO_TCP || ip_dontfrag))
+        return -EMSGSIZE;               /* (more than its device's MTU, and DF meant: as Linux, EMSGSIZE) */
     if ((dst >> 24) == 127 && !loopback_ok())
         return -1;
     if (!src)
@@ -642,6 +661,33 @@ static int out_ok(const uint8_t *pkt, size_t total, int oif)
 
 /* a whole packet out: broadcast, loopback, or to the next hop's address;
    IP_FILTERED: the packet filter dropped it */
+/* out of d, fragmented if more than its MTU (RFC 791: each but the last a
+   multiple of 8 bytes, DF clear, the options copied); TCP never is */
+static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, size_t total)
+{
+    size_t mtu = (size_t)NETDEV_MTU(d), hl = (size_t)(pkt[0] & 15) * 4;
+    if (total <= mtu)
+        return xmit4(d, hop, bcast, pkt, total);
+    if (pkt[9] == IPPROTO_TCP || ip_dontfrag || hl + 8 > mtu)
+        return -EMSGSIZE;
+    static uint8_t f[ETH_MTU];
+    size_t chunk = (mtu - hl) & ~(size_t)7, data = total - hl;
+    for (size_t off = 0; off < data; off += chunk) {
+        size_t n = data - off < chunk ? data - off : chunk;
+        struct ip_hdr *h = (struct ip_hdr *)f;
+        memcpy(f, pkt, hl);
+        h->len = htons((uint16_t)(hl + n));
+        h->frag = htons((uint16_t)((off / 8) | (off + n < data ? 0x2000 : 0)));
+        h->sum = 0;
+        h->sum = inet_checksum(h, hl, 0);
+        memcpy(f + hl, pkt + hl + off, n);
+        int r = xmit4(d, hop, bcast, f, hl + n);
+        if (r < 0)
+            return r;
+    }
+    return 0;
+}
+
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local)
 {
     if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
@@ -650,11 +696,11 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
             d = bcast_dev(dst);
         if (!d)
             return -1;
-        return out_ok(pkt, total, d->index) ? eth_send(d, broadcast, ETH_P_IP, pkt, total) : IP_FILTERED;
+        return out_ok(pkt, total, d->index) ? dev_out4(d, 0, 1, pkt, total) : IP_FILTERED;
     }
     struct netdev *b = bcast_dev(dst);
     if (b)
-        return out_ok(pkt, total, b->index) ? eth_send(b, broadcast, ETH_P_IP, pkt, total) : IP_FILTERED;
+        return out_ok(pkt, total, b->index) ? dev_out4(b, 0, 1, pkt, total) : IP_FILTERED;
     if (local)
         return out_ok(pkt, total, 1) ? loop_send(pkt, total) : IP_FILTERED;
     uint32_t hop;
@@ -663,6 +709,15 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
         return -1;
     if (!out_ok(pkt, total, d->index))
         return IP_FILTERED;
+    return dev_out4(d, hop, 0, pkt, total);
+}
+
+/* one frame's worth out of d: to everyone (bcast), or the next hop's MAC
+   (asked for by ARP, the packet parked meanwhile) */
+static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, size_t total)
+{
+    if (bcast)
+        return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     if (d->l3)
         return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     const uint8_t *mac = arp_lookup(d, hop);
@@ -750,6 +805,8 @@ static void icmp_error(const uint8_t *pkt, size_t total, uint8_t type, uint8_t c
     ip_send(dst, src, IPPROTO_ICMP, msg, 8 + q);
 }
 
+static void ip_rx_whole(const uint8_t *p, size_t total, int iif);
+
 void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
 {
     if (len < sizeof(struct ip_hdr))
@@ -761,8 +818,37 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
         return;
     if (inet_checksum(h, hl, 0) != 0)
         return;
-    if (ntohs(h->frag) & 0x3FFF)
-        return;                         /* fragments: not reassembled */
+    uint16_t fr = ntohs(h->frag);
+    if (!(fr & 0x3FFF)) {
+        ip_rx_whole(p, total, iif);
+        return;
+    }
+    /* a fragment to us (not a router: others' are not reassembled), before the filter sees it */
+    uint32_t s4 = get32(h->src), d4 = get32(h->dst);
+    if (!to_us(d4) && !bcast_dev(d4))
+        return;
+    uint8_t s16[16] = { [10] = 0xFF, [11] = 0xFF }, d16[16] = { [10] = 0xFF, [11] = 0xFF };
+    put32(s16 + 12, s4);
+    put32(d16 + 12, d4);
+    uint8_t *w;
+    long r = frag_in(0, s16, d16, ntohs(h->id), h->proto, p, hl, (size_t)(fr & 0x1FFF) * 8, (fr & 0x2000) != 0, p + hl,
+                     total - hl, &w);
+    if (r <= 0)
+        return;
+    struct ip_hdr *wh = (struct ip_hdr *)w;
+    wh->len = htons((uint16_t)r);
+    wh->frag = 0;
+    wh->sum = 0;
+    wh->sum = inet_checksum(wh, hl, 0);
+    ip_rx_whole(w, (size_t)r, iif);
+    kfree(w);
+}
+
+/* a whole packet, its header checked */
+static void ip_rx_whole(const uint8_t *p, size_t total, int iif)
+{
+    const struct ip_hdr *h = (const struct ip_hdr *)p;
+    size_t hl = (size_t)(h->vhl & 15) * 4;
     uint32_t src = get32(h->src), dst = get32(h->dst);
     if (!nft_hook(NFT_PREROUTING, p, total, iif, 0))
         return;

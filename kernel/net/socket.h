@@ -79,6 +79,7 @@ struct socket {
     int hlim6;                  /* IPV6_UNICAST_HOPS (0: the default) */
     uint32_t icmp6_filter[8];   /* ICMP6_FILTER: a set bit blocks that type (raw ICMPv6) */
     struct { uint8_t g[16]; int index; uint8_t used; } mc6[8];  /* IPV6_JOIN_GROUP's (index 0: any) */
+    uint8_t pmtudisc4, pmtudisc6, dontfrag6;   /* IP_MTU_DISCOVER, IPV6_MTU_DISCOVER, IPV6_DONTFRAG */
     int csum6;                  /* IPV6_CHECKSUM: a raw socket's checksum offset (-1: none) */
     int mcif6, mchops6;         /* IPV6_MULTICAST_IF, IPV6_MULTICAST_HOPS (-1 then: 1, the default) */
     int async, owner;           /* O_ASYNC (FIOASYNC) on a file of it; F_SETOWN's: SIGIO at a wakeup */

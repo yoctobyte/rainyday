@@ -184,6 +184,26 @@ int main(void)
     CHECK(poll(&pr, 1, 1000) == 1 && recv(r2, rr, sizeof rr, 0) == sizeof rb && rr[0] == 'r' && !memcmp(rr + 4, "abcd", 4) &&
           (rr[2] | rr[3]), "received, the payload alone, its checksum filled");
     close(r1), close(r2);
+    /* big datagrams over lo (64 KiB, as Linux's lo: not fragmented, not dropped) */
+    {
+        static char bg[60000], bk[60000];
+        for (size_t i = 0; i < sizeof bg; i++)
+            bg[i] = (char)(i * 13);
+        int b1 = socket(AF_INET6, SOCK_DGRAM, 0), b2 = socket(AF_INET6, SOCK_DGRAM, 0);
+        struct sockaddr_in6 bb = { .sin6_family = AF_INET6, .sin6_port = htons(7602), .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+        CHECK(bind(b2, (void *)&bb, sizeof bb) == 0 && sendto(b1, bg, sizeof bg, 0, (void *)&bb, sizeof bb) == sizeof bg,
+              "60000 bytes to [::1]");
+        struct pollfd pb = { b2, POLLIN, 0 };
+        CHECK(poll(&pb, 1, 1000) == 1 && recv(b2, bk, sizeof bk, 0) == sizeof bg && !memcmp(bg, bk, sizeof bg),
+              "60000 bytes back");
+        close(b1), close(b2);
+        int c1 = socket(AF_INET, SOCK_DGRAM, 0), c2 = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in cb = { .sin_family = AF_INET, .sin_port = htons(7603), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        CHECK(bind(c2, (void *)&cb, sizeof cb) == 0 && sendto(c1, bg, 9000, 0, (void *)&cb, sizeof cb) == 9000, "9000 bytes to 127.0.0.1");
+        pb.fd = c2;
+        CHECK(poll(&pb, 1, 1000) == 1 && recv(c2, bk, sizeof bk, 0) == 9000 && !memcmp(bg, bk, 9000), "9000 bytes back");
+        close(c1), close(c2);
+    }
     char dv[8] = { 0 };
     int df = open("/proc/sys/net/ipv6/conf/all/disable_ipv6", O_RDONLY);
     CHECK(df >= 0 && read(df, dv, sizeof dv) > 0 && dv[0] == '0', "disable_ipv6 0");

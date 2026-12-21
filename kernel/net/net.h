@@ -231,7 +231,12 @@ int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_
 void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len);
 void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len);
 int sock6_mc_joined(const uint8_t *g, int iif);
-int ip6_pmtu(const uint8_t *dst);       /* a Packet Too Big's MTU toward dst, or 0 */
+int ip6_pmtu(const uint8_t *dst);
+extern int ip6_dontfrag;                /* (set around a sender's send, as net_tx_mark) */
+extern int ip_dontfrag;
+/* net/frag.c: a fragment in; the packet whole (kmalloc'd, *out) when it is */
+long frag_in(int v6, const uint8_t *src, const uint8_t *dst, uint32_t id, uint8_t proto, const uint8_t *head,
+             size_t hlen, size_t off, int more, const uint8_t *data, size_t n, uint8_t **out);       /* a Packet Too Big's MTU toward dst, or 0 */
 void ip6_pmtu_set(const uint8_t *dst, uint32_t mtu);  /* a socket joined group g on iif (1, lo: on any) */
 
 #endif

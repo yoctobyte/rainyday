@@ -15,6 +15,9 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 
+static void tx_begin(struct socket *s);
+static void tx_end(void);
+
 #define RQ_MAX 64
 
 static struct socket *sockets;
@@ -337,11 +340,11 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
     memcpy(seg + sizeof *h, buf, n);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
-    net_tx_mark = s->mark;
+    tx_begin(s);
     int mc = in6_is_mc(dst);            /* (multicast: IPV6_MULTICAST_IF's interface, hop limit 1 by default) */
     int sent = ip6_send(src, dst, mc && !scope ? s->mcif6 : (int)scope, IPPROTO_UDP,
                         mc ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6, seg, sizeof *h + n);
-    net_tx_mark = 0;
+    tx_end();
     if (sent == IP_FILTERED)
         return -EPERM;
     return sent < 0 ? sent : (long)n;
@@ -373,9 +376,9 @@ static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, con
     msg[2] = msg[3] = 0;
     uint16_t sum = inet_checksum(msg, n, pseudo6_sum(src, dst, IPPROTO_ICMPV6, (uint32_t)n));
     memcpy(msg + 2, &sum, 2);
-    net_tx_mark = s->mark;
+    tx_begin(s);
     int sent = ip6_send(src, dst, (int)scope, IPPROTO_ICMPV6, s->hlim6, msg, n);
-    net_tx_mark = 0;
+    tx_end();
     if (sent == IP_FILTERED)
         return -EPERM;
     return sent < 0 ? sent : (long)n;
@@ -421,9 +424,9 @@ static long raw6_send(struct socket *s, const uint8_t *dst, uint32_t scope, cons
         uint16_t c = inet_checksum(m, n, pseudo6_sum(src, dst, (uint8_t)s->proto, (uint32_t)n));
         memcpy(m + s->csum6, &c, 2);
     }
-    net_tx_mark = s->mark;
+    tx_begin(s);
     int sent = ip6_send(src, dst, in6_is_mc(dst) && !scope ? s->mcif6 : (int)scope, (uint8_t)s->proto, s->hlim6, m, n);
-    net_tx_mark = 0;
+    tx_end();
     if (sent == IP_FILTERED)
         return -EPERM;
     return sent < 0 ? sent : (long)n;
@@ -578,15 +581,32 @@ void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
     }
 }
 
+/* around a send: the socket's mark and whether it may be fragmented
+   (IP_PMTUDISC_DO/PROBE, IPV6_DONTFRAG: never; Linux's default WANT: yes) */
+static void tx_begin(struct socket *s)
+{
+    net_tx_mark = s->mark;
+    ip_dontfrag = s->pmtudisc4 == 2 || s->pmtudisc4 == 3;
+    ip6_dontfrag = s->dontfrag6 || s->pmtudisc6 == 2 || s->pmtudisc6 == 3;
+}
+
+static void tx_end(void)
+{
+    net_tx_mark = 0;
+    ip_dontfrag = ip6_dontfrag = 0;
+}
+
 static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char *buf, uint64_t n)
 {
-    if (n > ETH_MTU - 20 - sizeof(struct udp_hdr))
+    if (n > 65535 - 20 - sizeof(struct udp_hdr))
         return -EMSGSIZE;
     if (!s->broadcast && net_is_broadcast(dst))
         return -EACCES;                 /* (as Linux: SO_BROADCAST first, the second audit's low list) */
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_DGRAM);
-    uint8_t seg[ETH_MTU];
+    uint8_t small[ETH_MTU];
+    static uint8_t large[65536];        /* (ip_send copies it before anything can send again) */
+    uint8_t *seg = n + sizeof(struct udp_hdr) <= ETH_MTU ? small : large;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
     h->dport = htons(dport);
@@ -596,11 +616,11 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     uint32_t src = s->lip ? s->lip : net_src_for(dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
-    net_tx_mark = s->mark;
+    tx_begin(s);
     int sent = ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
-    net_tx_mark = 0;
+    tx_end();
     if (sent < 0)
-        return sent == IP_FILTERED ? -EPERM : -ENETUNREACH;     /* (filtered: EPERM, as Linux) */
+        return sent == IP_FILTERED ? -EPERM : sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;  /* (filtered: EPERM, as Linux) */
     return (long)n;
 }
 
@@ -620,9 +640,13 @@ void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len)
 
 static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n)
 {
-    if (n < 8 || n > ETH_MTU - 20)
+    if (n < 8)
         return -EINVAL;
-    uint8_t msg[ETH_MTU];
+    if (n > 65535 - 20)
+        return -EMSGSIZE;
+    uint8_t small[ETH_MTU];
+    static uint8_t large[65536];
+    uint8_t *msg = n <= ETH_MTU ? small : large;
     memcpy(msg, buf, n);
     /* a ping socket (no CAP_NET_RAW) sends echo requests and nothing
        else, as Linux (EINVAL); it sent any type before (the audit's low
@@ -638,13 +662,13 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     msg[2] = msg[3] = 0;
     uint16_t sum = inet_checksum(msg, n, 0);
     memcpy(msg + 2, &sum, 2);
-    net_tx_mark = s->mark;
+    tx_begin(s);
     int sent = ip_send(0, dst, IPPROTO_ICMP, msg, n);
-    net_tx_mark = 0;
+    tx_end();
     if (sent == IP_FILTERED)
         return -EPERM;
     if (sent < 0)
-        return -ENETUNREACH;
+        return sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;
     return (long)n;
 }
 
@@ -2135,6 +2159,15 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
             s->csum6 = v < 0 ? -1 : v;
             return 0;
         }
+        if (opt == 23 || opt == 62) {   /* IPV6_MTU_DISCOVER (DONT..OMIT), IPV6_DONTFRAG */
+            if (len < 4 || v < 0 || (opt == 23 && v > 5))
+                return -EINVAL;
+            if (opt == 23)
+                s->pmtudisc6 = (uint8_t)v;
+            else
+                s->dontfrag6 = v != 0;
+            return 0;
+        }
         if (opt == 17) {                /* IPV6_MULTICAST_IF */
             if (len < 4)
                 return -EINVAL;
@@ -2190,6 +2223,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         kfree(s->filter);
         s->filter = 0;
         s->filter_len = 0;
+        return 0;
+    }
+    if (level == IPPROTO_IP && opt == 10 && s->domain == AF_INET) {   /* IP_MTU_DISCOVER: DONT..OMIT */
+        if (len < 4 || v < 0 || v > 5)
+            return -EINVAL;
+        s->pmtudisc4 = (uint8_t)v;
         return 0;
     }
     if (level == IPPROTO_IP && opt == 11) {     /* IP_RECVERR: ICMP errors queued (recvmsg MSG_ERRQUEUE) */
@@ -2373,6 +2412,10 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = s->hdrincl || (s->type == SOCK_RAW && s->proto == 255);
     } else if (level == IPPROTO_IP && opt == 11 && s->domain == AF_INET) {
         v = s->recverr;
+    } else if (level == IPPROTO_IP && opt == 10 && s->domain == AF_INET) {
+        v = s->pmtudisc4;
+    } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {
+        v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
     } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {
         v = s->auxdata;
     }

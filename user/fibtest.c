@@ -350,12 +350,137 @@ int main(void)
                 sum = (sum & 0xFFFF) + (sum >> 16);
             m[42] = (uint8_t)(~sum >> 8), m[43] = (uint8_t)~sum;
             CHECK(write(fa, m, 40 + 8 + q6) == (ssize_t)(40 + 8 + q6), "a Packet Too Big written");
+            while (read(fa, pk, sizeof pk) > 0)
+                ;
+            CHECK(sendto(u6, big, sizeof big, 0, (void *)&to, sizeof to) == (ssize_t)sizeof big,
+                  "then 1400 bytes: sent, in fragments");
+            ssize_t f1 = poll(&pf, 1, 500) == 1 ? read(fa, pk, sizeof pk) : -1;
+            int first = f1 == 1280 && pk[6] == 44 && (pk[43] & 1) && pk[40] == IPPROTO_UDP && pk[42] == 0 && (pk[43] & 0xF8) == 0;
+            ssize_t f2 = poll(&pf, 1, 500) == 1 ? read(fa, pk, sizeof pk) : -1;
+            int second = f2 > 48 && pk[6] == 44 && !(pk[43] & 1) && (pk[42] << 8 | (pk[43] & 0xF8)) == 1232 &&
+                         (size_t)f2 == 48 + 1408 - 1232;
+            CHECK(first && second, "two fragments: 1280 bytes with M, then the rest at 1232 (%zd %zd)", f1, f2);
+            int one = 1;
             errno = 0;
-            CHECK(sendto(u6, big, sizeof big, 0, (void *)&to, sizeof to) == -1 && errno == EMSGSIZE,
-                  "then 1400 bytes: EMSGSIZE");
+            CHECK(setsockopt(u6, IPPROTO_IPV6, IPV6_DONTFRAG, &one, sizeof one) == 0 &&
+                  sendto(u6, big, sizeof big, 0, (void *)&to, sizeof to) == -1 && errno == EMSGSIZE,
+                  "IPV6_DONTFRAG: 1400 bytes EMSGSIZE");
             CHECK(sendto(u6, big, 1200, 0, (void *)&to, sizeof to) == 1200, "1200 still go");
         }
         close(u6);
+    }
+    {   /* reassembly: a 3000-byte datagram from 2001:db8:ff::7 to us (fa0's), in three fragments, the last first */
+        int r6 = socket(AF_INET6, SOCK_DGRAM, 0);
+        struct sockaddr_in6 me = { .sin6_family = AF_INET6, .sin6_port = htons(7600), .sin6_addr = IN6ADDR_ANY_INIT };
+        CHECK(bind(r6, (void *)&me, sizeof me) == 0, "a socket on [::]:7600");
+        static uint8_t pl[8 + 3000];
+        for (int i = 0; i < 3000; i++)
+            pl[8 + i] = (uint8_t)(i * 7);
+        uint8_t sa[16], da[16];
+        inet_pton(AF_INET6, "2001:db8:ff::7", sa);
+        inet_pton(AF_INET6, "2001:db8:a::1", da);
+        pl[0] = 0x1d, pl[1] = 0xb0, pl[2] = 7600 >> 8, pl[3] = 7600 & 255;
+        pl[4] = (uint8_t)(sizeof pl >> 8), pl[5] = (uint8_t)sizeof pl, pl[6] = pl[7] = 0;
+        uint32_t sum = 0;
+        for (int i = 0; i < 16; i += 2)
+            sum += (uint32_t)(sa[i] << 8 | sa[i + 1]) + (uint32_t)(da[i] << 8 | da[i + 1]);
+        sum += (uint32_t)sizeof pl + IPPROTO_UDP;
+        for (size_t i = 0; i < sizeof pl; i += 2)
+            sum += (uint32_t)(pl[i] << 8 | (i + 1 < sizeof pl ? pl[i + 1] : 0));
+        while (sum >> 16)
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        pl[6] = (uint8_t)(~sum >> 8), pl[7] = (uint8_t)~sum;
+        static const size_t offs[3] = { 2400, 0, 1200 };
+        for (int k = 0; k < 4; k++) {   /* (the fourth: the middle again, an exact repeat) */
+            size_t off = offs[k % 3], n = off == 2400 ? sizeof pl - 2400 : 1200;
+            uint8_t f[48 + 1200];
+            memset(f, 0, 48);
+            f[0] = 0x60;
+            f[4] = (uint8_t)((8 + n) >> 8), f[5] = (uint8_t)(8 + n);
+            f[6] = 44, f[7] = 64;
+            memcpy(f + 8, sa, 16);
+            memcpy(f + 24, da, 16);
+            f[40] = IPPROTO_UDP;
+            f[42] = (uint8_t)(off >> 8), f[43] = (uint8_t)((off & 0xF8) | (off == 2400 ? 0 : 1));
+            f[44] = 0xAB, f[47] = 0x01;
+            memcpy(f + 48, pl + off, n);
+            if (k < 3)
+                write(fa, f, 48 + n);
+        }
+        struct pollfd pr = { r6, POLLIN, 0 };
+        static uint8_t got[4000];
+        ssize_t n = poll(&pr, 1, 1000) == 1 ? recv(r6, got, sizeof got, 0) : -1;
+        CHECK(n == 3000 && !memcmp(got, pl + 8, 3000), "IPv6: 3000 bytes reassembled from three fragments (%zd)", n);
+        /* an overlap: the packet dropped */
+        for (int k = 0; k < 2; k++) {
+            size_t off = k ? 8 : 0;
+            uint8_t f[48 + 64];
+            memset(f, 0, 48);
+            f[0] = 0x60, f[5] = 8 + 64, f[6] = 44, f[7] = 64;
+            memcpy(f + 8, sa, 16);
+            memcpy(f + 24, da, 16);
+            f[40] = IPPROTO_UDP, f[43] = (uint8_t)(off | (k ? 0 : 1));
+            f[47] = 0x02;
+            memcpy(f + 48, pl, 64);
+            write(fa, f, sizeof f);
+        }
+        CHECK(poll(&pr, 1, 300) == 0, "overlapping fragments: nothing delivered");
+        close(r6);
+
+        /* IPv4: the same, from 10.60.0.9 to fa0's 10.60.0.1, then a 3000-byte send out of fa0 in fragments */
+        int r4 = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in m4 = { .sin_family = AF_INET, .sin_port = htons(7601) };
+        CHECK(bind(r4, (void *)&m4, sizeof m4) == 0, "a socket on 0.0.0.0:7601");
+        pl[2] = 7601 >> 8, pl[3] = 7601 & 255, pl[6] = pl[7] = 0;      /* (UDP checksum 0: none, IPv4's) */
+        for (int k = 0; k < 3; k++) {
+            size_t off = offs[k], n = off == 2400 ? sizeof pl - 2400 : 1200;
+            uint8_t f[20 + 1200];
+            memset(f, 0, 20);
+            f[0] = 0x45;
+            f[2] = (uint8_t)((20 + n) >> 8), f[3] = (uint8_t)(20 + n);
+            f[4] = 0x12, f[5] = 0x34;
+            uint16_t fr = (uint16_t)(off / 8 | (off == 2400 ? 0 : 0x2000));
+            f[6] = (uint8_t)(fr >> 8), f[7] = (uint8_t)fr;
+            f[8] = 64, f[9] = IPPROTO_UDP;
+            f[12] = 10, f[13] = 60, f[14] = 0, f[15] = 9;
+            f[16] = 10, f[17] = 60, f[18] = 0, f[19] = 1;
+            uint32_t c = 0;
+            for (int i = 0; i < 20; i += 2)
+                c += (uint32_t)(f[i] << 8 | f[i + 1]);
+            while (c >> 16)
+                c = (c & 0xFFFF) + (c >> 16);
+            f[10] = (uint8_t)(~c >> 8), f[11] = (uint8_t)~c;
+            memcpy(f + 20, pl + off, n);
+            write(fa, f, 20 + n);
+        }
+        struct pollfd p4 = { r4, POLLIN, 0 };
+        n = poll(&p4, 1, 1000) == 1 ? recv(r4, got, sizeof got, 0) : -1;
+        CHECK(n == 3000 && !memcmp(got, pl + 8, 3000), "IPv4: 3000 bytes reassembled (%zd)", n);
+        uint8_t q;
+        while (read(fa, &q, 1) > 0)
+            ;
+        struct sockaddr_in t4 = { .sin_family = AF_INET, .sin_port = htons(9) };
+        inet_aton("100.100.1.1", &t4.sin_addr);
+        CHECK(sendto(r4, pl + 8, 3000, 0, (void *)&t4, sizeof t4) == 3000, "IPv4: 3000 bytes sent");
+        struct pollfd pf = { fa, POLLIN, 0 };
+        size_t tot = 0;
+        int frags = 0, last_mf = 1;
+        for (int k = 0; k < 4 && poll(&pf, 1, 500) == 1; k++) {
+            ssize_t m = read(fa, got, sizeof got);
+            if (m < 20 || got[0] != 0x45 || got[9] != IPPROTO_UDP)
+                continue;
+            frags++;
+            tot += (size_t)m - 20;
+            last_mf = (got[6] & 0x20) != 0;
+            if (m > 1500)
+                tot = 1u << 30;
+        }
+        CHECK(frags == 3 && tot == 3008 && !last_mf, "out of fa0 in three fragments (%d, %zu bytes)", frags, tot);
+        int dm = 2;                                     /* IP_PMTUDISC_DO: no fragments */
+        errno = 0;
+        CHECK(setsockopt(r4, IPPROTO_IP, IP_MTU_DISCOVER, &dm, sizeof dm) == 0 &&
+              sendto(r4, pl + 8, 3000, 0, (void *)&t4, sizeof t4) == -1 && errno == EMSGSIZE, "IP_PMTUDISC_DO: EMSGSIZE");
+        close(r4);
     }
 
     close(fb);

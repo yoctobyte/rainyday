@@ -131,11 +131,15 @@ int main(void)
     CHECK(mss == 1240, "the SYN's MSS on a 1280 MTU (%d)", mss);
     close(tc);
     char big[1300] = { 0 };
-    CHECK(sendto(u, big, sizeof big, 0, (void *)&to, sizeof to) < 0, "a datagram over the MTU sent");
+    CHECK(sendto(u, big, sizeof big, 0, (void *)&to, sizeof to) == sizeof big, "a datagram over the MTU: sent (fragmented, as Linux)");
     struct pollfd pq = { fd, POLLIN, 0 };
     ssize_t nb = 0;
-    while (poll(&pq, 1, 300) == 1 && (nb = read(fd, p, sizeof p)) > 0)
+    int frags = 0;
+    while (poll(&pq, 1, 300) == 1 && (nb = read(fd, p, sizeof p)) > 0) {
         CHECK(nb <= 10 + 1280, "a %zd-byte packet out of a 1280 MTU", nb - 10);
+        frags += nb > 10 + 20 && p[10 + 9] == 17 && ((p[10 + 6] & 0x20) || (p[10 + 6] & 0x1F) || p[10 + 7]);
+    }
+    CHECK(frags == 2, "in two fragments (%d)", frags);
 
     /* into the interface: a UDP datagram to 10.77.0.1:4001, from .2 */
     int rx = socket(AF_INET, SOCK_DGRAM, 0);

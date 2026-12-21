@@ -13,8 +13,9 @@
 
    Received: from the wire (net_rx, net_rx_l3) and from ourselves (the loop
    queue, as IPv4's). Extension headers are skipped (hop-by-hop, routing,
-   destination options); a fragment is dropped (owner 12-19: no
-   fragmentation). The packet filter (nft_hook6) runs on every one.
+   destination options); fragments to us are reassembled first (net/frag.c),
+   and what is bigger than the path's MTU goes out in fragments (not TCP).
+   The packet filter (nft_hook6) runs on every whole packet.
 
    Runs under the big lock, as the rest of the stack. The interfaces are the
    first network namespace's; another one has ::1 alone. */
@@ -27,6 +28,8 @@
 #include "../errno.h"
 #include "../lib/string.h"
 #include "../ns.h"
+#include "../kmalloc.h"
+#include "../random.h"
 
 const uint8_t in6_any[16];
 const uint8_t in6_loopback[16] = { [15] = 1 };
@@ -542,13 +545,66 @@ static void dad_send(struct netdev *d, const uint8_t *a)
 }
 
 /* a whole packet out of d to the next hop (resolved, or parked while asked) */
+static int xmit6(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len);
+
+/* bigger than the path's MTU: fragments (RFC 8200 4.5), each a multiple of
+   8 bytes of the data but the last, behind our 40-byte header (we add no
+   extension headers: all of it is unfragmentable) */
+static int frag_out6(struct netdev *d, const uint8_t *hop, const uint8_t *orig, size_t len, size_t mtu)
+{
+    static uint32_t next_id;
+    static uint8_t f[ETH_MTU];
+    /* its own copy first: a neighbour solicitation for the first fragment
+       goes through ip6_send, whose buffer the packet may be in */
+    uint8_t *pkt = kmalloc(len);
+    if (!pkt)
+        return -ENOBUFS;
+    memcpy(pkt, orig, len);
+    if (!next_id)
+        next_id = (uint32_t)random_u64() | 1;
+    uint32_t id = next_id++;
+    size_t chunk = (mtu - 48) & ~(size_t)7, data = len - 40;
+    for (size_t off = 0; off < data; off += chunk) {
+        size_t n = data - off < chunk ? data - off : chunk;
+        int more = off + n < data;
+        memcpy(f, pkt, 40);
+        f[4] = (uint8_t)((8 + n) >> 8), f[5] = (uint8_t)(8 + n);
+        f[6] = 44;                      /* fragment */
+        f[40] = pkt[6], f[41] = 0;
+        f[42] = (uint8_t)(off >> 8), f[43] = (uint8_t)((off & 0xF8) | (more ? 1 : 0));
+        f[44] = (uint8_t)(id >> 24), f[45] = (uint8_t)(id >> 16), f[46] = (uint8_t)(id >> 8), f[47] = (uint8_t)id;
+        memcpy(f + 48, pkt + 40 + off, n);
+        int r = xmit6(d, hop, f, 48 + n);
+        if (r < 0) {
+            kfree(pkt);
+            return r;
+        }
+    }
+    kfree(pkt);
+    return 0;
+}
+
+int ip6_dontfrag;                       /* the sender's IPV6_DONTFRAG: too big is EMSGSIZE, never fragments */
+
+/* the filter's output hooks on the whole packet, then out: fragmented if
+   bigger than the path's MTU (TCP's never: its MSS keeps it under) */
 static int out_dev(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len)
 {
+    size_t mtu = (size_t)NETDEV_MTU(d);
     int pm = ip6_pmtu(pkt + 24);
-    if (len > (size_t)NETDEV_MTU(d) || (pm && len > (size_t)pm))
+    if (pm && (size_t)pm < mtu)
+        mtu = (size_t)pm;
+    if (len > mtu && (pkt[6] == IPPROTO_TCP || ip6_dontfrag || mtu < 56))
         return -EMSGSIZE;
     if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, d->index) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, d->index))
         return IP_FILTERED;
+    if (len > mtu)
+        return frag_out6(d, hop, pkt, len, mtu);
+    return xmit6(d, hop, pkt, len);
+}
+
+static int xmit6(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len)
+{
     if (d->l3)
         return net_eth_send(d, 0, ETH_P_IPV6, pkt, len) < 0 ? -ENOBUFS : 0;
     uint8_t mac[6];
@@ -838,6 +894,43 @@ static int to_us6(struct netdev *d, const uint8_t *dst, int iif)
     return 0;
 }
 
+/* a fragment to us: kept, or the packet whole again (*whole, kmalloc'd:
+   the caller frees it). Returns the length to go on with, 0 when none
+   (kept, dropped). Before the filter sees anything, as Linux's defrag. */
+static size_t defrag6(const uint8_t *pkt, size_t len, uint8_t **whole)
+{
+    *whole = 0;
+    uint8_t nh = pkt[6];
+    size_t at = 40, prev = 6;
+    for (int k = 0; k < 8 && (nh == 0 || nh == 43 || nh == 60); k++) {
+        if (at + 8 > len || (nh == 0 && at != 40))
+            return len;                 /* (left to the parse after: dropped there) */
+        size_t el = ((size_t)pkt[at + 1] + 1) * 8;
+        if (at + el > len)
+            return len;
+        nh = pkt[at];
+        prev = at;
+        at += el;
+    }
+    if (nh != 44)
+        return len;
+    if (at + 8 > len || at > 128)
+        return 0;
+    uint8_t head[128];
+    memcpy(head, pkt, at);
+    head[prev] = pkt[at];               /* (the header before: now the fragment's next header) */
+    size_t off = (size_t)(pkt[at + 2] << 8 | (pkt[at + 3] & 0xF8));
+    int more = pkt[at + 3] & 1;
+    uint32_t id = (uint32_t)pkt[at + 4] << 24 | (uint32_t)pkt[at + 5] << 16 | (uint32_t)pkt[at + 6] << 8 | pkt[at + 7];
+    long r = frag_in(1, pkt + 8, pkt + 24, id, pkt[at], head, at, off, more, pkt + at + 8, len - at - 8, whole);
+    if (r <= 0)
+        return 0;
+    (*whole)[4] = (uint8_t)((r - 40) >> 8), (*whole)[5] = (uint8_t)(r - 40);
+    return (size_t)r;
+}
+
+static void rx6(struct netdev *d, const uint8_t *pkt, size_t len, int iif);
+
 void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
 {
     if (len < 40 || (pkt[0] >> 4) != 6)
@@ -846,6 +939,15 @@ void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
     if (40 + plen > len)
         return;
     len = 40 + plen;
+    uint8_t *whole = 0;
+    if (to_us6(d, pkt + 24, iif) && !(len = defrag6(pkt, len, &whole)))
+        return;
+    rx6(d, whole ? whole : pkt, len, iif);
+    kfree(whole);
+}
+
+static void rx6(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
+{
     const uint8_t *src = pkt + 8, *dst = pkt + 24;
     if (!nft_hook6(NFT_PREROUTING, pkt, len, iif, 0))
         return;
