@@ -58,6 +58,36 @@ _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
 /* the most a segment to rip may carry: MSS_OURS, less on a device of a
    smaller MTU (a VPN's) */
+#define ACC4 1
+#define ACC6 2
+struct tcb;
+static uint16_t mss_to6(const uint8_t *rip6, int scope)
+{
+    uint8_t hop[16];
+    int err;
+    int m = NETDEV_MTU(ip6_route(rip6, scope, hop, &err)) - 60;
+    if (in6_eq(rip6, in6_loopback) || ip6_is_ours(rip6))
+        m = ETH_MTU - 60;
+    return (uint16_t)(m < MSS_OURS ? m : MSS_OURS);
+}
+
+/* an IPv6 address folded to 32 bits (keyed: the ISN's and cookies' input; 0 stays 0) */
+static uint32_t fold6(const uint8_t *a)
+{
+    if (in6_is_any(a))
+        return 0;
+    uint64_t x, y;
+    memcpy(&x, a, 8);
+    memcpy(&y, a + 8, 8);
+    return (uint32_t)net_hash(x, y, 0x66) | 1;
+}
+
+/* the IPv6 segment being received (tcp6_rx), else on 0 */
+static struct {
+    int on, iif;
+    const uint8_t *src, *dst;
+} rx6;
+
 static uint16_t mss_to(uint32_t rip)
 {
     uint32_t hop;
@@ -68,6 +98,13 @@ static uint16_t mss_to(uint32_t rip)
 
 struct tcb {
     int state;
+    /* IPv6 (0165): v6, the connection is over IPv6: lip6/rip6 are its
+       addresses (lip/rip then a keyed fold of them, for the ISN and the
+       cookies alone, never compared as IPv4). A listener's acc: the
+       families it takes (ACC4, ACC6). scope: a link-local peer's interface */
+    uint8_t v6, acc;
+    uint8_t lip6[16], rip6[16];
+    int scope;
     uint64_t oow_ack_at;                /* the last ACK for a segment out of the window (oow_ack) */
     uint32_t lip, rip;
     uint16_t lport, rport;
@@ -184,7 +221,7 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
     if (flags & F_SYN) {                /* MSS option */
         seg[sizeof *h] = 2;
         seg[sizeof *h + 1] = 4;
-        uint16_t ours = mss_to(t->rip);
+        uint16_t ours = t->v6 ? mss_to6(t->rip6, t->scope) : mss_to(t->rip);
         seg[sizeof *h + 2] = (uint8_t)(ours >> 8);
         seg[sizeof *h + 3] = (uint8_t)ours;
         if (ws) {                       /* NOP, window scale */
@@ -196,6 +233,16 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
     }
     if (len)
         memcpy(seg + hl, data, len);
+    if (t->v6) {
+        uint8_t src6[16];
+        if (!in6_is_any(t->lip6))
+            memcpy(src6, t->lip6, 16);
+        else if (!ip6_src_for(t->rip6, t->scope, src6))
+            return -ENETUNREACH;
+        h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
+        int r6 = ip6_send(src6, t->rip6, t->scope, IPPROTO_TCP, 0, seg, hl + len);
+        return r6 == IP_FILTERED ? -1 : r6;
+    }
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
     net_tx_mark = t->sock ? t->sock->mark : 0;
@@ -207,12 +254,23 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
 /* RSTs for segments nothing here has (to other hosts: 200 a second at most) */
 static struct net_rate rst_rate;
 
+static void from_rx6(struct tcb *c)
+{
+    if (!rx6.on)
+        return;
+    c->v6 = 1;
+    memcpy(c->lip6, rx6.dst, 16);
+    memcpy(c->rip6, rx6.src, 16);
+    c->scope = in6_is_ll(rx6.src) ? rx6.iif : 0;
+}
+
 static void send_rst_for(uint32_t src, uint32_t dst, const struct tcp_hdr *in, size_t datalen)
 {
-    if (!net_is_ours(src) && !net_rate_ok(&rst_rate, 200, 50))
+    if (!(rx6.on ? ip6_is_ours(rx6.src) : net_is_ours(src)) && !net_rate_ok(&rst_rate, 200, 50))
         return;
     struct tcb tmp;
     memset(&tmp, 0, sizeof tmp);
+    from_rx6(&tmp);
     tmp.lip = dst;
     tmp.rip = src;
     tmp.lport = ntohs(in->dport);
@@ -448,7 +506,7 @@ static void output(struct tcb *t)
 void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, int err, int fatal)
 {
     for (struct tcb *t = tcbs; t; t = t->next) {
-        if (t->state == LISTEN || t->lport != lport || t->rip != rip || t->rport != rport ||
+        if (t->state == LISTEN || t->v6 || t->lport != lport || t->rip != rip || t->rport != rport ||
             (t->lip && t->lip != lip) || t->net != net_now())
             continue;
         if (fatal && (t->state == SYN_SENT || t->state == SYN_RCVD)) {
@@ -466,8 +524,25 @@ void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, in
 static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport)
 {
     struct tcb *listen = 0;
+    if (rx6.on) {                       /* IPv6: by the whole addresses */
+        for (struct tcb *t = tcbs; t; t = t->next) {
+            if (t->lport != dport || t->net != net_now())
+                continue;
+            if (t->state == LISTEN) {
+                if (!(t->acc & ACC6))
+                    continue;
+                if (in6_eq(t->lip6, rx6.dst) || (in6_is_any(t->lip6) && !listen))
+                    listen = t;
+                continue;
+            }
+            if (t->v6 && in6_eq(t->rip6, rx6.src) && t->rport == sport &&
+                (in6_is_any(t->lip6) || in6_eq(t->lip6, rx6.dst)))
+                return t;
+        }
+        return listen;
+    }
     for (struct tcb *t = tcbs; t; t = t->next) {
-        if (t->lport != dport || t->net != net_now())
+        if (t->lport != dport || t->net != net_now() || t->v6 || (t->state == LISTEN && !(t->acc & ACC4)))
             continue;
         if (t->state == LISTEN) {
             if (t->lip == dst || (!t->lip && !listen))    /* the one bound to dst first */
@@ -629,6 +704,7 @@ static void send_cookie(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dpo
         }
     tmp.lip = dst;
     tmp.rip = src;
+    from_rx6(&tmp);
     tmp.lport = dport;
     tmp.rport = sport;
     tmp.rcv_nxt = seq + 1;
@@ -639,8 +715,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
 {
     if (len < sizeof(struct tcp_hdr))
         return;
-    if (inet_checksum(seg, len, pseudo_sum(src, dst, IPPROTO_TCP, (uint16_t)len)) != 0)
-        return;
+    if (!rx6.on && inet_checksum(seg, len, pseudo_sum(src, dst, IPPROTO_TCP, (uint16_t)len)) != 0)
+        return;                         /* (IPv6's: checked by tcp6_rx) */
     const struct tcp_hdr *h = (const struct tcp_hdr *)seg;
     size_t hl = (size_t)(h->off >> 4) * 4;
     if (hl < sizeof *h || hl > len)
@@ -683,6 +759,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             c->lport = dport;
             c->rip = src;
             c->rport = sport;
+            from_rx6(c);
             c->iss = ack - 1;
             c->snd_una = c->snd_nxt = c->snd_max = ack;
             c->irs = seq - 1;
@@ -712,6 +789,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         c->lport = dport;
         c->rip = src;
         c->rport = sport;
+        from_rx6(c);
         c->irs = seq;
         c->rcv_nxt = seq + 1;
         c->snd_wnd = wnd;
@@ -923,6 +1001,21 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     net_loop_defer(0);
 }
 
+/* an IPv6 segment: its checksum here, then as IPv4's with the addresses
+   folded (the ISN's and cookies' input) and rx6 saying the whole ones */
+void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
+{
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (len < sizeof(struct tcp_hdr) || in6_is_mc(dst) ||
+        inet_checksum(l4, len, pseudo6_sum(src, dst, IPPROTO_TCP, (uint32_t)len)) != 0)
+        return;
+    rx6.on = 1, rx6.iif = iif, rx6.src = src, rx6.dst = dst;
+    net_loop_defer(1);
+    tcp_rx_held(fold6(src), fold6(dst), l4, len);
+    rx6.on = 0;
+    net_loop_defer(0);
+}
+
 static void tcp_timer_held(void)
 {
     struct tcb *t = tcbs;
@@ -1081,6 +1174,82 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     return 0;
 }
 
+/* a connection to an IPv6 address (not a mapped IPv4 one: tcp_connect) */
+int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t port, int nonblock)
+{
+    if (s->tcb) {
+        struct tcb *o = s->tcb;
+        if (o->state == SYN_SENT)
+            return -EALREADY;
+        if (o->state != CLOSED || s->connected)
+            return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
+        if (o->err) {
+            int e = o->err;
+            o->err = 0;
+            return -e;
+        }
+        o->sock = 0;
+        s->tcb = 0;
+        tcb_free(o);
+    }
+    uint8_t src6[16];
+    if (!in6_is_any(s->lip6))
+        memcpy(src6, s->lip6, 16);
+    else if (!ip6_src_for(a6, (int)scope, src6))
+        return in6_is_ll(a6) && !scope ? -EINVAL : -ENETUNREACH;
+    if (!s->lport)
+        s->lport = ephemeral_port(SOCK_STREAM);
+    if (!s->lport)
+        return -EADDRNOTAVAIL;
+    struct tcb *t = tcb_new(1);
+    if (!t)
+        return -ENOMEM;
+    t->v6 = 1;
+    memcpy(t->lip6, src6, 16);
+    memcpy(t->rip6, a6, 16);
+    t->scope = in6_is_ll(a6) ? (int)scope : 0;
+    t->lip = fold6(src6);
+    t->rip = fold6(a6);
+    t->lport = s->lport;
+    t->rport = port;
+    t->sock = s;
+    t->state = SYN_SENT;
+    t->ws_offer = 1;
+    s->tcb = t;
+    s->in6 = 1;
+    memcpy(s->lip6, src6, 16);
+    memcpy(s->rip6, a6, 16);
+    s->scope6 = (uint32_t)t->scope;
+    s->rport = port;
+    set_iss(t);
+    arm(t);
+    send_seg(t, t->iss, F_SYN, 0, 0);
+    if (nonblock)
+        return -EINPROGRESS;
+    while (t->state == SYN_SENT)
+        if (sleep_on(t) < 0)
+            return -EINTR;
+    if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
+        int e = t->err ? t->err : ECONNREFUSED;
+        t->err = 0;
+        return -e;
+    }
+    s->connected = 1;
+    return 0;
+}
+
+/* the families a listening socket takes: an AF_INET one IPv4; an AF_INET6
+   one bound to an IPv6 address, or IPV6_V6ONLY, IPv6; to a mapped IPv4
+   address IPv4; to :: both */
+static int acc_of(struct socket *s)
+{
+    if (!s->v6)
+        return ACC4;
+    if (s->in6 || s->ghost)
+        return ACC6;
+    return s->lip ? ACC4 : ACC4 | ACC6;
+}
+
 int tcp_listen(struct socket *s, int backlog)
 {
     if (s->tcb && s->tcb->state != LISTEN)
@@ -1094,15 +1263,19 @@ int tcp_listen(struct socket *s, int backlog)
         return 0;
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
+    int acc = acc_of(s);
     for (struct tcb *o = tcbs; o; o = o->next)
-        if (o->state == LISTEN && o->lport == s->lport && (o->lip == s->lip || !o->lip || !s->lip) &&
-            o->net == s->net)
+        if (o->state == LISTEN && o->lport == s->lport && o->net == s->net &&
+            (((o->acc & acc & ACC4) && (o->lip == s->lip || !o->lip || !s->lip)) ||
+             ((o->acc & acc & ACC6) && (in6_eq(o->lip6, s->lip6) || in6_is_any(o->lip6) || in6_is_any(s->lip6)))))
             return -EADDRINUSE;
     struct tcb *t = tcb_new(0);
     if (!t)
         return -ENOMEM;
     t->state = LISTEN;
-    t->lip = s->lip;
+    t->acc = (uint8_t)acc;
+    memcpy(t->lip6, s->lip6, 16);
+    t->lip = acc == ACC6 ? 0 : s->lip;
     t->lport = s->lport;
     t->sock = s;
     s->tcb = t;
@@ -1152,6 +1325,10 @@ void tcp_attach(struct tcb *t, struct socket *s)
     s->rip = t->rip;
     s->rport = t->rport;
     s->connected = 1;
+    s->in6 = t->v6;
+    memcpy(s->lip6, t->lip6, 16);
+    memcpy(s->rip6, t->rip6, 16);
+    s->scope6 = (uint32_t)t->scope;
 }
 
 /* the connection's state as /proc/net/tcp numbers it (Linux's TCP_*) */
@@ -1163,6 +1340,16 @@ int tcp_state_code(struct tcb *t)
         [LAST_ACK] = 9, [TIME_WAIT] = 6,
     };
     return t->state >= 0 && t->state <= TIME_WAIT ? code[t->state] : 7;
+}
+
+/* an IPv6 connection's addresses (1), or 0: IPv4's (tcp_endpoints) */
+int tcp_endpoints6(struct tcb *t, uint8_t *lip6, uint8_t *rip6)
+{
+    if (!t->v6 && !(t->state == LISTEN && t->acc == ACC6))
+        return 0;
+    memcpy(lip6, t->lip6, 16);
+    memcpy(rip6, t->rip6, 16);
+    return 1;
 }
 
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport)

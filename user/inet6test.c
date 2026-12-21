@@ -86,18 +86,36 @@ int main(void)
     int c3 = socket(AF_INET, SOCK_STREAM, 0);
     to.sin_port = b4.sin_port;
     CHECK(connect(c3, (void *)&to, sizeof to) == 0 && accept(l4, 0, 0) >= 0, "the IPv4 listener hears");
-    CHECK(accept(l6, 0, 0) == -1 && errno == EAGAIN, "the V6ONLY one hears nothing");
+    CHECK(accept(l6, 0, 0) == -1 && errno == EAGAIN, "the V6ONLY one hears no IPv4");
     struct pollfd pf = { l6, POLLIN, 0 };
     CHECK(poll(&pf, 1, 50) == 0, "nor polls readable");
     CHECK(setsockopt(l6, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) == -1, "IPV6_V6ONLY after bind");
 
-    /* IPv6 addresses: none ours, none reachable */
+    /* IPv6 for real (0165): TCP over ::1, names */
     int x = socket(AF_INET6, SOCK_STREAM, 0);
     struct sockaddr_in6 lo6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
-    CHECK(bind(x, (void *)&lo6, sizeof lo6) == -1 && errno == EADDRNOTAVAIL, "bind ::1");
+    socklen_t lo6l = sizeof lo6;
+    CHECK(bind(x, (void *)&lo6, sizeof lo6) == 0 && listen(x, 4) == 0 && getsockname(x, (void *)&lo6, &lo6l) == 0,
+          "bind ::1, listen");
+    int y = socket(AF_INET6, SOCK_STREAM, 0);
+    CHECK(connect(y, (void *)&lo6, sizeof lo6) == 0, "connect to [::1]");
+    struct sockaddr_in6 pa;
+    socklen_t pal = sizeof pa;
+    int z = accept(x, (void *)&pa, &pal);
+    CHECK(z >= 0 && pa.sin6_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&pa.sin6_addr), "accepted, from ::1");
+    CHECK(write(y, "v6", 2) == 2 && read(z, buf, 2) == 2 && !memcmp(buf, "v6", 2), "data over IPv6");
+    struct sockaddr_in6 yn;
+    socklen_t ynl = sizeof yn;
+    CHECK(getsockname(y, (void *)&yn, &ynl) == 0 && IN6_IS_ADDR_LOOPBACK(&yn.sin6_addr) && yn.sin6_port == pa.sin6_port,
+          "the client's own name ::1");
+    struct sockaddr_in to4 = { .sin_family = AF_INET, .sin_port = lo6.sin6_port, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int w = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(w, (void *)&to4, sizeof to4) == -1 && errno == ECONNREFUSED, "a ::1 listener takes no IPv4");
     struct sockaddr_in6 g6 = { .sin6_family = AF_INET6, .sin6_port = htons(80) };
-    inet_pton(AF_INET6, "2001:db8::1", &g6.sin6_addr);
-    CHECK(connect(x, (void *)&g6, sizeof g6) == -1 && errno == ENETUNREACH, "connect to 2001:db8::1");
+    inet_pton(AF_INET6, "fe80::1", &g6.sin6_addr);
+    int x2 = socket(AF_INET6, SOCK_STREAM, 0);
+    CHECK(connect(x2, (void *)&g6, sizeof g6) == -1 && errno == EINVAL, "fe80::1 without its interface: EINVAL");
+    close(w), close(x2), close(y), close(z), close(x);
 
     /* UDP on [::] */
     int u = socket(AF_INET6, SOCK_DGRAM, 0), u4 = socket(AF_INET, SOCK_DGRAM, 0);
@@ -111,8 +129,22 @@ int main(void)
     char g[4] = { 0 };
     CHECK(recvfrom(u, g, sizeof g, 0, (void *)&from, &fl) == 2 && fl == sizeof from && mapped(&from, "127.0.0.1"),
           "received, from ::ffff:127.0.0.1");
-    CHECK(sendto(u, "dg", 2, 0, (void *)&g6, sizeof g6) == -1 && errno == ENETUNREACH, "UDP to 2001:db8::1");
-    CHECK(socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6) == -1, "no ICMPv6");
+    CHECK(sendto(u, "dg", 2, 0, (void *)&g6, sizeof g6) == -1 && errno == EINVAL, "UDP to fe80::1 without its interface");
+    struct sockaddr_in6 u6 = { .sin6_family = AF_INET6, .sin6_port = ua.sin6_port, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    int u2 = socket(AF_INET6, SOCK_DGRAM, 0);
+    CHECK(sendto(u2, "d6", 2, 0, (void *)&u6, sizeof u6) == 2, "a datagram to [::1]");
+    fl = sizeof from;
+    CHECK(recvfrom(u, g, sizeof g, 0, (void *)&from, &fl) == 2 && !memcmp(g, "d6", 2) && fl == sizeof from &&
+          IN6_IS_ADDR_LOOPBACK(&from.sin6_addr), "received, from ::1");
+    /* a ping socket: an echo to ::1 and its reply */
+    int pg = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+    unsigned char echo[16] = { 128, 0, 0, 0, 0, 0, 0, 7, 'p', 'i', 'n', 'g' }, rep[64];
+    struct sockaddr_in6 pt = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    CHECK(pg >= 0 && sendto(pg, echo, sizeof echo, 0, (void *)&pt, sizeof pt) == sizeof echo, "ICMPv6 echo to ::1");
+    struct pollfd pp = { pg, POLLIN, 0 };
+    CHECK(poll(&pp, 1, 1000) == 1 && recv(pg, rep, sizeof rep, 0) == sizeof echo && rep[0] == 129 && rep[7] == 7 &&
+          !memcmp(rep + 8, "ping", 4), "its reply");
+    close(pg), close(u2);
 
     /* UDP: an IPv4 socket and a V6ONLY one on its port (wireguard-go's pair):
        the datagram goes to the IPv4 one */
@@ -128,6 +160,11 @@ int main(void)
     struct pollfd pq = { p4, POLLIN, 0 };
     CHECK(poll(&pq, 1, 1000) == 1 && recv(p4, g, sizeof g, 0) == 2, "the IPv4 socket has it");
     CHECK(recv(p6, g, sizeof g, 0) == -1 && errno == EAGAIN, "the V6ONLY one not");
+    struct sockaddr_in6 q6l = { .sin6_family = AF_INET6, .sin6_port = q4.sin_port, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    CHECK(sendto(u, "6o", 2, 0, (void *)&q6l, sizeof q6l) == 2, "an IPv6 datagram to the port");
+    pq.fd = p6;
+    CHECK(poll(&pq, 1, 1000) == 1 && recv(p6, g, sizeof g, 0) == 2 && !memcmp(g, "6o", 2), "the V6ONLY one has it");
+    CHECK(recv(p4, g, sizeof g, MSG_DONTWAIT) == -1 && errno == EAGAIN, "the IPv4 one not");
 
     if (!bad)
         printf("inet6test: ok\n");

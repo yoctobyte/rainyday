@@ -55,6 +55,9 @@ struct dgram {
     struct socket *from;        /* AF_UNIX: the sender */
     uint8_t mac[6];             /* AF_PACKET: the sender's address, */
     uint8_t pkttype, ifindex;   /* for whom the frame was, the interface */
+    uint8_t is6;                /* UDP over IPv6: src6 the sender (scope: its interface) */
+    uint8_t src6[16];
+    uint32_t scope6;
     uint16_t eproto;            /* and its Ethernet type */
     uint32_t nl_port, nl_groups;   /* AF_NETLINK: the sender (0: the kernel), the group it went to */
     int32_t cr_pid;             /* and its credentials (SCM_CREDENTIALS) */
@@ -69,7 +72,12 @@ struct inode;
 struct socket {
     int polled;                 /* sock_poll looked at it since the last poll wakeup (sock_poll_wake) */
     uint32_t mark;              /* SO_MARK: policy routing's fwmark */
-    uint8_t v6, v6only, ghost;  /* AF_INET6 (IPv4 inside, as ::ffff:a.b.c.d); IPV6_V6ONLY; bound so: no traffic */
+    uint8_t v6, v6only, ghost;  /* AF_INET6; IPV6_V6ONLY; bound to :: so: IPv6 alone, no IPv4 port */
+    uint8_t in6;                /* AF_INET6 with IPv6 endpoints (lip6, rip6), not IPv4's (lip, rip) */
+    uint8_t lip6[16], rip6[16]; /* (0165) */
+    uint32_t scope6;            /* a link-local peer's interface (sin6_scope_id) */
+    int hlim6;                  /* IPV6_UNICAST_HOPS (0: the default) */
+    uint32_t icmp6_filter[8];   /* ICMP6_FILTER: a set bit blocks that type (raw ICMPv6) */
     int async, owner;           /* O_ASYNC (FIOASYNC) on a file of it; F_SETOWN's: SIGIO at a wakeup */
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
@@ -170,6 +178,8 @@ long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len);
 
 /* TCP (tcp.c) */
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock);
+int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t port, int nonblock);
+int tcp_endpoints6(struct tcb *t, uint8_t *lip6, uint8_t *rip6);
 int tcp_listen(struct socket *s, int backlog);
 struct tcb *tcp_accept(struct socket *s, int nonblock, int *err);
 void tcp_attach(struct tcb *t, struct socket *s);

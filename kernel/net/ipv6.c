@@ -872,26 +872,10 @@ void ip6_dev_gone(int index)
 
 /* ---- the upper layers, until sockets speak IPv6 (0165 step 4) ---- */
 
-int udp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
-{
-    (void)pkt; (void)l4; (void)len; (void)iif;
-    return 0;
-}
-
-void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
-{
-    (void)pkt; (void)l4; (void)len; (void)iif;
-}
-
 int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len)
 {
     (void)pkt; (void)len; (void)nh; (void)l4; (void)l4len;
     return 0;
-}
-
-void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len)
-{
-    (void)pkt; (void)m; (void)len;
 }
 
 void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)

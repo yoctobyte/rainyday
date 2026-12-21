@@ -220,8 +220,8 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     int best_score = -1;
     for (struct socket *s = sockets; s; s = s->next) {
         if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
-            s->lport != dport || s->net != net_now() || s->ghost)
-            continue;                   /* (IPV6_V6ONLY's: no IPv4 for it) */
+            s->lport != dport || s->net != net_now() || s->ghost || s->in6)
+            continue;                   /* (IPV6_V6ONLY's, IPv6 endpoints': no IPv4 for it) */
         if (s->lip && s->lip != dst)
             continue;
         if (s->connected && (s->rip != src || s->rport != sport))
@@ -235,6 +235,144 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     if (best)
         udp_deliver(best, src, sport, seg + sizeof *h, ulen - sizeof *h);
     return best != 0;
+}
+
+/* ---- UDP and ICMPv6 over IPv6 (0165) ---- */
+
+/* an AF_INET6 socket takes IPv6: its endpoints are IPv6, or it is bound to
+   :: (IPV6_V6ONLY or not) and not connected to an IPv4 peer */
+static int takes6(struct socket *s)
+{
+    return s->v6 && (s->in6 || ((s->ghost || !s->lip) && !(s->connected && !s->in6)));
+}
+
+static void deliver6(struct socket *s, const uint8_t *src, uint16_t sport, int iif, const uint8_t *data, size_t len)
+{
+    struct dgram meta;
+    memset(&meta, 0, sizeof meta);
+    meta.is6 = 1;
+    memcpy(meta.src6, src, 16);
+    meta.sport = sport;
+    meta.scope6 = in6_is_ll(src) ? (uint32_t)iif : 0;
+    dgram_deliver(s, &meta, data, len);
+}
+
+int udp6_rx(const uint8_t *pkt, const uint8_t *seg, size_t len, int iif)
+{
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (len < sizeof(struct udp_hdr))
+        return 1;
+    const struct udp_hdr *h = (const struct udp_hdr *)seg;
+    size_t ulen = ntohs(h->len);
+    if (ulen < sizeof *h || ulen > len)
+        return 1;
+    if (!h->sum || inet_checksum(seg, ulen, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)ulen)) != 0)
+        return 1;                       /* (IPv6: a checksum always, RFC 8200) */
+    if (in6_is_mc(dst))
+        return 1;                       /* (multicast groups: not joined here yet) */
+    uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
+    struct socket *best = 0;
+    int best_score = -1;
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
+            s->lport != dport || s->net != net_now() || !takes6(s))
+            continue;
+        if (s->in6 && !in6_is_any(s->lip6) && !in6_eq(s->lip6, dst))
+            continue;
+        if (s->connected && (!in6_eq(s->rip6, src) || s->rport != sport))
+            continue;
+        int score = (s->connected ? 2 : 0) + (!in6_is_any(s->lip6) ? 1 : 0);
+        if (score > best_score) {
+            best = s;
+            best_score = score;
+        }
+    }
+    if (best)
+        deliver6(best, src, sport, iif, seg + sizeof *h, ulen - sizeof *h);
+    return best != 0;
+}
+
+static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint16_t dport, const char *buf,
+                      uint64_t n)
+{
+    if (n > 65535 - sizeof(struct udp_hdr))
+        return -EMSGSIZE;
+    if (!dport)
+        return -EINVAL;
+    uint8_t src[16];
+    if (!in6_is_any(s->lip6))
+        memcpy(src, s->lip6, 16);
+    else if (!ip6_src_for(dst, (int)scope, src))
+        return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
+    if (!s->lport)
+        s->lport = ephemeral_port(SOCK_DGRAM);
+    static uint8_t seg[65536];
+    struct udp_hdr *h = (struct udp_hdr *)seg;
+    h->sport = htons(s->lport);
+    h->dport = htons(dport);
+    h->len = htons((uint16_t)(sizeof *h + n));
+    h->sum = 0;
+    memcpy(seg + sizeof *h, buf, n);
+    uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)(sizeof *h + n)));
+    h->sum = sum ? sum : 0xFFFF;
+    net_tx_mark = s->mark;
+    int sent = ip6_send(src, dst, (int)scope, IPPROTO_UDP, 0, seg, sizeof *h + n);
+    net_tx_mark = 0;
+    if (sent == IP_FILTERED)
+        return -EPERM;
+    return sent < 0 ? sent : (long)n;
+}
+
+/* ICMPv6: ping sockets (SOCK_DGRAM: echo requests out, the kernel's
+   identifier, its replies back) and raw ones (SOCK_RAW: any message out,
+   the checksum the kernel's as Linux's; every message in, as ICMP6_FILTER
+   lets it, without the IPv6 header) */
+static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, const char *buf, uint64_t n)
+{
+    if (n < 4 || n > 65535)
+        return -EINVAL;
+    if (s->type == SOCK_DGRAM && (n < 8 || (uint8_t)buf[0] != 128 || buf[1] != 0))
+        return -EINVAL;
+    uint8_t src[16];
+    if (!in6_is_any(s->lip6))
+        memcpy(src, s->lip6, 16);
+    else if (!ip6_src_for(dst, (int)scope, src))
+        return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
+    static uint8_t msg[65536];
+    memcpy(msg, buf, n);
+    if (s->type == SOCK_DGRAM) {
+        if (!s->lport)
+            s->lport = ephemeral_port(SOCK_DGRAM);
+        msg[4] = (uint8_t)(s->lport >> 8);
+        msg[5] = (uint8_t)s->lport;
+    }
+    msg[2] = msg[3] = 0;
+    uint16_t sum = inet_checksum(msg, n, pseudo6_sum(src, dst, IPPROTO_ICMPV6, (uint32_t)n));
+    memcpy(msg + 2, &sum, 2);
+    net_tx_mark = s->mark;
+    int sent = ip6_send(src, dst, (int)scope, IPPROTO_ICMPV6, s->hlim6, msg, n);
+    net_tx_mark = 0;
+    if (sent == IP_FILTERED)
+        return -EPERM;
+    return sent < 0 ? sent : (long)n;
+}
+
+void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len)
+{
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->domain != AF_INET || !s->v6 || s->proto != IPPROTO_ICMPV6 || s->net != net_now())
+            continue;
+        if (s->in6 && !in6_is_any(s->lip6) && !in6_eq(s->lip6, dst))
+            continue;
+        if (s->type == SOCK_DGRAM) {
+            if (len < 8 || m[0] != 129 || (uint16_t)(m[4] << 8 | m[5]) != s->lport)
+                continue;
+        } else if (s->icmp6_filter[m[0] >> 5] & (1u << (m[0] & 31))) {
+            continue;                   /* (ICMP6_FILTER: a set bit blocks the type) */
+        }
+        deliver6(s, src, 0, 0, m, len);
+    }
 }
 
 /* ---- ICMP errors (ticket 0093), as Linux: the errno each unreachable code means, and whether it is hard
@@ -301,7 +439,7 @@ void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
         return;
     }
     for (struct socket *s = sockets; s; s = s->next) {
-        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->net != net_now() || s->ghost)
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->net != net_now() || s->ghost || s->in6)
             continue;
         if (ip[9] == IPPROTO_UDP && s->proto == IPPROTO_UDP) {
             uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
@@ -452,9 +590,14 @@ static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
     if (!has_dst) {
         if (!s->connected)
             return -EDESTADDRREQ;
+        if (s->in6)
+            return s->proto == IPPROTO_ICMPV6 ? icmp6_send(s, s->rip6, s->scope6, buf, n)
+                                              : udp6_send(s, s->rip6, s->scope6, s->rport, buf, n);
         dst = s->rip;
         dport = s->rport;
     }
+    if (s->proto == IPPROTO_ICMPV6)
+        return -EAFNOSUPPORT;           /* (to an IPv4 address) */
     if (s->proto == IPPROTO_ICMP && !s->hdrincl)
         return icmp_send(s, dst, buf, n);
     if (s->type == SOCK_RAW)
@@ -495,8 +638,6 @@ void sock_poll_wake(struct socket *s)
 int sock_poll(struct socket *s)
 {
     s->polled = 1;
-    if (s->ghost)
-        return s->type == SOCK_STREAM ? 0 : POLLOUT;
     if (s->domain == AF_UNIX)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
@@ -507,14 +648,85 @@ int sock_poll(struct socket *s)
 /* ---- /proc/net/tcp and /proc/net/udp ---- */
 
 /* addresses as Linux prints them: the network-order word as %08X */
+/* an IPv6 address as /proc/net/tcp6 prints it: each 32-bit word as %08X (its bytes as the host holds them) */
+static int hex6(char *out, size_t n, const uint8_t *a)
+{
+    int k = 0;
+    for (int i = 0; i < 16; i += 4) {
+        uint32_t w;
+        memcpy(&w, a + i, 4);
+        k += ksnprintf(out + k, n - (size_t)k, "%08X", w);
+    }
+    return k;
+}
+
+/* an AF_INET6 socket's IPv4 endpoint as ::ffff:a.b.c.d (0: ::) */
+static void mapped(uint8_t *a, uint32_t ip)
+{
+    memset(a, 0, 16);
+    if (!ip)
+        return;
+    a[10] = a[11] = 0xFF;
+    a[12] = (uint8_t)(ip >> 24), a[13] = (uint8_t)(ip >> 16), a[14] = (uint8_t)(ip >> 8), a[15] = (uint8_t)ip;
+}
+
+/* proto | 0x100: /proc/net/tcp6, udp6 (the AF_INET6 sockets; the others: AF_INET's) */
 long net_proc_sockets(char *buf, size_t n, int proto)
 {
-    long len = ksnprintf(buf, n, "  sl  local_address rem_address   st tx_queue rx_queue tr "
-                                 "tm->when retrnsmt   uid  timeout inode\n");
+    int six = proto >> 8;
+    proto &= 0xFF;
+    long len = ksnprintf(buf, n, six ? "  sl  local_address                         remote_address                        st "
+                                       "tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                                     : "  sl  local_address rem_address   st tx_queue rx_queue tr "
+                                       "tm->when retrnsmt   uid  timeout inode\n");
     int sl = 0;
     for (struct socket *s = sockets; s && len < (long)n; s = s->next) {
-        if (s->domain != AF_INET || s->proto != proto || s->net != net_now())
+        if (s->domain != AF_INET || s->proto != proto || s->net != net_now() || (s->v6 != 0) != six)
             continue;                   /* (the reader's namespace's: the second audit) */
+        if (six) {
+            uint8_t l6[16], r6[16];
+            int st;
+            uint16_t lport = s->lport, rport = 0;
+            if (s->in6 || s->ghost) {
+                memcpy(l6, s->lip6, 16);
+                memset(r6, 0, 16);
+            } else {
+                mapped(l6, s->lip);
+                memset(r6, 0, 16);
+            }
+            if (proto == IPPROTO_TCP) {
+                if (s->listening) {
+                    st = 10;
+                } else if (s->tcb) {
+                    uint32_t li, ri;
+                    tcp_endpoints(s->tcb, &li, &lport, &ri, &rport);
+                    if (!tcp_endpoints6(s->tcb, l6, r6))
+                        mapped(l6, li), mapped(r6, ri);
+                    st = tcp_state_code(s->tcb);
+                } else {
+                    continue;
+                }
+            } else {
+                if (!lport)
+                    continue;
+                st = s->connected ? 1 : 7;
+                if (s->connected) {
+                    if (s->in6)
+                        memcpy(r6, s->rip6, 16);
+                    else
+                        mapped(r6, s->rip);
+                    rport = s->rport;
+                }
+            }
+            char la[40], ra[40];
+            hex6(la, sizeof la, l6);
+            hex6(ra, sizeof ra, r6);
+            len += ksnprintf(buf + len, n - (size_t)len,
+                             "%4d: %s:%04X %s:%04X %02X %08X:%08X 00:00000000 00000000 "
+                             "%5d        0 %llu 1 0000000000000000\n",
+                             sl++, la, lport, ra, rport, st, 0, s->rq_count, 0, s->id);
+            continue;
+        }
         uint32_t lip = s->lip, rip = 0;
         uint16_t lport = s->lport, rport = 0;
         int st;
@@ -658,9 +870,11 @@ long sys_socket(int domain, int type, int proto)
        IPv6 address: :: takes IPv4 as ::ffff:a.b.c.d; an IPv6 address is
        none of ours, or unreachable; IPV6_V6ONLY's binds, never hears) */
     int v6 = domain == 10;
-    if (v6 && type != SOCK_STREAM && type != SOCK_DGRAM)
-        return -EAFNOSUPPORT;           /* (raw, ICMPv6: none) */
+    if (v6 && type == SOCK_RAW && proto != IPPROTO_ICMPV6)
+        return -EPROTONOSUPPORT;        /* (raw IPv6: ICMPv6's alone) */
     if (v6 && proto == IPPROTO_ICMP)
+        return -EPROTONOSUPPORT;
+    if (!v6 && proto == IPPROTO_ICMPV6)
         return -EPROTONOSUPPORT;
     if (domain != AF_INET && !v6)
         return -EAFNOSUPPORT;
@@ -671,7 +885,7 @@ long sys_socket(int domain, int type, int proto)
     } else if (type == SOCK_DGRAM) {
         if (proto == 0)
             proto = IPPROTO_UDP;
-        if (proto != IPPROTO_UDP && proto != IPPROTO_ICMP)
+        if (proto != IPPROTO_UDP && proto != IPPROTO_ICMP && proto != IPPROTO_ICMPV6)
             return -EPROTONOSUPPORT;
     } else if (type == SOCK_RAW) {
         if (proto <= 0 || proto > 255)
@@ -734,17 +948,23 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
    IPV6_V6ONLY socket: no IPv4) for the caller to answer */
 #define GA_V6     1
 #define GA_V6ONLY 2
+struct sa6 {
+    uint8_t a[16];
+    uint32_t scope;
+};
+static struct sa6 ga6;                  /* get_addr's IPv6 address (GA_V6), read at once by its caller */
 static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
 {
     if (s->v6) {
-        uint8_t a6[24];                 /* family, port, flowinfo, address */
+        uint8_t a6[28];                 /* family, port, flowinfo, address, scope id */
         if (len < 2 || copy_from_user(a6, addr, 2))
             return len < 2 ? -EINVAL : -EFAULT;
         if ((a6[0] | a6[1] << 8) == 10) {
             if (len < 24)
                 return -EINVAL;
-            if (copy_from_user(a6, addr, 24))
-                return -EFAULT;
+            memset(a6 + 24, 0, 4);      /* (24 bytes: no scope id, as Linux's old form) */
+            if (copy_from_user(a6, addr, len < 28 ? 24 : 28))
+                return -EFAULT;         /* (all of it before ga6 is written: no fault, no sleep after) */
             *port = (uint16_t)(a6[2] << 8 | a6[3]);
             const uint8_t *x = a6 + 8;
             int zero10 = 1;
@@ -759,6 +979,8 @@ static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t
                 *ip = low;
                 return 0;
             }
+            memcpy(ga6.a, x, 16);
+            memcpy(&ga6.scope, a6 + 24, 4);     /* sin6_scope_id */
             return GA_V6;
         }
         if (s->v6only)
@@ -789,6 +1011,27 @@ static uint32_t name6(uint8_t *a6, uint32_t ip, uint16_t port)
         a6[22] = (uint8_t)(ip >> 8); a6[23] = (uint8_t)ip;
     }
     return 28;
+}
+
+static int put_addr6(unsigned long addr, unsigned long lenp, const uint8_t *a, uint16_t port, uint32_t scope)
+{
+    if (!addr)
+        return 0;
+    uint32_t len;
+    if (get_user(len, lenp))
+        return -EFAULT;
+    uint8_t a6[28];
+    memset(a6, 0, sizeof a6);
+    a6[0] = 10;
+    a6[2] = (uint8_t)(port >> 8);
+    a6[3] = (uint8_t)port;
+    memcpy(a6 + 8, a, 16);
+    if (in6_is_ll(a))
+        memcpy(a6 + 24, &scope, 4);
+    if (copy_to_user(addr, a6, len < 28 ? len : 28))
+        return -EFAULT;
+    len = 28;
+    return put_user(len, lenp);
 }
 
 static int put_addr(struct socket *s, unsigned long addr, unsigned long lenp, uint32_t ip, uint16_t port)
@@ -850,15 +1093,41 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
     int r = get_addr(s, addr, len, &ip, &port);
     if (r < 0)
         return r;
-    if (r == GA_V6)
-        return -EADDRNOTAVAIL;          /* (no IPv6 address is ours, ::1 neither) */
-    if (r == GA_V6ONLY) {               /* bound, an IPv4 port not taken: nothing comes */
+    if (r == GA_V6 || r == GA_V6ONLY) { /* an IPv6 address, or :: on IPV6_V6ONLY: IPv6 alone */
+        struct sa6 a = ga6;
+        if (r == GA_V6ONLY)
+            memset(&a, 0, sizeof a);
+        if (in6_is_v4mapped(a.a))
+            return -EINVAL;             /* (IPV6_V6ONLY and a mapped address, as Linux) */
         if (s->lport)
             return -EINVAL;
+        if (r == GA_V6 && !ip6_is_ours(a.a))
+            return -EADDRNOTAVAIL;
+        if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
+            return r;
         if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
             return -EACCES;
-        s->ghost = 1;
-        s->lport = port ? port : ephemeral_port(s->type);
+        int any = in6_is_any(a.a);
+        if (port)
+            for (struct socket *o = sockets; o; o = o->next) {
+                if (o == s || o->type != s->type || o->proto != s->proto || o->lport != port || o->net != s->net ||
+                    !takes6(o))
+                    continue;
+                if (!(any || !o->in6 || in6_is_any(o->lip6) || in6_eq(o->lip6, a.a)))
+                    continue;
+                if (s->type != SOCK_STREAM || o->listening || !s->reuseaddr || !o->reuseaddr)
+                    return -EADDRINUSE;
+            }
+        else
+            port = ephemeral_port(s->type);
+        if (any) {
+            s->ghost = 1;               /* (::, IPv6 alone: no IPv4 port taken) */
+        } else {
+            s->in6 = 1;
+            memcpy(s->lip6, a.a, 16);
+            s->scope6 = a.scope;
+        }
+        s->lport = port;
         return 0;
     }
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
@@ -871,7 +1140,8 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         return -EINVAL;
     if (port) {
         for (struct socket *o = sockets; o; o = o->next)
-            if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port && !o->ghost &&
+            if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
+                (!o->ghost && !o->in6 ? 1 : s->v6 && !ip) &&   /* (IPv6-only ones: only against a dual ::) */
                 o->net == s->net &&
                 (!o->lip || !ip || o->lip == ip) &&
                 (s->type != SOCK_STREAM || o->listening || !s->reuseaddr || !o->reuseaddr))
@@ -896,8 +1166,6 @@ long sys_listen(long fd, int backlog)
         return unix_listen(s, backlog);
     if (s->type != SOCK_STREAM)
         return -EOPNOTSUPP;
-    if (s->ghost)
-        return 0;                       /* (IPV6_V6ONLY: listens, none can come) */
     return tcp_listen(s, backlog);
 }
 
@@ -921,13 +1189,6 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     }
     if (s->type != SOCK_STREAM)
         return -EOPNOTSUPP;
-    if (s->ghost) {                     /* none comes: as a quiet listener */
-        if (nonblocking(fd))
-            return -EAGAIN;
-        while (sleep_until(s, 0) >= 0)
-            ;
-        return -EINTR;
-    }
     struct tcb *t = tcp_accept(s, nonblocking(fd), &err);
     if (!t)
         return -err;
@@ -940,7 +1201,9 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     ns->v6 = s->v6;
     ns->reuseaddr = s->reuseaddr;       /* (as Linux's: the listener's) */
     long nfd = install_socket(ns, flags);
-    if (nfd >= 0)
+    if (nfd >= 0 && ns->in6)
+        put_addr6(addr, lenp, ns->rip6, ns->rport, ns->scope6);
+    else if (nfd >= 0)
         put_addr(ns, addr, lenp, ns->rip, ns->rport);
     return nfd;
 }
@@ -962,8 +1225,33 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
     int r = get_addr(s, addr, len, &ip, &port);
     if (r < 0)
         return r;
-    if (r > 0 || s->ghost)
-        return -ENETUNREACH;            /* (an IPv6 address: no route) */
+    if (r == GA_V6ONLY) {               /* :: on an IPv6-only socket: ::1, as Linux */
+        memset(&ga6, 0, sizeof ga6);
+        ga6.a[15] = 1;
+        r = GA_V6;
+    }
+    if (r == GA_V6) {
+        struct sa6 a = ga6;
+        if (in6_is_v4mapped(a.a) || (s->lip && !s->in6))
+            return -ENETUNREACH;        /* (IPV6_V6ONLY to a mapped address; bound to an IPv4 one) */
+        if (s->type == SOCK_STREAM && (r = landlock_net(LL_CONNECT_TCP, port)) < 0)
+            return r;
+        if (s->type == SOCK_STREAM)
+            return tcp_connect6(s, a.a, a.scope, port, nonblocking(fd));
+        uint8_t src[16];
+        if (!ip6_src_for(a.a, (int)a.scope, src))
+            return in6_is_ll(a.a) && !a.scope ? -EINVAL : -ENETUNREACH;
+        s->in6 = 1;
+        memcpy(s->rip6, a.a, 16);
+        s->scope6 = a.scope;
+        s->rport = port;
+        s->connected = 1;
+        if (!s->lport && (s->proto == IPPROTO_UDP || s->proto == IPPROTO_ICMPV6))
+            s->lport = ephemeral_port(SOCK_DGRAM);
+        return 0;
+    }
+    if (s->ghost || s->in6)
+        return -ENETUNREACH;            /* (an IPv6-only socket to an IPv4 address) */
     if (ip == 0)
         ip = IP4(127, 0, 0, 1);
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_CONNECT_TCP, port)) < 0)
@@ -990,6 +1278,18 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
         return put_nl_addr(addr, lenp, peer ? 0 : s->lip);
     if (s->domain == AF_PACKET)
         return peer ? -EOPNOTSUPP : packet_getname(s, addr, lenp);
+    if (s->in6 || s->ghost) {           /* IPv6 endpoints */
+        if (peer) {
+            if (!s->connected && !(s->tcb && s->rport))
+                return -ENOTCONN;
+            return put_addr6(addr, lenp, s->rip6, s->rport, s->scope6);
+        }
+        uint8_t l6[16];
+        memcpy(l6, s->lip6, 16);
+        if (in6_is_any(l6) && s->connected && s->in6)
+            ip6_src_for(s->rip6, (int)s->scope6, l6);
+        return put_addr6(addr, lenp, l6, s->lport, s->scope6);
+    }
     if (peer) {
         if (!s->connected && !(s->tcb && s->rport))
             return -ENOTCONN;
@@ -1036,6 +1336,19 @@ void sock_sigpipe(void)
 
 static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
 
+/* a datagram to get_addr's IPv6 address (ga6) */
+static long send6(struct socket *s, const char *b, uint64_t n, uint16_t port)
+{
+    struct sa6 a = ga6;
+    if (in6_is_v4mapped(a.a) || (s->lip && !s->in6))
+        return -ENETUNREACH;
+    if (s->proto == IPPROTO_ICMPV6)
+        return icmp6_send(s, a.a, a.scope, b, n);
+    if (s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP)
+        return -EAFNOSUPPORT;
+    return udp6_send(s, a.a, a.scope, port, b, n);
+}
+
 long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
 {
     int was = current->nosigpipe;
@@ -1070,9 +1383,11 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
             uint32_t ip;
             uint16_t port;
             r = get_addr(s, addr, alen, &ip, &port);
-            if (r > 0 || s->ghost)
+            if (r == GA_V6)
+                r = send6(s, tmp, k, port);
+            else if (r > 0 || s->ghost || s->in6)
                 r = -ENETUNREACH;
-            if (r == 0)
+            else if (r == 0)
                 r = send_k(s, tmp, k, nb, addr, alen, 1, ip, port);
         } else {
             r = send_k(s, tmp, k, nb, addr, alen, 0, 0, 0);
@@ -1140,6 +1455,10 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
             if (copy_to_user(addr, sa, len) == 0)
                 put_user(full, lenp);
         }
+    } else if (from.is6) {
+        put_addr6(addr, lenp, from.src6, from.sport, from.scope6);
+    } else if (s->in6) {
+        put_addr6(addr, lenp, s->rip6, s->rport, s->scope6);
     } else {
         put_addr(s, addr, lenp, from.src, from.sport);
     }
@@ -1437,6 +1756,16 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             uint32_t full = packet_name(&from, sa, room);
             if (copy_to_user(m->name, sa, room) == 0)
                 m->namelen = full;
+        } else if (named && (from.is6 || s->in6)) {
+            uint8_t a6[28];
+            memset(a6, 0, sizeof a6);
+            a6[0] = 10;
+            a6[2] = (uint8_t)(sport >> 8), a6[3] = (uint8_t)sport;
+            memcpy(a6 + 8, from.is6 ? from.src6 : s->rip6, 16);
+            uint32_t sc = from.is6 ? from.scope6 : s->scope6;
+            memcpy(a6 + 24, &sc, 4);
+            copy_to_user(m->name, a6, m->namelen < 28 ? m->namelen : 28);
+            m->namelen = 28;
         } else if (named && s->v6) {
             uint8_t a6[28];
             uint32_t full = name6(a6, src, sport);
@@ -1566,9 +1895,11 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             uint32_t ip;
             uint16_t port;
             r = get_addr(s, m->name, m->namelen, &ip, &port);
-            if (r > 0 || s->ghost)
+            if (r == GA_V6)
+                r = send6(s, tmp, total, port);
+            else if (r > 0 || s->ghost || s->in6)
                 r = -ENETUNREACH;
-            if (r == 0)
+            else if (r == 0)
                 r = send_to(s, tmp, total, nb, 1, ip, port);
         } else {
             r = send_to(s, tmp, total, nb, 0, 0, 0);
@@ -1638,10 +1969,23 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
             s->v6only = v != 0;
             return 0;
         }
-        /* (traffic class, hop limits, pktinfo, multicast: nothing IPv6 flows) */
-        if (opt == 67 || opt == 16 || opt == 18 || opt == 49 || opt == 50 || opt == 66)
+        if (opt == 16) {                /* IPV6_UNICAST_HOPS: -1 the default */
+            if (len < 4 || v < -1 || v > 255)
+                return -EINVAL;
+            s->hlim6 = v < 0 ? 0 : v;
+            return 0;
+        }
+        /* (traffic class, multicast hops, recvpktinfo, recvhoplimit, recvtclass: taken, not told) */
+        if (opt == 67 || opt == 18 || opt == 49 || opt == 50 || opt == 51 || opt == 66)
             return 0;
         return -ENOPROTOOPT;
+    }
+    if (level == 58 && s->v6 && s->type == SOCK_RAW && s->proto == IPPROTO_ICMPV6) {
+        if (opt != 1)                   /* ICMP6_FILTER */
+            return -ENOPROTOOPT;
+        if (len < 32)
+            return -EINVAL;
+        return copy_from_user(s->icmp6_filter, val, 32) ? -EFAULT : 0;
     }
     if (level == 41)
         return -ENOPROTOOPT;

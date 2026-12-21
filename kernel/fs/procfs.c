@@ -22,6 +22,7 @@ extern uint64_t boot_epoch;
 #include "../errno.h"
 #include "../ns.h"
 #include "../dev/blk.h"
+#include "../net/net.h"
 #include "../net/socket.h"
 #include "../multiboot.h"
 #include "../uaccess.h"
@@ -226,6 +227,42 @@ static long gen_net_udp(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     return net_proc_sockets(buf, n, 17);
+}
+
+static long gen_net_tcp6(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_sockets(buf, n, 0x100 | 6);
+}
+
+static long gen_net_udp6(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_sockets(buf, n, 0x100 | 17);
+}
+
+/* /proc/net/if_inet6: address, index, prefix length, scope, flags, name (as Linux) */
+static long gen_net_if_inet6(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    if (loopback_ok())
+        len += ksnprintf(buf + len, n - (size_t)len, "00000000000000000000000000000001 01 80 10 80       lo\n");
+    if (!net_in_first())
+        return len;
+    struct ip6_addr_info x;
+    for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0 && len < (long)n; i++) {
+        struct netdev *d = r ? netdev_by_index(x.index) : 0;
+        if (!d || !d->used)
+            continue;
+        char hx[33];
+        for (int k = 0; k < 16; k++)
+            ksnprintf(hx + 2 * k, 3, "%02x", x.a[k]);
+        int sc = x.scope == 253 ? 0x20 : x.scope == 254 ? 0x10 : x.scope == 200 ? 0x40 : 0;
+        len += ksnprintf(buf + len, n - (size_t)len, "%s %02x %02x %02x %02x %8s\n", hx, x.index, x.plen, sc,
+                         x.flags, d->name);
+    }
+    return len < (long)n ? len : (long)n;
 }
 
 static long gen_net_unix(struct inode *ip, char *buf, size_t n)
@@ -1559,8 +1596,9 @@ void procfs_init(void)
     mkgen("net/tcp", S_IFREG | 0444, gen_net_tcp, 0);
     mkgen("net/udp", S_IFREG | 0444, gen_net_udp, 0);
     mkgen("net/unix", S_IFREG | 0444, gen_net_unix, 0);
-    mkgen("net/tcp6", S_IFREG | 0444, gen_net_none, 0);
-    mkgen("net/udp6", S_IFREG | 0444, gen_net_none, 0);
+    mkgen("net/tcp6", S_IFREG | 0444, gen_net_tcp6, 0);
+    mkgen("net/udp6", S_IFREG | 0444, gen_net_udp6, 0);
+    mkgen("net/if_inet6", S_IFREG | 0444, gen_net_if_inet6, 0);
     mkgen("net/raw", S_IFREG | 0444, gen_net_none, 0);
     mkgen("net/raw6", S_IFREG | 0444, gen_net_none, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
