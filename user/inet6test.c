@@ -162,7 +162,11 @@ int main(void)
           setsockopt(mr, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mq, sizeof mq) == 0, "join ff02::fb");
     struct sockaddr_in6 mt = mb;
     mt.sin6_addr = mq.ipv6mr_multiaddr;
-    CHECK(sendto(ms, "md", 2, 0, (void *)&mt, sizeof mt) == 2, "to ff02::fb");
+    int ms_ok = 0;
+    for (int i = 0; i < 30 && !ms_ok; i++)     /* (the link-local source: usable once its DAD second is over) */
+        if (!(ms_ok = sendto(ms, "md", 2, 0, (void *)&mt, sizeof mt) == 2))
+            usleep(100000);
+    CHECK(ms_ok, "to ff02::fb");
     struct pollfd pm = { mr, POLLIN, 0 };
     CHECK(poll(&pm, 1, 1000) == 1 && recv(mr, g, sizeof g, 0) == 2 && !memcmp(g, "md", 2), "the member has it");
     CHECK(setsockopt(mr, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &mq, sizeof mq) == 0, "leave");

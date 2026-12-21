@@ -51,7 +51,19 @@ static struct a6 {
     int index;
     uint8_t a[16];
     uint64_t valid, pref;               /* in ticks; 0: forever */
+    uint64_t tentative;                 /* DAD: not ours until then (ticks; 0: done) */
+    uint8_t dadfailed;                  /* another host has it: never used */
 } addrs[A6_MAX];
+
+/* usable: past duplicate address detection, and it did not fail */
+static int usable(const struct a6 *x)
+{
+    if (x->dadfailed)
+        return 0;
+    if (x->tentative && ticks >= x->tentative)
+        ((struct a6 *)x)->tentative = 0;
+    return !x->tentative;
+}
 static int ll_done[NETDEV_MAX];         /* the interface's link-local made (and RS sent) */
 static int rs_left[NETDEV_MAX];
 static uint64_t rs_next[NETDEV_MAX];
@@ -82,7 +94,7 @@ int ip6_addr_at(int i, struct ip6_addr_info *out)
     out->index = addrs[i].index;
     memcpy(out->a, addrs[i].a, 16);
     out->plen = addrs[i].plen;
-    out->flags = addrs[i].flags;
+    out->flags = (uint8_t)(addrs[i].flags | (addrs[i].dadfailed ? 0x08 : !usable(&addrs[i]) ? 0x40 : 0));  /* DADFAILED, TENTATIVE */
     out->scope = addrs[i].scope;
     out->valid = addrs[i].valid ? (uint32_t)((addrs[i].valid - ticks) / HZ) : 0xFFFFFFFFu;
     out->pref = addrs[i].pref ? (addrs[i].pref > ticks ? (uint32_t)((addrs[i].pref - ticks) / HZ) : 0) : 0xFFFFFFFFu;
@@ -97,11 +109,14 @@ static struct a6 *addr_find(int index, const uint8_t *a)
     return 0;
 }
 
+static void dad_send(struct netdev *d, const uint8_t *a);
+
 int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref)
 {
     if (plen < 0 || plen > 128 || in6_is_mc(a) || in6_is_any(a) || in6_eq(a, in6_loopback) || !dev_of(index))
         return -EINVAL;
     struct a6 *x = addr_find(index, a);
+    int fresh = !x;
     if (!x) {
         for (int i = 0; i < A6_MAX && !x; i++)
             if (!addrs[i].used)
@@ -116,6 +131,11 @@ int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t vali
     x->plen = (uint8_t)plen;
     x->flags = (uint8_t)flags;
     x->scope = (uint8_t)scope_of(a);
+    struct netdev *dd = dev_of(index);
+    if (fresh && dd && !dd->l3 && !(flags & 0x02)) {    /* new on an Ethernet link: DAD (IFA_F_NODAD: none) */
+        x->tentative = ticks + HZ;      /* (one solicitation, a second's wait: Linux's defaults) */
+        dad_send(dd, a);
+    }
     x->valid = valid == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)valid * HZ;
     x->pref = pref == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)pref * HZ;
     return 0;
@@ -139,7 +159,7 @@ int ip6_is_ours(const uint8_t *a)
         return 0;
     struct a6 *x = addr_find(-1, a);
     struct netdev *d = x ? dev_of(x->index) : 0;
-    return d && d->up;
+    return d && d->up && usable(x);
 }
 
 /* ---- routes ---- */
@@ -336,7 +356,7 @@ int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
     struct a6 *best = 0;
     for (int i = 0; i < A6_MAX; i++) {          /* (RFC 6724, briefly: same scope, then the longest common prefix) */
         struct a6 *x = &addrs[i];
-        if (!x->used || x->index != d->index || (x->pref && x->pref <= ticks))
+        if (!x->used || x->index != d->index || (x->pref && x->pref <= ticks) || !usable(x))
             continue;
         int ll = x->scope == 253;
         if (want_ll != ll && best && (best->scope == 253) == want_ll)
@@ -347,7 +367,7 @@ int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
     }
     if (!best) {                                /* (none on it: another interface's global one, as Linux) */
         for (int i = 0; i < A6_MAX && !best && !want_ll; i++)
-            if (addrs[i].used && addrs[i].scope != 253 && dev_ok(dev_of(addrs[i].index)))
+            if (addrs[i].used && addrs[i].scope != 253 && dev_ok(dev_of(addrs[i].index)) && usable(&addrs[i]))
                 best = &addrs[i];
         if (!best)
             return 0;
@@ -506,6 +526,19 @@ static void nd_solicit(struct netdev *d, const uint8_t *target)
     if (!ip6_src_for(dst, d->index, src))
         memset(src, 0, 16);
     icmp6_send(d->index, src, dst, 255, m, sizeof m);
+}
+
+/* duplicate address detection's solicitation: from ::, no link-layer option */
+static void dad_send(struct netdev *d, const uint8_t *a)
+{
+    if (!d->up)
+        return;
+    uint8_t m[24], dst[16];
+    memset(m, 0, sizeof m);
+    m[0] = 135;
+    memcpy(m + 8, a, 16);
+    solicited(a, dst);
+    icmp6_send(d->index, in6_any, dst, 255, m, sizeof m);
 }
 
 /* a whole packet out of d to the next hop (resolved, or parked while asked) */
@@ -745,6 +778,13 @@ static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, siz
             nd_learn(d, src, ll, x != 0);
         if (!x)
             return;
+        if (!usable(x)) {               /* ours being checked: another host's DAD for it, ours fails (RFC 4862) */
+            if (in6_is_any(src) && !x->dadfailed) {
+                x->dadfailed = 1;
+                kprintf("rainyday: %s: IPv6 address taken by another host (DAD), not used\n", d->name);
+            }
+            return;
+        }
         uint8_t a[32];
         memset(a, 0, sizeof a);
         a[0] = 136;
@@ -760,6 +800,12 @@ static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, siz
         if (!d || hl != 255 || len < 24 || d->l3)
             return;
         const uint8_t *ll = nd_opt(m + 24, len - 24, 2, 6);
+        struct a6 *x = addr_find(d->index, m + 8);
+        if (x && !x->dadfailed && (!usable(x) || !ll || memcmp(ll, d->mac, 6))) {
+            x->dadfailed = 1;           /* another host says it has our address */
+            kprintf("rainyday: %s: IPv6 address taken by another host (DAD), not used\n", d->name);
+            break;
+        }
         if (ll)
             nd_learn(d, m + 8, ll, 0);
         break;

@@ -821,8 +821,8 @@ static int change(const struct nlmsghdr *h)
         const uint32_t *mark = find_attr(h, 12, FRA_FWMARK, 4);
         const uint32_t *mask = find_attr(h, 12, FRA_FWMASK, 4);
         const uint32_t *sup = find_attr(h, 12, FRA_SUPPRESS_PREFIXLEN, 4);
-        if (find_attr(h, 12, 1, 0) || find_attr(h, 12, 2, 0) || find_attr(h, 12, 3, 0))
-            return -EOPNOTSUPP;         /* (FRA_DST, FRA_SRC, FRA_IIFNAME) */
+        if (find_attr(h, 12, 3, 0))
+            return -EOPNOTSUPP;         /* (FRA_IIFNAME; FRA_DST/FRA_SRC: "all" alone, length 0 above) */
         struct fib_rule u;
         memset(&u, 0, sizeof u);
         u.action = fh[7];
