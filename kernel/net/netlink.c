@@ -334,6 +334,101 @@ static void fib_route_msg(struct out *o, const struct fib_route *f, uint16_t fla
     end(o);
 }
 
+/* ---- IPv6 (ipv6.c): addresses, routes, neighbours ---- */
+#define AF_INET6_ 10
+
+static void addr6_msg(struct out *o, const struct ip6_addr_info *x, int lo, uint16_t flags)
+{
+    struct ifaddrmsg *a = begin(o, RTM_NEWADDR, flags, sizeof *a);
+    a->family = AF_INET6_;
+    a->prefixlen = lo ? 128 : x->plen;
+    a->flags = lo ? 0x80 : x->flags;
+    a->scope = lo ? 254 : x->scope;
+    a->index = lo ? (uint32_t)LO_INDEX : (uint32_t)x->index;
+    attr(o, IFA_ADDRESS, lo ? in6_loopback : x->a, 16);
+    attr32(o, 8, lo ? 0x80 : x->flags);         /* IFA_FLAGS */
+    uint32_t ci[4] = { lo ? 0xFFFFFFFFu : x->pref, lo ? 0xFFFFFFFFu : x->valid, 0, 0 };   /* IFA_CACHEINFO */
+    attr(o, 6, ci, sizeof ci);
+    end(o);
+}
+
+static void route6_msg(struct out *o, const struct ip6_route_info *f, uint16_t flags)
+{
+    struct rtmsg *r = begin(o, RTM_NEWROUTE, flags, sizeof *r);
+    r->family = AF_INET6_;
+    r->dst_len = f->plen;
+    r->table = f->table < 256 ? (uint8_t)f->table : 252;
+    r->protocol = f->protocol ? f->protocol : 4;
+    r->scope = 0;                       /* (IPv6 routes: universe, as Linux's) */
+    r->type = f->type;
+    attr32(o, RTA_TABLE, f->table);
+    if (f->plen)
+        attr(o, RTA_DST, f->dst, 16);
+    if (!in6_is_any(f->gw))
+        attr(o, RTA_GATEWAY, f->gw, 16);
+    attr32(o, RTA_PRIORITY, f->metric);
+    if (f->index)
+        attr32(o, RTA_OIF, (uint32_t)f->index);
+    end(o);
+}
+
+static void dump6(struct out *o, uint16_t type)
+{
+    struct ip6_addr_info x;
+    if (type == RTM_GETADDR) {
+        if (loopback_ok())
+            addr6_msg(o, &x, 1, NLM_F_MULTI);
+        if (!net_in_first())
+            return;
+        for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0; i++)
+            if (r && nl_dev(x.index))
+                addr6_msg(o, &x, 0, NLM_F_MULTI);
+    } else if (type == RTM_GETROUTE) {
+        struct ip6_route_info f;
+        if (loopback_ok()) {            /* ::1 dev lo proto kernel metric 256 */
+            memset(&f, 0, sizeof f);
+            f.plen = 128, f.type = RTN_UNICAST, f.protocol = 2, f.index = LO_INDEX, f.metric = 256, f.table = 254;
+            memcpy(f.dst, in6_loopback, 16);
+            route6_msg(o, &f, NLM_F_MULTI);
+        }
+        if (!net_in_first())
+            return;
+        for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0; i++) {    /* each address's prefix: on link */
+            struct netdev *d = r ? nl_dev(x.index) : 0;
+            if (!d || !d->up || x.plen == 128)
+                continue;
+            memset(&f, 0, sizeof f);
+            f.plen = x.plen, f.type = RTN_UNICAST, f.protocol = 2, f.index = x.index, f.metric = 256, f.table = 254;
+            for (int b = 0; b < x.plen; b++)
+                if (x.a[b / 8] & (0x80 >> (b % 8)))
+                    f.dst[b / 8] |= (uint8_t)(0x80 >> (b % 8));
+            route6_msg(o, &f, NLM_F_MULTI);
+        }
+        for (int i = 0, r; (r = ip6_route_at(i, &f)) >= 0; i++)
+            if (r)
+                route6_msg(o, &f, NLM_F_MULTI);
+    } else if (type == RTM_GETNEIGH) {
+        if (!net_in_first())
+            return;
+        int index, state;
+        uint8_t a[16], mac[6];
+        for (int i = 0, r; (r = ip6_neigh_at(i, &index, a, mac, &state)) >= 0; i++) {
+            if (!r || !nl_dev(index))
+                continue;
+            uint8_t *m = begin(o, RTM_NEWNEIGH, NLM_F_MULTI, 12);
+            m[0] = AF_INET6_;
+            memcpy(m + 4, &index, 4);
+            uint16_t st = state == 2 ? 0x02 : 0x01;         /* NUD_REACHABLE, NUD_INCOMPLETE */
+            memcpy(m + 8, &st, 2);
+            m[11] = 1;
+            attr(o, 1, a, 16);
+            if (state == 2)
+                attr(o, 2, mac, 6);
+            end(o);
+        }
+    }
+}
+
 static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags)
 {
     uint8_t *f = begin(o, RTM_NEWRULE, flags, 12);   /* struct fib_rule_hdr */
@@ -356,6 +451,13 @@ static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags
 
 static void dump(struct out *o, uint16_t type, uint8_t family)
 {
+    if (family == AF_INET6_ && type != RTM_GETLINK) {
+        if (type != RTM_GETRULE)        /* (no IPv6 rules yet: none) */
+            dump6(o, type);
+        done(o);
+        return;
+    }
+    int also6 = family == 0 && (type == RTM_GETADDR || type == RTM_GETROUTE || type == RTM_GETNEIGH);
     switch (type) {
     case RTM_GETLINK:
         link_msg(o, LO_INDEX, NLM_F_MULTI);
@@ -420,6 +522,8 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
         break;
     }
     }
+    if (also6)
+        dump6(o, type);
     done(o);
 }
 
@@ -654,6 +758,22 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + sizeof(struct ifaddrmsg))
             return -EINVAL;
         const struct ifaddrmsg *a = (const void *)(h + 1);
+        if (a->family == AF_INET6_) {
+            const uint8_t *v6 = find_attr(h, sizeof *a, IFA_LOCAL, 16);
+            if (!v6)
+                v6 = find_attr(h, sizeof *a, IFA_ADDRESS, 16);
+            if (!v6)
+                return -EINVAL;
+            if (a->index == LO_INDEX)       /* (lo: ::1 alone, there while lo is up) */
+                return in6_eq(v6, in6_loopback) ? (h->type == RTM_NEWADDR ? -EEXIST : -EOPNOTSUPP) : -EOPNOTSUPP;
+            if (!net_in_first() || !nl_dev((int)a->index))
+                return -ENODEV;
+            if (h->type == RTM_DELADDR)
+                return ip6_addr_del((int)a->index, v6, a->prefixlen ? a->prefixlen : -1);
+            const uint32_t *ci = find_attr(h, sizeof *a, 6, 16);     /* IFA_CACHEINFO: preferred, valid */
+            return ip6_addr_add((int)a->index, v6, a->prefixlen, 0x80, ci ? ci[1] : 0xFFFFFFFFu,
+                                ci ? ci[0] : 0xFFFFFFFFu);
+        }
         if (a->family != AF_INET)
             return -EAFNOSUPPORT;
         const uint32_t *v = find_attr(h, sizeof *a, IFA_LOCAL, 4);
@@ -731,6 +851,47 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + sizeof(struct rtmsg))
             return -EINVAL;
         const struct rtmsg *r = (const void *)(h + 1);
+        if (r->family == AF_INET6_) {
+            if (!net_in_first())
+                return -EOPNOTSUPP;
+            struct ip6_route_info f;
+            memset(&f, 0, sizeof f);
+            const uint8_t *d6 = find_attr(h, sizeof *r, RTA_DST, 16), *g6 = find_attr(h, sizeof *r, RTA_GATEWAY, 16);
+            const uint32_t *o6 = find_attr(h, sizeof *r, RTA_OIF, 4), *t6 = find_attr(h, sizeof *r, RTA_TABLE, 4);
+            const uint32_t *m6 = find_attr(h, sizeof *r, RTA_PRIORITY, 4);
+            if (r->dst_len > 128 || (r->dst_len && !d6))
+                return -EINVAL;
+            f.plen = r->dst_len;
+            if (d6)
+                for (int b = 0; b < r->dst_len; b++)
+                    if (d6[b / 8] & (0x80 >> (b % 8)))
+                        f.dst[b / 8] |= (uint8_t)(0x80 >> (b % 8));
+            if (g6)
+                memcpy(f.gw, g6, 16);
+            f.type = r->type ? r->type : RTN_UNICAST;
+            f.protocol = r->protocol ? r->protocol : 3;
+            f.index = o6 ? (int)*o6 : 0;
+            f.table = t6 ? *t6 : r->table ? r->table : 254;
+            f.metric = m6 ? *m6 : 1024;     /* (Linux's default for IPv6) */
+            if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE && f.type != RTN_PROHIBIT)
+                return -EOPNOTSUPP;
+            if (h->type == RTM_DELROUTE) {
+                if (!m6)
+                    f.metric = 0;           /* (any) */
+                return ip6_route_del(&f);
+            }
+            if (f.type == RTN_UNICAST && !f.index && g6) {      /* by gateway alone: the interface its prefix is on */
+                uint8_t hop[16];
+                int err;
+                struct netdev *gd = ip6_route(g6, 0, hop, &err);
+                if (!gd)
+                    return -ENETUNREACH;
+                f.index = gd->index;
+            }
+            if (f.type == RTN_UNICAST && (!f.index || !nl_dev(f.index)))
+                return -ENODEV;
+            return ip6_route_add(&f, (h->flags & 0x100) != 0, (h->flags & 0x200) != 0);   /* NLM_F_REPLACE, NLM_F_EXCL */
+        }
         if (r->family != AF_INET)
             return -EAFNOSUPPORT;
         const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY, 4);

@@ -313,8 +313,8 @@ static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, con
     uint8_t frame[ETH_HLEN + ETH_MTU];
     if (len > ETH_MTU)
         return -1;
-    if (d->l3)                          /* the packet alone; nothing but IPv4 */
-        return type == ETH_P_IP ? eth_output(d, payload, len) : -1;
+    if (d->l3)                          /* the packet alone; IPv4 or IPv6 */
+        return type == ETH_P_IP || type == ETH_P_IPV6 ? eth_output(d, payload, len) : -1;
     memcpy(frame, dst_mac, 6);
     memcpy(frame + 6, d->mac, 6);
     frame[12] = (uint8_t)(type >> 8);
@@ -515,7 +515,10 @@ static void loop_run(void)
         struct ns *net = loopq[s].net, *was = net_ctx;
         memcpy(copy, loopq[s].data, n);
         net_ctx = net;                  /* (received in the namespace it was sent in) */
-        net_rx_ip_local(copy, n, 1);    /* (in on lo) */
+        if ((copy[0] >> 4) == 6)
+            ip6_rx_local(0, copy, n, 1);
+        else
+            net_rx_ip_local(copy, n, 1);    /* (in on lo) */
         net_ctx = was;
         net_put(net);
     }
@@ -549,6 +552,16 @@ static int loop_send(const uint8_t *pkt, size_t len)
 }
 
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local);
+
+int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len)
+{
+    return eth_send(d, mac, type, payload, len);
+}
+
+int net_loop_send(const uint8_t *pkt, size_t len)
+{
+    return len <= ETH_MTU ? loop_send(pkt, len) : -1;
+}
 
 int loopback_ok(void)
 {
@@ -809,6 +822,7 @@ static void forget_dev(int index)
     for (int i = 0; i < ARP_PENDING; i++)
         if (pending_used[i] && pending[i].index == index)
             pending_used[i] = 0;
+    ip6_dev_gone(index);
 }
 
 void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
@@ -817,7 +831,10 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
     d->rx_bytes += len;
     struct ns *was = net_ctx;
     net_ctx = net_first();              /* (the devices are the first namespace's) */
-    ip_rx_wire(pkt, len, d->index);
+    if (len && (pkt[0] >> 4) == 6)
+        ip6_rx_wire(d, pkt, len);
+    else
+        ip_rx_wire(pkt, len, d->index);
     net_ctx = was;
 }
 
@@ -835,6 +852,8 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
         ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN, d->index);
+    else if (type == ETH_P_IPV6)
+        ip6_rx_wire(d, frame + ETH_HLEN, len - ETH_HLEN);
     net_ctx = was;
 }
 
@@ -869,6 +888,7 @@ void net_timer(void)
             arp_failed(pending[i].data, pending[i].len);
         }
     tcp_timer();
+    ip6_timer();
 }
 
 void net_init(void)

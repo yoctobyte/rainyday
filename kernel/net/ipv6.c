@@ -1,0 +1,900 @@
+/* Rainyday: IPv6 (ticket 0165). Beside IPv4, not on top of it: its own
+   addresses, neighbour discovery for ARP, ICMPv6, SLAAC and a route table.
+
+   Addresses: per interface, a link-local one from its MAC (EUI-64) once it
+   is up (not on a TUN: no link layer, as Linux's), ::1 on lo when lo is up,
+   static ones (ip -6 addr add) and SLAAC's from a router's prefix.
+   Duplicate address detection is not done (an address is usable at once,
+   as Linux's with accept_dad=0).
+
+   Routes: every address's prefix is on its link; the table (ip -6 route)
+   adds routes by gateway or device, and a router's advertisement a
+   default route for its lifetime. Longest prefix, then the lowest metric.
+
+   Received: from the wire (net_rx, net_rx_l3) and from ourselves (the loop
+   queue, as IPv4's). Extension headers are skipped (hop-by-hop, routing,
+   destination options); a fragment is dropped (owner 12-19: no
+   fragmentation). The packet filter (nft_hook6) runs on every one.
+
+   Runs under the big lock, as the rest of the stack. The interfaces are the
+   first network namespace's; another one has ::1 alone. */
+#include <stdint.h>
+#include "net.h"
+#include "socket.h"
+#include "nft.h"
+#include "../proc.h"
+#include "../kprintf.h"
+#include "../errno.h"
+#include "../lib/string.h"
+#include "../ns.h"
+
+const uint8_t in6_any[16];
+const uint8_t in6_loopback[16] = { [15] = 1 };
+
+int in6_eq(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 16) == 0; }
+int in6_is_any(const uint8_t *a) { return in6_eq(a, in6_any); }
+int in6_is_ll(const uint8_t *a) { return a[0] == 0xFE && (a[1] & 0xC0) == 0x80; }
+int in6_is_mc(const uint8_t *a) { return a[0] == 0xFF; }
+int in6_is_v4mapped(const uint8_t *a)
+{
+    static const uint8_t pre[12] = { [10] = 0xFF, [11] = 0xFF };
+    return memcmp(a, pre, 12) == 0;
+}
+/* a multicast address's scope: 1 interface, 2 link, ... */
+static int mc_scope(const uint8_t *a) { return a[1] & 15; }
+
+/* ---- addresses ---- */
+
+#define A6_MAX 32
+static struct a6 {
+    uint8_t used, plen, flags, scope;
+    int index;
+    uint8_t a[16];
+    uint64_t valid, pref;               /* in ticks; 0: forever */
+} addrs[A6_MAX];
+static int ll_done[NETDEV_MAX];         /* the interface's link-local made (and RS sent) */
+static int rs_left[NETDEV_MAX];
+static uint64_t rs_next[NETDEV_MAX];
+
+static int scope_of(const uint8_t *a)
+{
+    if (in6_eq(a, in6_loopback))
+        return 254;                     /* host */
+    if (in6_is_ll(a))
+        return 253;                     /* link */
+    if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0)
+        return 200;                     /* site (fec0::/10, QEMU's slirp) */
+    return 0;                           /* universe */
+}
+
+static struct netdev *dev_of(int index)
+{
+    struct netdev *d = netdev_by_index(index);
+    return d && d->used ? d : 0;
+}
+
+int ip6_addr_at(int i, struct ip6_addr_info *out)
+{
+    if (i < 0 || i >= A6_MAX)
+        return -1;
+    if (!addrs[i].used)
+        return 0;
+    out->index = addrs[i].index;
+    memcpy(out->a, addrs[i].a, 16);
+    out->plen = addrs[i].plen;
+    out->flags = addrs[i].flags;
+    out->scope = addrs[i].scope;
+    out->valid = addrs[i].valid ? (uint32_t)((addrs[i].valid - ticks) / HZ) : 0xFFFFFFFFu;
+    out->pref = addrs[i].pref ? (addrs[i].pref > ticks ? (uint32_t)((addrs[i].pref - ticks) / HZ) : 0) : 0xFFFFFFFFu;
+    return 1;
+}
+
+static struct a6 *addr_find(int index, const uint8_t *a)
+{
+    for (int i = 0; i < A6_MAX; i++)
+        if (addrs[i].used && (index < 0 || addrs[i].index == index) && in6_eq(addrs[i].a, a))
+            return &addrs[i];
+    return 0;
+}
+
+int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref)
+{
+    if (plen < 0 || plen > 128 || in6_is_mc(a) || in6_is_any(a) || in6_eq(a, in6_loopback) || !dev_of(index))
+        return -EINVAL;
+    struct a6 *x = addr_find(index, a);
+    if (!x) {
+        for (int i = 0; i < A6_MAX && !x; i++)
+            if (!addrs[i].used)
+                x = &addrs[i];
+        if (!x)
+            return -ENOSPC;
+        memset(x, 0, sizeof *x);
+        x->used = 1;
+        x->index = index;
+        memcpy(x->a, a, 16);
+    }
+    x->plen = (uint8_t)plen;
+    x->flags = (uint8_t)flags;
+    x->scope = (uint8_t)scope_of(a);
+    x->valid = valid == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)valid * HZ;
+    x->pref = pref == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)pref * HZ;
+    return 0;
+}
+
+int ip6_addr_del(int index, const uint8_t *a, int plen)
+{
+    struct a6 *x = addr_find(index, a);
+    if (!x || (plen >= 0 && x->plen != plen))
+        return -EADDRNOTAVAIL;
+    x->used = 0;
+    return 0;
+}
+
+/* the address is this host's: ::1 (lo up), or an up interface's */
+int ip6_is_ours(const uint8_t *a)
+{
+    if (in6_eq(a, in6_loopback))
+        return loopback_ok();
+    if (!net_in_first())
+        return 0;
+    struct a6 *x = addr_find(-1, a);
+    struct netdev *d = x ? dev_of(x->index) : 0;
+    return d && d->up;
+}
+
+/* ---- routes ---- */
+
+#define R6_MAX 64
+static struct r6 {
+    uint8_t used, plen, type, protocol;
+    int index;
+    uint8_t dst[16], gw[16];
+    uint32_t metric, table;
+    uint64_t until;                     /* 0: forever */
+} routes[R6_MAX];
+
+static int prefix_match(const uint8_t *a, const uint8_t *p, int plen)
+{
+    int full = plen / 8, rest = plen % 8;
+    if (memcmp(a, p, (size_t)full))
+        return 0;
+    if (!rest)
+        return 1;
+    uint8_t m = (uint8_t)(0xFF << (8 - rest));
+    return (a[full] & m) == (p[full] & m);
+}
+
+static int dev_ok(struct netdev *d) { return d && d->up && !d->nocarrier; }
+
+/* the interface a packet to dst goes out of, and its next hop; 0: none.
+   oif: the one asked for (a link-local's scope, SO_BINDTODEVICE), or 0 */
+struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
+{
+    *err = -ENETUNREACH;
+    if (in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2)) {
+        struct netdev *d = oif ? dev_of(oif) : 0;
+        if (!d) {
+            *err = -EINVAL;             /* (a link's address needs its interface: Linux's EINVAL) */
+            return 0;
+        }
+        if (!dev_ok(d))
+            return 0;
+        memcpy(hop, dst, 16);
+        return d;
+    }
+    int best = -1, best_metric = 0;
+    struct netdev *bd = 0;
+    const uint8_t *bgw = 0;
+    int blackhole = 0;
+    for (int i = 0; i < A6_MAX; i++) {          /* the addresses' prefixes: on link (metric 256) */
+        struct a6 *x = &addrs[i];
+        struct netdev *d = x->used ? dev_of(x->index) : 0;
+        if (!d || !dev_ok(d) || x->plen == 128 || x->scope == 253 || (oif && d->index != oif))
+            continue;
+        if (prefix_match(dst, x->a, x->plen) && (x->plen > best || (x->plen == best && 256 < best_metric))) {
+            best = x->plen, best_metric = 256, bd = d, bgw = 0, blackhole = 0;
+        }
+    }
+    for (int i = 0; i < R6_MAX; i++) {
+        struct r6 *r = &routes[i];
+        if (!r->used || r->table != 254 || !prefix_match(dst, r->dst, r->plen))
+            continue;
+        struct netdev *d = r->type == RTN_UNICAST ? dev_of(r->index) : 0;
+        if (r->type == RTN_UNICAST && (!dev_ok(d) || (oif && d->index != oif)))
+            continue;
+        if (r->plen > best || (r->plen == best && r->metric < (uint32_t)best_metric)) {
+            best = r->plen, best_metric = (int)r->metric, bd = d;
+            bgw = in6_is_any(r->gw) ? 0 : r->gw;
+            blackhole = r->type != RTN_UNICAST ? r->type : 0;
+        }
+    }
+    if (best < 0)
+        return 0;
+    if (blackhole) {
+        *err = blackhole == RTN_PROHIBIT ? -EACCES : blackhole == RTN_BLACKHOLE ? -EINVAL : -ENETUNREACH;
+        return 0;
+    }
+    memcpy(hop, bgw ? bgw : dst, 16);
+    return bd;
+}
+
+int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
+{
+    if (u->plen > 128 || (u->type == RTN_UNICAST && !dev_of(u->index)))
+        return u->plen > 128 ? -EINVAL : -ENODEV;
+    struct r6 *free_ = 0;
+    for (int i = 0; i < R6_MAX; i++) {
+        struct r6 *r = &routes[i];
+        if (!r->used) {
+            if (!free_)
+                free_ = r;
+            continue;
+        }
+        if (r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) && r->metric == u->metric) {
+            if (excl || !replace)
+                return -EEXIST;
+            free_ = r;
+            break;
+        }
+    }
+    if (!free_)
+        return -ENOSPC;
+    memset(free_, 0, sizeof *free_);
+    free_->used = 1;
+    free_->plen = u->plen;
+    free_->type = u->type;
+    free_->protocol = u->protocol;
+    free_->index = u->index;
+    memcpy(free_->dst, u->dst, 16);
+    memcpy(free_->gw, u->gw, 16);
+    free_->metric = u->metric;
+    free_->table = u->table;
+    free_->until = u->expires ? ticks + (uint64_t)u->expires * HZ : 0;
+    return 0;
+}
+
+int ip6_route_del(const struct ip6_route_info *u)
+{
+    for (int i = 0; i < R6_MAX; i++) {
+        struct r6 *r = &routes[i];
+        if (r->used && r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) &&
+            (!u->metric || r->metric == u->metric) && (!u->index || r->index == u->index)) {
+            r->used = 0;
+            return 0;
+        }
+    }
+    return -ESRCH;
+}
+
+int ip6_route_at(int i, struct ip6_route_info *out)
+{
+    if (i < 0 || i >= R6_MAX)
+        return -1;
+    struct r6 *r = &routes[i];
+    if (!r->used)
+        return 0;
+    memset(out, 0, sizeof *out);
+    out->plen = r->plen;
+    out->type = r->type;
+    out->protocol = r->protocol;
+    out->index = r->index;
+    memcpy(out->dst, r->dst, 16);
+    memcpy(out->gw, r->gw, 16);
+    out->metric = r->metric;
+    out->table = r->table;
+    out->expires = r->until ? (uint32_t)((r->until - ticks) / HZ) : 0;
+    return 1;
+}
+
+/* the source for a packet to dst out of d (0: none) */
+int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
+{
+    if (in6_eq(dst, in6_loopback) || ip6_is_ours(dst)) {
+        memcpy(src, in6_eq(dst, in6_loopback) ? in6_loopback : dst, 16);
+        return in6_eq(dst, in6_loopback) ? loopback_ok() : 1;
+    }
+    if (!net_in_first())
+        return 0;
+    uint8_t hop[16];
+    int err;
+    struct netdev *d = ip6_route(dst, oif, hop, &err);
+    if (!d)
+        return 0;
+    int want_ll = in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2);
+    struct a6 *best = 0;
+    for (int i = 0; i < A6_MAX; i++) {          /* (RFC 6724, briefly: same scope, then the longest common prefix) */
+        struct a6 *x = &addrs[i];
+        if (!x->used || x->index != d->index || (x->pref && x->pref <= ticks))
+            continue;
+        int ll = x->scope == 253;
+        if (want_ll != ll && best && (best->scope == 253) == want_ll)
+            continue;
+        if (!best || (want_ll == ll && (best->scope == 253) != want_ll) ||
+            (want_ll == ll && prefix_match(dst, x->a, x->plen) && !prefix_match(dst, best->a, best->plen)))
+            best = x;
+    }
+    if (!best) {                                /* (none on it: another interface's global one, as Linux) */
+        for (int i = 0; i < A6_MAX && !best && !want_ll; i++)
+            if (addrs[i].used && addrs[i].scope != 253 && dev_ok(dev_of(addrs[i].index)))
+                best = &addrs[i];
+        if (!best)
+            return 0;
+    }
+    memcpy(src, best->a, 16);
+    return 1;
+}
+
+/* ---- checksums ---- */
+
+uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_t len)
+{
+    uint32_t s = 0;
+    for (int i = 0; i < 16; i += 2)
+        s += (uint32_t)(src[i] << 8 | src[i + 1]) + (uint32_t)(dst[i] << 8 | dst[i + 1]);
+    return s + (len >> 16) + (len & 0xFFFF) + nh;
+}
+
+/* ---- neighbours ---- */
+
+#define ND_MAX 32
+#define ND_PENDING 4                    /* packets waiting for one neighbour */
+static struct nd {
+    uint8_t used, state, tries;         /* state: 1 asking, 2 known */
+    int index;
+    uint8_t a[16], mac[6];
+    uint64_t when;                      /* asked or learned */
+    int npend;
+    uint16_t plen[ND_PENDING];
+    uint8_t pend[ND_PENDING][ETH_MTU];
+} nds[ND_MAX];
+
+static struct nd *nd_find(int index, const uint8_t *a)
+{
+    for (int i = 0; i < ND_MAX; i++)
+        if (nds[i].used && nds[i].index == index && in6_eq(nds[i].a, a))
+            return &nds[i];
+    return 0;
+}
+
+static struct nd *nd_new(int index, const uint8_t *a)
+{
+    struct nd *n = 0;
+    for (int i = 0; i < ND_MAX && !n; i++)
+        if (!nds[i].used)
+            n = &nds[i];
+    if (!n) {                           /* the oldest goes */
+        n = &nds[0];
+        for (int i = 1; i < ND_MAX; i++)
+            if (nds[i].when < n->when)
+                n = &nds[i];
+    }
+    memset(n, 0, offsetof(struct nd, pend));
+    n->used = 1;
+    n->index = index;
+    memcpy(n->a, a, 16);
+    n->when = ticks;
+    return n;
+}
+
+int ip6_neigh_at(int i, int *index, uint8_t *a, uint8_t *mac, int *state)
+{
+    if (i < 0 || i >= ND_MAX)
+        return -1;
+    if (!nds[i].used)
+        return 0;
+    *index = nds[i].index;
+    memcpy(a, nds[i].a, 16);
+    memcpy(mac, nds[i].mac, 6);
+    *state = nds[i].state;
+    return 1;
+}
+
+static void mc_mac(const uint8_t *a, uint8_t *mac)
+{
+    mac[0] = 0x33, mac[1] = 0x33;
+    memcpy(mac + 2, a + 12, 4);
+}
+
+static void solicited(const uint8_t *a, uint8_t *out)
+{
+    static const uint8_t pre[13] = { 0xFF, 0x02, [11] = 1, [12] = 0xFF };
+    memcpy(out, pre, 13);
+    memcpy(out + 13, a + 13, 3);
+}
+
+/* ---- sending ---- */
+
+static uint8_t hlim_default = 64;
+
+static int frame_out(struct netdev *d, const uint8_t *mac, const uint8_t *pkt, size_t len)
+{
+    if (len > (size_t)NETDEV_MTU(d))
+        return -EMSGSIZE;
+    return net_eth_send(d, mac, ETH_P_IPV6, pkt, len) < 0 ? -ENOBUFS : 0;
+}
+
+static void icmp6_send(int oif, const uint8_t *src, const uint8_t *dst, int hlim, uint8_t *msg, size_t len);
+
+static void nd_solicit(struct netdev *d, const uint8_t *target)
+{
+    uint8_t m[32], dst[16], src[16];
+    memset(m, 0, sizeof m);
+    m[0] = 135;
+    memcpy(m + 8, target, 16);
+    m[24] = 1, m[25] = 1;               /* source link-layer address */
+    memcpy(m + 26, d->mac, 6);
+    solicited(target, dst);
+    if (!ip6_src_for(dst, d->index, src))
+        memset(src, 0, 16);
+    icmp6_send(d->index, src, dst, 255, m, sizeof m);
+}
+
+/* a whole packet out of d to the next hop (resolved, or parked while asked) */
+static int out_dev(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len)
+{
+    if (len > (size_t)NETDEV_MTU(d))
+        return -EMSGSIZE;
+    if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, d->index) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, d->index))
+        return IP_FILTERED;
+    if (d->l3)
+        return net_eth_send(d, 0, ETH_P_IPV6, pkt, len) < 0 ? -ENOBUFS : 0;
+    uint8_t mac[6];
+    if (in6_is_mc(hop)) {
+        mc_mac(hop, mac);
+        return frame_out(d, mac, pkt, len);
+    }
+    struct nd *n = nd_find(d->index, hop);
+    if (n && n->state == 2)
+        return frame_out(d, n->mac, pkt, len);
+    if (!n) {
+        n = nd_new(d->index, hop);
+        n->state = 1;
+    }
+    if (n->npend < ND_PENDING) {        /* (more: dropped, as a full queue) */
+        memcpy(n->pend[n->npend], pkt, len);
+        n->plen[n->npend++] = (uint16_t)len;
+    }
+    if (n->tries == 0) {
+        n->tries = 1;
+        n->when = ticks;
+        nd_solicit(d, hop);
+    }
+    return 0;
+}
+
+static void loop6(const uint8_t *pkt, size_t len);
+
+/* a whole packet, its header filled in by the caller; to dst. oif: its
+   interface if the caller knows it (a link's address), else 0 */
+int ip6_output(uint8_t *pkt, size_t len, int oif)
+{
+    const uint8_t *dst = pkt + 24;
+    if (len > 40 + 65535)
+        return -EMSGSIZE;
+    if (ip6_is_ours(dst) || in6_eq(dst, in6_loopback)) {
+        if (in6_eq(dst, in6_loopback) && !loopback_ok())
+            return -ENETUNREACH;
+        if (len > 65536)
+            return -EMSGSIZE;
+        if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, 1) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, 1))
+            return IP_FILTERED;
+        loop6(pkt, len);
+        return 0;
+    }
+    if (!net_in_first())
+        return -ENETUNREACH;
+    uint8_t hop[16];
+    int err;
+    struct netdev *d = ip6_route(dst, oif, hop, &err);
+    if (!d)
+        return err;
+    if (in6_is_mc(dst) && mc_scope(dst) == 1) {
+        loop6(pkt, len);                /* (interface-local: stays here) */
+        return 0;
+    }
+    return out_dev(d, hop, pkt, len);
+}
+
+int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload, size_t len)
+{
+    static uint8_t pkt[40 + 65536];
+    if (len > 65535)
+        return -EMSGSIZE;
+    uint8_t s[16];
+    if (!src || in6_is_any(src)) {
+        if (!ip6_src_for(dst, oif, s))
+            return -ENETUNREACH;
+        src = s;
+    }
+    pkt[0] = 0x60, pkt[1] = 0, pkt[2] = 0, pkt[3] = 0;
+    pkt[4] = (uint8_t)(len >> 8), pkt[5] = (uint8_t)len;
+    pkt[6] = nh;
+    pkt[7] = (uint8_t)(hlim > 0 ? hlim : hlim_default);
+    memcpy(pkt + 8, src, 16);
+    memcpy(pkt + 24, dst, 16);
+    memcpy(pkt + 40, payload, len);
+    return ip6_output(pkt, 40 + len, oif);
+}
+
+static void icmp6_send(int oif, const uint8_t *src, const uint8_t *dst, int hlim, uint8_t *msg, size_t len)
+{
+    uint8_t s[16];
+    if (!src || in6_is_any(src)) {
+        if (!ip6_src_for(dst, oif, s))
+            memset(s, 0, 16);
+        src = s;
+    }
+    msg[2] = msg[3] = 0;
+    uint16_t c = inet_checksum(msg, len, pseudo6_sum(src, dst, IPPROTO_ICMPV6, (uint32_t)len));
+    memcpy(msg + 2, &c, 2);
+    ip6_send(src, dst, oif, IPPROTO_ICMPV6, hlim, msg, len);
+}
+
+/* an ICMPv6 error about pkt (as RFC 4443: never about an error, a
+   multicast destination (but packet too big), or an unspecified or
+   multicast source; rate limited) */
+static struct net_rate err_rate;
+void icmp6_error(const uint8_t *pkt, size_t len, int iif, uint8_t type, uint8_t code, uint32_t info)
+{
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (len < 40 || in6_is_any(src) || in6_is_mc(src) || (in6_is_mc(dst) && type != 2))
+        return;
+    if (pkt[6] == IPPROTO_ICMPV6 && len > 40 && pkt[40] < 128)
+        return;
+    if (!net_rate_ok(&err_rate, 100, 20))
+        return;
+    static uint8_t m[1280 - 40];
+    size_t q = len < sizeof m - 8 ? len : sizeof m - 8;
+    memset(m, 0, 8);
+    m[0] = type, m[1] = code;
+    m[4] = (uint8_t)(info >> 24), m[5] = (uint8_t)(info >> 16), m[6] = (uint8_t)(info >> 8), m[7] = (uint8_t)info;
+    memcpy(m + 8, pkt, q);
+    icmp6_send(in6_is_ll(src) ? iif : 0, ip6_is_ours(dst) ? dst : 0, src, 0, m, 8 + q);
+}
+
+/* ---- receiving ---- */
+
+static void nd_learn(struct netdev *d, const uint8_t *a, const uint8_t *mac, int create)
+{
+    struct nd *n = nd_find(d->index, a);
+    if (!n && !create)
+        return;
+    if (!n)
+        n = nd_new(d->index, a);
+    memcpy(n->mac, mac, 6);
+    n->state = 2;
+    n->when = ticks;
+    n->tries = 0;
+    for (int i = 0; i < n->npend; i++)
+        frame_out(d, mac, n->pend[i], n->plen[i]);
+    n->npend = 0;
+}
+
+/* an ND option of type t in opts, its body (len bytes at least), or 0 */
+static const uint8_t *nd_opt(const uint8_t *o, size_t n, uint8_t t, size_t need)
+{
+    while (n >= 8) {
+        size_t l = (size_t)o[1] * 8;
+        if (!l || l > n)
+            return 0;
+        if (o[0] == t && l >= need + 2)
+            return o + 2;
+        o += l;
+        n -= l;
+    }
+    return 0;
+}
+
+static void eui64(const uint8_t *mac, uint8_t *iid)
+{
+    iid[0] = mac[0] ^ 2, iid[1] = mac[1], iid[2] = mac[2], iid[3] = 0xFF;
+    iid[4] = 0xFE, iid[5] = mac[3], iid[6] = mac[4], iid[7] = mac[5];
+}
+
+static void ra_rx(struct netdev *d, const uint8_t *src, const uint8_t *m, size_t len)
+{
+    if (len < 16 || !in6_is_ll(src) || d->l3)
+        return;
+    uint16_t life = (uint16_t)(m[6] << 8 | m[7]);
+    if (m[4])
+        hlim_default = m[4];
+    const uint8_t *o = m + 16;
+    size_t on = len - 16;
+    const uint8_t *ll = nd_opt(o, on, 1, 6);
+    if (ll)
+        nd_learn(d, src, ll, 1);
+    struct ip6_route_info r;
+    memset(&r, 0, sizeof r);
+    r.type = RTN_UNICAST, r.protocol = 9 /* RTPROT_RA */, r.index = d->index, r.metric = 1024, r.table = 254;
+    memcpy(r.gw, src, 16);
+    if (life)
+        r.expires = life, ip6_route_add(&r, 1, 0);
+    else
+        ip6_route_del(&r);
+    while (on >= 8) {                   /* prefix information: SLAAC */
+        size_t l = (size_t)o[1] * 8;
+        if (!l || l > on)
+            break;
+        if (o[0] == 3 && l == 32 && o[2] == 64 && (o[3] & 0x40) && !in6_is_ll(o + 16)) {
+            uint32_t valid = (uint32_t)o[4] << 24 | (uint32_t)o[5] << 16 | (uint32_t)o[6] << 8 | o[7];
+            uint32_t pref = (uint32_t)o[8] << 24 | (uint32_t)o[9] << 16 | (uint32_t)o[10] << 8 | o[11];
+            uint8_t a[16];
+            memcpy(a, o + 16, 8);
+            eui64(d->mac, a + 8);
+            if (valid && pref <= valid)
+                ip6_addr_add(d->index, a, 64, 0 /* dynamic */, valid, pref);
+            else if (!valid)
+                ip6_addr_del(d->index, a, 64);
+        } else if (o[0] == 5 && l == 8) {
+            uint32_t mtu = (uint32_t)o[4] << 24 | (uint32_t)o[5] << 16 | (uint32_t)o[6] << 8 | o[7];
+            (void)mtu;                  /* (the link's MTU: kept as the device's) */
+        }
+        o += l;
+        on -= l;
+    }
+}
+
+static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, size_t len, int iif)
+{
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (len < 4 || inet_checksum(m, len, pseudo6_sum(src, dst, IPPROTO_ICMPV6, (uint32_t)len)) != 0)
+        return;
+    int hl = pkt[7];
+    switch (m[0]) {
+    case 128: {                         /* echo request */
+        if (len < 8)
+            return;
+        static uint8_t r[65536];
+        memcpy(r, m, len);
+        r[0] = 129;
+        icmp6_send(iif, in6_is_mc(dst) ? 0 : dst, src, 0, r, len);
+        break;
+    }
+    case 134:                           /* router advertisement */
+        if (d && hl == 255 && m[1] == 0)
+            ra_rx(d, src, m, len);
+        break;
+    case 135: {                         /* neighbour solicitation */
+        if (!d || hl != 255 || len < 24 || in6_is_mc(m + 8) || d->l3)
+            return;
+        struct a6 *x = addr_find(d->index, m + 8);
+        const uint8_t *ll = nd_opt(m + 24, len - 24, 1, 6);
+        if (ll && !in6_is_any(src))
+            nd_learn(d, src, ll, x != 0);
+        if (!x)
+            return;
+        uint8_t a[32];
+        memset(a, 0, sizeof a);
+        a[0] = 136;
+        a[4] = in6_is_any(src) ? 0x20 : 0x60;  /* solicited (unless DAD's), override */
+        memcpy(a + 8, m + 8, 16);
+        a[24] = 2, a[25] = 1;           /* target link-layer address */
+        memcpy(a + 26, d->mac, 6);
+        static const uint8_t all[16] = { 0xFF, 2, [15] = 1 };
+        icmp6_send(d->index, m + 8, in6_is_any(src) ? all : src, 255, a, sizeof a);
+        break;
+    }
+    case 136: {                         /* neighbour advertisement */
+        if (!d || hl != 255 || len < 24 || d->l3)
+            return;
+        const uint8_t *ll = nd_opt(m + 24, len - 24, 2, 6);
+        if (ll)
+            nd_learn(d, m + 8, ll, 0);
+        break;
+    }
+    case 1: case 2: case 3: case 4:     /* errors: to the sockets (ip6_err_rx) */
+        if (len >= 8 + 40)
+            ip6_err_rx(src, m, len);
+        break;
+    default:
+        break;
+    }
+    icmp6_raw_rx(pkt, m, len);          /* ping and raw ICMPv6 sockets */
+}
+
+/* is dst for us on d (unicast ours, or a group we are in)? */
+static int to_us6(struct netdev *d, const uint8_t *dst, int iif)
+{
+    if (!in6_is_mc(dst))
+        return ip6_is_ours(dst);
+    static const uint8_t all1[16] = { 0xFF, 1, [15] = 1 }, all2[16] = { 0xFF, 2, [15] = 1 };
+    if (in6_eq(dst, all1) || in6_eq(dst, all2))
+        return 1;
+    if (in6_is_mc(dst) && dst[1] == 2 && dst[11] == 1 && dst[12] == 0xFF) {  /* solicited-node */
+        for (int i = 0; i < A6_MAX; i++)
+            if (addrs[i].used && (!d || addrs[i].index == iif) && memcmp(addrs[i].a + 13, dst + 13, 3) == 0)
+                return 1;
+    }
+    return 0;
+}
+
+void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
+{
+    if (len < 40 || (pkt[0] >> 4) != 6)
+        return;
+    size_t plen = (size_t)pkt[4] << 8 | pkt[5];
+    if (40 + plen > len)
+        return;
+    len = 40 + plen;
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (!nft_hook6(NFT_PREROUTING, pkt, len, iif, 0))
+        return;
+    if (!to_us6(d, dst, iif))
+        return;                         /* (not a router: nothing forwarded) */
+    /* the upper layer: past the extension headers */
+    uint8_t nh = pkt[6];
+    size_t at = 40;
+    for (int k = 0; k < 8 && (nh == 0 || nh == 43 || nh == 60); k++) {
+        if (at + 8 > len || (nh == 0 && at != 40))
+            return;
+        size_t el = ((size_t)pkt[at + 1] + 1) * 8;
+        if (at + el > len)
+            return;
+        nh = pkt[at];
+        at += el;
+    }
+    if (nh == 44 || nh == 0 || nh == 43 || nh == 60)
+        return;                         /* (a fragment: not reassembled; too many headers) */
+    if (!nft_hook6(NFT_INPUT, pkt, len, iif, 0))
+        return;
+    const uint8_t *l4 = pkt + at;
+    size_t l4len = len - at;
+    int raw = raw6_rx(pkt, len, nh, l4, l4len);
+    switch (nh) {
+    case IPPROTO_ICMPV6:
+        icmp6_rx(d, pkt, l4, l4len, iif);
+        break;
+    case IPPROTO_UDP:
+        if (!udp6_rx(pkt, l4, l4len, iif) && !in6_is_mc(dst))
+            icmp6_error(pkt, len, iif, 1, 4, 0);        /* port unreachable */
+        break;
+    case IPPROTO_TCP:
+        tcp6_rx(pkt, l4, l4len, iif);
+        break;
+    case 59:                            /* no next header */
+        break;
+    default:
+        if (!raw)
+            icmp6_error(pkt, len, iif, 4, 1, (uint32_t)(at == 40 ? 6 : at));   /* unknown next header */
+        break;
+    }
+    (void)src;
+}
+
+/* from an interface: not from ourselves, not to or from ::1, not from a multicast address */
+void ip6_rx_wire(struct netdev *d, const uint8_t *pkt, size_t len)
+{
+    if (len < 40)
+        return;
+    const uint8_t *src = pkt + 8, *dst = pkt + 24;
+    if (in6_is_mc(src) || in6_eq(src, in6_loopback) || in6_eq(dst, in6_loopback) || in6_is_v4mapped(src) ||
+        in6_is_v4mapped(dst))
+        return;
+    if (!in6_is_any(src) && addr_find(-1, src))
+        return;                         /* (our own address back: a loop, or a spoof) */
+    ip6_rx_local(d, pkt, len, d->index);
+}
+
+/* ---- the loop queue: our own packets, received at the next chance (as IPv4's) ---- */
+
+static void loop6(const uint8_t *pkt, size_t len)
+{
+    net_loop_send(pkt, len);            /* (net.c's queue: it calls ip6_rx_local for version 6) */
+}
+
+/* ---- the timer ---- */
+
+static void ll_make(struct netdev *d, int slot)
+{
+    uint8_t a[16];
+    memset(a, 0, 16);
+    a[0] = 0xFE, a[1] = 0x80;
+    eui64(d->mac, a + 8);
+    ip6_addr_add(d->index, a, 64, 0x80 /* permanent */, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    ll_done[slot] = 1;
+    rs_left[slot] = 3;                  /* router solicitations: three, 4 s apart (RFC 4861) */
+    rs_next[slot] = ticks;
+}
+
+static void rs_send(struct netdev *d)
+{
+    uint8_t m[16], src[16];
+    static const uint8_t routers[16] = { 0xFF, 2, [15] = 2 };
+    memset(m, 0, sizeof m);
+    m[0] = 133;
+    m[8] = 1, m[9] = 1;
+    memcpy(m + 10, d->mac, 6);
+    if (!ip6_src_for(routers, d->index, src))
+        return;
+    icmp6_send(d->index, src, routers, 255, m, sizeof m);
+}
+
+void ip6_timer(void)
+{
+    if (ticks % (HZ / 10))
+        return;                         /* (ten times a second is enough) */
+    for (int i = 0; i < NETDEV_MAX; i++) {
+        struct netdev *d = &netdevs[i];
+        if (!d->used) {
+            ll_done[i] = 0;
+            continue;
+        }
+        if (!ll_done[i] && d->up && !d->l3 && (d->mac[0] | d->mac[1] | d->mac[2] | d->mac[3] | d->mac[4] | d->mac[5]))
+            ll_make(d, i);
+        if (ll_done[i] && rs_left[i] && d->up && ticks >= rs_next[i]) {
+            rs_send(d);
+            rs_left[i]--;
+            rs_next[i] = ticks + 4 * HZ;
+        }
+    }
+    for (int i = 0; i < A6_MAX; i++)
+        if (addrs[i].used && addrs[i].valid && addrs[i].valid <= ticks)
+            addrs[i].used = 0;
+    for (int i = 0; i < R6_MAX; i++)
+        if (routes[i].used && routes[i].until && routes[i].until <= ticks)
+            routes[i].used = 0;
+    for (int i = 0; i < ND_MAX; i++) {
+        struct nd *n = &nds[i];
+        if (!n->used)
+            continue;
+        if (n->state == 1 && ticks - n->when >= HZ) {       /* asked: again each second, three times */
+            struct netdev *d = dev_of(n->index);
+            if (!d || n->tries >= 3) {
+                for (int k = 0; k < n->npend; k++)          /* gone: address unreachable to its senders */
+                    icmp6_error(n->pend[k], n->plen[k], n->index, 1, 3, 0);
+                n->used = 0;
+                continue;
+            }
+            n->tries++;
+            n->when = ticks;
+            nd_solicit(d, n->a);
+        } else if (n->state == 2 && ticks - n->when > 300 * HZ) {
+            n->used = 0;                /* (stale: asked again when next needed) */
+        }
+    }
+}
+
+/* an interface going: its addresses, routes and neighbours with it */
+void ip6_dev_gone(int index)
+{
+    for (int i = 0; i < A6_MAX; i++)
+        if (addrs[i].index == index)
+            addrs[i].used = 0;
+    for (int i = 0; i < R6_MAX; i++)
+        if (routes[i].index == index && routes[i].type == RTN_UNICAST)
+            routes[i].used = 0;
+    for (int i = 0; i < ND_MAX; i++)
+        if (nds[i].index == index)
+            nds[i].used = 0;
+    if (index >= NETDEV_INDEX0 && index < NETDEV_INDEX0 + NETDEV_MAX)
+        ll_done[index - NETDEV_INDEX0] = 0;
+}
+
+/* ---- the upper layers, until sockets speak IPv6 (0165 step 4) ---- */
+
+int udp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
+{
+    (void)pkt; (void)l4; (void)len; (void)iif;
+    return 0;
+}
+
+void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
+{
+    (void)pkt; (void)l4; (void)len; (void)iif;
+}
+
+int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len)
+{
+    (void)pkt; (void)len; (void)nh; (void)l4; (void)l4len;
+    return 0;
+}
+
+void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len)
+{
+    (void)pkt; (void)m; (void)len;
+}
+
+void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
+{
+    (void)from; (void)msg; (void)len;
+}

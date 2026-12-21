@@ -561,6 +561,20 @@ static struct flow flows[CT_BUCKETS][CT_WAYS];
 static int ct_used;                     /* a rule of the live ruleset asks for ct */
 
 /* the hooks' chains, by priority (base chains of tables not dormant) */
+static int n6hooked[HOOKS];               /* base chains of ip6 and inet tables on each hook */
+
+/* IPv6 (ticket 0165): not evaluated yet, so it fails closed. With no ip6
+   or inet base chain on the hook the packet goes on; with one, it is
+   dropped: a firewall taken must be enforced, and until the rules run on
+   IPv6 packets, dropping them is the one way that holds. */
+int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+{
+    (void)ip; (void)len; (void)iif; (void)oif;
+    if (hook < 0 || hook >= HOOKS || !net_in_first())
+        return 1;
+    return n6hooked[hook] == 0;
+}
+
 static void rehook(void)
 {
     int had = ct_used;
@@ -573,10 +587,15 @@ static void rehook(void)
     if (had && !ct_used)
         memset(flows, 0, sizeof flows); /* (tracking stops; what it knew goes) */
     for (int h = 0; h < HOOKS; h++)
-        nhooked[h] = 0;
+        nhooked[h] = n6hooked[h] = 0;
     for (struct table *t = tables; t; t = t->next) {
-        if ((t->flags & TABLE_DORMANT) || t->family == FAM_IPV6)
-            continue;                   /* (ip6: the stack has no IPv6 packets to run it on) */
+        if (t->flags & TABLE_DORMANT)
+            continue;
+        for (struct chain *c = t->chains; c; c = c->next)
+            if (c->base && c->hook < HOOKS && t->family != FAM_IPV4)
+                n6hooked[c->hook]++;
+        if (t->family == FAM_IPV6)
+            continue;
         for (struct chain *c = t->chains; c; c = c->next) {
             if (!c->base || c->hook >= HOOKS || nhooked[c->hook] >= HOOK_CHAINS)
                 continue;

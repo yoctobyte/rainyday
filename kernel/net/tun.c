@@ -136,7 +136,8 @@ long tun_read(struct file *f, void *buf, uint64_t n)
         if (n < pi)
             return -EINVAL;
         memset((uint8_t *)buf + pi - vh, 0, vh);
-        uint16_t proto = (t->flags & IFF_TAP) ? (uint16_t)(fr[12] << 8 | fr[13]) : ETH_P_IP;
+        uint16_t proto = (t->flags & IFF_TAP) ? (uint16_t)(fr[12] << 8 | fr[13]) :
+                         len && (fr[0] >> 4) == 6 ? ETH_P_IPV6 : ETH_P_IP;
         uint8_t h[TUN_PI] = { pi + len > n ? 1 : 0, 0, (uint8_t)(proto >> 8), (uint8_t)proto };   /* (1: TUN_PKT_STRIP) */
         t->head++;                      /* (taken before the copies: they may sleep) */
         if (pi > vh)

@@ -45,3 +45,4 @@ Rainyday in QEMU gets an address by SLAAC, pings6 out, serves nginx on
 `[::]:443` to a client over IPv6, and ufw's ip6 rules are enforced.
 
 ## Log
+- 2026-12-21: steps 1-3 and the netlink side of 5 (net/ipv6.c): link-local addresses (EUI-64), ::1, static addresses, NS/NA with a neighbour cache, echo replies, RS and RA, SLAAC with lifetimes, a main route table (by gateway or device, blackhole, unreachable, prohibit), ICMPv6 errors (rate limited). ip -6 addr/route/neigh. QEMU slirp: fec0::/64 by SLAAC, default via fe80::2. nft fails closed on IPv6 until it runs ip6 rules (step 6). e1000 takes all multicast (RCTL.MPE). No DAD yet.

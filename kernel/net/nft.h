@@ -23,6 +23,8 @@ struct socket;
 int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif);
 long nft_send(struct socket *s, const char *buf, uint64_t n);  /* the netlink side */
 static inline int nft_on(void) { return 1; }
+/* an IPv6 packet at a hook: the same (ip6 and inet tables) */
+int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif);
 #else
 static inline int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
@@ -35,6 +37,11 @@ static inline long nft_send(struct socket *s, const char *buf, uint64_t n)
     return (long)n;
 }
 static inline int nft_on(void) { return 0; }
+static inline int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+{
+    (void)hook; (void)ip; (void)len; (void)iif; (void)oif;
+    return 1;
+}
 #endif
 
 #endif

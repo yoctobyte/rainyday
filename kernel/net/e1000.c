@@ -124,6 +124,7 @@ static int is_igb(uint16_t id)
 #define SWFLAG      (1u << 5)
 #define DRV_LOAD    (1u << 28)          /* CTRL_EXT: a driver has the card (for the firmware) */
 #define RCTL_EN     (1u << 1)
+#define RCTL_MPE    (1u << 4)           /* every multicast (IPv6's neighbour discovery) */
 #define RCTL_BAM    (1u << 15)          /* broadcasts too */
 #define RCTL_SECRC  (1u << 26)          /* strip the CRC */
 #define TCTL_EN     (1u << 1)
@@ -542,7 +543,7 @@ static int hw_setup(struct card *c, int first)
     }
     wr(c, RDT, NRX - 1);
     c->rx_next = 0;
-    wr(c, RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);      /* (buffers of 2048: size code 0) */
+    wr(c, RCTL, RCTL_EN | RCTL_BAM | RCTL_MPE | RCTL_SECRC);      /* (buffers of 2048: size code 0) */
 
     memset(c->tx, 0, sizeof c->tx);
     pa = dma_addr(c->tx);

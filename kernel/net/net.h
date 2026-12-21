@@ -13,10 +13,12 @@
 #define ETH_HLEN  14
 #define ETH_P_IP  0x0800
 #define ETH_P_ARP 0x0806
+#define ETH_P_IPV6 0x86DD
 
 #define IPPROTO_ICMP 1
 #define IPPROTO_TCP  6
 #define IPPROTO_UDP  17
+#define IPPROTO_ICMPV6 58
 
 /* byte order */
 static inline uint16_t htons(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
@@ -180,5 +182,53 @@ void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, in
 void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
 void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len);
 void tcp_timer(void);
+
+/* ---- IPv6 (ipv6.c, ticket 0165); addresses as 16 bytes, network order ---- */
+extern const uint8_t in6_any[16], in6_loopback[16];
+int in6_eq(const uint8_t *a, const uint8_t *b);
+int in6_is_any(const uint8_t *a);
+int in6_is_ll(const uint8_t *a);        /* fe80::/10 */
+int in6_is_mc(const uint8_t *a);        /* ff00::/8 */
+int in6_is_v4mapped(const uint8_t *a);  /* ::ffff:a.b.c.d */
+struct ip6_addr_info {
+    int index;
+    uint8_t a[16];
+    uint8_t plen, flags, scope;         /* IFA_F_*, RT_SCOPE_* */
+    uint32_t valid, pref;               /* seconds left; 0xFFFFFFFF: forever */
+};
+struct ip6_route_info {
+    uint8_t plen, type, protocol;
+    int index;
+    uint8_t dst[16], gw[16];
+    uint32_t metric, table, expires;    /* expires: seconds; 0 never */
+};
+int ip6_addr_at(int i, struct ip6_addr_info *out);     /* -1 past the end, 0 unused, 1 */
+int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref);
+int ip6_addr_del(int index, const uint8_t *a, int plen);        /* plen -1: any */
+int ip6_is_ours(const uint8_t *a);
+int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src);     /* 1: found */
+struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err);
+int ip6_route_add(const struct ip6_route_info *r, int replace, int excl);
+int ip6_route_del(const struct ip6_route_info *r);
+int ip6_route_at(int i, struct ip6_route_info *out);
+int ip6_neigh_at(int i, int *index, uint8_t *a, uint8_t *mac, int *state);
+uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_t len);
+/* a payload to dst (src 0 or ::: chosen); hlim 0: the default; oif: a link's address's interface */
+int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload, size_t len);
+int ip6_output(uint8_t *pkt, size_t len, int oif);      /* a whole packet */
+void icmp6_error(const uint8_t *pkt, size_t len, int iif, uint8_t type, uint8_t code, uint32_t info);
+void ip6_rx_wire(struct netdev *d, const uint8_t *pkt, size_t len);
+void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif);
+void ip6_timer(void);
+void ip6_dev_gone(int index);
+/* net.c's, for ipv6.c: a frame out (mac 0 on an l3 interface), the loop queue */
+int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len);
+int net_loop_send(const uint8_t *pkt, size_t len);
+/* the upper layers' (socket.c, tcp.c): pkt is the whole packet, l4 its upper-layer part */
+int udp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif);     /* 1: a socket took it */
+void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif);
+int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_t l4len);
+void icmp6_raw_rx(const uint8_t *pkt, const uint8_t *m, size_t len);
+void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len);
 
 #endif
