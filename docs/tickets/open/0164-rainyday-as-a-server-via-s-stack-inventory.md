@@ -64,9 +64,13 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
    (Go's netpoll, edge-triggered epoll). Not yet found; the strace recipe
    is in the log below. Kernel WireGuard is absent, which is fine:
    userspace is how Tailscale runs it anyway.
-4. **iptables (the nft-backed build):** it needs nft's xtables-compat
-   expressions (match/target, "Extension tcp revision 0") and base chains
-   made by it. ufw (via's firewall) sits on iptables. nft itself works.
+4. **iptables: done (12-21).** iptables-nft and ufw work: the xtables
+   matches an ordinary or ufw ruleset uses (tcp, udp, icmp, comment,
+   state/conntrack --ctstate, multiport, addrtype, limit; REJECT, LOG), the
+   revision probe, nft's own limit and log, base chains with counters, and
+   ip6 tables (kept, never run: no IPv6 packets). ufw enable, allow,
+   reload and disable pass; REJECT is enforced. Any other match is refused
+   by name, so iptables says which one is missing.
 5. **IP fragmentation (owner 12-19: not needed now; jumbo frames are a future ticket, when a 10 Gb adapter can be tested):** none sent (DF always) and none reassembled.
    This is fine with VPN MTUs set right; it is a gap for UDP to the open
    internet.
@@ -98,3 +102,5 @@ QEMU's.
   Engine created, rules in place, NeedsLogin. Next: iptables-nft's two
   kernel gaps (the xtables revision probe, base chains with a policy),
   then a real login on an ephemeral key, if the owner wants one.
+- 2026-12-21: iptables-nft and ufw (nft.c, nfttest). Left: a real
+  Tailscale login (owner's key), the NUC run, libvirt later.
