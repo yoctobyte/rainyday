@@ -30,6 +30,12 @@ static struct fib_rule rules[RULE_MAX] = {
     { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
     { 1, 32767, T_DEFAULT, FR_TO_TBL, 0, 0, 0, -1 },
 };
+static struct fib_rule rules6[RULE_MAX] = {     /* IPv6's (0165): Linux's two, local and main */
+    { 1, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
+};
+
+static struct fib_rule *rules_v4(void) { return rules; }
 
 uint32_t net_tx_mark;                   /* the sending socket's SO_MARK, around ip_send */
 
@@ -173,8 +179,9 @@ void fib_dev_gone(int index)
 
 /* ---- rules ---- */
 
-int fib_rule_add(const struct fib_rule *n, int excl)
+int fib_rule_add(const struct fib_rule *n, int excl, int six)
 {
+    struct fib_rule *rules = six ? rules6 : rules_v4();
     int at = -1;
     for (int i = 0; i < RULE_MAX; i++) {
         struct fib_rule *u = &rules[i];
@@ -210,8 +217,9 @@ int fib_rule_add(const struct fib_rule *n, int excl)
 }
 
 /* the first rule that agrees with each field given (has: FRH_ bits) */
-int fib_rule_del(const struct fib_rule *n, unsigned has)
+int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
 {
+    struct fib_rule *rules = six ? rules6 : rules_v4();
     for (int i = 0; i < RULE_MAX; i++) {
         struct fib_rule *u = &rules[i];
         if (!u->used)
@@ -238,7 +246,8 @@ int fib_rule_del(const struct fib_rule *n, unsigned has)
     return -ENOENT;
 }
 
-const struct fib_rule *fib_rule_at(int i)
+const struct fib_rule *fib_rule_at(int i, int six)
 {
+    struct fib_rule *rules = six ? rules6 : rules_v4();
     return i >= 0 && i < RULE_MAX && rules[i].used ? &rules[i] : 0;
 }

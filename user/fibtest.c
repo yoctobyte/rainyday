@@ -98,6 +98,59 @@ static int rule(int type, uint32_t prio, uint32_t table, uint32_t mark, uint32_t
     return send_req();
 }
 
+static void a128(int type, const struct in6_addr *v)
+{
+    struct rtattr *a = (void *)(req + NLMSG_ALIGN(rlen));
+    a->rta_type = (uint16_t)type;
+    a->rta_len = RTA_LENGTH(16);
+    memcpy(RTA_DATA(a), v, 16);
+    rlen = NLMSG_ALIGN(rlen) + RTA_ALIGN(a->rta_len);
+}
+
+/* IPv6's (0165): a route (dst 0: default), a rule, an address */
+static int route6(int type, uint32_t table, const char *dst, int plen, int oif, int rtype)
+{
+    struct rtmsg *r = start(type, type == RTM_NEWROUTE ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof *r);
+    r->rtm_family = AF_INET6;
+    r->rtm_dst_len = (uint8_t)plen;
+    r->rtm_type = (uint8_t)rtype;
+    a32(RTA_TABLE, table);
+    if (plen) {
+        struct in6_addr d;
+        inet_pton(AF_INET6, dst, &d);
+        a128(RTA_DST, &d);
+    }
+    if (oif)
+        a32(RTA_OIF, (uint32_t)oif);
+    return send_req();
+}
+
+static int rule6(int type, uint32_t prio, uint32_t table, uint32_t mark, uint32_t mask)
+{
+    struct fib_rule_hdr *f = start(type, type == RTM_NEWRULE ? NLM_F_CREATE : 0, sizeof *f);
+    f->family = AF_INET6;
+    f->action = FR_ACT_TO_TBL;
+    a32(FRA_PRIORITY, prio);
+    a32(FRA_TABLE, table);
+    if (mask) {
+        a32(FRA_FWMARK, mark);
+        a32(FRA_FWMASK, mask);
+    }
+    return send_req();
+}
+
+static int addr6(int index, const char *a, int plen)
+{
+    struct ifaddrmsg *m = start(RTM_NEWADDR, NLM_F_CREATE, sizeof *m);
+    m->ifa_family = AF_INET6;
+    m->ifa_prefixlen = (uint8_t)plen;
+    m->ifa_index = (uint32_t)index;
+    struct in6_addr v;
+    inet_pton(AF_INET6, a, &v);
+    a128(IFA_LOCAL, &v);
+    return send_req();
+}
+
 static int tun(const char *name, uint32_t addr)
 {
     int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
@@ -131,6 +184,27 @@ static int where(const char *dst, uint32_t mark)
         setsockopt(u, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
     inet_aton(dst, &to.sin_addr);
+    uint8_t p[2048];
+    while (read(fa, p, sizeof p) > 0 || read(fb, p, sizeof p) > 0)
+        ;
+    int r = sendto(u, "x", 1, 0, (void *)&to, sizeof to) == 1 ? 0 : errno;
+    close(u);
+    if (r)
+        return r;
+    struct pollfd pf[2] = { { fa, POLLIN, 0 }, { fb, POLLIN, 0 } };
+    if (poll(pf, 2, 500) <= 0)
+        return -1;
+    return pf[0].revents & POLLIN ? 'a' : 'b';
+}
+
+/* where an IPv6 datagram to dst goes: 'a', 'b', or the send's error */
+static int where6(const char *dst, uint32_t mark)
+{
+    int u = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (mark)
+        setsockopt(u, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+    struct sockaddr_in6 to = { .sin6_family = AF_INET6, .sin6_port = htons(9) };
+    inet_pton(AF_INET6, dst, &to.sin6_addr);
     uint8_t p[2048];
     while (read(fa, p, sizeof p) > 0 || read(fb, p, sizeof p) > 0)
         ;
@@ -207,8 +281,45 @@ int main(void)
     CHECK(rule(RTM_DELRULE, 5270, 52, 0, 0, -1) == 0, "rule 5270 deleted");
     CHECK(rule(RTM_DELRULE, 5270, 52, 0, 0, -1) == -ENOENT, "not twice");
     CHECK(where("100.100.1.1", 0) == 'a', "table 52 unused again: main's default");
+    /* IPv6: the same setup (0165) */
+    CHECK(addr6(ia, "2001:db8:a::1", 64) == 0, "fa0: 2001:db8:a::1/64");
+    CHECK(route6(RTM_NEWROUTE, 254, 0, 0, ia, RTN_UNICAST) == 0, "IPv6 main: default dev fa0");
+    CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 by main's default");
+    CHECK(route6(RTM_NEWROUTE, 52, 0, 0, ib, RTN_UNICAST) == 0, "IPv6 table 52: default dev fb0");
+    CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 table 52 unused without a rule");
+    CHECK(rule6(RTM_NEWRULE, 5270, 52, 0, 0) == 0, "IPv6 rule 5270: lookup 52");
+    CHECK(where6("2001:db8:ff::1", 0) == 'b', "IPv6 by table 52");
+    CHECK(rule6(RTM_NEWRULE, 5210, 254, 0x80000, 0xff0000) == 0, "IPv6 rule 5210: the mark to main");
+    CHECK(where6("2001:db8:ff::1", 0x80000) == 'a', "IPv6 marked: main");
+    CHECK(where6("2001:db8:a::9", 0) == 'b', "IPv6 table 52 before main's subnet too");
+    {
+        struct fib_rule_hdr *f6 = start(RTM_GETRULE, NLM_F_DUMP, sizeof *f6);
+        f6->family = AF_INET6;
+        ((struct nlmsghdr *)req)->nlmsg_len = (uint32_t)rlen;
+        send(nl, req, rlen, 0);
+        int n6 = 0, fin = 0;
+        while (!fin) {
+            uint8_t b[8192];
+            ssize_t n = recv(nl, b, sizeof b, 0);
+            if (n <= 0)
+                break;
+            for (struct nlmsghdr *h = (void *)b; NLMSG_OK(h, (size_t)n); h = NLMSG_NEXT(h, n)) {
+                if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+                    fin = 1;
+                    break;
+                }
+                n6 += ((struct fib_rule_hdr *)NLMSG_DATA(h))->family == AF_INET6;
+            }
+        }
+        CHECK(n6 == 4, "4 IPv6 rules dumped (%d)", n6);
+    }
+    CHECK(rule6(RTM_DELRULE, 5270, 52, 0, 0) == 0 && rule6(RTM_DELRULE, 5210, 254, 0x80000, 0xff0000) == 0,
+          "IPv6 rules deleted");
+    CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 main again");
+
     close(fb);
     CHECK(route(RTM_DELROUTE, 52, "100.64.0.0", 10, 0, RTN_UNICAST) == -ESRCH, "fb0's route gone with it");
+    CHECK(route6(RTM_DELROUTE, 52, 0, 0, 0, RTN_UNICAST) == -ESRCH, "fb0's IPv6 route gone with it");
     int m = 0x80000;
     int u = socket(AF_INET, SOCK_DGRAM, 0);
     socklen_t ml = sizeof m;

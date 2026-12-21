@@ -240,7 +240,9 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
         else if (!ip6_src_for(t->rip6, t->scope, src6))
             return -ENETUNREACH;
         h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
+        net_tx_mark = t->sock ? t->sock->mark : 0;
         int r6 = ip6_send(src6, t->rip6, t->scope, IPPROTO_TCP, 0, seg, hl + len);
+        net_tx_mark = 0;
         return r6 == IP_FILTERED ? -1 : r6;
     }
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);

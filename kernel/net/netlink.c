@@ -429,10 +429,10 @@ static void dump6(struct out *o, uint16_t type)
     }
 }
 
-static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags)
+static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags, int six)
 {
     uint8_t *f = begin(o, RTM_NEWRULE, flags, 12);   /* struct fib_rule_hdr */
-    f[0] = AF_INET;
+    f[0] = six ? AF_INET6_ : AF_INET;
     f[4] = u->table < 256 ? (uint8_t)u->table : 252;
     f[7] = u->action;
     if (u->invert)
@@ -451,9 +451,8 @@ static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags
 
 static void dump(struct out *o, uint16_t type, uint8_t family)
 {
-    if (family == AF_INET6_ && type != RTM_GETLINK) {
-        if (type != RTM_GETRULE)        /* (no IPv6 rules yet: none) */
-            dump6(o, type);
+    if (family == AF_INET6_ && type != RTM_GETLINK && type != RTM_GETRULE) {
+        dump6(o, type);
         done(o);
         return;
     }
@@ -494,11 +493,12 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
         break;
     }
     case RTM_GETRULE:
-        if ((family && family != AF_INET) || !net_in_first())
+        if ((family && family != AF_INET && family != AF_INET6_) || !net_in_first())
             break;
-        for (int i = 0; i < 64; i++)
-            if (fib_rule_at(i))
-                fib_rule_msg(o, fib_rule_at(i), NLM_F_MULTI);
+        for (int six = 0; six < 2; six++)
+            for (int i = 0; i < 64; i++)
+                if (fib_rule_at(i, six) && (!family || family == (six ? AF_INET6_ : AF_INET)))
+                    fib_rule_msg(o, fib_rule_at(i, six), NLM_F_MULTI, six);
         break;
     case RTM_GETNEIGH: {                /* the ARP cache (the devices: the first namespace's) */
         if ((family && family != AF_INET) || !net_in_first())
@@ -809,8 +809,9 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + 12)
             return -EINVAL;
         const uint8_t *fh = (const uint8_t *)(h + 1);   /* struct fib_rule_hdr */
-        if (fh[0] != AF_INET)
+        if (fh[0] != AF_INET && fh[0] != AF_INET6_)
             return -EAFNOSUPPORT;
+        int six = fh[0] == AF_INET6_;
         if (!net_in_first())
             return -EOPNOTSUPP;
         if (fh[1] || fh[2] || fh[3])
@@ -833,7 +834,7 @@ static int change(const struct nlmsghdr *h)
         u.prio = prio ? *prio : 0;
         if (h->type == RTM_DELRULE)
             return fib_rule_del(&u, (prio ? FRH_PRIO : 0) | (u.table ? FRH_TABLE : 0) | (mark ? FRH_MARK : 0) |
-                                    (u.action ? FRH_ACTION : 0) | (sup ? FRH_SUPPRESS : 0));
+                                    (u.action ? FRH_ACTION : 0) | (sup ? FRH_SUPPRESS : 0), six);
         if (!u.action)
             u.action = FR_TO_TBL;
         if (u.action != FR_TO_TBL && u.action != FR_BLACKHOLE && u.action != FR_UNREACHABLE && u.action != FR_PROHIBIT)
@@ -841,10 +842,10 @@ static int change(const struct nlmsghdr *h)
         if (u.action == FR_TO_TBL && !u.table)
             return -EINVAL;
         if (!prio) {                    /* (none: just above the first after 0, as Linux) */
-            const struct fib_rule *a = fib_rule_at(1);
+            const struct fib_rule *a = fib_rule_at(1, six);
             u.prio = a && a->prio > 0 ? a->prio - 1 : 0;
         }
-        return fib_rule_add(&u, (h->flags & 0x200) != 0);
+        return fib_rule_add(&u, (h->flags & 0x200) != 0, six);
     }
     case RTM_NEWROUTE:
     case RTM_DELROUTE: {
@@ -873,7 +874,8 @@ static int change(const struct nlmsghdr *h)
             f.index = o6 ? (int)*o6 : 0;
             f.table = t6 ? *t6 : r->table ? r->table : 254;
             f.metric = m6 ? *m6 : 1024;     /* (Linux's default for IPv6) */
-            if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE && f.type != RTN_PROHIBIT)
+            if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE && f.type != RTN_PROHIBIT &&
+                f.type != RTN_THROW)
                 return -EOPNOTSUPP;
             if (h->type == RTM_DELROUTE) {
                 if (!m6)

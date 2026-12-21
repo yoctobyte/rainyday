@@ -105,9 +105,9 @@ int fib_route_add(const struct fib_route *r, int replace, int excl);
 int fib_route_del(const struct fib_route *r, int any_metric);
 const struct fib_route *fib_route_at(int i);
 void fib_dev_gone(int index);
-int fib_rule_add(const struct fib_rule *u, int excl);
-int fib_rule_del(const struct fib_rule *u, unsigned has);
-const struct fib_rule *fib_rule_at(int i);
+int fib_rule_add(const struct fib_rule *u, int excl, int six);   /* six: IPv6's rules */
+int fib_rule_del(const struct fib_rule *u, unsigned has, int six);
+const struct fib_rule *fib_rule_at(int i, int six);
 #define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
 /* the interface with address ip (up or not), or 0 */
 struct netdev *net_addr_dev(uint32_t ip);

@@ -166,6 +166,36 @@ static int prefix_match(const uint8_t *a, const uint8_t *p, int plen)
 
 static int dev_ok(struct netdev *d) { return d && d->up && !d->nocarrier; }
 
+/* a table's best route to dst: its prefix length (-1: none), the route (0:
+   an address's own prefix, main's) and its interface (0: not unicast) */
+static int table6_lookup(uint32_t table, const uint8_t *dst, int oif, struct r6 **rr, struct netdev **dd)
+{
+    int best = -1;
+    uint32_t best_metric = 0;
+    *rr = 0;
+    *dd = 0;
+    if (table == 254)
+        for (int i = 0; i < A6_MAX; i++) {      /* the addresses' prefixes: on link (metric 256) */
+            struct a6 *x = &addrs[i];
+            struct netdev *d = x->used ? dev_of(x->index) : 0;
+            if (!d || !dev_ok(d) || x->plen == 128 || x->scope == 253 || (oif && d->index != oif))
+                continue;
+            if (prefix_match(dst, x->a, x->plen) && (x->plen > best || (x->plen == best && 256 < best_metric)))
+                best = x->plen, best_metric = 256, *dd = d, *rr = 0;
+        }
+    for (int i = 0; i < R6_MAX; i++) {
+        struct r6 *r = &routes[i];
+        if (!r->used || r->table != table || !prefix_match(dst, r->dst, r->plen))
+            continue;
+        struct netdev *d = r->type == RTN_UNICAST ? dev_of(r->index) : 0;
+        if (r->type == RTN_UNICAST && (!dev_ok(d) || (oif && d->index != oif)))
+            continue;
+        if (r->plen > best || (r->plen == best && r->metric < best_metric))
+            best = r->plen, best_metric = r->metric, *dd = d, *rr = r;
+    }
+    return best;
+}
+
 /* the interface a packet to dst goes out of, and its next hop; 0: none.
    oif: the one asked for (a link-local's scope, SO_BINDTODEVICE), or 0 */
 struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
@@ -182,40 +212,38 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
         memcpy(hop, dst, 16);
         return d;
     }
-    int best = -1, best_metric = 0;
-    struct netdev *bd = 0;
-    const uint8_t *bgw = 0;
-    int blackhole = 0;
-    for (int i = 0; i < A6_MAX; i++) {          /* the addresses' prefixes: on link (metric 256) */
-        struct a6 *x = &addrs[i];
-        struct netdev *d = x->used ? dev_of(x->index) : 0;
-        if (!d || !dev_ok(d) || x->plen == 128 || x->scope == 253 || (oif && d->index != oif))
+    for (int i = 0; i < 64; i++) {      /* the rules by priority (net/fib.c's IPv6 list), as IPv4's */
+        const struct fib_rule *u = fib_rule_at(i, 1);
+        if (!u)
             continue;
-        if (prefix_match(dst, x->a, x->plen) && (x->plen > best || (x->plen == best && 256 < best_metric))) {
-            best = x->plen, best_metric = 256, bd = d, bgw = 0, blackhole = 0;
+        int m = !u->fwmask || (net_tx_mark & u->fwmask) == u->fwmark;
+        if (u->invert)
+            m = !m;
+        if (!m)
+            continue;
+        if (u->action == FR_UNREACHABLE || u->action == FR_BLACKHOLE || u->action == FR_PROHIBIT) {
+            *err = u->action == FR_PROHIBIT ? -EACCES : u->action == FR_BLACKHOLE ? -EINVAL : -ENETUNREACH;
+            return 0;
         }
-    }
-    for (int i = 0; i < R6_MAX; i++) {
-        struct r6 *r = &routes[i];
-        if (!r->used || r->table != 254 || !prefix_match(dst, r->dst, r->plen))
+        if (u->table == 255)
+            continue;                   /* (local: ip6_is_ours decides, before a route is asked for) */
+        struct r6 *r;
+        struct netdev *d;
+        int pl = table6_lookup(u->table, dst, oif, &r, &d);
+        if (pl < 0 || pl <= u->suppress_plen)
             continue;
-        struct netdev *d = r->type == RTN_UNICAST ? dev_of(r->index) : 0;
-        if (r->type == RTN_UNICAST && (!dev_ok(d) || (oif && d->index != oif)))
+        if (r && r->type == RTN_THROW)
             continue;
-        if (r->plen > best || (r->plen == best && r->metric < (uint32_t)best_metric)) {
-            best = r->plen, best_metric = (int)r->metric, bd = d;
-            bgw = in6_is_any(r->gw) ? 0 : r->gw;
-            blackhole = r->type != RTN_UNICAST ? r->type : 0;
+        if (r && r->type != RTN_UNICAST) {
+            *err = r->type == RTN_PROHIBIT ? -EACCES : r->type == RTN_BLACKHOLE ? -EINVAL : -ENETUNREACH;
+            return 0;
         }
+        if (!d)
+            continue;
+        memcpy(hop, r && !in6_is_any(r->gw) ? r->gw : dst, 16);
+        return d;
     }
-    if (best < 0)
-        return 0;
-    if (blackhole) {
-        *err = blackhole == RTN_PROHIBIT ? -EACCES : blackhole == RTN_BLACKHOLE ? -EINVAL : -ENETUNREACH;
-        return 0;
-    }
-    memcpy(hop, bgw ? bgw : dst, 16);
-    return bd;
+    return 0;
 }
 
 int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
