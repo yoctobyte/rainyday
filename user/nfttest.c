@@ -807,6 +807,51 @@ int main(void)
         check("the xtables table deleted", talk() == 0);
     }
 
+    /* IPv6 (0165): an inet table's rule on IPv6 packets: ip6 daddr ::1, tcp dport 7504: reset */
+    {
+        batch_begin();
+        m_table(NFT_MSG_NEWTABLE, "nft6");
+        m_chain("nft6", "in", NF_INET_LOCAL_IN, NF_ACCEPT);
+        rule_begin("nft6", "in");
+        uint8_t fam = NFPROTO_IPV6, tcp = IPPROTO_TCP;
+        e_meta(NFT_META_NFPROTO);
+        e_cmp(&fam, 1);
+        e_payload(NFT_PAYLOAD_NETWORK_HEADER, 24, 16);     /* the destination */
+        struct in6_addr lo = IN6ADDR_LOOPBACK_INIT;
+        e_cmp(&lo, 16);
+        e_meta(NFT_META_L4PROTO);
+        e_cmp(&tcp, 1);
+        e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+        uint16_t port = htons(7504);
+        e_cmp(&port, 2);
+        size_t el = expr("reject"), d = nest(NFTA_EXPR_DATA);
+        a32(NFTA_REJECT_TYPE, NFT_REJECT_TCP_RST);
+        nest_end(d);
+        nest_end(el);
+        rule_end();
+        batch_end();
+        check("an IPv6 rule taken", talk() == 0);
+        int one = 1;
+        int l6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        setsockopt(l6, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in6 a6 = { .sin6_family = AF_INET6, .sin6_port = htons(7504), .sin6_addr = IN6ADDR_ANY_INIT };
+        check("[::]:7504 listens", bind(l6, (struct sockaddr *)&a6, sizeof a6) == 0 && listen(l6, 4) == 0);
+        a6.sin6_addr = lo;
+        int c = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        errno = 0;
+        check("to [::1]:7504: reset (ECONNREFUSED)", connect(c, (struct sockaddr *)&a6, sizeof a6) < 0 && errno == ECONNREFUSED);
+        close(c);
+        struct sockaddr_in a4 = { .sin_family = AF_INET, .sin_port = htons(7504), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        check("to 127.0.0.1:7504 (the same socket): not IPv6, passes", connect(c, (struct sockaddr *)&a4, sizeof a4) == 0);
+        close(c);
+        close(l6);
+        batch_begin();
+        m_table(NFT_MSG_DELTABLE, "nft6");
+        batch_end();
+        check("the IPv6 table deleted", talk() == 0);
+    }
+
     batch_begin();
     m_table(NFT_MSG_DELTABLE, "nfttest");
     batch_end();

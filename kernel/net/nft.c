@@ -181,7 +181,7 @@ enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_C
        E_XT };                          /* E_XT: an xtables match or target (iptables-nft's "match", "target") */
 /* E_XT's kinds (in op) */
 enum { XT_TCP = 1, XT_UDP, XT_ICMP, XT_COMMENT, XT_STATE, XT_MULTIPORT, XT_ADDRTYPE, XT_LIMIT, XT_REJECT, XT_LOG,
-       XT_NLIMIT };                     /* (and nftables' own limit and log: XT_NLIMIT, XT_LOG) */
+       XT_NLIMIT, XT_HL, XT_RT };                     /* (and nftables' own limit and log: XT_NLIMIT, XT_LOG) */
 
 struct rule {
     struct rule *next;
@@ -255,8 +255,10 @@ static uint64_t next_handle = 1;
 /* each hook's base chains, by priority (rebuilt at each commit) */
 #define HOOKS 5
 #define HOOK_CHAINS 64
-static struct chain *hooked[HOOKS][HOOK_CHAINS];
+static struct chain *hooked[HOOKS][HOOK_CHAINS];     /* IPv4's: ip and inet tables */
 static int nhooked[HOOKS];
+static struct chain *hooked6[HOOKS][HOOK_CHAINS];    /* IPv6's: ip6 and inet tables */
+static int nhooked6[HOOKS];
 
 /* ---- attributes ---- */
 
@@ -552,7 +554,7 @@ static struct table *copy_all(struct table *src, int *err)
 
 struct flow {
     uint8_t used, proto, replied, closing;
-    uint32_t src, dst;                  /* the first packet's way */
+    uint8_t src[16], dst[16];           /* the first packet's way (IPv4 as ::ffff:a.b.c.d) */
     uint16_t sport, dport;              /* (an echo: its identifier in both) */
     uint64_t expires;
 };
@@ -561,20 +563,6 @@ static struct flow flows[CT_BUCKETS][CT_WAYS];
 static int ct_used;                     /* a rule of the live ruleset asks for ct */
 
 /* the hooks' chains, by priority (base chains of tables not dormant) */
-static int n6hooked[HOOKS];               /* base chains of ip6 and inet tables on each hook */
-
-/* IPv6 (ticket 0165): not evaluated yet, so it fails closed. With no ip6
-   or inet base chain on the hook the packet goes on; with one, it is
-   dropped: a firewall taken must be enforced, and until the rules run on
-   IPv6 packets, dropping them is the one way that holds. */
-int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
-{
-    (void)ip; (void)len; (void)iif; (void)oif;
-    if (hook < 0 || hook >= HOOKS || !net_in_first())
-        return 1;
-    return n6hooked[hook] == 0;
-}
-
 static void rehook(void)
 {
     int had = ct_used;
@@ -587,25 +575,25 @@ static void rehook(void)
     if (had && !ct_used)
         memset(flows, 0, sizeof flows); /* (tracking stops; what it knew goes) */
     for (int h = 0; h < HOOKS; h++)
-        nhooked[h] = n6hooked[h] = 0;
+        nhooked[h] = nhooked6[h] = 0;
     for (struct table *t = tables; t; t = t->next) {
         if (t->flags & TABLE_DORMANT)
             continue;
-        for (struct chain *c = t->chains; c; c = c->next)
-            if (c->base && c->hook < HOOKS && t->family != FAM_IPV4)
-                n6hooked[c->hook]++;
-        if (t->family == FAM_IPV6)
-            continue;
-        for (struct chain *c = t->chains; c; c = c->next) {
-            if (!c->base || c->hook >= HOOKS || nhooked[c->hook] >= HOOK_CHAINS)
-                continue;
-            struct chain **v = hooked[c->hook];
-            int i = nhooked[c->hook]++;
-            while (i > 0 && v[i - 1]->prio > c->prio) {
-                v[i] = v[i - 1];
-                i--;
+        for (int six = 0; six < 2; six++) {
+            if (t->family == (six ? FAM_IPV4 : FAM_IPV6))
+                continue;               /* (ip: IPv4's alone; ip6: IPv6's; inet: both) */
+            for (struct chain *c = t->chains; c; c = c->next) {
+                int *nh = six ? nhooked6 : nhooked;
+                if (!c->base || c->hook >= HOOKS || nh[c->hook] >= HOOK_CHAINS)
+                    continue;
+                struct chain **v = six ? hooked6[c->hook] : hooked[c->hook];
+                int i = nh[c->hook]++;
+                while (i > 0 && v[i - 1]->prio > c->prio) {
+                    v[i] = v[i - 1];
+                    i--;
+                }
+                v[i] = c;
             }
-            v[i] = c;
         }
     }
 }
@@ -617,7 +605,54 @@ struct pkt {
     size_t len;
     int iif, oif;                       /* interface indexes; 0: none */
     uint32_t ct;                        /* its ct state's bit (CT_*) */
+    uint8_t v6, l4proto;                /* IPv6; the upper layer's protocol (past IPv6's extension headers) */
+    size_t l4off, total;                /* where it starts (0: none, a later fragment); the packet's length */
 };
+
+/* the upper layer of an IPv4 or IPv6 packet: its protocol, where it
+   starts (0: none: a later fragment, a header past the end) and the
+   packet's length by its header (no more than len) */
+static void l4_find(const uint8_t *ip, size_t len, int v6, uint8_t *proto, size_t *off, size_t *total)
+{
+    *off = 0;
+    if (!v6) {
+        size_t hl = (size_t)(ip[0] & 15) * 4, t = (size_t)ip[2] << 8 | ip[3];
+        *total = t < len ? t : len;
+        *proto = ip[9];
+        if ((((size_t)ip[6] << 8 | ip[7]) & 0x1FFF) == 0 && hl >= 20 && hl <= *total)
+            *off = hl;
+        return;
+    }
+    size_t t = 40 + ((size_t)ip[4] << 8 | ip[5]);
+    *total = t < len ? t : len;
+    uint8_t nh = ip[6];
+    size_t at = 40;
+    for (int k = 0; k < 8 && (nh == 0 || nh == 43 || nh == 60 || nh == 44); k++) {
+        if (at + 8 > *total)
+            break;
+        if (nh == 44) {                 /* a fragment: the first one's upper layer, else none */
+            if ((((size_t)ip[at + 2] << 8 | ip[at + 3]) & 0xFFF8) != 0) {
+                *proto = ip[at];
+                return;
+            }
+            nh = ip[at];
+            at += 8;
+            continue;
+        }
+        size_t el = ((size_t)ip[at + 1] + 1) * 8;
+        nh = ip[at];
+        at += el;
+    }
+    *proto = nh;
+    if (at <= *total && nh != 0 && nh != 43 && nh != 60 && nh != 44)
+        *off = at;
+}
+
+static void pkt_init(struct pkt *p, const uint8_t *ip, size_t len, int iif, int oif, int v6)
+{
+    p->ip = ip, p->len = len, p->iif = iif, p->oif = oif, p->v6 = (uint8_t)v6;
+    l4_find(ip, len, v6, &p->l4proto, &p->l4off, &p->total);
+}
 
 /* ---- connection tracking (for ct state), while a rule asks for it ----
 
@@ -636,20 +671,32 @@ static struct {
     uint32_t state;
 } cur;
 
-static int ct_key(const uint8_t *ip, size_t len, uint8_t *proto, uint32_t *src, uint32_t *dst,
+/* a packet's flow key: addresses (IPv4 as ::ffff:a.b.c.d), protocol,
+   ports or an echo's identifier; an ICMP error: its quoted packet in
+   inner. -1: not trackable (invalid); 1: not tracked (IPv6's neighbour
+   discovery and the like: new, no flow kept) */
+static int ct_key(const uint8_t *ip, size_t len, int v6, uint8_t *proto, uint8_t *src, uint8_t *dst,
                   uint16_t *sport, uint16_t *dport, uint8_t *tflags, int *icmp_err, const uint8_t **inner)
 {
-    size_t hl = (size_t)(ip[0] & 15) * 4;
-    *proto = ip[9];
-    *src = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
-    *dst = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 | (uint32_t)ip[18] << 8 | ip[19];
+    size_t off, total;
+    l4_find(ip, len, v6, proto, &off, &total);
+    memset(src, 0, 16);
+    memset(dst, 0, 16);
+    if (v6) {
+        memcpy(src, ip + 8, 16);
+        memcpy(dst, ip + 24, 16);
+    } else {
+        src[10] = src[11] = dst[10] = dst[11] = 0xFF;
+        memcpy(src + 12, ip + 12, 4);
+        memcpy(dst + 12, ip + 16, 4);
+    }
     *sport = *dport = 0;
     *tflags = 0;
     *icmp_err = 0;
-    if ((((size_t)ip[6] << 8 | ip[7]) & 0x1FFF) != 0)
+    if (!off)
         return -1;                      /* a later fragment */
-    const uint8_t *l4 = ip + hl;
-    size_t l4len = len > hl ? len - hl : 0;
+    const uint8_t *l4 = ip + off;
+    size_t l4len = total - off;
     if (*proto == 6 || *proto == 17) {
         if (l4len < 4 || (*proto == 6 && l4len < 14))
             return -1;
@@ -657,7 +704,7 @@ static int ct_key(const uint8_t *ip, size_t len, uint8_t *proto, uint32_t *src, 
         *dport = (uint16_t)(l4[2] << 8 | l4[3]);
         if (*proto == 6)
             *tflags = l4[13];
-    } else if (*proto == 1) {
+    } else if (*proto == 1 && !v6) {
         if (l4len < 8)
             return -1;
         uint8_t type = l4[0];
@@ -671,22 +718,47 @@ static int ct_key(const uint8_t *ip, size_t len, uint8_t *proto, uint32_t *src, 
         } else {
             return -1;
         }
+    } else if (*proto == 58 && v6) {
+        if (l4len < 8)
+            return -1;
+        uint8_t type = l4[0];
+        if (type == 128 || type == 129) {
+            *sport = *dport = (uint16_t)(l4[4] << 8 | l4[5]);
+        } else if (type >= 1 && type <= 4) {
+            *icmp_err = 1;
+            *inner = l4 + 8;
+            if (l4len < 8 + 40 + 8)
+                return -1;
+        } else if (type >= 130) {
+            return 1;                   /* (neighbour and router discovery, MLD: untracked, as Linux) */
+        } else {
+            return -1;
+        }
     }
     return 0;
 }
 
-static unsigned ct_bucket(uint8_t proto, uint32_t a, uint32_t b, uint16_t pa, uint16_t pb)
+static unsigned ct_bucket(uint8_t proto, const uint8_t *a, const uint8_t *b, uint16_t pa, uint16_t pb)
 {
-    if (a > b || (a == b && pa > pb)) { /* the same bucket either way */
-        uint32_t t = a; a = b; b = t;
+    uint32_t ha = 0, hb = 0;
+    for (int i = 0; i < 16; i += 4) {
+        uint32_t x, y;
+        memcpy(&x, a + i, 4);
+        memcpy(&y, b + i, 4);
+        ha = ha * 2654435761u ^ x;
+        hb = hb * 2654435761u ^ y;
+    }
+    if (ha > hb || (ha == hb && pa > pb)) {     /* the same bucket either way */
+        uint32_t t = ha; ha = hb; hb = t;
         uint16_t u = pa; pa = pb; pb = u;
     }
-    uint32_t h = a * 2654435761u ^ (b + 0x9e3779b9u) * 40503u ^ ((uint32_t)pa << 16 | pb) * 2246822519u ^ proto;
+    uint32_t h = ha * 2654435761u ^ (hb + 0x9e3779b9u) * 40503u ^ ((uint32_t)pa << 16 | pb) * 2246822519u ^ proto;
     return (h ^ h >> 15) % CT_BUCKETS;
 }
 
 /* the flow of a key, and which way (1: the reply's) */
-static struct flow *ct_find(uint8_t proto, uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, int *reply)
+static struct flow *ct_find(uint8_t proto, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport,
+                            int *reply)
 {
     struct flow *b = flows[ct_bucket(proto, src, dst, sport, dport)];
     for (int i = 0; i < CT_WAYS; i++) {
@@ -697,11 +769,11 @@ static struct flow *ct_find(uint8_t proto, uint32_t src, uint32_t dst, uint16_t 
             f->used = 0;
             continue;
         }
-        if (f->src == src && f->dst == dst && f->sport == sport && f->dport == dport) {
+        if (!memcmp(f->src, src, 16) && !memcmp(f->dst, dst, 16) && f->sport == sport && f->dport == dport) {
             *reply = 0;
             return f;
         }
-        if (f->src == dst && f->dst == src && f->sport == dport && f->dport == sport) {
+        if (!memcmp(f->src, dst, 16) && !memcmp(f->dst, src, 16) && f->sport == dport && f->dport == sport) {
             *reply = 1;
             return f;
         }
@@ -722,28 +794,27 @@ static uint64_t ct_timeout(const struct flow *f)
 }
 
 /* the state of a packet at prerouting or output */
-static void ct_look(const uint8_t *ip, size_t len)
+static void ct_look(const uint8_t *ip, size_t len, int v6)
 {
     cur.pending = 0;
-    uint8_t proto, tf;
-    uint32_t src, dst;
+    uint8_t proto, tf, src[16], dst[16];
     uint16_t sp, dp;
     int err, reply;
     const uint8_t *in = 0;
-    if (ct_key(ip, len, &proto, &src, &dst, &sp, &dp, &tf, &err, &in) < 0) {
-        cur.state = CT_INVALID;
+    int k = ct_key(ip, len, v6, &proto, src, dst, &sp, &dp, &tf, &err, &in);
+    if (k != 0) {
+        cur.state = k > 0 ? CT_NEW : CT_INVALID;
         return;
     }
     if (err) {                          /* related, if what it quotes is tracked */
-        uint8_t ip2, tf2;
-        uint32_t s2, d2;
+        uint8_t ip2, tf2, s2[16], d2[16];
         uint16_t sp2, dp2;
         int e2;
         const uint8_t *x;
         size_t inlen = len - (size_t)(in - ip);
         cur.state = CT_INVALID;
-        if ((in[0] >> 4) == 4 && ct_key(in, inlen, &ip2, &s2, &d2, &sp2, &dp2, &tf2, &e2, &x) == 0 && !e2 &&
-            ct_find(ip2, s2, d2, sp2, dp2, &reply))
+        if ((in[0] >> 4) == (v6 ? 6 : 4) && ct_key(in, inlen, v6, &ip2, s2, d2, &sp2, &dp2, &tf2, &e2, &x) == 0 &&
+            !e2 && ct_find(ip2, s2, d2, sp2, dp2, &reply))
             cur.state = CT_RELATED;
         return;
     }
@@ -764,8 +835,8 @@ static void ct_look(const uint8_t *ip, size_t len)
     memset(&cur.f, 0, sizeof cur.f);
     cur.f.used = 1;
     cur.f.proto = proto;
-    cur.f.src = src;
-    cur.f.dst = dst;
+    memcpy(cur.f.src, src, 16);
+    memcpy(cur.f.dst, dst, 16);
     cur.f.sport = sp;
     cur.f.dport = dp;
     cur.f.expires = ct_timeout(&cur.f);
@@ -856,8 +927,48 @@ static uint32_t get32b(const uint8_t *b)
     return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
 }
 
+static const uint8_t *l4_of(const struct pkt *p, size_t need);
+
+/* IPv6's: a TCP reset over IPv6, else ICMPv6 destination unreachable (icmpx's codes mapped) */
+static void reject6(const struct pkt *p, uint32_t type, uint32_t code)
+{
+    const uint8_t *ip = p->ip, *src = ip + 8, *dst = ip + 24;
+    if (in6_is_mc(dst) || in6_is_mc(src) || in6_is_any(src) || !net_rate_ok(&reject_rate, 1000, 50))
+        return;
+    if (type == 1) {
+        const uint8_t *th = l4_of(p, 20);
+        if (!th || p->l4proto != 6 || (th[13] & 0x04))
+            return;
+        uint8_t seg[20];
+        memset(seg, 0, sizeof seg);
+        seg[0] = th[2], seg[1] = th[3], seg[2] = th[0], seg[3] = th[1];
+        if (th[13] & 0x10) {
+            memcpy(seg + 4, th + 8, 4);
+            seg[13] = 0x04;
+        } else {
+            size_t thl = (size_t)(th[12] >> 4) * 4, dl = p->total - p->l4off;
+            uint32_t ack = get32b(th + 4) + (uint32_t)(dl - (thl < dl ? thl : dl)) + ((th[13] & 0x02) != 0) +
+                           ((th[13] & 0x01) != 0);
+            seg[8] = (uint8_t)(ack >> 24), seg[9] = (uint8_t)(ack >> 16), seg[10] = (uint8_t)(ack >> 8);
+            seg[11] = (uint8_t)ack;
+            seg[13] = 0x14;
+        }
+        seg[12] = 5 << 4;
+        uint16_t sum = inet_checksum(seg, sizeof seg, pseudo6_sum(dst, src, 6, sizeof seg));
+        memcpy(seg + 16, &sum, 2);
+        ip6_send(dst, src, in6_is_ll(src) ? p->iif : 0, 6, 0, seg, sizeof seg);
+        return;
+    }
+    static const uint8_t icmpx6[4] = { 0, 4, 3, 1 };    /* no route, port, address, admin prohibited */
+    icmp6_error(ip, p->total, p->iif, 1, (uint8_t)(type == 2 ? icmpx6[code & 3] : code), 0);
+}
+
 static void reject_send(const struct pkt *p, uint32_t type, uint32_t code)
 {
+    if (p->v6) {
+        reject6(p, type, code);
+        return;
+    }
     const uint8_t *ip = p->ip;
     size_t hl = (size_t)(ip[0] & 15) * 4;
     size_t total = (size_t)ip[2] << 8 | ip[3];
@@ -934,12 +1045,9 @@ static uint32_t le32(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] 
 /* the transport header (not in a fragment), or 0 */
 static const uint8_t *l4_of(const struct pkt *p, size_t need)
 {
-    size_t hl = (size_t)(p->ip[0] & 15) * 4, total = (size_t)p->ip[2] << 8 | p->ip[3];
-    if (total > p->len)
-        total = p->len;
-    if ((((size_t)p->ip[6] << 8 | p->ip[7]) & 0x1FFF) != 0 || hl + need > total)
+    if (!p->l4off || p->l4off + need > p->total)
         return 0;
-    return p->ip + hl;
+    return p->ip + p->l4off;
 }
 
 static uint32_t addr_type(uint32_t a)       /* XT_ADDRTYPE_*: Linux's route types as bits */
@@ -961,7 +1069,7 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
     switch (e->op) {
     case XT_TCP: case XT_UDP: {
         const uint8_t *l4 = l4_of(p, e->op == XT_TCP ? 14 : 4);
-        if (!l4 || ip[9] != (e->op == XT_TCP ? 6 : 17))
+        if (!l4 || p->l4proto != (e->op == XT_TCP ? 6 : 17))
             return V_BREAK;
         uint16_t sp = (uint16_t)(l4[0] << 8 | l4[1]), dp = (uint16_t)(l4[2] << 8 | l4[3]);
         const uint8_t *d = e->d1;       /* spts[2], dpts[2] (host order), flg_mask, flg_cmp, invflags */
@@ -973,7 +1081,7 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
     }
     case XT_ICMP: {
         const uint8_t *l4 = l4_of(p, 2);
-        if (!l4 || ip[9] != 1)
+        if (!l4 || p->l4proto != (p->v6 ? 58 : 1))     /* (icmp: IPv4's; icmp6: IPv6's) */
             return V_BREAK;
         int ok = e->d1[0] == 0xFF || (l4[0] == e->d1[0] && l4[1] >= e->d1[1] && l4[1] <= e->d1[2]);
         return ok != ((e->b & 1) != 0) ? V_CONTINUE : V_BREAK;
@@ -986,7 +1094,7 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
     }
     case XT_MULTIPORT: {
         const uint8_t *l4 = l4_of(p, 4);
-        if (!l4 || (ip[9] != 6 && ip[9] != 17))
+        if (!l4 || (p->l4proto != 6 && p->l4proto != 17))
             return V_BREAK;
         uint16_t sp = (uint16_t)(l4[0] << 8 | l4[1]), dp = (uint16_t)(l4[2] << 8 | l4[3]);
         unsigned flags = e->b & 0xFF, count = (e->b >> 8) & 0xFF, inv = (e->b >> 16) & 1;
@@ -1000,7 +1108,30 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
         }
         return hit != (int)inv ? V_CONTINUE : V_BREAK;
     }
+    case XT_HL: {                       /* hop limit: eq, ne, lt, gt */
+        if (!p->v6)
+            return V_BREAK;
+        uint8_t h = ip[7], v = (uint8_t)e->b;
+        int ok = e->a == 0 ? h == v : e->a == 1 ? h != v : e->a == 2 ? h < v : h > v;
+        return ok ? V_CONTINUE : V_BREAK;
+    }
+    case XT_RT: {                       /* a routing header of a type */
+        if (!p->v6)
+            return V_BREAK;
+        size_t at = 40;
+        uint8_t nh = ip[6];
+        int hit = 0;
+        for (int k = 0; k < 8 && (nh == 0 || nh == 43 || nh == 60) && at + 8 <= p->total; k++) {
+            if (nh == 43 && (!(e->b & 1) || ip[at + 2] == e->a))
+                hit = 1;
+            nh = ip[at];
+            at += ((size_t)ip[at + 1] + 1) * 8;
+        }
+        return hit != ((e->size & 1) != 0) ? V_CONTINUE : V_BREAK;
+    }
     case XT_ADDRTYPE: {
+        if (p->v6)
+            return V_BREAK;             /* (IPv4's here) */
         uint32_t src = get32b(ip + 12), dst = get32b(ip + 16);
         unsigned want_s = e->a & 0xFFFF, want_d = e->a >> 16;
         int ok = !want_s || ((addr_type(src) & want_s) != 0) != ((e->b & 1) != 0);
@@ -1048,11 +1179,21 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
             if_name(p->iif, in);
         if (p->oif)
             if_name(p->oif, out);
-        uint32_t s = get32b(ip + 12), d = get32b(ip + 16);
-        const uint8_t *l4 = (ip[9] == 6 || ip[9] == 17) ? l4_of(p, 4) : 0;
-        kprintf("%s IN=%s OUT=%s SRC=%u.%u.%u.%u DST=%u.%u.%u.%u LEN=%u PROTO=%u",
-                pre, in, out, s >> 24, (s >> 16) & 255, (s >> 8) & 255, s & 255,
-                d >> 24, (d >> 16) & 255, (d >> 8) & 255, d & 255, (unsigned)p->len, ip[9]);
+        const uint8_t *l4 = (p->l4proto == 6 || p->l4proto == 17) ? l4_of(p, 4) : 0;
+        if (p->v6) {
+            kprintf("%s IN=%s OUT=%s SRC=", pre, in, out);
+            for (int k = 0; k < 16; k += 2)
+                kprintf("%x%s", (unsigned)(ip[8 + k] << 8 | ip[9 + k]), k < 14 ? ":" : "");
+            kprintf(" DST=");
+            for (int k = 0; k < 16; k += 2)
+                kprintf("%x%s", (unsigned)(ip[24 + k] << 8 | ip[25 + k]), k < 14 ? ":" : "");
+            kprintf(" LEN=%u PROTO=%u", (unsigned)p->len, p->l4proto);
+        } else {
+            uint32_t s = get32b(ip + 12), d = get32b(ip + 16);
+            kprintf("%s IN=%s OUT=%s SRC=%u.%u.%u.%u DST=%u.%u.%u.%u LEN=%u PROTO=%u",
+                    pre, in, out, s >> 24, (s >> 16) & 255, (s >> 8) & 255, s & 255,
+                    d >> 24, (d >> 16) & 255, (d >> 8) & 255, d & 255, (unsigned)p->len, ip[9]);
+        }
         if (l4)
             kprintf(" SPT=%u DPT=%u", (unsigned)(l4[0] << 8 | l4[1]), (unsigned)(l4[2] << 8 | l4[3]));
         kprintf("\n");
@@ -1087,15 +1228,12 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
     }
     case E_PAYLOAD: {
         size_t at = e->b;
-        if (e->a == 2) {                /* the transport header: after the IP header, not in a fragment */
-            size_t hl = (size_t)(p->ip[0] & 15) * 4;
-            if ((((size_t)p->ip[6] << 8 | p->ip[7]) & 0x1FFF) != 0)
+        if (e->a == 2) {                /* the transport header: past the IP header (IPv6: its extension headers), not in a fragment */
+            if (!p->l4off)
                 return V_BREAK;
-            at += hl;
+            at += p->l4off;
         }
-        size_t total = (size_t)p->ip[2] << 8 | p->ip[3];
-        if (total > p->len)
-            total = p->len;
+        size_t total = p->total;
         if (at + e->len > total)
             return V_BREAK;
         if (e->len % 4)
@@ -1108,9 +1246,12 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
         *d = 0;
         switch (e->a) {
         case MK_LEN: *d = (uint32_t)p->len; break;
-        case MK_PROTOCOL: R[e->dreg * 4] = 0x08; R[e->dreg * 4 + 1] = 0x00; break;     /* ETH_P_IP, as it is on the wire */
-        case MK_NFPROTO: R[e->dreg * 4] = FAM_IPV4; break;
-        case MK_L4PROTO: R[e->dreg * 4] = p->ip[9]; break;
+        case MK_PROTOCOL:               /* ETH_P_IP or ETH_P_IPV6, as on the wire */
+            R[e->dreg * 4] = p->v6 ? 0x86 : 0x08;
+            R[e->dreg * 4 + 1] = p->v6 ? 0xDD : 0x00;
+            break;
+        case MK_NFPROTO: R[e->dreg * 4] = p->v6 ? FAM_IPV6 : FAM_IPV4; break;
+        case MK_L4PROTO: R[e->dreg * 4] = p->l4proto; break;
         case MK_MARK: break;            /* (no marks here: 0) */
         case MK_IIF: case MK_IIFTYPE:
             if (!p->iif)
@@ -1237,10 +1378,32 @@ int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
     if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 20)
         return 1;
     if (ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
-        ct_look(ip, len);               /* (where Linux's conntrack looks: before the filter) */
-    struct pkt p = { ip, len, iif, oif, cur.state };
+        ct_look(ip, len, 0);            /* (where Linux's conntrack looks: before the filter) */
+    struct pkt p;
+    pkt_init(&p, ip, len, iif, oif, 0);
+    p.ct = cur.state;
     for (int i = 0; i < nhooked[hook]; i++)
         if (run_chain(hooked[hook][i], &p) == V_DROP) {
+            cur.pending = 0;
+            return 0;
+        }
+    if (ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
+        ct_confirm();
+    return 1;
+}
+
+/* an IPv6 packet: ip6 and inet tables' chains (ticket 0165) */
+int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+{
+    if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 40)
+        return 1;
+    if (ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
+        ct_look(ip, len, 1);
+    struct pkt p;
+    pkt_init(&p, ip, len, iif, oif, 1);
+    p.ct = cur.state;
+    for (int i = 0; i < nhooked6[hook]; i++)
+        if (run_chain(hooked6[hook][i], &p) == V_DROP) {
             cur.pending = 0;
             return 0;
         }
@@ -1846,8 +2009,14 @@ static int data_value(const struct nla *a, uint8_t out[16], uint32_t *len)
 /* an extension's name and revision: done here? (the probe's and the parse's) */
 static int xt_known(int family, int target, const char *n, uint32_t rev)
 {
-    if (family == FAM_IPV6)
-        return 1;                       /* (an ip6 table's: kept, never run) */
+    if (family == FAM_IPV6) {           /* ip6tables': its own icmp6, hl, rt; no icmp, addrtype */
+        if (!strcmp(n, "icmp") || !strcmp(n, "addrtype"))
+            return 0;
+        if (!target && rev == 0 && (!strcmp(n, "icmp6") || !strcmp(n, "hl") || !strcmp(n, "rt")))
+            return 1;
+    } else if (!target && (!strcmp(n, "icmp6") || !strcmp(n, "hl") || !strcmp(n, "rt"))) {
+        return 0;
+    }
     if (target)
         return rev == 0 && (!strcmp(n, "REJECT") || !strcmp(n, "LOG"));
     if (!strcmp(n, "conntrack"))
@@ -1872,16 +2041,48 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
     memcpy(n, nla_data(tb[1]), nla_len(tb[1]));
     if (!xt_known(family, target, n, rev))
         return -EOPNOTSUPP;
-    if (family == FAM_IPV6) {
-        memset(e, 0, sizeof *e);
-        e->kind = E_XT;                 /* (op 0: never evaluated) */
-        return 0;
-    }
     const uint8_t *in = nla_data(tb[3]);
     uint32_t len = nla_len(tb[3]);
     memset(e, 0, sizeof *e);
     e->kind = E_XT;
 #define NEED(k) do { if (len < (k)) return -EINVAL; } while (0)
+    if (target && !strcmp(n, "REJECT") && family == FAM_IPV6) {    /* ip6t_reject_info: with */
+        NEED(4);
+        static const uint8_t code6[9] = { 0, 1, 2, 3, 4, 0xFF, 0xFE, 5, 6 };
+        uint32_t w = le32(in);
+        if (w > 8 || code6[w] == 0xFF)
+            return -EINVAL;
+        e->op = XT_REJECT;
+        e->a = code6[w] == 0xFE ? 1 : 0;
+        e->b = code6[w] == 0xFE ? 0 : code6[w];
+        return 0;
+    }
+    if (!strcmp(n, "icmp6")) {          /* type, code[2], invflags: as icmp's */
+        NEED(4);
+        e->op = XT_ICMP;
+        memcpy(e->d1, in, 3);
+        e->b = in[3] & 1;
+        return 0;
+    }
+    if (!strcmp(n, "hl")) {             /* mode, hop_limit */
+        NEED(2);
+        if (in[0] > 3)
+            return -EINVAL;
+        e->op = XT_HL;
+        e->a = in[0];
+        e->b = in[1];
+        return 0;
+    }
+    if (!strcmp(n, "rt")) {             /* rt_type, segsleft[2], hdrlen, flags, invflags, addrs: the type alone here */
+        NEED(18);
+        if (in[16] & ~1u)
+            return -EOPNOTSUPP;         /* (segments left, length, addresses) */
+        e->op = XT_RT;
+        e->a = le32(in);
+        e->b = in[16];
+        e->size = in[17] & 1;
+        return 0;
+    }
     if (target && !strcmp(n, "REJECT")) {       /* ipt_reject_info: with */
         NEED(4);
         static const uint8_t code[9] = { 0, 1, 2, 3, 0xFF, 9, 10, 0xFE, 13 };
