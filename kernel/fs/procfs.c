@@ -1640,6 +1640,19 @@ void procfs_init(void)
         for (unsigned i = 0; i < sizeof ff / sizeof ff[0]; i++)
             if (fs_create(fs_ipath(mount_procroot()), ff[i], S_IFREG | 0644, &ip) == 0)
                 ip->rw = sysctl_forwarding;
+        /* IPv6 (0165): forwarding 0 as IPv4's; disable_ipv6 0, IPv6 on (1: EOPNOTSUPP, not told off when on) */
+        static const char *const f6[] = { "sys/net/ipv6", "sys/net/ipv6/conf", "sys/net/ipv6/conf/all",
+                                          "sys/net/ipv6/conf/default", "sys/net/ipv6/conf/lo" };
+        for (unsigned i = 0; i < sizeof f6 / sizeof f6[0]; i++)
+            fs_create(fs_ipath(mount_procroot()), f6[i], S_IFDIR | 0555, &d);
+        static const char *const c6[] = { "all", "default", "lo" };
+        for (unsigned i = 0; i < 3; i++)
+            for (int k = 0; k < 2; k++) {
+                char path[64];
+                ksnprintf(path, sizeof path, "sys/net/ipv6/conf/%s/%s", c6[i], k ? "disable_ipv6" : "forwarding");
+                if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0)
+                    ip->rw = sysctl_forwarding;
+            }
     }
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;

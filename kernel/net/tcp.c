@@ -521,6 +521,25 @@ void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, in
     }
 }
 
+/* an ICMPv6 error about one of our IPv6 segments (lip6:lport to rip6:rport) */
+void tcp_icmp_err6(const uint8_t *lip6, uint16_t lport, const uint8_t *rip6, uint16_t rport, int err, int fatal)
+{
+    for (struct tcb *t = tcbs; t; t = t->next) {
+        if (t->state == LISTEN || !t->v6 || t->lport != lport || t->rport != rport || !in6_eq(t->rip6, rip6) ||
+            (!in6_is_any(t->lip6) && !in6_eq(t->lip6, lip6)) || t->net != net_now())
+            continue;
+        if (fatal && (t->state == SYN_SENT || t->state == SYN_RCVD)) {
+            t->err = err;
+            if (t->state == SYN_RCVD)
+                half_open_gone(t);
+            to_closed(t);
+        } else {
+            t->soft_err = err;
+        }
+        return;
+    }
+}
+
 static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport)
 {
     struct tcb *listen = 0;

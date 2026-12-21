@@ -180,6 +180,7 @@ long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len);
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock);
 int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t port, int nonblock);
 int tcp_endpoints6(struct tcb *t, uint8_t *lip6, uint8_t *rip6);
+void tcp_icmp_err6(const uint8_t *lip6, uint16_t lport, const uint8_t *rip6, uint16_t rport, int err, int fatal);
 int tcp_listen(struct socket *s, int backlog);
 struct tcb *tcp_accept(struct socket *s, int nonblock, int *err);
 void tcp_attach(struct tcb *t, struct socket *s);

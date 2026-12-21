@@ -877,8 +877,3 @@ int raw6_rx(const uint8_t *pkt, size_t len, uint8_t nh, const uint8_t *l4, size_
     (void)pkt; (void)len; (void)nh; (void)l4; (void)l4len;
     return 0;
 }
-
-void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
-{
-    (void)from; (void)msg; (void)len;
-}

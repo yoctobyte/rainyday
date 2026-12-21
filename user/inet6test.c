@@ -145,6 +145,19 @@ int main(void)
     CHECK(poll(&pp, 1, 1000) == 1 && recv(pg, rep, sizeof rep, 0) == sizeof echo && rep[0] == 129 && rep[7] == 7 &&
           !memcmp(rep + 8, "ping", 4), "its reply");
     close(pg), close(u2);
+    /* a closed port on ::1: ICMPv6 port unreachable, ECONNREFUSED on the connected socket */
+    int uc = socket(AF_INET6, SOCK_DGRAM, 0);
+    struct sockaddr_in6 cl = { .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    CHECK(connect(uc, (void *)&cl, sizeof cl) == 0 && send(uc, "x", 1, 0) == 1, "UDP to a closed [::1] port");
+    struct pollfd pe = { uc, POLLIN, 0 };
+    poll(&pe, 1, 500);
+    CHECK(recv(uc, g, sizeof g, MSG_DONTWAIT) == -1 && errno == ECONNREFUSED, "ECONNREFUSED (ICMPv6 port unreachable)");
+    close(uc);
+    char dv[8] = { 0 };
+    int df = open("/proc/sys/net/ipv6/conf/all/disable_ipv6", O_RDONLY);
+    CHECK(df >= 0 && read(df, dv, sizeof dv) > 0 && dv[0] == '0', "disable_ipv6 0");
+    if (df >= 0)
+        close(df);
 
     /* UDP: an IPv4 socket and a V6ONLY one on its port (wireguard-go's pair):
        the datagram goes to the IPv4 one */

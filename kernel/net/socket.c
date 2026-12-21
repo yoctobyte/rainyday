@@ -413,6 +413,52 @@ static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, c
     sock_poll_wake(s);
 }
 
+/* an ICMPv6 error (unreachable, packet too big, time exceeded, parameter
+   problem) quoting one of our IPv6 packets: its socket told, as Linux's
+   icmpv6_err_convert says (IPV6_RECVERR's queue: the errno alone) */
+void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
+{
+    (void)from;
+    if (len < 8 + 40 + 8)
+        return;
+    const uint8_t *ip = msg + 8;
+    if ((ip[0] >> 4) != 6)
+        return;
+    static const uint8_t un[7] = { ENETUNREACH, EACCES, EHOSTUNREACH, EHOSTUNREACH, ECONNREFUSED, EACCES, EACCES };
+    int err, fatal;
+    if (msg[0] == 1)
+        err = msg[1] < 7 ? un[msg[1]] : EHOSTUNREACH, fatal = 1;
+    else if (msg[0] == 2)
+        err = EMSGSIZE, fatal = 0;      /* (packet too big: no path MTU kept yet) */
+    else if (msg[0] == 3)
+        err = EHOSTUNREACH, fatal = 0;
+    else if (msg[0] == 4)
+        err = EPROTO, fatal = 1;
+    else
+        return;
+    const uint8_t *isrc = ip + 8, *idst = ip + 24;
+    uint8_t nh = ip[6];
+    if (nh != IPPROTO_TCP && nh != IPPROTO_UDP)
+        return;                         /* (past extension headers: not looked into) */
+    const uint8_t *l4 = ip + 40;
+    uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
+    if (nh == IPPROTO_TCP) {
+        tcp_icmp_err6(isrc, sport, idst, dport, err, fatal);
+        return;
+    }
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP || s->net != net_now() ||
+            !takes6(s) || s->lport != sport)
+            continue;
+        if (s->in6 && !in6_is_any(s->lip6) && !in6_eq(s->lip6, isrc))
+            continue;
+        if (s->connected && (!in6_eq(s->rip6, idst) || s->rport != dport))
+            continue;
+        err_to_socket(s, err, fatal, 0, msg, 0, dport, l4 + 8, len - 8 - 40 - 8);
+        return;
+    }
+}
+
 void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
 {
     if (len < 8 + 20 + 8)
