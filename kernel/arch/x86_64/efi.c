@@ -21,6 +21,7 @@
    into struct bootinfo. No output here: the console comes later
    (main.c prints efi_info's notes). */
 #include <stdint.h>
+#include <asm/layout.h>
 #include "../../multiboot.h"
 #include "../../lib/string.h"
 #include "efi.h"
@@ -360,6 +361,83 @@ static const char *mb2_tag(const uint8_t *mbi, uint32_t want, uint32_t *size)
     return 0;
 }
 
+/* ---- what the page tables lack ----
+   The firmware maps all of its address space 1:1, but GRUB 2.14 enters the
+   kernel on tables of its own with the first 4 GB only, and the firmware's
+   drivers still run in the calls above (and by their timers): a USB
+   controller whose registers lie higher (OVMF's at 0x380000000000, with the
+   stick we came from on it) was a page fault in the firmware. So the gate
+   for page faults is ours while the stub runs, in a copy of the firmware's
+   table: an address no table has is mapped 1:1, the 1 GB around it in 2 MB
+   pages (caching is the MTRRs', as in the firmware's own); any other fault
+   goes on to the firmware's handler. */
+extern uint64_t efi_pml4[512], kernel_delta;
+extern char efi_fault[];
+uint64_t efi_old_fault;
+static uint64_t spare[32][512] __attribute__((aligned(4096)));
+static int spares;
+
+#define PT_P    1ULL
+#define PT_W    2ULL
+#define PT_PS   0x80ULL
+#define PT_ADDR 0x000FFFFFFFFFF000ULL
+
+static uint64_t *table_new(uint64_t *entry)
+{
+    if (spares == (int)(sizeof spare / sizeof spare[0]))
+        return 0;
+    uint64_t *t = spare[spares++];      /* (zero: the image's bss) */
+    *entry = ((uint64_t)t - KERNEL_VMA + kernel_delta) | PT_P | PT_W;
+    return t;
+}
+
+int efi_map_missing(uint64_t va)
+{
+    if (va >> 47)
+        return 0;                       /* (not one of the firmware's 1:1 addresses) */
+    uint64_t *e = &efi_pml4[va >> 39], *t;
+    t = *e & PT_P ? (uint64_t *)(*e & PT_ADDR) : table_new(e);
+    if (!t)
+        return 0;
+    e = &t[va >> 30 & 511];
+    if (*e & PT_P)
+        return 0;                       /* (mapped here: the fault is another) */
+    if (!(t = table_new(e)))
+        return 0;
+    for (uint64_t i = 0, pa = va >> 30 << 30; i < 512; i++, pa += 0x200000)
+        t[i] = pa | PT_P | PT_W | PT_PS;
+    return 1;
+}
+
+static struct { uint16_t limit; uint64_t base; } __attribute__((packed)) efi_idt;  /* the firmware's */
+
+static void catch_faults(void)
+{
+    static uint64_t gates[512] __attribute__((aligned(16)));
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) idt;
+    __asm__ volatile("sidt %0" : "=m"(idt));
+    uint64_t size = (uint64_t)idt.limit + 1;
+    if (size < 15 * 16 || size > sizeof gates)
+        return;
+    memcpy(gates, (const void *)idt.base, size);
+    uint64_t lo = gates[28], hi = gates[29], f = (uint64_t)efi_fault;
+    if (!(lo >> 47 & 1))
+        return;                         /* (no gate there to borrow the segment from) */
+    efi_old_fault = (lo & 0xFFFF) | (lo >> 48 << 16) | hi << 32;
+    gates[28] = (lo & 0x0000FFFFFFFF0000ULL) | (f & 0xFFFF) | (f >> 16 & 0xFFFF) << 48;
+    gates[29] = f >> 32;
+    efi_idt.limit = idt.limit;
+    efi_idt.base = idt.base;
+    idt.base = (uint64_t)gates;
+    __asm__ volatile("lidt %0" : : "m"(idt));
+}
+
+static void faults_back(void)
+{
+    if (efi_idt.base)
+        __asm__ volatile("lidt %0" : : "m"(efi_idt));
+}
+
 /* boot.S's efi_start64 calls this, with boot services on; returns with
    them ended (or, when that failed, as they are: efi_info.used = 0) */
 void efi_stub(uint64_t mbi_phys)
@@ -371,11 +449,14 @@ void efi_stub(uint64_t mbi_phys)
         return;
     }
     uint64_t st = *(const uint64_t *)(st_tag + 8), image = *(const uint64_t *)(img_tag + 8);
+    catch_faults();
     bs = fn(st, ST_BOOT_SERVICES);
     screen(cmd ? cmd + 8 : "");
     acpi_root(st);
     smbios_root(st);
-    if (exit_boot_services(image) < 0) {
+    int ended = exit_boot_services(image);
+    faults_back();
+    if (ended < 0) {
         note("efi: ExitBootServices failed");
         return;
     }

@@ -335,6 +335,44 @@ efi_call:
         popq %rbp
         ret
 
+/* a page fault while the firmware runs (efi.c's fill_in): the gate GRUB's
+   tables made necessary. Mapped now: again; anything else is the
+   firmware's own handler's, the stack as it came */
+        .globl efi_fault
+efi_fault:
+        pushq %rax
+        pushq %rcx
+        pushq %rdx
+        pushq %rsi
+        pushq %rdi
+        pushq %r8
+        pushq %r9
+        pushq %r10
+        pushq %r11
+        pushq %rbp
+        movq %rsp, %rbp
+        andq $-16, %rsp
+        cld
+        movq %cr2, %rdi
+        call efi_map_missing
+        movq %rbp, %rsp
+        testl %eax, %eax
+        popq %rbp
+        popq %r11
+        popq %r10
+        popq %r9
+        popq %r8
+        popq %rdi
+        popq %rsi
+        popq %rdx
+        popq %rcx
+        popq %rax
+        jz 1f
+        addq $8, %rsp                   /* (the error code) */
+        iretq
+1:      pushq efi_old_fault(%rip)
+        ret
+
 start64:                                /* the higher half */
         /* CR0 as start32 sets it, whichever way we came: write protection
            (WP: the kernel's own writes obey a page's read-only bit, which
@@ -402,4 +440,5 @@ boot_pdpt_high:     .skip 4096
 boot_pd:            .skip 4 * 4096
 boot_pd_kernel:     .skip 4096          /* the kernel window: KIMAGE_PTS entries used */
 boot_pt_kernel:     .skip KIMAGE_PTS * 4096
+        .globl efi_pml4
 efi_pml4:           .skip 4096          /* (the firmware's top table and the kernel's slot) */
