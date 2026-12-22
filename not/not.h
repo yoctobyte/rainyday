@@ -420,6 +420,12 @@ void syscolors_set(int n, const int *idx, const uint32_t *rgb);
 void win_syscolors_changed(void);
 void nt_user_set_sys_colors(struct call *c);
 extern int host_dpi;
+/* a size at 96 dpi in the host's DPI (NOT's own metrics and UI fonts scale with it: the owner, 12-22) */
+#ifndef NOT_DPI_PX
+#define NOT_DPI_PX
+static inline int32_t dpi_px(int32_t v) { return (v * host_dpi + (v < 0 ? -48 : 48)) / 96; }
+#endif
+void metrics_dpi(void);
 void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
 void nt_gdi_get_nearest_color(struct call *c);

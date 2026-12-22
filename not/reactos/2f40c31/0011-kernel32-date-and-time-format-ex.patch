@@ -1,0 +1,84 @@
+kernel32: GetDateFormatEx, GetTimeFormatEx and the other locale-name forms exported
+
+2f40c31's version of 0011. ReactOS's Wine-11.18 locale sync (37986cf) moved the
+Vista locale-name functions into winnls/string/locale.c, compiled in every
+build, but the spec still marks them -version=0x600+, which ReactOS's build
+(export version 0x502) leaves out. Notepad++ imports GetDateFormatEx and
+GetTimeFormatEx. Here those two and the other locale-name forms that locale.c
+always compiles (GetNumberFormatEx, GetCurrencyFormatEx, GetCalendarInfoEx,
+EnumCalendarInfoExEx, EnumDateFormatsExEx, EnumTimeFormatsEx) are exported in
+every build. On top of 0008. Rainyday ticket 0106 (0149: one commit).
+
+diff --git a/dll/win32/kernel32/kernel32.spec b/dll/win32/kernel32/kernel32.spec
+index 0e637eddaaa..744d2c31f81 100644
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -225,12 +225,12 @@
+ @ stdcall EnterCriticalSection(ptr) ntdll.RtlEnterCriticalSection
+ @ stdcall EnumCalendarInfoA(ptr long long long)
+ @ stdcall EnumCalendarInfoExA(ptr long long long)
+-@ stdcall -version=0x600+ EnumCalendarInfoExEx(ptr wstr long wstr long long)
++@ stdcall EnumCalendarInfoExEx(ptr wstr long wstr long long)
+ @ stdcall EnumCalendarInfoExW(ptr long long long)
+ @ stdcall EnumCalendarInfoW(ptr long long long)
+ @ stdcall EnumDateFormatsA(ptr long long)
+ @ stdcall EnumDateFormatsExA(ptr long long)
+-@ stdcall -version=0x600+ EnumDateFormatsExEx(ptr wstr long long)
++@ stdcall EnumDateFormatsExEx(ptr wstr long long)
+ @ stdcall EnumDateFormatsExW(ptr long long)
+ @ stdcall EnumDateFormatsW(ptr long long)
+ @ stdcall -version=0x602+ EnumDynamicTimeZoneInformation(long ptr)
+@@ -258,7 +258,7 @@
+ @ stdcall EnumSystemLocalesEx(ptr long long ptr)
+ @ stdcall EnumSystemLocalesW(ptr long)
+ @ stdcall EnumTimeFormatsA(ptr long long)
+-@ stdcall -version=0x600+ EnumTimeFormatsEx(ptr wstr long long)
++@ stdcall EnumTimeFormatsEx(ptr wstr long long)
+ @ stdcall EnumTimeFormatsW(ptr long long)
+ @ stdcall EnumUILanguagesA(ptr long long)
+ @ stdcall EnumUILanguagesW(ptr long long)
+@@ -364,7 +364,7 @@
+ @ stub GetCalendarDaysInMonth
+ @ stub GetCalendarDifferenceInDays
+ @ stdcall GetCalendarInfoA(long long long ptr long ptr)
+-@ stdcall -version=0x600+ GetCalendarInfoEx(wstr long wstr long wstr long ptr)
++@ stdcall GetCalendarInfoEx(wstr long wstr long wstr long ptr)
+ @ stdcall GetCalendarInfoW(long long long ptr long ptr)
+ @ stub GetCalendarMonthsInYear
+ @ stub GetCalendarSupportedDateRange
+@@ -427,7 +427,7 @@
+ @ stdcall GetConsoleTitleW(ptr long)
+ @ stdcall GetConsoleWindow()
+ @ stdcall GetCurrencyFormatA(long long str ptr str long)
+-@ stdcall -version=0x600+ GetCurrencyFormatEx(wstr long wstr ptr wstr long)
++@ stdcall GetCurrencyFormatEx(wstr long wstr ptr wstr long)
+ @ stdcall GetCurrencyFormatW(long long wstr ptr wstr long)
+ @ stdcall GetCurrentActCtx(ptr)
+ @ stdcall GetCurrentConsoleFont(long long ptr)
+@@ -442,7 +442,7 @@
+ @ stdcall -norelay GetCurrentThread()
+ @ stdcall -norelay GetCurrentThreadId()
+ @ stdcall GetDateFormatA(long long ptr str ptr long)
+-@ stdcall -version=0x600+ GetDateFormatEx(wstr long ptr wstr wstr long wstr)
++@ stdcall GetDateFormatEx(wstr long ptr wstr wstr long wstr)
+ @ stdcall GetDateFormatW(long long ptr wstr ptr long)
+ @ stdcall GetDefaultCommConfigA(str ptr long)
+ @ stdcall GetDefaultCommConfigW(wstr ptr long)
+@@ -550,7 +550,7 @@
+ @ stdcall GetNumaProcessorNode(long ptr)
+ @ stub GetNumaProximityNode
+ @ stdcall GetNumberFormatA(long long str ptr ptr long)
+-@ stdcall -version=0x600+ GetNumberFormatEx(wstr long wstr ptr wstr long)
++@ stdcall GetNumberFormatEx(wstr long wstr ptr wstr long)
+ @ stdcall GetNumberFormatW(long long wstr ptr ptr long)
+ @ stdcall GetNumberOfConsoleFonts()
+ @ stdcall GetNumberOfConsoleInputEvents(long ptr)
+@@ -649,7 +649,7 @@
+ @ stdcall GetTickCount()
+ @ stdcall -ret64 GetTickCount64()
+ @ stdcall GetTimeFormatA(long long ptr str ptr long)
+-@ stdcall -version=0x600+ GetTimeFormatEx(wstr long ptr wstr wstr long)
++@ stdcall GetTimeFormatEx(wstr long ptr wstr wstr long)
+ @ stdcall GetTimeFormatW(long long ptr wstr ptr long)
+ @ stdcall GetTimeZoneInformation(ptr)
+ @ stdcall GetTimeZoneInformationForYear(long ptr ptr)

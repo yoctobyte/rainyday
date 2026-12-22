@@ -43,61 +43,85 @@ static char area_path[256];
 #define SET64(off, v) (*(uint64_t *)(area + (off)) = (uint64_t)(v))
 
 /* the system's metrics and colours: a 1024x768 screen, Windows' classic look */
-static void serverinfo_fill(void)
+static const struct { int i, v; } met[] = {     /* (at 96 dpi) */
+    { 0, 1024 }, { 1, 768 },                /* SM_CXSCREEN, SM_CYSCREEN */
+    { 2, 16 }, { 3, 16 },                   /* SM_CXVSCROLL, SM_CYHSCROLL */
+    { 4, 18 },                              /* SM_CYCAPTION */
+    { 5, 1 }, { 6, 1 },                     /* SM_CXBORDER, SM_CYBORDER */
+    { 7, 3 }, { 8, 3 },                     /* SM_CXDLGFRAME, SM_CYDLGFRAME */
+    { 9, 16 }, { 10, 16 },                  /* SM_CYVTHUMB, SM_CXHTHUMB */
+    { 11, 32 }, { 12, 32 },                 /* SM_CXICON, SM_CYICON */
+    { 13, 32 }, { 14, 32 },                 /* SM_CXCURSOR, SM_CYCURSOR */
+    { 15, 18 },                             /* SM_CYMENU */
+    { 16, 1024 }, { 17, 768 - 28 },         /* SM_CXFULLSCREEN, SM_CYFULLSCREEN */
+    { 19, 1 },                              /* SM_MOUSEPRESENT */
+    { 20, 16 }, { 21, 16 },                 /* SM_CYVSCROLL, SM_CXHSCROLL */
+    { 28, 112 }, { 29, 27 },                /* SM_CXMIN, SM_CYMIN */
+    { 30, 16 }, { 31, 16 },                 /* SM_CXSIZE, SM_CYSIZE */
+    { 32, 4 }, { 33, 4 },                   /* SM_CXFRAME, SM_CYFRAME */
+    { 34, 112 }, { 35, 27 },                /* SM_CXMINTRACK, SM_CYMINTRACK */
+    { 36, 4 }, { 37, 4 },                   /* SM_CXDOUBLECLK, SM_CYDOUBLECLK */
+    { 38, 75 }, { 39, 75 },                 /* SM_CXICONSPACING, SM_CYICONSPACING */
+    { 43, 3 },                              /* SM_CMOUSEBUTTONS */
+    { 45, 2 }, { 46, 2 },                   /* SM_CXEDGE, SM_CYEDGE */
+    { 47, 160 }, { 48, 24 },                /* SM_CXMINSPACING, SM_CYMINSPACING */
+    { 49, 16 }, { 50, 16 },                 /* SM_CXSMICON, SM_CYSMICON */
+    { 51, 15 }, { 52, 15 }, { 53, 15 },     /* SM_CYSMCAPTION, SM_CXSMSIZE, SM_CYSMSIZE */
+    { 54, 18 }, { 55, 18 },                 /* SM_CXMENUSIZE, SM_CYMENUSIZE */
+    { 56, 8 },                              /* SM_ARRANGE: ARW_HIDE */
+    { 57, 160 }, { 58, 24 },                /* SM_CXMINIMIZED, SM_CYMINIMIZED */
+    { 59, 1036 }, { 60, 780 },              /* SM_CXMAXTRACK, SM_CYMAXTRACK */
+    { 61, 1032 }, { 62, 776 },              /* SM_CXMAXIMIZED, SM_CYMAXIMIZED */
+    { 63, 3 },                              /* SM_NETWORK */
+    { 68, 4 }, { 69, 4 },                   /* SM_CXDRAG, SM_CYDRAG */
+    { 71, 13 }, { 72, 13 },                 /* SM_CXMENUCHECK, SM_CYMENUCHECK */
+    { 75, 1 },                              /* SM_MOUSEWHEELPRESENT */
+    { 78, 1024 }, { 79, 768 },              /* SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN */
+    { 80, 1 }, { 81, 1 },                   /* SM_CMONITORS, SM_SAMEDISPLAYFORMAT */
+    { 83, 2 }, { 84, 2 },                   /* SM_CXFOCUSBORDER, SM_CYFOCUSBORDER */
+};
+
+
+/* the metrics that are sizes of NOT's own UI (captions, frames, scroll bars, menus, icons) scale with the host's
+   DPI (the owner, 12-22); the screen's, counts, flags and the one-pixel lines (borders, edges, focus) do not. On a
+   change, windows made from then on get the new frames; the ones there are repainted. */
+static int met_scaled(int i)
+{
+    switch (i) {
+    case 0: case 1: case 5: case 6: case 16: case 17: case 19: case 36: case 37: case 43: case 45: case 46:
+    case 56: case 59: case 60: case 61: case 62: case 63: case 68: case 69: case 75: case 78: case 79: case 80:
+    case 81: case 83: case 84:
+        return 0;
+    }
+    return 1;
+}
+
+void metrics_dpi(void)
 {
     uint32_t si = OFF_SI;
-    static const struct { int i, v; } met[] = {
-        { 0, 1024 }, { 1, 768 },                /* SM_CXSCREEN, SM_CYSCREEN */
-        { 2, 16 }, { 3, 16 },                   /* SM_CXVSCROLL, SM_CYHSCROLL */
-        { 4, 18 },                              /* SM_CYCAPTION */
-        { 5, 1 }, { 6, 1 },                     /* SM_CXBORDER, SM_CYBORDER */
-        { 7, 3 }, { 8, 3 },                     /* SM_CXDLGFRAME, SM_CYDLGFRAME */
-        { 9, 16 }, { 10, 16 },                  /* SM_CYVTHUMB, SM_CXHTHUMB */
-        { 11, 32 }, { 12, 32 },                 /* SM_CXICON, SM_CYICON */
-        { 13, 32 }, { 14, 32 },                 /* SM_CXCURSOR, SM_CYCURSOR */
-        { 15, 18 },                             /* SM_CYMENU */
-        { 16, 1024 }, { 17, 768 - 28 },         /* SM_CXFULLSCREEN, SM_CYFULLSCREEN */
-        { 19, 1 },                              /* SM_MOUSEPRESENT */
-        { 20, 16 }, { 21, 16 },                 /* SM_CYVSCROLL, SM_CXHSCROLL */
-        { 28, 112 }, { 29, 27 },                /* SM_CXMIN, SM_CYMIN */
-        { 30, 16 }, { 31, 16 },                 /* SM_CXSIZE, SM_CYSIZE */
-        { 32, 4 }, { 33, 4 },                   /* SM_CXFRAME, SM_CYFRAME */
-        { 34, 112 }, { 35, 27 },                /* SM_CXMINTRACK, SM_CYMINTRACK */
-        { 36, 4 }, { 37, 4 },                   /* SM_CXDOUBLECLK, SM_CYDOUBLECLK */
-        { 38, 75 }, { 39, 75 },                 /* SM_CXICONSPACING, SM_CYICONSPACING */
-        { 43, 3 },                              /* SM_CMOUSEBUTTONS */
-        { 45, 2 }, { 46, 2 },                   /* SM_CXEDGE, SM_CYEDGE */
-        { 47, 160 }, { 48, 24 },                /* SM_CXMINSPACING, SM_CYMINSPACING */
-        { 49, 16 }, { 50, 16 },                 /* SM_CXSMICON, SM_CYSMICON */
-        { 51, 15 }, { 52, 15 }, { 53, 15 },     /* SM_CYSMCAPTION, SM_CXSMSIZE, SM_CYSMSIZE */
-        { 54, 18 }, { 55, 18 },                 /* SM_CXMENUSIZE, SM_CYMENUSIZE */
-        { 56, 8 },                              /* SM_ARRANGE: ARW_HIDE */
-        { 57, 160 }, { 58, 24 },                /* SM_CXMINIMIZED, SM_CYMINIMIZED */
-        { 59, 1036 }, { 60, 780 },              /* SM_CXMAXTRACK, SM_CYMAXTRACK */
-        { 61, 1032 }, { 62, 776 },              /* SM_CXMAXIMIZED, SM_CYMAXIMIZED */
-        { 63, 3 },                              /* SM_NETWORK */
-        { 68, 4 }, { 69, 4 },                   /* SM_CXDRAG, SM_CYDRAG */
-        { 71, 13 }, { 72, 13 },                 /* SM_CXMENUCHECK, SM_CYMENUCHECK */
-        { 75, 1 },                              /* SM_MOUSEWHEELPRESENT */
-        { 78, 1024 }, { 79, 768 },              /* SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN */
-        { 80, 1 }, { 81, 1 },                   /* SM_CMONITORS, SM_SAMEDISPLAYFORMAT */
-        { 83, 2 }, { 84, 2 },                   /* SM_CXFOCUSBORDER, SM_CYFOCUSBORDER */
-    };
     for (size_t i = 0; i < sizeof met / sizeof met[0]; i++)
-        SET32(si + W32K_SERVERINFO_aiSysMet + 4 * met[i].i, met[i].v);
+        SET32(si + W32K_SERVERINFO_aiSysMet + 4 * met[i].i, met_scaled(met[i].i) ? dpi_px(met[i].v) : met[i].v);
     {   /* icon spacing for the UI face's line (75 for Tahoma -11's 13 pixels, as Windows; NOT's own face is
            taller and wider: two lines of an icon's title fit, as Windows') */
-        struct logfont lf = { .height = -11, .weight = 400 };
+        struct logfont lf = { .height = dpi_px(-11), .weight = 400 };
         static const char t[] = "Tahoma";
         for (int i = 0; t[i]; i++)
             lf.face[i] = (uint16_t)t[i];
         struct font *f = font_realize(&lf);
-        int32_t line = f ? font_metrics(f)->height : 13, sp = 75 * line / 13;
-        if (sp > 75) {
+        int32_t line = f ? font_metrics(f)->height : dpi_px(13), sp = 75 * line / 13;
+        if (sp > dpi_px(75)) {
             SET32(si + W32K_SERVERINFO_aiSysMet + 4 * 38, (uint32_t)sp);
             SET32(si + W32K_SERVERINFO_aiSysMet + 4 * 39, (uint32_t)sp);
         }
     }
+    SET32(si + W32K_SERVERINFO_dpiSystem, host_dpi);
+    *(uint16_t *)(area + si + W32K_SERVERINFO_dmLogPixels) = (uint16_t)host_dpi;
+}
+
+static void serverinfo_fill(void)
+{
+    uint32_t si = OFF_SI;
+    metrics_dpi();
     static const uint32_t rgb[31] = {           /* COLOR_SCROLLBAR.. : the classic scheme, 0x00BBGGRR */
         0xC8D0D4, 0x985A3A, 0x6A240A, 0x808080, 0xC8D0D4, 0xFFFFFF, 0x000000, 0x000000,
         0x000000, 0xFFFFFF, 0xC8D0D4, 0xC8D0D4, 0x808080, 0x6A240A, 0xFFFFFF, 0xC8D0D4,
@@ -117,7 +141,6 @@ static void serverinfo_fill(void)
     SET32(si + W32K_SERVERINFO_rcScreenReal + 8, 1024);
     SET32(si + W32K_SERVERINFO_rcScreenReal + 12, 768);
     *(uint16_t *)(area + si + W32K_SERVERINFO_BitCount) = 32;
-    *(uint16_t *)(area + si + W32K_SERVERINFO_dmLogPixels) = 96;
     area[si + W32K_SERVERINFO_Planes] = 1;
     area[si + W32K_SERVERINFO_BitsPixel] = 32;
     *(uint16_t *)(area + si + W32K_SERVERINFO_UILangID) = host_ui_lang();   /* (the host's: 0117) */

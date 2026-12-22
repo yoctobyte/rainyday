@@ -1,0 +1,1279 @@
+Rainyday (NOT, ticket 0100): kernel32 exports its Vista and Windows 7 calls.
+
+ReactOS builds kernel32 for Server 2003 (DLL_EXPORT_VERSION 0x502): the
+calls marked -version=0x600+ and 0x601+ are left out of its exports, though
+their code (kernel32_vista's, linked in statically) is there. Programs built
+with Visual Studio 2015 and later import some of them from kernel32
+(GetTickCount64, InitializeProcThreadAttributeList, the thread pool, SRW
+locks...) and do not load. This exports them; those that forward to ntdll
+calls only ntdll_vista has forward there (kernel32 imports ntdll_vista
+for them); those with no code anywhere stay out. Added: the SRW locks'
+try-forms and Windows 8's WaitOnAddress (client/rainyday_nt6.c). Built
+without NOT, ReactOS keeps working: only exports are added.
+
+(2f40c31's version: ReactOS's Wine-11.18 locale sync took some of these exports and added ntdll_vista to kernel32's imports.)
+Its locale.c compiles GetUserPreferredUILanguages, the Idn* calls and IsNormalizedString only for 0x600+:
+here in every build (their Rtl halves come from ntdll_vista).
+
+diff --git a/dll/win32/kernel32/CMakeLists.txt b/dll/win32/kernel32/CMakeLists.txt
+index a7e58b12031..1d4f375595b 100644
+--- a/dll/win32/kernel32/CMakeLists.txt
++++ b/dll/win32/kernel32/CMakeLists.txt
+@@ -48,6 +48,7 @@ list(APPEND SOURCE
+     client/utils.c
+     client/thread.c
+     client/vdm.c
++    client/rainyday_nt6.c
+     client/version.c
+     client/versionansi.c
+     client/virtmem.c
+diff --git a/dll/win32/kernel32/client/rainyday_nt6.c b/dll/win32/kernel32/client/rainyday_nt6.c
+new file mode 100644
+index 00000000000..1fcd5832382
+--- /dev/null
++++ b/dll/win32/kernel32/client/rainyday_nt6.c
+@@ -0,0 +1,88 @@
++/*
++ * Rainyday (NOT, ticket 0100): kernel32 calls newer than Vista's that programs built for Windows 7 and 8 import
++ * from kernel32, and ReactOS has nowhere: the try-forms of the SRW lock (as ReactOS's sdk/lib/rtl/srw.c encodes
++ * it), and Windows 8's WaitOnAddress, which may wake for nothing: it looks at the value every millisecond, and
++ * the wakes have nothing to do.
++ */
++
++#include <k32.h>
++
++/* (an SRWLOCK: one pointer; kernel32 builds for Server 2003, whose headers have no SRWLOCK) */
++typedef struct { PVOID Ptr; } *PRAINYDAY_SRWLOCK;
++
++#define SRW_OWNED       1
++#define SRW_CONTENDED   2
++#define SRW_SHARED      4
++#define SRW_MASK        15
++#define SRW_BITS        4
++
++BOOLEAN
++WINAPI
++TryAcquireSRWLockExclusive(PRAINYDAY_SRWLOCK Lock)
++{
++    return InterlockedCompareExchangePointer(&Lock->Ptr, (PVOID)SRW_OWNED, NULL) == NULL;
++}
++
++BOOLEAN
++WINAPI
++TryAcquireSRWLockShared(PRAINYDAY_SRWLOCK Lock)
++{
++    for (;;)
++    {
++        LONG_PTR Current = *(volatile LONG_PTR *)&Lock->Ptr, New;
++
++        if (Current == 0)
++            New = (1 << SRW_BITS) | SRW_SHARED | SRW_OWNED;
++        else if ((Current & SRW_SHARED) && !(Current & SRW_CONTENDED))
++            New = (((Current >> SRW_BITS) + 1) << SRW_BITS) | (Current & SRW_MASK);
++        else
++            return FALSE;       /* (held exclusively, or waiters queued) */
++        if ((LONG_PTR)InterlockedCompareExchangePointer(&Lock->Ptr, (PVOID)New, (PVOID)Current) == Current)
++            return TRUE;
++    }
++}
++
++BOOL
++WINAPI
++WaitOnAddress(volatile VOID *Address, PVOID CompareAddress, SIZE_T Size, DWORD Milliseconds)
++{
++    DWORD Start = GetTickCount();
++
++    for (;;)
++    {
++        BOOL Same;
++
++        switch (Size)
++        {
++            case 1: Same = *(volatile BYTE *)Address == *(BYTE *)CompareAddress; break;
++            case 2: Same = *(volatile WORD *)Address == *(WORD *)CompareAddress; break;
++            case 4: Same = *(volatile DWORD *)Address == *(DWORD *)CompareAddress; break;
++            case 8: Same = *(volatile ULONGLONG *)Address == *(ULONGLONG *)CompareAddress; break;
++            default:
++                SetLastError(ERROR_INVALID_PARAMETER);
++                return FALSE;
++        }
++        if (!Same)
++            return TRUE;
++        if (Milliseconds != INFINITE && GetTickCount() - Start >= Milliseconds)
++        {
++            SetLastError(ERROR_TIMEOUT);
++            return FALSE;
++        }
++        Sleep(1);
++    }
++}
++
++VOID
++WINAPI
++WakeByAddressSingle(PVOID Address)
++{
++    UNREFERENCED_PARAMETER(Address);
++}
++
++VOID
++WINAPI
++WakeByAddressAll(PVOID Address)
++{
++    UNREFERENCED_PARAMETER(Address);
++}
+diff --git a/dll/win32/kernel32/kernel32.spec b/dll/win32/kernel32/kernel32.spec
+index 5b87f250c28..0e637eddaaa 100644
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -1,5 +1,5 @@
+-@ stdcall -version=0x600+ AcquireSRWLockExclusive(ptr) ntdll.RtlAcquireSRWLockExclusive
+-@ stdcall -version=0x600+ AcquireSRWLockShared(ptr) ntdll.RtlAcquireSRWLockShared
++@ stdcall AcquireSRWLockExclusive(ptr) ntdll_vista.RtlAcquireSRWLockExclusive
++@ stdcall AcquireSRWLockShared(ptr) ntdll_vista.RtlAcquireSRWLockShared
+ @ stdcall ActivateActCtx(ptr ptr)
+ @ stdcall AddAtomA(str)
+ @ stdcall AddAtomW(wstr)
+@@ -8,16 +8,16 @@
+ @ stdcall AddLocalAlternateComputerNameA(str ptr)
+ @ stdcall AddLocalAlternateComputerNameW(wstr ptr)
+ @ stdcall AddRefActCtx(ptr)
+-@ stdcall -stub -version=0x600+ AddSIDToBoundaryDescriptor(ptr ptr)
+-@ stdcall -stub -version=0x600+ AddSecureMemoryCacheCallback(ptr)
++@ stdcall -stub AddSIDToBoundaryDescriptor(ptr ptr)
++@ stdcall -stub AddSecureMemoryCacheCallback(ptr)
+ @ stdcall AddVectoredContinueHandler(long ptr) ntdll.RtlAddVectoredContinueHandler
+ @ stdcall AddVectoredExceptionHandler(long ptr) ntdll.RtlAddVectoredExceptionHandler
+-@ stdcall -stub -version=0x600+ AdjustCalendarDate(ptr long long)
++@ stdcall -stub AdjustCalendarDate(ptr long long)
+ @ stdcall AllocConsole()
+ @ stdcall AllocateUserPhysicalPages(long ptr ptr)
+-@ stdcall -stub -version=0x600+ AllocateUserPhysicalPagesNuma(ptr ptr ptr long)
+-@ stdcall -version=0x600+ ApplicationRecoveryFinished(long)
+-@ stdcall -version=0x600+ ApplicationRecoveryInProgress(ptr)
++@ stdcall -stub AllocateUserPhysicalPagesNuma(ptr ptr ptr long)
++@ stdcall ApplicationRecoveryFinished(long)
++@ stdcall ApplicationRecoveryInProgress(ptr)
+ @ stdcall AreFileApisANSI()
+ @ stdcall AssignProcessToJobObject(ptr ptr)
+ @ stdcall AttachConsole(long)
+@@ -29,14 +29,13 @@
+ @ stdcall BaseCleanupAppcompatCacheSupport(ptr)
+ @ stdcall BaseDumpAppcompatCache()
+ @ stdcall BaseFlushAppcompatCache()
+-@ stub -version=0x600+ BaseGenerateAppCompatData
++@ stub BaseGenerateAppCompatData
+ @ stdcall BaseInitAppcompatCacheSupport()
+ @ stdcall BaseIsAppcompatInfrastructureDisabled() IsShimInfrastructureDisabled
+-@ stdcall -version=0x501-0x502 BaseProcessInitPostImport()
+-@ stdcall -version=0x600+ BaseProcessInitPostImport() # HACK: This export is dynamicaly imported by ntdll
++@ stdcall BaseProcessInitPostImport() # HACK: This export is dynamicaly imported by ntdll
+ ;@ stdcall -version=0x502 -arch=x86_64 BaseProcessStart()
+ @ stdcall BaseQueryModuleData(str str ptr ptr ptr) ;check
+-@ stub -version=0x600+ BaseThreadInitThunk
++@ stub BaseThreadInitThunk
+ ;@ stdcall -version=0x502 -arch=x86_64 BaseThreadStart()
+ @ stdcall BaseUpdateAppcompatCache(long long long)
+ @ stdcall BasepCheckBadapp(long ptr long long long long long long long)
+@@ -52,18 +51,18 @@
+ @ stdcall BuildCommDCBW(wstr ptr)
+ @ stdcall CallNamedPipeA(str ptr long ptr long ptr long)
+ @ stdcall CallNamedPipeW(wstr ptr long ptr long ptr long)
+-@ stdcall -stub -version=0x600+ CallbackMayRunLong(ptr)
++@ stdcall -stub CallbackMayRunLong(ptr)
+ @ stdcall CancelDeviceWakeupRequest(long)
+ @ stdcall CancelIo(long)
+-@ stdcall -stub -version=0x600+ CancelIoEx(ptr ptr)
+-@ stdcall -stub -version=0x600+ CancelSynchronousIo(ptr)
+-@ stdcall -version=0x600+ CancelThreadpoolIo(ptr) ntdll.TpCancelAsyncIoOperation
++@ stdcall -stub CancelIoEx(ptr ptr)
++@ stdcall -stub CancelSynchronousIo(ptr)
++@ stdcall CancelThreadpoolIo(ptr) ntdll_vista.TpCancelAsyncIoOperation
+ @ stdcall CancelTimerQueueTimer(long long)
+ @ stdcall CancelWaitableTimer(long)
+ @ stdcall ChangeTimerQueueTimer(ptr ptr long long)
+-@ stdcall -stub -version=0x600+ CheckElevation(ptr ptr ptr ptr ptr)
+-@ stdcall -stub -version=0x600+ CheckElevationEnabled(ptr)
+-@ stub -version=0x600+ CheckForReadOnlyResource
++@ stdcall -stub CheckElevation(ptr ptr ptr ptr ptr)
++@ stdcall -stub CheckElevationEnabled(ptr)
++@ stub CheckForReadOnlyResource
+ @ stdcall CheckNameLegalDOS8Dot3A(str str long long long)
+ @ stdcall CheckNameLegalDOS8Dot3W(wstr str long long long)
+ @ stdcall CheckRemoteDebuggerPresent(long ptr)
+@@ -71,70 +70,70 @@
+ @ stdcall ClearCommError(long ptr ptr)
+ @ stdcall CloseConsoleHandle(long)
+ @ stdcall CloseHandle(long)
+-@ stdcall -stub -version=0x600+ ClosePrivateNamespace(ptr long)
++@ stdcall -stub ClosePrivateNamespace(ptr long)
+ @ stdcall CloseProfileUserMapping()
+-@ stdcall -version=0x600+ CloseThreadpool(ptr) ntdll.TpReleasePool
+-@ stdcall -version=0x600+ CloseThreadpoolCleanupGroup(ptr) ntdll.TpReleaseCleanupGroup
+-@ stdcall -version=0x600+ CloseThreadpoolCleanupGroupMembers(ptr long ptr) ntdll.TpReleaseCleanupGroupMembers
+-@ stdcall -version=0x600+ CloseThreadpoolIo(ptr) ntdll.TpReleaseIoCompletion
+-@ stdcall -version=0x600+ CloseThreadpoolTimer(ptr) ntdll.TpReleaseTimer
+-@ stdcall -version=0x600+ CloseThreadpoolWait(ptr) ntdll.TpReleaseWait
+-@ stdcall -version=0x600+ CloseThreadpoolWork(ptr) ntdll.TpReleaseWork
++@ stdcall CloseThreadpool(ptr) ntdll_vista.TpReleasePool
++@ stdcall CloseThreadpoolCleanupGroup(ptr) ntdll_vista.TpReleaseCleanupGroup
++@ stdcall CloseThreadpoolCleanupGroupMembers(ptr long ptr) ntdll_vista.TpReleaseCleanupGroupMembers
++@ stdcall CloseThreadpoolIo(ptr) ntdll_vista.TpReleaseIoCompletion
++@ stdcall CloseThreadpoolTimer(ptr) ntdll_vista.TpReleaseTimer
++@ stdcall CloseThreadpoolWait(ptr) ntdll_vista.TpReleaseWait
++@ stdcall CloseThreadpoolWork(ptr) ntdll_vista.TpReleaseWork
+ @ stdcall CmdBatNotification(long)
+ @ stdcall CommConfigDialogA(str long ptr)
+ @ stdcall CommConfigDialogW(wstr long ptr)
+-@ stdcall -stub -version=0x600+ CompareCalendarDates(ptr ptr ptr)
++@ stdcall -stub CompareCalendarDates(ptr ptr ptr)
+ @ stdcall CompareFileTime(ptr ptr)
+ @ stdcall CompareStringA(long long str long str long)
+-@ stdcall -version=0x600+ CompareStringEx(wstr long wstr long wstr long ptr ptr ptr)
+-@ stdcall -version=0x600+ CompareStringOrdinal(wstr long wstr long long)
++@ stdcall CompareStringEx(wstr long wstr long wstr long ptr ptr ptr)
++@ stdcall CompareStringOrdinal(wstr long wstr long long)
+ @ stdcall CompareStringW(long long wstr long wstr long)
+ @ stdcall ConnectNamedPipe(long ptr)
+ @ stdcall -version=0x502-0x600 -arch=x86_64 ConsoleIMERoutine(ptr)
+ @ stdcall ConsoleMenuControl(long long long)
+ @ stdcall ContinueDebugEvent(long long long)
+-@ stdcall -stub -version=0x600+ ConvertCalDateTimeToSystemTime(ptr ptr)
++@ stdcall -stub ConvertCalDateTimeToSystemTime(ptr ptr)
+ @ stdcall ConvertDefaultLocale(long)
+ @ stdcall ConvertFiberToThread()
+-@ stdcall -stub -version=0x600+ ConvertNLSDayOfWeekToWin32DayOfWeek(long)
+-@ stdcall -stub -version=0x600+ ConvertSystemTimeToCalDateTime(ptr long ptr)
++@ stdcall -stub ConvertNLSDayOfWeekToWin32DayOfWeek(long)
++@ stdcall -stub ConvertSystemTimeToCalDateTime(ptr long ptr)
+ @ stdcall ConvertThreadToFiber(ptr)
+ @ stdcall ConvertThreadToFiberEx(ptr long)
+ @ stdcall CopyFileA(str str long)
+ @ stdcall CopyFileExA(str str ptr ptr ptr long)
+ @ stdcall CopyFileExW(wstr wstr ptr ptr ptr long)
+-@ stdcall -stub -version=0x600+ CopyFileTransactedA(str str ptr ptr ptr long ptr)
+-@ stdcall -stub -version=0x600+ CopyFileTransactedW(wstr wstr ptr ptr ptr long ptr)
++@ stdcall -stub CopyFileTransactedA(str str ptr ptr ptr long ptr)
++@ stdcall -stub CopyFileTransactedW(wstr wstr ptr ptr ptr long ptr)
+ @ stdcall CopyFileW(wstr wstr long)
+ @ stdcall CopyLZFile(long long) LZCopy
+ @ stdcall CreateActCtxA(ptr)
+ @ stdcall CreateActCtxW(ptr)
+-@ stdcall -stub -version=0x600+ CreateBoundaryDescriptorA(str long)
+-@ stdcall -stub -version=0x600+ CreateBoundaryDescriptorW(wstr long)
++@ stdcall -stub CreateBoundaryDescriptorA(str long)
++@ stdcall -stub CreateBoundaryDescriptorW(wstr long)
+ @ stdcall CreateConsoleScreenBuffer(long long ptr long ptr)
+ @ stdcall CreateDirectoryA(str ptr)
+ @ stdcall CreateDirectoryExA(str str ptr)
+ @ stdcall CreateDirectoryExW(wstr wstr ptr)
+-@ stdcall -stub -version=0x600+ CreateDirectoryTransactedA(str str ptr ptr)
+-@ stdcall -stub -version=0x600+ CreateDirectoryTransactedW(wstr wstr ptr ptr)
++@ stdcall -stub CreateDirectoryTransactedA(str str ptr ptr)
++@ stdcall -stub CreateDirectoryTransactedW(wstr wstr ptr ptr)
+ @ stdcall CreateDirectoryW(wstr ptr)
+ @ stdcall CreateEventA(ptr long long str)
+-@ stdcall -stub -version=0x600+ CreateEventExA(ptr str long long)
+-@ stdcall -stub -version=0x600+ CreateEventExW(ptr wstr long long)
++@ stdcall -stub CreateEventExA(ptr str long long)
++@ stdcall -stub CreateEventExW(ptr wstr long long)
+ @ stdcall CreateEventW(ptr long long wstr)
+ @ stdcall CreateFiber(long ptr ptr)
+ @ stdcall CreateFiberEx(long long long ptr ptr)
+ @ stdcall CreateFileA(str long long ptr long long long)
+ @ stdcall CreateFileMappingA(long ptr long long long str)
+-@ stdcall -stub -version=0x600+ CreateFileMappingNumaA(ptr ptr long long long str long)
+-@ stdcall -stub -version=0x600+ CreateFileMappingNumaW(ptr ptr long long long wstr long)
++@ stdcall -stub CreateFileMappingNumaA(ptr ptr long long long str long)
++@ stdcall -stub CreateFileMappingNumaW(ptr ptr long long long wstr long)
+ @ stdcall CreateFileMappingW(long ptr long long long wstr)
+-@ stdcall -stub -version=0x600+ CreateFileTransactedA(str long long ptr long long ptr ptr ptr ptr)
+-@ stdcall -stub -version=0x600+ CreateFileTransactedW(wstr long long ptr long long ptr ptr ptr ptr)
++@ stdcall -stub CreateFileTransactedA(str long long ptr long long ptr ptr ptr ptr)
++@ stdcall -stub CreateFileTransactedW(wstr long long ptr long long ptr ptr ptr ptr)
+ @ stdcall CreateFileW(wstr long long ptr long long long)
+ @ stdcall CreateHardLinkA(str str ptr)
+-@ stdcall -stub -version=0x600+ CreateHardLinkTransactedA(str str ptr ptr)
+-@ stdcall -stub -version=0x600+ CreateHardLinkTransactedW(wstr wstr ptr ptr)
++@ stdcall -stub CreateHardLinkTransactedA(str str ptr ptr)
++@ stdcall -stub CreateHardLinkTransactedW(wstr wstr ptr ptr)
+ @ stdcall CreateHardLinkW(wstr wstr ptr)
+ @ stdcall CreateIoCompletionPort(long long long long)
+ @ stdcall CreateJobObjectA(ptr str)
+@@ -144,43 +143,43 @@
+ @ stdcall CreateMailslotW(ptr long long ptr)
+ @ stdcall CreateMemoryResourceNotification(long)
+ @ stdcall CreateMutexA(ptr long str)
+-@ stdcall -stub -version=0x600+ CreateMutexExA(ptr str long long)
+-@ stdcall -stub -version=0x600+ CreateMutexExW(ptr wstr long long)
++@ stdcall -stub CreateMutexExA(ptr str long long)
++@ stdcall -stub CreateMutexExW(ptr wstr long long)
+ @ stdcall CreateMutexW(ptr long wstr)
+ @ stdcall CreateNamedPipeA(str long long long long long long ptr)
+ @ stdcall CreateNamedPipeW(wstr long long long long long long ptr)
+ @ stdcall -version=0x501-0x502 CreateNlsSecurityDescriptor(ptr long long)
+ @ stdcall CreatePipe(ptr ptr ptr long)
+-@ stdcall -stub -version=0x600+ CreatePrivateNamespaceA(ptr ptr str)
+-@ stdcall -stub -version=0x600+ CreatePrivateNamespaceW(ptr ptr wstr)
++@ stdcall -stub CreatePrivateNamespaceA(ptr ptr str)
++@ stdcall -stub CreatePrivateNamespaceW(ptr ptr wstr)
+ @ stdcall CreateProcessA(str str ptr ptr long long ptr str ptr ptr)
+ @ stdcall CreateProcessInternalA(ptr str str ptr ptr long long ptr str ptr ptr long)
+ @ stdcall CreateProcessInternalW(ptr wstr wstr ptr ptr long long ptr wstr ptr ptr long)
+ @ stdcall CreateProcessW(wstr wstr ptr ptr long long ptr wstr ptr ptr)
+ @ stdcall CreateRemoteThread(long ptr long ptr long long ptr)
+ @ stdcall CreateSemaphoreA(ptr long long str)
+-@ stdcall -version=0x600+ CreateSemaphoreExA(ptr long long str long long)
+-@ stdcall -version=0x600+ CreateSemaphoreExW(ptr long long wstr long long)
++@ stdcall CreateSemaphoreExA(ptr long long str long long)
++@ stdcall CreateSemaphoreExW(ptr long long wstr long long)
+ @ stdcall CreateSemaphoreW(ptr long long wstr)
+ @ stdcall -i386 CreateSocketHandle()
+-@ stdcall -version=0x600+ CreateSymbolicLinkA(str str long)
+-@ stdcall -stub -version=0x600+ CreateSymbolicLinkTransactedA(str str long ptr)
+-@ stdcall -stub -version=0x600+ CreateSymbolicLinkTransactedW(wstr wstr long ptr)
+-@ stdcall -version=0x600+ CreateSymbolicLinkW(wstr wstr long)
++@ stdcall CreateSymbolicLinkA(str str long)
++@ stdcall -stub CreateSymbolicLinkTransactedA(str str long ptr)
++@ stdcall -stub CreateSymbolicLinkTransactedW(wstr wstr long ptr)
++@ stdcall CreateSymbolicLinkW(wstr wstr long)
+ @ stdcall CreateTapePartition(long long long long)
+ @ stdcall CreateThread(ptr long ptr long long ptr)
+-@ stdcall -version=0x600+ CreateThreadpool(ptr)
+-@ stdcall -version=0x600+ CreateThreadpoolCleanupGroup()
+-@ stdcall -version=0x600+ CreateThreadpoolIo(ptr ptr ptr ptr)
+-@ stdcall -version=0x600+ CreateThreadpoolTimer(ptr ptr ptr)
+-@ stdcall -version=0x600+ CreateThreadpoolWait(ptr ptr ptr)
+-@ stdcall -version=0x600+ CreateThreadpoolWork(ptr ptr ptr)
++@ stdcall CreateThreadpool(ptr)
++@ stdcall CreateThreadpoolCleanupGroup()
++@ stdcall CreateThreadpoolIo(ptr ptr ptr ptr)
++@ stdcall CreateThreadpoolTimer(ptr ptr ptr)
++@ stdcall CreateThreadpoolWait(ptr ptr ptr)
++@ stdcall CreateThreadpoolWork(ptr ptr ptr)
+ @ stdcall CreateTimerQueue()
+ @ stdcall CreateTimerQueueTimer(ptr long ptr ptr long long long)
+ @ stdcall CreateToolhelp32Snapshot(long long)
+ @ stdcall CreateWaitableTimerA(ptr long str)
+-@ stub -version=0x600+ CreateWaitableTimerExA
+-@ stub -version=0x600+ CreateWaitableTimerExW
++@ stub CreateWaitableTimerExA
++@ stub CreateWaitableTimerExW
+ @ stdcall CreateWaitableTimerW(ptr long wstr)
+ ;@ stdcall -arch=x86_64 CtrlRoutine()
+ @ stdcall DeactivateActCtx(long ptr)
+@@ -195,14 +194,14 @@
+ @ stdcall DefineDosDeviceW(long wstr wstr)
+ @ stdcall DelayLoadFailureHook(str str)
+ @ stdcall DeleteAtom(long)
+-@ stub -version=0x600+ DeleteBoundaryDescriptor
++@ stub DeleteBoundaryDescriptor
+ @ stdcall DeleteCriticalSection(ptr) ntdll.RtlDeleteCriticalSection
+ @ stdcall DeleteFiber(ptr)
+ @ stdcall DeleteFileA(str)
+-@ stub -version=0x600+ DeleteFileTransactedA
+-@ stub -version=0x600+ DeleteFileTransactedW
++@ stub DeleteFileTransactedA
++@ stub DeleteFileTransactedW
+ @ stdcall DeleteFileW(wstr)
+-@ stdcall -stub -version=0x600+ DeleteProcThreadAttributeList(ptr)
++@ stdcall -stub DeleteProcThreadAttributeList(ptr)
+ @ stdcall DeleteTimerQueue(long)
+ @ stdcall DeleteTimerQueueEx(long long)
+ @ stdcall DeleteTimerQueueTimer(long long long)
+@@ -210,7 +209,7 @@
+ @ stdcall DeleteVolumeMountPointW(wstr) ;check
+ @ stdcall DeviceIoControl(long long ptr long ptr long ptr ptr)
+ @ stdcall DisableThreadLibraryCalls(ptr)
+-@ stub -version=0x600+ DisassociateCurrentThreadFromCallback
++@ stub DisassociateCurrentThreadFromCallback
+ @ stdcall DisconnectNamedPipe(long)
+ @ stdcall DnsHostnameToComputerNameA(str ptr ptr)
+ @ stdcall DnsHostnameToComputerNameW(wstr ptr ptr)
+@@ -238,16 +237,16 @@
+ @ stdcall EnumLanguageGroupLocalesA(ptr long long ptr)
+ @ stdcall EnumLanguageGroupLocalesW(ptr long long ptr)
+ @ stdcall EnumResourceLanguagesA(long str str ptr long)
+-@ stub -version=0x600+ EnumResourceLanguagesExA
+-@ stub -version=0x600+ EnumResourceLanguagesExW
++@ stub EnumResourceLanguagesExA
++@ stub EnumResourceLanguagesExW
+ @ stdcall EnumResourceLanguagesW(long wstr wstr ptr long)
+ @ stdcall EnumResourceNamesA(long str ptr long)
+-@ stub -version=0x600+ EnumResourceNamesExA
+-@ stub -version=0x600+ EnumResourceNamesExW
++@ stub EnumResourceNamesExA
++@ stub EnumResourceNamesExW
+ @ stdcall EnumResourceNamesW(long wstr ptr long)
+ @ stdcall EnumResourceTypesA(long ptr long)
+-@ stub -version=0x600+ EnumResourceTypesExA
+-@ stub -version=0x600+ EnumResourceTypesExW
++@ stub EnumResourceTypesExA
++@ stub EnumResourceTypesExW
+ @ stdcall EnumResourceTypesW(long ptr long)
+ @ stdcall EnumSystemCodePagesA(ptr long)
+ @ stdcall EnumSystemCodePagesW(ptr long)
+@@ -256,7 +255,7 @@
+ @ stdcall EnumSystemLanguageGroupsA(ptr long ptr)
+ @ stdcall EnumSystemLanguageGroupsW(ptr long ptr)
+ @ stdcall EnumSystemLocalesA(ptr long)
+-@ stdcall -version=0x600+ EnumSystemLocalesEx(ptr long long ptr)
++@ stdcall EnumSystemLocalesEx(ptr long long ptr)
+ @ stdcall EnumSystemLocalesW(ptr long)
+ @ stdcall EnumTimeFormatsA(ptr long long)
+ @ stdcall -version=0x600+ EnumTimeFormatsEx(ptr wstr long long)
+@@ -295,12 +294,12 @@
+ @ stdcall FindFirstFileA(str ptr)
+ @ stdcall FindFirstFileExA(str long ptr long ptr long)
+ @ stdcall FindFirstFileExW(wstr long ptr long ptr long)
+-@ stub -version=0x600+ FindFirstFileNameTransactedW
+-@ stub -version=0x600+ FindFirstFileNameW
+-@ stub -version=0x600+ FindFirstFileTransactedA
+-@ stub -version=0x600+ FindFirstFileTransactedW
++@ stub FindFirstFileNameTransactedW
++@ stub FindFirstFileNameW
++@ stub FindFirstFileTransactedA
++@ stub FindFirstFileTransactedW
+ @ stdcall FindFirstFileW(wstr ptr)
+-@ stub -version=0x600+ FindFirstStreamTransactedW
++@ stub FindFirstStreamTransactedW
+ @ stdcall FindFirstStreamW(wstr ptr ptr long)
+ @ stdcall FindFirstVolumeA(ptr long)
+ @ stdcall FindFirstVolumeMountPointA(str ptr long)
+@@ -310,7 +309,7 @@
+ @ stdcall FindNLSStringEx(wstr long wstr long wstr long ptr ptr ptr long)
+ @ stdcall FindNextChangeNotification(long)
+ @ stdcall FindNextFileA(long ptr)
+-@ stub -version=0x600+ FindNextFileNameW
++@ stub FindNextFileNameW
+ @ stdcall FindNextFileW(long ptr)
+ @ stdcall FindNextStreamW(ptr ptr)
+ @ stdcall FindNextVolumeA(long ptr long)
+@@ -331,7 +330,7 @@
+ @ stdcall FlushConsoleInputBuffer(long)
+ @ stdcall FlushFileBuffers(long)
+ @ stdcall FlushInstructionCache(long long long)
+-@ stub -version=0x600+ FlushProcessWriteBuffers
++@ stub FlushProcessWriteBuffers
+ @ stdcall FlushViewOfFile(ptr long)
+ @ stdcall FoldStringA(long str long ptr long)
+ @ stdcall FoldStringW(long wstr long ptr long)
+@@ -342,15 +341,15 @@
+ @ stdcall FreeEnvironmentStringsW(ptr)
+ @ stdcall FreeLibrary(long)
+ @ stdcall FreeLibraryAndExitThread(long long)
+-@ stub -version=0x600+ FreeLibraryWhenCallbackReturns
++@ stub FreeLibraryWhenCallbackReturns
+ @ stdcall FreeResource(long)
+ @ stdcall FreeUserPhysicalPages(long long long)
+ @ stdcall GenerateConsoleCtrlEvent(long long)
+ @ stdcall GetACP()
+-@ stdcall -version=0x601+ GetActiveProcessorCount(long)
+-@ stdcall -version=0x601+ GetActiveProcessorGroupCount()
+-@ stdcall -version=0x600+ GetApplicationRecoveryCallback(ptr ptr ptr ptr ptr)
+-@ stub -version=0x600+ GetApplicationRestartSettings
++@ stdcall GetActiveProcessorCount(long)
++@ stdcall GetActiveProcessorGroupCount()
++@ stdcall GetApplicationRecoveryCallback(ptr ptr ptr ptr ptr)
++@ stub GetApplicationRestartSettings
+ @ stdcall GetAtomNameA(long ptr long)
+ @ stdcall GetAtomNameW(long ptr long)
+ @ stdcall GetBinaryType(str ptr) GetBinaryTypeA
+@@ -360,16 +359,16 @@
+ @ stdcall GetCPInfo(long ptr)
+ @ stdcall GetCPInfoExA(long long ptr)
+ @ stdcall GetCPInfoExW(long long ptr)
+-@ stub -version=0x600+ GetCalendarDateFormat
+-@ stub -version=0x600+ GetCalendarDateFormatEx
+-@ stub -version=0x600+ GetCalendarDaysInMonth
+-@ stub -version=0x600+ GetCalendarDifferenceInDays
++@ stub GetCalendarDateFormat
++@ stub GetCalendarDateFormatEx
++@ stub GetCalendarDaysInMonth
++@ stub GetCalendarDifferenceInDays
+ @ stdcall GetCalendarInfoA(long long long ptr long ptr)
+ @ stdcall -version=0x600+ GetCalendarInfoEx(wstr long wstr long wstr long ptr)
+ @ stdcall GetCalendarInfoW(long long long ptr long ptr)
+-@ stub -version=0x600+ GetCalendarMonthsInYear
+-@ stub -version=0x600+ GetCalendarSupportedDateRange
+-@ stub -version=0x600+ GetCalendarWeekNumber
++@ stub GetCalendarMonthsInYear
++@ stub GetCalendarSupportedDateRange
++@ stub GetCalendarWeekNumber
+ @ stdcall GetComPlusPackageInstallStatus()
+ @ stdcall GetCommConfig(long ptr long)
+ @ stdcall GetCommMask(long ptr)
+@@ -380,8 +379,8 @@
+ @ stdcall GetCommandLineA()
+ @ stdcall GetCommandLineW()
+ @ stdcall GetCompressedFileSizeA(long ptr)
+-@ stub -version=0x600+ GetCompressedFileSizeTransactedA
+-@ stub -version=0x600+ GetCompressedFileSizeTransactedW
++@ stub GetCompressedFileSizeTransactedA
++@ stub GetCompressedFileSizeTransactedW
+ @ stdcall GetCompressedFileSizeW(long ptr)
+ @ stdcall GetComputerNameA(ptr ptr)
+ @ stdcall GetComputerNameExA(long ptr ptr)
+@@ -457,16 +456,16 @@
+ @ stdcall GetDllDirectoryW(long ptr)
+ @ stdcall GetDriveTypeA(str)
+ @ stdcall GetDriveTypeW(wstr)
+-@ stub -version=0x600+ GetDurationFormat
+-@ stub -version=0x600+ GetDurationFormatEx
+-@ stdcall -version=0x600+ GetDynamicTimeZoneInformation(ptr)
+-@ stdcall -version=0x600+ GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
++@ stub GetDurationFormat
++@ stub GetDurationFormatEx
++@ stdcall GetDynamicTimeZoneInformation(ptr)
++@ stdcall GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
+ @ stdcall GetEnvironmentStrings()
+ @ stdcall GetEnvironmentStringsA() GetEnvironmentStrings
+ @ stdcall GetEnvironmentStringsW()
+ @ stdcall GetEnvironmentVariableA(str ptr long)
+ @ stdcall GetEnvironmentVariableW(wstr ptr long)
+-@ stdcall -version=0x600+ GetErrorMode()
++@ stdcall GetErrorMode()
+ @ stdcall GetExitCodeProcess(long ptr)
+ @ stdcall GetExitCodeThread(long ptr)
+ @ stdcall GetExpandedNameA(str ptr)
+@@ -474,28 +473,28 @@
+ @ stdcall GetFileAttributesA(str)
+ @ stdcall GetFileAttributesExA(str long ptr)
+ @ stdcall GetFileAttributesExW(wstr long ptr)
+-@ stub -version=0x600+ GetFileAttributesTransactedA
+-@ stub -version=0x600+ GetFileAttributesTransactedW
++@ stub GetFileAttributesTransactedA
++@ stub GetFileAttributesTransactedW
+ @ stdcall GetFileAttributesW(wstr)
+-@ stdcall -version=0x600+ GetFileBandwidthReservation(ptr ptr ptr ptr ptr ptr)
++@ stdcall GetFileBandwidthReservation(ptr ptr ptr ptr ptr ptr)
+ @ stdcall GetFileInformationByHandle(long ptr)
+-@ stdcall -version=0x600+ GetFileInformationByHandleEx(ptr long ptr long)
+-@ stdcall -version=0x600+ GetFileMUIInfo(long wstr ptr ptr)
+-@ stdcall -version=0x600+ GetFileMUIPath(long wstr wstr ptr wstr ptr ptr)
++@ stdcall GetFileInformationByHandleEx(ptr long ptr long)
++@ stdcall GetFileMUIInfo(long wstr ptr ptr)
++@ stdcall GetFileMUIPath(long wstr wstr ptr wstr ptr ptr)
+ @ stdcall GetFileSize(long ptr)
+ @ stdcall GetFileSizeEx(long ptr)
+ @ stdcall GetFileTime(long ptr ptr ptr)
+ @ stdcall GetFileType(long)
+-@ stdcall -version=0x600+ GetFinalPathNameByHandleA(ptr str long long)
+-@ stdcall -version=0x600+ GetFinalPathNameByHandleW(ptr wstr long long)
++@ stdcall GetFinalPathNameByHandleA(ptr str long long)
++@ stdcall GetFinalPathNameByHandleW(ptr wstr long long)
+ @ stdcall GetFirmwareEnvironmentVariableA(str str ptr long)
+ @ stdcall -version=0x602+ GetFirmwareEnvironmentVariableExA(str str ptr long long)
+ @ stdcall -version=0x602+ GetFirmwareEnvironmentVariableExW(wstr wstr ptr long long)
+ @ stdcall GetFirmwareEnvironmentVariableW(wstr wstr ptr long)
+ @ stdcall -version=0x602+ GetFirmwareType(ptr)
+ @ stdcall GetFullPathNameA(str long ptr ptr)
+-@ stub -version=0x600+ GetFullPathNameTransactedA
+-@ stub -version=0x600+ GetFullPathNameTransactedW
++@ stub GetFullPathNameTransactedA
++@ stub GetFullPathNameTransactedW
+ @ stdcall GetFullPathNameW(wstr long ptr ptr)
+ @ stdcall GetGeoInfoA(long long ptr long long)
+ @ stdcall GetGeoInfoW(long long ptr long long)
+@@ -508,21 +507,21 @@
+ @ stdcall -version=0x500-0x502 GetLinguistLangSize(ptr)
+ @ stdcall GetLocalTime(ptr)
+ @ stdcall GetLocaleInfoA(long long ptr long)
+-@ stdcall -version=0x600+ GetLocaleInfoEx(wstr long ptr long)
++@ stdcall GetLocaleInfoEx(wstr long ptr long)
+ @ stdcall GetLocaleInfoW(long long ptr long)
+-@ stdcall -version=0x600+ IsValidLocaleName(wstr)
++@ stdcall IsValidLocaleName(wstr)
+ @ stdcall -version=0x602+ IsValidNLSVersion(long wstr ptr)
+ @ stdcall GetLogicalDriveStringsA(long ptr)
+ @ stdcall GetLogicalDriveStringsW(long ptr)
+ @ stdcall GetLogicalDrives()
+ @ stdcall GetLogicalProcessorInformation(ptr ptr)
+-@ stdcall -stub -version=0x601+ GetLogicalProcessorInformationEx(long ptr ptr)
++@ stdcall -stub GetLogicalProcessorInformationEx(long ptr ptr)
+ @ stdcall GetLongPathNameA(str long long)
+-@ stub -version=0x600+ GetLongPathNameTransactedA
+-@ stub -version=0x600+ GetLongPathNameTransactedW
++@ stub GetLongPathNameTransactedA
++@ stub GetLongPathNameTransactedW
+ @ stdcall GetLongPathNameW(wstr long long)
+ @ stdcall GetMailslotInfo(long ptr ptr ptr ptr)
+-@ stdcall -version=0x601+ GetMaximumProcessorCount(long)
++@ stdcall GetMaximumProcessorCount(long)
+ @ stdcall GetModuleFileNameA(long ptr long)
+ @ stdcall GetModuleFileNameW(long ptr long)
+ @ stdcall GetModuleHandleA(str)
+@@ -531,25 +530,25 @@
+ @ stdcall GetModuleHandleW(wstr)
+ @ stdcall GetNLSVersion(long long ptr)
+ @ stdcall GetNLSVersionEx(long wstr ptr)
+-@ stub -version=0x600+ GetNamedPipeAttribute
+-@ stub -version=0x600+ GetNamedPipeClientComputerNameA
+-@ stub -version=0x600+ GetNamedPipeClientComputerNameW
+-@ stdcall -version=0x600+ GetNamedPipeClientProcessId(ptr ptr)
+-@ stub -version=0x600+ GetNamedPipeClientSessionId
++@ stub GetNamedPipeAttribute
++@ stub GetNamedPipeClientComputerNameA
++@ stub GetNamedPipeClientComputerNameW
++@ stdcall GetNamedPipeClientProcessId(ptr ptr)
++@ stub GetNamedPipeClientSessionId
+ @ stdcall GetNamedPipeHandleStateA(long ptr ptr ptr ptr str long)
+ @ stdcall GetNamedPipeHandleStateW(long ptr ptr ptr ptr wstr long)
+ @ stdcall GetNamedPipeInfo(long ptr ptr ptr ptr)
+-@ stub -version=0x600+ GetNamedPipeServerProcessId
+-@ stub -version=0x600+ GetNamedPipeServerSessionId
++@ stub GetNamedPipeServerProcessId
++@ stub GetNamedPipeServerSessionId
+ @ stdcall GetNativeSystemInfo(ptr)
+ @ stdcall GetNextVDMCommand(long)
+ @ stdcall -version=0x500-0x502 GetNlsSectionName(long long long str str long)
+ @ stdcall GetNumaAvailableMemoryNode(long ptr)
+ @ stdcall GetNumaHighestNodeNumber(ptr)
+-@ stdcall -stub -version=0x601+ GetNumaNodeProcessorMaskEx(long ptr)
++@ stdcall -stub GetNumaNodeProcessorMaskEx(long ptr)
+ @ stdcall GetNumaNodeProcessorMask(long ptr)
+ @ stdcall GetNumaProcessorNode(long ptr)
+-@ stub -version=0x600+ GetNumaProximityNode
++@ stub GetNumaProximityNode
+ @ stdcall GetNumberFormatA(long long str ptr ptr long)
+ @ stdcall -version=0x600+ GetNumberFormatEx(wstr long wstr ptr wstr long)
+ @ stdcall GetNumberFormatW(long long wstr ptr ptr long)
+@@ -558,7 +557,7 @@
+ @ stdcall GetNumberOfConsoleMouseButtons(ptr)
+ @ stdcall GetOEMCP()
+ @ stdcall GetOverlappedResult(long ptr ptr long)
+-@ stdcall -stub -version=0x600+ GetPhysicallyInstalledSystemMemory(ptr)
++@ stdcall -stub GetPhysicallyInstalledSystemMemory(ptr)
+ @ stdcall GetPriorityClass(long)
+ @ stdcall GetPrivateProfileIntA(str str long str)
+ @ stdcall GetPrivateProfileIntW(wstr wstr long wstr)
+@@ -572,7 +571,7 @@
+ @ stdcall GetPrivateProfileStructW(wstr wstr ptr long wstr)
+ @ stdcall GetProcAddress(long str)
+ @ stdcall GetProcessAffinityMask(long ptr ptr)
+-@ stdcall -stub -version=0x601+ GetProcessGroupAffinity(ptr ptr ptr)
++@ stdcall -stub GetProcessGroupAffinity(ptr ptr ptr)
+ @ stdcall GetProcessDEPPolicy(ptr ptr ptr)
+ @ stdcall GetProcessHandleCount(long ptr)
+ @ stdcall -norelay GetProcessHeap()
+@@ -595,13 +594,13 @@
+ @ stdcall GetProfileStringA(str str str ptr long)
+ @ stdcall GetProfileStringW(wstr wstr wstr ptr long)
+ @ stdcall GetQueuedCompletionStatus(long ptr ptr ptr long)
+-@ stdcall -stub -version=0x600+ GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
++@ stdcall -stub GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
+ @ stdcall GetShortPathNameA(str ptr long)
+ @ stdcall GetShortPathNameW(wstr ptr long)
+ @ stdcall GetStartupInfoA(ptr)
+ @ stdcall GetStartupInfoW(ptr)
+ @ stdcall GetStdHandle(long)
+-@ stub -version=0x600+ GetStringScripts
++@ stub GetStringScripts
+ @ stdcall GetStringTypeA(long long str long ptr)
+ @ stdcall GetStringTypeExA(long long str long ptr)
+ @ stdcall GetStringTypeExW(long long wstr long ptr)
+@@ -609,7 +608,7 @@
+ @ stdcall GetSystemDEPPolicy()
+ @ stdcall GetSystemDefaultLCID()
+ @ stdcall GetSystemDefaultLangID()
+-@ stdcall -version=0x600+ GetSystemDefaultLocaleName(ptr long)
++@ stdcall GetSystemDefaultLocaleName(ptr long)
+ @ stdcall GetSystemDefaultUILanguage()
+ @ stdcall GetSystemDirectoryA(ptr long)
+ @ stdcall GetSystemDirectoryW(ptr long)
+@@ -617,7 +616,7 @@
+ @ stdcall GetSystemFirmwareTable(long long ptr long)
+ @ stdcall GetSystemInfo(ptr)
+ @ stdcall GetSystemPowerStatus(ptr)
+-@ stdcall -version=0x600+ GetSystemPreferredUILanguages(long ptr wstr ptr)
++@ stdcall GetSystemPreferredUILanguages(long ptr wstr ptr)
+ @ stdcall GetSystemRegistryQuota(ptr ptr)
+ @ stdcall GetSystemTime(ptr)
+ @ stdcall GetSystemTimeAdjustment(ptr ptr ptr)
+@@ -636,38 +635,38 @@
+ @ stdcall GetTempPathA(long ptr)
+ @ stdcall GetTempPathW(long ptr)
+ @ stdcall GetThreadContext(long ptr)
+-@ stdcall -stub -version=0x600+ GetThreadErrorMode()
+-@ stdcall -version=0x601+ GetThreadGroupAffinity(ptr ptr)
++@ stdcall -stub GetThreadErrorMode()
++@ stdcall GetThreadGroupAffinity(ptr ptr)
+ @ stdcall GetThreadIOPendingFlag(long ptr)
+ @ stdcall GetThreadId(ptr)
+ @ stdcall GetThreadLocale()
+-@ stdcall -version=0x600+ GetThreadPreferredUILanguages(long ptr wstr ptr)
++@ stdcall GetThreadPreferredUILanguages(long ptr wstr ptr)
+ @ stdcall GetThreadPriority(long)
+ @ stdcall GetThreadPriorityBoost(long ptr)
+ @ stdcall GetThreadSelectorEntry(long long ptr)
+ @ stdcall GetThreadTimes(long ptr ptr ptr ptr)
+-@ stdcall -version=0x600+ GetThreadUILanguage()
++@ stdcall GetThreadUILanguage()
+ @ stdcall GetTickCount()
+-@ stdcall -version=0x600+ -ret64 GetTickCount64()
++@ stdcall -ret64 GetTickCount64()
+ @ stdcall GetTimeFormatA(long long ptr str ptr long)
+ @ stdcall -version=0x600+ GetTimeFormatEx(wstr long ptr wstr wstr long)
+ @ stdcall GetTimeFormatW(long long ptr wstr ptr long)
+ @ stdcall GetTimeZoneInformation(ptr)
+-@ stdcall -version=0x600+ GetTimeZoneInformationForYear(long ptr ptr)
+-@ stdcall -version=0x600+ GetUILanguageInfo(long wstr wstr ptr ptr)
++@ stdcall GetTimeZoneInformationForYear(long ptr ptr)
++@ stdcall GetUILanguageInfo(long wstr wstr ptr ptr)
+ @ stdcall -version=0xA00+ GetUserDefaultGeoName(ptr long)
+ @ stdcall GetUserDefaultLCID()
+ @ stdcall GetUserDefaultLangID()
+-@ stdcall -version=0x600+ GetUserDefaultLocaleName(wstr long)
++@ stdcall GetUserDefaultLocaleName(wstr long)
+ @ stdcall GetUserDefaultUILanguage()
+ @ stdcall GetUserGeoID(long)
+-@ stdcall -version=0x600+ GetUserPreferredUILanguages(long ptr wstr ptr)
++@ stdcall GetUserPreferredUILanguages(long ptr wstr ptr)
+ @ stdcall GetVDMCurrentDirectories(long long)
+ @ stdcall GetVersion()
+ @ stdcall GetVersionExA(ptr)
+ @ stdcall GetVersionExW(ptr)
+ @ stdcall GetVolumeInformationA(str ptr long ptr ptr ptr ptr long)
+-@ stub -version=0x600+ GetVolumeInformationByHandleW
++@ stub GetVolumeInformationByHandleW
+ @ stdcall GetVolumeInformationW(wstr ptr long ptr ptr ptr ptr long)
+ @ stdcall GetVolumeNameForVolumeMountPointA(str ptr long)
+ @ stdcall GetVolumeNameForVolumeMountPointW(wstr ptr long)
+@@ -722,21 +721,21 @@
+ @ stdcall -version=0x351-0x502 HeapUsage(long long long long ptr)
+ @ stdcall HeapValidate(long long ptr)
+ @ stdcall HeapWalk(long ptr)
+-@ stdcall -version=0x600+ IdnToAscii(long wstr long ptr long)
+-@ stdcall -version=0x600+ IdnToNameprepUnicode(long wstr long ptr long)
+-@ stdcall -version=0x600+ IdnToUnicode(long wstr long ptr long)
++@ stdcall IdnToAscii(long wstr long ptr long)
++@ stdcall IdnToNameprepUnicode(long wstr long ptr long)
++@ stdcall IdnToUnicode(long wstr long ptr long)
+ @ stdcall InitAtomTable(long)
+-@ stdcall -version=0x600+ InitOnceBeginInitialize(ptr long ptr ptr)
+-@ stdcall -version=0x600+ InitOnceComplete(ptr long ptr)
+-@ stdcall -version=0x600+ InitOnceExecuteOnce(ptr ptr ptr ptr)
+-@ stdcall -version=0x600+ InitOnceInitialize(ptr) ntdll.RtlRunOnceInitialize
+-@ stdcall -version=0x600+ InitializeConditionVariable(ptr) ntdll.RtlInitializeConditionVariable
++@ stdcall InitOnceBeginInitialize(ptr long ptr ptr)
++@ stdcall InitOnceComplete(ptr long ptr)
++@ stdcall InitOnceExecuteOnce(ptr ptr ptr ptr)
++@ stdcall InitOnceInitialize(ptr) ntdll_vista.RtlRunOnceInitialize
++@ stdcall InitializeConditionVariable(ptr) ntdll_vista.RtlInitializeConditionVariable
+ @ stdcall InitializeCriticalSection(ptr)
+ @ stdcall InitializeCriticalSectionAndSpinCount(ptr long)
+-@ stdcall -version=0x600+ InitializeCriticalSectionEx(ptr long long)
+-@ stdcall -stub -version=0x600+ InitializeProcThreadAttributeList(ptr long long ptr)
++@ stdcall InitializeCriticalSectionEx(ptr long long)
++@ stdcall -stub InitializeProcThreadAttributeList(ptr long long ptr)
+ @ stdcall InitializeSListHead(ptr) ntdll.RtlInitializeSListHead
+-@ stdcall -version=0x600+ InitializeSRWLock(ptr) ntdll.RtlInitializeSRWLock
++@ stdcall InitializeSRWLock(ptr) ntdll_vista.RtlInitializeSRWLock
+ @ stdcall -arch=i386 -ret64 InterlockedCompareExchange64(ptr double double) ntdll.RtlInterlockedCompareExchange64
+ @ stdcall -arch=i386 InterlockedCompareExchange(ptr long long)
+ @ stdcall -arch=i386 InterlockedDecrement(ptr)
+@@ -746,7 +745,7 @@
+ @ stdcall -arch=i386 InterlockedIncrement(ptr)
+ @ stdcall InterlockedPopEntrySList(ptr) ntdll.RtlInterlockedPopEntrySList
+ @ stdcall InterlockedPushEntrySList(ptr ptr) ntdll.RtlInterlockedPushEntrySList
+-@ fastcall -version=0x600+ InterlockedPushListSList(ptr ptr ptr long) ntdll.RtlInterlockedPushListSList
++@ fastcall InterlockedPushListSList(ptr ptr ptr long) ntdll.RtlInterlockedPushListSList
+ @ stub InternalLcidToName
+ @ stdcall Internal_EnumCalendarInfo(ptr long long long long long long long)
+ @ stdcall Internal_EnumDateFormats(ptr long long long long long long)
+@@ -764,9 +763,9 @@
+ @ stdcall IsBadStringPtrA(ptr long)
+ @ stdcall IsBadStringPtrW(ptr long)
+ @ stdcall IsBadWritePtr(ptr long)
+-@ stub -version=0x600+ IsCalendarLeapDay
+-@ stub -version=0x600+ IsCalendarLeapMonth
+-@ stub -version=0x600+ IsCalendarLeapYear
++@ stub IsCalendarLeapDay
++@ stub IsCalendarLeapMonth
++@ stub IsCalendarLeapYear
+ @ stdcall IsCharAlphaA(long)
+ @ stdcall IsCharAlphaNumericA(long)
+ @ stdcall IsCharAlphaNumericW(long)
+@@ -786,49 +785,49 @@
+ @ stdcall IsDBCSLeadByteEx(long long)
+ @ stdcall IsDebuggerPresent()
+ @ stdcall IsNLSDefinedString(long long ptr long long)
+-@ stdcall -version=0x600+ IsNormalizedString(long wstr long)
++@ stdcall IsNormalizedString(long wstr long)
+ @ stdcall IsProcessInJob(long long ptr)
+ @ stdcall IsProcessorFeaturePresent(long)
+ @ stdcall IsSystemResumeAutomatic()
+-@ stdcall -version=0x600+ IsThreadAFiber()
+-@ stdcall -version=0x600+ IsThreadpoolTimerSet(ptr) ntdll.TpIsTimerSet
++@ stdcall IsThreadAFiber()
++@ stdcall IsThreadpoolTimerSet(ptr) ntdll_vista.TpIsTimerSet
+ @ stdcall IsTimeZoneRedirectionEnabled()
+-@ stub -version=0x600+ IsValidCalDateTime
++@ stub IsValidCalDateTime
+ @ stdcall IsValidCodePage(long)
+ @ stdcall IsValidLanguageGroup(long long)
+ @ stdcall IsValidLocale(long long)
+ @ stdcall -version=0x501-0x502 IsValidUILanguage(long)
+ @ stdcall IsWow64Process(ptr ptr)
+-@ stdcall -version=0x601+ K32EmptyWorkingSet(long) EmptyWorkingSet
+-@ stdcall -version=0x601+ K32EnumDeviceDrivers(ptr long ptr) EnumDeviceDrivers
+-@ stdcall -version=0x601+ K32EnumPageFilesA(ptr ptr) EnumPageFilesA
+-@ stdcall -version=0x601+ K32EnumPageFilesW(ptr ptr) EnumPageFilesW
+-@ stdcall -version=0x601+ K32EnumProcessModules(long ptr long ptr) EnumProcessModules
+-@ stdcall -stub -version=0x601+ K32EnumProcessModulesEx(long ptr long ptr long); EnumProcessModulesEx
+-@ stdcall -version=0x601+ K32EnumProcesses(ptr long ptr) EnumProcesses
+-@ stdcall -version=0x601+ K32GetDeviceDriverBaseNameA(ptr ptr long) GetDeviceDriverBaseNameA
+-@ stdcall -version=0x601+ K32GetDeviceDriverBaseNameW(ptr ptr long) GetDeviceDriverBaseNameW
+-@ stdcall -version=0x601+ K32GetDeviceDriverFileNameA(ptr ptr long) GetDeviceDriverFileNameA
+-@ stdcall -version=0x601+ K32GetDeviceDriverFileNameW(ptr ptr long) GetDeviceDriverFileNameW
+-@ stdcall -version=0x601+ K32GetMappedFileNameA(long ptr ptr long) GetMappedFileNameA
+-@ stdcall -version=0x601+ K32GetMappedFileNameW(long ptr ptr long) GetMappedFileNameW
+-@ stdcall -version=0x601+ K32GetModuleBaseNameA(long long ptr long) GetModuleBaseNameA
+-@ stdcall -version=0x601+ K32GetModuleBaseNameW(long long ptr long) GetModuleBaseNameW
+-@ stdcall -version=0x601+ K32GetModuleFileNameExA(long long ptr long) GetModuleFileNameExA
+-@ stdcall -version=0x601+ K32GetModuleFileNameExW(long long ptr long) GetModuleFileNameExW
+-@ stdcall -version=0x601+ K32GetModuleInformation(long long ptr long) GetModuleInformation
+-@ stdcall -version=0x601+ K32GetPerformanceInfo(ptr long) GetPerformanceInfo
+-@ stdcall -version=0x601+ K32GetProcessImageFileNameA(long ptr long) GetProcessImageFileNameA
+-@ stdcall -version=0x601+ K32GetProcessImageFileNameW(long ptr long) GetProcessImageFileNameW
+-@ stdcall -version=0x601+ K32GetProcessMemoryInfo(long ptr long) GetProcessMemoryInfo
+-@ stdcall -version=0x601+ K32GetWsChanges(long ptr long) GetWsChanges
+-@ stdcall -stub -version=0x601+ K32GetWsChangesEx(long ptr ptr); GetWsChangesEx
+-@ stdcall -version=0x601+ K32InitializeProcessForWsWatch(long) InitializeProcessForWsWatch
+-@ stdcall -version=0x601+ K32QueryWorkingSet(long ptr long) QueryWorkingSet
+-@ stdcall -version=0x601+ K32QueryWorkingSetEx(long ptr long) QueryWorkingSetEx
+-@ stdcall -version=0x600+ LCIDToLocaleName(long wstr long long)
++@ stdcall K32EmptyWorkingSet(long) EmptyWorkingSet
++@ stdcall K32EnumDeviceDrivers(ptr long ptr) EnumDeviceDrivers
++@ stdcall K32EnumPageFilesA(ptr ptr) EnumPageFilesA
++@ stdcall K32EnumPageFilesW(ptr ptr) EnumPageFilesW
++@ stdcall K32EnumProcessModules(long ptr long ptr) EnumProcessModules
++@ stdcall -stub K32EnumProcessModulesEx(long ptr long ptr long); EnumProcessModulesEx
++@ stdcall K32EnumProcesses(ptr long ptr) EnumProcesses
++@ stdcall K32GetDeviceDriverBaseNameA(ptr ptr long) GetDeviceDriverBaseNameA
++@ stdcall K32GetDeviceDriverBaseNameW(ptr ptr long) GetDeviceDriverBaseNameW
++@ stdcall K32GetDeviceDriverFileNameA(ptr ptr long) GetDeviceDriverFileNameA
++@ stdcall K32GetDeviceDriverFileNameW(ptr ptr long) GetDeviceDriverFileNameW
++@ stdcall K32GetMappedFileNameA(long ptr ptr long) GetMappedFileNameA
++@ stdcall K32GetMappedFileNameW(long ptr ptr long) GetMappedFileNameW
++@ stdcall K32GetModuleBaseNameA(long long ptr long) GetModuleBaseNameA
++@ stdcall K32GetModuleBaseNameW(long long ptr long) GetModuleBaseNameW
++@ stdcall K32GetModuleFileNameExA(long long ptr long) GetModuleFileNameExA
++@ stdcall K32GetModuleFileNameExW(long long ptr long) GetModuleFileNameExW
++@ stdcall K32GetModuleInformation(long long ptr long) GetModuleInformation
++@ stdcall K32GetPerformanceInfo(ptr long) GetPerformanceInfo
++@ stdcall K32GetProcessImageFileNameA(long ptr long) GetProcessImageFileNameA
++@ stdcall K32GetProcessImageFileNameW(long ptr long) GetProcessImageFileNameW
++@ stdcall K32GetProcessMemoryInfo(long ptr long) GetProcessMemoryInfo
++@ stdcall K32GetWsChanges(long ptr long) GetWsChanges
++@ stdcall -stub K32GetWsChangesEx(long ptr ptr); GetWsChangesEx
++@ stdcall K32InitializeProcessForWsWatch(long) InitializeProcessForWsWatch
++@ stdcall K32QueryWorkingSet(long ptr long) QueryWorkingSet
++@ stdcall K32QueryWorkingSetEx(long ptr long) QueryWorkingSetEx
++@ stdcall LCIDToLocaleName(long wstr long long)
+ @ stdcall LCMapStringA(long long str long ptr long)
+-@ stdcall -version=0x600+ LCMapStringEx(long long wstr long ptr long ptr ptr long)
++@ stdcall LCMapStringEx(long long wstr long ptr long ptr ptr long)
+ @ stdcall LCMapStringW(long long wstr long ptr long)
+ @ stdcall LZClose(long)
+ @ stdcall LZCloseFile(long)
+@@ -842,15 +841,15 @@
+ @ stdcall LZSeek(long long long)
+ @ stdcall LZStart()
+ @ stdcall LeaveCriticalSection(ptr) ntdll.RtlLeaveCriticalSection
+-@ stub -version=0x600+ LeaveCriticalSectionWhenCallbackReturns
++@ stub LeaveCriticalSectionWhenCallbackReturns
+ @ stdcall LoadLibraryA(str)
+ @ stdcall LoadLibraryExA(str long long)
+ @ stdcall LoadLibraryExW(wstr long long)
+ @ stdcall LoadLibraryW(wstr)
+ @ stdcall LoadModule(str ptr)
+ @ stdcall LoadResource(long long)
+-@ stub -version=0x600+ LoadStringBaseExW
+-@ stub -version=0x600+ LoadStringBaseW
++@ stub LoadStringBaseExW
++@ stub LoadStringBaseW
+ @ stdcall LocalAlloc(long long)
+ @ stdcall LocalCompact(long)
+ @ stdcall LocalFileTimeToFileTime(ptr ptr)
+@@ -862,7 +861,7 @@
+ @ stdcall LocalShrink(long long)
+ @ stdcall LocalSize(long)
+ @ stdcall LocalUnlock(long)
+-@ stdcall -version=0x600+ LocaleNameToLCID(wstr long)
++@ stdcall LocaleNameToLCID(wstr long)
+ @ stdcall LockFile(long long long long long)
+ @ stdcall LockFileEx(long long long long long ptr)
+ @ stdcall LockResource(long)
+@@ -870,7 +869,7 @@
+ @ stdcall MapUserPhysicalPagesScatter(ptr long ptr)
+ @ stdcall MapViewOfFile(long long long long long)
+ @ stdcall MapViewOfFileEx(long long long long long ptr)
+-@ stub -version=0x600+ MapViewOfFileExNuma
++@ stub MapViewOfFileExNuma
+ @ stdcall Module32First(long ptr)
+ @ stdcall Module32FirstW(long ptr)
+ @ stdcall Module32Next(long ptr)
+@@ -878,8 +877,8 @@
+ @ stdcall MoveFileA(str str)
+ @ stdcall MoveFileExA(str str long)
+ @ stdcall MoveFileExW(wstr wstr long)
+-@ stub -version=0x600+ MoveFileTransactedA
+-@ stub -version=0x600+ MoveFileTransactedW
++@ stub MoveFileTransactedA
++@ stub MoveFileTransactedW
+ @ stdcall MoveFileW(wstr wstr)
+ @ stdcall MoveFileWithProgressA(str str ptr ptr long)
+ @ stdcall MoveFileWithProgressW(wstr wstr ptr ptr long)
+@@ -887,31 +886,31 @@
+ @ stdcall MultiByteToWideChar(long long str long ptr long)
+ @ stdcall NeedCurrentDirectoryForExePathA(str)
+ @ stdcall NeedCurrentDirectoryForExePathW(wstr)
+-@ stub -version=0x600+ NlsCheckPolicy
++@ stub NlsCheckPolicy
+ @ stdcall -version=0x500-0x600 NlsConvertIntegerToString(long long long wstr long)
+-@ stub -version=0x600+ NlsEventDataDescCreate
++@ stub NlsEventDataDescCreate
+ @ stdcall NlsGetCacheUpdateCount()
+ @ stdcall -version=0x500-0x502 NlsResetProcessLocale()
+-@ stub -version=0x600+ NlsUpdateLocale
+-@ stub -version=0x600+ NlsUpdateSystemLocale
+-@ stub -version=0x600+ NlsWriteEtwEvent
+-@ stdcall -version=0x601+ NlsValidateLocale(ptr long)
+-@ stdcall -version=0x600+ NormalizeString(long wstr long ptr long)
+-@ stdcall -stub -version=0x600+ NotifyUILanguageChange(long wstr wstr long ptr)
++@ stub NlsUpdateLocale
++@ stub NlsUpdateSystemLocale
++@ stub NlsWriteEtwEvent
++@ stdcall NlsValidateLocale(ptr long)
++@ stdcall NormalizeString(long wstr long ptr long)
++@ stdcall -stub NotifyUILanguageChange(long wstr wstr long ptr)
+ @ stdcall OpenConsoleW(wstr long long long)
+ @ stdcall -version=0x500-0x502 OpenDataFile(long long)
+ @ stdcall OpenEventA(long long str)
+ @ stdcall OpenEventW(long long wstr)
+ @ stdcall OpenFile(str ptr long)
+-@ stdcall -version=0x600+ OpenFileById(ptr ptr long long ptr long)
++@ stdcall OpenFileById(ptr ptr long long ptr long)
+ @ stdcall OpenFileMappingA(long long str)
+ @ stdcall OpenFileMappingW(long long wstr)
+ @ stdcall OpenJobObjectA(long long str)
+ @ stdcall OpenJobObjectW(long long wstr)
+ @ stdcall OpenMutexA(long long str)
+ @ stdcall OpenMutexW(long long wstr)
+-@ stub -version=0x600+ OpenPrivateNamespaceA
+-@ stub -version=0x600+ OpenPrivateNamespaceW
++@ stub OpenPrivateNamespaceA
++@ stub OpenPrivateNamespaceW
+ @ stdcall OpenProcess(long long long)
+ @ stdcall OpenProfileUserMapping()
+ @ stdcall OpenSemaphoreA(long long str)
+@@ -935,21 +934,21 @@
+ @ stdcall ProcessIdToSessionId(long ptr)
+ @ stdcall PulseEvent(long)
+ @ stdcall PurgeComm(long long)
+-@ stub -version=0x600+ QueryActCtxSettingsW
++@ stub QueryActCtxSettingsW
+ @ stdcall QueryActCtxW(long ptr ptr long ptr long ptr)
+ @ stdcall QueryDepthSList(ptr) ntdll.RtlQueryDepthSList
+ @ stdcall QueryDosDeviceA(str ptr long)
+ @ stdcall QueryDosDeviceW(wstr ptr long)
+-@ stdcall -version=0x600+ QueryFullProcessImageNameA(ptr long ptr ptr)
+-@ stdcall -version=0x600+ QueryFullProcessImageNameW(ptr long ptr ptr)
+-@ stub -version=0x600+ QueryIdleProcessorCycleTime
++@ stdcall QueryFullProcessImageNameA(ptr long ptr ptr)
++@ stdcall QueryFullProcessImageNameW(ptr long ptr ptr)
++@ stub QueryIdleProcessorCycleTime
+ @ stdcall QueryInformationJobObject(long long ptr long ptr)
+ @ stdcall QueryMemoryResourceNotification(ptr ptr)
+ @ stdcall QueryPerformanceCounter(ptr)
+ @ stdcall QueryPerformanceFrequency(ptr)
+-@ stub -version=0x600+ QueryProcessAffinityUpdateMode
+-@ stub -version=0x600+ QueryProcessCycleTime
+-@ stub -version=0x600+ QueryThreadCycleTime
++@ stub QueryProcessAffinityUpdateMode
++@ stub QueryProcessCycleTime
++@ stub QueryThreadCycleTime
+ @ stdcall QueueUserAPC(ptr long long)
+ @ stdcall QueueUserWorkItem(ptr ptr long)
+ @ stdcall -norelay RaiseException(long long long ptr)
+@@ -971,8 +970,8 @@
+ @ stdcall ReadFileEx(long ptr long ptr ptr)
+ @ stdcall ReadFileScatter(long ptr long ptr ptr)
+ @ stdcall ReadProcessMemory(long ptr ptr long ptr)
+-@ stdcall -version=0x600+ RegisterApplicationRecoveryCallback(ptr ptr long long)
+-@ stdcall -version=0x600+ RegisterApplicationRestart(wstr long)
++@ stdcall RegisterApplicationRecoveryCallback(ptr ptr long long)
++@ stdcall RegisterApplicationRestart(wstr long)
+ @ stdcall RegisterConsoleIME(ptr ptr)
+ @ stdcall RegisterConsoleOS2(long)
+ @ stdcall RegisterConsoleVDM(long long long long long long long long long long long)
+@@ -983,24 +982,24 @@
+ @ stdcall RegisterWowExec(long)
+ @ stdcall ReleaseActCtx(ptr)
+ @ stdcall ReleaseMutex(long)
+-@ stub -version=0x600+ ReleaseMutexWhenCallbackReturns
+-@ stdcall -version=0x600+ ReleaseSRWLockExclusive(ptr) ntdll.RtlReleaseSRWLockExclusive
+-@ stdcall -version=0x600+ ReleaseSRWLockShared(ptr) ntdll.RtlReleaseSRWLockShared
++@ stub ReleaseMutexWhenCallbackReturns
++@ stdcall ReleaseSRWLockExclusive(ptr) ntdll_vista.RtlReleaseSRWLockExclusive
++@ stdcall ReleaseSRWLockShared(ptr) ntdll_vista.RtlReleaseSRWLockShared
+ @ stdcall ReleaseSemaphore(long long ptr)
+-@ stub -version=0x600+ ReleaseSemaphoreWhenCallbackReturns
++@ stub ReleaseSemaphoreWhenCallbackReturns
+ @ stdcall RemoveDirectoryA(str)
+-@ stub -version=0x600+ RemoveDirectoryTransactedA
+-@ stub -version=0x600+ RemoveDirectoryTransactedW
++@ stub RemoveDirectoryTransactedA
++@ stub RemoveDirectoryTransactedW
+ @ stdcall RemoveDirectoryW(wstr)
+ @ stdcall RemoveLocalAlternateComputerNameA(str long)
+ @ stdcall RemoveLocalAlternateComputerNameW(wstr long)
+-@ stub -version=0x600+ RemoveSecureMemoryCacheCallback
++@ stub RemoveSecureMemoryCacheCallback
+ @ stdcall RemoveVectoredContinueHandler(ptr) ntdll.RtlRemoveVectoredContinueHandler
+ @ stdcall RemoveVectoredExceptionHandler(ptr) ntdll.RtlRemoveVectoredExceptionHandler
+ @ stdcall ReplaceFile(wstr wstr wstr long ptr ptr) ReplaceFileW
+ @ stdcall ReplaceFileA(str str str long ptr ptr)
+ @ stdcall ReplaceFileW(wstr wstr wstr long ptr ptr)
+-@ stub -version=0x600+ ReplacePartitionUnit
++@ stub ReplacePartitionUnit
+ @ stdcall RequestDeviceWakeup(long)
+ @ stdcall RequestWakeupLatency(long)
+ @ stdcall ResetEvent(long)
+@@ -1076,14 +1075,14 @@
+ @ stdcall SetConsoleTitleW(wstr)
+ @ stdcall SetConsoleWindowInfo(long long ptr)
+ @ stdcall SetCriticalSectionSpinCount(ptr long) ntdll.RtlSetCriticalSectionSpinCount
+-@ stub -version=0x600+ SetCurrentConsoleFontEx
++@ stub SetCurrentConsoleFontEx
+ @ stdcall SetCurrentDirectoryA(str)
+ @ stdcall SetCurrentDirectoryW(wstr)
+ @ stdcall SetDefaultCommConfigA(str ptr long)
+ @ stdcall SetDefaultCommConfigW(wstr ptr long)
+ @ stdcall SetDllDirectoryA(str)
+ @ stdcall SetDllDirectoryW(wstr)
+-@ stdcall -version=0x600+ SetDynamicTimeZoneInformation(ptr)
++@ stdcall SetDynamicTimeZoneInformation(ptr)
+ @ stdcall SetEndOfFile(long)
+ @ stdcall SetEnvironmentStringsA(ptr)
+ @ stdcall SetEnvironmentStringsW(ptr)
+@@ -1091,17 +1090,17 @@
+ @ stdcall SetEnvironmentVariableW(wstr wstr)
+ @ stdcall SetErrorMode(long)
+ @ stdcall SetEvent(long)
+-@ stub -version=0x600+ SetEventWhenCallbackReturns
++@ stub SetEventWhenCallbackReturns
+ @ stdcall SetFileApisToANSI()
+ @ stdcall SetFileApisToOEM()
+ @ stdcall SetFileAttributesA(str long)
+-@ stub -version=0x600+ SetFileAttributesTransactedA
+-@ stub -version=0x600+ SetFileAttributesTransactedW
++@ stub SetFileAttributesTransactedA
++@ stub SetFileAttributesTransactedW
+ @ stdcall SetFileAttributesW(wstr long)
+-@ stdcall -version=0x600+ SetFileBandwidthReservation(ptr long long long ptr ptr)
++@ stdcall SetFileBandwidthReservation(ptr long long long ptr ptr)
+ @ stdcall SetFileCompletionNotificationModes(ptr long)
+-@ stub -version=0x600+ SetFileInformationByHandle
+-@ stub -version=0x600+ SetFileIoOverlappedRange
++@ stub SetFileInformationByHandle
++@ stub SetFileIoOverlappedRange
+ @ stdcall SetFilePointer(long long ptr long)
+ @ stdcall SetFilePointerEx(long double ptr long)
+ @ stdcall SetFileShortNameA(long str)
+@@ -1125,12 +1124,12 @@
+ @ stdcall SetLocaleInfoW(long long wstr)
+ @ stdcall SetMailslotInfo(long long)
+ @ stdcall SetMessageWaitingIndicator(ptr long)
+-@ stub -version=0x600+ SetNamedPipeAttribute
++@ stub SetNamedPipeAttribute
+ @ stdcall SetNamedPipeHandleState(long ptr ptr ptr)
+ @ stdcall SetPriorityClass(long long)
+ @ stdcall -version=0x601+ SetProcessPreferredUILanguages(long ptr ptr)
+ @ stdcall SetProcessAffinityMask(long long)
+-@ stub -version=0x600+ SetProcessAffinityUpdateMode
++@ stub SetProcessAffinityUpdateMode
+ @ stdcall SetProcessDEPPolicy(long)
+ @ stdcall SetProcessPriorityBoost(long long)
+ @ stdcall SetProcessShutdownParameters(long long)
+@@ -1138,7 +1137,7 @@
+ @ stdcall SetProcessWorkingSetSizeEx(long long long long)
+ @ stdcall SetSearchPathMode(long)
+ @ stdcall SetStdHandle(long long)
+-@ stub -version=0x600+ SetStdHandleEx
++@ stub SetStdHandleEx
+ @ stdcall SetSystemFileCacheSize(long long long)
+ @ stdcall SetSystemPowerState(long long)
+ @ stdcall SetSystemTime(ptr)
+@@ -1149,20 +1148,20 @@
+ @ stdcall SetThreadAffinityMask(long long)
+ @ stdcall SetThreadContext(long ptr)
+ @ stdcall -version=0xA00+ SetThreadDescription(ptr wstr)
+-@ stdcall -stub -version=0x600+ SetThreadErrorMode(long ptr)
++@ stdcall -stub SetThreadErrorMode(long ptr)
+ @ stdcall SetThreadExecutionState(long)
+-@ stdcall -version=0x601+ SetThreadGroupAffinity(ptr ptr ptr)
++@ stdcall SetThreadGroupAffinity(ptr ptr ptr)
+ @ stdcall SetThreadIdealProcessor(long long)
+ @ stdcall SetThreadLocale(long)
+-@ stdcall -version=0x600+ SetThreadPreferredUILanguages(long wstr ptr)
++@ stdcall SetThreadPreferredUILanguages(long wstr ptr)
+ @ stdcall SetThreadPriority(long long)
+ @ stdcall SetThreadPriorityBoost(long long)
+ @ stdcall SetThreadStackGuarantee(ptr)
+ @ stdcall SetThreadUILanguage(long)
+-@ stdcall -version=0x600+ SetThreadpoolThreadMaximum(ptr long) ntdll.TpSetPoolMaxThreads
+-@ stdcall -version=0x600+ SetThreadpoolThreadMinimum(ptr long) ntdll.TpSetPoolMinThreads
+-@ stdcall -version=0x600+ SetThreadpoolTimer(ptr ptr long long) ntdll.TpSetTimer
+-@ stdcall -version=0x600+ SetThreadpoolWait(ptr long ptr) ntdll.TpSetWait
++@ stdcall SetThreadpoolThreadMaximum(ptr long) ntdll_vista.TpSetPoolMaxThreads
++@ stdcall SetThreadpoolThreadMinimum(ptr long) ntdll_vista.TpSetPoolMinThreads
++@ stdcall SetThreadpoolTimer(ptr ptr long long) ntdll_vista.TpSetTimer
++@ stdcall SetThreadpoolWait(ptr long ptr) ntdll_vista.TpSetWait
+ @ stdcall SetTimeZoneInformation(ptr)
+ @ stdcall SetTimerQueueTimer(long ptr ptr long long long)
+ @ stdcall SetUnhandledExceptionFilter(ptr)
+@@ -1179,11 +1178,11 @@
+ @ stdcall SignalObjectAndWait(long long long long)
+ @ stdcall SizeofResource(long long)
+ @ stdcall Sleep(long)
+-@ stdcall -version=0x600+ SleepConditionVariableCS(ptr ptr long)
+-@ stdcall -version=0x600+ SleepConditionVariableSRW(ptr ptr long long)
++@ stdcall SleepConditionVariableCS(ptr ptr long)
++@ stdcall SleepConditionVariableSRW(ptr ptr long long)
+ @ stdcall SleepEx(long long)
+-@ stdcall -version=0x600+ StartThreadpoolIo(ptr) ntdll.TpStartAsyncIoOperation
+-@ stdcall -version=0x600+ SubmitThreadpoolWork(ptr) ntdll.TpPostWork
++@ stdcall StartThreadpoolIo(ptr) ntdll_vista.TpStartAsyncIoOperation
++@ stdcall SubmitThreadpoolWork(ptr) ntdll_vista.TpPostWork
+ @ stdcall SuspendThread(long)
+ @ stdcall SwitchToFiber(ptr)
+ @ stdcall SwitchToThread()
+@@ -1202,10 +1201,10 @@
+ @ stdcall Toolhelp32ReadProcessMemory(long ptr ptr long ptr)
+ @ stdcall TransactNamedPipe(long ptr long ptr long ptr ptr)
+ @ stdcall TransmitCommChar(long long)
+-@ stdcall -version=0x601+ TryAcquireSRWLockExclusive(ptr) ntdll.RtlTryAcquireSRWLockExclusive
+-@ stdcall -version=0x601+ TryAcquireSRWLockShared(ptr) ntdll.RtlTryAcquireSRWLockShared
++@ stdcall TryAcquireSRWLockExclusive(ptr)
++@ stdcall TryAcquireSRWLockShared(ptr)
+ @ stdcall TryEnterCriticalSection(ptr) ntdll.RtlTryEnterCriticalSection
+-@ stdcall -version=0x600+ TrySubmitThreadpoolCallback(ptr ptr ptr)
++@ stdcall TrySubmitThreadpoolCallback(ptr ptr ptr)
+ @ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr)
+ @ stdcall UTRegister(long str str str ptr ptr ptr)
+ @ stdcall UTUnRegister(long)
+@@ -1213,13 +1212,13 @@
+ @ stdcall UnlockFile(long long long long long)
+ @ stdcall UnlockFileEx(long long long long ptr)
+ @ stdcall UnmapViewOfFile(ptr)
+-@ stub -version=0x600+ UnregisterApplicationRecoveryCallback
+-@ stub -version=0x600+ UnregisterApplicationRestart
++@ stub UnregisterApplicationRecoveryCallback
++@ stub UnregisterApplicationRestart
+ @ stdcall UnregisterConsoleIME()
+ @ stdcall UnregisterWait(long)
+ @ stdcall UnregisterWaitEx(long long)
+-@ stub -version=0x600+ UpdateCalendarDayOfWeek
+-@ stdcall -stub -version=0x600+ UpdateProcThreadAttribute(ptr long ptr ptr ptr ptr ptr)
++@ stub UpdateCalendarDayOfWeek
++@ stdcall -stub UpdateProcThreadAttribute(ptr long ptr ptr ptr ptr ptr)
+ @ stdcall UpdateResourceA(long str str long ptr long)
+ @ stdcall UpdateResourceW(long wstr wstr long ptr long)
+ @ stdcall VDMConsoleOperation(long long)
+@@ -1230,12 +1229,12 @@
+ @ stdcall VerLanguageNameW(long wstr long)
+ @ stdcall -ret64 VerSetConditionMask(long long long long) ntdll.VerSetConditionMask
+ @ stdcall VerifyConsoleIoHandle(long)
+-@ stub -version=0x600+ VerifyScripts
++@ stub VerifyScripts
+ @ stdcall VerifyVersionInfoA(long long double)
+ @ stdcall VerifyVersionInfoW(long long double)
+ @ stdcall VirtualAlloc(ptr long long long)
+ @ stdcall VirtualAllocEx(long ptr long long long)
+-@ stub -version=0x600+ VirtualAllocExNuma
++@ stub VirtualAllocExNuma
+ @ stdcall VirtualFree(ptr long long)
+ @ stdcall VirtualFreeEx(long ptr long long)
+ @ stdcall VirtualLock(ptr long)
+@@ -1251,34 +1250,37 @@
+ @ stdcall WaitForMultipleObjectsEx(long ptr long long long)
+ @ stdcall WaitForSingleObject(long long)
+ @ stdcall WaitForSingleObjectEx(long long long)
+-@ stdcall -version=0x600+ WaitForThreadpoolIoCallbacks(ptr long) ntdll.TpWaitForIoCompletion
+-@ stdcall -version=0x600+ WaitForThreadpoolTimerCallbacks(ptr long) ntdll.TpWaitForTimer
+-@ stdcall -version=0x600+ WaitForThreadpoolWaitCallbacks(ptr long) ntdll.TpWaitForWait
+-@ stdcall -version=0x600+ WaitForThreadpoolWorkCallbacks(ptr long) ntdll.TpWaitForWork
++@ stdcall WaitForThreadpoolIoCallbacks(ptr long) ntdll_vista.TpWaitForIoCompletion
++@ stdcall WaitForThreadpoolTimerCallbacks(ptr long) ntdll_vista.TpWaitForTimer
++@ stdcall WaitForThreadpoolWaitCallbacks(ptr long) ntdll_vista.TpWaitForWait
++@ stdcall WaitForThreadpoolWorkCallbacks(ptr long) ntdll_vista.TpWaitForWork
+ @ stdcall WaitNamedPipeA(str long)
+ @ stdcall WaitNamedPipeW(wstr long)
+-@ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
+-@ stdcall -version=0x600+ WakeConditionVariable(ptr) ntdll.RtlWakeConditionVariable
+-@ stub -version=0x600+ WerGetFlags
+-@ stub -version=0x600+ WerRegisterFile
+-@ stub -version=0x600+ WerRegisterMemoryBlock
+-@ stub -version=0x600+ WerSetFlags
+-@ stub -version=0x600+ WerUnregisterFile
+-@ stub -version=0x600+ WerUnregisterMemoryBlock
+-@ stub -version=0x600+ WerpCleanupMessageMapping
+-@ stub -version=0x600+ WerpInitiateRemoteRecovery
+-@ stub -version=0x600+ WerpNotifyLoadStringResource
+-@ stub -version=0x600+ WerpNotifyLoadStringResourceEx
+-@ stub -version=0x600+ WerpNotifyUseStringResource
+-@ stub -version=0x600+ WerpStringLookup
++@ stdcall WakeAllConditionVariable(ptr) ntdll_vista.RtlWakeAllConditionVariable
++@ stdcall WakeConditionVariable(ptr) ntdll_vista.RtlWakeConditionVariable
++@ stdcall WaitOnAddress(ptr ptr long long)
++@ stdcall WakeByAddressAll(ptr)
++@ stdcall WakeByAddressSingle(ptr)
++@ stub WerGetFlags
++@ stub WerRegisterFile
++@ stub WerRegisterMemoryBlock
++@ stub WerSetFlags
++@ stub WerUnregisterFile
++@ stub WerUnregisterMemoryBlock
++@ stub WerpCleanupMessageMapping
++@ stub WerpInitiateRemoteRecovery
++@ stub WerpNotifyLoadStringResource
++@ stub WerpNotifyLoadStringResourceEx
++@ stub WerpNotifyUseStringResource
++@ stub WerpStringLookup
+ @ stdcall WideCharToMultiByte(long long wstr long ptr long ptr ptr)
+ @ stdcall WinExec(str long)
+ @ stdcall Wow64DisableWow64FsRedirection(ptr)
+ @ stdcall Wow64EnableWow64FsRedirection(long)
+-@ stub -version=0x600+ Wow64GetThreadContext
++@ stub Wow64GetThreadContext
+ @ stdcall Wow64RevertWow64FsRedirection(ptr)
+-@ stub -version=0x600+ Wow64SetThreadContext
+-@ stub -version=0x600+ Wow64SuspendThread
++@ stub Wow64SetThreadContext
++@ stub Wow64SuspendThread
+ @ stdcall WriteConsoleA(long ptr long ptr ptr)
+ @ stdcall WriteConsoleInputA(long ptr long ptr)
+ @ stdcall WriteConsoleInputVDMA(long long long long)
+diff --git a/dll/win32/kernel32/winnls/string/locale.c b/dll/win32/kernel32/winnls/string/locale.c
+index 80e5feef745..28eb4df0fea 100644
+--- a/dll/win32/kernel32/winnls/string/locale.c
++++ b/dll/win32/kernel32/winnls/string/locale.c
+@@ -6816,7 +6816,7 @@ GEOID WINAPI DECLSPEC_HOTPATCH GetUserGeoID( GEOCLASS geoclass )
+ }
+ 
+ 
+-#if (__REACTOS__ && DLL_EXPORT_VERSION >= 0x600)
++#if __REACTOS__   /* (in every build: their Rtl halves come from ntdll_vista: Rainyday, its 0008) */
+ /******************************************************************************
+  *      GetUserPreferredUILanguages   (kernelbase.@)
+  */
+@@ -7033,7 +7033,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH IsDBCSLeadByteEx( UINT codepage, BYTE testchar )
+ }
+ 
+ 
+-#if (__REACTOS__ && DLL_EXPORT_VERSION >= 0x600)
++#if __REACTOS__   /* (in every build: Rainyday, its 0008) */
+ /******************************************************************************
+  *	IsNormalizedString   (kernelbase.@)
+  */

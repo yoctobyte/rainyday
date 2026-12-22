@@ -12,8 +12,17 @@ if [[ $(head -1 "$src") == "# rainyday-gnu-asm" ]]; then
   if grep -qiE '^[[:space:]]*(ALIAS[[:space:]]*<|\.weakref[[:space:]]|(PUBLIC|EXTERN)[[:space:]]+&)' "$src"; then
     python3 -I "$(dirname "$(readlink -f "$0")")/masm2gas.py" "$src" "$d/g.s" || exit 1
     # (LLVM's assembler: its weak externals search ALIAS as MASM's do, so a library indexes them; GNU as's
-    #  search NOLIBRARY and lld-link then leaves an export through one undefined)
+    #  search NOLIBRARY and lld-link then leaves an export through one undefined. Without weak externals, only
+    #  PUBLIC/EXTERN through a macro's parameter (win32u's and ntoskrnl's stubs, 0149): GNU as, which takes the
+    #  .func and .ENDPROLOG of ReactOS's asm macros that LLVM's refuses)
+    grep -qiE '^[[:space:]]*(ALIAS[[:space:]]*<|\.weakref[[:space:]])' "$src" ||
+      exec "${cc[@]}" -x assembler "$d/g.s" -o "$obj"
     exec clang --target=x86_64-pc-windows-msvc -c -x assembler "$d/g.s" -o "$obj"
+  fi
+  # (MASM's hex literals, 10h, that a macro passes on to GNU directives (.seh_savereg rdx, 10h: rpcrt4's, 0149):
+  #  as 0x10)
+  if grep -qE '[^0-9A-Za-z_$][0-9][0-9A-Fa-f]*[hH]\b' "$src"; then
+    sed -E 's/(^|[^0-9A-Za-z_$])([0-9][0-9A-Fa-f]*)[hH]\b/\10x\2/g' "$src" > "$d/h.s" && src=$d/h.s
   fi
   exec "${cc[@]}" -x assembler "$src" -o "$obj"
 fi

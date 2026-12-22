@@ -27,12 +27,12 @@ wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
 [[ -n ${WINE_PE:-} || -f $wine/wined3d.dll ]] || "$here/wine-build.sh" "$wine" || exit 1
 gpu=${NOTGPU:-0}
 if ((gpu)); then
-  mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
+  mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out-notgpu}
   ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay}
   [[ -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1
   [[ -f $ov/alp.tar ]] || "$here/notgpu-overlay.sh" "$ov" || exit 1
 else
-  mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
+  mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out}
   [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
 fi
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-sdl.XXXXXX")

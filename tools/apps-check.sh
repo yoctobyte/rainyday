@@ -134,7 +134,7 @@ for name in "${names[@]}"; do
    # (APPS_MAPS_AT=N: N s in, the biggest process's maps once, on its console: to place a sampled RIP, 0153)
   files=
   if ((gl)); then
-    mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
+    mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out}
     [[ -f $mesa/opengl32.dll ]] || "$here/mesa-build.sh" "$mesa" > /dev/null || exit 1
     files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
     pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ."

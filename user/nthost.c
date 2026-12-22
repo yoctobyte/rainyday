@@ -3,7 +3,7 @@
    the system time plus 60 or 120 minutes as the zone's id says, and FileTimeToLocalFileTime agrees. And
    LC_TIME=nl_NL.UTF-8 (no LANG): the user's locale Dutch (0x413: decimal comma, d-M-yyyy), the UI language and the
    system's still English. The look: told "settings scheme=dark accent=3584E4 dpi=120" before it starts, the system
-   colours are the dark scheme's with that accent (the selection's, GetSysColorBrush's too) and LOGPIXELSY is 120; then
+   colours are the dark scheme's with that accent (the selection's, GetSysColorBrush's too) and LOGPIXELSY is 120, NOT's own metrics scaled to it (caption 23, not 18); then
    with a window up it says "waiting for a change", is told "scheme=light accent=E01B24" and sees WM_SYSCOLORCHANGE
    and the light scheme with the new accent. */
 #include <windows.h>
@@ -83,6 +83,13 @@ int main(void)
               brush_is(COLOR_WINDOW, 0x1E1E1E),
           "dark scheme with the accent");
     check(dpi == 120, "dpi");
+    NONCLIENTMETRICSW ncm = { sizeof ncm };
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0);
+    printf("nthost: metrics at 120: caption %d scroll %d border %d icon %d, caption font %ld\n", GetSystemMetrics(SM_CYCAPTION),
+           GetSystemMetrics(SM_CXVSCROLL), GetSystemMetrics(SM_CXBORDER), GetSystemMetrics(SM_CXICON), ncm.lfCaptionFont.lfHeight);
+    check(GetSystemMetrics(SM_CYCAPTION) == 23 && GetSystemMetrics(SM_CXVSCROLL) == 20 && GetSystemMetrics(SM_CXBORDER) == 1 &&
+              GetSystemMetrics(SM_CXICON) == 40 && ncm.lfCaptionFont.lfHeight == -14,
+          "NOT's metrics scaled to the DPI");
     WNDCLASSW wc = { 0 };
     wc.lpfnWndProc = wproc;
     wc.hInstance = GetModuleHandleW(0);
@@ -104,6 +111,8 @@ int main(void)
     check(changed && GetSysColor(COLOR_WINDOW) == 0xFFFFFF && GetSysColor(COLOR_HIGHLIGHT) == 0x241BE0 &&
               brush_is(COLOR_HIGHLIGHT, 0x241BE0),
           "live change");
+    printf("nthost: metrics at 96: caption %d scroll %d\n", GetSystemMetrics(SM_CYCAPTION), GetSystemMetrics(SM_CXVSCROLL));
+    check(GetSystemMetrics(SM_CYCAPTION) == 18 && GetSystemMetrics(SM_CXVSCROLL) == 16, "metrics back at 96 dpi");
     DestroyWindow(w);
     printf(bad ? "nthost: %d wrong\n" : "nthost: ok\n", bad);
     return bad;

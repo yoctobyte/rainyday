@@ -182,6 +182,14 @@ if [[ -n ${APP:-} ]]; then
   done
 fi
 ros=${ROS_SYSTEM32:-}
+if [[ -n $ros && -z ${APP:-} ]]; then   # (the suite's comctl32 from ROS_SYSTEM32's winsxs too, as from the ISO below)
+  for f in "$ros"/../winsxs/amd64_microsoft.windows.common-controls_*/*; do
+    [[ -f $f ]] || continue
+    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/${f##*/}
+    [[ $f == *.dll && -f $p ]] || p=$f
+    appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$p")
+  done
+fi
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
 sxs=${ROS_SYSTEM32:+$ROS_SYSTEM32/../winsxs/manifests}
 if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then

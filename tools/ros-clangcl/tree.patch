@@ -224,19 +224,6 @@ index dbdd3e41809..c9751656965 100644
  
  __INTRIN_INLINE_SSE2 __m128i _mm_setr_epi32(int i0, int i1, int i2, int i3)
  {
-@@ -1785,10 +1821,12 @@ __INTRIN_INLINE_SSE2 __m128i _mm_packus_epi16(__m128i a, __m128i b)
-     ((__m128i)__builtin_ia32_vec_set_v8hi((__v8hi)(__m128i)(a), (int)(b),        \
-                                           (int)(imm)))
- 
-+#if !defined(__clang__) || __clang_major__ < 20 /* (MMX builtins gone in clang 20: 0139 experiment) */
- __INTRIN_INLINE_SSE2 int _mm_movemask_epi8(__m128i a)
- {
-     return __builtin_ia32_pmovmskb128((__v16qi)a);
- }
-+#endif
- 
- #define _mm_shuffle_epi32(a, imm)                                              \
-     ((__m128i)__builtin_ia32_pshufd((__v4si)(__m128i)(a), (int)(imm)))
 @@ -1879,15 +1917,19 @@ __INTRIN_INLINE_SSE2 __m128i _mm_unpacklo_epi64(__m128i a, __m128i b)
  #endif
  }
@@ -509,3 +496,57 @@ index 81bcc438e4e..0f74b936a16 100644
  Introduceți un număr între 1 și %d."
      PD32_PRINT_ERROR                      "Eroare imprimare"
      PD32_NO_DEFAULT_PRINTER               "Imprimanta implicită nu a fost definită."
+diff --git a/dll/win32/tapiui/lang/ro-RO.rc b/dll/win32/tapiui/lang/ro-RO.rc
+index 9efc907b79e..45f768c6a4e 100644
+--- a/dll/win32/tapiui/lang/ro-RO.rc
++++ b/dll/win32/tapiui/lang/ro-RO.rc
+@@ -417,13 +417,13 @@ BEGIN
+     84 "Confirmare revocare"
+     85 "Amplasarea propriea"
+     86 "<nici un furnizor de servicii disponibil pentru instalare>"
+-    87 "Caracterul introdus este incorect.\n\nCaractere corecte sunt 0 p\xE2nă la 9, A p\xE2nă la D, *, #, +, !, spaţiu şi virgulă."
++    87 "Caracterul introdus este incorect.\n\nCaractere corecte sunt 0 până la 9, A până la D, *, #, +, !, spaţiu şi virgulă."
+     88 "Este necesar să introduceţi codul internaţional al purtătoarei pentru această amplasare."
+     89 "Este necesar să introduceţi codul purtătoarei pentru această amplasare."
+-    90 "Această pagină \xEEncearcă să efectueze sau să monitorizeze apeluri telefonice sau alte conexiuni multimedia pe computer.\nPermiteţi să continue?"
+-    91 "Această pagină \xEEncearcă să acceseze informaţii director \xEEn reţea.\nPermiteţi să continue?"
+-    92 "Această pagină \xEEncearcă să acceseze sau să modifice informaţii de consultare \xEEn reţea.\nPermiteţi să continue?"
+-    93 "Această pagină \xEEncearcă să acceseze sau să modifice informaţii \xEEn registry.\nPermiteţi să continue?"
++    90 "Această pagină încearcă să efectueze sau să monitorizeze apeluri telefonice sau alte conexiuni multimedia pe computer.\nPermiteţi să continue?"
++    91 "Această pagină încearcă să acceseze informaţii director în reţea.\nPermiteţi să continue?"
++    92 "Această pagină încearcă să acceseze sau să modifice informaţii de consultare în reţea.\nPermiteţi să continue?"
++    93 "Această pagină încearcă să acceseze sau să modifice informaţii în registry.\nPermiteţi să continue?"
+     1064 "Imposibil de deschis panoul de control Telefon şi modem. Este posibil să aveţi o problemă cu pornirea serviciului de telefonie."
+     1065 "Eliminare furnizor"
+     15800 "23"
+diff --git a/dll/win32/rpcrt4/CMakeLists.txt b/dll/win32/rpcrt4/CMakeLists.txt
+index 277e32c9511..e6877744e0e 100644
+--- a/dll/win32/rpcrt4/CMakeLists.txt
++++ b/dll/win32/rpcrt4/CMakeLists.txt
+@@ -42,9 +42,12 @@ list(APPEND SOURCE
+     unix_func.c
+     ${CMAKE_CURRENT_BINARY_DIR}/epm_c.c)
+ 
+-if(MSVC)
++if(MSVC AND NOT USE_CLANG_CL)   # (clang-cl: thunks.c's GNU asm, as gcc's build; Rainyday's tree.patch, 0149)
+     add_asm_files(rpcrt4_asm msvc.S thunks-msvc.s)
+ endif()
++if(USE_CLANG_CL)
++    add_definitions(-DWINE_ASM_GNU)
++endif()
+ 
+ list(APPEND PCH_SKIP_SOURCE
+     ndr_typelib.c
+diff --git a/sdk/include/wine/asm.h b/sdk/include/wine/asm.h
+index f3e434a6615..9f95e08c113 100644
+--- a/sdk/include/wine/asm.h
++++ b/sdk/include/wine/asm.h
+@@ -64,7 +64,7 @@
+ #endif
+ 
+ /* ReactOS */
+-#if defined(_MSC_VER)
++#if defined(_MSC_VER) && !(defined(__clang__) && defined(WINE_ASM_GNU))   /* (WINE_ASM_GNU: clang-cl takes the GNU asm: Rainyday's tree.patch, 0149) */
+ # define __ASM_DEFINE_FUNC(name,code)
+ #elif defined(__GNUC__)
+ # define __ASM_DEFINE_FUNC(name,code) \

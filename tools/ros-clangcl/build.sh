@@ -3,7 +3,8 @@
 # Needs clang-cl, lld-link and llvm-{lib,rc,mt,ml} 20 or later (Ubuntu's llvm-21 here), binutils' x86_64-w64-mingw32
 # windmc and gcc (as an assembler). The shims here stand in for MSVC's cl, ml64 and rc. tree.patch is the one
 # compatibility patch to ReactOS's build (case of a directory, host tools on Linux, MMX intrinsics gone in clang
-# 20, an MSVC-only link flag, a byte escape in comdlg32's Romanian strings llvm-rc refuses), applied after the tree's own
+# 20, an MSVC-only link flag, byte escapes in comdlg32's and tapiui's Romanian strings llvm-rc refuses, rpcrt4's thunks
+# from thunks.c's GNU asm instead of its MASM ones), applied after the tree's own
 # patches (ros-build), file by file: a part the tree has already is skipped.
 #   tools/ros-clangcl/build.sh TARGET...      (ROS_TREE: the tree, default /scratch/rainyday/ros-56ca095)
 set -euo pipefail
@@ -30,4 +31,4 @@ cd "$ROS_TREE/output-clangcl-amd64"
 export PATH=$t:$PATH
 [[ -f build.ninja ]] || nice -n 10 cmake -G Ninja -DENABLE_CCACHE:BOOL=0 -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$here/toolchain-clangcl.cmake" \
   -DROS_TREE="$ROS_TREE" -DROS_CLANGCL_TOOLS="$t" -DARCH:STRING=amd64 -DUSE_CLANG_CL:BOOL=1 -DCMAKE_BUILD_TYPE=Release .. > cmake.log
-nice -n 10 ninja -j2 "$@"
+nice -n 10 ninja -j"${ROS_JOBS:-2}" "$@"   # (ROS_JOBS: threads, default 2: plexus's share)

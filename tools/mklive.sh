@@ -29,6 +29,9 @@
 # all they need (tools/not-bundle.sh: ROS_SYSTEM32 ReactOS's system32, its
 # Fonts and winsxs beside it; Rainyday's patched DLLs), NOT's own face
 # OpenDyslexic with its licence (tools/fetch-fonts.sh into the payload first).
+# NOT_GPU=1 (with NOT_PROGS): the host GPU for Windows programs' GL and D3D
+# (0120): Mesa's virgl opengl32 (MESA_OUT), not-gpu and the Alpine packages it
+# runs on (tools/notgpu-overlay.sh NOTGPU_HW=1) at /opt/alp.
 # SSH_KEYS=FILE: an ssh server too (dropbear, unless the userland has it
 # from DROPBEAR=a bundle, default $RAINYDAY_PAYLOAD/dropbear.tgz: the
 # binaries and their libraries), root's authorized_keys FILE; keys only
@@ -65,8 +68,19 @@ if [[ -n ${SSH_KEYS:-} ]]; then
 fi
 if [[ -n ${NOT_PROGS:-} ]]; then
   : "${ROS_SYSTEM32:?mklive: NOT_PROGS needs ROS_SYSTEM32, the system32 of a ReactOS tree}"
+  if [[ ${NOT_GPU:-0} != 0 ]]; then    # (0120, the owner 12-22: the host GPU for Windows' GL/D3D, in the image)
+    : "${MESA_OUT:=/scratch/rainyday/us/mesa/out-notgpu}"; export MESA_OUT   # (Mesa's virgl opengl32: mesa-build.sh NOTGPU=1)
+    [[ -f $MESA_OUT/opengl32.dll ]] || { echo "mklive: NOT_GPU needs $MESA_OUT/opengl32.dll (NOTGPU=1 tools/mesa-build.sh)"; exit 1; }
+  fi
   # shellcheck disable=SC2086
   "$here/not-bundle.sh" "$t" $NOT_PROGS
+  if [[ ${NOT_GPU:-0} != 0 ]]; then    # not-gpu and the Alpine packages it runs on (virglrenderer, Mesa's drivers: MIT)
+    ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay-hw}
+    [[ -f $ov/alp.tar ]] || NOTGPU_HW=1 "$here/notgpu-overlay.sh" "$ov" || exit 1
+    mkdir -p "$t/opt/alp"
+    tar -C "$t/opt/alp" -xf "$ov/alp.tar"
+    install -m 755 "$ov/not-gpu.sh" "$t/usr/lib/not/not-gpu"   # (no render node, as in a VM: the programs draw with softpipe)
+  fi
 fi
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 rumpusb=

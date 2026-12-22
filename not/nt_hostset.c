@@ -5,7 +5,8 @@
    A key not told keeps its value. The system colours: the classic scheme for light, a dark one for dark, the accent
    on the selection, the active caption and the menu's highlight; applied live (WM_SYSCOLORCHANGE, repainted). The
    DPI: LOGPIXELSX/Y (GetDeviceCaps) and gpsi->dmLogPixels: programs size their fonts by it (as Windows' "large
-   fonts"); NOT's own metrics stay at 96's. No ReactOS tool (desk.cpl) runs for any of it. */
+   fonts"); NOT's own metrics (captions, frames, scroll bars, menus, icons) and its UI fonts scale with
+   it too (the owner, 12-22): nothing changes at 96 dpi. No ReactOS tool (desk.cpl) runs for any of it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,8 +40,10 @@ static int bright(uint32_t c)           /* (light enough for black text on it) *
 
 static void colours_apply(void)
 {
-    if (scheme_dark < 0 && accent < 0)
+    if (scheme_dark < 0 && accent < 0) {
+        win_syscolors_changed();        /* (a DPI change alone: repainted) */
         return;
+    }
     uint32_t rgb[31];
     int idx[31];
     memcpy(rgb, scheme_dark > 0 ? dark : light, sizeof rgb);
@@ -92,7 +95,8 @@ void host_settings(const char *body, size_t len)
             int d = atoi(v);
             if (d >= 48 && d <= 480 && d != host_dpi) {
                 host_dpi = d;
-                *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_dmLogPixels) = (uint16_t)d;
+                metrics_dpi();          /* (NOT's own metrics too, and dmLogPixels: the owner, 12-22) */
+                colours = 1;            /* (everything repainted at the new sizes) */
             }
         }
     }

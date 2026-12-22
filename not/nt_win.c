@@ -3339,7 +3339,7 @@ static void nc_paint(uint32_t w)
         uint64_t buf = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
         if (nb && buf) {
             struct logfont lf;
-            lf_face(&lf, "Tahoma", (ex & WS_EX_TOOLWINDOW) ? -10 : -11, 700);  /* (NONCLIENTMETRICS' caption fonts, ReactOS's) */
+            lf_face(&lf, "Tahoma", dpi_px((ex & WS_EX_TOOLWINDOW) ? -10 : -11), 700);  /* (NONCLIENTMETRICS' caption fonts, ReactOS's) */
             int32_t th = 0;
             gdi_frame_text_width(&lf, (const uint16_t *)AREA(OFF(buf)), (int)nb, &th);
             int32_t clip[4] = { cap[0] + 2, cap[1], g.text_right - 2, cap[3] };
@@ -5203,14 +5203,15 @@ enum { C_MENU = 4, C_MENUTEXT = 7, C_HIGHLIGHT = 13, C_HIGHLIGHTTEXT = 14 };
 
 static void menu_font(struct logfont *lf, int bold)
 {
-    lf_face(lf, "Tahoma", -11, bold ? 700 : 400);   /* (NONCLIENTMETRICS' menu font; NOT's UI face draws it) */
+    lf_face(lf, "Tahoma", dpi_px(-11), bold ? 700 : 400);   /* (NONCLIENTMETRICS' menu font; NOT's UI face draws it) */
 }
 
 static int32_t menu_text_height(void)
 {
-    static int32_t h;
-    if (!h) {
+    static int32_t h, at;
+    if (!h || at != host_dpi) {
         struct logfont lf;
+        at = host_dpi;
         uint16_t x = 'X';
         menu_font(&lf, 0);
         gdi_frame_text_width(&lf, &x, 1, &h);
@@ -8065,7 +8066,7 @@ void nt_user_call_two_param(struct call *c)
 static void spi_logfont(uint8_t lf[92], int32_t height, int32_t weight)
 {
     memset(lf, 0, 92);
-    *(int32_t *)lf = height;
+    *(int32_t *)lf = dpi_px(height);   /* (at 96 dpi: scaled to the host's) */
     *(int32_t *)(lf + 16) = weight;
     lf[23] = 1;                         /* DEFAULT_CHARSET */
     static const char face[] = "Tahoma";
@@ -8181,7 +8182,7 @@ void nt_user_system_parameters_info(struct call *c)
         }
         memset(im, 0, sizeof im);
         *(uint32_t *)im = cb;
-        *(int32_t *)(im + 4) = 75, *(int32_t *)(im + 8) = 75, *(int32_t *)(im + 12) = 1;
+        *(int32_t *)(im + 4) = met(38), *(int32_t *)(im + 8) = met(39), *(int32_t *)(im + 12) = 1;
         spi_logfont(im + 16, -11, 400);
         done_value(c, !poke(c->q.pid, pv, im, sizeof im));
         return;
