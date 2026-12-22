@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* drivers/gpu/virtio: the virtio bus, for one driver process. Linux's
    drivers/virtio/virtio.c without its driver model (bus_type, device_add,
    OF nodes, sysfs attributes, the device index allocator), which LinuxKPI

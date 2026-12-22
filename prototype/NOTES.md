@@ -127,7 +127,7 @@ verify_linux_elf_mapping 838); the live path is linux_execve_at (795), linux_roo
 1.5-3k lines, but it would touch ~10k lines of transactional code we don't know.
 
 ## 2026-11-12 — option 2 on real Ginux: hello + compile work; self-host hit the stack size
-- borg (i7-6700, Skylake, SMEP+SMAP, /dev/kvm rw for rene) runs Ginux under KVM. ssh is `rene@borg`.
+- borg (i7-6700, Skylake, SMEP+SMAP, /dev/kvm usable) runs Ginux under KVM.
   Copied ginux (no target/.git) + payload + driver to ~/gibix there; no Rust needed on borg.
 - Under KVM the 9 MB wget failed once: "ginux: socket receive timeout" + EAGAIN. Under TCG it was fine.
   The driver now retries the fetch.

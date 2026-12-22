@@ -45,8 +45,10 @@ as such.
 3. **Third-party code stays separate.** Code from other projects (drivers,
    filesystems) lives in its own directory with its own licence file,
    preferably under a permissive licence (BSD, ISC, MIT). GPL code is
-   kept out of the repository; an installer fetches or builds it on the
-   user's machine, with the user's agreement.
+   kept out of the kernel, and out of the repository but for a few files
+   listed in `NOTICE` (a Linux selftest, the virtio bus of a driver
+   process, patches to GPL programs); the rest an installer fetches or
+   builds on the user's machine, with the user's agreement.
 4. **Credit.** Anything derived from Ginux is marked where it appears and
    in `NOTICE`.
 
@@ -88,5 +90,5 @@ relicensing (see `CONTRIBUTING.md`). No Rainyday code is derived from Ginux
 credit to Ginux stays in `NOTICE`.
 
 Parts of others' code keep their own licence where they are, marked in
-the file and listed in `NOTICE`: today one, the ESP32-S3's octal PSRAM
-set-up from ESP-IDF (Apache-2.0).
+the file and listed in `NOTICE`; in the kernel only ESP-IDF's (Apache-2.0),
+in the ESP32-S3 build.

@@ -7,12 +7,12 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-19
-summary: via's stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing
+summary: a server's stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing
 ---
 
-# 0164 Rainyday as a server: via's stack, inventory
+# 0164 Rainyday as a server: a server's stack, inventory
 
-Owner 2026-12-19: could Rainyday take over server tasks? via is the example:
+Owner 2026-12-19: could Rainyday take over server tasks? The example is a small gateway:
 nginx, Python apps, VPN tunnels. Don't build everything yet; first test what
 works and list what is missing. amd64 hardware dodges the aarch64 port (see
 0163 part 2).
@@ -30,7 +30,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
   /dev/shm mounted), subprocess, a venv with pip installing flask and
   gunicorn from PyPI, gunicorn -w 2 behind nginx (50 requests).
 - **Firewall:** nft tables, chains and rules, and a drop that takes effect.
-- **Other:** socat as a TCP forwarder (via's systemd-socket-proxyd role),
+- **Other:** socat as a TCP forwarder (systemd-socket-proxyd's role),
   outbound HTTPS.
 - **OpenVPN 2.7:** p2p over UDP, both ends "Initialization Sequence
   Completed".
@@ -47,7 +47,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
 - 5860cb8: per-device MTU (SIOCSIFMTU, ip link set mtu). TCP's MSS follows
   it, and IP sends nothing over it.
 
-## Missing, roughly in order of what via needs
+## Missing, roughly in order of what it needs
 
 1. **IPv6: none at all.** Since 99c3bb6, AF_INET6 sockets are a dual-stack stub with IPv4 inside, so [::] servers work; real IPv6 is still missing. Before that, AF_INET6 was EAFNOSUPPORT. Python's
    `http.server` binds `::` and dies. Tailscale disables tunneled IPv6.
@@ -55,7 +55,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
    Also needed for the public internet. The biggest item.
 2. **Policy routing: done in 9516109** (tables, rules, fwmark, SO_MARK). tailscaled with a real tun now starts, installs its rules 5210-5270, and waits at NeedsLogin. Logging in needs an auth key from the owner. At `tailscale up`, its netfilter rules go through iptables (item 4): use `--netfilter-mode=off` until then. Before: no `ip rule`, one table. tailscaled with a
    real tun stops at "router.Up: adding IP rules: operation not supported".
-   A Tailscale gate in both tailnets needs it. Alternatively, run two
+   A Tailscale gate in two tailnets needs it. Alternatively, run two
    tailscaleds in userspace-networking mode (works now, but has no
    tailnet IPs on the host: SOCKS/HTTP proxy only).
 3. **wireguard-go: works since 467df44 and 38a3aa3** (handshake and transfer between two local interfaces). Before: the device started (tun, offloads, MTU), but `wg set`
@@ -74,7 +74,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
 5. **IP fragmentation (owner 12-19: not needed now; jumbo frames are a future ticket, when a 10 Gb adapter can be tested):** none sent (DF always) and none reassembled.
    This is fine with VPN MTUs set right; it is a gap for UDP to the open
    internet.
-6. **Not tried yet:** libvirt/KVM (webvm). It needs /dev/kvm inside
+6. **Not tried yet:** libvirt/KVM. It needs /dev/kvm inside
    Rainyday, i.e. nested virtualization or the hardware, plus bridges or
    veth. There are no veth, bridges, or moving interfaces between network
    namespaces (RTM_NEWLINK kind: EOPNOTSUPP). Also not tried: cloudflared

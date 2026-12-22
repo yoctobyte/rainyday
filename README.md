@@ -10,7 +10,7 @@ A small Unix-like kernel and userland, **built entirely by
 which compiles itself on the running system. One source tree aims at two very
 different machines: an x86-64 PC and an ESP32.
 
-Status: **private, booting.** The kernel is built by pxx alone (C, `.S`
+Status: **alpha: it boots and runs a lot, and nothing is promised yet.** The kernel is built by pxx alone (C, `.S`
 and the link) and, as the reference, by gcc; both builds pass the same
 regression of well over a hundred checks under QEMU. On it: pxx compiles
 itself byte-identical to the host build; Alpine's dynamic musl userland
@@ -202,15 +202,15 @@ syscalls, with paths, and how programs exit.
 
 ## Name
 
-Working name, private. Before anything goes public: trademark and domain
-check. (`github.com/gibix` is an unrelated, active user, which is why the
-prototype's name was not kept.)
+Gibix, the prototype's name, was not kept: `github.com/gibix` is an
+unrelated, active user.
 
 ## Licence
 
 MIT (`LICENSE`; Apache-2.0 until 2026-11-17), with credit to Ginux as a
-reference in `NOTICE`. One ESP32 part, the PSRAM set-up from ESP-IDF,
-keeps its Apache-2.0 licence (marked in the file, listed in `NOTICE`).
+reference in `NOTICE`. A few files from other projects keep their own
+licences (ESP-IDF's Apache-2.0, some GPL and LGPL ones outside the kernel):
+marked in the file, listed in `NOTICE`, the texts in `LICENSES/`.
 `PROVENANCE.md` says where the code comes from and the rules that keep it
 clean; `CONTRIBUTING.md` asks contributors for a DCO sign-off and a
 relicensing grant (so that the licence can change again). Third-party
@@ -218,4 +218,4 @@ programs Rainyday runs are not in this repository and keep their own licences.
 GPL code is never built into or for the kernel: Linux's DRM drivers
 (GPL-2.0) run only as processes of their own (drmhost-*), built on the
 machine or shipped built with their complete source on the same image
-(`PROVENANCE.md`; putting that source on the live image is ticket 0088).
+(`PROVENANCE.md`, ticket 0088).

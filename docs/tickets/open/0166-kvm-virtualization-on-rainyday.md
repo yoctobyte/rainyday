@@ -11,8 +11,7 @@ summary: Virtualization: libvirt and QEMU on Rainyday, then /dev/kvm (Linux's AB
 ---
 # Virtualization on Rainyday
 
-via runs VMs (webvm, through libvirt). The owner (12-21) wants Rainyday to
-do it too. Linux's ABI (/dev/kvm) is the target, so QEMU, libvirt,
+The owner (12-21) wants Rainyday to run VMs through libvirt. Linux's ABI (/dev/kvm) is the target, so QEMU, libvirt,
 cloud-hypervisor and Firecracker run unchanged.
 
 ## Steps
