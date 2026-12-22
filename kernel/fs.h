@@ -447,6 +447,8 @@ void file_console_node(struct inode *ip);       /* /dev/console's node, for the 
 struct file *file_dup(struct file *f);
 struct file *file_hold_inode(struct file *f, struct inode *ip);
 void eventfd_signal(struct file *f);       /* fs/event.c: an eventfd, one more */
+int eventfd_hook(struct file *f, void (*fn)(void *arg), void *arg);   /* a kernel user told of each signal (0: none); -EBUSY: taken */
+uint64_t eventfd_take(struct file *f);     /* its count, now 0 */
 void file_close(struct file *f);
 #define O_PATH 010000000                        /* a descriptor that only names a place */
 struct file *file_open_path(struct inode *ip, int flags);   /* an O_PATH one */

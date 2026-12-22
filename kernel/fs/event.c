@@ -33,7 +33,29 @@ extern uint64_t boot_epoch;
 struct eventfd {
     uint64_t count;
     int semaphore;
+    void (*hook)(void *arg);    /* a kernel user's (KVM's irqfd): told at each signal, it takes the count */
+    void *hook_arg;
 };
+
+int eventfd_hook(struct file *f, void (*fn)(void *arg), void *arg)
+{
+    struct eventfd *e = f->priv;
+    if (fn && e->hook)
+        return -EBUSY;
+    e->hook = fn;
+    e->hook_arg = arg;
+    return 0;
+}
+
+uint64_t eventfd_take(struct file *f)
+{
+    struct eventfd *e = f->priv;
+    uint64_t c = e->count;
+    e->count = 0;
+    if (c)
+        wakeup(&poll_chan);             /* (a writer that waited for room) */
+    return c;
+}
 
 /* ---- timerfd ---- */
 
@@ -167,6 +189,10 @@ void eventfd_signal(struct file *f)
     struct eventfd *e = f->priv;
     if (e->count < UINT64_MAX - 1)
         e->count++;
+    if (e->hook) {
+        e->hook(e->hook_arg);
+        return;
+    }
     poll_wake_key(e);
 }
 
@@ -502,7 +528,9 @@ long event_write(struct file *f, const void *buf, uint64_t n)
             return -EINTR;
     }
     e->count += v;
-    if (v)
+    if (v && e->hook)
+        e->hook(e->hook_arg);
+    else if (v)
         poll_wake_key(e);
     return 8;
 }

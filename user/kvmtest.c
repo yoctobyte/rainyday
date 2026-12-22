@@ -76,6 +76,71 @@ static void want_out(int vcpu, int port, int val, const char *what)
           "%s: exit %u port %#x value %#x", what, run->exit_reason, run->io.port, data[0]);
 }
 
+/* the split irqchip (QEMU's kernel-irqchip=split): local APICs in the
+   kernel; MSIs into their IRRs, by KVM_SIGNAL_MSI and by an irqfd over an
+   MSI route. No guest code: the APIC page is looked at with KVM_GET_LAPIC. */
+static uint32_t lapic_reg(struct kvm_lapic_state *l, int off)
+{
+    uint32_t x;
+    memcpy(&x, l->regs + off, 4);
+    return x;
+}
+
+static void split_irqchip(int kvm)
+{
+    int vm = ioctl(kvm, KVM_CREATE_VM, 0);
+    if (vm < 0) {
+        CHECK(0, "split: KVM_CREATE_VM: %s", strerror(errno));
+        return;
+    }
+    CHECK(ioctl(vm, KVM_CREATE_IRQCHIP, 0) < 0 && errno == EINVAL, "KVM_CREATE_IRQCHIP refused (no in-kernel PIC/IOAPIC)");
+    struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { 24 } };
+    CHECK(ioctl(vm, KVM_ENABLE_CAP, &cap) == 0, "enable SPLIT_IRQCHIP: %s", strerror(errno));
+    int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
+    CHECK(vcpu >= 0, "split: vcpu: %s", strerror(errno));
+    if (vcpu < 0)
+        goto out;
+    CHECK(ioctl(vm, KVM_ENABLE_CAP, &cap) < 0 && errno == EINVAL, "SPLIT_IRQCHIP after a vCPU refused");
+    static struct kvm_lapic_state l;
+    CHECK(ioctl(vcpu, KVM_GET_LAPIC, &l) == 0, "GET_LAPIC: %s", strerror(errno));
+    CHECK((lapic_reg(&l, 0x30) & 0xFF) == 0x14 && lapic_reg(&l, 0xF0) == 0xFF && (lapic_reg(&l, 0x350) & 0x10000),
+          "APIC at reset: version %#x SVR %#x LINT0 %#x", lapic_reg(&l, 0x30), lapic_reg(&l, 0xF0), lapic_reg(&l, 0x350));
+    /* enabled (SVR bit 8), the APIC base's enable bit set by the MSR */
+    uint32_t svr = 0x1FF;
+    memcpy(l.regs + 0xF0, &svr, 4);
+    CHECK(ioctl(vcpu, KVM_SET_LAPIC, &l) == 0, "SET_LAPIC");
+    struct { struct kvm_msrs h; struct kvm_msr_entry e; } m = { { .nmsrs = 1 }, { .index = 0x1B, .data = 0xFEE00900 } };
+    CHECK(ioctl(vcpu, KVM_SET_MSRS, &m) == 1, "APIC_BASE");
+    struct kvm_msi msi = { .address_lo = 0xFEE00000, .data = 0x41 };    /* to APIC 0, fixed, vector 0x41 */
+    CHECK(ioctl(vm, KVM_SIGNAL_MSI, &msi) == 1, "SIGNAL_MSI delivered");
+    msi.address_lo = 0xFEE05000;                                        /* to APIC 5: nobody */
+    CHECK(ioctl(vm, KVM_SIGNAL_MSI, &msi) == 0, "SIGNAL_MSI to no APIC");
+    CHECK(ioctl(vcpu, KVM_GET_LAPIC, &l) == 0 && (lapic_reg(&l, 0x200 + 0x20) & 2), "vector 0x41 in the IRR: %#x",
+          lapic_reg(&l, 0x220));
+    /* an irqfd on GSI 3, routed as an MSI for vector 0x62 */
+    static struct { struct kvm_irq_routing h; struct kvm_irq_routing_entry e; } rt;
+    rt.h.nr = 1;
+    rt.e.gsi = 3;
+    rt.e.type = KVM_IRQ_ROUTING_MSI;
+    rt.e.u.msi.address_lo = 0xFEE00000;
+    rt.e.u.msi.data = 0x62;
+    CHECK(ioctl(vm, KVM_SET_GSI_ROUTING, &rt) == 0, "GSI routing: %s", strerror(errno));
+    int ev = eventfd(0, EFD_CLOEXEC);
+    struct kvm_irqfd fd = { .fd = (uint32_t)ev, .gsi = 3 };
+    CHECK(ioctl(vm, KVM_IRQFD, &fd) == 0, "IRQFD: %s", strerror(errno));
+    CHECK(ioctl(vm, KVM_IRQFD, &fd) < 0 && errno == EBUSY, "the same eventfd twice refused");
+    uint64_t one = 1;
+    CHECK(write(ev, &one, 8) == 8, "eventfd write");
+    CHECK(ioctl(vcpu, KVM_GET_LAPIC, &l) == 0 && (lapic_reg(&l, 0x200 + 0x30) & 4), "irqfd: vector 0x62 in the IRR: %#x",
+          lapic_reg(&l, 0x230));
+    fd.flags = KVM_IRQFD_FLAG_DEASSIGN;
+    CHECK(ioctl(vm, KVM_IRQFD, &fd) == 0, "IRQFD deassign");
+    close(ev);
+    close(vcpu);
+out:
+    close(vm);
+}
+
 int main(void)
 {
     int kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -85,7 +150,9 @@ int main(void)
     }
     CHECK(ioctl(kvm, KVM_GET_API_VERSION, 0) == 12, "api version");
     CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_USER_MEMORY) == 1, "USER_MEMORY");
-    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IRQCHIP) == 0, "no IRQCHIP");
+    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IRQCHIP) == 1, "IRQCHIP (the split one)");
+    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_SPLIT_IRQCHIP) == 1, "SPLIT_IRQCHIP");
+    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IRQFD) == 1, "IRQFD");
     int vm = ioctl(kvm, KVM_CREATE_VM, 0);
     if (vm < 0) {
         printf("kvmtest: FAIL KVM_CREATE_VM: %s\n", strerror(errno));
@@ -182,6 +249,7 @@ int main(void)
 done:
     close(vcpu);
     close(vm);
+    split_irqchip(kvm);
     close(kvm);
     if (!fails)
         printf("kvmtest: ok\n");

@@ -112,6 +112,7 @@ struct kvm_run {
         struct { uint64_t phys_addr; uint8_t data[8]; uint32_t len; uint8_t is_write; } mmio;
         struct { uint32_t suberror, ndata; uint64_t data[16]; } internal;
         struct { uint32_t type, ndata; uint64_t data[16]; } system_event;
+        struct { uint8_t vector; } eoi;
         char padding[256];
     };
     uint64_t kvm_valid_regs, kvm_dirty_regs;
@@ -127,6 +128,7 @@ struct kvm_run {
 #define KVM_EXIT_FAIL_ENTRY       9
 #define KVM_EXIT_INTR             10
 #define KVM_EXIT_INTERNAL_ERROR   17
+#define KVM_EXIT_IOAPIC_EOI       26
 #define KVM_INTERNAL_ERROR_EMULATION 1
 #define KVM_INTERNAL_ERROR_SIMUL_EX  2
 #define KVM_INTERNAL_ERROR_DELIVERY_EV 3
@@ -162,6 +164,19 @@ struct kvm_ioev {
 
 struct kvm_vcpu;
 
+#define KVM_GSIS     1024               /* GSI routes (MSI ones) */
+#define KVM_IRQFDS   64
+
+struct kvm_route { int used; uint32_t addr_lo, addr_hi, data; };
+
+struct kvm_irqfd_ent {
+    int used;
+    uint32_t gsi;
+    struct file *ev;                    /* the eventfd, held, hooked */
+    struct kvm_vm *vm;
+    volatile int fired;                 /* signalled outside the big lock: delivered by the deferred pass */
+};
+
 struct kvm_vm {
     int refs;                           /* its file and each vCPU's */
     struct mm *mm;                      /* the VMM's memory: slots are addresses in it */
@@ -174,6 +189,9 @@ struct kvm_vm {
     int nvcpu;
     struct kvm_ioev ioev[KVM_IOEVENTFDS];
     uint64_t tss_addr, identity_addr;
+    int split;                          /* KVM_CAP_SPLIT_IRQCHIP: each vCPU's local APIC here (kvm_lapic.c) */
+    struct kvm_route route[KVM_GSIS];
+    struct kvm_irqfd_ent irqfd[KVM_IRQFDS];
     int64_t clock_off;                  /* KVM_SET_CLOCK's: the VM's clock less the host's */
 };
 
@@ -215,7 +233,9 @@ struct kvm_vcpu {
     uint32_t reinject_info, reinject_err, reinject_len;     /* an event the last exit cut off */
     int exc_pending;                    /* an exception to inject (one of ours: #GP, #UD, #DB, #AC) */
     uint32_t exc_info, exc_err;
-    int mp_halted;                      /* KVM_MP_STATE_HALTED (as the VMM says) */
+    uint64_t pvclock_msr, wall_msr;     /* kvmclock's MSRs (bit 0: on) */
+    int pvclock_dirty;                  /* its page to be written again (the clock set) */
+    volatile int blocked;               /* asleep in vcpu_wait (a wakeup on the vCPU to look again) */
     /* what the VMM is to complete at the next KVM_RUN */
     int io_in_pending;                  /* an IN: the value from the pio page into rax */
     int io_size, io_count, io_string, io_rep, io_df;
@@ -229,6 +249,12 @@ struct kvm_vcpu {
     /* CPUID */
     int ncpuid;
     struct kvm_cpuid_entry2 cpuid[KVM_CPUID_MAX];
+    /* the local APIC (kvm_lapic.c; the VM's split irqchip) */
+    uint8_t apic[1024];                 /* its registers, as KVM_GET_LAPIC's page */
+    uint64_t timer_due, timer_period;   /* clock_ns of the next expiry (0: none), periodic's interval */
+    uint64_t timer_start;               /* (clock_ns) the count started: the current count from it */
+    int mp_state;                       /* KVM_MP_STATE_*: RUNNABLE, UNINITIALIZED, INIT_RECEIVED, HALTED */
+    int sipi_pending, sipi_vector;
     uint64_t sigmask;
     int sigmask_set;
 };
@@ -256,4 +282,20 @@ struct kvm_mmio_op {
     uint64_t data;
 };
 int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op);
+/* kvm_lapic.c */
+void lapic_reset(struct kvm_vcpu *v);
+int lapic_read(struct kvm_vcpu *v, uint32_t off, uint32_t *val);
+int lapic_write(struct kvm_vcpu *v, uint32_t off, uint32_t val);   /* >0: an EOI of a level vector (that vector + 1) */
+int lapic_pending(struct kvm_vcpu *v);          /* the vector to deliver now (past the PPR), or -1 */
+void lapic_ack(struct kvm_vcpu *v, int vec);    /* delivered: IRR to ISR */
+void lapic_timer_check(struct kvm_vcpu *v, uint64_t now);
+int lapic_accepts_extint(struct kvm_vcpu *v);   /* LINT0 takes the PIC's interrupts */
+void lapic_set_tpr(struct kvm_vcpu *v, uint64_t cr8);
+uint64_t lapic_get_tpr(struct kvm_vcpu *v);
+long lapic_msi(struct kvm_vm *vm, uint32_t addr_lo, uint32_t data);  /* an MSI delivered: >0 delivered, 0 none took it */
+long kvm_set_gsi_routing(struct kvm_vm *vm, uint64_t arg);
+long kvm_irqfd(struct kvm_vm *vm, uint64_t arg);
+void kvm_irqfd_release(struct kvm_vm *vm);
+void kvm_kick(struct kvm_vcpu *v);              /* kvm.c: out of the guest, or awake from HLT, to look */
+uint64_t clock_ns(void);
 #endif
