@@ -2328,11 +2328,8 @@ static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
             k[(va - lo) / PAGE_SIZE] = 1;
         if (copy_to_user(vec + i, k, m))
             return -EFAULT;
-        if ((i / sizeof k) % 4096 == 4095) {
-            if (p->sig_pending & SIGBIT(SIGKILL))
-                return -EINTR;          /* (killed: its answer goes nowhere) */
-            yield();
-        }
+        if ((i / sizeof k) % 64 == 63 && syscall_break() == 2)
+            return -EINTR;              /* (killed: its answer goes nowhere) */
     }
     return 0;
 }

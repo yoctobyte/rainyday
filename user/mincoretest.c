@@ -39,6 +39,7 @@ int main(void)
         printf("mincoretest: ok (no room for a 256 GiB mapping: skipped)\n");
         return 0;
     }
+    madvise(big, BIG, MADV_NOHUGEPAGE); /* (else page 5 brings its 2 MiB along, if they lie inside: as the address falls) */
     big[4096 * 5] = 1;
     big[BIG - 4096] = 1;
     for (uint64_t i = 0; i < BIG / 4096; i += 1024)
