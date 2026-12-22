@@ -219,6 +219,8 @@ static int prefix_len(uint32_t mask)
 }
 
 /* interface index: lo, or d */
+static const char *qdisc_of(const struct netdev *d);
+
 static void link_msg(struct out *o, int index, uint16_t flags)
 {
     struct ifinfomsg *i = begin(o, RTM_NEWLINK, flags, sizeof *i);
@@ -243,7 +245,7 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     attr32(o, 31 /* IFLA_NUM_TX_QUEUES */, 1);
     attr32(o, 32 /* IFLA_NUM_RX_QUEUES */, 1);
     attr32(o, IFLA_MTU, lo ? 65536 : (uint32_t)NETDEV_MTU(d));
-    attr(o, IFLA_QDISC, lo ? "noqueue" : "pfifo_fast", lo ? 8 : 11);
+    attr(o, IFLA_QDISC, qdisc_of(d), (uint32_t)strlen(qdisc_of(d)) + 1);
     uint8_t mac[6] = { 0 }, bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     if (lo || !d->l3) {                 /* (a TUN has no link-layer address) */
         attr(o, IFLA_ADDRESS, lo ? mac : d->mac, 6);
@@ -730,12 +732,146 @@ static void notice_route(const struct nlmsghdr *h, uint16_t type)
     kfree(o);
 }
 
+/* ---- tc: root qdiscs that shape nothing, and u32 filters whose actions
+   are checksum fixes (libvirt's network: an htb root on its bridge, with
+   a filter fixing DHCP replies' UDP checksums; ours are always whole, so
+   csum changes nothing). A class (a rate, to be enforced), another
+   qdisc, a filter that classifies or does anything else: EOPNOTSUPP. */
+struct tcmsg_k {
+    uint8_t family, pad1;
+    uint16_t pad2;
+    int32_t ifindex;
+    uint32_t handle, parent, info;
+};
+#define TC_H_ROOT 0xFFFFFFFFu
+
+static const char *qdisc_of(const struct netdev *d)
+{
+    return !d ? "noqueue" : d->qdisc[0] ? d->qdisc : d->bridge || d->l3 ? "noqueue" : "pfifo_fast";
+}
+
+/* the attributes nested in a (an rtattr's payload): the first of type, or 0 */
+static const struct rtattr *nested_attr(const struct rtattr *a, uint16_t type)
+{
+    uint32_t off = sizeof *a;
+    while (off + sizeof *a <= a->len) {
+        const struct rtattr *x = (const struct rtattr *)((const uint8_t *)a + off);
+        if (x->len < sizeof *x || off + x->len > a->len)
+            return 0;
+        if ((x->type & 0x3fff) == type)
+            return x;
+        off += ALIGN4(x->len);
+    }
+    return 0;
+}
+
+static int str_attr_is(const struct rtattr *a, const char *s)
+{
+    uint32_t l = a ? a->len - (uint32_t)sizeof *a : 0, n = strlen(s);
+    return a && (l == n || (l == n + 1 && ((const char *)(a + 1))[n] == 0)) && memcmp(a + 1, s, n) == 0;
+}
+
+/* every attribute nested in a passes ok (0: refused) */
+static int nested_all(const struct rtattr *a, int (*ok)(const struct rtattr *))
+{
+    uint32_t off = sizeof *a;
+    while (off + sizeof *a <= a->len) {
+        const struct rtattr *x = (const struct rtattr *)((const uint8_t *)a + off);
+        if (x->len < sizeof *x || off + x->len > a->len || !ok(x))
+            return 0;
+        off += ALIGN4(x->len);
+    }
+    return 1;
+}
+
+static int csum_action(const struct rtattr *x)     /* one of TCA_U32_ACT's: TCA_ACT_KIND "csum" */
+{
+    return str_attr_is(nested_attr(x, 1), "csum");
+}
+
+static int u32_opt_ok(const struct rtattr *x)      /* TCA_U32_SEL, TCA_U32_ACT (csum alone), TCA_U32_FLAGS */
+{
+    int t = x->type & 0x3fff;
+    return t == 5 || t == 11 || (t == 7 && nested_all(x, csum_action));
+}
+
+static int tc_change(const struct nlmsghdr *h)
+{
+    if (h->len < sizeof *h + sizeof(struct tcmsg_k))
+        return -EINVAL;
+    const struct tcmsg_k *t = (const void *)(h + 1);
+    struct netdev *d = nl_dev(t->ifindex);
+    if (!d)
+        return t->ifindex == LO_INDEX ? -EOPNOTSUPP : -ENODEV;
+    const struct rtattr *kind = find_attr(h, sizeof *t, 1 /* TCA_KIND */, 0);
+    if (kind)
+        kind--;
+    const struct rtattr *opt = find_attr(h, sizeof *t, 2 /* TCA_OPTIONS */, 0);
+    if (opt)
+        opt--;
+    switch (h->type) {
+    case 36:                            /* RTM_NEWQDISC */
+        if (t->parent != TC_H_ROOT)
+            return -EOPNOTSUPP;         /* (ingress, a class's child) */
+        if (!str_attr_is(kind, "htb") && !str_attr_is(kind, "noqueue") &&
+            !str_attr_is(kind, "pfifo_fast") && !str_attr_is(kind, "fq_codel"))
+            return -EOPNOTSUPP;
+        if (d->qdisc[0] && (h->flags & 0x200 /* NLM_F_EXCL */))
+            return -EEXIST;
+        memset(d->qdisc, 0, sizeof d->qdisc);
+        memcpy(d->qdisc, kind + 1, kind->len - sizeof *kind < sizeof d->qdisc - 1 ?
+                                   kind->len - sizeof *kind : sizeof d->qdisc - 1);
+        d->qhandle = t->handle;
+        d->tfilters = 0;
+        return 0;
+    case 37:                            /* RTM_DELQDISC */
+        if (t->parent != TC_H_ROOT)
+            return -EOPNOTSUPP;
+        if (!d->qdisc[0])
+            return -ENOENT;
+        d->qdisc[0] = 0;
+        d->qhandle = 0;
+        d->tfilters = 0;
+        return 0;
+    case 40:                            /* RTM_NEWTCLASS: a rate would have to be kept to */
+        return -EOPNOTSUPP;
+    case 44:                            /* RTM_NEWTFILTER */
+        if (strcmp(d->qdisc, "htb") != 0 || (t->parent & 0xFFFF0000u) != (d->qhandle & 0xFFFF0000u))
+            return -EOPNOTSUPP;
+        if (!str_attr_is(kind, "u32") || !opt || !nested_all(opt, u32_opt_ok) || !nested_attr(opt, 7))
+            return -EOPNOTSUPP;
+        d->tfilters++;
+        return 0;
+    case 45:                            /* RTM_DELTFILTER */
+        if (!d->tfilters)
+            return -ENOENT;
+        d->tfilters = 0;
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+static void qdisc_msg(struct out *o, int index)
+{
+    struct netdev *d = index == LO_INDEX ? 0 : nl_dev(index);
+    struct tcmsg_k *t = begin(o, 36 /* RTM_NEWQDISC */, NLM_F_MULTI, sizeof *t);
+    t->ifindex = index;
+    t->handle = d ? d->qhandle : 0;
+    t->parent = TC_H_ROOT;
+    t->info = 2;                        /* (refcnt) */
+    const char *k = qdisc_of(d);
+    attr(o, 1, k, (uint32_t)strlen(k) + 1);
+    end(o);
+}
+
 /* a change; 0 or a negative errno */
 static int change(const struct nlmsghdr *h)
 {
     if (!capable(CAP_NET_ADMIN))
         return -EPERM;
     switch (h->type) {
+    case 36: case 37: case 40: case 44: case 45:    /* tc: qdiscs, classes, filters */
+        return tc_change(h);
     case RTM_NEWLINK:
     case RTM_SETLINK: {
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
@@ -1313,6 +1449,16 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                 }
                 break;
             case RTM_GETQDISC:
+                if (h->flags & NLM_F_DUMP) {
+                    qdisc_msg(o, LO_INDEX);
+                    for (int i = 0; i < NETDEV_MAX; i++)
+                        if (nl_used(i))
+                            qdisc_msg(o, netdevs[i].index);
+                    done(o);
+                } else {
+                    reply_error(o, h, -EOPNOTSUPP);
+                }
+                break;
             case 42:                    /* RTM_GETTCLASS */
             case 46:                    /* RTM_GETTFILTER */
             case 66:                    /* RTM_GETNEIGHTBL */

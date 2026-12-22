@@ -55,6 +55,9 @@ struct netdev {
     char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
     int bridge;                  /* a bridge (net/bridge.c) */
     int master;                  /* the bridge it is a port of (its index), or 0 */
+    char qdisc[12];              /* its root qdisc set by tc (one that shapes nothing), or "": the default */
+    uint32_t qhandle;
+    int tfilters;                /* tc filters on it (u32 with csum actions alone) */
 };
 
 /* what is not an Ethernet interface's own */

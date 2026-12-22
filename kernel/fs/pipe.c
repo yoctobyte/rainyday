@@ -116,7 +116,10 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
             return 0;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(pp) < 0)
+        /* a signal: EINTR only if the wait was for nothing (as Linux's
+           wait_event: data or the last writer gone meanwhile is read; dnsmasq's
+           lease helper exits, its SIGCHLD and the end of file together) */
+        if (sleep_on(pp) < 0 && pp->w == pp->r && pp->writers)
             return -EINTR;
     }
     uint64_t done = pp->w - pp->r < n ? pp->w - pp->r : n;
@@ -140,8 +143,8 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
             if (nonblock)
                 return done ? (long)done : -EAGAIN;
             wakeup(pp);
-            if (sleep_on(pp) < 0)
-                return done ? (long)done : -EINTR;
+            if (sleep_on(pp) < 0 && pp->readers && pp->cap - (pp->w - pp->r) == room)
+                return done ? (long)done : -EINTR;  /* (room or no reader meanwhile: on, as Linux) */
             continue;
         }
         uint64_t k = n - done < room ? n - done : room;
@@ -164,7 +167,7 @@ long pipe_wait_data(struct pipe *pp, int nonblock)
             return 0;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(pp) < 0)
+        if (sleep_on(pp) < 0 && pp->w == pp->r && pp->writers)
             return -EINTR;
     }
     return 1;

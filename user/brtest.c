@@ -15,6 +15,8 @@
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include <linux/pkt_sched.h>
+#include <linux/pkt_cls.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -75,6 +77,40 @@ static int link_req(int type, int flags, const char *name, const char *kind, int
     h->nlmsg_type = (unsigned short)type;
     h->nlmsg_flags = (unsigned short)(NLM_F_REQUEST | NLM_F_ACK | flags);
     h->nlmsg_seq = 1;
+    if (send(nl, b, (size_t)at, 0) != at)
+        return -999;
+    char r[1024] __attribute__((aligned(4)));
+    long n = recv(nl, r, sizeof r, 0);
+    struct nlmsghdr *rh = (void *)r;
+    if (n < (long)sizeof *rh || rh->nlmsg_type != NLMSG_ERROR)
+        return -998;
+    return ((struct nlmsgerr *)NLMSG_DATA(rh))->error;
+}
+
+/* a tc request on ifindex: parent, handle, a kind, an optional nested
+   TCA_OPTIONS holding one attribute (otype, odata); its ack's error */
+static int tc_req(int type, int flags, int ifindex, uint32_t parent, uint32_t handle, const char *kind,
+                  int otype, const void *odata, int olen)
+{
+    char b[512] __attribute__((aligned(4)));
+    memset(b, 0, sizeof b);
+    struct nlmsghdr *h = (void *)b;
+    struct tcmsg *t = NLMSG_DATA(h);
+    t->tcm_ifindex = ifindex;
+    t->tcm_parent = parent;
+    t->tcm_handle = handle;
+    int at = NLMSG_LENGTH(sizeof *t);
+    at = add(b, at, TCA_KIND, kind, (int)strlen(kind) + 1);
+    if (otype) {
+        struct rtattr *o = (struct rtattr *)(b + at);
+        int start = at;
+        at = add(b, at, TCA_OPTIONS | NLA_F_NESTED, "", 0);
+        at = add(b, at, otype, odata, olen);
+        o->rta_len = (unsigned short)(at - start);
+    }
+    h->nlmsg_len = (unsigned)at;
+    h->nlmsg_type = (unsigned short)type;
+    h->nlmsg_flags = (unsigned short)(NLM_F_REQUEST | NLM_F_ACK | flags);
     if (send(nl, b, (size_t)at, 0) != at)
         return -999;
     char r[1024] __attribute__((aligned(4)));
@@ -237,6 +273,50 @@ int main(void)
     }
     check("dump: brt0's master br0", master);
     check("dump: br0's kind bridge", kind);
+
+    /* tc, as libvirt's network: an htb root (no classes: nothing shaped), a u32 filter with a csum action */
+    uint32_t glob[5] = { 3, 10, 2, 0, 0 };     /* struct tc_htb_glob: version 3, defcls 2 */
+    check("tc qdisc add dev br0 root handle 1: htb default 2",
+          tc_req(RTM_NEWQDISC, NLM_F_CREATE | NLM_F_EXCL, br, TC_H_ROOT, 0x10000, "htb", 2 /* TCA_HTB_INIT */, glob, sizeof glob) == 0);
+    check("... again: EEXIST",
+          tc_req(RTM_NEWQDISC, NLM_F_CREATE | NLM_F_EXCL, br, TC_H_ROOT, 0x10000, "htb", 2, glob, sizeof glob) == -EEXIST);
+    check("an htb class (a rate): EOPNOTSUPP", tc_req(RTM_NEWTCLASS, NLM_F_CREATE, br, 0x10000, 0x10001, "htb", 0, 0, 0) == -EOPNOTSUPP);
+    check("a tbf root: EOPNOTSUPP", tc_req(RTM_NEWQDISC, NLM_F_CREATE, t0i, TC_H_ROOT, 0x10000, "tbf", 0, 0, 0) == -EOPNOTSUPP);
+    {
+        char act[64] __attribute__((aligned(4)));
+        memset(act, 0, sizeof act);
+        int at = add(act, 0, 1 | NLA_F_NESTED, "", 0);     /* action 1 */
+        at = add(act, at, TCA_ACT_KIND, "csum", 5);
+        ((struct rtattr *)act)->rta_len = (unsigned short)at;
+        check("a u32 filter, action csum", tc_req(RTM_NEWTFILTER, NLM_F_CREATE, br, 0x10000, 0, "u32", 7 /* TCA_U32_ACT */, act, at) == 0);
+        memcpy(act + 8, "drop", 5);
+        check("a u32 filter, another action: EOPNOTSUPP",
+              tc_req(RTM_NEWTFILTER, NLM_F_CREATE, br, 0x10000, 0, "u32", 7, act, at) == -EOPNOTSUPP);
+    }
+    struct { struct nlmsghdr h; struct tcmsg t; } qq;
+    memset(&qq, 0, sizeof qq);
+    qq.h.nlmsg_len = sizeof qq;
+    qq.h.nlmsg_type = RTM_GETQDISC;
+    qq.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    send(nl, &qq, sizeof qq, 0);
+    int htb = 0;
+    for (done = 0; !done;) {
+        long m = recv(nl, db, sizeof db, 0);
+        if (m <= 0)
+            break;
+        for (struct nlmsghdr *h = (void *)db; NLMSG_OK(h, m); h = NLMSG_NEXT(h, m)) {
+            if (h->nlmsg_type == NLMSG_DONE) {
+                done = 1;
+                break;
+            }
+            struct tcmsg *t = NLMSG_DATA(h);
+            struct rtattr *a = (void *)((char *)t + NLMSG_ALIGN(sizeof *t));
+            if (t->tcm_ifindex == br && t->tcm_handle == 0x10000 && a->rta_type == TCA_KIND && strcmp(RTA_DATA(a), "htb") == 0)
+                htb = 1;
+        }
+    }
+    check("tc qdisc show: br0's htb 1:", htb);
+    check("tc qdisc del dev br0 root", tc_req(RTM_DELQDISC, 0, br, TC_H_ROOT, 0, "htb", 0, 0, 0) == 0);
 
     check("brt0 nomaster", link_req(RTM_SETLINK, 0, "brt0", 0, 0, -1) == 0);
     drain(t0), drain(t1);

@@ -1,7 +1,8 @@
 /* pipesztest: F_GETPIPE_SZ and F_SETPIPE_SZ (systemd's test-fiber-ops
    asks for 1 byte: a page, as Linux rounds it). The pipe then holds that
    much: a nonblocking write past it is EAGAIN; poll says no room; less
-   than it holds is EBUSY. */
+   than it holds is EBUSY. A read waiting as its writer exits gets the
+   end of file, though SIGCHLD comes with it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +10,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+static void on_chld(int s) { (void)s; }
 
 int main(void)
 {
@@ -59,6 +64,31 @@ int main(void)
     if (fcntl(open("/dev/null", O_RDONLY), F_GETPIPE_SZ) != -1 || errno != EBADF) {
         printf("pipesztest: FAIL F_GETPIPE_SZ on a file: errno %d (want EBADF)\n", errno);
         e = 1;
+    }
+    /* the writer exits while the read waits, a SIGCHLD handler without
+       SA_RESTART: the end of file, not EINTR (Linux closes the files
+       before the signal; dnsmasq's lease helper) */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_chld;
+        sigaction(SIGCHLD, &sa, 0);
+        int q[2];
+        pipe(q);
+        pid_t c = fork();
+        if (c == 0) {
+            close(q[0]);
+            usleep(100000);
+            _exit(0);
+        }
+        close(q[1]);
+        long r = read(q[0], b, 16);
+        if (r != 0) {
+            printf("pipesztest: FAIL a read as the writer exits: %ld errno %d (want 0)\n", r, errno);
+            e = 1;
+        }
+        waitpid(c, 0, 0);
+        close(q[0]);
     }
     if (!e)
         printf("pipesztest: ok\n");
