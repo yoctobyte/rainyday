@@ -227,6 +227,31 @@ static long put(char *buf, size_t n, const char *fmt, uint64_t v)
     return k < (int)n ? k : (long)n;
 }
 
+static long text_at(const char *t, uint64_t off, void *buf, uint64_t n);
+
+/* a bridge's setting: its number, read or written (arg: index * 32 + which) */
+static long br_attr_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    uint64_t *v = br_attr((int)(ip->arg / 32), (int)(ip->arg % 32));
+    if (!v)
+        return -ENODEV;
+    if (!write) {
+        char t[24];
+        ksnprintf(t, sizeof t, "%lu\n", (unsigned long)*v);
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    const char *in = buf;
+    uint64_t x = 0, k = 0;
+    while (k < n && in[k] >= '0' && in[k] <= '9' && x < (1ull << 40))
+        x = x * 10 + (uint64_t)(in[k++] - '0');
+    if (k == 0 || (k < n && in[k] != '\n' && in[k] != ' '))
+        return -EINVAL;
+    *v = x;
+    return (long)n;
+}
+
 static long gen_net(struct inode *ip, char *buf, size_t n)
 {
     int index = (int)(ip->arg / 32), which = (int)(ip->arg % 32), k;
@@ -490,6 +515,19 @@ static void net_if(const char *name, int index, const char *slot)
         ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
         gen_file(p, gen_net, index * 32 + k);
     }
+    struct netdev *nd = netdev_by_index(index);
+    if (nd && nd->bridge) {             /* NAME/bridge/: its settings (net/bridge.c) */
+        ksnprintf(p, sizeof p, "%s/bridge", d);
+        mkdirs(p);
+        for (int k = 0; k < BR_ATTRS; k++) {
+            ksnprintf(p, sizeof p, "%s/bridge/%s", d, br_attr_names[k]);
+            struct inode *ip = gen_file(p, 0, index * 32 + k);
+            if (ip) {
+                ip->rw = br_attr_rw;
+                ip->mode = S_IFREG | 0644;
+            }
+        }
+    }
     mkdirs("class/net");
     subsystem_link(d, "net");
     ksnprintf(p, sizeof p, "class/net/%s", name);
@@ -525,6 +563,14 @@ void sysfs_net_remove(struct netdev *nd)
     }
     ksnprintf(p, sizeof p, "%s/statistics", d);
     fs_rmdir(fs_ipath(sysroot), p);
+    if (nd->bridge) {
+        for (int k = 0; k < BR_ATTRS; k++) {
+            ksnprintf(p, sizeof p, "%s/bridge/%s", d, br_attr_names[k]);
+            fs_unlink(fs_ipath(sysroot), p);
+        }
+        ksnprintf(p, sizeof p, "%s/bridge", d);
+        fs_rmdir(fs_ipath(sysroot), p);
+    }
     fs_rmdir(fs_ipath(sysroot), d);
     if (nd->slot[0]) {                  /* (SLOT/net: its function's, empty now) */
         ksnprintf(p, sizeof p, "devices/pci0000:00/%s/net", nd->slot);

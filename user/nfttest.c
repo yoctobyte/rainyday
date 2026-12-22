@@ -270,6 +270,7 @@ static void m_table(int type, const char *name)
     end();
 }
 
+static const char *chain_type = "filter";
 static void m_chain(const char *t, const char *c, int hook, int policy)
 {
     begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE, NFPROTO_INET);
@@ -281,7 +282,7 @@ static void m_chain(const char *t, const char *c, int hook, int policy)
         a32(NFTA_HOOK_PRIORITY, 0);
         nest_end(h);
         a32(NFTA_CHAIN_POLICY, (uint32_t)policy);
-        astr(NFTA_CHAIN_TYPE, "filter");
+        astr(NFTA_CHAIN_TYPE, chain_type);
     }
     end();
 }
@@ -805,6 +806,31 @@ int main(void)
         m_table(NFT_MSG_DELTABLE, "nftxt");
         batch_end();
         check("the xtables table deleted", talk() == 0);
+    }
+
+    /* a nat chain (0166: libvirt makes one for every network): taken empty; a rule in it, or a drop policy, refused */
+    {
+        chain_type = "nat";
+        batch_begin();
+        m_table(NFT_MSG_NEWTABLE, "nftnat");
+        m_chain("nftnat", "post", NF_INET_POST_ROUTING, NF_ACCEPT);
+        batch_end();
+        check("an empty nat chain taken", talk() == 0);
+        batch_begin();
+        rule_begin("nftnat", "post");
+        nest_end(expr("counter"));
+        rule_end();
+        batch_end();
+        check("a rule in a nat chain: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+        batch_begin();
+        m_chain("nftnat", "pre", NF_INET_PRE_ROUTING, NF_DROP);
+        batch_end();
+        check("a nat chain's drop policy: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+        chain_type = "filter";
+        batch_begin();
+        m_table(NFT_MSG_DELTABLE, "nftnat");
+        batch_end();
+        check("the nat table deleted", talk() == 0);
     }
 
     /* IPv6 (0165): an inet table's rule on IPv6 packets: ip6 daddr ::1, tcp dport 7504: reset */

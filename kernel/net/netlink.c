@@ -264,6 +264,15 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     for (int k = 0; k < 24; k++)
         st32[k] = (uint32_t)st[k];
     attr(o, IFLA_STATS, st32, sizeof st32);
+    if (d && d->master)
+        attr32(o, 10 /* IFLA_MASTER */, (uint32_t)d->master);
+    if (d && (d->bridge || d->master)) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
+        struct rtattr *li = (struct rtattr *)(o->buf + o->len);
+        li->type = 18 | 0x8000;         /* (NLA_F_NESTED) */
+        o->len += sizeof *li;
+        attr(o, d->bridge ? 1 : 4, "bridge", 7);
+        li->len = (uint16_t)((o->buf + o->len) - (uint8_t *)li);
+    }
     end(o);
 }
 
@@ -567,6 +576,36 @@ static int ifname_attr(const struct nlmsghdr *h, uint32_t body, char out[16])
     return 1;
 }
 
+/* the interface a link message names (IFLA_IFNAME), or 0 */
+static int name_index(const struct nlmsghdr *h)
+{
+    char want[16];
+    struct netdev *d = ifname_attr(h, sizeof(struct ifinfomsg), want) > 0 ? nl_dev_name(want) : 0;
+    return d ? d->index : 0;
+}
+
+/* IFLA_LINKINFO's IFLA_INFO_KIND is kind */
+static int link_kind_is(const struct nlmsghdr *h, uint32_t body, const char *kind)
+{
+    const struct rtattr *li = find_attr(h, body, 18 /* IFLA_LINKINFO */, 0);
+    if (!li)
+        return 0;
+    li--;
+    uint32_t off = sizeof *li, n = strlen(kind);
+    while (off + sizeof(struct rtattr) <= li->len) {
+        const struct rtattr *a = (const struct rtattr *)((const uint8_t *)li + off);
+        if (a->len < sizeof *a || off + a->len > li->len)
+            break;
+        if ((a->type & 0x3fff) == 1 /* IFLA_INFO_KIND */) {
+            uint32_t l = a->len - (uint32_t)sizeof *a;
+            const char *s = (const char *)(a + 1);
+            return (l == n || (l == n + 1 && s[n] == 0)) && memcmp(s, kind, n) == 0;
+        }
+        off += ALIGN4(a->len);
+    }
+    return 0;
+}
+
 /* a new link-layer address (ip link set X address A, SIOCSIFHWADDR):
    a unicast one, not all zeros (else EADDRNOTAVAIL, as Linux), on an
    Ethernet interface whose driver can take it */
@@ -712,13 +751,26 @@ static int change(const struct nlmsghdr *h)
                bridge ..) of which there are none here, EOPNOTSUPP as Linux
                without the kind's module; else ENODEV */
             struct netdev *d = got ? nl_dev_name(want) : 0;
+            if (h->type == RTM_NEWLINK && (h->flags & 0x200 /* NLM_F_EXCL */) &&
+                (d || (got && strcmp(want, "lo") == 0)))
+                return -EEXIST;         /* (ip link add of one there) */
             if (got && strcmp(want, "lo") == 0)
                 i->index = LO_INDEX;
             else if (d)
                 i->index = d->index;
-            else
-                return h->type == RTM_NEWLINK && find_attr(h, sizeof *i, 18 /* IFLA_LINKINFO */, 0) ?
-                       -EOPNOTSUPP : -ENODEV;
+            else if (h->type != RTM_NEWLINK || !find_attr(h, sizeof *i, 18 /* IFLA_LINKINFO */, 0))
+                return -ENODEV;
+            else if (!link_kind_is(h, sizeof *i, "bridge"))
+                return -EOPNOTSUPP;
+            else if (!got || !net_in_first())
+                return -EOPNOTSUPP;     /* (unnamed, or another namespace: not here) */
+            else {
+                struct netdev *nb;
+                int err = br_add(want, &nb);
+                if (err)
+                    return err;
+                i->index = nb->index;
+            }
             got = 0;                    /* (the name found it: no rename) */
         }
         if (got) {                      /* the name first, then the flags (as Linux) */
@@ -749,9 +801,29 @@ static int change(const struct nlmsghdr *h)
         struct netdev *d = nl_dev(i->index);
         if (!d)
             return -ENODEV;
+        const uint32_t *master = find_attr(h, sizeof *i, 10 /* IFLA_MASTER */, 4);
+        if (master) {                   /* ip link set X master BR / nomaster */
+            struct netdev *br = *master ? nl_dev((int)*master) : 0;
+            int err = !*master ? br_release(d) : br ? br_enslave(br, d) : -ENODEV;
+            if (err)
+                return err;
+        }
         if (i->change & IFF_UP || i->change == 0)
             d->up = (i->flags & IFF_UP) != 0;
         return 0;
+    }
+    case RTM_DELLINK: {                 /* ip link del: a bridge's to go; the others' drivers keep them */
+        if (h->len < sizeof *h + sizeof(struct ifinfomsg))
+            return -EINVAL;
+        const struct ifinfomsg *i = (const void *)(h + 1);
+        char want[16];
+        int got = ifname_attr(h, sizeof *i, want);
+        if (got < 0)
+            return got;
+        struct netdev *d = i->index ? nl_dev(i->index) : got ? nl_dev_name(want) : 0;
+        if (!d)
+            return i->index == LO_INDEX || (got && strcmp(want, "lo") == 0) ? -EOPNOTSUPP : -ENODEV;
+        return br_del(d);
     }
     case RTM_NEWADDR:
     case RTM_DELADDR: {
@@ -1277,13 +1349,20 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     if (gone)
                         addr_msg(gone, index, 0);
                 }
+                if (h->type == RTM_DELLINK && h->len >= sizeof *h + 8 &&
+                    nl_dev(((const struct ifinfomsg *)(h + 1))->index) &&
+                    nl_dev(((const struct ifinfomsg *)(h + 1))->index)->bridge) {
+                    gone = notice(GRP_LINK);
+                    if (gone)
+                        link_msg(gone, ((const struct ifinfomsg *)(h + 1))->index, 0);
+                }
                 int err = change(h);
                 if (err || (h->flags & NLM_F_ACK))
                     reply_error(o, h, err);
                 if (err) {
                     kfree(gone);
-                } else if (h->type == RTM_DELADDR) {
-                    notice_send(gone, RTM_DELADDR);
+                } else if (h->type == RTM_DELADDR || h->type == RTM_DELLINK) {
+                    notice_send(gone, h->type);
                 } else if (h->type == RTM_NEWADDR && h->len >= sizeof *h + 8) {
                     index = (int)((const struct ifaddrmsg *)(h + 1))->index;
                     struct out *n = notice(GRP_IFADDR);
@@ -1293,7 +1372,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                 } else if (h->type == RTM_NEWROUTE || h->type == RTM_DELROUTE) {
                     notice_route(h, h->type);
                 } else if ((h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
-                           (index == LO_INDEX || nl_dev(index))) {
+                           ((index = index ? index : name_index(h)) == LO_INDEX || nl_dev(index))) {
                     struct out *n = notice(GRP_LINK);
                     if (n)
                         link_msg(n, index, 0);
@@ -1420,6 +1499,28 @@ long net_ioctl(uint64_t req, unsigned long arg)
         }
         return set_gateway(ntohl(rt.gateway.addr), 0);
     }
+    if (req == 0x89a0 || req == 0x89a1) {   /* SIOCBRADDBR, SIOCBRDELBR: brctl addbr/delbr NAME */
+        char name[16];
+        long n = strncpy_from_user(name, arg, sizeof name);
+        if (n < 0)
+            return n;
+        if (n >= (long)sizeof name)
+            return -EINVAL;
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        if (!net_in_first())
+            return req == 0x89a0 ? -EOPNOTSUPP : -ENXIO;
+        if (req == 0x89a0)
+            return br_add(name, 0);
+        struct netdev *b = nl_dev_name(name);
+        if (!b)
+            return -ENXIO;
+        if (!b->bridge)
+            return -EPERM;
+        if (b->up)
+            return -EBUSY;              /* (as Linux: down first) */
+        return br_del(b);
+    }
     /* the request copied in; a query's answer copied out whole at the end */
     struct ifreq_k r;
     if (copy_from_user(&r, arg, sizeof r))
@@ -1442,6 +1543,19 @@ long net_ioctl(uint64_t req, unsigned long arg)
     uint32_t ip = lo ? (LO_ADDR ? IP4(127, 0, 0, 1) : 0) : d->ip;
     uint32_t mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     switch (req) {
+    case 0x89a2:                        /* SIOCBRADDIF, SIOCBRDELIF: brctl addif/delif BR PORT (ifr_ifindex) */
+    case 0x89a3: {
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        struct netdev *p = nl_dev(r.u.ivalue);
+        if (lo || !d->bridge)
+            return -EOPNOTSUPP;
+        if (!p)
+            return -ENODEV;
+        if (req == 0x89a2)
+            return br_enslave(d, p);
+        return p->master == d->index ? br_release(p) : -EINVAL;
+    }
     case SIOCSIFNAME: {
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;

@@ -114,6 +114,7 @@ static void forget_dev(int index);
 
 void netdev_free(struct netdev *d)
 {
+    br_dev_gone(d);                     /* (out of its bridge; a bridge's ports let go) */
     fib_dev_gone(d->index);             /* (its routes go with it) */
     if (netif.gw_index == d->index) {
         netif.gw = 0;
@@ -933,6 +934,11 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     struct ns *was = net_ctx;
     net_ctx = net_first();
     packet_rx(d, frame, len, 0);
+    if (d->master) {                    /* a bridge's port: the bridge's to forward, or take */
+        br_rx(d, frame, len);
+        net_ctx = was;
+        return;
+    }
     uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
     if (type == ETH_P_ARP)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
@@ -975,6 +981,7 @@ void net_timer(void)
         }
     tcp_timer();
     ip6_timer();
+    br_timer();
 }
 
 void net_init(void)

@@ -32,7 +32,7 @@ static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 #define IP4(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* an Ethernet interface; its ifindex is its place in netdevs + 2 (lo is 1) */
-#define NETDEV_MAX 8
+#define NETDEV_MAX 16
 #define NETDEV_INDEX0 2
 
 struct netdev {
@@ -53,6 +53,8 @@ struct netdev {
     int (*set_mac)(struct netdev *d, const uint8_t *mac);
     void *priv;                  /* the driver's */
     char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
+    int bridge;                  /* a bridge (net/bridge.c) */
+    int master;                  /* the bridge it is a port of (its index), or 0 */
 };
 
 /* what is not an Ethernet interface's own */
@@ -70,6 +72,17 @@ extern struct netdev netdevs[NETDEV_MAX];
 /* a new interface, named prefix and the lowest number free (eth0, eth1);
    0 when there is no room */
 struct netdev *netdev_new(const char *prefix);
+/* bridges (net/bridge.c): a new one named name; 0 or a negative errno */
+int br_add(const char *name, struct netdev **out);
+int br_del(struct netdev *br);
+int br_enslave(struct netdev *br, struct netdev *port);
+int br_release(struct netdev *port);
+void br_rx(struct netdev *port, const uint8_t *frame, size_t len);
+void br_dev_gone(struct netdev *d);
+void br_timer(void);
+#define BR_ATTRS 10
+extern const char *const br_attr_names[BR_ATTRS];
+uint64_t *br_attr(int index, int which);
 void netdev_free(struct netdev *d);
 struct netdev *netdev_by_index(int index);
 struct netdev *netdev_by_name(const char *name);

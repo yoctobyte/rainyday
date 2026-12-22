@@ -1,7 +1,8 @@
 /* Rainyday: nftables, an IPv4 packet filter (the unit CONFIG_NFTABLES;
    ticket 0076). nft(8) speaks it over NETLINK_NETFILTER: tables (families
    ip and inet), chains (base chains of type filter on the five IPv4 hooks,
-   with a priority and a policy; regular ones to jump to), and rules made
+   with a priority and a policy; regular ones to jump to; a nat base chain
+   taken while empty, never run), and rules made
    of expressions.
 
    The rule throughout: what is taken is enforced. A batch is applied
@@ -198,6 +199,7 @@ struct chain {
     uint64_t handle;
     uint32_t id;                        /* NFTA_CHAIN_ID, in its batch */
     int base;
+    int nat;                            /* a base chain of type nat: taken empty, never run (no NAT yet) */
     uint32_t hook, policy;
     int32_t prio;
     uint16_t udlen;
@@ -584,7 +586,7 @@ static void rehook(void)
                 continue;               /* (ip: IPv4's alone; ip6: IPv6's; inet: both) */
             for (struct chain *c = t->chains; c; c = c->next) {
                 int *nh = six ? nhooked6 : nhooked;
-                if (!c->base || c->hook >= HOOKS || nh[c->hook] >= HOOK_CHAINS)
+                if (!c->base || c->nat || c->hook >= HOOKS || nh[c->hook] >= HOOK_CHAINS)
                     continue;
                 struct chain **v = six ? hooked6[c->hook] : hooked[c->hook];
                 int i = nh[c->hook]++;
@@ -1590,7 +1592,7 @@ static void chain_msg(struct msg *m, struct chain *c, uint16_t flags, uint32_t s
         put32(m, HA_PRIORITY, (uint32_t)c->prio);
         nest_end(m, n);
         put32(m, CA_POLICY, c->policy);
-        putstr(m, CA_TYPE, "filter");
+        putstr(m, CA_TYPE, c->nat ? "nat" : "filter");
     }
     put32(m, CA_USE, chain_use(c));
     put32(m, CA_FLAGS, c->base ? CHAIN_BASE : 0);
@@ -1873,7 +1875,7 @@ static int new_chain(struct batch *b, const struct nla **tb)
     }
     uint32_t hooknum = 0, policy = V_ACCEPT;
     int32_t prio = 0;
-    int base = tb[CA_HOOK] != 0;
+    int base = tb[CA_HOOK] != 0, nat = 0;
     if (base) {
         const struct nla *hb[HA_MAX + 1];
         if ((err = nested(tb[CA_HOOK], hb, HA_MAX)) < 0)
@@ -1886,8 +1888,11 @@ static int new_chain(struct batch *b, const struct nla **tb)
         if (hooknum >= HOOKS)
             return -EOPNOTSUPP;
         prio = (int32_t)pr;
-        if (tb[CA_TYPE] && !str_is(tb[CA_TYPE], "filter"))
-            return -EOPNOTSUPP;         /* (nat, route: not here) */
+        /* nat: taken while it has no rules (libvirt makes its guest_nat
+           chain for every network, rules only for a NAT one); route: not here */
+        nat = tb[CA_TYPE] && str_is(tb[CA_TYPE], "nat") && hooknum != 2 /* forward */;
+        if (tb[CA_TYPE] && !nat && !str_is(tb[CA_TYPE], "filter"))
+            return -EOPNOTSUPP;
     } else if (tb[CA_TYPE]) {
         return -EINVAL;
     }
@@ -1899,13 +1904,15 @@ static int new_chain(struct batch *b, const struct nla **tb)
         if (!base && !(c && c->base))
             return -EOPNOTSUPP;
     }
+    if (policy == V_DROP && (nat || (c && c->nat)))
+        return -EOPNOTSUPP;             /* (it is never run: a drop would not be) */
     uint32_t id = 0;
     if (tb[CA_ID] && be32(tb[CA_ID], &id) < 0)
         return -EINVAL;
     if (c) {                            /* there: its policy may change, nothing else */
         if (b->flags & NLM_F_EXCL)
             return -EEXIST;
-        if (base && (!c->base || c->hook != hooknum || c->prio != prio))
+        if (base && (!c->base || c->hook != hooknum || c->prio != prio || c->nat != nat))
             return -EOPNOTSUPP;
         if (tb[CA_POLICY])
             c->policy = policy;
@@ -1929,6 +1936,7 @@ static int new_chain(struct batch *b, const struct nla **tb)
     c->handle = next_handle++;
     c->id = id;
     c->base = base;
+    c->nat = nat;
     c->hook = hooknum;
     c->prio = prio;
     c->policy = policy;
@@ -2594,6 +2602,8 @@ static int new_rule(struct batch *b, const struct nla **tb)
         return err;
     if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &c)) < 0)
         return err;
+    if (c->nat)
+        return -EOPNOTSUPP;             /* (no NAT: a rule there would not be run) */
     if (tb[RA_POSITION_ID])
         return -EOPNOTSUPP;
     if (tb[RA_COMPAT]) {                /* iptables-nft's: the rule's protocol, for its matches (which check it themselves) */
