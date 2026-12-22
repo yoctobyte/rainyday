@@ -28,3 +28,4 @@ Done when: its children are.
 - 2026-12-22: opened.
 - 2026-12-22: 0168 done. Next: ASIDs (each process switch drops the TLB: a pipe round trip 432 us under TCG), PCI (ECAM, MSI), rulsw, a pxx build, real hardware (nothing has run outside QEMU: caches are not modelled there).
 - 2026-12-22: units.sh ARCH=aarch64, the quick list: every test it keeps passes but sleeptest (timing; fails the same on x86 under TCG on a loaded host)..
+- 2026-12-22: hardware (the owner, via poke): no spare 64-bit ARM board, so aarch64 stays on QEMU virt. They have a Pi Zero W (ARMv6, 32-bit, BCM2835), useful for a later 32-bit port: not to be started until the owner says so; until then only avoid new word-size and page-table assumptions in shared code where that costs nothing.
