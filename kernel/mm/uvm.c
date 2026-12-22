@@ -41,7 +41,6 @@ static uint64_t zero_pa;
    is not, who was running, and where (entry: its user mode since its last
    return wrote it; return: the kernel did, in that syscall or trap) is
    said, with the first bytes; then it is zeroed again and watched on */
-int zero_watch_on;
 
 void zero_watch(const char *where, long nr)
 {

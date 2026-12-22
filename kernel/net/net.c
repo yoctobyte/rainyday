@@ -598,7 +598,9 @@ int ip_dontfrag;                        /* the sender's IP_MTU_DISCOVER DO/PROBE
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
     uint8_t small[ETH_MTU];
-    static uint8_t large[65536];        /* (past a frame: fragmented on the way out, ip_route) */
+    static uint8_t large[NET_DGRAM];    /* (past a frame: fragmented on the way out, ip_route) */
+    if (len + sizeof(struct ip_hdr) > sizeof large)
+        return -EMSGSIZE;
     uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
     if (!net_in_first() && (dst >> 24) != 127)

@@ -14,6 +14,7 @@
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 #include "../../kmalloc.h"
+#include "../../mm.h"
 #include "../../net/net.h"
 
 #define OE              0x600CD000u
@@ -106,8 +107,16 @@ void openeth_init(void)
 {
     if (readl(REG(MODER)) != MODER_DEFAULT || readl(REG(INT_MASK)) != 0)
         return;                         /* (not QEMU's MAC: nothing there) */
+    /* the DMA buffers in SRAM, which the MAC reaches (kmalloc may give
+       PSRAM), two to a frame */
+    uint8_t *page = 0;
     for (int i = 0; i < NTX + NRX; i++) {
-        uint8_t *b = kmalloc(BUFSZ);
+        if (!(i & 1)) {
+            uint64_t pa = frames_alloc_contig(1, PAGE_SIZE);    /* (the allocator's own frames: SRAM;
+                                                                   frame_alloc may give PSRAM first) */
+            page = pa ? (uint8_t *)P2V(pa) : 0;
+        }
+        uint8_t *b = page ? page + (i & 1) * BUFSZ : 0;
         if (!b || !in_sram(b)) {
             kprintf("rainyday: openeth: no buffer in SRAM\n");
             return;                     /* (what was taken stays: a few KiB, once) */

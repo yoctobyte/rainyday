@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include "asm/layout.h"
+#include "config.h"
 
 #define PAGE_SIZE   4096UL
 #define PAGE_ROUND_DOWN(a) ((a) & ~(PAGE_SIZE - 1))
@@ -35,8 +36,12 @@ uint64_t frame_alloc_huge(void);        /* a whole free 2 MiB block, aligned, ze
 void frames_free_huge(uint64_t pa);     /* a huge page's 512 frames each a user fewer (whole: to the pool at once) */
 uint64_t frames_huge_free(void);        /* whole free 2 MiB blocks */
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
-extern int zero_watch_on;                /* zerowatch: the zero page watched (mm/uvm.c) */
+extern int zero_watch_on;                /* zerowatch: the zero page watched (mm/uvm.c; the flag mm/pmm.c's, as it is set without MMU too) */
+#ifdef CONFIG_MMU
 void zero_watch(const char *where, long nr);
+#else
+static inline void zero_watch(const char *where, long nr) { (void)where; (void)nr; }   /* (no zero page) */
+#endif
 extern uint64_t frame_kept;             /* never freed: the zero page (a free too many is said) */
 void frame_ref(uint64_t pa);            /* one more user */
 int frame_adopt(uint64_t pa);           /* a boot module's RAM page taken as allocated (one user); -1: not RAM */

@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #define ETH_MTU   1500
+#define NET_DGRAM CONFIG_NET_DGRAM      /* the largest datagram built whole (the profile's; Makefile default 65536) */
 #define ETH_HLEN  14
 #define ETH_P_IP  0x0800
 #define ETH_P_ARP 0x0806

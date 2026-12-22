@@ -438,8 +438,8 @@ uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_
 
 /* ---- neighbours ---- */
 
-#define ND_MAX 32
-#define ND_PENDING 4                    /* packets waiting for one neighbour */
+#define ND_MAX CONFIG_ND_MAX            /* the profile's (Makefile default 32) */
+#define ND_PENDING CONFIG_ND_PENDING    /* packets waiting for one neighbour (default 4) */
 static struct nd {
     uint8_t used, state, tries;         /* state: 1 asking, 2 known */
     int index;
@@ -668,8 +668,8 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
 
 int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload, size_t len)
 {
-    static uint8_t pkt[40 + 65536];
-    if (len > 65535)
+    static uint8_t pkt[40 + NET_DGRAM];
+    if (len > 65535 || len > NET_DGRAM)
         return -EMSGSIZE;
     uint8_t s[16];
     if (!src || in6_is_any(src)) {
@@ -815,7 +815,9 @@ static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, siz
     case 128: {                         /* echo request */
         if (len < 8)
             return;
-        static uint8_t r[65536];
+        static uint8_t r[NET_DGRAM];
+        if (len > sizeof r)
+            return;
         memcpy(r, m, len);
         r[0] = 129;
         icmp6_send(iif, in6_is_mc(dst) ? 0 : dst, src, 0, r, len);

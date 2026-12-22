@@ -1355,7 +1355,7 @@ static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n,
 static long kprof_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    static char rep[64 * 1024];
+    static char rep[CONFIG_KPROF_REPORT];  /* (the profile's: Makefile default 64 KiB) */
     static uint64_t replen;
     if (write) {
         if (n)

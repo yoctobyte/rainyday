@@ -331,7 +331,9 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
         return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_DGRAM);
-    static uint8_t seg[65536];
+    static uint8_t seg[NET_DGRAM];
+    if (n + sizeof(struct udp_hdr) > sizeof seg)
+        return -EMSGSIZE;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
     h->dport = htons(dport);
@@ -365,7 +367,9 @@ static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, con
         memcpy(src, s->lip6, 16);
     else if (!ip6_src_for(dst, (int)scope, src))
         return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
-    static uint8_t msg[65536];
+    static uint8_t msg[NET_DGRAM];
+    if (n > sizeof msg)
+        return -EMSGSIZE;
     memcpy(msg, buf, n);
     if (s->type == SOCK_DGRAM) {
         if (!s->lport)
@@ -415,7 +419,9 @@ static long raw6_send(struct socket *s, const uint8_t *dst, uint32_t scope, cons
         memcpy(src, s->lip6, 16);
     else if (!ip6_src_for(dst, (int)scope, src))
         return in6_is_ll(dst) && !scope ? -EINVAL : -ENETUNREACH;
-    static uint8_t m[65536];
+    static uint8_t m[NET_DGRAM];
+    if (n > sizeof m)
+        return -EMSGSIZE;
     memcpy(m, buf, n);
     if (s->csum6 >= 0) {
         if ((uint64_t)s->csum6 + 2 > n)
@@ -605,7 +611,9 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_DGRAM);
     uint8_t small[ETH_MTU];
-    static uint8_t large[65536];        /* (ip_send copies it before anything can send again) */
+    static uint8_t large[NET_DGRAM];    /* (ip_send copies it before anything can send again) */
+    if (n + sizeof(struct udp_hdr) > sizeof large)
+        return -EMSGSIZE;
     uint8_t *seg = n + sizeof(struct udp_hdr) <= ETH_MTU ? small : large;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
@@ -645,7 +653,9 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     if (n > 65535 - 20)
         return -EMSGSIZE;
     uint8_t small[ETH_MTU];
-    static uint8_t large[65536];
+    static uint8_t large[NET_DGRAM];
+    if (n > sizeof large)
+        return -EMSGSIZE;
     uint8_t *msg = n <= ETH_MTU ? small : large;
     memcpy(msg, buf, n);
     /* a ping socket (no CAP_NET_RAW) sends echo requests and nothing

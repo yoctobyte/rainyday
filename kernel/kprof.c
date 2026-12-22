@@ -14,10 +14,11 @@
 #include <stdint.h>
 #include "proc.h"
 #include "kprof.h"
+#include "config.h"
 #include "kprintf.h"
 uint64_t clock_ns(void);
 
-#define KPROF_SLOTS 1024
+#define KPROF_SLOTS CONFIG_KPROF_SLOTS     /* the profile's (Makefile default 1024) */
 
 struct slot {
     int tgid, what;                     /* a syscall number; 100000 + a trap's vector; 300000 + a syscall's lock wait */

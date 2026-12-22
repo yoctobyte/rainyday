@@ -30,6 +30,11 @@ CONFIG_PTIMERS  ?= 128      # POSIX timers, all processes together
 CONFIG_BCACHE_HASH ?= 4096  # the block cache's hash buckets
 CONFIG_NET_LOOP ?= 32       # frames to ourselves, queued
 CONFIG_ARP_PENDING ?= 8     # frames waiting for an ARP answer
+CONFIG_ND_MAX ?= 32         # IPv6 neighbours known
+CONFIG_ND_PENDING ?= 4      # frames waiting for one IPv6 neighbour
+CONFIG_NET_DGRAM ?= 65536   # the largest datagram sent whole (UDP, raw, ICMP): more is EMSGSIZE
+CONFIG_KPROF_SLOTS ?= 1024  # the sampling profiler's distinct places
+CONFIG_KPROF_REPORT ?= 65536    # its report's text, at most
 BUILD     := build/$(TOOLCHAIN)$(if $(filter-out pc,$(PROFILE)),-$(PROFILE))
 # include/: the kernel's own stdint.h (fixed widths the same on every arch);
 # the portable code includes "asm/<name>.h" (the arch's interface) and

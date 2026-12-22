@@ -15,6 +15,8 @@
 #include "../lib/string.h"
 #include "../panic.h"
 
+int zero_watch_on;                       /* (mm.h) */
+
 struct free_frame {
     struct free_frame *next, *prev;
 };
@@ -282,7 +284,7 @@ void frame_free(uint64_t pa)
            given to two users (ticket 0109). Refused, and said once */
         static int said;
         if (!said++)
-            kprintf("pmm: frame %p freed twice (from %p)\n", (void *)pa, __builtin_return_address(0));
+            kprintf("pmm: frame %p freed twice (from %p)\n", (void *)(uintptr_t)pa, __builtin_return_address(0));
         return;
     }
     if (pa == frame_kept) {
@@ -316,7 +318,7 @@ uint64_t frame_alloc(void)
         /* on the free list yet someone's: given out twice (ticket 0109) */
         static int said;
         if (!said++)
-            kprintf("pmm: frame %p on the free list with %u users\n", (void *)V2P(f), refs[fi(V2P(f))]);
+            kprintf("pmm: frame %p on the free list with %u users\n", (void *)(uintptr_t)V2P(f), refs[fi(V2P(f))]);
         return frame_alloc();
     }
     memset(f, 0, PAGE_SIZE);
