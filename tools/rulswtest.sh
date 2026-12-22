@@ -542,9 +542,11 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   if [[ ${APPWINRT:-0} == 1 ]]; then
     ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
     for f in "$work"/winrt/*.dll; do m2+=("usr/lib/not/c/ReactOS/system32/${f##*/}=$f"); done
-    pk=${ROS_PATCHED-/scratch/rainyday/ros-patched}/kernel32.dll
-    [[ -f $pk ]] || { echo "rulswtest: APPWINRT: no patched kernel32 ($pk: tools/ros-build.sh)"; exit 1; }
-    m2+=("usr/lib/not/c/ReactOS/system32/kernel32.dll=$pk")
+    if [[ -n ${ROS_PATCHED-x} ]]; then  # (ROS_PATCHED= empty: a system32 patched throughout, ros-system32's: its own kernel32)
+      pk=${ROS_PATCHED-/scratch/rainyday/ros-patched}/kernel32.dll
+      [[ -f $pk ]] || { echo "rulswtest: APPWINRT: no patched kernel32 ($pk: tools/ros-build.sh)"; exit 1; }
+      m2+=("usr/lib/not/c/ReactOS/system32/kernel32.dll=$pk")
+    fi
   fi
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   for ab in ${APPBIN:-}; do m2+=("bin/${ab%%=*}=${ab#*=}"); done   # (APPBIN="NAME=HOSTFILE ...": commands in /bin, stand-ins: lp, lpstat)
