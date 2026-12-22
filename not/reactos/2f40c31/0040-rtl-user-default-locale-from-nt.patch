@@ -7,9 +7,26 @@ init_locale takes the user's locale from that call, so a user locale apart
 from the UI language (Dutch formats with an English UI, as Windows allows)
 is lost: GetUserDefaultLCID says 0x409. Here the user's locale is asked of
 NtQueryDefaultLocale(TRUE), as ReactOS's older code and Windows do, and the
-UI language stays the fallback. Rainyday ticket 0149 (0117: NOT follows the
+UI language stays the fallback. And kernel32's GetUserDefaultUILanguage,
+which said the user locale's language, asks NtQueryDefaultUILanguage. Rainyday ticket 0149 (0117: NOT follows the
 host's locale).
 
+diff --git a/dll/win32/kernel32/winnls/string/locale.c b/dll/win32/kernel32/winnls/string/locale.c
+index 80e5feef745..1c2a05a02a9 100644
+--- a/dll/win32/kernel32/winnls/string/locale.c
++++ b/dll/win32/kernel32/winnls/string/locale.c
+@@ -6779,6 +6779,11 @@ INT WINAPI DECLSPEC_HOTPATCH GetUserDefaultLocaleName( LPWSTR name, INT len )
+  */
+ LANGID WINAPI DECLSPEC_HOTPATCH GetUserDefaultUILanguage(void)
+ {
++#ifdef __REACTOS__
++    /* the UI language, not the user's locale's (an English UI with Dutch formats: 0x409, as Windows says) */
++    LANGID lang;
++    if (NT_SUCCESS(NtQueryDefaultUILanguage( &lang ))) return lang;
++#endif
+     return LANGIDFROMLCID( GetUserDefaultLCID() );
+ }
+ 
 diff --git a/sdk/lib/rtl/wine/locale.c b/sdk/lib/rtl/wine/locale.c
 index 74c2d54b89f..386045e83b4 100644
 --- a/sdk/lib/rtl/wine/locale.c
