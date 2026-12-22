@@ -34,3 +34,4 @@ Done when: usbstoragetest passes (plain, CARD=1, BSIZE=4096) with nbd0p1 gone af
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-22: cause found. It was not nbd: since 5234c26 every write over 64 KiB to a stick failed (storage.c sent up to 120 KiB per bulk transfer; every host controller in drivers/lib takes at most 64 KiB). Data was lost, ext2's umount returned EIO and kept the mount, and the mount held nbd0p1. Fixed in c73f775 (64 KiB pieces; umount finishes after a writeback error; nbd says its failed requests). usbstoragetest now compares the stick's /big with the guest's md5 on the host and requires a successful umount. PASS plain, CARD=1, BSIZE=4096 and HC=ehci; FAIL with the old pieces. In the release (rainyday-2's checks). Close after the release.
