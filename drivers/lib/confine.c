@@ -181,9 +181,9 @@ int confine_empty_root(void)
         struct stat st;
         if (stat(at[i], &st) < 0 || !S_ISDIR(st.st_mode))
             continue;
+        detach_others(at[i]);           /* (before the tmpfs hides what is mounted beneath at[i]) */
         if (mount("confine", at[i], "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) < 0)
             continue;
-        detach_others(at[i]);
         if (chroot(at[i]) < 0 || chdir("/") < 0)
             return -1;
         return 0;

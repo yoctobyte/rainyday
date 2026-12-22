@@ -5,7 +5,7 @@ area: fs
 prio: 70
 parent: 0171
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-22
 summary: a disc's ISO 9660 read by a process, not the kernel, without a rump build: part of the core the installer ships
 ---
@@ -32,3 +32,5 @@ images give errors, not crashes.
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-22: open -> working. claimed by rainyday-2
+- 2026-12-22: drivers/isofs: our own FUSE program (MIT, 0.5 MB built by pxx): Rock Ridge, Joliet, plain names; files over 4 GB; found by LABEL=NAME, sr* first, -w SECONDS to wait; confined; -t reads a whole disc and prints CRC-32s. tools/isofstest.sh (host and QEMU; gcc and pxx, program and kernel; a 4.5 GB file) PASS on seven; tools/isofsfuzz.py under ASan and UBSan: 5487 damaged images, nothing found. Found on the way: drivers/lib/confine.c detached the other mounts after covering its root's directory, so a FUSE server mounted beneath /tmp or /var/empty never ended after umount; now before. confine_test ok with and without IOMMU. Left: from /dev/sr0 (0172) and from a USB stick through usbhid.
