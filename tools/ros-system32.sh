@@ -15,17 +15,30 @@ here=$(cd "$(dirname "$0")" && pwd)
 pdir=$here/../not/reactos
 work=${ROS_WORK:-${SEVEN_CACHE:-/scratch/rainyday}}
 repo=${ROS_REPO:-$work/ros-0db2415}
+source "$here/../not/upstream.conf"     # (ROS_ONE_COMMIT: the default commit; origin/master names the newest)
+if [[ -n ${ROS_SRC:-} ]]; then          # (offline, on site: the pinned commit's source archive, checked, no git fetch)
+  c=$ROS_ONE_COMMIT s=${c:0:7} t=$work/ros-$s
+  [[ -z ${1:-} || $1 == "$c" ]] || { echo "ros-system32: ROS_SRC builds ROS_ONE_COMMIT only ($c)" >&2; exit 1; }
+  h=$(sha256sum "$ROS_SRC" | cut -d' ' -f1)
+  [[ $h == "$ROS_ONE_SRC_SHA256" ]] || { echo "ros-system32: $ROS_SRC: SHA-256 $h, not ROS_ONE_SRC_SHA256" >&2; exit 1; }
+  out=${2:-${SEVEN_OUT:+$SEVEN_OUT/ros-$s-sys}}; out=${out:-$work/ros-$s-sys}
+  echo "ros-system32: ReactOS $c from $ROS_SRC, tree $t, out $out"
+  mkdir -p "$t" || exit 1
+  # (a clean tree each time but the build's output: unpacked over itself, the patched files put back first)
+  find "$t" -mindepth 1 -maxdepth 1 ! -name output-clangcl-amd64 -exec rm -rf {} + &&
+    tar -xzf "$ROS_SRC" -C "$t" --strip-components=1 || exit 1
+else
 if [[ ! -d $repo/.git ]]; then
   mkdir -p "$repo" && git -C "$repo" init -q && git -C "$repo" remote add origin https://github.com/reactos/reactos.git
 fi
 git -C "$repo" fetch -q --filter=blob:none origin master || { echo "ros-system32: fetch failed" >&2; exit 1; }
-source "$here/../not/upstream.conf"     # (ROS_ONE_COMMIT: the default commit; origin/master names the newest)
 c=$(git -C "$repo" rev-parse "${1:-$ROS_ONE_COMMIT}^{commit}") || exit 1
 s=${c:0:7} t=$work/ros-$s
 out=${2:-${SEVEN_OUT:+$SEVEN_OUT/ros-$s-sys}}; out=${out:-$work/ros-$s-sys}
 echo "ros-system32: ReactOS $c ($(git -C "$repo" log -1 --format=%cd "$c")), tree $t, out $out"
 [[ -e $t/.git ]] || git -C "$repo" worktree add -q -f --detach "$t" "$c" || exit 1
 git -C "$t" checkout -q -f --detach "$c" && git -C "$t" clean -qfd -e output-clangcl-amd64 || exit 1
+fi
 bad=0
 for n in $( (cd "$pdir" && ls *.patch; [[ -d $pdir/$s ]] && (cd "$pdir/$s" && ls *.patch)) | sort -u); do
   p=$pdir/$s/$n; [[ -f $p ]] || p=$pdir/$n
