@@ -21,6 +21,45 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 
+/* an eventfd's count, changed by an interrupt handler too (eventfd_signal,
+   0166): atomic on 64-bit machines; on the 32-bit one (xtensa, one CPU,
+   no 64-bit atomics without libatomic) with its interrupts masked */
+#if !defined(__xtensa__) && !defined(__XTENSA__)
+static inline uint64_t count_xchg0(uint64_t *c) { return __atomic_exchange_n(c, 0, __ATOMIC_ACQ_REL); }
+static inline uint64_t count_load(uint64_t *c) { return __atomic_load_n(c, __ATOMIC_ACQUIRE); }
+static inline void count_add(uint64_t *c, uint64_t v) { __atomic_add_fetch(c, v, __ATOMIC_ACQ_REL); }
+static inline void count_sub(uint64_t *c, uint64_t v) { __atomic_sub_fetch(c, v, __ATOMIC_ACQ_REL); }
+#else
+#include "asm/cpu.h"
+static inline uint64_t count_xchg0(uint64_t *c)
+{
+    uint32_t ps = irq_save();
+    uint64_t v = *c;
+    *c = 0;
+    irq_restore(ps);
+    return v;
+}
+static inline uint64_t count_load(uint64_t *c)
+{
+    uint32_t ps = irq_save();
+    uint64_t v = *c;
+    irq_restore(ps);
+    return v;
+}
+static inline void count_add(uint64_t *c, uint64_t v)
+{
+    uint32_t ps = irq_save();
+    *c += v;
+    irq_restore(ps);
+}
+static inline void count_sub(uint64_t *c, uint64_t v)
+{
+    uint32_t ps = irq_save();
+    *c -= v;
+    irq_restore(ps);
+}
+#endif
+
 extern uint64_t boot_epoch;
 
 #define O_NONBLOCK 04000
@@ -50,7 +89,7 @@ int eventfd_hook(struct file *f, void (*fn)(void *arg), void *arg)
 uint64_t eventfd_take(struct file *f)
 {
     struct eventfd *e = f->priv;
-    uint64_t c = __atomic_exchange_n(&e->count, 0, __ATOMIC_ACQ_REL);     /* (an interrupt handler's signal
+    uint64_t c = count_xchg0(&e->count);     /* (an interrupt handler's signal
                                                                          on another CPU: never lost) */
     if (c)
         wakeup(&poll_chan);             /* (a writer that waited for room) */
@@ -187,8 +226,8 @@ long sys_eventfd2(uint64_t initval, int flags)
 void eventfd_signal(struct file *f)
 {
     struct eventfd *e = f->priv;
-    if (__atomic_load_n(&e->count, __ATOMIC_RELAXED) < UINT64_MAX - 1)
-        __atomic_add_fetch(&e->count, 1, __ATOMIC_ACQ_REL);    /* (from an interrupt handler: atomic, 0166) */
+    if (count_load(&e->count) < UINT64_MAX - 1)
+        count_add(&e->count, 1);    /* (from an interrupt handler: atomic, 0166) */
     if (e->hook) {
         e->hook(e->hook_arg);
         return;
@@ -458,8 +497,8 @@ long event_read(struct file *f, void *buf, uint64_t n)
             return -EINVAL;
         if ((r = wait_for(f, POLLIN)) < 0)
             return r;
-        uint64_t v = e->semaphore ? 1 : __atomic_load_n(&e->count, __ATOMIC_ACQUIRE);
-        __atomic_sub_fetch(&e->count, v, __ATOMIC_ACQ_REL);     /* (an interrupt handler's signal meanwhile, on
+        uint64_t v = e->semaphore ? 1 : count_load(&e->count);
+        count_sub(&e->count, v);     /* (an interrupt handler's signal meanwhile, on
                                                                    another CPU, stays: a driver's interrupt not lost) */
         memcpy(buf, &v, 8);
         poll_wake_key(e);                   /* a writer waiting for room */
@@ -528,7 +567,7 @@ long event_write(struct file *f, const void *buf, uint64_t n)
         if (sleep_until(&poll_chan, 0) < 0)
             return -EINTR;
     }
-    __atomic_add_fetch(&e->count, v, __ATOMIC_ACQ_REL);     /* (as eventfd_signal's, which may run meanwhile) */
+    count_add(&e->count, v);     /* (as eventfd_signal's, which may run meanwhile) */
     if (v && e->hook)
         e->hook(e->hook_arg);
     else if (v)
