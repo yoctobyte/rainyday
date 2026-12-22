@@ -24,6 +24,7 @@
 #include "dev/usbfs.h"
 #include "rulsw.h"
 #include "ntsync.h"
+#include "kvm.h"
 #include "dev/vfio.h"
 #include "dev/iommu.h"
 #include "dev/pci.h"
@@ -282,6 +283,7 @@ static void make_dev(void)
     dri_make_nodes();                   /* dri-host (cardN: when a server registers) */
     rulsw_make_node();                  /* /dev/rulsw (NOT opens it) */
     ntsync_make_node();                 /* /dev/ntsync (CONFIG_NTSYNC: Wine's, NOT's waits) */
+    kvm_make_node();                    /* /dev/kvm (CONFIG_KVM, VT-x: QEMU, libvirt) */
     usbfs_make_nodes();                 /* usb-host (bus/usb/BBB/DDD: when rumpusb tells of a device) */
     if (fs_lookup(fs_ipath(dev), "console", &ip) == 0)
         file_console_node(ip);          /* what fstat and /proc/self/fd show */

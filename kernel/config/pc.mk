@@ -15,6 +15,7 @@ CONFIG_VFIO     := y    # the device gate: PCI devices handed to driver processe
 CONFIG_DRI      := y    # /dev/dri served by a process (a GPU driver in user space: dev/dri.c, docs/gpu.md)
 CONFIG_VDSO     := y    # the vDSO: clock_gettime, gettimeofday and time without a system call (vdso.c, ticket 0096)
 CONFIG_NTSYNC   ?= n    # /dev/ntsync: NT's waitable objects in the kernel, Linux's interface (Wine, NOT; ntsync.c, ticket 0085); off by default
+CONFIG_KVM      := y    # /dev/kvm on VT-x: QEMU, libvirt, Firecracker run guests (arch/x86_64/kvm.c, ticket 0166)
 CONFIG_RULSW    := y    # NT processes: their system calls forwarded to NOT, a userland server (/dev/rulsw; rulsw.c, ticket 0083)
 CONFIG_USBFS    := y    # Linux's usbfs (/dev/bus/usb) served by a process (rumpusb: NetBSD's USB stack; dev/usbfs.c)
 CONFIG_AML      := y    # the ACPI namespace (AML): PCI interrupt routing, the power button, sleep states

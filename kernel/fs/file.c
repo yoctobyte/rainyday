@@ -18,6 +18,7 @@
 #include "../dev/usbfs.h"
 #include "../rulsw.h"
 #include "../ntsync.h"
+#include "../kvm.h"
 #include "../net/net.h"
 
 #define O_NOCTTY 0400
@@ -244,6 +245,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_KVM: {
+        struct file *f;
+        if ((*err = kvm_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_RULSW: {
         struct file *f;
         if ((*err = rulsw_open(&f, flags)) < 0)
@@ -436,6 +444,8 @@ void file_put(struct file *f)
         rulsw_close(f);
     if (f->kind == FILE_NTSYNC || f->kind == FILE_NTSYNC_OBJ)
         ntsync_close(f);
+    if (f->kind == FILE_KVM || f->kind == FILE_KVM_VM || f->kind == FILE_KVM_VCPU)
+        kvm_close(f);
     if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
         dribuf_close(f);
     if (f->kind == FILE_VFIO_CONT)

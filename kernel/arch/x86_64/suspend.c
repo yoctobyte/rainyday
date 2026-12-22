@@ -17,6 +17,7 @@
    wakes. The IOMMU (vtd.c): set up again from its tables, before the
    interrupt sources. Not yet (refused, said why): a device a driver holds
    (none has a resume yet). */
+#include "../../kvm.h"
 #include <stdint.h>
 #include "apic.h"
 #include "irq.h"
@@ -63,6 +64,7 @@ static void s3_wake(void)
 {
     write_cr4(kept_cr4);                /* (OSXSAVE before XCR0; SMEP, SMAP) */
     cpu_resume();                       /* (its TSS: cpu_index works again) */
+    kvm_cpu_lost();                     /* (VMX root operation gone with the sleep: VMXON again when a guest runs) */
     if (fpu_xfeatures)
         xsetbv(0, fpu_xfeatures);
     write_cr3(kept_cr3);

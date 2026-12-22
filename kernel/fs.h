@@ -186,6 +186,9 @@ struct dentry {
 #define FILE_RULSW   39            /* /dev/rulsw: NOT, the server of NT processes' calls (rulsw.c) */
 #define FILE_NTSYNC  40            /* /dev/ntsync: a device of NT's waitable objects (ntsync.c, ticket 0085) */
 #define FILE_NTSYNC_OBJ 41         /* one of its objects: a semaphore, mutex or event */
+#define FILE_KVM     42            /* /dev/kvm (arch/x86_64/kvm.c, ticket 0166) */
+#define FILE_KVM_VM  43            /* one of its VMs */
+#define FILE_KVM_VCPU 44           /* a VM's vCPU */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -259,6 +262,7 @@ struct file {
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
 #define DEV_RULSW   DEV(10, 249)        /* /dev/rulsw: NOT (rulsw.c; Rainyday's own) */
 #define DEV_NTSYNC  DEV(10, 248)        /* /dev/ntsync (ntsync.c; Linux's is a dynamic misc minor) */
+#define DEV_KVM     DEV(10, 232)        /* /dev/kvm (arch/x86_64/kvm.c; Linux's number) */
 #define DEV_TTYHOST DEV(10, 247)        /* /dev/tty-host: a pty a userland driver serves as a device tty (tty.c; Rainyday's own) */
 #define DEV_USBHOST DEV(10, 251)        /* /dev/usb-host: the process serving usbfs (dev/usbfs.c; Rainyday's own) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */

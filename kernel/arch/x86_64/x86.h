@@ -40,6 +40,11 @@ static inline uint64_t read_cr0(void)
     return v;
 }
 
+static inline void write_cr0(uint64_t v)
+{
+    __asm__ volatile ("movq %0, %%cr0" : : "r"(v) : "memory");
+}
+
 static inline uint64_t read_cr3(void)
 {
     uint64_t v;

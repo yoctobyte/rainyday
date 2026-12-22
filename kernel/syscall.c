@@ -37,6 +37,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/usbfs.h"
 #include "rulsw.h"
 #include "ntsync.h"
+#include "kvm.h"
 #include <rainyday/rpusb.h>             /* (RPUSB_HOST_MAX) */
 #include "kprintf.h"
 #include "lib/string.h"
@@ -1913,6 +1914,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return seccomp_listener_ioctl(f, req, arg);
     if (f->kind == FILE_NTSYNC || f->kind == FILE_NTSYNC_OBJ)
         return ntsync_ioctl(f, req, arg);
+    if (f->kind == FILE_KVM || f->kind == FILE_KVM_VM || f->kind == FILE_KVM_VCPU)
+        return kvm_ioctl(f, req, arg);
     if (f->kind == FILE_AUTOFS)
         return autofs_dev_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
@@ -2094,6 +2097,15 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                     ((mf->flags & O_ACCMODE) != O_RDWR || (mip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
                      ? VMA_NOWRITE : 0);
             file_put(mf);
+            return va;
+        }
+        if (f->kind == FILE_KVM_VCPU) {  /* its kvm_run page, and port I/O's after it: data, shared */
+            struct inode *kip = kvm_vcpu_pages(f, off, len);
+            if (!kip || !(flags & MAP_SHARED))
+                return -EINVAL;
+            long va = map_region(addr, len, prot & ~PROT_EXEC, flags, kip, off);
+            if (va >= 0)
+                uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
             return va;
         }
         if (f->kind == FILE_ZERO)
