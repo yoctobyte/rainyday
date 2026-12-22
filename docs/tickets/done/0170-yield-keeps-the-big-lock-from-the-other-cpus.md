@@ -41,3 +41,4 @@ ping-pongs are no slower.
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-22: open -> done. fixed: bkl_lock counts its waiters; bkl_handover (yield, and syscall_break at each break) keeps off the lock for an eighth of its hold since the last handover (20 us .. 1 ms) when any wait. x86-64 KVM on seven, -smp 2, 3 runs: mincoretest's child at 11-15% of its rate during the call (was 0%), the test now looks from 20 ms; -smp 1 84%. 0157's ping-pongs no slower (pipe 7.8-11.3 us a round against 13.0 before, futex 0.75-2.9 us against 2.1). aarch64 builds; its TCG run not checked yet.

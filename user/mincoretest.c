@@ -5,8 +5,10 @@
    then. Checks, with a child making system calls and counting them in
    shared memory meanwhile (on another CPU, or this one when given up):
      - the call returns 0 and reports the two pages touched, no others
-     - it took under half a second, or the child's calls went on at a
-       twentieth of their rate before, at least (the old kernel: under 1%)
+     - the child's calls went on at a twentieth of their rate before, at
+       least (the old kernel: under 1%), however short the call (from 20
+       ms: a yield that kept the big lock from the other CPU, ticket 0170,
+       left them at 0% for 0.06 s)
    Prints "mincoretest: ok". */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -73,7 +75,7 @@ int main(void)
         bad = 1;
     }
     double rate = (after - before) / took;
-    if (took >= 0.5 && rate < base / 20) {
+    if (took >= 0.02 && rate < base / 20) {
         printf("mincoretest: FAIL %.2f s in mincore, other processes' calls at %.0f/s meanwhile (%.0f/s before)\n",
                took, rate, base);
         bad = 1;

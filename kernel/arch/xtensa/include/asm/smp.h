@@ -39,5 +39,6 @@ static inline void smp_kick(void) { }   /* (no other CPU to wake) */
 void bkl_lock(void);
 void bkl_unlock(void);
 int bkl_mine(void);                     /* this CPU holds it */
+void bkl_handover(void);                /* to a CPU waiting for it, if any (yield) */
 
 #endif

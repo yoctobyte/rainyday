@@ -45,16 +45,50 @@ static void tlb_service(struct cpu *c)
     c->flush = 0;
 }
 
+static volatile int bkl_waiters;        /* CPUs spinning in bkl_lock (bkl_handover's cue) */
+
 void bkl_lock(void)
 {
     int me = cpu_index();
-    while (xchg(&bkl_word, 1)) {
-        while (bkl_word) {
-            tlb_service(&cpus[me]);
-            __asm__ volatile ("pause" : : : "memory");
-        }
+    if (xchg(&bkl_word, 1)) {
+        __atomic_add_fetch(&bkl_waiters, 1, __ATOMIC_RELAXED);
+        do {
+            while (bkl_word) {
+                tlb_service(&cpus[me]);
+                __asm__ volatile ("pause" : : : "memory");
+            }
+        } while (xchg(&bkl_word, 1));
+        __atomic_sub_fetch(&bkl_waiters, 1, __ATOMIC_RELAXED);
     }
     bkl_owner = me;
+}
+
+/* (yield, syscall_break) the lock to the CPUs that wait for it, if any:
+   let go, keep away from it for a share of the time, and take it again.
+   Only letting go is not enough: the CPU that did mostly wins it back at
+   once, and a waiter let in gets one system call (ticket 0170). Nobody
+   waiting: nothing. */
+void bkl_handover(void)
+{
+    static uint64_t since[MAXCPU];      /* each CPU's last handover (or the first look) */
+    int me = cpu_index();
+    uint64_t now = clock_ns();
+    if (!bkl_waiters) {
+        since[me] = now;
+        return;
+    }
+    /* away from the lock for an eighth of the time it was held since the
+       last handover (20 us .. 1 ms): with one lock, letting a waiter in
+       for one call is not a share of the CPU */
+    uint64_t held = now - since[me], give = held / 8;
+    give = give < 20000 ? 20000 : give > 1000000 ? 1000000 : give;
+    bkl_unlock();
+    while (clock_ns() - now < give) {
+        tlb_service(&cpus[me]);
+        __asm__ volatile ("pause" : : : "memory");
+    }
+    bkl_lock();
+    since[me] = clock_ns();
 }
 
 void bkl_unlock(void)

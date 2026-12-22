@@ -49,6 +49,7 @@ void smp_stop_others(void);             /* power off, restart, panic: the others
 void bkl_lock(void);
 void bkl_unlock(void);
 int bkl_mine(void);                     /* this CPU holds it */
+void bkl_handover(void);                /* to a CPU waiting for it, if any (yield) */
 
 void tlb_release(uint64_t pml4);        /* pml4 is about to be freed: no CPU may keep it */
 

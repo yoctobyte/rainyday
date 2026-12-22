@@ -612,6 +612,7 @@ void sched(void)
 
 void yield(void)
 {
+    bkl_handover();                     /* (before it is runnable: no other CPU may take it up meanwhile) */
     proc_runnable(current);
     sched();
 }
@@ -627,6 +628,8 @@ int syscall_break(void)
     if (this_cpu->need_resched) {
         this_cpu->need_resched = 0;
         yield();
+    } else {
+        bkl_handover();                 /* (others' system calls a share meanwhile, if any wait: 0170) */
     }
     if (!signal_pending(current))
         return 0;

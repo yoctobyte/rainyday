@@ -43,17 +43,50 @@ static void leave(struct cpu *c)
     __atomic_store_n(&c->flush, 0, __ATOMIC_RELEASE);
 }
 
+static int bkl_waiters;                 /* CPUs spinning in bkl_lock (bkl_handover's cue) */
+
 void bkl_lock(void)
 {
     int me = cpu_index();
-    while (__atomic_exchange_n(&bkl_word, 1, __ATOMIC_ACQUIRE))
-        while (__atomic_load_n(&bkl_word, __ATOMIC_RELAXED)) {
-            leave(&cpus[me]);
-            if (stopping)
-                stopped();
-            cpu_relax();
-        }
+    if (__atomic_exchange_n(&bkl_word, 1, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&bkl_waiters, 1, __ATOMIC_RELAXED);
+        do {
+            while (__atomic_load_n(&bkl_word, __ATOMIC_RELAXED)) {
+                leave(&cpus[me]);
+                if (stopping)
+                    stopped();
+                cpu_relax();
+            }
+        } while (__atomic_exchange_n(&bkl_word, 1, __ATOMIC_ACQUIRE));
+        __atomic_sub_fetch(&bkl_waiters, 1, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&bkl_owner, me, __ATOMIC_RELAXED);
+}
+
+/* (yield) the lock to a CPU that waits for it, if one does: as x86's (ticket 0170) */
+void bkl_handover(void)
+{
+    static uint64_t since[MAXCPU];      /* each CPU's last handover (or the first look) */
+    int me = cpu_index();
+    uint64_t now = clock_ns();
+    if (!__atomic_load_n(&bkl_waiters, __ATOMIC_RELAXED)) {
+        since[me] = now;
+        return;
+    }
+    /* away from the lock for an eighth of the time it was held since the
+       last handover (20 us .. 1 ms): with one lock, letting a waiter in
+       for one call is not a share of the CPU */
+    uint64_t held = now - since[me], give = held / 8;
+    give = give < 20000 ? 20000 : give > 1000000 ? 1000000 : give;
+    bkl_unlock();
+    while (clock_ns() - now < give) {
+        leave(&cpus[me]);
+        if (stopping)
+            stopped();
+        cpu_relax();
+    }
+    bkl_lock();
+    since[me] = clock_ns();
 }
 
 void bkl_unlock(void)

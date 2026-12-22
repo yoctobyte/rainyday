@@ -220,6 +220,10 @@ int bkl_mine(void)
     return bkl_held;
 }
 
+void bkl_handover(void)
+{
+}
+
 /* ---- trap ---- */
 
 static const char *const causes[] = {
