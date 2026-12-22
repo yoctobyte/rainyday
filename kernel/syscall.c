@@ -604,6 +604,11 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         return -EINVAL;
     if (f->flags & O_APPEND)
         *off = f->inode->size;
+    if (!f->mm && n > (uint64_t)INT64_MAX - *off) {        /* (a file's end: INT64_MAX, Linux's MAX_LFS_FILESIZE) */
+        if (*off >= (uint64_t)INT64_MAX)
+            return -EFBIG;
+        n = (uint64_t)INT64_MAX - *off;
+    }
     if (n && (f->inode->mode & S_IFMT) == S_IFREG && current->rlim[1].cur != ~0UL) {
         uint64_t lim = current->rlim[1].cur;
         if (*off >= lim) {              /* (at or past the limit: nothing, and the signal) */
@@ -677,6 +682,12 @@ static long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64
 
 static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off, int write)
 {
+    /* an offset is a loff_t: past INT64_MAX ("negative") refused, as Linux
+       (pread/pwrite's EINVAL), but for /proc/pid/mem, whose offsets are
+       addresses. fs_write's off + n must never wrap (ticket 0163: it
+       indexed its page array with the wrapped offset's page). */
+    if (!f->mm && (int64_t)*off < 0)
+        return -EINVAL;
     uint64_t total = 0;
     for (long i = 0; i < cnt; i++) {
         if (v[i].len > MAX_RW)
@@ -685,6 +696,8 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
             return -EFAULT;             /* (before anything is taken off a queue) */
         total += v[i].len;
     }
+    if (!f->mm && total > (uint64_t)INT64_MAX - *off)
+        return -EINVAL;                 /* (an end past INT64_MAX: Linux's rw_verify_area) */
     if (total > MAX_RW)
         total = MAX_RW;
 #if UACCESS_DIRECT
@@ -819,6 +832,8 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     if (offp) {
         if (get_user(off, offp))
             return -EFAULT;
+        if ((int64_t)off < 0)
+            return -EINVAL;
         offv = &off;
     }
     char *buf = kmalloc(16384);
@@ -959,9 +974,10 @@ static long sys_lseek(long fd, int64_t off, int whence)
                    f->kind == FILE_FB ? (int64_t)fb_size() : (int64_t)f->inode->size; break;
     default: return -EINVAL;
     }
-    if (base + off < 0)
-        return -EINVAL;
-    f->off = (uint64_t)(base + off);
+    int64_t to;
+    if (__builtin_add_overflow(base, off, &to) || to < 0)
+        return -EINVAL;                 /* (past INT64_MAX, or before 0: Linux's vfs_setpos) */
+    f->off = (uint64_t)to;
     return (long)f->off;
 }
 
@@ -2116,6 +2132,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             ip = f->inode;
         if (off & (PAGE_SIZE - 1))
             return -EINVAL;
+        if (len > USER_TOP || off + PAGE_ROUND_UP(len) < off)
+            return len > USER_TOP ? -EINVAL : -EOVERFLOW;   /* (a file range that wraps: Linux's EOVERFLOW) */
         if (ip && ((f->flags & O_ACCMODE) == O_WRONLY ||
                    ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->flags & O_ACCMODE) != O_RDWR)))
             return -EACCES;
@@ -2567,7 +2585,7 @@ static long sys_uname(unsigned long out)
 /* ---- time ---------------------------------------------------------- */
 
 uint64_t boot_epoch;                    /* main.c: the CMOS clock at boot */
-static uint64_t boot_epoch_ns;          /* and the part of a second, once the time is set */
+uint64_t boot_epoch_ns;                 /* and the part of a second, once the time is set */
 
 struct timespec_k {
     int64_t sec, nsec;
@@ -5020,6 +5038,14 @@ static long sys_copy_file_range(long in_fd, unsigned long in_offp, long out_fd, 
     uint64_t ioff = in->off, ooff = out->off;
     if ((in_offp && get_user(ioff, in_offp)) || (out_offp && get_user(ooff, out_offp)))
         return -EFAULT;
+    if ((int64_t)ioff < 0 || (int64_t)ooff < 0)
+        return -EINVAL;
+    if (ioff + len < ioff || ooff + len < ooff)
+        return -EOVERFLOW;              /* (Linux's generic_copy_file_checks) */
+    if (ooff >= (uint64_t)INT64_MAX && len)
+        return -EFBIG;
+    if (len > (uint64_t)INT64_MAX - ooff)
+        len = (uint64_t)INT64_MAX - ooff;       /* (up to a file's largest: generic_write_check_limits) */
     if (in->inode == out->inode && ioff < ooff + len && ooff < ioff + len)
         return -EINVAL;                 /* overlapping ranges of one file */
     char *buf = kmalloc(16384);

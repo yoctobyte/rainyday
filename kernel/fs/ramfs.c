@@ -840,6 +840,8 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         return -EIO;                    /* (a read-only /proc file, root's open: Linux's EIO) */
     if (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
         return -EPERM;
+    if (off > (uint64_t)INT64_MAX || n > (uint64_t)INT64_MAX - off)
+        return -EFBIG;                  /* (off + n never wraps: the page array is indexed by it; 0163) */
     if ((ip->seals & F_SEAL_GROW) && off + n > ip->size)
         return -EPERM;
     if (n == 0)
