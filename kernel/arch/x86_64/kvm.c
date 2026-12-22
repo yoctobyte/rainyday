@@ -3084,22 +3084,34 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
     case KVM_GET_XSAVE: {
         if (fpu_size > 4096)
             return -EINVAL;
-        static uint8_t buf[4096];
-        memset(buf, 0, sizeof buf);
+        /* (a buffer per call, never a static one: the copy may sleep, and another
+           VM's registers be put in it meanwhile: 0163) */
+        uint8_t *buf = kzalloc(4096);
+        if (!buf)
+            return -ENOMEM;
         memcpy(buf, v->fpu, fpu_size);
         if (!fpu_xfeatures)
             buf[512] = 3;               /* (FXSAVE's: x87 and SSE in XSTATE_BV) */
-        return copy_to_user(arg, buf, sizeof buf) ? -EFAULT : 0;
+        long e = copy_to_user(arg, buf, 4096) ? -EFAULT : 0;
+        kfree(buf);
+        return e;
     }
     case KVM_SET_XSAVE: {
         if (fpu_size > 4096)
             return -EINVAL;
-        static uint8_t buf[4096] __attribute__((aligned(64)));
-        if (copy_from_user(buf, arg, sizeof buf))
-            return -EFAULT;
-        fpu_sanitize(buf);              /* (as a signal frame's: never a faulting XRSTOR) */
-        memcpy(v->fpu, buf, fpu_size);
-        return 0;
+        uint8_t *raw = kmalloc(4096 + 64);      /* (per call: 0163) */
+        if (!raw)
+            return -ENOMEM;
+        uint8_t *buf = (uint8_t *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+        long e = 0;
+        if (copy_from_user(buf, arg, 4096)) {
+            e = -EFAULT;
+        } else {
+            fpu_sanitize(buf);          /* (as a signal frame's: never a faulting XRSTOR) */
+            memcpy(v->fpu, buf, fpu_size);
+        }
+        kfree(raw);
+        return e;
     }
     case KVM_GET_XCRS: {
         struct kvm_xcrs x;
@@ -3185,24 +3197,31 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
         if (!v->vm->kapic)
             return -ENXIO;
         {
-            static uint8_t page[1024];
-            memcpy(page, v->apic, sizeof page);
+            uint8_t *page = kmalloc(1024);      /* (per call: 0163) */
+            if (!page)
+                return -ENOMEM;
+            memcpy(page, v->apic, 1024);
             uint32_t cc;
             lapic_read(v, 0x390, &cc);
             memcpy(page + 0x390, &cc, 4);
-            return copy_to_user(arg, page, sizeof page) ? -EFAULT : 0;
+            long e = copy_to_user(arg, page, 1024) ? -EFAULT : 0;
+            kfree(page);
+            return e;
         }
     case KVM_SET_LAPIC: {
         if (!v->vm->kapic)
             return -ENXIO;
-        static uint8_t page[1024];
-        if (copy_from_user(page, arg, sizeof page))
+        uint8_t *page = kmalloc(1024);  /* (per call: 0163) */
+        if (!page)
+            return -ENOMEM;
+        if (copy_from_user(page, arg, 1024)) {
+            kfree(page);
             return -EFAULT;
-        memcpy(v->apic, page, sizeof page);
-        uint32_t id;
-        memcpy(&id, page + 0x20, 4);
+        }
+        memcpy(v->apic, page, 1024);
         uint32_t tmict;
         memcpy(&tmict, page + 0x380, 4);
+        kfree(page);
         lapic_write(v, 0x380, tmict);   /* (the timer started again from its initial count) */
         return 0;
     }
