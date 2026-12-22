@@ -159,7 +159,7 @@ void secondary_main(void)
 {
     struct cpu *c = this_cpu;
     cpu_init();
-    vm_switch(vm_kernel_pml4());        /* (boot.S's identity map goes) */
+    vm_leave_idmap();
     gic_cpu_init();
     bkl_lock();
     c->ticks = ticks;

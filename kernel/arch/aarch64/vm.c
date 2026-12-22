@@ -6,11 +6,10 @@
 
    The TLB: an entry made where there was none needs only the store seen by
    the walkers (DSB, ISB); a change is a TLBI by address, for every address
-   space (all run under ASID 0 for now) and every CPU at once ("is"), so
+   space and every CPU at once ("is"), so
    there is nothing to ask of the other CPUs. A valid entry is never
    replaced by another translation but through an invalid one
-   (break-before-make). Loading another process's tables drops this CPU's
-   non-global entries. */
+   (break-before-make). */
 #include "../../mm.h"
 #include "../../mm/vm.h"
 #include "../../multiboot.h"
@@ -246,8 +245,7 @@ uint64_t arch_direct_map(uint64_t top)
 void vm_init(void)
 {
     vm_up = 1;
-    this_cpu->cr3 = 0;
-    vm_switch(vm_kernel_pml4());        /* (boot.S's identity map goes) */
+    vm_leave_idmap();
 }
 
 static uint64_t iomap_next = IOMAP_BASE;      /* (under the big kernel lock, like the rest) */
@@ -269,13 +267,71 @@ void *ioremap(uint64_t pa, uint64_t size)
 
 /* ---- address spaces ---- */
 
+/* ASIDs: a TLB entry of a program's carries its space's number, so a switch
+   drops nothing. 1..255 (every CPU has 8 bits), each given to a space when
+   it first runs and kept until the space goes or another needs the number;
+   0 is the empty table's. A space has the same number on every CPU. */
+#define NASID 256
+static uint64_t asid_owner[NASID];      /* its tables; 0: free, and nothing of it in any TLB */
+
+static void asid_flush(int a)
+{
+    dsb_ishst();
+    __asm__ volatile ("tlbi aside1is, %0" : : "r"((uint64_t)a << 48) : "memory");
+    dsb_ish();
+    isb();
+}
+
+static int loaded(uint64_t pml4)        /* on some CPU (a program may be running on it) */
+{
+    for (int i = 0; i < MAXCPU; i++)
+        if (cpus[i].cr3 == pml4)
+            return 1;
+    return 0;
+}
+
+static int asid_first(uint64_t pml4)    /* where the search for its number starts */
+{
+    return (int)((pml4 >> 12) % (NASID - 1));
+}
+
+static int asid_get(uint64_t pml4)
+{
+    static unsigned turn;
+    int first = asid_first(pml4), take = 0;
+    for (int k = 0; k < NASID - 1; k++) {
+        int a = 1 + (first + k) % (NASID - 1);
+        if (asid_owner[a] == pml4)
+            return a;
+        if (!take && !asid_owner[a])
+            take = a;
+    }
+    if (!take) {                        /* none free: another's, that runs nowhere (MAXCPU < NASID) */
+        for (int k = (int)(turn++ % 8); !take; k++) {
+            int a = 1 + (first + k) % (NASID - 1);
+            if (!loaded(asid_owner[a]))
+                take = a;
+        }
+        asid_flush(take);
+    }
+    asid_owner[take] = pml4;
+    return take;
+}
+
+/* under the big lock, but for the empty table's */
 void vm_switch(uint64_t pml4)
 {
-    int none = pml4 == vm_kernel_pml4();        /* (no process's: an empty table) */
-    write_sysreg(none ? image_phys(empty_pgd) : pml4, ttbr0_el1);
+    int none = pml4 == vm_kernel_pml4();
+    write_sysreg(none ? image_phys(empty_pgd) : pml4 | (uint64_t)asid_get(pml4) << 48, ttbr0_el1);
     isb();
-    __asm__ volatile ("tlbi aside1, xzr\n\tdsb nsh\n\tisb" : : : "memory");
     this_cpu->cr3 = pml4;
+}
+
+/* this CPU off boot.S's identity map, whose entries belong to no ASID */
+void vm_leave_idmap(void)
+{
+    vm_switch(vm_kernel_pml4());
+    __asm__ volatile ("dsb nshst\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" : : : "memory");
 }
 
 uint64_t vm_create(void)
@@ -634,5 +690,10 @@ void vm_destroy(uint64_t pml4)
     if (this_cpu->cr3 == pml4)
         vm_switch(vm_kernel_pml4());
     tlb_release(pml4);
+    for (int a = 1; a < NASID; a++)
+        if (asid_owner[a] == pml4) {
+            asid_flush(a);
+            asid_owner[a] = 0;
+        }
     free_table(pml4, 4);
 }

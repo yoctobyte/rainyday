@@ -43,6 +43,7 @@ long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c);    /* -1 (not suppor
 #define PSCI_SYSTEM_RESET 0x84000009u
 
 /* vm.c */
+void vm_leave_idmap(void);              /* a CPU off boot.S's tables, once */
 void vm_map_ram(void);                  /* boot.mmap's RAM into the direct map (before pmm_init) */
 
 #endif
