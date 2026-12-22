@@ -66,3 +66,24 @@ Collected from the kernel session's notes when NOT got its own session
   non-growable 64 MiB heap, for wine-mono's delegate thunks and the like).
   NX stays everywhere else. No DEP-off fallback: a fault on a heap page is
   never answered by making it executable.
+
+## Morning-list round (2026-12-22, via poke: "1..9 are all fine choices; if I want it different I'll tell when testing")
+- Fonts: OpenDyslexic stays the default UI and system face; the host's
+  sizes and DPI are followed (0117).
+- DPI: NOT's own metrics (captions, menus, borders) scale with the host's
+  DPI too, not only LOGPIXELS ("or they'll look too small on a sharp
+  screen"); at 96 dpi nothing changes.
+- ANSI code page: en-US/1252 for now.
+- Locale and time zone read once at startup, not live: fine.
+- SetSysColors is session-wide until the host's next change: fine.
+- notext.dll and impfix stay, next to not/reactos/*.patch.
+- Host GPU (0120): the virgl design through not-gpu approved, with
+  tools/mesa-notgpu.patch and an LLVM-free Mesa in the image for VM tests.
+  A real-GPU run on plexus needs a homeai GPU lease first. Venus/DXVK
+  later, as its own ticket.
+- Printing (0137): jobs stay PDF; "File Printer" (C:\print.prn) stays in
+  the default registry.
+- 0149: start option A as its own project: all of system32 built with
+  clang-cl from one ReactOS commit, next to the two pinned trees. The
+  pinned trees stay the default until the full suite and the app checks
+  pass on the new build.
