@@ -118,6 +118,13 @@ int main(void)
     /* a second serial port, moved to console 3 */
     if (access("/sys/class", F_OK) != 0 && mount("sysfs", "/sys", "sysfs", 0, 0) < 0)
         return fail("mount sysfs");
+    {                                   /* the kernel's consoles (systemd's getty generator reads them) */
+        char buf[16] = "";
+        FILE *f = fopen("/sys/class/tty/console/active", "r");
+        if (!f || !fgets(buf, sizeof buf, f) || strcmp(buf, "tty0\n") != 0)
+            return fail("/sys/class/tty/console/active is not tty0");
+        fclose(f);
+    }
     if (access("/dev/ttyS1", F_OK) == 0) {
         char buf[16] = "";
         FILE *f = fopen("/sys/class/tty/ttyS1/rainyday_console", "r");

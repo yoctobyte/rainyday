@@ -760,6 +760,12 @@ static long pci_unbind(struct inode *ip, uint64_t off, void *buf, uint64_t n, in
     return -ENODEV;
 }
 
+static long gen_console_active(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "tty0\n");
+}
+
 /* /sys/class/tty/tty0/active: the console the screen shows ("tty2") */
 static long gen_active(struct inode *ip, char *buf, size_t n)
 {
@@ -2209,6 +2215,10 @@ void sysfs_init(void)
         ksnprintf(name, sizeof name, "tty%d", n);
         device("tty", name, 0, DEV(4, n), 0);
     }
+    /* console/active: the kernel's consoles, as Linux without console=:
+       tty0 (the serial ports show the VT consoles here, not consoles of
+       their own: systemd's getty generator adds no serial getty) */
+    gen_file("devices/virtual/tty/console/active", gen_console_active, 0);
     struct inode *act = gen_file("devices/virtual/tty/tty0/active", gen_active, 0);
     if (act)
         act->changes = &vt_changes;     /* (a switch is told: logind polls it, as sysfs_notify) */
