@@ -25,10 +25,19 @@ void gic_send_ipi(int cpu, int sgi);
 void irq_percpu(int irq, void (*fn)(int user));    /* a private interrupt's (PPI's) handler, one for all CPUs */
 void irq_percpu_on(int irq);            /* enabled on this CPU */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node as an INTID, or -1 */
-uint64_t gic_msi_address(void);         /* where a device writes msi_alloc's number (physical) */
+/* the message by which device dev (as the controller knows it) raises
+   msi_alloc's interrupt; 0, or an error */
+int gic_msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data);
 #define SGI_RESCHED 0
 #define SGI_FLUSH   1
 #define SGI_STOP    2
+
+/* its.c: message interrupts of a GICv3 */
+#define LPI_FIRST 8192
+#define NLPI      64
+int its_init(volatile uint8_t *redist, uint64_t redist_pa);
+int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data);
+void its_unmap(int lpi);
 
 /* timer.c */
 void timer_cpu_init(void);              /* this CPU's timer, ticking */

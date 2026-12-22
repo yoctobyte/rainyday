@@ -3,7 +3,8 @@
 # as the initramfs on QEMU's virt; a script as /init goes through what a
 # shell needs. On a Cortex-A57 (ARMv8.0, GICv2, one CPU) and on "max" from
 # EL2 with four CPUs, PAN and a GICv3; then with PCI devices (virtio, NVMe,
-# AHCI, e1000), by messages and by interrupt lines.
+# AHCI, e1000), by messages (GICv2m, ITS) and by
+# interrupt lines, and a disk hot-added and pulled out (arm64hot.py).
 #   tools/arm64test.sh [KERNEL-IMAGE]    (default kernel/build/gcc-aarch64/Image:
 #       make -C kernel TOOLCHAIN=gcc PROFILE=aarch64)
 # Needs tools/arm64-fetch.sh's files. "arm64test: ok" last.
@@ -46,7 +47,22 @@ for d in vda nvme0n1 sda; do
   t "$d's size" "$(cat /sys/block/$d/size)" 2048
 done
 t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
-grep -aE 'virtio|nvme|ahci|eth|MSI' /proc/interrupts
+cat /proc/interrupts
+# messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
+want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
+case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its or none" ;; esac
+if [ -n "$r" ]; then
+  t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
+  # a disk put in a slot, read, pulled out, twice (the host does it at these words)
+  for i in 1 2; do
+    echo "HOT-ADD $i"; n=0; while [ ! -e /dev/vdb ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    t "hot-added $i" "$(sha256sum < /dev/vdb)" "$(sed 's/.*hot=\([0-9a-f]*\).*/\1  -/' /proc/cmdline)"
+    grep -E "$r" /proc/interrupts
+    echo "HOT-DEL $i"; n=0; while [ -e /dev/vdb ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+    t "pulled out $i" "$([ -e /dev/vdb ] || echo gone)" gone
+    sleep 1
+  done
+fi
 t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' /proc/cmdline)"
 echo ARM64-DONE
 EOF
@@ -57,10 +73,13 @@ run() {                         # run NAME CPUS QEMU-ARGS...
   local name=$1 n=$2 log=$work/$1.log rc; shift 2
   for i in 0 1 2; do head -c 1048576 /dev/urandom > "$work/disk$i"; done
   local seeded; seeded=$(cd "$work" && for ((i = 0; i < disks; i++)); do sha256sum < "disk$i"; done | sort)
-  timeout -k 5 "${TIMEOUT:-60}" nice qemu-system-aarch64 "$@" -smp "$n" -m 512M -display none -no-reboot -serial stdio \
+  head -c 1048576 /dev/urandom > "$work/hot"
+  : > "$log"; rm -f "$work/qmp"
+  [[ $msi == none ]] || "$here/arm64hot.py" "$work/qmp" "$log" "$work/hot" &
+  timeout -k 5 "${TIMEOUT:-60}" nice qemu-system-aarch64 "$@" -smp "$n" -m 512M -display none -no-reboot -qmp "unix:$work/qmp,server=on,wait=off" -serial stdio \
     -semihosting-config enable=on,target=native -global virtio-mmio.force-legacy=false \
     -netdev user,id=n0 -drive "file=$work/disk0,format=raw,if=none,id=d0" \
-    -kernel "$kernel" -initrd "$work/r.cpio" -append "uaccess.strict=1 kmalloc.poison=1 cpus=$n disks=$disks" < /dev/null > "$log" 2>&1
+    -kernel "$kernel" -initrd "$work/r.cpio" -append "uaccess.strict=1 kmalloc.poison=1 cpus=$n disks=$disks msi=$msi hot=$(sha256sum < "$work/hot" | cut -d" " -f1)" < /dev/null > "$log" 2>&1
   rc=$?
   # what the guest read before it wrote is what was there; what it wrote is there now
   local cold written now
@@ -78,17 +97,21 @@ run() {                         # run NAME CPUS QEMU-ARGS...
   fi
 }
 mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
-disks=1
+disks=1 msi=none
 run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
 run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
 # PCI: each device on the root bus or behind a port of its own; MSI by the
-# GICv2m frame, then their interrupt lines (a GICv3's ITS is not driven)
+# GICv2m frame, by a GICv3's ITS, then their interrupt lines
 pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis=2 -device pcie-root-port,id=p3,chassis=3
+     -device pcie-root-port,id=p4,chassis=4
      -device virtio-blk-pci,drive=d0,bus=p1
      -drive "file=$work/disk1,format=raw,if=none,id=d1" -device nvme,serial=1,drive=d1,bus=p2
      -drive "file=$work/disk2,format=raw,if=none,id=d2" -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
-disks=3
+disks=3 msi=v2m
 run pci-msi 2 -machine virt -cpu cortex-a57 "${pci[@]}" -device e1000,netdev=n0
-run pci-lines 2 -machine virt,gic-version=3 -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+msi=its
+run pci-its 2 -machine virt,gic-version=3 -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+msi=none
+run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
 [[ $bad == 0 ]] && echo "arm64test: ok"
 exit $bad

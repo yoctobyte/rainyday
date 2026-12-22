@@ -50,7 +50,7 @@
 
 static int version;                     /* 0: none yet */
 static volatile uint8_t *dist, *cpuif, *redist[MAXCPU];
-static uint64_t redist_size;
+static uint64_t redist_size, redist_pa;
 static volatile uint8_t *redists;
 static int nirq;                        /* INTIDs the distributor has */
 static uint8_t v2_mask[MAXCPU];         /* version 2: each CPU's bit in ITARGETSR and SGIR */
@@ -64,7 +64,9 @@ static struct line {
     void *arg;
 } lines[NLINE];
 static void (*percpu[32])(int user);
-static uint32_t counts[MAXCPU][NIRQ];
+static uint32_t counts[MAXCPU][NIRQ + NLPI];    /* (the LPIs last) */
+
+static int is_lpi(int irq) { return irq >= LPI_FIRST && irq < LPI_FIRST + NLPI; }
 
 static uint32_t d32(uint32_t r) { return readl(dist + r); }
 static void dw32(uint32_t r, uint32_t v) { writel(v, dist + r); }
@@ -158,7 +160,7 @@ void gic_cpu_init(void)
 }
 
 static uint64_t v2m_pa;
-static int v2m_first, v2m_count;
+static int msi_first, msi_count;        /* the interrupts messages can raise: a v2m frame's, or LPIs */
 static void v2m_init(void);
 
 int gic_init(void)
@@ -204,8 +206,16 @@ int gic_init(void)
             writeq(read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL, dist + GICD_IROUTER + 8 * i);
         else
             writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
-    v2m_init();
-    kprintf("rainyday: GICv%d, %d interrupts, %d for messages\n", version, nirq, v2m_count);
+    uint64_t size;
+    if (version == 3 && redist[cpu_index()] && fdt_reg(node, 1, &redist_pa, &size) == 0 &&
+        its_init(redist[cpu_index()], redist_pa + (uint64_t)(redist[cpu_index()] - redists)) == 0) {
+        msi_first = LPI_FIRST;
+        msi_count = NLPI;
+    } else {
+        v2m_init();
+    }
+    kprintf("rainyday: GICv%d, %d interrupts, %d for messages%s\n", version, nirq, msi_count,
+            is_lpi(msi_first) ? " (ITS)" : "");
     return 0;
 }
 
@@ -220,6 +230,10 @@ void irq_unmask(int irq)
 
 static void mask(int irq)
 {
+    if (is_lpi(irq)) {
+        its_unmap(irq);
+        return;
+    }
     dw32(GICD_ICENABLER + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
     dist_wait();
 }
@@ -233,7 +247,7 @@ static void trigger(int irq, int edge)
 
 static int add(int irq, void (*fn)(void), void (*fn_arg)(void *), void *arg)
 {
-    if (irq < 32 || irq >= nirq)
+    if ((irq < 32 || irq >= nirq) && !is_lpi(irq))
         return -1;
     for (int i = 0; i < NLINE; i++)
         if (!lines[i].irq) {
@@ -285,8 +299,7 @@ void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg) { drop(
 
 /* message-signalled ones: a GICv2m frame (ARM's Server Base System
    Architecture): a device writes a shared interrupt's number there, and it
-   comes, an edge. (Version 3's ITS is not driven yet: devices use their
-   lines there.) */
+   comes, an edge. Or version 3's ITS (its.c). */
 #define V2M_TYPER   0x008               /* the first number, bits 25:16; how many, 9:0 */
 #define V2M_SETSPI  0x040
 
@@ -298,27 +311,33 @@ static void v2m_init(void)
     if (!r)
         return;
     uint32_t t = readl(r + V2M_TYPER);
-    v2m_first = (int)(t >> 16 & 0x3FF);
-    v2m_count = (int)(t & 0x3FF);
-    if (v2m_first < 32 || v2m_first + v2m_count > nirq)
-        v2m_count = 0;
+    msi_first = (int)(t >> 16 & 0x3FF);
+    msi_count = (int)(t & 0x3FF);
+    if (msi_first < 32 || msi_first + msi_count > nirq)
+        msi_count = 0;
 }
 
-uint64_t gic_msi_address(void)
+int gic_msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
 {
-    return v2m_pa + V2M_SETSPI;
+    if (is_lpi(irq))
+        return its_map(dev, irq, address, data);
+    *address = v2m_pa + V2M_SETSPI;
+    *data = (uint32_t)irq;
+    return 0;
 }
 
 static int msi(void (*fn)(void), void (*fn_arg)(void *), void *arg)
 {
-    for (int irq = v2m_first; irq < v2m_first + v2m_count; irq++) {
+    for (int irq = msi_first; irq < msi_first + msi_count; irq++) {
         int used = 0;
         for (int i = 0; i < NLINE; i++)
             used |= lines[i].irq == irq;
         if (used)
             continue;
-        trigger(irq, 1);
-        dw32(GICD_ICPENDR + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+        if (!is_lpi(irq)) {
+            trigger(irq, 1);
+            dw32(GICD_ICPENDR + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+        }
         return add(irq, fn, fn_arg, arg) == 0 ? irq : -1;
     }
     return -1;
@@ -329,11 +348,12 @@ int msi_alloc_arg(void (*fn)(void *), void *arg) { return msi(0, fn, arg); }
 
 void msi_free(int vec)
 {
+    if (vec < msi_first || vec >= msi_first + msi_count)
+        return;
+    mask(vec);
     for (int i = 0; i < NLINE; i++)
-        if (vec >= v2m_first && vec < v2m_first + v2m_count && lines[i].irq == vec)
+        if (lines[i].irq == vec)
             lines[i] = (struct line){ 0, 0, 0, 0 };
-    if (vec >= v2m_first && vec < v2m_first + v2m_count)
-        mask(vec);
 }
 
 void irq_percpu(int irq, void (*fn)(int user))
@@ -372,9 +392,9 @@ void gic_handle(int user)
         uint32_t iar = version == 3 ? (uint32_t)read_sysreg(s3_0_c12_c12_0) : readl(cpuif + GICC_IAR);
         dsb_sy();
         uint32_t irq = version == 3 ? iar & 0xFFFFFF : iar & 0x3FF;
-        if (irq >= SPURIOUS)
+        if (irq >= SPURIOUS && !is_lpi((int)irq))
             return;
-        counts[cpu_index()][irq]++;
+        counts[cpu_index()][is_lpi((int)irq) ? NIRQ + irq - LPI_FIRST : irq]++;
         if (irq < 16) {
             smp_ipi((int)irq);
         } else {
@@ -414,7 +434,7 @@ uint64_t irq_total(void)
 {
     uint64_t t = 0;
     for (int c = 0; c < MAXCPU; c++)
-        for (int i = 0; i < nirq; i++)
+        for (int i = 0; i < NIRQ + NLPI; i++)
             t += counts[c][i];
     return t;
 }
@@ -433,13 +453,13 @@ long arch_interrupts(char *buf, size_t n)
         if (cpus[c].online)
             APPEND("       CPU%-2d", c);
     APPEND("\n");
-    for (int i = 0; i < nirq; i++) {
+    for (int i = 0; i < NIRQ + NLPI; i++) {
         uint64_t t = 0;
         for (int c = 0; c < MAXCPU; c++)
             t += counts[c][i];
         if (!t)
             continue;
-        APPEND("%3d:", i);
+        APPEND("%3d:", i < NIRQ ? i : i - NIRQ + LPI_FIRST);
         for (int c = 0; c < MAXCPU; c++)
             if (cpus[c].online)
                 APPEND(" %10u", counts[c][i]);

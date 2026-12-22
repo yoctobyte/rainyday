@@ -236,7 +236,22 @@ int pci_cfg_present(void)
 
 void pci_msi_message(const struct pci_dev *d, int vec, uint64_t *address, uint32_t *data)
 {
-    (void)d;
-    *address = gic_msi_address();
-    *data = (uint32_t)vec;
+    /* the function as the interrupt controller knows it: the tree's msi-map,
+       { first function, the controller, its number there, how many } */
+    uint32_t rid = (uint32_t)d->bus << 8 | (uint32_t)d->dev << 3 | d->fn, dev = rid;
+    int n;
+    const uint8_t *m = fdt_prop(node, "msi-map", &n);
+    uint32_t masked = rid & fdt_u32(node, "msi-map-mask", 0xFFFFFFFFu);
+    for (int i = 0; m && (i + 1) * 16 <= n; i++) {
+        uint32_t first = (uint32_t)fdt_cells(m + i * 16, 1), count = (uint32_t)fdt_cells(m + i * 16 + 12, 1);
+        if (masked >= first && masked - first < count) {
+            dev = masked - first + (uint32_t)fdt_cells(m + i * 16 + 8, 1);
+            break;
+        }
+    }
+    *address = 0;
+    *data = 0;
+    int r = gic_msi_message(dev, vec, address, data);
+    if (r < 0)
+        kprintf("pci: %02x:%02x.%x: no message interrupt (%d)\n", d->bus, d->dev, d->fn, r);
 }
