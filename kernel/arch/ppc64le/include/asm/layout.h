@@ -26,6 +26,8 @@
 #define ELF_MACHINE 21                       /* EM_PPC64 */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_AUDIT 0xC0000015                /* AUDIT_ARCH_PPC64LE */
+#define ARCH_KSTACK_SIZE (24 * 1024)         /* (each call takes 32 bytes more than elsewhere at least, the registers 1.5 KiB:
+                                                TCP to itself over lo went past 16) */
 #define ARCH_OWN_ABI                         /* asm/abi.h: ioctl numbers, termios, socket options */
 
 

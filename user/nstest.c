@@ -434,7 +434,7 @@ static void net_part(void)
         if (tf >= 0) {
             struct ifreq tr = { .ifr_name = "nstest%d" };
             tr.ifr_flags = 0x0002 | 0x1000;     /* IFF_TAP | IFF_NO_PI */
-            if (ioctl(tf, 0x400454ca, &tr) != -1 || errno != EPERM)
+            if (ioctl(tf, _IOW('T', 202, int), &tr) != -1 || errno != EPERM)
                 _exit(14);              /* (TUNSETIFF: no device from here) */
             close(tf);
         }

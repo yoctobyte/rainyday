@@ -29,11 +29,11 @@
 #define IFF_NO_PI_     0x1000
 #define IFF_ONE_QUEUE_ 0x2000
 #define IFF_VNET_HDR_  0x4000
-#define TUNSETIFF_       0x400454caUL
-#define TUNGETFEATURES_  0x800454cfUL
-#define TUNSETOFFLOAD_   0x400454d0UL
-#define TUNGETVNETHDRSZ_ 0x800454d7UL
-#define TUNSETVNETHDRSZ_ 0x400454d8UL
+#define TUNSETIFF_       _IOW('T', 202, int)
+#define TUNGETFEATURES_  _IOR('T', 207, unsigned int)
+#define TUNSETOFFLOAD_   _IOW('T', 208, unsigned int)
+#define TUNGETVNETHDRSZ_ _IOR('T', 215, int)
+#define TUNSETVNETHDRSZ_ _IOW('T', 216, int)
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { int e_ = errno; printf("tunvnettest: FAIL " __VA_ARGS__); printf(" (errno %d)\n", e_); bad = 1; } } while (0)

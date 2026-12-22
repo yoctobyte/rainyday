@@ -113,7 +113,7 @@ int main(int argc, char **argv)
     check("mmap moves", !(a.map == b.map && b.map == c.map));
     if (cur[0] == '2')
         check("heap moves", !(a.heap == b.heap && b.heap == c.heap));
-    if (a.code >= 0x10000000)           /* a position-independent build */
+    if (a.code >= 0x40000000)           /* a position-independent build */
         check("code moves", !(a.code == b.code && b.code == c.code));
     else
         check("fixed code stays", a.code == b.code && b.code == c.code);

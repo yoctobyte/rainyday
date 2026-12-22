@@ -4474,6 +4474,9 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
 
 static long sys_mlockall(int flags)
 {
+#ifdef ARCH_OWN_ABI                     /* (powerpc's are 0x2000 on) */
+    flags = flags & 0x1FFF ? -1 : flags >> 13;
+#endif
     if (!flags || (flags & ~7))         /* MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT */
         return -EINVAL;
     if ((flags & 7) == 4)
@@ -6137,6 +6140,13 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
     case __NR_utimes:
     case __NR_futimesat:          return 0;
+#ifdef __NR_ipc                         /* (powerpc's libcs: the size between) */
+    case __NR_statfs64:
+        if (a1 != 120)
+            return -EINVAL;
+        a1 = a2;
+        /* fall through */
+#endif
     case __NR_statfs:             {
         struct path p;
         if (!(a0 = user_path(a0, 0)))
@@ -6146,6 +6156,13 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             return r;
         return sys_statfs(p, a1);
     }
+#ifdef __NR_ipc                         /* (powerpc's libcs: the size between) */
+    case __NR_fstatfs64:
+        if (a1 != 120)
+            return -EINVAL;
+        a1 = a2;
+        /* fall through */
+#endif
     case __NR_fstatfs:            {
         struct file *f = fd_get_raw((long)a0);
         if (!f)
@@ -6228,6 +6245,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     }
     case __NR_ugetrlimit:         return sys_getrlimit((int)a0, a1);
     case __NR_umount:             return sys_umount(a0, 0);
+    case __NR_sync_file_range2:   return sys_sync_file_range((long)a0, (int64_t)a2, (int64_t)a3, (unsigned)a1);
 #endif
     case __NR_semget:             return sys_semget((int32_t)a0, (int)a1, (int)a2);
     case __NR_semop:              return sys_semtimedop_u((int)a0, a1, a2, 0);

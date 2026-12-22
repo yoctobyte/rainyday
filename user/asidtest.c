@@ -19,7 +19,7 @@
 int main(void)
 {
     long pg = sysconf(_SC_PAGESIZE);
-    volatile unsigned *at = mmap((void *)0x10000000, (size_t)(PAGES * pg), PROT_READ | PROT_WRITE,
+    volatile unsigned *at = mmap((void *)0x30000000, (size_t)(PAGES * pg), PROT_READ | PROT_WRITE,
                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     size_t step = (size_t)pg / sizeof *at;
     int first[2], in, bad = 0, st, made = 0;

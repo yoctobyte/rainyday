@@ -215,6 +215,10 @@ int main(void)
     IN("pselect6", syscall(SYS_pselect6, 1, b, 0, 0, &now, 0));
 #ifdef SYS_poll
     IN("poll", syscall(SYS_poll, b, 1, 0));
+#ifdef SYS__newselect                   /* (powerpc: the older number is of no use there) */
+#undef SYS_select
+#define SYS_select SYS__newselect
+#endif
     IN("select", syscall(SYS_select, 1, b, 0, 0, 0));
 #endif
     IN("readv iov", syscall(SYS_readv, 0, b, 1));
@@ -233,7 +237,9 @@ int main(void)
     OUT("timer_gettime", syscall(SYS_timer_gettime, tid, b));
     IN("timer_settime", syscall(SYS_timer_settime, tid, 0, b, 0));
     int sem = semget(IPC_PRIVATE, 1, 0600);
+#ifdef SYS_semop                        /* (powerpc: SEMTIMEDOP) */
     IN("semop", syscall(SYS_semop, sem, b, 1));
+#endif
     OUT("semctl IPC_STAT", syscall(SYS_semctl, sem, 0, IPC_STAT, b));
     semctl(sem, 0, IPC_RMID);
     uint32_t word = 0;
@@ -265,6 +271,12 @@ int main(void)
     OUT("getsockopt", syscall(SYS_getsockopt, udp, SOL_SOCKET, SO_TYPE, b, &len));
     int ptm = open("/dev/ptmx", O_RDWR | O_NOCTTY);
     if (ptm >= 0) {
+#ifdef __powerpc64__                    /* (the kernel's structure's size is in it, not the C library's) */
+#undef TCGETS
+#undef TCSETS
+#define TCGETS 0x402C7413
+#define TCSETS 0x802C7414
+#endif
         OUT("TCGETS", syscall(SYS_ioctl, ptm, TCGETS, b));
         IN("TCSETS", syscall(SYS_ioctl, ptm, TCSETS, b));
         OUT("TIOCGWINSZ", syscall(SYS_ioctl, ptm, TIOCGWINSZ, b));

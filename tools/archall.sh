@@ -20,7 +20,7 @@ for ((s = 0; s < n; s++)); do
   part=(); for ((i = s; i < ${#tests[@]}; i += n)); do part+=("${tests[i]}"); done
   [[ ${#part[@]} -gt 0 ]] || continue
   mkdir -p "$out/w$s"
-  ARCH=$arch KEEP=1 WORK=$out/w$s QEMU_CPU=${UNIT_CPU:-} MACHINE=${UNIT_MACHINE:-virt} \
+  ARCH=$arch KEEP=1 WORK=$out/w$s QEMU_CPU=${UNIT_CPU:-} MACHINE=${UNIT_MACHINE:-} \
     QEMU_EXTRA="-smp ${UNIT_SMP:-1}" TIMEOUT=${TIMEOUT:-300} "$here/units.sh" "$image" "${part[@]}" > "$out/units$s" 2>&1 &
 done
 wait

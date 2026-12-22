@@ -471,7 +471,7 @@ static int tun_open(const char *name, uint32_t addr)
     memset(&r, 0, sizeof r);
     strncpy(r.ifr_name, name, IFNAMSIZ - 1);
     r.ifr_flags = 0x0001 | 0x1000;      /* IFF_TUN, IFF_NO_PI */
-    if (t < 0 || ioctl(t, 0x400454caUL /* TUNSETIFF */, &r) < 0)
+    if (t < 0 || ioctl(t, _IOW('T', 202, int) /* TUNSETIFF */, &r) < 0)
         return -1;
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in *a = (struct sockaddr_in *)&r.ifr_addr;

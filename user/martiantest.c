@@ -26,7 +26,7 @@
 
 #define IFF_TUN_   0x0001
 #define IFF_NO_PI_ 0x1000
-#define TUNSETIFF_ 0x400454caUL
+#define TUNSETIFF_ _IOW('T', 202, int)
 
 static int bad;
 

@@ -10,7 +10,12 @@
 
 struct ns;
 
+#include "asm/layout.h"
+#ifdef ARCH_KSTACK_SIZE                 /* (asm/layout.h) */
+#define KSTACK_SIZE ARCH_KSTACK_SIZE
+#else
 #define KSTACK_SIZE (16 * 1024)
+#endif
 /* the lowest word of a kernel stack (Linux's STACK_END_MAGIC): checked at
    each syscall's end and each switch away; changed, the stack overflowed
    into what lies below (the FPU's area, then another block): a panic now,

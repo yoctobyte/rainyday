@@ -110,6 +110,24 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     r->regs[11] = nr;
     setregs(pid, r);
 }
+#elif defined __powerpc64__
+#define user_regs_struct pt_regs
+#define PC(r)     (r).nip
+#define SP(r)     (r).gpr[1]
+#define RET(r)    (r).gpr[3]
+#define BRK       0x7FE00008UL            /* trap */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   "trap"
+#define BRK_PAST  0
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long getregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_GETREGS, pid, 0, r); }
+static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_SETREGS, pid, 0, r); }
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->gpr[0]; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    r->gpr[0] = nr;
+    setregs(pid, r);
+}
 #else
 #define PC(r)     (r).rip
 #define SP(r)     (r).rsp
@@ -264,6 +282,17 @@ int main(int argc, char **argv)
     struct iovec fio = { &fp, sizeof fp };
     check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
                        ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
+#elif defined __powerpc64__
+    errno = 0;
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)(32 * 8), 0);
+    check("peekuser nip", errno == 0 && (unsigned long)v == regs.nip);
+    double fp[33];
+    struct iovec fio = { fp, sizeof fp };
+    check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
+                       ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
+    unsigned long vr[34 * 2];
+    struct iovec vio = { vr, sizeof vr };
+    check("vmx regset", ptrace(PTRACE_GETREGSET, pid, (void *)0x100, &vio) == 0 && vio.iov_len == sizeof vr);
 #elif !defined __aarch64__              /* (none of the older requests on arm64) */
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
@@ -398,6 +427,9 @@ int main(int argc, char **argv)
         } else if (skipped && !set) {
             info_ok = info_ok && n > 0 && si.op == PTRACE_SYSCALL_INFO_EXIT && SKIPPED_RET(si.exit.rval);
             RET(regs) = 4242;
+#ifdef __powerpc64__
+            regs.ccr &= ~0x10000000UL;  /* (no error) */
+#endif
             setregs(pid, &regs);
             set = 1;
         }

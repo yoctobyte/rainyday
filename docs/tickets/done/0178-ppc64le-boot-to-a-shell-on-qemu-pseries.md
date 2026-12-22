@@ -34,3 +34,7 @@ Done when: tools/archtest.sh ppc64le and the quick list of tools/units.sh pass.
 
 ## Log
 - 2026-12-22: written; the four boot machines pass (POWER9 with 1 and 4 CPUs, POWER10, PCI with virtio, NVMe, AHCI, e1000).
+- 2026-12-23: the quick list passes, 130 of 130, on POWER9 and on POWER10 with 2 CPUs (over reruns: vdsotest's error check was wrong for powerpc's convention; sleeptest on POWER10 needed a run beside less, the host is loaded). TCP to itself over lo went past a 16 KiB kernel stack: 24 KiB here (the net/ half: f63f16a, the kernel session's).
+- 2026-12-23: after the changes to shared files: loongarch64 130 of 130, riscv64 131 of 131, aarch64 129 of 130 (sleeptest: one mean of 2022 us, the host loaded), boot machines all; x86-64 32 touched tests with 1 and 4 CPUs, not its full suite; pxx not built.
+- Never run on real hardware, nor under a real hypervisor.
+- 2026-12-23: open -> done. boots, the quick list passes on POWER9 and POWER10

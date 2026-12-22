@@ -42,6 +42,10 @@
 #define VERSION "LINUX_4.15"
 #define HAVE_TIME 0
 #define SYS_time SYS_gettimeofday
+#elif defined __powerpc64__
+#define V "__kernel_"
+#define VERSION "LINUX_2.6.15"
+#define HAVE_TIME 1
 #else
 #define V "__vdso_"
 #define VERSION "LINUX_2.6"
@@ -194,8 +198,8 @@ int main(void)
     check("AT_SYSINFO_EHDR given", getauxval(AT_SYSINFO_EHDR) != 0);
     vcgt = (cgt_t)vsym(V "clock_gettime");
     vgtod = (gtod_t)vsym(V "gettimeofday");
-    vtime = HAVE_TIME ? (time_t_t)vsym("__vdso_time") : time;
-    check(V "clock_gettime, " V "gettimeofday, __vdso_time found (" VERSION ")", vcgt && vgtod && vtime);
+    vtime = HAVE_TIME ? (time_t_t)vsym(V "time") : time;
+    check(V "clock_gettime, " V "gettimeofday, " V "time found (" VERSION ")", vcgt && vgtod && vtime);
     if (!vcgt || !vgtod || !vtime) {
         printf("vdsotest: FAILED\n");
         return 1;
@@ -216,7 +220,12 @@ int main(void)
     struct timespec t;
     check("CPU clocks through the system call", vcgt(CLOCK_PROCESS_CPUTIME_ID, &t) == 0 &&
           vcgt(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
+#ifdef __powerpc64__                    /* (the number positive, and a flag, which the C library looks at) */
+    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == EINVAL && vcgt(-100, &t) == EINVAL &&
+          clock_gettime(10, &t) == -1 && errno == EINVAL && clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+#else
     check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-100, &t) == -EINVAL);
+#endif
 
     struct timeval a, b;
     struct timespec c;

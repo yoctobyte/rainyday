@@ -169,6 +169,22 @@ static int run(int steps, int forks)
     return check_mapped(steps, 0, NP) || check_maps(steps);
 }
 
+/* powerpc's glibc looks at the thread's block (which way to call the kernel)
+   at every call, and a static program's is in the heap: past it there */
+#ifdef __powerpc64__
+static long raw(long nr, long a, long b, long c, long d, long e, long f)
+{
+    register long r0 __asm__ ("r0") = nr, r3 __asm__ ("r3") = a, r4 __asm__ ("r4") = b, r5 __asm__ ("r5") = c,
+                  r6 __asm__ ("r6") = d, r7 __asm__ ("r7") = e, r8 __asm__ ("r8") = f;
+    __asm__ volatile ("sc\n\tbns+ 1f\n\tneg 3, 3\n1:" : "+r"(r0), "+r"(r3), "+r"(r4), "+r"(r5), "+r"(r6), "+r"(r7), "+r"(r8)
+                      : : "cr0", "memory", "r9", "r10", "r11", "r12", "ctr");
+    return r3;
+}
+#else
+#define raw(nr, a, b, c, d, e, f) syscall(nr, a, b, c, d, e, f)
+#endif
+#define raw_exit(code) for (;;) raw(SYS_exit_group, code, 0, 0, 0, 0, 0)
+
 /* in a child (its libc's heap is gone after): brk up, the whole heap
    unmapped (how: 0 munmap, 1 a MAP_FIXED mmap over it), brk up and down
    again and the new part used. 0: fine. */
@@ -188,22 +204,22 @@ static int heap_gone(int how)
                 sscanf(line, "%lx-%lx", &lo, &hi);
         if (!hi)
             _exit(3);
-        if (how == 0 ? munmap((void *)lo, hi - lo) < 0
-                     : mmap((void *)lo, hi - lo, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void *)lo)
-            _exit(4);
+        if (how == 0 ? raw(SYS_munmap, lo, hi - lo, 0, 0, 0, 0) < 0
+                     : raw(SYS_mmap, lo, hi - lo, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (long)lo)
+            raw_exit(4);
         if (how == 1)
-            munmap((void *)lo, hi - lo);
+            raw(SYS_munmap, lo, hi - lo, 0, 0, 0, 0);
         for (int k = 0; k < 50; k++) {  /* (a freed region's block reused meanwhile, if it was freed) */
-            void *m = mmap(0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            long m = raw(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             uint64_t want = hi + PG * (k % 7 + 1);
-            if (syscall(SYS_brk, want) != (long)want)
-                _exit(5);
+            if (raw(SYS_brk, want, 0, 0, 0, 0, 0) != (long)want)
+                raw_exit(5);
             ((volatile char *)want)[-1] = 2;
-            if (syscall(SYS_brk, hi) != (long)hi)
-                _exit(6);
-            munmap(m, PG);
+            if (raw(SYS_brk, hi, 0, 0, 0, 0, 0) != (long)hi)
+                raw_exit(6);
+            raw(SYS_munmap, m, PG, 0, 0, 0, 0);
         }
-        _exit(0);
+        raw_exit(0);
     }
     int st;
     if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st)) {

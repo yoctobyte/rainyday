@@ -43,7 +43,7 @@
 #define IFF_TUN_   0x0001
 #define IFF_TAP_   0x0002
 #define IFF_NO_PI_ 0x1000
-#define TUNSETIFF_ 0x400454caUL
+#define TUNSETIFF_ _IOW('T', 202, int)
 
 #define US   0x0a4e0001u                /* 10.78.0.1 */
 #define PEER 0x0a4e0002u                /* 10.78.0.2 */

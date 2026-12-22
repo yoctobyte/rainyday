@@ -31,6 +31,9 @@
 #endif
 #define SYS_getpgrp SYS_getsid           /* (there is none: another harmless call) */
 #define TRAP_RET 0                       /* the skipped call returns its first argument (0 here) */
+#elif defined __powerpc64__
+#define ARCH_HERE AUDIT_ARCH_PPC64LE
+#define TRAP_RET 0
 #else
 #define ARCH_HERE AUDIT_ARCH_X86_64
 #define TRAP_RET SYS_getppid

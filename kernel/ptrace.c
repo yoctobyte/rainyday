@@ -181,8 +181,12 @@ int ptrace_syscall_enter(struct trapframe *tf)
     arch_ptrace_syscall(tf);
     int good = (p->pt_opts & PTRACE_O_TRACESYSGOOD) ? 0x80 : 0;
     ptrace_stop(PTS_SYSCALL_ENTRY, ((SIGTRAP | good) << 8) | 0x7F);
-    if ((int64_t)p->orig_nr == -1)
+    if ((int64_t)p->orig_nr == -1) {
+#ifdef ARCH_OWN_ABI                     /* (powerpc: the first argument was there, for the tracer to see) */
+        tf_set_ret(tf, (uint64_t)-ENOSYS);
+#endif
         return 1;
+    }
     tf_set_nr(tf, p->orig_nr);          /* the call, as the tracer left it */
     return 0;
 }
