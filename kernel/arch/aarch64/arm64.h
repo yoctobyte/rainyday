@@ -22,7 +22,7 @@ int gic_init(void);                     /* the interrupt controller the device t
 void gic_cpu_init(void);                /* another CPU's part of it */
 void gic_handle(int user);              /* the interrupts pending, each to its handler */
 void gic_send_ipi(int cpu, int sgi);
-void irq_percpu(int irq, void (*fn)(void));     /* a private interrupt's (PPI's) handler, one for all CPUs */
+void irq_percpu(int irq, void (*fn)(int user));    /* a private interrupt's (PPI's) handler, one for all CPUs */
 void irq_percpu_on(int irq);            /* enabled on this CPU */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node as an INTID, or -1 */
 #define SGI_RESCHED 0

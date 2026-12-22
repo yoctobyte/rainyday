@@ -86,9 +86,9 @@ void arch_timer_soon(uint64_t ns)
         arm(ns);
 }
 
-static void timer_irq(void)
+static void timer_irq(int user)
 {
-    timer_tick(0);
+    timer_tick(user);
     arch_timer_rearm();                 /* (its line drops with the new deadline) */
 }
 

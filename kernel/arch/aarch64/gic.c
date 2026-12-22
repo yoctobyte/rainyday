@@ -63,7 +63,7 @@ static struct line {
     void (*fn_arg)(void *);
     void *arg;
 } lines[NLINE];
-static void (*percpu[32])(void);
+static void (*percpu[32])(int user);
 static uint32_t counts[MAXCPU][NIRQ];
 
 static uint32_t d32(uint32_t r) { return readl(dist + r); }
@@ -283,7 +283,7 @@ int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
 int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
 void msi_free(int vec) { (void)vec; }
 
-void irq_percpu(int irq, void (*fn)(void))
+void irq_percpu(int irq, void (*fn)(int user))
 {
     if (irq >= 16 && irq < 32)
         percpu[irq] = fn;
@@ -315,7 +315,6 @@ void gic_send_ipi(int cpu, int sgi)
 
 void gic_handle(int user)
 {
-    (void)user;
     for (;;) {
         uint32_t iar = version == 3 ? (uint32_t)read_sysreg(s3_0_c12_c12_0) : readl(cpuif + GICC_IAR);
         dsb_sy();
@@ -329,7 +328,7 @@ void gic_handle(int user)
             random_add_interrupt((int)irq);
             if (irq < 32) {
                 if (percpu[irq])
-                    percpu[irq]();
+                    percpu[irq](user);
             } else {
                 int any = 0;
                 for (int i = 0; i < NLINE; i++) {

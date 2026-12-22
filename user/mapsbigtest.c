@@ -45,8 +45,10 @@ static int ordered(int *lines)
     unsigned long long prev = 0;
     int n = 0;
     for (char *l = text; *l; ) {
-        unsigned long long a, b;
-        if (sscanf(l, "%llx-%llx", &a, &b) != 2 || (n && a < prev) || b <= a) {
+        /* (not sscanf: it takes the length of all the text left, for each line) */
+        char *m;
+        unsigned long long a = strtoull(l, &m, 16), b = *m == '-' ? strtoull(m + 1, 0, 16) : 0;
+        if (*m != '-' || (n && a < prev) || b <= a) {
             printf("mapsbigtest: FAIL line %d out of order or broken: %.60s\n", n + 1, l);
             return 0;
         }
