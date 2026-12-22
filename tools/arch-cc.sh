@@ -7,7 +7,9 @@ case $A in
   ppc64le) T=powerpc64le-linux-gnu ;; *) T=$A-linux-gnu ;;
 esac
 case $A in
-  riscv64) M=-march=rv64gc ;; *) M= ;;          # (Ubuntu's clang makes RVA23 code)
+  riscv64) M=-march=rv64gc ;;                   # (Ubuntu's clang makes RVA23 code)
+  loongarch64) M=-Wl,--no-relax ;;              # (lld 21 leaves IRELATIVE's addresses behind: a crash before main)
+  *) M= ;;
 esac
 R=${RAINYDAY_ARCHES:-/scratch/rainyday}/$A/sysroot/usr
 for G in "$R/lib/gcc-cross/$T"/*; do :; done            # (the one there is)

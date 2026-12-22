@@ -197,7 +197,9 @@ int main(void)
     OUT("gettimeofday", syscall(SYS_gettimeofday, b, 0));
     OUT("clock_getres", syscall(SYS_clock_getres, 0, b));
     OUT("getitimer", syscall(SYS_getitimer, 0, b));
+#ifdef SYS_getrlimit                    /* (loongarch64 has prlimit64 alone) */
     OUT("getrlimit", syscall(SYS_getrlimit, 7, b));
+#endif
     OUT("getrusage", syscall(SYS_getrusage, 0, b));
     OUT("sysinfo", syscall(SYS_sysinfo, b));
     OUT("getrandom", syscall(SYS_getrandom, b, 16, 0));
@@ -205,7 +207,9 @@ int main(void)
     OUT("sched_getaffinity", syscall(SYS_sched_getaffinity, 0, 8, b));
     OUT("rt_sigpending", syscall(SYS_rt_sigpending, b, 8));
     IN("nanosleep", syscall(SYS_nanosleep, b, 0));
+#ifdef SYS_setrlimit
     IN("setrlimit", syscall(SYS_setrlimit, 7, b));
+#endif
     struct timespec now = { 0, 0 };
     IN("ppoll", syscall(SYS_ppoll, b, 1, &now, 0, 8));
     IN("pselect6", syscall(SYS_pselect6, 1, b, 0, 0, &now, 0));

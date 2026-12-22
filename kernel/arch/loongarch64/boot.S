@@ -108,7 +108,10 @@ cpu_regs:
         invtlb  0, $zero, $zero
         ret
 
-/* No translation in the TLB: walked here, in direct addressing with t0 alone */
+/* No translation in the TLB: walked here, in direct addressing with t0 alone.
+   (QEMU 10.2.1's LDPTE loses the bits above the address, so E_NX has no effect
+   there; entries loaded by hand keep it, but its CPU then hangs at the first
+   such fault, in the exception's entry: ticket 0177.) */
         .text
         .balign 4096
 tlb_refill:

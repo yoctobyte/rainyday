@@ -22,7 +22,7 @@ CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -ffreestanding -fno-pic -fstack-protect
 COMPILE  = $(LOONGARCH64_CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/arch/loongarch64/canary.o: CFLAGS += -fno-stack-protector
 $(BUILD)/arch/loongarch64/fpu.o: CFLAGS := $(subst -msoft-float,-mfpu=64 -mlasx,$(CFLAGS))
-LINK     = $(LOONGARCH64_LD) -static -z max-page-size=0x1000 --build-id=none -T arch/loongarch64/kernel.ld -o $@ $(OBJS)
+LINK     = $(LOONGARCH64_LD) -static --no-relax -z max-page-size=0x1000 --build-id=none -T arch/loongarch64/kernel.ld -o $@ $(OBJS)
 LINK_DEPS := arch/loongarch64/kernel.ld
 
 # what boots: the ELF file (QEMU -kernel), without the debugger's part

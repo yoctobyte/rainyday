@@ -95,6 +95,19 @@ int main(void)
         waitpid(c, &st, 0);
         expect("PROT_EXEC, copied on a write after fork", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
     }
+    /* a 2 MiB page (where the kernel gives one), in its first MiB and in its second */
+    unsigned char *big = mmap(0, 4UL << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (big != MAP_FAILED) {
+        big = (unsigned char *)(((unsigned long)big + (2UL << 20) - 1) & ~((2UL << 20) - 1));
+        madvise(big, 2UL << 20, MADV_HUGEPAGE);
+        memset(big, 0, 2UL << 20);
+        expect("a huge page", runs(big + 0x1000, 1), 0);
+        expect("a huge page's second half", runs(big + 0x181000, 1), 0);
+        if (mprotect(big, 2UL << 20, PROT_READ | PROT_EXEC) == 0) {
+            expect("a huge page, PROT_EXEC", runs(big + 0x1000, 0), 1);
+            expect("a huge page's second half, PROT_EXEC", runs(big + 0x181000, 0), 1);
+        }
+    }
     pid_t c = fork();
     if (c == 0) {
         personality(READ_IMPLIES_EXEC);

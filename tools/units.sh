@@ -35,7 +35,8 @@ if [[ $arch != x86_64 ]]; then
   payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
   quick=$(for t in $quick; do [[ $x86only == *" $t "* ]] || echo "$t"; done)
   [[ $arch == riscv64 ]] && quick+=" vectortest"
-  [[ $arch == loongarch64 ]] && quick+=" lasxtest"
+  # (nxtest: QEMU 10.2.1 does not enforce it there, ticket 0177; name it to run it)
+  [[ $arch == loongarch64 ]] && quick="$(grep -vx nxtest <<< "$quick") lasxtest"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
   case $arch in

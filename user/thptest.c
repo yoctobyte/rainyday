@@ -64,8 +64,26 @@ static double now(void)
     return t.tv_sec * 1e9 + t.tv_nsec;
 }
 
+/* The stack may have a huge page itself (its start just above a 2 MiB boundary:
+   one run in a hundred), which a fork further down would split: done here,
+   before anything is counted */
+static __attribute__((noinline)) void settle_stack(void)
+{
+    volatile char b[256 << 10];
+    for (int turn = 0; turn < 2; turn++) {
+        for (size_t i = 0; i < sizeof b; i += 4096)
+            b[i] = 1;
+        pid_t c = turn ? 0 : fork();
+        if (!turn && c == 0)
+            _exit(0);
+        if (c > 0)
+            waitpid(c, 0, 0);
+    }
+}
+
 int main(void)
 {
+    settle_stack();
     long before = anon_huge_kb();
     check("AnonHugePages in meminfo", before >= 0);
     char *a = aligned(16 * M);
