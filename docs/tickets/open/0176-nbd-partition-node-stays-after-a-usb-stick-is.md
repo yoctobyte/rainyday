@@ -12,9 +12,6 @@ summary: usbstoragetest: after the stick is pulled out its partition's node /dev
 
 # 0176 nbd partition node stays after a USB stick is pulled
 
-What and why.
-
-Done when: 
 
 tools/usbstoragetest.sh (plain and CARD=1) fails at its last step: after
 QMP device_del of the stick, usbhid says "storage nbd0 gone (unplugged)"
@@ -31,6 +28,8 @@ kernel/dev/nbd.c, and whether the disk's emptying calls blk_drop_parts
 (and removes the nodes) when a partition is not open; whether a recent
 change (0082's nbd requests up to 1 MiB, 5234c26; 0089) or the test's
 busybox (it was the payload's before) changed the timing.
+
+Done when: usbstoragetest passes (plain, CARD=1, BSIZE=4096) with nbd0p1 gone after the pull.
 
 ## Log
 
