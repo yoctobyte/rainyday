@@ -161,6 +161,14 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
             *err = -ENXIO;
             return 0;
         }
+        struct blkdev *bd = blk_find(rdev);
+        if (bd->disk && bd->disk->open) {
+            int e = bd->disk->open(bd->disk, flags);    /* (a CD's: is a disc there, the same one? may sleep) */
+            if (e < 0 || !blk_find(rdev)) {
+                *err = e < 0 ? e : -ENXIO;
+                return 0;
+            }
+        }
         struct file *f = file_new(FILE_BLOCK, flags);
         if (!f) {
             *err = -ENOMEM;

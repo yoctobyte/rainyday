@@ -406,7 +406,7 @@ static void block_device(struct blkdev *d)
         gen_file(p, gen_blk, (int)(BK_PARTSCAN << 24 | a));
     }
     ksnprintf(p, sizeof p, "%s/removable", dir);
-    text(p, "0\n");
+    text(p, DEV_MAJOR(d->rdev) == 11 ? "1\n" : "0\n");     /* (a CD drive's, sr: its disc comes and goes) */
     static const char *const q[] = { "logical_block_size", "physical_block_size", "hw_sector_size" };
     ksnprintf(p, sizeof p, "%s/queue", dir);
     mkdirs(p);

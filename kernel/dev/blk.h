@@ -41,6 +41,11 @@ struct blkdev {
     int noparts;                        /* the disk's: no partitions (a loop without LO_FLAGS_PARTSCAN) */
     int opens;                          /* descriptors of this device open */
     uint32_t lbsize;                    /* the disk's logical block size (0: 512): a loop's LOOP_SET_BLOCK_SIZE */
+    /* the disk's driver's, optional: at each open (a removable medium looked
+       at: its size again, the cache dropped after a change; <0 refuses it),
+       and its own ioctls (-ENOTTY: not one of them) */
+    int (*open)(struct blkdev *disk, int flags);
+    long (*ioctl)(struct blkdev *disk, uint64_t req, unsigned long arg);
 };
 
 /* d's logical block size: its disk's (512 unless set) */

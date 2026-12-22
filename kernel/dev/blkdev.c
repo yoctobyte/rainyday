@@ -154,6 +154,8 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
         return lr;
     if ((lr = nbd_ioctl(d, req, arg)) != -ENOTTY)
         return lr;
+    if (d->disk && d->disk->ioctl && (lr = d->disk->ioctl(d->disk, req, arg)) != -ENOTTY)
+        return lr;                      /* (a CD's: CDROM_DRIVE_STATUS, CDROMEJECT ...) */
     uint64_t size = blkdev_size(d);
     uint64_t u64;
     int i;

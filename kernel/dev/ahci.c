@@ -24,6 +24,7 @@
 
 #define SD_MAJOR   8
 #define SD_MINORS  16
+#define SR_MAJOR   11                   /* CD and DVD drives (ATAPI): sr0, sr1 .. as Linux's */
 #define NSD        8
 
 /* the controller (HBA) */
@@ -72,6 +73,7 @@
 #define ATA_WRITE_DMA_EXT 0x35
 #define ATA_FLUSH        0xE7           /* FLUSH CACHE */
 #define ATA_FLUSH_EXT    0xEA           /* FLUSH CACHE EXT */
+#define ATA_PACKET       0xA0           /* an ATAPI drive's SCSI command (MMC), its CDB in the table's acmd */
 
 struct cmd_header {                     /* one of the 32 in the command list */
     uint16_t flags;                     /* 4:0 the FIS's length in dwords, 6 write */
@@ -124,6 +126,14 @@ struct sd {
     uint32_t ra_nsect;
     uint8_t *ra_buf;
     uint64_t t0;                        /* (ahci.stats: when the command in flight was issued) */
+    /* an ATAPI drive's (a CD or DVD: sr0 ..), read only, 2048-byte blocks */
+    int atapi, srno;
+    int media;                          /* a disc is in, its size read */
+    int changed;                        /* the disc may differ from the one cached: reads fail until an open looks */
+    int ua_seen;                        /* a unit attention since CDROM_MEDIA_CHANGED last asked */
+    uint32_t blocks;                    /* the disc's 2048-byte blocks */
+    uint32_t last_tfd;                  /* the failed command's task file (its error register: the sense key) */
+    uint8_t sk, asc, ascq;              /* the last failure's sense: key, additional code and qualifier */
 };
 #define AHCI_MAX_SECT 1024              /* 512 KiB a request: the per-command cost (~50 us) spread */
 #define RA_NONE   0
@@ -203,12 +213,13 @@ static void port_recover(struct sd *s)
         kprintf("rainyday: ahci: the port did not restart\n");
 }
 
+static int slot_go(struct sd *s, uint32_t bytes, int write, uint8_t *dbuf, int atapi);
+
 /* one ATA command in slot 0: count sectors (or bytes, for IDENTIFY) to
    or from the bounce buffer */
 static int cmd_issue(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write,
                      uint8_t *dbuf)
 {
-    struct cmd_header *h = &s->list[0];
     struct cmd_table *t = &s->table;
     memset(t, 0, sizeof *t);
     uint8_t *f = t->cfis;
@@ -224,6 +235,14 @@ static int cmd_issue(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, ui
     f[10] = (uint8_t)(lba >> 40);
     f[12] = (uint8_t)count;
     f[13] = (uint8_t)(count >> 8);
+    return slot_go(s, bytes, write, dbuf, 0);
+}
+
+/* the table's FIS (and CDB) written: its region, the header, issued in slot 0 */
+static int slot_go(struct sd *s, uint32_t bytes, int write, uint8_t *dbuf, int atapi)
+{
+    struct cmd_header *h = &s->list[0];
+    struct cmd_table *t = &s->table;
     uint64_t pa = dma_addr(dbuf);
     if (bytes) {
         t->prd[0].dba = (uint32_t)pa;
@@ -231,7 +250,7 @@ static int cmd_issue(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, ui
         t->prd[0].dbc = (bytes - 1) | (1u << 31);
     }
     uint64_t ta = dma_addr(t);
-    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0));     /* a 20-byte FIS */
+    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0) | (atapi ? 1u << 5 : 0));     /* a 20-byte FIS; A: a CDB */
     h->prdtl = bytes ? 1 : 0;
     h->prdbc = 0;
     h->ctba = (uint32_t)ta;
@@ -288,7 +307,9 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
     uint64_t t0 = s->t0;
     int slept = 0;
     /* (a flush may take long: the cache written out, ATA allows 30 s) */
-    uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL : 5000000000ULL;
+    /* (a CD's read may spin the disc up first: MMC allows some 20 s) */
+    uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL :
+                     cmd == ATA_PACKET ? 20000000000ULL : 5000000000ULL;
     for (uint64_t until = clock_ns() + limit; ; ) {
         uint32_t is = rd(s->port, P_IS);
         if (is & IS_ERRORS)
@@ -313,7 +334,9 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
     }
     uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
     if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {
-        kprintf("rainyday: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
+        s->last_tfd = tfd;
+        if (cmd != ATA_PACKET)          /* (a CD's: no disc, a disc changed: answers, not faults) */
+            kprintf("rainyday: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
         port_recover(s);                /* (its errors acknowledged: no interrupt storm on INTx) */
         return -EIO;
     }
@@ -338,7 +361,7 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
             s->st_copy = s->st_gap = 0;
         }
     }
-    if (bytes && !write && h->prdbc != bytes) {
+    if (bytes && !write && h->prdbc != bytes && cmd != ATA_PACKET) {     /* (a CDB's: its caller looks) */
         kprintf("rainyday: ahci: command %#x at %llu: %u of %u bytes\n", cmd, lba, h->prdbc, bytes);
         return -EIO;                    /* (short: the bounce buffer's old bytes would be passed on) */
     }
@@ -425,6 +448,266 @@ static int sd_flush(struct blkdev *d)
     return r;
 }
 
+/* ---- ATAPI: CD and DVD drives (sr0 ..), from MMC and ATA's PACKET ---- */
+
+static void be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24), p[1] = (uint8_t)(v >> 16), p[2] = (uint8_t)(v >> 8), p[3] = (uint8_t)v;
+}
+
+static uint32_t get_be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* a 12-byte CDB, bytes (0: none) into buf by DMA; a failure's sense in sk/asc/ascq */
+static int atapi_cmd(struct sd *s, const uint8_t *cdb, uint32_t bytes)
+{
+    struct cmd_table *t = &s->table;
+    memset(t, 0, sizeof *t);
+    uint8_t *f = t->cfis;
+    f[0] = 0x27;
+    f[1] = 0x80;
+    f[2] = ATA_PACKET;
+    f[3] = bytes ? 1 : 0;               /* features: the data by DMA */
+    uint32_t lim = bytes > 0xFFFE ? 0xFFFE : bytes;
+    f[5] = (uint8_t)lim;                /* (the byte count limit, PIO's: set all the same) */
+    f[6] = (uint8_t)(lim >> 8);
+    memcpy(t->acmd, cdb, 12);
+    s->sk = s->asc = s->ascq = 0;
+    int r = slot_go(s, bytes, 0, s->buf, 1);
+    if (r == 0)
+        r = cmd_wait(s, ATA_PACKET, cdb[0], bytes, 0);
+    if (r == 0 || cdb[0] == 0x03)
+        return r;
+    /* CHECK CONDITION: the key in the error register's high half; REQUEST SENSE for the rest */
+    uint8_t key = (uint8_t)((s->last_tfd >> 12) & 0xF);
+    uint8_t rs[12] = { 0x03, 0, 0, 0, 18 };
+    if (atapi_cmd(s, rs, 18) == 0 && (s->buf[0] & 0x7E) == 0x70) {
+        key = s->buf[2] & 0xF;
+        s->asc = s->buf[12];
+        s->ascq = s->buf[13];
+    }
+    s->sk = key;
+    if (key == 6)
+        s->ua_seen = 1;                 /* UNIT ATTENTION: a disc in or out, a reset */
+    return -EIO;
+}
+
+static void sr_lock(struct sd *s)
+{
+    while (s->busy)
+        sleep_nointr(&s->busy);
+    s->busy = 1;
+}
+
+static void sr_unlock(struct sd *s)
+{
+    s->busy = 0;
+    wakeup(&s->busy);
+}
+
+/* is a disc in, and its size (0); -ENOMEDIUM; -EIO. wait: a drive spinning
+   up is waited for (up to 30 s; at boot not: an open looks again) */
+static int sr_probe(struct sd *s, int wait)
+{
+    uint64_t until = clock_ns() + 30000000000ull;
+    for (int ua = 0;;) {
+        uint8_t tur[12] = { 0 };        /* TEST UNIT READY */
+        if (s->gone)
+            return -EIO;
+        if (atapi_cmd(s, tur, 0) == 0)
+            break;
+        if (s->sk == 6 && ++ua < 8) {
+            s->changed = 1;             /* (the attention reported: asked again) */
+            continue;
+        }
+        if (s->sk == 2 && s->asc == 0x3A) {
+            s->media = 0;               /* MEDIUM NOT PRESENT (ascq 1 closed, 2 the tray open) */
+            s->changed = 1;
+            return -ENOMEDIUM;
+        }
+        if (wait && s->sk == 2 && s->asc == 0x04 && clock_ns() < until) {
+            sleep_nointr_until(&s->media, ticks + 10);  /* (becoming ready: a tenth of a second) */
+            continue;
+        }
+        s->media = 0;
+        s->changed = 1;
+        return -EIO;
+    }
+    uint8_t rc[12] = { 0x25 };          /* READ CAPACITY (10): the last block, the block's length */
+    if (atapi_cmd(s, rc, 8) < 0 || s->list[0].prdbc < 8) {
+        s->media = 0;
+        s->changed = 1;
+        return -EIO;
+    }
+    uint32_t last = get_be32(s->buf), blen = get_be32(s->buf + 4);
+    if (last == 0xFFFFFFFFu) {
+        s->media = 0;
+        return -EIO;
+    }
+    if (blen && blen != 2048 && blen != 2352 && kprintf_ratelimit())
+        kprintf("rainyday: ahci sr%d: blocks of %u bytes (read as 2048)\n", s->srno, blen);
+    if (!s->media || s->blocks != last + 1)
+        s->changed = 1;
+    s->blocks = last + 1;
+    s->media = 1;
+    return 0;
+}
+
+/* an open: the disc looked at; after a change (or none before) the cache's
+   blocks of the old one dropped and the size set again. No disc: refused
+   (ENOMEDIUM) unless O_NONBLOCK, as Linux's sr (blkid, eject open so) */
+static int sr_open(struct blkdev *d, int flags)
+{
+    struct sd *s = d->priv;
+    if (s->gone)
+        return -ENXIO;
+    sr_lock(s);
+    int r = sr_probe(s, !(flags & O_NONBLOCK));
+    int changed = s->changed;
+    d->sectors = s->media ? (uint64_t)s->blocks * 4 : 0;
+    sr_unlock(s);
+    if (r == 0 && changed) {
+        bcache_drop_disk(d);            /* (unlocked: a reader holding a block of the old disc fails meanwhile) */
+        sr_lock(s);
+        if (s->media)
+            s->changed = 0;
+        sr_unlock(s);
+    }
+    if (r < 0 && (flags & O_NONBLOCK))
+        return 0;
+    return r;
+}
+
+/* reads in 512-byte sectors: the 2048-byte blocks around them, read whole */
+static int sr_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    struct sd *s = d->priv;
+    if (write)
+        return -EROFS;
+    sr_lock(s);
+    int r = 0;
+    uint32_t room = (s->max_sect & ~3u) - 4;     /* (sectors one read may carry: an unaligned start's block too) */
+    uint8_t *out = buf;
+    while (nsect && r == 0) {
+        if (s->gone) {
+            r = -EIO;
+            break;
+        }
+        if (!s->media) {
+            r = -ENOMEDIUM;
+            break;
+        }
+        if (s->changed) {
+            r = -EIO;                   /* (another disc, maybe: not mixed into what is cached of the old) */
+            break;
+        }
+        uint32_t n = nsect < room ? nsect : room;
+        uint64_t first = sector / 4;
+        uint32_t off = (uint32_t)(sector % 4) * 512;
+        uint32_t cnt = (off + n * 512 + 2047) / 2048;
+        if (first + cnt > s->blocks) {
+            r = -EIO;
+            break;
+        }
+        uint8_t cdb[12] = { 0x28 };     /* READ (10) */
+        be32(cdb + 2, (uint32_t)first);
+        cdb[7] = (uint8_t)(cnt >> 8);
+        cdb[8] = (uint8_t)cnt;
+        r = atapi_cmd(s, cdb, cnt * 2048);
+        if (r == 0 && s->list[0].prdbc != cnt * 2048)
+            r = -EIO;
+        if (r < 0) {
+            if (s->sk == 6)
+                s->changed = 1;
+            else if (s->sk == 2 && s->asc == 0x3A)
+                s->media = 0, s->changed = 1, r = -ENOMEDIUM;
+            else if (kprintf_ratelimit())
+                kprintf("rainyday: ahci sr%d: read at block %llu failed (sense %x/%02x/%02x)\n", s->srno,
+                        (unsigned long long)first, s->sk, s->asc, s->ascq);
+            break;
+        }
+        memcpy(out, s->buf + off, (size_t)n * 512);
+        out += (size_t)n * 512;
+        sector += n;
+        nsect -= n;
+    }
+    sr_unlock(s);
+    return r;
+}
+
+#define CDROMEJECT           0x5309
+#define CDROMCLOSETRAY       0x5319
+#define CDROM_MEDIA_CHANGED  0x5325
+#define CDROM_DRIVE_STATUS   0x5326
+#define CDROM_DISC_STATUS    0x5327
+#define CDROM_LOCKDOOR       0x5329
+#define CDROM_GET_CAPABILITY 0x5331
+#define CDS_NO_DISC          1
+#define CDS_TRAY_OPEN        2
+#define CDS_DRIVE_NOT_READY  3
+#define CDS_DISC_OK          4
+#define CDS_DATA_1           101
+
+/* the cdrom ioctls blkid, udev's helpers, eject and mount ask (Linux's numbers and answers) */
+static long sr_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
+{
+    struct sd *s = d->priv;
+    long r;
+    switch (req) {
+    case CDROM_GET_CAPABILITY:          /* tray open and close, lock, media changed, drive status */
+        return 0x1 | 0x2 | 0x4 | 0x80 | 0x800;
+    case CDROM_DRIVE_STATUS:
+    case CDROM_DISC_STATUS: {
+        sr_lock(s);
+        uint8_t tur[12] = { 0 };
+        int ok = atapi_cmd(s, tur, 0) == 0;
+        if (!ok && s->sk == 6)
+            ok = atapi_cmd(s, tur, 0) == 0;
+        if (!ok && s->sk == 2 && s->asc == 0x3A)
+            r = s->ascq == 2 && req == CDROM_DRIVE_STATUS ? CDS_TRAY_OPEN : CDS_NO_DISC;
+        else if (!ok)
+            r = req == CDROM_DRIVE_STATUS ? CDS_DRIVE_NOT_READY : CDS_NO_DISC;
+        else
+            r = req == CDROM_DRIVE_STATUS ? CDS_DISC_OK : CDS_DATA_1;
+        sr_unlock(s);
+        return r;
+    }
+    case CDROM_MEDIA_CHANGED:
+        r = s->ua_seen || s->changed;
+        s->ua_seen = 0;
+        return r;
+    case CDROMEJECT:
+    case CDROMCLOSETRAY:
+    case CDROM_LOCKDOOR: {
+        if (req == CDROMEJECT && mount_uses(d))
+            return -EBUSY;              /* (a filesystem on it: unmounted first) */
+        sr_lock(s);
+        uint8_t cdb[12] = { 0x1E };     /* PREVENT ALLOW MEDIUM REMOVAL */
+        if (req == CDROM_LOCKDOOR) {
+            cdb[4] = arg ? 1 : 0;
+        } else {
+            atapi_cmd(s, cdb, 0);       /* (unlocked first: a locked tray does not open) */
+            memset(cdb, 0, sizeof cdb);
+            cdb[0] = 0x1B;              /* START STOP UNIT: LoEj, and Start to load */
+            cdb[4] = req == CDROMEJECT ? 0x02 : 0x03;
+        }
+        r = atapi_cmd(s, cdb, 0);
+        if (req == CDROMEJECT && r == 0) {
+            s->media = 0;
+            s->changed = 1;
+            d->sectors = 0;
+        }
+        sr_unlock(s);
+        if (req == CDROMEJECT && r == 0)
+            bcache_drop_disk(d);        /* (the disc gone: nothing of it read from the cache after) */
+        return r;
+    }
+    }
+    return -ENOTTY;
+}
+
 /* stop the port's engines, give it its memory, start them */
 static int port_start(struct sd *s)
 {
@@ -483,6 +766,34 @@ static int sd_slot(void)
 
 static int hba_release(void *arg);
 
+static int nsr;
+
+/* an ATAPI drive on its port (started): sr0 ..; its disc looked at, not waited for */
+static int sr_add(struct sd *s, const struct pci_dev *d, int port)
+{
+    if (s->max_sect < 16)
+        return -1;
+    s->srno = nsr;
+    s->changed = 1;
+    sr_probe(s, 0);
+    char name[8];
+    ksnprintf(name, sizeof name, "sr%d", s->srno);
+    struct blkdev *b = blk_add(name, DEV(SR_MAJOR, s->srno), s->media ? (uint64_t)s->blocks * 4 : 0, 1, sr_rw, s);
+    if (!b)
+        return -1;
+    nsr++;
+    b->lbsize = 2048;
+    b->noparts = 1;                     /* (a hybrid ISO's MBR: the disc is the filesystem, as Linux's sr) */
+    b->open = sr_open;
+    b->ioctl = sr_ioctl;
+    if (s->max_sect > BLK_MAX_SECTORS)
+        b->max_sectors = s->max_sect;
+    s->blk = b;
+    kprintf("rainyday: ahci %s at %d:%d.%d port %d: a CD/DVD drive, %s\n", name, d->bus, d->dev, d->fn, port,
+            s->media ? "a disc in" : "no disc");
+    return 0;
+}
+
 /* the controller taken (its record h): each disk on its ports; the number
    of them (-1: not taken) */
 static int controller(const struct pci_dev *d, struct hba *h)
@@ -513,13 +824,9 @@ static int controller(const struct pci_dev *d, struct hba *h)
         if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1)
             continue;                   /* nothing there, or asleep */
         uint32_t sig = rd(p, P_SIG);
-        if (sig == SIG_ATAPI) {
-            kprintf("rainyday: ahci port %d: an ATAPI drive (left alone)\n", i);
-            continue;
-        }
         /* (all ones: no firmware started the port, as on ARM without one: the
            disk's signature comes once port_start lets its first FIS in) */
-        if (sig != SIG_ATA && sig != 0xFFFFFFFFu)
+        if (sig != SIG_ATA && sig != SIG_ATAPI && sig != 0xFFFFFFFFu)
             continue;
         int k = sd_slot();
         struct sd *s = &sds[k];
@@ -534,7 +841,16 @@ static int controller(const struct pci_dev *d, struct hba *h)
             s->buf2 = pa2 ? P2V(pa2) : 0;
         }
         s->ra = RA_NONE;
-        if (port_start(s) < 0 || rd(p, P_SIG) != SIG_ATA || identify(s) < 0) {
+        int pstart = port_start(s);
+        s->atapi = pstart == 0 && rd(p, P_SIG) == SIG_ATAPI;
+        int ok = s->atapi ? sr_add(s, d, i) == 0 : pstart == 0 && rd(p, P_SIG) == SIG_ATA && identify(s) == 0;
+        if (ok && s->atapi) {
+            h->disk[h->ndisk++] = k;
+            if (k == nsd)
+                nsd++;
+            continue;
+        }
+        if (!ok) {
             kprintf("rainyday: ahci port %d: no answer\n", i);
             s->gone = 1;                /* (its slot free again; the handler passes it) */
             /* stopped, and pointed at nothing: its slot is the next disk's, and its interrupts
@@ -708,6 +1024,8 @@ static void hba_resume(void *arg)
     wr(h->regs, HBA_IS, rd(h->regs, HBA_IS));
     wr(h->regs, GHC, rd(h->regs, GHC) | GHC_IE);
     for (int i = 0; i < h->ndisk; i++) {
+        if (sds[h->disk[i]].atapi)
+            sds[h->disk[i]].changed = 1;        /* (a disc may have been swapped while asleep) */
         sds[h->disk[i]].busy = 0;
         wakeup(&sds[h->disk[i]].busy);
     }
