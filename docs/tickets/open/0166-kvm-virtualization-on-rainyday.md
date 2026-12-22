@@ -46,3 +46,4 @@ plexus's Xeon (VT-x, EPT) runs nested VMX: Rainyday in QEMU with
 -cpu host, and a guest inside it. Then the NUC (Intel) on hardware.
 
 ## Log
+- 2026-12-22: step 1 (no kernel change): Alpine on Rainyday runs libvirt 12.3 (virtqemud, the modular daemon; monolithic libvirtd stops: its cloud-hypervisor driver wants /dev/kvm) and QEMU 11.0 under TCG: virsh define/start, cgroup2, QEMU's seccomp sandbox; a Rainyday kernel boots as the guest, serial to a file. Needs /sys mounted (libvirt reads devices/system/cpu/online; without it 'cause unknown'). Missing: bridges (ip link add type bridge: EOPNOTSUPP, so no virbr0/NAT network; tap works), io_uring (QEMU falls back), /dev/mem (dmidecode; DMI from sysfs is enough).
