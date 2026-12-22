@@ -1,3 +1,5 @@
 #!/bin/sh
-# rc for the clang-cl build (0139 experiment): llvm-rc, UTF-8 sources (ReactOS's .rc are)
-exec /usr/lib/llvm-21/bin/llvm-rc /C 65001 "$@"
+# rc for the clang-cl build (0139 experiment): llvm-rc, UTF-8 sources (ReactOS's .rc are). MESSAGETABLE, which llvm-rc
+# does not know and would take as a type by that name (FormatMessage then finds none: ERROR_RESOURCE_TYPE_NOT_FOUND,
+# arp's and kernel32's own messages, 0149): RT_MESSAGETABLE's number, 11, through the preprocessor
+exec /usr/lib/llvm-21/bin/llvm-rc /C 65001 /D MESSAGETABLE=11 "$@"

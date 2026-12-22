@@ -538,10 +538,10 @@ index 277e32c9511..e6877744e0e 100644
  list(APPEND PCH_SKIP_SOURCE
      ndr_typelib.c
 diff --git a/sdk/include/wine/asm.h b/sdk/include/wine/asm.h
-index f3e434a6615..9f95e08c113 100644
+index f3e434a6615..42069fab471 100644
 --- a/sdk/include/wine/asm.h
 +++ b/sdk/include/wine/asm.h
-@@ -64,7 +64,7 @@
+@@ -64,12 +64,16 @@
  #endif
  
  /* ReactOS */
@@ -550,3 +550,12 @@ index f3e434a6615..9f95e08c113 100644
  # define __ASM_DEFINE_FUNC(name,code)
  #elif defined(__GNUC__)
  # define __ASM_DEFINE_FUNC(name,code) \
+     asm(".text\n\t.align 4\n\t.globl " name "\n\t" __ASM_FUNC_TYPE(name) __ASM_SEH("\n\t.seh_proc " name) "\n" name ":\n\t" \
+         __ASM_CFI(".cfi_startproc\n\t") code __ASM_CFI("\n\t.cfi_endproc") __ASM_SEH("\n\t.seh_endproc") );
++#elif defined(WINE_ASM_GNU)   /* (clang-cl: file-scope asm, AT&T as Wine's, whatever syntax clang-cl was told) */
++# define __ASM_DEFINE_FUNC(name,code) \
++    asm(".att_syntax prefix\n\t.text\n\t.align 4\n\t.globl " name "\n\t" __ASM_FUNC_TYPE(name) __ASM_SEH("\n\t.seh_proc " name) "\n" name ":\n\t" \
++        __ASM_CFI(".cfi_startproc\n\t") code __ASM_CFI("\n\t.cfi_endproc") __ASM_SEH("\n\t.seh_endproc") "\n\t.intel_syntax noprefix" );
+ #else
+ # define __ASM_DEFINE_FUNC(name,code) void __asm_dummy_##__LINE__(void) { \
+     asm(".text\n\t.align 4\n\t.globl " name "\n\t" __ASM_FUNC_TYPE(name) __ASM_SEH("\n\t.seh_proc " name) "\n" name ":\n\t" \

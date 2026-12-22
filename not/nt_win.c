@@ -264,6 +264,11 @@ static struct gthr {
     struct waiter *asyncs, **asyncs_end;    /* its SendMessageCallback's answers: its callbacks to call */
     int quit;
     uint32_t quit_code;
+    struct obj *wake_o;                 /* MsgWaitForMultipleObjects' event (its handle wake_h in the thread's process,
+                                           made once, kept: ReactOS's queue event's) and the mask it waits for */
+    uint64_t wake_h;
+    uint32_t wake_mask;                 /* (QS_ bits | MWMO_ flags << 16; 0: none) */
+    int wake_set;                       /* (what it was last set to) */
     struct caret {                      /* its caret (hwnd 0: none): where, shown (hidden 0), drawn now (on) */
         uint64_t hwnd, next;
         int32_t r[4];
@@ -376,6 +381,7 @@ static struct gthr *gthr_of(uint64_t ti)
 }
 
 static int paint_pending(struct gthr *t);
+static void wake_check(struct gthr *t);
 
 /* the queue's bits user32 reads (GetQueueStatus, PeekMessage's shortcut) */
 static void queue_bits(struct gthr *t)
@@ -398,6 +404,27 @@ static void queue_bits(struct gthr *t)
         *change |= 0x0040;
     } else
         *wake &= (uint16_t)~0x0040;
+    wake_check(t);
+}
+
+/* the thread's MsgWaitForMultipleObjects event: set when what it waits for came (its change bits, or with
+   MWMO_INPUTAVAILABLE its wake bits; posted messages wake any input mask: a spurious wake is allowed, user32 then
+   looks), else reset */
+static void wake_check(struct gthr *t)
+{
+    if (!t->wake_o)
+        return;
+    uint16_t m = (uint16_t)t->wake_mask;
+    uint16_t bits = *(uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
+    if (t->wake_mask >> 16 & 4)         /* MWMO_INPUTAVAILABLE */
+        bits |= *(uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
+    if (t->posted || t->quit)
+        bits |= 0x04FF;
+    int set = m && (bits & m);
+    if (set != t->wake_set) {
+        t->wake_set = set;
+        event_obj_set(t->wake_o, set);
+    }
 }
 
 /* ---- class names: atoms (win32k's own table) ---- */
@@ -2574,6 +2601,26 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
     }
     if (routine == 0x1e) {              /* ONEPARAM_ROUTINE_BEGINDEFERWNDPOS (just before WINDOWFROMDC, 31) */
         done_value(c, dwp_begin(c, param));
+        return 1;
+    }
+    if (routine == 39) {                /* ONEPARAM_ROUTINE_GETINPUTEVENT (GETCURSORPOS 38 + 1): MsgWaitForMultipleObjects'
+                                           wake mask set, its event's handle back (0149: a later user32 waits on it) */
+        struct gthr *t = gui_thread(c);
+        if (t && !t->wake_o) {
+            uint64_t h = event_new(c->q.pid, 0, 1);
+            struct handle *x = h ? handle_get(c->q.pid, h, H_EVENT) : 0;
+            if (x) {
+                t->wake_h = h;
+                t->wake_o = obj_get(x->o);
+            }
+        }
+        if (!t || !t->wake_o) {
+            done_value(c, 0);
+            return 1;
+        }
+        t->wake_mask = (uint32_t)param;
+        queue_bits(t);                  /* (and wake_check) */
+        done_value(c, t->wake_h);
         return 1;
     }
     if (routine == W32K_ONEPARAM_ROUTINE_SHOWCURSOR) {     /* ShowCursor(show): the thread's display count, new
@@ -4926,6 +4973,8 @@ void win_gone(int pid)
         heap_free(t->ti);
         heap_free(t->cti);
         caret_clear(&t->caret);
+        if (t->wake_o)
+            obj_put(t->wake_o);      /* (our reference; its handle goes with the process's) */
         memset(t, 0, sizeof *t);
     }
     for (int i = 0; i < NCLASS; i++)
@@ -8003,6 +8052,15 @@ void nt_user_call_no_param(struct call *c)
     }
     if (r == W32K_NOPARAM_ROUTINE_DESTROY_CARET) {
         done_value(c, caret_destroy(c));
+        return;
+    }
+    if (r == 3) {                       /* NOPARAM_ROUTINE_MSQCLEARWAKEMASK: MsgWaitForMultipleObjects done waiting */
+        struct gthr *t = gui_thread(c);
+        if (t && t->wake_o) {
+            t->wake_mask = 0;
+            wake_check(t);
+        }
+        done_value(c, 0);
         return;
     }
     if (r == 13) {                      /* NOPARAM_ROUTINE_RELEASECAPTURE (WM_CAPTURECHANGED: later) */

@@ -296,8 +296,13 @@ static const struct { const char *name; int nargs; } nt_calls[] = {
     { "NtQueryPortInformationProcess", 0 },
     { "NtGetCurrentProcessorNumber", 0 },
     { "NtWaitForMultipleObjects32", 5 },
+    { "NtGetCurrentProcessorNumberEx", 1 },
+    { "NtGetNextProcess", 5 },
+    { "NtGetNextThread", 6 },
+    { "NtInitializeNlsFiles", 4 },
+    { "NtGetNlsSectionPtr", 5 },
 };
-#define NT_NCALLS 296
+#define NT_NCALLS 301
 #define NR_NtClose 27
 #define NR_NtReadFile 191
 #define NR_NtTerminateProcess 266

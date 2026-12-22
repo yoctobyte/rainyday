@@ -39,6 +39,7 @@ peimports() {                           # (imports, delay-loaded ones, export fo
   "$here/pe-delay-imports.py" "$1"
 }
 todo=("$@" lpk.dll ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls
+      locale.nls normnfc.nls normnfd.nls normnfkc.nls normnfkd.nls normidna.nls   # (a later ReactOS's, if there: 0149)
       msafd.dll mswsock.dll wshtcpip.dll rasadhlp.dll   # (Winsock's provider and helpers: ws2_32 loads them by name)
       schannel.dll rsaenh.dll)  # (TLS: secur32 loads schannel by name; crypt32 hashes with rsaenh: 0102)
 inf=${ROS_INF:-$s32/../inf/syssetup.inf}
@@ -79,6 +80,8 @@ while ((${#todo[@]})); do
   case $lf in *.nls|*.tlb) continue;; esac
   for i in $(peimports "$s32/$lf" | sort -u); do todo+=("$i"); done
 done
+[[ -f $s32/../Globalization/Sorting/sortdefault.nls ]] &&    # (a later ReactOS's sort keys: NtGetNlsSectionPtr, 0149)
+  install -D -m 644 "$s32/../Globalization/Sorting/sortdefault.nls" "$d/Globalization/Sorting/sortdefault.nls"
 chmod 755 "$d"/system32/*.exe "$d"/system32/*.EXE 2>/dev/null || true    # (run as programs: binfmt_misc)
 for f in hosts networks protocol services; do     # (Winsock's: getservbyname and the like read them)
   [[ -f $s32/drivers/etc/$f ]] && install -D -m 644 "$s32/drivers/etc/$f" "$d/system32/drivers/etc/$f"

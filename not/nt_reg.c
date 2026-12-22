@@ -1050,6 +1050,7 @@ void reg_init(void)
     hardware();
     host_roots();
     host_printers();
+    tz_registry();                      /* (the host's time zone, as a later kernel32 reads it: 0149) */
 }
 
 /* from NOT's loop: changes written about a second after the first */

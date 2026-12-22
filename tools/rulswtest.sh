@@ -218,6 +218,14 @@ for f in hosts networks protocol services; do
   [[ -n $etc && -f $etc/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/drivers/etc/$f=$etc/$f")
 done
 if [[ -n $ros ]]; then
+  for f in shcore.dll kernelbase_ros.dll; do   # (a later ReactOS's shlwapi imports them: fc.exe, 0149)
+    [[ -f $ros/$f && ! -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$ros/$f")
+  done
+  for f in locale.nls normnfc.nls normnfd.nls normnfkc.nls normnfkd.nls normidna.nls; do   # (a later ReactOS's NLS files,
+    [[ -f $ros/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$ros/$f")                   #  NtGetNlsSectionPtr's: 0149)
+  done
+  [[ -f $ros/../Globalization/Sorting/sortdefault.nls ]] &&
+    m2+=("usr/lib/not/c/ReactOS/Globalization/Sorting/sortdefault.nls=$ros/../Globalization/Sorting/sortdefault.nls")
   for f in "${ros_files[@]}"; do
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
     src=$ros/$f
@@ -360,7 +368,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
-  timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
+  timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; for i in 1 2 3 4 5; do [ "$(grep -c "^close" /tmp/audio/audio.log 2>/dev/null)" -ge 2 ] && break; sleep 1; done; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
   [ -f /bin/nttls.exe ] && { timeout -s KILL 30 nttls.exe > /tmp/tls.out 2>&1; echo "rulsw: nttls status $?"; sed "s/^/rulsw: /" /tmp/tls.out; }   # (0128)
   timeout -s KILL 60 ntwasapi.exe > /tmp/wa.out 2>&1; echo "rulsw: ntwasapi status $?"; sed "s/^/rulsw: /" /tmp/wa.out   # (0124: WASAPI, NOT's mmdevapi)
   timeout -s KILL 60 ntfonts.exe Z:/etc/rainyday-fonts/priv.ttf > /tmp/fonts.out 2>&1; echo "rulsw: ntfonts status $?"; sed "s/^/rulsw: /" /tmp/fonts.out
@@ -571,6 +579,8 @@ fi
 [[ ${APPSTART:-0} == 1 ]] && sed -i "s|NOT_START=0 NOT_TEST=1|NOT_REGISTER=0 NOT_TEST=1|" "$work/run.sh"   # (APPSTART=1: NOT runs not-start: the services)
 [[ -n ${NOT_TLS_INFO:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TLS_INFO=$NOT_TLS_INFO not > /tmp/not.log|" "$work/run.sh"   # (0128's fallback)
 [[ -n ${NOT_TRACE:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TRACE=$NOT_TRACE not > /tmp/not.log|" "$work/run.sh"   # (NOT_TRACE=prefixes: those calls logged, not.c)
+[[ -n ${NOT_DEBUG:-} ]] && sed -i "s| not > /tmp/not.log| NOT_DEBUG=$NOT_DEBUG not > /tmp/not.log|" "$work/run.sh"   # (NOT_DEBUG=all: every DbgPrint of ReactOS's DLLs)
+[[ -n ${NOT_V:-} ]] && sed -i "s| not > /tmp/not.log| not -v > /tmp/not.log|" "$work/run.sh"   # (NOT_V=1: NOT verbose, every call logged)
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ -n ${NOT_PROF:-} ]] && sed -i "s| not > /tmp/not.log| NOT_PROF=$NOT_PROF not > /tmp/not.log|" "$work/run.sh"   # (NOT_PROF=1: per-call times, dumped at the program's "not-prof-dump", 0155)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)

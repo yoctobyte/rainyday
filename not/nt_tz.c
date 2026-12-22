@@ -348,7 +348,35 @@ void tz_tick(void)
         tz_load();
         if (tz.ok || was)
             fprintf(stderr, "not: time zone %s (%s)\n", tz.ok ? tz.std_name : "UTC", tz.ok ? tz.path : "none readable");
+        tz_registry();
     }
+}
+
+/* the zone as the registry's TimeZoneInformation (a later ReactOS's kernel32, Wine's locale code, reads it there:
+   RtlQueryDynamicTimeZoneInformation, 0149), from tz_rtl's; volatile, NOT's own */
+void tz_registry(void)
+{
+    static const char key[] = "\\Registry\\Machine\\System\\ControlSet001\\Control\\TimeZoneInformation";
+    uint8_t z[172];
+    tz_rtl(z);
+    uint16_t w[33];
+    uint32_t zero = 0;
+    for (int which = 0; which < 2; which++) {
+        const uint8_t *n = z + (which ? 88 : 4);
+        int i = 0;
+        for (; i < 32 && (n[2 * i] || n[2 * i + 1]); i++)
+            w[i] = (uint16_t)(n[2 * i] | n[2 * i + 1] << 8);
+        w[i] = 0;
+        reg_put(key, which ? "DaylightName" : "StandardName", 1 /* REG_SZ */, w, (uint32_t)(i + 1) * 2);
+        if (!which)
+            reg_put(key, "TimeZoneKeyName", 1, w, (uint32_t)(i + 1) * 2);
+    }
+    reg_put(key, "Bias", 4 /* REG_DWORD */, z, 4);
+    reg_put(key, "StandardBias", 4, z + 84, 4);
+    reg_put(key, "DaylightBias", 4, z + 168, 4);
+    reg_put(key, "StandardStart", 3 /* REG_BINARY */, z + 68, 16);
+    reg_put(key, "DaylightStart", 3, z + 152, 16);
+    reg_put(key, "DynamicDaylightTimeDisabled", 4, &zero, 4);
 }
 
 /* now: the bias (UTC - local, 100 ns units, as the shared page's TimeZoneBias) and TimeZoneId (0 unknown, 1 standard,

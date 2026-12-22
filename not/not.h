@@ -410,6 +410,7 @@ void ipinfo_adapter(const struct ipif *f, char out[40]);
 void tz_tick(void);
 void tz_now(int64_t *bias, uint32_t *id);
 void tz_rtl(uint8_t *z);
+void tz_registry(void);                         /* (the zone in the registry's TimeZoneInformation: 0149) */
 
 /* the host's locale (nt_locale.c, 0117) */
 uint32_t host_user_lcid(void);
@@ -434,3 +435,11 @@ void nt_gdi_get_glyph_outline(struct call *c);
 int gpu_open(struct call *c, const char *nt);   /* 0: not its name */
 int gpu_handle(struct handle *h);
 void gpu_ioctl(struct call *c, struct handle *h);
+
+/* nt_nls.c: NT 6 calls of ReactOS's later userland (0149) */
+void nt_get_current_processor_number_ex(struct call *c);
+void nt_get_next_process(struct call *c);
+void nt_get_next_thread(struct call *c);
+void nt_initialize_nls_files(struct call *c);
+void nt_get_nls_section_ptr(struct call *c);
+

@@ -1,0 +1,30 @@
+rtl: LOCALE_USER_DEFAULT is the user's locale, not the UI language
+
+ReactOS's sync of Wine's locale code (sdk/lib/rtl/wine/locale.c, after
+56ca095) answers RtlLcidToLocaleName(LOCALE_USER_DEFAULT or
+LOCALE_CUSTOM_DEFAULT) with the first system UI language. kernel32's
+init_locale takes the user's locale from that call, so a user locale apart
+from the UI language (Dutch formats with an English UI, as Windows allows)
+is lost: GetUserDefaultLCID says 0x409. Here the user's locale is asked of
+NtQueryDefaultLocale(TRUE), as ReactOS's older code and Windows do, and the
+UI language stays the fallback. Rainyday ticket 0149 (0117: NOT follows the
+host's locale).
+
+diff --git a/sdk/lib/rtl/wine/locale.c b/sdk/lib/rtl/wine/locale.c
+index 74c2d54b89f..386045e83b4 100644
+--- a/sdk/lib/rtl/wine/locale.c
++++ b/sdk/lib/rtl/wine/locale.c
+@@ -1293,6 +1293,13 @@ NTSTATUS WINAPI RtlLcidToLocaleName( LCID lcid, UNICODE_STRING *str, ULONG flags
+         break;
+     case LOCALE_USER_DEFAULT:
+     case LOCALE_CUSTOM_DEFAULT:
++#ifdef __REACTOS__
++        /* the user's locale, as NtQueryDefaultLocale tells it (the formats: dates, numbers), not the UI language's
++           (Rainyday's 0040: a user locale apart from the UI language, as Windows') */
++        if (NT_SUCCESS(NtQueryDefaultLocale( TRUE, &lcid )) && lcid != LOCALE_CUSTOM_UNSPECIFIED &&
++            lcid != LOCALE_CUSTOM_DEFAULT && lcid != LOCALE_USER_DEFAULT)
++            break;
++#endif
+         idx = system_ui_languages_default[0];
+         name = locale_strings + get_locale_data( locale_table, idx )->sname;
+         goto found;

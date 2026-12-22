@@ -28,6 +28,9 @@ for f in $(sed -n 's|^+++ b/||p' "$here/tree.patch"); do
   fi
 done
 cd "$ROS_TREE/output-clangcl-amd64"
+# (the rc shim changed since this tree's resources were made: they are made again; ninja does not track the shim)
+h=$(sha256sum "$here/rc" | cut -c1-16)
+[[ -f .rc-shim && $(cat .rc-shim) == "$h" ]] || { find . -name '*.res' -delete; echo "$h" > .rc-shim; }
 export PATH=$t:$PATH
 [[ -f build.ninja ]] || nice -n 10 cmake -G Ninja -DENABLE_CCACHE:BOOL=0 -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$here/toolchain-clangcl.cmake" \
   -DROS_TREE="$ROS_TREE" -DROS_CLANGCL_TOOLS="$t" -DARCH:STRING=amd64 -DUSE_CLANG_CL:BOOL=1 -DCMAKE_BUILD_TYPE=Release .. > cmake.log
