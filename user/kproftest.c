@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <sys/wait.h>
 
@@ -32,7 +33,7 @@ int main(void)
     while ((r = read(fd, rep + n, sizeof rep - 1 - n)) > 0) n += r;
     rep[n] = 0;
     char key[64];
-    snprintf(key, sizeof key, "kproftest %d 0 ", getpid());
+    snprintf(key, sizeof key, "kproftest %d %d ", getpid(), (int)SYS_read);
     char *l = strstr(rep, key);
     unsigned long long cnt = 0, ns = 0;
     int fails = 0;
@@ -41,7 +42,7 @@ int main(void)
         fails++;
     }
     /* the big lock's holding in our reads: counted, no longer than the reads */
-    snprintf(key, sizeof key, "kproftest %d hold0 ", getpid());
+    snprintf(key, sizeof key, "kproftest %d hold%d ", getpid(), (int)SYS_read);
     unsigned long long hc = 0, hns = 0;
     l = strstr(rep, key);
     if (!l || sscanf(l + strlen(key), "%llu %llu", &hc, &hns) != 2 || hc < cnt / 2 || hns == 0 || hns > ns + ns / 2) {

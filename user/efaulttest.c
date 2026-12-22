@@ -192,7 +192,7 @@ int main(void)
     OUT("statx", syscall(SYS_statx, AT_FDCWD, "/", 0, 0x7ff, b));
     OUT("getdents64", syscall(SYS_getdents64, dir, b, 4096));
     OUT("getcwd", syscall(SYS_getcwd, b, 256));
-    OUT("readlink", syscall(SYS_readlink, "/proc/self/exe", b, 64));
+    OUT("readlink", syscall(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", b, 64));
     OUT("statfs", syscall(SYS_statfs, "/", b));
     OUT("gettimeofday", syscall(SYS_gettimeofday, b, 0));
     OUT("clock_getres", syscall(SYS_clock_getres, 0, b));
@@ -206,8 +206,13 @@ int main(void)
     OUT("rt_sigpending", syscall(SYS_rt_sigpending, b, 8));
     IN("nanosleep", syscall(SYS_nanosleep, b, 0));
     IN("setrlimit", syscall(SYS_setrlimit, 7, b));
+    struct timespec now = { 0, 0 };
+    IN("ppoll", syscall(SYS_ppoll, b, 1, &now, 0, 8));
+    IN("pselect6", syscall(SYS_pselect6, 1, b, 0, 0, &now, 0));
+#ifdef SYS_poll
     IN("poll", syscall(SYS_poll, b, 1, 0));
     IN("select", syscall(SYS_select, 1, b, 0, 0, 0));
+#endif
     IN("readv iov", syscall(SYS_readv, 0, b, 1));
     IN("utimensat", syscall(SYS_utimensat, AT_FDCWD, "/tmp", b, 0));
     IN("clone3", syscall(SYS_clone3, b, 88));

@@ -146,10 +146,10 @@ static uint32_t run_filters(struct proc *p, const struct seccomp_data *d, struct
 static void fill(struct seccomp_data *d, struct trapframe *tf, uint64_t nr)
 {
     d->nr = (int32_t)nr;
-    d->arch = AUDIT_ARCH_X86_64;
-    d->instruction_pointer = tf->rip;
-    d->args[0] = tf->rdi, d->args[1] = tf->rsi, d->args[2] = tf->rdx;
-    d->args[3] = tf->r10, d->args[4] = tf->r8, d->args[5] = tf->r9;
+    d->arch = ARCH_AUDIT;
+    d->instruction_pointer = tf_pc(tf);
+    for (int i = 0; i < 6; i++)
+        d->args[i] = tf_arg(tf, i);
 }
 
 /* ---- user notification ---- */
@@ -169,7 +169,7 @@ static int notify(struct sfilter *f, const struct seccomp_data *d, struct trapfr
 {
     struct listener *l = f ? f->l : 0;
     if (!l) {
-        tf->rax = (uint64_t)-ENOSYS;    /* no listener (or it is closed) */
+        tf_set_ret(tf, (uint64_t)-ENOSYS);    /* no listener (or it is closed) */
         return 1;
     }
     struct notif n;
@@ -196,7 +196,7 @@ static int notify(struct sfilter *f, const struct seccomp_data *d, struct trapfr
     }
     if (n.flags & SECCOMP_USER_NOTIF_FLAG_CONTINUE)
         return 0;
-    tf->rax = n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val;
+    tf_set_ret(tf, n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val);
     return 1;
 interrupted:
     if (n.linked)
@@ -204,11 +204,11 @@ interrupted:
     if (n.state == N_REPLIED && !(current->sig_pending & SIGBIT(SIGKILL))) {
         if (n.flags & SECCOMP_USER_NOTIF_FLAG_CONTINUE)
             return 0;
-        tf->rax = n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val;
+        tf_set_ret(tf, n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val);
         return 1;
     }
     wakeup(&poll_chan);                 /* (an entry the supervisor saw went) */
-    tf->rax = (uint64_t)-EINTR;
+    tf_set_ret(tf, (uint64_t)-EINTR);
     return 1;
 }
 
@@ -389,7 +389,7 @@ long seccomp_listener_ioctl(struct file *file, uint64_t req, unsigned long arg)
 }
 
 /* at syscall entry: 0 to run the call (as tf now says), 1 to skip it with
-   tf->rax the result */
+   tf_ret the result */
 int seccomp_enter(struct trapframe *tf)
 {
     struct proc *p = current;
@@ -409,11 +409,11 @@ int seccomp_enter(struct trapframe *tf)
     case RET_LOG:
         return 0;
     case RET_ERRNO:
-        tf->rax = (uint64_t)-(long)(data > 4095 ? 4095 : data);
+        tf_set_ret(tf, (uint64_t)-(long)(data > 4095 ? 4095 : data));
         return 1;
     case RET_TRAP: {
-        struct ksiginfo k = { SYS_SECCOMP, 0, 0, (int32_t)nr, 0, tf->rip, (int32_t)data,
-                              AUDIT_ARCH_X86_64, 0 };
+        struct ksiginfo k = { SYS_SECCOMP, 0, 0, (int32_t)nr, 0, tf_pc(tf), (int32_t)data,
+                              ARCH_AUDIT, 0 };
         /* forced: unblocked, and its default if it was ignored */
         p->sig_blocked &= ~SIGBIT(SIGSYS);
         if (p->sighand->act[SIGSYS].handler == SIG_IGN)
@@ -422,7 +422,7 @@ int seccomp_enter(struct trapframe *tf)
         return 1;                       /* rax keeps the call's number, as on Linux */
     }
     case RET_TRACE:
-        tf->rax = (uint64_t)-ENOSYS;
+        tf_set_ret(tf, (uint64_t)-ENOSYS);
         if (!p->tracer || !ptrace_event(PTRACE_EVENT_SECCOMP, data))
             return 1;                   /* nobody to ask: ENOSYS */
         if (p->sig_pending & SIGBIT(SIGKILL))
@@ -432,7 +432,7 @@ int seccomp_enter(struct trapframe *tf)
         /* the tracer may have changed the call: the filters see it again,
            and this time a TRACE answer lets it through */
         nr = p->orig_nr;
-        tf->rax = nr;
+        tf_set_nr(tf, nr);
         fill(&d, tf, nr);
         ret = run_filters(p, &d, &which);
         if ((ret & RET_ACTION_FULL) == RET_TRACE || (ret & RET_ACTION_FULL) == RET_ALLOW ||
@@ -440,7 +440,7 @@ int seccomp_enter(struct trapframe *tf)
             return 0;
         if ((ret & RET_ACTION_FULL) == RET_ERRNO) {
             data = ret & RET_DATA;
-            tf->rax = (uint64_t)-(long)(data > 4095 ? 4095 : data);
+            tf_set_ret(tf, (uint64_t)-(long)(data > 4095 ? 4095 : data));
             return 1;
         }
         break;                          /* to the kills below */

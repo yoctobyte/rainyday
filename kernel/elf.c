@@ -16,7 +16,6 @@
 
 #define EI_NIDENT 16
 #define ET_EXEC   2
-#define EM_X86_64 62
 #define PT_LOAD   1
 #define PT_INTERP 3
 #define PF_X 1
@@ -168,7 +167,7 @@ static int read_headers(struct inode *ip, Elf64_Ehdr *eh, Elf64_Phdr *ph)
 {
     if (fs_read(ip, 0, eh, sizeof *eh) != (long)sizeof *eh ||
         memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != 2 ||
-        eh->e_machine != EM_X86_64)
+        eh->e_machine != ELF_MACHINE)
         return -ENOEXEC;
     if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_phnum > MAX_PHDRS ||
         eh->e_phentsize != sizeof(Elf64_Phdr))

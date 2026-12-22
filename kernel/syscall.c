@@ -11,6 +11,7 @@
 #define CLONE_CLEAR_SIGHAND 0x100000000ULL
 #include <stdint.h>
 #include "random.h"
+#include "asm/fcntl.h"
 #include "proc.h"
 #include "vdso.h"
 #include "landlock.h"
@@ -60,11 +61,8 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #define O_TRUNC      01000
 #define O_APPEND     02000
 #define O_ASYNC      020000
-#define O_DIRECTORY  0200000
-#define O_DIRECT     040000
 #define O_CLOEXEC    02000000
 #define O_NONBLOCK   04000
-#define O_NOFOLLOW   0400000
 
 #define AT_FDCWD            (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
@@ -967,12 +965,23 @@ static long sys_lseek(long fd, int64_t off, int whence)
 }
 
 struct linux_stat {
+#ifdef ARCH_GENERIC_STAT                /* (asm-generic's: every arch since 2008) */
+    uint64_t dev, ino;
+    uint32_t mode, nlink, uid, gid;
+    uint64_t rdev, pad0;
+    int64_t size;
+    int32_t blksize, pad1;
+    int64_t blocks;
+    uint64_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
+    int32_t reserved[2];
+#else
     uint64_t dev, ino, nlink;
     uint32_t mode, uid, gid, pad0;
     uint64_t rdev;
     int64_t size, blksize, blocks;
     uint64_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
     int64_t reserved[3];
+#endif
 };
 
 static void fill_stat(struct inode *ip, struct linux_stat *st)

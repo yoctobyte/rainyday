@@ -17,15 +17,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __aarch64__
+static const unsigned int code[] = { 0x52800540, 0xD65F03C0 };          /* mov w0, #42; ret */
+#else
 static const unsigned char code[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };   /* mov eax, 42; ret */
-static unsigned char data_buf[64] = { 1 };
+#endif
+static unsigned char data_buf[64] __attribute__((aligned(4))) = { 1 };
 static int bad;
 
 /* 1: it ran and returned 42; 0: SIGSEGV; -1 anything else */
 static int runs(void *at, int copy)
 {
     if (copy)
-        memcpy(at, code, sizeof code);
+        memcpy(at, code, sizeof code), __builtin___clear_cache((char *)at, (char *)at + sizeof code);
     pid_t c = fork();
     if (c == 0) {
         int r = ((int (*)(void))at)();
@@ -55,7 +59,7 @@ static void *map(int prot)
     void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED)
         return 0;
-    memcpy(p, code, sizeof code);
+    memcpy(p, code, sizeof code), __builtin___clear_cache((char *)p, (char *)p + sizeof code);
     if (mprotect(p, 4096, prot) < 0)
         return 0;
     return p;
@@ -63,7 +67,7 @@ static void *map(int prot)
 
 int main(void)
 {
-    unsigned char stack_buf[64];
+    unsigned char stack_buf[64] __attribute__((aligned(4)));
     expect("the stack", runs(stack_buf, 1), 0);
     unsigned char *heap = malloc(64);
     expect("the heap", runs(heap, 1), 0);

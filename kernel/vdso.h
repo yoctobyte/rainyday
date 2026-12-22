@@ -33,6 +33,7 @@ void vdso_update(void);         /* the realtime base or the counter's base moved
 void vdso_tick(uint64_t ticks); /* ticks moved on */
 uint64_t vdso_map(struct proc *p);  /* exec: the two pages; the vDSO's address, or 0 */
 void vdso_timens(struct proc *p);   /* p's time namespace changed: the vvar page that fits */
+uint64_t vdso_code_at(struct proc *p, const char *fn);  /* where p has vdso.S's fn; 0: it has no vDSO */
 const char *vdso_name(const struct vma *v);     /* "[vdso]", "[vvar]", or 0 (/proc/PID/maps) */
 #else
 static inline void vdso_init(void) {}
@@ -40,6 +41,7 @@ static inline void vdso_update(void) {}
 static inline void vdso_tick(uint64_t ticks) { (void)ticks; }
 static inline uint64_t vdso_map(struct proc *p) { (void)p; return 0; }
 static inline void vdso_timens(struct proc *p) { (void)p; }
+static inline uint64_t vdso_code_at(struct proc *p, const char *fn) { (void)p; (void)fn; return 0; }
 static inline const char *vdso_name(const struct vma *v) { (void)v; return 0; }
 #endif
 

@@ -20,13 +20,13 @@
 #include "../uaccess.h"
 #include "../cred.h"
 #include "autofs.h"
+#include "asm/fcntl.h"
 
 #define PROTO           5
 #define SUBPROTO        2               /* (what Linux 6 says: protocol 5.2) */
 #define PTYPE_MISSING_DIRECT 5
 #define PKT_SIZE        304             /* struct autofs_v5_packet, padded */
 #define MAGIC           0x0187
-#define O_DIRECTORY     0200000         /* (as syscall.c's) */
 
 struct await {
     struct await *next;

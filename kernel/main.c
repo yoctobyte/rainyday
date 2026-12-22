@@ -382,8 +382,8 @@ void kmain(uint64_t info_phys, uint64_t magic)
     if ((uint64_t)(unsigned long)_end - KERNEL_VMA > (64ull << 20))
         panic("the kernel image is past its 64 MiB window (boot.S KIMAGE_PTS)");
     if (kernel_delta)
-        kprintf("rainyday: the image at %#llx (the loader moved it from 1 MiB)\n",
-                (unsigned long long)(kernel_delta + 0x100000));
+        kprintf("rainyday: the image at %#llx (where the loader put it)\n",
+                (unsigned long long)(kernel_delta + ARCH_IMAGE_OFFSET));
 #endif
     pstore_reserve(boot.cmdline);       /* (ramoops.*: an area the allocator leaves alone, ticket 0148) */
     pmm_init(image_phys(_end));         /* (and not the modules; below a relocated image: left alone) */

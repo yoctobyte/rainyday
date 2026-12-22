@@ -655,13 +655,21 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
 struct semid_ds_k {
     struct ipc_perm_k perm;
     int64_t otime;
-    uint64_t unused1;
+#ifndef ARCH_GENERIC_STAT
+    uint64_t unused1;                   /* (x86's alone) */
+#endif
     int64_t ctime;
+#ifndef ARCH_GENERIC_STAT
     uint64_t unused2;
+#endif
     uint64_t nsems;
     uint64_t unused3, unused4;
 };
+#ifdef ARCH_GENERIC_STAT
+_Static_assert(sizeof(struct semid_ds_k) == 88, "semid64_ds");
+#else
 _Static_assert(sizeof(struct semid_ds_k) == 104, "semid64_ds");
+#endif
 
 static void sem_stat(struct semset *s, void *buf)
 {

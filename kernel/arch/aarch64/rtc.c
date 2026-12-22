@@ -1,0 +1,81 @@
+/* Rainyday aarch64: the wall clock: read once from a PL031 (ARM's real-time
+   clock: seconds since 1970) when the device tree has one, then kept on
+   clock_ns; set there too when set here. Without one it starts at 0. The
+   calendar arithmetic is Howard Hinnant's public days-from-civil algorithm,
+   in both directions (as arch/xtensa/rtc.c). */
+#include <stdint.h>
+#include "asm/rtc.h"
+#include "asm/clock.h"
+#include "asm/io.h"
+#include "../../mm.h"
+#include "../../lib/fdt.h"
+
+#define PL031_DR 0x00                   /* the time */
+#define PL031_LR 0x08                   /* writes set it */
+
+static int64_t base;                    /* the epoch when clock_ns was 0 */
+
+int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+static void civil_from_days(int64_t z, int t[3])
+{
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    t[0] = (int)((int64_t)yoe + era * 400 + (m <= 2));
+    t[1] = (int)m;
+    t[2] = (int)d;
+}
+
+static volatile uint8_t *pl031(void)
+{
+    static volatile uint8_t *r;
+    static int looked;
+    uint64_t a, n;
+    if (!looked++) {
+        int node = fdt_find(0, "arm,pl031");
+        if (node >= 0 && fdt_reg(node, 0, &a, &n) == 0)
+            r = ioremap(a, n);
+        if (r)
+            base = (int64_t)readl(r + PL031_DR) - (int64_t)(clock_ns() / 1000000000u);
+    }
+    return r;
+}
+
+uint64_t rtc_epoch(void)
+{
+    pl031();
+    return (uint64_t)(base + (int64_t)(clock_ns() / 1000000000u));
+}
+
+void rtc_get(int t[6])
+{
+    int64_t e = (int64_t)rtc_epoch();
+    int64_t days = e / 86400, s = e % 86400;
+    civil_from_days(days, t);
+    t[3] = (int)(s / 3600);
+    t[4] = (int)(s / 60 % 60);
+    t[5] = (int)(s % 60);
+}
+
+void rtc_set(const int t[6])
+{
+    int64_t e = days_from_civil_k(t[0], (unsigned)t[1], (unsigned)t[2]) * 86400 +
+                t[3] * 3600 + t[4] * 60 + t[5];
+    base = e - (int64_t)(clock_ns() / 1000000000u);
+    if (pl031())
+        writel((uint32_t)e, pl031() + PL031_LR);
+}

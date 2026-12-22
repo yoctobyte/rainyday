@@ -30,6 +30,8 @@ static inline uint64_t tf_arg(const struct trapframe *tf, int i)
     default: return tf->r9;
     }
 }
+static inline void tf_set_nr(struct trapframe *tf, uint64_t v) { tf->rax = v; }  /* (at a call's entry) */
+static inline uint64_t tf_pc(const struct trapframe *tf) { return tf->rip; }
 static inline uint64_t tf_ret(const struct trapframe *tf) { return tf->rax; }
 static inline void tf_set_ret(struct trapframe *tf, uint64_t v) { tf->rax = v; }
 static inline int tf_in_syscall(const struct trapframe *tf) { return tf->vector == SYSCALL_VECTOR; }

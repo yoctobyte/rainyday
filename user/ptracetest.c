@@ -24,6 +24,66 @@
 #include <unistd.h>
 #include <linux/ptrace.h>
 
+/* what differs per arch: the registers, the breakpoint instruction and where
+   the stop after it leaves the program counter */
+#ifdef __aarch64__
+#define PC(r)     (r).pc
+#define SP(r)     (r).sp
+#define RET(r)    (r).regs[0]
+#define BRK       0xD4200000UL            /* brk #0 */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   "brk #0"
+#define BRK_PAST  0                       /* (at it) */
+#define SKIPPED_RET(r) (1)                /* (x0: still the argument) */
+static long getregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_GETREGSET, pid, (void *)1, &io);
+}
+static long setregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_SETREGSET, pid, (void *)1, &io);
+}
+static int call_nr(pid_t pid, struct user_regs_struct *r)
+{
+    int nr = -2;
+    struct iovec io = { &nr, sizeof nr };
+    (void)r;
+    ptrace(PTRACE_GETREGSET, pid, (void *)0x404, &io);
+    return nr;
+}
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    struct iovec io = { &nr, sizeof nr };
+    (void)r;
+    ptrace(PTRACE_SETREGSET, pid, (void *)0x404, &io);
+}
+#else
+#define PC(r)     (r).rip
+#define SP(r)     (r).rsp
+#define RET(r)    (r).rax
+#define BRK       0xCCUL
+#define BRK_MASK  0xFFUL
+#define BRK_ASM   "int3"
+#define BRK_PAST  1
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long getregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_GETREGS, pid, 0, r); }
+static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_SETREGS, pid, 0, r); }
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->orig_rax; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    r->orig_rax = nr;
+    setregs(pid, r);
+}
+#endif
+
+#ifdef SYS_fork
+#define FORK syscall(SYS_fork)
+#else
+#define FORK syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0)
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -142,13 +202,24 @@ int main(int argc, char **argv)
     check("peekdata", errno == 0 && v == 1234);
     check("pokedata", ptrace(PTRACE_POKEDATA, pid, (void *)&target, (void *)5678L) == 0);
     struct user_regs_struct regs;
-    check("getregs", ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0 && regs.rip != 0 && regs.rsp != 0);
+    check("getregs", getregs(pid, &regs) == 0 && PC(regs) != 0 && SP(regs) != 0);
+#ifndef __aarch64__                     /* (none of the older requests on arm64) */
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
     check("peekuser rip", errno == 0 && (unsigned long)v == regs.rip);
-    check("setregs", ptrace(PTRACE_SETREGS, pid, 0, &regs) == 0);
     struct user_fpregs_struct fp;
     check("getfpregs", ptrace(PTRACE_GETFPREGS, pid, 0, &fp) == 0 && fp.cwd == 0x37F);
+#else
+    struct user_fpsimd_struct fp;
+    struct iovec fio = { &fp, sizeof fp };
+    check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
+                       ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
+    unsigned long tls = 0;
+    struct iovec tio = { &tls, sizeof tls };
+    check("tls regset", ptrace(PTRACE_GETREGSET, pid, (void *)0x401, &tio) == 0 &&
+                        tls == (unsigned long)__builtin_thread_pointer());
+#endif
+    check("setregs", setregs(pid, &regs) == 0);
     struct iovec io = { &regs, sizeof regs };
     check("getregset", ptrace(PTRACE_GETREGSET, pid, (void *)1, &io) == 0 && io.iov_len == sizeof regs);
     check("not stopped: esrch", ptrace(PTRACE_CONT, getpid(), 0, 0) == -1 && errno == ESRCH);
@@ -202,23 +273,23 @@ int main(int argc, char **argv)
         uintptr_t at = (uintptr_t)bp_here;
         errno = 0;
         long orig = ptrace(PTRACE_PEEKTEXT, pid, (void *)at, 0);
-        long with = (orig & ~0xFFL) | 0xCC;
+        long with = (long)(((unsigned long)orig & ~BRK_MASK) | BRK);
         if (how == 0) {
             check("poketext", ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)with) == 0);
         } else {
             snprintf(path, sizeof path, "/proc/%d/mem", pid);
             int mfd = open(path, O_RDWR);
-            unsigned char cc = 0xCC;
-            check("mem bp", mfd >= 0 && pwrite(mfd, &cc, 1, (off_t)at) == 1);
+            unsigned int cc = BRK;
+            check("mem bp", mfd >= 0 && pwrite(mfd, &cc, BRK_MASK == 0xFF ? 1 : 4, (off_t)at) > 0);
             close(mfd);
         }
         ptrace(PTRACE_CONT, pid, 0, 0);
         check(how ? "mem bp hit" : "poke bp hit", stopped_with(pid, SIGTRAP));
-        ptrace(PTRACE_GETREGS, pid, 0, &regs);
-        check("bp rip", regs.rip == at + 1);
+        getregs(pid, &regs);
+        check("bp rip", PC(regs) == at + BRK_PAST);
         ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)orig);
-        regs.rip = at;
-        ptrace(PTRACE_SETREGS, pid, 0, &regs);
+        PC(regs) = at;
+        setregs(pid, &regs);
         finish(pid, "bp child", 0);
     }
     check("own text intact", bp_here(1) == 2);
@@ -250,23 +321,23 @@ int main(int argc, char **argv)
             break;
         if (WSTOPSIG(st) != (SIGTRAP | 0x80))
             continue;
-        ptrace(PTRACE_GETREGS, pid, 0, &regs);
+        getregs(pid, &regs);
         struct ptrace_syscall_info si;
         long n = ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void *)sizeof si, &si);
         if (!inside) {
             entries++;
-            if (regs.orig_rax == SYS_getpid) {
+            int nr = call_nr(pid, &regs);
+            if (nr == SYS_getpid) {
                 info_ok = n > 0 && si.op == PTRACE_SYSCALL_INFO_ENTRY && si.entry.nr == SYS_getpid;
-                regs.orig_rax = -1;             /* skip it */
-                ptrace(PTRACE_SETREGS, pid, 0, &regs);
+                set_call_nr(pid, &regs, -1);    /* skip it */
                 skipped = 1;
             }
-            if (regs.orig_rax == SYS_getppid)
+            if (nr == SYS_getppid)
                 ppid_seen = 1;
         } else if (skipped && !set) {
-            info_ok = info_ok && n > 0 && si.op == PTRACE_SYSCALL_INFO_EXIT && si.exit.rval == -ENOSYS;
-            regs.rax = 4242;
-            ptrace(PTRACE_SETREGS, pid, 0, &regs);
+            info_ok = info_ok && n > 0 && si.op == PTRACE_SYSCALL_INFO_EXIT && SKIPPED_RET(si.exit.rval);
+            RET(regs) = 4242;
+            setregs(pid, &regs);
             set = 1;
         }
         inside = !inside;
@@ -289,14 +360,14 @@ int main(int argc, char **argv)
     for (steps = 0; steps < 20; steps++) {
         if (ptrace(PTRACE_SINGLESTEP, pid, 0, 0) != 0 || !stopped_with(pid, SIGTRAP))
             break;
-        ptrace(PTRACE_GETREGS, pid, 0, &regs);
-        moved += regs.rip != last;
-        last = regs.rip;
+        getregs(pid, &regs);
+        moved += PC(regs) != last;
+        last = PC(regs);
     }
     siginfo_t sinfo;
     check("step siginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &sinfo) == 0 && sinfo.si_signo == SIGTRAP);
     check("single steps", steps == 20 && moved >= 10);
-    check("step: eflags clean", ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0);
+    check("step: eflags clean", getregs(pid, &regs) == 0);
     finish(pid, "step child", 0);
 
     /* a breakpoint, and signal-delivery-stops */
@@ -305,7 +376,7 @@ int main(int argc, char **argv)
         signal(SIGUSR1, on_usr);
         signal(SIGUSR2, on_usr);
         traceme_stop();
-        __asm__ volatile("int3");
+        __asm__ volatile(BRK_ASM);
         raise(SIGUSR1);                 /* suppressed */
         int a = handled;
         raise(SIGUSR1);                 /* turned into SIGUSR2 */
@@ -314,10 +385,14 @@ int main(int argc, char **argv)
     check("bp: stop", stopped_with(pid, SIGSTOP));
     ptrace(PTRACE_CONT, pid, 0, 0);
     check("int3", stopped_with(pid, SIGTRAP));
-    ptrace(PTRACE_GETREGS, pid, 0, &regs);
+    getregs(pid, &regs);
     errno = 0;
-    v = ptrace(PTRACE_PEEKTEXT, pid, (void *)(regs.rip - 1), 0);
-    check("int3 rip", errno == 0 && (v & 0xFF) == 0xCC);
+    v = ptrace(PTRACE_PEEKTEXT, pid, (void *)(PC(regs) - BRK_PAST), 0);
+    check("int3 rip", errno == 0 && ((unsigned long)v & BRK_MASK) == BRK);
+    if (!BRK_PAST) {                    /* over it */
+        PC(regs) += 4;
+        setregs(pid, &regs);
+    }
     ptrace(PTRACE_CONT, pid, 0, 0);
     check("usr1 stop", stopped_with(pid, SIGUSR1));
     check("usr1 siginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &sinfo) == 0 && sinfo.si_signo == SIGUSR1 &&
@@ -337,7 +412,7 @@ int main(int argc, char **argv)
         char c;
         if (read(go[0], &c, 1) != 1)
             _exit(2);
-        int g = (int)syscall(SYS_fork); /* (the fork syscall itself, as pxx's library makes it: */
+        int g = (int)FORK; /* (the fork syscall itself, as pxx's library makes it: */
         if (g == 0)                     /* flags 0 had been reported as a clone, not a fork) */
             _exit(3);
         int gst;

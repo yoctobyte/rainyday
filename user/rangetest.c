@@ -20,7 +20,11 @@
 #include <unistd.h>
 
 #define PG 4096UL
+#ifdef __aarch64__
+#define USER_TOP 0x0001000000000000UL
+#else
 #define USER_TOP 0x0000800000000000UL
+#endif
 
 static int bad;
 

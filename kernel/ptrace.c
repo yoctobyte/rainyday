@@ -17,8 +17,8 @@
    are refused, so a debugger falls back to software watchpoints), SYSEMU,
    PEEKSIGINFO, seccomp events. */
 #include <stdint.h>
-#include "asm/fpu.h"
 #include "proc.h"
+#include "ptrace.h"
 #include "ns.h"
 #include "cred.h"
 #include "errno.h"
@@ -38,14 +38,9 @@
 #define PTRACE_CONT        7
 #define PTRACE_KILL        8
 #define PTRACE_SINGLESTEP  9
-#define PTRACE_GETREGS     12
-#define PTRACE_SETREGS     13
-#define PTRACE_GETFPREGS   14
-#define PTRACE_SETFPREGS   15
 #define PTRACE_ATTACH      16
 #define PTRACE_DETACH      17
 #define PTRACE_SYSCALL     24
-#define PTRACE_ARCH_PRCTL  30
 #define PTRACE_SETOPTIONS  0x4200
 #define PTRACE_GETEVENTMSG 0x4201
 #define PTRACE_GETSIGINFO  0x4202
@@ -70,13 +65,6 @@
 #define PTRACE_EVENT_VFORK_DONE 5
 #define PTRACE_EVENT_EXIT       6
 #define PTRACE_EVENT_STOP       128
-
-#define NT_PRSTATUS 1
-#define NT_PRFPREG  2
-#define NT_X86_XSTATE 0x202
-
-#define TF_FLAG     0x100
-#define USER_FLAGS  0x00254DD5          /* CF PF AF ZF SF TF DF OF NT RF AC */
 
 #define CLD_TRAPPED 4
 
@@ -190,13 +178,12 @@ int ptrace_syscall_enter(struct trapframe *tf)
     struct proc *p = current;
     if (!(p->pt_flags & PT_SYSCALL) || !tracer_of(p))
         return 0;
-    p->pt_args[0] = tf->rdi;
-    tf->rax = (uint64_t)-ENOSYS;        /* what a skipped call returns, unless set */
+    arch_ptrace_syscall(tf);
     int good = (p->pt_opts & PTRACE_O_TRACESYSGOOD) ? 0x80 : 0;
     ptrace_stop(PTS_SYSCALL_ENTRY, ((SIGTRAP | good) << 8) | 0x7F);
     if ((int64_t)p->orig_nr == -1)
         return 1;
-    tf->rax = p->orig_nr;              /* the call, as the tracer left it */
+    tf_set_nr(tf, p->orig_nr);          /* the call, as the tracer left it */
     return 0;
 }
 
@@ -208,7 +195,7 @@ void ptrace_syscall_exit(struct trapframe *tf)
         ptrace_stop(PTS_SYSCALL_EXIT, ((SIGTRAP | good) << 8) | 0x7F);
     }
     if ((p->pt_flags & PT_STEP) && tracer_of(p)) {
-        struct ksiginfo k = { 2, 0, 0, 0, 0, tf->rip, 0, 0, 0 };    /* TRAP_TRACE: after the syscall */
+        struct ksiginfo k = { 2, 0, 0, 0, 0, tf_pc(tf), 0, 0, 0 };    /* TRAP_TRACE: after the syscall */
         signal_send_info(p, SIGTRAP, &k);
     }
 }
@@ -223,10 +210,8 @@ void ptrace_user_return(struct trapframe *tf)
     if (!tracer_of(p))
         return;
     /* a call the interrupt broke runs again once the tracer lets it go on */
-    if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR && !signal_pending(p)) {
-        tf->rax = (uint64_t)p->sys_nr;
-        tf->rip -= 2;
-    }
+    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && !signal_pending(p))
+        tf_syscall_again(tf, p->sys_nr);
     ptrace_stop(PTS_EVENT, ((SIGTRAP | (PTRACE_EVENT_STOP << 8)) << 8) | 0x7F);
 }
 
@@ -267,7 +252,7 @@ void ptrace_exit(struct proc *p, int wstatus)
         q->pt_flags = 0;
         q->pt_resume = 1;
         if (q->tf)
-            q->tf->rflags &= ~(uint64_t)TF_FLAG;
+            arch_ptrace_step(q, 0);
         if (kill && q->state != P_ZOMBIE)
             signal_send(q, SIGKILL);
         wakeup(&q->pt_resume);
@@ -291,19 +276,6 @@ void ptrace_exec(int old_tid)
 /* ---- the tracer's side ---- */
 
 /* may current trace q: its own user's process, or root */
-/* FXSAVE's part written by a debugger: MXCSR made safe; with XSAVE the
-   x87 and SSE parts marked as there to be restored */
-static void fpregs_set(struct proc *q)
-{
-    if (fpu_xfeatures) {
-        uint64_t bv;
-        memcpy(&bv, q->arch.fx + 512, 8);
-        bv |= 3;
-        memcpy(q->arch.fx + 512, &bv, 8);
-    }
-    fpu_sanitize(q->arch.fx);
-}
-
 /* the tracee of current named pid, stopped (if it must be) */
 static struct proc *tracee(int pid, int stopped, long *err)
 {
@@ -324,128 +296,12 @@ static void resume(struct proc *q, int sig, int syscall, int step)
     q->pt_flags &= ~(PT_SYSCALL | PT_STEP);
     if (syscall)
         q->pt_flags |= PT_SYSCALL;
-    if (step) {
+    if (step)
         q->pt_flags |= PT_STEP;
-        q->tf->rflags |= TF_FLAG;
-    } else {
-        q->tf->rflags &= ~(uint64_t)TF_FLAG;
-    }
+    arch_ptrace_step(q, step);
     q->pt_data = sig;
     q->pt_resume = 1;
     wakeup(&q->pt_resume);
-}
-
-/* user_regs_struct, in its order */
-#define NREGS 27
-
-static void regs_out(struct proc *q, uint64_t *r)
-{
-    struct trapframe *tf = q->tf;
-    r[0] = tf->r15; r[1] = tf->r14; r[2] = tf->r13; r[3] = tf->r12;
-    r[4] = tf->rbp; r[5] = tf->rbx; r[6] = tf->r11; r[7] = tf->r10;
-    r[8] = tf->r9;  r[9] = tf->r8;  r[10] = tf->rax; r[11] = tf->rcx;
-    r[12] = tf->rdx; r[13] = tf->rsi; r[14] = tf->rdi; r[15] = q->orig_nr;
-    r[16] = tf->rip; r[17] = USER_CS; r[18] = tf->rflags; r[19] = tf->rsp;
-    r[20] = USER_DS; r[21] = q->arch.fs_base; r[22] = q->arch.gs_base;
-    r[23] = r[24] = r[25] = r[26] = 0;  /* ds es fs gs */
-}
-
-static int canonical(uint64_t a)
-{
-    return a < 0x800000000000UL || a >= 0xFFFF800000000000UL;
-}
-
-static long reg_in(struct proc *q, int i, uint64_t v)
-{
-    struct trapframe *tf = q->tf;
-    switch (i) {
-    case 0: tf->r15 = v; break;   case 1: tf->r14 = v; break;
-    case 2: tf->r13 = v; break;   case 3: tf->r12 = v; break;
-    case 4: tf->rbp = v; break;   case 5: tf->rbx = v; break;
-    case 6: tf->r11 = v; break;   case 7: tf->r10 = v; break;
-    case 8: tf->r9 = v; break;    case 9: tf->r8 = v; break;
-    case 10: tf->rax = v; break;  case 11: tf->rcx = v; break;
-    case 12: tf->rdx = v; break;  case 13: tf->rsi = v; break;
-    case 14: tf->rdi = v; break;  case 15: q->orig_nr = v; break;
-    case 16:
-        if (!canonical(v) || v >= USER_TOP)
-            return -EIO;
-        tf->rip = v;
-        break;
-    case 18: tf->rflags = (tf->rflags & ~(uint64_t)USER_FLAGS) | (v & USER_FLAGS); break;
-    case 19: tf->rsp = v; break;
-    case 21:
-        if (!canonical(v) || v >= USER_TOP)
-            return -EIO;
-        q->arch.fs_base = v;
-        break;
-    case 22:
-        if (!canonical(v) || v >= USER_TOP)
-            return -EIO;
-        q->arch.gs_base = v;
-        break;
-    case 17: case 20:                   /* cs, ss: only what they are */
-        if (v != (i == 17 ? USER_CS : USER_DS))
-            return -EIO;
-        break;
-    default:                            /* ds es fs gs: zero */
-        if (v)
-            return -EIO;
-    }
-    return 0;
-}
-
-static long regs_in(struct proc *q, const uint64_t *r)
-{
-    for (int i = 0; i < NREGS; i++) {
-        if (i == 17 || i == 20 || i >= 23)
-            continue;                   /* selectors as they are */
-        long e = reg_in(q, i, r[i]);
-        if (e < 0)
-            return e;
-    }
-    return 0;
-}
-
-#define DEBUGREG_OFF 848                /* offsetof(struct user, u_debugreg) */
-
-static long peekuser(struct proc *q, uint64_t off, uint64_t *v)
-{
-    if (off & 7)
-        return -EIO;
-    if (off < NREGS * 8) {
-        uint64_t r[NREGS];
-        regs_out(q, r);
-        *v = r[off / 8];
-        return 0;
-    }
-    if (off >= DEBUGREG_OFF && off < DEBUGREG_OFF + 64) {
-        *v = q->pt_dr[(off - DEBUGREG_OFF) / 8];
-        return 0;
-    }
-    if (off < 928) {                    /* sizeof(struct user) */
-        *v = 0;
-        return 0;
-    }
-    return -EIO;
-}
-
-static long pokeuser(struct proc *q, uint64_t off, uint64_t v)
-{
-    if (off & 7)
-        return -EIO;
-    if (off < NREGS * 8)
-        return reg_in(q, (int)(off / 8), v);
-    if (off >= DEBUGREG_OFF && off < DEBUGREG_OFF + 64) {
-        int i = (int)((off - DEBUGREG_OFF) / 8);
-        if (i == 7 && (v & 0xFF))
-            return -EIO;                /* no hardware breakpoints here */
-        if (i == 4 || i == 5)
-            return -EIO;
-        q->pt_dr[i] = v;
-        return 0;
-    }
-    return -EIO;
 }
 
 /* the syscall information of the stop q is in (struct ptrace_syscall_info) */
@@ -454,20 +310,21 @@ static long syscall_info(struct proc *q, uint64_t out, uint64_t size)
     uint8_t info[88];
     memset(info, 0, sizeof info);
     struct trapframe *tf = q->tf;
-    *(uint32_t *)(info + 4) = 0xC000003E;   /* AUDIT_ARCH_X86_64 */
-    *(uint64_t *)(info + 8) = tf->rip;
-    *(uint64_t *)(info + 16) = tf->rsp;
+    *(uint32_t *)(info + 4) = ARCH_AUDIT;
+    *(uint64_t *)(info + 8) = tf_pc(tf);
+    *(uint64_t *)(info + 16) = tf_sp(tf);
     uint64_t len = 24;
     if (q->pt_kind == PTS_SYSCALL_ENTRY) {
         info[0] = 1;
         *(uint64_t *)(info + 24) = q->orig_nr;
-        uint64_t a[6] = { tf->rdi, tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9 };
-        memcpy(info + 32, a, sizeof a);
+        for (int i = 0; i < 6; i++)
+            ((uint64_t *)(info + 32))[i] = tf_arg(tf, i);
         len = 80;
     } else if (q->pt_kind == PTS_SYSCALL_EXIT) {
         info[0] = 2;
-        *(int64_t *)(info + 24) = (int64_t)tf->rax;
-        info[32] = (int64_t)tf->rax < 0 && (int64_t)tf->rax > -4096;
+        int64_t r = (int64_t)tf_ret(tf);
+        *(int64_t *)(info + 24) = r;
+        info[32] = r < 0 && r > -4096;
         len = 33;
     }
     /* (q not looked at from here) */
@@ -520,17 +377,18 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
        access may sleep, and meanwhile the tracee be killed and reaped (its
        registers are in its kernel stack, freed with it): no user access
        comes between the lookup and the last use of q (ticket 0023). */
-    uint64_t in[NREGS > 64 ? NREGS : 64];   /* registers, a siginfo, a mask */
+    uint64_t in[16];                        /* a siginfo, a mask */
     uint64_t iov[2] = { 0, 0 }, n = 0;
     uint8_t *x = 0;                          /* a register set's bytes, in or out */
+    /* a register set: GETREGSET, SETREGSET (addr its type, data an iovec),
+       or the arch's older requests for one (data the registers) */
+    int set = req == PTRACE_SETREGSET, old = 0;
+    uint64_t type = addr;
+    if (arch_ptrace_old(req, &type, &set))
+        old = 1, req = set ? PTRACE_SETREGSET : PTRACE_GETREGSET;
     switch (req) {
-    case PTRACE_SETREGS:
-        if (copy_from_user(in, data, NREGS * 8))
-            return -EFAULT;
-        break;
-    case PTRACE_SETFPREGS:
     case PTRACE_SETSIGINFO:
-        if (copy_from_user(in, data, req == PTRACE_SETSIGINFO ? 128 : 512))
+        if (copy_from_user(in, data, 128))
             return -EFAULT;
         break;
     case PTRACE_SETSIGMASK:
@@ -541,27 +399,22 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         break;
     case PTRACE_GETREGSET:
     case PTRACE_SETREGSET: {
-        if (copy_from_user(iov, data, 16))
+        long size = arch_regset_size(type);
+        iov[0] = data;
+        iov[1] = (uint64_t)size;
+        if (!old && copy_from_user(iov, data, 16))
             return -EFAULT;
-        uint64_t size = addr == NT_PRSTATUS ? NREGS * 8 : addr == NT_PRFPREG ? 512 :
-                        addr == NT_X86_XSTATE && fpu_xfeatures ? fpu_size : 0;
-        if (!size)
-            return addr == NT_X86_XSTATE ? -ENODEV : -EINVAL;
-        n = iov[1] < size ? iov[1] : size;
-        if (req == PTRACE_SETREGSET && addr == NT_X86_XSTATE && n < 576)
-            return -EINVAL;
-        if (!(x = kzalloc(size > 512 ? size : 512)))
+        if (size < 0)
+            return size;
+        n = iov[1] < (uint64_t)size ? iov[1] : (uint64_t)size;
+        if (!(x = kzalloc((uint64_t)size)))
             return -ENOMEM;
-        if (req == PTRACE_SETREGSET && copy_from_user(x, iov[0], n)) {
+        if (set && copy_from_user(x, iov[0], n)) {
             kfree(x);
             return -EFAULT;
         }
         break;
     }
-    case PTRACE_GETFPREGS:
-        if (!(x = kmalloc(512)))
-            return -ENOMEM;
-        break;
     }
 
     int need_stop = req != PTRACE_KILL && req != PTRACE_INTERRUPT;
@@ -592,61 +445,21 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     }
     case PTRACE_PEEKUSER: {
         uint64_t v;
-        long r = peekuser(q, addr, &v);
+        long r = arch_peekuser(q, addr, &v);
         return r ? r : put_user(v, data);
     }
     case PTRACE_POKEUSER:
-        return pokeuser(q, addr, data);
-    case PTRACE_GETREGS:
-        regs_out(q, in);
-        return copy_to_user(data, in, NREGS * 8);
-    case PTRACE_SETREGS:
-        return regs_in(q, in);
-    case PTRACE_GETFPREGS:
-    {
-        memcpy(x, q->arch.fx, 512);
-        long r = copy_to_user(data, x, 512);
-        kfree(x);
-        return r;
-    }
-    case PTRACE_SETFPREGS:
-        memcpy(q->arch.fx, in, 512);
-        fpregs_set(q);
-        return 0;
+        return arch_pokeuser(q, addr, data);
     case PTRACE_GETREGSET:
     case PTRACE_SETREGSET: {
         long r = 0;
-        if (req == PTRACE_GETREGSET) {
-            if (addr == NT_X86_XSTATE) {
-                /* XSAVE's image; its software bytes carry XCR0, where gdb looks */
-                memcpy(x, q->arch.fx, n);
-                if (n >= 512) {
-                    memset(x + 464, 0, 48);
-                    memcpy(x + 464, &fpu_xfeatures, 8);
-                }
-            } else if (addr == NT_PRSTATUS) {
-                regs_out(q, (uint64_t *)x);
-            } else {
-                memcpy(x, q->arch.fx, 512);
-            }
-            /* (q not looked at from here) */
-            if (copy_to_user(iov[0], x, n) || put_user(n, data + 8))
-                r = -EFAULT;
-        } else if (addr == NT_X86_XSTATE) {
-            memcpy(q->arch.fx, x, n);
-            fpu_sanitize(q->arch.fx);
-        } else if (addr == NT_PRFPREG) {
-            memcpy(x + n, q->arch.fx + n, 512 - n);     /* (a short set: the rest as it was) */
-            memcpy(q->arch.fx, x, 512);
-            fpregs_set(q);
+        if (set) {
+            r = arch_regset_set(q, type, x, n);
         } else {
-            uint64_t *r0 = (uint64_t *)x;
-            if (n < NREGS * 8) {        /* (a short set: the rest as it was) */
-                uint64_t cur[NREGS];
-                regs_out(q, cur);
-                memcpy((uint8_t *)r0 + n, (uint8_t *)cur + n, NREGS * 8 - n);
-            }
-            r = regs_in(q, r0);
+            arch_regset_get(q, type, x);
+            /* (q not looked at from here) */
+            if (copy_to_user(iov[0], x, n) || (!old && put_user(n, data + 8)))
+                r = -EFAULT;
         }
         kfree(x);
         return r;
@@ -735,14 +548,8 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         return 0;
     case PTRACE_GET_SYSCALL_INFO:
         return syscall_info(q, data, addr);
-    case PTRACE_ARCH_PRCTL:
-        if (data == 0x1003 || data == 0x1004) {     /* ARCH_GET_FS, ARCH_GET_GS */
-            uint64_t v = data == 0x1003 ? q->arch.fs_base : q->arch.gs_base;
-            return put_user(v, addr);
-        }
-        if (data == 0x1002 || data == 0x1001)       /* ARCH_SET_FS, ARCH_SET_GS */
-            return reg_in(q, data == 0x1002 ? 21 : 22, addr);
-        return -EINVAL;
     }
-    return -EIO;
+    uint64_t v, at = 0;                 /* the arch's own */
+    long r = arch_ptrace(q, req, addr, data, &v, &at);
+    return r || !at ? r : put_user(v, at);
 }

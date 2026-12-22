@@ -8,12 +8,14 @@
    exec maps page 0 or 1 read-only as [vvar] and page 2 below it as
    [vdso], both private: they are the file's pages until a debugger
    writes one, which gets a copy. The code finds the vvar page as the page
-   before its own. The symbols are Linux's (__vdso_clock_gettime and the
-   others, version LINUX_2.6) so that musl and glibc use them unchanged. */
+   before its own. The symbols are Linux's (asm/vdso.h: on x86-64
+   __vdso_clock_gettime and the others, version LINUX_2.6) so that musl and glibc use them unchanged. */
 #include <stdint.h>
 #include "vdso.h"
 #include "asm/clock.h"
 #include "asm/barrier.h"
+#include "asm/layout.h"
+#include "asm/vdso.h"
 #include "fs.h"
 #include "mm.h"
 #include "ns.h"
@@ -22,7 +24,6 @@
 #include "lib/string.h"
 
 extern const char vdso_code_start[], vdso_code_end[];
-extern const char vdso_clock_gettime[], vdso_gettimeofday[], vdso_time[];
 void realtime_base(uint64_t *sec, uint64_t *ns);       /* syscall.c */
 
 #define VVAR_OFF     0
@@ -60,11 +61,9 @@ struct verdaux {
     uint32_t name, next;
 };
 
-#define NSYM 7                          /* the empty one, then three names twice */
-static const char *const names[NSYM] = {
-    "", "__vdso_clock_gettime", "__vdso_gettimeofday", "__vdso_time",
-    "clock_gettime", "gettimeofday", "time",
-};
+static const struct { const char *name, *code; int weak; } syms[] = { { "", 0, 0 }, VDSO_SYMS };
+#define NSYM ((int)(sizeof syms / sizeof syms[0]))      /* the empty one, then the arch's */
+static uint64_t code_off;               /* the code, in the page */
 
 static uint32_t elf_hash(const char *s)
 {
@@ -83,27 +82,26 @@ static uint32_t elf_hash(const char *s)
 static int build(uint8_t *page)
 {
     uint64_t code_len = (uint64_t)(vdso_code_end - vdso_code_start);
-    const char *fn[4] = { 0, vdso_clock_gettime, vdso_gettimeofday, vdso_time };
     /* the layout: header, two program headers, the dynamic section, the
        hash table, symbols, versions of each, version definitions, names,
        the code (16-aligned) */
     uint64_t at = sizeof(struct ehdr);
     uint64_t ph_at = at;            at += 2 * sizeof(struct phdr);
     uint64_t dyn_at = at;           at += 10 * 16;
-    uint64_t hash_at = at;          at += (2 + 1 + NSYM) * 4;
+    uint64_t hash_at = at;          at += (2 + 1 + (uint64_t)NSYM) * 4;
     at = (at + 7) & ~7UL;
-    uint64_t sym_at = at;           at += NSYM * sizeof(struct sym);
-    uint64_t versym_at = at;        at += NSYM * 2;
+    uint64_t sym_at = at;           at += (uint64_t)NSYM * sizeof(struct sym);
+    uint64_t versym_at = at;        at += (uint64_t)NSYM * 2;
     at = (at + 3) & ~3UL;
     uint64_t verdef_at = at;        at += 2 * (sizeof(struct verdef) + sizeof(struct verdaux));
     uint64_t str_at = at;
     char *str = (char *)page + str_at;
     uint64_t sl = 1;                    /* (str[0]: the empty name) */
-    uint32_t name_off[NSYM];
+    uint32_t name_off[sizeof syms / sizeof syms[0]];
     name_off[0] = 0;
     for (int i = 1; i < NSYM; i++) {
-        size_t k = strlen(names[i]) + 1;
-        memcpy(str + sl, names[i], k);
+        size_t k = strlen(syms[i].name) + 1;
+        memcpy(str + sl, syms[i].name, k);
         name_off[i] = (uint32_t)sl;
         sl += k;
     }
@@ -111,18 +109,19 @@ static int build(uint8_t *page)
     memcpy(str + sl, "linux-vdso.so.1", 16);
     sl += 16;
     uint32_t ver = (uint32_t)sl;
-    memcpy(str + sl, "LINUX_2.6", 10);
-    sl += 10;
+    memcpy(str + sl, VDSO_VERSION, sizeof VDSO_VERSION);
+    sl += sizeof VDSO_VERSION;
     at += sl;
     uint64_t code_at = (at + 15) & ~15UL;
     if (code_at + code_len > PAGE_SIZE)
         return 0;
     memcpy(page + code_at, vdso_code_start, code_len);
+    code_off = code_at;
 
     struct ehdr *e = (struct ehdr *)page;
     memcpy(e->ident, "\177ELF\2\1\1", 7);   /* 64-bit, little-endian, version 1 */
     e->type = 3;                        /* ET_DYN */
-    e->machine = 62;                    /* EM_X86_64 */
+    e->machine = ELF_MACHINE;
     e->version = 1;
     e->phoff = ph_at;
     e->ehsize = sizeof *e;
@@ -151,20 +150,19 @@ static int build(uint8_t *page)
     /* one bucket: every symbol on its chain */
     uint32_t *h = (uint32_t *)(page + hash_at);
     h[0] = 1;
-    h[1] = NSYM;
-    h[2] = NSYM - 1;
+    h[1] = (uint32_t)NSYM;
+    h[2] = (uint32_t)NSYM - 1;
     for (int i = 0; i < NSYM; i++)
         h[3 + i] = i > 0 ? (uint32_t)(i - 1) : 0;
 
     struct sym *s = (struct sym *)(page + sym_at);
     uint16_t *vs = (uint16_t *)(page + versym_at);
     for (int i = 1; i < NSYM; i++) {
-        const char *f = fn[i <= 3 ? i : i - 3];
         s[i].name = name_off[i];
-        s[i].info = i <= 3 ? 0x12 : 0x22;   /* global function; the plain names weak */
+        s[i].info = syms[i].weak ? 0x22 : 0x12;     /* a function, weak or global */
         s[i].shndx = 1;                     /* (defined: any section but none) */
-        s[i].value = code_at + (uint64_t)(f - vdso_code_start);
-        vs[i] = 2;                          /* LINUX_2.6 */
+        s[i].value = code_at + (uint64_t)(syms[i].code - vdso_code_start);
+        vs[i] = 2;                          /* the version */
     }
 
     struct verdef *vd = (struct verdef *)(page + verdef_at);
@@ -174,7 +172,7 @@ static int build(uint8_t *page)
     va->name = soname;
     vd = (struct verdef *)(va + 1);
     va = (struct verdaux *)(vd + 1);
-    *vd = (struct verdef){ 1, 0, 2, 1, elf_hash("LINUX_2.6"), sizeof *vd, 0 };
+    *vd = (struct verdef){ 1, 0, 2, 1, elf_hash(VDSO_VERSION), sizeof *vd, 0 };
     va->name = ver;
     return 1;
 }
@@ -189,7 +187,7 @@ void vdso_update(void)
     int fine = clock_base(&base, &hz);
     realtime_base(&sec, &ns);
     vv->seq++;
-    barrier();
+    dma_wmb();                          /* (in this order for the other CPUs too) */
     vv->tsc_base = base;
     vv->tsc_hz = fine ? hz : 0;
     vv->epoch_sec = sec;
@@ -197,7 +195,7 @@ void vdso_update(void)
     vv->ticks = ticks;
     vv->tick_ns = 1000000000 / HZ;
     vv->mode = !vdso_slow;              /* (vdso.fast=0: mapped, but every read the system call) */
-    barrier();
+    dma_wmb();
     vv->seq++;
 }
 
@@ -283,6 +281,14 @@ void vdso_timens(struct proc *p)
             v->off = want;
             uvm_discard(p, v->start, v->end);
         }
+}
+
+uint64_t vdso_code_at(struct proc *p, const char *fn)
+{
+    for (struct vma *v = vdso_ip && p->mm ? p->mm->vmas : 0; v; v = v->next)
+        if (v->ip == vdso_ip && v->off == VDSO_OFF)
+            return v->start + code_off + (uint64_t)(fn - vdso_code_start);
+    return 0;
 }
 
 const char *vdso_name(const struct vma *v)

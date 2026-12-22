@@ -77,11 +77,12 @@ static void mw64(struct vio *v, int o, uint64_t x)
     mw32(v, o + 4, (uint32_t)(x >> 32));
 }
 
-#define NMMIO 8
+#define NMMIO 40                        /* (QEMU's aarch64 virt has 32 slots, most empty) */
 static struct {
     uint64_t base, size;
     uint32_t gsi;
     volatile uint8_t *regs;             /* mapped on the first look (0: not yet) */
+    int quiet;                          /* a slot the firmware told of: empty is no news */
     int usable;                         /* a version 2 device was there */
 } mmio_devs[NMMIO];
 static int nmmio;
@@ -104,6 +105,19 @@ static uint64_t number(const char **p)
     return v;
 }
 
+void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi)
+{
+    if (nmmio == NMMIO) {
+        kprintf("rainyday: virtio-mmio at %#llx: one too many (%d)\n", base, NMMIO);
+        return;
+    }
+    mmio_devs[nmmio].base = base;
+    mmio_devs[nmmio].size = size;
+    mmio_devs[nmmio].gsi = gsi;
+    mmio_devs[nmmio].quiet = 1;
+    nmmio++;
+}
+
 int virtio_mmio_param(const char *s)
 {
     uint64_t size = number(&s);
@@ -117,10 +131,8 @@ int virtio_mmio_param(const char *s)
     if (*s++ != ':' || nmmio == NMMIO)
         return -1;
     uint64_t gsi = number(&s);
-    mmio_devs[nmmio].base = base;
-    mmio_devs[nmmio].size = size;
-    mmio_devs[nmmio].gsi = (uint32_t)gsi;
-    nmmio++;
+    virtio_mmio_add(base, size, (uint32_t)gsi);
+    mmio_devs[nmmio - 1].quiet = 0;
     return 0;
 }
 
@@ -274,9 +286,10 @@ int vio_open_mmio(struct vio *v, int type, int nth)
                 continue;
             mmio_devs[i].regs = r;
             uint32_t magic = readl(r), ver = readl(r + M_VERSION);
-            if (magic != 0x74726976 || !readl(r + M_DEVICE_ID))
-                kprintf("rainyday: virtio-mmio at %#llx: no device there\n", mmio_devs[i].base);
-            else if (ver != 2)
+            if (magic != 0x74726976 || !readl(r + M_DEVICE_ID)) {
+                if (!mmio_devs[i].quiet)
+                    kprintf("rainyday: virtio-mmio at %#llx: no device there\n", mmio_devs[i].base);
+            } else if (ver != 2)
                 kprintf("rainyday: virtio-mmio at %#llx: version %u (only 2, virtio 1.x, is driven;"
                         " QEMU: -global virtio-mmio.force-legacy=false)\n", mmio_devs[i].base, ver);
             else

@@ -4,6 +4,7 @@
 #define RAINYDAY_ASM_LAYOUT_H
 
 #define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys kernel_delta maps here */
+#define ARCH_IMAGE_OFFSET 0x100000          /* the image starts this far past it (linked for 1 MiB) */
 #define ARCH_KERNEL_DELTA                   /* (a loader may put the image elsewhere: boot.S's kernel_delta) */
 #define DIRECT_MAP      0xFFFF800000000000  /* all physical memory maps here */
 #define DIRECT_MAP_SIZE 0x100000000         /* 4 GiB, set up by boot.S (devices too) */
@@ -32,5 +33,7 @@
 #define USER_STACK_SIZE (8UL << 20)
 
 #define ARCH_MACHINE "x86_64"                /* uname's machine, AT_PLATFORM */
+#define ELF_MACHINE  62                      /* EM_X86_64: what programs must be */
+#define ARCH_AUDIT   0xC000003E              /* AUDIT_ARCH_X86_64 */
 
 #endif

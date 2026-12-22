@@ -62,7 +62,9 @@ void vio_restart(struct vio *v);
    Linux's); -1: not understood */
 #ifdef CONFIG_VIRTIO
 int virtio_mmio_param(const char *s);
+void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi);       /* one the firmware's tables name */
 #else
+static inline void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi) { (void)base; (void)size; (void)gsi; }
 static inline int virtio_mmio_param(const char *s) { (void)s; return -1; }
 #endif
 /* where it is, for messages: "0:3.0" or "mmio 0xd0000000" */

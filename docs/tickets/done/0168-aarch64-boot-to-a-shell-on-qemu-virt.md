@@ -31,3 +31,5 @@ unmodified) on QEMU virt to a shell script that passes, on -cpu cortex-a57
 
 - 2026-12-22: opened.
 - 2026-12-22: open -> working. claimed by rainyday ports
+- 2026-12-22: boots on QEMU virt: Alpine's minirootfs unmodified; also done here: SMP (PSCI), GICv3, EL2 entry, ptrace and seccomp (registers behind ptrace.h and asm/trap.h). tools/arm64test.sh: 16 checks each on cortex-a57 and on max (EL2, GICv3, 4 CPUs, PAN). tools/units.sh takes ARCH=aarch64 (tools/arm64-fetch.sh first).
+- 2026-12-22: working -> done. tools/arm64test.sh passes on both CPUs

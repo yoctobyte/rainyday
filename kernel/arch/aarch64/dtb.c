@@ -1,0 +1,110 @@
+/* Rainyday aarch64: what the loader hands over: the device tree (boot_dtb,
+   x0 at entry): RAM, the command line and the initramfs (/chosen). */
+#include <stdint.h>
+#include "asm/layout.h"
+#include "../../mm.h"
+#include "../../multiboot.h"
+#include "../../lib/fdt.h"
+#include "../../lib/string.h"
+#include "arm64.h"
+
+struct bootinfo boot;
+
+int dtb_init(void)
+{
+    static int r = 1;
+    if (r > 0)                          /* (boot.S mapped it, below 512 GiB) */
+        r = boot_dtb && !(boot_dtb & 7) && boot_dtb < DIRECT_MAP_SIZE ? fdt_init(P2V(boot_dtb)) : -1;
+    return r;
+}
+
+static void add_ram(uint64_t lo, uint64_t hi)
+{
+    if (lo >= hi || boot.nmmap == BOOT_MMAP)
+        return;
+    boot.mmap[boot.nmmap++] = (struct boot_region){ lo, hi - lo, 1 };
+}
+
+/* [lo, hi) is not the allocator's (whole pages) */
+static void take_out(uint64_t lo, uint64_t hi)
+{
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    for (int i = 0, n = boot.nmmap; i < n; i++) {
+        struct boot_region *r = &boot.mmap[i];
+        uint64_t end = r->addr + r->len;
+        if (hi <= r->addr || lo >= end)
+            continue;
+        uint64_t start = r->addr;
+        if (lo > start) {
+            r->len = lo - start;
+            add_ram(hi, end);
+        } else {
+            r->addr = hi < end ? hi : end;
+            r->len = end - r->addr;
+        }
+    }
+}
+
+/* /reserved-memory's pieces; no-map: the ones not even to be mapped */
+static void reserved(int no_map)
+{
+    int top = fdt_path("/reserved-memory");
+    if (top < 0)
+        return;
+    for (int n = fdt_next(top); n >= 0; n = fdt_next(n)) {
+        uint64_t a, l;
+        if (fdt_parent(n) != top)
+            continue;
+        if (!fdt_prop(n, "no-map", 0) == !no_map)
+            for (int i = 0; fdt_reg(n, i, &a, &l) == 0; i++)
+                take_out(a, a + l);
+    }
+}
+
+int boot_read(uint32_t magic, uint64_t info)
+{
+    (void)magic; (void)info;
+    memset(&boot, 0, sizeof boot);
+    if (dtb_init() < 0)
+        return -1;
+    for (int n = fdt_next(0); n >= 0; n = fdt_next(n)) {
+        int l;
+        uint64_t a, s;
+        const char *type = fdt_prop(n, "device_type", &l);
+        if (type && strcmp(type, "memory") == 0)
+            for (int i = 0; fdt_reg(n, i, &a, &s) == 0; i++)
+                add_ram(a, a + s);
+    }
+    if (!boot.nmmap)
+        return -1;
+    reserved(1);
+    vm_map_ram();                       /* (all of it, what is kept below too) */
+    reserved(0);
+    uint64_t a, s;
+    for (int i = 0; fdt_reserved(i, &a, &s) == 0; i++)
+        take_out(a, a + s);
+    take_out(boot_dtb, boot_dtb + fdt_size());
+
+    int chosen = fdt_path("/chosen"), l, l2;
+    const char *args = fdt_prop(chosen, "bootargs", &l);
+    for (int i = 0; args && i < l && args[i] && i < (int)sizeof boot.cmdline - 1; i++)
+        boot.cmdline[i] = args[i];
+    const void *lo = fdt_prop(chosen, "linux,initrd-start", &l), *hi = fdt_prop(chosen, "linux,initrd-end", &l2);
+    if (lo && hi) {
+        boot.mods[0].start = fdt_cells(lo, l / 4);
+        boot.mods[0].end = fdt_cells(hi, l2 / 4);
+        boot.nmods = boot.mods[0].start < boot.mods[0].end;
+    }
+    return 0;
+}
+
+int boot_ram(uint64_t pa, uint64_t len)
+{
+    for (int i = 0; i < boot.nmmap; i++) {
+        const struct boot_region *r = &boot.mmap[i];
+        if (r->type == 1 && pa >= r->addr && pa + len <= r->addr + r->len)
+            return 1;
+    }
+    return 0;
+}

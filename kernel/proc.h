@@ -208,7 +208,6 @@ struct proc {
     int pt_sig, pt_si_set;      /* a signal-delivery-stop's signal; SETSIGINFO done */
     struct ksiginfo pt_si;      /* and its siginfo */
     uint64_t orig_nr;           /* the syscall number (-1: not in one) */
-    uint64_t pt_args[1];
     uint64_t pt_dr[8];          /* the debug registers, as PEEKUSER sees them */
     int pgid, sid;
     enum proc_state state;

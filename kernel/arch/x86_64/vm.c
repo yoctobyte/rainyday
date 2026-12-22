@@ -544,3 +544,5 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
         return 0;
     return PTE_ADDR(*e);
 }
+
+void vm_code_written(uint64_t pa, uint64_t n) { (void)pa; (void)n; }

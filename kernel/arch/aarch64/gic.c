@@ -1,0 +1,397 @@
+/* Rainyday aarch64: the interrupt controller: ARM's GIC, version 2 (its
+   distributor and a CPU interface in memory) or 3 (a redistributor per CPU,
+   the CPU interface in system registers), as the device tree says. One
+   priority; shared interrupts go to the boot CPU. Version 3's are put in
+   group 1 (non-secure); version 2's stay as they reset, as Linux leaves
+   them: with the security extension the firmware put them in group 1 and
+   our enable bits are group 1's, without it both are group 0's. Registers: ARM IHI 0048B and IHI 0069.
+
+   Numbers (INTIDs): 0..15 the CPUs' messages (SGI), 16..31 each CPU's own
+   (PPI: its timer), 32 on shared (SPI). */
+#include <stdint.h>
+#include "asm/io.h"
+#include "asm/irq.h"
+#include "asm/smp.h"
+#include "asm/trap.h"
+#include "../../mm.h"
+#include "../../proc.h"
+#include "../../kprintf.h"
+#include "../../panic.h"
+#include "../../random.h"
+#include "../../lib/fdt.h"
+#include "arm64.h"
+
+/* the distributor */
+#define GICD_CTLR       0x0000
+#define GICD_TYPER      0x0004
+#define GICD_IGROUPR    0x0080
+#define GICD_ISENABLER  0x0100
+#define GICD_ICENABLER  0x0180
+#define GICD_ICPENDR    0x0280
+#define GICD_ICACTIVER  0x0380
+#define GICD_IPRIORITYR 0x0400
+#define GICD_ITARGETSR  0x0800
+#define GICD_ICFGR      0x0C00
+#define GICD_SGIR       0x0F00
+#define GICD_IROUTER    0x6000
+/* version 2's CPU interface */
+#define GICC_CTLR       0x00
+#define GICC_PMR        0x04
+#define GICC_IAR        0x0C
+#define GICC_EOIR       0x10
+/* version 3's redistributor: a frame for itself, one for SGIs and PPIs */
+#define GICR_TYPER      0x0008
+#define GICR_WAKER      0x0014
+#define GICR_SGI        0x10000
+#define GICR_FRAMES     0x20000
+
+#define PRIORITY        0xA0
+#define SPURIOUS        1020            /* 1020..1023: nothing pending */
+
+static int version;                     /* 0: none yet */
+static volatile uint8_t *dist, *cpuif, *redist[MAXCPU];
+static uint64_t redist_size;
+static volatile uint8_t *redists;
+static int nirq;                        /* INTIDs the distributor has */
+static uint8_t v2_mask[MAXCPU];         /* version 2: each CPU's bit in ITARGETSR and SGIR */
+
+#define NIRQ 1020
+#define NLINE 64                        /* handlers on shared lines, all together */
+static struct line {
+    int irq;
+    void (*fn)(void);
+    void (*fn_arg)(void *);
+    void *arg;
+} lines[NLINE];
+static void (*percpu[32])(void);
+static uint32_t counts[MAXCPU][NIRQ];
+
+static uint32_t d32(uint32_t r) { return readl(dist + r); }
+static void dw32(uint32_t r, uint32_t v) { writel(v, dist + r); }
+
+static void dist_wait(void)             /* version 3: until a change of enables has taken effect */
+{
+    if (version == 3)
+        for (int i = 0; i < 1000000 && (d32(GICD_CTLR) >> 31); i++)
+            __asm__ volatile ("yield");
+}
+
+/* ---- the device tree ---- */
+
+/* an interrupt specifier: { 0 SPI or 1 PPI, number, flags (1 and 2 edge, 4 and 8 level) } */
+int fdt_irq(int node, int i, int *level)
+{
+    uint32_t c[3];
+    if (fdt_interrupt(node, i, c, 3) < 3 || c[0] > 1)
+        return -1;
+    *level = (c[2] & 0xC) != 0;
+    return (int)(c[1] + (c[0] ? 16 : 32));
+}
+
+static volatile uint8_t *map_reg(int node, int i, uint64_t *size)
+{
+    uint64_t a, n;
+    if (fdt_reg(node, i, &a, &n) < 0)
+        return 0;
+    if (size)
+        *size = n;
+    return ioremap(a, n);
+}
+
+/* ---- setting up ---- */
+
+static void private_init(volatile uint8_t *r)   /* SGIs and PPIs: off, idle */
+{
+    writel(0xFFFFFFFF, r + GICD_ICENABLER);
+    writel(0xFFFFFFFF, r + GICD_ICPENDR);
+    writel(0xFFFFFFFF, r + GICD_ICACTIVER);
+    if (version == 3)
+        writel(0xFFFFFFFF, r + GICD_IGROUPR);
+    for (int i = 0; i < 32; i += 4)
+        writel(PRIORITY * 0x01010101u, r + GICD_IPRIORITYR + i);
+    writel(0x0000FFFF, r + GICD_ISENABLER);     /* the messages: on */
+}
+
+static void v3_cpu(int cpu)
+{
+    uint64_t me = read_sysreg(mpidr_el1);
+    uint32_t aff = (uint32_t)((me >> 32 & 0xFF) << 24 | (me & 0xFFFFFF));
+    for (uint64_t at = 0; at + GICR_FRAMES <= redist_size;) {
+        volatile uint8_t *r = redists + at;
+        uint64_t type = readq(r + GICR_TYPER);
+        if ((uint32_t)(type >> 32) == aff) {
+            redist[cpu] = r;
+            break;
+        }
+        if (type & 0x10)                /* the last */
+            break;
+        at += type & 2 ? 2 * GICR_FRAMES : GICR_FRAMES;        /* (VLPIS: two frames more) */
+    }
+    if (!redist[cpu])
+        panic("GIC: no redistributor for this CPU");
+    volatile uint8_t *r = redist[cpu];
+    writel(readl(r + GICR_WAKER) & ~2u, r + GICR_WAKER);        /* awake */
+    for (int i = 0; i < 1000000 && (readl(r + GICR_WAKER) & 4); i++)
+        __asm__ volatile ("yield");
+    private_init(r + GICR_SGI);
+    write_sysreg(read_sysreg(s3_0_c12_c12_5) | 1, s3_0_c12_c12_5);     /* ICC_SRE_EL1: system registers */
+    isb();
+    write_sysreg(0xF0, s3_0_c4_c6_0);           /* ICC_PMR_EL1: every priority below */
+    write_sysreg(0, s3_0_c12_c12_4);            /* ICC_CTLR_EL1: EOI drops and deactivates */
+    write_sysreg(1, s3_0_c12_c12_7);            /* ICC_IGRPEN1_EL1 */
+    isb();
+}
+
+void gic_cpu_init(void)
+{
+    int cpu = cpu_index();
+    if (version == 3) {
+        v3_cpu(cpu);
+    } else if (version == 2) {
+        v2_mask[cpu] = (uint8_t)d32(GICD_ITARGETSR);   /* (its own bit, in its private ones) */
+        if (!v2_mask[cpu])
+            v2_mask[cpu] = (uint8_t)(1 << cpu);
+        private_init(dist);
+        writel(0xF0, cpuif + GICC_PMR);
+        writel(1, cpuif + GICC_CTLR);
+    }
+}
+
+int gic_init(void)
+{
+    static const char *const v2[] = { "arm,cortex-a15-gic", "arm,gic-400", "arm,cortex-a7-gic", "arm,cortex-a9-gic" };
+    int node = fdt_find(0, "arm,gic-v3");
+    if (node >= 0) {
+        version = 3;
+        redists = map_reg(node, 1, &redist_size);
+    } else {
+        for (unsigned i = 0; i < sizeof v2 / sizeof v2[0] && node < 0; i++)
+            node = fdt_find(0, v2[i]);
+        if (node < 0)
+            return -1;
+        version = 2;
+        cpuif = map_reg(node, 1, 0);
+    }
+    dist = map_reg(node, 0, 0);
+    if (!dist || (version == 3 ? !redists : !cpuif)) {
+        version = 0;
+        return -1;
+    }
+    nirq = (int)((d32(GICD_TYPER) & 31) + 1) * 32;
+    if (nirq > NIRQ)
+        nirq = NIRQ;
+    dw32(GICD_CTLR, 0);
+    dist_wait();
+    for (int i = 32; i < nirq; i += 32) {
+        dw32(GICD_ICENABLER + (uint32_t)i / 8, 0xFFFFFFFF);
+        dw32(GICD_ICPENDR + (uint32_t)i / 8, 0xFFFFFFFF);
+        dw32(GICD_ICACTIVER + (uint32_t)i / 8, 0xFFFFFFFF);
+        if (version == 3)
+            dw32(GICD_IGROUPR + (uint32_t)i / 8, 0xFFFFFFFF);
+    }
+    for (int i = 32; i < nirq; i += 4)
+        dw32(GICD_IPRIORITYR + (uint32_t)i, PRIORITY * 0x01010101u);
+    dist_wait();
+    dw32(GICD_CTLR, version == 3 ? 0x12 : 1);   /* (version 3: affinity routing, group 1) */
+    dist_wait();
+    gic_cpu_init();
+    for (int i = 32; i < nirq; i++)
+        if (version == 3)
+            writeq(read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL, dist + GICD_IROUTER + 8 * i);
+        else
+            writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
+    kprintf("rainyday: GICv%d, %d interrupts\n", version, nirq);
+    return 0;
+}
+
+/* ---- lines ---- */
+
+void irq_unmask(int irq)
+{
+    if (irq < 32 || irq >= nirq)
+        return;
+    dw32(GICD_ISENABLER + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+}
+
+static void mask(int irq)
+{
+    dw32(GICD_ICENABLER + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+    dist_wait();
+}
+
+/* edge or level: set while the line is off */
+static void trigger(int irq, int edge)
+{
+    uint32_t r = GICD_ICFGR + (uint32_t)irq / 16 * 4, bit = 2u << (irq % 16 * 2);
+    dw32(r, edge ? d32(r) | bit : d32(r) & ~bit);
+}
+
+static int add(int irq, void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    if (irq < 32 || irq >= nirq)
+        return -1;
+    for (int i = 0; i < NLINE; i++)
+        if (!lines[i].irq) {
+            lines[i] = (struct line){ irq, fn, fn_arg, arg };
+            irq_unmask(irq);
+            return 0;
+        }
+    return -1;
+}
+
+static void drop(int irq, void (*fn_arg)(void *), void *arg)
+{
+    int left = 0;
+    for (int i = 0; i < NLINE; i++) {
+        if (lines[i].irq == irq && lines[i].fn_arg == fn_arg && lines[i].arg == arg)
+            lines[i] = (struct line){ 0, 0, 0, 0 };
+        left += lines[i].irq == irq;
+    }
+    if (!left && irq >= 32 && irq < nirq)
+        mask(irq);
+}
+
+void irq_register(int irq, void (*fn)(void))
+{
+    for (int i = 0; i < NLINE; i++)
+        if (irq && lines[i].irq == irq && lines[i].fn == fn)
+            return;
+    if (add(irq, fn, 0, 0) < 0)
+        kprintf("rainyday: interrupt %d: no handler possible\n", irq);
+}
+
+int irq_register_arg(int irq, void (*fn)(void *), void *arg) { return add(irq, 0, fn, arg); }
+void irq_unregister_arg(int irq, void (*fn)(void *), void *arg) { drop(irq, fn, arg); }
+
+int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci)
+{
+    if (gsi < 32 || (int)gsi >= nirq)
+        return -1;
+    trigger((int)gsi, !pci);
+    return add((int)gsi, fn, 0, 0);
+}
+
+int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    return add((int)gsi, fn_arg ? 0 : fn, fn_arg, arg);
+}
+
+void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg) { drop((int)gsi, fn_arg, arg); }
+
+/* message-signalled ones: with PCI (a v2m frame, or version 3's ITS) */
+int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
+int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
+void msi_free(int vec) { (void)vec; }
+
+void irq_percpu(int irq, void (*fn)(void))
+{
+    if (irq >= 16 && irq < 32)
+        percpu[irq] = fn;
+}
+
+void irq_percpu_on(int irq)
+{
+    volatile uint8_t *r = version == 3 ? redist[cpu_index()] + GICR_SGI : dist;
+    if (version && irq >= 16 && irq < 32)
+        writel(1u << irq, r + GICD_ISENABLER);
+}
+
+/* ---- the CPUs' messages ---- */
+
+void gic_send_ipi(int cpu, int sgi)
+{
+    dsb_ishst();                        /* (what it is about is seen first) */
+    if (version == 3) {
+        uint64_t a = cpus[cpu].mpidr;
+        write_sysreg((a >> 32 & 0xFF) << 48 | (a >> 16 & 0xFF) << 32 | (a >> 8 & 0xFF) << 16 |
+                     (a >> 4 & 0xF) << 44 | (uint64_t)sgi << 24 | 1UL << (a & 0xF), s3_0_c12_c11_5); /* ICC_SGI1R_EL1 */
+        isb();
+    } else if (version == 2) {
+        dw32(GICD_SGIR, (uint32_t)v2_mask[cpu] << 16 | (uint32_t)sgi);
+    }
+}
+
+/* ---- taking them ---- */
+
+void gic_handle(int user)
+{
+    (void)user;
+    for (;;) {
+        uint32_t iar = version == 3 ? (uint32_t)read_sysreg(s3_0_c12_c12_0) : readl(cpuif + GICC_IAR);
+        dsb_sy();
+        uint32_t irq = version == 3 ? iar & 0xFFFFFF : iar & 0x3FF;
+        if (irq >= SPURIOUS)
+            return;
+        counts[cpu_index()][irq]++;
+        if (irq < 16) {
+            smp_ipi((int)irq);
+        } else {
+            random_add_interrupt((int)irq);
+            if (irq < 32) {
+                if (percpu[irq])
+                    percpu[irq]();
+            } else {
+                int any = 0;
+                for (int i = 0; i < NLINE; i++) {
+                    struct line l = lines[i];
+                    if (l.irq != (int)irq)
+                        continue;
+                    any = 1;
+                    if (l.fn)
+                        l.fn();
+                    else if (l.fn_arg)
+                        l.fn_arg(l.arg);
+                }
+                if (!any)
+                    mask((int)irq);     /* (nobody's: it would come again for ever) */
+            }
+        }
+        dsb_sy();
+        if (version == 3) {
+            write_sysreg(iar, s3_0_c12_c12_1);
+            isb();
+        } else {
+            writel(iar, cpuif + GICC_EOIR);
+        }
+    }
+}
+
+/* ---- /proc/interrupts, /proc/stat's intr ---- */
+
+uint64_t irq_total(void)
+{
+    uint64_t t = 0;
+    for (int c = 0; c < MAXCPU; c++)
+        for (int i = 0; i < nirq; i++)
+            t += counts[c][i];
+    return t;
+}
+
+#define APPEND(...) do { \
+        if (len < (long)n) \
+            len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
+    } while (0)
+
+long arch_interrupts(char *buf, size_t n)
+{
+    static const char *const ipi[] = { "reschedule", "leave a page table", "stop" };
+    long len = 0;
+    APPEND("    ");
+    for (int c = 0; c < MAXCPU; c++)
+        if (cpus[c].online)
+            APPEND("       CPU%-2d", c);
+    APPEND("\n");
+    for (int i = 0; i < nirq; i++) {
+        uint64_t t = 0;
+        for (int c = 0; c < MAXCPU; c++)
+            t += counts[c][i];
+        if (!t)
+            continue;
+        APPEND("%3d:", i);
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                APPEND(" %10u", counts[c][i]);
+        APPEND("  GICv%d  %s\n", version, i < 3 ? ipi[i] : i < 32 ? "arch_timer" : "device");
+    }
+    return len;
+}

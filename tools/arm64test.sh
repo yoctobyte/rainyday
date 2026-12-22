@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Rainyday on aarch64 (tickets 0167, 0168): Alpine's minirootfs, unmodified,
+# as the initramfs on QEMU's virt; a script as /init goes through what a
+# shell needs. On a Cortex-A57 (ARMv8.0, GICv2, one CPU) and on "max" from
+# EL2 with four CPUs, PAN and a GICv3.
+#   tools/arm64test.sh [KERNEL-IMAGE]    (default kernel/build/gcc-aarch64/Image:
+#       make -C kernel TOOLCHAIN=gcc PROFILE=aarch64)
+# Needs tools/arm64-fetch.sh's files. "arm64test: ok" last.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=${1:-$here/../kernel/build/gcc-aarch64/Image}
+a64=${RAINYDAY_AARCH64:-/scratch/rainyday/aarch64}
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-arm64.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
+cat > "$work/init" <<'EOF'
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmp /tmp; cd /tmp
+t() { if [ "$2" = "$3" ]; then echo "arm64: ok $1"; else echo "arm64: FAIL $1: got '$2', not '$3'"; fi; }
+t machine "$(uname -m)" aarch64
+t release "$(. /etc/os-release; echo $ID)" alpine
+t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
+t arithmetic "$(awk 'BEGIN { printf "%.6f", exp(1) * 3 }')" 8.154845
+i=0; while [ $i -lt 100 ]; do (exit 3); [ $? = 3 ] || break; i=$((i + 1)); done
+t "100 forks" $i 100
+dd if=/dev/urandom of=big bs=64k count=64 2>/dev/null
+t "gzip and back" "$(gzip -c big | gunzip | sha256sum)" "$(sha256sum < big)"
+trap 'got=usr1' USR1; kill -USR1 $$; t "a signal's handler" "$got" usr1; trap - USR1
+sleep 100 & kill $!; wait $!; t "killed" $? 143
+t "a fault" "$(sh -c 'kill -SEGV $$'; echo $?)" 139
+for i in 1 2 3 4 5 6 7 8; do seq 1 20000 | sha256sum > p$i & done; wait
+t "eight at once" "$(cat p? | sort -u | wc -l)" 1
+s=$(date +%s); sleep 2; e=$(($(date +%s) - s)); t "two seconds" "$([ $e -ge 2 ] && [ $e -le 4 ] && echo yes)" yes
+t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
+ip link set eth0 up 2>/dev/null
+t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
+echo 'on the disk' > /dev/vda; t "the disk" "$(head -c 11 /dev/vda)" 'on the disk'
+t "the disk's size" "$(cat /sys/block/vda/size)" 2048
+t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' /proc/cmdline)"
+echo ARM64-DONE
+EOF
+chmod +x "$work/init"
+"$here/mkcpio.py" "$work/r.cpio" "=$a64/root/" "init=$work/init" || exit 1
+bad=0
+run() {                         # run NAME CPUS QEMU-ARGS...
+  local name=$1 n=$2 log=$work/$1.log rc; shift 2
+  head -c 1048576 /dev/zero > "$work/disk"
+  timeout -k 5 "${TIMEOUT:-60}" nice qemu-system-aarch64 "$@" -smp "$n" -m 512M -display none -no-reboot -serial stdio \
+    -semihosting-config enable=on,target=native -global virtio-mmio.force-legacy=false \
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -drive "file=$work/disk,format=raw,if=none,id=d0" -device virtio-blk-device,drive=d0 \
+    -kernel "$kernel" -initrd "$work/r.cpio" -append "uaccess.strict=1 kmalloc.poison=1 cpus=$n" < /dev/null > "$log" 2>&1
+  rc=$?
+  if grep -aq ARM64-DONE "$log" && ! grep -aqE 'arm64: FAIL|panic|outside uaccess' "$log" && [[ $rc == 33 ]]; then
+    echo "arm64test: $name ok ($(grep -ac 'arm64: ok' "$log") checks)"
+  else
+    echo "arm64test: $name FAIL (QEMU's status $rc)"
+    grep -aE 'arm64: FAIL|panic|trap|uaccess|rainyday: pid' "$log" | head -20; tail -5 "$log"
+    bad=1
+  fi
+}
+run cortex-a57 1 -machine virt -cpu cortex-a57
+run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max
+[[ $bad == 0 ]] && echo "arm64test: ok"
+exit $bad

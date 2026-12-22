@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/select.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <time.h>
@@ -91,6 +92,11 @@ int main(void)
     struct pollfd po = { e, POLLOUT, 0 };
     CHECK(poll(&po, 1, 5000) == 1 && (po.revents & POLLOUT), "poll for room woken");
     reap();
+#ifdef SYS_poll
+#define POLL_NR SYS_poll
+#else
+#define POLL_NR SYS_ppoll
+#endif
     /* a poller on a pipe sleeps through an eventfd's changes */
     int kp = open("/proc/kprof", O_RDWR);
     if (kp >= 0) {
@@ -127,7 +133,7 @@ int main(void)
         rep[n] = 0;
         char key[64];
         unsigned long long cnt = 0, ns;
-        snprintf(key, sizeof key, " %d hold7 ", c);
+        snprintf(key, sizeof key, " %d hold%d ", c, POLL_NR);
         char *l = strstr(rep, key);
         if (l)
             sscanf(l + strlen(key), "%llu %llu", &cnt, &ns);

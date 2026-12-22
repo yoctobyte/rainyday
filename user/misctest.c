@@ -256,6 +256,7 @@ int main(int argc, char **argv)
 
     /* the old getdents */
     char buf[1024] __attribute__((aligned(8)));
+#ifdef SYS_getdents                     /* (not on the arches since 2008) */
     long n = syscall(SYS_getdents, d, buf, sizeof buf);
     int seen_f = 0, seen_sub = 0, seen_dot = 0;
     for (long pos = 0; pos < n;) {
@@ -271,6 +272,7 @@ int main(int argc, char **argv)
         pos += reclen;
     }
     check("getdents", n > 0 && seen_f && seen_sub && seen_dot);
+#endif
     close(d);
 
     /* sendmmsg, recvmmsg */
@@ -436,10 +438,12 @@ int main(int argc, char **argv)
             check("PR_SET_MM: only EPERM unprivileged", errno == EPERM && geteuid() != 0);
     }
     /* I/O ports to a process: refused (EPERM, as Linux in lockdown), not "unsupported" */
+#ifdef SYS_ioperm                       /* (x86's) */
     errno = 0;
     check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);
     errno = 0;
     check("iopl refused", syscall(SYS_iopl, 3) == -1 && errno == EPERM);
+#endif
     /* "" with AT_EMPTY_PATH from AT_FDCWD: the working directory, as Linux
        (systemd's path_pick statx'es so; systemd-nspawn stopped on EBADF) */
     {

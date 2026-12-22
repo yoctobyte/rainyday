@@ -21,6 +21,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __aarch64__
+#define ARCH_HERE AUDIT_ARCH_AARCH64
+#define SYS_getpgrp SYS_getsid           /* (there is none: another harmless call) */
+#define TRAP_RET 0                       /* the skipped call returns its first argument (0 here) */
+#else
+#define ARCH_HERE AUDIT_ARCH_X86_64
+#define TRAP_RET SYS_getppid
+#endif
 #ifndef SYS_SECCOMP                     /* (older C libraries lack it: si_code of a seccomp SIGSYS) */
 #define SYS_SECCOMP 1
 #endif
@@ -44,7 +52,7 @@ static int install(int nr, unsigned ret, unsigned flags)
 {
     struct sock_filter f[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARCH),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ARCH_HERE, 1, 0),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1),
@@ -149,9 +157,9 @@ int main(int argc, char **argv)
         sigaction(SIGSYS, &sa, 0);
         prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
         install(SYS_getppid, SECCOMP_RET_TRAP | 9, 0);
-        long r = syscall(SYS_getppid);  /* skipped: rax still holds the number, as on Linux */
-        int ok = r == SYS_getppid && got.si_signo == SIGSYS && got.si_code == SYS_SECCOMP &&
-                 got.si_syscall == SYS_getppid && got.si_arch == AUDIT_ARCH_X86_64 &&
+        long r = syscall(SYS_getppid, 0);       /* skipped: rax still holds the number, as on Linux */
+        int ok = r == TRAP_RET && got.si_signo == SIGSYS && got.si_code == SYS_SECCOMP &&
+                 got.si_syscall == SYS_getppid && got.si_arch == ARCH_HERE &&
                  got.si_errno == 9 && got.si_call_addr != 0;
         if (!ok)
             printf("seccomptest: trap r %ld errno %d signo %d code %d syscall %d arch %#x si_errno %d addr %p\n",

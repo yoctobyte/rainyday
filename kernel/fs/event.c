@@ -76,7 +76,7 @@ struct signalfd {
    8-aligned: 16 bytes */
 struct epoll_event_k {
     uint32_t events;
-#ifdef USER_ILP32
+#if defined USER_ILP32 || defined ARCH_EPOLL_PADDED
     uint32_t pad;
 #endif
     uint64_t data;

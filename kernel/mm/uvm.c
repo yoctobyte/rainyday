@@ -409,7 +409,9 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
         }
         if (write)
             memcpy((char *)P2V(pa) + (a - page), (const char *)buf + done, chunk);
-        else
+        if (write && !(e & PTE_NX))
+            vm_code_written(pa + (a - page), chunk);    /* (a debugger's breakpoint) */
+        if (!write)
             memcpy((char *)buf + done, (const char *)P2V(pa) + (a - page), chunk);
         done += chunk;
     }

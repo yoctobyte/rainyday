@@ -26,6 +26,15 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 
+/* (the system call itself, not the C library's choice) */
+#ifdef SYS_mkdir
+#define NR_MKDIR SYS_mkdir
+#define MKDIR(p) syscall(NR_MKDIR, p, 0755)
+#else
+#define NR_MKDIR SYS_mkdirat
+#define MKDIR(p) syscall(NR_MKDIR, AT_FDCWD, p, 0755)
+#endif
+
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { printf("seccompnotif: FAILED: " __VA_ARGS__); printf("\n"); fflush(stdout); fails++; } } while (0)
 
@@ -35,7 +44,7 @@ static int install(unsigned flags)
 {
     struct sock_filter f[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mkdir, 0, 1),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_MKDIR, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
@@ -95,16 +104,16 @@ static void child(int s)
     send_fd(s, lfd);
     close(lfd);
     long r;
-    r = syscall(SYS_mkdir, "/tmp/sn-errno", 0755);   /* (the system call itself: a C library may take mkdirat) */
+    r = MKDIR("/tmp/sn-errno");
     snprintf(line, sizeof line, "errno %ld %d\n", r, r < 0 ? errno : 0);
     say(s, line);
-    r = syscall(SYS_mkdir, "/tmp/sn-continue", 0755);   /* (the system call itself: a C library may take mkdirat) */
+    r = MKDIR("/tmp/sn-continue");
     snprintf(line, sizeof line, "continue %ld\n", r);
     say(s, line);
-    r = syscall(SYS_mkdir, "/tmp/sn-value", 0755);
+    r = MKDIR("/tmp/sn-value");
     snprintf(line, sizeof line, "value %ld\n", r);
     say(s, line);
-    r = syscall(SYS_mkdir, "/tmp/sn-addfd", 0755);   /* (the answer: a descriptor) */
+    r = MKDIR("/tmp/sn-addfd");   /* (the answer: a descriptor) */
     if (r >= 0)
         say((int)r, "through-addfd");
     snprintf(line, sizeof line, "addfd %ld\n", r);
@@ -113,10 +122,10 @@ static void child(int s)
     sa.sa_handler = on_alarm;            /* (no SA_RESTART: EINTR comes back) */
     sigaction(SIGALRM, &sa, 0);
     alarm(1);
-    r = syscall(SYS_mkdir, "/tmp/sn-signal", 0755);   /* (the system call itself: a C library may take mkdirat) */
+    r = MKDIR("/tmp/sn-signal");
     snprintf(line, sizeof line, "signal %ld %d\n", r, r < 0 ? errno : 0);
     say(s, line);
-    r = syscall(SYS_mkdir, "/tmp/sn-closed", 0755);   /* (the system call itself: a C library may take mkdirat) */
+    r = MKDIR("/tmp/sn-closed");
     snprintf(line, sizeof line, "closed %ld %d busy %d %d\n", r, r < 0 ? errno : 0, again, again_errno);
     say(s, line);
     _exit(0);
@@ -167,7 +176,7 @@ int main(void)
 
     /* an errno */
     CHECK(recv_notif(lfd, &n) == 0, "RECV: %s", strerror(errno));
-    CHECK(n.data.nr == SYS_mkdir && n.pid == (__u32)pid, "the call: nr %d pid %u (child %d)", n.data.nr, n.pid, pid);
+    CHECK(n.data.nr == NR_MKDIR && n.pid == (__u32)pid, "the call: nr %d pid %u (child %d)", n.data.nr, n.pid, pid);
     CHECK(ioctl(lfd, SECCOMP_IOCTL_NOTIF_ID_VALID, &n.id) == 0, "ID_VALID: %s", strerror(errno));
     CHECK(reply(lfd, n.id, 0, -EACCES, 0) == 0, "SEND: %s", strerror(errno));
     CHECK(reply(lfd, n.id, 0, -EACCES, 0) < 0 && (errno == ENOENT || errno == EINPROGRESS),

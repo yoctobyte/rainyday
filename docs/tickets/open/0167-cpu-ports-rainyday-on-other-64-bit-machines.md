@@ -26,3 +26,4 @@ Done when: its children are.
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-22: 0168 done. Next: ASIDs (each process switch drops the TLB: a pipe round trip 432 us under TCG), PCI (ECAM, MSI), rulsw, a pxx build, real hardware (nothing has run outside QEMU: caches are not modelled there).

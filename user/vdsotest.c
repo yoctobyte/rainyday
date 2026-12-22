@@ -27,6 +27,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __aarch64__                      /* Linux's names there; no time() */
+#define V "__kernel_"
+#define VERSION "LINUX_2.6.39"
+#define HAVE_TIME 0
+#define SYS_time SYS_gettimeofday
+#else
+#define V "__vdso_"
+#define VERSION "LINUX_2.6"
+#define HAVE_TIME 1
+#endif
+
 #ifndef CLONE_NEWTIME
 #define CLONE_NEWTIME 0x80
 #endif
@@ -92,7 +103,7 @@ static void *vsym(const char *name)
                 d = (Elf64_Verdef *)((char *)d + d->vd_next);
             }
             Elf64_Verdaux *a = (Elf64_Verdaux *)((char *)d + d->vd_aux);
-            if (strcmp(str + a->vda_name, "LINUX_2.6"))
+            if (strcmp(str + a->vda_name, VERSION))
                 return 0;
         }
         return (void *)(base + sym[i].st_value);
@@ -171,10 +182,10 @@ int main(void)
     setvbuf(stdout, 0, _IONBF, 0);
     char line[256];
     check("AT_SYSINFO_EHDR given", getauxval(AT_SYSINFO_EHDR) != 0);
-    vcgt = (cgt_t)vsym("__vdso_clock_gettime");
-    vgtod = (gtod_t)vsym("__vdso_gettimeofday");
-    vtime = (time_t_t)vsym("__vdso_time");
-    check("__vdso_clock_gettime, __vdso_gettimeofday, __vdso_time found (LINUX_2.6)", vcgt && vgtod && vtime);
+    vcgt = (cgt_t)vsym(V "clock_gettime");
+    vgtod = (gtod_t)vsym(V "gettimeofday");
+    vtime = HAVE_TIME ? (time_t_t)vsym("__vdso_time") : time;
+    check(V "clock_gettime, " V "gettimeofday, __vdso_time found (" VERSION ")", vcgt && vgtod && vtime);
     if (!vcgt || !vgtod || !vtime) {
         printf("vdsotest: FAILED\n");
         return 1;
@@ -207,9 +218,11 @@ int main(void)
           b.tv_sec * 1000000LL + b.tv_usec <= ns(&c) / 1000);
     struct { int a, b; } tz = { 7, 7 };
     check("gettimeofday's timezone: zeros", vgtod(0, &tz) == 0 && tz.a == 0 && tz.b == 0);
+#if HAVE_TIME
     time_t t0 = syscall(SYS_time, 0), t1, t2;
     t1 = vtime(&t2);
     check("time between the system calls, and stored", t1 >= t0 && t1 == t2 && t1 <= syscall(SYS_time, 0));
+#endif
 
     printf("vdsotest: clock_gettime: vdso %.0f ns, system call %.0f ns\n", cost(1, 200000), cost(0, 20000));
 

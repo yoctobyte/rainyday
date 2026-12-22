@@ -19,6 +19,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __aarch64__
+#define PAST_END 0xfff000000000UL       /* 64 GiB below the end of the user half */
+#else
+#define PAST_END 0x7ff000000000UL
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -128,7 +134,7 @@ static void test_shm(void)
     munmap(blk, 4096);
     check("big, at an address", shmat(id, near, 0) == near);
     shmdt(near);
-    check("big, past the user half", shmat(id, (char *)0x7ff000000000UL, 0) == (void *)-1 && errno == EINVAL);
+    check("big, past the user half", shmat(id, (char *)PAST_END, 0) == (void *)-1 && errno == EINVAL);
     shmctl(id, IPC_RMID, 0);
 
     /* permissions: nobody may not read a 0600 segment */
