@@ -517,7 +517,9 @@ static int controller(const struct pci_dev *d, struct hba *h)
             kprintf("rainyday: ahci port %d: an ATAPI drive (left alone)\n", i);
             continue;
         }
-        if (sig != SIG_ATA)
+        /* (all ones: no firmware started the port, as on ARM without one: the
+           disk's signature comes once port_start lets its first FIS in) */
+        if (sig != SIG_ATA && sig != 0xFFFFFFFFu)
             continue;
         int k = sd_slot();
         struct sd *s = &sds[k];
@@ -532,7 +534,7 @@ static int controller(const struct pci_dev *d, struct hba *h)
             s->buf2 = pa2 ? P2V(pa2) : 0;
         }
         s->ra = RA_NONE;
-        if (port_start(s) < 0 || identify(s) < 0) {
+        if (port_start(s) < 0 || rd(p, P_SIG) != SIG_ATA || identify(s) < 0) {
             kprintf("rainyday: ahci port %d: no answer\n", i);
             s->gone = 1;                /* (its slot free again; the handler passes it) */
             /* stopped, and pointed at nothing: its slot is the next disk's, and its interrupts

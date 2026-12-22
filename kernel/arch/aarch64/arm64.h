@@ -25,6 +25,7 @@ void gic_send_ipi(int cpu, int sgi);
 void irq_percpu(int irq, void (*fn)(int user));    /* a private interrupt's (PPI's) handler, one for all CPUs */
 void irq_percpu_on(int irq);            /* enabled on this CPU */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node as an INTID, or -1 */
+uint64_t gic_msi_address(void);         /* where a device writes msi_alloc's number (physical) */
 #define SGI_RESCHED 0
 #define SGI_FLUSH   1
 #define SGI_STOP    2

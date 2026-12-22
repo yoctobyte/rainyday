@@ -2,7 +2,8 @@
 # Rainyday on aarch64 (tickets 0167, 0168): Alpine's minirootfs, unmodified,
 # as the initramfs on QEMU's virt; a script as /init goes through what a
 # shell needs. On a Cortex-A57 (ARMv8.0, GICv2, one CPU) and on "max" from
-# EL2 with four CPUs, PAN and a GICv3.
+# EL2 with four CPUs, PAN and a GICv3; then with PCI devices (virtio, NVMe,
+# AHCI, e1000), by messages and by interrupt lines.
 #   tools/arm64test.sh [KERNEL-IMAGE]    (default kernel/build/gcc-aarch64/Image:
 #       make -C kernel TOOLCHAIN=gcc PROFILE=aarch64)
 # Needs tools/arm64-fetch.sh's files. "arm64test: ok" last.
@@ -35,8 +36,17 @@ s=$(date +%s); sleep 2; e=$(($(date +%s) - s)); t "two seconds" "$([ $e -ge 2 ] 
 t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
 ip link set eth0 up 2>/dev/null
 t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
-echo 'on the disk' > /dev/vda; t "the disk" "$(head -c 11 /dev/vda)" 'on the disk'
-t "the disk's size" "$(cat /sys/block/vda/size)" 2048
+for d in vda nvme0n1 sda; do
+  [ -e /sys/block/$d ] || continue
+  echo "cold: $(sha256sum < /dev/$d)"        # (the host compares these with its images)
+  echo "on $d" > /dev/$d; sync; t "the disk $d" "$(dd if=/dev/$d bs=512 count=1 2>/dev/null | head -1)" "on $d"
+  dd if=/tmp/big of=/dev/$d bs=64k count=15 conv=fsync 2>/dev/null
+  t "$d: 960 KiB there and back" "$(dd if=/dev/$d bs=64k count=15 2>/dev/null | sha256sum)" "$(head -c 983040 /tmp/big | sha256sum)"
+  echo "written: $(sha256sum < /dev/$d)"
+  t "$d's size" "$(cat /sys/block/$d/size)" 2048
+done
+t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
+grep -aE 'virtio|nvme|ahci|eth|MSI' /proc/interrupts
 t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' /proc/cmdline)"
 echo ARM64-DONE
 EOF
@@ -45,13 +55,20 @@ chmod +x "$work/init"
 bad=0
 run() {                         # run NAME CPUS QEMU-ARGS...
   local name=$1 n=$2 log=$work/$1.log rc; shift 2
-  head -c 1048576 /dev/zero > "$work/disk"
+  for i in 0 1 2; do head -c 1048576 /dev/urandom > "$work/disk$i"; done
+  local seeded; seeded=$(cd "$work" && for ((i = 0; i < disks; i++)); do sha256sum < "disk$i"; done | sort)
   timeout -k 5 "${TIMEOUT:-60}" nice qemu-system-aarch64 "$@" -smp "$n" -m 512M -display none -no-reboot -serial stdio \
     -semihosting-config enable=on,target=native -global virtio-mmio.force-legacy=false \
-    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
-    -drive "file=$work/disk,format=raw,if=none,id=d0" -device virtio-blk-device,drive=d0 \
-    -kernel "$kernel" -initrd "$work/r.cpio" -append "uaccess.strict=1 kmalloc.poison=1 cpus=$n" < /dev/null > "$log" 2>&1
+    -netdev user,id=n0 -drive "file=$work/disk0,format=raw,if=none,id=d0" \
+    -kernel "$kernel" -initrd "$work/r.cpio" -append "uaccess.strict=1 kmalloc.poison=1 cpus=$n disks=$disks" < /dev/null > "$log" 2>&1
   rc=$?
+  # what the guest read before it wrote is what was there; what it wrote is there now
+  local cold written now
+  cold=$(tr -d '\r' < "$log" | sed -n 's/^cold: //p' | sort)
+  written=$(tr -d '\r' < "$log" | sed -n 's/^written: //p' | sort)
+  now=$(cd "$work" && for ((i = 0; i < disks; i++)); do sha256sum < "disk$i"; done | sort)
+  [[ $cold == "$seeded" ]] || echo "arm64: FAIL the disks read otherwise than the host wrote them" >> "$log"
+  [[ $written == "$now" && $now != "$seeded" ]] || echo "arm64: FAIL the host's images are not what was written" >> "$log"
   if grep -aq ARM64-DONE "$log" && ! grep -aqE 'arm64: FAIL|panic|outside uaccess' "$log" && [[ $rc == 33 ]]; then
     echo "arm64test: $name ok ($(grep -ac 'arm64: ok' "$log") checks)"
   else
@@ -60,7 +77,18 @@ run() {                         # run NAME CPUS QEMU-ARGS...
     bad=1
   fi
 }
-run cortex-a57 1 -machine virt -cpu cortex-a57
-run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max
+mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
+disks=1
+run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
+run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
+# PCI: each device on the root bus or behind a port of its own; MSI by the
+# GICv2m frame, then their interrupt lines (a GICv3's ITS is not driven)
+pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis=2 -device pcie-root-port,id=p3,chassis=3
+     -device virtio-blk-pci,drive=d0,bus=p1
+     -drive "file=$work/disk1,format=raw,if=none,id=d1" -device nvme,serial=1,drive=d1,bus=p2
+     -drive "file=$work/disk2,format=raw,if=none,id=d2" -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
+disks=3
+run pci-msi 2 -machine virt -cpu cortex-a57 "${pci[@]}" -device e1000,netdev=n0
+run pci-lines 2 -machine virt,gic-version=3 -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
 [[ $bad == 0 ]] && echo "arm64test: ok"
 exit $bad

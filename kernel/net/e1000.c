@@ -655,7 +655,7 @@ static int card_release(void *arg)
     pci_write32(&c->pci, 0x04, pci_read32(&c->pci, 0x04) & 0xFFF9u);   /* no memory decoding, no DMA */
     __atomic_store_n(&c->live, 0, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&c->in_irq, __ATOMIC_SEQ_CST))
-        __asm__ volatile ("pause");
+        cpu_relax();
     if (c->vec >= 0) {
         pci_irq_off(&c->pci, c->vec);
         c->vec = -1;

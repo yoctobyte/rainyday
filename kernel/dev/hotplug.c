@@ -22,6 +22,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../fs.h"
+#include "asm/cpu.h"
 #include "asm/clock.h"
 #include "asm/pci.h"
 
@@ -145,7 +146,7 @@ static void spin_ms(int ms)
 {
     uint64_t until = clock_ns() + (uint64_t)ms * 1000000;
     while (clock_ns() < until)
-        __asm__ volatile ("pause");
+        cpu_relax();
 }
 
 /* a slot control command: its fields set, then (unless the port says it
@@ -158,7 +159,7 @@ static void command(struct port *p, uint16_t mask, uint16_t val)
         return;
     uint64_t until = clock_ns() + 1000000000ull;
     while (!(rd16(p, SLTSTA) & STA_CC) && clock_ns() < until)
-        __asm__ volatile ("pause");
+        cpu_relax();
     wr16(p, SLTSTA, STA_CC);
 }
 
@@ -183,7 +184,7 @@ static void link_wait(struct port *p)
     if (lnkcap & LNKCAP_DLLLARC) {
         uint64_t until = clock_ns() + 1000000000ull;
         while (!(rd16(p, LNKSTA) & LNK_DLLLA) && clock_ns() < until)
-            __asm__ volatile ("pause");
+            cpu_relax();
     } else
         spin_ms(1000);
     spin_ms(100);

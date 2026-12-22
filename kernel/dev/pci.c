@@ -261,6 +261,8 @@ static int bridge_window(int bus, int io, int pref, uint64_t *base, uint64_t *li
             (int)(pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x18) >> 8 & 0xFF) != bus)
             continue;
         uint32_t v = pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, io ? 0x1C : pref ? 0x24 : 0x20);
+        if (!io && pref && pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x28))
+            return -1;                  /* (above 4 GiB: not for the BARs placed here) */
         if (io) {
             *base = (v & 0xF0u) << 8;
             *limit = ((v >> 8) & 0xF0u) << 8 | 0xFFF;

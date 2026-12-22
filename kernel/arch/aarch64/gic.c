@@ -157,6 +157,10 @@ void gic_cpu_init(void)
     }
 }
 
+static uint64_t v2m_pa;
+static int v2m_first, v2m_count;
+static void v2m_init(void);
+
 int gic_init(void)
 {
     static const char *const v2[] = { "arm,cortex-a15-gic", "arm,gic-400", "arm,cortex-a7-gic", "arm,cortex-a9-gic" };
@@ -200,7 +204,8 @@ int gic_init(void)
             writeq(read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL, dist + GICD_IROUTER + 8 * i);
         else
             writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
-    kprintf("rainyday: GICv%d, %d interrupts\n", version, nirq);
+    v2m_init();
+    kprintf("rainyday: GICv%d, %d interrupts, %d for messages\n", version, nirq, v2m_count);
     return 0;
 }
 
@@ -278,10 +283,58 @@ int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), voi
 
 void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg) { drop((int)gsi, fn_arg, arg); }
 
-/* message-signalled ones: with PCI (a v2m frame, or version 3's ITS) */
-int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
-int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
-void msi_free(int vec) { (void)vec; }
+/* message-signalled ones: a GICv2m frame (ARM's Server Base System
+   Architecture): a device writes a shared interrupt's number there, and it
+   comes, an edge. (Version 3's ITS is not driven yet: devices use their
+   lines there.) */
+#define V2M_TYPER   0x008               /* the first number, bits 25:16; how many, 9:0 */
+#define V2M_SETSPI  0x040
+
+static void v2m_init(void)
+{
+    uint64_t n;
+    int f = fdt_find(0, "arm,gic-v2m-frame");
+    volatile uint8_t *r = f >= 0 && fdt_reg(f, 0, &v2m_pa, &n) == 0 ? ioremap(v2m_pa, n) : 0;
+    if (!r)
+        return;
+    uint32_t t = readl(r + V2M_TYPER);
+    v2m_first = (int)(t >> 16 & 0x3FF);
+    v2m_count = (int)(t & 0x3FF);
+    if (v2m_first < 32 || v2m_first + v2m_count > nirq)
+        v2m_count = 0;
+}
+
+uint64_t gic_msi_address(void)
+{
+    return v2m_pa + V2M_SETSPI;
+}
+
+static int msi(void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    for (int irq = v2m_first; irq < v2m_first + v2m_count; irq++) {
+        int used = 0;
+        for (int i = 0; i < NLINE; i++)
+            used |= lines[i].irq == irq;
+        if (used)
+            continue;
+        trigger(irq, 1);
+        dw32(GICD_ICPENDR + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+        return add(irq, fn, fn_arg, arg) == 0 ? irq : -1;
+    }
+    return -1;
+}
+
+int msi_alloc(void (*fn)(void)) { return msi(fn, 0, 0); }
+int msi_alloc_arg(void (*fn)(void *), void *arg) { return msi(0, fn, arg); }
+
+void msi_free(int vec)
+{
+    for (int i = 0; i < NLINE; i++)
+        if (vec >= v2m_first && vec < v2m_first + v2m_count && lines[i].irq == vec)
+            lines[i] = (struct line){ 0, 0, 0, 0 };
+    if (vec >= v2m_first && vec < v2m_first + v2m_count)
+        mask(vec);
+}
 
 void irq_percpu(int irq, void (*fn)(int user))
 {

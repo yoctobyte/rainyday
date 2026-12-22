@@ -7,7 +7,7 @@
 ARCH_SRCS := arch/aarch64/boot.S arch/aarch64/entry.S arch/aarch64/uaccess.S arch/aarch64/fpu.S arch/aarch64/canary.c \
         arch/aarch64/cpu.c arch/aarch64/vm.c arch/aarch64/gic.c arch/aarch64/timer.c arch/aarch64/smp.c arch/aarch64/serial.c \
         arch/aarch64/setup.c arch/aarch64/dtb.c arch/aarch64/rtc.c arch/aarch64/thread.c arch/aarch64/signal.c \
-        arch/aarch64/cpuinfo.c lib/fdt.c $(call unit,PTRACE,arch/aarch64/ptrace_regs.c) $(call unit,VDSO,arch/aarch64/vdso.S)
+        arch/aarch64/cpuinfo.c lib/fdt.c $(call unit,PCI,arch/aarch64/pci.c) $(call unit,PTRACE,arch/aarch64/ptrace_regs.c) $(call unit,VDSO,arch/aarch64/vdso.S)
 MEM_SRCS := arch/aarch64/memcpy.S
 
 ifneq ($(TOOLCHAIN),gcc)

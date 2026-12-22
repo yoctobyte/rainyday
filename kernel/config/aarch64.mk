@@ -1,8 +1,12 @@
 # Profile aarch64: a 64-bit ARM machine with a device tree: QEMU's virt.
-# virtio over MMIO, a serial console. Not yet: PCI and what needs it (0167),
-# ACPI, a screen.
+# PCI and virtio over MMIO, a serial console. Not yet: USB, a screen, ACPI,
+# an IOMMU and with it the device gate (0167).
 ARCH            := aarch64
 CONFIG_VIRTIO   := y
+CONFIG_PCI      := y
+CONFIG_AHCI     := y
+CONFIG_NVME     := y
+CONFIG_E1000    := y
 CONFIG_MMU      := y
 CONFIG_VDSO     := y
 CONFIG_SYSFS    := y
