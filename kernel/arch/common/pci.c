@@ -1,4 +1,4 @@
-/* Rainyday aarch64: a PCI host bridge with ECAM, as the device tree tells of
+/* Rainyday: a PCI host bridge with ECAM, as the device tree tells of
    it ("pci-host-ecam-generic": QEMU's virt), and what a PC's firmware does
    before a kernel looks: bus numbers, the BARs, the bridges' windows, each
    function's interrupt line. All of it here, once, before the first scan;
@@ -16,7 +16,7 @@
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../dev/pci.h"
-#include "arm64.h"
+#include "common.h"
 
 #define HIGH_FROM (64UL << 20)          /* a BAR this large goes above 4 GiB if it can */
 #define HOT_MEM   (2UL << 20)           /* room behind an empty bridge (a hotplug slot) */
@@ -134,7 +134,7 @@ static void bars(uint8_t bus, uint8_t dev, uint8_t fn, int n)
     pci_cfg_write32(bus, dev, fn, 4, cmd & ~7u);        /* (a driver turns on what it uses) */
 }
 
-/* the interrupt line (an INTID) for pin (1..4) of a device on the root bus:
+/* the interrupt line for pin (1..4) of a device on the root bus:
    the tree's interrupt-map; -1: none */
 static int line_of(int dev, int pin)
 {
@@ -149,11 +149,14 @@ static int line_of(int dev, int pin)
         int ctl = fdt_phandle((uint32_t)fdt_cells(map + at + 16, 1));
         int ac = (int)fdt_u32(ctl, "#address-cells", 0), ic = (int)fdt_u32(ctl, "#interrupt-cells", 0);
         int len = 20 + (ac + ic) * 4;
-        if (ctl < 0 || ic < 3 || at + len > n)
+        if (ctl < 0 || ic < 1 || ic > 3 || at + len > n)
             return -1;
         if ((uint32_t)fdt_cells(map + at, 1) == addr && (uint32_t)fdt_cells(map + at + 12, 1) == want) {
-            const uint8_t *i = map + at + 20 + ac * 4;
-            return (int)fdt_cells(i + 4, 1) + (fdt_cells(i, 1) ? 16 : 32);
+            uint32_t c[3];
+            int level;
+            for (int k = 0; k < ic; k++)
+                c[k] = (uint32_t)fdt_cells(map + at + 20 + (ac + k) * 4, 1);
+            return irq_spec(c, ic, &level);
         }
         at += len;
     }
@@ -251,7 +254,7 @@ void pci_msi_message(const struct pci_dev *d, int vec, uint64_t *address, uint32
     }
     *address = 0;
     *data = 0;
-    int r = gic_msi_message(dev, vec, address, data);
+    int r = msi_message(dev, vec, address, data);
     if (r < 0)
         kprintf("pci: %02x:%02x.%x: no message interrupt (%d)\n", d->bus, d->dev, d->fn, r);
 }

@@ -149,7 +149,10 @@ int main(void)
                    labs((long)t.tms_stime - (long)(s3 * hz)) <= 2);
     long su, ss;
     stat_times(&su, &ss);
-    check("/proc/self/stat", labs(su - (long)(u3 * hz)) <= 2 && labs(ss - (long)(s3 * hz)) <= 2);
+    double u4, s4;                      /* (what passed since u3 and s3, as a virtual CPU may stall) */
+    usage(&u4, &s4);
+    check("/proc/self/stat", su >= (long)(u3 * hz) - 2 && su <= (long)(u4 * hz) + 2 &&
+                             ss >= (long)(s3 * hz) - 2 && ss <= (long)(s4 * hz) + 2);
     check("/proc/stat sys", proc_stat_sys() - sys0 >= 20);
 
     /* a child's times, once waited for */
@@ -187,8 +190,13 @@ int main(void)
     setitimer(ITIMER_VIRTUAL, &it, 0);
     it = (struct itimerval){ { 0, 100000 }, { 0, 100000 } };
     check("setitimer prof", setitimer(ITIMER_PROF, &it, &got) == 0 && got.it_value.tv_usec == 0);
+    double cpu0 = now(CLOCK_PROCESS_CPUTIME_ID), wall0 = now(CLOCK_MONOTONIC);
     spin_kernel(0.35);
-    check("prof fires with system time", prof >= 2 && prof <= 5);
+    int fired = prof;
+    double cpu1 = now(CLOCK_PROCESS_CPUTIME_ID), wall1 = now(CLOCK_MONOTONIC);
+    if (fired < 2 || fired > 5)
+        printf("cputimetest: %d signals in %.3f s of CPU time, %.3f s\n", fired, cpu1 - cpu0, wall1 - wall0);
+    check("prof fires with system time", fired >= 2 && fired <= 5);
     it = (struct itimerval){ { 0, 0 }, { 0, 0 } };
     check("disarm", setitimer(ITIMER_PROF, &it, &got) == 0 && got.it_interval.tv_usec == 100000);
     check("getitimer off", getitimer(ITIMER_PROF, &got) == 0 && got.it_value.tv_sec == 0 &&

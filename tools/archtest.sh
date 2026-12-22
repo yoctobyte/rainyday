@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Rainyday on a port's QEMU machine (tickets 0167, 0168, 0171): Alpine's
+# minirootfs, unmodified, as the initramfs; a script as /init goes through
+# what a shell needs, on each of the port's machines (the end of this file):
+# one CPU and several, devices over virtio-mmio and over PCI (virtio, NVMe,
+# AHCI, e1000), by messages and by interrupt lines, and a disk hot-added and
+# pulled out (archhot.py).
+#   tools/archtest.sh ARCH [KERNEL-IMAGE]    (default kernel/build/gcc-ARCH/Image:
+#       make -C kernel TOOLCHAIN=gcc PROFILE=ARCH)
+# ONLY=name: that machine alone. The machines run side by side (JOBS, 3 at a time).
+# Needs tools/arch-fetch.sh's files. "archtest: ok" last.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+arch=${1:?usage: archtest.sh ARCH [IMAGE]}
+kernel=${2:-$here/../kernel/build/gcc-$arch/Image}
+payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-arch.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
+cat > "$work/init" <<'EOF'
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmp /tmp; cd /tmp
+t() { if [ "$2" = "$3" ]; then echo "arch: ok $1"; else echo "arch: FAIL $1: got '$2', not '$3'"; fi; }
+t machine "$(uname -m)" "$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline)"
+t release "$(. /etc/os-release; echo $ID)" alpine
+t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
+t arithmetic "$(awk 'BEGIN { printf "%.6f", exp(1) * 3 }')" 8.154845
+i=0; while [ $i -lt 100 ]; do (exit 3); [ $? = 3 ] || break; i=$((i + 1)); done
+t "100 forks" $i 100
+dd if=/dev/urandom of=big bs=64k count=64 2>/dev/null
+t "gzip and back" "$(gzip -c big | gunzip | sha256sum)" "$(sha256sum < big)"
+trap 'got=usr1' USR1; kill -USR1 $$; t "a signal's handler" "$got" usr1; trap - USR1
+sleep 100 & kill $!; wait $!; t "killed" $? 143
+t "a fault" "$(sh -c 'kill -SEGV $$'; echo $?)" 139
+for i in 1 2 3 4 5 6 7 8; do seq 1 20000 | sha256sum > p$i & done; wait
+t "eight at once" "$(cat p? | sort -u | wc -l)" 1
+s=$(date +%s); sleep 2; e=$(($(date +%s) - s)); t "two seconds" "$([ $e -ge 2 ] && [ $e -le 4 ] && echo yes || echo $e)" yes
+t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
+ip link set eth0 up 2>/dev/null
+t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
+for d in vda nvme0n1 sda; do
+  [ -e /sys/block/$d ] || continue
+  echo "cold: $(sha256sum < /dev/$d)"        # (the host compares these with its images)
+  echo "on $d" > /dev/$d; sync; t "the disk $d" "$(dd if=/dev/$d bs=512 count=1 2>/dev/null | head -1)" "on $d"
+  dd if=/tmp/big of=/dev/$d bs=64k count=15 conv=fsync 2>/dev/null
+  t "$d: 960 KiB there and back" "$(dd if=/dev/$d bs=64k count=15 2>/dev/null | sha256sum)" "$(head -c 983040 /tmp/big | sha256sum)"
+  echo "written: $(sha256sum < /dev/$d)"
+  t "$d's size" "$(cat /sys/block/$d/size)" 2048
+done
+t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
+cat /proc/interrupts
+# messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
+want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
+case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its or none" ;; esac
+if [ -n "$r" ]; then
+  t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
+  # a disk put in a slot, read, pulled out, twice (the host does it at these words)
+  for i in 1 2; do
+    echo "HOT-ADD $i"; n=0; while [ ! -e /dev/vdb ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    echo "hot: waited $n"; t "hot-added $i" "$( { sha256sum < /dev/vdb; } 2>&1)" "$(sed 's/.*hot=\([0-9a-f]*\).*/\1  -/' /proc/cmdline)"
+    grep -E "$r" /proc/interrupts
+    echo "HOT-DEL $i"; n=0; while [ -e /dev/vdb ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+    t "pulled out $i" "$([ -e /dev/vdb ] || echo gone)" gone
+    sleep 1
+  done
+fi
+t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' /proc/cmdline)"
+echo ARCH-DONE
+EOF
+chmod +x "$work/init"
+"$here/mkcpio.py" "$work/r.cpio" "=$payload/root/" "init=$work/init" || exit 1
+kernel=$(realpath "$kernel")
+run() {                         # run NAME CPUS QEMU-ARGS...: in its own directory, its verdict in "verdict"
+  local name=$1 n=$2 w=$work/$1 rc hot seeded cold written now more=(); shift 2
+  [[ -z ${ONLY:-} || $ONLY == "$name" ]] || return 0
+  mkdir "$w"; cd "$w" || exit 1
+  names+=("$name")
+  [[ $arch == aarch64 ]] && more=(-semihosting-config enable=on,target=native)
+  while (( $(jobs -rp | wc -l) >= ${JOBS:-3} )); do wait -n; done
+  (
+  for i in 0 1 2; do head -c 1048576 /dev/urandom > "disk$i"; done
+  sums() { for ((i = 0; i < disks; i++)); do sha256sum < "disk$i"; done | sort; }
+  seeded=$(sums)
+  head -c 1048576 /dev/urandom > hot; hot=$(sha256sum < hot | cut -d' ' -f1)
+  : > log
+  [[ $msi == none ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
+  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$arch" "$@" "${more[@]}" -smp "$n" -m 512M -display none -no-reboot \
+    -qmp unix:qmp,server=on,wait=off -serial stdio -global virtio-mmio.force-legacy=false \
+    -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
+    -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
+  rc=$?
+  # what the guest read before it wrote is what was there; what it wrote is there now
+  cold=$(tr -d '\r' < log | sed -n 's/^cold: //p' | sort)
+  written=$(tr -d '\r' < log | sed -n 's/^written: //p' | sort)
+  now=$(sums)
+  [[ $cold == "$seeded" ]] || echo "arch: FAIL the disks read otherwise than the host wrote them" >> log
+  [[ $written == "$now" && $now != "$seeded" ]] || echo "arch: FAIL the host's images are not what was written" >> log
+  if grep -aq ARCH-DONE log && ! grep -aqE 'arch: FAIL|panic|outside uaccess' log && [[ $rc == 33 ]]; then
+    echo "archtest: $name ok ($(grep -ac 'arch: ok' log) checks)"
+  else
+    echo "archtest: $name FAIL (QEMU's status $rc)"
+    grep -aE 'arch: FAIL|panic|trap|uaccess|rainyday: pid|^HOT|^hot|vdb' log | head -30; cat hotlog 2> /dev/null; tail -5 log
+  fi > verdict
+  ) &
+}
+names=()
+mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
+# PCI: each device on the root bus or behind a port of its own
+pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis=2 -device pcie-root-port,id=p3,chassis=3
+     -device pcie-root-port,id=p4,chassis=4 -device virtio-blk-pci,drive=d0,bus=p1
+     -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1,bus=p2
+     -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
+case $arch in
+aarch64)
+  disks=1 msi=none
+  run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
+  run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
+  disks=3 msi=v2m
+  run pci-msi 2 -machine virt -cpu cortex-a57 "${pci[@]}" -device e1000,netdev=n0
+  msi=its
+  run pci-its 2 -machine virt,gic-version=3 -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+  msi=none
+  run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
+riscv64)
+  disks=1 msi=none
+  run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"
+  run rv64-smp4 4 -machine virt -cpu rv64 "${mmio[@]}"
+  run rva23-smp2 2 -machine virt -cpu rva23s64 "${mmio[@]}"
+  disks=3
+  run pci-lines 2 -machine virt -cpu rv64 "${pci[@]}" -device e1000,netdev=n0 ;;
+*) echo "archtest: no machines for $arch"; exit 1 ;;
+esac
+wait
+bad=0
+for n in "${names[@]}"; do cat "$work/$n/verdict"; grep -q "^archtest: $n ok" "$work/$n/verdict" || bad=1; done
+[[ ${#names[@]} -gt 0 && $bad == 0 ]] && echo "archtest: ok"
+[[ $bad == 0 ]]

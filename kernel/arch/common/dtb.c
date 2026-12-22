@@ -1,21 +1,39 @@
-/* Rainyday aarch64: what the loader hands over: the device tree (boot_dtb,
-   x0 at entry): RAM, the command line and the initramfs (/chosen). */
+/* Rainyday: what the loader hands over: the device tree (boot_dtb, a
+   register at entry): RAM, the command line and the initramfs (/chosen). */
 #include <stdint.h>
 #include "asm/layout.h"
 #include "../../mm.h"
 #include "../../multiboot.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
-#include "arm64.h"
+#include "../../dev/virtio.h"
+#include "common.h"
 
 struct bootinfo boot;
 
 int dtb_init(void)
 {
     static int r = 1;
-    if (r > 0)                          /* (boot.S mapped it, below 512 GiB) */
+    if (r > 0)                          /* (boot.S mapped it, in the direct map's first part) */
         r = boot_dtb && !(boot_dtb & 7) && boot_dtb < DIRECT_MAP_SIZE ? fdt_init(P2V(boot_dtb)) : -1;
     return r;
+}
+
+int fdt_irq(int node, int i, int *level)
+{
+    uint32_t c[3];
+    int n = fdt_interrupt(node, i, c, 3);
+    return n < 1 ? -1 : irq_spec(c, n, level);
+}
+
+void virtio_mmio_scan(void)
+{
+    for (int n = fdt_find(0, "virtio,mmio"); n >= 0; n = fdt_find(n, "virtio,mmio")) {
+        uint64_t a, s;
+        int level, irq = fdt_irq(n, 0, &level);
+        if (irq > 0 && fdt_reg(n, 0, &a, &s) == 0)
+            virtio_mmio_add(a, s, (uint32_t)irq);
+    }
 }
 
 static void add_ram(uint64_t lo, uint64_t hi)

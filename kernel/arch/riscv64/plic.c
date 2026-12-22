@@ -1,0 +1,224 @@
+/* Rainyday riscv64: the platform interrupt controller (RISC-V's PLIC, its
+   specification 1.0.0): up to 1023 lines, each with a priority; a context
+   per CPU and mode with its own enables, threshold and claim register. All
+   lines go to the boot CPU. Interrupts by message (AIA's IMSIC) are not
+   driven yet: devices use their lines. */
+#include <stdint.h>
+#include "asm/io.h"
+#include "asm/irq.h"
+#include "asm/smp.h"
+#include "asm/trap.h"
+#include "../../mm.h"
+#include "../../errno.h"
+#include "../../kprintf.h"
+#include "../../random.h"
+#include "../../lib/fdt.h"
+#include "riscv.h"
+
+#define PRIORITY(irq)   (4 * (uint32_t)(irq))
+#define ENABLE(ctx)     (0x2000 + 0x80 * (uint32_t)(ctx))
+#define THRESHOLD(ctx)  (0x200000 + 0x1000 * (uint32_t)(ctx))
+#define CLAIM(ctx)      (0x200004 + 0x1000 * (uint32_t)(ctx))
+
+#define NIRQ  1024
+#define NLINE 64                        /* handlers on shared lines, all together */
+static struct line {
+    int irq;
+    void (*fn)(void);
+    void (*fn_arg)(void *);
+    void *arg;
+} lines[NLINE];
+
+static volatile uint8_t *plic;
+static int nirq, ctx = -1;              /* lines it has; the boot CPU's supervisor context */
+static uint32_t counts[NIRQ];           /* (all on the boot CPU) */
+static uint32_t own[MAXCPU][16];        /* each CPU's timer and messages, by scause */
+
+void irq_count(int cause) { own[cpu_index()][cause & 15]++; }
+
+int irq_spec(const uint32_t *c, int n, int *level)      /* { its number }: the PLIC takes them all as levels */
+{
+    if (n < 1 || c[0] == 0 || c[0] >= NIRQ)
+        return -1;
+    *level = 1;
+    return (int)c[0];
+}
+
+/* the context whose interrupts-extended entry is the boot CPU's own
+   controller with the supervisor's external interrupt */
+static int find_context(int node)
+{
+    int n;
+    const uint8_t *x = fdt_prop(node, "interrupts-extended", &n);
+    for (int i = 0; x && (i + 1) * 8 <= n; i++) {
+        int intc = fdt_phandle((uint32_t)fdt_cells(x + i * 8, 1)), l;
+        if (intc < 0 || fdt_cells(x + i * 8 + 4, 1) != IRQ_EXTERNAL)
+            continue;
+        const void *reg = fdt_prop(fdt_parent(intc), "reg", &l);
+        if (reg && fdt_cells(reg, l >= 8 ? 2 : 1) == cpus[0].hart)
+            return i;
+    }
+    return -1;
+}
+
+int plic_init(void)
+{
+    int node = fdt_find(0, "riscv,plic0");
+    if (node < 0)
+        node = fdt_find(0, "sifive,plic-1.0.0");
+    uint64_t a, n;
+    if (node < 0 || fdt_reg(node, 0, &a, &n) < 0 || (ctx = find_context(node)) < 0 || !(plic = ioremap(a, n)))
+        return -1;
+    nirq = (int)fdt_u32(node, "riscv,ndev", 0) + 1;
+    if (nirq > NIRQ)
+        nirq = NIRQ;
+    for (int i = 1; i < nirq; i++)
+        writel(1, plic + PRIORITY(i));
+    for (int i = 0; i < nirq; i += 32)
+        writel(0, plic + ENABLE(ctx) + i / 8);
+    writel(0, plic + THRESHOLD(ctx));
+    kprintf("rainyday: PLIC, %d interrupts\n", nirq - 1);
+    return 0;
+}
+
+void irq_unmask(int irq)
+{
+    if (irq < 1 || irq >= nirq)
+        return;
+    volatile uint8_t *r = plic + ENABLE(ctx) + irq / 32 * 4;
+    writel(readl(r) | 1u << (irq % 32), r);
+}
+
+static void mask(int irq)
+{
+    volatile uint8_t *r = plic + ENABLE(ctx) + irq / 32 * 4;
+    writel(readl(r) & ~(1u << (irq % 32)), r);
+}
+
+static int add(int irq, void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    if (irq < 1 || irq >= nirq)
+        return -1;
+    for (int i = 0; i < NLINE; i++)
+        if (!lines[i].irq) {
+            lines[i] = (struct line){ irq, fn, fn_arg, arg };
+            irq_unmask(irq);
+            return 0;
+        }
+    return -1;
+}
+
+static void drop(int irq, void (*fn_arg)(void *), void *arg)
+{
+    int left = 0;
+    for (int i = 0; i < NLINE; i++) {
+        if (lines[i].irq == irq && lines[i].fn_arg == fn_arg && lines[i].arg == arg)
+            lines[i] = (struct line){ 0, 0, 0, 0 };
+        left += lines[i].irq == irq;
+    }
+    if (!left && irq >= 1 && irq < nirq)
+        mask(irq);
+}
+
+void irq_register(int irq, void (*fn)(void))
+{
+    for (int i = 0; i < NLINE; i++)
+        if (irq && lines[i].irq == irq && lines[i].fn == fn)
+            return;
+    if (add(irq, fn, 0, 0) < 0)
+        kprintf("rainyday: interrupt %d: no handler possible\n", irq);
+}
+
+int irq_register_arg(int irq, void (*fn)(void *), void *arg) { return add(irq, 0, fn, arg); }
+void irq_unregister_arg(int irq, void (*fn)(void *), void *arg) { drop(irq, fn, arg); }
+int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci) { (void)pci; return add((int)gsi, fn, 0, 0); }
+
+int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    return add((int)gsi, fn_arg ? 0 : fn, fn_arg, arg);
+}
+
+void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg) { drop((int)gsi, fn_arg, arg); }
+
+int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
+int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
+void msi_free(int vec) { (void)vec; }
+
+int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
+{
+    (void)dev; (void)irq; (void)address; (void)data;
+    return -ENOSYS;
+}
+
+void plic_handle(void)
+{
+    uint32_t irq;
+    if (cpu_index() != 0 || !plic)
+        return;
+    while ((irq = readl(plic + CLAIM(ctx))) != 0) {
+        if (irq < NIRQ)
+            counts[irq]++;
+        random_add_interrupt((int)irq);
+        int any = 0;
+        for (int i = 0; i < NLINE; i++) {
+            struct line l = lines[i];
+            if (l.irq != (int)irq)
+                continue;
+            any = 1;
+            if (l.fn)
+                l.fn();
+            else if (l.fn_arg)
+                l.fn_arg(l.arg);
+        }
+        writel(irq, plic + CLAIM(ctx)); /* (complete: taken only while the line is enabled) */
+        if (!any)
+            mask((int)irq);             /* (nobody's: it would come again for ever) */
+    }
+}
+
+/* ---- /proc/interrupts, /proc/stat's intr ---- */
+
+uint64_t irq_total(void)
+{
+    uint64_t t = 0;
+    for (int i = 0; i < NIRQ; i++)
+        t += counts[i];
+    for (int c = 0; c < MAXCPU; c++)
+        t += (uint64_t)own[c][IRQ_TIMER] + own[c][IRQ_SOFT];
+    return t;
+}
+
+#define APPEND(...) do { \
+        if (len < (long)n) \
+            len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
+    } while (0)
+
+long arch_interrupts(char *buf, size_t n)
+{
+    long len = 0;
+    APPEND("    ");
+    for (int c = 0; c < MAXCPU; c++)
+        if (cpus[c].online)
+            APPEND("       CPU%-2d", c);
+    APPEND("\n");
+    for (int i = 1; i < nirq; i++) {
+        if (!counts[i])
+            continue;
+        APPEND("%3d:", i);
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                APPEND(" %10u", c ? 0 : counts[i]);
+        APPEND("  PLIC  device\n");
+    }
+    static const struct { const char *tag, *name; int cause; } cpu[] = {
+        { "TMR", "timer", IRQ_TIMER }, { "IPI", "messages between CPUs", IRQ_SOFT },
+    };
+    for (int k = 0; k < 2; k++) {
+        APPEND("%s:", cpu[k].tag);
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                APPEND(" %10u", own[c][cpu[k].cause]);
+        APPEND("  %s\n", cpu[k].name);
+    }
+    return len;
+}

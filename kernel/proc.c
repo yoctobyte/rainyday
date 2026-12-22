@@ -1703,8 +1703,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     memcpy(c->exe, p->exe, sizeof c->exe);
     c->sig_blocked = p->sig_blocked;
 
-    arch_thread_fork(c, p, (flags & CLONE_SETTLS) != 0, tls);
     *c->tf = *p->tf;
+    arch_thread_fork(c, p, (flags & CLONE_SETTLS) != 0, tls);   /* (the TLS may be a register of the frame) */
     tf_set_ret(c->tf, 0);
     if (child_stack)
         tf_set_sp(c->tf, child_stack);

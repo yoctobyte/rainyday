@@ -191,8 +191,8 @@ int main(void)
     hits = 0;
     check("create cputime", timer_create(CLOCK_PROCESS_CPUTIME_ID, &ev, &t5) == 0);
     struct itimerspec cpu = { { 0, 0 }, { 0, 50000000 } };
+    long c0 = now_ms(CLOCK_PROCESS_CPUTIME_ID);     /* (before it is set: a stalled virtual CPU's time counts too) */
     timer_settime(t5, 0, &cpu, 0);
-    long c0 = now_ms(CLOCK_PROCESS_CPUTIME_ID);
     volatile unsigned long x = 0;
     while (!hits && now_ms(CLOCK_PROCESS_CPUTIME_ID) - c0 < 2000)
         x++;

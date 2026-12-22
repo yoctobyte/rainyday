@@ -19,6 +19,8 @@
 
 #ifdef __aarch64__
 static const unsigned int code[] = { 0x52800540, 0xD65F03C0 };          /* mov w0, #42; ret */
+#elif defined __riscv
+static const unsigned int code[] = { 0x02A00513, 0x00008067 };          /* li a0, 42; ret */
 #else
 static const unsigned char code[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };   /* mov eax, 42; ret */
 #endif

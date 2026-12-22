@@ -21,8 +21,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#ifdef __aarch64__
+#if defined __aarch64__ || defined __riscv
+#ifdef __riscv
+#define ARCH_HERE AUDIT_ARCH_RISCV64
+#else
 #define ARCH_HERE AUDIT_ARCH_AARCH64
+#endif
 #define SYS_getpgrp SYS_getsid           /* (there is none: another harmless call) */
 #define TRAP_RET 0                       /* the skipped call returns its first argument (0 here) */
 #else

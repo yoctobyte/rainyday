@@ -73,7 +73,11 @@ int main(void)
     check("no drift", first && last == first);
 
     /* hints */
+#ifdef __riscv
+    char *want = (char *)0x1000000000UL;    /* (Sv39: 256 GiB for a program) */
+#else
     char *want = (char *)0x200000000000UL;
+#endif
     char *h = anon(want, K64);
     check("free hint taken", h == want);
     memset(h, 'h', K64);

@@ -6,7 +6,6 @@
 #include "asm/trap.h"
 #include "../../kprintf.h"
 #include "../../console.h"
-#include "../../dev/virtio.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
 #include "arm64.h"
@@ -79,10 +78,5 @@ void arch_init_devices(void)
     console_irq_enable();
     timer_cpu_init();
     smp_start();                        /* the other CPUs: idle until there is work */
-    for (int n = fdt_find(0, "virtio,mmio"); n >= 0; n = fdt_find(n, "virtio,mmio")) {
-        uint64_t a, s;
-        int level, irq = fdt_irq(n, 0, &level);
-        if (irq > 0 && fdt_reg(n, 0, &a, &s) == 0)
-            virtio_mmio_add(a, s, (uint32_t)irq);
-    }
+    virtio_mmio_scan();
 }

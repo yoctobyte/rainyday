@@ -133,7 +133,13 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
 #define ET_DYN      3
 #define PT_PHDR     6
 #define PT_GNU_STACK 0x6474e551         /* its flags: PF_X, an executable stack */
-#define PIE_BASE    0x0000555555554000UL   /* where a position-independent program goes */
+#ifdef ARCH_PIE_BASE
+#define PIE_BASE    ((uint64_t)ARCH_PIE_BASE)   /* where a position-independent program goes */
+#define ASLR_BITS   ARCH_ASLR_BITS      /* pages it, and the mmap area, move by */
+#else
+#define PIE_BASE    0x0000555555554000UL
+#define ASLR_BITS   28
+#endif
 #define AT_BASE     7
 #define ADDR_NO_RANDOMIZE 0x0040000         /* personality(2): this process's layout fixed */
 
@@ -143,7 +149,8 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
    the stack's top moves by up to 16 GiB and its first byte within 8 KiB,
    the mmap area (and the dynamic linker at its top) by up to 1 TiB below
    the stack, the program by up to 1 TiB above its usual base, the heap by
-   up to 32 MiB after the program. */
+   up to 32 MiB after the program. (A smaller address space moves less:
+   ASLR_BITS.) */
 int randomize_va_space = 2;
 
 static uint64_t rnd_pages(int bits)
@@ -281,8 +288,8 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     struct loaded prog, interp;
     int rnd = randomize_va_space > 0 && !(p->personality & ADDR_NO_RANDOMIZE);
     uint64_t stack_top = USER_STACK_TOP - (rnd ? rnd_pages(22) : 0);
-    uint64_t mmap_top = stack_top - USER_STACK_SIZE - PAGE_SIZE - (rnd ? rnd_pages(28) : 0);
-    int r = load_image(p, ip, dyn_bias(ip, PIE_BASE, rnd ? rnd_pages(28) : 0, 0), &prog);
+    uint64_t mmap_top = stack_top - USER_STACK_SIZE - PAGE_SIZE - (rnd ? rnd_pages(ASLR_BITS) : 0);
+    int r = load_image(p, ip, dyn_bias(ip, PIE_BASE, rnd ? rnd_pages(ASLR_BITS) : 0, 0), &prog);
     if (r < 0)
         return r;
     uint64_t start = prog.entry, interp_base = 0;

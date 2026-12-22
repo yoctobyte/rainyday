@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""arm64test.sh's hand on the hotplug slot: at the guest's HOT-ADD N in LOG a
+"""archtest.sh's hand on the hotplug slot: at the guest's HOT-ADD N in LOG a
 virtio disk (IMAGE) goes into port p4 by QMP, at HOT-DEL N it is asked back.
-  arm64hot.py QMP-SOCKET LOG IMAGE"""
-import json, re, socket, sys, time
+  archhot.py QMP-SOCKET LOG IMAGE"""
+import json, os, re, socket, sys, time
 
 path, log, image = sys.argv[1:]
-end = time.time() + 60
+end = time.time() + int(os.environ.get("TIMEOUT") or 90)       # (archtest.sh's, for the whole run)
 while True:
     try:
         s = socket.socket(socket.AF_UNIX)
@@ -13,7 +13,7 @@ while True:
         break
     except OSError:
         if time.time() > end:
-            sys.exit("arm64hot: no QMP")
+            sys.exit("archhot: no QMP")
         time.sleep(0.1)
 f = s.makefile("rw")
 gone = set()
@@ -36,7 +36,7 @@ def cmd(name, **args):
         m = line()
         if "return" in m or "error" in m:
             if "error" in m:
-                print("arm64hot:", name, m["error"], file=sys.stderr)
+                print("archhot:", name, m["error"], file=sys.stderr)
             return
 
 
@@ -45,7 +45,7 @@ def wait_for(word):
         if re.search(rb"^" + word.encode() + rb"\r?$", open(log, "rb").read(), re.M):
             return
         time.sleep(0.1)
-    sys.exit("arm64hot: never " + word)
+    sys.exit("archhot: never " + word)
 
 
 line()                                  # the greeting

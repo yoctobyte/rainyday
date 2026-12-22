@@ -1,5 +1,5 @@
-/* Rainyday aarch64: the wall clock: read once from a PL031 (ARM's real-time
-   clock: seconds since 1970) when the device tree has one, then kept on
+/* Rainyday: the wall clock: read once from a PL031 (ARM's real-time clock:
+   seconds since 1970) or QEMU's goldfish (nanoseconds) when the device tree has one, then kept on
    clock_ns; set there too when set here. Without one it starts at 0. The
    calendar arithmetic is Howard Hinnant's public days-from-civil algorithm,
    in both directions (as arch/xtensa/rtc.c). */
@@ -40,24 +40,38 @@ static void civil_from_days(int64_t z, int t[3])
     t[2] = (int)d;
 }
 
-static volatile uint8_t *pl031(void)
+#define GOLDFISH_LOW  0x00              /* reading it latches the high half; written last, it sets */
+#define GOLDFISH_HIGH 0x04
+static int goldfish;
+
+static volatile uint8_t *chip(void)
 {
     static volatile uint8_t *r;
     static int looked;
     uint64_t a, n;
     if (!looked++) {
         int node = fdt_find(0, "arm,pl031");
+        if (node < 0) {
+            node = fdt_find(0, "google,goldfish-rtc");
+            goldfish = 1;
+        }
         if (node >= 0 && fdt_reg(node, 0, &a, &n) == 0)
             r = ioremap(a, n);
         if (r)
-            base = (int64_t)readl(r + PL031_DR) - (int64_t)(clock_ns() / 1000000000u);
+            base = -(int64_t)(clock_ns() / 1000000000u);
+        if (r && goldfish) {
+            uint64_t low = readl(r + GOLDFISH_LOW);
+            base += (int64_t)(((uint64_t)readl(r + GOLDFISH_HIGH) << 32 | low) / 1000000000u);
+        } else if (r) {
+            base += (int64_t)readl(r + PL031_DR);
+        }
     }
     return r;
 }
 
 uint64_t rtc_epoch(void)
 {
-    pl031();
+    chip();
     return (uint64_t)(base + (int64_t)(clock_ns() / 1000000000u));
 }
 
@@ -76,6 +90,12 @@ void rtc_set(const int t[6])
     int64_t e = days_from_civil_k(t[0], (unsigned)t[1], (unsigned)t[2]) * 86400 +
                 t[3] * 3600 + t[4] * 60 + t[5];
     base = e - (int64_t)(clock_ns() / 1000000000u);
-    if (pl031())
-        writel((uint32_t)e, pl031() + PL031_LR);
+    volatile uint8_t *r = chip();
+    if (r && goldfish) {
+        uint64_t ns = (uint64_t)e * 1000000000u;
+        writel((uint32_t)(ns >> 32), r + GOLDFISH_HIGH);
+        writel((uint32_t)ns, r + GOLDFISH_LOW);
+    } else if (r) {
+        writel((uint32_t)e, r + PL031_LR);
+    }
 }

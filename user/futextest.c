@@ -258,17 +258,17 @@ int main(void)
     abs.tv_nsec += 20000000;
     if (abs.tv_nsec >= 1000000000)
         abs.tv_sec++, abs.tv_nsec -= 1000000000;
-    check("futex2 wait", syscall(SYS_futex_wait2, &f1, 0, ~0u, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, &abs,
+    check("futex2 wait", syscall(SYS_futex_wait2, &f1, 0, 0xFFFFFFFFUL, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, &abs,
                                  CLOCK_MONOTONIC) == -1 && errno == ETIMEDOUT);
-    check("futex2 wake", syscall(SYS_futex_wake2, &f1, ~0u, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE) == 0);
-    check("futex2 bad", syscall(SYS_futex_wake2, &f1, ~0u, 1, 0) == -1 && errno == EINVAL);
+    check("futex2 wake", syscall(SYS_futex_wake2, &f1, 0xFFFFFFFFUL, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE) == 0);
+    check("futex2 bad", syscall(SYS_futex_wake2, &f1, 0xFFFFFFFFUL, 1, 0) == -1 && errno == EINVAL);
     done = 0;
     pthread_create(&a, 0, waiter, &f1);
     wait_sleepers();
     struct futex_waitv rq[2] = { { 0, (uintptr_t)&f1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, 0 },
                                  { 0, (uintptr_t)&f2, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, 0 } };
     check("futex2 requeue", syscall(SYS_futex_requeue2, rq, 0, 0, 1) == 1);
-    check("futex2 requeued", syscall(SYS_futex_wake2, &f2, ~0u, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE) == 1);
+    check("futex2 requeued", syscall(SYS_futex_wake2, &f2, 0xFFFFFFFFUL, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE) == 1);
     pthread_join(a, 0);
 
     if (!bad)

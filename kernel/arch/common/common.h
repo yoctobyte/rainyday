@@ -1,0 +1,55 @@
+/* Rainyday: what the 64-bit machines with an MMU and a device tree share
+   (arch/common/: page tables, the big lock, the tick, the device tree's
+   memory, PCI, clock and serial ports), and what each such arch provides
+   for it. x86-64 and Xtensa have their own of all this. Beside these an
+   arch has its pt.h: the page table entries. */
+#ifndef RAINYDAY_ARCH_COMMON_H
+#define RAINYDAY_ARCH_COMMON_H
+
+#include <stdint.h>
+
+/* ---- dtb.c ---- */
+extern uint64_t boot_dtb;               /* the device tree, physical (the arch's boot.S) */
+int dtb_init(void);                     /* read its header (again is fine); 0, -1 none */
+int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node, as irq_register_* takes it, or -1 */
+void virtio_mmio_scan(void);            /* the tree's virtio devices, to dev/virtio.c */
+/* the arch's: an interrupt specifier of its controller's, n cells; -1: none */
+int irq_spec(const uint32_t *c, int n, int *level);
+
+/* ---- vm.c ---- */
+void vm_map_ram(void);                  /* boot.mmap's RAM into the direct map (before pmm_init) */
+int vm_table_fill(uint64_t *table, int from, int n);    /* empty tables under n slots; -1: no memory */
+extern int vm_up;                       /* the frame allocator runs */
+/* the arch's: one program's (or the kernel's: vm_kernel_pml4()) translation
+   of va out of every CPU's TLB; done for sure only after tlb_wait */
+void tlb_inval(uint64_t pml4, uint64_t va);
+void tlb_tables(uint64_t pml4, uint64_t va);    /* tlb_inval, where a table on the way to va goes or comes */
+void tlb_wait(void);
+void tlb_all(void);                     /* everything, at once */
+void tlb_made(uint64_t pml4, uint64_t va);      /* an entry stored where none was: to be seen from here */
+void sync_code(uint64_t pa, uint64_t n);        /* bytes about to be run: every CPU's fetches see them */
+void vm_space_gone(uint64_t pml4);      /* no CPU is on these tables any more; about to be freed */
+void vm_space_new(uint64_t *root);      /* a new space's top table */
+
+/* ---- smp.c ---- */
+enum { IPI_RESCHED, IPI_FLUSH, IPI_STOP };
+void smp_ipi(int what);                 /* such a message came */
+void smp_joined(void);                  /* a new CPU, set up: counted in, and off to the scheduler */
+void bkl_taken(void);                   /* the arch's: this CPU has just got the lock (what others changed meanwhile) */
+int smp_wait_for(int cpu);              /* its starter: until it is; -1: it never came */
+uint64_t smp_stack(void);               /* the top of a stack for one; 0: no memory */
+void ipi_send(int cpu, int what);       /* the arch's */
+void timer_cpu_init(void);              /* this CPU's timer, ticking */
+
+/* ---- timer.c: cycles() (asm/clock.h) is the arch's counter ---- */
+void clock_start(uint64_t hz, const char *what);        /* it runs at hz */
+void timer_irq(int user);               /* this CPU's timer came */
+void timer_set(uint64_t at);            /* the arch's: the interrupt when cycles() reaches at */
+void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this CPU */
+
+/* ---- pci.c ---- */
+/* the arch's: the message by which device dev (as the controller knows it)
+   raises msi_alloc's interrupt; 0, or an error */
+int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data);
+
+#endif

@@ -42,7 +42,6 @@ static inline int cpu_index(void)
 #define this_cpu (&cpus[cpu_index()])
 
 void smp_start(void);                   /* the other CPUs (after the GIC is set up) */
-void smp_ipi(int sgi);                  /* a message from another CPU (gic.c) */
 void smp_kick(void);                    /* work for a halted CPU: wake one */
 void smp_stop_others(void);             /* power off, restart, panic: the others halted */
 

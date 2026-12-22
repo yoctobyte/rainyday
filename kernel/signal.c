@@ -602,8 +602,13 @@ long sys_sigaltstack(unsigned long uss, unsigned long uoss)
 }
 
 /* the kernel's struct sigaction (not libc's): handler, flags, restorer
-   (words), the 64-bit mask */
-#define SIGACTION_SIZE (3 * UWORD + 8)
+   (words; no restorer on the arches that never had one), the 64-bit mask */
+#ifdef ARCH_NO_RESTORER
+#define SIGACTION_WORDS 2
+#else
+#define SIGACTION_WORDS 3
+#endif
+#define SIGACTION_SIZE (SIGACTION_WORDS * UWORD + 8)
 
 long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size)
 {
@@ -619,8 +624,8 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
             return -EFAULT;
         n.handler = get_word(b);
         n.flags = get_word(b + UWORD);
-        n.restorer = get_word(b + 2 * UWORD);
-        memcpy(&n.mask, b + 3 * UWORD, 8);
+        n.restorer = SIGACTION_WORDS > 2 ? get_word(b + 2 * UWORD) : 0;
+        memcpy(&n.mask, b + SIGACTION_WORDS * UWORD, 8);
         n.mask &= ~UNBLOCKABLE;
     }
     struct k_sigaction old = p->sighand->act[sig];
@@ -635,8 +640,9 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
     if (oact) {
         put_word(b, old.handler);
         put_word(b + UWORD, old.flags);
-        put_word(b + 2 * UWORD, old.restorer);
-        memcpy(b + 3 * UWORD, &old.mask, 8);
+        if (SIGACTION_WORDS > 2)
+            put_word(b + 2 * UWORD, old.restorer);
+        memcpy(b + SIGACTION_WORDS * UWORD, &old.mask, 8);
         if (copy_to_user(oact, b, SIGACTION_SIZE))
             return -EFAULT;
     }

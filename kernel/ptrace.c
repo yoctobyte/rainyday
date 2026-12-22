@@ -417,6 +417,10 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     }
     }
 
+#ifdef ARCH_NO_STEP
+    if (req == PTRACE_SINGLESTEP)
+        return -EIO;
+#endif
     int need_stop = req != PTRACE_KILL && req != PTRACE_INTERRUPT;
     struct proc *q = tracee(pid, need_stop, &err);
     if (!q) {

@@ -81,10 +81,9 @@ static void dist_wait(void)             /* version 3: until a change of enables 
 /* ---- the device tree ---- */
 
 /* an interrupt specifier: { 0 SPI or 1 PPI, number, flags (1 and 2 edge, 4 and 8 level) } */
-int fdt_irq(int node, int i, int *level)
+int irq_spec(const uint32_t *c, int n, int *level)
 {
-    uint32_t c[3];
-    if (fdt_interrupt(node, i, c, 3) < 3 || c[0] > 1)
+    if (n < 3 || c[0] > 1)
         return -1;
     *level = (c[2] & 0xC) != 0;
     return (int)(c[1] + (c[0] ? 16 : 32));
@@ -317,7 +316,7 @@ static void v2m_init(void)
         msi_count = 0;
 }
 
-int gic_msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
+int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
 {
     if (is_lpi(irq))
         return its_map(dev, irq, address, data);
@@ -371,7 +370,7 @@ void irq_percpu_on(int irq)
 
 /* ---- the CPUs' messages ---- */
 
-void gic_send_ipi(int cpu, int sgi)
+void ipi_send(int cpu, int sgi)
 {
     dsb_ishst();                        /* (what it is about is seen first) */
     if (version == 3) {

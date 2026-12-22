@@ -32,6 +32,11 @@
 #define VERSION "LINUX_2.6.39"
 #define HAVE_TIME 0
 #define SYS_time SYS_gettimeofday
+#elif defined __riscv
+#define V "__vdso_"
+#define VERSION "LINUX_4.15"
+#define HAVE_TIME 0
+#define SYS_time SYS_gettimeofday
 #else
 #define V "__vdso_"
 #define VERSION "LINUX_2.6"

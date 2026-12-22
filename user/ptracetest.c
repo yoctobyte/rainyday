@@ -59,6 +59,31 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     (void)r;
     ptrace(PTRACE_SETREGSET, pid, (void *)0x404, &io);
 }
+#elif defined __riscv
+#define PC(r)     (r).pc
+#define SP(r)     (r).sp
+#define RET(r)    (r).a0
+#define BRK       0x00100073UL            /* ebreak, the 4-byte one */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   ".option push; .option norvc; ebreak; .option pop"
+#define BRK_PAST  0
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long getregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_GETREGSET, pid, (void *)1, &io);
+}
+static long setregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_SETREGSET, pid, (void *)1, &io);
+}
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->a7; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    r->a7 = nr;
+    setregs(pid, r);
+}
 #else
 #define PC(r)     (r).rip
 #define SP(r)     (r).rsp
@@ -203,7 +228,12 @@ int main(int argc, char **argv)
     check("pokedata", ptrace(PTRACE_POKEDATA, pid, (void *)&target, (void *)5678L) == 0);
     struct user_regs_struct regs;
     check("getregs", getregs(pid, &regs) == 0 && PC(regs) != 0 && SP(regs) != 0);
-#ifndef __aarch64__                     /* (none of the older requests on arm64) */
+#ifdef __riscv
+    struct { double f[32]; unsigned fcsr, pad; } fp;    /* (Linux's __riscv_d_ext_state) */
+    struct iovec fio = { &fp, sizeof fp };
+    check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
+                       ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
+#elif !defined __aarch64__              /* (none of the older requests on arm64) */
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
     check("peekuser rip", errno == 0 && (unsigned long)v == regs.rip);
@@ -355,6 +385,11 @@ int main(int argc, char **argv)
         _exit(0);
     }
     check("step: stop", stopped_with(pid, SIGSTOP));
+    siginfo_t sinfo;
+#ifdef __riscv                          /* (there is none in the architecture) */
+    check("no single step: eio", ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == -1 && errno == EIO);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+#else
     unsigned long last = 0;
     int moved = 0, steps;
     for (steps = 0; steps < 20; steps++) {
@@ -364,10 +399,10 @@ int main(int argc, char **argv)
         moved += PC(regs) != last;
         last = PC(regs);
     }
-    siginfo_t sinfo;
     check("step siginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &sinfo) == 0 && sinfo.si_signo == SIGTRAP);
     check("single steps", steps == 20 && moved >= 10);
     check("step: eflags clean", getregs(pid, &regs) == 0);
+#endif
     finish(pid, "step child", 0);
 
     /* a breakpoint, and signal-delivery-stops */

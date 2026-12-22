@@ -22,6 +22,8 @@
 #define PG 4096UL
 #ifdef __aarch64__
 #define USER_TOP 0x0001000000000000UL
+#elif defined __riscv
+#define USER_TOP 0x0000004000000000UL
 #else
 #define USER_TOP 0x0000800000000000UL
 #endif
@@ -124,7 +126,7 @@ int main(void)
     /* a huge region: by regions, not page by page */
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    uint64_t big = 1UL << 44;
+    uint64_t big = USER_TOP / 8;           /* 16 TiB where that is 128 */
     char *h = mmap(0, big, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (h != MAP_FAILED) {
         unsigned char v;
@@ -139,7 +141,7 @@ int main(void)
             fail("mincore of a huge region's last page", -1);
         munmap(h, big);
     } else {
-        fail("mmap of 16 TiB PROT_NONE", -1);
+        fail("mmap of an eighth of the address space PROT_NONE", -1);
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (t1.tv_sec - t0.tv_sec > 2)

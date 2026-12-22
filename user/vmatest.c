@@ -217,10 +217,14 @@ int main(void)
 {
     /* far below where mappings are placed (top down from near the top):
        nothing of libc's lands in the arena's holes */
+#ifdef __riscv
+    arena = (char *)0x1000000000UL;         /* (Sv39: 256 GiB for a program) */
+#else
     arena = (char *)0x100000000000UL;
+#endif
     if (mmap(arena, NP * PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != arena ||
         munmap(arena, NP * PG) < 0)
-        return fail("an arena at 16 TiB", 0, -1);
+        return fail("an arena low down", 0, -1);
     memset(model, -1, sizeof model);
     if (run(20000, 1) || heap_gone(0) || heap_gone(1))
         return 1;

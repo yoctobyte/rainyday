@@ -21,8 +21,19 @@
 
 #ifdef __aarch64__
 #define PAST_END 0xfff000000000UL       /* 64 GiB below the end of the user half */
+#elif defined __riscv
+#define PAST_END 0x3ff0000000UL         /* (Sv39: 256 GiB for a program) */
+#define BIG      (1UL << 36)
+#define PLACE    0x2000000000UL
+#define NEAR     0x1000000000UL
 #else
 #define PAST_END 0x7ff000000000UL
+#endif
+
+#ifndef BIG
+#define BIG      (1UL << 44)
+#define PLACE    0x500000000000UL
+#define NEAR     0x100000000000UL
 #endif
 
 static int bad;
@@ -110,7 +121,7 @@ static void test_shm(void)
 
     /* at a given address, and SHM_RND */
     id = shmget(IPC_PRIVATE, 8192, 0600);
-    char *want = (char *)0x500000000000UL;
+    char *want = (char *)PLACE;
     char *at = shmat(id, want, 0);
     check("at address", at == want);
     check("occupied", shmat(id, want, 0) == (void *)-1 && errno == EINVAL);
@@ -121,10 +132,10 @@ static void test_shm(void)
     shmctl(id, IPC_RMID, 0);
 
     /* a big segment at a given address: one look at what is there, not one
-       per page (2^32 pages here: the fuzzer's hang, ticket 0055) */
-    id = shmget(IPC_PRIVATE, 1UL << 44, 0600 | SHM_NORESERVE);
+       per page (2^32 pages here, 2^24 on Sv39: the fuzzer's hang, ticket 0055) */
+    id = shmget(IPC_PRIVATE, BIG, 0600 | SHM_NORESERVE);
     check("big segment", id >= 0);
-    char *near = (char *)0x100000000000UL, *blk = mmap(near + (1UL << 44) - 4096, 4096, PROT_READ,
+    char *near = (char *)NEAR, *blk = mmap(near + BIG - 4096, 4096, PROT_READ,
                                                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);

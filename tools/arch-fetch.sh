@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# What the tests of a port need, into $RAINYDAY_ARCHES/ARCH (default
+# /scratch/rainyday/ARCH): root/ (Alpine's minirootfs), busybox (its static
+# one), sysroot/ (glibc, Linux's headers and libgcc: Debian's or Ubuntu's cross
+# packages; riscv64's from Debian stable whatever the host is, as Ubuntu's need
+# an RVA23 CPU, with vectors).
+#   tools/arch-fetch.sh aarch64|riscv64|...    (the machine's name, uname -m)
+set -euo pipefail
+arch=${1:?usage: arch-fetch.sh ARCH}
+case $arch in
+  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; *) deb=$arch ;;
+esac
+d=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
+site=https://dl-cdn.alpinelinux.org/alpine/latest-stable
+mkdir -p "$d"; dl=$(mktemp -d "$d/dl.XXXXXX"); cd "$dl"
+get() { curl -fsS --max-time 300 -o "$1" "$2"; }
+get rel.yaml "$site/releases/$arch/latest-releases.yaml"
+f=$(grep -o "alpine-minirootfs-[0-9.]*-$arch.tar.gz" rel.yaml | head -1)
+get "$f" "$site/releases/$arch/$f"
+get "$f.sha256" "$site/releases/$arch/$f.sha256"
+sha256sum -c "$f.sha256"
+get APKINDEX.tar.gz "$site/main/$arch/APKINDEX.tar.gz"
+tar -xzOf APKINDEX.tar.gz APKINDEX > index 2>/dev/null
+v=$(awk '/^P:/{n=substr($0,3)} /^V:/{if(n=="busybox-static"){print substr($0,3); exit}}' index)
+get bb.apk "$site/main/$arch/busybox-static-$v.apk"
+mkdir root bb sysroot
+tar -C root --no-same-owner -xzf "$f"
+tar -C bb -xzf bb.apk 2>/dev/null
+if [[ $arch == riscv64 ]]; then
+  debian=https://deb.debian.org/debian
+  get Packages.xz "$debian/dists/stable/main/binary-amd64/Packages.xz"
+  xz -dc Packages.xz | awk -v want="libc6-dev-$deb-cross linux-libc-dev-$deb-cross libgcc-14-dev-$deb-cross" '
+    BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) need[w[i]] = 1 }
+    /^Package: / { p = $2 } /^Filename: / { f = $2 } /^SHA256: / { if (p in need) { print f, $2; delete need[p] } }' > debs
+  [[ $(wc -l < debs) == 3 ]] || { echo "arch-fetch: Debian's index lacks a package" >&2; exit 1; }
+  while read -r path sum; do
+    f=$(basename "$path"); get "$f" "$debian/$path"
+    echo "$sum  $f" | sha256sum -c
+  done < debs
+else
+  apt-get download "libc6-dev-$deb-cross" "linux-libc-dev-$deb-cross" "libgcc-15-dev-$deb-cross" >/dev/null
+fi
+for p in ./*-cross_*.deb; do dpkg-deb -x "$p" sysroot; done
+for x in root sysroot; do rm -rf -- "${d:?}/$x"; mv "$x" "$d/$x"; done
+cp bb/bin/busybox.static "$d/busybox"
+rm -rf -- "$dl"
+echo "arch-fetch: $d is ready"

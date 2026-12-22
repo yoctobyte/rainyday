@@ -17,8 +17,8 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    KERNEL is an aarch64 Image: the tests built by clang against Alpine's musl, run on
-#                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arm64-fetch.sh first.
+# ARCH=aarch64    (or riscv64) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+#                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
@@ -31,12 +31,16 @@ fcaptest acltest nstest mnttest looptest blkcachetest partscantest fiemaptest ru
 arch=${ARCH:-x86_64}
 # (speedtest: minutes under emulation; name it to run it)
 x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest smaptest syscall32test dritest dribuftest devhosttest vfiotest fbtest speedtest "
-if [[ $arch == aarch64 ]]; then
-  a64=${RAINYDAY_AARCH64:-/scratch/rainyday/aarch64}
+if [[ $arch != x86_64 ]]; then
+  payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
   quick=$(for t in $quick; do [[ $x86only == *" $t "* ]] || echo "$t"; done)
-  BUSYBOX=${BUSYBOX:-$a64/busybox}
-  export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-aarch64}
-  QEMU_CPU=${QEMU_CPU:--cpu cortex-a57}
+  [[ $arch == riscv64 ]] && quick+=" vectortest"
+  BUSYBOX=${BUSYBOX:-$payload/busybox}
+  export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
+  case $arch in
+    aarch64) QEMU_CPU=${QEMU_CPU:--cpu cortex-a57} ;;
+    *) QEMU_CPU=${QEMU_CPU:-} ;;
+  esac
 fi
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
@@ -49,8 +53,8 @@ for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
     "${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}" --threadsafe -I"$here/../include/uapi" "$here/../user/$t.c" "$work/$t" >"$work/$t.cc" 2>&1 ||
       { grep -m1 error "$work/$t.cc"; exit 1; }
-  elif [[ $arch == aarch64 ]]; then
-    "$here/arm64-cc.sh" -O2 -w -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
+  elif [[ $arch != x86_64 ]]; then
+    ARCH=$arch "$here/arch-cc.sh" -O2 -w -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   else
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
@@ -72,10 +76,10 @@ if [[ ${ISO:-} == 1 || ${UEFI:-} == 1 ]]; then   # booted by GRUB: a framebuffer
 else
   boot=(-kernel "$kernel" -initrd "$work/u.cpio" -append "$cl")
 fi
-if [[ $arch == aarch64 ]]; then
+if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
-  timeout -k 5 "${TIMEOUT:-300}" nice qemu-system-aarch64 -machine "${MACHINE:-virt}" ${QEMU_CPU} -m 1G ${QEMU_EXTRA:-} \
-    ${SERIAL:--serial file:$work/console} -display none -no-reboot -semihosting-config enable=on,target=native \
+  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$arch" -machine "${MACHINE:-virt}" ${QEMU_CPU} -m 1G ${QEMU_EXTRA:-} \
+    ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 ]] && echo "-semihosting-config enable=on,target=native") \
     -global virtio-mmio.force-legacy=false -netdev user,id=n0 -device virtio-net-device,netdev=n0 "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
