@@ -2,7 +2,7 @@
 # Rainyday as a server (ticket 0164): run in an Alpine guest on Rainyday, e.g.
 #   CMDS="sh /root/srv.sh" tools/alpineboot.sh KERNEL.elf ROOT  (this file copied to ROOT/root/srv.sh)
 # One "SRV ok|FAIL name" line per check; needs the network (apk, pip).
-# Rainyday as a server: what via runs, tried on Alpine. One line per check: SRV ok|FAIL name [detail]
+# What a small server runs, tried on Alpine. One line per check: SRV ok|FAIL name [detail]
 r() { n=$1; shift; if out=$(timeout 180 "$@" 2>&1); then echo "SRV ok $n"; else echo "SRV FAIL $n: $(echo "$out" | tail -3 | tr '\n' ' ')"; fi; }
 export L=/var/log/srv; mkdir -p $L /srv/www /dev/shm; mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 shm /dev/shm
 printf 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > /etc/apk/repositories

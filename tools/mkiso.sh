@@ -46,5 +46,11 @@ for s in 2560x1440 1920x1200 1920x1080 1680x1050 1600x900 1440x900 1366x768 1280
 CFG
 done
 echo "}" >> "$T/boot/grub/grub.cfg"
+# grub-mkrescue puts in what GRUB this machine has, and says nothing of what it has not
+for p in "i386-pc BIOS grub-pc-bin" "x86_64-efi UEFI grub-efi-amd64-bin"; do
+    set -- $p
+    [ -e "/usr/lib/grub/$1/moddep.lst" ] || [ -e "/usr/share/grub/$1/moddep.lst" ] || [ -e "/usr/lib/grub2/$1/moddep.lst" ] ||
+        echo "mkiso: WARNING: no GRUB for $2 here (/usr/lib/grub/$1; Debian's $3): the image will not start by $2" >&2
+done
 grub-mkrescue -o "$OUT" "$T" 2>/dev/null
 echo "$OUT"
