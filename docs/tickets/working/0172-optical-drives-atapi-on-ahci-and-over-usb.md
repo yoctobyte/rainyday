@@ -5,7 +5,7 @@ area: dev
 prio: 70
 parent: 0171
 blocked-by:
-owner:
+owner: rainyday (kernel)
 created: 2026-12-22
 summary: SATA optical drives (/dev/sr0) in the kernel, USB ones through usbhid: the installer reads its sources from the disc it booted from
 ---
@@ -32,3 +32,4 @@ well, on the gcc and pxx kernels; then once on a real drive.
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-22: open -> working.
