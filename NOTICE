@@ -72,7 +72,11 @@ FreeBSD, BSD-2-Clause, Copyright (c) 1998 Doug Rabson, Peter Wemm, and
 ReactOS and Wine. The patches in not/reactos change ReactOS, which is
 fetched and built separately, and are under the licences of the files they
 change (GPL-2.0-or-later, LGPL-2.1-or-later for code from Wine, as 0036's
-fiber switch).
+fiber switch); so is tools/ros-clangcl/tree.patch, which lets
+ReactOS build with clang-cl.
+
+Mesa. tools/mesa-notgpu.patch changes Mesa's virgl driver and WGL front
+end, which are fetched and built separately; it is under their MIT licence.
 
 X.Org. not/keysyms.h is generated from X's keysymdef.h, Copyright 1987,
 1994, 1998 The Open Group and 1987 Digital Equipment Corporation; it
