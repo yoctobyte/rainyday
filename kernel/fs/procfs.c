@@ -1547,16 +1547,20 @@ static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64
     return r;
 }
 
-/* /proc/sys/net/ipv4/ip_forward, conf/{all,default,lo}/forwarding: 0, as
-   nothing is routed between interfaces here; 0 written is taken, anything
-   else EOPNOTSUPP (not told it is on when it is not) */
+/* /proc/sys/net/ipv4/ip_forward, conf/{all,default,lo}/forwarding: one
+   switch here (net.c's ip_forwarding: routing between the first
+   namespace's interfaces); another namespace has none to route between:
+   0 alone, anything else EOPNOTSUPP there */
 static long sysctl_forwarding(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    int v = 0;
+    int v = net_in_first() ? ip_forwarding : 0;
     long r = sysctl_int(&v, off, buf, n, write);
-    if (r >= 0 && write && v != 0)
-        return -EOPNOTSUPP;
+    if (r < 0 || !write)
+        return r;
+    if (!net_in_first())
+        return v ? -EOPNOTSUPP : r;
+    ip_forwarding = v != 0;
     return r;
 }
 

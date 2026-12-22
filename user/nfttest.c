@@ -7,7 +7,11 @@
    do (a lookup) refused whole: a chain added before it in that batch is
    not there. A jump loop: ELOOP. A policy drop with one port accepted.
    The table deleted: everything passes again. Without CAP_NET_ADMIN:
-   EPERM. Runs on Linux the same (as root, nf_tables loaded).
+   EPERM. NAT and forwarding between two TUN interfaces (0166):
+   ip_forward, TTL, masquerade (ports kept, a clash moved), its answers,
+   a related ICMP error, an echo, dnat, a libvirt-like forward filter;
+   NAT where it cannot run refused. Runs on Linux the same (as root,
+   nf_tables loaded).
    Prints "nfttest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -20,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -182,6 +187,7 @@ static void e_verdict(int code, const char *chain)
     nest_end(el);
 }
 
+static int fam = NFPROTO_INET;          /* the tables' family (the NAT part: NFPROTO_IPV4) */
 static void rule_begin(const char *t, const char *c);
 static void rule_end(void);
 
@@ -265,7 +271,7 @@ static void batch_end(void) { begin(NFNL_MSG_BATCH_END, 0, 0); end(); }
 
 static void m_table(int type, const char *name)
 {
-    begin(NFNL_SUBSYS_NFTABLES << 8 | type, NLM_F_ACK | (type == NFT_MSG_NEWTABLE ? NLM_F_CREATE : 0), NFPROTO_INET);
+    begin(NFNL_SUBSYS_NFTABLES << 8 | type, NLM_F_ACK | (type == NFT_MSG_NEWTABLE ? NLM_F_CREATE : 0), fam);
     astr(NFTA_TABLE_NAME, name);
     end();
 }
@@ -273,7 +279,7 @@ static void m_table(int type, const char *name)
 static const char *chain_type = "filter";
 static void m_chain(const char *t, const char *c, int hook, int policy)
 {
-    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE, NFPROTO_INET);
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE, fam);
     astr(NFTA_CHAIN_TABLE, t);
     astr(NFTA_CHAIN_NAME, c);
     if (hook >= 0) {
@@ -290,7 +296,7 @@ static void m_chain(const char *t, const char *c, int hook, int policy)
 static size_t rule_exprs;
 static void rule_begin(const char *t, const char *c)
 {
-    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND, NFPROTO_INET);
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND, fam);
     astr(NFTA_RULE_TABLE, t);
     astr(NFTA_RULE_CHAIN, c);
     rule_exprs = nest(NFTA_RULE_EXPRESSIONS);
@@ -453,6 +459,330 @@ static void lo_up(void)
         ioctl(s, SIOCSIFFLAGS, &r);
     }
     close(s);
+}
+
+/* ---- NAT and forwarding (0166), between two TUN interfaces: natin
+   192.168.77.1/24 (a guest network), natout 10.78.0.1/24 (the world) ---- */
+
+static int tun_open(const char *name, uint32_t addr)
+{
+    int t = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    strncpy(r.ifr_name, name, IFNAMSIZ - 1);
+    r.ifr_flags = 0x0001 | 0x1000;      /* IFF_TUN, IFF_NO_PI */
+    if (t < 0 || ioctl(t, 0x400454caUL /* TUNSETIFF */, &r) < 0)
+        return -1;
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in *a = (struct sockaddr_in *)&r.ifr_addr;
+    a->sin_family = AF_INET;
+    a->sin_addr.s_addr = htonl(addr);
+    if (ioctl(s, SIOCSIFADDR, &r) < 0)
+        return -1;
+    a->sin_addr.s_addr = htonl(0xffffff00);
+    if (ioctl(s, SIOCSIFNETMASK, &r) < 0 || ioctl(s, SIOCGIFFLAGS, &r) < 0)
+        return -1;
+    r.ifr_flags |= IFF_UP;
+    if (ioctl(s, SIOCSIFFLAGS, &r) < 0)
+        return -1;
+    close(s);
+    return t;
+}
+
+static uint32_t sum16(const uint8_t *p, size_t n, uint32_t s)
+{
+    for (size_t i = 0; i + 1 < n; i += 2)
+        s += (uint32_t)(p[i] << 8 | p[i + 1]);
+    if (n & 1)
+        s += (uint32_t)p[n - 1] << 8;
+    return s;
+}
+static uint16_t fold(uint32_t s)
+{
+    while (s >> 16)
+        s = (s & 0xffff) + (s >> 16);
+    return (uint16_t)~s;
+}
+
+/* an IPv4 packet: header, then l4 (n bytes); its checksums made */
+static size_t mk4(uint8_t *p, uint8_t proto, uint8_t ttl, uint32_t src, uint32_t dst, const uint8_t *l4, size_t n)
+{
+    memset(p, 0, 20);
+    p[0] = 0x45;
+    p[2] = (uint8_t)((20 + n) >> 8), p[3] = (uint8_t)(20 + n);
+    p[6] = 0x40;
+    p[8] = ttl;
+    p[9] = proto;
+    uint32_t s = htonl(src), d = htonl(dst);
+    memcpy(p + 12, &s, 4);
+    memcpy(p + 16, &d, 4);
+    uint16_t c = htons(fold(sum16(p, 20, 0)));
+    memcpy(p + 10, &c, 2);
+    memcpy(p + 20, l4, n);
+    if (proto == IPPROTO_UDP || proto == IPPROTO_TCP) {
+        size_t at = proto == IPPROTO_UDP ? 6 : 16;
+        p[20 + at] = p[21 + at] = 0;
+        uint32_t ps = sum16(p + 12, 8, 0) + proto + (uint32_t)n;
+        c = htons(fold(sum16(p + 20, n, ps)));
+        memcpy(p + 20 + at, &c, 2);
+    } else if (proto == IPPROTO_ICMP) {
+        p[22] = p[23] = 0;
+        c = htons(fold(sum16(p + 20, n, 0)));
+        memcpy(p + 22, &c, 2);
+    }
+    return 20 + n;
+}
+
+static size_t udp4(uint8_t *p, uint32_t src, int sp, uint32_t dst, int dp, uint8_t ttl)
+{
+    uint8_t u[12] = { (uint8_t)(sp >> 8), (uint8_t)sp, (uint8_t)(dp >> 8), (uint8_t)dp, 0, 12, 0, 0, 'n', 'a', 't', '!' };
+    return mk4(p, IPPROTO_UDP, ttl, src, dst, u, sizeof u);
+}
+
+/* the packet's checksums hold (IP header; UDP's, TCP's or ICMP's) */
+static int sums_ok(const uint8_t *p, size_t n)
+{
+    if (n < 20 || fold(sum16(p, 20, 0)) != 0)
+        return 0;
+    size_t l = n - 20;
+    if (p[9] == IPPROTO_UDP || p[9] == IPPROTO_TCP)
+        return fold(sum16(p + 20, l, sum16(p + 12, 8, 0) + p[9] + (uint32_t)l)) == 0;
+    if (p[9] == IPPROTO_ICMP)
+        return fold(sum16(p + 20, l, 0)) == 0;
+    return 1;
+}
+
+static uint32_t a4(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return ntohl(v); }
+static int p16(const uint8_t *p) { return p[0] << 8 | p[1]; }
+
+/* the next IPv4 packet of proto out of a TUN (others, IPv6's, passed over): its length, 0: none in 200 ms */
+static uint8_t got[2048];
+static size_t next4(int t, uint8_t proto)
+{
+    for (int k = 0; k < 20; k++) {
+        struct pollfd pf = { t, POLLIN, 0 };
+        if (poll(&pf, 1, 200) <= 0)
+            return 0;
+        ssize_t r = read(t, got, sizeof got);
+        if (r >= 20 && (got[0] >> 4) == 4 && got[9] == proto)
+            return (size_t)r;
+    }
+    return 0;
+}
+static void put(int t, const uint8_t *p, size_t n)
+{
+    if (write(t, p, n) != (ssize_t)n)
+        check("a packet written to a TUN", 0);
+}
+static void drain(int t) { while (read(t, got, sizeof got) > 0); }
+
+static void e_imm(int reg, const void *d, size_t n)
+{
+    size_t el = expr("immediate"), x = nest(NFTA_EXPR_DATA);
+    a32(NFTA_IMMEDIATE_DREG, (uint32_t)reg);
+    value(NFTA_IMMEDIATE_DATA, d, n);
+    nest_end(x);
+    nest_end(el);
+}
+
+static int sysctl_w(const char *path, const char *v)
+{
+    int f = open(path, O_WRONLY);
+    if (f < 0)
+        return -1;
+    ssize_t r = write(f, v, strlen(v));
+    close(f);
+    return r == (ssize_t)strlen(v) ? 0 : -1;
+}
+
+#define IN_GW  0xC0A84D01u              /* 192.168.77.1 */
+#define GUEST  0xC0A84D02u              /* 192.168.77.2 */
+#define GUEST2 0xC0A84D03u
+#define OUT_GW 0x0A4E0001u              /* 10.78.0.1 */
+#define REMOTE 0x0A4E0002u              /* 10.78.0.2 */
+
+static void nat_part(void)
+{
+    int ti = tun_open("natin", IN_GW), to = tun_open("natout", OUT_GW);
+    check("two TUN interfaces up", ti >= 0 && to >= 0);
+    if (ti < 0 || to < 0)
+        return;
+    uint8_t p[256];
+    size_t n;
+    usleep(100000);
+    drain(ti), drain(to);
+    check("ip_forward 0 taken", sysctl_w("/proc/sys/net/ipv4/ip_forward", "0") == 0);
+    n = udp4(p, GUEST, 4000, REMOTE, 53, 64);
+    put(ti, p, n);
+    check("forwarding off: nothing routed", next4(to, IPPROTO_UDP) == 0);
+    check("ip_forward 1 taken", sysctl_w("/proc/sys/net/ipv4/ip_forward", "1") == 0);
+    char v[8] = { 0 };
+    int f = open("/proc/sys/net/ipv4/ip_forward", O_RDONLY);
+    check("ip_forward reads 1", f >= 0 && read(f, v, sizeof v - 1) > 0 && v[0] == '1');
+    close(f);
+    put(ti, p, n);
+    size_t m = next4(to, IPPROTO_UDP);
+    check("forwarded: out of natout, the TTL one less, the source kept",
+          m == n && got[8] == 63 && a4(got + 12) == GUEST && a4(got + 16) == REMOTE && sums_ok(got, m));
+    n = udp4(p, GUEST, 4000, REMOTE, 53, 1);
+    put(ti, p, n);
+    m = next4(ti, IPPROTO_ICMP);
+    check("TTL 1: time exceeded, from the router's address", m && got[20] == 11 && a4(got + 12) == IN_GW &&
+          a4(got + 16) == GUEST && sums_ok(got, m));
+    n = udp4(p, GUEST, 4000, 0x0B000001u, 53, 64);
+    put(ti, p, n);
+    m = next4(ti, IPPROTO_ICMP);
+    (void)m;    /* (no route to 11/8: a default route may be there, through eth0; not asked) */
+
+    /* masquerade out of natout, dnat 10.78.0.1:5353 -> 192.168.77.2:53, a forward filter as libvirt's */
+    int oi = (int)if_nametoindex("natout"), ii = (int)if_nametoindex("natin");
+    fam = NFPROTO_IPV4;
+    chain_type = "nat";
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nat4");
+    m_chain("nat4", "post", NF_INET_POST_ROUTING, NF_ACCEPT);
+    m_chain("nat4", "pre", NF_INET_PRE_ROUTING, NF_ACCEPT);
+    rule_begin("nat4", "post");
+    e_meta(NFT_META_OIF);
+    e_cmp(&oi, 4);
+    nest_end(expr("masq"));
+    rule_end();
+    rule_begin("nat4", "pre");
+    uint8_t udp = IPPROTO_UDP;
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&udp, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    uint16_t dp = htons(5353);
+    e_cmp(&dp, 2);
+    uint32_t to_a = htonl(GUEST);
+    uint16_t to_p = htons(53);
+    e_imm(NFT_REG_1, &to_a, 4);
+    e_imm(NFT_REG_2, &to_p, 2);
+    size_t el = expr("nat"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_NAT_TYPE, NFT_NAT_DNAT);
+    a32(NFTA_NAT_FAMILY, NFPROTO_IPV4);
+    a32(NFTA_NAT_REG_ADDR_MIN, NFT_REG_1);
+    a32(NFTA_NAT_REG_PROTO_MIN, NFT_REG_2);
+    nest_end(d);
+    nest_end(el);
+    rule_end();
+    chain_type = "filter";
+    m_chain("nat4", "fwd", NF_INET_FORWARD, NF_ACCEPT);
+    rule_begin("nat4", "fwd");
+    e_ct_state(NF_CT_STATE_BIT(IP_CT_ESTABLISHED) | NF_CT_STATE_BIT(IP_CT_RELATED));
+    e_verdict(NF_ACCEPT, 0);
+    rule_end();
+    rule_begin("nat4", "fwd");          /* from natout, new: only to the dnat's 53 */
+    e_meta(NFT_META_IIF);
+    e_cmp(&oi, 4);
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&udp, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    uint16_t p53 = htons(53);
+    e_cmp_op(NFT_CMP_NEQ, &p53, 2);
+    e_verdict(NF_DROP, 0);
+    rule_end();
+    batch_end();
+    int te = talk();
+    if (te)
+        printf("nfttest: the NAT batch: %d\n", te);
+    check("masquerade, dnat, a forward filter taken", te == 0);
+
+    n = udp4(p, GUEST, 4000, REMOTE, 53, 64);
+    put(ti, p, n);
+    m = next4(to, IPPROTO_UDP);
+    check("masqueraded: the source natout's address, the port kept, checksums right",
+          m == n && a4(got + 12) == OUT_GW && p16(got + 20) == 4000 && a4(got + 16) == REMOTE && sums_ok(got, m));
+    n = udp4(p, REMOTE, 53, OUT_GW, 4000, 64);
+    put(to, p, n);
+    m = next4(ti, IPPROTO_UDP);
+    check("its answer: back to 192.168.77.2:4000 (established through the filter)",
+          m == n && a4(got + 16) == GUEST && p16(got + 22) == 4000 && a4(got + 12) == REMOTE && sums_ok(got, m));
+    n = udp4(p, GUEST2, 4000, REMOTE, 53, 64);
+    put(ti, p, n);
+    m = next4(to, IPPROTO_UDP);
+    int port2 = m ? p16(got + 20) : -1;
+    check("a second guest from the same port: another port", m == n && a4(got + 12) == OUT_GW && port2 != 4000 &&
+          port2 >= 1024 && sums_ok(got, m));
+    n = udp4(p, REMOTE, 53, OUT_GW, port2, 64);
+    put(to, p, n);
+    m = next4(ti, IPPROTO_UDP);
+    check("its answer to the second guest", m && a4(got + 16) == GUEST2 && p16(got + 22) == 4000 && sums_ok(got, m));
+
+    /* an ICMP error about the first: port unreachable from the remote, quoting what it got */
+    {
+        uint8_t q[20 + 8], e[8 + sizeof q];
+        n = udp4(p, OUT_GW, 4000, REMOTE, 53, 63);
+        memcpy(q, p, sizeof q);
+        memset(e, 0, 8);
+        e[0] = 3, e[1] = 3;
+        memcpy(e + 8, q, sizeof q);
+        n = mk4(p, IPPROTO_ICMP, 64, REMOTE, OUT_GW, e, sizeof e);
+        put(to, p, n);
+        m = next4(ti, IPPROTO_ICMP);
+        check("an ICMP error, related: to the guest, its quoted packet the guest's own",
+              m == n && a4(got + 16) == GUEST && got[20] == 3 && a4(got + 28 + 12) == GUEST && p16(got + 48) == 4000 &&
+                  fold(sum16(got + 28, 20, 0)) == 0 && sums_ok(got, m));
+    }
+    /* ping through: the identifier kept */
+    {
+        uint8_t e[16] = { 8, 0, 0, 0, 0x12, 0x34, 0, 1, 'p', 'i', 'n', 'g' };
+        n = mk4(p, IPPROTO_ICMP, 64, GUEST, REMOTE, e, sizeof e);
+        put(ti, p, n);
+        m = next4(to, IPPROTO_ICMP);
+        check("an echo masqueraded", m == n && a4(got + 12) == OUT_GW && got[20] == 8 && sums_ok(got, m));
+        int id = m ? p16(got + 24) : 0;
+        e[0] = 0;
+        e[4] = (uint8_t)(id >> 8), e[5] = (uint8_t)id;
+        n = mk4(p, IPPROTO_ICMP, 64, REMOTE, OUT_GW, e, sizeof e);
+        put(to, p, n);
+        m = next4(ti, IPPROTO_ICMP);
+        check("its reply back to the guest, the identifier its own", m == n && a4(got + 16) == GUEST && got[20] == 0 &&
+              p16(got + 24) == 0x1234 && sums_ok(got, m));
+    }
+    /* dnat: 10.78.0.1:5353 from outside to 192.168.77.2:53, and the answer back */
+    n = udp4(p, REMOTE, 7000, OUT_GW, 5353, 64);
+    put(to, p, n);
+    m = next4(ti, IPPROTO_UDP);
+    check("dnat: to 192.168.77.2:53", m == n && a4(got + 16) == GUEST && p16(got + 22) == 53 && a4(got + 12) == REMOTE &&
+          sums_ok(got, m));
+    n = udp4(p, GUEST, 53, REMOTE, 7000, 64);
+    put(ti, p, n);
+    m = next4(to, IPPROTO_UDP);
+    check("its answer: from 10.78.0.1:5353", m == n && a4(got + 12) == OUT_GW && p16(got + 20) == 5353 && sums_ok(got, m));
+    /* new from outside to a guest, not the dnat's port: the forward filter drops it */
+    n = udp4(p, REMOTE, 7001, GUEST, 4001, 64);
+    put(to, p, n);
+    check("new from outside to a guest: dropped by the forward filter", next4(ti, IPPROTO_UDP) == 0);
+
+    /* where NAT cannot run: refused */
+    batch_begin();
+    rule_begin("nat4", "fwd");
+    nest_end(expr("masq"));
+    rule_end();
+    batch_end();
+    check("masquerade in a filter chain: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+    batch_begin();
+    rule_begin("nat4", "post");
+    e_imm(NFT_REG_1, &to_a, 4);
+    el = expr("nat"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_NAT_TYPE, NFT_NAT_DNAT);
+    a32(NFTA_NAT_FAMILY, NFPROTO_IPV4);
+    a32(NFTA_NAT_REG_ADDR_MIN, NFT_REG_1);
+    nest_end(d);
+    nest_end(el);
+    rule_end();
+    batch_end();
+    check("dnat at postrouting: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nat4");
+    batch_end();
+    check("the NAT table deleted", talk() == 0);
+    fam = NFPROTO_INET;
+    sysctl_w("/proc/sys/net/ipv4/ip_forward", "0");
+    (void)ii;
+    close(ti);
+    close(to);
 }
 
 int main(void)
@@ -877,6 +1207,8 @@ int main(void)
         batch_end();
         check("the IPv6 table deleted", talk() == 0);
     }
+
+    nat_part();
 
     batch_begin();
     m_table(NFT_MSG_DELTABLE, "nfttest");

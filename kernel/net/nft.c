@@ -1,9 +1,9 @@
 /* Rainyday: nftables, an IPv4 packet filter (the unit CONFIG_NFTABLES;
    ticket 0076). nft(8) speaks it over NETLINK_NETFILTER: tables (families
    ip and inet), chains (base chains of type filter on the five IPv4 hooks,
-   with a priority and a policy; regular ones to jump to; a nat base chain
-   taken while empty, never run), and rules made
-   of expressions.
+   with a priority and a policy; regular ones to jump to; nat base chains
+   of ip tables, run for a connection's first packet), and rules made of
+   expressions.
 
    The rule throughout: what is taken is enforced. A batch is applied
    whole or not at all, on a copy of the ruleset swapped in at its end;
@@ -13,14 +13,16 @@
    Expressions: immediate (verdicts: accept, drop, continue, jump, goto,
    return; data), cmp, range, payload (network and transport header),
    meta (len, protocol, nfproto, l4proto, iif, oif, iifname, oifname,
-   iiftype, oiftype, mark), bitwise (mask and xor), byteorder, counter.
+   iiftype, oiftype, mark), bitwise (mask and xor), byteorder, counter,
+   ct state, lookup, reject, masq, nat (snat, dnat), redir.
    Registers as Linux's: four 128-bit ones (NFT_REG_1..4) over sixteen of
    32 bits (NFT_REG32_00..15).
 
    Hooks (net.c): prerouting and input on every IPv4 packet received
    (lo's too), output and postrouting on every one sent, once its
-   interface is known. Nothing is forwarded here, so a forward chain sees
-   nothing. Base chains of a hook run by priority; a drop in any ends it.
+   interface is known; forward and postrouting on one routed through
+   (ip_forward 1). Base chains of a hook run by priority; a drop in any
+   ends it. NAT: below, at its section.
 
    A rule is kept twice: compiled (its expressions, evaluated) and as nft
    sent it (dumped back, the counters' values put in). The first network
@@ -179,7 +181,7 @@ struct expr {
 };
 
 enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_COUNTER, E_CT, E_LOOKUP, E_REJECT,
-       E_XT };                          /* E_XT: an xtables match or target (iptables-nft's "match", "target") */
+       E_XT, E_NAT };                   /* E_NAT: masq, nat, redir and xtables' MASQUERADE, SNAT, DNAT, REDIRECT */                          /* E_XT: an xtables match or target (iptables-nft's "match", "target") */
 /* E_XT's kinds (in op) */
 enum { XT_TCP = 1, XT_UDP, XT_ICMP, XT_COMMENT, XT_STATE, XT_MULTIPORT, XT_ADDRTYPE, XT_LIMIT, XT_REJECT, XT_LOG,
        XT_NLIMIT, XT_HL, XT_RT };                     /* (and nftables' own limit and log: XT_NLIMIT, XT_LOG) */
@@ -199,7 +201,7 @@ struct chain {
     uint64_t handle;
     uint32_t id;                        /* NFTA_CHAIN_ID, in its batch */
     int base;
-    int nat;                            /* a base chain of type nat: taken empty, never run (no NAT yet) */
+    int nat;                            /* a base chain of type nat (an ip table's: run for new connections) */
     uint32_t hook, policy;
     int32_t prio;
     uint16_t udlen;
@@ -259,6 +261,8 @@ static uint64_t next_handle = 1;
 #define HOOK_CHAINS 64
 static struct chain *hooked[HOOKS][HOOK_CHAINS];     /* IPv4's: ip and inet tables */
 static int nhooked[HOOKS];
+static struct chain *natc[HOOKS][HOOK_CHAINS];       /* nat chains (ip tables'), run for new connections */
+static int nnat[HOOKS];
 static struct chain *hooked6[HOOKS][HOOK_CHAINS];    /* IPv6's: ip6 and inet tables */
 static int nhooked6[HOOKS];
 
@@ -563,21 +567,42 @@ struct flow {
 
 static struct flow flows[CT_BUCKETS][CT_WAYS];
 static int ct_used;                     /* a rule of the live ruleset asks for ct */
+static int nat_rules;                   /* the live ruleset has a nat expression (NAT, below) */
+static void nat_flush(void);
 
 /* the hooks' chains, by priority (base chains of tables not dormant) */
 static void rehook(void)
 {
     int had = ct_used;
-    ct_used = 0;
+    ct_used = nat_rules = 0;
     for (struct table *t = tables; t; t = t->next)
         for (struct chain *c = t->chains; c; c = c->next)
             for (struct rule *r = c->rules; r; r = r->next)
-                for (int i = 0; i < r->nexpr; i++)
+                for (int i = 0; i < r->nexpr; i++) {
                     ct_used |= r->e[i].kind == E_CT || (r->e[i].kind == E_XT && r->e[i].op == XT_STATE);
-    if (had && !ct_used)
+                    nat_rules |= r->e[i].kind == E_NAT;
+                }
+    ct_used |= nat_rules;               /* (NAT's bindings come with conntrack's flows) */
+    if (had && !ct_used) {
         memset(flows, 0, sizeof flows); /* (tracking stops; what it knew goes) */
+        nat_flush();
+    }
     for (int h = 0; h < HOOKS; h++)
-        nhooked[h] = nhooked6[h] = 0;
+        nhooked[h] = nhooked6[h] = nnat[h] = 0;
+    for (struct table *t = tables; t; t = t->next) {
+        if ((t->flags & TABLE_DORMANT) || t->family != FAM_IPV4)
+            continue;
+        for (struct chain *c = t->chains; c; c = c->next) {
+            if (!c->base || !c->nat || c->hook >= HOOKS || nnat[c->hook] >= HOOK_CHAINS)
+                continue;
+            int i = nnat[c->hook]++;
+            while (i > 0 && natc[c->hook][i - 1]->prio > c->prio) {
+                natc[c->hook][i] = natc[c->hook][i - 1];
+                i--;
+            }
+            natc[c->hook][i] = c;
+        }
+    }
     for (struct table *t = tables; t; t = t->next) {
         if (t->flags & TABLE_DORMANT)
             continue;
@@ -795,6 +820,8 @@ static uint64_t ct_timeout(const struct flow *f)
     return ticks + s * HZ;
 }
 
+static void nat_canon(uint8_t proto, uint8_t *s16, uint8_t *d16, uint16_t *sp, uint16_t *dp);
+
 /* the state of a packet at prerouting or output */
 static void ct_look(const uint8_t *ip, size_t len, int v6)
 {
@@ -804,6 +831,8 @@ static void ct_look(const uint8_t *ip, size_t len, int v6)
     int err, reply;
     const uint8_t *in = 0;
     int k = ct_key(ip, len, v6, &proto, src, dst, &sp, &dp, &tf, &err, &in);
+    if (k == 0 && !v6 && !err)
+        nat_canon(proto, src, dst, &sp, &dp);
     if (k != 0) {
         cur.state = k > 0 ? CT_NEW : CT_INVALID;
         return;
@@ -816,8 +845,12 @@ static void ct_look(const uint8_t *ip, size_t len, int v6)
         size_t inlen = len - (size_t)(in - ip);
         cur.state = CT_INVALID;
         if ((in[0] >> 4) == (v6 ? 6 : 4) && ct_key(in, inlen, v6, &ip2, s2, d2, &sp2, &dp2, &tf2, &e2, &x) == 0 &&
-            !e2 && ct_find(ip2, s2, d2, sp2, dp2, &reply))
-            cur.state = CT_RELATED;
+            !e2) {
+            if (!v6)
+                nat_canon(ip2, s2, d2, &sp2, &dp2);
+            if (ct_find(ip2, s2, d2, sp2, dp2, &reply))
+                cur.state = CT_RELATED;
+        }
         return;
     }
     struct flow *f = ct_find(proto, src, dst, sp, dp, &reply);
@@ -865,6 +898,544 @@ static void ct_confirm(void)
             slot = &b[i];               /* (as Linux's early drop: an unanswered one goes) */
     if (slot)
         *slot = cur.f;
+}
+
+static uint32_t get32b(const uint8_t *b);
+
+/* ---- NAT (IPv4): masquerade, snat, dnat, redirect ----
+
+   A binding per connection, made when its first packet meets a nat
+   rule (nat chains run for a connection's first packet alone, as
+   Linux's), kept as long as conntrack would keep its flow. It holds the
+   connection's two tuples: the original (as its first packet came) and
+   the reply (as answers come back, NAT's changes in it). Packets change
+   at the hooks Linux changes them: the destination at prerouting and
+   output (dnat, redirect; an answer's, back to the original source), the
+   source at postrouting and input (snat, masquerade; an answer's, back to
+   the original destination). An ICMP error about a connection changes
+   with it, its quoted packet too. A forwarded packet's fragments are put
+   together first (net.c). IPv4 alone: an ip6 or inet table's nat chain
+   takes no rules. Conntrack's flows stay as the connection's first
+   packet saw them; an answer is looked up as it would be without NAT. */
+
+#define NAT_MAX  4096
+#define NAT_HASH 1024
+#define NAT_SNAT 0                      /* (NFT_NAT_SNAT, NFT_NAT_DNAT: nftables' numbers) */
+#define NAT_DNAT 1
+#define NAT_MASQ 2
+#define NAT_REDIR 3
+#define NATF_MAP_IPS 1                  /* NF_NAT_RANGE_*: addresses given, ports given, */
+#define NATF_PROTO 2                    /* ports chosen at random, persistent (one address a */
+#define NATF_RANDOM 4                   /* source: what the pick here does anyway), fully random */
+#define NATF_PERSISTENT 8
+#define NATF_RANDOM_FULLY 16
+#define NATF_TAKEN (NATF_MAP_IPS | NATF_PROTO | NATF_RANDOM | NATF_PERSISTENT | NATF_RANDOM_FULLY)
+
+struct nat {
+    uint8_t used, proto, replied, closing;
+    uint32_t os, od, rs, rd;            /* the original's source and destination; the reply's */
+    uint16_t osp, odp, rsp, rdp;        /* ports (an echo: its identifier, in both) */
+    uint64_t expires;
+    int no, nr;                         /* the next in its original's, its reply's hash chain (index + 1) */
+};
+
+static struct nat nats[NAT_MAX];
+static int nat_ho[NAT_HASH], nat_hr[NAT_HASH];  /* the chains' heads (index + 1; 0: none) */
+static int nat_count;                   /* places in use (expired ones until taken again) */
+static int nat_hand;                    /* where a free place is looked for next */
+
+int nft_nat_on(void)
+{
+    return nat_rules || nat_count;
+}
+
+/* a packet's tuple: ports 1: TCP's or UDP's (at l4 + 0 and 2), 2: an
+   ICMP echo's identifier (at l4 + 4, as both), 0: none */
+struct tup {
+    uint8_t proto;
+    int ports, icmp_err;
+    uint32_t s, d;
+    uint16_t sp, dp;
+    size_t l4, total;
+};
+
+static void put32b(uint8_t *b, uint32_t v)
+{
+    b[0] = (uint8_t)(v >> 24), b[1] = (uint8_t)(v >> 16), b[2] = (uint8_t)(v >> 8), b[3] = (uint8_t)v;
+}
+
+/* 0, or -1: not one NAT can change (a later fragment, a short header, an ICMP neither echo nor error) */
+static int tup_of(const uint8_t *ip, size_t len, struct tup *t)
+{
+    l4_find(ip, len, 0, &t->proto, &t->l4, &t->total);
+    t->s = get32b(ip + 12);
+    t->d = get32b(ip + 16);
+    t->sp = t->dp = 0;
+    t->ports = t->icmp_err = 0;
+    if (!t->l4)
+        return -1;
+    const uint8_t *l4 = ip + t->l4;
+    size_t n = t->total - t->l4;
+    if (t->proto == 6 || t->proto == 17) {
+        if (n < (t->proto == 6 ? 20u : 8u))
+            return -1;
+        t->sp = (uint16_t)(l4[0] << 8 | l4[1]);
+        t->dp = (uint16_t)(l4[2] << 8 | l4[3]);
+        t->ports = 1;
+    } else if (t->proto == 1) {
+        if (n < 8)
+            return -1;
+        if (l4[0] == 8 || l4[0] == 0) {
+            t->sp = t->dp = (uint16_t)(l4[4] << 8 | l4[5]);
+            t->ports = 2;
+        } else if (l4[0] == 3 || l4[0] == 11 || l4[0] == 12) {
+            if (n < 8 + 20 + 8)
+                return -1;
+            t->icmp_err = 1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* the tuple of the packet an ICMP error quotes */
+static int inner_tup(const uint8_t *ip, const struct tup *o, struct tup *t)
+{
+    const uint8_t *q = ip + o->l4 + 8;
+    size_t qn = o->total - o->l4 - 8, qh = (size_t)(q[0] & 15) * 4;
+    if ((q[0] >> 4) != 4 || qh < 20 || qh + 4 > qn)
+        return -1;
+    memset(t, 0, sizeof *t);
+    t->proto = q[9];
+    t->s = get32b(q + 12);
+    t->d = get32b(q + 16);
+    t->total = qn;
+    if (((q[6] & 0x1F) | q[7]) != 0)
+        return -1;
+    t->l4 = qh;
+    if (t->proto == 6 || t->proto == 17) {
+        t->sp = (uint16_t)(q[qh] << 8 | q[qh + 1]);
+        t->dp = (uint16_t)(q[qh + 2] << 8 | q[qh + 3]);
+        t->ports = 1;
+    } else if (t->proto == 1 && qh + 8 <= qn && (q[qh] == 8 || q[qh] == 0)) {
+        t->sp = t->dp = (uint16_t)(q[qh + 4] << 8 | q[qh + 5]);
+        t->ports = 2;
+    } else if (t->proto == 1) {
+        return -1;                      /* (an error about an error: none are sent) */
+    }
+    return 0;
+}
+
+static unsigned nat_hash(uint8_t proto, uint32_t s, uint32_t d, uint16_t sp, uint16_t dp)
+{
+    uint32_t h = s * 2654435761u ^ (d + 0x9e3779b9u) * 40503u ^ ((uint32_t)sp << 16 | dp) * 2246822519u ^ proto;
+    return (h ^ h >> 15) % NAT_HASH;
+}
+
+/* the binding whose original (r 0) or reply (r 1) tuple this is: index + 1, 0: none */
+static int nat_lookup(int r, uint8_t proto, uint32_t s, uint32_t d, uint16_t sp, uint16_t dp)
+{
+    for (int i = (r ? nat_hr : nat_ho)[nat_hash(proto, s, d, sp, dp)]; i;) {
+        const struct nat *n = &nats[i - 1];
+        if (n->used && ticks < n->expires && n->proto == proto &&
+            (r ? n->rs == s && n->rd == d && n->rsp == sp && n->rdp == dp
+               : n->os == s && n->od == d && n->osp == sp && n->odp == dp))
+            return i;
+        i = r ? n->nr : n->no;
+    }
+    return 0;
+}
+
+/* a tuple's binding, changed by NAT or not yet: *dir 0 the original's way, 1 the reply's */
+static int nat_which(uint8_t proto, uint32_t s, uint32_t d, uint16_t sp, uint16_t dp, int *dir)
+{
+    int i;
+    if (!nat_count)
+        return 0;
+    if ((i = nat_lookup(0, proto, s, d, sp, dp)) || (i = nat_lookup(1, proto, d, s, dp, sp))) {
+        *dir = 0;
+        return i;
+    }
+    if ((i = nat_lookup(1, proto, s, d, sp, dp)) || (i = nat_lookup(0, proto, d, s, dp, sp))) {
+        *dir = 1;
+        return i;
+    }
+    return 0;
+}
+
+static void nat_unlink(int i)
+{
+    struct nat *n = &nats[i - 1];
+    int *p = &nat_ho[nat_hash(n->proto, n->os, n->od, n->osp, n->odp)];
+    while (*p && *p != i)
+        p = &nats[*p - 1].no;
+    if (*p)
+        *p = n->no;
+    p = &nat_hr[nat_hash(n->proto, n->rs, n->rd, n->rsp, n->rdp)];
+    while (*p && *p != i)
+        p = &nats[*p - 1].nr;
+    if (*p)
+        *p = n->nr;
+    n->used = 0;
+    nat_count--;
+}
+
+static void nat_flush(void)
+{
+    memset(nats, 0, sizeof nats);
+    memset(nat_ho, 0, sizeof nat_ho);
+    memset(nat_hr, 0, sizeof nat_hr);
+    nat_count = 0;
+}
+
+/* a new binding, in a free place or over an expired one (all live: none, the connection unchanged after its first packet) */
+static int nat_insert(const struct nat *x)
+{
+    for (int k = 0; k < NAT_MAX; k++) {
+        int j = (nat_hand + k) % NAT_MAX;
+        struct nat *n = &nats[j];
+        if (n->used && ticks < n->expires)
+            continue;
+        if (n->used)
+            nat_unlink(j + 1);
+        *n = *x;
+        n->used = 1;
+        unsigned ho = nat_hash(n->proto, n->os, n->od, n->osp, n->odp);
+        unsigned hr = nat_hash(n->proto, n->rs, n->rd, n->rsp, n->rdp);
+        n->no = nat_ho[ho];
+        nat_ho[ho] = j + 1;
+        n->nr = nat_hr[hr];
+        nat_hr[hr] = j + 1;
+        nat_count++;
+        nat_hand = (j + 1) % NAT_MAX;
+        return j + 1;
+    }
+    return 0;
+}
+
+static uint64_t nat_timeout(const struct nat *n)
+{
+    uint64_t s;
+    if (n->proto == 6)
+        s = n->closing ? 10 : n->replied ? 432000 : 120;
+    else if (n->proto == 17)
+        s = n->replied ? 180 : 30;      /* (a little past conntrack's: the flow goes first) */
+    else
+        s = 30;
+    return ticks + s * HZ;
+}
+
+/* conntrack's key of a packet under NAT: as it would be without (an
+   answer: the reverse of the original; the original, changed already: as it came) */
+static void nat_canon(uint8_t proto, uint8_t *s16, uint8_t *d16, uint16_t *sp, uint16_t *dp)
+{
+    int dir, i = nat_which(proto, get32b(s16 + 12), get32b(d16 + 12), *sp, *dp, &dir);
+    if (!i)
+        return;
+    const struct nat *n = &nats[i - 1];
+    put32b(s16 + 12, dir ? n->od : n->os);
+    put32b(d16 + 12, dir ? n->os : n->od);
+    *sp = dir ? n->odp : n->osp;
+    *dp = dir ? n->osp : n->odp;
+}
+
+/* a checksum after len bytes (even) at o became those at n (RFC 1624); UDP's 0: none */
+static void csum_adj(uint8_t *sum, const uint8_t *o, const uint8_t *n, size_t len, int udp)
+{
+    if (udp && !sum[0] && !sum[1])
+        return;
+    uint32_t c = (uint16_t)~(sum[0] << 8 | sum[1]);
+    for (size_t i = 0; i < len; i += 2) {
+        c += (uint16_t)~(o[i] << 8 | o[i + 1]);
+        c += (uint16_t)(n[i] << 8 | n[i + 1]);
+    }
+    while (c >> 16)
+        c = (c & 0xFFFF) + (c >> 16);
+    uint16_t r = (uint16_t)~c;
+    if (udp && r == 0)
+        r = 0xFFFF;
+    sum[0] = (uint8_t)(r >> 8);
+    sum[1] = (uint8_t)r;
+}
+
+/* an IPv4 packet's source (src) or destination changed: its address, and
+   its port (ports 1) or echo identifier (2), past l4 (0: address alone);
+   the checksums with them */
+static void nat_set(uint8_t *ip, size_t total, size_t l4, uint8_t proto, int ports, int src, uint32_t a, uint16_t port)
+{
+    uint8_t na[4], np[2] = { (uint8_t)(port >> 8), (uint8_t)port };
+    put32b(na, a);
+    uint8_t *at = ip + (src ? 12 : 16), *ck = 0;
+    int udp = 0;
+    if (l4 && proto == 6 && total >= l4 + 18)
+        ck = ip + l4 + 16;
+    else if (l4 && proto == 17 && total >= l4 + 8)
+        ck = ip + l4 + 6, udp = 1;
+    if (memcmp(at, na, 4)) {
+        if (ck)
+            csum_adj(ck, at, na, 4, udp);
+        memcpy(at, na, 4);
+    }
+    if (l4 && ports == 1) {
+        uint8_t *pp = ip + l4 + (src ? 0 : 2);
+        if (memcmp(pp, np, 2)) {
+            if (ck)
+                csum_adj(ck, pp, np, 2, udp);
+            memcpy(pp, np, 2);
+        }
+    } else if (l4 && ports == 2 && total >= l4 + 8) {
+        uint8_t *pp = ip + l4 + 4;
+        if (memcmp(pp, np, 2)) {
+            csum_adj(ip + l4 + 2, pp, np, 2, 0);
+            memcpy(pp, np, 2);
+        }
+    }
+    size_t hl = (size_t)(ip[0] & 15) * 4;
+    ip[10] = ip[11] = 0;
+    uint16_t s = inet_checksum(ip, hl, 0);
+    memcpy(ip + 10, &s, 2);
+}
+
+/* an ICMP error's quoted packet made src:sp -> d:dp; the ICMP checksum again */
+static void nat_set_inner(uint8_t *ip, const struct tup *o, const struct tup *q, uint32_t s, uint16_t sp, uint32_t d,
+                          uint16_t dp)
+{
+    uint8_t *qp = ip + o->l4 + 8;
+    nat_set(qp, q->total, q->l4, q->proto, q->ports, 1, s, sp);
+    nat_set(qp, q->total, q->l4, q->proto, q->ports, 0, d, dp);
+    ip[o->l4 + 2] = ip[o->l4 + 3] = 0;
+    uint16_t c = inet_checksum(ip + o->l4, o->total - o->l4, 0);
+    memcpy(ip + o->l4 + 2, &c, 2);
+}
+
+/* the packet between its hooks: its binding and way, or a new
+   connection's binding being made (fresh) */
+static struct {
+    int idx, dir, err;                  /* the binding (index + 1; 0: none), the reply's way, an ICMP error */
+    int fresh, bound;                   /* a new connection (nf); a nat rule took it at this hook */
+    struct nat nf;
+    struct tup t;
+    uint8_t *ip;
+    int hook, iif, oif;
+} nc;
+
+/* prerouting and output, after conntrack looked: a known connection's
+   packet changed (its destination); a new one's made ready for the nat chains */
+static void nat_dst_stage(uint8_t *ip, size_t len)
+{
+    nc.idx = nc.err = nc.fresh = 0;
+    struct tup t;
+    if (tup_of(ip, len, &t) < 0)
+        return;
+    if (t.icmp_err) {
+        struct tup q;
+        int dir, i;
+        if (inner_tup(ip, &t, &q) < 0 || !(i = nat_which(q.proto, q.s, q.d, q.sp, q.dp, &dir)))
+            return;
+        const struct nat *n = &nats[i - 1];
+        nc.idx = i;
+        nc.dir = !dir;                  /* (about a packet the other way) */
+        nc.err = 1;
+        nc.t = t;
+        if (nc.dir) {                   /* back to the original source, quoting its packet as it sent it */
+            nat_set_inner(ip, &t, &q, n->os, n->osp, n->od, n->odp);
+            nat_set(ip, t.total, 0, 1, 0, 0, n->os, 0);
+        } else {                        /* from it about an answer: the answer as it came */
+            nat_set_inner(ip, &t, &q, n->rs, n->rsp, n->rd, n->rdp);
+            nat_set(ip, t.total, 0, 1, 0, 0, n->rs, 0);
+        }
+        return;
+    }
+    int dir, i = nat_which(t.proto, t.s, t.d, t.sp, t.dp, &dir);
+    if (i) {
+        struct nat *n = &nats[i - 1];
+        nc.idx = i;
+        nc.dir = dir;
+        nc.t = t;
+        if (dir)
+            n->replied = 1;
+        if (t.proto == 6 && (ip[t.l4 + 13] & 0x05))
+            n->closing = 1;
+        n->expires = nat_timeout(n);
+        if (dir)
+            nat_set(ip, t.total, t.l4, t.proto, t.ports, 0, n->os, n->osp);
+        else
+            nat_set(ip, t.total, t.l4, t.proto, t.ports, 0, n->rs, n->rsp);
+        return;
+    }
+    if (!cur.pending || cur.state != CT_NEW)
+        return;                         /* (not a connection's first packet: never NATed later) */
+    memset(&nc.nf, 0, sizeof nc.nf);
+    nc.nf.proto = t.proto;
+    nc.nf.os = nc.nf.rd = t.s;
+    nc.nf.od = nc.nf.rs = t.d;
+    nc.nf.osp = nc.nf.rdp = t.sp;
+    nc.nf.odp = nc.nf.rsp = t.dp;
+    nc.t = t;
+    nc.fresh = 1;
+}
+
+/* postrouting and input, after the filter: a known connection's packet's source changed */
+static void nat_src_stage(uint8_t *ip)
+{
+    if (!nc.idx)
+        return;
+    const struct nat *n = &nats[nc.idx - 1];
+    const struct tup *t = &nc.t;
+    uint32_t s = get32b(ip + 12);
+    if (nc.err) {                       /* (an error's own source: the address it passes for) */
+        if (!nc.dir && s == n->os)
+            nat_set(ip, t->total, 0, 1, 0, 1, n->rd, 0);
+        else if (nc.dir && s == n->rs)
+            nat_set(ip, t->total, 0, 1, 0, 1, n->od, 0);
+        return;
+    }
+    if (nc.dir)
+        nat_set(ip, t->total, t->l4, t->proto, t->ports, 1, n->od, n->odp);
+    else
+        nat_set(ip, t->total, t->l4, t->proto, t->ports, 1, n->rd, n->rdp);
+}
+
+/* a port for the source: the reply tuple (rs, a, rsp, port) unused by
+   another binding and by a connection of ours. The original first
+   (unless random asked), then from a point by the connection's hash */
+static int nat_port_free(uint32_t a, uint16_t port)
+{
+    const struct nat *f = &nc.nf;
+    if (nat_lookup(1, f->proto, f->rs, a, f->rsp, port))
+        return 0;
+    uint8_t s16[16] = { [10] = 0xFF, [11] = 0xFF }, d16[16] = { [10] = 0xFF, [11] = 0xFF };
+    put32b(s16 + 12, f->rs);
+    put32b(d16 + 12, a);
+    int reply;
+    uint16_t sp = f->rsp, dp = port;
+    if (f->proto == 1)
+        sp = dp = port;
+    return !ct_find(f->proto, s16, d16, sp, dp, &reply);
+}
+
+static int nat_src_port(uint32_t a, int given, uint16_t lo, uint16_t hi, int random, uint16_t *out)
+{
+    const struct nat *f = &nc.nf;
+    uint16_t orig = f->osp;
+    if (nc.t.ports == 0) {
+        *out = 0;
+        return 1;
+    }
+    if (!given) {
+        if (nc.t.ports == 2)
+            lo = 0, hi = 65535;
+        else if (orig < 1024)
+            lo = orig < 512 ? 1 : 600, hi = orig < 512 ? 511 : 1023;
+        else
+            lo = 1024, hi = 65535;
+    }
+    if (lo > hi) {
+        uint16_t x = lo;
+        lo = hi, hi = x;
+    }
+    if (!random && orig >= lo && orig <= hi && nat_port_free(a, orig)) {
+        *out = orig;
+        return 1;
+    }
+    uint32_t span = (uint32_t)hi - lo + 1;
+    uint32_t at = (uint32_t)net_hash(f->os ^ ((uint64_t)f->osp << 32), f->od ^ ((uint64_t)f->odp << 32),
+                                     a ^ (random ? ticks : 0)) % span;
+    uint32_t tries = span < 4096 ? span : 4096;
+    for (uint32_t k = 0; k < tries; k++) {
+        uint16_t p = (uint16_t)(lo + (at + k) % span);
+        if (nat_port_free(a, p)) {
+            *out = p;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* a nat expression's verdict for the packet at its hook: accept (the
+   binding made, the packet changed) or drop (no address, no port free) */
+static int nat_expr(const struct expr *e, const uint32_t *regs)
+{
+    const uint8_t *R = (const uint8_t *)regs;
+    if (!nc.fresh)
+        return V_ACCEPT;                /* (bound at an earlier hook already, or not a new connection) */
+    uint32_t amin = 0, amax = 0;
+    uint16_t pmin = 0, pmax = 0;
+    int ha = 0, hp = 0;
+    if (e->size) {                      /* (an xtables target's: given in it) */
+        ha = (e->a & NATF_MAP_IPS) != 0;
+        hp = (e->a & NATF_PROTO) != 0;
+        amin = get32b(e->d1), amax = get32b(e->d1 + 4);
+        pmin = (uint16_t)(e->d1[8] << 8 | e->d1[9]), pmax = (uint16_t)(e->d1[10] << 8 | e->d1[11]);
+    } else {                            /* (nftables': in registers) */
+        if (e->d2[0] != 0xFF) {
+            ha = 1;
+            amin = get32b(R + e->d2[0] * 4);
+            amax = e->d2[1] != 0xFF ? get32b(R + e->d2[1] * 4) : amin;
+        }
+        if (e->d2[2] != 0xFF) {
+            hp = 1;
+            pmin = (uint16_t)(R[e->d2[2] * 4] << 8 | R[e->d2[2] * 4 + 1]);
+            pmax = e->d2[3] != 0xFF ? (uint16_t)(R[e->d2[3] * 4] << 8 | R[e->d2[3] * 4 + 1]) : pmin;
+        }
+    }
+    if (amin > amax) {
+        uint32_t x = amin;
+        amin = amax, amax = x;
+    }
+    struct nat *f = &nc.nf;
+    const struct tup *t = &nc.t;
+    int random = (e->a & (NATF_RANDOM | NATF_RANDOM_FULLY)) != 0;
+    uint32_t a;
+    if (e->op == NAT_SNAT || e->op == NAT_MASQ) {
+        if (e->op == NAT_MASQ) {
+            struct netdev *d = nc.oif > 1 ? netdev_by_index(nc.oif) : 0;
+            a = nc.oif == 1 ? 0x7F000001 : d ? d->ip : 0;
+        } else {
+            a = ha ? amin + (amax > amin ? (uint32_t)(net_hash(f->os, 0, 0) % ((uint64_t)amax - amin + 1)) : 0) : f->os;
+        }
+        uint16_t port;
+        if (!a || !nat_src_port(a, hp, pmin, pmax, random, &port))
+            return V_DROP;
+        f->rd = a;
+        f->rdp = port;
+        if (t->ports == 2)
+            f->rsp = port;
+        nat_set(nc.ip, t->total, t->l4, t->proto, t->ports, 1, a, port);
+    } else {
+        if (e->op == NAT_REDIR) {
+            struct netdev *d = nc.iif > 1 ? netdev_by_index(nc.iif) : 0;
+            a = nc.hook == NFT_OUTPUT || nc.iif == 1 ? 0x7F000001 : d ? d->ip : 0;
+        } else {
+            a = ha ? amin + (amax > amin ? (uint32_t)(net_hash(f->os, f->osp, 0) % ((uint64_t)amax - amin + 1)) : 0)
+                   : f->od;
+        }
+        if (!a)
+            return V_DROP;
+        uint16_t port = f->odp;
+        if (hp && t->ports == 1)
+            port = pmax > pmin ? (uint16_t)(pmin + net_hash(f->os, f->osp, 1) % ((uint32_t)pmax - pmin + 1)) : pmin;
+        f->rs = a;
+        if (t->ports == 1)
+            f->rsp = port;
+        nat_set(nc.ip, t->total, t->l4, t->proto, t->ports, 0, a, t->ports == 1 ? port : f->odp);
+    }
+    nc.bound = 1;
+    return V_ACCEPT;
+}
+
+/* the packet passed its last hook: a new connection's binding kept, if NAT changed anything */
+static void nat_confirm(void)
+{
+    if (!nc.fresh)
+        return;
+    nc.fresh = 0;
+    struct nat *f = &nc.nf;
+    if (f->rs == f->od && f->rd == f->os && f->rsp == f->odp && f->rdp == f->osp)
+        return;
+    f->expires = nat_timeout(f);
+    nat_insert(f);
 }
 
 static int if_name(int index, char out[16])
@@ -1311,6 +1882,10 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
         return V_DROP;
     case E_XT:
         return xt_eval(e, p, verdict, to);
+    case E_NAT:
+        *verdict = nat_expr(e, regs);
+        *to = 0;
+        return *verdict;
     }
     return V_BREAK;
 }
@@ -1375,23 +1950,56 @@ static int run_chain(struct chain *base, const struct pkt *p)
     }
 }
 
-int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+/* a new connection's packet through the hook's nat chains: 0 dropped */
+static int nat_chains(int hook, uint8_t *ip, size_t len, int iif, int oif)
+{
+    nc.ip = ip, nc.hook = hook, nc.iif = iif, nc.oif = oif, nc.bound = 0;
+    for (int i = 0; i < nnat[hook] && !nc.bound; i++) {
+        struct pkt p;
+        pkt_init(&p, ip, len, iif, oif, 0);
+        p.ct = cur.state;
+        if (run_chain(natc[hook][i], &p) == V_DROP)
+            return 0;
+    }
+    return 1;
+}
+
+int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
 {
     if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 20)
         return 1;
-    if (ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
+    int to_hook = hook == NFT_PREROUTING || hook == NFT_OUTPUT, from_hook = hook == NFT_INPUT || hook == NFT_POSTROUTING;
+    int nat = nft_nat_on();
+    if (ct_used && to_hook)
         ct_look(ip, len, 0);            /* (where Linux's conntrack looks: before the filter) */
+    if (nat && to_hook) {               /* (the destination's NAT: before the filter, as Linux's at -100) */
+        nat_dst_stage(ip, len);
+        if (nc.fresh && !nat_chains(hook, ip, len, iif, oif))
+            goto drop;
+    }
     struct pkt p;
     pkt_init(&p, ip, len, iif, oif, 0);
     p.ct = cur.state;
     for (int i = 0; i < nhooked[hook]; i++)
-        if (run_chain(hooked[hook][i], &p) == V_DROP) {
-            cur.pending = 0;
-            return 0;
+        if (run_chain(hooked[hook][i], &p) == V_DROP)
+            goto drop;
+    if (nat && from_hook) {             /* (the source's: after it, as Linux's at 100) */
+        if (nc.fresh) {
+            if (!nat_chains(hook, ip, len, iif, oif))
+                goto drop;
+        } else {
+            nat_src_stage(ip);
         }
-    if (ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
+    }
+    if (ct_used && from_hook) {
         ct_confirm();
+        nat_confirm();
+    }
     return 1;
+drop:
+    cur.pending = 0;
+    nc.fresh = 0;
+    return 0;
 }
 
 /* an IPv6 packet: ip6 and inet tables' chains (ticket 0165) */
@@ -1904,8 +2512,8 @@ static int new_chain(struct batch *b, const struct nla **tb)
         if (!base && !(c && c->base))
             return -EOPNOTSUPP;
     }
-    if (policy == V_DROP && (nat || (c && c->nat)))
-        return -EOPNOTSUPP;             /* (it is never run: a drop would not be) */
+    if (policy == V_DROP && (nat || (c && c->nat)) && t->family != FAM_IPV4)
+        return -EOPNOTSUPP;             /* (an ip6 or inet nat chain is never run: a drop would not be) */
     uint32_t id = 0;
     if (tb[CA_ID] && be32(tb[CA_ID], &id) < 0)
         return -EINVAL;
@@ -2025,6 +2633,10 @@ static int xt_known(int family, int target, const char *n, uint32_t rev)
     } else if (!target && (!strcmp(n, "icmp6") || !strcmp(n, "hl") || !strcmp(n, "rt"))) {
         return 0;
     }
+    if (target && family != FAM_IPV6 && (!strcmp(n, "SNAT") || !strcmp(n, "DNAT")))
+        return rev <= 2;
+    if (target && family != FAM_IPV6 && (!strcmp(n, "MASQUERADE") || !strcmp(n, "REDIRECT")))
+        return rev == 0;
     if (target)
         return rev == 0 && (!strcmp(n, "REJECT") || !strcmp(n, "LOG"));
     if (!strcmp(n, "conntrack"))
@@ -2100,6 +2712,37 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
         e->op = XT_REJECT;
         e->a = code[w] == 0xFE ? 1 : 0; /* TCP reset, else ICMP unreachable */
         e->b = code[w] == 0xFE ? 0 : code[w];
+        return 0;
+    }
+    if (target && (!strcmp(n, "SNAT") || !strcmp(n, "DNAT") || !strcmp(n, "MASQUERADE") || !strcmp(n, "REDIRECT"))) {
+        /* revision 0: nf_nat_ipv4_multi_range_compat (rangesize, then flags,
+           min_ip, max_ip, min and max port); 1 and 2: nf_nat_range(2)
+           (flags, min_addr[16], max_addr[16], min and max port; base) */
+        uint32_t flags;
+        e->kind = E_NAT;
+        e->op = n[0] == 'S' ? NAT_SNAT : n[0] == 'D' ? NAT_DNAT : n[0] == 'M' ? NAT_MASQ : NAT_REDIR;
+        e->size = 1;                    /* (given here, not in registers) */
+        if (rev == 0) {
+            NEED(20);
+            if (le32(in) != 1)
+                return -EINVAL;         /* (one range, as Linux) */
+            flags = le32(in + 4);
+            memcpy(e->d1, in + 8, 8);   /* min_ip, max_ip (network order) */
+            memcpy(e->d1 + 8, in + 16, 4);      /* the ports (network order) */
+        } else {
+            NEED(40);
+            flags = le32(in);
+            memcpy(e->d1, in + 4, 4);
+            memcpy(e->d1 + 4, in + 20, 4);
+            memcpy(e->d1 + 8, in + 36, 4);
+        }
+        if (flags & ~(uint32_t)NATF_TAKEN)
+            return -EOPNOTSUPP;         /* (a port offset, netmap) */
+        if ((e->op == NAT_SNAT || e->op == NAT_DNAT) && !(flags & (NATF_MAP_IPS | NATF_PROTO)))
+            return -EINVAL;
+        if (e->op == NAT_MASQ || e->op == NAT_REDIR)
+            flags &= ~(uint32_t)NATF_MAP_IPS;
+        e->a = flags;
         return 0;
     }
     if (target) {                       /* LOG: level, logflags, prefix[30] */
@@ -2240,8 +2883,8 @@ static int expr_parse(struct batch *b, struct table *t, const char *name, const 
         }
         return 0;
     }
-    if (!data)
-        return -EINVAL;
+    if (!data && strcmp(name, "masq") && strcmp(name, "redir"))
+        return -EINVAL;                 /* (a bare masquerade or redirect: none needed) */
     if (strcmp(name, "immediate") == 0) {
         if ((err = nested(data, tb, 2)) < 0)
             return err;
@@ -2529,8 +3172,51 @@ static int expr_parse(struct batch *b, struct table *t, const char *name, const 
         e->len = 4;
         return 0;
     }
+    if (strcmp(name, "masq") == 0 || strcmp(name, "nat") == 0 || strcmp(name, "redir") == 0) {
+        /* masq: flags 1, proto min 2, max 3; redir: proto min 1, max 2,
+           flags 3; nat: type 1, family 2, addr min 3, max 4, proto min 5,
+           max 6, flags 7 (registers) */
+        int masq = name[0] == 'm', redir = name[0] == 'r';
+        if (!data && (masq || redir))
+            memset(tb, 0, 8 * sizeof tb[0]);    /* (a bare masquerade: no attributes) */
+        else if ((err = nested(data, tb, 7)) < 0)
+            return err;
+        const struct nla *fl = masq ? tb[1] : redir ? tb[3] : tb[7];
+        const struct nla *regs[4] = { 0, 0, masq ? tb[2] : redir ? tb[1] : tb[5], masq ? tb[3] : redir ? tb[2] : tb[6] };
+        uint32_t flags = 0;
+        if (fl && be32(fl, &flags) < 0)
+            return -EINVAL;
+        if (flags & ~(uint32_t)NATF_TAKEN)
+            return -EOPNOTSUPP;         /* (a port offset, netmap: not here) */
+        memset(e->d2, 0xFF, 4);
+        e->kind = E_NAT;
+        e->a = flags;
+        e->op = masq ? NAT_MASQ : redir ? NAT_REDIR : NAT_SNAT;
+        if (!masq && !redir) {
+            uint32_t type, fam;
+            if (be32(tb[1], &type) < 0 || type > 1 || be32(tb[2], &fam) < 0)
+                return -EINVAL;
+            if (fam != FAM_IPV4)
+                return -EOPNOTSUPP;     /* (IPv6 NAT: not here) */
+            e->op = (uint8_t)type;
+            regs[0] = tb[3], regs[1] = tb[4];
+            if (!tb[3] && !tb[5])
+                return -EINVAL;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (!regs[i])
+                continue;
+            int w = data_reg(regs[i], i < 2 ? 4 : 2);
+            if (w < 0)
+                return -EINVAL;
+            e->d2[i] = (uint8_t)w;
+        }
+        if ((e->d2[1] != 0xFF && e->d2[0] == 0xFF) || (e->d2[3] != 0xFF && e->d2[2] == 0xFF))
+            return -EINVAL;
+        return 0;
+    }
     (void)b;
-    return -EOPNOTSUPP;                 /* (reject, log, nat, ...: not yet) */
+    return -EOPNOTSUPP;                 /* (log to a group, queue, dup, ...: not yet) */
 }
 
 /* how deep jumps go from c: > STACK_MAX for a loop or too deep */
@@ -2563,6 +3249,46 @@ static int table_valid(struct table *t)
         if (depth_of(c, 0) > STACK_MAX)
             return 0;
     return 1;
+}
+
+/* the kinds of NAT a chain reaches (1: the source's, 2: the destination's) */
+static int nat_kinds(struct chain *c, int depth)
+{
+    int k = 0;
+    if (depth > STACK_MAX)
+        return 0;
+    for (struct rule *r = c->rules; r; r = r->next)
+        for (int i = 0; i < r->nexpr; i++) {
+            const struct expr *e = &r->e[i];
+            if (e->kind == E_NAT)
+                k |= e->op == NAT_SNAT || e->op == NAT_MASQ ? 1 : 2;
+            else if (e->kind == E_IMM && e->to)
+                k |= nat_kinds(e->to, depth + 1);
+        }
+    return k;
+}
+
+/* at commit: a nat expression only where it runs: reached from an ip
+   table's nat chain of a hook for its kind (snat, masquerade:
+   postrouting, input; dnat, redirect: prerouting, output), as Linux's
+   hook validation */
+static int nat_check(struct table *all)
+{
+    for (struct table *t = all; t; t = t->next)
+        for (struct chain *c = t->chains; c; c = c->next) {
+            if (!c->base)
+                continue;
+            int k = nat_kinds(c, 0);
+            if (!k)
+                continue;
+            if (!c->nat || t->family != FAM_IPV4)
+                return -EOPNOTSUPP;
+            if ((k & 1) && c->hook != NFT_POSTROUTING && c->hook != NFT_INPUT)
+                return -EOPNOTSUPP;
+            if ((k & 2) && c->hook != NFT_PREROUTING && c->hook != NFT_OUTPUT)
+                return -EOPNOTSUPP;
+        }
+    return 0;
 }
 
 static int count_rules(struct table *all)
@@ -2602,8 +3328,8 @@ static int new_rule(struct batch *b, const struct nla **tb)
         return err;
     if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &c)) < 0)
         return err;
-    if (c->nat)
-        return -EOPNOTSUPP;             /* (no NAT: a rule there would not be run) */
+    if (c->nat && t->family != FAM_IPV4)
+        return -EOPNOTSUPP;             /* (an ip6 or inet nat chain is never run: no IPv6 NAT here) */
     if (tb[RA_POSITION_ID])
         return -EOPNOTSUPP;
     if (tb[RA_COMPAT]) {                /* iptables-nft's: the rule's protocol, for its matches (which check it themselves) */
@@ -2647,6 +3373,9 @@ static int new_rule(struct batch *b, const struct nla **tb)
         p += step;
         left -= step;
     }
+    for (int i = 0; i < n; i++)
+        if (ex[i].kind == E_NAT && t->family != FAM_IPV4)
+            return -EOPNOTSUPP;         /* (NAT: IPv4's alone) */
     struct rule *r = kmalloc(sizeof *r + (size_t)n * sizeof r->e[0]);
     if (!r)
         return -ENOMEM;
@@ -3318,6 +4047,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     }
     static struct { const struct nlh *h; int err; uint64_t made; } res_[BATCH_MSGS];
     int nres = 0, failed = 0, ended = 0;
+    const struct nlh *last = 0;
     while (at + sizeof(struct nlh) <= n) {
         const struct nlh *h = (const struct nlh *)(buf + at);
         if (h->len < sizeof *h || at + h->len > n)
@@ -3332,6 +4062,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
         int r = apply(&b, h);
         if (r)
             failed = 1;
+        last = h;
         if ((r || (h->flags & (NLM_F_ACK | NLM_F_ECHO))) && nres < BATCH_MSGS) {
             res_[nres].h = h;
             res_[nres].err = r;
@@ -3343,6 +4074,17 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     }
     if (!ended)
         failed = 1;
+    int nerr;
+    if (!failed && last && (nerr = nat_check(b.t)) < 0) {
+        failed = 1;                     /* (a nat expression where it cannot run: the last message is told) */
+        int i = 0;
+        while (i < nres && res_[i].h != last)
+            i++;
+        if (i == nres && nres < BATCH_MSGS)
+            res_[nres++].h = last;
+        if (i < nres)
+            res_[i].err = nerr;
+    }
     if (!failed) {
         struct table *old = tables;
         tables = b.t;

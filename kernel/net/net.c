@@ -654,14 +654,6 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     return ip_route(pkt, len, get32(h->src), dst, local);
 }
 
-/* the filter's output and postrouting hooks, out of interface oif */
-static int out_ok(const uint8_t *pkt, size_t total, int oif)
-{
-    return nft_hook(NFT_OUTPUT, pkt, total, 0, oif) && nft_hook(NFT_POSTROUTING, pkt, total, 0, oif);
-}
-
-/* a whole packet out: broadcast, loopback, or to the next hop's address;
-   IP_FILTERED: the packet filter dropped it */
 /* out of d, fragmented if more than its MTU (RFC 791: each but the last a
    multiple of 8 bytes, DF clear, the options copied); TCP never is */
 static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, size_t total)
@@ -689,28 +681,45 @@ static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, siz
     return 0;
 }
 
+/* where a packet to dst goes: 0 nowhere, 1 loopback, 2 broadcast out of
+   *d, 3 out of *d to the next hop *hop */
+static int route4(uint32_t src, uint32_t dst, int local, struct netdev **d, uint32_t *hop)
+{
+    *hop = 0;
+    if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
+        *d = net_addr_dev(src);
+        if (!*d || !(*d)->up)
+            *d = bcast_dev(dst);
+        return *d ? 2 : 0;
+    }
+    if ((*d = bcast_dev(dst)))
+        return 2;
+    if (local)
+        return 1;
+    *d = net_route(dst, hop);
+    return *d ? 3 : 0;
+}
+
+/* a whole packet of ours out: the filter's output and postrouting hooks
+   (IP_FILTERED: dropped), routed again if output's NAT changed its
+   destination (a dnat or redirect, as Linux's ip_route_me_harder) */
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local)
 {
-    if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
-        struct netdev *d = net_addr_dev(src);
-        if (!d || !d->up)
-            d = bcast_dev(dst);
-        if (!d)
-            return -1;
-        return out_ok(pkt, total, d->index) ? dev_out4(d, 0, 1, pkt, total) : IP_FILTERED;
-    }
-    struct netdev *b = bcast_dev(dst);
-    if (b)
-        return out_ok(pkt, total, b->index) ? dev_out4(b, 0, 1, pkt, total) : IP_FILTERED;
-    if (local)
-        return out_ok(pkt, total, 1) ? loop_send(pkt, total) : IP_FILTERED;
+    struct netdev *d = 0;
     uint32_t hop;
-    struct netdev *d = net_route(dst, &hop);
-    if (!d)
+    int k = route4(src, dst, local, &d, &hop);
+    if (!k)
         return -1;
-    if (!out_ok(pkt, total, d->index))
+    if (!nft_hook(NFT_OUTPUT, pkt, total, 0, k == 1 ? 1 : d->index))
         return IP_FILTERED;
-    return dev_out4(d, hop, 0, pkt, total);
+    uint32_t nd = get32(pkt + 16);
+    if (nd != dst && !(k = route4(src, nd, to_us(nd), &d, &hop)))
+        return -1;
+    if (!nft_hook(NFT_POSTROUTING, pkt, total, 0, k == 1 ? 1 : d->index))
+        return IP_FILTERED;
+    if (k == 1)
+        return loop_send(pkt, total);
+    return dev_out4(d, hop, k == 2, pkt, total);
 }
 
 /* one frame's worth out of d: to everyone (bcast), or the next hop's MAC
@@ -785,7 +794,17 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
 /* an ICMP error about a packet that came to us (pkt: its IP header on), as Linux's icmp_send: as much of it
    quoted as keeps the answer within 576 bytes (Linux's; RFC 792 asks for the header and 8 bytes); never about a broadcast, a multicast, a fragment or another ICMP error;
    rate limited as the echo replies */
+static void icmp_error_from(const uint8_t *pkt, size_t total, uint8_t type, uint8_t code, uint32_t info, int router);
+
 static void icmp_error(const uint8_t *pkt, size_t total, uint8_t type, uint8_t code)
+{
+    icmp_error_from(pkt, total, type, code, 0, 0);
+}
+
+/* info: the header's second word (a fragmentation-needed's next-hop MTU);
+   router: about a packet being forwarded, so from our own address, not
+   the one it was sent to */
+static void icmp_error_from(const uint8_t *pkt, size_t total, uint8_t type, uint8_t code, uint32_t info, int router)
 {
     const struct ip_hdr *h = (const struct ip_hdr *)pkt;
     size_t hl = (size_t)(h->vhl & 15) * 4;
@@ -800,10 +819,11 @@ static void icmp_error(const uint8_t *pkt, size_t total, uint8_t type, uint8_t c
     uint8_t msg[576];
     memset(msg, 0, 8);
     msg[0] = type, msg[1] = code;
+    put32(msg + 4, info);
     memcpy(msg + 8, pkt, q);
     uint16_t sum = inet_checksum(msg, 8 + q, 0);
     memcpy(msg + 2, &sum, 2);
-    ip_send(dst, src, IPPROTO_ICMP, msg, 8 + q);
+    ip_send(router ? 0 : dst, src, IPPROTO_ICMP, msg, 8 + q);
 }
 
 static void ip_rx_whole(const uint8_t *p, size_t total, int iif);
@@ -826,8 +846,14 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
     }
     /* a fragment to us (not a router: others' are not reassembled), before the filter sees it */
     uint32_t s4 = get32(h->src), d4 = get32(h->dst);
-    if (!to_us(d4) && !bcast_dev(d4))
-        return;
+    if (!to_us(d4) && !bcast_dev(d4)) {
+        /* another's: forwarded as it is, unless NAT is at work (it needs
+           the ports: put together first, as Linux's conntrack does) */
+        if (ip_forwarding && iif != 1 && !nft_nat_on())
+            ip_rx_whole(p, total, iif);
+        if (!ip_forwarding || iif == 1 || !nft_nat_on())
+            return;
+    }
     uint8_t s16[16] = { [10] = 0xFF, [11] = 0xFF }, d16[16] = { [10] = 0xFF, [11] = 0xFF };
     put32(s16 + 12, s4);
     put32(d16 + 12, d4);
@@ -845,18 +871,71 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
     kfree(w);
 }
 
-/* a whole packet, its header checked */
-static void ip_rx_whole(const uint8_t *p, size_t total, int iif)
+int ip_forwarding;                      /* /proc/sys/net/ipv4/ip_forward (the first namespace's interfaces) */
+
+/* a packet to another host, in on iif: routed on (RFC 1812's essentials):
+   its TTL down by one (time exceeded at the end), no route: network
+   unreachable, too big with DF: fragmentation needed with the next hop's
+   MTU, else fragmented on the way out; the filter's forward and
+   postrouting hooks between (NAT's source part at postrouting) */
+static void ip_forward(uint8_t *p, size_t total, int iif)
 {
+    struct ip_hdr *h = (struct ip_hdr *)p;
+    uint32_t dst = get32(h->dst);
+    if (!net_in_first() || iif == 1 || dst == 0 || (dst >> 28) >= 14 || (get32(h->src) >> 28) >= 14)
+        return;                         /* (from lo, to a multicast or reserved group: not routed) */
+    if (h->ttl <= 1) {
+        icmp_error_from(p, total, 11, 0, 0, 1);
+        return;
+    }
+    uint32_t hop;
+    struct netdev *d = net_route(dst, &hop);
+    if (!d || !d->up || d->master) {
+        icmp_error_from(p, total, 3, 0, 0, 1);
+        return;
+    }
+    size_t mtu = (size_t)NETDEV_MTU(d);
+    if (total > mtu && (ntohs(h->frag) & 0x4000)) {
+        icmp_error_from(p, total, 3, 4, (uint32_t)mtu, 1);
+        return;
+    }
+    h->ttl--;
+    h->sum = 0;
+    h->sum = inet_checksum(h, (size_t)(h->vhl & 15) * 4, 0);
+    if (!nft_hook(NFT_FORWARD, p, total, iif, d->index) || !nft_hook(NFT_POSTROUTING, p, total, iif, d->index))
+        return;
+    int was = ip_dontfrag;
+    ip_dontfrag = 0;                    /* (the sender's choice is its DF bit, looked at above) */
+    dev_out4(d, hop, 0, p, total);
+    ip_dontfrag = was;
+}
+
+/* a whole packet, its header checked. The filter's and NAT's hooks may
+   change it (NAT: addresses and ports), so it is worked on in a copy of
+   ours when NAT or forwarding is on */
+static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
+{
+    uint8_t small[ETH_MTU];
+    uint8_t *p = (uint8_t *)in, *big = 0;
+    if (ip_forwarding || nft_nat_on()) {
+        if (total > sizeof small && !(big = kmalloc(total)))
+            return;
+        p = big ? big : small;
+        memcpy(p, in, total);
+    }
     const struct ip_hdr *h = (const struct ip_hdr *)p;
     size_t hl = (size_t)(h->vhl & 15) * 4;
-    uint32_t src = get32(h->src), dst = get32(h->dst);
     if (!nft_hook(NFT_PREROUTING, p, total, iif, 0))
-        return;
-    if (!to_us(dst) && !bcast_dev(dst))
-        return;
+        goto out;
+    uint32_t dst = get32(h->dst);       /* (after prerouting's NAT) */
+    if (!to_us(dst) && !bcast_dev(dst)) {
+        if (ip_forwarding)
+            ip_forward(p, total, iif);
+        goto out;
+    }
     if (!nft_hook(NFT_INPUT, p, total, iif, 0))
-        return;
+        goto out;
+    uint32_t src = get32(h->src);       /* (after input's NAT) */
     int raw = raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
     size_t plen = total - hl;
@@ -872,6 +951,8 @@ static void ip_rx_whole(const uint8_t *p, size_t total, int iif)
             icmp_error(p, total, 3, 2); /* (a protocol nobody takes: protocol unreachable, as Linux) */
         break;
     }
+out:
+    kfree(big);
 }
 
 /* A packet from an interface no host sends (ticket 0022, the audit's H3):

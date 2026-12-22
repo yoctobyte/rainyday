@@ -20,17 +20,20 @@ struct socket;
 #ifdef CONFIG_NFTABLES
 /* an IPv4 packet at a hook: 1 to let it go on, 0 dropped. iif, oif:
    interface indexes (lo: 1), 0 for none */
-int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif);
+int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif);     /* (NAT may rewrite it) */
+/* NAT at work (a nat rule, or a binding left): received packets are worked on in a copy */
+int nft_nat_on(void);
 long nft_send(struct socket *s, const char *buf, uint64_t n);  /* the netlink side */
 static inline int nft_on(void) { return 1; }
 /* an IPv6 packet at a hook: the same (ip6 and inet tables) */
 int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif);
 #else
-static inline int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+static inline int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
 {
     (void)hook; (void)ip; (void)len; (void)iif; (void)oif;
     return 1;
 }
+static inline int nft_nat_on(void) { return 0; }
 static inline long nft_send(struct socket *s, const char *buf, uint64_t n)
 {
     (void)s; (void)buf;
