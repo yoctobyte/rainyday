@@ -1,0 +1,27 @@
+From: Rainyday
+Subject: [PATCH] comctl32: toolbar: TB_GETBUTTON zeroes all of bReserved
+
+TOOLBAR_GetButton cleared bReserved[0] and [1]; on 64-bit the field is 6
+bytes, so 4 kept the caller's stack garbage. MFC's CToolBar::_SetButton gets
+the button with TB_GETBUTTON, compares it with the one it wants by memcmp,
+and on any difference deletes the button (its text freed) and inserts it
+again with the iString it got: a pointer to the freed copy, read as ANSI.
+WinMerge's menu bar (a CToolBar) showed heap pointers as its labels
+(Rainyday ticket 0154). All of bReserved is zeroed now, so equal buttons
+compare equal.
+---
+--- a/dll/win32/comctl32/toolbar.c
++++ b/dll/win32/comctl32/toolbar.c
+@@ -3546,8 +3546,10 @@
+     lpTbb->idCommand = btnPtr->idCommand;
+     lpTbb->fsState   = btnPtr->fsState;
+     lpTbb->fsStyle   = btnPtr->fsStyle;
+-    lpTbb->bReserved[0] = 0;
+-    lpTbb->bReserved[1] = 0;
++    /* all of bReserved (6 bytes on 64-bit, not 2): MFC's CToolBar::_SetButton compares two
++       TB_GETBUTTON results with memcmp and, on a difference left by stack garbage, deletes the
++       button (freeing its text) and inserts it again from the freed pointer (Rainyday 0154) */
++    ZeroMemory(lpTbb->bReserved, sizeof(lpTbb->bReserved));
+     lpTbb->dwData    = btnPtr->dwData;
+     lpTbb->iString   = btnPtr->iString;
+ 

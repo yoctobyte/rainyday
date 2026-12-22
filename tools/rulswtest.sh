@@ -564,6 +564,7 @@ fi
 [[ -n ${NOT_TLS_INFO:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TLS_INFO=$NOT_TLS_INFO not > /tmp/not.log|" "$work/run.sh"   # (0128's fallback)
 [[ -n ${NOT_TRACE:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TRACE=$NOT_TRACE not > /tmp/not.log|" "$work/run.sh"   # (NOT_TRACE=prefixes: those calls logged, not.c)
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
+[[ -n ${NOT_PROF:-} ]] && sed -i "s| not > /tmp/not.log| NOT_PROF=$NOT_PROF not > /tmp/not.log|" "$work/run.sh"   # (NOT_PROF=1: per-call times, dumped at the program's "not-prof-dump", 0155)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"

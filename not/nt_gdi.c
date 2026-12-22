@@ -1202,6 +1202,13 @@ static void batch_text_out(struct gobj *dc, const uint8_t *p, uint32_t size)
     tx.hfont = *(const uint64_t *)(p + W32K_GDIBSTEXTOUT_hlfntNew);
     tx.align = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_flTextAlign);
     tx.vx = vo[0], tx.vy = vo[1];
+    if (traced("text")) {               /* (NOT_TRACE=text: batched text too) */
+        char line[600];
+        size_t o = (size_t)snprintf(line, sizeof line, "not: batch text opt %#x n %u dx %u:", tx.options, n, dxsize);
+        for (uint32_t i = 0; i < n && i < 40 && o < sizeof line - 8; i++)
+            o += (size_t)snprintf(line + o, sizeof line - o, " %x", tx.s[i]);
+        fprintf(stderr, "%s\n", line);
+    }
     text_out(dc, &tx);
 }
 
@@ -1242,6 +1249,14 @@ void nt_gdi_ext_text_out_w(struct call *c)
         free(dx);
         done_value(c, 0);
         return;
+    }
+    if (traced("text")) {               /* (NOT_TRACE=text: each ExtTextOutW's characters, as code points, 0154) */
+        char line[600];
+        size_t o = (size_t)snprintf(line, sizeof line, "not: %d/%d text dc %#llx opt %#x n %d:", c->q.pid, c->q.tid,
+                                    (unsigned long long)arg(c, 0), (uint32_t)arg(c, 3), n);
+        for (int i = 0; i < n && i < 40 && o < sizeof line - 8; i++)
+            o += (size_t)snprintf(line + o, sizeof line - o, " %x", s[i]);
+        fprintf(stderr, "%s\n", line);
     }
     tx.s = s, tx.n = n, tx.dx = dx;
     tx.fg = *(uint32_t *)(a + W32K_DC_ATTR_crForegroundClr);
