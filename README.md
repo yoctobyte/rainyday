@@ -217,5 +217,4 @@ relicensing grant (so that the licence can change again). Third-party
 programs Rainyday runs are not in this repository and keep their own licences.
 GPL code is never built into or for the kernel: Linux's DRM drivers
 (GPL-2.0) run only as processes of their own (drmhost-*), built on the
-machine or shipped built with their complete source on the same image
-(`PROVENANCE.md`, ticket 0088).
+machine they run on (`PROVENANCE.md`, ticket 0174).

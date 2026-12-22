@@ -99,11 +99,11 @@ settled in `PROVENANCE.md` (below).
     image's kernel.
   - A GPL driver process on the MIT kernel is fine, so the live image can
     have GPU drivers in user space.
-  - How they reach a machine (the owner, 2026-12-07; `PROVENANCE.md`):
-    built on site from source, or shipped built with their complete
-    corresponding source on the same image, the way distributions ship
-    gcc. Never built into or for the kernel. The live image carries the
-    drmhost binaries but not yet their source (ticket 0088).
+  - How they reach a machine (the owner, 2026-12-22; `PROVENANCE.md`):
+    built on site from source. Never built into or for the kernel. The
+    live image still carries the drmhost binaries, with their complete
+    source (ticket 0088), until ticket 0174; such an image is for our own
+    test machines.
 - **The smallest provable first step** is Linux's `bochs` driver (QEMU's
   standard VGA), as a process: 810 lines on the DRM core and the GEM shmem
   helper, with no TTM, no firmware, no IRQs and no DMA.

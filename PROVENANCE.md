@@ -62,19 +62,21 @@ A live or installer image may carry, each under its own licence:
 | drivers and filesystems under BSD, ISC or MIT, built in | yes | their copyright notices kept |
 | GPL userland (BusyBox, Alpine packages) | yes, as separate programs | their source next to the image |
 | GPLv2 kernel code (a Linux driver) as **source** | yes, in its own directory with its licence | see below |
-| a GPLv2 driver **built as its own userland process** (drmhost-*: Linux DRM drivers) | yes, as a separate program | its complete source on the same image, see below |
+| a GPLv2 driver **built as its own userland process** (drmhost-*: Linux DRM drivers) | no, since 2026-12-22: its source only | built on the machine, see below |
 | GPLv2 kernel code **built** into or for the kernel | **never** | a distributed kernel with it would be GPLv2 as a whole, not MIT (and the ESP32's Apache-2.0 part does not combine with GPLv2 at all) |
 
 GPLv2 drivers run as userland processes of their own (drmhost-*), never
-in the kernel, and reach a machine one of two ways (the owner's decision,
-2026-12-07):
+in the kernel. An image handed to others carries them as source only, and
+they are **built on site** (the owner's decision, 2026-12-22): pxx builds
+the driver on that machine, after its user's yes, from source on the image
+or fetched over the network, the way DKMS builds ZFS on Debian.
 
-1. **built on site**: pxx builds the driver on that machine from source
-   fetched over the network (or from the image), the DKMS route as Debian
-   ships ZFS; or
-2. **shipped built**: the driver's binary on the image, with its complete
-   corresponding source on the same image, the way distributions ship
-   gcc.
+This is a choice, not something the licences ask: a drmhost is a separate
+program, and its binary may be shipped with its complete source beside it,
+as distributions ship gcc. From 2026-12-07 to 2026-12-22 that was the
+second way allowed here, and `tools/mklive.sh` still makes such images
+(ticket 0088) until ticket 0174 is done; those are for the project's own
+test machines.
 
 What never happens is GPLv2 code built into or for the kernel itself (the
 row above). The glue that lets such drivers run is our own code or

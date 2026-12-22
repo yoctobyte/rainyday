@@ -1,0 +1,39 @@
+---
+id: 0171
+type: umbrella
+area: build
+prio: 75
+parent: 
+blocked-by:
+owner:
+created: 2026-12-22
+summary: what the Nodisx installer needs from Rainyday: a core that ships as a binary (kernel and usbhid, no GPL), and the rest built on the user's machine
+---
+
+# 0171 Rainyday under the Nodisx installer
+
+Nodisx (a project of its own) installs a system by building it on the
+user's machine. Its disc carries three projects as binaries: pxx, Rainyday
+and busybox, each with its source. The owner's decisions, 2026-12-22:
+
+1. usbhid ships as part of Rainyday's core. It is our own MIT code and pxx
+   builds it. Without it the bare kernel has no USB: often no keyboard.
+2. The disc is an ISO, read from the optical drive, with a USB stick as
+   the fallback. Sizes are planned for optical discs (CD, DVD).
+3. Graphics drivers are built on site only (PROVENANCE.md).
+
+Measured on 2026-12-22 (39a6599, the pxx-built kernel with only busybox,
+QEMU q35): virtio-net, e1000 and e1000e get a DHCP lease and a ping
+through; rtl8139 and vmxnet3 have no driver. Realtek and Intel's igc need
+rumpnic, built on site from source on the disc.
+
+Children: 0172 (the drive), 0173 (its filesystem), 0174 (graphics). Also of
+use: 0065 (gpud), 0082 and 0089 (USB).
+
+Done when: Nodisx's ISO, booted from an optical drive and from a USB
+stick, installs a system with only Rainyday's kernel and usbhid as
+Rainyday's binaries.
+
+## Log
+
+- 2026-12-22: opened.

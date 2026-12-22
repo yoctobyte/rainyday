@@ -1,0 +1,39 @@
+---
+id: 0174
+type: feature
+area: build
+prio: 65
+parent: 0171
+blocked-by:
+owner:
+created: 2026-12-22
+summary: an image without drmhost binaries; the drivers are built on the machine with pxx and gpud takes the card then
+---
+
+# 0174 Graphics drivers built on site, no drmhost binaries on images handed out
+
+The owner, 2026-12-22: images handed to others carry the drmhost drivers
+as source only (PROVENANCE.md). pxx builds all of them (docs/gpu.md), and
+pxx's tools/nodisx/gpu has a recipe that needs only pxx, a shell and
+simple tools; it passed with virtio on 2026-12-04.
+
+- tools/mklive.sh: without drmhost binaries by default; an option keeps
+  them for our own test machines, with their source as now (0088).
+- gpud (0065): a driver that arrives after boot is noticed and its card
+  taken, without a restart. Until then the firmware's framebuffer.
+- Which drivers to build comes from the machine: the ids tables
+  (`drmhost-X --ids`) have to be there without the binaries.
+- Firmware files: which ones a card needs, their licences, and how they
+  get there. They are binaries that nobody can build.
+- The recipe kept in step with drivers/gpu: who runs record.sh, when.
+
+Left in 0064 and 0065: real cards. amdgpu and nouveau have never driven
+one, and no pxx-built driver has.
+
+Done when: an image without drmhost binaries boots in QEMU to the
+framebuffer, builds drmhost-virtio on the machine, and gpud serves
+/dev/dri/card0 from it; then the same with radeon on ford.
+
+## Log
+
+- 2026-12-22: opened.

@@ -45,10 +45,11 @@ the keystrokes between them. The kernel
 is in `/boot/rainyday.elf` for the installer to copy. The sources travel with
 the image: Rainyday's own in `/usr/src/rainyday.tar.gz`, and in
 `/usr/share/rainyday/SOURCES` every Alpine package with its version, licence
-and the aports commit it was built from. For the display drivers (below)
-SOURCES names only the upstream commits so far; their complete source is
-not yet on the image (ticket 0088), so an image that carries drmhost-* is
-not one to hand out until it is (`PROVENANCE.md`).
+and the aports commit it was built from. The display drivers (below) have
+their complete source in `/usr/src/drmhost-sources.tar.gz` (ticket 0088).
+An image that carries drmhost-* binaries is for our own test machines, not
+one to hand out: there they are built on site (`PROVENANCE.md`, the
+owner's rule since 2026-12-22; ticket 0174).
 
 The power button turns the machine off: init runs busybox `acpid`, which
 runs `/etc/acpi/PWRF/00000080` (tools/live/acpi-power-button, a
