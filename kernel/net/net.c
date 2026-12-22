@@ -595,7 +595,20 @@ void lo_set_up(int up)
 
 int ip_dontfrag;                        /* the sender's IP_MTU_DISCOVER DO/PROBE: too big is EMSGSIZE */
 
+static int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
+
+/* what it sends to ourselves handled once its copy's frame is gone (a
+   reply sent from inside nests that much less deep: send_seg's note) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
+{
+    net_loop_defer(1);
+    int r = ip_send_now(src, dst, proto, payload, len);
+    net_loop_defer(0);
+    return r;
+}
+
+static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload,
+                                                 size_t len)
 {
     uint8_t small[ETH_MTU];
     static uint8_t large[NET_DGRAM];    /* (past a frame: fragmented on the way out, ip_route) */
@@ -917,12 +930,11 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
    ours when NAT or forwarding is on */
 static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
 {
-    uint8_t small[ETH_MTU];
     uint8_t *p = (uint8_t *)in, *big = 0;
-    if (ip_forwarding || nft_nat_on()) {
-        if (total > sizeof small && !(big = kmalloc(total)))
+    if (ip_forwarding || nft_nat_on()) {    /* (the copy from the heap: this is deep in lo's nesting) */
+        if (!(big = kmalloc(total)))
             return;
-        p = big ? big : small;
+        p = big;
         memcpy(p, in, total);
     }
     const struct ip_hdr *h = (const struct ip_hdr *)p;

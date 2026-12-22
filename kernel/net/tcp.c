@@ -201,7 +201,22 @@ static void cwnd_loss(struct tcb *t, int timeout)
     t->cwnd = timeout ? t->mss : t->ssthresh;
 }
 
+static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len);
+
+/* a segment out; what it sends to ourselves is handled after its frame
+   (and ip_send's, each with a packet's copy) is gone: a reply to it,
+   sent from inside, nests one send less deep (the kernel stack: TCP
+   over lo came near 16 KiB on ppc64le) */
 static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
+{
+    net_loop_defer(1);
+    int r = send_seg_now(t, seq, flags, data, len);
+    net_loop_defer(0);
+    return r;
+}
+
+static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data,
+                                                  size_t len)
 {
     uint8_t seg[sizeof(struct tcp_hdr) + 8 + MSS_OURS];
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
