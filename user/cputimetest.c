@@ -194,9 +194,10 @@ int main(void)
     spin_kernel(0.35);
     int fired = prof;
     double cpu1 = now(CLOCK_PROCESS_CPUTIME_ID), wall1 = now(CLOCK_MONOTONIC);
-    if (fired < 2 || fired > 5)
+    int most = (int)((cpu1 - cpu0) / 0.1) + 2;     /* (a slow host: the loop runs past its 0.35 s) */
+    if (fired < 2 || fired > most)
         printf("cputimetest: %d signals in %.3f s of CPU time, %.3f s\n", fired, cpu1 - cpu0, wall1 - wall0);
-    check("prof fires with system time", fired >= 2 && fired <= 5);
+    check("prof fires with system time", fired >= 2 && fired <= most);
     it = (struct itimerval){ { 0, 0 }, { 0, 0 } };
     check("disarm", setitimer(ITIMER_PROF, &it, &got) == 0 && got.it_interval.tv_usec == 100000);
     check("getitimer off", getitimer(ITIMER_PROF, &got) == 0 && got.it_value.tv_sec == 0 &&
