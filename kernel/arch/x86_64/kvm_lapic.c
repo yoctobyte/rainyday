@@ -1,5 +1,7 @@
 /* Rainyday x86-64: /dev/kvm's local APIC (ticket 0166, step 3): QEMU's
-   kernel-irqchip=split. Each vCPU's xAPIC lives here; the IOAPIC and the
+   kernel-irqchip=split (and the full chip's, kvm_irqchip.c: there the
+   IOAPIC and PIC are the kernel's too). Each vCPU's xAPIC lives here; in
+   the split mode the IOAPIC and the
    PIC stay in the VMM, which sends their interrupts as MSIs (KVM_SIGNAL_MSI,
    irqfds over MSI routes) and the PIC's through KVM_INTERRUPT (LINT0 in
    ExtINT mode). An EOI of a level-triggered vector exits to the VMM
@@ -113,6 +115,8 @@ void lapic_reset(struct kvm_vcpu *v)
     for (uint32_t o = APIC_LVTT; o <= APIC_LVTERR; o += 0x10)
         set_reg(v, o, LVT_MASKED);
     set_reg(v, APIC_CMCI, LVT_MASKED);
+    if (v->id == 0)
+        set_reg(v, APIC_LVT0, 7u << 8); /* (the BSP's LINT0: ExtINT, unmasked, as KVM's: the PIC through it) */
     v->timer_due = v->timer_period = 0;
 }
 
@@ -200,6 +204,11 @@ static int deliver(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int l
             break;
     }
     return n;
+}
+
+int lapic_irq(struct kvm_vm *vm, int logical, uint32_t dest, int mode, int vec, int trig)
+{
+    return deliver(vm, 0, 0, logical, dest, mode, vec, 1, trig);
 }
 
 long lapic_msi(struct kvm_vm *vm, uint32_t addr_lo, uint32_t data)
@@ -390,49 +399,15 @@ int lapic_write(struct kvm_vcpu *v, uint32_t off, uint32_t x)
     return 0;
 }
 
-/* ---- GSI routing and irqfds ---- */
-
-struct kvm_irq_routing_entry {
-    uint32_t gsi, type, flags, pad;
-    union {
-        struct { uint32_t address_lo, address_hi, data, devid; } msi;
-        uint32_t pad8[8];
-    } u;
-};
-
-long kvm_set_gsi_routing(struct kvm_vm *vm, uint64_t arg)
-{
-    uint32_t h[2];
-    if (copy_from_user(h, arg, 8))
-        return -EFAULT;
-    if (h[0] > KVM_GSIS || h[1])
-        return -EINVAL;
-    if (!vm->split)
-        return h[0] ? -ENXIO : 0;
-    static struct kvm_route nr[KVM_GSIS];
-    memset(nr, 0, sizeof nr);
-    for (uint32_t i = 0; i < h[0]; i++) {
-        struct kvm_irq_routing_entry e;
-        if (copy_from_user(&e, arg + 8 + (uint64_t)i * sizeof e, sizeof e))
-            return -EFAULT;
-        if (e.type != 2 || e.gsi >= KVM_GSIS || e.flags)
-            return -EINVAL;             /* (MSI routes only: no in-kernel IOAPIC or PIC to route to) */
-        nr[e.gsi].used = 1;
-        nr[e.gsi].addr_lo = e.u.msi.address_lo;
-        nr[e.gsi].addr_hi = e.u.msi.address_hi;
-        nr[e.gsi].data = e.u.msi.data;
-    }
-    memcpy(vm->route, nr, sizeof nr);
-    return 0;
-}
+/* ---- irqfds (the GSI routing: kvm_irqchip.c) ---- */
 
 static void irqfd_deliver(struct kvm_irqfd_ent *q)
 {
     struct kvm_vm *vm = q->vm;
-    q->fired = 0;
-    eventfd_take(q->ev);                /* (its count the kernel's, as Linux's irqfd) */
-    if (q->gsi < KVM_GSIS && vm->route[q->gsi].used)
-        lapic_msi(vm, vm->route[q->gsi].addr_lo, vm->route[q->gsi].data);
+    if (!eventfd_take(q->ev))           /* (its count the kernel's, as Linux's irqfd; none: nothing) */
+        return;
+    kvm_set_gsi(vm, q->gsi, 1);         /* (an edge: up and down; an MSI route takes the first) */
+    kvm_set_gsi(vm, q->gsi, 0);
 }
 
 static int irqfd_bit = -1;
@@ -445,20 +420,21 @@ static void irqfd_deferred(void)
         if (!vm)
             continue;
         for (int i = 0; i < KVM_IRQFDS; i++)
-            if (vm->irqfd[i].used && vm->irqfd[i].fired)
-                irqfd_deliver(&vm->irqfd[i]);
+            if (vm->irqfd[i].used)
+                irqfd_deliver(&vm->irqfd[i]);   /* (those signalled: a count) */
     }
 }
 
-/* the eventfd's hook: under the lock (a write(2)) delivered now, else (an interrupt handler) soon */
+/* the eventfd's hook: under the lock (a write(2)) delivered now, else (an
+   interrupt handler) by the deferred pass. From an interrupt handler it
+   touches nothing of the VM's: the VM may be going on another CPU, the
+   hook just taken off (0163, use-after-free) */
 static void irqfd_hook(void *arg)
 {
-    struct kvm_irqfd_ent *q = arg;
     if (bkl_mine()) {
-        irqfd_deliver(q);
+        irqfd_deliver(arg);
         return;
     }
-    q->fired = 1;
     if (irqfd_bit >= 0)
         defer_raise(irqfd_bit);
 }
@@ -468,7 +444,7 @@ long kvm_irqfd(struct kvm_vm *vm, uint64_t arg)
     struct { uint32_t fd, gsi, flags, resamplefd; uint8_t pad[16]; } a;
     if (copy_from_user(&a, arg, sizeof a))
         return -EFAULT;
-    if (!vm->split)
+    if (!vm->kapic)
         return -ENXIO;
     if (a.flags & ~1u)
         return -EINVAL;                 /* (KVM_IRQFD_FLAG_RESAMPLE: not offered) */
@@ -516,8 +492,7 @@ long kvm_irqfd(struct kvm_vm *vm, uint64_t arg)
     slot->gsi = a.gsi;
     slot->vm = vm;
     slot->ev = file_dup(ev);
-    if (eventfd_take(ev))               /* (signalled before: delivered now) */
-        irqfd_deliver(slot);
+    irqfd_deliver(slot);                /* (signalled before: delivered now) */
     return 0;
 }
 

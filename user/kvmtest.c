@@ -15,6 +15,7 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fails;
@@ -72,7 +73,7 @@ static void want_out(int vcpu, int port, int val, const char *what)
         return;
     uint8_t *data = (uint8_t *)run + run->io.data_offset;
     CHECK(run->exit_reason == KVM_EXIT_IO && run->io.direction == KVM_EXIT_IO_OUT && run->io.port == port &&
-          run->io.size == 1 && run->io.count == 1 && data[0] == val,
+          run->io.size == 1 && run->io.count == 1 && (val < 0 || data[0] == val),
           "%s: exit %u port %#x value %#x", what, run->exit_reason, run->io.port, data[0]);
 }
 
@@ -93,9 +94,9 @@ static void split_irqchip(int kvm)
         CHECK(0, "split: KVM_CREATE_VM: %s", strerror(errno));
         return;
     }
-    CHECK(ioctl(vm, KVM_CREATE_IRQCHIP, 0) < 0 && errno == EINVAL, "KVM_CREATE_IRQCHIP refused (no in-kernel PIC/IOAPIC)");
     struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { 24 } };
     CHECK(ioctl(vm, KVM_ENABLE_CAP, &cap) == 0, "enable SPLIT_IRQCHIP: %s", strerror(errno));
+    CHECK(ioctl(vm, KVM_CREATE_IRQCHIP, 0) < 0 && errno == EEXIST, "KVM_CREATE_IRQCHIP after the split one refused");
     int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
     CHECK(vcpu >= 0, "split: vcpu: %s", strerror(errno));
     if (vcpu < 0)
@@ -103,8 +104,8 @@ static void split_irqchip(int kvm)
     CHECK(ioctl(vm, KVM_ENABLE_CAP, &cap) < 0 && errno == EINVAL, "SPLIT_IRQCHIP after a vCPU refused");
     static struct kvm_lapic_state l;
     CHECK(ioctl(vcpu, KVM_GET_LAPIC, &l) == 0, "GET_LAPIC: %s", strerror(errno));
-    CHECK((lapic_reg(&l, 0x30) & 0xFF) == 0x14 && lapic_reg(&l, 0xF0) == 0xFF && (lapic_reg(&l, 0x350) & 0x10000),
-          "APIC at reset: version %#x SVR %#x LINT0 %#x", lapic_reg(&l, 0x30), lapic_reg(&l, 0xF0), lapic_reg(&l, 0x350));
+    CHECK((lapic_reg(&l, 0x30) & 0xFF) == 0x14 && lapic_reg(&l, 0xF0) == 0xFF && lapic_reg(&l, 0x350) == 0x700,
+          "APIC at reset: version %#x SVR %#x LINT0 %#x (the BSP's: ExtINT, as Linux)", lapic_reg(&l, 0x30), lapic_reg(&l, 0xF0), lapic_reg(&l, 0x350));
     /* enabled (SVR bit 8), the APIC base's enable bit set by the MSR */
     uint32_t svr = 0x1FF;
     memcpy(l.regs + 0xF0, &svr, 4);
@@ -136,6 +137,116 @@ static void split_irqchip(int kvm)
     fd.flags = KVM_IRQFD_FLAG_DEASSIGN;
     CHECK(ioctl(vm, KVM_IRQFD, &fd) == 0, "IRQFD deassign");
     close(ev);
+    close(vcpu);
+out:
+    close(vm);
+}
+
+/* the full chip (KVM_CREATE_IRQCHIP, KVM_CREATE_PIT2): a real-mode guest
+   sets the PIC up (vectors from 0x20, IRQ0 alone unmasked) and the PIT's
+   channel 0 at 100 Hz, reads its count back latched, then halts with
+   interrupts on until its handler (which EOIs the PIC) has counted five.
+   The PIT, the PIC, the ExtINT and the halt's wakeup all in the kernel. */
+static const uint8_t pit_code[] = {
+    0xB0, 0x11, 0xE6, 0x20,     /* ICW1 */
+    0xB0, 0x20, 0xE6, 0x21,     /* ICW2: vectors 0x20.. */
+    0xB0, 0x04, 0xE6, 0x21,     /* ICW3 */
+    0xB0, 0x01, 0xE6, 0x21,     /* ICW4 */
+    0xB0, 0xFE, 0xE6, 0x21,     /* IMR: IRQ0 alone */
+    0xB0, 0x34, 0xE6, 0x43,     /* channel 0, low then high, mode 2 */
+    0xB0, 0x9C, 0xE6, 0x40,
+    0xB0, 0x2E, 0xE6, 0x40,     /* 11932: 100 Hz */
+    0xB0, 0x00, 0xE6, 0x43,     /* latch channel 0 */
+    0xE4, 0x40, 0xE4, 0x40,     /* in al, 0x40 (low, then high) */
+    0xE6, 0x19,                 /* out 0x19, al: the count's high byte (<= 0x2e) */
+    0xFB,                       /* loop: sti */
+    0xF4,                       /* hlt */
+    0x80, 0x3E, 0x00, 0x05, 0x05,   /* cmp byte [0x500], 5 */
+    0x72, 0xF7,                 /* jb loop */
+    0xA0, 0x00, 0x05,           /* mov al, [0x500] */
+    0xE6, 0x1A,                 /* out 0x1a, al: 5 */
+    0xFA, 0xF4,                 /* cli; hlt */
+};
+static const uint8_t pit_handler[] = {
+    0x50,                       /* push ax */
+    0xFE, 0x06, 0x00, 0x05,     /* inc byte [0x500] */
+    0xB0, 0x20, 0xE6, 0x20,     /* EOI */
+    0x58,                       /* pop ax */
+    0xCF,                       /* iret */
+};
+
+static double now_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void full_irqchip(int kvm)
+{
+    int vm = ioctl(kvm, KVM_CREATE_VM, 0);
+    if (vm < 0) {
+        CHECK(0, "full: KVM_CREATE_VM: %s", strerror(errno));
+        return;
+    }
+    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_PIT2) == 1, "PIT2");
+    CHECK(ioctl(vm, KVM_CREATE_IRQCHIP, 0) == 0, "KVM_CREATE_IRQCHIP: %s", strerror(errno));
+    CHECK(ioctl(vm, KVM_CREATE_IRQCHIP, 0) < 0 && errno == EEXIST, "a second KVM_CREATE_IRQCHIP refused");
+    struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { 24 } };
+    CHECK(ioctl(vm, KVM_ENABLE_CAP, &cap) < 0, "SPLIT_IRQCHIP after the full one refused");
+    struct kvm_pit_config pc = { .flags = KVM_PIT_SPEAKER_DUMMY };
+    CHECK(ioctl(vm, KVM_CREATE_PIT2, &pc) == 0, "KVM_CREATE_PIT2: %s", strerror(errno));
+    CHECK(ioctl(vm, KVM_CREATE_PIT2, &pc) < 0 && errno == EEXIST, "a second PIT refused");
+    static struct kvm_irqchip chip;
+    memset(&chip, 0, sizeof chip);
+    chip.chip_id = KVM_IRQCHIP_IOAPIC;
+    CHECK(ioctl(vm, KVM_GET_IRQCHIP, &chip) == 0 && chip.chip.ioapic.base_address == 0xFEC00000 &&
+          chip.chip.ioapic.redirtbl[5].fields.mask, "the IOAPIC at 0xfec00000, its pins masked");
+    uint8_t *mem = mmap(0, 0x10000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    memcpy(mem + 0x1000, pit_code, sizeof pit_code);
+    memcpy(mem + 0x1200, pit_handler, sizeof pit_handler);
+    mem[0x80] = 0x00;                   /* vector 0x20: 0000:1200 */
+    mem[0x81] = 0x12;
+    struct kvm_userspace_memory_region m = { .slot = 0, .guest_phys_addr = 0, .memory_size = 0x10000,
+                                             .userspace_addr = (uint64_t)(uintptr_t)mem };
+    CHECK(ioctl(vm, KVM_SET_USER_MEMORY_REGION, &m) == 0, "full: slot 0");
+    int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
+    int sz = ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0);
+    run = vcpu < 0 ? MAP_FAILED : mmap(0, (size_t)sz, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu, 0);
+    CHECK(run != MAP_FAILED, "full: vcpu");
+    if (run == MAP_FAILED)
+        goto out;
+    uint32_t irq = 0x20;
+    CHECK(ioctl(vcpu, KVM_INTERRUPT, &irq) < 0 && errno == ENXIO, "KVM_INTERRUPT refused (the PIC is the kernel's)");
+    struct kvm_sregs s;
+    CHECK(ioctl(vcpu, KVM_GET_SREGS, &s) == 0, "full: GET_SREGS");
+    s.cs.base = 0;
+    s.cs.selector = 0;
+    s.ds.base = s.ss.base = s.es.base = 0;
+    s.ds.selector = s.ss.selector = s.es.selector = 0;
+    CHECK(ioctl(vcpu, KVM_SET_SREGS, &s) == 0, "full: SET_SREGS");
+    struct kvm_regs r = { .rip = 0x1000, .rflags = 2, .rsp = 0x8000 };
+    CHECK(ioctl(vcpu, KVM_SET_REGS, &r) == 0, "full: SET_REGS");
+    want_out(vcpu, 0x19, -1, "pit count");
+    uint8_t *data = (uint8_t *)run + run->io.data_offset;
+    CHECK(run->exit_reason == KVM_EXIT_IO && run->io.port == 0x19 && data[0] <= 0x2E, "the PIT's count read back: %#x",
+          data[0]);
+    double t0 = now_s();
+    signal(SIGALRM, on_alarm);
+    alarm(5);                           /* (no interrupts: stopped, the test failed) */
+    want_out(vcpu, 0x1A, 5, "five PIT interrupts through the PIC");
+    alarm(0);
+    double took = now_s() - t0;
+    CHECK(took > 0.03 && took < 2, "five 100 Hz ticks in %.3f s", took);
+    CHECK(mem[0x500] == 5, "the handler ran five times: %d", mem[0x500]);
+    memset(&chip, 0, sizeof chip);
+    chip.chip_id = KVM_IRQCHIP_PIC_MASTER;
+    CHECK(ioctl(vm, KVM_GET_IRQCHIP, &chip) == 0 && chip.chip.pic.irq_base == 0x20 && chip.chip.pic.imr == 0xFE &&
+          !chip.chip.pic.isr, "the PIC as the guest set it: base %#x imr %#x isr %#x", chip.chip.pic.irq_base,
+          chip.chip.pic.imr, chip.chip.pic.isr);
+    struct kvm_pit_state2 ps;
+    CHECK(ioctl(vm, KVM_GET_PIT2, &ps) == 0 && ps.channels[0].mode == 2 && ps.channels[0].count == 11932,
+          "GET_PIT2: mode %u count %u", ps.channels[0].mode, ps.channels[0].count);
     close(vcpu);
 out:
     close(vm);
@@ -250,6 +361,7 @@ done:
     close(vcpu);
     close(vm);
     split_irqchip(kvm);
+    full_irqchip(kvm);
     close(kvm);
     if (!fails)
         printf("kvmtest: ok\n");

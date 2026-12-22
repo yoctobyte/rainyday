@@ -50,8 +50,8 @@ int eventfd_hook(struct file *f, void (*fn)(void *arg), void *arg)
 uint64_t eventfd_take(struct file *f)
 {
     struct eventfd *e = f->priv;
-    uint64_t c = e->count;
-    e->count = 0;
+    uint64_t c = __atomic_exchange_n(&e->count, 0, __ATOMIC_ACQ_REL);     /* (an interrupt handler's signal
+                                                                         on another CPU: never lost) */
     if (c)
         wakeup(&poll_chan);             /* (a writer that waited for room) */
     return c;
@@ -187,8 +187,8 @@ long sys_eventfd2(uint64_t initval, int flags)
 void eventfd_signal(struct file *f)
 {
     struct eventfd *e = f->priv;
-    if (e->count < UINT64_MAX - 1)
-        e->count++;
+    if (__atomic_load_n(&e->count, __ATOMIC_RELAXED) < UINT64_MAX - 1)
+        __atomic_add_fetch(&e->count, 1, __ATOMIC_ACQ_REL);    /* (from an interrupt handler: atomic, 0166) */
     if (e->hook) {
         e->hook(e->hook_arg);
         return;
@@ -458,8 +458,9 @@ long event_read(struct file *f, void *buf, uint64_t n)
             return -EINVAL;
         if ((r = wait_for(f, POLLIN)) < 0)
             return r;
-        uint64_t v = e->semaphore ? 1 : e->count;
-        e->count -= v;
+        uint64_t v = e->semaphore ? 1 : __atomic_load_n(&e->count, __ATOMIC_ACQUIRE);
+        __atomic_sub_fetch(&e->count, v, __ATOMIC_ACQ_REL);     /* (an interrupt handler's signal meanwhile, on
+                                                                   another CPU, stays: a driver's interrupt not lost) */
         memcpy(buf, &v, 8);
         poll_wake_key(e);                   /* a writer waiting for room */
         return 8;
@@ -527,7 +528,7 @@ long event_write(struct file *f, const void *buf, uint64_t n)
         if (sleep_until(&poll_chan, 0) < 0)
             return -EINTR;
     }
-    e->count += v;
+    __atomic_add_fetch(&e->count, v, __ATOMIC_ACQ_REL);     /* (as eventfd_signal's, which may run meanwhile) */
     if (v && e->hook)
         e->hook(e->hook_arg);
     else if (v)

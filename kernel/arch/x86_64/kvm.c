@@ -994,6 +994,13 @@ static int irq_window(const struct kvm_vcpu *v, uint64_t rflags)
 }
 
 /* loaded, interrupts off, just before entry: what is to be delivered now */
+/* an interrupt waiting behind the event being injected: the window's exit asked for */
+static int more_events(struct kvm_vcpu *v)
+{
+    return v->irq_pending || v->nmi_pending || v->run->request_interrupt_window ||
+           (v->vm->kapic && lapic_pending(v) >= 0) || (v->id == 0 && pic_pending(v->vm) && lapic_accepts_extint(v));
+}
+
 static void inject(struct kvm_vcpu *v)
 {
     uint32_t proc = vmx.proc;
@@ -1004,14 +1011,14 @@ static void inject(struct kvm_vcpu *v)
         vmwrite(C_ENTRY_ERR, v->reinject_err);
         vmwrite(C_ENTRY_LEN, v->reinject_len);
         v->reinject_info = 0;
-        if (v->irq_pending || v->nmi_pending || v->run->request_interrupt_window)
+        if (more_events(v))
             proc |= PROC_INTR_WINDOW;   /* (and the rest after it) */
     } else if (v->exc_pending) {
         vmwrite(C_ENTRY_INTR, v->exc_info);
         vmwrite(C_ENTRY_ERR, v->exc_err);
         vmwrite(C_ENTRY_LEN, 0);
         v->exc_pending = 0;
-        if (v->irq_pending || v->nmi_pending || v->run->request_interrupt_window)
+        if (more_events(v))
             proc |= PROC_INTR_WINDOW;
     } else if (v->nmi_pending) {
         if (v->intr_state & (INTR_STI | INTR_MOVSS | INTR_NMI)) {
@@ -1020,14 +1027,19 @@ static void inject(struct kvm_vcpu *v)
             vmwrite(C_ENTRY_INTR, INTR_VALID | INTR_T_NMI | 2);
             v->nmi_pending = 0;
         }
-    } else if (v->irq_pending && (!v->vm->split || lapic_accepts_extint(v))) {
+    } else if (v->id == 0 && pic_pending(v->vm) && lapic_accepts_extint(v)) {
+        if (irq_window(v, rflags))      /* (the PIC's: vCPU 0's ExtINT) */
+            vmwrite(C_ENTRY_INTR, INTR_VALID | INTR_T_EXT | (uint32_t)pic_ack(v->vm));
+        else
+            proc |= PROC_INTR_WINDOW;
+    } else if (v->irq_pending && (!v->vm->kapic || lapic_accepts_extint(v))) {
         if (irq_window(v, rflags)) {
             vmwrite(C_ENTRY_INTR, INTR_VALID | INTR_T_EXT | (uint32_t)v->irq_vector);
             v->irq_pending = 0;
         } else {
             proc |= PROC_INTR_WINDOW;
         }
-    } else if (v->vm->split && lapic_pending(v) >= 0) {
+    } else if (v->vm->kapic && lapic_pending(v) >= 0) {
         if (irq_window(v, rflags)) {
             int vec = lapic_pending(v);
             vmwrite(C_ENTRY_INTR, INTR_VALID | INTR_T_EXT | (uint32_t)vec);
@@ -1041,7 +1053,7 @@ static void inject(struct kvm_vcpu *v)
     vmwrite(C_PROC, proc);
     /* the APIC timer's next expiry, while the guest runs: the VMX-preemption timer */
     uint32_t pin = vmx.pin;
-    if (v->vm->split && v->timer_due && vmx.preempt) {
+    if (v->vm->kapic && v->timer_due && vmx.preempt) {
         uint64_t now = clock_ns(), left = v->timer_due > now ? v->timer_due - now : 0;
         uint64_t hz = tsc_rate() ? tsc_rate() : 1000000000ull;
         uint64_t t = (left / 1000) * (hz / 1000) / 1000 + 1;     /* (us: the TSC's kHz) */
@@ -1663,7 +1675,7 @@ static int do_cr(struct kvm_vcpu *v, uint64_t q)
         else if (cr == 8) {
             if (x & ~15ull)
                 r = -1;
-            else if (v->vm->split)
+            else if (v->vm->kapic)
                 lapic_set_tpr(v, x);
             else
                 v->cr8 = x;
@@ -1676,7 +1688,7 @@ static int do_cr(struct kvm_vcpu *v, uint64_t q)
             ud(v);
             return 0;
         }
-        kvm_set_reg(v, reg, v->vm->split ? lapic_get_tpr(v) : v->cr8);
+        kvm_set_reg(v, reg, v->vm->kapic ? lapic_get_tpr(v) : v->cr8);
     } else if (type == 2) {             /* CLTS (TS is the guest's: not seen here) */
         vmwrite(G_CR0, vmread(G_CR0) & ~CR0_TS);
     } else {                            /* LMSW: the low four bits, PE never cleared */
@@ -1848,6 +1860,15 @@ static int do_io(struct kvm_vcpu *v, uint64_t q)
         ud(v);
         return GO;
     }
+    if (v->vm->full && size == 1) {    /* the PIC's, ELCR's, the PIT's and port 0x61: here */
+        uint32_t val = (uint32_t)v->g.rax;
+        if (pic_port(v->vm, port, in, &val)) {
+            if (in)
+                v->g.rax = (v->g.rax & ~0xFFull) | (val & 0xFF);
+            skip(v);
+            return GO;
+        }
+    }
     if (!in) {
         uint64_t d = v->g.rax;
         if (ioev_hit(v->vm, 1, (uint64_t)port, size, d)) {
@@ -1871,8 +1892,11 @@ static int enter_once(struct kvm_vcpu *v)
     struct kvm_vm *vm = v->vm;
     struct kvm_run *run = v->run;
     int c = cpu_index();
-    if (vm->split)
-        lapic_timer_check(v, clock_ns());
+    if (vm->kapic) {
+        uint64_t now = clock_ns();
+        lapic_timer_check(v, now);
+        pit_check(vm, now);
+    }
     if (ept_all_stale[c]) {
         invept(2, 0);
         ept_all_stale[c] = 0;
@@ -1938,11 +1962,15 @@ static int enter_once(struct kvm_vcpu *v)
         return internal_error(v, 4, reason, info);
     }
     case X_TRIPLE:
+        if (kprintf_ratelimit())        /* (a guest's crash: where, and what it was taking) */
+            kprintf("kvm: pid %d: vCPU %d triple fault at %#llx (cs %#llx, idt info %#llx, cr2 %#llx)\n",
+                    current->pid, v->id, (unsigned long long)vmread(G_RIP), (unsigned long long)vmread(G_CS_SEL),
+                    (unsigned long long)vmread(R_IDT_INFO), (unsigned long long)v->g.cr2);
         run->exit_reason = KVM_EXIT_SHUTDOWN;
         return OUT_USER;
     case X_INTR_WINDOW:
         if (!v->irq_pending && !v->nmi_pending && run->request_interrupt_window &&
-            !(vm->split && lapic_pending(v) >= 0)) {
+            !(vm->kapic && lapic_pending(v) >= 0) && !(v->id == 0 && pic_pending(vm))) {
             run->exit_reason = KVM_EXIT_IRQ_WINDOW_OPEN;
             return OUT_USER;
         }
@@ -1957,7 +1985,7 @@ static int enter_once(struct kvm_vcpu *v)
         skip(v);
         if (v->nmi_pending || (v->irq_pending && irq_window(v, vmread(G_RFLAGS))))
             return GO;
-        if (v->vm->split) {             /* (the APIC here: it waits here, for an interrupt, its timer or a signal) */
+        if (v->vm->kapic) {             /* (the APIC here: it waits here, for an interrupt, its timer or a signal) */
             v->mp_state = 3;
             v->slow = SLOW_HLT;
             return SLOW;
@@ -2201,7 +2229,7 @@ static int slow(struct kvm_vcpu *v)
         return GO;                      /* (vcpu_wait at the loop's top) */
     /* SLOW_EPT */
     uint64_t gpa = v->slow_gpa, q = v->slow_qual;
-    if (v->vm->split && (v->apic_base & (1ull << 11)) && (gpa & ~0xFFFull) == (v->apic_base & ~0xFFFull)) {
+    if (v->vm->kapic && (v->apic_base & (1ull << 11)) && (gpa & ~0xFFFull) == (v->apic_base & ~0xFFFull)) {
         struct kvm_mmio_op op;          /* the local APIC's registers: here */
         int n = kvm_decode_mmio(v, &op);
         if (n <= 0)
@@ -2210,7 +2238,9 @@ static int slow(struct kvm_vcpu *v)
         if (op.is_write) {
             int e = lapic_write(v, off & ~3u, (uint32_t)op.data);
             past_emulated(v, v->rip + (uint64_t)n);
-            if (e > 0) {                /* a level vector's EOI: the VMM's IOAPIC to know */
+            if (e > 0 && v->vm->full) {
+                ioapic_eoi(v->vm, e - 1);       /* (the IOAPIC is here: its remote IRR) */
+            } else if (e > 0) {         /* a level vector's EOI: the VMM's IOAPIC to know */
                 v->run->exit_reason = KVM_EXIT_IOAPIC_EOI;
                 v->run->eoi.vector = (uint8_t)(e - 1);
                 return OUT_USER;
@@ -2225,6 +2255,25 @@ static int slow(struct kvm_vcpu *v)
         v->mmio_dlen = op.dlen;
         v->mmio_next_rip = v->rip + (uint64_t)n;
         mmio_store(v, (uint64_t)(val >> (8 * (off & 3))));
+        return GO;
+    }
+    if (v->vm->full && gpa >= v->vm->ioapic.base_address && gpa < v->vm->ioapic.base_address + 0x100) {
+        struct kvm_mmio_op op;          /* the IOAPIC's registers: here */
+        int n = kvm_decode_mmio(v, &op);
+        if (n <= 0)
+            return internal_error(v, KVM_INTERNAL_ERROR_EMULATION, gpa, v->rip);
+        uint32_t val = (uint32_t)op.data;
+        ioapic_mmio(v->vm, gpa & ~3ull, op.is_write, &val);
+        if (op.is_write) {
+            past_emulated(v, v->rip + (uint64_t)n);
+            return GO;
+        }
+        v->mmio_reg = op.reg;
+        v->mmio_len = op.len;
+        v->mmio_sext = op.sext;
+        v->mmio_dlen = op.dlen;
+        v->mmio_next_rip = v->rip + (uint64_t)n;
+        mmio_store(v, (uint64_t)(val >> (8 * (gpa & 3))));
         return GO;
     }
     int r = ept_fault(v, gpa, (q & 2) != 0);
@@ -2294,8 +2343,9 @@ static int vcpu_wait(struct kvm_vcpu *v)
             }
         } else if (v->mp_state == 3) {
             lapic_timer_check(v, now);
-            if (v->nmi_pending || ((v->rflags & RFLAGS_IF) && (lapic_pending(v) >= 0 ||
-                                                                (v->irq_pending && lapic_accepts_extint(v))))) {
+            pit_check(v->vm, now);
+            int extint = (v->irq_pending || (v->id == 0 && pic_pending(v->vm))) && lapic_accepts_extint(v);
+            if (v->nmi_pending || ((v->rflags & RFLAGS_IF) && (lapic_pending(v) >= 0 || extint))) {
                 v->mp_state = 0;
                 return 0;
             }
@@ -2304,9 +2354,14 @@ static int vcpu_wait(struct kvm_vcpu *v)
         }
         if (signal_pending(current) || v->run->immediate_exit)
             return -EINTR;
-        uint64_t tick = 0;
-        if (v->mp_state == 3 && v->timer_due) {
-            uint64_t d = v->timer_due - now;
+        uint64_t tick = 0, due = 0;
+        if (v->mp_state == 3) {         /* (its APIC timer, or the PIT's next edge: the nearer) */
+            due = v->timer_due;
+            if (v->vm->pit_irq_due && (!due || v->vm->pit_irq_due < due))
+                due = v->vm->pit_irq_due;
+        }
+        if (due) {
+            uint64_t d = due > now ? due - now : 0;
             tick = ticks_after((int64_t)(d / 1000000000ull), (int64_t)(d % 1000000000ull));
         }
         v->blocked = 1;
@@ -2341,7 +2396,7 @@ static long vcpu_run(struct kvm_vcpu *v)
             v->pvclock_dirty = 0;
             kvm_pvclock_update(v);
         }
-        if (v->vm->split && v->mp_state && vcpu_wait(v) < 0) {
+        if (v->vm->kapic && v->mp_state && vcpu_wait(v) < 0) {
             run->exit_reason = KVM_EXIT_INTR;
             ret = -EINTR;
             break;
@@ -2372,8 +2427,8 @@ static long vcpu_run(struct kvm_vcpu *v)
 out:
     run->if_flag = (v->rflags & RFLAGS_IF) != 0;
     run->ready_for_interrupt_injection = irq_window(v, v->rflags) && !v->irq_pending &&
-                                         (!v->vm->split || lapic_accepts_extint(v));
-    run->cr8 = v->vm->split ? lapic_get_tpr(v) : v->cr8;
+                                         (!v->vm->kapic || lapic_accepts_extint(v));
+    run->cr8 = v->vm->kapic ? lapic_get_tpr(v) : v->cr8;
     run->apic_base = v->apic_base;
     return ret;
 }
@@ -2792,8 +2847,11 @@ static long check_extension(uint64_t cap)
         return KVM_MCE_BANKS;
     case 25:  /* IRQ_ROUTING: how many GSIs (MSI routes) */
         return KVM_GSIS;
-    case 0:   /* IRQCHIP: QEMU asks it before any; only the split one is here (KVM_CREATE_IRQCHIP refused) */
+    case 0:   /* IRQCHIP: KVM_CREATE_IRQCHIP, the PIC, IOAPIC and APICs here (kvm_irqchip.c) */
     case 121: /* SPLIT_IRQCHIP: local APICs here, IOAPIC and PIC in the VMM (kvm_lapic.c) */
+    case 26:  /* IRQ_INJECT_STATUS: KVM_IRQ_LINE_STATUS */
+    case 33:  /* PIT2: KVM_CREATE_PIT2 */
+    case 35:  /* PIT_STATE2: KVM_GET/SET_PIT2 */
     case 32:  /* IRQFD */
     case 77:  /* SIGNAL_MSI */
         return 1;
@@ -2890,27 +2948,30 @@ static long vm_ioctl(struct kvm_vm *vm, uint64_t req, unsigned long arg)
         struct { uint32_t address_lo, address_hi, data, flags, devid; uint8_t pad[12]; } m;
         if (copy_from_user(&m, arg, sizeof m))
             return -EFAULT;
-        if (!vm->split)
+        if (!vm->kapic)
             return -ENXIO;
         if (m.flags || m.address_hi)
             return -EINVAL;
         return lapic_msi(vm, m.address_lo, m.data);
     }
-    case KVM_IRQ_LINE: {                /* a GSI raised: split, its MSI route (QEMU's IOAPIC pins) */
+    case KVM_IRQ_LINE: {                /* a GSI raised or lowered, through its routes */
         uint32_t l[2];
         if (copy_from_user(l, arg, 8))
             return -EFAULT;
-        if (!vm->split)
+        if (!vm->kapic)
             return -ENXIO;
         if (l[0] >= KVM_GSIS)
             return -EINVAL;
-        if (l[1] && vm->route[l[0]].used)
-            lapic_msi(vm, vm->route[l[0]].addr_lo, vm->route[l[0]].data);
+        kvm_set_gsi(vm, l[0], l[1] != 0);
         return 0;
     }
-    case KVM_CREATE_IRQCHIP:
-        kprintf("kvm: the in-kernel PIC and IOAPIC are not here: kernel-irqchip=split\n");
-        return -EINVAL;
+    case KVM_CREATE_IRQCHIP:            /* PIC, IOAPIC (and each vCPU's APIC): before any vCPU, as Linux */
+        if (vm->kapic)
+            return -EEXIST;
+        if (vm->nvcpu)
+            return -EINVAL;
+        irqchip_create(vm);
+        return 0;
     case KVM_GET_CLOCK: {
         struct kvm_clock_data c;
         memset(&c, 0, sizeof c);
@@ -2934,15 +2995,15 @@ static long vm_ioctl(struct kvm_vm *vm, uint64_t req, unsigned long arg)
         if (copy_from_user(&c, arg, sizeof c))
             return -EFAULT;
         if (c.cap == 121 && !c.flags) { /* KVM_CAP_SPLIT_IRQCHIP: before any vCPU, as Linux's */
-            if (vm->nvcpu || vm->split || c.args[0] > 256)
+            if (vm->nvcpu || vm->kapic || c.args[0] > 256)
                 return -EINVAL;
-            vm->split = 1;
+            vm->kapic = 1;
             return 0;
         }
         return -EINVAL;
     }
     }
-    return -ENOTTY;
+    return irqchip_ioctl(vm, req, arg);  /* (the PIC's, IOAPIC's and PIT's; else -ENOTTY) */
 }
 
 static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
@@ -2989,6 +3050,8 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
             return -EFAULT;
         if (irq > 255)
             return -EINVAL;
+        if (v->vm->full)
+            return -ENXIO;              /* (the PIC is here: KVM_IRQ_LINE) */
         if (v->irq_pending)
             return -EEXIST;
         v->irq_pending = 1;
@@ -3068,10 +3131,10 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
         uint32_t s;
         if (copy_from_user(&s, arg, 4))
             return -EFAULT;
-        if (s > 4 || (!v->vm->split && s != 0 && s != 3))
+        if (s > 4 || (!v->vm->kapic && s != 0 && s != 3))
             return -EINVAL;             /* (waiting for INIT/SIPI: an APIC here only) */
         v->mp_state = s == 4 ? 2 : (int)s;      /* (SIPI_RECEIVED: as INIT_RECEIVED, the SIPI to come again) */
-        if (!v->vm->split && s == 3)
+        if (!v->vm->kapic && s == 3)
             v->mp_state = 0;            /* (no APIC here: the VMM keeps the halt) */
         return 0;
     }
@@ -3119,7 +3182,7 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
         return 0;
     }
     case KVM_GET_LAPIC:
-        if (!v->vm->split)
+        if (!v->vm->kapic)
             return -ENXIO;
         {
             static uint8_t page[1024];
@@ -3130,7 +3193,7 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
             return copy_to_user(arg, page, sizeof page) ? -EFAULT : 0;
         }
     case KVM_SET_LAPIC: {
-        if (!v->vm->split)
+        if (!v->vm->kapic)
             return -ENXIO;
         static uint8_t page[1024];
         if (copy_from_user(page, arg, sizeof page))
@@ -3146,7 +3209,7 @@ static long vcpu_ioctl(struct kvm_vcpu *v, uint64_t req, unsigned long arg)
     case KVM_TPR_ACCESS_REPORTING:     /* QEMU's kvmvapic (old Windows' TPR patching) asks it: taken, */
     case KVM_SET_VAPIC_ADDR:            /* but no TPR access is ever reported, so its patching never starts
                                            and the vapic page is never used */
-        return v->vm->split ? 0 : -ENXIO;
+        return v->vm->kapic ? 0 : -ENXIO;
     case KVM_X86_SET_MCE:
         return -EINVAL;                 /* (no machine checks raised in guests) */
     case KVM_SET_SIGNAL_MASK:

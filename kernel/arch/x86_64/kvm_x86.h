@@ -164,17 +164,48 @@ struct kvm_ioev {
 
 struct kvm_vcpu;
 
-#define KVM_GSIS     1024               /* GSI routes (MSI ones) */
+#define KVM_GSIS     1024               /* GSIs (KVM_CAP_IRQ_ROUTING) */
+#define KVM_ROUTES   1024               /* routing entries (a GSI may have several: PIC and IOAPIC) */
 #define KVM_IRQFDS   64
 
-struct kvm_route { int used; uint32_t addr_lo, addr_hi, data; };
+struct kvm_route {
+    uint32_t gsi;
+    uint8_t type;                       /* 1 IRQCHIP, 2 MSI (KVM_IRQ_ROUTING_*) */
+    uint8_t chip, pin;                  /* IRQCHIP: 0 PIC master, 1 PIC slave, 2 IOAPIC */
+    uint32_t addr_lo, data;             /* MSI */
+};
+
+/* the in-kernel PIC, IOAPIC and PIT (kvm_irqchip.c; KVM_CREATE_IRQCHIP,
+   KVM_CREATE_PIT2): their state as KVM's ABI has it */
+struct kvm_pic_state {
+    uint8_t last_irr, irr, imr, isr, priority_add, irq_base, read_reg_select, poll, special_mask, init_state,
+            auto_eoi, rotate_on_auto_eoi, special_fully_nested_mode, init4, elcr, elcr_mask;
+};
+
+struct kvm_ioapic_state {
+    uint64_t base_address;
+    uint32_t ioregsel, id, irr, pad;
+    uint64_t redirtbl[24];
+};
+
+struct kvm_pit_channel_state {
+    uint32_t count;                     /* (65536 for 0) */
+    uint16_t latched_count;
+    uint8_t count_latched, status_latched, status, read_state, write_state, write_latch, rw_mode, mode, bcd, gate;
+    int64_t count_load_time;            /* clock_ns */
+};
+
+struct kvm_pit_state2 {
+    struct kvm_pit_channel_state channels[3];
+    uint32_t flags;                     /* KVM_PIT_FLAGS_SPEAKER_DATA_ON 2 */
+    uint32_t reserved[9];
+};
 
 struct kvm_irqfd_ent {
     int used;
     uint32_t gsi;
     struct file *ev;                    /* the eventfd, held, hooked */
     struct kvm_vm *vm;
-    volatile int fired;                 /* signalled outside the big lock: delivered by the deferred pass */
 };
 
 struct kvm_vm {
@@ -189,8 +220,17 @@ struct kvm_vm {
     int nvcpu;
     struct kvm_ioev ioev[KVM_IOEVENTFDS];
     uint64_t tss_addr, identity_addr;
-    int split;                          /* KVM_CAP_SPLIT_IRQCHIP: each vCPU's local APIC here (kvm_lapic.c) */
-    struct kvm_route route[KVM_GSIS];
+    int kapic;                          /* each vCPU's local APIC here (kvm_lapic.c): split or full */
+    int full;                           /* KVM_CREATE_IRQCHIP: the PIC and IOAPIC here too (kvm_irqchip.c) */
+    struct kvm_route route[KVM_ROUTES];
+    int nroutes;
+    struct kvm_pic_state pic[2];
+    uint8_t pic_out;                    /* the master's INT line (ExtINT to vCPU 0) */
+    struct kvm_ioapic_state ioapic;
+    uint32_t ioapic_level;              /* each pin's line as last set */
+    int pit_on;                         /* KVM_CREATE_PIT2 */
+    struct kvm_pit_state2 pit;
+    uint64_t pit_irq_due;               /* clock_ns of channel 0's next interrupt (0: none) */
     struct kvm_irqfd_ent irqfd[KVM_IRQFDS];
     int64_t clock_off;                  /* KVM_SET_CLOCK's: the VM's clock less the host's */
 };
@@ -282,7 +322,19 @@ struct kvm_mmio_op {
     uint64_t data;
 };
 int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op);
+/* kvm_irqchip.c */
+void irqchip_create(struct kvm_vm *vm);
+int kvm_set_gsi(struct kvm_vm *vm, uint32_t gsi, int level);   /* >0 delivered, 0 not (masked, coalesced) */
+int pic_port(struct kvm_vm *vm, int port, int in, uint32_t *val);  /* 1: the PIC's or the PIT's (done) */
+int pic_pending(struct kvm_vm *vm);
+int pic_ack(struct kvm_vm *vm);                 /* the vector, taken (IRR to ISR) */
+int ioapic_mmio(struct kvm_vm *vm, uint64_t gpa, int write, uint32_t *val);   /* 1: the IOAPIC's */
+void ioapic_eoi(struct kvm_vm *vm, int vector);
+void pit_check(struct kvm_vm *vm, uint64_t now);
+long irqchip_ioctl(struct kvm_vm *vm, uint64_t req, uint64_t arg);   /* -ENOTTY: not one of these */
+
 /* kvm_lapic.c */
+int lapic_irq(struct kvm_vm *vm, int logical, uint32_t dest, int mode, int vec, int trig);   /* an IOAPIC's: the count reached */
 void lapic_reset(struct kvm_vcpu *v);
 int lapic_read(struct kvm_vcpu *v, uint32_t off, uint32_t *val);
 int lapic_write(struct kvm_vcpu *v, uint32_t off, uint32_t val);   /* >0: an EOI of a level vector (that vector + 1) */
