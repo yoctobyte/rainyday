@@ -84,6 +84,32 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     r->a7 = nr;
     setregs(pid, r);
 }
+#elif defined __loongarch__
+#undef PC                               /* (sys/ucontext.h's) */
+#define PC(r)     (r).csr_era
+#define SP(r)     (r).regs[3]
+#define RET(r)    (r).regs[4]
+#define BRK       0x002A0000UL            /* break 0 */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   "break 0"
+#define BRK_PAST  0
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long getregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_GETREGSET, pid, (void *)1, &io);
+}
+static long setregs(pid_t pid, struct user_regs_struct *r)
+{
+    struct iovec io = { r, sizeof *r };
+    return ptrace(PTRACE_SETREGSET, pid, (void *)1, &io);
+}
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->regs[11]; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    r->regs[11] = nr;
+    setregs(pid, r);
+}
 #else
 #define PC(r)     (r).rip
 #define SP(r)     (r).rsp
@@ -230,6 +256,11 @@ int main(int argc, char **argv)
     check("getregs", getregs(pid, &regs) == 0 && PC(regs) != 0 && SP(regs) != 0);
 #ifdef __riscv
     struct { double f[32]; unsigned fcsr, pad; } fp;    /* (Linux's __riscv_d_ext_state) */
+    struct iovec fio = { &fp, sizeof fp };
+    check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
+                       ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
+#elif defined __loongarch__
+    struct { double f[32]; unsigned long fcc; unsigned fcsr, pad; } fp;         /* (Linux's user_fp_state) */
     struct iovec fio = { &fp, sizeof fp };
     check("fp regset", ptrace(PTRACE_GETREGSET, pid, (void *)2, &fio) == 0 && fio.iov_len == sizeof fp &&
                        ptrace(PTRACE_SETREGSET, pid, (void *)2, &fio) == 0);
@@ -386,7 +417,7 @@ int main(int argc, char **argv)
     }
     check("step: stop", stopped_with(pid, SIGSTOP));
     siginfo_t sinfo;
-#ifdef __riscv                          /* (there is none in the architecture) */
+#if defined __riscv || defined __loongarch__    /* (none in the architecture; not done yet) */
     check("no single step: eio", ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == -1 && errno == EIO);
     ptrace(PTRACE_CONT, pid, 0, 0);
 #else

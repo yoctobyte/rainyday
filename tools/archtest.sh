@@ -52,7 +52,7 @@ t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\(
 cat /proc/interrupts
 # messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
 want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
-case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its or none" ;; esac
+case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec or none" ;; esac
 if [ -n "$r" ]; then
   t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
   # a disk put in a slot, read, pulled out, twice (the host does it at these words)
@@ -96,7 +96,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   now=$(sums)
   [[ $cold == "$seeded" ]] || echo "arch: FAIL the disks read otherwise than the host wrote them" >> log
   [[ $written == "$now" && $now != "$seeded" ]] || echo "arch: FAIL the host's images are not what was written" >> log
-  if grep -aq ARCH-DONE log && ! grep -aqE 'arch: FAIL|panic|outside uaccess' log && [[ $rc == 33 ]]; then
+  if grep -aq ARCH-DONE log && ! grep -aqE 'arch: FAIL|panic|outside uaccess' log && [[ $rc == "$done" ]]; then
     echo "archtest: $name ok ($(grep -ac 'arch: ok' log) checks)"
   else
     echo "archtest: $name FAIL (QEMU's status $rc)"
@@ -105,6 +105,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   ) &
 }
 names=()
+done=33                         # QEMU's status after a shutdown
 mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
 # PCI: each device on the root bus or behind a port of its own
 pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis=2 -device pcie-root-port,id=p3,chassis=3
@@ -112,6 +113,14 @@ pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis
      -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1,bus=p2
      -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
 case $arch in
+loongarch64)                    # (no devices but on PCI; no way to give QEMU a status)
+  done=0 disks=1 msi=none
+  virtio=(-device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
+  run la464-1 1 -machine virt -cpu la464 "${virtio[@]}"
+  run la464-smp4 4 -machine virt -cpu la464 "${virtio[@]}"
+  run max-smp2 2 -machine virt -cpu max "${virtio[@]}"
+  disks=3 msi=vec
+  run pci-msi 2 -machine virt -cpu la464 "${pci[@]}" -device e1000,netdev=n0 ;;
 aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"

@@ -151,3 +151,5 @@ void vm_space_gone(uint64_t pml4)
 }
 
 void bkl_taken(void) { }                /* (TLBI and IC reach every CPU by themselves) */
+
+void tlb_poll(void) { }                 /* (nobody asks: TLBI reaches every CPU) */

@@ -10,6 +10,7 @@
 #include "common.h"
 
 struct bootinfo boot;
+struct boot_beside boot_beside;
 
 int dtb_init(void)
 {
@@ -104,6 +105,8 @@ int boot_read(uint32_t magic, uint64_t info)
         take_out(a, a + s);
     take_out(boot_dtb, boot_dtb + fdt_size());
 
+    take_out(boot_beside.keep_lo, boot_beside.keep_hi);
+
     int chosen = fdt_path("/chosen"), l, l2;
     const char *args = fdt_prop(chosen, "bootargs", &l);
     for (int i = 0; args && i < l && args[i] && i < (int)sizeof boot.cmdline - 1; i++)
@@ -113,6 +116,14 @@ int boot_read(uint32_t magic, uint64_t info)
         boot.mods[0].start = fdt_cells(lo, l / 4);
         boot.mods[0].end = fdt_cells(hi, l2 / 4);
         boot.nmods = boot.mods[0].start < boot.mods[0].end;
+    }
+    args = boot_beside.cmdline;
+    for (int i = 0; args && args[i] && i < (int)sizeof boot.cmdline - 1; i++)
+        boot.cmdline[i] = args[i];
+    if (boot_beside.initrd_size) {
+        boot.mods[0].start = boot_beside.initrd;
+        boot.mods[0].end = boot_beside.initrd + boot_beside.initrd_size;
+        boot.nmods = 1;
     }
     return 0;
 }

@@ -74,11 +74,12 @@ static void ranges_read(void)
         uint32_t kind = (uint32_t)fdt_cells(r, 1) >> 24 & 3;
         uint64_t bus = fdt_cells(r + 4, 2), cpu = fdt_cells(r + 12, pc), size = fdt_cells(r + 12 + pc * 4, 2);
         if (kind == 1 && !pci_io) {
-            if (size > 0x10000)
-                size = 0x10000;
-            if (bus || !(pci_io = ioremap(cpu, size)))
+            /* (a range from a port on: the ports below it, the machine's own, are right before it) */
+            if (bus + size > 0x10000 && bus < 0x10000)
+                size = 0x10000 - bus;
+            if (bus >= 0xC000 || cpu < bus || !(pci_io = ioremap(cpu - bus, bus + size)))
                 continue;
-            room[IO].next = 0x1000;     /* (0: "no address"; the first of it left to old devices) */
+            room[IO].next = bus > 0x1000 ? bus : 0x1000;        /* (0: "no address"; the first of it left to old devices) */
             room[IO].end = 0xC000;      /* (dev/pci.c's hotplug has the rest) */
         } else if (kind >= 2 && bus == cpu) {
             int k = bus + size <= 1UL << 32 ? MEM : HIGH;

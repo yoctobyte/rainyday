@@ -162,3 +162,5 @@ void vm_switch(uint64_t pml4)
     __asm__ volatile ("sfence.vma x0, %0" : : "r"(0UL) : "memory");     /* all but the global ones */
     this_cpu->cr3 = pml4;
 }
+
+void tlb_poll(void) { }                 /* (nobody asks: the firmware does it) */

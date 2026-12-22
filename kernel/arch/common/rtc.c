@@ -1,5 +1,6 @@
 /* Rainyday: the wall clock: read once from a PL031 (ARM's real-time clock:
-   seconds since 1970) or QEMU's goldfish (nanoseconds) when the device tree has one, then kept on
+   seconds since 1970), QEMU's goldfish (nanoseconds) or a Loongson LS7A's
+   (a date) when the device tree has one, then kept on
    clock_ns; set there too when set here. Without one it starts at 0. The
    calendar arithmetic is Howard Hinnant's public days-from-civil algorithm,
    in both directions (as arch/xtensa/rtc.c). */
@@ -44,6 +45,13 @@ static void civil_from_days(int64_t z, int t[3])
 #define GOLDFISH_HIGH 0x04
 static int goldfish;
 
+#define LS7A_SET0 0x24                  /* the date to set: seconds at bit 4, minutes 10, hours 16, day 21, month 26 */
+#define LS7A_SET1 0x28                  /* the year less 1900 */
+#define LS7A_GET0 0x2C
+#define LS7A_GET1 0x30
+#define LS7A_CTRL 0x40                  /* bit 8 the oscillator, 11 this clock, 13 the other counter */
+static int ls7a;
+
 static volatile uint8_t *chip(void)
 {
     static volatile uint8_t *r;
@@ -55,11 +63,21 @@ static volatile uint8_t *chip(void)
             node = fdt_find(0, "google,goldfish-rtc");
             goldfish = 1;
         }
+        if (node < 0) {
+            node = fdt_find(0, "loongson,ls7a-rtc");
+            ls7a = 1;
+        }
         if (node >= 0 && fdt_reg(node, 0, &a, &n) == 0)
             r = ioremap(a, n);
         if (r)
             base = -(int64_t)(clock_ns() / 1000000000u);
-        if (r && goldfish) {
+        if (r && ls7a) {
+            writel(readl(r + LS7A_CTRL) | 1u << 8 | 1u << 11 | 1u << 13, r + LS7A_CTRL);
+            uint32_t d = readl(r + LS7A_GET0), y = readl(r + LS7A_GET1);
+            if (d >> 26 && (d >> 21 & 31))      /* (else never set) */
+                base += days_from_civil_k(1900 + (int64_t)y, d >> 26, d >> 21 & 31) * 86400 +
+                        (int64_t)((d >> 16 & 31) * 3600 + (d >> 10 & 63) * 60 + (d >> 4 & 63));
+        } else if (r && goldfish) {
             uint64_t low = readl(r + GOLDFISH_LOW);
             base += (int64_t)(((uint64_t)readl(r + GOLDFISH_HIGH) << 32 | low) / 1000000000u);
         } else if (r) {
@@ -91,7 +109,10 @@ void rtc_set(const int t[6])
                 t[3] * 3600 + t[4] * 60 + t[5];
     base = e - (int64_t)(clock_ns() / 1000000000u);
     volatile uint8_t *r = chip();
-    if (r && goldfish) {
+    if (r && ls7a) {
+        writel((uint32_t)(t[0] - 1900), r + LS7A_SET1);
+        writel((uint32_t)(t[1] << 26 | t[2] << 21 | t[3] << 16 | t[4] << 10 | t[5] << 4), r + LS7A_SET0);
+    } else if (r && goldfish) {
         uint64_t ns = (uint64_t)e * 1000000000u;
         writel((uint32_t)(ns >> 32), r + GOLDFISH_HIGH);
         writel((uint32_t)ns, r + GOLDFISH_LOW);

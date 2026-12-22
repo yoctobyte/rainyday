@@ -72,6 +72,10 @@ static uint64_t table_alloc(void)       /* zeroed; before the allocator runs, fr
     return early_used < EARLY_TABLES ? image_phys(early_tables[early_used++]) : 0;
 }
 
+#ifdef PT_DIRECT_FIXED                  /* (a window of the CPU's: all there from the start) */
+void vm_map_ram(void) { }
+uint64_t arch_direct_map(uint64_t top) { (void)top; return DIRECT_MAP_SIZE; }
+#else
 /* RAM [lo, hi) into the direct map: whole GiBs as one block, the rest of a
    GiB in 2 MiB ones (a partly covered 2 MiB too: the ends of RAM), so
    that no device register beside RAM gets a cacheable alias. boot.S has
@@ -154,6 +158,7 @@ uint64_t arch_direct_map(uint64_t top)
     return top > DIRECT_MAP_SIZE ? top : DIRECT_MAP_SIZE;
 }
 
+#endif
 #endif
 
 int vm_table_fill(uint64_t *table, int from, int n)

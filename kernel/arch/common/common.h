@@ -10,6 +10,12 @@
 
 /* ---- dtb.c ---- */
 extern uint64_t boot_dtb;               /* the device tree, physical (the arch's boot.S) */
+/* what a loader gives beside the tree (the arch's early code fills it in; zeros: nothing) */
+extern struct boot_beside {
+    const char *cmdline;                /* (reachable) */
+    uint64_t initrd, initrd_size;       /* physical */
+    uint64_t keep_lo, keep_hi;          /* not the allocator's */
+} boot_beside;
 int dtb_init(void);                     /* read its header (again is fine); 0, -1 none */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node, as irq_register_* takes it, or -1 */
 void virtio_mmio_scan(void);            /* the tree's virtio devices, to dev/virtio.c */
@@ -25,6 +31,7 @@ extern int vm_up;                       /* the frame allocator runs */
 void tlb_inval(uint64_t pml4, uint64_t va);
 void tlb_tables(uint64_t pml4, uint64_t va);    /* tlb_inval, where a table on the way to va goes or comes */
 void tlb_wait(void);
+void tlb_poll(void);                    /* this CPU waits with interrupts masked, or got IPI_FLUSH: what others asked of its TLB */
 void tlb_all(void);                     /* everything, at once */
 void tlb_made(uint64_t pml4, uint64_t va);      /* an entry stored where none was: to be seen from here */
 void sync_code(uint64_t pa, uint64_t n);        /* bytes about to be run: every CPU's fetches see them */

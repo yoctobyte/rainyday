@@ -21,9 +21,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if defined __aarch64__ || defined __riscv
+#if defined __aarch64__ || defined __riscv || defined __loongarch__
 #ifdef __riscv
 #define ARCH_HERE AUDIT_ARCH_RISCV64
+#elif defined __loongarch__
+#define ARCH_HERE AUDIT_ARCH_LOONGARCH64
 #else
 #define ARCH_HERE AUDIT_ARCH_AARCH64
 #endif

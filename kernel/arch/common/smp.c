@@ -34,6 +34,7 @@ static int bkl_owner = -1;              /* the CPU holding it */
    as a waiter may hold the lock */
 static void leave(struct cpu *c)
 {
+    tlb_poll();
     if (!c->flush)
         return;
     vm_switch(vm_kernel_pml4());
