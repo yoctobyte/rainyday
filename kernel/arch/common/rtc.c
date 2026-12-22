@@ -58,6 +58,12 @@ static volatile uint8_t *chip(void)
     static int looked;
     uint64_t a, n;
     if (!looked++) {
+#ifdef ARCH_RTC                         /* (the firmware's: asm/rtc.h) */
+        int64_t now = rtc_fw_get();
+        if (now > 0)
+            base = now - (int64_t)(clock_ns() / 1000000000u);
+        return 0;
+#endif
         int node = fdt_find(0, "arm,pl031");
         if (node < 0) {
             node = fdt_find(0, "google,goldfish-rtc");
@@ -109,6 +115,10 @@ void rtc_set(const int t[6])
                 t[3] * 3600 + t[4] * 60 + t[5];
     base = e - (int64_t)(clock_ns() / 1000000000u);
     volatile uint8_t *r = chip();
+#ifdef ARCH_RTC
+    base = e - (int64_t)(clock_ns() / 1000000000u);     /* (chip() may have read it only now) */
+    rtc_fw_set(t);
+#endif
     if (r && ls7a) {
         writel((uint32_t)(t[0] - 1900), r + LS7A_SET1);
         writel((uint32_t)(t[1] << 26 | t[2] << 21 | t[3] << 16 | t[4] << 10 | t[5] << 4), r + LS7A_SET0);

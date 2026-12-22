@@ -1,5 +1,5 @@
-/* Rainyday: a PCI host bridge with ECAM, as the device tree tells of
-   it ("pci-host-ecam-generic": QEMU's virt), and what a PC's firmware does
+/* Rainyday: PCI behind a host bridge the device tree tells of (ecam.c, or the
+   arch's own way to configuration space): what a PC's firmware does
    before a kernel looks: bus numbers, the BARs, the bridges' windows, each
    function's interrupt line. All of it here, once, before the first scan;
    dev/pci.c then finds everything as on a PC.
@@ -22,31 +22,21 @@
 #define HOT_MEM   (2UL << 20)           /* room behind an empty bridge (a hotplug slot) */
 
 static int node = -1;                   /* the host bridge's */
-static uint64_t ecam_pa;
 static int last_bus = -1;               /* the highest bus reachable; those past it are not looked at */
 static int bus_max;
-static volatile uint8_t *ecam_bus[256]; /* each bus's 1 MiB, mapped when first used */
-
-static volatile uint8_t *ecam(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off)
-{
-    if (bus > last_bus)
-        return 0;
-    if (!ecam_bus[bus])
-        ecam_bus[bus] = ioremap(ecam_pa + ((uint64_t)bus << 20), 1u << 20);
-    return ecam_bus[bus] ? ecam_bus[bus] + ((uint32_t)dev << 15 | (uint32_t)fn << 12 | (off & 0xFFC)) : 0;
-}
+#ifdef ARCH_PCI_OFFSET
+uint64_t pci_mem_offset;                /* what the CPU adds to a bus address below 4 GiB (asm/pci.h) */
+#endif
 
 uint32_t pci_cfg_read_ext(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off)
 {
-    volatile uint8_t *r = ecam(bus, dev, fn, off);
-    return r ? readl(r) : 0xFFFFFFFFu;
+    return bus > last_bus ? 0xFFFFFFFFu : pci_host_read(bus, dev, fn, off);
 }
 
 void pci_cfg_write_ext(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off, uint32_t v)
 {
-    volatile uint8_t *r = ecam(bus, dev, fn, off);
-    if (r)
-        writel(v, r);
+    if (bus <= last_bus)
+        pci_host_write(bus, dev, fn, off, v);
 }
 
 uint32_t pci_cfg_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
@@ -81,10 +71,19 @@ static void ranges_read(void)
                 continue;
             room[IO].next = bus > 0x1000 ? bus : 0x1000;        /* (0: "no address"; the first of it left to old devices) */
             room[IO].end = 0xC000;      /* (dev/pci.c's hotplug has the rest) */
-        } else if (kind >= 2 && bus == cpu) {
+        } else if (kind >= 2) {
             int k = bus + size <= 1UL << 32 ? MEM : HIGH;
             if (room[k].end)
                 continue;
+            if (bus != cpu) {
+#ifdef ARCH_PCI_OFFSET
+                if (k != MEM)
+                    continue;
+                pci_mem_offset = cpu - bus;
+#else
+                continue;
+#endif
+            }
             room[k].next = bus;
             room[k].end = bus + size;
         }
@@ -226,11 +225,9 @@ int pci_cfg_present(void)
     if (is >= 0)
         return is;
     is = 0;
-    uint64_t size;
-    node = fdt_find(0, "pci-host-ecam-generic");
-    if (node < 0 || fdt_reg(node, 0, &ecam_pa, &size) < 0 || size < 1u << 20)
+    node = pci_host(&bus_max);
+    if (node < 0)
         return 0;
-    bus_max = size >> 20 > 256 ? 255 : (int)(size >> 20) - 1;
     ranges_read();
     last_bus = 0;
     setup_bus(0, -1, 0);

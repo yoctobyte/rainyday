@@ -469,6 +469,9 @@ uint32_t vio_cfg32(struct vio *v, int off)
     if (v->mmio)
         return readl(v->mmio + M_CONFIG + off);
     if (v->io)
-        return inl((uint16_t)(v->io + L_CONFIG + off));
+        /* (a byte at a time, as Linux: QEMU gives the parts of a word in its
+           own idea of the guest's order, on ppc64 the other one) */
+        return inb((uint16_t)(v->io + L_CONFIG + off)) | (uint32_t)inb((uint16_t)(v->io + L_CONFIG + off + 1)) << 8 |
+               (uint32_t)inb((uint16_t)(v->io + L_CONFIG + off + 2)) << 16 | (uint32_t)inb((uint16_t)(v->io + L_CONFIG + off + 3)) << 24;
     return v->dev ? readl(v->dev + off) : 0;
 }

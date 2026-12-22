@@ -820,9 +820,7 @@ static int controller(const struct pci_dev *d, struct hba *h)
     uint32_t bar5 = pci_bar(d, 5);
     if (bar5 & 1)
         return -1;                      /* (I/O space: not AHCI) */
-    uint64_t abar = bar5 & ~0xFu;
-    if ((bar5 & 6) == 4)
-        abar |= (uint64_t)pci_bar(d, 6) << 32;
+    uint64_t abar = pci_bar_addr(d, 5);
     volatile uint8_t *hba = ioremap(abar, 0x1100);     /* (the registers of 32 ports) */
     if (!hba)
         return -1;

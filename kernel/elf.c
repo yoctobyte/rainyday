@@ -58,6 +58,9 @@ typedef struct {
 #define AT_CLKTCK 17
 #define AT_SECURE 23
 #define AT_HWCAP2 26
+#ifndef ARCH_HWCAP2                     /* (an arch's asm/layout.h: more of the CPU's features, more entries) */
+#define ARCH_HWCAP2 0
+#endif
 #define AT_MINSIGSTKSZ 51
 
 /* Copy n bytes to user address va of p, faulting pages in as needed,
@@ -378,12 +381,15 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint64_t auxv[] = {
         AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh.e_phnum,
         AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry, AT_BASE, interp_base,
-        AT_FLAGS, 0, AT_HWCAP, arch_hwcap(), AT_HWCAP2, 0, AT_CLKTCK, HZ,
+        AT_FLAGS, 0, AT_HWCAP, arch_hwcap(), AT_HWCAP2, ARCH_HWCAP2, AT_CLKTCK, HZ,
         AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, signal_frame_size(),
         /* the ids and AT_SECURE: filled in once exec has settled them */
         AT_UID, p->uid, AT_EUID, p->euid, AT_GID, p->gid, AT_EGID, p->egid, AT_SECURE, 0,
         AT_RANDOM, random_va, AT_EXECFN, execfn_va,
         vdso ? AT_SYSINFO_EHDR : AT_IGNORE, vdso,
+#ifdef ARCH_AUXV
+        ARCH_AUXV
+#endif
         AT_NULL, 0,
     };
     size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + sizeof auxv / 8;

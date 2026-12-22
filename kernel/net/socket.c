@@ -2,6 +2,10 @@
    sockets (SOCK_DGRAM with IPPROTO_ICMP, for ping), and the socket
    syscalls. Raw IP and packet sockets are in packet.c. */
 #include <stdint.h>
+#include "asm/layout.h"
+#ifdef ARCH_OWN_ABI
+#include "asm/abi.h"
+#endif
 #include "net.h"
 #include "socket.h"
 #include "../landlock.h"
@@ -2131,6 +2135,9 @@ long sys_shutdown(long fd, int how)
 /* the options that change what Rainyday does; the rest are accepted */
 long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len)
 {
+#ifdef ARCH_OWN_ABI
+    opt = arch_sockopt(level, opt);
+#endif
     int err;
     struct socket *s = fd_sock(fd, &err);
     if (!s)
@@ -2324,6 +2331,9 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
 
 long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned long lenp)
 {
+#ifdef ARCH_OWN_ABI
+    opt = arch_sockopt(level, opt);
+#endif
     int err;
     struct socket *s = fd_sock(fd, &err);
     if (!s)

@@ -35,6 +35,12 @@ void tlb_poll(void);                    /* this CPU waits with interrupts masked
 void tlb_all(void);                     /* everything, at once */
 void tlb_made(uint64_t pml4, uint64_t va);      /* an entry stored where none was: to be seen from here */
 void sync_code(uint64_t pa, uint64_t n);        /* bytes about to be run: every CPU's fetches see them */
+/* tlb.c (an arch that adds it to its ARCH_SRCS) does tlb_inval to tlb_all by messages, over the arch's: */
+void tlb_drop(uint64_t va);             /* va's translation, a program's or the kernel's, out of this CPU's TLB */
+void tlb_here_all(void);                /* everything out of it */
+void code_here(void);                   /* this CPU's fetches see what was written */
+void tlb_maps_changed(void);            /* kernel memory was mapped: the others empty theirs before they use it */
+void tlb_code_changed(void);
 void vm_space_gone(uint64_t pml4);      /* no CPU is on these tables any more; about to be freed */
 void vm_space_new(uint64_t *root);      /* a new space's top table */
 
@@ -55,6 +61,10 @@ void timer_set(uint64_t at);            /* the arch's: the interrupt when cycles
 void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this CPU */
 
 /* ---- pci.c ---- */
+/* the host bridge and its devices' configuration space: ecam.c, or the arch's */
+int pci_host(int *bus_max);             /* its node, and the highest bus it could have; -1: none */
+uint32_t pci_host_read(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off);
+void pci_host_write(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off, uint32_t v);
 /* the arch's: the message by which device dev (as the controller knows it)
    raises msi_alloc's interrupt; 0, or an error */
 int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data);

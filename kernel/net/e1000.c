@@ -571,9 +571,7 @@ static int card(struct card *c, struct pci_dev *d)
     uint32_t bar0 = pci_bar(d, 0);
     if (bar0 & 1)
         return -1;
-    uint64_t base = bar0 & ~0xFu;
-    if ((bar0 & 6) == 4)
-        base |= (uint64_t)pci_bar(d, 1) << 32;
+    uint64_t base = pci_bar_addr(d, 0);
     if (!base)
         return -1;
     if (!c->regs || c->regs_pa != base) {       /* (its 128 KiB of registers; ioremap's are never given back) */

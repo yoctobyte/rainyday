@@ -381,8 +381,13 @@ long sys_shmdt(uint64_t addr)
 
 struct shmid_ds_k {
     struct ipc_perm_k perm;
+#ifdef ARCH_OWN_ABI                     /* (powerpc's order) */
+    int64_t atime, dtime, ctime;
+    uint64_t segsz;
+#else
     uint64_t segsz;
     int64_t atime, dtime, ctime;
+#endif
     int32_t cpid, lpid;
     uint64_t nattch;
     uint64_t unused4, unused5;
@@ -655,17 +660,17 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
 struct semid_ds_k {
     struct ipc_perm_k perm;
     int64_t otime;
-#ifndef ARCH_GENERIC_STAT
+#if !defined ARCH_GENERIC_STAT && !defined ARCH_OWN_ABI
     uint64_t unused1;                   /* (x86's alone) */
 #endif
     int64_t ctime;
-#ifndef ARCH_GENERIC_STAT
+#if !defined ARCH_GENERIC_STAT && !defined ARCH_OWN_ABI
     uint64_t unused2;
 #endif
     uint64_t nsems;
     uint64_t unused3, unused4;
 };
-#ifdef ARCH_GENERIC_STAT
+#if defined ARCH_GENERIC_STAT || defined ARCH_OWN_ABI
 _Static_assert(sizeof(struct semid_ds_k) == 88, "semid64_ds");
 #else
 _Static_assert(sizeof(struct semid_ds_k) == 104, "semid64_ds");

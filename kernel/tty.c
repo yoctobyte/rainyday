@@ -6,6 +6,10 @@
    slave's output; the slave is /dev/pts/N. */
 #include <stdint.h>
 #include "asm/ioctls.h"
+#include "asm/layout.h"
+#ifdef ARCH_OWN_ABI
+#include "asm/abi.h"
+#endif
 #include "tty.h"
 #include "fs.h"
 #include "proc.h"
@@ -989,6 +993,9 @@ static long set_termios(struct tty *t, uint64_t req, unsigned long arg, int two)
     struct { struct ktermios tio; uint32_t ispeed, ospeed; } in;    /* (termios2: the speeds after) */
     if (copy_from_user(&in, arg, sizeof in.tio + (two ? 8 : 0)))
         return -EFAULT;
+#ifdef ARCH_OWN_ABI
+    arch_termios_in(&in.tio);
+#endif
     int was_canon = t->tio.c_lflag & ICANON;
     t->tio = in.tio;
     if (two && (t->tio.c_cflag & CBAUD) == BOTHER) {
@@ -1181,6 +1188,9 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         uint32_t icode = (t->tio.c_cflag & CIBAUD) >> 16;
         out.ospeed = code == BOTHER ? t->ospeed : baud(code);
         out.ispeed = !icode ? out.ospeed : icode == BOTHER ? t->ispeed : baud(icode);
+#ifdef ARCH_OWN_ABI
+        arch_termios_out(&out.tio);
+#endif
         return copy_to_user(arg, &out, sizeof out.tio + 8);
     }
     case TCFLSH:

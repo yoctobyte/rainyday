@@ -194,7 +194,11 @@ void *ioremap(uint64_t pa, uint64_t size)
 
 uint64_t vm_create(void)
 {
+#ifdef PT_OWN_ROOT                      /* (a top table is no single page: the arch's) */
+    uint64_t t = pt_root_alloc();
+#else
     uint64_t t = table_alloc();
+#endif
     if (t)
         vm_space_new(P2V(t));
     return t;
@@ -541,6 +545,12 @@ static void free_table(uint64_t table, int shift, int n)
         } else
             free_table(pt_pa(t[i]), shift - 9, 512);
     }
+#ifdef PT_OWN_ROOT
+    if (shift == PT_TOP_SHIFT) {
+        pt_root_free(table);
+        return;
+    }
+#endif
     frame_free(table);
     page_tables--;
 }

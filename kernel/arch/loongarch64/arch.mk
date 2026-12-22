@@ -7,6 +7,7 @@ ARCH_SRCS := arch/loongarch64/boot.S arch/loongarch64/entry.S arch/loongarch64/u
         arch/loongarch64/cpu.c arch/loongarch64/vm.c arch/loongarch64/eiointc.c arch/loongarch64/timer.c arch/loongarch64/smp.c \
         arch/loongarch64/setup.c arch/loongarch64/thread.c arch/loongarch64/signal.c arch/loongarch64/cpuinfo.c \
         $(call unit,PTRACE,arch/loongarch64/ptrace_regs.c) $(call unit,VDSO,arch/loongarch64/vdso.S)
+ARCH_SRCS += arch/common/tlb.c
 include arch/common/common.mk
 
 ifneq ($(TOOLCHAIN),gcc)

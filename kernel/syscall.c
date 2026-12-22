@@ -45,6 +45,9 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "asm/unistd.h"
 #include "asm/mman.h"
 #include "asm/ioctls.h"
+#ifdef ARCH_OWN_ABI
+#include "asm/abi.h"
+#endif
 #include "asm/cpu.h"
 #include "asm/clock.h"
 #include "ns.h"
@@ -1886,6 +1889,9 @@ static long file_fiemap(struct inode *ip, uint64_t req, unsigned long arg)
 
 static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
 {
+#ifdef ARCH_OWN_ABI
+    req = arch_ioctl(req);
+#endif
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
@@ -3051,6 +3057,44 @@ static long sys_msgctl_u(int id, int cmd, unsigned long buf)
         return sys_msgctl(id, cmd, 0);
     return ipc_bounced(msgctl_k, id, cmd, buf, 120, 0);
 }
+
+#ifdef __NR_ipc
+/* ipc(call, first, second, third, ptr, fifth): the System V calls through one
+   number, as powerpc's libcs make them (the older half of the arches had it) */
+static long sys_ipc(uint32_t call, uint64_t first, uint64_t second, uint64_t third, uint64_t ptr, uint64_t fifth)
+{
+    uint64_t w[2];
+    switch (call & 0xFFFF) {
+    case 1:  return sys_semtimedop_u((int)first, ptr, second, 0);
+    case 2:  return sys_semget((int32_t)first, (int)second, (int)third);
+    case 3:                                             /* (semctl's fourth, by address) */
+        if (copy_from_user(w, ptr, 8))
+            return -EFAULT;
+        return sys_semctl_u((int)first, (int)second, (int)third, w[0]);
+    case 4:  return sys_semtimedop_u((int)first, ptr, second, fifth);
+    case 11: return sys_msgsnd_u((int)first, ptr, second, (int)third);
+    case 12:
+        if (call >> 16)
+            return sys_msgrcv_u((int)first, ptr, second, (int64_t)fifth, (int)third);
+        if (copy_from_user(w, ptr, 16))                 /* (the buffer and the type) */
+            return -EFAULT;
+        return sys_msgrcv_u((int)first, w[0], second, (int64_t)w[1], (int)third);
+    case 13: return sys_msgget((int32_t)first, (int)second);
+    case 14: return sys_msgctl_u((int)first, (int)second, ptr);
+    case 21: {
+        long at = sys_shmat((int)first, ptr, (int)second);
+        if (at < 0 && at > -4096)
+            return at;
+        w[0] = (uint64_t)at;
+        return copy_to_user(third, w, 8);
+    }
+    case 22: return sys_shmdt(ptr);
+    case 23: return sys_shmget((int32_t)first, second, (int)third);
+    case 24: return sys_shmctl_u((int)first, (int)second, ptr);
+    }
+    return -ENOSYS;
+}
+#endif
 
 static long sys_alarm(uint64_t sec)
 {
@@ -6174,6 +6218,17 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_shmat:              return sys_shmat((int)a0, a1, (int)a2);
     case __NR_shmctl:             return sys_shmctl_u((int)a0, (int)a1, a2);
     case __NR_shmdt:              return sys_shmdt(a0);
+#ifdef __NR_ipc                         /* (powerpc's own) */
+    case __NR_ipc:                return sys_ipc((uint32_t)a0, a1, a2, a3, a4, a5);
+    case __NR_send:               return sys_sendto((long)a0, a1, a2, (int)a3, 0, 0);
+    case __NR_recv:               return sys_recvfrom((long)a0, a1, a2, (int)a3, 0, 0);
+    case __NR__llseek: {
+        long at = sys_lseek((long)a0, (int64_t)(a1 << 32 | (uint32_t)a2), (int)a4);
+        return at < 0 ? at : put_user(at, a3);
+    }
+    case __NR_ugetrlimit:         return sys_getrlimit((int)a0, a1);
+    case __NR_umount:             return sys_umount(a0, 0);
+#endif
     case __NR_semget:             return sys_semget((int32_t)a0, (int)a1, (int)a2);
     case __NR_semop:              return sys_semtimedop_u((int)a0, a1, a2, 0);
     case __NR_semtimedop:         return sys_semtimedop_u((int)a0, a1, a2, a3);

@@ -85,7 +85,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   head -c 1048576 /dev/urandom > hot; hot=$(sha256sum < hot | cut -d' ' -f1)
   : > log
   [[ $msi == none ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
-  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$arch" "$@" "${more[@]}" -smp "$n" -m 512M -display none -no-reboot \
+  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-${arch%le}" "$@" "${more[@]}" -smp "$n" -m 512M -display none -no-reboot \
     -qmp unix:qmp,server=on,wait=off -serial stdio -global virtio-mmio.force-legacy=false \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
@@ -121,6 +121,17 @@ loongarch64)                    # (no devices but on PCI; no way to give QEMU a 
   run max-smp2 2 -machine virt -cpu max "${virtio[@]}"
   disks=3 msi=vec
   run pci-msi 2 -machine virt -cpu la464 "${pci[@]}" -device e1000,netdev=n0 ;;
+ppc64le)                        # (PCI by the firmware's calls, a conventional bus; no messages yet)
+  done=0 disks=1 msi=none
+  pseries=pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off     # (what TCG has not)
+  virtio=(-nodefaults -device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
+  run power9-1 1 -machine $pseries -cpu power9 "${virtio[@]}"
+  run power9-smp4 4 -machine $pseries -cpu power9 "${virtio[@]}"
+  run power10-smp2 2 -machine $pseries -cpu power10 "${virtio[@]}"
+  disks=3
+  run pci-lines 2 -machine $pseries -cpu power9 -nodefaults -device pci-bridge,id=p1,chassis_nr=1 \
+    -device virtio-blk-pci,drive=d0,bus=p1,addr=1 -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1 \
+    -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0 -device e1000,netdev=n0 ;;
 aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
