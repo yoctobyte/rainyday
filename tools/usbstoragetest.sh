@@ -86,6 +86,7 @@ echo "ust: nbd0 is $(blockdev --getsize64 /dev/nbd0) bytes, nbd0p1 $(blockdev --
 mount -t ext2 /dev/nbd0p1 /mnt && echo "ust: mounted"
 echo "ust: read: $(cat /mnt/hello.txt)"
 dd if=/dev/urandom of=/tmp/big bs=4096 count=256 2>/dev/null
+echo "ust: big md5 $(md5sum < /tmp/big | cut -d' ' -f1)"
 cp /tmp/big /mnt/big && sync && umount /mnt && echo "ust: written"
 mount -t ext2 /dev/nbd0p1 /mnt && cmp /tmp/big /mnt/big && echo "ust: read back the same"
 umount /mnt
@@ -170,11 +171,23 @@ EOP
 wait
 grep -aE 'usbhid|ust:|nbd|panic|trap|FAIL|UST-DONE' "$work/console" | grep -av '^/bin'
 c=$work/console
-if grep -aq 'ust: read: hello from a USB stick' "$c" && grep -aq 'ust: read back the same' "$c" \
+# the 1 MiB file as it reached the stick (not the guest's cache): out of the image's ext2, its md5 the guest's
+want=$(grep -a 'ust: big md5 ' "$c" | head -1 | tr -d '\r' | awk '{print $4}')
+dd if="$work/stick.img" of="$work/part.img" bs=1M skip=1 status=none
+debugfs -R "dump /big $work/big.host" "$work/part.img" >/dev/null 2>&1
+got=$(md5sum < "$work/big.host" 2>/dev/null | cut -d' ' -f1)
+echo "usbstoragetest: the stick's /big md5 ${got:-none}, the guest's ${want:-none}"
+if [[ -n $want && $got == "$want" ]] && grep -aq 'ust: written' "$c" &&
+   grep -aq 'ust: read: hello from a USB stick' "$c" && grep -aq 'ust: read back the same' "$c" \
    && grep -aq 'ust: nbd0p1 gone, nbd0 is 0 bytes' "$c" && grep -aq 'driver stopped (0)' "$c" \
    && { [[ -z ${CARD:-} ]] || { grep -aq "ust: disc nbd1 $disc_bytes bytes, ro 1, md5 $disc_md5" "$c" &&
                                 grep -aq 'ust: disc out, nbd1 0 bytes' "$c"; }; }; then
   echo "usbstoragetest: PASS"
 else
+  for w in 'ust: written' 'ust: read: hello from a USB stick' 'ust: read back the same' \
+           'ust: nbd0p1 gone, nbd0 is 0 bytes' 'driver stopped (0)'; do
+    grep -aq "$w" "$c" || echo "usbstoragetest: missing: $w"
+  done
+  grep -a 'ust:\|rainyday:\|usbhid:' "$c" | tail -8
   echo "usbstoragetest: FAIL"; exit 1
 fi

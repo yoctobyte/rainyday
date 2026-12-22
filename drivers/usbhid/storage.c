@@ -25,6 +25,10 @@
    some sticks fail with more), 2048 (1 MiB) on SuperSpeed */
 #define CHUNK_HS (240 * 512)
 #define CHUNK_SS (2048 * 512)
+/* a command's data in transfers of at most this: every host controller's
+   bounce buffer (lib's xhci, ehci, ohci, uhci: BULK_BUF); more was refused
+   whole, and each write over 64 KiB failed (0176) */
+#define BULK_PIECE 65536
 #define CBW_SIG 0x43425355u             /* "USBC" */
 #define CSW_SIG 0x53425355u             /* "USBS" */
 
@@ -98,7 +102,7 @@ static int bot(struct disk *d, const uint8_t *cdb, int cdb_len, int in, uint8_t 
     }
     int ep = in ? d->ep_in : d->ep_out;
     for (uint32_t done = 0; done < len;) {
-        int k = len - done > d->chunk ? (int)d->chunk : (int)(len - done);
+        int k = len - done > BULK_PIECE ? BULK_PIECE : (int)(len - done);
         int r = usbdev_bulk(d->u, ep, data + done, k, 20000, &stalled);
         if (r < 0 && stalled) {
             usbdev_clear_halt(d->u, ep);        /* (then the status says why) */

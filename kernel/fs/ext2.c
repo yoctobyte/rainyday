@@ -3558,6 +3558,11 @@ int ext2_umount(struct ext2_fs *fs, int force)
     }
     sb_state(fs, 1);
     int r = bsync_dev(fs->bdev);
+    if (r < 0) {                        /* (unmounted all the same, as Linux: a half-gone mount would hold its
+                                           disk for ever, 0176; what was lost is said) */
+        kprintf("rainyday: ext2 on %s: writes failed at unmount (%d): data may be lost\n", fs->bdev->name, r);
+        r = 0;
+    }
     for (uint32_t i = 0; i < fs->icap; i++)
         if (fs->icache[i])
             cache_drop(fs->icache[i], 0);

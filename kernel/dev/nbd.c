@@ -151,6 +151,9 @@ static int nbd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, 
         broke(n);
     n->busy = 0;
     wakeup(&n->busy);
+    if (r && kprintf_ratelimit())      /* (the server's answer, or the socket gone: said, as a disk's error is) */
+        kprintf("rainyday: %s: %s of %u sectors at %llu failed (%d)\n", d->name, write ? "a write" : "a read",
+                nsect, (unsigned long long)sector, r);
     return r ? -EIO : 0;
 }
 
