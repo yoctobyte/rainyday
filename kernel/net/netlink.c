@@ -1961,7 +1961,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
             d->mask = ntohl(r.u.addr.addr);
         return 0;
     default:
-        return -ENOTTY;
+        return req == 0x8946 ? -EOPNOTSUPP : -ENOTTY;   /* (SIOCETHTOOL: no ethtool operations; tcpdump goes on after that) */
     }
     return copy_to_user(arg, &r, sizeof r);
 }
