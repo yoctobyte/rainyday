@@ -111,6 +111,7 @@ void *ioremap_wc(uint64_t pa, uint64_t size) { return ioremap(pa, size); }
 extern uint8_t kpti_area[MAXCPU][4096];
 extern uint8_t ist_stack[];
 extern uint8_t kpti_tables[];
+extern const uint64_t kpti_tables_size;
 extern char entry_text_start[], entry_text_end[];
 int cpu_pti_wanted(void);
 int cpu_nopcid(void);
@@ -168,7 +169,7 @@ static void kpti_build(void)
     uint64_t nx = nx_supported ? PTE_NX : 0;
     kpti_map(t, (uint64_t)entry_text_start, (uint64_t)(entry_text_end - entry_text_start), 0);
     kpti_map(t, (uint64_t)kpti_area, sizeof kpti_area, PTE_W | nx);
-    kpti_map(t, (uint64_t)kpti_tables, 8192, PTE_W | nx);      /* IDT, GDT (cpu.c) */
+    kpti_map(t, (uint64_t)kpti_tables, kpti_tables_size, PTE_W | nx);  /* IDT, the GDTs (cpu.c) */
     kpti_map(t, (uint64_t)ist_stack, (uint64_t)MAXCPU * 3 * 4096, PTE_W | nx);
     for (int i = 256; i < 512; i++)
         kpti_upper[i - 256] = t[i];

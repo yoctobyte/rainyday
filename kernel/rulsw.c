@@ -55,8 +55,11 @@ static void ctx_save(const struct trapframe *tf, uint8_t *ctx)
     *(uint32_t *)(ctx + CTX_FLAGS) = CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS |
                                      CONTEXT_FLOATING_POINT;
     uint16_t *seg = (uint16_t *)(ctx + CTX_SEGCS);  /* cs ds es fs gs ss */
-    seg[0] = (uint16_t)tf->cs;
+    seg[0] = (uint16_t)tf->cs;          /* (0x23 in compat mode: WoW64, 0201) */
     seg[1] = seg[2] = seg[3] = seg[4] = seg[5] = (uint16_t)tf->ss;
+    uint16_t fs;                        /* (the thread's own fs, live: its TEB32's selector) */
+    __asm__ volatile ("mov %%fs, %0" : "=r"(fs));
+    seg[3] = fs ? fs : (uint16_t)tf->ss;
     *(uint32_t *)(ctx + CTX_EFLAGS) = (uint32_t)tf->rflags;
     const uint64_t r[16] = { tf->rax, tf->rcx, tf->rdx, tf->rbx, tf->rsp, tf->rbp, tf->rsi, tf->rdi,
                              tf->r8, tf->r9, tf->r10, tf->r11, tf->r12, tf->r13, tf->r14, tf->r15 };
@@ -84,10 +87,13 @@ static void ctx_load(struct trapframe *tf, uint8_t *fx, uint8_t *ctx)
     }
     if (flags & CONTEXT_CONTROL & ~CONTEXT_AMD64) {
         uint64_t rip = *(uint64_t *)(ctx + CTX_RIP);
+        uint16_t cs = *(uint16_t *)(ctx + CTX_SEGCS) == USER32_CS ? USER32_CS : USER_CS;
+        if (cs == USER32_CS && rip > 0xFFFFFFFFUL)
+            rip = 0;                    /* (beyond compat mode's limit: as a kernel address) */
         tf->rip = rip < USER_TOP ? rip : 0;     /* (a kernel address: a fault at 0 instead) */
         tf->rsp = *ctx_reg(ctx, 4);
         tf->rflags = (*(uint32_t *)(ctx + CTX_EFLAGS) & 0x40DD5) | 0x202;  /* as sigreturn */
-        tf->cs = USER_CS;
+        tf->cs = cs;                    /* 64-bit or compat mode (0201) */
         tf->ss = USER_DS;
     }
     if (flags & CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64) {

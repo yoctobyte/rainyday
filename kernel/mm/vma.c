@@ -476,9 +476,16 @@ uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint)
         !lowest_overlap(p, hint, hint + len))
         return hint;
     uint64_t floor = p->mm->heap ? p->mm->heap->end : 0;
-    if (floor < MMAP_MIN_ADDR)
-        floor = MMAP_MIN_ADDR;
-    uint64_t top = p->mm->mmap_base;
+    return uvm_unmapped_in(p, len, 0, floor < MMAP_MIN_ADDR ? MMAP_MIN_ADDR : floor, p->mm->mmap_base);
+}
+
+/* the same within [floor, top), a hint only there (MAP_32BIT: 1..2 GiB, 0201) */
+uint64_t uvm_unmapped_in(struct proc *p, uint64_t len, uint64_t hint, uint64_t floor, uint64_t top)
+{
+    hint = PAGE_ROUND_UP(hint);
+    if (hint && hint >= MMAP_MIN_ADDR && hint >= floor && hint < top && len <= top - hint &&
+        !lowest_overlap(p, hint, hint + len))
+        return hint;
     if (top < floor || top - floor < len)
         return 0;
     /* the gaps from the top down, region by region through the tree

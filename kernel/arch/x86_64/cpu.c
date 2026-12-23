@@ -61,12 +61,16 @@ extern uint8_t kpti_area[MAXCPU][4096];
    only panic (trap): nothing sleeps or switches on these stacks. */
 #define IST_SIZE 4096
 uint8_t ist_stack[MAXCPU][3][IST_SIZE] __attribute__((aligned(4096)));
+/* a GDT per CPU (0201): the same descriptors in each, and the running
+   thread's three TLS slots (set_thread_area) after the TSS descriptors */
+#define GDT_N (GDT_TLS + 3)
 struct kpti_tables {
     struct idt_gate idt[256];
-    uint64_t gdt[8 + 2 * MAXCPU];
+    uint64_t gdts[MAXCPU][GDT_N];
 } __attribute__((aligned(4096)));
 struct kpti_tables kpti_tables;
-#define gdt (kpti_tables.gdt)
+const uint64_t kpti_tables_size = sizeof(struct kpti_tables);
+#define gdt (kpti_tables.gdts[0])        /* (made here, copied to the others) */
 #define idt (kpti_tables.idt)
 
 extern uint64_t isr_table[VEC_MSI0 + NMSI];
@@ -95,12 +99,25 @@ static void make_gdt(void)
                        | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
         gdt[9 + 2 * i] = base >> 32;
     }
+    for (int k = 0; k < 3; k++)
+        gdt[GDT_TLS + k] = 0;
+    for (int c = 1; c < MAXCPU; c++)
+        memcpy(kpti_tables.gdts[c], gdt, sizeof gdt);
+}
+
+/* the running thread's TLS descriptors into this CPU's GDT (a selector
+   loaded from them afterwards takes them up) */
+void cpu_load_tls(const uint64_t tls[3])
+{
+    uint64_t *g = kpti_tables.gdts[cpu_index()];
+    for (int k = 0; k < 3; k++)
+        g[GDT_TLS + k] = tls[k];
 }
 
 static void load_gdt(int cpu)
 {
     uint16_t tsel = (uint16_t)(TSS_SEL + 16 * cpu);
-    struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)gdt };
+    struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)kpti_tables.gdts[cpu] };
     __asm__ volatile ("lgdt %0" : : "m"(ptr));
     /* reload CS through a far return, then the data segments and TR */
     __asm__ volatile (
