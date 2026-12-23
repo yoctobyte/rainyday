@@ -248,6 +248,13 @@ static void keep_bus(uint8_t bus, int rdev, int turn)
                 }
             } else {
                 pci_cfg_write32(bus, d, f, 4, cmd & ~7u);       /* (a driver turns on what it uses) */
+                for (int i = 0; i < 6 && !(type & 0x7F) && !pci_io; i++) {      /* no way to the I/O ports: none given */
+                    uint32_t b = pci_cfg_read32(bus, d, f, (uint8_t)(0x10 + 4 * i));
+                    if (b & 1)
+                        pci_cfg_write32(bus, d, f, (uint8_t)(0x10 + 4 * i), 0);
+                    else if ((b & 6) == 4)
+                        i++;            /* (its upper half) */
+                }
             }
             if (fn == 0 && !(type & 0x80))
                 break;

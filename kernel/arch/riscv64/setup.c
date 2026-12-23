@@ -19,8 +19,11 @@ static volatile uint8_t *exit_reg;
 void machine_halt(int code)
 {
     /* the status isa-debug-exit gives on a PC, so that the same scripts serve */
-    if (exit_reg)
+    if (exit_reg) {
         writel((uint32_t)(uint8_t)code << 17 | 1u << 16 | 0x3333, exit_reg);
+        for (volatile int i = 0; i < 50000000; i++)     /* (it goes when it gets to it; asked by the SBI too */
+            ;                                           /* meanwhile, now and then with status 0) */
+    }
     if (code == 0x10) {
         sbi(SBI_SRST, 0, 0, 0, 0, 0);   /* shut down */
         kprintf("rainyday: the machine did not turn off: it is safe to turn it off now\n");

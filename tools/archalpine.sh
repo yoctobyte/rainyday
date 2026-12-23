@@ -8,6 +8,8 @@
 #   tools/archalpine.sh ARCH [KERNEL]      boot it
 # CMDS: more to run once logged in. TIMEOUT: seconds for the run (300). QEMU_EXTRA, QEMU_CPU, MACHINE.
 # UEFI=1           by UEFI firmware (aarch64), ACPI and all
+# GRUB=1           (aarch64) as installed: a GPT disk, GRUB on its EFI system partition, the kernel in /boot;
+#                  the firmware finds it by itself, QEMU loads nothing
 # DISK=virtio|nvme|ahci   the root disk (virtio). KEEP=1 keeps the work directory.
 # Prints "archalpine: ok"; exits 1 unless all was as it should.
 set -uo pipefail
@@ -19,7 +21,8 @@ if [[ ${1:-} == tree ]]; then
   t=$d/alpine.new
   # (no scripts: they want a chroot; what they would do is links to busybox, there already, and users, done below)
   env -u QEMU_CPU "qemu-$arch" -L "$t" "$t/sbin/apk" --root "$t" --keys-dir "$t/etc/apk/keys" \
-    --repositories-file "$t/etc/apk/repositories" --usermode --no-scripts --no-cache add alpine-base openrc busybox-openrc || exit 1
+    --repositories-file "$t/etc/apk/repositories" --usermode --no-scripts --no-cache add alpine-base openrc busybox-openrc \
+    $([[ $arch == aarch64 ]] && echo grub grub-efi) || exit 1
   chmod -R u+r "$t"                     # (bbsuid is not readable to its owner)
   rm -rf -- "$d/alpine"; mv "$t" "$d/alpine"
   echo "archalpine: $d/alpine is ready"
@@ -49,6 +52,7 @@ link sysinit devfs dmesg mdev
 link boot bootmisc hostname hwclock procfs seedrng sysctl syslog networking
 link default crond
 link shutdown killprocs mount-ro savecache
+[[ ${GRUB:-} == 1 ]] && mkdir -p "$tree/boot" && cp "$kernel" "$tree/boot/vmlinuz-rainyday"
 size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
 fakeroot sh -c 'chown -R 0:0 "$1"; chown 0:42 "$1/etc/shadow"; mke2fs -q -t ext4 -d "$1" "$2" "$3"' - "$tree" "$work/disk.img" "${size}M" || exit 1
 case ${DISK:-virtio} in
@@ -56,10 +60,27 @@ case ${DISK:-virtio} in
   nvme) root=/dev/nvme0n1; dev=(-device nvme,serial=r1,drive=d0) ;;
   ahci) root=/dev/sda; dev=(-device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0) ;;
 esac
+part=0
+boot=(-kernel "$kernel" -append "root=$root rw ${KARGS:-}")
+[[ -n ${UEFI:-}${GRUB:-} ]] && more+=(-bios "${AAVMF:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}")
+if [[ ${GRUB:-} == 1 ]]; then
+  part=1 boot=()
+  p2=${root}2; [[ $root == *[0-9] ]] && p2=${root}p2
+  mv "$work/disk.img" "$work/root.img"
+  printf 'search --file --set=root /boot/vmlinuz-rainyday\nlinux /boot/vmlinuz-rainyday root=%s rw %s\nboot\n' "$p2" "${KARGS:-}" > "$work/grub.cfg"
+  env -u QEMU_CPU "qemu-$arch" -L "$tree" "$tree/usr/bin/grub-mkimage" -O arm64-efi -d "$tree/usr/lib/grub/arm64-efi" -p /EFI/BOOT \
+    -c "$work/grub.cfg" -o "$work/BOOTAA64.EFI" part_gpt fat ext2 normal linux search search_fs_file boot || exit 1
+  truncate -s 32M "$work/esp.img"; mkfs.vfat "$work/esp.img" > /dev/null
+  mmd -i "$work/esp.img" ::EFI ::EFI/BOOT && mcopy -i "$work/esp.img" "$work/BOOTAA64.EFI" ::EFI/BOOT/ || exit 1
+  truncate -s "$((size + 34))M" "$work/disk.img"
+  printf 'label: gpt\nstart=1MiB, size=32MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\nstart=33MiB, size=%dMiB\n' "$size" | sfdisk -q "$work/disk.img" || exit 1
+  dd if="$work/esp.img" of="$work/disk.img" bs=1M seek=1 conv=notrunc status=none
+  dd if="$work/root.img" of="$work/disk.img" bs=1M seek=33 conv=notrunc status=none
+fi
 mkfifo "$work/in"
 # shellcheck disable=SC2086
 timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-${arch%le}" -machine "${MACHINE:-$machine}" "${cpu[@]}" -m 1G "${more[@]}" ${QEMU_EXTRA:-} \
-  ${UEFI:+-bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd} -kernel "$kernel" -append "root=$root rw ${KARGS:-}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
+  "${boot[@]}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -monitor none -display none -no-reboot \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!
@@ -80,9 +101,10 @@ tr -d '\r' < "$work/console" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | uniq | sed -n
 [[ $st == 0 || $st == 33 ]] || { echo "archalpine: FAIL qemu status $st"; bad=1; }
 grep -aqiE 'crashed|\* ERROR|rainyday: panic|segmentation fault' "$work/console" && { echo "archalpine: FAIL a service or the kernel complained"; bad=1; }
 grep -aq "inet addr:10\.0\.2\." "$work/console" || { echo "archalpine: FAIL no address by DHCP"; bad=1; }
-e2fsck -fn "$work/disk.img" > "$work/fsck" 2>&1 || { echo "archalpine: FAIL e2fsck"; tail -5 "$work/fsck"; bad=1; }
+if [[ $part == 1 ]]; then dd if="$work/disk.img" of="$work/root.img" bs=1M skip=33 count="$size" status=none; else mv "$work/disk.img" "$work/root.img"; fi
+e2fsck -fn "$work/root.img" > "$work/fsck" 2>&1 || { echo "archalpine: FAIL e2fsck"; tail -5 "$work/fsck"; bad=1; }
 want=$(tr -d '\r' < "$work/console" | grep -aoE '^[0-9a-f]{64}  /root/f' | head -1 | cut -c1-64)
-have=$(debugfs -R "cat /root/f" "$work/disk.img" 2>/dev/null | sha256sum | cut -c1-64)
+have=$(debugfs -R "cat /root/f" "$work/root.img" 2>/dev/null | sha256sum | cut -c1-64)
 [[ -n $want && $want == "$have" ]] || { echo "archalpine: FAIL the file written is not on the disk"; bad=1; }
 [[ $bad == 0 ]] && echo "archalpine: ok"
 exit $bad
