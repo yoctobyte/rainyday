@@ -14,6 +14,7 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../uaccess.h"
+#include "../nospec.h"
 
 struct uinput {
     struct input_dev *dev;
@@ -198,7 +199,7 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (u->created)
             return -EINVAL;
         static const int type[] = { 0, EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_LED, -1, -1, -1, -1, -1 };
-        int t = type[nr - 100];
+        int t = type[array_index_nospec(nr - 100, 11)];     /* (0163) */
         if (t < 0)
             return 0;                   /* sounds, force feedback, switches, properties: not kept */
         input_set(u->dev, t, (int)arg);     /* (type 0: the event types themselves) */

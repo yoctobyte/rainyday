@@ -48,6 +48,7 @@
 #include "apic.h"
 #include "kvm_x86.h"
 #include "tsc.h"
+#include "../../nospec.h"
 
 uint64_t clock_ns(void);
 
@@ -595,7 +596,7 @@ static long set_memory(struct kvm_vm *vm, uint64_t arg)
        is never wrong, only slow: a VGA's redraws, a migration's copies) */
     if ((m.guest_phys_addr | m.memory_size | m.userspace_addr) & (PAGE_SIZE - 1))
         return -EINVAL;
-    struct kvm_slot *s = &vm->slot[m.slot];
+    struct kvm_slot *s = &vm->slot[array_index_nospec(m.slot, KVM_SLOTS)];      /* (0163) */
     if (m.memory_size == 0) {           /* deleted */
         if (s->used)
             ept_unmap(vm, s->gpa, s->size);
@@ -2700,6 +2701,7 @@ static long create_vcpu(struct kvm_vm *vm, uint64_t id)
 {
     if (id >= KVM_VCPUS)
         return -EINVAL;
+    id = array_index_nospec(id, KVM_VCPUS);     /* (0163) */
     if (vm->vcpu[id])
         return -EEXIST;
     struct kvm_vcpu *v = kmalloc(sizeof *v);
@@ -3043,7 +3045,10 @@ static long vm_ioctl(struct kvm_vm *vm, uint64_t req, unsigned long arg)
         struct { uint32_t slot, pad; uint64_t bitmap; } d;
         if (copy_from_user(&d, arg, sizeof d))
             return -EFAULT;
-        if (d.slot >= KVM_SLOTS || !vm->slot[d.slot].used || !(vm->slot[d.slot].flags & KVM_MEM_LOG_DIRTY_PAGES))
+        if (d.slot >= KVM_SLOTS)
+            return -ENOENT;
+        d.slot = (uint32_t)array_index_nospec(d.slot, KVM_SLOTS);  /* (0163) */
+        if (!vm->slot[d.slot].used || !(vm->slot[d.slot].flags & KVM_MEM_LOG_DIRTY_PAGES))
             return -ENOENT;
         uint64_t pages = vm->slot[d.slot].size / PAGE_SIZE, words = (pages + 63) / 64;
         for (uint64_t w = 0; w < words; w++) {

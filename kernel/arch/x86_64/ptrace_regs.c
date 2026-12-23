@@ -9,6 +9,7 @@
 #include "../../ptrace.h"
 #include "../../errno.h"
 #include "../../lib/string.h"
+#include "../../nospec.h"
 
 #define PTRACE_GETREGS     12
 #define PTRACE_SETREGS     13
@@ -142,11 +143,11 @@ long arch_peekuser(struct proc *q, uint64_t off, uint64_t *v)
     if (off < NREGS * 8) {
         uint64_t r[NREGS];
         regs_out(q, r);
-        *v = r[off / 8];
+        *v = r[array_index_nospec(off / 8, NREGS)];      /* (0163: Spectre v1) */
         return 0;
     }
     if (off >= DEBUGREG_OFF && off < DEBUGREG_OFF + 64) {
-        *v = q->pt_dr[(off - DEBUGREG_OFF) / 8];
+        *v = q->pt_dr[array_index_nospec((off - DEBUGREG_OFF) / 8, 8)];
         return 0;
     }
     if (off < 928) {                    /* sizeof(struct user) */
@@ -161,9 +162,9 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
     if (off & 7)
         return -EIO;
     if (off < NREGS * 8)
-        return reg_in(q, (int)(off / 8), v);
+        return reg_in(q, (int)array_index_nospec(off / 8, NREGS), v);
     if (off >= DEBUGREG_OFF && off < DEBUGREG_OFF + 64) {
-        int i = (int)((off - DEBUGREG_OFF) / 8);
+        int i = (int)array_index_nospec((off - DEBUGREG_OFF) / 8, 8);
         if (i == 7 && (v & 0xFF))
             return -EIO;                /* no hardware breakpoints here */
         if (i == 4 || i == 5)

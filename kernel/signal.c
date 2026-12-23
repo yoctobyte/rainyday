@@ -15,6 +15,7 @@
 #include "asm/layout.h"
 #include "uabi.h"
 #include "uaccess.h"
+#include "nospec.h"
 
 
 #define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
@@ -187,6 +188,7 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
 {
     if (sig < 1 || sig > NSIG)
         return -EINVAL;
+    sig = (int)array_index_nospec(sig, NSIG + 1);  /* (0163: Spectre v1; act[] is indexed by it) */
     if (!p || p->state == P_UNUSED || p->state == P_EMBRYO || p->state == P_ZOMBIE ||
         !p->sighand)                    /* exiting */
         return -ESRCH;
@@ -357,6 +359,7 @@ long sys_kill(int pid, int sig)
 {
     if (sig < 0 || sig > NSIG)
         return -EINVAL;
+    sig = (int)array_index_nospec(sig, NSIG + 1);  /* (0163) */
     if (pid > 0) {
         struct proc *p = proc_find_user(pid);
         if (!p)
@@ -614,6 +617,7 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
     struct proc *p = current;
     if (sig < 1 || sig > NSIG || size != 8)
         return -EINVAL;
+    sig = (int)array_index_nospec(sig, NSIG + 1);  /* (0163) */
     if (act && (sig == SIGKILL || sig == SIGSTOP))
         return -EINVAL;
     uint8_t b[SIGACTION_SIZE];

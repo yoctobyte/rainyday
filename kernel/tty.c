@@ -21,6 +21,7 @@
 #include "kmalloc.h"
 #include "kprintf.h"
 #include "lib/string.h"
+#include "nospec.h"
 
 #define TIOCMGET  0x5415
 #define TIOCMBIS  0x5416
@@ -692,8 +693,10 @@ struct tty *pty_open_master(void)
 
 struct tty *pty_slave(int index)
 {
-    if (index < 0 || index >= NPTY || !ptys[index] || ptys[index]->master_closed ||
-        ptys[index]->locked)
+    if (index < 0 || index >= NPTY)
+        return 0;
+    index = (int)array_index_nospec(index, NPTY);  /* (0163: Spectre v1, /dev/pts/N's N) */
+    if (!ptys[index] || ptys[index]->master_closed || ptys[index]->locked)
         return 0;
     return ptys[index];
 }
