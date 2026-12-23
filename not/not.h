@@ -167,6 +167,10 @@ void dirwatch_drop(int pid, uint64_t h);        /* a handle closed (~0: the proc
 int dirwatch_cancel(int pid, uint64_t h);       /* NtCancelIoFile: its waiting calls; how many */
 uint32_t file_bind_port(int pid, uint64_t h, uint64_t port, uint64_t key);   /* FileCompletionInformation on a file */
 int file_port_post(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info);   /* its packet, if bound */
+void job_handle_dup(struct handle *h);          /* job objects (nt_proc.c) */
+void job_handle_close(struct handle *h);
+int proc_pid_of(int pid, uint64_t h);           /* a process handle's Linux pid (nt_spawn.c), 0: none */
+void proc_kill_pid(int lpid, uint32_t code);
 void nt_notify_change_directory_file(struct call *c);
 int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
 int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5]);    /* nt_con.c: consoles on terminals */

@@ -263,6 +263,8 @@ static void handle_copy(struct handle *d, const struct handle *s, int from, int 
         iocp_handle_dup(d);
     if (d->kind == H_AFD)
         afd_handle_dup(d);
+    if (d->kind == H_JOB)
+        job_handle_dup(d);
     if (d->kind == H_PROCESS || d->kind == H_THREAD)
         proc_handle_dup(d);
 }
@@ -351,6 +353,8 @@ void handle_free(int pid, uint64_t h)
             iocp_handle_close(x);
         if (x->kind == H_AFD)
             afd_handle_close(x);
+        if (x->kind == H_JOB)
+            job_handle_close(x);
         if (x->kind == H_PROCESS || x->kind == H_THREAD)
             proc_handle_close(x);
         if (x->kind == H_FILE) {
@@ -463,6 +467,8 @@ void nt_duplicate_object(struct call *c)
         iocp_handle_dup(h);
     if (h->kind == H_AFD)
         afd_handle_dup(h);
+    if (h->kind == H_JOB)
+        job_handle_dup(h);
     if (h->kind == H_PROCESS || h->kind == H_THREAD)
         proc_handle_dup(h);
     if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
@@ -499,6 +505,8 @@ void process_gone(int pid)
             iocp_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_AFD)
             afd_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_JOB)
+            job_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_PROCESS || cl->h[i].kind == H_THREAD)
             proc_handle_close(&cl->h[i]);
         free(cl->h[i].name);

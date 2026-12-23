@@ -124,26 +124,61 @@ void nt_open_process(struct call *c)
 }
 
 /* job objects (0195: libuv puts the children it starts in one, KILL_ON_JOB_CLOSE, and ends without it): a handle of
-   its own (H_JOB; waitable: never signalled, as a job whose processes have not all ended), its limits taken and
-   its processes taken note of, nothing enforced yet (no kill on close, no limits: a child outlives its job) */
+   its own (H_JOB, x[0] its record, shared by its handles; waitable: never signalled, as a job whose processes have
+   not all ended). Its processes (those NOT made) are kept, and KILL_ON_JOB_CLOSE (0x2000, of the basic or extended
+   limits) kept: the last handle's close (its process's end too) ends them. Other limits: taken, not enforced */
+#define NJOBPROC 64
+struct job { int refs; uint32_t flags; int n; int pids[NJOBPROC]; };
+
+void job_handle_dup(struct handle *h)
+{
+    struct job *j = (struct job *)(uintptr_t)h->x[0];
+    if (j)
+        j->refs++;
+}
+
+void job_handle_close(struct handle *h)
+{
+    struct job *j = (struct job *)(uintptr_t)h->x[0];
+    h->x[0] = 0;
+    if (!j || --j->refs > 0)
+        return;
+    if (j->flags & 0x2000)              /* JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: its processes end, exit code 0 */
+        for (int i = 0; i < j->n; i++)
+            proc_kill_pid(j->pids[i], 0);
+    free(j);
+}
+
 void nt_create_job_object(struct call *c)
 {
     struct handle *h;
-    uint64_t hv = handle_new(c->q.pid, H_JOB, &h);
+    struct job *j = calloc(1, sizeof *j);
+    uint64_t hv = j ? handle_new(c->q.pid, H_JOB, &h) : 0;
     if (!hv) {
+        free(j);
         done(c, STATUS_INSUFFICIENT_RESOURCES);
         return;
     }
+    j->refs = 1;
+    h->x[0] = (uint64_t)(uintptr_t)j;
     h->o = event_obj_new(0, 1);
     h->access = (uint32_t)arg(c, 1);
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
-/* NtSetInformationJobObject(job, class, info, len): taken (see above) */
+/* NtSetInformationJobObject(job, class, info, len): the basic (2) or extended (9) limits' LimitFlags (at 16)
+   kept; the rest taken (see above) */
 void nt_set_information_job_object(struct call *c)
 {
-    if (!handle_get(c->q.pid, arg(c, 0), H_JOB)) {
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_JOB);
+    struct job *j = h ? (struct job *)(uintptr_t)h->x[0] : 0;
+    if (!j) {
         done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if ((arg(c, 1) == 2 || arg(c, 1) == 9) && (uint32_t)arg(c, 3) >= 20 &&
+        peek(c->q.pid, arg(c, 2) + 16, &j->flags, 4)) {
+        done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
     if (verbose)
@@ -151,10 +186,19 @@ void nt_set_information_job_object(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
-/* NtAssignProcessToJobObject(job, process): taken (see above) */
+/* NtAssignProcessToJobObject(job, process): a process NOT made kept in it (others, the caller itself: taken) */
 void nt_assign_process_to_job_object(struct call *c)
 {
-    done(c, handle_get(c->q.pid, arg(c, 0), H_JOB) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_JOB);
+    struct job *j = h ? (struct job *)(uintptr_t)h->x[0] : 0;
+    if (!j) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    int lp = proc_pid_of(c->q.pid, arg(c, 1));
+    if (lp && j->n < NJOBPROC)
+        j->pids[j->n++] = lp;
+    done(c, STATUS_SUCCESS);
 }
 
 /* NtIsProcessInJob(process, job): no jobs here */
