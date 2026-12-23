@@ -40,3 +40,4 @@ Done when: that test passes on the pc kernel, gcc- and pxx-built.
 - 2026-12-23: opened.
 - 2026-12-23: tools/failsafetest.sh: a GRUB ISO (mkiso.sh) under OVMF, rainyday.graphics=safe, an initramfs of busybox, usbhid and the test alone. PASS on the pc kernel gcc- and pxx-built, and with pxx's usbhid: UEFI's framebuffer (1280x800, 32 bits), a USB keyboard's key in /dev/input, a USB stick's file by md5, DHCP on e1000e and e1000 and a fetch through all three cards (virtio-net too). BOOT=multiboot (-kernel, no screen) passes as well. Nothing in the kernel waits for gpud or drmhost (rainyday-2: init runs gpud ::once: in the background). Limine itself is pixx-cc's entry; GRUB hands the kernel the same GOP framebuffer. mkiso.sh takes GRUB_DIR (seven has no grub-efi-amd64-bin). Done.
 - For the owner (morning): no kernel profile of its own was the default taken; a separate failsafe kernel would be easy to add if wanted.
+- 2026-12-23: open -> done.
