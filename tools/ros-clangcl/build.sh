@@ -3,7 +3,7 @@
 # Needs clang-cl, lld-link and llvm-{lib,rc,mt,ml} 20 or later (Ubuntu's llvm-21 here), binutils' x86_64-w64-mingw32
 # windmc and gcc (as an assembler). The shims here stand in for MSVC's cl, ml64 and rc. tree.patch is the one
 # compatibility patch to ReactOS's build (case of a directory, host tools on Linux, MMX intrinsics gone in clang
-# 20, an MSVC-only link flag, byte escapes in comdlg32's and tapiui's Romanian strings llvm-rc refuses, rpcrt4's thunks
+# 20, i386 too, an MSVC-only link flag, byte escapes in comdlg32's and tapiui's Romanian strings llvm-rc refuses, rpcrt4's thunks
 # from thunks.c's GNU asm instead of its MASM ones), applied after the tree's own
 # patches (ros-build), file by file: a part the tree has already is skipped.
 #   tools/ros-clangcl/build.sh TARGET...      (ROS_TREE: the tree, default /scratch/rainyday/ros-56ca095;
