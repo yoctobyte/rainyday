@@ -582,3 +582,27 @@ index 28124c9..be5826d 100644
  
  /*
  - GCC: https://github.com/gcc-mirror/gcc/blob/master/gcc/config/i386/mmintrin.h
+diff --git a/dll/win32/msvcrt/i386/cpp_alias.s b/dll/win32/msvcrt/i386/cpp_alias.s
+--- a/dll/win32/msvcrt/i386/cpp_alias.s
++++ b/dll/win32/msvcrt/i386/cpp_alias.s
+@@ -18,7 +18,8 @@
+     ALIAS <&cxxname> = <___thiscall&target>
+ #else
+     PUBLIC cxxname
+-    .weakref &cxxname, &target
++    // (Rainyday clang-cl i386, 0200: the GNU form too goes to the thiscall wrapper, as the ML one)
++    .weakref &cxxname, ___thiscall&target
+ #endif
+ ENDM
+ 
+diff --git a/win32ss/gdi/gdi32/CMakeLists.txt b/win32ss/gdi/gdi32/CMakeLists.txt
+--- a/win32ss/gdi/gdi32/CMakeLists.txt
++++ b/win32ss/gdi/gdi32/CMakeLists.txt
+@@ -59,6 +59,7 @@
+     win32ksys
+     dxguid
+     atan2
++    chkstk   # (Rainyday clang-cl i386, 0200: clang's stack probes call __chkstk)
+     ${PSEH_LIB})
+ 
+ add_importlibs(gdi32 user32 advapi32 kernel32 ntdll)
