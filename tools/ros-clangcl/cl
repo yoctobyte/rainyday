@@ -10,13 +10,16 @@ if [[ " $* " == *" /EP "* && " $* " == *" /D_USE_ML "* ]]; then
     *) src=$x;; esac; done
   # (asm.inc's GNU form needs ksamd64.inc in GNU form too: this build's own, made from its MASM form, the values
   #  the same; and MSVC's _M_AMD64)
-  b=${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64; ks=$b/sdk/include/asm/ksamd64.inc; g=$b/gnu-inc
-  if [[ -f $ks && ( ! -f $g/ksamd64.inc || $ks -nt $g/ksamd64.inc ) ]]; then
+  #  for i386 (ROS_ARCH, 0200): ks386.inc, i686 and _M_IX86)
+  arch=${ROS_ARCH:-amd64}
+  if [[ $arch == i386 ]]; then k=ks386 tg=i686-w64-windows-gnu m=(-D_M_IX86=600); else k=ksamd64 tg=x86_64-w64-windows-gnu m=(-D_M_AMD64 -D_M_X64); fi
+  b=${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-$arch; ks=$b/sdk/include/asm/$k.inc; g=$b/gnu-inc
+  if [[ -f $ks && ( ! -f $g/$k.inc || $ks -nt $g/$k.inc ) ]]; then
     mkdir -p "$g"
-    sed -E 's/^([[:space:]]*[A-Za-z_][A-Za-z0-9_]*)[[:space:]]+equ[[:space:]]+0*([0-9A-Fa-f]+)h[[:space:]]*$/\1 = 0x\2/; s/^;(.*)$/\/*\1 *\//' "$ks" > "$g/ksamd64.inc.$$" &&
-      mv "$g/ksamd64.inc.$$" "$g/ksamd64.inc"
+    sed -E 's/^([[:space:]]*[A-Za-z_][A-Za-z0-9_]*)[[:space:]]+equ[[:space:]]+0*([0-9A-Fa-f]+)h[[:space:]]*$/\1 = 0x\2/; s/^;(.*)$/\/*\1 *\//' "$ks" > "$g/$k.inc.$$" &&
+      mv "$g/$k.inc.$$" "$g/$k.inc"
   fi
   echo "# rainyday-gnu-asm"
-  exec clang --target=x86_64-w64-windows-gnu -E -P -x assembler-with-cpp -D_M_AMD64 -D_M_X64 -I"$g" "${a[@]}" "$src"
+  exec clang --target=$tg -E -P -x assembler-with-cpp "${m[@]}" -I"$g" "${a[@]}" "$src"
 fi
 exec /usr/bin/clang-cl "$@"

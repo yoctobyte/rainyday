@@ -6,11 +6,14 @@
 # 20, an MSVC-only link flag, byte escapes in comdlg32's and tapiui's Romanian strings llvm-rc refuses, rpcrt4's thunks
 # from thunks.c's GNU asm instead of its MASM ones), applied after the tree's own
 # patches (ros-build), file by file: a part the tree has already is skipped.
-#   tools/ros-clangcl/build.sh TARGET...      (ROS_TREE: the tree, default /scratch/rainyday/ros-56ca095)
+#   tools/ros-clangcl/build.sh TARGET...      (ROS_TREE: the tree, default /scratch/rainyday/ros-56ca095;
+#                                             ROS_ARCH: amd64, the default, or i386: 32-bit, 0200)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export ROS_TREE=${ROS_TREE:-/scratch/rainyday/ros-56ca095}
-t=$ROS_TREE/output-clangcl-amd64/tools
+export ROS_ARCH=${ROS_ARCH:-amd64}
+[[ $ROS_ARCH == amd64 || $ROS_ARCH == i386 ]] || { echo "ros-clangcl: ROS_ARCH amd64 or i386, not $ROS_ARCH" >&2; exit 1; }
+t=$ROS_TREE/output-clangcl-$ROS_ARCH/tools
 mkdir -p "$t"
 for f in cl ml64 rc; do ln -sf "$here/$f" "$t/$f"; done
 ln -sf "$(command -v lld-link)" "$t/link"
@@ -27,11 +30,11 @@ for f in $(sed -n 's|^+++ b/||p' "$here/tree.patch"); do
       { echo "ros-clangcl: tree.patch's $f does not apply to $ROS_TREE" >&2; exit 1; }
   fi
 done
-cd "$ROS_TREE/output-clangcl-amd64"
+cd "$ROS_TREE/output-clangcl-$ROS_ARCH"
 # (the rc shim changed since this tree's resources were made: they are made again; ninja does not track the shim)
 h=$(sha256sum "$here/rc" | cut -c1-16)
 [[ -f .rc-shim && $(cat .rc-shim) == "$h" ]] || { find . -name '*.res' -delete; echo "$h" > .rc-shim; }
 export PATH=$t:$PATH
 [[ -f build.ninja ]] || nice -n 10 cmake -G Ninja -DENABLE_CCACHE:BOOL=0 -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$here/toolchain-clangcl.cmake" \
-  -DROS_TREE="$ROS_TREE" -DROS_CLANGCL_TOOLS="$t" -DARCH:STRING=amd64 -DUSE_CLANG_CL:BOOL=1 -DCMAKE_BUILD_TYPE=Release .. > cmake.log
+  -DROS_TREE="$ROS_TREE" -DROS_CLANGCL_TOOLS="$t" -DARCH:STRING=$ROS_ARCH -DUSE_CLANG_CL:BOOL=1 -DCMAKE_BUILD_TYPE=Release .. > cmake.log
 nice -n 10 ninja -j"${ROS_JOBS:-2}" "$@"   # (ROS_JOBS: threads, default 2: plexus's share)
