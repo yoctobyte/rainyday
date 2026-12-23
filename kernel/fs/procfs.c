@@ -755,6 +755,7 @@ static struct inode *dynlink(struct inode *dir, const char *name, size_t len, ui
     ip->dparent = dir;
     d->name = copy;
     d->inode = ip;
+    d->cookie = dentry_cookie();
     d->next = dir->children;
     dir->children = d;
     return ip;
@@ -860,6 +861,7 @@ static struct inode *fd_target(struct inode *link, struct file *f)
         ip->dparent = dir;
         d->name = copy;
         d->inode = ip;
+        d->cookie = dentry_cookie();
         d->next = dir->children;
         dir->children = d;
     }
@@ -1018,6 +1020,38 @@ static int fdinfo_list(struct inode *dir, uint64_t index, char *name, size_t n, 
         }
     }
     return -1;
+}
+
+/* the same by place (dyn_next): the place is the descriptor's number, or
+   the thread's slot, so one closed or gone between two getdents moves no
+   other entry (rm -r of a process's files, ls of a busy task/) */
+static int fd_next_kind(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino,
+                        uint32_t *mode, uint64_t base, uint32_t kind)
+{
+    struct proc *p = proc_find(f->inode->arg);
+    if (!p || !p->fdt)
+        return 0;
+    for (uint64_t fd = *pos; fd < NFILE; fd++) {
+        if (!p->fdt->files[fd])
+            continue;
+        ksnprintf(name, n, "%d", (int)fd);
+        *ino = base + ((uint64_t)f->inode->arg << FD_BITS) + fd;
+        *mode = kind;
+        *pos = fd + 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int fd_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode)
+{
+    return fd_next_kind(f, pos, name, n, ino, mode, 0x10000000, S_IFLNK);
+}
+
+static int fdinfo_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino,
+                       uint32_t *mode)
+{
+    return fd_next_kind(f, pos, name, n, ino, mode, 0x30000000, S_IFREG);
 }
 
 /* /proc/<pid>/ns: a link for each namespace the process is in; followed,
@@ -1189,6 +1223,25 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
         }
     }
     return -1;
+}
+
+static int task_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino,
+                     uint32_t *mode)
+{
+    for (uint64_t i = *pos; i < (uint64_t)proc_hi; i++) {
+        struct proc *t = &procs[i];
+        if (t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != f->inode->arg)
+            continue;
+        struct inode *ip = pid_dir(t->pid);
+        if (!ip)
+            return -ENOMEM;
+        ksnprintf(name, n, "%d", pid_vnr(t->pid));
+        *ino = ip->ino;
+        *mode = S_IFDIR;
+        *pos = i + 1;
+        return 1;
+    }
+    return 0;
 }
 
 /* /proc/sys/kernel/overflowuid, overflowgid: the id a uid or gid
@@ -2187,18 +2240,21 @@ static void add_entries(struct proc *p)
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
+        ip->dyn_next = fd_next;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/fdinfo", p->pid);
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fdinfo_lookup;
         ip->dyn_list = fdinfo_list;
+        ip->dyn_next = fdinfo_next;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/task", p->pid);
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) == 0) {
         ip->dyn_lookup = task_lookup;
         ip->dyn_list = task_list;
+        ip->dyn_next = task_next;
         ip->arg = p->tgid;
     }
     ksnprintf(path, sizeof path, "%d/ns", p->pid);

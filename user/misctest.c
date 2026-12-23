@@ -146,6 +146,43 @@ static void boot_vga_test(void)
         printf("misctest: FAIL boot_vga (%d VGA, %d say 1, %d wrong)\n", vgas, ones, stray), bad = 1;
 }
 
+/* /proc/self/fd by place (0192's procfs follow-up of the getdents fix):
+   descriptors closed between two getdents move no other entry; each one
+   still open comes once */
+static void procfd_place_test(void)
+{
+    int fds[40], seen[1024] = { 0 }, dup = 0;
+    for (int i = 0; i < 40; i++)
+        fds[i] = open("/dev/null", O_RDONLY);
+    int d = open("/proc/self/fd", O_RDONLY | O_DIRECTORY);
+    char buf[128];                      /* a few entries a read */
+    int reads = 0;
+    for (long n; (n = syscall(SYS_getdents64, d, buf, sizeof buf)) > 0; reads++) {
+        for (long o = 0; o < n;) {
+            unsigned short reclen;
+            memcpy(&reclen, buf + o + 16, 2);
+            const char *name = buf + o + 19;
+            if (name[0] >= '0' && name[0] <= '9') {
+                int k = atoi(name);
+                if (k >= 0 && k < 1024)
+                    dup |= seen[k]++ != 0;
+            }
+            o += reclen;
+        }
+        if (fds[9] >= 0 && fds[0] >= 0 && seen[fds[9]])   /* (once read past them) */
+            for (int i = 0; i < 10; i++)
+                close(fds[i]), fds[i] = -1;
+    }
+    close(d);
+    int missed = 0;
+    for (int i = 10; i < 40; i++)
+        missed += fds[i] >= 0 && !seen[fds[i]];
+    for (int i = 10; i < 40; i++)
+        close(fds[i]);
+    if (reads < 3 || fds[0] >= 0 || dup || missed)
+        printf("misctest: FAIL /proc/self/fd by place (reads %d, dup %d, missed %d)\n", reads, dup, missed), bad = 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--environ"))
@@ -153,6 +190,7 @@ int main(int argc, char **argv)
     environ_test();
     boot_vga_test();
     dirent_pad_test();
+    procfd_place_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());
