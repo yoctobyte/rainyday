@@ -900,7 +900,7 @@ static int busy(struct mount *m)
             return 1;
         if (!p->fdt)
             continue;
-        for (int fd = 0; fd < NFILE; fd++) {
+        for (int fd = 0; fd < p->fdt->max; fd++) {
             struct file *f = p->fdt->files[fd];
             struct inode *ip = f && f->kind != FILE_MQUEUE ? f->inode : 0;  /* (the kernel's mount) */
             if (!ip)

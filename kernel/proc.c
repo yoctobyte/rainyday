@@ -292,7 +292,7 @@ static struct proc *proc_alloc(void)
     p->rlim[3].cur = 8 << 20;                       /* RLIMIT_STACK: 8 MiB */
     p->rlim[4].cur = 0;                             /* RLIMIT_CORE */
     p->rlim[7].cur = 1024;                          /* RLIMIT_NOFILE */
-    p->rlim[7].max = NFILE;
+    p->rlim[7].max = NFILE_HARD;
     p->rlim[8].cur = p->rlim[8].max = 8 << 20;      /* RLIMIT_MEMLOCK */
     p->rlim[12].cur = p->rlim[12].max = 819200;     /* RLIMIT_MSGQUEUE */
     p->rlim[13].cur = p->rlim[13].max = 0;          /* RLIMIT_NICE: raised by a user only (as Linux) */
@@ -363,14 +363,70 @@ static void mm_put(struct mm *m)
     kfree(m);
 }
 
+/* room for descriptor fd (kmalloc does not sleep: the table is as the
+   caller saw it, but for where its arrays are) */
+int fdt_grow(struct fdtable *t, int fd)
+{
+    if (fd < t->max)
+        return 0;
+    int n = t->max ? t->max : NFILE_FIRST;
+    while (n <= fd)
+        n *= 2;
+    struct file **f = kzalloc((uint64_t)n * (sizeof *f + 2));
+    if (!f)
+        return -ENOMEM;
+    uint8_t *c = (uint8_t *)(f + n);
+    if (t->max) {
+        memcpy(f, t->files, (uint64_t)t->max * sizeof *f);
+        memcpy(c, t->cloexec, (uint64_t)t->max);
+        memcpy(c + n, t->reserved, (uint64_t)t->max);
+        kfree(t->files);
+    }
+    t->files = f;
+    t->cloexec = c;
+    t->reserved = c + n;
+    t->max = n;
+    return 0;
+}
+
+int fdt_find(struct fdtable *t, int lowest, int limit)
+{
+    int fd = lowest > t->next ? lowest : t->next;
+    while (fd < t->max && fd < limit && (t->files[fd] || t->reserved[fd]))
+        fd++;
+    if (fd >= limit)
+        return -EMFILE;
+    if (fdt_grow(t, fd) < 0)
+        return -ENOMEM;
+    if (lowest <= t->next)
+        t->next = fd;
+    return fd;
+}
+
+void fdt_clear(struct fdtable *t, int fd)
+{
+    t->files[fd] = 0;
+    t->cloexec[fd] = 0;
+    t->reserved[fd] = 0;
+    if (fd < t->next)
+        t->next = fd;
+}
+
 static struct fdtable *fdt_copy(struct fdtable *src)
 {
     struct fdtable *t = kzalloc(sizeof *t);
     if (!t)
         return 0;
+    int top = src ? src->max - 1 : 0;   /* (a table as large as what is open asks for) */
+    while (top > 0 && !src->files[top])
+        top--;
+    if (fdt_grow(t, top) < 0) {
+        kfree(t);
+        return 0;
+    }
     t->refs = 1;
     if (src)
-        for (int i = 0; i < NFILE; i++)
+        for (int i = 0; i <= top; i++)
             if (src->files[i]) {
                 t->files[i] = file_dup(src->files[i]);
                 t->cloexec[i] = src->cloexec[i];
@@ -382,9 +438,10 @@ void fdt_put(struct fdtable *t)
 {
     if (!t || --t->refs > 0)
         return;
-    for (int i = 0; i < NFILE; i++)
+    for (int i = 0; i < t->max; i++)
         if (t->files[i])
             file_close(t->files[i]);
+    kfree(t->files);
     kfree(t);
 }
 
@@ -2066,11 +2123,11 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         }
     }
 
-    for (int i = 0; i < NFILE; i++)
+    for (int i = 0; i < p->fdt->max; i++)
         if (p->fdt->files[i] && p->fdt->cloexec[i]) {
-            file_close(p->fdt->files[i]);
-            p->fdt->files[i] = 0;
-            p->fdt->cloexec[i] = 0;
+            struct file *f = p->fdt->files[i];
+            fdt_clear(p->fdt, i);
+            file_close(f);
         }
     for (int s = 1; s <= NSIG; s++)
         if (p->sighand->act[s].handler != SIG_IGN)

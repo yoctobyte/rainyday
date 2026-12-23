@@ -812,17 +812,20 @@ static void dynlinks_drop(struct inode *dir)
     }
 }
 
-/* a descriptor's link: arg is the pid and the descriptor */
-#define FD_BITS 10
-_Static_assert(NFILE == 1 << FD_BITS, "FD_BITS");
+/* a descriptor's link: arg is the pid, priv the descriptor */
+#define FD_BITS 20
+_Static_assert(NFILE <= 1 << FD_BITS, "FD_BITS");
+#define FD_INO     (1ULL << 43)         /* their inode numbers: this, the pid, the descriptor */
+#define FDINFO_INO (2ULL << 43)
+#define FD_OF(ip)  ((int)(unsigned long)(ip)->priv)
 
 static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 {
-    struct proc *p = proc_find(ip->arg >> FD_BITS);
-    int fd = ip->arg & (NFILE - 1);
+    struct proc *p = proc_find(ip->arg);
+    int fd = FD_OF(ip);
     if (p && !ptrace_may_access_fs(p))
         return -EACCES;                 /* (checked when read or followed, not when looked up) */
-    struct file *f = p && p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
+    struct file *f = p && p->fdt && fd < p->fdt->max ? p->fdt->files[fd] : 0;
     if (!f)
         return ksnprintf(buf, n, "(closed)");
     if ((f->kind == FILE_CONSOLE || f->kind == FILE_PTM || f->kind == FILE_PIPE) && f->inode &&
@@ -860,11 +863,11 @@ static struct inode *fd_target(struct inode *link, struct file *f)
     if (!dir)
         return 0;
     for (struct dentry *d = dir->children; d && !ip; d = d->next)
-        if ((d->inode->mode & S_IFMT) != S_IFLNK && d->inode->arg == link->arg && d->inode->hidden)
+        if ((d->inode->mode & S_IFMT) != S_IFLNK && d->inode->hidden && d->inode->priv == link->priv)
             ip = d->inode;
     if (!ip) {
         char name[24];
-        int k = ksnprintf(name, sizeof name, "fd/%d", link->arg & (NFILE - 1));
+        int k = ksnprintf(name, sizeof name, "fd/%d", FD_OF(link));
         struct dentry *d = kmalloc(sizeof *d);
         char *copy = kmalloc((size_t)k + 1);
         ip = kzalloc(sizeof *ip);
@@ -879,6 +882,7 @@ static struct inode *fd_target(struct inode *link, struct file *f)
         ip->nlink = 1;
         ip->hidden = 1;
         ip->arg = link->arg;
+        ip->priv = link->priv;
         ip->dev = dir->dev;
         ip->dparent = dir;
         d->name = copy;
@@ -890,7 +894,7 @@ static struct inode *fd_target(struct inode *link, struct file *f)
     int pipe = f->kind == FILE_PIPE;
     ip->mode = pipe ? S_IFIFO | 0600 : S_IFSOCK | 0777;
     ip->ino = pipe ? pipe_id(f->pipe) : f->sock->id;
-    struct proc *p = proc_find(link->arg >> FD_BITS);
+    struct proc *p = proc_find(link->arg);
     ip->uid = p ? p->euid : link->uid;  /* (the process's: Linux's pipefs inode is its maker's) */
     ip->gid = p ? p->egid : link->gid;
     ip->fifo = pipe ? f->pipe : 0;
@@ -903,11 +907,11 @@ static struct inode *fd_target(struct inode *link, struct file *f)
    reads its attributes so); anything else by its text */
 static int fd_magic(struct inode *ip, struct path *to)
 {
-    struct proc *p = proc_find(ip->arg >> FD_BITS);
-    int fd = ip->arg & (NFILE - 1);
+    struct proc *p = proc_find(ip->arg);
+    int fd = FD_OF(ip);
     if (!p || !ptrace_may_access_fs(p))
         return MAGIC_TEXT;              /* (the text's own refusal) */
-    struct file *f = p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
+    struct file *f = p->fdt && fd < p->fdt->max ? p->fdt->files[fd] : 0;
     if (f && ((f->kind == FILE_PIPE && !f->inode) || f->kind == FILE_SOCKET)) {
         struct inode *t = fd_target(ip, f);
         if (!t)
@@ -926,7 +930,7 @@ static int fd_magic(struct inode *ip, struct path *to)
 static int fd_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     int fd = 0;
-    if (len == 0 || len > 4)
+    if (len == 0 || len > 7)
         return -ENOENT;
     for (size_t i = 0; i < len; i++) {
         if (name[i] < '0' || name[i] > '9')
@@ -934,15 +938,16 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
         fd = fd * 10 + (name[i] - '0');
     }
     struct proc *p = proc_find(dir->arg);
-    if (!p || !p->fdt || fd >= NFILE || !p->fdt->files[fd])
+    if (!p || !p->fdt || fd >= p->fdt->max || !p->fdt->files[fd])
         return -ENOENT;
-    struct inode *ip = dynlink(dir, name, len, 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
+    struct inode *ip = dynlink(dir, name, len, FD_INO + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
     if (!ip)
         return -ENOMEM;
     ip->mode = S_IFLNK | 0700;
     ip->gen = gen_fdlink;
     ip->magic = fd_magic;
-    ip->arg = (dir->arg << FD_BITS) | fd;
+    ip->arg = dir->arg;
+    ip->priv = (void *)(unsigned long)fd;
     *out = ip;
     return 0;
 }
@@ -951,11 +956,11 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
    inode, as Linux; a pidfd's process after them (systemd reads its Pid) */
 static long gen_fdinfo(struct inode *ip, char *buf, size_t n)
 {
-    struct proc *p = proc_find(ip->arg >> FD_BITS);
-    int fd = ip->arg & (NFILE - 1);
+    struct proc *p = proc_find(ip->arg);
+    int fd = FD_OF(ip);
     if (p && !ptrace_may_access_fs(p))
         return -EACCES;
-    struct file *f = p && p->fdt ? p->fdt->files[fd] : 0;
+    struct file *f = p && p->fdt && fd < p->fdt->max ? p->fdt->files[fd] : 0;
     if (!f)
         return -ENOENT;
     int root = 0, mnt = f->inode ? mount_id_of((struct path){ f->mnt, f->inode }, &root) : 0;
@@ -979,7 +984,7 @@ static long gen_fdinfo(struct inode *ip, char *buf, size_t n)
 static int fdinfo_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     int fd = 0;
-    if (len == 0 || len > 4)
+    if (len == 0 || len > 7)
         return -ENOENT;
     for (size_t i = 0; i < len; i++) {
         if (name[i] < '0' || name[i] > '9')
@@ -987,16 +992,17 @@ static int fdinfo_lookup(struct inode *dir, const char *name, size_t len, struct
         fd = fd * 10 + (name[i] - '0');
     }
     struct proc *p = proc_find(dir->arg);
-    if (!p || !p->fdt || fd >= NFILE || !p->fdt->files[fd])
+    if (!p || !p->fdt || fd >= p->fdt->max || !p->fdt->files[fd])
         return -ENOENT;
-    struct inode *ip = dynlink(dir, name, len, 0x30000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
+    struct inode *ip = dynlink(dir, name, len, FDINFO_INO + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
     if (!ip)
         return -ENOMEM;
     ip->mode = S_IFREG | 0444;
     ip->uid = p->euid;
     ip->gid = p->egid;
     ip->gen = gen_fdinfo;
-    ip->arg = (dir->arg << FD_BITS) | fd;
+    ip->arg = dir->arg;
+    ip->priv = (void *)(unsigned long)fd;
     *out = ip;
     return 0;
 }
@@ -1011,12 +1017,12 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
     if (!p || !p->fdt)
         return -1;
     uint64_t seen = 0;
-    for (int fd = 0; fd < NFILE; fd++) {
+    for (int fd = 0; fd < p->fdt->max; fd++) {
         if (!p->fdt->files[fd])
             continue;
         if (seen++ == index) {
             ksnprintf(name, n, "%d", fd);
-            *ino = 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
+            *ino = FD_INO + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
             *mode = S_IFLNK;
             return 0;
         }
@@ -1031,12 +1037,12 @@ static int fdinfo_list(struct inode *dir, uint64_t index, char *name, size_t n, 
     if (!p || !p->fdt)
         return -1;
     uint64_t seen = 0;
-    for (int fd = 0; fd < NFILE; fd++) {
+    for (int fd = 0; fd < p->fdt->max; fd++) {
         if (!p->fdt->files[fd])
             continue;
         if (seen++ == index) {
             ksnprintf(name, n, "%d", fd);
-            *ino = 0x30000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
+            *ino = FDINFO_INO + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
             *mode = S_IFREG;
             return 0;
         }
@@ -1053,7 +1059,7 @@ static int fd_next_kind(struct file *f, uint64_t *pos, char *name, size_t n, uin
     struct proc *p = proc_find(f->inode->arg);
     if (!p || !p->fdt)
         return 0;
-    for (uint64_t fd = *pos; fd < NFILE; fd++) {
+    for (uint64_t fd = *pos; fd < (uint64_t)p->fdt->max; fd++) {
         if (!p->fdt->files[fd])
             continue;
         ksnprintf(name, n, "%d", (int)fd);
@@ -1067,13 +1073,13 @@ static int fd_next_kind(struct file *f, uint64_t *pos, char *name, size_t n, uin
 
 static int fd_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode)
 {
-    return fd_next_kind(f, pos, name, n, ino, mode, 0x10000000, S_IFLNK);
+    return fd_next_kind(f, pos, name, n, ino, mode, FD_INO, S_IFLNK);
 }
 
 static int fdinfo_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino,
                        uint32_t *mode)
 {
-    return fd_next_kind(f, pos, name, n, ino, mode, 0x30000000, S_IFREG);
+    return fd_next_kind(f, pos, name, n, ino, mode, FDINFO_INO, S_IFREG);
 }
 
 /* /proc/<pid>/ns: a link for each namespace the process is in; followed,

@@ -22,7 +22,13 @@ struct ns;
    not corruption found later */
 #define KSTACK_MAGIC 0x57AC6E5D57AC6E5DULL
 void kstack_check(struct proc *p);
-#define NFILE       1024        /* descriptors per table: RLIMIT_NOFILE's ceiling */
+#ifdef CONFIG_MMU
+#define NFILE       (1 << 20)   /* descriptors a table can grow to: RLIMIT_NOFILE's ceiling */
+#else
+#define NFILE       1024
+#endif
+#define NFILE_FIRST 64          /* what it starts with */
+#define NFILE_HARD  (NFILE < 4096 ? NFILE : 4096)       /* RLIMIT_NOFILE's hard limit at boot, as Linux's */
 extern int sysctl_nr_open;              /* fs.nr_open (procfs.c): NFILE or less */
 #define NRLIMIT     16
 #define READ_IMPLIES_EXEC 0x0400000   /* personality(2): PROT_READ means PROT_EXEC too (mmap, mprotect, the stack) */
@@ -157,13 +163,18 @@ struct mm {
 
 struct fdtable {
     int refs;
-    struct file *files[NFILE];
-    uint8_t cloexec[NFILE];
-    uint8_t reserved[NFILE];    /* a number promised, its file still to come
+    int max;                    /* the entries there are: grown by doubling (fdt_grow), never less */
+    int next;                   /* no free one below it */
+    struct file **files;        /* one block: these, cloexec, reserved. It moves as the table grows */
+    uint8_t *cloexec;
+    uint8_t *reserved;          /* a number promised, its file still to come
                                    (a DRM server's: dev/dri.c); no file */
 };
 
 void fdt_put(struct fdtable *t);
+int fdt_grow(struct fdtable *t, int fd);        /* fd has an entry: 0 or -ENOMEM */
+int fdt_find(struct fdtable *t, int lowest, int limit);    /* the lowest free one from lowest on, or -EMFILE, -ENOMEM */
+void fdt_clear(struct fdtable *t, int fd);      /* free again: no file (the caller has it), not promised */
 
 struct sighand {
     int refs;

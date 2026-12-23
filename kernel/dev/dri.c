@@ -119,7 +119,7 @@ static void host_put(struct dri_host *h)
 static void unreserve_all(struct dri_req *q)
 {
     for (int i = 0; i < q->nres; i++)
-        q->rfdt->reserved[q->res[i]] = 0;
+        fdt_clear(q->rfdt, q->res[i]);
     q->nres = 0;
     if (q->rfdt) {
         fdt_put(q->rfdt);
@@ -735,7 +735,7 @@ static long take_fd(struct dri_host *h, unsigned long arg)
     if (!q)
         return -ENOENT;
     struct fdtable *t = q->caller->fdt;
-    struct file *f = t && a.fd >= 0 && a.fd < NFILE ? t->files[a.fd] : 0;
+    struct file *f = t && a.fd >= 0 && a.fd < t->max ? t->files[a.fd] : 0;
     if (!passable(f))
         return f ? -EINVAL : -EBADF;
     f->refs++;
@@ -768,18 +768,17 @@ static long reserve_fd(struct dri_host *h, unsigned long arg)
         return -EMFILE;
     uint64_t n = q->caller->rlim[7].cur;
     int limit = n < NFILE ? (int)n : NFILE;
-    for (int fd = 0; fd < limit; fd++)
-        if (!t->files[fd] && !t->reserved[fd]) {
-            t->reserved[fd] = 1;
-            if (!q->rfdt) {
-                q->rfdt = t;
-                t->refs++;
-            }
-            q->rcloexec[q->nres] = (a.flags & DRIHOST_FD_CLOEXEC) != 0;
-            q->res[q->nres++] = fd;
-            return fd;
-        }
-    return -EMFILE;
+    int fd = fdt_find(t, 0, limit);
+    if (fd < 0)
+        return fd;
+    t->reserved[fd] = 1;
+    if (!q->rfdt) {
+        q->rfdt = t;
+        t->refs++;
+    }
+    q->rcloexec[q->nres] = (a.flags & DRIHOST_FD_CLOEXEC) != 0;
+    q->res[q->nres++] = fd;
+    return fd;
 }
 
 static long install_fd(struct dri_host *h, unsigned long arg)
@@ -801,7 +800,7 @@ static long install_fd(struct dri_host *h, unsigned long arg)
     if (a.fd >= 0 && !passable(f = fd_get(a.fd)))
         return -EINVAL;
     struct fdtable *t = q->rfdt;
-    t->reserved[a.target] = 0;
+    fdt_clear(t, a.target);
     if (f) {
         f->refs++;
         t->files[a.target] = f;

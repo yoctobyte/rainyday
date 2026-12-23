@@ -249,7 +249,7 @@ static long sync_merge(struct syncf *a, unsigned long arg)
         return fd;
     m.fence = fd;
     if (copy_to_user(arg, &m, sizeof m)) {
-        current->fdt->files[fd] = 0;
+        fdt_clear(current->fdt, fd);
         file_close(f);
         return -EFAULT;
     }

@@ -288,6 +288,8 @@ static long addfd(struct listener *l, unsigned long arg)
         uint64_t lim = t->rlim[7].cur;
         if (a.newfd >= (lim < NFILE ? lim : NFILE))
             return -EBADF;
+        if (fdt_grow(t->fdt, (int)a.newfd) < 0)
+            return -ENOMEM;
         if (t->fdt->reserved[a.newfd])
             return -EBUSY;
         struct file *old = t->fdt->files[a.newfd];
@@ -599,7 +601,7 @@ static long set_filter(unsigned flags, unsigned long uprog)
                 on_path = a == t->seccomp;
             if (!on_path) {
                 if (lf) {
-                    current->fdt->files[lfd] = 0;
+                    fdt_clear(current->fdt, lfd);
                     kfree(f->l);
                     kfree(lf);
                 }

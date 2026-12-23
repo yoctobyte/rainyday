@@ -118,9 +118,10 @@ static uint64_t user_path(uint64_t va, int slot)
    its file). */
 struct file *fd_peek(long fd)
 {
-    if (fd < 0 || fd >= NFILE || !current->fdt)
+    struct fdtable *t = current->fdt;
+    if (!t || fd < 0 || fd >= t->max)
         return 0;
-    return current->fdt->files[array_index_nospec(fd, NFILE)];    /* (0163: Spectre v1) */
+    return t->files[array_index_nospec(fd, t->max)];    /* (0163: Spectre v1) */
 }
 
 /* A descriptor's file, any kind: also one opened with O_PATH (for what
@@ -178,31 +179,28 @@ static int fd_limit(void)
     return n < NFILE ? (int)n : NFILE;
 }
 
+static int fd_put(struct fdtable *t, struct file *f, int lowest, int limit, int cloexec)
+{
+    int fd = fdt_find(t, lowest, limit);
+    if (fd >= 0) {
+        t->files[fd] = f;
+        t->cloexec[fd] = (uint8_t)(cloexec != 0);
+    }
+    return fd;
+}
+
 int fd_install_in(struct proc *p, struct file *f, int cloexec)
 {
     uint64_t n = p->rlim[7].cur;
     int limit = n < NFILE ? (int)n : NFILE;
     if (!p->fdt)
         return -EBADF;
-    for (int fd = 0; fd < limit; fd++)
-        if (!p->fdt->files[fd] && !p->fdt->reserved[fd]) {
-            p->fdt->files[fd] = f;
-            p->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
-            return fd;
-        }
-    return -EMFILE;
+    return fd_put(p->fdt, f, 0, limit, cloexec);
 }
 
 int fd_install(struct file *f, int lowest, int cloexec)
 {
-    int limit = fd_limit();
-    for (int fd = lowest; fd < limit; fd++)
-        if (!current->fdt->files[fd] && !current->fdt->reserved[fd]) {
-            current->fdt->files[fd] = f;
-            current->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
-            return fd;
-        }
-    return -EMFILE;
+    return fd_put(current->fdt, f, lowest, fd_limit(), cloexec);
 }
 
 /* the directory a *at() path is relative to */
@@ -441,8 +439,7 @@ long sys_close(long fd)
     struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
-    current->fdt->files[fd] = 0;
-    current->fdt->cloexec[fd] = 0;
+    fdt_clear(current->fdt, (int)fd);
     file_close(f);
     return 0;
 }
@@ -1763,12 +1760,16 @@ static long sys_dup2(long oldfd, long newfd)
         return -EBADF;
     if (oldfd == newfd)
         return newfd;
-    if (current->fdt->reserved[newfd])
+    struct fdtable *t = current->fdt;
+    if (fdt_grow(t, (int)newfd) < 0)
+        return -ENOMEM;
+    if (t->reserved[newfd])
         return -EBUSY;                  /* (Linux's: a number promised, not yet filled) */
-    if (current->fdt->files[newfd])
-        file_close(current->fdt->files[newfd]);
-    current->fdt->files[newfd] = file_dup(f);
-    current->fdt->cloexec[newfd] = 0;
+    struct file *was = t->files[newfd];
+    t->files[newfd] = file_dup(f);
+    t->cloexec[newfd] = 0;
+    if (was)
+        file_close(was);                /* (last: it may sleep, and the table change meanwhile) */
     return newfd;
 }
 
@@ -3270,7 +3271,7 @@ static long sys_pidfd_getfd(int pidfd, int targetfd, unsigned flags)
         return -ESRCH;
     if (t->tgid != current->tgid && !ptrace_may_attach(t))
         return -EPERM;                  /* (as Linux: PTRACE_MODE_ATTACH_REALCREDS) */
-    if (targetfd < 0 || targetfd >= NFILE || !t->fdt || !t->fdt->files[targetfd])
+    if (targetfd < 0 || !t->fdt || targetfd >= t->fdt->max || !t->fdt->files[targetfd])
         return -EBADF;
     struct file *f = file_dup(t->fdt->files[targetfd]);
     int fd = fd_install(f, 0, 1);
@@ -3764,9 +3765,9 @@ struct pollfd_k {
 
 static long do_poll(unsigned long ufds, uint64_t n, int64_t timeout_ticks)
 {
-    if (n > NFILE * 4)
+    if (n > NFILE || (n > 4096 && n > current->rlim[7].cur))
         return -EINVAL;
-    /* the array copied in once (at most 32 KiB), the revents copied out */
+    /* the array copied in once (8 bytes a descriptor), the revents copied out */
     struct pollfd_k *fds = kmalloc(n ? n * sizeof *fds : 1);
     if (!fds)
         return -ENOMEM;
@@ -3960,22 +3961,21 @@ static long sys_signalfd_u(int fd, unsigned long mask, uint64_t size, int flags)
    Every word, not only the first: fd 64 up was once read as fd 0 up (the
    shift wrapped), and select(256, ...) with fd 3 set failed EBADF
    (TinyX's Xfbdev spun on it; ticket 0048). */
-#define SEL_WORDS (NFILE / 64 + 1)
+#define SEL_WORDS (1024 / 64 + 1)        /* on the stack; more than an fd_set has: a block */
 
 static int sel_bit(const uint64_t *s, long fd) { return (s[fd / 64] >> (fd % 64)) & 1; }
 
-static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigned long eset, int64_t timeout_ticks)
+/* set: five sets of words words each, zeroed */
+static long select_in(uint64_t *set, long words, long nfds, unsigned long rset, unsigned long wset, unsigned long eset,
+                      int64_t timeout_ticks)
 {
-    if (nfds < 0)
-        return -EINVAL;
-    if (nfds > NFILE)
-        nfds = NFILE;                   /* (Linux: no more than the table has) */
-    size_t bytes = (size_t)(nfds + UWORD * 8 - 1) / (UWORD * 8) * UWORD;
-    uint64_t want_r[SEL_WORDS] = { 0 }, want_w[SEL_WORDS] = { 0 }, want_e[SEL_WORDS];
+    size_t bytes = (size_t)(nfds + UWORD * 8 - 1) / (UWORD * 8) * UWORD, all = (size_t)words * 8;
+    uint64_t *want_r = set, *want_w = set + words, *want_e = set + 2 * words, *got_r = set + 3 * words,
+             *got_w = set + 4 * words;
     if ((rset && copy_from_user(want_r, rset, bytes)) || (wset && copy_from_user(want_w, wset, bytes)) ||
         (eset && copy_from_user(want_e, eset, bytes)))
         return -EFAULT;                 /* (eset read only to fault as Linux does) */
-    for (long fd = nfds; fd < SEL_WORDS * 64; fd++) {       /* (bits past nfds: not asked) */
+    for (long fd = nfds; fd < words * 64; fd++) {       /* (bits past nfds: not asked) */
         want_r[fd / 64] &= ~(1ULL << (fd % 64));
         want_w[fd / 64] &= ~(1ULL << (fd % 64));
     }
@@ -3984,7 +3984,7 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
             return -EBADF;
     uint64_t deadline = timeout_ticks > 0 ? ticks + (uint64_t)timeout_ticks : 0;
     for (;;) {
-        uint64_t got_r[SEL_WORDS] = { 0 }, got_w[SEL_WORDS] = { 0 };
+        memset(got_r, 0, 2 * all);
         long count = 0;
         for (long fd = 0; fd < nfds; fd++) {
             int r = sel_bit(want_r, fd), w = sel_bit(want_w, fd);
@@ -4001,7 +4001,7 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
             }
         }
         if (count || timeout_ticks == 0 || deadline_passed(deadline)) {
-            memset(want_e, 0, sizeof want_e);       /* (no exceptional conditions here) */
+            memset(want_e, 0, all);       /* (no exceptional conditions here) */
             if ((rset && copy_to_user(rset, got_r, bytes)) || (wset && copy_to_user(wset, got_w, bytes)) ||
                 (eset && copy_to_user(eset, want_e, bytes)))
                 return -EFAULT;
@@ -4010,6 +4010,26 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
         if (poll_sleep(deadline) < 0)
             return -EINTR;
     }
+}
+
+static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigned long eset, int64_t timeout_ticks)
+{
+    if (nfds < 0)
+        return -EINVAL;
+    long most = current->fdt->max > 1024 ? current->fdt->max : 1024;
+    if (nfds > most)
+        nfds = most;                    /* (Linux: no more than the table has) */
+    long words = nfds / 64 + 1;
+    if (words <= SEL_WORDS) {
+        uint64_t set[5 * SEL_WORDS] = { 0 };
+        return select_in(set, SEL_WORDS, nfds, rset, wset, eset, timeout_ticks);
+    }
+    uint64_t *set = kzalloc((uint64_t)words * 5 * 8);
+    if (!set)
+        return -ENOMEM;
+    long r = select_in(set, words, nfds, rset, wset, eset, timeout_ticks);
+    kfree(set);
+    return r;
 }
 
 static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, unsigned long tvp)
@@ -4773,7 +4793,7 @@ static long sys_close_range(unsigned first, unsigned last, unsigned flags)
         if (r < 0)
             return r;
     }
-    for (unsigned fd = first; fd <= last && fd < NFILE; fd++) {
+    for (unsigned fd = first; fd <= last && fd < (unsigned)current->fdt->max; fd++) {
         if (!current->fdt->files[fd])
             continue;
         if (flags & 4)
@@ -5162,7 +5182,7 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
     const void *x, *y;
     switch (type) {
     case 0:                             /* KCMP_FILE */
-        if (idx1 >= NFILE || idx2 >= NFILE || !a->fdt->files[idx1] || !b->fdt->files[idx2])
+        if (!a->fdt || !b->fdt || idx1 >= (unsigned long)a->fdt->max || idx2 >= (unsigned long)b->fdt->max || !a->fdt->files[idx1] || !b->fdt->files[idx2])
             return -EBADF;
         x = a->fdt->files[idx1];
         y = b->fdt->files[idx2];
@@ -5716,7 +5736,7 @@ static void trace_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint6
                 int fd = 0;
                 for (const char *q = ps + 14; *q >= '0' && *q <= '9'; q++)
                     fd = fd * 10 + (*q - '0');
-                struct file *tf2 = fd < NFILE && current->fdt ? current->fdt->files[fd] : 0;
+                struct file *tf2 = current->fdt && fd >= 0 && fd < current->fdt->max ? current->fdt->files[fd] : 0;
                 if (tf2 && tf2->inode && fs_name(tf2->mnt, tf2->inode, at + 4, sizeof at - 4) == 0)
                     memcpy(at, " -> ", 4);
             }

@@ -188,7 +188,7 @@ static void check_files(void)
             continue;                   /* (a shared table: counted with its first process) */
         if (p->fdt->refs < sharers)
             broke("invariants: a descriptor table counted fewer times than the processes using it", p, 0);
-        for (int fd = 0; fd < NFILE; fd++) {
+        for (int fd = 0; fd < p->fdt->max; fd++) {
             struct file *f = p->fdt->files[fd];
             if (!f)
                 continue;
@@ -224,7 +224,7 @@ static void quick(struct proc *p)
         return;
     struct file *open[64];
     int n = 0;
-    for (int fd = 0; fd < NFILE; fd++) {
+    for (int fd = 0; fd < p->fdt->max; fd++) {
         struct file *f = p->fdt->files[fd];
         if (!f)
             continue;

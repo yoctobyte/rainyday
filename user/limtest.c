@@ -72,7 +72,7 @@ int main(void)
         close(i);
     rl.rlim_cur = 1024;
     check("raise it back", setrlimit(RLIMIT_NOFILE, &rl) == 0);
-    rl.rlim_max = 100000;
+    rl.rlim_max = 2000000;
     check("past the table's size", setrlimit(RLIMIT_NOFILE, &rl) == -1 && errno == EPERM);
 
     /* as a user: lowering is allowed, raising the hard limit is not */
