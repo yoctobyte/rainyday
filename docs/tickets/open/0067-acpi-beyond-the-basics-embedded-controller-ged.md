@@ -33,12 +33,10 @@ left for later, each on its own:
   can: the eject is refused) not.
 - `_PRS`/`_SRS` for an interrupt link the firmware left unset: done
   (tests/acpi/routing.aml).
-- Sleep states S3/S4: S3 done for one CPU, no IOMMU and no driver
-  holding a device (tools/s3test.sh, pc and q35). Still: more CPUs (park
-  the others, start them again), the IOMMU (VT-d's state again), drivers'
-  resume (virtio, e1000, AHCI, NVMe: each refuses S3 now), a gated device
-  (its owner told), wake sources (the RTC alarm: rtcwake; the keyboard),
-  S4 (an image to disk).
+- Sleep states S3/S4: done (11-27..29: S3 with more CPUs, the IOMMU,
+  virtio, e1000, AHCI and NVMe resuming, gated devices, rtcwake; S4 with
+  a compressed image). Left: S4's resume place, an install setting (the
+  owner, 12-10).
 - A Mutex's real waiting, when the namespace runs in more than one place.
 - A time budget per evaluation: done, see the log.
 
