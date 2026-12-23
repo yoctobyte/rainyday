@@ -9,6 +9,8 @@
 #include "../../dev/virtio.h"
 #include "common.h"
 
+extern char _start[], _end[];
+
 struct bootinfo boot;
 struct boot_beside boot_beside;
 
@@ -106,6 +108,10 @@ int boot_read(uint32_t magic, uint64_t info)
     take_out(boot_dtb, boot_dtb + fdt_size());
 
     take_out(boot_beside.keep_lo, boot_beside.keep_hi);
+#ifdef ARCH_IMAGE_TAKEN_OUT
+    take_out(image_phys(_start), image_phys(_end));
+    take_out(0, PAGE_SIZE);             /* (0: no frame, to the allocator's callers) */
+#endif
 
     int chosen = fdt_path("/chosen"), l, l2;
     const char *args = fdt_prop(chosen, "bootargs", &l);

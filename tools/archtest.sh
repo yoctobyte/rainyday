@@ -136,6 +136,11 @@ aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
   run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
+  # by UEFI firmware (Debian's and Ubuntu's qemu-efi-aarch64; AAVMF=... another), which has a device tree without ACPI
+  uefi=${AAVMF:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}
+  [[ -r $uefi ]] || echo "archtest: no $uefi: the UEFI machines fail"
+  run uefi-smp2 2 -machine virt,acpi=off -cpu cortex-a57 -bios "$uefi" "${mmio[@]}"
+  run uefi-el2-gicv3 2 -machine virt,acpi=off,virtualization=on,gic-version=3 -cpu max -bios "$uefi" "${mmio[@]}"
   disks=3 msi=v2m
   run pci-msi 2 -machine virt -cpu cortex-a57 "${pci[@]}" -device e1000,netdev=n0
   msi=its

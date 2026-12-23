@@ -391,7 +391,11 @@ void kmain(uint64_t info_phys, uint64_t magic)
                 (unsigned long long)(kernel_delta + ARCH_IMAGE_OFFSET));
 #endif
     pstore_reserve(boot.cmdline);       /* (ramoops.*: an area the allocator leaves alone, ticket 0148) */
+#ifdef ARCH_IMAGE_TAKEN_OUT             /* (boot_read left it out of boot.mmap: what is below it is used too) */
+    pmm_init(0);
+#else
     pmm_init(image_phys(_end));         /* (and not the modules; below a relocated image: left alone) */
+#endif
     uvm_init();
     pstore_init();                      /* (the last run's log out of it; this run's into it; after uvm_init:
                                            a copy over 2 KiB is a vmalloc block, whose slot vm_init sets up) */

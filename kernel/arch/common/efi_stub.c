@@ -1,0 +1,391 @@
+/* Rainyday: started by UEFI firmware, on the machines with a device tree.
+   The Image is a PE program too (its boot.S has the headers); efi_entry runs
+   as one, where the firmware put it, with the firmware's page tables, and
+   ends as any other loader would: a copy of the kernel at a 2 MiB boundary,
+   entered at its first byte (the arch's efi_enter), with a device tree that
+   says all: the memory by the firmware's map, not by the tree, what the
+   firmware keeps of it (reservations), the command line (LoadOptions) and
+   the initramfs (the loader's LoadFile2, as GRUB, systemd-boot and QEMU's
+   firmware offer it to Linux).
+   Nothing of the kernel is up here: no variables that are written, no
+   tables with addresses in them (it does not run where it is linked), only
+   memcpy, memset and rtc.c's days_from_civil_k of the rest. */
+#include <stdint.h>
+#include <stddef.h>
+#include "../../lib/string.h"
+
+typedef uint64_t status;                /* 0 fine, else the top bit set */
+#define EFI_ERR(n) (1ULL << 63 | (n))
+#define LOAD_ERROR 1
+#define UNSUPPORTED 3
+#define BUFFER_TOO_SMALL 5
+#define PG 4096ULL
+
+struct guid { uint32_t a; uint16_t b, c; uint8_t d[8]; };
+struct desc { uint32_t type, pad; uint64_t phys, virt, pages, attr; };
+#define ATTR_WB 8ULL
+
+struct text_out {
+    void *reset;
+    status (*string)(struct text_out *t, const uint16_t *s);
+};
+struct boot_services {
+    uint8_t hdr[24];
+    void *tpl[2];
+    status (*allocate_pages)(int how, int type, uint64_t pages, uint64_t *at);
+    void *free_pages;
+    status (*get_memory_map)(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size, uint32_t *version);
+    void *pool[2], *events[6], *protocols[3];
+    status (*handle_protocol)(void *handle, const struct guid *g, void **iface);
+    void *reserved, *notify, *locate_handle;
+    status (*locate_device_path)(const struct guid *g, void **path, void **handle);
+    void *install_table, *images[4];
+    status (*exit_boot_services)(void *image, uint64_t key);
+};
+struct time { uint16_t year; uint8_t month, day, hour, minute, second, pad; uint32_t ns; int16_t zone; uint8_t dst, pad2; };
+struct system_table {
+    uint8_t hdr[24];
+    void *vendor;
+    uint32_t revision, pad;
+    void *in_handle, *in, *out_handle;
+    struct text_out *out;
+    void *err_handle, *err;
+    struct { uint8_t hdr[24]; status (*get_time)(struct time *t, void *caps); } *runtime;
+    struct boot_services *boot;
+    uint64_t ntables;
+    struct { struct guid g; void *table; } *tables;
+};
+struct loaded_image {
+    uint32_t revision, pad;
+    void *parent, *system, *device, *path, *reserved;
+    uint32_t options_size, pad2;
+    const uint16_t *options;
+    void *base;
+    uint64_t size;
+};
+struct load_file {
+    status (*load)(struct load_file *f, void *path, uint8_t boot_policy, uint64_t *size, void *buf);
+};
+
+int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);     /* rtc.c */
+extern char _start[], __bss_start[], _end[];
+void efi_enter(void *kernel, void *tree, uint64_t bytes) __attribute__ ((noreturn));   /* the arch's: caches cleaned, the MMU off, in */
+
+static void say(struct system_table *st, const char *s)
+{
+    uint16_t w[2] = { 0, 0 };
+    for (; *s; s++) {
+        if (*s == '\n') {
+            w[0] = '\r';
+            st->out->string(st->out, w);
+        }
+        w[0] = (uint8_t)*s;
+        st->out->string(st->out, w);
+    }
+}
+
+static int same(const void *a, const void *b, size_t n)
+{
+    const uint8_t *x = a, *y = b;
+    while (n && *x == *y)
+        x++, y++, n--;
+    return !n;
+}
+
+/* ---- the tree, written anew ---- */
+
+static uint32_t be(uint32_t v) { return __builtin_bswap32(v); }
+
+struct out { uint32_t *p; };            /* where the next word goes */
+
+static void prop(struct out *o, uint32_t name, const void *data, uint32_t len)
+{
+    *o->p++ = be(3);
+    *o->p++ = be(len);
+    *o->p++ = be(name);
+    if (len & 3)
+        o->p[len / 4] = 0;              /* (the padding) */
+    memcpy(o->p, data, len);
+    o->p += (len + 3) / 4;
+}
+
+static void prop64(struct out *o, uint32_t name, uint64_t v)
+{
+    v = __builtin_bswap64(v);
+    prop(o, name, &v, 8);
+}
+
+/* a piece of the firmware's map that is RAM; keep: not ours after it either */
+static int is_ram(const struct desc *d, int *keep)
+{
+    *keep = !(d->type >= 1 && d->type <= 4) && d->type != 7;    /* (the loader's, the boot services', free) */
+    return d->type <= 10 && d->type != 8 && (d->attr & ATTR_WB);
+}
+
+struct boot_facts {
+    const uint8_t *map;
+    uint64_t map_size, desc_size;
+    const char *args;                   /* 0: the tree's own */
+    uint64_t initrd, initrd_size;
+    int64_t epoch;                      /* the firmware's clock; 0: none */
+};
+
+/* old (a flattened tree) into out, which has room; 0, or -1: not one this can read */
+static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_facts *b)
+{
+    if (old[0] != be(0xD00DFEED))
+        return -1;
+    const uint8_t *base = (const uint8_t *)old;
+    const uint32_t *in = (const uint32_t *)(base + be(old[2])), *end = in + be(old[9]) / 4;
+    uint32_t nstr = be(old[8]);
+
+    /* the reservations: its own, then the firmware's memory */
+    uint64_t *r = (uint64_t *)(out + 10);
+    for (const uint64_t *m = (const uint64_t *)(base + be(old[4])); m[0] || m[1]; m += 2) {
+        *r++ = m[0];
+        *r++ = m[1];
+    }
+    uint64_t lo = 0, hi = 0;
+    for (uint64_t i = 0; i + b->desc_size <= b->map_size; i += b->desc_size) {
+        const struct desc *d = (const struct desc *)(b->map + i);
+        int keep;
+        if (!is_ram(d, &keep) || !keep)
+            continue;
+        if (d->phys != hi) {
+            if (hi > lo) {
+                *r++ = __builtin_bswap64(lo);
+                *r++ = __builtin_bswap64(hi - lo);
+            }
+            lo = d->phys;
+        }
+        hi = d->phys + d->pages * PG;
+    }
+    if (hi > lo) {
+        *r++ = __builtin_bswap64(lo);
+        *r++ = __builtin_bswap64(hi - lo);
+    }
+    *r++ = 0;
+    *r++ = 0;
+
+    /* the names added, behind its own */
+    static const char added[] = "bootargs\0linux,initrd-start\0linux,initrd-end\0device_type\0reg\0rainyday,epoch";
+    uint32_t n_args = nstr, n_start = nstr + 9, n_end = nstr + 28, n_type = nstr + 45, n_reg = nstr + 57, n_epoch = nstr + 61;
+    const char *names = (const char *)(base + be(old[3]));
+    struct out o = { (uint32_t *)r };
+    uint32_t *first = o.p, acells = 2, scells = 1;
+    int depth = 0, skip = 0, chosen = 0, had_chosen = 0;
+    while (in < end) {
+        uint32_t t = be(*in);
+        if (t == 1) {                   /* a node */
+            const char *name = (const char *)(in + 1);
+            uint32_t len = 0;
+            while (name[len])
+                len++;
+            uint32_t words = 1 + len / 4 + 1;
+            depth++;
+            if (depth == 2 && !skip && len >= 6 && same(name, "memory", 6) && (!name[6] || name[6] == '@'))
+                skip = depth;           /* (the firmware's map says it) */
+            if (!skip) {
+                memcpy(o.p, in, words * 4);
+                o.p += words;
+            }
+            in += words;
+            chosen = depth == 2 && len == 6 && same(name, "chosen", 6);
+            if (chosen) {
+                had_chosen = 1;
+        ours:
+                if (b->args) {
+                    uint32_t n = 0;
+                    while (b->args[n])
+                        n++;
+                    prop(&o, n_args, b->args, n + 1);
+                }
+                if (b->epoch)
+                    prop64(&o, n_epoch, (uint64_t)b->epoch);
+                if (b->initrd_size) {
+                    prop64(&o, n_start, b->initrd);
+                    prop64(&o, n_end, b->initrd + b->initrd_size);
+                }
+                if (depth == 1) {       /* (a tree without the node: made at its end, below) */
+                    *o.p++ = be(2);
+                    goto memory;
+                }
+            }
+        } else if (t == 2) {            /* a node's end */
+            if (depth == 1 && !had_chosen) {
+                had_chosen = 1;
+                *o.p++ = be(1);
+                memcpy(o.p, "chosen\0", 8);
+                o.p += 2;
+                goto ours;
+            }
+            if (depth == 1) {
+        memory:
+                *o.p++ = be(1);
+                memcpy(o.p, "memory\0", 8);
+                o.p += 2;
+                prop(&o, n_type, "memory", 7);
+                uint32_t *head = o.p;
+                o.p += 3;
+                lo = hi = 0;
+                for (uint64_t k = 0; k <= b->map_size; k += b->desc_size) {
+                    const struct desc *d = (const struct desc *)(b->map + k);
+                    int keep, more = k + b->desc_size <= b->map_size;
+                    if (more && !is_ram(d, &keep))
+                        continue;
+                    if (more && d->phys == hi && hi) {
+                        hi += d->pages * PG;
+                        continue;
+                    }
+                    if (hi > lo) {
+                        uint64_t v[2] = { lo, hi - lo };
+                        for (int j = 0; j < 2; j++)
+                            for (uint32_t c = j ? scells : acells; c--; )
+                                *o.p++ = c > 1 ? 0 : be((uint32_t)(v[j] >> 32 * c));
+                    }
+                    if (!more)
+                        break;
+                    lo = d->phys;
+                    hi = lo + d->pages * PG;
+                }
+                head[0] = be(3);
+                head[1] = be((uint32_t)((o.p - head - 3) * 4));
+                head[2] = be(n_reg);
+                *o.p++ = be(2);
+            }
+            if (!skip)
+                *o.p++ = *in;
+            if (skip == depth)
+                skip = 0;
+            in++;
+            depth--;
+            chosen = 0;
+        } else if (t == 3) {            /* a property */
+            uint32_t len = be(in[1]), words = 3 + (len + 3) / 4;
+            const char *name = names + be(in[2]);
+            int drop = skip || (chosen && ((b->args && same(name, "bootargs", 9)) ||
+                                           (b->initrd_size && same(name, "linux,initrd-", 13))));
+            if (depth == 1 && same(name, "#address-cells", 15))
+                acells = be(in[3]);
+            if (depth == 1 && same(name, "#size-cells", 12))
+                scells = be(in[3]);
+            if (!drop) {
+                memcpy(o.p, in, words * 4);
+                o.p += words;
+            }
+            in += words;
+        } else if (t == 9) {
+            break;
+        } else {
+            in++;
+        }
+    }
+    *o.p++ = be(9);
+
+    uint32_t size = (uint32_t)((o.p - first) * 4);
+    char *s = (char *)o.p;
+    memcpy(s, names, nstr);
+    memcpy(s + nstr, added, sizeof added);
+    out[0] = old[0];
+    out[1] = be((uint32_t)((uint8_t *)s + nstr + sizeof added - (uint8_t *)out));
+    out[2] = be((uint32_t)((uint8_t *)first - (uint8_t *)out));
+    out[3] = be((uint32_t)((uint8_t *)s - (uint8_t *)out));
+    out[4] = be(40);
+    out[5] = be(17);
+    out[6] = be(16);
+    out[7] = old[7];
+    out[8] = be(nstr + (uint32_t)sizeof added);
+    out[9] = be(size);
+    return 0;
+}
+
+/* ---- in ---- */
+
+static void *pages(struct boot_services *bs, uint64_t bytes)
+{
+    uint64_t at = 0;
+    return bs->allocate_pages(0, 2, (bytes + PG - 1) / PG, &at) ? 0 : (void *)at;
+}
+
+status efi_entry(void *image, struct system_table *st)
+{
+    static const struct guid g_image = { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0x3F, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
+    static const struct guid g_dtb = { 0xB1B621D5, 0xF19C, 0x41A5, { 0x83, 0x0B, 0xD9, 0x15, 0x2C, 0x69, 0xAA, 0xE0 } };
+    static const struct guid g_file2 = { 0x4006C0C1, 0xFCB3, 0x403E, { 0x99, 0x6D, 0x4A, 0x6C, 0x87, 0x24, 0xE0, 0x6D } };
+    /* a device path: the vendor's media node Linux named for its initramfs, and the end */
+    static const struct { uint8_t type, sub; uint16_t len; struct guid g; uint8_t end[4]; } initrd_path = {
+        4, 3, 20, { 0x5568E427, 0x68FC, 0x4F3D, { 0xAC, 0x74, 0xCA, 0x55, 0x52, 0x31, 0xCC, 0x68 } }, { 0x7F, 0xFF, 4, 0 } };
+    struct boot_services *bs = st->boot;
+    struct loaded_image *li;
+    struct boot_facts b;
+    memset(&b, 0, sizeof b);
+
+    const uint32_t *tree = 0;
+    for (uint64_t i = 0; i < st->ntables; i++)
+        if (same(&st->tables[i].g, &g_dtb, sizeof g_dtb))
+            tree = st->tables[i].table;
+    if (!tree) {
+        say(st, "rainyday: this firmware gives no device tree (ACPI alone is not enough yet)\n");
+        return EFI_ERR(UNSUPPORTED);
+    }
+
+    if (bs->handle_protocol(image, &g_image, (void **)&li) == 0 && li->options && li->options_size > 2) {
+        uint32_t n = li->options_size / 2;
+        char *a = pages(bs, n + 1);
+        if (a) {
+            uint32_t k = 0;
+            for (; k < n && li->options[k]; k++)
+                a[k] = li->options[k] < 127 ? (char)li->options[k] : '?';
+            a[k] = 0;
+            b.args = k ? a : 0;
+        }
+    }
+
+    void *path = (void *)(uintptr_t)&initrd_path, *handle;
+    struct load_file *lf;
+    if (bs->locate_device_path(&g_file2, &path, &handle) == 0 && bs->handle_protocol(handle, &g_file2, (void **)&lf) == 0) {
+        uint64_t size = 0;
+        if (lf->load(lf, path, 0, &size, 0) == EFI_ERR(BUFFER_TOO_SMALL) && size) {
+            void *at = pages(bs, size);
+            if (!at || lf->load(lf, path, 0, &size, at)) {
+                say(st, "rainyday: the initramfs could not be loaded\n");
+                return EFI_ERR(LOAD_ERROR);
+            }
+            b.initrd = (uint64_t)at;
+            b.initrd_size = size;
+        }
+    }
+
+    struct time t;                      /* (the clock's chip is often the firmware's alone; zone: minutes, or 2047 none) */
+    if (st->runtime->get_time(&t, 0) == 0 && t.year >= 1970)
+        b.epoch = days_from_civil_k(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second +
+                  (t.zone >= -1440 && t.zone <= 1440 ? t.zone * 60 : 0);
+
+    /* the kernel, zeros and all, at a 2 MiB boundary; the tree and the map: room for them to grow */
+    uint64_t all = (uint64_t)(_end - _start), file = (uint64_t)(__bss_start - _start);
+    uint64_t room = be(tree[1]) + 128 * 1024, map_room = 128 * 1024;
+    uint8_t *k = pages(bs, all + (2ULL << 20));
+    uint32_t *nt = pages(bs, room);
+    uint8_t *map = pages(bs, map_room);
+    if (!k || !nt || !map) {
+        say(st, "rainyday: not enough memory\n");
+        return EFI_ERR(LOAD_ERROR);
+    }
+    k = (uint8_t *)(((uint64_t)k + (2ULL << 20) - 1) & ~((2ULL << 20) - 1));
+    memcpy(k, _start, file);
+
+    b.map = map;
+    for (int i = 0; i < 4; i++) {       /* (the map may change until the firmware is told to go) */
+        uint64_t size = map_room, key;
+        uint32_t version;
+        if (bs->get_memory_map(&size, map, &key, &b.desc_size, &version))
+            break;
+        b.map_size = size;
+        if (size / b.desc_size > 1500 || write_tree(tree, nt, &b) < 0)
+            break;
+        if (bs->exit_boot_services(image, key) == 0)
+            efi_enter(k, nt, file);
+    }
+    say(st, "rainyday: the firmware did not let go\n");
+    return EFI_ERR(LOAD_ERROR);
+}

@@ -33,14 +33,100 @@
         .section .head.text, "ax"
         .globl _start
 _start:
-        b       start                   /* code0 */
-        .long   0                       /* code1 */
+        add     x13, x18, #0x16         /* code0: nothing done, but its bytes begin "MZ": a PE program for UEFI */
+        b       start                   /* code1 */
         .quad   0                       /* text_offset */
         .quad   _image_size             /* with the bss (the linker script) */
         .quad   0xA                     /* little-endian, 4 KiB pages, anywhere in RAM */
         .quad   0, 0, 0
         .ascii  "ARM\x64"
+        .long   pe - _start
+
+        /* the PE32+ headers (UEFI 2.10, 2.1.1; the PE format's own names), the
+           file's offsets the same as memory's; efi_entry: arch/common/efi_stub.c */
+        .balign 8
+pe:     .ascii  "PE\0\0"
+        .short  0xAA64, 2               /* Machine: ARM64; sections */
+        .long   0, 0, 0
+        .short  sections - optional
+        .short  0x206                   /* an executable, without line numbers and debug data */
+optional:
+        .short  0x20B                   /* PE32+ */
+        .byte   2, 0
+        .long   _pe_text_size, _pe_data_size, 0
+        .long   _pe_entry
+        .long   0x1000                  /* BaseOfCode */
+        .quad   0                       /* ImageBase */
+        .long   0x1000, 0x1000          /* SectionAlignment, FileAlignment */
+        .short  0, 0
+        .short  3, 0                    /* the image's version: 3 on, loaders offer the initramfs by LoadFile2 */
+        .short  0, 0
         .long   0
+        .long   _image_size, 0x1000     /* SizeOfImage, SizeOfHeaders */
+        .long   0
+        .short  10, 0x100               /* an EFI application; NX_COMPAT */
+        .quad   0, 0, 0, 0              /* stack and heap */
+        .long   0, 6
+        .quad   0, 0, 0, 0, 0, 0        /* the directories: none */
+sections:
+        .ascii  ".text\0\0\0"
+        .long   _pe_text_size, 0x1000, _pe_text_size, 0x1000, 0, 0
+        .short  0, 0
+        .long   0x60000020              /* code, executed and read */
+        .ascii  ".data\0\0\0"
+        .long   _pe_data_all, _pe_data, _pe_data_size, _pe_data, 0, 0
+        .short  0, 0
+        .long   0xC0000040              /* read and written */
+        .balign 4096
+
+/* efi_enter(kernel, tree, bytes): UEFI has let go; the kernel copied to x0
+   in memory proper (the MMU is off when it starts), and this code too */
+        .globl  efi_enter
+efi_enter:
+        msr     daifset, #15
+        mov     x19, x0
+        mov     x20, x1
+        add     x1, x0, x2
+        bl      clean
+        adrp    x0, _start
+        add     x1, x0, #0x4000
+        bl      clean
+        ic      iallu
+        dsb     sy
+        isb
+        mov     x3, #(1 | 1 << 2 | 1 << 12)     /* M, C, I */
+        mrs     x1, currentel
+        cmp     x1, #(2 << 2)
+        b.eq    1f
+        mrs     x2, sctlr_el1
+        bic     x2, x2, x3
+        msr     sctlr_el1, x2
+        b       2f
+1:      mrs     x2, sctlr_el2
+        bic     x2, x2, x3
+        msr     sctlr_el2, x2
+2:      isb
+        ic      iallu
+        dsb     sy
+        isb
+        mov     x0, x20
+        mov     x1, xzr
+        mov     x2, xzr
+        mov     x3, xzr
+        br      x19
+
+/* [x0, x1) written back from the data cache. Uses x2, x3 */
+clean:
+        mrs     x2, ctr_el0
+        ubfx    x2, x2, #16, #4
+        mov     x3, #4
+        lsl     x2, x3, x2
+1:      dc      cvac, x0
+        add     x0, x0, x2
+        cmp     x0, x1
+        b.lo    1b
+        dsb     sy
+        ret
 
 start:
         msr     daifset, #15

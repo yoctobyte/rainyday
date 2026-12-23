@@ -25,6 +25,7 @@
 #define ELF_MACHINE 183                      /* EM_AARCH64 */
 #define ARCH_GENERIC_STAT                    /* struct stat, semid64_ds: asm-generic's */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
+#define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM, by UEFI near its end: dtb.c */
 #define ARCH_TTY_NAME "ttyAMA0"                /* another node for ttyS0 */
 #define ARCH_AUDIT 0xC00000B7                /* AUDIT_ARCH_AARCH64 */
 

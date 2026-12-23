@@ -75,6 +75,10 @@ static volatile uint8_t *chip(void)
         }
         if (node >= 0 && fdt_reg(node, 0, &a, &n) == 0)
             r = ioremap(a, n);
+        int l;
+        const void *was = fdt_prop(fdt_path("/chosen"), "rainyday,epoch", &l);
+        if (!r && was && l == 8)        /* (UEFI keeps the chip to itself: its time when it let go, efi_stub.c) */
+            base = (int64_t)fdt_cells(was, 2);
         if (r)
             base = -(int64_t)(clock_ns() / 1000000000u);
         if (r && ls7a) {
