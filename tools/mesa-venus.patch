@@ -124,9 +124,49 @@
  #else
     return syscall(SYS_gettid);
  #endif
---- a/src/virtio/vulkan/vn_device.c	2026-12-23 06:07:04.348911158 +0100
-+++ b/src/virtio/vulkan/vn_device.c	2026-12-23 06:07:04.353967678 +0100
-@@ -643,6 +643,11 @@
+--- a/src/virtio/vulkan/vn_device.c	2026-12-23 13:00:26.567717791 +0100
++++ b/src/virtio/vulkan/vn_device.c	2026-12-23 13:00:33.023756086 +0100
+@@ -269,7 +269,20 @@
+    const bool has_wsi =
+       app_exts->KHR_swapchain || app_exts->ANDROID_native_buffer ||
+       app_exts->ANDROID_external_memory_android_hardware_buffer;
+-   if (has_wsi) {
++#ifdef _WIN32
++   /* rainyday 0169: the win32 WSI's CPU images share nothing with a window system: the swapchain's extensions kept
++      from the renderer, none of the dma-buf, modifier, foreign-queue or sync-fd ones asked for in their place */
++   if (app_exts->KHR_swapchain) {
++      block_exts[block_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
++      block_exts[block_count++] = VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME;
++      block_exts[block_count++] = VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
++   }
++   const bool native_wsi = false;
++   (void)has_wsi;
++#else
++   const bool native_wsi = has_wsi;
++#endif
++   if (native_wsi) {
+       if (!app_exts->EXT_image_drm_format_modifier) {
+          extra_exts[extra_count++] =
+             VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
+@@ -313,7 +326,7 @@
+    }
+ 
+    if (app_exts->KHR_external_memory_fd ||
+-       app_exts->EXT_external_memory_dma_buf || has_wsi) {
++       app_exts->EXT_external_memory_dma_buf || native_wsi) {
+       if (physical_dev->external_memory.renderer_handle_type ==
+           VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
+          if (!app_exts->EXT_external_memory_dma_buf) {
+@@ -328,7 +341,7 @@
+    }
+ 
+    /* see vn_queue_submission_count_batch_semaphores */
+-   if (!app_exts->KHR_external_semaphore_fd && has_wsi) {
++   if (!app_exts->KHR_external_semaphore_fd && native_wsi) {
+       assert(physical_dev->renderer_sync_fd.semaphore_importable);
+       extra_exts[extra_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+    }
+@@ -643,6 +656,11 @@
     uint64_t *pTimestamps,
     uint64_t *pMaxDeviation)
  {
@@ -138,7 +178,7 @@
     struct vn_device *dev = vn_device_from_handle(device);
     uint64_t begin, end, max_clock_period = 0;
     VkResult ret;
-@@ -693,4 +698,5 @@
+@@ -693,4 +711,5 @@
     *pMaxDeviation = vk_time_max_deviation(begin, end, max_clock_period);
  
     return VK_SUCCESS;
