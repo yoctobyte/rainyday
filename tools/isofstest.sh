@@ -107,7 +107,7 @@ umount /tmp/i; sleep 1; echo "it: gone $(pidof isofs | wc -w)"
 isofs -d /root/j.iso /tmp/j; echo "it: joliet mounted $?"; (sums /tmp/j | grep -v ' ./many/') > /tmp/s; cmp /tmp/s /root/jsums && echo "it: joliet sums same"
 umount /tmp/j
 isofs -d LABEL=NOSUCH /tmp/j 2>&1 | sed 's/^/it: nolabel /'
-if isofs -d -w 5 LABEL=RDBIG /tmp/b 2>/dev/null; then echo "it: huge $(stat -c %s /tmp/b/huge) $(dd if=/tmp/b/huge bs=1M skip=4100 2>/tmp/dd | md5sum | cut -d' ' -f1)"; echo "it: speed $(tail -n 1 /tmp/dd)"; umount /tmp/b; fi
+if isofs -d -w 5 LABEL=RDBIG /tmp/b 2>/dev/null; then echo "it: huge $(stat -c %s /tmp/b/huge) $(dd if=/tmp/b/huge bs=1M skip=4100 2>/dev/null | md5sum | cut -d' ' -f1)"; umount /tmp/b; fi
 echo "it: done"
 EOF
 more=() dev=vda
