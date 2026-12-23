@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0127 NOT&#39;s console: a request never answered (ntcon stuck before &#34;ready for keys&#34;; timing-dependent) — Rainyday</title>
+  <meta name="description" content="rulswtest&#39;s ntcon hangs in a console call after its tall-buffer step when the suite&#39;s timing shifts; NOT never answers it">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0127/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0127 NOT&#39;s console: a request never answered (ntcon stuck before &#34;ready for keys&#34;; timing-dependent) — Rainyday">
+  <meta property="og:description" content="rulswtest&#39;s ntcon hangs in a console call after its tall-buffer step when the suite&#39;s timing shifts; NOT never answers it">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0127/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0127/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0127</span> NOT&#39;s console: a request never answered (ntcon stuck before &#34;ready for keys&#34;; timing-dependent)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>rulswtest&#39;s ntcon hangs in a console call after its tall-buffer step when the suite&#39;s timing shifts; NOT never answers it</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<p>Seen 12-12 while doing <a href="/rainyday/status/ticket/0124/">0124</a>. With ole32, combase, coml2 and oleaut32 added to rulswtest's base staging (1.7 MB
+more in the initramfs; no program of the suite before ntcon loads them), ntcon failed in 2 of 2 runs, identically:
+its output stops after &quot;a buffer taller than the window right&quot;; &quot;ready for keys&quot; is never drawn, so ptyrun sends no
+keys; and its next &quot;say&quot; (after a WaitForSingleObject on the input with a 10 s limit) never comes. The process
+is killed by the 60 s timeout. So one of SetConsoleScreenBufferSize (80x25 again), SetConsoleMode,
+SetConsoleCursorPosition or WriteConsoleW was never answered: nt_con.c renders after every request it answers,
+so the text would have been drawn. NOT's log shows nothing for it. Without those DLLs (2 runs, host load 20-32)
+it passes; with NOT_TRACE of the request calls it passed too (the timing again). So: a request lost or left
+pending in NOT's console path (nt_con.c's pend/answer, or the port it comes by), shown by timing.</p>
+<p>To reproduce: put &quot;ole32.dll combase.dll coml2.dll oleaut32.dll&quot; back into rulswtest.sh's ros_files (beside
+dsound.dll), run the plain suite. Next step: on ptyrun's timeout, dump NOT's pending console requests (a
+SIGUSR2 dump in nt_con.c), or flip verbose by SIGUSR1 just before ntcon's tall-buffer step.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: found and fixed. The guess above was wrong: no request went unanswered. NOT's SIGUSR2 dump (new: not.c
+keeps every call not answered yet; nt_con.c's con_dump the consoles) showed, in both stalled runs of 15 under
+tools/ntcon-stress.sh (new: ntcon 15 times in one VM, COM DLLs staged), ntcon's ReadConsoleInput held with no
+input: it had written &quot;ready for keys&quot; and was waiting for keys, but ptyrun never saw the text. nt_con.c's
+out_flush waited at most 1 s for a terminal that took nothing (its fd non-blocking) and then dropped the rest:
+the tall-buffer step's big redraw filled the pty while ptyrun was slow (a busy VM), and the next output was lost.
+Now output a terminal does not take is kept in a backlog (in order, grown as needed up to 8 MB, then dropped and
+said) and sent from the poll loop on POLLOUT; NOT never waits on a terminal, except 2 s at a console's end.
+The same drop explains the earlier ntcon stalls under host load. Checked: ntcon-stress 15 of 15 (was 13 of 15);
+the COM DLLs are back in rulswtest's base set and ntwasapi (<a href="/rainyday/status/ticket/0124/">0124</a>) runs in the suite.</li>
+<li>2026-12-12: open -&gt; done. Fixed: console output a slow terminal did not take is kept and sent on POLLOUT, never dropped. ntcon-stress 15/15, plain suite PASS with COM staged and ntwasapi in it.</li>
+<li>2026-12-12: reopened. One stall again in the suite after the fix (1 of 6 suite runs; ntcon-stress 30/30): the
+same signature, ntcon in ReadConsoleInput (api 513 held), nothing unsent (staged or backlog), and &quot;ready for
+keys&quot; not in ptyrun's log by its 45 s end. So the text was never rendered or never written; the backlog fix
+removed one cause, not all. The dump now also shows the shown buffer (size, window, cursor, dirty count and its
+rows) to tell those apart next time. Note too: ptyrun's wait limit counts from the script's start, not the step's.</li>
+<li>2026-12-12: done -&gt; open. reopened: a stall of the same signature once more in the suite</li>
+<li>2026-12-12: suite stall again (12-12, <a href="/rainyday/status/ticket/0133/">0133</a>'s run): cause found, in the kernel: a pty slave's write drops what the master's 4 KB ring has no room for and returns n (kernel/tty.c pty_slave_out), so NOT never sees EAGAIN and its backlog never works. con.raw ends mid-row-20 of the tall-buffer redraw (~8 KB); NOT's dump: nothing unsent, &quot;ready for keys&quot; drawn. Kernel ticket <a href="/rainyday/status/ticket/0136/">0136</a>; <a href="/rainyday/status/ticket/0127/">0127</a> blocked by it.</li>
+<li>2026-12-12: open -&gt; blocked. on <a href="/rainyday/status/ticket/0136/">0136</a> (the kernel's pty drops output)</li>
+<li>2026-12-12: kernel <a href="/rainyday/status/ticket/0136/">0136</a> landed (654ad03: a pty slave's writer waits for room in the master's ring). With a kernel
+built at 522cdd3: ntcon-stress 0 of 30 stalled. The stall's cause, NOT's output dropped by the pty although
+NOT had sent it all, is gone. blocked -&gt; done (reopen if ntcon stalls again).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0127-not-s-console-a-request-never-answered-ntcon-stuck.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

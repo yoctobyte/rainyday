@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland) — Rainyday</title>
+  <meta name="description" content="RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NOT (0084), which does the work. Nothing NT lives in the kernel beyond that.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0083/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland) — Rainyday">
+  <meta property="og:description" content="RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NOT (0084), which does the work. Nothing NT lives in the kernel beyond that.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0083/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0083/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0083</span> RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</h1>
+  <p><span class="badge ">working</span>
+  <span class="fg-soft">research · proc · priority 50 · opened 2026-12-06</span></p>
+  
+  
+  <blockquote><p>RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NOT (0084), which does the work. Nothing NT lives in the kernel beyond that.</p></blockquote>
+  <p><strong>In one line: RULSW is the doorway, NOT (<a href="/rainyday/status/ticket/0084/">0084</a>) is the room.</strong> RULSW is
+the small kernel part: at exec it sees a PE file (MZ + PE\0\0), marks the
+process as an NT process, and forwards that process's NT system calls as
+messages to NOT, a userland server. It implements none of them itself.
+What Windows keeps in its kernel (the GUI, handles, the registry,
+tokens) is NOT's. A bug there crashes NOT, not the kernel: the same deal
+as Rainyday's userland drivers. Sections below written before the split
+(2026-12-06) describe both; the NT services in them are NOT's.</p>
+<p>The name is the owner's (2026-12-06): the WSL pattern mirrored, &quot;[host]
+Subsystem for [guest programs]&quot;. Unix-like because UNIX and POSIX are
+trademarks (and NT's &quot;POSIX subsystem&quot;, PSXSS, meant the opposite). Inside
+the kernel it stays the OT personality (abi=nt).</p>
+<p>RULSW is the working name; the final name is open. Candidates: RULPES,
+RULSPE (PE as the file format, which avoids the Windows/NT trademarks),
+RUPE, RSPE; word names Awning, Pane, Umbrella, Puddle. Rejected: RULSN and
+RULSNT (unpronounceable), PSW/POSIX (a trademark, and NT's PSXSS meant
+the opposite).</p>
+<p>Owner's idea and direction, 2026-12-06 (drafted by poke-bc from a discussion
+with the owner). <strong>Parked: a wish, not scheduled. Don't start it without the
+owner's go.</strong></p>
+<h2 id="goal">Goal</h2>
+<p>Every Joe's daily Windows app (editors, office-type tools, utilities,
+console programs) running on Rainyday as a native NT process. <strong>Not</strong> a goal:
+games, FPS, anti-cheat, DirectX performance.</p>
+<h2 id="decisions-already-made-by-the-owner">Decisions already made by the owner</h2>
+<ul>
+<li><strong>Optional.</strong> A build option of the kernel (the OT personality) plus a
+separate userland package (the ReactOS DLLs). A normal or small install
+without it carries zero overhead: no table, no PE loader, no code. Fits
+the profile builds of <a href="/rainyday/status/ticket/0004/">0004</a>.</li>
+<li><strong>No Wine as the base layer.</strong> Wine on Rainyday's Linux ABI works without
+kernel help, and is a fine <em>test</em> of the Linux ABI, but Wine plus kernel
+support (ntsync, syscall user dispatch) stacks two translation layers and
+is the most cumbersome. The clean, &quot;native&quot; route is a real OT personality
+with the ReactOS userland. (ReactOS itself imports many of Wine's higher
+DLLs, so Wine's work still comes along, without Wine's Unix layer.)</li>
+<li><strong>GUI out of the kernel.</strong> NT's win32k-in-kernel is a design flaw (little
+real performance gain). Here win32k becomes a userland server, like
+Rainyday's drivers, with panorama (or any display server) behind it.</li>
+<li><strong>Licensing is not a concern.</strong> As everywhere in Rainyday (PROVENANCE.md):
+link to sources, people build from source.</li>
+<li>It may also help ReactOS: their userland on a second, independent kernel
+shows bugs their own kernel hides.</li>
+</ul>
+<h2 id="how-processes-are-told-apart">How processes are told apart</h2>
+<ul>
+<li>At exec, by file format: <code>\x7fELF</code> -&gt; Linux personality; <code>MZ</code> + <code>PE\0\0</code>
+-&gt; OT personality. The loader sets the process's personality.</li>
+<li>Every syscall dispatches via the current process's table
+(<code>current-&gt;abi-&gt;table[nr]</code>); numbers overlap between Linux and NT, so never
+by number. (FreeBSD sysentvec, illumos brands, WSL1 pico processes.)</li>
+<li>The OT personality also decides what a process gets at creation: handle
+table instead of fds, PEB/TEB, NT address-space layout, no fork
+(CreateProcess semantics).</li>
+<li>Open design question: crossing over (a Linux shell starting a .exe and
+the reverse), and what is inherited across that exec.</li>
+<li>Mixed processes (PE code making NT syscalls inside a Linux process, the
+Wine case) are out of scope for this route.</li>
+</ul>
+<h2 id="steps-roughly-in-order">Steps, roughly in order</h2>
+<ol>
+<li>OT personality as a build option: a per-process syscall table, an NT
+object manager core (handles, events, sections, files, processes,
+threads), all stubbed outside the build profile.</li>
+<li>PE loader (PE32+, then the 32-bit question below).</li>
+<li>Generate the NT syscall table from ReactOS's own syscall list
+(sysfuncs.lst / the generated stubs) so ReactOS's ntdll runs unmodified.</li>
+<li>ReactOS ntdll + kernel32 + the console subsystem: console programs
+first. Test material: pxx already builds Windows programs (<code>--os=nt</code>).</li>
+<li><strong>The 32-bit question, to decide early.</strong> ReactOS is mature mainly on
+i386; its amd64 build lags. Either (a) follow or help ReactOS amd64, or
+(b) give Rainyday 32-bit NT processes under the 64-bit kernel (WoW64
+style: compat-mode code segments, a 32-bit syscall entry), which also
+opens the huge body of older 32-bit Windows software.</li>
+<li>win32k as a userland server (windows, GDI, input) behind a display
+server; then user32/gdi32 from ReactOS against it.</li>
+<li>Later, maybe: NT drivers in userland, in Rainyday's driver model.</li>
+</ol>
+<h2 id="prior-art">Prior art</h2>
+<p>Longene / Linux Unified Kernel (NT personality in Linux, ~2006-2014, dead),
+ReactOS, Darling (macOS on Linux), FreeBSD's Linuxulator, illumos LX zones,
+WSL1, Linux ntsync (6.14) and Syscall User Dispatch (5.11), NDISwrapper,
+loadlibrary.</p>
+<p>Done when (if it is ever picked up): a console PE program (pxx <code>--os=nt</code>)
+runs under the OT personality with ReactOS's unmodified ntdll and kernel32,
+on the gcc and pxx kernels; and a kernel built without the option is
+byte-for-byte free of it (make check-units).</p>
+<h2 id="open-design-questions-rainyday-session-2026-12-06-the-owners-answers-inline">Open design questions (rainyday session, 2026-12-06; the owner's answers inline)</h2>
+<ol>
+<li><strong>Keep the kernel part small</strong> (the assurance goal: a ~4k-line core,
+checked twice). In the kernel only: the per-process syscall table, NT
+sections and mappings, threads and waits, exception delivery. The
+object namespace, the registry, tokens and ACLs, completion ports,
+window messages: in a userland &quot;NT server&quot; the kernel forwards to, as
+win32k already is. Slower per call; CPU cost is not what we optimize.</li>
+<li><strong>Which DLLs.</strong> ReactOS's own low layer (ntdll, kernel32, user32,
+gdi32, win32k) aims at Server 2003; everyday apps now want Windows 7
+to 10 APIs. Modern Wine builds its DLLs as PE modules; only ntdll and
+win32u cross to Unix. A middle route: our own ntdll and win32u on the
+OT personality and the win32k server, with Wine's PE DLLs above them
+(Wine's Unix layer unused). ReactOS's DLLs the alternative; pick by
+which runs real apps. <strong>Owner: forking and patching that code is fine,
+even a plus</strong> (unlike drivers, where we don't patch unless we must):
+take the source and patch where needed.</li>
+<li><strong>32-bit.</strong> Plan for WoW64-style 32-bit processes, but start with
+64-bit console programs (pxx <code>--os=nt</code>). Owner: same answer as 2,
+patch ReactOS/Wine where needed.</li>
+<li><strong>The yardstick: Wine on Rainyday's Linux ABI</strong>, with no kernel work.
+If this route doesn't, in time, run more apps or run them better,
+users will pick Wine. Owner: easily tested; to be asked of the
+session with the Intel SBC.</li>
+<li><strong>Size.</strong> WSL1 took a Microsoft team years (Linux syscalls only, no
+GUI). Owner: that was before AI assistance, and built on top of the
+Windows kernel, with its own limits; not a reason to hold back.</li>
+</ol>
+<h2 id="design-the-split-at-the-entrance-and-nothing-on-minimal-kernels-2026-12-06">Design: the split at the entrance, and nothing on minimal kernels (2026-12-06)</h2>
+<p>The owner: no Linux syscall gets decorated with conditionals; split
+early. And no ABI machinery at all on minimal kernels (ESP32, small
+profiles): that is the biggest split.</p>
+<ul>
+<li><strong>A build option, CONFIG_RULSW, a unit</strong> (whole files; stubs in the
+header; no #if CONFIG_ in .c files, as make check-units enforces).</li>
+<li><strong>With it:</strong> each process carries an ABI pointer; the syscall entry
+makes one indirect call, <code>current-&gt;abi-&gt;dispatch(tf)</code>. The Linux table
+(324 handlers, the switch in syscall.c) stays as it is.</li>
+<li><strong>Without it:</strong> there is no pointer in struct proc (the field exists
+under the option, in the header) and abi.h's inline stub calls the
+Linux dispatcher directly: not an indirect call, not a branch, zero
+bytes. The ESP32 and small x86 profiles build exactly as today.</li>
+<li><strong>The other hooks</strong>, each one call through the same header (stubbed to
+the Linux path without the option): exec (the format table: ELF, #!,
+PE), fault and exception delivery (signal or NT exception), the
+asynchronous delivery (signal or APC), process exit. About five spots.</li>
+<li><strong>Starting a PE:</strong> exec sees MZ and runs a userland loader (as Linux's
+binfmt_misc): the kernel never parses PE.</li>
+<li><strong>Shared kernel services:</strong> the NT side reaches memory, threads and
+files through a narrow internal interface: the same functions the
+Linux syscalls call underneath. Linux code never knows NT exists.</li>
+</ul>
+<h2 id="estimate-rough-not-counted">Estimate (rough, not counted)</h2>
+<p>RULSW, all in its own files behind the option: about 1,500-2,500 lines.</p>
+<ul>
+<li>entry split and the ABI table: ~50</li>
+<li>PE start (MZ at exec, hand-off to the userland loader): ~150</li>
+<li>forwarding: an NT call becomes a message to NOT (<a href="/rainyday/status/ticket/0084/">0084</a>), the thread
+waits for the reply: ~400-600</li>
+<li>remote operations NOT needs on a client: map memory into it, create a
+thread in it, get/set a thread's registers, suspend/resume: ~600-1,200
+(ptrace and process_vm_readv exist already: part of this is there)</li>
+<li>NT exceptions and APCs into user code (KiUserExceptionDispatcher,
+KiUserApcDispatcher): ~300</li>
+</ul>
+<p>First milestone, with NOT: a console PE that writes &quot;hello&quot; and exits
+(the entry split, PE start, forwarding; from NOT only processes, files,
+the console). Tested together with <a href="/rainyday/status/ticket/0084/">0084</a> throughout.</p>
+<h2 id="plan-2026-12-06-the-owners-go-implement">Plan (2026-12-06, the owner's go: implement)</h2>
+<p>Layers: Windows apps / Wine's higher DLLs / ReactOS's low libraries
+(ntdll, kernel32...) / RULSW (kernel: recognises, forwards) / NOT (<a href="/rainyday/status/ticket/0084/">0084</a>:
+our own lean userland server, leaf parts borrowed).</p>
+<p><strong>The mechanism that keeps the kernel small: delegated system calls.</strong>
+An NT process's syscall is a message to NOT (the thread waits). NOT
+answers either &quot;done, status S&quot; or &quot;run this Linux system call in your
+own context, tell me what it returned&quot; (and then answers again). So
+NtWriteFile becomes write(fd, buf, n) on the client's own buffer,
+NtAllocateVirtualMemory an mmap in the client, NtCreateFile an openat
+whose fd lands in the client. Data never passes through NOT; the kernel
+needs no remote mmap, no remote open: only forwarding and delegation.</p>
+<p><strong>The channel:</strong> /dev/rulsw (one NOT server, CAP_SYS_ADMIN to open), read
+for requests and written for replies, as /dev/usb-host is for rumpusb.
+A request: pid, tid, NT syscall number, the argument registers and the
+stack arguments; NOT reads and writes pointed-to memory with
+process_vm_readv/writev.</p>
+<p><strong>Entering NT mode:</strong> a PE never reaches the kernel's ELF loader. exec
+sees MZ and runs the userland loader (an ELF, /usr/lib/not/peload: as
+binfmt_misc); it maps the PE and its DLLs, builds TEB/PEB, and makes one
+Linux call, rulsw_enter, that switches the process's ABI to NT (and
+registers it with NOT); from then on its syscalls go to NOT.</p>
+<p>Milestones (each: tests on gcc and pxx kernels in QEMU, then the NUC):</p>
+<ul>
+<li><strong>M0, the plumbing.</strong> CONFIG_RULSW unit; the ABI split at the entry
+(nothing without the option); /dev/rulsw; forwarding; delegation;
+rulsw_enter. Test: user/rulswtest, a Linux program that enters NT mode
+and makes raw NT syscalls (NtWriteFile to stdout, NtTerminateProcess),
+served by not's first version. No PE yet.</li>
+<li><strong>M1, a PE.</strong> peload: maps a PE32+ console program, TEB/PEB minimal,
+gs base; a test PE making raw syscalls; MZ at exec runs peload.</li>
+<li><strong>M2, ReactOS's ntdll and kernel32.</strong> Their x64 DLLs (from the ReactOS
+x64 image pxx uses) unmodified; KUSER_SHARED_DATA, process parameters,
+LdrInitializeThunk; NOT grows the calls they make (unimplemented ones
+logged by name). Done when a console hello (pxx --os=nt, mingw) runs.</li>
+<li><strong>M3, threads and exceptions.</strong> NtCreateThreadEx (a delegated clone),
+waits and events, KiUserExceptionDispatcher, APCs.</li>
+<li><strong>M4, GUI basics in NOT.</strong> win32k's calls (NtUser*, NtGdi*): windows,
+message queues, input, painting on a borrowed rasterizer, shown through
+the framebuffer or panorama.</li>
+<li><strong>M5, apps.</strong> Wine's higher DLLs over ReactOS's low ones; everyday apps.</li>
+</ul>
+<p>NT syscall numbers: ReactOS x64's (its ntoskrnl sysfuncs.lst order),
+since its ntdll is what we run unmodified.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).</li>
+<li>2026-12-06: named RULSW by the owner (via poke-bc); the kernel side stays &quot;the NT personality&quot; (abi=nt).</li>
+<li>2026-12-06: RULSW is the working name, the final one open; the candidates noted (owner, via poke-bc).</li>
+<li>2026-12-06: open design questions added, with the owner's answers (patching ReactOS/Wine is fine; Wine yardstick to test; size estimate pre-AI).</li>
+<li>2026-12-06: Owner: build ReactOS's userland and Wine's DLLs with gcc or whatever compiler they prefer; compiling them with pxx is a later note for pxx, not a prerequisite. Not started (tokens short).</li>
+<li>2026-12-06: Owner: likes the userland NT design (NT 3.51 style: the NT services and win32k in userland servers, a minimal kernel part); design question 1 is decided that way. Name: the owner's gut says &quot;Not NT&quot;, NOT, as a candidate next to RULSW (final name still open).</li>
+<li>2026-12-06: Owner: two distinct projects. RULSW (this ticket) is the kernel side only: PE processes recognised, their NT calls forwarded as messages. NOT (&quot;Not NT&quot;, ticket <a href="/rainyday/status/ticket/0084/">0084</a>) is the userland server that implements them. Where this ticket describes NT services, they belong to NOT.</li>
+<li>2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NOT the room (userland).</li>
+<li>2026-12-06: the design of the split (no ABI pointer or indirect call without CONFIG_RULSW: ESP32 and small profiles untouched) and the estimate, ~1.5-2.5k lines.</li>
+<li>2026-12-06: Owner's layering (2026-12-06): RULSW the kernel; ReactOS's standard low libraries (ntdll, kernel32 core, ...) as the userland on top of it, unmodified where possible (the truest test of RULSW's syscalls); Wine's higher DLLs on top of those (as ReactOS itself does); NOT the server underneath, built largely from Wine's wineserver + win32u (<a href="/rainyday/status/ticket/0084/">0084</a>).</li>
+<li>2026-12-06: the owner: plan it and implement. Plan above (delegated system calls; M0-M5). Working.</li>
+<li>2026-12-06: open -&gt; working. the owner's go; plan M0-M5 in the ticket</li>
+<li>2026-12-06: M0 done: CONFIG_RULSW unit (rulsw.c, rulsw.h stubs; in pc.mk): the hook at the top of syscall.c's dispatch() (rulsw_on(): a field read with the option, 0 without: a kernel built without it has no RULSW symbol and no field), /dev/rulsw (10,249; CAP_SYS_ADMIN; one NOT), forwarding with the waiter on the thread's kernel stack, delegation (syscall_run: the Linux dispatcher; execve, clone, fork, vfork, clone3, rt_sigreturn refused), prctl(PR_RULSW_ENTER) (ENXIO without NOT), exec leaves NT mode, a killed waiter leaves (RULSW_GONE to NOT), NOT gone: STATUS_UNSUCCESSFUL. Messages: include/uapi/rainyday/rulsw.h. NOT M0 in not/ (not.c; ReactOS's call table not/sysfuncs.lst -&gt; ntnames.h, numbers checked against ReactOS x64 ntdll's stubs). tools/rulswtest.sh: user/rulswtest enters NT mode, raw NT calls with ntdll's stub convention: NtWriteFile delegated (status 0, iosb 32), bad handle 0xc0000008, NtYieldExecution not implemented (logged by name), bad buffer 0xc0000185, NtTerminateProcess exit 42: PASS on gcc and pxx kernels; disktest still passes. To do: add rulswtest to regress.sh (it was running). Next: M1, peload and a PE.</li>
+<li>2026-12-06: M1 done: not/peload.c maps a PE32+ (at its base, else anywhere with its DIR64 relocations), sections' protections, a TEB (Self, StackBase/Limit, ClientId, the PEB) and PEB (ImageBaseAddress), a 1 MiB stack, gs at the TEB, prctl(PR_RULSW_ENTER), and jumps to the entry with the PEB in rcx (its return: NtTerminateProcess with eax). Exec of a file starting with MZ runs /usr/lib/not/peload as its interpreter (proc.c's shebang(), rulsw_pe_interp; nothing without the option). user/ntraw.c, built with mingw (now installed on plexus, with lld): no imports, raw NT calls; run directly and through peload, and relocated (PELOAD_RELOCATE=1): TEB, PEB, image base ok, exit 7. rulswtest PASS on gcc and pxx kernels. Next: M2, ReactOS's ntdll and kernel32 (imports through ntdll's LdrInitializeThunk).</li>
+<li>2026-12-06: M2 done: ReactOS's own x64 ntdll.dll and kernel32.dll (unmodified, from its ISO) load and initialize on Rainyday; user/nthello.c (mingw, imports only kernel32) prints through GetStdHandle/WriteFile and ends with ExitProcess(3). peload: ntdll mapped, KUSER_SHARED_DATA at 0x7FFE0000, NLS tables, PEB as MmCreatePeb fills it, normalized process parameters (Windows paths: C: = NOT_ROOT/c, Z: = /; command line, environment, std handles 4/8/12), then LdrInitializeThunk(ctx in r9, ntdll's base as SystemArgument1) returning into the entry. Kernel: the TEB (gs base) in each request; int 0x2d (NT's debug service, a #GP here) forwarded like a system call (rulsw_trap; NOT prints ReactOS's DbgPrint as 'ros:' lines). NOT split into files (not.c loop/table/delegation/handles; nt_proc, nt_mem, nt_file, nt_sync, nt_csr, nt_reg): virtual memory (reserve/commit/decommit/release, query via /proc/PID/maps), files (case-insensitive NT names, delegated openat with the path below the client's rsp), image sections (laid out by NOT, not relocated: STATUS_IMAGE_NOT_AT_BASE, ntdll relocates), events and pending waits (timeouts by poll), the CSR server's connects (BASESRV static data; CONSRV hands out the std handles), registry: no keys. Bad buffer now 0xc0000005 (EFAULT -&gt; STATUS_ACCESS_VIOLATION, as NT). rulswtest PASS on gcc and pxx kernels (M2 needs ReactOS's files: ROS_SYSTEM32 or ROS_ISO, else skipped and said). Still not implemented (non-fatal): keyed events, NtQueryDebugFilterState, CSR console lang id (2/593), basesrv exit notice (1/3). Next: M3, threads, exception dispatch (KiUserExceptionDispatcher), APCs, NtContinue.</li>
+<li>2026-12-06: M2's leftovers done: keyed events (NtCreate/Open/Wait/ReleaseKeyedEvent: a wait and a release on a key meet, whichever first waits; timeouts), NtQueryDebugFilterState (errors print, as NT's default; NOT_DEBUG=all: everything), CSR BasepExitProcess (1/3) and ConsolepGetLangId (2/593, en-US), NtQueryDirectoryFile (NOT lists the directory; NT wildcards, case-insensitive; classes 1 2 3 12 37 38) so ReactOS's implicit activation context builds from winsxs/manifests (now in the harness's tree). Fixed: a delay (a wait on no objects) ended by any NtSetEvent. rulswtest now fails on any 'not implemented' (but M0's deliberate NtYieldExecution) and on ReactOS 'Failed' prints: PASS on gcc and pxx kernels, nthello's run clean.</li>
+<li>2026-12-06: M3 done. Kernel: three replies more (rulsw.h): RULSW_CONTINUE (the thread goes on from an NT CONTEXT: NtContinue's core), RULSW_GETCTX (its registers as a CONTEXT into its memory), RULSW_THREAD (a thread of the process from a CONTEXT, gs = its TEB, in NT mode); CPU exceptions of NT processes forwarded (RULSW_NR_EXCEPTION; NOT continues to the dispatcher or says no: the signal). The CONTEXT load/save is the sigreturn path's (iretq, FXSAVE image, sanitized). NOT (nt_thread.c): exceptions into ntdll's KiUserExceptionDispatcher (its frame below rsp; codes from the vector; int3 at the instruction; second chance: the process ends with the code), stack growth (a fault in the reserved stack commits down to it), NtContinue, NtCreateThread (TEB, NT's start APC frame to LdrInitializeThunk, the clone parked on NtTestAlert's syscall with RULSW_NR_THREAD_START until resumed), NtResume/SuspendThread (unstarted ones), NtTerminateThread (itself; the last one ends the process), thread handles waitable and their exit codes, ThreadAmILastThread, APCs (NtQueueApcThread; delivered at NtTestAlert, NtContinue(TRUE), alertable waits and delays: KiUserApcDispatcher's frame), NtGetContextThread (itself), CSR BasepCreateThread. user/ntm3.c (kernel32 only): AV/int3/RaiseException caught by a vectored handler and continued (rbx kept), CreateThread + wait + exit code 10, a 512 KiB stack array on a thread (26 growth steps), APC to itself (SleepEx) and to an alertable sleeper, unhandled crash exits 0xC0000005. rulswtest PASS on gcc and pxx kernels. Not yet: another thread's context/suspend/termination, NtTerminateProcess(0) killing the others (exit_group follows anyway), cross-process threads. Next: M4.</li>
+<li>2026-12-06: M3 finished: another thread's registers and life. Kernel: RULSW_INTERRUPT (NOT names a thread; on its way back to user mode, at the latest the next tick, it comes by with RULSW_NR_INTERRUPT and is held as long as NOT says: user_return's hook, nothing without CONFIG_RULSW) and RULSW_SETCTX (registers loaded, the thread stays in its call). NOT: per-thread operations (get/set context, terminate) run once it is stopped: held (interrupted, or in its own NtSuspendThread), parked before its start (on its start CONTEXT), or in a wait NOT holds (on that call, marked busy so the wait is not answered meanwhile); NtSuspendThread of a running thread, NtGet/SetContextThread of another, NtTerminateThread of another (spinning or waiting), NtTerminateProcess(0) ends all others; calls that go (RULSW_GONE) leave no thread holding them. ntm3 adds: a spinning thread (no system calls) suspended and still, its rip read in its loop, set to ExitThread(77), resumed; terminated while spinning (88) and while waiting (89); a waiting thread's context read and its wait then ending (90); ExitProcess with a thread spinning. rulswtest PASS on gcc and pxx kernels; now in regress.sh. ESP32 profile: builds and runs (esp32-hello) with no RULSW symbol, as microvm; its build had broken on __NR_open_tree_attr (6794938, keyrings): xtensa's unistd.h given 467-469. Left for process creation (M5 or its own step): threads in another process, NtTerminateProcess of another process. A thread inside a blocking delegated Linux call (a console read) stops only after it.</li>
+<li>2026-12-07: Owner 12-07: M4 = NOT's own win32k for ReactOS's unmodified user32/gdi32 (a rewrite against ReactOS's interface; Wine's win32u route declined). See <a href="/rainyday/status/ticket/0084/">0084</a>.</li>
+<li>2026-12-10: M4 done (<a href="/rainyday/status/ticket/0084/">0084</a> closed): NOT's own win32k runs ReactOS's GUI programs (calc, wordpad, mspaint, regedit, explorer, taskmgr...) and PuTTY on X11, Wayland and the test backend; also Winsock, consoles on terminals (telnet, ping, ftp), the host's clipboard and keyboard layouts. Leftovers: <a href="/rainyday/status/ticket/0091/">0091</a>. Next: M5.</li>
+<li>2026-12-10: M5 broken down after a survey (13 ReactOS programs in rulswtest's APP mode, with services.exe and lsass). Windows came up for dxdiag, mplay32, mmc, devmgmt, eventvwr, winver, osk and fontview; control and mshta showed nothing; cscript found no .js engine; msiexec asserted in user32; sound, devices, RPC services, fonts and 3D are missing. Tickets: <a href="/rainyday/status/ticket/0097/">0097</a> (msiexec assert), <a href="/rainyday/status/ticket/0098/">0098</a> (COM/script registration), <a href="/rainyday/status/ticket/0099/">0099</a> (services, RPC/DCOM), <a href="/rainyday/status/ticket/0100/">0100</a> (UCRT, VC++ 2015+ runtime), <a href="/rainyday/status/ticket/0101/">0101</a> (sound), <a href="/rainyday/status/ticket/0102/">0102</a> (HTTPS), <a href="/rainyday/status/ticket/0103/">0103</a> (AddFontResource), <a href="/rainyday/status/ticket/0104/">0104</a> (3D), <a href="/rainyday/status/ticket/0105/">0105</a> (device tree), <a href="/rainyday/status/ticket/0106/">0106</a> (an everyday-app acceptance set).</li>
+<li>2026-12-18: Paused 12-18 (owner via poke: out of tokens; resume when the owner says so). State: app round 4 done (<a href="/rainyday/status/ticket/0161/">0161</a>, <a href="/rainyday/status/ticket/0162/">0162</a>; 5c4bdb1), nothing running, tree clean. Default DLLs: /scratch/rainyday/ros-patched (patches up to <a href="/rainyday/status/ticket/0036/">0036</a>), previous set ros-patched-pre0162. Next: <a href="/rainyday/status/ticket/0153/">0153</a>, DOSBox-X's DirectDraw/D3D9 stall; nothing started on it. Rules since 12-17: every job under chrt -i 0 nice -n 15 with a memory cap and timeout -k 5; at most 2 threads (VMs are -smp 2); batch work into long unattended runs.</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0195/">0195 App round 6: Node.js</a> <span class="fg-soft">working</span></li>
+  <li><a href="/rainyday/status/ticket/0169/">0169 Direct3D on the host GPU: venus (Vulkan over not-gpu) with DXVK</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0111/">0111 spoolsv.exe dies at start under APPSTART (unhandled exception, garbage RIP)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0112/">0112 Notepad++ 8.7.5 crashes after making its window: messages recurse until the stack overflows (0106)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0113/">0113 SumatraPDF 3.5.2 loads its PDF but never shows a window (0106)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0114/">0114 JPEGView 1.3.46 shows no window; NtNotifyChangeDirectoryFile, NtFlushVirtualMemory, CallOneParam 0x40, csr 1029 missing (0106)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0115/">0115 GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0116/">0116 Loader intermittently snaps kernel32!InitializeConditionVariable for shlwapi.dll (0xc0000139)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0117/">0117 NOT follows the host&#39;s settings: keyboard layout, locale, time zone, DPI, colours</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0118/">0118 ntcon&#39;s key test stalls now and then (suite: status 124 after &#39;a buffer taller than the window right&#39;)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0119/">0119 Acceptance widened: an MSI installer that installs then runs, a .NET Framework WinForms program, a d3d9 demo</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0120/">0120 3D on the host GPU: virgl through a not-gpu helper</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0122/">0122 Common dialogs from the host desktop: the portal first, then zenity/kdialog; file (also IFileDialog), folder, colour, MessageBox</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0123/">0123 not-wl: the portal&#39;s dialogs owned by NOT&#39;s window (xdg-foreign export, wayland:HANDLE)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0124/">0124 Sound after 0101: WASAPI basics (NOT&#39;s mmdevapi), ALSA fallback, a null sink, the tone checked through PipeWire</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0127/">0127 NOT&#39;s console: a request never answered (ntcon stuck before &#34;ready for keys&#34;; timing-dependent)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0128/">0128 Static TLS for DLLs loaded later (__declspec(thread) through LoadLibrary): ntdll patch + ProcessTlsInformation in NOT</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0129/">0129 A gcc-built ReactOS ntdll breaks ReactOS&#39;s MSVC-built where.exe (PATH search) and cmd&#39;s for /f</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0130/">0130 Patched ReactOS DLLs built from the system32&#39;s own commit (56ca095), pinned</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0131/">0131 App round 2: new kinds (sound player, HTTPS download, printing)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0135/">0135 A failed load (0xc0000139) ends in a fault in RtlVirtualUnwind, not with its status</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0138/">0138 An exception raised in the loader at startup faults in RtlVirtualUnwind before reaching its handler</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0139/">0139 gcc lays out parts of a PSEH try body outside its scope (amd64)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0140/">0140 An exception caught in a thread NOT made: RtlUnwindEx returns instead of reaching the except block</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0144/">0144 32-bit Windows programs (WoW64): where NOT stands, and a design</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0145/">0145 Wine 10&#39;s Direct3D 10/11, DXGI and Direct2D on NOT (wined3d)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0146/">0146 NOT&#39;s userland: one manifest of upstream versions, and the patch plan</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0149/">0149 NOT&#39;s userland on one ReactOS commit</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0150/">0150 A strip-rewritten dwrite.dll does not load under NOT</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0152/">0152 App round 3: Direct3D 9/11, DirectDraw, desktop programs</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0155/">0155 NOT throughput pass</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0161/">0161 App round 4: Python, a toolchain, OpenGL</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0193/">0193 App round 5: Rust, Go, SQLite</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/working/0083-ot-personality-windows-programs-on-rainyday-with.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

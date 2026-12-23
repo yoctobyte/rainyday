@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0147 kernel console on a USB serial port (ttyACM/ttyUSB through usbhid): the log, replayed from boot, and a login, for boxes without a serial line — Rainyday</title>
+  <meta name="description" content="the kernel log (from boot, replayed) and a getty on ttyACMn/ttyUSBn served by usbhid; an ESP32 bridge forwards it to plexus; for ford and the NUC when the network fails">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0147/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0147 kernel console on a USB serial port (ttyACM/ttyUSB through usbhid): the log, replayed from boot, and a login, for boxes without a serial line — Rainyday">
+  <meta property="og:description" content="the kernel log (from boot, replayed) and a getty on ttyACMn/ttyUSBn served by usbhid; an ESP32 bridge forwards it to plexus; for ford and the NUC when the network fails">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0147/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0147/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0147</span> kernel console on a USB serial port (ttyACM/ttyUSB through usbhid): the log, replayed from boot, and a login, for boxes without a serial line</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">feature · dev · priority 55 · opened 2026-12-13</span></p>
+  
+  
+  <blockquote><p>the kernel log (from boot, replayed) and a getty on ttyACMn/ttyUSBn served by usbhid; an ESP32 bridge forwards it to plexus; for ford and the NUC when the network fails</p></blockquote>
+  <p>Asked by the owner through poke (2026-12-13): a test box whose network
+fails (ford's <a href="/rainyday/status/ticket/0086/">0086</a> boots) shows nothing; a USB serial dongle or an ESP32
+(native USB CDC-ACM on an S3, or CP210x/CH34x on a dev board) on the box,
+forwarded over Wi-Fi or USB to plexus, would carry the console.</p>
+<p>What exists: usbhid serves CDC-ACM and the CP210x/CH34x/FTDI bridges as
+ttyACMn/ttyUSBn through the kernel's tty-host (acm.c); a getty there is
+only an inittab line (the userland's). What is missing: the kernel's log
+on it. The console goes to the 8250 serial line and the screen only.</p>
+<p>Plan: rainyday.console=ttyACM0 (or ttyUSB0) adds a sink to kprintf that
+writes into that tty-host tty once it exists, starting with the log ring
+from boot (klog_copy), so the lines from before USB came up arrive too,
+as long as the kernel lives that long. Output never waits for the
+driver: a full ring drops (counted), it does not block kprintf. A panic
+path tries one last flush. Limits, to say in the docs: nothing before
+usbhid runs (an early hang shows only through <a href="/rainyday/status/ticket/0148/">0148</a>'s RAM log or a real
+serial line); it rides on rumpusb/usbhid, the parts that sometimes fail.</p>
+<p>Done when: on the NUC (or ford), with an ESP32-S3 as the dongle (never
+the NUC's C3), the boot log from 0.000000 on and a root login reach
+plexus through the S3; unplugging and replugging it loses nothing but
+what the ring dropped.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-16: 2026-12-16: the kernel side: rainyday.logtty=ttyACMn|ttyUSBn. When usbhid's tty-host tty of that name appears, the log goes there from the oldest line kept (the boot's from 0.000000, as the 64 KiB ring still holds them), then each new line; without '&lt;p&gt;', CR LF. It never waits on the driver: the port's output ring (4 KiB) is topped up from the log ring as the driver reads; what the log ring overwrote meanwhile is skipped and said ('[logtty: N bytes of the log lost]'); an unplug keeps the place, a replug goes on from it. tools/logttytest.sh (QEMU usb-serial, an FTDI, on xHCI; rumpusb + usbhid -b): boot lines, a later line, a line written while unplugged and one after the replug all arrive, CR LF: ok on gcc and pxx kernels. Left: a getty on the same port (the image's inittab), and the hardware check (an ESP32-S3 on the NUC or ford, never the NUC's C3; none is plugged in now: needs the owner).</li>
+<li>2026-12-16: the login: tools/live/rainyday-ttylogin (inittab ::once in mklive): with rainyday.logtty=NAME it waits for /dev/NAME, runs a root login there (setsid -c: the port its controlling terminal), and again after an unplug. logttytest.sh now drives the port both ways (a socket chardev): a command typed there runs as root and its output comes back: ok. Left: the hardware check (an ESP32-S3 on the NUC or ford; needs the owner).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0147-kernel-console-on-a-usb-serial-port-ttyacm-ttyusb.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

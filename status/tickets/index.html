@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tickets — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/tickets/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Tickets — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/tickets/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav site-nav-wide">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content content-wide">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/tickets/">pxxc.org/rainyday/</a>.</p>
+
+<p class="fg-soft">Rainyday's own tickets, one Markdown file each in
+<a href="https://github.com/yoctobyte/rainyday/tree/main/docs/tickets"><code>docs/tickets/</code></a>, highest priority first.
+<a href="/rainyday/docs/development/tickets/">How they work</a>.</p>
+<nav class="board-jump">
+  <a href="#working">working (3)</a><a href="#open">open (24)</a><a href="#blocked">blocked (1)</a>
+</nav>
+
+<details class="board-section" id="working" open>
+  <summary><h2>working (3)</h2></summary>
+  
+<div class="table-scroll"><table>
+  <thead><tr><th>Ticket</th><th>What</th><th>Type</th><th>Area</th><th>Priority</th></tr></thead>
+  <tbody>
+  
+  <tr><td><a href="/rainyday/status/ticket/0172/">0172</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0172/">Optical drives: ATAPI on AHCI, and over USB</a></td>
+      <td>feature</td><td>dev</td><td>70</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0083/">0083</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0083/">RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></td>
+      <td>research</td><td>proc</td><td>50</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0195/">0195</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0195/">App round 6: Node.js</a></td>
+      <td>umbrella</td><td>proc</td><td>40</td></tr>
+  
+  </tbody>
+</table></div>
+
+</details>
+
+<details class="board-section" id="open" open>
+  <summary><h2>open (24)</h2></summary>
+  
+<div class="table-scroll"><table>
+  <thead><tr><th>Ticket</th><th>What</th><th>Type</th><th>Area</th><th>Priority</th></tr></thead>
+  <tbody>
+  
+  <tr><td><a href="/rainyday/status/ticket/0015/">0015</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0015/">Security</a></td>
+      <td>umbrella</td><td>security</td><td>90</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0171/">0171</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0171/">Rainyday under the Nodisx installer</a></td>
+      <td>umbrella</td><td>build</td><td>75</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0167/">0167</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0167/">CPU ports: Rainyday on other 64-bit machines, aarch64 first</a></td>
+      <td>umbrella</td><td>build</td><td>70</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0181/">0181</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0181/">FAT in a process of our own</a></td>
+      <td>feature</td><td>fs</td><td>70</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0174/">0174</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0174/">Graphics drivers built on site, no drmhost binaries on images handed out</a></td>
+      <td>feature</td><td>build</td><td>65</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0073/">0073</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0073/">Hardware watchdog: AMD&#39;s chipset TCO timer (sp5100_tco), so a hung kernel reboots unattended</a></td>
+      <td>feature</td><td>dev</td><td>60</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0169/">0169</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0169/">Direct3D on the host GPU: venus (Vulkan over not-gpu) with DXVK</a></td>
+      <td>feature</td><td>proc</td><td>60</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0180/">0180</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0180/">An installed system that starts from a USB disk</a></td>
+      <td>feature</td><td>build</td><td>60</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0192/">0192</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0192/">Beyond the big kernel lock: many-core scaling</a></td>
+      <td>umbrella</td><td>proc</td><td>60</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0147/">0147</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0147/">kernel console on a USB serial port (ttyACM/ttyUSB through usbhid): the log, replayed from boot, and a login, for boxes without a serial line</a></td>
+      <td>feature</td><td>dev</td><td>55</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0081/">0081</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0081/">NUC benchmark vs Alpine: hang after ~1.2 GiB TCP receive, TCP send 20 Mb/s, AHCI read 8x slow, no turbo</a></td>
+      <td>umbrella</td><td>dev</td><td>50</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0064/">0064</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0064/">Linux&#39;s DRM drivers (bochs, then amdgpu, i915, nouveau) through a LinuxKPI-style layer: display control, /dev/dri, Mesa</a></td>
+      <td>feature</td><td>dev</td><td>40</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0065/">0065</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0065/">Auto graphics: gpud picks a driver process per card, the boot framebuffer as the fallback</a></td>
+      <td>feature</td><td>dev</td><td>40</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0070/">0070</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0070/">systemd and GNOME on Rainyday</a></td>
+      <td>umbrella</td><td>proc</td><td>40</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0158/">0158</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0158/">The pxx-built kernel&#39;s system calls and switches take twice the gcc-built kernel&#39;s time</a></td>
+      <td>bug</td><td>build</td><td>40</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0166/">0166</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0166/">Virtualization on Rainyday</a></td>
+      <td>feature</td><td>virt</td><td>40</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0191/">0191</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0191/">Network namespaces with devices: veth, ip link set netns</a></td>
+      <td>feature</td><td>net</td><td>35</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0068/">0068</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0068/">ESP32-S3 network: openeth in QEMU, Wi-Fi on the board</a></td>
+      <td>feature</td><td>esp32</td><td>30</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0163/">0163</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0163/">Audit Rainyday against other kernels&#39; exploits; Rainyday as a gate host (plan)</a></td>
+      <td>plan</td><td>security</td><td>30</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0164/">0164</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0164/">Rainyday as a server: a server&#39;s stack, inventory</a></td>
+      <td>research</td><td>net</td><td>30</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0058/">0058</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0058/">Opaque buffer handle for read/write (no second copy)</a></td>
+      <td>feature</td><td>fs</td><td>20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0082/">0082</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0082/">USB after 0080: per-transfer cost, shared buffers, reset, single-transfer cancel</a></td>
+      <td>feature</td><td>dev</td><td>20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0067/">0067</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0067/">ACPI beyond the basics: embedded controller, GED, hotplug notify, _SRS, S3</a></td>
+      <td>feature</td><td>acpi</td><td>3</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0089/">0089</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0089/">USB class drivers under rumpusb (route B): keyboards/mice, serial, storage, video</a></td>
+      <td>feature</td><td>dev</td><td>2</td></tr>
+  
+  </tbody>
+</table></div>
+
+</details>
+
+<details class="board-section" id="blocked" open>
+  <summary><h2>blocked (1)</h2></summary>
+  
+<div class="table-scroll"><table>
+  <thead><tr><th>Ticket</th><th>What</th><th>Type</th><th>Area</th><th>Priority</th></tr></thead>
+  <tbody>
+  
+  <tr><td><a href="/rainyday/status/ticket/0079/">0079</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0079/">e1000e (I218-V): no traffic after a cable replug (100 to 1000 Mb/s)</a></td>
+      <td>bug</td><td>net</td><td>60</td></tr>
+  
+  </tbody>
+</table></div>
+
+</details>
+
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  <script src="/rainyday/static/js/board.js?v=1787846214"></script>
+</body>
+</html>

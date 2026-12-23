@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0118 ntcon&#39;s key test stalls now and then (suite: status 124 after &#39;a buffer taller than the window right&#39;) — Rainyday</title>
+  <meta name="description" content="intermittent: ntcon never prints its &#39;wait N, keys&#39; line; ptyrun kills it at 30 s">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0118/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0118 ntcon&#39;s key test stalls now and then (suite: status 124 after &#39;a buffer taller than the window right&#39;) — Rainyday">
+  <meta property="og:description" content="intermittent: ntcon never prints its &#39;wait N, keys&#39; line; ptyrun kills it at 30 s">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0118/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0118/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0118</span> ntcon&#39;s key test stalls now and then (suite: status 124 after &#39;a buffer taller than the window right&#39;)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>intermittent: ntcon never prints its &#39;wait N, keys&#39; line; ptyrun kills it at 30 s</p></blockquote>
+  <p>Seen twice on 2026-12-12 in the plain suite, with the host at load 16-20: once during <a href="/rainyday/status/ticket/0111/">0111</a> (before any <a href="/rainyday/status/ticket/0117/">0117</a> code) and once with <a href="/rainyday/status/ticket/0117/">0117</a> part 2 (ntcon runs before nthost, and the new look code is idle until a settings message comes). ntcon.out ends after 'a buffer taller than the window right' and never prints 'ntcon: wait %lu, keys ...'. So it stalls between SetConsoleScreenBufferSize back to 80x25, SetConsoleMode(in, 0), writing 'ready for keys', WaitForSingleObject(in, 10 s) and the three key reads. That means fewer than three key events, or a call that never returns. The script (con.in) sends 'x', ESC [A, ESC O P as soon as 'ready for keys' is on the screen. NOT makes the terminal raw when the console attaches (nt_con.c), so the keys are not stuck in a line-mode buffer.</p>
+<p>Next: run the ntcon part alone in a loop under load, with NOT verbose, to see the key events NOT makes from the pty bytes (a split ESC sequence?) and where the thread waits.</p>
+<p>Done when: the cause is fixed; 20 ntcon runs under load without a stall.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: Cause: the test harness, not NOT. ptyrun gives each 'wait' 10 s, counted from when the step starts. The first wait ('ready for keys') starts with the program, so on a loaded host (load 16-20, the VM starved) ntcon's earlier steps can take more than 10 s to reach it. ptyrun then stops its script and never sends the keys; ntcon times out its 10 s WaitForSingleObject and blocks in ReadConsoleInput; ptyrun kills it at 30 s and returns 124. ptyrun's 'never saw' line went to stderr, which the suite didn't capture. Evidence:</li>
+<li>12 loop runs in the VM with two CPU hogs: all passed, 7-8 s each.</li>
+<li>With PTYRUN_WAIT_MS=2000, run 1 reached the keys inside 2 s and run 2 reproduced the exact signature: status 124 at 30 s, ntcon.out ending at 'a buffer taller than the window right', ptyrun saying 'never saw &quot;ready for keys&quot;'.
+Fix: ptyrun takes PTYRUN_WAIT_MS (default 10 s as before); rulswtest gives ntcon's two ptyrun runs 25 s a wait (45 s for the program, 60 s overall) and prints ptyrun's stderr as 'rulsw: app ntcon ptyrun&gt;'.</li>
+<li>2026-12-12: open -&gt; done. harness: ptyrun's wait 10 s on a loaded host; 25 s for ntcon, its stderr shown</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0118-ntcon-s-key-test-stalls-now-and-then-suite-status.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0056 DMA-mapped pages and fork — Rainyday</title>
+  <meta name="description" content="a page mapped for DMA is copied on write after fork: the device keeps writing the child&#39;s copy">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0056/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0056 DMA-mapped pages and fork — Rainyday">
+  <meta property="og:description" content="a page mapped for DMA is copied on write after fork: the device keeps writing the child&#39;s copy">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0056/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0056/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0056</span> DMA-mapped pages and fork</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>a page mapped for DMA is copied on write after fork: the device keeps writing the child&#39;s copy</p></blockquote>
+  <p>Found reading vfio.c for the gate model (<a href="/rainyday/status/ticket/0053/">0053</a>). MAP_DMA holds the frame
+(frame_ref) but the frame is still an ordinary private page. After a
+fork, uvm_copy shares it write-protected; the parent's first write copies
+it (uvm_fault: refs &gt; 1), so the parent goes on with a new page while the
+device reads and writes the old one, now the child's. Without a fork the
+same happens on any write fault that finds the DMA reference
+(frame_refs(old) == 2 with one PTE): mprotect read-only then writable.
+Linux: pages pinned for DMA are copied eagerly for the child at fork
+(page_maybe_dma_pinned), and the parent keeps the pinned one.</p>
+<p>Same user, so not a wall between users; but the driver's memory and its
+device's diverge silently, and a child that drops privileges keeps a page
+the device writes. Fix: a pin count on the frame (separate from refs);
+fork copies pinned private pages for the child; a write fault on a page
+whose only other references are pins keeps it.</p>
+<p>Done when: user/dmaforktest (a driver maps a page, forks, writes it; the device (vfiodev_test, edu DMA) sees the parent's write) passes with intel-iommu.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-20: Fixed: a pin count per frame, separate from refs (mm/pmm.c frame_pin/frame_unpin/frame_pins); vfio.c map_dma pins (and first makes a page of a private writable region its own with a write fault, so a page fork left shared is not pinned shared), unmap and the domain's end unpin. mm/uvm.c: a write fault, mprotect and ptrace's copy count only users that are not pins (shared_frame); uvm_copy gives the child a copy of a pinned private page at fork, the parent keeps the pinned one writable. Test user/dmaforktest (run by tools/vfiotest.sh, in the units quick list where it says skipped): queues and data page mapped for DMA, fork, the parent writes its command, the device answers in the parent's page, the child's copy is untouched; again after mprotect RO/RW. Fails on the old kernel (no completion), passes gcc and pxx with intel-iommu. Left: a page of a read-only private region pinned for device reads while a fork child shares it is still copied by a later mprotect RW (Linux unshares at pin time; not done here).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0056-dma-mapped-pages-and-fork.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

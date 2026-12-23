@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0142 ros-build: ReactOS&#39;s DLLs with clang-cl — Rainyday</title>
+  <meta name="description" content="Owner 2026-12-13 (0139): ReactOS&#39;s DLLs are built with clang-cl (host LLVM), with tools/ros-clangcl as the wrapper, plus at most one small, marked compatibility patch for what the wrapper can&#39;t do. No ReactOS source rewrites. Done when ros-build builds every DLL it builds today with clang-cl, the imports check, the suite, ntinitfault, ntthreadfault, ntmissing, ntgdiprint, ntprint and all 11 apps pass, pseh-check/seh-scopes find no empty scopes, and patch 0035 is dropped.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0142/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0142 ros-build: ReactOS&#39;s DLLs with clang-cl — Rainyday">
+  <meta property="og:description" content="Owner 2026-12-13 (0139): ReactOS&#39;s DLLs are built with clang-cl (host LLVM), with tools/ros-clangcl as the wrapper, plus at most one small, marked compatibility patch for what the wrapper can&#39;t do. No ReactOS source rewrites. Done when ros-build builds every DLL it builds today with clang-cl, the imports check, the suite, ntinitfault, ntthreadfault, ntmissing, ntgdiprint, ntprint and all 11 apps pass, pseh-check/seh-scopes find no empty scopes, and patch 0035 is dropped.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0142/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0142/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0142</span> ros-build: ReactOS&#39;s DLLs with clang-cl</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · build · opened 2026-12-13</span></p>
+  
+  
+  <blockquote><p>Owner 2026-12-13 (0139): ReactOS&#39;s DLLs are built with clang-cl (host LLVM), with tools/ros-clangcl as the wrapper, plus at most one small, marked compatibility patch for what the wrapper can&#39;t do. No ReactOS source rewrites. Done when ros-build builds every DLL it builds today with clang-cl, the imports check, the suite, ntinitfault, ntthreadfault, ntmissing, ntgdiprint, ntprint and all 11 apps pass, pseh-check/seh-scopes find no empty scopes, and patch 0035 is dropped.</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: Done. tools/ros-build.sh builds both trees with clang-cl through tools/ros-clangcl (430 s for the whole set on a warm tree). What it took beyond <a href="/rainyday/status/ticket/0139/">0139</a>'s experiment, all in the wrapper but one line: msvcrt's MSVC-only MASM sources (cpp_alias, cpp_vtables, __CxxFrameHandler3) and alias.inc's CREATE_ALIAS (oldnames) go through masm2gas.py to LLVM's assembler, whose weak externals search ALIAS as MASM's do (GNU as's search NOLIBRARY, so lld-link left msvcrt's C++ exports and the old POSIX names undefined, and gas's .weakref made none at all); spec2def's generated MASM (stubs, import aliases such as msvcrt's -impsym _swprintf) goes to llvm-ml; the cl shim makes ksamd64.inc's GNU form from the build's own MASM one (no gcc build needed); patch <a href="/rainyday/status/ticket/0008/">0008</a> no longer lists BaseProcessInitPostImport twice at 0x502. tree.patch, the one compatibility patch, gains a single line: comdlg32's Romanian 'at\xE2t' (a Latin-1 byte escape in a UTF-8 file, which llvm-rc refuses) as 'atât'; it is applied file by file, and at 0db2415 two of its parts are upstream already (host-tools, runtmchk), so skipped. Patch <a href="/rainyday/status/ticket/0035/">0035</a> dropped. Checks: ros-imports-check PASS; seh-scopes: no empty or inverted scope in any DLL (kernel32 65 functions 85 scopes, gcc's had 17 empty; ntdll 60, user32 62, comctl32 68, crypt32 93); ntthreadfault, ntinitfault, ntmissing, ntgdiprint, ntprint PASS; suite PASS; apps-check all 11 PASS. seh-scopes now finds an imported __C_specific_handler by its IAT slot and a forwarded one as imported.</li>
+<li>2026-12-13: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0142-ros-build-reactos-s-dlls-with-clang-cl.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

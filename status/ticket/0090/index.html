@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0090 Regress 12-08 with busybox-pxx53fd: rumpnic virtio and rtl8139 as a user hang after virt0; sysrq serial BREAK; timertest getoverrun EINTR — Rainyday</title>
+  <meta name="description" content="full regress on pxx&#39;s busybox-pxx53fd (12-08) 219 ok / 20 failed; none from the busybox; all fixed or explained (12-09), waiting for the next full regress">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0090/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0090 Regress 12-08 with busybox-pxx53fd: rumpnic virtio and rtl8139 as a user hang after virt0; sysrq serial BREAK; timertest getoverrun EINTR — Rainyday">
+  <meta property="og:description" content="full regress on pxx&#39;s busybox-pxx53fd (12-08) 219 ok / 20 failed; none from the busybox; all fixed or explained (12-09), waiting for the next full regress">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0090/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0090/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0090</span> Regress 12-08 with busybox-pxx53fd: rumpnic virtio and rtl8139 as a user hang after virt0; sysrq serial BREAK; timertest getoverrun EINTR</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · dev · opened 2026-12-08</span></p>
+  
+  
+  <blockquote><p>full regress on pxx&#39;s busybox-pxx53fd (12-08) 219 ok / 20 failed; none from the busybox; all fixed or explained (12-09), waiting for the next full regress</p></blockquote>
+  <p>The first full regress with pxx's new busybox (busybox-pxx53fd, pxx 53fd5717c0) found 20 failures; none came from the busybox (each failure repeats with busybox-pxx2829, and units do not use BB). Fixed at once:</p>
+<ul>
+<li>limtest (5 units runs): 197a91f made setpriority honour RLIMIT_NICE but init's RLIMIT_NICE was infinite, so a user could lower its nice; now 0 as Linux.</li>
+<li>falloctest through fuse2fs: 7ed7e25's SEEK_DATA/SEEK_HOLE checks cannot hold where the filesystem does not report holes (fuse2fs has no lseek; Linux then answers all-data); the test now checks the generic answer there.</li>
+<li>regress.sh's own bugs: the AML check wanted exit 0 where amltest exits 1 on the error it is meant to count; the host's grep is now ugrep, which rejects wctest's unbalanced '(' in an ERE; &quot;downtest panic: ok&quot; tripped the panic filter.</li>
+</ul>
+<p>Left:</p>
+<ul>
+<li>rumpnic with NetBSD's vioif (virtio, IOMMU=1, as 150) and re (rtl8139, gated after boot, as 150) hangs after &quot;virt0: Ethernet address&quot; (no &quot;bridged to&quot;, tun0 never renamed), gcc and pxx kernels. Also without -u 150; also on a 12-06 kernel (0e070f8); also with rumpnic built from before ae984f1 (rumphost.c split). e1000, igb, pcnet pass with the same binary. Suspect: the rump obj tree (only librumpdev_usb.a changed 12-07) or older; never seen passing in a log on record.</li>
+<li>sysrq: &quot;serial BREAK then w&quot; fails (gcc and pxx).</li>
+<li>timertest getoverrun EINTR once (units pxx with invariants): flaky?</li>
+</ul>
+<p>Done when: the three are understood and the full regress passes on busybox-pxx53fd.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-08: opened.</li>
+<li>2026-12-09: timertest getoverrun: not EINTR (the errno printed was stale) but a race: the timer (10 ms) fired again between sigtimedwait and timer_getoverrun, and the new expiry reset the count. timer_getoverrun now reports the last taken signal's overruns (set when the signal is taken, as Linux's it_overrun_last). timertest gcc x3, pxx ok. sysrq serial BREAK: the kernel of ba437a4 passes today's sysrqcheck, so a kernel regression; bisecting.</li>
+<li>2026-12-09: sysrq serial BREAK: bisected to 1602ae8, whose only kernel change made <code>sysrq t</code>'s lines longer: timing. The test stops reading the console while it sleeps, the transmitter stalls, the plain w waits in the receive FIFO when the BREAK comes; QEMU sets LSR's BI at once (its NUL behind the w), so the w was taken as the BREAK and the NUL as SysRq's key. Now any LSR read (the transmit wait's too, which also cleared BI) keeps the bit until the NUL it came with is taken, and only that NUL is the BREAK. sysrqcheck gcc x2, pxx ok.</li>
+<li>2026-12-09: rumpnic virtio with IOMMU=1: not a hang in our code. The device lacked VIRTIO_F_ACCESS_PLATFORM (features 0x130870020: V1 only), so QEMU's virtio bypassed the vIOMMU and took the driver's IOVAs as guest-physical: the control queue's command (bridge_add's promiscuous mode) never completed (main thread in a futex, no VT-d fault: the device never went through it). With iommu_platform=on NetBSD's virtio fails negotiation (it lacks ACCESS_PLATFORM; not patched). Under a vIOMMU without it virtio is not confined anyway, so regress now runs virtio without the IOMMU, as 150: PASS. rtl8139 gated after boot as 150: 4 of 4 PASS today (gcc 3, pxx 1), not reproduced; rumpnictest now dumps the stuck driver's threads (sysrq t, /proc syscall) and the kernel's IOMMU lines when the bridge never comes, should it recur.</li>
+<li>2026-12-09: all three understood (two fixed, one a test setup the driver cannot meet, one regress failure not reproduced). Left: the next full regress (not run here: touched tests only) to confirm, then done.</li>
+<li>2026-12-12: open -&gt; done. 12-12 on 4ec1320+ (busybox-pxx53fd): all seven rumpnic variants of regress PASS (e1000; igb as 150; pcnet; e1000 IOMMU as 150; pcnet IOMMU as 150 gated after boot; rtl8139 as 150 gated after boot; virtio as 150), sysrqcheck ok, timertest gcc x2 and pxx ok. The three are understood and fixed (timer_getoverrun, the serial BREAK) or a setup NetBSD's virtio cannot meet (no ACCESS_PLATFORM); confirmed by rerunning what failed rather than the full suite (the cadence rule).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0090-regress-12-08-with-busybox-pxx53fd-rumpnic-virtio.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

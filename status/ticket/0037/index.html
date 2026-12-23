@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0037 Driver confinement as documented — Rainyday</title>
+  <meta name="description" content="The docs promise each driver its own mount namespace and user; nothing calls unshare(CLONE_NEWNS), and all usbhid instances share one uid. Seccomp lists are the only wall against mremap (C7).">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0037/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0037 Driver confinement as documented — Rainyday">
+  <meta property="og:description" content="The docs promise each driver its own mount namespace and user; nothing calls unshare(CLONE_NEWNS), and all usbhid instances share one uid. Seccomp lists are the only wall against mremap (C7).">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0037/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0037/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0037</span> Driver confinement as documented</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>The docs promise each driver its own mount namespace and user; nothing calls unshare(CLONE_NEWNS), and all usbhid instances share one uid. Seccomp lists are the only wall against mremap (C7).</p></blockquote>
+  <p>Audit item 10 of the device review. <code>drivers/lib/confine.c</code>,
+<code>drivers/usbhid/usbhid.c:199</code>.</p>
+<ul>
+<li><code>confine_become</code>: a mount namespace with nothing but what the driver
+needs (or an empty root), then the uid drop, no-new-privs, seccomp.</li>
+<li>A uid per instance (<code>drv-usb.N</code>) where practical, or no signals between
+instances.</li>
+<li>Review each driver's seccomp list against what it really calls; keep it
+minimal, and note the list in the driver's header.</li>
+<li>The vfio fd: <code>CAP_SYS_RAWIO</code> is checked at open only; say so in
+<code>docs/userland-drivers.md</code>, or re-check per operation in no-IOMMU mode.</li>
+</ul>
+<p>Done when: <a href="/rainyday/status/ticket/0039/">0039</a>'s tests run inside the real confinement and fail to: open a file, signal a sibling driver, mremap a BAR, ptrace anything.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: confine_become (drivers/lib/confine.c): a mount namespace of its own with an empty read-only tmpfs root (chroot after mount: pivot_root cannot move an initramfs root), then ids, no-new-privs, seccomp; tgkill in the filter only to its own tgid, so instances sharing drv-usb cannot signal each other (instead of a uid per instance). Seccomp lists reviewed and written in usbhid.c and rumpnic.c headers (usbhid: pause dropped, used only before confinement; the rest needed by glibc or pxx's libc). docs/userland-drivers.md: confinement as built, CAP_SYS_RAWIO checked at open only, isolation groups. Test drivers/lib/confine_test.c (tools/vfiotest.sh LIB=1): a confined driver holding a gated NVMe cannot open a file, signal a same-uid sibling, mremap its BAR, ptrace or process_vm_readv; ok on gcc and pxx kernels (gcc and pxx builds), IOMMU=ir and none; with the old confine.c it fails (files open, tgkill kills the sibling). usbtest xhci/uhci/ohci/companion/IOMMU=ir with -u 150 and rumpnictest e1000, igb -u 150, pcnet IOMMU=1 BIND=1 -u 150 pass on both kernels. Left: rump's threads, started before confinement, keep the old root (root is per thread after unshare, as on Linux): only the filter walls them.</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0037-driver-confinement-as-documented.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

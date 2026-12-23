@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Consoles and the screen — Rainyday docs</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/using/consoles/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Consoles and the screen — Rainyday docs">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/using/consoles/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How it works</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/riscv64/">64-bit RISC-V</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="consoles-and-the-screen">Consoles and the screen</h1>
+<p>Rainyday has twelve text consoles, <code>/dev/tty1</code> to <code>/dev/tty12</code>. The screen
+and each serial port show one of them.</p>
+<p>At the start, the screen and the first serial port are both on console 1.
+What you type on either goes to the same shell.</p>
+<h2 id="switching">Switching</h2>
+<ul>
+<li><strong>At the keyboard:</strong> Alt+F1 to Alt+F12, or Ctrl+Alt+F1 and so on.</li>
+<li><strong>From a shell:</strong> <code>chvt 3</code>.</li>
+<li><strong>A serial port:</strong> <code>echo 2 &gt; /sys/class/tty/ttyS1/rainyday_console</code> puts
+the second port on console 2. <code>0</code> takes it off.</li>
+<li><strong>At boot:</strong> <code>rainyday.console=screen:1,ttyS0:1,ttyS1:2</code>.</li>
+</ul>
+<p>Run one login on console 1, not one on <code>tty1</code> and another on <code>ttyS0</code>: they
+would read the same keys and each get half.</p>
+<h2 id="the-kernels-log">The kernel's log</h2>
+<p><code>dmesg</code> shows it, and it appears on console 1 as well. The log holds the last
+64 KiB.</p>
+<p>To follow the log of a machine without a working screen or network, plug in a
+USB serial adapter, and boot with <code>rainyday.logtty=ttyUSB0</code> (or <code>ttyACM0</code>).
+The log is sent from the first line on, and the live image also puts a root
+login there. It needs <a href="../usb/">NetBSD's USB stack</a> on the image, and starts
+once that runs. It has been tested in QEMU only.</p>
+<h2 id="after-a-crash">After a crash</h2>
+<p>On a machine that keeps its memory over a restart, the log of the boot
+before can be read back. Give the kernel a piece of memory for it, as with
+Linux's ramoops:</p>
+<pre><code><div class="highlight"><pre><span></span>ramoops.mem_address=0x8000000 ramoops.mem_size=0x100000
+</pre></div>
+</code></pre>
+<p>After the restart the old log is <code>/sys/fs/pstore/console-ramoops-0</code>. Whether
+memory survives depends on the machine's firmware. A power cut always loses
+it.</p>
+<h2 id="the-emergency-keys">The emergency keys</h2>
+<p>Alt+SysRq and a letter work when nothing else does. On a serial console,
+send a break and then the letter within five seconds.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>t</code></td>
+<td>Lists every process, and what it waits for</td>
+</tr>
+<tr>
+<td><code>w</code></td>
+<td>Lists only those stuck in the kernel</td>
+</tr>
+<tr>
+<td><code>b</code></td>
+<td>Restarts at once, without writing the disks</td>
+</tr>
+<tr>
+<td><code>h</code></td>
+<td>Lists the keys</td>
+</tr>
+</tbody>
+</table>
+<p><code>t</code> and <code>w</code> are off by default, as in Linux distributions. <code>echo 1 &gt; /proc/sys/kernel/sysrq</code> allows all of them, and root can always write a
+letter to <code>/proc/sysrq-trigger</code>.</p>
+<h2 id="keyboard-layouts">Keyboard layouts</h2>
+<p>The text consoles have the US layout, and no other can be loaded yet. A
+desktop brings its own layouts.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/using/">← Using it</a>
+    <a class="next" href="/rainyday/docs/using/filesystems/">Disks and filesystems →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+<script>
+  (function () {
+    var b = document.querySelector(".docs-menu");
+    b.parentNode.classList.add("folds");
+    b.addEventListener("click", function () {
+      b.setAttribute("aria-expanded", b.parentNode.classList.toggle("open"));
+    });
+  })();
+</script>
+
+</body>
+</html>

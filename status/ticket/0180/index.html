@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0180 An installed system that starts from a USB disk — Rainyday</title>
+  <meta name="description" content="rainyday-install onto a USB stick: said done, but the kernel found no root (its USB driver is a program on that stick); now a small initramfs starts usbhid first">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0180/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0180 An installed system that starts from a USB disk — Rainyday">
+  <meta property="og:description" content="rainyday-install onto a USB stick: said done, but the kernel found no root (its USB driver is a program on that stick); now a small initramfs starts usbhid first">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0180/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0180/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0180</span> An installed system that starts from a USB disk</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">feature · build · priority 60 · opened 2026-12-23</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0171/">0171 Rainyday under the Nodisx installer</a></p>
+  
+  <blockquote><p>rainyday-install onto a USB stick: said done, but the kernel found no root (its USB driver is a program on that stick); now a small initramfs starts usbhid first</p></blockquote>
+  <p>rainyday-install onto a USB stick (nbdN, served by usbhid) said &quot;done&quot;, but
+the installed system panicked at start: <code>root=UUID=...: no such disk</code>. The
+stick's driver is a program, and it lay on the stick.</p>
+<p>Now such an install gets <code>/boot/initrd-usb</code> (2.5 MB: busybox, musl's loader,
+usbhid): it starts usbhid on every controller, waits for the root by its UUID
+(60 s, then a shell), mounts it and hands over with switch_root. usbhid keeps
+serving the disk from there; init's own instances wait for controllers nobody
+holds. The boot line has no <code>root=</code>, which the kernel would look for itself.</p>
+<p>Left: an image with USBDRIVER=rumpusb (refused with a message); a real
+machine; what a stick pulled out while running does to the system.</p>
+<p>Done when: installed onto a stick from the live image and started by BIOS and
+by UEFI, a write before power-off is on the stick; the same on a real machine.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-23: opened.</li>
+<li>2026-12-23: done in QEMU: live stick (BIOS) to a second stick, started by BIOS (7 s) and UEFI (10 s); 60 MB written just before poweroff, without sync, right on the host, e2fsck clean. The disk list leaves out nbd nodes nothing is on (with them there was never only one disk).</li>
+<li>2026-12-23: tools/installtest.py: live image to installed disk to both firmwares, each disk read on the host after power-off: usb-bios-usb and cd-uefi-nvme ok.</li>
+<li>2026-12-23: the stick pulled out while the installed system runs (QEMU, device_del): the kernel and what is in memory go on, reads and writes answer EIO (allocating ones said ENOSPC: fixed in ext2.c), umount works; programs not in memory cannot start, poweroff among them, so it takes the power button. What was written in the last seconds without sync is not on the stick, the filesystem otherwise whole. Left: rumpusb images, a real machine.</li>
+<li>2026-12-23: images with rumpusb: initrd-usb starts NetBSD's stack and usbhid -b (hid, storage) in usbhid's place; the installed system's own usbhid-bus finds those interfaces claimed and leaves them. installtest on an image with rumpusb and no usbhid instance: cd-bios-usb and usb-uefi-usb ok (each installed disk started by BIOS and by UEFI). Left: a real machine.</li>
+<li>2026-12-23: Nodisx's installer can put Rainyday on a USB disk with the same scheme (initrd-usb with usbhid, loaded by Limine): installed from CD, started alone from the USB disk by BIOS and by UEFI, in QEMU. Not tried: rumpusb there, a real machine.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0180-an-installed-system-that-starts-from-a-usb-disk.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

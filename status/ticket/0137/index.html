@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0137 A program&#39;s Print menu: GDI printing needs a printer driver — Rainyday</title>
+  <meta name="description" content="a program&#39;s Print menu (GDI: CreateDC on a printer, StartDoc, StartPage, drawing, EndPage) through NOT to a printer: ReactOS has no printer driver (no unidrv or pscript code) and its gdi32 printing is partly stubbed, so NOT&#39;s own win32k could draw the pages and send them to the spooler">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0137/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0137 A program&#39;s Print menu: GDI printing needs a printer driver — Rainyday">
+  <meta property="og:description" content="a program&#39;s Print menu (GDI: CreateDC on a printer, StartDoc, StartPage, drawing, EndPage) through NOT to a printer: ReactOS has no printer driver (no unidrv or pscript code) and its gdi32 printing is partly stubbed, so NOT&#39;s own win32k could draw the pages and send them to the spooler">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0137/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0137/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0137</span> A program&#39;s Print menu: GDI printing needs a printer driver</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0131/">0131 App round 2: new kinds (sound player, HTTPS download, printing)</a></p>
+  
+  <blockquote><p>a program&#39;s Print menu (GDI: CreateDC on a printer, StartDoc, StartPage, drawing, EndPage) through NOT to a printer: ReactOS has no printer driver (no unidrv or pscript code) and its gdi32 printing is partly stubbed, so NOT&#39;s own win32k could draw the pages and send them to the spooler</p></blockquote>
+  <p><a href="/rainyday/status/ticket/0134/">0134</a> prints RAW jobs: the program writes the printer's language itself. Most programs print through GDI.
+They make a DC for the printer and draw on it, and Windows's printer driver (unidrv, pscript, XPS) turns the
+pages into the printer's language. ReactOS ships no printer driver: win32ss/printing/drivers/unidrv holds
+only resources. Its gdi32 printing is partly stubbed too (the EMF spool calls are UNIMPLEMENTED, and
+StartDocW calls NtGdiStartDoc only when StartDocPrinter failed).</p>
+<p>A way that fits NOT, which has its own win32k (nt_gdi.c): a printer DC is a page bitmap in NOT. EndPage
+turns it into a page of a format a host can print, and EndDoc sends the pages to the spooler as one RAW job,
+to &quot;File Printer&quot; or any port. PDF is the obvious format (CUPS and every viewer take it); PWG raster or
+PostScript are the alternatives. The owner chooses the format (morning list); PDF is the default.</p>
+<p>Done when: a real program's printing (e.g. notepad++ or SumatraPDF, File &gt; Print to &quot;File Printer&quot;) makes a
+file a viewer opens, with the document's text in it; checked in apps-check.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened, from <a href="/rainyday/status/ticket/0134/">0134</a>.</li>
+<li>2026-12-12: poke: go. NOT draws the pages as PDF and hands them to the host's CUPS when there is one (lp/IPP), so
+the host's printers show as Windows printers; a PDF file is the fallback. The default format stays the owner's
+question, so either answer must be a small switch. Tests must never reach the owner's real printers: they use a
+stand-in lp, or no CUPS.</li>
+<li>2026-12-12: What ReactOS's gdi32 (56ca095) does for a printer DC:
+<ul>
+<li>IntCreateDICW returns NULL for every DC that isn't the display (&quot;WIP - GDI Print Commit coming in soon&quot;).
+The LDC it should make (LocalAlloc, pdcattr-&gt;pvLDC, iType LDC_LDC, hPrinter, pwszPort) is #if 0.</li>
+<li>StartDocW, StartPage, EndPage (IntEndPage), EndDoc and AbortDoc refuse a direct DC handle (LO_DC_TYPE): a
+printer DC must be an LO_ALTDC_TYPE handle with an LDC.</li>
+<li>StartDocW calls NtGdiStartDoc only when StartDocPrinter <em>failed</em> (PrnJobNo &lt;= 0): inverted.</li>
+<li>winspool's DocumentEvent is a stub that returns DOCUMENTEVENT_UNSUPPORTED (-1, the same as SP_ERROR), so
+StartDocW stops at its first DocumentEventEx. Windows carries on when the driver doesn't support an event.
+Plan:
+(1) gdi32 patch: printer DCs (OpenPrinter, NtGdiOpenDCW with hspool, an LDC), StartDocW's test the right way
+round, UNSUPPORTED taken as &quot;no driver event&quot;.
+(2) NOT's win32k: a printer DC is an ALTDC whose page is a bitmap (A4/Letter at 300 dpi from the DEVMODE),
+with printer device caps (DT_RASPRINTER, PHYSICALWIDTH, LOGPIXELS). EndPage adds the page to a PDF;
+EndDoc finishes it.
+(3) gdi32's EndDoc writes the PDF to the job (WritePrinter), so the spooler takes it to any port (File
+Printer: a PDF file).
+(4) The host's CUPS: printers from lpstat at the start; a port that a helper (not-print) sends on with
+lp -d.</li>
+</ul>
+</li>
+<li>2026-12-13: (1)-(4) work.
+<ul>
+<li>gdi32 patch <a href="/rainyday/status/ticket/0032/">0032</a> (all trees): printer DCs, StartDocW the right way round, UNSUPPORTED taken as success,
+IntEndPage's LDC_INIT_PAGE test the right way round, and EndDoc sending the PDF with WritePrinter.
+ros-build builds gdi32.</li>
+<li>NOT: not/nt_print.c writes the PDF (one RGB image a page, RunLengthDecode).
+<ul>
+<li>nt_gdi.c: printer DCs (A4, Letter, Legal, A3 or A5 from the DEVMODE; NOT_PRINT_DPI, default 300).</li>
+<li>Handlers: NtGdiStartDoc, StartPage, EndPage, EndDoc, AbortDoc and GetDeviceCapsAll.</li>
+</ul>
+</li>
+<li>The host's CUPS: nt_reg.c's host_printers makes a printer for each name <code>lpstat -e</code> gives.
+<ul>
+<li>Each printer's port is a FIFO in NOT_PRINT_DIR (default /run/not-print). not/not-print, run by not-start,
+sends what comes out of it on with <code>lp -d NAME</code>.</li>
+<li>NOT_PRINT_CUPS=0 turns this off. The host-run tests set it, so they never reach the owner's printers.</li>
+</ul>
+</li>
+<li>rulswtest: APPBIN (stand-in commands in /bin), and not-print staged with APPSTART=1.</li>
+<li>tools/ntgdiprint-check.sh, run with user/ntgdiprint.c:
+<ul>
+<li>Two pages: black bar and text, then a red square. EndDoc goes to File Printer.</li>
+<li>The PDF is rendered with pdftoppm, and its colours and text band are checked: PASS (1112836 bytes, 2 A4
+pages).</li>
+<li>CUPS=1 uses a stand-in lpstat and lp: <code>lp -d rainyday-test</code> gets the same PDF: PASS.</li>
+</ul>
+</li>
+<li>The suite, ntprint-check and apps-check (all 10) pass with the new gdi32. One suite run missed
+ntaudio's DirectSound cursor move (cursor moved 0); the rerun passed, so it is noted as timing, not fixed.</li>
+<li>Left:
+<ul>
+<li>A real program's Print menu in apps-check (Done when).</li>
+<li>The default printer from <code>lpstat -d</code> (HKCU Windows\Device).</li>
+<li>Flate instead of RunLength.</li>
+<li>NOT_PRINT_FORMAT, if the owner picks PWG or PostScript.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>2026-12-13: A real program's printing works: SumatraPDF prints hello.pdf (<code>-print-to &quot;File Printer&quot; -silent</code>).
+<ul>
+<li>It first failed with &quot;Printer with given name doesn't exist&quot;: its NewPrinter needs DocumentPropertiesW and
+DeviceCapabilitiesW (DC_PAPERS, DC_PAPERNAMES and DC_PAPERSIZE agreeing and non-zero).</li>
+<li>In ReactOS's winspool both go through the driver's UI DLL (DrvDocumentPropertySheets, DrvDeviceCapabilities).
+localspl names printui.dll, which has neither.
+<ul>
+<li>DeviceCapabilities answered GDI_ERROR.</li>
+<li>DocumentProperties' &quot;ReactOS backup&quot; gave the DEVMODE's size but never the DEVMODE.</li>
+</ul>
+</li>
+<li>Patch <a href="/rainyday/status/ticket/0033/">0033</a> (winspool): without a UI driver, DocumentProperties gives the printer's Default DevMode. Fields it
+leaves unset get defaults: A4, portrait, 300 dpi, colour, one copy. With DM_IN_BUFFER, the caller's fields are
+merged in.</li>
+<li>DeviceCapabilities answers from a table:
+<ul>
+<li>Papers: A4, Letter, Legal, A3, A5 (the sizes NOT's printer DCs know).</li>
+<li>300 dpi, colour, no bins, no duplex.</li>
+</ul>
+</li>
+<li>ros-build gains a drvs list: winspool.drv.</li>
+<li>apps-check gains sumatrapdf-print. The PDF NOT made has 1 A4 page; Sumatra auto-rotates the landscape
+file, as Windows does. It is rendered and checked for the file's red box and its text: PASS.</li>
+<li>ros-build applies <a href="/rainyday/status/ticket/0033/">0033</a> in every tree. The suite, ntgdiprint-check, ntprint-check and apps-check (all 11,
+sumatrapdf-print with them) pass with it.</li>
+</ul>
+</li>
+<li>2026-12-13: The default printer.
+<ul>
+<li>ReactOS's default (HKCU ...\Windows, Device) was &quot;Dummy Printer On LPT1&quot;, whose port goes nowhere. It is
+File Printer now: user.reg for new installs, and nt_reg.c's default_printer for existing hives.</li>
+<li>With the host's CUPS, the default is CUPS's own (<code>lpstat -d</code>). It falls back to File Printer when that
+printer is gone.</li>
+<li>ntgdiprint now prints to the default printer. It checks &quot;File Printer&quot;, or with CUPS=1 &quot;rainyday-test&quot;
+(the stand-in lpstat's default).</li>
+<li>Bug found on the way: NtGdiOpenDCW's display argument, a BOOL, arrives with junk in its register's upper
+half. NOT tested all 64 bits, so a printer DC came out a display DC whenever the junk was there; calling
+GetDefaultPrinterW first was enough. NOT now looks at the low 32 bits only.</li>
+</ul>
+</li>
+<li>2026-12-13: open -&gt; done. Done when met: SumatraPDF's printing in apps-check (sumatrapdf-print). Follow-ups if wanted: Flate; NOT_PRINT_FORMAT when the owner picks the format (morning list).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0137-a-program-s-print-menu-gdi-printing-needs-a-printer.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

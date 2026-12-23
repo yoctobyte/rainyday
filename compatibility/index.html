@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What runs on it — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/compatibility/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="What runs on it — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/compatibility/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<article class="docs-page">
+  <h1 id="what-runs-on-it">What runs on it</h1>
+<p>Tested means that someone looked at the result, not only that it started.
+Everything not listed here is untested, which is not the same as broken.
+<a href="/rainyday/contribute/">Tell us</a> what you find.</p>
+<h2 id="computers">Computers</h2>
+<table>
+<thead>
+<tr>
+<th>Machine</th>
+<th>Tested</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Intel NUC, Broadwell, HD 6000 graphics</td>
+<td>Boot, SATA disk, network (I218), USB disks, sound card and radio receiver, Vulkan and video on the graphics chip. No screen was attached</td>
+</tr>
+<tr>
+<td>AMD desktop, Radeon R7 (Bonaire)</td>
+<td>Boot, SATA disk, Realtek network through NetBSD's driver, USB keyboard, screen through Linux's Radeon driver</td>
+</tr>
+<tr>
+<td>An ESP32-S3 board with 8 MB of extra memory</td>
+<td>Boot, and small test programs</td>
+</tr>
+</tbody>
+</table>
+<h2 id="virtual-machines">Virtual machines</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>QEMU: <code>pc</code>, <code>q35</code>, <code>microvm</code></td>
+<td>Used every day</td>
+</tr>
+<tr>
+<td>QEMU: <code>virt</code> for 64-bit ARM</td>
+<td>Alpine boots, and the tests pass</td>
+</tr>
+<tr>
+<td>QEMU: <code>virt</code> for 64-bit RISC-V</td>
+<td>New. Alpine's programs run, and most tests pass</td>
+</tr>
+<tr>
+<td>VirtualBox 7.2</td>
+<td>Boots, installs, starts from the disk</td>
+</tr>
+<tr>
+<td>Firecracker, cloud-hypervisor</td>
+<td>Alpine boots</td>
+</tr>
+</tbody>
+</table>
+<h2 id="distributions">Distributions</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Alpine Linux</td>
+<td>The usual one. Packages install and run unchanged</td>
+</tr>
+<tr>
+<td>Arch Linux</td>
+<td>Starts with systemd, no unit failed; GNOME's login and session. In QEMU</td>
+</tr>
+<tr>
+<td>Others</td>
+<td>Untested</td>
+</tr>
+</tbody>
+</table>
+<h2 id="programs">Programs</h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Tested</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shells and tools</td>
+<td>BusyBox, toybox, mksh, util-linux</td>
+</tr>
+<tr>
+<td>Compilers</td>
+<td>pxx compiles itself, with the same result as on Linux; Rainyday builds itself on Rainyday</td>
+</tr>
+<tr>
+<td>Debuggers</td>
+<td>gdb, strace</td>
+</tr>
+<tr>
+<td>Servers</td>
+<td>nginx, gunicorn, dropbear, OpenVPN, wireguard-go</td>
+</tr>
+<tr>
+<td>Firewall</td>
+<td>nft, iptables, ufw</td>
+</tr>
+<tr>
+<td>Desktop</td>
+<td>Xorg, Weston, GNOME, Mesa, PipeWire</td>
+</tr>
+<tr>
+<td>Filesystem servers</td>
+<td>ntfs-3g, fuse-exfat, fuse2fs</td>
+</tr>
+<tr>
+<td>Virtual machines</td>
+<td>QEMU and libvirt, by emulation. QEMU with <a href="/rainyday/docs/using/containers/"><code>/dev/kvm</code></a> on Intel processors, so far only inside another virtual machine</td>
+</tr>
+<tr>
+<td>Windows programs</td>
+<td><a href="/rainyday/docs/windows/programs/">Eighteen of them</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="devices">Devices</h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Works</th>
+<th>Does not</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Disks</td>
+<td>SATA (AHCI), NVMe, virtio, USB. CD and DVD drives on SATA, read only, tested in QEMU</td>
+<td>RAID controllers, SD card slots on PCI</td>
+</tr>
+<tr>
+<td>Wired network</td>
+<td><a href="/rainyday/docs/using/network/#which-cards">Intel gigabit, Realtek gigabit, virtio</a>, USB (CDC-ECM)</td>
+<td>Most others</td>
+</tr>
+<tr>
+<td>Wi-Fi, Bluetooth</td>
+<td></td>
+<td>None on a PC</td>
+</tr>
+<tr>
+<td>Graphics</td>
+<td><a href="/rainyday/docs/using/graphics/">AMD Radeon up to Sea Islands, one Intel chip</a>. Any screen the firmware can set</td>
+<td>NVIDIA and newer AMD: built, never tried</td>
+</tr>
+<tr>
+<td>Sound</td>
+<td>USB Audio 1</td>
+<td>Mainboard and HDMI sound</td>
+</tr>
+<tr>
+<td>USB</td>
+<td>Keyboards, mice, disks, serial adapters, cameras, anything through libusb</td>
+<td>Printers without a libusb program</td>
+</tr>
+</tbody>
+</table>
+<h2 id="will-my-computer-work">Will my computer work?</h2>
+<p>Make <a href="/rainyday/docs/getting-started/live-image/">a live image</a>, start it, and run
+<code>rainyday-hwreport</code>. It changes nothing on your disks. The odds are best with
+a wired Intel or Realtek network card, a SATA or NVMe disk, and firmware that
+sets the screen by UEFI.</p>
+
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

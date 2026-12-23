@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0029 Filesystem and procfs permission gaps — Rainyday</title>
+  <meta name="description" content="readlink /proc/self/cwd leaks kernel stack; a process plants files in its /proc dir for the next pid; symlink lookup hangs the system; setgid dirs, protected links, faccessat, chdir.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0029/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0029 Filesystem and procfs permission gaps — Rainyday">
+  <meta property="og:description" content="readlink /proc/self/cwd leaks kernel stack; a process plants files in its /proc dir for the next pid; symlink lookup hangs the system; setgid dirs, protected links, faccessat, chdir.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0029/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0029/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0029</span> Filesystem and procfs permission gaps</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>readlink /proc/self/cwd leaks kernel stack; a process plants files in its /proc dir for the next pid; symlink lookup hangs the system; setgid dirs, protected links, faccessat, chdir.</p></blockquote>
+  <p>Audit H12, Medium procfs planting, symlink limit, setgid directories;
+Low protected links, <code>faccessat</code>, <code>utimensat</code>, <code>chdir</code>, procfs link pool.</p>
+<ul>
+<li><code>fs_path</code> always terminates; the procfs link generators return its
+error (<code>fs/ramfs.c:659</code>, <code>fs/procfs.c:471</code>, <code>syscall.c:2607</code>).</li>
+<li>procfs: no chmod/create/unlink/rename inside it; a reused pid gets a
+clean directory (<code>fs/procfs.c:1036</code>); fd/ns link inodes allocated and
+referenced, not a pool of 16.</li>
+<li><code>walk</code> (<code>fs/ramfs.c:205</code>): one counter of links followed per lookup,
+40 at most (ELOOP).</li>
+<li><code>cred_new_inode</code> (<code>cred.c:159</code>): S_ISGID dropped for non-members.</li>
+<li><code>protected_hardlinks</code> and <code>protected_symlinks</code> (Linux's defaults: on).</li>
+<li><code>faccessat</code> without <code>AT_EACCESS</code> uses the real ids' capabilities;
+<code>utimensat</code> honours <code>AT_SYMLINK_NOFOLLOW</code>; <code>chdir</code> checks search
+permission.</li>
+</ul>
+<p>Done when: <code>user/fsperm.c</code>: each case as a user; <code>readlink</code> of a long cwd gives ENAMETOOLONG or the path, never junk; 40 links deep and 40 wide is ELOOP fast; Linux, gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: fixed in branch fix-fsp: fs_path writes from the end back, always terminated, no 64-name limit (-ERANGE); /proc/&lt;pid&gt;/cwd gives ENAMETOOLONG, readlinkat and walk take generated link text up to PATH_MAX (kmalloc'd); getcwd ENAMETOOLONG past PATH_MAX. walk is iterative over links: 40 followed per lookup in all (ELOOP), 8 nested (a link before the end of its path; Linux nests 40, kept at 8 for the stack), link text copied (no pointer into a link across a disk read). procfs_locked(): no create/unlink/rmdir/link/rename/chmod/chown in /proc for any process (root too); remove_entries clears whatever /proc/&lt;pid&gt; holds, add_entries cleans a leftover; fd/ns links kzalloc'd and kept as named children of fd/ and ns/ until the process goes, a held one (O_PATH) then reads ENOENT and is freed on close. cred_new_inode strips S_ISGID (with g+x) for a non-member without CAP_FSETID in a set-gid dir. protected_hardlinks/protected_symlinks on, /proc/sys/fs knobs (0/1). faccessat without AT_EACCESS: real root's permitted caps or none (unless NO_SETUID_FIXUP); faccessat2 AT_SYMLINK_NOFOLLOW. utimensat takes flags (NOFOLLOW, EMPTY_PATH; others EINVAL). chdir and fchdir check search permission. Test user/fsperm.c (quick list): ok on Linux (user parts), gcc, pxx; the old kernel fails cwdlink (junk), loops, proc, setgid, hardlink, symlink, access, utimens, chdir. Left: protected_fifos/regular not done; Linux nests links 40 deep, here 8.</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0029-filesystem-and-procfs-permission-gaps.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

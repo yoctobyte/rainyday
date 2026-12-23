@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0107 Transparent huge pages (2 MiB anonymous pages) and a shared zero page for read faults — Rainyday</title>
+  <meta name="description" content="Linux&#39;s 3x faster page faults on the NUC are THP (one fault maps 2 MiB) and the zero page; Rainyday&#39;s own 4 KiB fault is already faster than Linux&#39;s 4 KiB one">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0107/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0107 Transparent huge pages (2 MiB anonymous pages) and a shared zero page for read faults — Rainyday">
+  <meta property="og:description" content="Linux&#39;s 3x faster page faults on the NUC are THP (one fault maps 2 MiB) and the zero page; Rainyday&#39;s own 4 KiB fault is already faster than Linux&#39;s 4 KiB one">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0107/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0107/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0107</span> Transparent huge pages (2 MiB anonymous pages) and a shared zero page for read faults</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · mm · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>Linux&#39;s 3x faster page faults on the NUC are THP (one fault maps 2 MiB) and the zero page; Rainyday&#39;s own 4 KiB fault is already faster than Linux&#39;s 4 KiB one</p></blockquote>
+  <p>Measured on the NUC (<a href="/rainyday/status/ticket/0081/">0081</a>, 2026-12-10), a static program that mmaps 256 MiB,
+writes a byte per page, then munmaps it:</p>
+<table>
+<thead>
+<tr>
+<th>per page</th>
+<th>Rainyday 94d70ec</th>
+<th>Alpine, THP never</th>
+<th>Alpine, THP always (default)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>write fault</td>
+<td>1215 ns</td>
+<td>1438 ns</td>
+<td>464 ns</td>
+</tr>
+<tr>
+<td>munmap</td>
+<td>152 ns</td>
+<td>201 ns</td>
+<td>15 ns</td>
+</tr>
+<tr>
+<td>read fault</td>
+<td>1208 ns</td>
+<td>780 ns (zero page)</td>
+<td>9 ns</td>
+</tr>
+</tbody>
+</table>
+<p>Probes in the fault path (a throwaway build): ~600 ns inside trap(), of
+which zeroing the page ~310 ns; the rest is the exception's entry and
+exit. Nothing there to win by much: the gap is huge pages, and Linux
+mapping its shared zero page on a read fault instead of allocating.
+Large pages also cut TLB misses (pointer chase over 256 MiB: 92 vs 86 ns).</p>
+<p>Work: anonymous private regions get a 2 MiB page on a fault when the
+aligned 2 MiB around the address lies in the region and a contiguous,
+aligned 2 MiB is free (frames_alloc_contig is a slow search now: a buddy
+or a free list of 2 MiB blocks needed); split back to 4 KiB pages on a
+partial munmap/mprotect/madvise(DONTNEED), on copy-on-write after fork
+(or copy the whole 2 MiB), mremap; /proc/PID/smaps AnonHugePages;
+madvise(MADV_HUGEPAGE/NOHUGEPAGE), prctl THP_DISABLE;
+/sys/kernel/mm/transparent_hugepage/enabled (always, madvise, never).
+The zero page: a read fault on anonymous private memory maps one shared,
+read-only zeroed frame; the first write copies (a fresh zeroed frame).
+Check against mm/invariants.c and the <a href="/rainyday/status/ticket/0053/">0053</a> gate model (frame counts).</p>
+<p>Done when: faultbench (above) within ~20% of Alpine's THP numbers on the
+NUC; the mm tests (memtest, madvtest, maptest, vmatest, mprottest,
+mmaptest, bigmemtest, pagemaptest, dmaforktest, numatest) pass; no 2 MiB
+page reaches a gated device's DMA unless the IOMMU maps it as such.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: The zero page: a read fault on private anonymous memory maps one shared zeroed frame, read-only (mm/uvm.c zero_page, made on first use and kept: the kernel's own reference means shared_frame() always copies it on a write, and it is never freed). The first write is the copy-on-write path, without the copy (frame_alloc's frames are zeroed). Not for shared regions (written in place) nor files' pages. Paths that write into a user page without a write fault, checked: elf.c's copy_out wrote through P2V after a read fault for read-only segments, so it now goes through uvm_access with force (a debugger's write: a shared frame is copied first); mprotect to writable copies shared frames already; vfio and dribuf pins fault with write intent on writable private memory (a read-only pin lets the device read zeros); fork just adds a reference; refs are 32-bit and saturating. QEMU -smp 2: memtest madvtest maptest (with invariants=1) vmatest mprottest mmaptest bigmemtest pagemaptest dmaforktest numatest ptracetest spawntest aslrtest vdsotest systest pass; gcc and pxx build. NUC faultbench: next. Huge pages: not started.</li>
+<li>2026-12-12: Huge pages (70bd342, 2631cca, 9416009). pmm keeps whole free 2 MiB blocks in a pool (frame_alloc_huge; a two-order buddy). A huge PDE holds each of its 512 frames' references, so counts, COW and pins stay per 4 KiB; any 4 KiB change (vm_map/vm_unmap/vm_protect) splits it, from a reserve of table frames; reads see through it. Write fault → a huge page where the aligned 2 MiB is in the region and unmapped; read fault → the huge zero page (one kept 2 MiB block, read-only; its first write makes a huge page); munmap of a whole huge page frees the block to the pool after the range's one shootdown, unsplit. MADV_HUGEPAGE/NOHUGEPAGE, PR_SET_THP_DISABLE, /sys/kernel/mm/transparent_hugepage/{enabled,defrag,hpage_pmd_size}, AnonHugePages in meminfo. DMA: vfio's map pins and maps per 4 KiB via uvm_lookup, so no 2 MiB IOMMU entry is ever made. user/thptest (quick units) clean under invariants=1; 23 mm units pass (the ten above plus zeropagetest, cowwritetest, mincoretest, ptracetest, oomtest, vfiotest, threads, futextest, spawntest, efaulttest, sealtest, shmsharetest); pxx builds. NUC, thptest per 4 KiB page, 256 MiB, three runs each:
+<ul>
+<li>Alpine 6.18 THP: write fault 451 ns, munmap 15 ns, read fault 7 ns</li>
+<li>Rainyday 9416009: write fault 398 ns, munmap 3 ns, read fault 7 ns (4 KiB pages: 1130 / 170 / 840)
+Done-when met. Left, optional: fork keeps huge pages (it splits them now); mprotect of whole huge pages without splitting; khugepaged-style collapse; smaps AnonHugePages per mapping.</li>
+</ul>
+</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0107-transparent-huge-pages-2-mib-anonymous-pages-and-a.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

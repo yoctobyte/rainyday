@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0130 Patched ReactOS DLLs built from the system32&#39;s own commit (56ca095), pinned — Rainyday</title>
+  <meta name="description" content="core patched DLLs from 56ca095 (the system32&#39;s commit, read from ntoskrnl, build stops on a mismatch); shell set from 0db2415; import check">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0130/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0130 Patched ReactOS DLLs built from the system32&#39;s own commit (56ca095), pinned — Rainyday">
+  <meta property="og:description" content="core patched DLLs from 56ca095 (the system32&#39;s commit, read from ntoskrnl, build stops on a mismatch); shell set from 0db2415; import check">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0130/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0130/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0130</span> Patched ReactOS DLLs built from the system32&#39;s own commit (56ca095), pinned</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">chore · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>core patched DLLs from 56ca095 (the system32&#39;s commit, read from ntoskrnl, build stops on a mismatch); shell set from 0db2415; import check</p></blockquote>
+  <p><a href="/rainyday/status/ticket/0129/">0129</a>'s follow-up (poke, 12-12): the patched DLLs other than ntdll were still built from 0db2415, over a
+system32 that is 56ca095. A version gap like <a href="/rainyday/status/ticket/0129/">0129</a>'s makes quiet, odd bugs.</p>
+<p>Two groups, since everything from 56ca095 is not possible: shell32 has 9.6k lines of NT6 shell work after
+56ca095 (IShellItem, SHCreateItemFromParsingName, IFileDialog), and shcore came after it. Rebuilding that would
+mean rebuilding 0db2415.</p>
+<ul>
+<li>core, from the system32's commit: ntdll, kernel32, user32, ws2_32, iphlpapi, winmm, comctl32, uxtheme, dwmapi;
+ftp, taskmgr, msconfig. These share private ABIs with the system32's DLLs (ntdll, kernel32, csrss, win32k,
+gdi32), which is where a gap hurts.</li>
+<li>shell set, from 0db2415 (ROS_SHELL_COMMIT): shell32, comdlg32, shlwapi, shcore, kernelbase_ros. They reach the
+rest by public exports only; tools/ros-imports-check.py proves every import of OUT resolves in the mix.</li>
+</ul>
+<p>ros-build.sh reads the commit from ROS_SYSTEM32's ntoskrnl and stops when ROS_COMMIT differs.
+not/reactos/56ca095/ holds the versions of patches that needed porting: <a href="/rainyday/status/ticket/0007/">0007</a> (fuzz), <a href="/rainyday/status/ticket/0008/">0008</a> (spec by name, plus
+Windows 7's processor-group calls, which 56ca095 lacks) and <a href="/rainyday/status/ticket/0014/">0014</a> (CMake). It also holds <a href="/rainyday/status/ticket/0023/">0023</a>, which supplies what
+<a href="/rainyday/status/ticket/0008/">0008</a>'s exports need and 56ca095 does not have: kernel32_vista's thread pool and GetSystemDefaultLocaleName, the
+DEP calls, and SetSearchPathMode (checked and kept, not yet followed by SearchPath).
+Checked: the export lists of the new core DLLs against the 0db2415 builds (nothing lost); the import check
+(PASS on the mix; a negative test, shell32 alone over the ISO, names the 4 missing kernel32 calls).</p>
+<p>Done when: ros-build pinned, the suite and apps-check pass on its output, installed as ros-patched.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: open -&gt; done. ros-build pinned to the system32's commit; suite PASS and apps-check PASS on its output; installed as /scratch/rainyday/ros-patched</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0130-patched-reactos-dlls-built-from-the-system32-s-own.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

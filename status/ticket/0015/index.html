@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0015 Security — Rainyday</title>
+  <meta name="description" content="Rainyday as safe as its design promises: no local root, no panic from user mode, no remote kill, drivers that stay in their walls.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0015/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0015 Security — Rainyday">
+  <meta property="og:description" content="Rainyday as safe as its design promises: no local root, no panic from user mode, no remote kill, drivers that stay in their walls.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0015/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0015/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0015</span> Security</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">umbrella · security · priority 90 · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>Rainyday as safe as its design promises: no local root, no panic from user mode, no remote kill, drivers that stay in their walls.</p></blockquote>
+  <p>The first audit (docs/security-audit-2026-11-18.md, 2026-11-18) found that any local user can
+become root several ways, any user can panic the kernel, and one spoofed
+packet hangs the machine. Most findings come from three missing
+disciplines (the audit's &quot;root causes&quot;), so the tickets below are grouped
+by fix, not one per finding.</p>
+<p><strong>Threat model</strong> (from <code>docs/design.md</code>): unattended network devices.
+In order: remote attackers; local users after root; sandboxed processes
+(seccomp, containers, and above all <strong>driver processes</strong>) after a way out;
+hostile disks and devices.</p>
+<p><strong>Why driver isolation is its own umbrella (<a href="/rainyday/status/ticket/0016/">0016</a>).</strong> Drivers as
+processes, NetBSD's drivers through rump among them, is the selling
+point: the code with the most bugs and the least review runs outside the
+kernel. That claim holds only as far as two walls hold: the kernel's
+process isolation (every ticket here) and the device gate's (<a href="/rainyday/status/ticket/0016/">0016</a>'s
+tickets). Both are tested, not asserted.</p>
+<p><strong>Order of work.</strong> First the small, mechanical fixes for the critical
+findings (prio 95: 0017-0022); then the two structural ones (<a href="/rainyday/status/ticket/0023/">0023</a> object
+lifetimes, <a href="/rainyday/status/ticket/0024/">0024</a> copy-in/out), which close whole classes; then the rest by
+prio.</p>
+<p><strong>Every fix comes with a test</strong> in <code>user/</code> that shows the hole on the
+old kernel and is closed on the new one: run on Linux first, then the gcc
+and pxx kernels, and added to <code>tools/units.sh</code>. The audit's three proofs
+(scratch, 2026-11-18) are the start: mprotect writing a read-only file,
+NT then syscall, a self-addressed SYN.</p>
+<p>Done when: every child is done or rejected, and a second audit (a fresh read, not this one's checklist) finds no critical or high issue.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-29: the second audit (docs/security-audit-2026-11-29.md): four independent fresh reads. 3 critical and 5 high, all fixed with tests but one (gate H4, a design question: what a DRM driver may reach in its clients). About 20 medium and some low still open there. Not done: H4 and the mediums.</li>
+<li>2026-11-29: Second audit (docs/security-audit-2026-11-29.md): every critical, high, medium and low fixed, each with a test failing on the old kernel where QEMU can show it; the one left is H4, a design decision for the owner (what a DRM driver process may reach of its clients' memory and descriptors).</li>
+<li>2026-12-13: Owner on H4: leave it as it is (a DRM driver reaches its clients' memory, pins and fences only while their call is open, but anywhere in them) until a stricter mode is wanted. Then a build option: strict (per-driver tables of each call's pointers and descriptors, the rest refused; i915 first), with the generic part (TAKEFD and USERPTR to what a call names) possible in both modes.</li>
+<li>2026-12-23: a fresh read of /dev/kvm (<a href="/rainyday/status/ticket/0166/">0166</a>'s, the largest surface added since the second audit; the node is 0666, so any user reaches it). Checked and holding: memory slots (page alignment, wrap and USER_TOP bounds, overlaps EEXIST, a moved or resized slot unmapped first); EPT faults (a writable EPT entry only over memory the VMM may write, and then after a write fault that broke any copy-on-write, so never a file's cached page it may only read, a page shared with another process or the zero page; device memory and non-RAM refused; the slot looked up again after the fault's sleep; frames pinned until their entry goes, so a munmap leaves the guest an orphaned page of the VMM's, never a freed one); fork (<a href="/rainyday/status/ticket/0056/">0056</a>'s copy of pinned private pages covers KVM's pins: a guest's writes never reach the child); a VM's or vCPU's ioctls from another mm EIO; KVM_GET/SET_MSRS bounded (4096), SET_CPUID2 bounded (KVM_CPUID_MAX); GET/SET_IRQCHIP and routing per-call buffers (fixed 12-22). From tonight's review: IA32_APIC_BASE refused bases above bit 36 (b0cadc6, now 52). Open, a distro question rather than a bug: /dev/kvm 0666 (Fedora's udev rule) or 0660 root:kvm (Debian, Ubuntu); the kernel makes it 0666.</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0058/">0058 Opaque buffer handle for read/write (no second copy)</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0017/">0017 A mapping never gets more than its file allows</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0018/">0018 Frame reference counts cannot overflow</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0019/">0019 One checked user range for every memory call</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0020/">0020 User strings are copied once</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0021/">0021 No kernel panic from user mode</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0022/">0022 REMOTE: martian packets dropped; the loopback queue cannot loop</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0023/">0023 Objects held across a sleep are referenced</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0024/">0024 copy_from_user and copy_to_user: a bad pointer is EFAULT</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0025/">0025 REMOTE: TCP that cannot be guessed or flooded</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0026/">0026 Who may look into another process</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0027/">0027 Unix sockets and terminals check who is asking</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0028/">0028 ext2/ext4: a hostile image is refused, not trusted</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0029/">0029 Filesystem and procfs permission gaps</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0030/">0030 Hardening: SMEP, SMAP, mmap_min_addr, stack protector, IST</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0031/">0031 The audit&#39;s low-severity list</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0032/">0032 Audit what the first audit did not read</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0045/">0045 Regions in a tree</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0059/">0059 audit leftovers after the 0023-0037 fixes</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0061/">0061 User pages without PROT_EXEC are not executable (NX)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0066/">0066 Resource limits enforced: AS, DATA, FSIZE, NPROC</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0069/">0069 Landlock and seccomp user notification (containers)</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0072/">0072 Ultrareview 2: the security core&#39;s ten findings</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0015-security.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

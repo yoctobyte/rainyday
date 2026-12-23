@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0062 SysRq: t, w and b from the keyboard and a serial BREAK — Rainyday</title>
+  <meta name="description" content="Magic SysRq (Alt+SysRq+key on the PS/2 and USB keyboards, BREAK then a key on the serial console, /proc/sysrq-trigger): t tasks and where they sleep, w the blocked ones, b reboot; kernel.sysrq limits as Linux">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0062/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0062 SysRq: t, w and b from the keyboard and a serial BREAK — Rainyday">
+  <meta property="og:description" content="Magic SysRq (Alt+SysRq+key on the PS/2 and USB keyboards, BREAK then a key on the serial console, /proc/sysrq-trigger): t tasks and where they sleep, w the blocked ones, b reboot; kernel.sysrq limits as Linux">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0062/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0062/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0062</span> SysRq: t, w and b from the keyboard and a serial BREAK</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · tty · opened 2026-11-21</span></p>
+  
+  
+  <blockquote><p>Magic SysRq (Alt+SysRq+key on the PS/2 and USB keyboards, BREAK then a key on the serial console, /proc/sysrq-trigger): t tasks and where they sleep, w the blocked ones, b reboot; kernel.sysrq limits as Linux</p></blockquote>
+  <p>pixx-cc (2026-11-21): a hang with the shell dead and the CPUs idle (it
+was pixx's own: the shell on a VT with no serial end) had no way in.
+Linux's Magic SysRq is that way in. Wanted: t (each task: pid, name,
+state, what it sleeps on, its kernel stack if cheap), w (only the ones
+in uninterruptible sleep), b (reboot at once), from Alt+SysRq+key on
+the keyboard (arch/x86_64/kbd.c, and usbhid's keyboards through uinput),
+a BREAK and then the key on the serial console (for headless boxes), and
+/proc/sysrq-trigger (root). kernel.sysrq (/proc/sys/kernel/sysrq) gates
+the keyboard and serial ones as Linux's bitmask does (default: Linux's
+distribution default, 176 = sync, remount ro, reboot; t and w need
+debug dumps, bit 8, so a box has to ask for them). Its output goes to the
+kernel log and the console, under the big lock (a dump while another CPU
+holds it: say so and print what is safe).</p>
+<p>The H: line of /proc/bus/input/devices said &quot;sysrq kbd&quot; as Linux's does;
+since 2026-11-21 it says &quot;kbd&quot; until this is done.</p>
+<p>Done when: t, w and b work from QEMU's PS/2 keyboard (sendkey), the
+serial console (BREAK) and the file; kernel.sysrq refuses what its mask
+leaves out; a test for each, gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-21: opened.</li>
+<li>2026-11-26: done: kernel/sysrq.c (t every task: pid, parent, name, state, the channel it sleeps on, its deadline; w those in D; b restart at once; h or another key the list), from any keyboard (Alt+SysRq+key in console_key, before the console's mode: PS/2, and USB's through uinput; Alt+PrtSc's 0x54 as KEY_SYSRQ; the key and its release kept from the console), the serial console (a BREAK, LSR bit 4, then the key within 5 s) and /proc/sysrq-trigger (root, 0200, no mask). kernel.sysrq at /proc/sys/kernel/sysrq, Linux's bits (8 dumps, 128 reboot; 1 all, 0 none), default 176. A sleep signals do not end shows as D (also in /proc/PID/stat). H: line says &quot;sysrq kbd&quot; again. Tests: user/sysrqtest.c (the files, the mask, a user refused, t's list in the kernel log), tools/sysrqcheck.sh (QEMU's sendkey alt-sysrq-t, a serial BREAK through a muxed socket, a plain w ignored, the default mask refusing t), ok on gcc and pxx; in units and regress. Limit: SysRq runs in the interrupt, under the kernel lock: if one CPU holds the lock for ever, SysRq never runs (an NMI path would be the next step).</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0062-sysrq-t-w-and-b-from-the-keyboard-and-a-serial.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

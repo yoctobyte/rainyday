@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0110 Out of memory at a page fault is a SIGSEGV: no reclaim, no OOM policy — Rainyday</title>
+  <meta name="description" content="a page fault that finds no free frame (uvm_fault: frame_alloc 0) returns -1 and the process gets SIGSEGV, as if its access were bad; Linux reclaims, then OOM-kills.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0110/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0110 Out of memory at a page fault is a SIGSEGV: no reclaim, no OOM policy — Rainyday">
+  <meta property="og:description" content="a page fault that finds no free frame (uvm_fault: frame_alloc 0) returns -1 and the process gets SIGSEGV, as if its access were bad; Linux reclaims, then OOM-kills.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0110/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0110/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0110</span> Out of memory at a page fault is a SIGSEGV: no reclaim, no OOM policy</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · mm · opened 2026-12-11</span></p>
+  
+  
+  <blockquote><p>a page fault that finds no free frame (uvm_fault: frame_alloc 0) returns -1 and the process gets SIGSEGV, as if its access were bad; Linux reclaims, then OOM-kills.</p></blockquote>
+  <p>Reported by rainyday-userspace (12-11, <a href="/rainyday/status/ticket/0104/">0104</a>): in a 512 MiB VM, a Windows
+program running wined3d plus Mesa softpipe died with SIGSEGV writing to
+memory NOT had reserved (mmap MAP_NORESERVE, then mprotect). With 2 GiB
+it runs. Not proven to be out of memory, but uvm_fault (kernel/mm/uvm.c)
+answers a failed frame_alloc with -1, and the trap path turns that into
+SIGSEGV: a program that did nothing wrong looks as if it had crashed on
+a bad pointer, and its crash report blames its own code.</p>
+<p>What Linux does: reclaim first (the page cache, other clean pages), then
+the OOM killer picks a victim (by its badness: size, oom_score_adj) and
+kills it with SIGKILL, and the fault is retried. With overcommit off
+(vm.overcommit_memory=2) the mmap/mprotect fails up front instead.</p>
+<p>To do:</p>
+<ol>
+<li>Measure first: reproduce (a program that touches more anonymous
+memory than the VM has) and log when it happens (free frames, the
+page cache's size).</li>
+<li>Reclaim: whatever clean memory the kernel can give back (the page
+cache's clean pages, freed kmalloc slabs) before giving up.</li>
+<li>Then an OOM policy: kill the largest process (oom_score_adj
+respected, init and the kernel's own never), say so in the log
+(as Linux's &quot;Out of memory: Killed process&quot;), retry the fault.</li>
+<li>Optionally commit accounting (overcommit_memory 2) so a program can
+be refused at mmap time; Linux's default (heuristic overcommit) is
+the model.</li>
+</ol>
+<p>Done when: a program that runs the machine out of memory is killed with
+SIGKILL and a log line, or gets ENOMEM where Linux would; never a
+SIGSEGV for a valid access; a unit test that exhausts a small VM's memory
+checks it.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-11: opened.</li>
+<li>2026-12-12: steps 1 and 3 done. uvm_fault answers -ENOMEM (not -1) when a frame or page table cannot be had; the page-fault trap then calls mm/oom.c: the process with the most resident memory (weighed by oom_score_adj; -1000, init and memory-less kernel processes never) gets SIGKILL and &quot;rainyday: out of memory: killed process N (name), K kB resident, oom_score_adj A; F kB free&quot;; the fault goes again once it is gone (nobody else chosen while it dies, up to 5 s). The victim itself dies on its way out; the kernel's own copy for it gets -EFAULT so its call ends. user/oomtest (in the quick units): a hog in the 1 GiB units VM takes 966 of 968 MiB free and dies of SIGKILL, the memory comes back, an oom_score_adj 1000 process is chosen before a bigger 0 one. Memory units (memtest, cowwrite, zeropage, madv, mmap, mprot, efault, ptrace, futex, threads, sig...) 16/16 ok. Left: step 2, reclaim before killing (ext2/fuse page-cache pages only the cache holds: needs a clean/dirty mark first); step 4 overcommit accounting; other uvm_fault callers (futex, madvise, vfio, dribuf) still treat -ENOMEM as EFAULT.</li>
+<li>2026-12-12: step 2 done: before choosing a process, mm/oom.c asks ext2 for clean cached pages (ext2_reclaim, 1 MiB at a time): pages only the cache holds (no mapping) of files whose lock is free; clean because writes go to the disk and the page together and shared writable mappings are written back when they go. /proc/meminfo's Cached is ext2's page cache now (was 0). oomtest DIR (tools/disktest.sh UNITS=, ext2): a 16 MiB file's pages cached, Cached 16384 kB -&gt; 0 kB before the kill, the hog got 14 MiB more than was free, the file reads the same after; e2fsck -fn clean. fuse's cache is left alone (its writeback skips the server's own). Left: step 4 (overcommit accounting), optional; vfio/dribuf faults still EFAULT on no memory.</li>
+<li>2026-12-12: open -&gt; done. done-when met (12-12): out of memory at a fault reclaims ext2's clean cache, then kills by RSS/oom_score_adj with SIGKILL and a log line; never SIGSEGV; oomtest in the quick units and with a disk. Not done, optional, open a ticket when one matters: overcommit accounting (vm.overcommit_memory 2), vfio/dribuf mapping faults still EFAULT when out of memory, fuse's page cache not reclaimed.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0110-out-of-memory-at-a-page-fault-is-a-sigsegv-no.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

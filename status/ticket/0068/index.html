@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0068 ESP32-S3 network: openeth in QEMU, Wi-Fi on the board — Rainyday</title>
+  <meta name="description" content="stages 5-6 of 0014: openeth in QEMU, then Wi-Fi through the radio blobs (downloaded on the fly, never shipped)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0068/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0068 ESP32-S3 network: openeth in QEMU, Wi-Fi on the board — Rainyday">
+  <meta property="og:description" content="stages 5-6 of 0014: openeth in QEMU, then Wi-Fi through the radio blobs (downloaded on the fly, never shipped)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0068/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0068/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0068</span> ESP32-S3 network: openeth in QEMU, Wi-Fi on the board</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">feature · esp32 · priority 30 · opened 2026-11-27</span></p>
+  
+  
+  <blockquote><p>stages 5-6 of 0014: openeth in QEMU, then Wi-Fi through the radio blobs (downloaded on the fly, never shipped)</p></blockquote>
+  <p>Stages 5 and 6 of <a href="/rainyday/status/ticket/0014/">0014</a> (closed when its done-when was met: a shell on the
+serial console, programs from flash, regress booting both kernels).</p>
+<ul>
+<li><strong>openeth in QEMU</strong>: Espressif's QEMU emulates an OpenCores Ethernet MAC
+(<code>-nic user,model=open_eth</code>) at its documented address; a driver in
+the kernel's net stack (or gated, as the PC's NICs), DHCP, a ping and a
+TCP connection from a program.</li>
+<li><strong>Wi-Fi on the board</strong>: the closed radio blobs reach the OS through
+<code>wifi_osi_funcs_t</code> (notes: ~/rainyday-payload/esp32/wifi-osi.md).
+Decided by the owner (2026-11-27): Rainyday ships none of them; they
+are downloaded on the fly (from Espressif, at build or install time),
+as the distro compiles on install.</li>
+<li>Also open from <a href="/rainyday/status/ticket/0014/">0014</a>: quad PSRAM (the SuperMini's), shared code or XIP
+for programs that are not linked at fixed addresses (pipelines of PIE
+programs: each copy in PSRAM), the pxx register allocator for code size
+(pxx's side).</li>
+</ul>
+<p>Done when: in QEMU, an S3 program talks TCP and UDP over openeth, both
+kernels, in regress (done); Wi-Fi on the board, its blobs fetched on the fly.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-27: opened.</li>
+<li>2026-11-27: openeth (arch/xtensa/openeth.c): QEMU's OpenCores MAC at 0x600CD000 (found by info mtree), interrupt source 0 (QEMU's esp32s3.c wires it to ETS_ETH_MAC_INTR_SOURCE, an alias of the Wi-Fi MAC's); probed by MODER's reset value, 2 TX and 6 RX buffers in SRAM (16 KiB, only when found), eth0 with QEMU's 10.0.2.15 as on the PC. tests/xtensa/net.c: TCP to a host server (a reply over one segment) and a UDP echo; in esp32test (11/11, gcc and pxx kernels), so in regress. Warning-clean on both toolchains.</li>
+<li>2026-11-27: the owner's decision on the blobs: download them on the fly, ship nothing of Espressif's.</li>
+<li>2026-11-29: Wi-Fi, stage 1: tools/esp32-wifi-blobs.sh fetches Espressif's libraries on the fly (nothing of theirs in the tree, the owner's rule): esp32-wifi-lib cd66d383 and esp-phy-lib ac744ff2, the commits ESP-IDF v6.0.1 pins (the OS table's layout is checked by the library against that version's header), into ~/.cache/rainyday/esp32-blobs, each library checked against tools/esp32-wifi-blobs.sha256 (the libraries' own sums: GitHub's tarballs are made on request). The four linked (libnet80211, libpp, libcore, libphy) are byte for byte ESP-IDF's. A trial link (the blobs, ESP-IDF's ROM scripts) leaves 14 symbols outside the OS table: libc's (memcpy, memset, memmove, memcmp, strlen, strcpy, strncpy, strncmp), phy_printf, regulatory_data and regdomain_table, g_espnow_user_oui, WIFI_EVENT; esp_wifi_init itself is ESP-IDF's open wifi_init.c around the blob's esp_wifi_init_internal. Next: kernel threads (the blob makes its own tasks; Rainyday has none on any arch), then the OS table's primitives (ISR-safe spinlocks, semaphores, recursive mutexes, queues with an ISR send, event groups, µs timers run in a thread), the init sequence, the PHY (ESP-IDF's open esp_phy around libphy), the blobs' IRAM/DRAM sections in esp32s3.ld, then a scan.</li>
+<li>2026-11-29: Kernel threads (the Wi-Fi library makes its own tasks; there were none on any arch): kthread_create(fn, arg, name, rt_prio) in proc.c, made only once init runs (pid 1 is init's); its first switch lands in user_return as a new process's does, which runs fn(arg) instead of going to user mode; as kernel code it holds the big lock with interrupts masked and blocks by sleep_nointr; root's credentials, no memory or files, no signal table (kill gets ESRCH); rt_prio &gt; 0: SCHED_FIFO; kthread_exit keeps the slot (one per ended thread). ktest.c: the kernel's self-tests at boot (ktest=NAME, once init runs); ktest=kthread: two threads (one FIFO) hand a count back and forth 100 times by sleep and wakeup, and a signal does not reach them. x86 (1 and 2 CPUs) and xtensa (QEMU, tests/xtensa/idle.c as init), gcc and pxx; in esp32test. The test board is not on plexus at the moment (no CH343 5A84004381 in /dev/serial/by-id), so the radio waits; the OS table's primitives go on in QEMU.</li>
+<li>2026-11-29: The OS table's primitives, kernel/rtos.c (rtos.h): counting semaphores, recursive mutexes, message queues (send to the back or the front, a send from an interrupt that never waits and says whether a receiver was waiting), 24-bit event groups (any/all, cleared on the way out), timers (fn in a FIFO timer thread, once or periodic, armed and disarmed without blocking); times in ticks, RTOS_FOREVER, 0: look once; each wait sleeps on its object's channel, to the deadline tick when it has one. Kernel code runs masked under the big lock, so on the S3's one Wi-Fi CPU no lock of their own is needed. ktest=rtos: semaphore takes woken by gives and a timed take timing out, a mutex taken twice by its owner and another kept out then let in, queue order and full/empty, the interrupt send, events any and all, a one-shot and a 20 ms periodic timer disarmed; x86 (1 and 2 CPUs) and xtensa, gcc and pxx; in esp32test. Next: the OS table itself (wifi_osi_funcs_t, 121 entries) over these, then the init sequence.</li>
+<li>2026-11-29: The OS table, kernel/arch/xtensa/wifi_osi.c (g_wifi_osi_funcs): ESP-IDF v6.0.1's wifi_osi_funcs_t for the S3, version 8, 118 entries between _version and _magic; wifi_osi.h's field list made from that header's order, the layout checked field by field (offsetof) against ESP-IDF's own header with the Xtensa gcc. Over rtos.c and kernel threads: FreeRTOS priority p runs FIFO at p+1 (max 25; the rtos timer thread at 23, as esp_timer's 22); the critical section is the interrupt mask (one CPU); _is_from_isr from a depth count irq.c now keeps; _set_intr/_set_isr/_ints_on/_ints_off through new irq.c calls that bind a CPU interrupt the caller picks (0 and 4 stay out of the kernel's own pool); ETSTimers kept as ESP-IDF's emulation does (a mark in timer_expire, the timer in timer_arg); the static queue's handle in its first word; the per-thread semaphore in struct proc; memory from the kernel heap (internal SRAM, never PSRAM); the MAC from eFuse (bytes reversed, the AP's +1), the RNG, the slow clock's calibration register; NVS none (the init will ask for none); the log through kvprintf (wifi_log_level, errors and warnings by default); WIFI_EVENT defined; coexistence returns 0. Still empty: the PHY, the Wi-Fi clocks and the MAC reset (next, with the library's start). ktest=osi (arch_ktest, the new per-arch hook): a task made through the table, a software interrupt (CPU 7) bound by _set_isr whose handler sends from the interrupt and wakes the task's receive, is_from_isr both ways, the thread semaphore, the critical section nested, a periodic ETSTimer disarmed and done, the MAC; QEMU, gcc and pxx; in esp32test. Timers run at the tick (10 ms): a finer one (the systimer's alarm) if the library needs it. Next: the PHY and clocks (ESP-IDF's esp_phy port and the S3's clock gates), the blobs linked (WIFI_BLOBS=dir from esp32-wifi-blobs.sh, their sections in esp32s3.ld), then esp_wifi_init on the board.</li>
+<li>2026-11-29: The libraries linked (WIFI_BLOBS=$(tools/esp32-wifi-blobs.sh); esp32-exec.sh passes it on, build ...-hello-wifi; without it wifi_none.c). The fetch script also takes ESP-IDF v6.0.1's (commit 8c19b156) esp32s3.rom.ld and rom.libc.ld, checked by sum, and makes rom-wifi.ld from them: a PROVIDE for each of the 75 ROM functions the libraries call (the kernel's own memcpy etc. and -lgcc win). esp32s3.ld places their IRAM paths (.wifi0iram, .wifirxiram, .wifislp*, .wifiextrairam: with the kernel's 37 KB of 64), .dram1, and the log strings in DROM; the code in flash (494 KB with the kernel). kernel/arch/xtensa/wifi.c: the init config (wifi_init_config_t, 152 bytes; offsets and ESP-IDF's S3 defaults read from its own header and macro with the Xtensa gcc; NVS off, feature_caps 0 until the crypto calls are in), what the libraries call outside the table (free, puts, sprintf, the printf hooks, phy_enter/exit_critical, hexstr2bin, g_espnow_user_oui, ESP-MESH's calls as returning 0 since pxx's link keeps the mesh paths), and ktest=wifi (init, station mode, start, a scan, the networks listed). wifi_regulatory.c: regdomain_table and regulatory_data made by tools/esp32-regulatory.py from ESP-IDF's 2.4 GHz part without bit-fields (byte for byte the same as gcc's build of ESP-IDF's file; ESP-IDF's comments name some entries wrongly, the library reads them by position). In QEMU, gcc and pxx: esp_wifi_init_internal succeeds, esp_wifi_start goes to _phy_enable and then faults in set_chanfreq on libphy's g_phyFuns (null: the PHY not started). Next: the PHY (ESP-IDF's esp_phy for the S3: its init data, register_chipv7_phy with full calibration, no NVS; the Wi-Fi clocks and the MAC reset), which only the board can show.</li>
+<li>2026-11-29: The PHY and clocks, after ESP-IDF's esp_phy for the S3: wifi_osi.c turns the Wi-Fi/BT common clocks on and off (SYSTEM_WIFI_CLK_EN 0x60026014, mask 0x78078F, counted), the PHY module's calibration and RNG clocks with the Bluetooth baseband out of reset while the PHY starts (bits 3, 9-13 of 0x60026018), the MAC reset (bit 2); the Wi-Fi module clock is a no-op (its S3 mask is 0). wifi.c's wifi_phy_enable: the first time phy_init_param_set(1) (combo module), the MAC into a 1904-byte calibration block, phy_bbpll_en_usb(1), register_chipv7_phy(init data, cal, PHY_RF_CAL_FULL) (a full calibration every boot: no NVS); later phy_wakeup_init and the 84 digital registers back (phy_dig_reg_backup); the PLL tracked each second (phy_param_track_tot from an rtos timer); disable stores the registers, closes the RF, phy_xpd_tsens, the clocks off. wifi_phy_data.c: ESP-IDF's 128-byte S3 init data (Apache-2.0). esp32s3.ld: bare .iram1 sections in IRAM (libphy's: the image had been laid wrong, with a fifth IRAM segment). In QEMU (gcc and pxx) it gets to 'PHY 711,97bcf0a2, calibrating' and register_chipv7_phy then waits on the radio, which QEMU has not got: the rest is the board's (5A84004381, not attached).</li>
+<li>2026-11-29: The data path, without a board: wifi.ssid=NAME (arch_param) starts wlan0 once init runs (arch_start_threads, a new arch hook; x86's empty). A netdev 'wlan': the station's MAC from the efuse (a blank efuse, QEMU's: a random locally administered one); frames from the libraries' rx callback (esp_wifi_internal_reg_rxcb) into net_rx with interrupts off as a card's handler does, the rx buffer freed (esp_wifi_internal_free_rx_buffer); out through esp_wifi_internal_tx from a sender thread (wifi-tx): send copies into one of 4 fixed slots and queues it with rtos_queue_send_isr, as a frame can be sent from any context, the tick's too; carrier off until WIFI_EVENT_STA_CONNECTED, off again at DISCONNECTED, and a connect again 5 s after each loss (from the station thread, not the libraries' task). esp_wifi_set_config with the SSID only (wifi_sta_config_t: ssid[32], the rest zero: open networks) and esp_wifi_connect_internal (ESP-IDF v6's esp_wifi_connect is that plus roaming). Renamed ours rainyday_wlan_start: the library has a wifi_station_start. Tested in QEMU: wlan0 made, the boot goes on (the libraries then wait at PHY calibration there); esp32test 15/15 without the blobs. Not tested: association and traffic (the board, CH343 5A84004381, is not attached). Open: the WPA crypto table (wifi.psk=), DHCP on wlan0 (userland's udhcpc should do).</li>
+<li>2026-11-29: The WPA crypto table (wpa_crypto_funcs_t, ESP_WIFI_CRYPTO_VERSION 1) filled: kernel/lib/wcrypto.c, written from the standards (SHA-1, SHA-256, HMAC, PBKDF2-SHA1, AES-128 block/CBC/CMAC/CCM/GMAC, CCMP's AAD and nonce as wpa_supplicant's ccmp.c: pn[0] is PN5, ccmp_encrypt reads the payload 8 bytes after the header); wifi.c adapts ESP-IDF's types and kmallocs CCMP's buffers (the libraries free them through the OS table); GMAC-256 refused as ESP-IDF's default build does. Checked: tools/wcryptotest.sh, 500 random rounds of every call against Python's cryptography/hashlib under ASan+UBSan, the CCMP framing against a reference written apart (data, QoS, 4-address, management frames; a flipped bit refused); ktest=wcrypto, known answers on the S3 in QEMU, gcc and pxx: ok. Both in regress. Still open for WPA2-PSK: the supplicant itself (the 4-way handshake: ESP-IDF's esp_supplicant registers it with esp_wifi_register_wpa_cb_internal), then wifi.psk=.</li>
+<li>2026-11-29: WPA2-PSK without a board, up to the radio: our own supplicant. kernel/lib/wpa.c (pure C, from IEEE 802.11-2020 12.7): the station's 4-way handshake and group key handshake on EAPOL-Key frames (PRF-384 PTK, HMAC-SHA1-128 MIC, RFC 3394 key unwrap added to wcrypto, the GTK KDE; replay counter, ANonce and MIC checks; message 3's RSN element must say CCMP/PSK, so no downgrade), CCMP only for both ciphers, our RSN element, an AP's RSN element parsed (ESP-IDF's cipher bit numbering: GCMP is BIT(11) there, not upstream's), the PSK from a passphrase or 64 hex digits. Tested: tools/wpatest.py, an authenticator written apart in Python, full handshakes and two rekeys per round with random keys/addresses/nonces, every reply's bits, MIC, keys checked, and refusals (bad MIC, replay, ANonce changed, TKIP in message 3, broken wrap, wrong KEK); mutations of wpa.c (KCK/KEK swapped, the replay check, the cipher check) each caught; under ASan/UBSan, run by tools/wcryptotest.sh (in regress). The glue in wifi.c: wifi.psk= (8..63 printable, or 64 hex), the PMK computed once; struct wpa_funcs (27 entries, v6.0.1's order) registered after esp_wifi_init_internal as ESP-IDF does: connect (RSN profile, CCMP pairwise/group else refused, our RSN element as the association's APPIE), EAPOL in and out (an Ethernet frame through esp_wifi_internal_tx), the keys installed from the EAPOL tx-done callback after message 4 or the group answer leaves (as ESP-IDF's eapol_txcb), then esp_wifi_auth_done_internal; a refused frame mid-handshake deauthenticates (reason 15); wpa_parse_wpa_ie answered in the public cipher numbering. The passphrase is starred in boot.cmdline before the log line and /proc/cmdline (main.c hide_secrets; the parsed copy keeps it). In QEMU: the supplicant registered, the boot on to PHY calibration; esp32test 15/15. Not tested: a real AP (the board). Open: WPA3/SAE, PMF.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0068-esp32-s3-network-openeth-in-qemu-wi-fi-on-the.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

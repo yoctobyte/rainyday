@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0022 REMOTE: martian packets dropped; the loopback queue cannot loop — Rainyday</title>
+  <meta name="description" content="One SYN with source = destination hangs the machine; packets to 127/8 and from our own addresses are accepted from the wire.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0022/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0022 REMOTE: martian packets dropped; the loopback queue cannot loop — Rainyday">
+  <meta property="og:description" content="One SYN with source = destination hangs the machine; packets to 127/8 and from our own addresses are accepted from the wire.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0022/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0022/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0022</span> REMOTE: martian packets dropped; the loopback queue cannot loop</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · net · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>One SYN with source = destination hangs the machine; packets to 127/8 and from our own addresses are accepted from the wire.</p></blockquote>
+  <p>Audit C6 (<strong>reproduced</strong> from a local raw socket: the VM froze) and H3.</p>
+<ul>
+<li><code>to_us</code> (<code>net/net.c:159</code>) accepts 127/8 on any interface. 127/8 only on
+<code>lo</code>; from a real interface drop any packet whose source is 127/8, one
+of our addresses, 0.0.0.0 (except DHCP), a broadcast or multicast, and
+whose destination is 127/8.</li>
+<li><code>loop_send</code> (<code>net/net.c:363</code>) drains a queue it refills, interrupts off
+and the big lock held. Bound the work per call (one pass over what was
+queued when it started; the rest later, from a deferred context).</li>
+<li><code>net/tcp.c:405</code>: an ACK answering an out-of-window segment that is
+itself a bare ACK feeds the loop; RFC 793's rule, plus <a href="/rainyday/status/ticket/0025/">0025</a>'s challenge
+ACK rate limit.</li>
+</ul>
+<p>Done when: <code>tools/</code> net test: from the host (QEMU user net or a tap), a SYN with source = the guest's address, and a packet to 127.0.0.1 through eth0, both dropped and the guest answers ping after; the raw-socket self-SYN no longer hangs; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: packets from an interface (net_rx, net_rx_l3) pass martian() first: dropped from 127/8 or to it, from our own addresses, from multicast/broadcast, from 0.0.0.0 unless to a broadcast (DHCP); the loopback path (loop_run) is unchanged. loop_send handles what was queued when it started; the rest at the next call or net_timer (which runs it before the any_up check). TCP's ACK for an out-of-window segment: at most one per HZ/2 per connection (oow_ack; the rest of the challenge-ACK work is <a href="/rainyday/status/ticket/0025/">0025</a>). user/martiantest.c (quick list): a TUN interface plays the wire (the 'from the host' check of the ticket, done inside the guest: the same code path, net_rx_l3); configured by ioctl, no 'ip'. The old kernel delivers every martian, then hangs on the self-addressed SYN (timeout); fixed: ok. Not run on Linux: it needs root or a user namespace, and plexus blocks unprivileged ones. Full regress (both kernels): 127 ok once two old problems were fixed (see the commit after this one).</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0022-remote-martians-and-loopback-loop.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

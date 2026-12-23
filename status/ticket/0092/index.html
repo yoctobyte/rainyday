@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0092 telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd) — Rainyday</title>
+  <meta name="description" content="busybox telnetd -i in the test VM ends each session at once (PuTTY and ReactOS&#39;s telnet alike): most likely the kernel&#39;s pseudo-terminals (devpts), split from 0091">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0092/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0092 telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd) — Rainyday">
+  <meta property="og:description" content="busybox telnetd -i in the test VM ends each session at once (PuTTY and ReactOS&#39;s telnet alike): most likely the kernel&#39;s pseudo-terminals (devpts), split from 0091">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0092/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0092/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0092</span> telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · tty · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>busybox telnetd -i in the test VM ends each session at once (PuTTY and ReactOS&#39;s telnet alike): most likely the kernel&#39;s pseudo-terminals (devpts), split from 0091</p></blockquote>
+  <p>In the rulswtest VM, <code>busybox tcpsvd 127.0.0.1 2323 busybox telnetd -i -l /bin/sh</code>
+takes the connection, then the session ends at once: the client sees the
+connection close before a prompt. Seen with PuTTY (-telnet) and ReactOS's
+telnet.exe under NOT; telnetd exits 1 without a message. The same clients
+work against a plain <code>sh -i</code> over the socket, so the network and NOT are
+fine. telnetd needs a pseudo-terminal (/dev/ptmx, /dev/pts/N), setsid and
+a controlling terminal, then fork/exec of the shell on it: the likely
+place is Rainyday's devpts/pty or the session/controlling-terminal path.
+(Split from <a href="/rainyday/status/ticket/0091/">0091</a>, NOT's list, 2026-12-10, owner: network/kernel matters
+are Rainyday's.)</p>
+<p>Done when: busybox telnetd serves a shell session in the VM (a login with
+a prompt, commands typed, their output), checked in a test; the cause
+fixed in the kernel (or shown not to be the kernel's).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: Not the kernel's. The payload's pxx-built busyboxes (busybox-pxx*, ~/pxx/library_candidates/busybox/.config) have CONFIG_FEATURE_DEVPTS off: their telnetd looks only for BSD ptys (/dev/ptyXX, 'can't find free pty' in syslog) and has no -i/-F/-p (FEATURE_TELNETD_STANDALONE off; 'telnetd -i' died on its option, exit 1). Rainyday's ptys are fine: tools/ptytest.sh (new) runs busybox telnetd from a devpts build (/scratch, gcc, the same source with DEVPTS, STANDALONE, STATIC on) and busybox's telnet on a ptyrun pty: a shell session, a command, its output; user/ptyprobe.c checks telnetd's session steps one by one (vfork, setsid, the slave opened without TIOCSCTTY becoming the controlling terminal, tcsetpgrp, termios). rulswtest BBTELNETD=busybox: ReactOS's telnet under NOT to that telnetd works (busybox telnetd's own documented bug: a NAWS split over reads reaches the shell as junk; the test sends an Enter first). For the pxx side: turn FEATURE_DEVPTS on if telnetd (or anything with getpty) should work with that busybox.</li>
+<li>2026-12-10: open -&gt; done. cause: the busybox build's config, not the kernel; ptytest added</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0151/">0151 procfs: generated files cut at 32 KiB, regenerated per read</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0092-telnetd-a-telnet-session-ends-at-once-pseudo.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

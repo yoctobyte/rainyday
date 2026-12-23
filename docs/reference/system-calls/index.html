@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>System calls — Rainyday docs</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/reference/system-calls/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="System calls — Rainyday docs">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/reference/system-calls/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How it works</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/riscv64/">64-bit RISC-V</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="system-calls">System calls</h1>
+<p>Rainyday answers these of Linux's system calls. Numbers, structures and
+errors are Linux's for each processor. A call that is not listed returns
+<code>ENOSYS</code>, and the log names it.</p>
+<p>Being in the list means it is implemented, not that every flag is. A flag that
+is not supported gives an error, as it would on an older Linux.</p>
+<p><code>accept</code> <code>accept4</code> <code>access</code> <code>add_key</code> <code>adjtimex</code> <code>alarm</code> <code>bind</code> <code>brk</code> <code>capget</code>
+<code>capset</code> <code>chdir</code> <code>chmod</code> <code>chown</code> <code>chroot</code> <code>clock_adjtime</code> <code>clock_getres</code>
+<code>clock_gettime</code> <code>clock_nanosleep</code> <code>clock_settime</code> <code>clone</code> <code>clone3</code> <code>close</code>
+<code>close_range</code> <code>connect</code> <code>copy_file_range</code> <code>creat</code> <code>dup</code> <code>dup2</code> <code>dup3</code>
+<code>epoll_create</code> <code>epoll_create1</code> <code>epoll_ctl</code> <code>epoll_pwait</code> <code>epoll_pwait2</code>
+<code>epoll_wait</code> <code>eventfd</code> <code>eventfd2</code> <code>execve</code> <code>execveat</code> <code>exit</code> <code>exit_group</code>
+<code>faccessat</code> <code>faccessat2</code> <code>fadvise64</code> <code>fallocate</code> <code>fchdir</code> <code>fchmod</code> <code>fchmodat</code>
+<code>fchmodat2</code> <code>fchown</code> <code>fchownat</code> <code>fcntl</code> <code>fdatasync</code> <code>fgetxattr</code> <code>flistxattr</code>
+<code>flock</code> <code>fork</code> <code>fremovexattr</code> <code>fsconfig</code> <code>fsetxattr</code> <code>fsmount</code> <code>fsopen</code>
+<code>fspick</code> <code>fstat</code> <code>fstatfs</code> <code>fsync</code> <code>ftruncate</code> <code>futex</code> <code>futex_requeue</code>
+<code>futex_wait</code> <code>futex_waitv</code> <code>futex_wake</code> <code>futimesat</code> <code>get_mempolicy</code>
+<code>get_robust_list</code> <code>getcpu</code> <code>getcwd</code> <code>getdents</code> <code>getdents64</code> <code>getegid</code>
+<code>geteuid</code> <code>getgid</code> <code>getgroups</code> <code>getitimer</code> <code>getpeername</code> <code>getpgid</code> <code>getpgrp</code>
+<code>getpid</code> <code>getppid</code> <code>getpriority</code> <code>getrandom</code> <code>getresgid</code> <code>getresuid</code>
+<code>getrlimit</code> <code>getrusage</code> <code>getsid</code> <code>getsockname</code> <code>getsockopt</code> <code>gettid</code>
+<code>gettimeofday</code> <code>getuid</code> <code>getxattr</code> <code>getxattrat</code> <code>inotify_add_watch</code>
+<code>inotify_init</code> <code>inotify_init1</code> <code>inotify_rm_watch</code> <code>ioctl</code> <code>ioprio_get</code>
+<code>ioprio_set</code> <code>kcmp</code> <code>keyctl</code> <code>kill</code> <code>landlock_add_rule</code>
+<code>landlock_create_ruleset</code> <code>landlock_restrict_self</code> <code>lchown</code> <code>lgetxattr</code> <code>link</code>
+<code>linkat</code> <code>listen</code> <code>listmount</code> <code>listxattr</code> <code>listxattrat</code> <code>llistxattr</code>
+<code>lremovexattr</code> <code>lseek</code> <code>lsetxattr</code> <code>lstat</code> <code>madvise</code> <code>mbind</code> <code>membarrier</code>
+<code>memfd_create</code> <code>migrate_pages</code> <code>mincore</code> <code>mkdir</code> <code>mkdirat</code> <code>mknod</code> <code>mknodat</code>
+<code>mlock</code> <code>mlock2</code> <code>mlockall</code> <code>mmap</code> <code>mount</code> <code>mount_setattr</code> <code>move_mount</code>
+<code>move_pages</code> <code>mprotect</code> <code>mq_getsetattr</code> <code>mq_notify</code> <code>mq_open</code>
+<code>mq_timedreceive</code> <code>mq_timedsend</code> <code>mq_unlink</code> <code>mremap</code> <code>mseal</code> <code>msgctl</code>
+<code>msgget</code> <code>msgrcv</code> <code>msgsnd</code> <code>msync</code> <code>munlock</code> <code>munlockall</code> <code>munmap</code>
+<code>name_to_handle_at</code> <code>nanosleep</code> <code>newfstatat</code> <code>open</code> <code>open_by_handle_at</code>
+<code>open_tree</code> <code>openat</code> <code>openat2</code> <code>pause</code> <code>personality</code> <code>pidfd_getfd</code>
+<code>pidfd_open</code> <code>pidfd_send_signal</code> <code>pipe</code> <code>pipe2</code> <code>pivot_root</code> <code>poll</code> <code>ppoll</code>
+<code>prctl</code> <code>pread64</code> <code>preadv</code> <code>preadv2</code> <code>prlimit64</code> <code>process_madvise</code>
+<code>process_mrelease</code> <code>process_vm_readv</code> <code>process_vm_writev</code> <code>pselect6</code> <code>ptrace</code>
+<code>pwrite64</code> <code>pwritev</code> <code>pwritev2</code> <code>read</code> <code>readahead</code> <code>readlink</code> <code>readlinkat</code>
+<code>readv</code> <code>reboot</code> <code>recvfrom</code> <code>recvmmsg</code> <code>recvmsg</code> <code>removexattr</code> <code>removexattrat</code>
+<code>rename</code> <code>renameat</code> <code>renameat2</code> <code>request_key</code> <code>restart_syscall</code> <code>rmdir</code>
+<code>rt_sigaction</code> <code>rt_sigpending</code> <code>rt_sigprocmask</code> <code>rt_sigqueueinfo</code>
+<code>rt_sigreturn</code> <code>rt_sigsuspend</code> <code>rt_sigtimedwait</code> <code>rt_tgsigqueueinfo</code>
+<code>sched_get_priority_max</code> <code>sched_get_priority_min</code> <code>sched_getaffinity</code>
+<code>sched_getattr</code> <code>sched_getparam</code> <code>sched_getscheduler</code> <code>sched_rr_get_interval</code>
+<code>sched_setaffinity</code> <code>sched_setattr</code> <code>sched_setparam</code> <code>sched_setscheduler</code>
+<code>sched_yield</code> <code>seccomp</code> <code>select</code> <code>semctl</code> <code>semget</code> <code>semop</code> <code>semtimedop</code>
+<code>sendfile</code> <code>sendmmsg</code> <code>sendmsg</code> <code>sendto</code> <code>set_mempolicy</code>
+<code>set_mempolicy_home_node</code> <code>set_robust_list</code> <code>set_tid_address</code> <code>setdomainname</code>
+<code>setfsgid</code> <code>setfsuid</code> <code>setgid</code> <code>setgroups</code> <code>sethostname</code> <code>setitimer</code> <code>setns</code>
+<code>setpgid</code> <code>setpriority</code> <code>setregid</code> <code>setresgid</code> <code>setresuid</code> <code>setreuid</code>
+<code>setrlimit</code> <code>setsid</code> <code>setsockopt</code> <code>settimeofday</code> <code>setuid</code> <code>setxattr</code>
+<code>setxattrat</code> <code>shmat</code> <code>shmctl</code> <code>shmdt</code> <code>shmget</code> <code>shutdown</code> <code>sigaltstack</code>
+<code>signalfd</code> <code>signalfd4</code> <code>socket</code> <code>socketpair</code> <code>splice</code> <code>stat</code> <code>statfs</code>
+<code>statmount</code> <code>statx</code> <code>symlink</code> <code>symlinkat</code> <code>sync</code> <code>sync_file_range</code> <code>syncfs</code>
+<code>sysinfo</code> <code>syslog</code> <code>tee</code> <code>tgkill</code> <code>time</code> <code>timer_create</code> <code>timer_delete</code>
+<code>timer_getoverrun</code> <code>timer_gettime</code> <code>timer_settime</code> <code>timerfd_create</code>
+<code>timerfd_gettime</code> <code>timerfd_settime</code> <code>times</code> <code>tkill</code> <code>truncate</code> <code>umask</code>
+<code>umount2</code> <code>uname</code> <code>unlink</code> <code>unlinkat</code> <code>unshare</code> <code>utime</code> <code>utimensat</code> <code>utimes</code>
+<code>vfork</code> <code>vhangup</code> <code>vmsplice</code> <code>wait4</code> <code>waitid</code> <code>write</code> <code>writev</code></p>
+<h2 id="narrower-than-linuxs">Narrower than Linux's</h2>
+<table>
+<thead>
+<tr>
+<th>Call</th>
+<th>What there is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>clone</code>, <code>unshare</code> with a new user namespace</td>
+<td>Root only, and each user maps to itself</td>
+</tr>
+<tr>
+<td><code>mbind</code>, <code>set_mempolicy</code>, <code>move_pages</code></td>
+<td>One memory node, so they check and agree</td>
+</tr>
+<tr>
+<td><code>landlock_*</code></td>
+<td>Files and TCP ports, up to version 4 of the interface</td>
+</tr>
+<tr>
+<td><code>personality</code></td>
+<td>Turning address randomization off, and little else</td>
+</tr>
+<tr>
+<td><code>ptrace</code></td>
+<td>Enough for <code>gdb</code> and <code>strace</code>. No hardware watchpoints (gdb uses its slower software ones), <code>PTRACE_SYSEMU</code>, <code>PTRACE_PEEKSIGINFO</code> or seccomp events</td>
+</tr>
+</tbody>
+</table>
+<h2 id="not-there">Not there</h2>
+<p><code>io_uring_*</code>, <code>swapon</code>, <code>swapoff</code>, <code>init_module</code> and its family, <code>kexec_*</code>,
+<code>perf_event_open</code>, <code>userfaultfd</code>, <code>quotactl</code>, <code>memfd_secret</code>, <code>acct</code>, and
+the calls Linux itself has retired.</p>
+<p><code>bpf</code>, <code>rseq</code> and <code>open_tree_attr</code> are missing too, but the log does not name
+them: systemd and C libraries try them all the time, and manage without.</p>
+<p>32-bit programs do not run on the 64-bit kernel.</p>
+<p>They are dispatched in <a href="https://github.com/yoctobyte/rainyday/blob/main/kernel/syscall.c"><code>kernel/syscall.c</code></a>.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/reference/interfaces/">← Device files, /proc and /sys</a>
+    <a class="next" href="/rainyday/docs/reference/limits/">Limits →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+<script>
+  (function () {
+    var b = document.querySelector(".docs-menu");
+    b.parentNode.classList.add("folds");
+    b.addEventListener("click", function () {
+      b.setAttribute("aria-expanded", b.parentNode.classList.toggle("open"));
+    });
+  })();
+</script>
+
+</body>
+</html>

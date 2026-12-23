@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0157 The kernel&#39;s share of an NT call: idle CPUs poll before halting, clock_ns without divisions, SYSRET — Rainyday</title>
+  <meta name="description" content="rulswbench (a do-nothing NOT) measures the kernel&#39;s round trip; a halted vCPU&#39;s IPI wake doubled it on 2 CPUs; clock_ns&#39;s divisions and IRETQ were a third of a null syscall">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0157/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0157 The kernel&#39;s share of an NT call: idle CPUs poll before halting, clock_ns without divisions, SYSRET — Rainyday">
+  <meta property="og:description" content="rulswbench (a do-nothing NOT) measures the kernel&#39;s round trip; a halted vCPU&#39;s IPI wake doubled it on 2 CPUs; clock_ns&#39;s divisions and IRETQ were a third of a null syscall">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0157/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0157/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0157</span> The kernel&#39;s share of an NT call: idle CPUs poll before halting, clock_ns without divisions, SYSRET</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-17</span></p>
+  
+  
+  <blockquote><p>rulswbench (a do-nothing NOT) measures the kernel&#39;s round trip; a halted vCPU&#39;s IPI wake doubled it on 2 CPUs; clock_ns&#39;s divisions and IRETQ were a third of a null syscall</p></blockquote>
+  <p>Poke (12-17): profile the kernel side of the NOT suite. NOT's own timings (<a href="/rainyday/status/ticket/0155/">0155</a>) leave about 11 us of a 26 us NT call to the kernel: the trap, the forward, the wakeups.</p>
+<p>user/rulswbench: a NOT that answers at once (RULSW_DONE), a child making 100000 null NT calls. It measures per call, served three ways (poll+read+write, a blocking read, batches of 16). Baselines: getppid, an 80-byte read of /dev/zero, a poll of one ready file, a pipe's round trip. kprof's report for the poll way is printed between KPROF-BEGIN and KPROF-END. Run with <code>QEMU_EXTRA=&quot;-smp N&quot; APPEND=&quot; &quot; WORK=dir KEEP=1 tools/units.sh KERNEL rulswbench</code>, then grep the console.</p>
+<p>Found (pxx kernel, debug options on, plexus loaded, so the ratios matter more than the absolute times):</p>
+<ol>
+<li>2 CPUs were twice as slow as 1: poll 44.6 against 20.9 us, read 26.4 against 13.6. Each answer wakes the client on the other CPU, which has halted, and a halted vCPU's IPI wakeup costs tens of us.</li>
+<li>A null syscall (getppid) takes 1.16 us on the pxx kernel and 0.56 us on gcc's; Linux under KVM takes about 0.1 us. On gcc's kernel, rdtsc stamps put about 1000 cycles in C: the lock and acct_enter 185, ticks_catch_up 138, dispatch 165, signals 112, acct_kernel 134, and the rest about 50 each. clock_ns runs three times per call, each with two 64-bit divisions. Entry and exit take about 700 cycles more, IRETQ the bulk of it.</li>
+<li>The pxx-built kernel is twice gcc's everywhere: <a href="/rainyday/status/ticket/0158/">0158</a>.</li>
+</ol>
+<p>Fixed here:</p>
+<ol>
+<li>An idle CPU stays awake 50 us (IDLE_POLL_NS, smp.c) before it halts, watching its idle flag. smp_kick sends no IPI to a CPU that is polling. The ordering is Dekker-style: the kick clears idle and then reads polling; the poller clears polling and then reads idle, so no wakeup is lost.</li>
+<li>clock_ns divides by the TSC rate through a reciprocal (mulq), exact (the estimate is corrected).</li>
+<li>A syscall returns by SYSRET when the frame is what SYSCALL left (rcx = rip, r11 = rflags, user CS and SS, no RF or TF, rip below 2^47); otherwise by IRETQ, as before.</li>
+</ol>
+<p>Done when: the quick list passes on the pxx kernel and smptest passes on 2 CPUs, with rulswbench's numbers logged.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: pxx kernel, units VM, debug options on, 2 CPUs, before -&gt; after: null NT call poll+read+write 44.6 -&gt; 20.9 us, blocking read 26.4 -&gt; 11.9; getppid 3.97 -&gt; 1.15, pipe round trip 21.7 -&gt; 15.6. 1 CPU, no debug options: getppid 1.26 -&gt; 1.05, poll way 17.7 -&gt; 14.3. The quick list passed 132/132 (1 CPU); smptest, pollwaketest, timextest, sleeptest, ptracetest, seccomptest, rtsigtest, sigbustest, pipesztest, vdsotest and rulswbatchtest passed on 2 CPUs. Left: the remaining C path (acct, signals, dispatch: about 100 to 180 cycles each) and <a href="/rainyday/status/ticket/0158/">0158</a> (pxx).</li>
+<li>2026-12-17: open -&gt; done. IPI-free handoff, division-free clock, SYSRET; the rest is <a href="/rainyday/status/ticket/0158/">0158</a> and small pieces</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0157-the-kernel-s-share-of-an-nt-call-idle-cpus-poll.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Status — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Status — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a class="active" href="/rainyday/status/">Dashboard</a>
+  
+  <a  href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/">pxxc.org/rainyday/</a>.</p>
+
+<h1>Status</h1>
+<div class="tiles">
+  
+  <a class="tile" href="/rainyday/status/tickets/#working">
+    <div class="tile-label">In progress</div>
+    <div class="tile-value">3</div>
+    <div class="tile-detail">claimed, being worked on</div>
+  </a>
+  
+  <a class="tile" href="/rainyday/status/tickets/#open">
+    <div class="tile-label">Open</div>
+    <div class="tile-value">24</div>
+    <div class="tile-detail">to do, or parked</div>
+  </a>
+  
+  <a class="tile" href="/rainyday/status/tickets/#blocked">
+    <div class="tile-label">Blocked</div>
+    <div class="tile-value">1</div>
+    <div class="tile-detail">waiting on a decision, pxx or hardware</div>
+  </a>
+  
+  <a class="tile" href="/rainyday/status/resolved/">
+    <div class="tile-label">Done</div>
+    <div class="tile-value">157</div>
+    <div class="tile-detail">finished, with a test or a document</div>
+  </a>
+  
+</div>
+<h2>In progress</h2>
+<div class="docs-page">
+
+<p><a href="/rainyday/status/ticket/0172/">0172 Optical drives: ATAPI on AHCI, and over USB</a><br><span class="fg-soft">SATA optical drives (/dev/sr0) in the kernel, USB ones through usbhid: the installer reads its sources from the disc it booted from</span></p>
+
+<p><a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a><br><span class="fg-soft">RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NOT (0084), which does the work. Nothing NT lives in the kernel beyond that.</span></p>
+
+<p><a href="/rainyday/status/ticket/0195/">0195 App round 6: Node.js</a><br><span class="fg-soft">App round 6: Node.js 16 (libuv&#39;s completion-port I/O: HTTP on loopback, a child&#39;s pipe; a worker thread; ETW and locale calls through notext.dll)</span></p>
+
+<h2>Goals</h2>
+<p class="fg-soft">Tickets that group others, and how many of those are finished.</p>
+<div class="table-scroll"><table>
+  <thead><tr><th>Ticket</th><th>Goal</th><th>Finished</th></tr></thead><tbody>
+  
+  <tr><td><a href="/rainyday/status/ticket/0083/">0083</a></td><td>RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</td><td>31 of 33</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0015/">0015</a></td><td>Security</td><td>23 of 24</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0171/">0171</a></td><td>Rainyday under the Nodisx installer</td><td>2 of 6</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0070/">0070</a></td><td>systemd and GNOME on Rainyday</td><td>5 of 5</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0167/">0167</a></td><td>CPU ports: Rainyday on other 64-bit machines, aarch64 first</td><td>4 of 4</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0164/">0164</a></td><td>Rainyday as a server: a server&#39;s stack, inventory</td><td>1 of 3</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0016/">0016</a></td><td>Driver isolation: the walls around userland drivers</td><td>8 of 8</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0051/">0051</a></td><td>Isolation, double and triple checked</td><td>5 of 5</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0131/">0131</a></td><td>App round 2: new kinds (sound player, HTTPS download, printing)</td><td>4 of 4</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0152/">0152</a></td><td>App round 3: Direct3D 9/11, DirectDraw, desktop programs</td><td>2 of 2</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0092/">0092</a></td><td>telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd)</td><td>1 of 1</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0161/">0161</a></td><td>App round 4: Python, a toolchain, OpenGL</td><td>1 of 1</td></tr>
+  
+</tbody></table></div>
+<h2>Latest resolved</h2>
+<ul>
+  <li><a href="/rainyday/status/ticket/0193/">App round 5: Rust, Go, SQLite</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0190/">sysctls Alpine sets, and kernel.hotplug for mdev</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0179/">licence-failsafe boot: the kernel on shipped binaries alone</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0178/">ppc64le: boot to a shell on QEMU pseries</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0176/">nbd partition node stays after a USB stick is pulled</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0173/">ISO 9660 for the install disc, in a process of our own</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0149/">NOT&#39;s userland on one ReactOS commit</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0042/">Rainyday on GitHub</a> <span class="fg-soft">2026-12-23</span></li>
+  <li><a href="/rainyday/status/ticket/0177/">loongarch64: boot to a shell on QEMU virt</a> <span class="fg-soft">2026-12-22</span></li>
+  <li><a href="/rainyday/status/ticket/0175/">riscv64: boot to a shell on QEMU virt</a> <span class="fg-soft">2026-12-22</span></li>
+  <li><a href="/rainyday/status/ticket/0170/">yield() keeps the big lock from the other CPUs</a> <span class="fg-soft">2026-12-22</span></li>
+  <li><a href="/rainyday/status/ticket/0168/">aarch64: boot to a shell on QEMU virt</a> <span class="fg-soft">2026-12-22</span></li>
+  
+</ul>
+<h2>By area</h2>
+<div class="table-scroll"><table>
+  <thead><tr><th>Area</th><th>Unfinished</th><th>Resolved</th></tr></thead><tbody>
+  <tr><td>proc</td><td>5</td><td>64</td></tr>
+  <tr><td>dev</td><td>8</td><td>11</td></tr>
+  <tr><td>fs</td><td>2</td><td>13</td></tr>
+  <tr><td>gate</td><td>0</td><td>14</td></tr>
+  <tr><td>build</td><td>5</td><td>8</td></tr>
+  <tr><td>security</td><td>2</td><td>9</td></tr>
+  <tr><td>mm</td><td>0</td><td>10</td></tr>
+  <tr><td>net</td><td>3</td><td>7</td></tr>
+  <tr><td>arch</td><td>0</td><td>9</td></tr>
+  <tr><td>tty</td><td>0</td><td>5</td></tr>
+  <tr><td>acpi</td><td>1</td><td>2</td></tr>
+  <tr><td>boot</td><td>0</td><td>3</td></tr>
+  <tr><td>esp32</td><td>1</td><td>1</td></tr>
+  <tr><td>docs</td><td>0</td><td>1</td></tr>
+  <tr><td>virt</td><td>1</td><td>0</td></tr>
+  
+</tbody></table></div>
+</div>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

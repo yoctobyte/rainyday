@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0085 ntsync: NT sync objects in the kernel, an optional build unit — Rainyday</title>
+  <meta name="description" content="NT&#39;s waitable objects (events, mutants, semaphores, wait-for-multiple) in the kernel, Linux&#39;s /dev/ntsync interface, as an optional build unit (CONFIG_NTSYNC); only if NOT&#39;s userland waits prove too slow. Off by default; never in esp32s3 or microvm.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0085/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0085 ntsync: NT sync objects in the kernel, an optional build unit — Rainyday">
+  <meta property="og:description" content="NT&#39;s waitable objects (events, mutants, semaphores, wait-for-multiple) in the kernel, Linux&#39;s /dev/ntsync interface, as an optional build unit (CONFIG_NTSYNC); only if NOT&#39;s userland waits prove too slow. Off by default; never in esp32s3 or microvm.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0085/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0085/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0085</span> ntsync: NT sync objects in the kernel, an optional build unit</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-06</span></p>
+  
+  <p class="fg-soft">Waits for <a href="/rainyday/status/ticket/0084/">0084 NOT (nilOT): the userland OT server behind RULSW</a></p>
+  <blockquote><p>NT&#39;s waitable objects (events, mutants, semaphores, wait-for-multiple) in the kernel, Linux&#39;s /dev/ntsync interface, as an optional build unit (CONFIG_NTSYNC); only if NOT&#39;s userland waits prove too slow. Off by default; never in esp32s3 or microvm.</p></blockquote>
+  <p>Related: <a href="/rainyday/status/ticket/0084/">0084</a> (NOT), <a href="/rainyday/status/ticket/0083/">0083</a> (RULSW).</p>
+<p>NOT keeps NT's waitable objects in userland (not/nt_sync.c): a wait is
+an NT call NOT holds unanswered until its object is signaled. That is
+the default and stays so: Rainyday is a Unix kernel first (the owner,
+2026-12-06). This ticket is the possible later step, if programs that
+wait a lot prove slow (each wait and each signal is a round trip
+through NOT):</p>
+<ul>
+<li>A kernel unit, <code>CONFIG_NTSYNC</code> in <code>kernel/config/*.mk</code> (as
+<code>CONFIG_RULSW</code>), built through <code>$(call unit,NTSYNC,ntsync.c)</code>; off by
+default, never in esp32s3 or microvm (no NT there at all).</li>
+<li>Linux's interface, not our own: <code>/dev/ntsync</code> with its ioctls
+(NTSYNC_IOC_CREATE_SEM, _CREATE_MUTEX, _CREATE_EVENT, _WAIT_ANY,
+_WAIT_ALL, the per-object release/set/reset/pulse/read/kill; merged in
+Linux 6.14, Documentation/userspace-api/ntsync.rst). Wine already uses
+it, so Wine on Rainyday gets it unchanged.</li>
+<li>NOT then hands its objects' waits to it when the device is there, and
+keeps its own waits when not (the same programs, either way).</li>
+</ul>
+<p>Not in it: anything else of NT (handles, names, the registry): those
+stay in NOT.</p>
+<p>Done when: the unit builds and is off by default; Linux's ntsync
+selftests (tools/testing/selftests/drivers/ntsync) pass on it; NOT uses
+it when present and rulswtest passes both with and without it; a
+measurement shows the gain (a wait-heavy program, with and without).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-06: opened.</li>
+<li>2026-12-10: Owner 2026-12-10: postponed. NOT's waits in userland are fine as long as they work; taken up only if they prove a performance problem.</li>
+<li>2026-12-10: Kernel unit done. kernel/ntsync.c implements Linux's /dev/ntsync ioctl for ioctl (semaphores, mutexes, events, wait-any/all up to 64, alert, owner-dead, realtime/monotonic deadlines). Under the one kernel lock, so no per-object locks: each object keeps FIFO lists of any- and all-waiters, and a waiter takes what it gets in the same step as it is woken. CONFIG_NTSYNC ?= n in pc.mk; build it with make CONFIG_NTSYNC=y (BUILD=build/gcc-ntsync keeps it apart). The Makefile now rewrites config.h whenever its content changes, so a command-line CONFIG_X counts. fs/sysfs.c's two CONFIG_INPUT #ifdefs are marked unit-ifdef-ok, and check-units passes again. Linux's selftest (user/ntsync-selftest, unmodified, torvalds 15e8f9651c20) runs via user/ntsynctest: 12/12 on the gcc and pxx kernels. wait_any_monotonic_timens is left out because Rainyday has no time namespaces: ticket <a href="/rainyday/status/ticket/0095/">0095</a>. NOT's side (use /dev/ntsync when present, measure) is with the rainyday-userspace session.</li>
+<li>2026-12-10: NOT side, first measurements (user/ntwaitbench.exe under NOT, user/ntsyncbench on /dev/ntsync alone; both in rulswtest now; the host at load ~22, so figures vary 2-10x run to run). /dev/ntsync alone: round trip 12-21 us, a satisfied wait 0.8-1.5 us. NOT: every NT call cost 30-570 us. NOT_STATS (new: where NOT's loop's time goes, each second) showed it was NOT's own loop: a clock read costs ~4 us in the VM and NOT read the clock ~10 times a request, clock_publish's TSC pairing (5 reads) on every request although it measures once a second. Now NOT reads CLOCK_MONOTONIC twice a loop pass (not_mono(): before the ticks, after poll) and clock_publish looks at that first: its tick 57 us -&gt; 0.7 us, the loop's ticks 113-330 -&gt; ~13 us a request. Now: a call ~30 us, a satisfied wait ~27 us, a round trip ~100-130 us (both kernels). The gap left to ntsync's is the NT call path itself (kernel -&gt; NOT -&gt; kernel), not NOT's waits: a wait handed to /dev/ntsync through NOT (a delegated ioctl) would add a round trip, not save one.</li>
+<li>2026-12-10: Owner (2026-12-10): close with the measurement. NOT keeps its own waits. /dev/ntsync stays a kernel option, which Wine uses unchanged. No direct path from NT threads to ntsync (it would need a RULSW passthrough plus a client-side handle-to-fd table). The effort goes to the NT call path, which every call pays. rulswtest passes with and without CONFIG_NTSYNC. <a href="/rainyday/status/ticket/0096/">0096</a> (the kernel's vDSO) cuts clock reads further.</li>
+<li>2026-12-10: open -&gt; done. measured; NOT's waits kept, ntsync left to Wine (owner)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0085-ntsync-nt-sync-objects-in-the-kernel-an-optional.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0139 gcc lays out parts of a PSEH try body outside its scope (amd64) — Rainyday</title>
+  <meta name="description" content="ReactOS&#39;s gcc amd64 PSEH takes a try&#39;s scope from two labels; gcc puts some of the body&#39;s blocks (calls under an if, cold paths) outside them, so an exception there is not caught (ntdll&#39;s DLL_THREAD_ATTACH call, among others)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0139/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0139 gcc lays out parts of a PSEH try body outside its scope (amd64) — Rainyday">
+  <meta property="og:description" content="ReactOS&#39;s gcc amd64 PSEH takes a try&#39;s scope from two labels; gcc puts some of the body&#39;s blocks (calls under an if, cold paths) outside them, so an exception there is not caught (ntdll&#39;s DLL_THREAD_ATTACH call, among others)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0139/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0139/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0139</span> gcc lays out parts of a PSEH try body outside its scope (amd64)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-13</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>ReactOS&#39;s gcc amd64 PSEH takes a try&#39;s scope from two labels; gcc puts some of the body&#39;s blocks (calls under an if, cold paths) outside them, so an exception there is not caught (ntdll&#39;s DLL_THREAD_ATTACH call, among others)</p></blockquote>
+  <p>Found in <a href="/rainyday/status/ticket/0138/">0138</a>. In ReactOS's PSEH2 for gcc on amd64 (sdk/lib/pseh/include/pseh/pseh2_64.h), a try's scope
+in __C_specific_handler's table is [__seh2$$begin_try__N, __seh2$$end_try__N). The two are labels at the
+body's start and end in the C code. gcc does not keep a body's blocks between them. Calls under an <code>if</code>, the
+cold paths and threaded jumps go elsewhere in the function, often after its end. An exception raised there
+is not seen by the try's filter, and it goes on up, usually to an unhandled-exception end. ReactOS's amd64
+builds are MSVC's, so this gcc path is less tried.</p>
+<p>Measured with tools/pseh-check.py OBJ:SRC (an object built with -g; each instruction of the body's lines
+must be in the scope). It is the same with and without <a href="/rainyday/status/ticket/0035/">0035</a>. ntdll's ldr/ldrinit.c has 4 of 9 tries with
+code outside. One is 598, LdrpInitializeThread's DLL_THREAD_ATTACH call of each DLL's entry point: 11 of its
+16 instructions, the call among them. ldr/ldrapi.c has 3 of 7. Neither -fno-reorder-blocks,
+-fno-thread-jumps nor -freorder-blocks-algorithm=simple fixes it. Also: scopes of one byte or less in the
+built DLLs (tools/pseh-check.py DLL). ntdll has 4 (175 628 2741 4188), kernel32 about 15, user32 1, both
+before and after <a href="/rainyday/status/ticket/0035/">0035</a>.</p>
+<p>Ways out, to weigh:</p>
+<ul>
+<li>A try body that gcc cannot spread: an asm goto at the start and end of each basic block is not possible
+from a macro. A body in a nested function (as i386's PSEH once did) is one call, inside the scope, but
+<code>return</code> and <code>goto</code> out of a body then need _SEH2_YIELD/_SEH2_LEAVE. ReactOS's code mostly uses them.</li>
+<li>A state variable (MSVC x86's trylevel): the scope covers more, and the filter stub checks a frame slot set
+on entry to and exit from the body. break, continue, return and goto out of a body are the risk.</li>
+<li>Another compiler for the ReactOS DLLs, with real SEH (clang-cl or MSVC targets): an owner question, and a
+big one.</li>
+</ul>
+<p>Done when: tools/pseh-check.py OBJ:SRC finds no body code outside its scope in ntdll's ldr/*.c, or the
+DLLs come from a compiler with real SEH. A test: an exception in a DLL's DLL_THREAD_ATTACH is caught
+(the thread goes on, as on Windows).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: Where it bites: rulswtest keeps the ISO's MSVC kernel32, so kernel32's gcc scopes don't run (a probe test of IsBad*Ptr and lstrlen on a bad pointer passed on the MSVC one; dropped). Empty or inverted scopes in the gcc DLLs that do run: ntdll LdrpSnapIAT 175 (forwarder snap), LdrpRunShimEngineInitRoutine, AVrfpLoadAndInitializeProvider, RtlMultipleFreeHeap; user32 IconTitleWndProc; msvcrt __CxxFrameHandler and __RTCastToVoid; ws2_32 getsockopt; kernelbase_ros lstrlenA. The pattern in LdrpSnapIAT 175 (a loop): gcc made begin_try's block a small entry stub, placed after the try, which jumps back into the body. The LdrpSnapThunk call lies just before end_try, but not after begin_try. A label is a join point that bb-reorder can put anywhere, so no flag fixes it (tried: -fno-reorder-blocks, -fno-thread-jumps, -freorder-blocks-algorithm=simple). It needs one of the redesigns above, or another compiler (morning list, 12-13).</li>
+<li>2026-12-13: the facts for the owner's choice (poke: time-boxed, about 2 h; used about 1h40).
+<strong>clang-cl.</strong> ntdll and user32 from 56ca095 (with our patches) build with the host's clang 21 (Ubuntu
+llvm-21, nothing built), lld-link and llvm-lib/-rc/-mt: tools/ros-clangcl/ (build.sh,
+toolchain-clangcl.cmake, shims cl/ml64/rc, tree.patch). What it took:
+<ul>
+<li>ReactOS's MSVC toolchain file with USE_CLANG_CL. The tools are given by path, because <code>link</code> is coreutils'
+on Linux, and the compiler test is skipped (there is no MSVC CRT).</li>
+<li>tree.patch: sdk/lib/CMakeLists.txt RunTmChk -&gt; runtmchk (case); host-tools.cmake forces <code>cl</code> only on a
+Windows host; msvc.cmake's /d2:-FH4- link flag (MSVC's only) not with clang; xmmintrin.h and emmintrin.h:
+the inline __m64 (MMX) functions are not offered on clang &gt;= 20, which removed those builtins.</li>
+<li>asm: llvm-ml64 does not take ReactOS's MASM (OPTION DOTNAME, its macros), and clang's own assembler does
+not take asmpp's output (.func, <code>.if x ne 0</code>). So the shims use the gcc build's way: asm.inc's GNU form
+(the cl shim, for /EP /D_USE_ML), real .asm through ReactOS's asmpp (with its .inc.h includes and MASM
+ALIAS as a COFF weak external), and binutils' as. All C goes through clang-cl. The GNU-form ksamd64.inc
+comes from the gcc build dir.</li>
+<li>llvm-rc needs /C 65001 (ReactOS's .rc files are UTF-8).</li>
+<li>kernel32 (an import library ntdll and user32 need): our patch <a href="/rainyday/status/ticket/0008/">0008</a> made BaseProcessInitPostImport
+unconditional, so at 0x502 it is exported twice. gcc tolerates that; MSVC's import stubs do not (fixed
+in the tree for the test; <a href="/rainyday/status/ticket/0008/">0008</a> would need it).
+Build time: ntdll and user32 from an empty build dir, configure and host tools included, 166 s; 78 s with
+the host tools already built (-j2, nice, host load about 12). For scale, gcc rebuilt ntdll, kernel32 and
+user32 after a header change in 194 s.
+Scopes (tools/seh-scopes.py: the real __C_specific_handler tables, from .pdata/.xdata): clang-cl ntdll
+has 45 functions and 60 scopes, none empty. It splits a try whose blocks are not together into several
+scope records, as MSVC does. gcc's has 43 and 50, 4 empty. user32: clang-cl 42 and 62, none empty; gcc 36
+and 49, 1 empty; the ISO's MSVC one 35 and 48, none empty.
+At run time, with the clang-cl ntdll and user32 in place of gcc's: rulswtest PASS, ntinitfault PASS,
+ntmissing PASS. New test tools/ntthreadfault-check.sh (a DLL_THREAD_ATTACH fault): gcc's ntdll does not
+find the handler (unhandled 0xc0000005 at the DLL). clang-cl's ntdll finds it, as the ISO's MSVC one does,
+but then both end in an int3 after RtlUnwindEx returns. That is the same for MSVC, so it is NOT's or the
+thread start's (<a href="/rainyday/status/ticket/0140/">0140</a>), not the compiler's.
+Not done: the other DLLs of the set (crypt32, msvcrt and the rest) with clang-cl, the apps, and ros-build
+with clang-cl. Expect more of the same kind: case, asm, MSVC-only flags.
+<strong>The nested-function redesign, roughly.</strong> What it means: each try body becomes a gcc nested function
+that the try calls. The scope then covers one call, inside a single basic block, which gcc cannot spread.
+The filter and finally stay as they are now (<a href="/rainyday/status/ticket/0035/">0035</a>). The size:</li>
+<li>The macros are about 150 lines.</li>
+<li>The sources: in the DLLs we build, 248 _SEH2_TRY and 212 Wine __TRY. Bodies that leave other than by
+falling off the end must be rewritten: 70 bare <code>return</code>s, 73 <code>break</code>/<code>continue</code> and 9 <code>goto</code>s, in 26
+files. Locals written in a body are reached through the static chain (r10, no trampoline while the
+nested function's address is not taken). Each body also needs noinline.</li>
+<li>Risks: silent miscompiles where a rewrite is missed (break/continue in a body inside a loop), and ReactOS
+upstream never took this route on amd64.
+My estimate: 2 to 4 days with a checker like tools/pseh-check.py's body check over every object. The
+clang-cl route instead touches the build: 2 to 3 days to bring ros-build's whole set and the apps to PASS.
+It also gives the compilers ReactOS itself uses on amd64 (MSVC).</li>
+</ul>
+</li>
+<li>2026-12-13: Owner's decision: ReactOS's DLLs move to clang-cl (tools/ros-clangcl), with our wrapper where it can do the job and a small compatibility patch file where it can't. No rewriting of ReactOS sources (the nested-function and state-variable routes are out), and no Windows-ABI or SEH mode in PXX. clang is already on PXX's corpus plan (frank-user); a PXX-built clang can replace the host's later. Next: ros-build with clang-cl for the whole set, then the suite, the checks and the apps. Patch <a href="/rainyday/status/ticket/0035/">0035</a> goes once ntdll is clang-cl's.</li>
+<li>2026-12-13: Closed by <a href="/rainyday/status/ticket/0142/">0142</a>: ReactOS's DLLs are built with clang-cl now, whose scopes are the compiler's own; patch <a href="/rainyday/status/ticket/0035/">0035</a> is gone with gcc's PSEH.</li>
+<li>2026-12-13: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0139-gcc-lays-out-parts-of-a-pseh-try-body-outside-its.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

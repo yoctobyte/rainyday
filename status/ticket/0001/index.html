@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0001 Arch boundary: portable code includes only `asm/` — Rainyday</title>
+  <meta name="description" content="Portable code includes only asm/&lt;name&gt;.h; nothing outside arch/&lt;arch&gt;/ includes another arch&#39;s files.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0001/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0001 Arch boundary: portable code includes only `asm/` — Rainyday">
+  <meta property="og:description" content="Portable code includes only asm/&lt;name&gt;.h; nothing outside arch/&lt;arch&gt;/ includes another arch&#39;s files.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0001/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0001/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0001</span> Arch boundary: portable code includes only `asm/`</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">chore · arch · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>Portable code includes only asm/&lt;name&gt;.h; nothing outside arch/&lt;arch&gt;/ includes another arch&#39;s files.</p></blockquote>
+  <p>State: done</p>
+<p>Twenty portable files included <code>arch/x86_64/*.h</code> directly (trap, layout,
+tsc, irq, x86, pci, fpu, smp, io, screen, apic). Each arch gets
+<code>arch/&lt;arch&gt;/include/asm/</code>, found with <code>-I</code>; the portable code includes
+<code>asm/&lt;name&gt;.h</code> and only interfaces meant to be shared. What is really PC
+hardware (PCI, the screen, the APIC) moves behind generic interfaces or
+into units of its own.</p>
+<p>Done when: no file outside <code>arch/</code> names <code>arch/x86_64</code>; both kernels
+(gcc, pxx) pass the regression.</p>
+<h2 id="the-interface-x86-64-provides-all-of-it">The interface (x86-64 provides all of it)</h2>
+<table>
+<thead>
+<tr>
+<th><code>asm/</code> header</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setup.h</code></td>
+<td><code>arch_init_early</code>, <code>arch_init_clock</code>, <code>arch_init_devices</code>, <code>machine_halt</code>, <code>machine_restart</code> (<code>arch/x86_64/setup.c</code>)</td>
+</tr>
+<tr>
+<td><code>clock.h</code></td>
+<td><code>clock_ns</code>, <code>clock_fine</code>, <code>cycles</code></td>
+</tr>
+<tr>
+<td><code>irq.h</code></td>
+<td>interrupt registration for drivers (lines, GSIs, MSI)</td>
+</tr>
+<tr>
+<td><code>rtc.h</code></td>
+<td>the battery-backed clock</td>
+</tr>
+<tr>
+<td><code>atomic.h</code></td>
+<td><code>cmpxchg32</code> (<a href="/rainyday/status/ticket/0006/">0006</a> widens this)</td>
+</tr>
+<tr>
+<td><code>cpu.h</code></td>
+<td><code>cpu_halt</code>, <code>irq_enable_and_halt</code>, the TLS base registers</td>
+</tr>
+<tr>
+<td><code>smp.h</code></td>
+<td><code>struct cpu</code>, <code>this_cpu</code>, <code>MAXCPU</code>, the big kernel lock, TLB shootdown</td>
+</tr>
+<tr>
+<td><code>trap.h</code></td>
+<td>the trap frame, context switch</td>
+</tr>
+<tr>
+<td><code>fpu.h</code></td>
+<td>the FPU state of a process</td>
+</tr>
+<tr>
+<td><code>layout.h</code></td>
+<td>the address-space layout</td>
+</tr>
+<tr>
+<td><code>io.h</code></td>
+<td>port I/O (<a href="/rainyday/status/ticket/0002/">0002</a> replaces its use in drivers)</td>
+</tr>
+</tbody>
+</table>
+<p>Also moved: <code>pci.h</code> to <code>dev/pci.h</code> (the implementation is still x86's,
+<a href="/rainyday/status/ticket/0002/">0002</a>), and <code>mm/vm.c</code> to <code>arch/x86_64/vm.c</code> (it is x86's four-level page
+tables).</p>
+<h2 id="still-x86-64-in-the-portable-code-for-the-port-00040005">Still x86-64 in the portable code (for the port, <a href="/rainyday/status/ticket/0004/">0004</a>/0005)</h2>
+<p>The include boundary does not make these portable; they are the next
+layer, found when a second arch compiles:</p>
+<ul>
+<li><code>syscall.c</code>: the x86-64 system call numbers; <code>arch_prctl</code>.</li>
+<li><code>signal.c</code>, <code>ptrace.c</code>, <code>seccomp.c</code>, <code>proc.c</code>, <code>syscall.c</code>: the trap
+frame's register names (<code>tf-&gt;rax</code>, <code>tf-&gt;rdi</code>); the signal frame and
+<code>user_regs_struct</code> layouts are x86-64's. Linux keeps these per arch
+(<code>arch/*/kernel/signal.c</code>, <code>ptrace.c</code>); so will Rainyday.</li>
+<li><code>mm.h</code>: the page-table entry bits (<code>PTE_P</code>, <code>PTE_W</code>, <code>PTE_U</code>) are
+x86's and <code>mm/uvm.c</code> uses them (<a href="/rainyday/status/ticket/0005/">0005</a>: abstract flags).</li>
+<li><code>boot.c</code>: the multiboot information (per arch or per loader).</li>
+<li><code>dev/virtio.c</code>: legacy virtio's port I/O (<a href="/rainyday/status/ticket/0002/">0002</a>).</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0001-arch-boundary.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

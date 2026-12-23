@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0162 w64devkit&#39;s sh.exe (unabashed) crashes at start — Rainyday</title>
+  <meta name="description" content="w64devkit&#39;s sh.exe (unabashed, skeeto&#39;s native bash 5.3 for Windows: fibers, job objects, I/O completion ports, guard pages) crashes on NOT at start: an arena whose begin is near 0 (sh.exe+0x13de5 writing 0x10) right after a reserve, a commit and a PAGE_GUARD protect, none of them failing">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0162/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0162 w64devkit&#39;s sh.exe (unabashed) crashes at start — Rainyday">
+  <meta property="og:description" content="w64devkit&#39;s sh.exe (unabashed, skeeto&#39;s native bash 5.3 for Windows: fibers, job objects, I/O completion ports, guard pages) crashes on NOT at start: an arena whose begin is near 0 (sh.exe+0x13de5 writing 0x10) right after a reserve, a commit and a PAGE_GUARD protect, none of them failing">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0162/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0162/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0162</span> w64devkit&#39;s sh.exe (unabashed) crashes at start</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-17</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0161/">0161 App round 4: Python, a toolchain, OpenGL</a></p>
+  
+  <blockquote><p>w64devkit&#39;s sh.exe (unabashed, skeeto&#39;s native bash 5.3 for Windows: fibers, job objects, I/O completion ports, guard pages) crashes on NOT at start: an arena whose begin is near 0 (sh.exe+0x13de5 writing 0x10) right after a reserve, a commit and a PAGE_GUARD protect, none of them failing</p></blockquote>
+  <p>What and why: w64devkit's own shell, unabashed (skeeto's bash fork), crashes at start on NOT, so make in round 4 (<a href="/rainyday/status/ticket/0161/">0161</a>) runs its recipes through cmd.exe instead. A shell is the first thing a toolchain user reaches for.</p>
+<p>Done when: apps-check w64devkit-sh passes (<code>sh-unabashed.exe -c 'echo sh says hi'</code>).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: found: not NOT. sh.exe creates a fiber and switches to it. ReactOS's amd64/fiber.S has BaseFiberStartup and SwitchToFiber as UNIMPLEMENTED stubs that just return (&quot;Unimplemented BaseFiberStartup&quot; in the trace), so no 64-bit fiber ever ran. sh then used an arena the fiber should have set up: begin 0, the fault at sh+0x13de5 writing 0x10.
+<ul>
+<li>ReactOS patch <a href="/rainyday/status/ticket/0036/">0036</a> implements both. BaseFiberStartup passes the context's Rcx and Rdx to BaseThreadStartup. SwitchToFiber is in C on amd64 and moves the TEB fields as i386 does; its register switch comes from Wine 11's x86_64 switch_fiber.</li>
+<li>The trim keeps sh.exe as bin/sh-unabashed.exe, so make doesn't pick it up. New case apps-check w64devkit-sh, outside the default set.</li>
+</ul>
+</li>
+<li>2026-12-18: PASS with patch <a href="/rainyday/status/ticket/0036/">0036</a> (khead7 ad82dd9): sh-unabashed.exe -c 'echo sh says hi' prints it, status 0. In one batch with it: all 16 apps, sdlrender-check and the main suite PASS. w64devkit-sh is in apps-check's default set now; /scratch/rainyday/ros-patched has <a href="/rainyday/status/ticket/0036/">0036</a>.</li>
+<li>2026-12-18: open -&gt; done. 64-bit fibers work: patch <a href="/rainyday/status/ticket/0036/">0036</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0162-w64devkit-s-sh-exe-unabashed-crashes-at-start.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

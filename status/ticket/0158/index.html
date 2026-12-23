@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0158 The pxx-built kernel&#39;s system calls and switches take twice the gcc-built kernel&#39;s time — Rainyday</title>
+  <meta name="description" content="rulswbench on the same tree: getppid 1.26 against 0.56 us, a pipe&#39;s round trip 15.7 against 8.4, a null NT call 11.8 against 7.1; pxx&#39;s code generation, not the kernel&#39;s">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0158/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0158 The pxx-built kernel&#39;s system calls and switches take twice the gcc-built kernel&#39;s time — Rainyday">
+  <meta property="og:description" content="rulswbench on the same tree: getppid 1.26 against 0.56 us, a pipe&#39;s round trip 15.7 against 8.4, a null NT call 11.8 against 7.1; pxx&#39;s code generation, not the kernel&#39;s">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0158/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0158/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0158</span> The pxx-built kernel&#39;s system calls and switches take twice the gcc-built kernel&#39;s time</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">bug · build · priority 40 · opened 2026-12-17</span></p>
+  
+  
+  <blockquote><p>rulswbench on the same tree: getppid 1.26 against 0.56 us, a pipe&#39;s round trip 15.7 against 8.4, a null NT call 11.8 against 7.1; pxx&#39;s code generation, not the kernel&#39;s</p></blockquote>
+  <p>Found under <a href="/rainyday/status/ticket/0157/">0157</a>. Same tree, built <code>make -C kernel</code> (pxx, the default) and <code>TOOLCHAIN=gcc CC=gcc</code>, in the units VM, 1 CPU, no debug options (APPEND=&quot; &quot;), user/rulswbench:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>pxx</th>
+<th>gcc</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>getppid</td>
+<td>1.26 us</td>
+<td>0.56</td>
+</tr>
+<tr>
+<td>read 80 bytes of /dev/zero</td>
+<td>1.69</td>
+<td>0.72</td>
+</tr>
+<tr>
+<td>poll of one file</td>
+<td>1.23</td>
+<td>0.68</td>
+</tr>
+<tr>
+<td>pipe round trip</td>
+<td>15.70</td>
+<td>8.36</td>
+</tr>
+<tr>
+<td>NT call, poll+read+write</td>
+<td>17.68</td>
+<td>9.60</td>
+</tr>
+<tr>
+<td>NT call, blocking read</td>
+<td>11.75</td>
+<td>7.09</td>
+</tr>
+</tbody>
+</table>
+<p>Every kernel path is about twice as slow, so this is pxx's code generation, not one kernel function. The pxx repo is not ours to edit (the pxx sessions own it): this ticket carries the numbers and, later, a pxx version that closes the gap.</p>
+<p>Done when: a pxx build comes within 20% of gcc's on rulswbench's baselines.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: pxx session (12-17): noted, not picked up now (C++ frontend work); general codegen speed is what pxx's off-by-default register allocator work is for; the rulswbench recipe passed on to whoever takes perf.</li>
+<li>2026-12-23: pxx's flags tried from the kernel's side (arch.mk's new PXXOPT, empty by default: the build unchanged): -O3 against the default -O2, same tree, seven, rulswbench's pipe round trip: gcc 6.67 us, pxx -O2 14.35, pxx -O3 13.92 (3%; misctest, closetest, tcptest, pipesztest, kvmtest pass on -O3; image 1.93 MB against -O2's 1.95). No flag closes it: the gap is pxx's code generation (its register allocator, the pxx session's), as said. PXXOPT stays for measuring pxx versions.</li>
+<li>2026-12-23: the gap made into cases pxx can use. Per-function sizes of the two kernels on the syscall and pipe path (nm): syscall_run 9 bytes against 100, fd_get 33/126, sleep_on 11/35, acct_kernel 84/174, proc_runnable 89/179; whole kernel 255k instructions against 454k, 15k calls against 20k. tools/pxxcases/ (cases.c, callee.c, run.sh) reduces them to five functions, timed per call (plexus, SCHED_IDLE, loaded: the ratios, not the ns): cross-object call 3.7 ns gcc / 7.5 pxx; fd_get 6.1 / 20.9; acct_kernel 5.8 / 23.5; syscall_run's 8-argument tail call 5.3 / 22.4; pipe_read's ring copy (80 bytes) 125 / 626. What the disassembly shows missing in pxx -O2:
+<ol>
+<li>Calls to another object's function go through a pointer in .data (the object has R_X86_64_64 on a slot, <code>call *slot(%rip)</code>), not <code>call rel32</code> (R_X86_64_PLT32): 9839 of the kernel's 20215 calls. Slower (a load and an indirect branch, which retpolines or IBRS would make far worse), and in the kernel a security matter: about 9800 writable code pointers, each an overwrite-to-hijack target (noted for <a href="/rainyday/status/ticket/0163/">0163</a>). The static link could resolve them directly, as ld's GOTPCRELX relaxation does.</li>
+<li>Locals and parameters live in stack slots, reloaded for each use (fd_get's f, ring_copy's i, s, head and n), even in leaf loops; only some pointer parameters get callee-saved registers.</li>
+<li>Booleans materialised: <code>f &amp;&amp; (f-&gt;flags &amp; X) ? 0 : f</code> becomes setne, movzb, a store to the stack and a reload, then test and branch, twice, instead of two branches or a cmov.</li>
+<li>Binary operations through push/pop of %rax (28890 <code>push %rax</code> in the kernel against gcc's 188), and redundant zero-extensions (<code>mov %eax,%eax</code> after 32-bit ops).</li>
+<li>No tail calls: syscall_run re-stores its 8 arguments to the stack and calls, where gcc emits one jmp.</li>
+<li>Small static functions not inlined (this_cpu's index: a call per use).</li>
+<li>Every function realigns the stack (<code>and $-16,%rsp</code>: 3171 in the kernel, gcc 2), and a void function ends by loading an uninitialised stack slot into %rax (acct_kernel: <code>movslq -0x14(%rbp),%rax</code>).
+Sent to the pxx session; they file and fix in their repo.</li>
+</ol>
+</li>
+<li>2026-12-23: rainyday-2 found the biggest single cause: pxx compiles a switch to a chain of comparisons, so syscall dispatch runs up to 970 instructions before the call (getppid 2519 instructions on pxx, 571 on gcc); a reproduction sent to pxx. Left to pxx (jump tables), the kernel's dispatcher unchanged.</li>
+<li>2026-12-23: pxx: switch as a binary search on pxx master 4ef89a4fcb (to measure with the next frozen build: rulswbench and tools/pxxcases). No register-allocator flag: the --regalloc prototype was measured on this kernel 12-05 and dropped; its useful part is -O3's (3%, above). A real allocator needs a new instruction selector first (pxx's big project). Next on their side: #1, direct calls or a slot section.</li>
+<li>2026-12-23: pxx master 4ef89a4fcb's binary-search switch, measured by rainyday-2 (tools/insncount.py, kernel instructions per call): getppid 2519 -&gt; 1673 (gcc 571), read of 80 bytes 3327 -&gt; 2631 (gcc 1047); ten units pass on that kernel. Left: direct calls (#1, pxx's next), then the instruction selector for the rest.</li>
+<li>2026-12-23: pxx master 0ac8f7f876 (direct calls, R_X86_64_PLT32) measured, one seven job: the kernel's indirect calls through .data slots 9937 -&gt; 0; rulswbench pipe round trip gcc 6.82 us, frozen fa121ca7f934 19.27, 0ac8f7f876 14.47 (-25% in the same run; seven busier than in the 14.35 run above); 12 units pass on it. Left: the slots only called (pxx removing them), then the instruction selector.</li>
+<li>2026-12-23: pxx 3ebdef6834 (call-only slots dropped): the kernel builds and passes 8 units; .data's function addresses 239 -&gt; 9.</li>
+<li>2026-12-23: pxx f2d8d94362 (?: branches, void Result load gone, flag test, short copies as moves): 14 units pass; image 1.93 -&gt; 1.91 MB; pipe round trip unchanged within noise (gcc 9.49/7.41 us, 3ebdef6834 13.96/13.17, f2d8d94362 14.04/14.41); pxxcases fd_get 26.5 -&gt; 18.7 ns (gcc 7.1). The remaining 2x is pxx's instruction selector (locals in memory, accumulator temporaries); tail calls asked as the next small one.</li>
+<li>2026-12-23: pxx: tail calls (#5) parked in their perf ticket, not small (x86-64 call emission interleaves argument setup and call); register-only scope written down there. Nothing else from our list queued; the rest is the instruction selector.</li>
+<li>2026-12-23: measured again (pxx 1c111634b8, seven, 3 runs each in turn): a pipe's round trip 13.6 to 15.5 us, gcc's 5.9 to 7.6. Counted by the new tools/insncount.py: a getppid is 2519 kernel instructions with pxx, 571 with gcc; a read of 80 bytes 3327 against 1047, a poll 2558 against 812. The largest single part: a C switch is a chain of comparisons in pxx (gcc: a jump table), so the system call dispatcher's ~480 cases cost up to 970 instructions before a call starts. Reproduction outside the kernel (400 cases, case 399: 213 ns against 5; -O3 the same) handed to the pxx session. The rest is code with every local in memory. Nothing changed in the kernel: moving frequent calls to the front would only serve the chain.</li>
+<li>2026-12-23: pxx 4ef89a4fcb (a switch dispatches by binary search): getppid 1673 kernel instructions (was 2519), a read of 80 bytes 2631 (3327), a poll 2231 (2558); gcc 571, 1047, 812. 10 units pass on the kernel it builds.</li>
+<li>2026-12-23: pxx 0ac8f7f876 (a call to another object's function is direct): 95 indirect calls left of 9950, the kernel 25 KiB smaller, the instruction counts unchanged. Times on plexus, best of 4 rounds in turn, in us, a busy machine: getppid 0.71 (pxx before both changes), 0.66 (switch), 0.62 (switch and direct calls), gcc 0.21; read of 80 bytes 1.12, 0.87, 0.81, gcc 0.36; poll 0.81, 0.82, 0.77, gcc 0.29; a pipe's round trip 10.8, 10.2, 9.5, gcc 5.9. 10 units pass. Still two to three times gcc's.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0158-the-pxx-built-kernel-s-system-calls-and-switches.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

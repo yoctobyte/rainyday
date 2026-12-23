@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0012 ACPI: the AML interpreter — Rainyday</title>
+  <meta name="description" content="The AML interpreter: PCI interrupt routing, the power button, soft off.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0012/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0012 ACPI: the AML interpreter — Rainyday">
+  <meta property="og:description" content="The AML interpreter: PCI interrupt routing, the power button, soft off.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0012/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0012/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0012</span> ACPI: the AML interpreter</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · acpi · opened 2026-11-15</span></p>
+  
+  
+  <blockquote><p>The AML interpreter: PCI interrupt routing, the power button, soft off.</p></blockquote>
+  <p>State: done. The interpreter, PCI interrupt routing, the power button,
+GPEs and soft off (2026-11-15), gcc and pxx; hardened by <a href="/rainyday/status/ticket/0032/">0032</a>. What is
+next is ticket <a href="/rainyday/status/ticket/0067/">0067</a>.</p>
+<p>Real PCs describe much of their hardware only in AML (the byte code in
+the DSDT and SSDTs): how PCI interrupt pins reach the I/O APICs (<code>_PRT</code>),
+the power button, the lid and battery, thermal zones, PCIe hotplug,
+suspend. Until now the kernel read the tables and found <code>\_S5</code> by its
+pattern. Linux, the BSDs and Windows run the AML; firmware is tested
+against Windows (<code>_OSI</code>), so that is what Rainyday answers like.</p>
+<p>Done when: the namespace of real machines' tables loads and initialises
+without errors; PCI INTx routes match Linux's on the same machine; in
+QEMU (pc and q35) PCI interrupts take <code>_PRT</code>'s routes, the power button
+reaches user space as <code>KEY_POWER</code>, and power-off goes through <code>_PTS</code> and
+<code>\_S5</code>.</p>
+<h2 id="how-it-is-built">How it is built</h2>
+<ul>
+<li>Written from the ACPI 6.5 specification (chapters 5, 19 and 20). No
+other interpreter's source was read. ACPICA's <code>iasl</code> compiles the test
+ASL and its <code>acpiexec</code> was run as a black box, to check that the tests'
+expectations are what other systems see; both are host tools, not part
+of Rainyday.</li>
+<li><code>kernel/acpi/aml.c</code>: objects (reference counted), the namespace, the
+interpreter. Code runs straight from the table: a term is decoded and
+done in one pass, a branch not taken is stepped over by its package
+length. Operation regions in memory, I/O and PCI configuration space,
+table regions; other spaces through handlers (<code>aml_set_space</code>); fields,
+index and bank fields, buffer fields, the update rules; Load and
+LoadTable; <code>_OSI</code> (Windows's strings), <code>_OS</code>, <code>_REV</code> 2, <code>\_GL</code> with the
+FACS global lock. A While that runs 5 s is stopped; methods nest 48 deep.</li>
+<li><code>kernel/acpi/aml_os.h</code>: everything the interpreter needs from its host.
+The kernel's is <code>arch/x86_64/acpi_os.c</code>; <code>tools/amltest</code> has one for
+the build host.</li>
+<li><code>kernel/acpi/acpi_ns.c</code> (portable): <code>_REG</code> for memory, I/O and PCI;
+<code>\_SB._INI</code> and each device's <code>_INI</code> as its <code>_STA</code> allows; <code>_PIC</code>;
+every <code>_PRT</code> (root bridges by <code>_BBN</code>/<code>_SEG</code>, PCI-to-PCI bridges by their
+secondary bus), link devices by their <code>_CRS</code> (IRQ and Extended
+Interrupt descriptors); <code>\_Sx</code> and <code>_PTS</code>.</li>
+<li><code>arch/x86_64/acpi_aml.c</code>: the kernel's use of it (the FADT's fixed
+hardware is x86's). Tables from the RSDT/XSDT
+(<code>acpi_find_table</code>). <code>acpi_pci_gsi()</code>: a pin through <code>_PRT</code>, or for a
+bus without one, through the bridge above it with the pin swizzled.
+<code>dev/pci.c</code> and the device gate's INTx use it; GSIs from 16 get a
+vector each, shared, level and active low (<code>irq_register_pci</code>). The
+SCI: into ACPI mode (SCI_EN), the fixed power button (or a PNP0C0C
+device's Notify 0x80) as <code>KEY_POWER</code> on a &quot;Power Button&quot; input device
+(as Linux names it), GPEs with an <code>_Lxx</code>/<code>_Exx</code> method on (one that
+fires without end is left off). The SCI handler only notes and masks;
+the methods run from the scheduler (<code>defer_register</code>, <code>defer_raise</code>).</li>
+<li>Unit <code>AML</code> (on in <code>pc</code>, off in <code>microvm</code>); <code>acpi=noaml</code> turns it off at
+boot.</li>
+</ul>
+<h2 id="tests">Tests</h2>
+<ul>
+<li><code>tests/acpi/semantics.asl</code>: self-checking methods (arithmetic, logic,
+strings and buffers, conversions, packages and references, control
+flow, recursion, <code>RefOf</code> arguments, Switch, method-local names, fields).
+<code>\MAIN</code> returns 0 on acpiexec and on Rainyday's interpreter. The compiled
+<code>semantics.aml</code> is kept (regenerate: <code>iasl -f semantics.asl</code>).</li>
+<li><code>tools/amltest</code>: the interpreter on the host, gcc or pxx, over any
+tables (<code>amltest DSDT SSDT...</code>): on the X79 workstation's own (40 KB
+DSDT, 840 KB of SSDTs: 10,461 objects, 1,935 methods) it loads and
+initialises with no errors, and every INTx route of a device that uses
+one matches Linux's (both I/O APICs). Its output is the same built by
+gcc and by pxx. No objects leak across evaluations.</li>
+<li><code>tools/acpitest.sh KERNEL BUSYBOX</code> (MACHINE=q35|pc): the namespace
+loads, QMP <code>system_powerdown</code> arrives as KEY_POWER (<code>inputtest power</code>),
+and <code>reboot(RB_POWER_OFF)</code> turns QEMU off through <code>\_S5</code>.</li>
+<li><code>tools/regress.sh acpi</code>: all of these, both kernels, both machines.</li>
+</ul>
+<h2 id="next">Next</h2>
+<ul>
+<li>The embedded controller (ECDT, PNP0C09, its address space and <code>_Qxx</code>
+queries): laptops' battery, lid, hotkeys and thermal readings.</li>
+<li>Hardware-reduced ACPI (the GED, ACPI0013: cloud-hypervisor, arm64).</li>
+<li>Notify handlers for PCIe and ACPI hotplug (device check, eject).</li>
+<li><code>_PRS</code>/<code>_SRS</code> for an interrupt link the firmware left unset.</li>
+<li>Sleep states S3/S4 (needs the wake vector and device suspend).</li>
+<li>A Mutex's real waiting, when the namespace runs in more than one place.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-26: open -&gt; done. done-when met: the X79's tables load with no errors and its INTx routes match Linux's (tools/amltest); QEMU pc and q35 take _PRT's routes, KEY_POWER and _S5 (tools/acpitest.sh). The 'Next' list moved to <a href="/rainyday/status/ticket/0067/">0067</a>.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0012-acpi-aml.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

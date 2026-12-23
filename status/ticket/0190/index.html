@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0190 sysctls Alpine sets, and kernel.hotplug for mdev — Rainyday</title>
+  <meta name="description" content="Alpine&#39;s stock sysctl.conf: the 14 names it sets that Rainyday lacked, each real or EOPNOTSUPP; mdev&#39;s /proc/sys/kernel/hotplug">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0190/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0190 sysctls Alpine sets, and kernel.hotplug for mdev — Rainyday">
+  <meta property="og:description" content="Alpine&#39;s stock sysctl.conf: the 14 names it sets that Rainyday lacked, each real or EOPNOTSUPP; mdev&#39;s /proc/sys/kernel/hotplug">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0190/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0190/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0190</span> sysctls Alpine sets, and kernel.hotplug for mdev</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · net · opened 2026-12-23</span></p>
+  
+  
+  <blockquote><p>Alpine&#39;s stock sysctl.conf: the 14 names it sets that Rainyday lacked, each real or EOPNOTSUPP; mdev&#39;s /proc/sys/kernel/hotplug</p></blockquote>
+  <p>Found by the ports session on Alpine 3.25: its stock /etc/sysctl.conf
+sets 14 names Rainyday did not have, and mdev's OpenRC service fails
+without /proc/sys/kernel/hotplug.</p>
+<p>Each is real or refused (&quot;what is taken is enforced&quot;):</p>
+<ul>
+<li>real: net.ipv4.conf.{all,default}.rp_filter (strict and loose, on
+packets from the wire), net.ipv4.tcp_rfc1337 (a RST in TIME_WAIT
+ignored), net.ipv4.ping_group_range (the groups that may open ping
+sockets; everyone by default, as before), kernel.panic (panic=).</li>
+<li>one value, the one Rainyday already has: tcp_syncookies 1;
+accept_redirects, secure_redirects, accept_source_route 0 (IPv4, and
+IPv6's two); ipv6 use_tempaddr 0 (no temporary addresses: Alpine's 2
+is EOPNOTSUPP, RFC 8981 not done); kernel.unprivileged_bpf_disabled
+1 or 2 (no bpf(2) at all).</li>
+<li>left: kernel.hotplug (a helper the kernel runs at each uevent, as
+mdev's old mode wants; uevents go to netlink already, mdev -d reads
+those).</li>
+</ul>
+<p>Done when: user/sysctltest passes (gcc and pxx), and the hotplug question is settled.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-23: opened.</li>
+<li>2026-12-23: the 14 names in (kernel/fs/procfs.c's table, net.c's rp_ok, tcp.c's rfc1337, socket.c's ping_group_ok). user/sysctltest (in the quick list): ok, gcc and pxx; martiantest tcptest tcpclosetest inet6test misctest aslrtest panictest ok. Left: kernel.hotplug. Alpine's init.d/mdev writes /sbin/mdev there and wants the kernel to run it at each uevent (call_usermodehelper). That is a root process the kernel starts itself, from any context: worth doing carefully, after <a href="/rainyday/status/ticket/0163/">0163</a>'s credential class (the helper's credentials, namespaces, environment). Until then the file is absent and mdev's service fails, as before; mdev -d (netlink) works.</li>
+<li>2026-12-23: kernel.hotplug: /proc/sys/kernel/hotplug takes an absolute path or nothing (CAP_SYS_ADMIN; Alpine's init.d/mdev start and stop). At each of the kernel's own uevents (all nine sysfs.c sites now go through uevent_out: netlink, then the helper) a process of init's runs it: root, the first namespaces, cwd /, the console on 0-2, argv the helper and SUBSYSTEM, the environment HOME, PATH and the event's KEY=VALUE pairs. Made as a kernel thread whose first run execs the helper in its own context (proc.c's hotplug_run: the exec may sleep), then leaves for user mode; at most 64 at once. sysctltest: the helper set and read back, a relative path EINVAL, a uinput device made, the helper ran for its &quot;add&quot; as root, child of init, argv[1] &quot;input&quot;; emptied: ok on gcc and pxx kernels (ueventtest, inputtest ok).</li>
+<li>2026-12-23: open -&gt; done. the Alpine sysctls and kernel.hotplug</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0190-sysctls-alpine-sets-and-kernel-hotplug-for-mdev.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

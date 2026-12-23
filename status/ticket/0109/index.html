@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0109 Data through ssh on the NUC twice came out with 8 KiB moved — Rainyday</title>
+  <meta name="description" content="twice on the NUC, a file read out over ssh right after boot came out with 8 KiB replaced by data from 8 KiB later; not reproduced since">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0109/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0109 Data through ssh on the NUC twice came out with 8 KiB moved — Rainyday">
+  <meta property="og:description" content="twice on the NUC, a file read out over ssh right after boot came out with 8 KiB replaced by data from 8 KiB later; not reproduced since">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0109/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0109/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0109</span> Data through ssh on the NUC twice came out with 8 KiB moved</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · mm · opened 2026-12-11</span></p>
+  
+  
+  <blockquote><p>twice on the NUC, a file read out over ssh right after boot came out with 8 KiB replaced by data from 8 KiB later; not reproduced since</p></blockquote>
+  <p>What and why. Data corruption on a running system: the worst kind of bug,
+even if seen twice and not since.</p>
+<p>Done when: the cause is found and fixed with a test, or enough runs (with
+the probes below) show it cannot be reproduced and the leads are closed.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-11: opened.</li>
+<li>2026-12-11: Seen twice, on the NUC (Rainyday head, 3d9939b and 60b7c59 images, each the first ssh sessions after a boot, with msibench streaming over USB). A 23.5 KB text file, freshly written on the NUC (dd from /proc/kprof to /tmp/r; md5sum on the NUC right after it: correct), read out by a new ssh session (cat, then dd: so not sendfile): the copy kept its size, but bytes 4015..12206 held the bytes of 12207..20398, which then came again in their place (8192 bytes lost, 8192 twice). Both times the same offset, 4015. The file on the NUC stayed right; every later copy was right. ssh's MAC did not fail, so the bytes were wrong before dropbear sealed them: in its read from the pipe, or in its memory. Not reproduced since: 600 local pipe copies under the same USB load, 60 ssh copies (40 under load, 20 idle), 5 replays of the exact sequence (write in one session, read in the next).
+Ruled out by reading: the pipe copies in and out (no page handed over); rw_user's buffer is its own per call; the zero page (bc0baab) on fault, mprotect, uvm_access (debugger writes), vfio's DMA pinning (a write fault first), fork; CR0.WP is set on every CPU. New user/zeropagetest (quick list): pages read first (the zero page), then written by a store, read(2) (one page and many at once), process_vm_writev, after mprotect, mremap, fork (both sides) and MADV_DONTNEED: each keeps its own data and fresh pages still read zero; ok, also with invariants=1 (frame counts checked).
+A separate, real sendfile bug was found and fixed on the way (9ab5274: a short write into a socket lost data); it explains a third, different-looking bad copy but not these two (dd).
+Next: on each NUC boot, copy a known file over ssh in the first session and compare (cheap probe); look at what dropbear does first in a session (its buffers are fresh malloc pages: read before written?).</li>
+<li>2026-12-11: Reproduced and understood in part. The first ssh copy after a boot came out with exactly the same 8 KiB moved as before (608e4f... again), and a probe (fresh anonymous memory, read only) showed the shared zero page (bc0baab) full of data: every byte nonzero, a 4 KiB piece of a file uploaded earlier in that boot. So the zero frame had been freed (its count to zero while still mapped everywhere) and given out again (a pipe's ring, a read's buffer or a tmpfs page), and every read-first page in every process then saw that frame's data: dropbear's two buffers read before written shared it, hence 8 KiB moved. Also a leak of one process's data into others' fresh memory: a security bug, open since 2026-12-10. Not yet found: which path frees it once too often (the 32-bit count does not wrap; fault, fork, mprotect, uvm_access, vfio pinning balance theirs; QEMU's USB test, zeropagetest and mmaptest with invariants=1 do not hit it). Now: frame_free never frees the zero page (frame_kept) and says once who freed it one time too many (pmm, and vm's deferred frees with the caller), so the hole is closed whatever the cause, and the next NUC run names it.</li>
+<li>2026-12-11: NUC with the free guard (d554951): it never fired, yet the first download after boot again came out moved and left the zero page full of the file's text. So the zero frame is not freed and reused: something writes it in place, i.e. some process held a writable mapping of it (the plaintext is written by dropbear or by the kernel's copy into dropbear's buffer). Guard two: vm_map and vm_protect never give a user mapping of the zero frame the write bit, and say once who asked (with the caller); a write then faults and copies as it should.</li>
+<li>2026-12-11: Guard two (ec6b0da) did not fire either, and the zero page was dirty again after the first download: no user mapping of it ever became writable. So the likeliest is older than the zero page: a frame freed twice. frame_free did not look for a count already 0, so a second free put the frame on the free list twice and two owners got it; the zero page, long-lived and mapped everywhere, is merely where it shows. Now: frame_free refuses a free of a frame with no users and says who (once); frame_alloc skips a frame on the free list that has users and says so; give() (RAM joining at boot) starts each frame at one user so its free is not refused. QEMU: zeropagetest, mmaptest, splicetest, vmatest ok, nothing said.</li>
+<li>2026-12-11: The double-free check (71062e6) did not fire either; the zero page again held the download's bytes after the first download. What it held tells where: file bytes 20390..23849 from the page's first byte, the last of dropbear's reads (they began at 4015, 12207, 20390), then older bytes: so dropbear's read buffer page was the zero frame when the read's data was copied in, and the copy did not fault. No free twice, no frame given out twice, no user mapping of it made writable through vm_map or vm_protect; CR0.WP is never cleared; no PCID, and vm_switch always reloads CR3. Probe: zerowatch (boot word, or /proc/sys/kernel/zerowatch at run time): at each entry from user mode and each return, the zero page is looked at; the first times it is not zero, who and where are said (entry: that process's user mode wrote it; return: the kernel did, in that call), then it is zeroed again.</li>
+<li>2026-12-11: Found. zerowatch said: the zero page written at the return of dropbear's read (call 0): the kernel's copy into dropbear's buffer wrote it, without a fault. A check on the NUC (cowcheck: a child read(2)s into a page it shares copy-on-write with its parent) showed the parent's page changed: the kernel's writes for programs ignored read-only pages altogether. Cause: CR0.WP (write protection for ring 0) is set by boot.S's start32 only; GRUB under UEFI enters at efi_start64, which never set it, and the firmware had left it off; the other CPUs copy the first's CR0. So on every UEFI-booted machine (the NUC; any PC booted UEFI) copy on write did not hold for the kernel's own writes (read, recv, pread... into a page shared after fork wrote the other process's page too) since UEFI boot was added; the zero page (bc0baab) only made it loud, as every read-first page in every process became the one written. A security hole (one process's reads land in another's memory) and a corruption bug, older than this ticket. QEMU boots by multiboot (start32), so no test saw it. Fix: start64, which every way in passes, sets WP and MP and clears EM, as start32; each CPU's init (boot, others, resume) makes sure of WP and says if it was off. user/cowwritetest (quick list): read, pread and recv into pages shared after fork from both sides, and into read-first pages: ok in QEMU.</li>
+<li>2026-12-11: NUC, head c151249 (full mklive): cowcheck ok (the parent's page unchanged), the first download after boot byte-exact (d5f7..., as the file), the zero page clean after it and after 40 s of USB streaming and a kprof run, zerowatch silent, no 'CR0.WP was off' (start64 now sets it before the others copy it). Fixed. Left in: the zero-page guards (never freed, never mapped writable), the double-free check, zerowatch (off unless asked), cowwritetest and zeropagetest in the quick list. To do for the class: a UEFI boot in the regression runs (QEMU with OVMF), since every test so far booted by multiboot.</li>
+<li>2026-12-11: units.sh UEFI=1: the tests' ISO booted under OVMF (GRUB's EFI way in, efi_start64), so that path is in the regression runs. It cannot show this bug itself: OVMF leaves CR0.WP on (the 6083de8 kernel, before the fix, passes cowwritetest and zeropagetest under it), the NUC's firmware did not. What guards against it now: start64 sets WP on every path, each CPU's init checks it and says if it was off, and cowwritetest (quick list) fails on any machine where copy on write does not hold for the kernel's writes.</li>
+<li>2026-12-11: open -&gt; done. Fixed in c151249 (CR0.WP on every boot path), verified on the NUC; guards and cowwritetest/zeropagetest stay.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0109-data-through-ssh-on-the-nuc-twice-came-out-with-8-kib.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

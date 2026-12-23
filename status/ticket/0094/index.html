@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0094 NOT menus: owner-drawn and bitmap items, WM_ENTERIDLE — Rainyday</title>
+  <meta name="description" content="NOT&#39;s menus draw text items only: owner-drawn items (WM_MEASUREITEM, WM_DRAWITEM with a DC on the popup), bitmap items (hbmpItem, MFT_BITMAP, HBMMENU_*) and WM_ENTERIDLE are missing (split from 0091)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0094/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0094 NOT menus: owner-drawn and bitmap items, WM_ENTERIDLE — Rainyday">
+  <meta property="og:description" content="NOT&#39;s menus draw text items only: owner-drawn items (WM_MEASUREITEM, WM_DRAWITEM with a DC on the popup), bitmap items (hbmpItem, MFT_BITMAP, HBMMENU_*) and WM_ENTERIDLE are missing (split from 0091)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0094/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0094/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0094</span> NOT menus: owner-drawn and bitmap items, WM_ENTERIDLE</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>NOT&#39;s menus draw text items only: owner-drawn items (WM_MEASUREITEM, WM_DRAWITEM with a DC on the popup), bitmap items (hbmpItem, MFT_BITMAP, HBMMENU_*) and WM_ENTERIDLE are missing (split from 0091)</p></blockquote>
+  <p>NOT's win32k lays out and paints menus itself (not/nt_win.c: popup_layout,
+popup_paint, bar_paint). Programs that draw their own items or show icons
+in menus need:</p>
+<ul>
+<li>MFT_OWNERDRAW: WM_MEASUREITEM to the owner when the popup is laid out
+(its size per item), WM_DRAWITEM (ODT_MENU, the item's state, a DC on
+the popup window) when painted. Both are calls into the program, so the
+layout and the paint become steps of the menu loop (ml_go), as its
+WM_INITMENUPOPUP is.</li>
+<li>Bitmap items: MIIM_BITMAP's hbmpItem drawn beside the text, MFT_BITMAP
+items (the bitmap as the item), the HBMMENU_* stock ones (the MDI
+system menu's, close/minimize/restore on the bar).</li>
+<li>WM_ENTERIDLE (MSGF_MENU) to the owner when the loop waits.</li>
+</ul>
+<p><a href="/rainyday/status/ticket/0091/">0091</a> did WM_ENTERMENULOOP/EXITMENULOOP, WM_MENUSELECT, Alt alone and F10.</p>
+<p>Done when: an ntmenu test with an owner-drawn item (measured, drawn, its
+pixels seen in the popup's image) and a bitmap item passes in rulswtest.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: open -&gt; working. started (NOT session)</li>
+<li>2026-12-10: Popups: MFT_OWNERDRAW items measured (WM_MEASUREITEM, ODT_MENU, before the popup shows; size kept in the item's ulX/ulWidth) and drawn (WM_DRAWITEM, a DC on the popup, ODS_* state; after NOT paints the popup, again on each selection), as steps of the menu loop. Item bitmaps: hbmpItem in the check column (it widens to the widest), MFT_BITMAP items, HBMMENU_* glyphs (Marlett; HBMMENU_SYSTEM's icon not drawn), HBMMENU_CALLBACK measured and drawn by the owner; bar items show bitmaps too (gdi_frame_bitmap: 32-bit with premultiplied alpha, monochrome in the text colour). WM_ENTERIDLE (MSGF_MENU, the newest popup) when the loop waits. ntmenu's Draw popup checked in rulswtest: messages, sizes, and the four colours in the popup's picture (SHOT keeps it as .draw.ppm). Not done: owner-drawn items on the bar itself (laid out outside the loop: text only).</li>
+<li>2026-12-10: working -&gt; done. ntmenu's owner-drawn and bitmap items pass</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0094-not-menus-owner-drawn-and-bitmap-items-wm.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contribute — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/contribute/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Contribute — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/contribute/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<article class="docs-page">
+  <h1 id="contribute">Contribute</h1>
+<p>Rainyday is developed at
+<a href="https://github.com/yoctobyte/rainyday">github.com/yoctobyte/rainyday</a>.</p>
+<h2 id="without-writing-code">Without writing code</h2>
+<ul>
+<li><strong>Try it on your machine.</strong> Two PCs are a short list. Start <a href="/rainyday/docs/getting-started/live-image/">the live
+image</a>, run <code>rainyday-hwreport</code>, and
+open an <a href="https://github.com/yoctobyte/rainyday/issues">issue</a> with what
+worked and what did not. Read the report before you post it: the log can
+contain names and addresses of your network.</li>
+<li><strong>Run a program you care about,</strong> and tell us where it stops.</li>
+<li><strong>Say where these pages lost you.</strong> That is a bug too.</li>
+</ul>
+<p>A good bug report has the commit, the compiler that built the kernel, the
+machine or QEMU command, and the log.</p>
+<p>A security problem is <a href="/rainyday/docs/security/reporting/">a bug like any other</a>:
+open an issue.</p>
+<h2 id="with-code">With code</h2>
+<p>Look at the <a href="/rainyday/status/tickets/">open tickets</a>, or bring your own itch. For
+anything large, open an issue first.</p>
+<ol>
+<li><strong>Read</strong> <a href="/rainyday/docs/architecture/">how it works</a> and <a href="/rainyday/docs/development/">how work is
+done</a>.</li>
+<li><strong>Bring a test:</strong> a program in <code>user/</code> that passes on Linux, and on the
+kernels built by gcc and by pxx.</li>
+<li><strong>Do not translate code</strong> from Linux or any other project, by hand or with
+an AI. AI assistance itself is fine; <a href="/rainyday/docs/development/#written-with-ai">most of Rainyday was written that
+way</a>. If you studied
+someone's source to write yours, say so. Code taken over as it is needs a
+licence that allows it, its own directory, and a mention. <a href="https://github.com/yoctobyte/rainyday/blob/main/PROVENANCE.md"><code>PROVENANCE.md</code></a> has the rules.</li>
+<li><strong>Sign off</strong> your commits with <code>git commit -s</code>. That is the <a href="https://developercertificate.org/">Developer
+Certificate of Origin</a>: you have the
+right to submit this.</li>
+</ol>
+<p>You keep the copyright on your work. By submitting it, you allow the project
+to pass it on under other terms later. That is asked of everybody, because
+the licence has changed once already;
+<a href="https://github.com/yoctobyte/rainyday/blob/main/CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a> has the exact words.</p>
+<h2 id="the-compiler">The compiler</h2>
+<p>Rainyday finds bugs in pxx, and pxx's bugs stop Rainyday. If compilers are
+more your thing, <a href="https://pxxc.org/contribute/">pxx welcomes you as well</a>.</p>
+
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

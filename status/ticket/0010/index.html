@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0010 IOMMU: Intel VT-d, optional — Rainyday</title>
+  <meta name="description" content="Intel VT-d as the optional IOMMU behind the device gate, with interrupt remapping.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0010/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0010 IOMMU: Intel VT-d, optional — Rainyday">
+  <meta property="og:description" content="Intel VT-d as the optional IOMMU behind the device gate, with interrupt remapping.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0010/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0010/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0010</span> IOMMU: Intel VT-d, optional</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · gate · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>Intel VT-d as the optional IOMMU behind the device gate, with interrupt remapping.</p></blockquote>
+  <p>State: done (2026-11-14), gcc and pxx (pxx b3c5f711ea has <code>clflush</code>); interrupt remapping too.</p>
+<p>Find the DMAR table (ACPI), set up remapping per device (domain per
+driver process), fault reporting; one interface with a backend per arch
+and a &quot;none&quot; backend. QEMU emulates it (<code>-device intel-iommu</code>). Interrupt
+remapping can come later.</p>
+<p>Done when: with QEMU's intel-iommu, a gated device can DMA only into its
+owner's buffers (a test that points it elsewhere gets a fault logged, no
+memory changed); without it, the gate falls back per the policy.</p>
+<h2 id="done">Done</h2>
+<ul>
+<li><code>dev/iommu.h</code>: the interface (domains; map, unmap, flush; attach,
+detach); <code>arch/x86_64/vtd.c</code> the VT-d backend (unit IOMMU, pc);
+<code>intel_iommu=off</code> turns it off.</li>
+<li>DMAR's remapping units (segment 0) share one root table: the devices
+the kernel drives pass through untranslated; a gated device's context
+is absent (its DMA blocked) until a container owns it, then points at
+that container's domain (3- or 4-level tables, 4 KiB pages). Global
+invalidations; clflush of table lines for units that do not snoop.
+Faults by message interrupt, logged (&quot;blocked a DMA write by ... at ...&quot;).</li>
+<li>VFIO type1 (<code>dev/vfio.c</code>): with an IOMMU the groups are <code>/dev/vfio/N</code>,
+any owner of the node may open one (no CAP_SYS_RAWIO: the device is
+confined), TYPE1/TYPE1v2 containers, <code>VFIO_IOMMU_GET_INFO</code>, <code>MAP_DMA</code>
+(the pages faulted in and held by a frame reference until unmapped, a
+device-write mapping only over writable memory), <code>UNMAP_DMA</code>.</li>
+<li><code>user/vfiotest.c</code> on q35 with <code>-device intel-iommu</code>: the NVMe read
+through type1, then the device pointed at a page mapped read-only and
+at an unmapped address: the page unchanged, both writes logged as
+blocked. The 43 unit tests pass on q35 with the IOMMU on.</li>
+<li>Interrupt remapping (2026-11-14): queued invalidation (the flushes go
+through it once on), an interrupt remapping table (vector = index, the
+requester id checked: SVT 1), every MSI the kernel or a gated device
+gets is in remappable format, and the I/O APICs' entries too (DMAR's
+I/O APIC scopes give their source ids). Compatibility format is then
+blocked (CFI off), and a refused interrupt is logged (&quot;blocked an
+interrupt from ...&quot;). <code>user/vfiotest</code> points the NVMe's DMA at
+0xFEE00000: the forged interrupt is refused. <code>tools/vfiotest.sh</code>
+(<code>IOMMU=ir</code>), <code>tools/usbtest.sh</code> (<code>IOMMU=ir</code>) and <code>tools/units.sh</code> run
+with it; the 43 unit tests pass with it on, kernel built by gcc and pxx.
+A freed vector's entry is cleared (its old source refused).
+QEMU caveats: it never sets CFIS (so the CFI write is not waited for),
+passes compatibility-format interrupts whatever CFI says, and its NVMe's
+forged writes carry no requester id (logged as source ffff, reason 0x21).</li>
+</ul>
+<h2 id="not-yet">Not yet</h2>
+<ul>
+<li>Page-selective invalidation, large pages in domains.</li>
+<li>RMRR regions (identity maps some devices need, USB controllers among
+them: <a href="/rainyday/status/ticket/0011/">0011</a> may need it), units with device scopes treated precisely
+(they share the tables, which is correct but not minimal).</li>
+<li>AMD-Vi, ARM SMMU, RISC-V IOMMU backends.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0010-iommu-vtd.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

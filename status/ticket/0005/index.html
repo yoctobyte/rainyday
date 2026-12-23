@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0005 Memory management as two units — Rainyday</title>
+  <meta name="description" content="Memory management as two units with a thin common interface: with an MMU and without one.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0005/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0005 Memory management as two units — Rainyday">
+  <meta property="og:description" content="Memory management as two units with a thin common interface: with an MMU and without one.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0005/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0005/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0005</span> Memory management as two units</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · mm · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>Memory management as two units with a thin common interface: with an MMU and without one.</p></blockquote>
+  <p>State: in progress (<code>mm/nommu.c</code> is there and boots on the ESP32-S3; programs come with <a href="/rainyday/status/ticket/0014/">0014</a>)</p>
+<p>Split <code>mm/</code> into what both share (the page allocator, kmalloc) and two
+alternative units with one interface: <code>mm/mmu</code> (today's paging, uvm,
+copy-on-write, mmap) and <code>mm/nommu</code> (flat memory, <code>vfork</code>-style
+processes, mmap of anonymous memory and files without protection).
+<code>nommu</code> only needs to compile at first (<a href="/rainyday/status/ticket/0004/">0004</a>).</p>
+<p>Done when: the <code>pc</code> profile uses <code>mm/mmu</code> with no change in behaviour;
+<code>mm/nommu</code> compiles in <code>micro</code>.</p>
+<h2 id="progress">Progress</h2>
+<ul>
+<li>Part 1 (898c79a): nothing outside <code>mm/</code> and <code>arch/</code> touches page
+tables. What the kernel needed from them is <code>uvm_*</code> (<code>uvm_lookup</code>,
+<code>uvm_resident</code>, <code>uvm_discard</code>, <code>uvm_install</code>, <code>uvm_move_pages</code>, the
+address-space calls). The page-table API (<code>vm_*</code>, <code>PTE_*</code>) is
+<code>mm/vm.h</code>, private to the MMU unit and the arch. kmalloc's large blocks
+come from <code>kpages_alloc</code> (<code>mm/vmalloc.c</code>).</li>
+<li>Part 2: the region list (<code>struct vma</code>: find, add, remove, split,
+protect, the user-pointer checks) is <code>mm/vma.c</code>, shared by both units;
+<code>uvm_remove</code> and <code>uvm_protect</code> keep the regions and ask the unit to drop
+or reprotect the pages (<code>uvm_discard</code>, <code>uvm_protect_pages</code>). The MMU
+unit (<code>mm/uvm.c</code>) keeps faults, copy-on-write, fork's copy, <code>uvm_access</code>.</li>
+</ul>
+<p>What <code>mm/nommu.c</code> must provide is now exactly the MMU unit's list:
+<code>uvm_fault</code>, <code>uvm_access</code>, <code>uvm_copy</code>, <code>uvm_protect_pages</code>, the
+address-space calls and the page calls above, plus <code>kpages_*</code> (contiguous
+frames instead of the vmalloc area). It is written with the first no-MMU
+arch, where it can run; untested kernel code is not added ahead of it.</p>
+<h2 id="part-3-2026-11-17-with-0014">Part 3 (2026-11-17, with <a href="/rainyday/status/ticket/0014/">0014</a>)</h2>
+<p><code>CONFIG_MMU</code> is a unit: <code>mm/uvm.c</code>, <code>mm/vmalloc.c</code> and the ELF loader
+(<code>elf.c</code>) with it, <code>mm/nommu.c</code> without. Without an MMU every address is a
+bus address: <code>uvm_access</code> copies within the target's regions, nothing
+faults, fork's copy and device mappings are refused (vfork and
+<code>CLONE_VM</code> are what work), the kernel's large blocks are contiguous
+frames. Programs are loaded by the arch's loader (<a href="/rainyday/status/ticket/0014/">0014</a>, stage 3);
+<code>elf_exec</code> answers <code>ENOEXEC</code> until then.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-26: done: pc uses the MMU unit (mm/uvm.c, vmalloc, elf) unchanged; mm/nommu.c is the unit without, in the esp32s3 profile (the no-MMU profile the ticket's micro became), which builds today (gcc, 2026-11-26) and boots on the S3.</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0005-mm-units.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0046 Drivers started together wait for a busy group — Rainyday</title>
+  <meta name="description" content="drivers started together find each other&#39;s VFIO group busy while checking its class; with -w a rumpnic or usbhid then sleeps for ever">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0046/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0046 Drivers started together wait for a busy group — Rainyday">
+  <meta property="og:description" content="drivers started together find each other&#39;s VFIO group busy while checking its class; with -w a rumpnic or usbhid then sleeps for ever">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0046/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0046/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0046</span> Drivers started together wait for a busy group</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · dev · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>drivers started together find each other&#39;s VFIO group busy while checking its class; with -w a rumpnic or usbhid then sleeps for ever</p></blockquote>
+  <p>Reported by pixx-cc (2026-11-18): the Alpine desktop image's inittab
+starts usbhid.1-4 and rumpnic.1-2 at once. find_nic (rumpnic.c) and
+find_usb (usbhid.c) open every /dev/vfio group to read its class, and a
+group opens only once (EBUSY), so a rumpnic that met the NIC's group
+while a usbhid was looking at it found nothing (ENODEV) and, in -w mode,
+pause()d for ever: the card gated, no eth1, until killed by hand.</p>
+<p>Fix: the finders note a busy group; in -w mode, when they found nothing
+but something was busy, they look again once a second, ten times, and
+only then wait for ever. (Not by exiting on EBUSY: a group busy because
+its driver runs stays busy, and init would respawn us every 5 s.)</p>
+<p>Done when: tools/rumpnictest.sh HOLD=3 DRIVER_ARGS=-w (the group held
+open as rumpnic starts) passes; it fails with the old rumpnic.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: find_nic/find_usb retry while a group was busy, -w only (ten tries, 1 s apart). tools/rumpnictest.sh HOLD=SECS holds the group (a shell's fd 3) as rumpnic starts: the Nov-15 rumpnic gives up (FAIL), the new one sees EBUSY three times and takes the card (PASS). Also passing: rumpnictest (e1000, rtl8139, IOMMU=1 -u150), usbtest (hub, hotplug, ir, -u 150; and -w), usbstoragetest. pixx starts rumpnic 3 s later meanwhile; that delay can go.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0046-drivers-started-together-wait-for-a-busy-group.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

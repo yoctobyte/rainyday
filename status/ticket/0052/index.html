@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0052 Contracts on the core&#39;s small functions — Rainyday</title>
+  <meta name="description" content="machine-checked contracts (CBMC or Frama-C) on the isolation core&#39;s small functions: no overflow, no UB, the stated contract, for every input">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0052/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0052 Contracts on the core&#39;s small functions — Rainyday">
+  <meta property="og:description" content="machine-checked contracts (CBMC or Frama-C) on the isolation core&#39;s small functions: no overflow, no UB, the stated contract, for every input">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0052/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0052/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0052</span> Contracts on the core&#39;s small functions</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · security · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0051/">0051 Isolation, double and triple checked</a></p>
+  
+  <blockquote><p>machine-checked contracts (CBMC or Frama-C) on the isolation core&#39;s small functions: no overflow, no UB, the stated contract, for every input</p></blockquote>
+  <p>Candidates: user_range, uvm_strncpy, uvm_range_ok, the select bit sets,
+frame_ref/frame_free, split_at/uvm_remove's range arithmetic, the gate's
+BAR and DMA-range checks, the IOMMU page-table walk. Each gets a contract
+(pre/post, frame conditions) and is proven free of overflow and UB.</p>
+<p>Tools: CBMC (bounded, C as it is; harnesses per function) or Frama-C/WP
+(ACSL contracts, unbounded). Neither is on plexus; installing needs the
+owner (sudo) or a container. Start with CBMC: it needs no annotations
+in the kernel's code, only a harness beside it.</p>
+<p>Done when: tools/prove.sh runs the harnesses; each function listed in
+docs/assurance.md with its contract and the tool's verdict.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-26: started: CBMC 6.11 (Diffblue's .deb, unpacked without sudo into ~/rainyday-payload/cbmc). tools/prove.sh runs tools/prove/*.c (each includes its kernel source and states the contract in harness()) with bounds, pointer, signed and unsigned overflow, pointer overflow and division checks; --plant checks that bugs planted in a copy (tools/prove/plants) make the harness fail. CBMC needs one rewrite of valid C (c ? array : 0, 8 places in syscall.c), made on a copy on the lines it rejects. Verified: uaccess.c's user_range (1 exactly when every byte is below USER_TOP), syscall.c's user_range (the memory calls' range: on a page, rounded up, within the user half, *end untouched when refused); 5 plants found.</li>
+<li>2026-11-26: bar_region (dev/vfio.c, the gated mmap's offset check) verified: an accepted offset is a present, mappable BAR's pages, the range within them, write-combining only for a prefetchable BAR's alias; BARs power-of-two sized, aligned to their size, below 2^52 (the harness's assumptions, from PCI and x86); 4 plants found. Tried, not in (each past 15 minutes, CaDiCaL too): do_select's sets for every nfds (its 1088-step loops start at a symbolic fd), and bar_rw's accesses even for 8-byte BARs (symbolic offsets into objects of symbolic size: the SAT problem, not the unwinding). Kept aside; either needs a smaller function to check (the kernel's code split), which is a change for the tool's sake. tools/prove.sh in regress (the prove section, skipped without CBMC).</li>
+<li>2026-11-26: done: tools/prove.sh runs the harnesses (and --plant their planted bugs), in regress's prove section; docs/assurance.md lists each function with its contract and verdict, and the two tried and set aside (do_select, bar_rw: past 15 minutes). More harnesses as the core changes.</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0052-contracts-on-the-core-s-small-functions.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

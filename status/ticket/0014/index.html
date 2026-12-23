@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0014 The ESP32-S3 port — Rainyday</title>
+  <meta name="description" content="Rainyday on the ESP32-S3: no MMU, UART console, programs from flash; QEMU and the test board.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0014/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0014 The ESP32-S3 port — Rainyday">
+  <meta property="og:description" content="Rainyday on the ESP32-S3: no MMU, UART console, programs from flash; QEMU and the test board.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0014/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0014/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0014</span> The ESP32-S3 port</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · esp32 · opened 2026-11-17</span></p>
+  
+  
+  <blockquote><p>Rainyday on the ESP32-S3: no MMU, UART console, programs from flash; QEMU and the test board.</p></blockquote>
+  <p>State: in progress (stages 1-2 done; the first program runs in QEMU)</p>
+<p>Rainyday boots on an ESP32-S3: first in Espressif's QEMU, later on a board.
+This is the <code>micro</code> row of <code>docs/design.md</code> made real: the shared core,
+no MMU, a UART console, programs that run from flash.</p>
+<p>Done when: an ESP32-S3 in QEMU boots Rainyday to a shell on the serial
+console, runs a program from flash, and the regression boots it with gcc
+and with pxx.</p>
+<h2 id="decisions-2026-11-17-with-the-user">Decisions (2026-11-17, with the user)</h2>
+<ul>
+<li><strong>ESP-IDF is linked, not reverse engineered.</strong> Its open parts
+(Apache-2.0) are used for what they are good at: the 2nd-stage
+bootloader, the ROM's linker scripts, the register-level HAL. FreeRTOS
+is not used. Rainyday is the operating system.</li>
+<li><strong>Wi-Fi comes last</strong> and needs the closed radio blobs. Whether
+Rainyday images may carry them is the user's decision, to be made when we
+get there. The blobs reach the OS through one callback table
+(<code>wifi_osi_funcs_t</code>), which Rainyday would provide.</li>
+<li><strong>QEMU only</strong> until the user attaches a test board. The ESP32s already
+on plexus run the user's software and are not touched.</li>
+<li><strong>Work split:</strong> this session the kernel; pxx's needs go to the pxx
+sessions (lockstep: no workarounds in Rainyday); pxx2 researches the boot
+recipe and the cache MMU numbers.</li>
+</ul>
+<h2 id="the-boards">The boards</h2>
+<p><strong>The test board</strong> (attached to plexus 2026-11-17): an ESP32-S3R8,
+revision v0.2, 8 MB <strong>octal</strong> PSRAM in the package, 16 MB quad flash, on a
+WCH CH343 USB-UART at
+<code>/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A84004381-if00</code> (not the
+chip's own USB-Serial-JTAG). With octal PSRAM, GPIO 33..37 belong to the
+PSRAM bus. The partition table of the QEMU recipe (factory app, 1 MB at
+0x10000) fits it. Only this board is ever opened; the other ESP32s on
+plexus run the user's software.</p>
+<p>The user's other S3 boards are ESP32-S3 SuperMinis (S3FH4R2): 4 MB flash and
+2 MB quad PSRAM in the package (PSRAM CLK on GPIO 30, CS on 26, 40 MHz in
+the user's own ESP-IDF projects). <strong>Rainyday finds the PSRAM itself and uses
+it when it is there, and boots without it when it is not</strong> (the user's
+request, 2026-11-17): the S3 cannot tell quad from octal (ESP-IDF chooses at
+build time), so one image tries octal, then quad, reading the chip's ID
+and size each time; neither answering means internal SRAM only. PSRAM pages are
+cache MMU entries (bit 15); they hold program data, the page cache and
+buffers, never DMA buffers or what the flash-write path touches (PSRAM
+shares the cache with flash). The D-cache is write-back: written back
+before a remap or a DMA.</p>
+<h2 id="stages">Stages</h2>
+<ol>
+<li><strong>Boot.</strong> <code>arch/xtensa</code>, profile <code>esp32s3</code>. The stock IDF bootloader
+loads Rainyday as an app image. UART console, <code>kprintf</code>, <code>panic</code>, the
+exception and interrupt vectors (the windowed ABI's spill vectors
+among them), a timer tick. Milestone: &quot;Hello from Rainyday.&quot; and a
+running clock.</li>
+<li><strong>Memory and processes.</strong> <code>mm/nommu</code> (<a href="/rainyday/status/ticket/0005/">0005</a>), the page allocator over
+internal SRAM and, when it is found, PSRAM (above), <code>NPROC</code> in single digits,
+context switch with the register windows spilled.</li>
+<li><strong>Programs from flash (XIP).</strong> Code and constants stay in flash,
+mapped by the cache MMU; only data, heap and stack are in RAM. How
+several instances of one program share their code is chosen from a
+measurement: remapping the MMU per task switch, or pxx code that
+reaches its globals through a base register (THREADPTR). Linux's
+Xtensa system call numbers and register conventions as the ABI.</li>
+<li><strong>A shell on the serial port.</strong> initramfs from a flash partition,
+ramfs, a pxx-built shell.</li>
+<li><strong>Network in QEMU</strong> through its emulated Ethernet (openeth).</li>
+<li><strong>Wi-Fi on a board</strong> (the blobs; see above).</li>
+</ol>
+<h2 id="progress">Progress</h2>
+<ul>
+<li><code>NPROC</code> and <code>LOG_SIZE</code> are profile values: a profile's <code>.mk</code> may set
+<code>CONFIG_NPROC</code> and <code>CONFIG_LOG_SIZE</code> (numbers; the Makefile gives the
+PC's defaults, 128 and 64 KiB), and <code>config.h</code> carries them. The <code>pc</code>
+kernel's code is unchanged.</li>
+</ul>
+<h3 id="stage-1-boot-2026-11-17">Stage 1: boot (2026-11-17)</h3>
+<p><code>make TOOLCHAIN=gcc PROFILE=esp32s3 INITRAMFS=root.cpio</code>, then
+<code>tools/esp32run.sh kernel/build/gcc-esp32s3/rainyday.elf</code> boots it in
+Espressif's QEMU through the stock ESP-IDF v6.0.1 bootloader (its binaries
+in <code>~/rainyday-payload/esp32/idf-v6.0.1</code>; pxx2's recipe and the chip facts in
+<code>~/rainyday-payload/esp32/README.md</code>). The kernel runs all of <code>kmain</code>:</p>
+<pre><code>Hello from Rainyday.
+rainyday: 200 KiB free
+rainyday: initramfs: 1 files, 4 KiB
+rainyday: 156 KiB free after the initramfs
+rainyday: init: /init: cannot execute (error 8)
+</code></pre>
+<p>which is where it must stop until programs can be loaded (stage 3).</p>
+<p>What it took, besides <code>arch/xtensa</code>:</p>
+<ul>
+<li><strong>The portable core lost its x86-64 parts</strong>, each now the arch's:
+<ul>
+<li>the system call numbers are names (<code>asm/unistd.h</code>, <code>__NR_read</code>; the
+Xtensa table is Linux's, with the calls it lacks numbered past 32 bits
+so they never match);</li>
+<li>the trap frame is read through <code>tf_nr</code>, <code>tf_arg</code>, <code>tf_ret</code>, <code>tf_sp</code>
+and friends (<code>asm/trap.h</code>);</li>
+<li>a thread's FPU and TLS state is <code>struct thread_arch</code> with hooks
+(<code>asm/thread.h</code>), and a new thread's first context is
+<code>arch_initial_ctx</code>;</li>
+<li>the signal frame and <code>rt_sigreturn</code> are <code>arch/&lt;arch&gt;/signal.c</code>;</li>
+<li>the multiboot reader is <code>arch/x86_64/multiboot.c</code>; <code>arch_prctl</code> is
+x86's own (<code>arch_dispatch</code>).
+The PC kernel's code was byte-identical through the renaming, and
+regression-checked after the moves.</li>
+</ul>
+</li>
+<li><strong>The build is per arch:</strong> <code>arch/&lt;arch&gt;/arch.mk</code> lists the arch's files
+and how each toolchain compiles and links; the Makefile keeps the
+portable list. New units: <code>MMU</code> (paging, <code>mm/uvm.c</code>, <code>vmalloc</code>, the ELF
+loader) and <code>PTRACE</code>; without <code>MMU</code>, <code>mm/nommu.c</code> (ticket <a href="/rainyday/status/ticket/0005/">0005</a>). The
+access rule that <code>/proc</code>, <code>process_vm_*</code> and ptrace share moved to
+<code>procvm.c</code>.</li>
+<li><strong>Sizes per profile:</strong> besides <code>NPROC</code> and <code>LOG_SIZE</code>, the terminal
+rings, POSIX timers, the block cache's hash, and the network's loop and
+ARP queues. The S3's kernel .bss went from 204 KB to 119 KB.</li>
+<li><strong>The page allocator</strong> manages <code>RAM_BASE..RAM_BASE+RAM_SIZE</code> (the PC: 0
+and the direct map; the S3: its internal SRAM at 0x3FC88000).</li>
+<li><strong>The image</strong> (<code>arch/xtensa/esp32s3.ld</code>): vectors and entry code in
+IRAM, data and .bss in DRAM, the kernel's code executed in place from
+flash (IROM, 217 KB), constants and the built-in initramfs in flash too
+(DROM). The app descriptor the bootloader checks is <code>start.c</code>'s.</li>
+<li><strong>Entry and interrupts</strong> (<code>vectors.S</code>, <code>entry.S</code>): the six window
+handlers; one entry for exceptions and level-1 interrupts that builds a
+trap frame 16 bytes below the interrupted stack and calls <code>trap()</code>
+through a trampoline whose ENTRY owns the frame, so spills of older
+frames still find their stacks; <code>swtch</code> spills the register file with a
+chain of call12s; <code>fork_trampoline</code> and <code>trap_return</code>. The timer tick
+(CCOMPARE0) runs through all of it (105 ticks in a test); a kernel fault
+prints the frame and panics.</li>
+<li><strong>Devices:</strong> UART0 as the console (receive through the interrupt
+matrix), the system timer as the clock (16 MHz), the hardware RNG.</li>
+</ul>
+<p>Not yet tested, because nothing runs them before init: <code>swtch</code>,
+<code>fork_trampoline</code>, <code>trap_return</code> (stage 2's kernel threads and stage 3's
+programs will).</p>
+<p>Found on the way, fixed for every arch: <code>sysfs</code>'s <code>gen_file</code> read an
+uninitialised pointer when a file could not be created (out of memory).</p>
+<h3 id="on-silicon-2026-11-17">On silicon (2026-11-17)</h3>
+<p>pxx2 flashed stage 1 to the test board (the user's OK): the same output
+as QEMU, the watchdogs stay off. Silicon needs the ROM's cache mode set
+before the first fetch from flash (QEMU does not model it):
+<code>xtensa_start</code> and the cache set-up run from IRAM.</p>
+<h3 id="the-first-program-2026-11-17">The first program (2026-11-17)</h3>
+<p><code>tools/esp32-hello.sh</code> boots with <code>tests/xtensa/hello.c</code> as init:</p>
+<pre><code>rainyday: starting /init (pid 1)
+hello from a program
+rainyday: pid 1 exited with status 0
+</code></pre>
+<p>So the scheduler, <code>swtch</code>, <code>fork_trampoline</code>, <code>trap_return</code>, user mode,
+system calls by Linux's Xtensa convention, the tick in user mode and exit
+all work. <code>mm/nommu_exec.c</code> loads a 32-bit position-independent ELF
+(gcc <code>-fPIE -pie</code>, no dynamic linker, relative relocations only) into one
+block of RAM and builds Linux's initial stack in 32-bit words; a process's
+blocks are freed with it. The first bug: a frame that calls with call12
+needs 48 bytes (<code>entry a1, 48</code>), 16 plus the 32-byte area its overflow
+fills; <code>swtch</code> and <code>spill_chain</code> had less.</p>
+<p>Next: the program's code in place in flash (XIP), vfork, mmap without an
+MMU (malloc), the Xtensa signal frame, and a pxx-built program.</p>
+<h3 id="vfork-the-kernel-stack-psram-2026-11-17">vfork, the kernel stack, PSRAM (2026-11-17)</h3>
+<ul>
+<li>A trap from a program builds its frame at the thread's kernel stack
+(<code>user_entry</code>), after spilling the program's older register windows to
+its own stack. vfork (clone with <code>CLONE_VM | CLONE_VFORK</code>, Xtensa's
+argument order) passes <code>tests/xtensa/vfork.c</code> in QEMU and on silicon.</li>
+<li><code>/sys</code> is a unit (<code>CONFIG_SYSFS</code>), off here: its tree took 84 of the
+160 KB left.</li>
+<li>PSRAM (<code>arch/xtensa/psram.c</code>): mapped at the top of the cache MMU,
+measured by a fault-tolerant probe; program images go there and their
+code runs from it (written back from the D-cache, invalidated in the
+I-cache). Without PSRAM, SRAM as before. Missing: the MSPI set-up for
+the chip (octal on the test board), from ESP-IDF's <code>esp_psram</code>.</li>
+<li>BusyBox for the S3 (pxx2's measurement, <code>~/rainyday-payload/esp32/busybox</code>):
+hush and 35 applets, 78 KB of code, all relocations relative; 1,183 of
+1,296 are in the code segment, so a shared text needs each instance's
+data at one address (remap per switch) or base-register addressing in
+pxx. Undecided; meanwhile each instance's code is a copy in PSRAM.</li>
+<li>The pxx build of <code>arch/xtensa</code>: struct zeroing and copying in
+freestanding Xtensa objects are missing in pxx (reported); the assembly
+goes through the Xtensa toolchain's assembler.</li>
+</ul>
+<h3 id="octal-psram-mmap-signals-2026-11-17-later">Octal PSRAM, mmap, signals (2026-11-17, later)</h3>
+<ul>
+<li>Octal PSRAM set-up (<code>octal_init</code>, after ESP-IDF's <code>esp_psram_impl_octal.c</code>
+and pxx2's board test): the test board's chip reports AP Memory, 8 MiB;
+all 8 MiB mapped. On silicon the vfork test's code runs from PSRAM
+(0x438xxxxx). Quad PSRAM (the SuperMini's) is not done.</li>
+<li>mmap without an MMU (<code>uvm_place</code>, <code>uvm_populate</code>, <code>uvm_grow</code> in
+<code>mm/nommu.c</code>; the MMU's versions in <code>mm/uvm.c</code>): anonymous memory is a
+real block, PSRAM first; MAP_FIXED is EINVAL; brk and mremap never grow
+in place, mremap moves (a copy); a file mapping is copied in. <code>mmap2</code>;
+the mmap flags are the arch's (<code>asm/mman.h</code>; Xtensa's MIPS-like
+MAP_ANONYMOUS 0x800). <code>tests/xtensa/mmap.c</code>: QEMU and silicon.</li>
+<li>Signals (<code>arch/xtensa/signal.c</code>): Linux's Xtensa frame; the handler is
+entered as if by call4 (a4 return address, a6..a8 arguments, a1 the
+frame); without SA_RESTORER it returns through the kernel's
+<code>sigreturn_tramp</code>. 32-bit programs (<code>USER_ILP32</code>) get sigaction,
+siginfo and stack_t in their layout. <code>tests/xtensa/signal.c</code>: QEMU and silicon.</li>
+<li>The pxx build links (pxx latest-5c3269f5f6): .bss 129 KB (gcc 120), code
+1.18 MB (gcc 275 KB), over the stock 1 MB app partition;
+<code>~/rainyday-payload/esp32/partitions-big</code> (0x1F0000) holds it, and
+<code>tools/esp32run.sh</code> takes it as ESP_PARTS. With pxx latest-ad4a245a55
+(function alignment in .iram1.text, and the struct result pointer for
+an external callee, both fixed) it boots in QEMU and passes
+<code>tests/xtensa/vfork.c</code>, <code>mmap.c</code> and <code>signal.c</code>, with PSRAM and
+without. Not on silicon yet: the board's partition table is 1 MB. A new
+pxx needs a clean build (the objects do not depend on the compiler). The code size
+gap is pxx's Xtensa code density (every value in a stack slot); a
+register allocator for Xtensa is the owner's decision.</li>
+<li>32-bit programs (<code>uabi.h</code>, for pxx crtl's Xtensa table): the time64
+calls go to the 64-bit timespec handlers; iovec, rusage, sysinfo,
+pselect6's mask argument and epoll_event (16 bytes) in the program's
+layout; lseek/truncate offsets sign-extended. The time32 calls (pxx's
+crtl makes them: clock_gettime 245, nanosleep, utimensat, ppoll), the
+timeval and itimer calls, times and get/setrlimit are translated as
+Linux's compat layer does (each structure widened into a copy below the
+program's stack pointer, the 64-bit handler run on it, the result
+narrowed back). 64-bit offsets in register pairs (pread64, pwrite64,
+truncate64, ftruncate64, fallocate, fadvise64_64, readahead,
+sync_file_range2) as Linux/Xtensa has them, measured with
+<code>qemu-xtensa -strace</code>. Still ENOSYS: the old stat family and statfs
+(crtl uses statx), sendmsg/recvmsg, adjtimex, the time32 mq/sem/recvmmsg
+timeouts. <code>tests/xtensa/abi32.c</code>: QEMU (gcc and pxx kernels) and
+silicon. Open: crtl's vfork.</li>
+</ul>
+<h3 id="toward-the-shell-2026-11-17-evening">Toward the shell (2026-11-17, evening)</h3>
+<ul>
+<li>The owner: the test board may be repartitioned (pxx2 flashes
+<code>partitions-big</code>), and the shell goes ahead (BusyBox NOMMU + hush, pxx
+side by pxx2 and frank-user).</li>
+<li>Pages from PSRAM (<code>mm/pmm.c</code>, <code>ARCH_BULK_MEMORY</code>): once SRAM is down to
+<code>BULK_SRAM_RESERVE</code> pages, <code>frame_alloc</code> takes PSRAM pages; their users
+counts live in PSRAM. File data (the initramfs, ramfs) fits now.</li>
+<li>The tty and file ioctls' numbers per arch (<code>asm/ioctls.h</code>): Xtensa's
+are mostly <code>_IOR</code>/<code>_IOW</code>-encoded (TIOCGWINSZ 0x80087468).</li>
+<li>execve's argv/envp in the program's word size; <code>tests/xtensa/vforkexec.c</code>
+(vfork, exec, wait: a shell's way without an MMU) passes in QEMU.
+<code>tools/esp32-exec.sh NAME=FILE...</code>: an initramfs of several programs.</li>
+<li>pxx programs for Rainyday/S3: frank-user's ld route (<code>--no-ro-data</code>, ld
+with <code>tests/xtensa/prog.ld</code>) gives a correct PIE; the first one waits on
+a pxx fix (a pointer at an unaligned .data offset) and a crt0.</li>
+<li>On silicon (pxx2, test board with <code>partitions-big</code>): the pxx-built
+kernel (6c80077, pxx latest-29c8ec11bb) boots, maps the 8 MiB of octal
+PSRAM and passes <code>abi32.c</code>: 480 ms from start to halt against gcc's
+39 ms (the stack-slot code; a register allocator is asked of pxx).
+<code>vforkexec.c</code> passes with the gcc kernel (stage 3i).</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-26: time32 calls, rlimit/tms and loff_t pairs (3d1593f): abi32 passes on both S3 kernels (gcc and pxx) in QEMU. Found: a program's first sleep after boot wakes late, 581 ms for 30 (gcc kernel), 1056 ms (pxx): it scales with the kernel's code speed, so CPU work the kernel does when init first blocks (a kernel thread not yielding?); the second sleep is 40 ms. To look into.</li>
+<li>2026-11-27: The late first sleep found and fixed: the system timer runs from reset, and before clock_init set the origin (boot_count) something already read the clock (the kernel lock's tick catch-up, a timestamp), so ticks reached ~70 (700 ms: the bootloader's time and early boot, hence scaling with code speed) and stayed there while the clock started again from 0: the first sleep waited the difference out. clock_ns now sets the origin on first use. abi32 checks both sleeps (&lt; 200 ms): 54/44 ms (gcc), 59/41 ms (pxx); hello boots.</li>
+<li>2026-11-27: regress boots the S3 (gcc and pxx kernels): tools/esp32test.sh runs each tests/xtensa program as /init of its own QEMU boot (abi32, mmap, signal, vfork, alloca, selfexe, vforkexec, romfile, fixed), all 9 pass on both; esp32run.sh UNTIL= stops at the halt (a boot is seconds, not the timeout); esp32-exec.sh takes TOOLCHAIN/PXX. Left for done: the shell (BusyBox NOMMU + hush, pxx side) in regress.</li>
+<li>2026-11-27: The shell: BusyBox 1.36.1 hush (NOMMU, built by pxx at 6ee4a858b8, kept as ~/rainyday-payload/esp32/busybox/busybox-hush-6ee4) runs on today's kernels: tests/xtensa/shell.c runs a script by sh -c (arithmetic, a loop, $(...), a three-program pipeline, $?, uname), in esp32test (16 MB flash, QEMU only), 10/10 on gcc and pxx. Interactive on the serial console (init=/sh, typed lines: echo, ls | wc, exit 0) works too (by hand). Done-when met: a shell on the serial console, programs from flash (fixed.c runs its code in place), regress boots both kernels. Network (stage 5) and Wi-Fi (6) moved to <a href="/rainyday/status/ticket/0068/">0068</a>.</li>
+<li>2026-11-27: open -&gt; done. shell, programs from flash, regress boots gcc and pxx; network and Wi-Fi in <a href="/rainyday/status/ticket/0068/">0068</a></li>
+<li>2026-11-29: A user stack overrun corrupted the kernel silently: esp32test's shell panicked in kfree (corrupt block header) since b46f4b4 (three more /proc/&lt;pid&gt; files: an inode now lay where the overrun lands; before, something else took the damage unseen). A QEMU watchpoint on the block's header showed busybox's glob (walk, 4.4 KiB frame, under glob's 4.2 KiB: PATH_MAX buffers) writing 2.5 KiB below hush's 8 KiB stack into the slab page under it. Fixed: the stack is the size PT_GNU_STACK asks (Linux FDPIC's rule), else USER_STACK_SIZE, now 32 KiB (FDPIC's default 128 KiB is too much SRAM); SRAM when a run is free, else PSRAM; its lowest 16 words a pattern that each system call checks (ustack_check, mm/nommu.c): a change is SIGSEGV and a line saying so, as a guard page's fault would be, though late (the writes happened). tests/xtensa/stackguard.c in esp32test; fixed.c's no-copy limit 200 -&gt; 240 KiB for the bigger stack. esp32run.sh: UNTIL= runs whose QEMU had already exited ended with status 1 and no output (kill under set -e). Open: the S3's Assist Debug SP monitor could make it a fault at the write (ESP-IDF's hardware stack guard); QEMU likely lacks it, the board would show.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0014-esp32-s3-port.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

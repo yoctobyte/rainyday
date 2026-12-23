@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0036 Isolation groups: aliases and peer-to-peer DMA — Rainyday</title>
+  <meta name="description" content="Each device is gated as its own group, but devices behind a PCIe-to-PCI bridge share a requester ID and devices without ACS can DMA to their peers&#39; BARs.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0036/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0036 Isolation groups: aliases and peer-to-peer DMA — Rainyday">
+  <meta property="og:description" content="Each device is gated as its own group, but devices behind a PCIe-to-PCI bridge share a requester ID and devices without ACS can DMA to their peers&#39; BARs.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0036/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0036/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0036</span> Isolation groups: aliases and peer-to-peer DMA</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>Each device is gated as its own group, but devices behind a PCIe-to-PCI bridge share a requester ID and devices without ACS can DMA to their peers&#39; BARs.</p></blockquote>
+  <p>Audit Medium &quot;device gate&quot;. <code>arch/x86_64/vtd.c:256-278</code>,
+<code>dev/vfio.c:130</code>.</p>
+<p>Group as Linux's IOMMU groups do: by requester-ID alias (bridges) and by
+ACS on the path to the root. A device whose group holds a kernel-owned
+device is not gated (or only with the no-IOMMU rules).</p>
+<p>Done when: the groups <code>/sys/kernel/iommu_groups</code> lists match Linux's on the same QEMU topology (one with a PCI bridge, one with a multifunction device); gated devices only in groups of their own.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: isolation groups as Linux's pci_device_group (dev/pci.c pci_groups_init, called by vtd.c iommu_init): DMA aliases (conventional and PCIe-to-PCI bridges), ACS up the path (enabled first where offered, read through ECAM: arch pci.c pci_cfg_read_ext from MCFG), multifunction without ACS; /sys/kernel/iommu_groups/N/devices and each function's iommu_group (sysfs.c); /dev/vfio/N named by group; vfio.c isolated(g) also wants the device alone in its group, else CAP_SYS_RAWIO (no-IOMMU rules); a device bound after boot is blocked (iommu_detach) until owned. Test tools/grouptest.sh (user/grouptest.c): a pci-bridge/pcie-pci-bridge/ACS-off topology and a multifunction one, groups equal to those worked out from Linux's rules, shared-group gated devices EPERM without RAWIO, alone ones open; PASS gcc and pxx, FAIL on the old kernel (no groups; pcnet behind a bridge called confined). grouptest in the quick list (no IOMMU: empty dir). Left: Linux's per-device ACS and DMA-alias quirks not modelled (groups only bigger); no Linux boot here to compare directly (host Linux groups printed by grouptest look as the rules say); multi-device groups are still one gate each (a second gated device in a group: /dev/vfio/N-i, trusted users only).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0036-isolation-groups-aliases-and-peer-to-peer-dma.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

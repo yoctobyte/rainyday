@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0100 M5: modern runtimes: UCRT forwarders and the VC++ 2015+ runtime — Rainyday</title>
+  <meta name="description" content="Today&#39;s MSVC-built programs need the Universal CRT forwarders (api-ms-win-crt-*, none in ReactOS&#39;s system32) and vcruntime140/msvcp140: Wine&#39;s, built into NOT&#39;s system32; checked with a real VS 2015+ program">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0100/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0100 M5: modern runtimes: UCRT forwarders and the VC++ 2015+ runtime — Rainyday">
+  <meta property="og:description" content="Today&#39;s MSVC-built programs need the Universal CRT forwarders (api-ms-win-crt-*, none in ReactOS&#39;s system32) and vcruntime140/msvcp140: Wine&#39;s, built into NOT&#39;s system32; checked with a real VS 2015+ program">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0100/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0100/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0100</span> M5: modern runtimes: UCRT forwarders and the VC++ 2015+ runtime</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>Today&#39;s MSVC-built programs need the Universal CRT forwarders (api-ms-win-crt-*, none in ReactOS&#39;s system32) and vcruntime140/msvcp140: Wine&#39;s, built into NOT&#39;s system32; checked with a real VS 2015+ program</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>Most of today's Windows programs are built with Visual Studio 2015 or later: they import api-ms-win-crt-*.dll (none in ReactOS's system32) and vcruntime140/msvcp140. Wine has the forwarders and its own msvcp140/vcruntime140 over ucrtbase.</p>
+<p>Done when: a VS 2015+ console and GUI program (fetched, not shipped) runs under NOT.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: open -&gt; working. started</li>
+<li>2026-12-11: Done.</li>
+<li>Runtime: tools/not-winrt.sh builds the VS 2015+ runtime. It makes forwarders for the UCRT's 15 API sets (api-ms-win-crt-*-l1-1-0) to ReactOS's own ucrtbase; ReactOS's ntdll maps them only in a Windows 10 compatibility mode. It also takes Wine's vcruntime140(_1) and msvcp140(_1, _2, _atomic_wait, _codecvt_ids) from the host's wine package (WINE_PE=), as they are, except msvcp140_atomic_wait's kernelbase import is renamed kernel32 (tools/pe-tool.py).</li>
+<li>kernel32: ReactOS's kernel32 is Server 2003's, so these programs (and Wine's DLLs) do not load: they import GetTickCount64, the thread pool, SRW locks and the like. New patch not/reactos/0008 exports kernel32's Vista and Windows 7 calls; their code is kernel32_vista's, already linked in, and the ntdll forwards point to ntdll_vista. It also adds the SRW lock try-forms and WaitOnAddress. rulswtest passes with it, including the patched-kernel32 ntm3 run.</li>
+<li>NOT: NtQueryInformationFile now answers FileInternalInformation (the inode: GetFileInformationByHandle's index; ntm3 checks it).</li>
+<li>Bundling: not-bundle adds all of the above. rulswtest APPWINRT=1 stages it.</li>
+<li>Check, with fetched Python 3.8.10 embeddable for x64 (VS 2017, UCRT dynamic, Microsoft's vcruntime140 removed so Wine's is used), APPWINRT=1 APPSTART=1: python.exe runs a script (sqlite, json, hashlib, ctypes, GetTickCount64), and pythonw.exe shows a MessageBox.</li>
+<li>Notes: Python's random numbers need the crypto provider: rsaenh registered (not-register) and lsass running (not-start). A script named con.py cannot open: CON is a DOS device name, as on Windows before 11.</li>
+<li>Not yet run by a real program: Wine's msvcp140 (its imports all resolve); logged on <a href="/rainyday/status/ticket/0106/">0106</a>.</li>
+<li>2026-12-11: working -&gt; done. VS 2015+ console and GUI program run (Python 3.8)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0100-m5-modern-runtimes-ucrt-forwarders-and-the-vc-2015.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

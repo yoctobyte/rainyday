@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0035 Config space: the kernel keeps what is the kernel&#39;s — Rainyday</title>
+  <meta name="description" content="The owner can clear INTx-disable and storm a shared line, rewrite a bridge&#39;s windows, or put the device in D3/FLR and leave its BARs at 0.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0035/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0035 Config space: the kernel keeps what is the kernel&#39;s — Rainyday">
+  <meta property="og:description" content="The owner can clear INTx-disable and storm a shared line, rewrite a bridge&#39;s windows, or put the device in D3/FLR and leave its BARs at 0.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0035/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0035/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0035</span> Config space: the kernel keeps what is the kernel&#39;s</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>The owner can clear INTx-disable and storm a shared line, rewrite a bridge&#39;s windows, or put the device in D3/FLR and leave its BARs at 0.</p></blockquote>
+  <p>Audit Medium &quot;device gate&quot;. <code>dev/vfio.c:612-657</code>.</p>
+<ul>
+<li>Command bit 10 (INTx disable) virtualised, as vfio-pci does.</li>
+<li>Header type other than 0 (bridges) refused at gate time.</li>
+<li>PM control and PCIe FLR through config space virtualised, BARs restored
+after a reset the owner causes.</li>
+</ul>
+<p>Done when: <a href="/rainyday/status/ticket/0039/">0039</a>'s tests: the owner's writes to these bits do not reach the device (or are followed by a restore), and a shared-line storm cannot be made.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: Fixed in kernel/dev/vfio.c: command bit 10 virtual (the device's is the kernel's; with INTx on, the owner's write masks/unmasks as vfio-pci); header type other than 0 refused at gate time (gate_add, vfio_bind EINVAL; vfio_init no longer indexes by ngates); PMCSR power state virtual (device stays D0); Initiate FLR in Device Control or Advanced Features control does the kernel's reset (irqs off, BARs and header put back). Also VFIO_DEVICE_RESET issued the FLR before reset() saved the header, so it put back zeroed BARs: now checked with can_flr, not started. New /sys/bus/pci/devices/*/config (read-only, 64 bytes without CAP_SYS_ADMIN, as Linux) so the test sees the device's own registers. Tests: user/vfiotest.c checks each against sysfs (fails on the old kernel: INTx cleared, D3 reached and BAR gone, BAR 0 = 0 after FLR and after VFIO_DEVICE_RESET); tools/vfiotest.sh adds a pci-bridge to vfio-pci.ids and wants it refused. All five variants pass on gcc and pxx. Not done: other Device Control fields (MPS/MRRS) and Link Control pass through; MSI-X state is not restored after the owner's FLR (interrupts are turned off; the owner sets them again).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0035-config-space-kept-by-the-kernel.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

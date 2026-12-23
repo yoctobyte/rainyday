@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0128 Static TLS for DLLs loaded later (__declspec(thread) through LoadLibrary): ntdll patch + ProcessTlsInformation in NOT — Rainyday</title>
+  <meta name="description" content="ReactOS gives static TLS only to the modules there at process start; a DLL loaded later got index 0 and no data. Now a new slot and every thread&#39;s vector replaced, as Windows does">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0128/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0128 Static TLS for DLLs loaded later (__declspec(thread) through LoadLibrary): ntdll patch + ProcessTlsInformation in NOT — Rainyday">
+  <meta property="og:description" content="ReactOS gives static TLS only to the modules there at process start; a DLL loaded later got index 0 and no data. Now a new slot and every thread&#39;s vector replaced, as Windows does">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0128/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0128/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0128</span> Static TLS for DLLs loaded later (__declspec(thread) through LoadLibrary): ntdll patch + ProcessTlsInformation in NOT</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>ReactOS gives static TLS only to the modules there at process start; a DLL loaded later got index 0 and no data. Now a new slot and every thread&#39;s vector replaced, as Windows does</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<p>Morning-list question 7 (poke's item 2, 12-12): a marked ntdll patch with a fallback.</p>
+<p>ReactOS's ntdll (LdrpInitializeTls) gives TLS slots only to the modules loaded at the process's start; a DLL
+loaded later by LoadLibrary keeps *AddressOfIndex 0 and gets no data block, so its __declspec(thread)
+variables are the exe's slot 0 (or nothing), and its TLS callbacks are not called (TlsIndex 0).</p>
+<p>The change, as Windows (Vista and later) does it:</p>
+<ul>
+<li>not/reactos/0022 (ntdll ldrinit.c): LdrpRunInitializeRoutines, for each module new since the process's start
+that has a TLS directory: a new slot (pinned, never reused), and every thread's vector replaced by one entry
+longer with that slot's block (the template, then zero fill: SizeOfZeroFill, which ReactOS's own allocation
+leaves out), through NtSetInformationProcess(ProcessTlsInformation, ReplaceVector); asked again with more
+vectors when there are more threads. Fallback, when this thread's vector was not replaced (a kernel without
+it: ReactOS's own): this thread's vector only, said by DPRINT; threads made later get it from LdrpAllocateTls
+either way. LdrpFreeTls bounds its index by the vector's heap size (the fallback leaves other threads'
+vectors short). The TLS callbacks are called on DLL_PROCESS_ATTACH for those DLLs too. Under the loader lock,
+so no thread starts meanwhile; old vectors are kept, not freed (a thread may be reading one).</li>
+<li>NOT: ProcessTlsInformation (class 35) for the current process (nt_thread.c threads_tls_replace): each running
+thread (NtCreateThread's, and every thread's TEB kept from its calls: thread_seen, also giving the first
+thread's TEB to ThreadBasicInformation) gets one of the new vectors, its old entries copied in first.</li>
+<li>Test: user/nttls.c and user/nttlsdll.c (the DLL compiled by clang, which makes the MSVC model, gs:0x58 and
+_tls_index; mingw gcc's __thread is emutls). Note: every mingw-linked image has a TLS directory (tlssup), so
+NOT's own DLLs loaded later (notaud.drv, mmdevapi.dll, ...) take this path too.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: done, with one limit. Checks: tools/tls-check.sh (new) PASS. Full way: each thread its own copy
+(template 42, zero fill 0), the earlier thread, this one and a later one; both callbacks. Fallback (NOT_TLS_INFO=0):
+this thread and later ones right, the earlier thread without a slot ends cleanly (LdrpFreeTls bounded).
+The limit: any gcc-built ntdll (<a href="/rainyday/status/ticket/0022/">0022</a> or not) breaks ReactOS's MSVC-built where.exe and cmd's for /f in the
+suite (<a href="/rainyday/status/ticket/0129/">0129</a>). So rulswtest stages it only with PATCHED_NTDLL=1 and the base suite keeps the ISO's ntdll;
+ros-build.sh builds it (dll/ntdll). The owner decides whether to make it the default after <a href="/rainyday/status/ticket/0129/">0129</a>.</li>
+<li>2026-12-12: open -&gt; done. tls-check PASS (full way and fallback); patched ntdll opt-in (PATCHED_NTDLL=1) until <a href="/rainyday/status/ticket/0129/">0129</a></li>
+<li>2026-12-12: the limit is gone: <a href="/rainyday/status/ticket/0129/">0129</a> was a version mismatch (ntdll built from 0db2415, the system32 from 56ca095),
+not gcc. ntdll is now built from 56ca095 with <a href="/rainyday/status/ticket/0022/">0022</a> and is the default in rulswtest again.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0128-static-tls-for-dlls-loaded-later-declspec-thread.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

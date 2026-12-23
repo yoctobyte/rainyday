@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0173 ISO 9660 for the install disc, in a process of our own — Rainyday</title>
+  <meta name="description" content="a disc&#39;s ISO 9660 read by a process, not the kernel, without a rump build: part of the core the installer ships">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0173/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0173 ISO 9660 for the install disc, in a process of our own — Rainyday">
+  <meta property="og:description" content="a disc&#39;s ISO 9660 read by a process, not the kernel, without a rump build: part of the core the installer ships">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0173/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0173/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0173</span> ISO 9660 for the install disc, in a process of our own</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · fs · opened 2026-12-22</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0171/">0171 Rainyday under the Nodisx installer</a></p>
+  
+  <blockquote><p>a disc&#39;s ISO 9660 read by a process, not the kernel, without a rump build: part of the core the installer ships</p></blockquote>
+  <p>The kernel does not parse untrusted media (the owner, <a href="/rainyday/status/ticket/0126/">0126</a>), and the
+install disc is one like any other. rumpfs reads ISO 9660, but is a rump
+build: large, and not in the core Nodisx ships. Two ways:</p>
+<ul>
+<li>a small read-only ISO 9660 server of our own over FUSE (MIT, built by
+pxx, confined as rumpfs is): Rock Ridge names, files over 4 GB in
+several extents;</li>
+<li>or rumpfs shipped as a binary with NetBSD's notices, if its pxx build
+turns out small and simple enough.</li>
+</ul>
+<p>The first looks better: one more small program in the core. It must find
+the disc by its label, on sr0 or on a stick.</p>
+<p>Done when: the program, built by pxx, mounts a DVD-size ISO from
+/dev/sr0 and from a stick, every file's checksum right, and damaged
+images give errors, not crashes.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-22: open -&gt; working. claimed by rainyday-2</li>
+<li>2026-12-22: drivers/isofs: our own FUSE program (MIT, 0.5 MB built by pxx): Rock Ridge, Joliet, plain names; files over 4 GB; found by LABEL=NAME, sr* first, -w SECONDS to wait; confined; -t reads a whole disc and prints CRC-32s. tools/isofstest.sh (host and QEMU; gcc and pxx, program and kernel; a 4.5 GB file) PASS on seven; tools/isofsfuzz.py under ASan and UBSan: 5487 damaged images, nothing found. Found on the way: drivers/lib/confine.c detached the other mounts after covering its root's directory, so a FUSE server mounted beneath /tmp or /var/empty never ended after umount; now before. confine_test ok with and without IOMMU. Left: from /dev/sr0 (<a href="/rainyday/status/ticket/0172/">0172</a>) and from a USB stick through usbhid.</li>
+<li>2026-12-23: working -&gt; done. from a SATA CD drive (/dev/sr0) and from a USB stick (usbhid's /dev/nbd0) too: isofstest MEDIA=sr0 and MEDIA=usb PASS on seven, a 4.5 GB file included (isofs by gcc there; by pxx from a virtio disk, before). The live image mounts iso9660 with it (mount.iso9660).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0173-iso-9660-for-the-install-disc-in-a-process-of-our.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

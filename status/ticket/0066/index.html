@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0066 Resource limits enforced: AS, DATA, FSIZE, NPROC — Rainyday</title>
+  <meta name="description" content="RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE and RLIMIT_NPROC are kept and shown in /proc/PID/limits but never enforced (only CPU, STACK, CORE, NOFILE, MEMLOCK, MSGQUEUE, RTPRIO are). A user cannot be limited: one fills the process table (root can then not fork), or all memory (with no OOM killer, a page fault of any process then fails: the fuzzer&#39;s root supervisor died of SIGSEGV on its own stack, ticket 0055). Enforce them as Linux does: NPROC at fork/clone (EAGAIN; root and CAP_SYS_RESOURCE/ADMIN exempt), AS on every growth of an address space (mmap, brk, mremap, the stack; ENOMEM), DATA on brk and private writable mappings, FSIZE on writes, truncate and fallocate (EFBIG and SIGXFSZ). Done when: a test of each, on Linux first; the fuzzer&#39;s limits hold (its generations within the VM&#39;s memory).">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0066/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0066 Resource limits enforced: AS, DATA, FSIZE, NPROC — Rainyday">
+  <meta property="og:description" content="RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE and RLIMIT_NPROC are kept and shown in /proc/PID/limits but never enforced (only CPU, STACK, CORE, NOFILE, MEMLOCK, MSGQUEUE, RTPRIO are). A user cannot be limited: one fills the process table (root can then not fork), or all memory (with no OOM killer, a page fault of any process then fails: the fuzzer&#39;s root supervisor died of SIGSEGV on its own stack, ticket 0055). Enforce them as Linux does: NPROC at fork/clone (EAGAIN; root and CAP_SYS_RESOURCE/ADMIN exempt), AS on every growth of an address space (mmap, brk, mremap, the stack; ENOMEM), DATA on brk and private writable mappings, FSIZE on writes, truncate and fallocate (EFBIG and SIGXFSZ). Done when: a test of each, on Linux first; the fuzzer&#39;s limits hold (its generations within the VM&#39;s memory).">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0066/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0066/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0066</span> Resource limits enforced: AS, DATA, FSIZE, NPROC</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-11-26</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE and RLIMIT_NPROC are kept and shown in /proc/PID/limits but never enforced (only CPU, STACK, CORE, NOFILE, MEMLOCK, MSGQUEUE, RTPRIO are). A user cannot be limited: one fills the process table (root can then not fork), or all memory (with no OOM killer, a page fault of any process then fails: the fuzzer&#39;s root supervisor died of SIGSEGV on its own stack, ticket 0055). Enforce them as Linux does: NPROC at fork/clone (EAGAIN; root and CAP_SYS_RESOURCE/ADMIN exempt), AS on every growth of an address space (mmap, brk, mremap, the stack; ENOMEM), DATA on brk and private writable mappings, FSIZE on writes, truncate and fallocate (EFBIG and SIGXFSZ). Done when: a test of each, on Linux first; the fuzzer&#39;s limits hold (its generations within the VM&#39;s memory).</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-26: opened.</li>
+<li>2026-11-26: done in the kernel: NPROC at fork/clone (the caller's real user's processes and threads, as Linux counts them; root, CAP_SYS_RESOURCE, CAP_SYS_ADMIN exempt; EAGAIN). AS and DATA through uvm_may_grow (Linux's may_expand_vm): map_region (a fixed map over regions counts only what it adds), brk and mremap in place (uvm_grow), mremap's move, device maps; DATA is private writable memory, the heap included. FSIZE: a write at the limit EFBIG and SIGXFSZ, one across it cut; truncate, ftruncate (growing) and fallocate (not KEEP_SIZE) past it EFBIG and SIGXFSZ. user/rlimittest.c: ok on Linux 6.18 as root, four FAILs on the old kernel, ok now; in the quick list (80/80). The fuzzer's generations are held to 12 processes of 48 MiB now, within the VM: seed 6 ran 10 minutes on each kernel with no finding (3.6 M calls on gcc).</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0066-resource-limits-enforced-as-data-fsize-nproc.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

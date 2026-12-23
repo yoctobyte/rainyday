@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0091 NOT follow-ups after M4: what M4 left — Rainyday</title>
+  <meta name="description" content="What NOT&#39;s M4 (0084, done) left: smaller gaps found while running real programs, to take as they come up">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0091/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0091 NOT follow-ups after M4: what M4 left — Rainyday">
+  <meta property="og:description" content="What NOT&#39;s M4 (0084, done) left: smaller gaps found while running real programs, to take as they come up">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0091/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0091/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0091</span> NOT follow-ups after M4: what M4 left</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>What NOT&#39;s M4 (0084, done) left: smaller gaps found while running real programs, to take as they come up</p></blockquote>
+  <p>M4 (<a href="/rainyday/status/ticket/0083/">0083</a>; NOT's own win32k for ReactOS's user32/gdi32, <a href="/rainyday/status/ticket/0084/">0084</a>) is done: ReactOS's
+GUI and console programs and PuTTY run under NOT, on X11, Wayland and the
+test backend, with Winsock, consoles on terminals, the host's clipboard
+and keyboard layouts. These are the gaps it left, known at its close.
+<a href="/rainyday/status/ticket/0084/">0084</a>'s log has older &quot;not yet&quot; lists; many were done later, so recheck
+each before working on it.</p>
+<ul>
+<li>Consoles (not/nt_con.c): SetConsoleScreenBufferSize
+(a buffer stays the terminal's size); GenerateConsoleCtrlEvent's process
+groups (all the console's processes get it); close, logoff and shutdown
+events; the console's own window (GetConsoleWindow: none).</li>
+<li>iphlpapi's TDI queries for interfaces and addresses (ipconfig, route).</li>
+<li>ICMP errors from a router (TTL expired, host unreachable) are handled
+but untested: the test VM has only lo. Test on the NUC or with a
+network in the VM (a test setup matter, not code).</li>
+<li>Menus: the system menu, owner-drawn and bitmap items, messages pumped
+while a menu is open, WM_MENUSELECT, Alt alone and F10 (<a href="/rainyday/status/ticket/0084/">0084</a>, 12-07;
+recheck).</li>
+<li>AltGr levels from X11 are untested (Xvfb here has no level 3).</li>
+<li>taskmgr's and msconfig's pages are placed at fixed pixels made for
+Tahoma; the taller UI face overlaps their tabs.</li>
+</ul>
+<p>Not to do (owner, 2026-12-10):</p>
+<ul>
+<li>NT processes as Administrator: fine. It is NT's idea of the user only
+and gives no Linux root; apps may think what they like.</li>
+<li>Console graphics buffers (CONSOLE_GRAPHICS_BUFFER: a bitmap console
+for NTVDM's DOS graphics modes): no use on a terminal; refused.</li>
+<li>The kernel side of this list went to its own ticket: <a href="/rainyday/status/ticket/0092/">0092</a> (telnetd).</li>
+</ul>
+<p>Done when: the list above is worked through or moved to tickets of its
+own.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: Owner: split Rainyday / NOT. telnetd (a kernel pty matter) to <a href="/rainyday/status/ticket/0092/">0092</a>; Administrator stays (fine); graphics console buffers dropped.</li>
+<li>2026-12-10: Router ICMP errors: the kernel drops them (ICMP echo only): kernel ticket <a href="/rainyday/status/ticket/0093/">0093</a>. NOT's side (IP_RECVERR, the reply's status) is ready for it.</li>
+<li>2026-12-10: iphlpapi's TDI queries answered from the host (nt_ipinfo.c: netlink, /proc/net): entity list (IF, AT, CL_NL per interface with an IPv4 address), ENTITY_TYPE_ID, IFEntry, IPSNMPInfo, address/route/ARP tables, TCP/UDP endpoints (counts kept per process so the table never outgrows the count); tcpip's buffer convention. Registry: Tcpip Interfaces\&lt;adapter&gt;, Connection names, Class DriverDesc, Enum DeviceDesc, PersistentRoutes. rulswtest's VM got a restricted user NIC: ipconfig /all, route print, netstat -an, arp -a and ping's host unreachable (<a href="/rainyday/status/ticket/0093/">0093</a>) checked. ipconfig's Description line comes out late when redirected: ReactOS prints it with the CRT's buffered printf (theirs, as on Windows).</li>
+<li>2026-12-10: Consoles: SetConsoleScreenBufferSize (any size; the buffer no longer the terminal's once set) and SetConsoleWindowInfo: the terminal is a window on the buffer, following the cursor as conhost's; GetConsoleScreenBufferInfo tells the window. The terminal's own scrolling still used where the window is at the buffer's bottom. ntcon checks a 100-line buffer (rulswtest).</li>
+<li>2026-12-10: Consoles: process groups (basesrv's CreateProcess notes CREATE_NEW_PROCESS_GROUP; GenerateConsoleCtrlEvent to a group or all); close (the terminal hung up: CTRL_CLOSE_EVENT, reads answered empty, who stays ended after 5 s), logoff (NOT's SIGHUP) and shutdown (its SIGTERM: CTRL_SHUTDOWN_EVENT, NOT goes when they are gone, 20 s at most). peload ignores SIGHUP (the console's to decide; a handler on an NT thread crashed it); NOT notices console processes killed from outside. ptyrun's hangup; ntcon close mode; rulswtest checks groups, close and shutdown. GetConsoleWindow: none stays (a terminal has no window).</li>
+<li>2026-12-10: Menus rechecked: the system menu, keys and the loop worked. Added: WM_ENTERMENULOOP/EXITMENULOOP, WM_MENUSELECT (the item, its flags, MF_MOUSESELECT; the closing one), Alt alone and F10 opening the bar (F10 a system key now, as Windows'). ntmenu checks them. Owner-drawn and bitmap items, WM_ENTERIDLE: ticket <a href="/rainyday/status/ticket/0094/">0094</a>.</li>
+<li>2026-12-10: AltGr on X11 checked under Xvfb (German alone: AltGr+e is the euro sign, AltGr+q is @). Found and fixed: with German as the second layout (us,de) AltGr gave plain letters, because the core keymap keeps only four symbols per key. not-x11 now reads the symbols per group through XKB's GetMap; the core mapping is only the fallback.</li>
+<li>2026-12-10: taskmgr/msconfig tab overlap (owner: scale dialogs). NOT already sizes dialogs by OpenDyslexic's metrics (20 px tall at -11, Tahoma 13); the overlap comes from the apps' fixed page pixels (taskmgr 15,30; msconfig 10,32). Marked patches not/reactos/0006, <a href="/rainyday/status/ticket/0007/">0007</a>: after the tabs are inserted, each page moves down to TabCtrl_AdjustRect's area when the header reaches lower; it does not move with Tahoma. Built by ros-build.sh; not-bundle takes patched programs. Not yet seen in a picture (rulswtest APP needs ROS_SYSTEM32).</li>
+<li>2026-12-10: Picture check: taskmgr (patched, OpenDyslexic) shows its pages below the tabs. Its status bar parts are fixed pixels too and clip their text (left as is). msconfig could not be checked in rulswtest's APP mode: the ISO's msconfig fails there too (LoadLibraryExW(comctl32.dll) c0000135), so it is the APP setup, not the patch.</li>
+<li>2026-12-10: Picture check: msconfig (patched, OpenDyslexic) shows its General page below the tabs. Its APP run had stalled on the service manager (SvcctrlStartEvent), not comctl32: it needs APPBG=&quot;services.exe lsass.exe&quot; (rulswtest notes it). The comctl32 c0000135 is ReactOS's own: comctl32 makes its activation context from the bare winsxs\manifests file, so ntdll looks for comctl32.dll beside the manifest; only ScrollBar's theming is skipped.</li>
+<li>2026-12-10: open -&gt; done. list worked through: owner-drawn/bitmap menu items, WM_ENTERIDLE to <a href="/rainyday/status/ticket/0094/">0094</a>; kernel side to <a href="/rainyday/status/ticket/0092/">0092</a>, <a href="/rainyday/status/ticket/0093/">0093</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0091-not-follow-ups-after-m4-what-m4-left.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

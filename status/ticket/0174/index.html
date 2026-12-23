@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0174 Graphics drivers built on site, no drmhost binaries on images handed out — Rainyday</title>
+  <meta name="description" content="an image without drmhost binaries; the drivers are built on the machine with pxx and gpud takes the card then">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0174/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0174 Graphics drivers built on site, no drmhost binaries on images handed out — Rainyday">
+  <meta property="og:description" content="an image without drmhost binaries; the drivers are built on the machine with pxx and gpud takes the card then">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0174/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0174/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0174</span> Graphics drivers built on site, no drmhost binaries on images handed out</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">feature · build · priority 65 · opened 2026-12-22</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0171/">0171 Rainyday under the Nodisx installer</a></p>
+  
+  <blockquote><p>an image without drmhost binaries; the drivers are built on the machine with pxx and gpud takes the card then</p></blockquote>
+  <p>The owner, 2026-12-22: images handed to others carry the drmhost drivers
+as source only (PROVENANCE.md). pxx builds all of them (docs/gpu.md), and
+pxx's tools/nodisx/gpu has a recipe that needs only pxx, a shell and
+simple tools; it passed with virtio on 2026-12-04.</p>
+<ul>
+<li>tools/mklive.sh: without drmhost binaries by default; an option keeps
+them for our own test machines, with their source as now (<a href="/rainyday/status/ticket/0088/">0088</a>).</li>
+<li>gpud (<a href="/rainyday/status/ticket/0065/">0065</a>): a driver that arrives after boot is noticed and its card
+taken, without a restart. Until then the firmware's framebuffer.</li>
+<li>Which drivers to build comes from the machine: the ids tables
+(<code>drmhost-X --ids</code>) have to be there without the binaries.</li>
+<li>Firmware files: which ones a card needs, their licences, and how they
+get there. They are binaries that nobody can build.</li>
+<li>The recipe kept in step with drivers/gpu: who runs record.sh, when.</li>
+</ul>
+<p>Left in <a href="/rainyday/status/ticket/0064/">0064</a> and <a href="/rainyday/status/ticket/0065/">0065</a>: real cards. amdgpu and nouveau have never driven
+one, and no pxx-built driver has.</p>
+<p>Done when: an image without drmhost binaries boots in QEMU to the
+framebuffer, builds drmhost-virtio on the machine, and gpud serves
+/dev/dri/card0 from it; then the same with radeon on ford.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-23: mklive without drmhost binaries by default (GPU_BINARIES=1 keeps them, with firmware and source); drivers/gpu/pci-ids.txt, the cards' table, in the repository (drivers/gpu/mkids.sh; the built drivers' tables the same); gpud: a card whose driver is missing keeps the firmware's screen, /run/gpu/wanted names the driver, taken within seconds of its coming. gpudtest (five boots) PASS on seven. The installed system never started gpud: it does now, with a safe graphics entry; it also keeps rumpusb's lines. Image, NVMe install, BIOS and UEFI starts checked in VMs.</li>
+<li>2026-12-23: drivers/gpu/fetch.sh fetches the three source trees; radeon, i915 and virtio built from nothing on seven, their table as pci-ids.txt, drmtest (virtio) PASS.</li>
+<li>2026-12-23: tools/gpuonsitetest.sh PASS on seven: in a Rainyday VM pxx alone built the virtio driver from the recorded recipe (208 files, 259 s, 8 cores), gpud took the card when the program appeared, kmstest drew on it. The recipe leaned on the build host's headers: linux/futex.h and linux/sync_file.h are ours now, drm/drm.h comes from the driver's tree (the recipe must be recorded again, with PXX_NO_HOST_INCLUDE=1).</li>
+<li>2026-12-23: firmware: a driver names the file it lacks, gpud keeps the card waiting and starts the driver again once /lib/firmware has it; tools/live/rainyday-gpu-firmware lists the files (radeon, amdgpu: the chip's whole set), shows the licence, asks, fetches from linux-firmware 20261124 and checks each against drivers/gpu/firmware.txt (1500 names, git's checksums, licences: mkfirmware.py). Tried for real on the host: the 12 files of ford's Bonaire. gpudtest's sixth boot (fw: a no, a wrong file, two rounds) PASS on seven; it found gpud not taking a card a second time without an IOMMU: fixed. Default chosen, the owner may differ: asked for each licence, never fetched silently. Left: a real card (radeon on ford); the recipe recorded again by the pxx session.</li>
+<li>2026-12-23: the owner: ask the user, and say why (GPL code, built here). tools/live/rainyday-gpu-driver does it for the card gpud leaves waiting: why, a yes, the build with pxx, the binary put in place; rainyday-gpu-firmware says why it asks too. mklive: GPU_RECIPES and GPU_PXX put the source and pxx on the image. Recorded again from this branch with PXX_NO_HOST_INCLUDE=1 (pxx 0ac8f7f876): virtio 208 files, radeon 302. On seven: gpuonsitetest PASS through the new command, a no first (335 s, 8 processors); drmhost-radeon built from its recipe with pxx alone, gpudtest's six boots PASS with it (on bochs: no Radeon there). A recipe recorded from a tree without this branch's uapi headers does not build (linux/futex.h, linux/sync_file.h). ford (netboot, no disk) was started twice for the real card and never asked for a network boot: waits for someone at its screen. Its image was tried in a VM: the card listed, the question asked.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0174-graphics-drivers-built-on-site-no-drmhost-binaries.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

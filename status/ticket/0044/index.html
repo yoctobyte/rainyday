@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0044 A script that rebuilds the gcc rump tree for rumpnic — Rainyday</title>
+  <meta name="description" content="The gcc rump build rumpnic links against lived in a swept /tmp; a script rebuilds it into a durable directory with its compile log, so rumpnic and the pxx rump work (frank-user) can rely on it.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0044/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0044 A script that rebuilds the gcc rump tree for rumpnic — Rainyday">
+  <meta property="og:description" content="The gcc rump build rumpnic links against lived in a swept /tmp; a script rebuilds it into a durable directory with its compile log, so rumpnic and the pxx rump work (frank-user) can rely on it.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0044/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0044/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0044</span> A script that rebuilds the gcc rump tree for rumpnic</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">chore · build · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>The gcc rump build rumpnic links against lived in a swept /tmp; a script rebuilds it into a durable directory with its compile log, so rumpnic and the pxx rump work (frank-user) can rely on it.</p></blockquote>
+  <p>docs/rump-nic.md describes the build in prose (NetBSD 6e3f6e42f352,
+buildrump.sh 6cccd46, <code>-fcommon</code>, our components for re/rge/igc, the
+library list); the obj directory itself was in a scratch directory and
+is gone. frank-user (pxx's rump linking) needs it, and its compile log
+to replay the same sources through pxx (2026-11-18).</p>
+<p><code>tools/rump-build.sh OUT</code>: copy the NetBSD tree (<code>~/rainyday-payload/ netbsd-rump/netbsd</code> is read-only: another session's), add our components
+and the documented edits, build buildrump's tools and the libraries
+rumpnic needs with gcc, and record every compiler invocation in
+<code>OUT/cc-commands.log</code>.</p>
+<p>Done when: <code>tools/rump-build.sh ~/rainyday-payload/rump-gcc</code> builds from nothing, <code>make -C drivers RUMP=.../obj rumpnic</code> links, and tools/rumpnictest.sh passes with it; the path is sent to frank-user.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: open -&gt; working. given to a background agent of the rainyday session</li>
+<li>2026-11-18: done (a background agent): tools/rump-build.sh OUT copies SRC (read-only), widens the copy's sparse checkout (build.sh, Makefile.inc, bin/date, usr.bin/what, zstd were missing), adds our re/rge/igc components and the BUS_ADDR_HI32 lines, builds tools then obj/includes/dependall over the 18 directories rumpnic needs, logging every gcc call (cc-commands.log: 471 compiles, every archive member accounted for). -fcommon only for net_stub.c (everywhere breaks emul.c). Built from scratch into ~/rainyday-payload/rump-gcc in 28 min on a busy host; rumpnic links (18.8 MB) and rumpnictest passes with e1000 and rtl8139.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0044-a-script-that-rebuilds-the-gcc-rump-tree-for.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0011 First userland driver: USB keyboard and mouse (and storage) — Rainyday</title>
+  <meta name="description" content="The first userland driver: USB keyboards, mice and storage as a process (drivers/usbhid).">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0011/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0011 First userland driver: USB keyboard and mouse (and storage) — Rainyday">
+  <meta property="og:description" content="The first userland driver: USB keyboards, mice and storage as a process (drivers/usbhid).">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0011/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0011/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0011</span> First userland driver: USB keyboard and mouse (and storage)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · gate · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>The first userland driver: USB keyboards, mice and storage as a process (drivers/usbhid).</p></blockquote>
+  <p>State: done, with our own small xHCI + HID driver (<code>drivers/usbhid</code>);
+rump stays the way to the rest of USB (below)</p>
+<p>A USB stack as a process (source per <a href="/rainyday/status/ticket/0009/">0009</a>), running as its own driver
+user over the device gate, driving QEMU's (and VirtualBox's) xHCI,
+feeding keyboards and mice into <code>uinput</code>. The first real use of the
+whole design, and the first piece real hardware needs.</p>
+<p>Done when: in QEMU with <code>-device qemu-xhci -device usb-kbd -device usb-tablet</code>, key presses and pointer motion reach <code>/dev/input</code>; killing
+the driver process leaves the kernel running and restarting it works.</p>
+<p>Plan per <code>docs/rump-usb.md</code>: first a trial on Linux (Alpine in QEMU,
+gcc, Linux VFIO, <code>qemu-xhci</code>): NetBSD's usb/xhci plus a small rump
+component for uhidev/ukbd/ums (none exists in the current tree), events
+bridged to uinput. Then the same with pxx (gaps to pxx), then on
+Rainyday's gate. Fallback if rump's build defeats us: our own small xHCI +
+HID driver, possibly starting from coreboot libpayload's (BSD).</p>
+<h2 id="what-was-done">What was done</h2>
+<p>Both ran side by side on 2026-11-14:</p>
+<ul>
+<li><strong>The rump trial, as far as it goes without hardware.</strong> NetBSD-current's
+rump kernel with usb, xhci and a new HID component
+(uhidev/ukbd/ums/uhid, 62 lines of glue) builds with gcc as static
+Linux userland libraries in about 6 minutes. <code>rump_init()</code> boots, and
+<code>xhci_pci</code> attaches to a stubbed PCI bus. What's left is the real PCI
+hypercalls over vfiodev (estimated at 400-600 lines), five small
+upstream bit-rot fixes, and pxx. Built program: 2.2 MB stripped.</li>
+<li><strong>The fallback, which got there first: <code>drivers/usbhid</code>.</strong> About 1,100
+lines:
+<ul>
+<li><code>xhci.c</code>: controller, ports with hot-plug, control transfers and
+interrupt-IN endpoints, on <code>lib/vfiodev</code>.</li>
+<li><code>hid.c</code>: a report-descriptor parser for keys, buttons, X/Y relative
+or absolute, and the wheel; no boot protocol needed, so QEMU's
+usb-tablet works.</li>
+<li><code>usbhid.c</code>: one uinput device per HID interface (<code>lib/uinputdev</code>),
+named as the device names itself.</li>
+<li>It uses only Linux's interfaces (VFIO, uinput), so it should run on
+Linux unchanged; that has not been tried yet.</li>
+</ul>
+</li>
+</ul>
+<p>Test: <code>tools/usbtest.sh KERNEL BUSYBOX</code>, with <code>IOMMU=1</code> and
+<code>HOTPLUG=1</code> variants. It runs QEMU with qemu-xhci, usb-kbd and
+usb-tablet, and drives them over QMP. inputtest finds &quot;QEMU USB
+Keyboard&quot; and &quot;QEMU USB Tablet&quot; and sees A, motion and a click. The
+driver is then SIGKILLed and restarted, and the check passes again.
+SIGTERM removes the devices. All variants pass on the gcc kernel, with
+and without VT-d.</p>
+<p>Then (same day): in the live image and the installer, the kernel keeps
+every xHCI for the gate (<code>vfio-pci.ids=</code> with a class, as Linux takes it),
+init runs <code>usbhid -w -u drv-usb</code> and respawns it, and the driver becomes
+<code>drv-usb</code> once it holds the controller (DMA memory and uinput handles
+taken first; no new privileges; seccomp). Kernel-made nodes
+(/dev/input/eventN) are now the kernel's, whoever's uinput made them.</p>
+<p>On Linux too (2026-11-14): <code>tools/usbtest.sh</code> with
+<code>LINUX=vmlinuz:modules</code> boots Alpine's linux-lts 6.18 (vfio-pci with
+an IOMMU; Alpine builds no no-IOMMU mode) instead of Rainyday. The same
+usbhid binary passes everything: hub, hotplug, uid 150 and seccomp, the
+kill and restart. Linux insists on interrupt remapping before it gives a
+device to type1 (QEMU: <code>intremap=on</code>, split irqchip); Rainyday has it now
+too (ticket <a href="/rainyday/status/ticket/0010/">0010</a>), and usbhid passes under it (<code>IOMMU=ir</code>). The comparison found one difference in Rainyday's evdev,
+now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
+reader, as Linux does.</p>
+<p>USB storage (2026-11-15): the same program drives USB disks too (one
+process owns a controller, so the class drivers live together).
+<code>usbhid/storage.c</code> speaks Bulk-Only Transport and the SCSI commands every
+stick answers: INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY 10
+and 16, MODE SENSE for write protection, READ and WRITE 10 and 16, and
+SYNCHRONIZE CACHE. It does reset recovery, and blocks of 512 to 4096 bytes
+(an unaligned edge is read, changed and written back). Each disk becomes
+<code>/dev/nbdN</code> (kernel/dev/nbd.c, Linux's interface). Making an nbd takes
+CAP_SYS_ADMIN, so before giving up root the driver forks <code>nbdkeeper</code>
+(drivers/lib). The keeper takes each disk's socket over SCM_RIGHTS (new
+in the kernel) and sits in NBD_DO_IT; the confined driver only serves the
+socket. Bulk endpoints are in the xHCI library (now drivers/lib/xhci.c).</p>
+<p><code>tools/usbstoragetest.sh</code> puts a usb-storage stick (MBR plus ext2) on
+QEMU's xHCI. It mounts nbd0p1, reads a file, writes 1 MiB and reads it
+back after a remount, then pulls the stick out (the disk and its
+partition go) and stops the driver. It passes plain, as uid 150 under
+seccomp, with VT-d and interrupt remapping, with 4096-byte blocks, and on
+the pxx-built kernel. Card readers and removable media (same day): each
+logical unit is a disk of its own. A unit with no medium waits, and
+removable units are polled once a second. When a medium arrives, the unit
+becomes a disk; when it is removed or changed, the disk goes (and comes
+back for the new medium). CDs and DVDs (type 5, 2048-byte blocks) are
+read-only. <code>CARD=1</code> tests this with a usb-bot &quot;card reader&quot;: unit 0 a
+disk, unit 1 an empty CD drive. A disc goes in over QMP and comes as a
+read-only nbd1 with the right bytes; it is ejected and nbd1 goes. Passes
+on Rainyday and on Linux. QEMU answers a TEST UNIT READY after the eject with
+ILLEGAL REQUEST / LOGICAL UNIT NOT SUPPORTED rather than NOT READY, so
+both count as the medium gone. Not yet: UAS (USB 3 sticks fall back to
+their Bulk-Only setting 0), and storage in the pxx-built driver. pxx b034645b41 added socketpair,
+sendmsg/recvmsg and the CMSG macros, so the driver builds, and its HID and
+gate tests pass. But a pthread_create called from a second pxx object
+hangs (repro s13 in docs/rump-pxx/repros, reported), so nbdkeeper's
+NBD_DO_IT thread never starts.</p>
+<p>On Linux too (2026-11-15): <code>tools/usbstoragetest.sh</code> with
+<code>LINUX=vmlinuz:modules</code> (Alpine's linux-lts 6.18.63: vfio-pci, nbd and ext2
+as modules, the xHCI given to vfio-pci, VT-d with interrupt remapping)
+passes with the same usbhid binary as uid 150: the stick becomes
+/dev/nbd0 through nbdkeeper, mounts, reads, writes, and goes when it is
+pulled out. One difference, both behaviours correct: Linux drops
+nbd0p1 only at the next open of the emptied nbd0 (it rescans lazily),
+where Rainyday drops it at once.</p>
+<p>Open:</p>
+<ul>
+<li>High-speed hubs are written but cannot be run here: QEMU (10.2) has only
+a full-speed usb-hub, and usb-host passes devices, not hubs. Reviewed
+against xHCI 1.2 section 6.2.2 and USB 2.0 sections 11.23.2.1 and
+11.24.2.7 (2026-11-14): the route string nibble per tier, the speed IDs,
+the Hub flag and port count, the translator (parent hub slot and port)
+set only for a full/low-speed device under a high-speed hub and
+inherited below it, the TT think time from wHubCharacteristics 6:5 on
+high-speed hub slots only, and the hub configured before its ports are
+powered. Multi-TT is not used (the MTT flag stays clear: one TT per hub,
+which is allowed, only slower). Needs a real high-speed hub on hardware.
+Full-speed hubs work: <code>HUB=1</code> puts the keyboard and tablet behind one.
+Hotplug on a hub port, and pulling out the hub with its devices, both
+work.</li>
+<li>Built with pxx (2026-11-14): <code>make -C drivers PXX=.../pascal26</code>
+(build-pxx/) gives a usbhid and a library test that pass everything the
+gcc builds do (hub, hotplug, uid 150 under seccomp, kill and restart,
+VT-d with interrupt remapping; <code>DRIVERS=build-pxx</code> for usbtest and
+vfiotest). Needs pxx &gt;= 4225bfacc1: before it, its C library's mmap was
+a stub (no device mappings, flags dropped) and pread/pwrite were seeks.
+The system's interface headers are Rainyday's own (2026-11-15):
+include/uapi/linux/{vfio,uinput,seccomp,audit}.h, written from the ABI
+(numbers and layouts Linux's, checked equal to Linux's for all 123 values
+the drivers and kernel use), holding only what Rainyday implements; the rest
+is named in comments, so a program needing it fails when compiled. The
+drivers build against them with gcc and pxx (pxx takes nothing from the
+host), and the kernel's vfio.c and seccomp.c include the same headers, so
+kernel and drivers cannot disagree. The user/ tests stay on Linux's
+headers: they are run on Linux first, and so check the kernel against
+Linux itself. Not yet shared: uinput.c (its header needs &lt;linux/input.h&gt;,
+the kernel's evdev).
+Found on the way, in the kernel, both fixed: a device reset's 100 ms
+wait spun forever when the exiting process had a signal pending (the
+parent's kill), and kill() of an unreaped child said ESRCH.</li>
+<li>Mass storage: done in usbhid (BOT/SCSI, each unit a /dev/nbdN through
+nbdkeeper; see above).</li>
+<li>EHCI (USB 2.0) beside xHCI (2026-11-15): drivers/lib is split into
+usb.c (enumeration, hubs, the class drivers' interface usb.h) and one
+file per controller kind (xhci.c, ehci.c, behind usbhc.h). EHCI drives
+high-speed devices on its ports, and full/low-speed ones behind a
+high-speed hub by split transactions. That is what Intel chipsets with
+rate-matching hubs need; QEMU cannot emulate it, so that part is
+untested. A device that belongs to a companion controller is left to
+it. Interrupts: MSI-X, MSI or, new in vfiodev, the INTx pin
+(vfiodev_irq_done unmasks it). Checked in QEMU (usb-ehci) on Rainyday and
+Linux: keyboard and tablet with hotplug, storage, the card reader, VT-d
+with interrupt remapping, gcc and pxx builds (<code>HC=ehci</code> in usbtest and
+usbstoragetest).</li>
+<li>UHCI (USB 1.1, the companions of older Intel chipsets) (2026-11-15):
+lib/uhci.c, one TD per packet, a queue head per endpoint, the root ports
+polled. Its registers are in I/O space: vfiodev_io_bar, _io_read and
+_io_write (pread/pwrite on the region). BIOS legacy support (LEGSUP)
+is turned off. Checked in QEMU (piix3-usb-uhci, <code>HC=uhci</code>): keyboard and
+tablet with hotplug and behind a hub, storage, gcc and pxx, on Rainyday and
+Linux. (QEMU puts a hub on a UHCI's last port by itself when the
+devices fill it: usbtest's tablet is on that hub's port 1.)</li>
+<li>OHCI (USB 1.1 on AMD, VIA, NVIDIA and SiS chipsets, and their EHCI's
+companion) (2026-11-15): lib/ohci.c. Each endpoint's ED has its TDs in a
+ring after it; a transfer fills the ring from the empty TD at its tail
+and is done when the controller's head pointer reaches the new tail (the
+done queue is not used). The controller keeps the data toggles. A short
+packet before a bulk transfer's last TD halts the ED with a data
+underrun, which ends the transfer. A control or bulk ED leaves its list
+with the list stopped for a frame, since the controller keeps its
+current ED from one frame to the next. The firmware is asked to let go
+(OwnershipChangeRequest) when it holds the controller. Checked in QEMU
+(pci-ohci, <code>HC=ohci</code>): keyboard and tablet with hotplug and behind a
+hub, VT-d with interrupt remapping, storage, the card reader, 4096-byte
+blocks, gcc and pxx, on Rainyday and Linux.</li>
+<li>An EHCI with its companion (2026-11-15), as on Intel's ICH7 to ICH10:
+HC=companion in usbtest (ich9-usb-ehci1, ich9-usb-uhci1 on its ports
+1-2, two usbhid). The EHCI's usbhid gives the full speed keyboard and
+tablet to the UHCI's (PORTSC.PortOwner), which drives them, with
+hotplug and VT-d, gcc and pxx.</li>
+<li>The live image gates every xHCI, EHCI, OHCI and UHCI; init runs eight
+usbhid, each taking the first controller nobody holds.</li>
+<li>A controller that goes on after bus master is off (2026-11-15): QEMU's
+EHCI walks its schedules all the same, and when usbhid was killed it
+wrote into frames the kernel had already taken back (a GP in
+frames_alloc_contig). The kernel's vfio.c now stops any USB controller
+by its run bit before giving its pages back, and vfiodev_open leaves
+bus master off until the driver has reset the controller
+(vfiodev_bus_master).</li>
+<li>Sound and the rest of USB: through rump, with the spike as the starting
+point (<code>docs/rump-usb.md</code>).</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0011-usb-hid-userland.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

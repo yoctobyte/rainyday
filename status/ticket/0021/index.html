@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0021 No kernel panic from user mode — Rainyday</title>
+  <meta name="description" content="RFLAGS.NT then syscall panics; so do a non-canonical RIP from sigreturn or an ELF entry, and a non-canonical FS/GS base.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0021/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0021 No kernel panic from user mode — Rainyday">
+  <meta property="og:description" content="RFLAGS.NT then syscall panics; so do a non-canonical RIP from sigreturn or an ELF entry, and a non-canonical FS/GS base.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0021/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0021/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0021</span> No kernel panic from user mode</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · arch · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>RFLAGS.NT then syscall panics; so do a non-canonical RIP from sigreturn or an ELF entry, and a non-canonical FS/GS base.</p></blockquote>
+  <p>Audit H1 (NT <strong>reproduced</strong>: <code>panic: unhandled trap</code> from uid 1000).</p>
+<ul>
+<li><code>MSR_FMASK</code> (<code>arch/x86_64/cpu.c:121</code>) also clears NT (bit 14), and
+IOPL as Linux does.</li>
+<li>RIP checked canonical and below <code>USER_TOP</code> in <code>rt_sigreturn</code>
+(<code>arch/x86_64/signal.c:132</code>), exec (<code>elf.c:263</code>, the interpreter's too),
+and, as a backstop, on every return to user mode.</li>
+<li>FS/GS bases checked in <code>arch_prctl</code> (<code>arch/x86_64/thread.c:77</code>) and
+<code>clone(CLONE_SETTLS)</code>.</li>
+<li>A kernel-mode fault that is not a user-pointer fault kills the process
+that caused it where that is safe, rather than <code>panic(&quot;unhandled trap&quot;)</code>
+for anything a user can trigger.</li>
+</ul>
+<p>Done when: <code>user/panictest.c</code> tries each of these as uid 1000, each in a child: every child gets a signal or an error, and the kernel lives; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: FMASK clears NT and IOPL too (Linux's set); rt_sigreturn kills on rip &gt;= USER_TOP; exec refuses an entry &gt;= USER_TOP (ENOEXEC); arch_prctl SET_FS/GS and clone(CLONE_SETTLS) refuse a base &gt;= USER_TOP (EPERM, as Linux; arch_tls_ok per arch, any word on Xtensa); user_return checks the pc as a backstop (tf_pc_ok). The 'kill rather than panic for anything a user can trigger' item is left to <a href="/rainyday/status/ticket/0024/">0024</a> (the fault fixups). user/panictest.c (quick list): ok on Linux, gcc and pxx; units 54/54 at -smp 4, make test/test-sh both; ESP32-S3 hello in QEMU.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0021-no-kernel-panic-from-user-mode.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

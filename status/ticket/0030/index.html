@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0030 Hardening: SMEP, SMAP, mmap_min_addr, stack protector, IST — Rainyday</title>
+  <meta name="description" content="The defences that turn bugs into crashes instead of root: none of them is on today.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0030/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0030 Hardening: SMEP, SMAP, mmap_min_addr, stack protector, IST — Rainyday">
+  <meta property="og:description" content="The defences that turn bugs into crashes instead of root: none of them is on today.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0030/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0030/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0030</span> Hardening: SMEP, SMAP, mmap_min_addr, stack protector, IST</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">hardening · arch · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>The defences that turn bugs into crashes instead of root: none of them is on today.</p></blockquote>
+  <p>Audit &quot;hardening that is missing&quot;.</p>
+<ul>
+<li><strong>SMEP</strong> (CR4 bit 20) when the CPU has it: the kernel never executes
+user pages. Independent of everything else: do first.</li>
+<li><strong>SMAP</strong> (CR4 bit 21), once every user access goes through <a href="/rainyday/status/ticket/0024/">0024</a>'s
+helpers (<code>stac</code>/<code>clac</code>).</li>
+<li><strong>mmap_min_addr</strong>: no mapping below 64 KiB (<code>MAP_FIXED</code>, ELF segments),
+so a kernel null dereference is a fault, not attacker data.</li>
+<li><strong>Stack protector</strong> in the gcc build (<code>-fstack-protector-strong</code>, a
+per-boot canary); in pxx when it has one (file it there).</li>
+<li><strong>IST stacks</strong> for NMI, #DF, #MC (<code>arch/x86_64/cpu.c:95</code>).</li>
+<li>Kernel pointers out of logs and /proc (with <a href="/rainyday/status/ticket/0026/">0026</a>).</li>
+</ul>
+<p>Done when: each on, with a test that shows it working (a deliberate kernel jump to a user page faults under SMEP; mmap at 0 fails; a deliberate stack smash in a debug build is caught), regression green on gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-19: 2026-11-19: SMEP and SMAP on where the CPU has them (cpu.c cpu_protect, CPUID 7 EBX bits 7, 20; every CPU; nosmep, nosmap on the command line). trap_common clears AC (clac, when SMAP is on): an interrupt or exception does not, and a program may set it; SYSCALL already masks AC (MSR_FMASK). A SMAP refusal on a present page used to be 'mapped' again and again by uvm_fault: stray_user_access stops that. Test: user/smaptest with selftest.probe=1 (/proc/sys/debug/probe, root, absent otherwise): the kernel reads a user address, reads one with AC set by the program, and calls one (only with SMEP on); each kills the writer. This Xeon (Ivy Bridge) has SMEP but no SMAP: SMAP is checked under QEMU TCG -cpu max. Left in <a href="/rainyday/status/ticket/0030/">0030</a>: mmap_min_addr, the stack protector, IST stacks, kernel pointers out of logs.</li>
+<li>2026-11-20: 2026-11-20: the rest. mmap_min_addr: nothing below 64 KiB but by CAP_SYS_RAWIO (uvm_place for MAP_FIXED, MAP_FIXED_NOREPLACE, mremap, shmat; ELF segments in elf.c): EPERM, as Linux. Stack protector in the gcc build: -fstack-protector-strong with the global guard (no per-CPU %fs), seeded before kmain from RDSEED/RDRAND and the TSC (arch/x86_64/canary.c, built without the protector), __stack_chk_fail panics; 642 functions checked. pxx has no protector yet (its probe says ENODEV). IST stacks (4 KiB per CPU) for NMI, #DF, #MC; those three panic at once, before the lock (nothing sleeps on an IST stack). The kernel log (syslog/dmesg) takes CAP_SYSLOG to read (dmesg_restrict=1): it holds kernel addresses. /proc's kernel pointers: <a href="/rainyday/status/ticket/0026/">0026</a>. Tests: user/hardentest (mmap_min_addr, dmesg; Linux, gcc, pxx), tools/smashtest.sh (smashtest: a deliberate kernel stack overflow panics 'stack smashed' on gcc; dftest: a deliberate double fault panics 'double fault' from its IST stack instead of a silent reset; gcc and pxx).</li>
+<li>2026-11-20: 2026-11-20: kernel stacks: a magic word at each one's lowest (KSTACK_MAGIC, Linux's STACK_END_MAGIC), checked at every syscall's end and every switch away; changed, a panic naming the process (an overflow used to run silently into the FPU area and the next block). 64/64 units on gcc with it.</li>
+<li>2026-11-20: 2026-11-20: the pxx build has the stack protector too (pxx latest-4fb6638f1f: SSPFLAGS in arch.mk, canary.o without); smashtest panics 'stack smashed' on gcc and pxx. pre-commit set green on the merged main (70/70 units both toolchains).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0030-hardening-smep-smap-min-addr-canary-ist.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

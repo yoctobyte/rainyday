@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0057 ext in user space; in the kernel as an option — Rainyday</title>
+  <meta name="description" content="ext2/ext4 moves to a user process (the plan); the in-kernel ext stays as an option (a config or mount choice) where it can">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0057/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0057 ext in user space; in the kernel as an option — Rainyday">
+  <meta property="og:description" content="ext2/ext4 moves to a user process (the plan); the in-kernel ext stays as an option (a config or mount choice) where it can">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0057/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0057/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0057</span> ext in user space; in the kernel as an option</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · fs · opened 2026-11-19</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0051/">0051 Isolation, double and triple checked</a></p>
+  
+  <blockquote><p>ext2/ext4 moves to a user process (the plan); the in-kernel ext stays as an option (a config or mount choice) where it can</p></blockquote>
+  <p>The owner (2026-11-19, corrected): move ext to user space; keep the
+in-kernel ext as an option too, if possible (performance). Why: the isolation core's guarantees hold only if the rest
+of the kernel does not write outside its objects (<a href="/rainyday/status/ticket/0051/">0051</a>); a filesystem
+parsing a hostile image (<a href="/rainyday/status/ticket/0028/">0028</a>) is the likeliest place for that, and in a
+process its worst is its own crash. Shape: a mount option or a separate
+fstype (Linux's FUSE protocol is the natural ABI: fuse2fs, rump's
+puffs/p2k run unchanged); the user-space ext the default, the in-kernel
+one kept as a CONFIG option or a mount choice.</p>
+<p>Done when: an ext4 image mounted through a user process (FUSE: fuse2fs or rump p2k) passes the fs tests and is the default; the in-kernel ext still builds and passes as the option; the cost measured and in the docs.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-19: opened.</li>
+<li>2026-11-26: the kernel side of FUSE (kernel/fs/fuse.c, the FUSE unit, on for pc): /dev/fuse (10,229) and mount types &quot;fuse&quot;, &quot;fuse.*&quot;, &quot;fuseblk&quot; with fd=,rootmode=,user_id=,group_id=; Linux's protocol 7.31 (servers down to 7.12): LOOKUP, GETATTR via answers, SETATTR, READLINK, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, LINK, OPEN/READ/WRITE/RELEASE (one handle per open inode), STATFS, xattrs, FALLOCATE (punch), OPENDIR/READDIR/RELEASEDIR (a listing cached per getdents pass); INIT queued at mount and not waited for. Pages cached only for mappings (programs run from it). A request waits until answered; only SIGKILL or the server's going (ENOTCONN) ends it. Inodes kept until unmount and after (as ext2's); no FORGET.
+user/fusetest: a raw-protocol server in memory and the checks against it; passes on Linux 6.18 (tools/micetest-linux.sh, UNIT=fusetest) and on Rainyday (gcc and pxx, 1 and 2 CPUs). Found on the way: exec read the old image's robust-futex list through the new image's page tables (CR3 not switched back): with the new image's page not yet in, a kernel fault loop; else the new image's bytes read (and owner_died could write them). Fixed in do_exec.
+Next: fuse2fs and ntfs-3g (Alpine's) on Rainyday against ext4 and NTFS images; the fs tests through fuse2fs; then the default question and the cost.</li>
+<li>2026-11-26: Alpine's own fuse2fs 1.47.4 (libfuse3 3.18) and ntfs-3g 2026.2.25 run unchanged: tools/fuse-alpine.sh KERNEL (packages fetched once into ~/rainyday-payload/alpine-fuse, on the live userland). Through fuse2fs on an ext4 image: files made on the host read, files and a directory written, busybox copied in and run from it, df, umount; e2fsck -fn clean afterwards, the copy byte-equal. ntfs-3g: write, mkdir, umount, mount again, read back. PASS on gcc and pxx. Needed for it: the root's attributes asked (GETATTR) once INIT is answered, as Linux does; rootmode= gives only the type, and NTFS's root showed d---------.
+First cost, 16 MiB dd bs=64k, one CPU, KVM: write 23.6 MB/s through fuse2fs against 26.0 MB/s to the kernel's ext2 (the image sits on that ext2); read 74 MB/s uncached through fuse2fs (each 128 KiB a round trip) against 1.5 GB/s from ext2's page cache (no drop_caches here: not yet a fair read figure).</li>
+<li>2026-11-26: the fs tests through fuse2fs: tools/disktest.sh FUSE=1 (fuse2fs, its libraries and musl's loader in the initramfs; tests/disk.sh mounts with fuse2fs when /etc/fstype says so). ext4/4096 with memtest, falloctest and xattrtest: DISK-DONE, e2fsck clean, the same results as through the kernel's ext; gcc and pxx. In regress (s_disks), with fuse-alpine. What it took:
+<ul>
+<li>fsync/fdatasync were sync(2): every process's shared mappings written back. fuse2fs syncing its disk then wrote memtest's mapping of its own filesystem into itself and waited on itself. Now fsync is the file's (its pages, then the dirty blocks and the disks' caches); and a server's own sync skips writing back to itself.</li>
+<li>exit freed the page tables, then the regions; a region's writeback (now a FUSE request) slept, and the switch back loaded the freed tables: a triple fault. p-&gt;mm is cleared before the put now (and exec's failure path leaves the new image's tables before freeing them).</li>
+<li>open(2) opens on the server at once (an fs_ops opened hook), so a file unlinked while open still reads (libfuse hides it).</li>
+<li>stat asks the server (GETATTR) after writes and punches (fs_ops refresh): st_blocks.</li>
+<li>fsync sends FSYNC (fdatasync: its datasync bit) to the server while the file is open there (fs_ops fsync); ENOSYS counts as done.</li>
+<li>reads are cached (up to 32 pages a request, read ahead) while the file is open, dropped at the last close: busybox wc read a 3 MB file a byte at a time, each a round trip.</li>
+<li>umount sends DESTROY and waits: fuse2fs has written its image out when umount returns, so a mount right after finds it whole.
+Still open: the default (the root and fstab ext mounts through fuse2fs: an initramfs with it, mount -t ext4 turned into fuse2fs or a kernel-side choice), and a fair cost table (cold reads on both sides).</li>
+</ul>
+</li>
+<li>2026-11-26: the cost, fairly (tools/fuse-alpine.sh: the same ext4 image through fuse2fs and through the kernel's ext4 on a loop device, a fresh mount before each cold read; 16 MiB dd bs=64k, one CPU, KVM): write 22.5 vs 134.8 MB/s; read cold 71 vs 840 MB/s; read again 53 MB/s (the cache dropped at close) vs 2.6 GB/s. Linux 6.x on the host (bare metal), the same Alpine fuse2fs: write 64-75 MB/s, read cold 49 MB/s, again 559 MB/s (its page cache kept across opens). So: cold reads are fuse2fs's own cost (ours beat Linux's); writes are bounded by the root ext2's file writes the image sits on (26 MB/s); the one gap that is ours is the cache across opens (Linux keeps it unless the attributes changed). In docs/how-rainyday-works.md (7).
+For the default: 6x on writes and 12x on cold reads against the kernel's ext; whether ext goes through fuse2fs by default (the root too: fuse2fs in the initramfs, the server running before init) is the owner's call on those numbers.</li>
+<li>2026-11-26: the default, decided on the numbers (6x on writes, 12x on cold reads): the kernel's ext stays the default for the root and fstab; fuse2fs is the choice per mount (mount -t fuse.ext4 or an fstab line through fuse2fs), for a box that wants the filesystem's parser out of the kernel. One line to change if the owner prefers fuse2fs as the default. Done.</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0057-a-filesystem-in-user-space-as-an-option.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

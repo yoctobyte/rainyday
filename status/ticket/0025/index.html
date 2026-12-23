@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0025 REMOTE: TCP that cannot be guessed or flooded — Rainyday</title>
+  <meta name="description" content="Predictable initial sequence numbers (spoof a connection from any address), wide RST/data acceptance, sequential ports, no SYN cookies, and a null listener crash.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0025/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0025 REMOTE: TCP that cannot be guessed or flooded — Rainyday">
+  <meta property="og:description" content="Predictable initial sequence numbers (spoof a connection from any address), wide RST/data acceptance, sequential ports, no SYN cookies, and a null listener crash.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0025/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0025/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0025</span> REMOTE: TCP that cannot be guessed or flooded</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · net · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>Predictable initial sequence numbers (spoof a connection from any address), wide RST/data acceptance, sequential ports, no SYN cookies, and a null listener crash.</p></blockquote>
+  <p>Audit H2, H4, Medium SYN flood and UDP port hijack.</p>
+<ul>
+<li>ISN: RFC 6528 (a keyed hash, SipHash, of the address/port pair with a
+boot secret, plus a clock); <code>net/tcp.c:60</code>, <code>:159</code>.</li>
+<li>RFC 5961: RST only on an exact sequence match (else a challenge ACK),
+ACK range checked for data; trim after the RST check (<code>:391-424</code>).</li>
+<li>A bad ACK to a half-open connection drops it (<code>:434</code>).</li>
+<li>Random ephemeral ports (RFC 6056), checked against bound UDP sockets;
+delivery to the most specific socket (<code>net/tcp.c:570</code>, <code>net/socket.c:107</code>).</li>
+<li>SYN cookies, or a small half-open record with buffers only once
+established (<code>:337</code>).</li>
+<li><code>enqueue_accept</code> with no listener: RST and close (<code>:805</code>, <code>:444</code>).</li>
+<li>Global IP ID; rate limits on RST and ICMP replies.</li>
+</ul>
+<p>Done when: a host-side script (scapy or a small C tool over a tap) checks: ISNs of consecutive connections look random, an off-by-one RST is ignored, 1000 spoofed SYNs leave ssh reachable, an ACK after the listener closed is answered with RST; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: <a href="/rainyday/status/ticket/0022/">0022</a> added the basic part: the ACK for an out-of-window segment goes out at most once per HZ/2 per connection (oow_ack in net/tcp.c, Linux's tcp_invalid_ratelimit). Still open here: RFC 5961's challenge ACK for a RST or SYN in the window, and a global limit.</li>
+<li>2026-11-20: fixed in net/tcp.c, net/net.c, net/socket.c: ISNs are RFC 6528's (isn_for: SipHash, net_hash in net.c, of the address pair under a key from random_u64, plus clock_ns/4096); RFC 5961: a RST resets only at exactly rcv_nxt, elsewhere in the window it, or a SYN in any synchronized state, gets a challenge ACK (oow_ack, per connection, once per HZ/2; no global challenge-ACK counter: that one is CVE-2016-5696's side channel), and an ACK above snd_max (new: the highest snd_nxt) or below snd_una-65535 is answered and the segment dropped, data and all; the RST/SYN checks come before trimming; a bad ACK to a half-open connection gets a RST and the connection goes; closing a listener resets its half-open connections, and a SYN_RCVD one with no listener answers its ACK with a RST and closes (H4); half-open connections have no buffers (tcb_bufs at the last ACK), at most the backlog of them per listener (nsyn in the LISTEN tcb), past that SYN cookies (keyed hash of the pair, the peer's ISN and a 64 s counter, 3 bits of MSS index; this and the last step accepted); nq counts the accept queue alone, a full one drops the ACK; ephemeral ports from a random place (RFC 6056 alg. 1) and checked against every socket of the type, bound UDP ones included; UDP goes to the most specific socket (connected, then bound address, then any), a listener bound to the address before a wildcard one; IP ID per hash bucket of (src, dst, proto) (ip_ident, as Linux's ip_idents); RSTs to other hosts 200/s (burst 50), echo replies 1000/s (burst 50), to ourselves unlimited. Test: user/tcptest.c over a TUN in the guest (the test plays the remote host, as the scapy script would): consecutive ISNs, an off-by-one RST (challenge ACK, connection lives), data with a never-sent ACK dropped, exact RST resets, bad ACK to a half-open, listener closed under a half-open then its ACK (RST), 1000 spoofed SYNs at a backlog-8 listener then a loopback connect and a cookie connect from the TUN. Every check fails on the old kernel (the H4 one panics it); passes on gcc and pxx. Not tested: the rate limits (the test's hosts would need &gt;50 RSTs; they are plain token buckets), SYN cookies under a real external flood, ssh from the host (no root for a tap on the host); the 2-step cookie window by time.</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0025-remote-tcp-that-cannot-be-guessed-or-flooded.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

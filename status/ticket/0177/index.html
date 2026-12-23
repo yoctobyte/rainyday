@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0177 loongarch64: boot to a shell on QEMU virt — Rainyday</title>
+  <meta name="description" content="The kernel on 64-bit LoongArch (4 levels, software TLB refill, EIOINTC), on arch/common">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0177/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0177 loongarch64: boot to a shell on QEMU virt — Rainyday">
+  <meta property="og:description" content="The kernel on 64-bit LoongArch (4 levels, software TLB refill, EIOINTC), on arch/common">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0177/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0177/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0177</span> loongarch64: boot to a shell on QEMU virt</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · arch · opened 2026-12-22</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0167/">0167 CPU ports: Rainyday on other 64-bit machines, aarch64 first</a></p>
+  
+  <blockquote><p>The kernel on 64-bit LoongArch (4 levels, software TLB refill, EIOINTC), on arch/common</p></blockquote>
+  <p>The third port on arch/common, after aarch64 and riscv64 (<a href="/rainyday/status/ticket/0167/">0167</a>, <a href="/rainyday/status/ticket/0175/">0175</a>).</p>
+<p>Entered as Linux's kernel is (an ELF file, the EFI system table with the
+device tree and the initramfs); RAM through the CPU's cached window, so no
+direct map in the tables; 4 levels, 47 bits for a program; the TLB filled by
+software; TLB maintenance on other CPUs by message, at once only where a
+program runs on the same tables; the stable counter; EIOINTC, PCH-PIC lines
+and PCH-MSI messages; cores started by mailbox; f registers from the start,
+LSX and LASX from a program's first such instruction; Linux's signal frame,
+register sets and vDSO.</p>
+<p>Not here: SMAP and SMEP (the architecture has neither, so a stray kernel
+access to a program's memory shows only when it faults); single step
+(PTRACE_SINGLESTEP is EIO, Linux has it by a watchpoint); ASIDs; real
+machines (they come by EFI and ACPI, not by QEMU's direct boot).</p>
+<p>Done when: archtest's machines pass, and the quick list on la464, 2 CPUs.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-22: boots to a shell at the first try; archtest's four machines pass (la464 with 1 and 4 CPUs, max with 2, and PCI with message interrupts and hotplug). Quick list on la464, 2 CPUs: 128 of 131. mapsbigtest and sleeptest: time limits, the host loaded. nxtest: next line.</li>
+<li>2026-12-22: nxtest fails under QEMU 10.2.1: what is mapped without PROT_EXEC still runs. The entries have the bit (NX, 62) and the CPU offers it (CPUCFG1.EP), but QEMU's LDPTE hands on only the address and the bits below. With the entries loaded by hand in the TLB's refill the CPU did raise &quot;page not executable&quot;, and then QEMU entered that same exception again without end (seen with -d int), so a program could stop the machine. So: LDPTE, as the architecture means it, nxtest not in this port's list, and NX not proven here: to be run on real hardware or a mended QEMU.</li>
+<li>2026-12-22: lld 21 relaxes static LoongArch programs without moving IRELATIVE's addends: every glibc test crashed before main, under qemu-user too. tools/arch-cc.sh links with --no-relax.</li>
+<li>2026-12-22: mapsbigtest, sleeptest, lasxtest and ptracetest pass in a run by themselves: so 130 of 131, all but nxtest. thptest failed once: the test's own stack had a huge page (its start just above a 2 MiB boundary, about one run in a hundred, any arch), which the test's fork split; it settles its stack first now, 300 runs without a failure.</li>
+<li>2026-12-22: aarch64's five boot machines and riscv64's four pass on the changed arch/common.</li>
+<li>2026-12-22: open -&gt; done. boots, all but nxtest passes (QEMU does not enforce it)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0177-loongarch64-boot-to-a-shell-on-qemu-virt.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The device gate — Rainyday docs</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/drivers/device-gate/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="The device gate — Rainyday docs">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/drivers/device-gate/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How it works</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/riscv64/">64-bit RISC-V</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="the-device-gate">The device gate</h1>
+<p>The gate gives one PCI device to one process. Its interface is Linux's VFIO,
+so a driver written for it runs on Linux as well, and can be developed there.</p>
+<p>File: <a href="https://github.com/yoctobyte/rainyday/blob/main/kernel/dev/vfio.c"><code>kernel/dev/vfio.c</code></a>.</p>
+<h2 id="what-the-process-gets">What the process gets</h2>
+<table>
+<thead>
+<tr>
+<th>Of the device</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Registers (BARs)</td>
+<td>Mapped into the process, or read and written</td>
+</tr>
+<tr>
+<td>Configuration space</td>
+<td>Read and written through the kernel</td>
+</tr>
+<tr>
+<td>Interrupts</td>
+<td>As eventfds: a file descriptor that becomes readable</td>
+</tr>
+<tr>
+<td>Memory it may write to</td>
+<td>Pages of the process, which it maps for the device</td>
+</tr>
+</tbody>
+</table>
+<p>The kernel keeps what could harm others. The process sees its own copy of the
+address registers and cannot move the device. Interrupt routing, power state
+and resets go through the kernel.</p>
+<h2 id="giving-a-device-to-the-gate">Giving a device to the gate</h2>
+<p>At boot, by vendor and device number, or by class:</p>
+<pre><code><div class="highlight"><pre><span></span>vfio-pci.ids=8086:100e
+vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff
+</pre></div>
+</code></pre>
+<p>The second line takes every xHCI USB controller. Commas separate up to eight
+entries.</p>
+<p>Or while the system runs, as on Linux:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span><span class="nv">d</span><span class="o">=</span>/sys/bus/pci/devices/0000:00:04.0
+<span class="nb">echo</span><span class="w"> </span>vfio-pci<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$d</span>/driver_override
+<span class="nb">echo</span><span class="w"> </span><span class="m">0000</span>:00:04.0<span class="w"> </span>&gt;<span class="w"> </span>/sys/bus/pci/drivers_probe
+</pre></div>
+</code></pre>
+<p>Refused are a device that a kernel driver holds, bridges, the chipset's own
+functions and the IOMMU.</p>
+<p>Then <code>/dev/vfio/N</code> appears, owned by root; without an IOMMU it is called
+<code>/dev/vfio/noiommu-N</code>. Whoever may open that file may
+drive the device.</p>
+<h2 id="with-an-iommu">With an IOMMU</h2>
+<p>On a machine with Intel VT-d the hardware enforces it:</p>
+<ul>
+<li>The device reaches only the pages its process mapped. Before a process
+holds it, it reaches nothing.</li>
+<li>It can raise only its own interrupts, when the machine has interrupt
+remapping. When it has not, only a trusted driver may have the device: one
+with the capability <code>CAP_SYS_RAWIO</code>.</li>
+</ul>
+<p>Devices that could reach each other behind the IOMMU's back form a <em>group</em>,
+and the gate treats a group as one. This follows Linux's rules.</p>
+<h2 id="without-an-iommu">Without an IOMMU</h2>
+<p>Then a device can write anywhere in memory, whatever the kernel does. The
+gate allows it only for trusted drivers and says so in the log. The process
+that opens the device needs the capability <code>CAP_SYS_RAWIO</code>.</p>
+<p>What is left is still useful: the driver's <em>code</em> is fenced, and a crash is
+still only a crash. But the device itself is as trusted as with a driver in
+the kernel.</p>
+<p><code>vfio.enable_unsafe_noiommu_mode=0</code> refuses it altogether.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>The driver's code</th>
+<th>The device's memory access</th>
+<th>Its interrupts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IOMMU with interrupt remapping</td>
+<td>fenced</td>
+<td>fenced</td>
+<td>fenced</td>
+</tr>
+<tr>
+<td>IOMMU alone</td>
+<td>fenced</td>
+<td>fenced</td>
+<td>not fenced; trusted drivers only</td>
+</tr>
+<tr>
+<td>No IOMMU</td>
+<td>fenced</td>
+<td>not fenced; trusted drivers only</td>
+<td>not fenced</td>
+</tr>
+</tbody>
+</table>
+<p>Some trust always remains. A keyboard driver can type anything, and a disk
+driver sees the disk.</p>
+<h2 id="when-a-driver-ends">When a driver ends</h2>
+<p>The gate stops the device's memory access, takes its interrupts away and
+resets it. The pages it could write to are released only after that.</p>
+<h2 id="sleep">Sleep</h2>
+<p>Suspending the machine needs the driver's cooperation. Rainyday adds one call
+for that, which Linux's VFIO does not have:
+<a href="https://github.com/yoctobyte/rainyday/blob/main/include/uapi/rainyday/vfio_pm.h"><code>rainyday/vfio_pm.h</code></a>.</p>
+<h2 id="how-it-is-checked">How it is checked</h2>
+<p>The gate's rules exist a second time as a small model, with a driver that
+does its worst in every possible order. See <a href="../../security/assurance/">How it is
+checked</a>.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/drivers/">← Drivers</a>
+    <a class="next" href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+<script>
+  (function () {
+    var b = document.querySelector(".docs-menu");
+    b.parentNode.classList.add("folds");
+    b.addEventListener("click", function () {
+      b.setAttribute("aria-expanded", b.parentNode.classList.toggle("open"));
+    });
+  })();
+</script>
+
+</body>
+</html>

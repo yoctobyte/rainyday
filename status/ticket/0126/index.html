@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0126 Removable-media filesystems: ISO 9660, FAT, UDF through a rump filesystem server over FUSE; NTFS and exFAT through their FUSE programs — Rainyday</title>
+  <meta name="description" content="a stranger&#39;s USB stick, SD card or CD image mounts: NetBSD&#39;s cd9660, msdosfs, udf in a confined rump process speaking FUSE; ntfs-3g and exFAT&#39;s FUSE driver unchanged; never parsed in the kernel">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0126/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0126 Removable-media filesystems: ISO 9660, FAT, UDF through a rump filesystem server over FUSE; NTFS and exFAT through their FUSE programs — Rainyday">
+  <meta property="og:description" content="a stranger&#39;s USB stick, SD card or CD image mounts: NetBSD&#39;s cd9660, msdosfs, udf in a confined rump process speaking FUSE; ntfs-3g and exFAT&#39;s FUSE driver unchanged; never parsed in the kernel">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0126/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0126/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0126</span> Removable-media filesystems: ISO 9660, FAT, UDF through a rump filesystem server over FUSE; NTFS and exFAT through their FUSE programs</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · fs · opened 2026-12-12</span></p>
+  
+  
+  <blockquote><p>a stranger&#39;s USB stick, SD card or CD image mounts: NetBSD&#39;s cd9660, msdosfs, udf in a confined rump process speaking FUSE; ntfs-3g and exFAT&#39;s FUSE driver unchanged; never parsed in the kernel</p></blockquote>
+  <p>Rainyday mounts ext2/3/4 only. Most removable media are something else: USB sticks and SD cards FAT32 or exFAT, Windows disks NTFS, CD/DVD images and many installer sticks ISO 9660 or UDF. Found on the NUC 12-12: the owner's SanDisk stick's partition is ISO 9660 (&quot;3.3.1-35-amd64&quot;) and does not mount (EINVAL).</p>
+<p>Owner (12-12): this way, and these licences.</p>
+<p>The plan:</p>
+<ol>
+<li><strong>rumpfs-fuse</strong>: one server, drivers/rumpfs: a rump kernel with NetBSD's filesystems (all in our tree, unpatched: sys/fs/cd9660, msdosfs, udf; later hfs, ext2fs as a comparison) mounted on the block device it is given, answering the kernel's FUSE requests (kernel/fs/fuse.c, ticket <a href="/rainyday/status/ticket/0057/">0057</a>: Linux's protocol) with rump_sys_* calls. Confined as rumpnic and rumpusb are: its own user, seccomp, no capabilities, only the device and /dev/fuse. Untrusted media are parsed there, never in the kernel (the isolation goal, <a href="/rainyday/status/ticket/0016/">0016</a>/0051).
+<ul>
+<li>cd9660 first (Rock Ridge, Joliet), then msdosfs (FAT12/16/32, read-write: long names, timestamps, fsync), then udf.</li>
+<li>tools/rump-build.sh builds the libraries (librumpfs_cd9660, _msdos, _udf); glue only, no patches to NetBSD (the owner's rule).</li>
+</ul>
+</li>
+<li><strong>ntfs-3g</strong> (read-write NTFS; GPLv2+, its library possibly LGPL: check before shipping) and <strong>exFAT</strong> (relan's fuse-exfat, GPLv2+; exfatprogs for mkfs/fsck) as Alpine builds them, unchanged: separate processes over FUSE, as on Linux (licences: separate programs; source and licence text shipped as Alpine does).</li>
+<li><strong>mount -t TYPE and automount</strong>: mount(8)'s fuse helpers (mount.vfat, mount.iso9660, mount.ntfs-3g, mount.exfat) so <code>mount /dev/sdb1 /mnt</code> works by the type blkid finds; udev/udisks can then mount sticks on a desktop.</li>
+</ol>
+<p>Tests: images made on the host (genisoimage/xorriso with RR+Joliet, mkfs.vfat, mkudffs, mkntfs, mkexfatfs) mounted in QEMU: listing, long and Unicode names, sizes, timestamps, reading every file byte-exact; FAT, NTFS, exFAT also written and fsck'd on the host after. Then the NUC: the owner's stick (ISO 9660) and a FAT stick, read-only first.</p>
+<p>Done when: on the NUC a FAT32, exFAT, NTFS stick and an ISO 9660 image mount by <code>mount DEV DIR</code> and read byte-exact; FAT, exFAT and NTFS written and fsck-clean on Linux after; all parsing in confined processes; QEMU tests for each type in the regression.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+</ul>
+<h2 id="log-1">Log</h2>
+<ul>
+<li>2026-12-12: step 1, rumpfs (drivers/rumpfs/rumpfs.c, <code>make -C drivers RUMP=... rumpfs</code>): NetBSD's cd9660, msdosfs, udf (and libdisk, for getdisksize) linked unpatched into one static program; the device is the rump kernel's /dev/disk (etfs), FUSE requests become rump_sys_* calls; NetBSD's struct stat and mount arguments declared with their own member types (LP64 both: same layout; stat's size asserted), its errnos translated. Mounted on DIR as fuseblk.TYPE, then confined (65534, seccomp, empty root). tools/rumpfstest.sh (QEMU): ISO 9660 with Rock Ridge + Joliet and Joliet alone byte-exact (long, spaced, Unicode names; symlink; writes EROFS); FAT32 on a virtio disk byte-exact, written (file, dir, rename, delete, truncate, 2 MiB), read back after a remount, fsck.fat clean on the host and mtools reads the same bytes; the server exits on umount. PASS.
+<ul>
+<li>Found on the way: lib/confine's empty root kept the namespace's copies of every mount, so a FUSE server confined after mounting never saw its umount (and any confined driver pinned disks mounted before it started). Now every mount not on the way to the empty root is detached (lazily) in the driver's namespace. vfiotest, rumpusbtest, rumpnictest PASS.</li>
+<li>Around NetBSD, not patches: (a) msdosfs keeps FSInfo's free count only with the fourth signature at byte 1020, which mkfs.fat does not write, so the count went stale after writes; rumpfs sets it to 0xFFFFFFFF (&quot;unknown&quot;, Microsoft's spec) before the first change to such a disk; (b) msdosfs ignores the NT lower-case flags, so 8.3-only names are shown lower case (Linux's shortname=lower; -o shortname=upper to keep NetBSD's); (c) DESTROY unmounts in the rump kernel before answering, so umount returns with the disk whole.</li>
+<li>Not yet: UDF untested (no mkudffs here), the NUC stick, mount helpers (step 3), exFAT (step 2; NTFS through ntfs-3g already runs, tools/fuse-alpine.sh from <a href="/rainyday/status/ticket/0057/">0057</a>).</li>
+</ul>
+</li>
+<li>2026-12-12, NUC (4ec1320, rumpusb + usbhid storage: the stick is /dev/nbd0): <code>mount -t iso9660 /dev/nbd0p1 /mnt/i</code> (busybox mount runs /sbin/mount.iso9660 -&gt; rumpfs -d) mounts the owner's stick, a Clonezilla Live ISO; its 405 MB filesystem.squashfs read in 24 s (~17 MB/s; raw reads of the stick 21.5 MB/s), md5 the same as Linux's iso9660 driver gives in Alpine. The server uid 65534, seccomp 2; it exits on umount. <code>rumpfs -d auto /dev/nbd0</code> (the whole disk, a hybrid ISO) mounts too. A FAT32 made on plexus, put at the stick's 8 GiB offset (the 64 MiB there saved, restored after, md5 checked): through <code>losetup -o</code> (a loop over a block device: new, 4ec1320) and <code>mount -t vfat</code>, files byte-exact, 16 MiB written in 3 s, a directory, a rename, a delete; read back after a remount; in Alpine fsck.fat -n clean (rc 0) and mtools reads the same bytes.
+<ul>
+<li>Next: exFAT (Alpine's fuse-exfat), <code>mount DEV DIR</code> without -t (busybox tries only the kernel's types: a blkid step), UDF (no image maker here yet), FAT timestamps in local time (NetBSD writes UTC with gmtoff 0; FAT keeps local time by convention).</li>
+</ul>
+</li>
+<li>2026-12-12: step 2: exFAT through Alpine's fuse-exfat 1.4.0 (community; libfuse3), unchanged: tools/fuse-alpine.sh now also makes an exFAT image (mkfs.exfat), writes a long-named file, a directory and a 1 MB program into it in the guest, reads them back after a remount, and checks it here after (fsck.exfat -n clean). NTFS (ntfs-3g) and ext4 (fuse2fs) as before. PASS.
+<ul>
+<li>Plain <code>mount DEV DIR</code> (no -t): busybox mount tries only the kernel's own types then and never a helper, as on Alpine Linux for ntfs-3g. util-linux's mount (blkid's type, then /sbin/mount.TYPE) would make it work; that is the live userland's choice (rainyday-userspace's side). Automounters (udisks) pass the type and work as is.</li>
+<li>Left: UDF test, the FAT local-time question, NTFS and exFAT sticks on the NUC (needs a stick formatted so: none here yet).</li>
+</ul>
+</li>
+<li>2026-12-13: step 3: UDF. rumpfs finds a UDF image's sector size by its anchor (tag 2, location 256, at sector 256 of 2048, 512 or 4096 bytes) and sets RUMP_BLKSECTSHIFT before rump_init: NetBSD's udf takes the disk's sector size, rump's block device said 512, so an optical image was 'no udf filesystem' (no NetBSD change). rumpfstest: the guest makes a UDF image of the Joliet tree with Alpine's genisoimage -udf (cdrkit; run only in the guest), rumpfs mounts it as udf, every file's md5 the host's. PASS on gcc and pxx. Left: the FAT local-time question, NTFS/exFAT sticks on the NUC (none formatted so here).</li>
+<li>2026-12-13: FAT times in local time, as Linux's vfat (the system's zone): rumpfs passes msdosfs the local offset at mount (TZ or /etc/localtime, read before the confinement); -o tz=UTC and -o time_offset=MINUTES as Linux's. rumpfstest: written under TZ=CET-1, guest.txt's stored hour (mtools, on the host) is UTC's + 1. PASS on gcc and pxx. Left: NTFS/exFAT sticks on the NUC (none formatted so here).</li>
+<li>2026-12-13: NTFS, exFAT and FAT32 on USB sticks in QEMU (poke: images, not real sticks, for now): tools/usbfstest.sh. Three images made here, each a usb-storage stick on qemu-xhci; rumpusb + usbhid -b make them /dev/nbdN; Alpine's ntfs-3g and fuse-exfat unchanged (run in the guest only) and rumpfs for FAT mount them; a long-named file, a directory, 2 MiB, a rename, a delete; unmounted, mounted again, read back. Here after: ntfsfix -n, fsck.exfat -n, fsck.fat -n clean; ntfscat and mtools give the same bytes. PASS on gcc and pxx. Left: a real stick on the NUC, later.</li>
+<li>2026-12-16: NTFS and exFAT on the real stick, NUC (head 9fb0f1d, full mklive; the Cruzer as nbd0 through rumpusb + usbhid storage): images made on plexus put at the stick's 8 GiB offset (the 128 MiB there saved and put back after, md5 checked), each through <code>losetup -o</code>; Alpine 3.24's ntfs-3g and fuse-exfat unchanged (copied in for the run, not in the image): a long-named file, a directory, 3 MB of random bytes, a rename, a delete, 16 MiB written; unmounted, mounted again, all read back (md5 the same). Taken back to plexus: ntfsfix -n clean, fsck.exfat -n clean, ntfscat the same bytes. So every type of the 'done when' has now mounted on the NUC from the stick.
+<ul>
+<li>Found on the way (fixed in 9fb0f1d): every raw write to a block device walked the whole block cache (bcache_forget, ~0.7 ms on the NUC): a loop device took 5.5 MB/s in 4 KiB writes even over tmpfs (now 1.8 GB/s); NTFS's 16 MiB 6 s -&gt; 3 s.</li>
+<li>exFAT's 16 MiB still 25 s (0.65 MB/s; raw 4 KiB writes to the stick 3.8 MB/s): fuse-exfat writes a cluster at a time with its FAT and bitmap between, straight to the stick; Linux's page cache over the block device merges these, Rainyday has none for a raw device. Not fixed here: a write-back cache for raw block devices is its own piece of work.</li>
+<li>Left: the live image with ntfs-3g and fuse-exfat as mount helpers, and <code>mount DEV DIR</code> by blkid's type (util-linux mount): the live userland's (rainyday-userspace).</li>
+</ul>
+</li>
+<li>2026-12-16: exFAT's writes, fixed (3527661): a block device file's small reads and writes (under 64 KiB) now go through the block cache, as Linux's page cache over a block device (out by fsync, sync, the last writer's close, BLKFLSBUF, or when the cache needs the buffer; large I/O, O_DIRECT, and a disk with an ext2/4 mounted from another of its devices go around it as before). NUC, head 3527661, the same run on the stick: exFAT 16 MiB 25 s -&gt; 3 s (Alpine 2 s), NTFS 3 s (Alpine 1 s); taken back to plexus: fsck.exfat -n and ntfsfix -n clean, the bytes the same; the stick's region put back, md5 checked. QEMU: blkcachetest (new, quick list), looptest, nbdtest, blktest, disktest, usbfstest, rumpfstest, fuse-alpine: ok on gcc (and the first four plus usbfstest on pxx).</li>
+<li>2026-12-17: 12-17, step 3 done (live userland): a plain mount DEV DIR mounts NTFS, exFAT and FAT by the type blkid finds. docs/live.md's userland recipe adds ntfs-3g, fuse-exfat and util-linux's mount, umount and blkid (Alpine 3.24 packages, unchanged; busybox's mount never runs a helper). util-linux runs /sbin/mount.TYPE: mount.ntfs-3g, mount.exfat (fuse-exfat's own), and mount.vfat etc. (rumpfs, mklive's). It names blkid's ntfs ntfs3 (the kernel's), so mklive now links mount.ntfs3 to mount.ntfs-3g. tools/livemounttest.sh KERNEL USERLAND (new): the userland with mklive's additions under alpineboot, NTFS, exFAT and FAT32 images as virtio disks; in the guest plain mount, write, umount, mount again, read back; on the host ntfsfix -n plus ntfscat, fsck.exfat -n, fsck.fat -n plus mtype: PASS on b6c7d3d. The new userland (44 MiB): /scratch/rainyday/us/live-userland-0126 (rainyday's ~/.cache/rainyday-live-userland untouched). Left: a NUC run with a real stick on a full mklive from that userland (rainyday's builds).</li>
+<li>2026-12-17: NUC, head 5f4aecd, full mklive from live-userland-0126 (USBDRIVER=rumpusb), the owner's stick (nbd0): plain <code>mount DEV DIR</code> (no -t) of NTFS (ntfs-3g), exFAT (fuse-exfat) and FAT (rumpfs vfat; FAT16 at this size, FAT32 is livemounttest's), each a 64 MiB filesystem made on plexus and put on loops at the stick's 8 GiB offset (the region saved to sda5 first, put back after, md5 the same): a 4 MiB file and a directory written, umount, mount again, read back the same; taken back to plexus: ntfsfix -n, fsck.exfat -n, fsck.fat -n clean, ntfscat's bytes the same. The stick's ISO 9660 partition (nbd0p1, rumpfs cd9660) by plain mount: the md5 of its first 400 files the same as under Alpine. The EFI vfat (sda2) read-only. Found: after umount a FUSE server still holds the loop a moment, so losetup -d was EBUSY; LOOP_CLR_FD on a held loop now sets autoclear and succeeds, as Linux's (looptest checks it). (A blkid without -p shortly after a rebind named the old type: its cache, as on Linux; mount probes without it.) Done: every type of the done-when on real hardware or QEMU, all parsed in confined processes. Not done, kept as known: FAT timestamps as UTC (NetBSD's gmtoff 0) where Windows keeps local time.</li>
+<li>2026-12-17: open -&gt; done. closed: done-when met (NUC 5f4aecd)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0126-removable-media-filesystems-iso-9660-fat-udf.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0019 One checked user range for every memory call — Rainyday</title>
+  <meta name="description" content="brk grows past USER_TOP into the kernel half; mremap/munmap/mincore wrap their range checks; page-table walkers descend through 2 MiB entries.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0019/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0019 One checked user range for every memory call — Rainyday">
+  <meta property="og:description" content="brk grows past USER_TOP into the kernel half; mremap/munmap/mincore wrap their range checks; page-table walkers descend through 2 MiB entries.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0019/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0019/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0019</span> One checked user range for every memory call</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · mm · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>brk grows past USER_TOP into the kernel half; mremap/munmap/mincore wrap their range checks; page-table walkers descend through 2 MiB entries.</p></blockquote>
+  <p>Audit C4, C5, Medium mincore and <code>MAP_FIXED_NOREPLACE</code>. Root cause 3.</p>
+<ul>
+<li><code>user_range(addr, len, &amp;end)</code>: page-aligned as asked, <code>len</code> not 0,
+no wrap, <code>end &lt;= USER_TOP</code>. Used by mmap, munmap, mremap (old and new),
+mprotect, madvise, mincore, msync, mlock, brk, and everything in
+<code>mm/vma.c</code> that takes <code>lo, hi</code>.</li>
+<li><code>brk</code> capped below <code>mmap_base</code> and <code>USER_TOP</code> (<code>syscall.c:1026</code>).</li>
+<li><code>vm_next</code>/<code>walk</code> (<code>arch/x86_64/vm.c</code>) stop at <code>USER_TOP</code> and never treat
+a <code>PTE_PS</code> entry as a table.</li>
+<li><code>MAP_FIXED_NOREPLACE</code> (<code>mm/uvm.c:340</code>) checks the range by regions, not
+page by page.</li>
+</ul>
+<p>Done when: <code>user/rangetest.c</code>: brk past USER_TOP, mremap with a wrapping old_size, munmap/mincore/madvise with wrapping lengths all fail with EINVAL/ENOMEM, and nothing outside the range moves; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: user_range(addr, len, &amp;end) in syscall.c (page-aligned, rounded without wrapping, inside the user half) for munmap, mprotect, msync, mincore, mremap's old range, mlock; brk refuses an address past the user half (its end rounded to 0 and the heap was dropped: the old kernel segfaults the test); uvm_remove/split/protect/discard refuse a range out of order or past USER_TOP (a second line); walk() in a program's space stops at USER_TOP, and walk/vm_next never take a PTE_PS entry for a table (the kernel half's own ioremap/vmalloc walks stay allowed); MAP_FIXED_NOREPLACE checks regions, not pages. madvise, mseal, mbind, set_mempolicy_home_node already checked their wraps. user/rangetest.c (quick list): ok on Linux, gcc and pxx; segfaults on the old kernel. Units 57/57 at -smp 4, make test/test-sh both, esp32-hello, Alpine from disk (pxx).</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0019-one-checked-user-range-for-every-memory-call.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

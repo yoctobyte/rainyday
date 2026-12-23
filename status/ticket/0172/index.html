@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0172 Optical drives: ATAPI on AHCI, and over USB — Rainyday</title>
+  <meta name="description" content="SATA optical drives (/dev/sr0) in the kernel, USB ones through usbhid: the installer reads its sources from the disc it booted from">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0172/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0172 Optical drives: ATAPI on AHCI, and over USB — Rainyday">
+  <meta property="og:description" content="SATA optical drives (/dev/sr0) in the kernel, USB ones through usbhid: the installer reads its sources from the disc it booted from">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0172/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0172/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0172</span> Optical drives: ATAPI on AHCI, and over USB</h1>
+  <p><span class="badge ">working</span>
+  <span class="fg-soft">feature · dev · priority 70 · opened 2026-12-22</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0171/">0171 Rainyday under the Nodisx installer</a></p>
+  
+  <blockquote><p>SATA optical drives (/dev/sr0) in the kernel, USB ones through usbhid: the installer reads its sources from the disc it booted from</p></blockquote>
+  <p>kernel/dev/ahci.c finds an ATAPI drive and leaves it alone. Wanted:</p>
+<ul>
+<li><code>/dev/sr0</code>, major 11 as Linux's: 2048-byte sectors, read only, through
+the PACKET command (READ CAPACITY, READ(10), TEST UNIT READY, REQUEST
+SENSE).</li>
+<li>No disc, a disc changed, a drive that needs seconds to spin up: an
+error or a wait, never a hang.</li>
+<li><code>/sys/block/sr0</code>, and the ioctls blkid and mount use on it.</li>
+<li>USB: drivers/usbhid/storage.c with a drive of 2048-byte sectors and of
+the CD/DVD type. The same ISO on a stick is an ordinary disk.</li>
+</ul>
+<p>Written from the specifications (ATA/ATAPI, MMC, AHCI).</p>
+<p>Done when: in QEMU, q35's ide-cd and a usb-storage CD both read a DVD-size
+image back with the right checksum, with no disc and after an eject as
+well, on the gcc and pxx kernels; then once on a real drive.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-22: open -&gt; working.</li>
+<li>2026-12-22: ATAPI on AHCI done (kernel/dev/ahci.c). An ATAPI port gets a slot as a disk does; PACKET (0xA0) commands by DMA with the CDB in the table: TEST UNIT READY, READ CAPACITY (10), READ (10), REQUEST SENSE after a CHECK CONDITION (the key from the error register, ASC/ASCQ from the sense data), START STOP UNIT, PREVENT ALLOW MEDIUM REMOVAL. /dev/sr0 .. (major 11), read only, logical block size 2048 (BLKSSZGET, /sys/block/srN/queue), removable 1, no partition scan (a hybrid ISO's MBR is ignored, as Linux's sr). Each open looks at the disc (the blkdev's new open hook): a drive becoming ready is waited for up to 30 s; no disc is ENOMEDIUM, or a size-0 device with O_NONBLOCK, as Linux's; a changed disc (unit attention, another size) drops the cache's blocks of the old one, and reads fail (EIO) from the change until that open. Reads not on 2048-byte blocks read the blocks around them. ioctls (the blkdev's new ioctl hook): CDROM_GET_CAPABILITY, CDROM_DRIVE_STATUS (tray open, no disc, not ready, ok), CDROM_DISC_STATUS, CDROM_MEDIA_CHANGED, CDROMEJECT (EBUSY while mounted; the cache dropped), CDROMCLOSETRAY, CDROM_LOCKDOOR. A PACKET command's time limit is 20 s (spin-up); its failures are not logged as faults. user/srtest.c (in the quick list; skipped without a drive): q35's ide-cd with a sparse 4.7 GB disc (2,295,104 blocks, a stamp each 64 MiB), read whole and checked (143 MiB/s gcc, 104 pxx kernel), an unaligned read across a stamp, writes refused, eject (reads fail, open ENOMEDIUM, O_NONBLOCK size 0), the tray closed (the disc again, the same size), an empty second drive (ENOMEDIUM, CDS_NO_DISC). On seven: gcc and pxx kernels, the test built by gcc and by pxx. Left: the USB CD (drivers/usbhid/storage.c already takes type 5 read-only; the DVD-size check is being run), and a real drive.</li>
+<li>2026-12-22: USB: nothing to change in drivers/usbhid/storage.c (a type-5 unit read only in 2048-byte blocks, its medium polled). tools/usbstoragetest.sh's DISC_MB=4482: CARD=1's disc 4.7 GB (sparse, a stamp each 64 MiB). On seven both sizes come as a read-only nbd1 of 2048-byte blocks, read whole with the host image's md5 (4 MiB f8efad5f, 4482 MiB 2c73f86b), and go on the eject. The test as a whole says FAIL, on the stick's part: after the pull, /dev/nbd0p1 is still there. The same on 42e1a70 (before <a href="/rainyday/status/ticket/0172/">0172</a>): not this ticket's; to look at separately. Left for <a href="/rainyday/status/ticket/0172/">0172</a>: a real drive (SATA, USB).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/working/0172-optical-drives-atapi-on-ahci-and-over-usb.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

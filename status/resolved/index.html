@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resolved tickets — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/resolved/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Resolved tickets — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/resolved/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav site-nav-wide">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content content-wide">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a  href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a class="active" href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/resolved/">pxxc.org/rainyday/</a>.</p>
+
+<h1>Resolved</h1>
+<p class="fg-soft">157 tickets, the latest first.</p>
+
+<div class="table-scroll"><table>
+  <thead><tr><th>Ticket</th><th>What</th><th>Type</th><th>Area</th><th>Updated</th></tr></thead>
+  <tbody>
+  
+  <tr><td><a href="/rainyday/status/ticket/0193/">0193</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0193/">App round 5: Rust, Go, SQLite</a></td>
+      <td>umbrella</td><td>proc</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0190/">0190</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0190/">sysctls Alpine sets, and kernel.hotplug for mdev</a></td>
+      <td>feature</td><td>net</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0179/">0179</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0179/">licence-failsafe boot: the kernel on shipped binaries alone</a></td>
+      <td>feature</td><td>boot</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0178/">0178</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0178/">ppc64le: boot to a shell on QEMU pseries</a></td>
+      <td>feature</td><td>arch</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0176/">0176</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0176/">nbd partition node stays after a USB stick is pulled</a></td>
+      <td>bug</td><td>dev</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0173/">0173</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0173/">ISO 9660 for the install disc, in a process of our own</a></td>
+      <td>feature</td><td>fs</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0149/">0149</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0149/">NOT&#39;s userland on one ReactOS commit</a></td>
+      <td>chore</td><td>build</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0042/">0042</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0042/">Rainyday on GitHub</a></td>
+      <td>chore</td><td>docs</td><td>2026-12-23</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0177/">0177</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0177/">loongarch64: boot to a shell on QEMU virt</a></td>
+      <td>feature</td><td>arch</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0175/">0175</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0175/">riscv64: boot to a shell on QEMU virt</a></td>
+      <td>feature</td><td>arch</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0170/">0170</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0170/">yield() keeps the big lock from the other CPUs</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0168/">0168</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0168/">aarch64: boot to a shell on QEMU virt</a></td>
+      <td>feature</td><td>boot</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0155/">0155</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0155/">NOT throughput pass</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0154/">0154</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0154/">WinMerge&#39;s menu labels garbled</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0153/">0153</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0153/">DOSBox-X&#39;s DirectDraw and Direct3D 9 outputs stall</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-22</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0165/">0165</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0165/">IPv6, a real stack</a></td>
+      <td>feature</td><td>net</td><td>2026-12-21</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0162/">0162</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0162/">w64devkit&#39;s sh.exe (unabashed) crashes at start</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0161/">0161</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0161/">App round 4: Python, a toolchain, OpenGL</a></td>
+      <td>umbrella</td><td>proc</td><td>2026-12-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0160/">0160</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0160/">A hostile NOT: /dev/rulsw fuzzed as root</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0159/">0159</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0159/">Root fuzzing of loops and block devices: a block size taken away under dirty blocks divided by zero</a></td>
+      <td>bug</td><td>fs</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0157/">0157</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0157/">The kernel&#39;s share of an NT call: idle CPUs poll before halting, clock_ns without divisions, SYSRET</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0156/">0156</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0156/">/dev/rulsw: batched reads and writes, NOT&#39;s pollers woken alone</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0152/">0152</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0152/">App round 3: Direct3D 9/11, DirectDraw, desktop programs</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0145/">0145</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0145/">Wine 10&#39;s Direct3D 10/11, DXGI and Direct2D on NOT (wined3d)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0144/">0144</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0144/">32-bit Windows programs (WoW64): where NOT stands, and a design</a></td>
+      <td>research</td><td>proc</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0126/">0126</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0126/">Removable-media filesystems: ISO 9660, FAT, UDF through a rump filesystem server over FUSE; NTFS and exFAT through their FUSE programs</a></td>
+      <td>feature</td><td>fs</td><td>2026-12-17</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0151/">0151</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0151/">procfs: generated files cut at 32 KiB, regenerated per read</a></td>
+      <td>bug</td><td>fs</td><td>2026-12-16</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0150/">0150</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0150/">A strip-rewritten dwrite.dll does not load under NOT</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-16</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0148/">0148</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0148/">crash log kept in RAM across a reset (pstore/ramoops): the log ring in reserved memory, read after a warm reset or watchdog; an EFI variable copy for power cuts if cheap</a></td>
+      <td>feature</td><td>dev</td><td>2026-12-16</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0120/">0120</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0120/">3D on the host GPU: virgl through a not-gpu helper</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-15</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0086/">0086</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0086/">ford: the current kernel grinds to a halt under pixx&#39;s XFCE image (ea96fbf was fine)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-14</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0146/">0146</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0146/">NOT&#39;s userland: one manifest of upstream versions, and the patch plan</a></td>
+      <td>chore</td><td>build</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0143/">0143</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0143/">Printed PDFs: Flate-compressed pages (NOT&#39;s own deflate)</a></td>
+      <td>feature</td><td>dev</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0142/">0142</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0142/">ros-build: ReactOS&#39;s DLLs with clang-cl</a></td>
+      <td>feature</td><td>build</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0141/">0141</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0141/">DirectSound&#39;s play cursor once did not move in the suite</a></td>
+      <td>bug</td><td>dev</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0140/">0140</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0140/">An exception caught in a thread NOT made: RtlUnwindEx returns instead of reaching the except block</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0139/">0139</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0139/">gcc lays out parts of a PSEH try body outside its scope (amd64)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0138/">0138</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0138/">An exception raised in the loader at startup faults in RtlVirtualUnwind before reaching its handler</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0137/">0137</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0137/">A program&#39;s Print menu: GDI printing needs a printer driver</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0135/">0135</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0135/">A failed load (0xc0000139) ends in a fault in RtlVirtualUnwind, not with its status</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0131/">0131</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0131/">App round 2: new kinds (sound player, HTTPS download, printing)</a></td>
+      <td>umbrella</td><td>proc</td><td>2026-12-13</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0136/">0136</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0136/">A pty slave&#39;s write drops what the master&#39;s ring has no room for (no wait, no EAGAIN)</a></td>
+      <td>bug</td><td>tty</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0134/">0134</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0134/">Printing through the spooler to a file printer</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0133/">0133</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0133/">An HTTPS download by a real program: aria2 through Schannel, curl through crypt32&#39;s store</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0132/">0132</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0132/">A sound player: mpg123 plays an MP3 through waveOut and WASAPI</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0130/">0130</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0130/">Patched ReactOS DLLs built from the system32&#39;s own commit (56ca095), pinned</a></td>
+      <td>chore</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0129/">0129</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0129/">A gcc-built ReactOS ntdll breaks ReactOS&#39;s MSVC-built where.exe (PATH search) and cmd&#39;s for /f</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0128/">0128</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0128/">Static TLS for DLLs loaded later (__declspec(thread) through LoadLibrary): ntdll patch + ProcessTlsInformation in NOT</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0127/">0127</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0127/">NOT&#39;s console: a request never answered (ntcon stuck before &#34;ready for keys&#34;; timing-dependent)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0125/">0125</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0125/">a bind mount of /dev can&#39;t be unmounted while any device is open (EBUSY), and /proc/PID/fd names every device file by the bind&#39;s path</a></td>
+      <td>bug</td><td>fs</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0124/">0124</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0124/">Sound after 0101: WASAPI basics (NOT&#39;s mmdevapi), ALSA fallback, a null sink, the tone checked through PipeWire</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0123/">0123</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0123/">not-wl: the portal&#39;s dialogs owned by NOT&#39;s window (xdg-foreign export, wayland:HANDLE)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0122/">0122</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0122/">Common dialogs from the host desktop: the portal first, then zenity/kdialog; file (also IFileDialog), folder, colour, MessageBox</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0121/">0121</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0121/">stat() of /proc/PID/fd/N fails (ENOENT) for a socket or pipe: Linux gives its inode (S_ISSOCK/S_ISFIFO)</a></td>
+      <td>bug</td><td>fs</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0119/">0119</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0119/">Acceptance widened: an MSI installer that installs then runs, a .NET Framework WinForms program, a d3d9 demo</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0118/">0118</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0118/">ntcon&#39;s key test stalls now and then (suite: status 124 after &#39;a buffer taller than the window right&#39;)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0117/">0117</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0117/">NOT follows the host&#39;s settings: keyboard layout, locale, time zone, DPI, colours</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0116/">0116</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0116/">Loader intermittently snaps kernel32!InitializeConditionVariable for shlwapi.dll (0xc0000139)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0111/">0111</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0111/">spoolsv.exe dies at start under APPSTART (unhandled exception, garbage RIP)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0110/">0110</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0110/">Out of memory at a page fault is a SIGSEGV: no reclaim, no OOM policy</a></td>
+      <td>bug</td><td>mm</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0107/">0107</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0107/">Transparent huge pages (2 MiB anonymous pages) and a shared zero page for read faults</a></td>
+      <td>feature</td><td>mm</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0090/">0090</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0090/">Regress 12-08 with busybox-pxx53fd: rumpnic virtio and rtl8139 as a user hang after virt0; sysrq serial BREAK; timertest getoverrun EINTR</a></td>
+      <td>bug</td><td>dev</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0087/">0087</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0087/">i915 on the NUC (HD 6000, 8086:1626): bridge device not found, stolen memory 0</a></td>
+      <td>bug</td><td>dev</td><td>2026-12-12</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0115/">0115</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0115/">GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0114/">0114</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0114/">JPEGView 1.3.46 shows no window; NtNotifyChangeDirectoryFile, NtFlushVirtualMemory, CallOneParam 0x40, csr 1029 missing (0106)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0113/">0113</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0113/">SumatraPDF 3.5.2 loads its PDF but never shows a window (0106)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0112/">0112</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0112/">Notepad++ 8.7.5 crashes after making its window: messages recurse until the stack overflows (0106)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0109/">0109</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0109/">Data through ssh on the NUC twice came out with 8 KiB moved</a></td>
+      <td>bug</td><td>mm</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0106/">0106</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0106/">M5: everyday apps: an acceptance set, fetched, tested</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0105/">0105</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0105/">M5: a device tree for setupapi and Device Manager</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0104/">0104</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0104/">M5: 3D: OpenGL to the host&#39;s GL, then Direct3D (wined3d)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0103/">0103</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0103/">M5: fonts added at run time (AddFontResource)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0102/">0102</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0102/">M5: HTTPS: wininet, winhttp and schannel</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0101/">0101</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0101/">M5: sound through the host (winmm, mixers, DirectSound)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0100/">0100</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0100/">M5: modern runtimes: UCRT forwarders and the VC++ 2015+ runtime</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0099/">0099</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0099/">M5: ReactOS&#39;s services under NOT (eventlog, RPC/DCOM, plugplay)</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0098/">0098</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0098/">M5: COM and script registration in NOT&#39;s registry</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0096/">0096</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0096/">vDSO: clock_gettime, gettimeofday and time without a system call</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0088/">0088</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0088/">live images: the drmhost drivers&#39; complete source on the same image (PROVENANCE route 2)</a></td>
+      <td>chore</td><td>build</td><td>2026-12-11</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0097/">0097</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0097/">M5: user32&#39;s create-message assert under msiexec (a WM_NCCREATE&#39;s packed class)</a></td>
+      <td>bug</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0095/">0095</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0095/">Time namespaces (CLONE_NEWTIME): monotonic and boottime offsets</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0094/">0094</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0094/">NOT menus: owner-drawn and bitmap items, WM_ENTERIDLE</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0093/">0093</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0093/">ICMP errors reach sockets: unreachable, time exceeded; port unreachable sent; ARP failure as host unreachable</a></td>
+      <td>feature</td><td>net</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0092/">0092</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0092/">telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd)</a></td>
+      <td>bug</td><td>tty</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0091/">0091</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0091/">NOT follow-ups after M4: what M4 left</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0085/">0085</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0085/">ntsync: NT sync objects in the kernel, an optional build unit</a></td>
+      <td>feature</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0084/">0084</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0084/">NOT (nilOT): the userland OT server behind RULSW</a></td>
+      <td>research</td><td>proc</td><td>2026-12-10</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0080/">0080</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0080/">Generic USB access from userland (usbfs for libusb), isochronous high-bandwidth IN, SDR streaming benchmark on the NUC</a></td>
+      <td>feature</td><td>dev</td><td>2026-12-07</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0078/">0078</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0078/">Mount propagation: shared, slave, private, unbindable</a></td>
+      <td>feature</td><td>fs</td><td>2026-12-05</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0077/">0077</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0077/">Inode timestamps: atime, mtime, ctime with nanoseconds (tmpfs had none, all read as mtime)</a></td>
+      <td>bug</td><td>fs</td><td>2026-12-05</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0076/">0076</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0076/">nftables: a real IPv4 packet filter (unit NFTABLES)</a></td>
+      <td>feature</td><td>net</td><td>2026-12-05</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0075/">0075</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0075/">Keyrings: add_key, request_key, keyctl (CONFIG_KEYS)</a></td>
+      <td>feature</td><td>security</td><td>2026-12-05</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0074/">0074</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0074/">Limine under UEFI: &#39;no viable load address&#39;: the kernel relocatable (Multiboot2 tag 10)</a></td>
+      <td>bug</td><td>boot</td><td>2026-12-04</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0072/">0072</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0072/">Ultrareview 2: the security core&#39;s ten findings</a></td>
+      <td>bug</td><td>security</td><td>2026-12-04</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0071/">0071</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0071/">cgroup v2: systemd&#39;s /sys/fs/cgroup (hierarchy, cgroup.procs, events, kill, /proc/pid/cgroup)</a></td>
+      <td>bug</td><td>fs</td><td>2026-11-29</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0014/">0014</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0014/">The ESP32-S3 port</a></td>
+      <td>feature</td><td>esp32</td><td>2026-11-29</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0069/">0069</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0069/">Landlock and seccomp user notification (containers)</a></td>
+      <td>feature</td><td>security</td><td>2026-11-27</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0066/">0066</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0066/">Resource limits enforced: AS, DATA, FSIZE, NPROC</a></td>
+      <td>bug</td><td>proc</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0062/">0062</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0062/">SysRq: t, w and b from the keyboard and a serial BREAK</a></td>
+      <td>feature</td><td>tty</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0057/">0057</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0057/">ext in user space; in the kernel as an option</a></td>
+      <td>feature</td><td>fs</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0055/">0055</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0055/">Fuzzing against the invariants, and against Linux</a></td>
+      <td>feature</td><td>security</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0053/">0053</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0053/">A model of the gate, checked exhaustively</a></td>
+      <td>feature</td><td>gate</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0052/">0052</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0052/">Contracts on the core&#39;s small functions</a></td>
+      <td>feature</td><td>security</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0051/">0051</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0051/">Isolation, double and triple checked</a></td>
+      <td>umbrella</td><td>security</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0043/">0043</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0043/">A run queue: the scheduler does not scan the whole table</a></td>
+      <td>feature</td><td>proc</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0039/">0039</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0039/">Hostile-driver tests: the gate&#39;s promise, checked per mode</a></td>
+      <td>feature</td><td>gate</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0038/">0038</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0038/">Drivers parse hostile devices safely</a></td>
+      <td>research</td><td>gate</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0032/">0032</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0032/">Audit what the first audit did not read</a></td>
+      <td>research</td><td>security</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0016/">0016</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0016/">Driver isolation: the walls around userland drivers</a></td>
+      <td>umbrella</td><td>gate</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0013/">0013</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0013/">Network drivers: several interfaces, TUN/TAP, NetBSD&#39;s drivers through rump</a></td>
+      <td>feature</td><td>net</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0012/">0012</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0012/">ACPI: the AML interpreter</a></td>
+      <td>feature</td><td>acpi</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0006/">0006</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0006/">Locking primitives per arch</a></td>
+      <td>feature</td><td>arch</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0005/">0005</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0005/">Memory management as two units</a></td>
+      <td>feature</td><td>mm</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0004/">0004</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0004/">The `micro` profile compiles for a 32-bit target</a></td>
+      <td>feature</td><td>build</td><td>2026-11-26</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0063/">0063</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0063/">Shutdown and reboot as a real PC needs them</a></td>
+      <td>feature</td><td>acpi</td><td>2026-11-21</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0050/">0050</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0050/">rumpnic built by pxx, in the tree</a></td>
+      <td>feature</td><td>build</td><td>2026-11-21</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0061/">0061</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0061/">User pages without PROT_EXEC are not executable (NX)</a></td>
+      <td>hardening</td><td>mm</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0060/">0060</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0060/">Where the time goes: pipes and the syscall path against Linux</a></td>
+      <td>research</td><td>proc</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0059/">0059</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0059/">audit leftovers after the 0023-0037 fixes</a></td>
+      <td>hardening</td><td>security</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0056/">0056</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0056/">DMA-mapped pages and fork</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0054/">0054</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0054/">The core&#39;s invariants, checked as it runs</a></td>
+      <td>feature</td><td>mm</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0047/">0047</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0047/">A mousedev: /dev/input/mice and /dev/psaux</a></td>
+      <td>feature</td><td>dev</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0045/">0045</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0045/">Regions in a tree</a></td>
+      <td>hardening</td><td>mm</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0041/">0041</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0041/">PS/2 mouse in VirtualBox, and a boot line for it</a></td>
+      <td>bug</td><td>dev</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0037/">0037</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0037/">Driver confinement as documented</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0036/">0036</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0036/">Isolation groups: aliases and peer-to-peer DMA</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0035/">0035</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0035/">Config space: the kernel keeps what is the kernel&#39;s</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0031/">0031</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0031/">The audit&#39;s low-severity list</a></td>
+      <td>bug</td><td>security</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0030/">0030</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0030/">Hardening: SMEP, SMAP, mmap_min_addr, stack protector, IST</a></td>
+      <td>hardening</td><td>arch</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0029/">0029</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0029/">Filesystem and procfs permission gaps</a></td>
+      <td>bug</td><td>fs</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0028/">0028</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0028/">ext2/ext4: a hostile image is refused, not trusted</a></td>
+      <td>bug</td><td>fs</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0027/">0027</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0027/">Unix sockets and terminals check who is asking</a></td>
+      <td>bug</td><td>tty</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0026/">0026</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0026/">Who may look into another process</a></td>
+      <td>bug</td><td>proc</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0025/">0025</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0025/">REMOTE: TCP that cannot be guessed or flooded</a></td>
+      <td>bug</td><td>net</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0023/">0023</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0023/">Objects held across a sleep are referenced</a></td>
+      <td>bug</td><td>proc</td><td>2026-11-20</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0034/">0034</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0034/">BARs are checked before they are handed out</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-19</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0033/">0033</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0033/">No forged interrupts from a driver process</a></td>
+      <td>bug</td><td>gate</td><td>2026-11-19</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0024/">0024</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0024/">copy_from_user and copy_to_user: a bad pointer is EFAULT</a></td>
+      <td>feature</td><td>arch</td><td>2026-11-19</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0049/">0049</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0049/">The console tells its keymap: KDGKBENT and KDGKBSENT</a></td>
+      <td>feature</td><td>tty</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0048/">0048</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0048/">select reads and writes whole fd sets</a></td>
+      <td>bug</td><td>fs</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0046/">0046</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0046/">Drivers started together wait for a busy group</a></td>
+      <td>bug</td><td>dev</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0044/">0044</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0044/">A script that rebuilds the gcc rump tree for rumpnic</a></td>
+      <td>chore</td><td>build</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0040/">0040</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0040/">fork EAGAIN at desktop start: the process table is full</a></td>
+      <td>bug</td><td>proc</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0022/">0022</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0022/">REMOTE: martian packets dropped; the loopback queue cannot loop</a></td>
+      <td>bug</td><td>net</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0021/">0021</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0021/">No kernel panic from user mode</a></td>
+      <td>bug</td><td>arch</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0020/">0020</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0020/">User strings are copied once</a></td>
+      <td>bug</td><td>proc</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0019/">0019</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0019/">One checked user range for every memory call</a></td>
+      <td>bug</td><td>mm</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0018/">0018</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0018/">Frame reference counts cannot overflow</a></td>
+      <td>bug</td><td>mm</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0017/">0017</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0017/">A mapping never gets more than its file allows</a></td>
+      <td>bug</td><td>mm</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0011/">0011</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0011/">First userland driver: USB keyboard and mouse (and storage)</a></td>
+      <td>feature</td><td>gate</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0010/">0010</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0010/">IOMMU: Intel VT-d, optional</a></td>
+      <td>feature</td><td>gate</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0009/">0009</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0009/">Investigate NetBSD rump kernels for USB</a></td>
+      <td>research</td><td>gate</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0008/">0008</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0008/">The device gate (VFIO-style)</a></td>
+      <td>feature</td><td>gate</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0007/">0007</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0007/">`/dev/fb0`, evdev and `uinput`</a></td>
+      <td>feature</td><td>dev</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0003/">0003</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0003/">Units and profiles in the build</a></td>
+      <td>feature</td><td>build</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0002/">0002</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0002/">Hardware helpers: no port or MMIO instruction in drivers</a></td>
+      <td>chore</td><td>arch</td><td>2026-11-18</td></tr>
+  
+  <tr><td><a href="/rainyday/status/ticket/0001/">0001</a></td>
+      <td><a class="ticket-title" href="/rainyday/status/ticket/0001/">Arch boundary: portable code includes only `asm/`</a></td>
+      <td>chore</td><td>arch</td><td>2026-11-18</td></tr>
+  
+  </tbody>
+</table></div>
+
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

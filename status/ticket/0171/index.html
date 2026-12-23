@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0171 Rainyday under the Nodisx installer — Rainyday</title>
+  <meta name="description" content="what the Nodisx installer needs from Rainyday: a core that ships as a binary (kernel and usbhid, no GPL), and the rest built on the user&#39;s machine">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0171/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0171 Rainyday under the Nodisx installer — Rainyday">
+  <meta property="og:description" content="what the Nodisx installer needs from Rainyday: a core that ships as a binary (kernel and usbhid, no GPL), and the rest built on the user&#39;s machine">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0171/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0171/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0171</span> Rainyday under the Nodisx installer</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">umbrella · build · priority 75 · opened 2026-12-22</span></p>
+  
+  
+  <blockquote><p>what the Nodisx installer needs from Rainyday: a core that ships as a binary (kernel and usbhid, no GPL), and the rest built on the user&#39;s machine</p></blockquote>
+  <p>Nodisx (a project of its own) installs a system by building it on the
+user's machine. Its disc carries three projects as binaries: pxx, Rainyday
+and busybox, each with its source. The owner's decisions, 2026-12-22:</p>
+<ol>
+<li>usbhid ships as part of Rainyday's core. It is our own MIT code and pxx
+builds it. Without it the bare kernel has no USB: often no keyboard.</li>
+<li>The disc is an ISO, read from the optical drive, with a USB stick as
+the fallback. Sizes are planned for optical discs (CD, DVD).</li>
+<li>Graphics drivers are built on site only (PROVENANCE.md).</li>
+</ol>
+<p>Measured on 2026-12-22 (39a6599, the pxx-built kernel with only busybox,
+QEMU q35): virtio-net, e1000 and e1000e get a DHCP lease and a ping
+through; rtl8139 and vmxnet3 have no driver. Realtek and Intel's igc need
+rumpnic, built on site from source on the disc.</p>
+<p>Children: <a href="/rainyday/status/ticket/0172/">0172</a> (the drive), <a href="/rainyday/status/ticket/0173/">0173</a> (its filesystem), <a href="/rainyday/status/ticket/0174/">0174</a> (graphics). Also of
+use: <a href="/rainyday/status/ticket/0065/">0065</a> (gpud), <a href="/rainyday/status/ticket/0082/">0082</a> and <a href="/rainyday/status/ticket/0089/">0089</a> (USB).</p>
+<p>Done when: Nodisx's ISO, booted from an optical drive and from a USB
+stick, installs a system with only Rainyday's kernel and usbhid as
+Rainyday's binaries.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-23: Nodisx's full disc (its session, BIOS, CD, c8659f3): installs unattended and the disk starts by itself to a login; Rainyday's binaries: the kernel, usbhid, isofs, fatfs. The same disc written to a USB stick starts by BIOS and by UEFI and isofs reads it from there (afe935e). UEFI from a CD is slow in QEMU, 13 to 60 s and more: the loader reads the kernel and initramfs 2 KiB at a time (18244 reads); not Rainyday's, which has not started then. Still: the install from a stick, by UEFI, and onto a USB disk.</li>
+<li>2026-12-23: the same disc (c8659f3): the full unattended install from a USB stick (BIOS) and from CD by UEFI both end with 0, and each installed disk starts alone to a login (QEMU q35, seven, 14 minutes each). So its 'done when' is met in QEMU, with two more binaries of ours on the disc than it names: isofs (to read the disc) and fatfs (the EFI partition), both our own MIT code built by pxx. Left: a published commit for Nodisx to pin (the owner's go), an install onto a USB disk (<a href="/rainyday/status/ticket/0180/">0180</a>'s initramfs, Nodisx's to add), a real machine.</li>
+<li>2026-12-23: Nodisx, in QEMU: the full install from a USB stick by UEFI passes too (so CD and stick, BIOS and UEFI: all four), and onto a USB disk, by BIOS and by UEFI: the installer gets a step that writes the disk's initramfs (usbhid, busybox, the root found by its UUID), given to its session as a patch. Each installed disk starts alone to a login. Left: a published commit to pin (the owner's go) and real machines.</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0172/">0172 Optical drives: ATAPI on AHCI, and over USB</a> <span class="fg-soft">working</span></li>
+  <li><a href="/rainyday/status/ticket/0174/">0174 Graphics drivers built on site, no drmhost binaries on images handed out</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0180/">0180 An installed system that starts from a USB disk</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0181/">0181 FAT in a process of our own</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0173/">0173 ISO 9660 for the install disc, in a process of our own</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0179/">0179 licence-failsafe boot: the kernel on shipped binaries alone</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0171-rainyday-under-the-nodisx-installer.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

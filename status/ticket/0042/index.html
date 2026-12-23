@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0042 Rainyday on GitHub — Rainyday</title>
+  <meta name="description" content="Publish Rainyday on GitHub (yoctobyte) as a second remote, as pxx is: a cleared name, a clean tree and history, a README for strangers, and the owner&#39;s go.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0042/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0042 Rainyday on GitHub — Rainyday">
+  <meta property="og:description" content="Publish Rainyday on GitHub (yoctobyte) as a second remote, as pxx is: a cleared name, a clean tree and history, a README for strangers, and the owner&#39;s go.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0042/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0042/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0042</span> Rainyday on GitHub</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">chore · docs · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>Publish Rainyday on GitHub (yoctobyte) as a second remote, as pxx is: a cleared name, a clean tree and history, a README for strangers, and the owner&#39;s go.</p></blockquote>
+  <p>Rainyday is private today (<code>githome:rainyday.git</code> only). The owner wants
+it public on GitHub, 2026-11-18. Everything is alpha: nothing is
+shipped, so known bugs (the security umbrella <a href="/rainyday/status/ticket/0015/">0015</a> included) are no
+reason to wait; they are listed in the open.</p>
+<p>Steps, each a line in this log when done:</p>
+<ol>
+<li><strong>The name.</strong> The README says: trademark and domain check before
+anything goes public. &quot;Rainyday&quot; (and &quot;The Rainyday Kernel&quot;): search
+trademarks (EUIPO, USPTO) in software, GitHub/GitLab projects, the
+domain. RainOS is noted as unrelated. <strong>Owner's decision.</strong></li>
+<li><strong>Provenance and licences.</strong> <code>PROVENANCE.md</code>, <code>NOTICE</code>, <code>LICENSE</code>
+(MIT), <code>CONTRIBUTING.md</code> (DCO, relicensing grant) read once more as a
+stranger would; every third-party file listed (the ESP-IDF PSRAM part,
+NetBSD's notices in rumpnic); <code>docs/rump-pxx/repros</code> are NetBSD-derived
+snippets: their licence noted.</li>
+<li><strong>What the tree says about the owner's machines.</strong> 10 files name home
+paths (<code>/home/neo</code>, <code>~/rainyday-payload</code>, <code>~/gibix</code>), 9 name hosts
+(plexus, borg). Paths become variables or &quot;the payload directory&quot;;
+host names are harmless but say nothing to a stranger, so they go
+from user-facing docs. No secrets found (a scan for keys and tokens
+before the push, too).</li>
+<li><strong>History.</strong> Published whole (it is the project's story: Gibix, Gibux,
+Nilix) or squashed: <strong>owner's decision</strong>. Commits carry the owner's
+e-mail address; GitHub's noreply address instead is a rewrite, also
+the owner's call. The pack is 25 MB, no large blobs.</li>
+<li><strong>README for strangers.</strong> What it is, what runs, how to build (pxx:
+where to get it; gcc), how to test, status (alpha), the security
+audit and the tickets, the credit to NetBSD and Ginux.</li>
+<li><strong>The remote.</strong> <code>github</code> as the second remote (as for other repos in
+<code>~/fleet-notes/GIT.md</code>); <code>githome:</code> stays primary. Auto-sync is not
+built yet: push both by hand.</li>
+</ol>
+<p>Blocked on the owner for 1 and 4; 2, 3 and 5 can be done before.</p>
+<p>Done when: https://github.com/yoctobyte/&lt;name&gt; is public with the tree as above, and the README there reads well to someone who has never heard of pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-21: 2026-11-21: private repo https://github.com/yoctobyte/rainyday made by the owner's request, for review before it goes public; remote 'github' (githome: stays primary; push both by hand). Full history pushed (d0f9a20); history scanned for keys and tokens first: none. Steps 1 (the name) and 4 (history, e-mail in commits) still the owner's before it is made public.</li>
+<li>2026-11-27: the owner: keep it private for now (the GitHub repo stays private; the steps below go on without a deadline). Step 3 done for the docs and tools: the payload directory is RAINYDAY_PAYLOAD (default ~/rainyday-payload; Makefile and every script), the dropbear bundle DROPBEAR (default in it), no home paths or host names left outside docs/tickets and prototype/. Still naming them: the tickets' logs (12 files) and prototype/NOTES.md (an ssh login with a user name): the owner's call before it is public, with the history and the name.</li>
+<li>2026-12-22: public-readiness audit of every commit on every branch: no keys, passwords or tokens. NOTICE now lists every third-party file, LICENSES/ has the texts, README no longer says private, the gateway's details out of <a href="/rainyday/status/ticket/0163/">0163</a>/0164/0166 (still in the history). Left for the owner: history as it is or rewritten, the e-mail in commits, the name (no trademark registry searched), the old branches, the go.</li>
+<li>2026-12-23: after the release, rehearsed on a scratch branch: 8fec0a5, then the kernel session's 35 commits (to 6caec39a), then branch iso9660's (to 3f09a82e): no conflict in code, only in tools/units.sh's list and <a href="/rainyday/status/ticket/0158/">0158</a>'s log. The result on seven: units 145/146 (sleeptest, under a load of 40: the release and both branches miss some there too; then 15 of 15 rounds clean for the release and for the merged kernel in turn), the pxx, gcc and ESP32-S3 builds, a shell, fatfs, isofs, usb-storage, sd names, disk hotplug pass.</li>
+<li>2026-12-23: open -&gt; done. Public since 2026-12-23 at b183a01: https://github.com/yoctobyte/rainyday , history whole, checked without a login. The first pushes after it: the kernel session's 39 commits (dc022eb1), then the getdents fix and branch iso9660 (c917e63a; units 146/146, gcc). Not done: a search of the trademark registries for the name.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0042-rainyday-on-github.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

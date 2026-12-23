@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0102 M5: HTTPS: wininet, winhttp and schannel — Rainyday</title>
+  <meta name="description" content="HTTPS for wininet/winhttp: schannel&#39;s TLS (Wine&#39;s over a host TLS library through NOT or a helper), certificates from the host&#39;s store; rapps&#39; downloads, urlmon">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0102/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0102 M5: HTTPS: wininet, winhttp and schannel — Rainyday">
+  <meta property="og:description" content="HTTPS for wininet/winhttp: schannel&#39;s TLS (Wine&#39;s over a host TLS library through NOT or a helper), certificates from the host&#39;s store; rapps&#39; downloads, urlmon">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0102/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0102/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0102</span> M5: HTTPS: wininet, winhttp and schannel</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>HTTPS for wininet/winhttp: schannel&#39;s TLS (Wine&#39;s over a host TLS library through NOT or a helper), certificates from the host&#39;s store; rapps&#39; downloads, urlmon</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>wininet and winhttp (rapps' downloads, urlmon) need TLS: schannel's SSPI. Wine's schannel uses GnuTLS; here through NOT or a helper, the host's certificate store as the trusted roots.</p>
+<p>Done when: an HTTPS GET through wininet and winhttp succeeds against a local test server with a test CA.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: done.
+<ul>
+<li><strong>TLS:</strong> no host library or helper needed. ReactOS's schannel carries mbedTLS 2.16 (TLS 1.2), which
+worked once the rest was in place.</li>
+<li><strong>Trusted roots, the host's</strong> (not/nt_certs.c, nt_reg.c):
+<ul>
+<li>At start NOT reads the host's PEM bundle: <code>$NOT_CA_FILE</code>, else the Debian, Fedora, Alpine or
+openSUSE path. Parsing and SHA-1 were checked against openssl: all 112 of the host's bundle match.</li>
+<li>Each root goes into the registry Root stores, machine and user (the live CD's crypt32, older Wine
+code, reads only the user one; newer ones read the machine one). The keys are volatile and rebuilt
+at every start, so a root the host drops is gone; a root a program adds lasts until NOT stops.</li>
+</ul>
+</li>
+<li><strong>DNS Client</strong> (Dnscache: dnsrslvr in svchost) added to machine.reg as nettcpip.inf has it, but run as
+LocalSystem: NOT logs no NetworkService on, and as that account it never started (1077). Every name,
+localhost included, is resolved by RPC to it, so names need NOT's services (not-start). rasadhlp.dll
+(Winsock loads it by name) is now staged and bundled.</li>
+<li><strong>NOT fixes:</strong>
+<ul>
+<li>NtDuplicateObject of registry key handles (crypt32's registry stores duplicate theirs).</li>
+<li>FileCompletionNotificationInformation on sockets: flag 1 means no completion packet for an
+operation that succeeds at once.</li>
+</ul>
+</li>
+<li><strong>Bundle:</strong> schannel and rsaenh added (loaded by name). rsaenh must be registered (not-register does
+it) and lsass running (its random numbers) before crypt32 can hash certificates.</li>
+<li><strong>Check: tools/nthttps-check.sh</strong> (APP mode with services, as at a real start). user/nthttps.c GETs
+https://localhost through wininet and winhttp from user/https-srv.c: a static OpenSSL server, with
+certificates from tools/https-test-certs.sh made fresh each run. Results:
+<ul>
+<li>The test CA's certificate: &quot;200, rainyday https ok&quot; through both.</li>
+<li>The rogue CA's: refused by both (wininet 12057: its chain is partial, Windows' code for that;
+winhttp 12157), with no request sent.</li>
+<li>TLS 1.2, ECDHE-RSA-AES256-GCM-SHA384.</li>
+</ul>
+</li>
+<li><strong>Why not in the plain suite:</strong> its services don't come up there (lsass has already run and been
+killed; Dnscache never answers), so names don't resolve and nthttps hangs. The server, certificates and
+NOT_CA_FILE are in every rulswtest run; the APP-mode filter now also prints /tmp/bg-*.out (APPBG's,
+APPPRE's).</li>
+<li><strong>Not covered:</strong> rapps' downloads and urlmon (they sit on wininet; untried); the host's real bundle
+against a real site (the VM has no outside network).</li>
+<li><strong>Seen:</strong> plain <code>timeout</code> (SIGTERM) did not end two hung NT programs (ntaudio with the old winmm,
+nthttps waiting on a name); <code>timeout -s KILL</code> did. Not looked into yet.</li>
+</ul>
+</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0102-m5-https-wininet-winhttp-and-schannel.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

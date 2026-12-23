@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graphics and desktops — Rainyday docs</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/using/graphics/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Graphics and desktops — Rainyday docs">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/using/graphics/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How it works</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/riscv64/">64-bit RISC-V</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="graphics-and-desktops">Graphics and desktops</h1>
+<h2 id="without-a-graphics-driver">Without a graphics driver</h2>
+<p>The screen shows what the firmware set up. The console draws on it, and
+programs can use <code>/dev/fb0</code>. Xorg runs on that with its <code>fbdev</code> driver. The
+size is fixed while the system runs; see <a href="../../getting-started/install/#the-screen-size">the screen
+size</a>.</p>
+<p>This is the fallback for every machine, and &quot;safe graphics&quot; in the live
+image's menu.</p>
+<h2 id="with-one">With one</h2>
+<p>Linux's own graphics drivers run as a process and serve <code>/dev/dri</code>. Mesa,
+Xorg, Weston and GNOME use that as they do on Linux.</p>
+<table>
+<thead>
+<tr>
+<th>Driver</th>
+<th>For</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>radeon</code></td>
+<td>AMD cards up to Sea Islands</td>
+<td>Real hardware: a Radeon R7 (Bonaire), with a picture</td>
+</tr>
+<tr>
+<td><code>i915</code></td>
+<td>Intel graphics</td>
+<td>Real hardware: HD 6000 in a NUC. Vulkan and video decoding work. No picture seen: that machine has had no working screen</td>
+</tr>
+<tr>
+<td><code>bochs</code>, <code>virtio-gpu</code></td>
+<td>QEMU</td>
+<td>Tested, two-dimensional only</td>
+</tr>
+<tr>
+<td><code>amdgpu</code></td>
+<td>Newer AMD cards</td>
+<td>Builds. Never run on a card</td>
+</tr>
+<tr>
+<td><code>nouveau</code></td>
+<td>NVIDIA cards</td>
+<td>Builds. Never run on a card</td>
+</tr>
+</tbody>
+</table>
+<p>On the NUC, against Alpine Linux on the same machine: vkmark scores 1296
+against 1586, H.264 video decodes at 27.3 times real time against 29.7, and
+encodes at the same speed.</p>
+<h2 id="getting-a-driver">Getting a driver</h2>
+<p>The live image has no graphics driver on it. They are GPL-2.0 code from
+Linux, while Rainyday is MIT, so the project hands them out as source, and
+you build the one you need on your own machine:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>rainyday-gpu-driver<span class="w"> </span>-l<span class="w">     </span><span class="c1"># which driver does this card need?</span>
+rainyday-gpu-driver<span class="w">        </span><span class="c1"># build it</span>
+</pre></div>
+</code></pre>
+<p>It explains why it asks, and builds nothing until you type <code>yes</code>. pxx then
+compiles the driver, some 200 to 300 files, which takes minutes. The card is
+used as soon as the driver is there, without a restart. If you say no, the
+screen stays as the firmware set it.</p>
+<p>The source and pxx have to be on the image for this; <code>mklive.sh</code> adds them
+<a href="../../drivers/graphics/#on-a-live-image">when you ask</a>. Without them the
+command says what is missing.</p>
+<p>Many cards also need <strong>firmware</strong>, programs for the card's own processors that
+only its maker can build. The image has none.</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>rainyday-gpu-firmware<span class="w"> </span>-l<span class="w">   </span><span class="c1"># which files are missing?</span>
+rainyday-gpu-firmware<span class="w">      </span><span class="c1"># fetch them</span>
+</pre></div>
+</code></pre>
+<p>It fetches the files from the linux-firmware collection, and checks each one
+before it is used. For files under a maker's own licence it first shows that
+licence and asks for a <code>yes</code>. A few are under the MIT licence, and those it
+fetches without asking.</p>
+<p>What was tested of this, all in QEMU: the <code>virtio-gpu</code> driver was built on
+Rainyday itself this way, and drew a picture. The <code>radeon</code> driver was built
+from the same kind of source and ran on QEMU's emulated card, <strong>never yet on a
+real Radeon</strong>. The real cards in the table above ran drivers built with gcc on
+another machine.</p>
+<h2 id="how-a-card-gets-its-driver">How a card gets its driver</h2>
+<p><code>rainyday-gpud</code> looks at each card, picks its driver and
+starts it. If the driver does not serve the card within a minute, or dies,
+the card is given back and the console returns to the firmware's screen. Its
+log is <code>/run/gpu/gpud.log</code>.</p>
+<ul>
+<li>
+<p>If the driver had already changed the card, the picture may be gone. The
+console still works over the serial line.</p>
+</li>
+<li>
+<p>While a program such as Xorg still uses the card's memory, the card is
+given back only when that program lets go.</p>
+</li>
+<li>
+<p><code>rainyday.graphics=safe</code> keeps every driver away.</p>
+</li>
+<li>
+<p><code>rainyday.gpu=amdgpu</code> prefers that driver where two could drive the card.</p>
+</li>
+</ul>
+<p>To build the drivers beforehand, with gcc, see <a href="../../drivers/graphics/">Graphics
+drivers</a>.</p>
+<h2 id="desktops">Desktops</h2>
+<p>Tested, all with the distribution's own packages:</p>
+<ul>
+<li><strong>Weston</strong> and <strong>Xorg</strong> from Alpine, in QEMU and on hardware.</li>
+<li><strong>GNOME</strong> from Arch Linux: the login screen and a session, in QEMU.</li>
+<li><strong>PipeWire</strong> and WirePlumber for sound, over a USB sound card.</li>
+</ul>
+<p>There is no driver for the sound chip on a mainboard, nor for HDMI sound, so
+sound needs a USB device.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/using/usb/">← USB</a>
+    <a class="next" href="/rainyday/docs/using/containers/">Containers and virtual machines →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+<script>
+  (function () {
+    var b = document.querySelector(".docs-menu");
+    b.parentNode.classList.add("folds");
+    b.addEventListener("click", function () {
+      b.setAttribute("aria-expanded", b.parentNode.classList.toggle("open"));
+    });
+  })();
+</script>
+
+</body>
+</html>

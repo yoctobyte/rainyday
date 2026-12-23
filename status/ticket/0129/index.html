@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0129 A gcc-built ReactOS ntdll breaks ReactOS&#39;s MSVC-built where.exe (PATH search) and cmd&#39;s for /f — Rainyday</title>
+  <meta name="description" content="with ntdll built by our gcc (ros-build.sh, same commit, 0022 or not) in place of the ISO&#39;s MSVC one, where.exe stops after its first lookup; blocks 0128&#39;s ntdll as the default">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0129/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0129 A gcc-built ReactOS ntdll breaks ReactOS&#39;s MSVC-built where.exe (PATH search) and cmd&#39;s for /f — Rainyday">
+  <meta property="og:description" content="with ntdll built by our gcc (ros-build.sh, same commit, 0022 or not) in place of the ISO&#39;s MSVC one, where.exe stops after its first lookup; blocks 0128&#39;s ntdll as the default">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0129/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0129/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0129</span> A gcc-built ReactOS ntdll breaks ReactOS&#39;s MSVC-built where.exe (PATH search) and cmd&#39;s for /f</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>with ntdll built by our gcc (ros-build.sh, same commit, 0022 or not) in place of the ISO&#39;s MSVC one, where.exe stops after its first lookup; blocks 0128&#39;s ntdll as the default</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<p>Found 12-12 doing <a href="/rainyday/status/ticket/0128/">0128</a>. The ISO's ntdll is MSVC-built (Build_MSVC_x64, with DPRINTs); ros-build.sh builds ntdll
+with mingw gcc (Release). With that ntdll in system32, the suite's &quot;where.exe sort.exe&quot; run from Z:\tmp\w prints
+&quot;Could not find files&quot; (status 1), and cmd's <code>for /f %i in ('hostname')</code> gives nothing; the rest of the suite
+passes. Not <a href="/rainyday/status/ticket/0022/">0022</a>: an ntdll from the same tree without it does the same. From system32 where.exe succeeds (it finds
+sort.exe in the current directory first).</p>
+<p>What the NOT log shows: where.exe's first lookup, pattern &quot;sort.exe&quot; (PATHEXT's empty first entry) in Z:\tmp\w,
+fails (STATUS_NO_SUCH_FILE) in both; with the ISO's ntdll it then tries sort.exe.COM, .EXE, ... and the PATH's
+directories; with ours it goes straight to its error message. where.c's loop after a failed FindFirstFileExW
+just goes on, so its state seems corrupted.</p>
+<p>Ruled out, each by a probe run with both ntdlls (same results): the environment (PATH, PATHEXT, COMSPEC; the
+block), FindFirstFileExW on those names (failing and finding), msvcrt's realloc/HeapReAlloc growth, msvcrt's
+wcstok (by GetProcAddress) and TlsAlloc/TlsGetValue, callee-saved registers (rbx rbp rdi rsi r12-r15
+xmm6-xmm15) across FindFirstFileExW, GetEnvironmentVariableW, heap calls, SetLastError, GetFullPathNameW; no
+exception in the log.</p>
+<p>Next: disassemble where.exe's WhereSearchFiles/WhereSearchGeneric and break there (a NOT_BREAK at its address,
+or a register dump on its call to FindFirstFileExW); or call where.exe's path with an MSVC-built probe; or build
+ntdll Debug (DBG=1) like the ISO's. Until then, <a href="/rainyday/status/ticket/0128/">0128</a>'s ntdll is only staged with PATCHED_NTDLL=1.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: found and fixed (poke's 2-hour box). Not gcc and not <a href="/rainyday/status/ticket/0022/">0022</a>: a version mismatch. The system32 the tests
+use (/scratch/rainyday/ros-iso/system32) is ReactOS 0.4.16-dev-2669-g56ca095 (MSVC, 2026-04-29: its ntoskrnl
+says so), not the 0db2415 of the ISO's name that ros-build.sh builds from. Between the two, RTL's
+RtlQueryEnvironmentVariable (ef70bdf990, 05-02) and kernel32's GetEnvironmentVariable (242937b122, 05-04) changed
+together: the old kernel32 passes MaximumLength = (nSize - 1) chars and the old RTL accepts a value that fills
+it without its NUL; the new RTL wants room for the NUL. So with a 0db2415 ntdll under the 56ca095 kernel32, a
+variable asked for with exactly the size GetEnvironmentVariableW(name, NULL, 0) gave comes back empty (the size
+again): where.exe's PATH and PATHEXT were empty, so it searched only the current directory; cmd's for /f the same.
+Shown by a probe (RtlQueryEnvironmentVariable_U at MaximumLength 64..72; kernel32 at nSize 33..35) with both
+ntdlls. (My earlier env probe used a fixed 2048-char buffer and could not see it; another round of probes ran
+with the ISO's ntdll by mistake after the PATCHED_NTDLL gate went in.)
+Fix: tools/ros-build.sh builds ntdll from the system32's own commit (ROS_NTDLL_COMMIT, default 56ca095), in a tree
+of its own (/scratch/rainyday/ros-56ca095, a worktree) with only the patches that touch dll/ntdll; <a href="/rainyday/status/ticket/0022/">0022</a> applies
+there unchanged. That ntdll is the default again in rulswtest (PATCHED_NTDLL=0: the ISO's).
+Follow-up: the other patched DLLs are still built from 0db2415 over a 56ca095 system32; each mixes only as far
+as its ABI with the others held still between the two (the patched kernel32 being &quot;tried apart&quot; may be this).</li>
+<li>2026-12-12: open -&gt; done. Fixed: ntdll built from the system32's commit (56ca095); suite PASS with it as the default, tls-check PASS</li>
+<li>2026-12-12: follow-up done in <a href="/rainyday/status/ticket/0130/">0130</a>: all core DLLs from 56ca095 now, the shell set from 0db2415 with an import check</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0129-a-gcc-built-reactos-ntdll-breaks-reactos-s-msvc.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

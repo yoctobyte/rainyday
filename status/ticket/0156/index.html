@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0156 /dev/rulsw: batched reads and writes, NOT&#39;s pollers woken alone — Rainyday</title>
+  <meta name="description" content="the kernel half of 0155&#39;s NT call path: one read takes every queued request, one write every reply; a queued call wakes NOT&#39;s pollers only">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0156/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0156 /dev/rulsw: batched reads and writes, NOT&#39;s pollers woken alone — Rainyday">
+  <meta property="og:description" content="the kernel half of 0155&#39;s NT call path: one read takes every queued request, one write every reply; a queued call wakes NOT&#39;s pollers only">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0156/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0156/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0156</span> /dev/rulsw: batched reads and writes, NOT&#39;s pollers woken alone</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-17</span></p>
+  
+  
+  <blockquote><p>the kernel half of 0155&#39;s NT call path: one read takes every queued request, one write every reply; a queued call wakes NOT&#39;s pollers only</p></blockquote>
+  <p>Kin of <a href="/rainyday/status/ticket/0155/">0155</a> (NOT throughput). <a href="/rainyday/status/ticket/0155/">0155</a>'s kprof (ntbench, APP mode, b6c7d3d): per NT call NOT polls, reads one request and writes one reply. poll 3.8 us, read 1.8 us, write 1.4 us (the big lock held 3+ us). And each queued call woke every poller in the system (wakeup(&amp;poll_chan)), not only NOT.</p>
+<p>Kernel side:</p>
+<ol>
+<li>A read of /dev/rulsw gives as many queued requests as fit (at least one: it waits for it, or EAGAIN). NOT's read of one request's size works as before.</li>
+<li>A write takes every whole reply in it. It stops at the first one refused: the count before it, or that one's error. Less than one reply is EINVAL. Half a reply at the end is left over (a short write).</li>
+<li>A queued request wakes only the pollers keyed to /dev/rulsw (poll_key and poll_wake_key, as eventfd's).</li>
+</ol>
+<p>NOT's side is rainyday-userspace's: read a burst in one read and answer it in one write, and use poll only when the read would block.</p>
+<p>Done when: user/rulswbatchtest passes (quick list), and NOT's single-request reads and writes still work (its suite).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: batched read and write, keyed poll wake (rulsw.c); rulswbatchtest ok in units (3 NT children: one read takes 3 calls, one write answers 3, stop at an unknown tag, half a reply left over, EINVAL under one reply, delegated exits carry the statuses). Left open for NOT's side and a kprof re-run (rainyday-userspace).</li>
+<li>2026-12-17: open -&gt; done. NOT reads 16 at a time since 80130df (rainyday-userspace): process_vm_readv per request 4.56 -&gt; 0.79 us, all NOT syscalls 9.5 -&gt; 6.0, their kernel time 26.6 -&gt; 16.1 us (ntbench, kprof; plexus loaded, ratios). rulswtest, d3d8-ddraw, sdlrender, winmerge and dosboxx PASS on e40f961.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0156-dev-rulsw-batched-reads-and-writes-not-s-pollers.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

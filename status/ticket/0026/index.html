@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0026 Who may look into another process — Rainyday</title>
+  <meta name="description" content="ptrace/process_vm/pidfd_getfd ignore capabilities and dumpable; /proc/pid/mem is checked at use (mempodipper); maps/cwd/exe/fd links readable by anyone; kernel pointers in /proc.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0026/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0026 Who may look into another process — Rainyday">
+  <meta property="og:description" content="ptrace/process_vm/pidfd_getfd ignore capabilities and dumpable; /proc/pid/mem is checked at use (mempodipper); maps/cwd/exe/fd links readable by anyone; kernel pointers in /proc.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0026/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0026/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0026</span> Who may look into another process</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>ptrace/process_vm/pidfd_getfd ignore capabilities and dumpable; /proc/pid/mem is checked at use (mempodipper); maps/cwd/exe/fd links readable by anyone; kernel pointers in /proc.</p></blockquote>
+  <p>Audit H5, Medium procfs, setuid personality, pidfd group signal, Low
+<code>uvm_access</code> items.</p>
+<ul>
+<li><code>ptrace_may_attach</code> (<code>procvm.c:12</code>): the target's permitted
+capabilities a subset of the tracer's, and <code>dumpable</code>, unless
+<code>CAP_SYS_PTRACE</code>. <code>pidfd_getfd</code> (<code>syscall.c:1888</code>) uses it.</li>
+<li><code>/proc/&lt;pid&gt;/mem</code>: checked and bound to the target's memory at open,
+not at read; &quot;self&quot; means the opener's memory then, not now
+(<code>procvm.c:25</code>).</li>
+<li>procfs <code>maps</code>, <code>cwd</code>, <code>exe</code>, fd and ns links: the ptrace check at read
+time, as <code>environ</code> and <code>auxv</code> have.</li>
+<li><code>/proc/net/unix</code>, <code>/proc/net/tcp</code>, fd link names: no kernel pointers
+(an id instead).</li>
+<li>setuid exec clears <code>PER_CLEAR_ON_SETID</code> (<code>elf.c:257</code>).</li>
+<li><code>pidfd_send_signal</code> to a group checks each member (<code>syscall.c:1849</code>).</li>
+</ul>
+<p>Done when: <code>user/accesstest.c</code> (as root setting up, then as a user): attach to a capability-holding same-uid process fails, <code>pidfd_getfd</code> on a setgid program fails, <code>/proc/&lt;pid&gt;/mem</code> opened before a setuid exec cannot write it after, and maps of a root process are unreadable; Linux, gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: ptrace_may_attach (procvm.c): same real ids, dumpable (every thread of the target), permitted caps a subset of the caller's, else CAP_SYS_PTRACE; pidfd_getfd uses it; set<em>id/setfs</em>id now clear dumpable as Linux's commit_creds (cred.c). /proc/&lt;pid&gt;/mem: checked and bound to the target's mm at open (procfs_open from open_at, file-&gt;mm held; procfs_mem_rw finds the process still on that mm, else 0); by inode alone (sendfile, loop) EIO. maps, exe, cwd, fd and ns links: ptrace check at read/follow time (EACCES); ramfs walk no longer follows a failed generator's buffer. Pipes and sockets get an id (anon_ino_next): fd links, /proc/net/tcp+udp+unix inode, fstat st_ino; /proc/net/unix Num is 0. Set-id or caps-gaining exec clears PER_CLEAR_ON_SETID before the image is laid out (cred_exec_gains, in proc.c's exec rather than elf.c). pidfd_send_signal PIDFD_SIGNAL_PROCESS_GROUP checks each member (signal_kill_group). uvm_access: no VMA_IO regions; a forced fault of a PROT_NONE page maps it without PTE_U. Also: a forked child's /proc/&lt;pid&gt; was root-owned until it changed ids (procfs_add ran before the creds were copied): procfs_owner after cred_fork. user/accesstest.c (quick list): fails on the old kernel in every case named, passes on gcc and pxx. Left: /proc/&lt;pid&gt; files are not root-owned while non-dumpable (Linux does); statx on a pipe/socket fd still has st_ino 0; ptrace checks use real ids also for /proc (Linux: fsuid).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0026-who-may-look-into-another-process.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

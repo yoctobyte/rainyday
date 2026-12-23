@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0098 M5: COM and script registration in NOT&#39;s registry — Rainyday</title>
+  <meta name="description" content="COM classes, ProgIDs, file types and script engines registered in NOT&#39;s registry as ReactOS setup does (DllRegisterServer of its DLLs, syssetup.inf&#39;s list): cscript finds no engine for .js; mshta and control show nothing">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0098/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0098 M5: COM and script registration in NOT&#39;s registry — Rainyday">
+  <meta property="og:description" content="COM classes, ProgIDs, file types and script engines registered in NOT&#39;s registry as ReactOS setup does (DllRegisterServer of its DLLs, syssetup.inf&#39;s list): cscript finds no engine for .js; mshta and control show nothing">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0098/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0098/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0098</span> M5: COM and script registration in NOT&#39;s registry</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>COM classes, ProgIDs, file types and script engines registered in NOT&#39;s registry as ReactOS setup does (DllRegisterServer of its DLLs, syssetup.inf&#39;s list): cscript finds no engine for .js; mshta and control show nothing</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>ReactOS setup registers its COM DLLs (syssetup.inf's RegisterDlls: DllRegisterServer each); NOT's registry has none of it, so script engines (.js/.vbs), scrrun's Scripting.Dictionary, mshtml's document, shell folders and control panel items are unknown.</p>
+<p>Done when: cscript runs a .js using Scripting.Dictionary and FileSystemObject; mshta shows an .hta; control opens the control panel; the registration is made once (at NOT's first start or by tools/not-bundle.sh), not by hand-written .reg lines.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: open -&gt; working. started</li>
+<li>2026-12-11: Registration: not/not-register runs ReactOS's regsvr32 /s on each DLL syssetup.inf lists ([OleControlDlls], the second setup stage), once, at NOT's first start (NOT starts it detached after ready; NOT_REGISTER=0: not). not-bundle ships it with the INF, regsvr32, atl100 and the DLLs; rulswtest APPREG=1 does it before the APP program. jscript and scrrun registered: cscript runs a .js using Scripting.Dictionary and FileSystemObject. Two NOT bugs found on the way, both fixed: (1) NOT's view table (1024) was never cleared when a process exited, so after ~42 processes a new view went unrecorded and its unmap failed; ReactOS's loader then asserted in a loop (regsvr32's 43rd run hung, eating memory). Views now go with their process, and a full table is logged (rulswtest fails on it). (2) Handles with tag bits (the low two, which NT ignores) were rejected: ATL's registrar closes keys that way. ntm3 checks it. Debug aid: SIGUSR1 to NOT toggles verbose. NOT_STATS lines now count processes. Still to do: a full registration pass with the views fix, and the failures it leaves.</li>
+<li>2026-12-11: Full pass with the views fix: 71 of 75 registered (41 before). Then: not-register honours the INF's flags (2: DllInstall only, regsvr32 /n /i: wininet; 3: both), and the type libraries (stdole2, stdole32, mshtml.tlb) are staged and bundled: mshtml and wininet register too. Left: cryptdlg (its crypto context: RPC server unavailable, 1722) and w32time (registers itself as a service): both need the service manager running, logged on <a href="/rainyday/status/ticket/0099/">0099</a>. wbem's three are not on ReactOS's ISO. cscript runs JScript with Scripting.Dictionary and FileSystemObject.</li>
+<li>2026-12-11: working -&gt; done. 73 of 75 register; the 2 left need services (<a href="/rainyday/status/ticket/0099/">0099</a>)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0098-m5-com-and-script-registration-in-not-s-registry.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

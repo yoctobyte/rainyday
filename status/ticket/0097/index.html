@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0097 M5: user32&#39;s create-message assert under msiexec (a WM_NCCREATE&#39;s packed class) — Rainyday</title>
+  <meta name="description" content="msiexec&#39;s message box never shows: user32 asserts 8000 times (message.c:454, L&#39;S&#39; == class) on a WM_NCCREATE/WM_CREATE whose packed CREATESTRUCT class NOT encodes differently on some path">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0097/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0097 M5: user32&#39;s create-message assert under msiexec (a WM_NCCREATE&#39;s packed class) — Rainyday">
+  <meta property="og:description" content="msiexec&#39;s message box never shows: user32 asserts 8000 times (message.c:454, L&#39;S&#39; == class) on a WM_NCCREATE/WM_CREATE whose packed CREATESTRUCT class NOT encodes differently on some path">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0097/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0097/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0097</span> M5: user32&#39;s create-message assert under msiexec (a WM_NCCREATE&#39;s packed class)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>msiexec&#39;s message box never shows: user32 asserts 8000 times (message.c:454, L&#39;S&#39; == class) on a WM_NCCREATE/WM_CREATE whose packed CREATESTRUCT class NOT encodes differently on some path</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>ReactOS's user32 unpacks a kernel-sent WM_NCCREATE/WM_CREATE's CREATESTRUCT expecting its class as 'A'+atom or 'S'+string (message.c:454). Under msiexec /? it gets neither, about 8000 times over, and its message box never shows. Some path in NOT (a dialog's, or a message sent on) packs the class differently.</p>
+<p>Done when: msiexec /? shows its usage box in rulswtest's APP mode with no assert; the path fixed, a test covering it.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: open -&gt; working. started</li>
+<li>2026-12-10: Found: NtUserCreateWindowEx packed the CREATESTRUCT into a fixed 1104-byte buffer. A window name can be up to 511 characters and the class 255, so msiexec's long usage text overflowed it: the class went past the buffer, which was both memory corruption in NOT and the reason user32's 'A'/'S' check failed. The window text was also cut to 511 characters at creation and to 1024 by NtUserDefSetText. Now the packed CREATESTRUCT is a flexible array sized to its strings, names are read up to 32767 characters at creation and in DefSetText, and the ANSI string reader is no longer cut at 1 KiB. msiexec /? shows its whole usage box with no assert. ntwin checks a 3000-character static's text and class (rulswtest PASS).</li>
+<li>2026-12-10: working -&gt; done. fixed; ntwin covers it</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0097-m5-user32-s-create-message-assert-under-msiexec-a.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

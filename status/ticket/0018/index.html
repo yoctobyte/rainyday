@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0018 Frame reference counts cannot overflow — Rainyday</title>
+  <meta name="description" content="Frame refs are 16 bits and never saturate: map one page 65,536 times, one munmap frees a page still mapped.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0018/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0018 Frame reference counts cannot overflow — Rainyday">
+  <meta property="og:description" content="Frame refs are 16 bits and never saturate: map one page 65,536 times, one munmap frees a page still mapped.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0018/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0018/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0018</span> Frame reference counts cannot overflow</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · mm · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>Frame refs are 16 bits and never saturate: map one page 65,536 times, one munmap frees a page still mapped.</p></blockquote>
+  <p>Audit C3. <code>mm/pmm.c:19</code> (<code>uint16_t *refs</code>), <code>:74</code> (<code>refs[...]++</code>), and
+the bulk refs (<code>arch_bulk_refs</code>, also 16 bits). No <code>max_map_count</code>.</p>
+<p>Fix: 32-bit counts (memory: 4 bytes per frame), a check in <code>frame_ref</code>
+that refuses (or panics) near the top rather than wrapping, and a limit on
+regions per process (Linux: 65530, <code>vm.max_map_count</code>).</p>
+<p>Done when: <code>user/reftest.c</code> maps one memfd page 70,000 times (or until the map limit says no), unmaps them, and the system stays sound (the memtest suite after it passes); gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: frame counts are 32 bits (pmm.c; the bulk pages' stay 16), and a full count sticks: frame_free leaves it, the page leaks rather than being freed while mapped. A process has at most MAX_MAP_COUNT (65530) regions, as Linux, checked in uvm_new and the two split paths (ENOMEM); /proc/sys/vm/max_map_count shows it. user/reftest.c (quick list): one memfd page mapped 140 times, 480 forked children (67,340 references), children killed, churn; the page keeps its contents. The old kernel panics ('unhandled trap'). 'reftest limit' splits a region to the limit: refused after 65,520 splits (ENOMEM); it takes about 16 minutes, the regions being a list (<a href="/rainyday/status/ticket/0045/">0045</a>). Units 56/56 at -smp 4, make test/test-sh, both kernels; esp32-hello.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0018-frame-reference-counts-cannot-overflow.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

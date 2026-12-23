@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0050 rumpnic built by pxx, in the tree — Rainyday</title>
+  <meta name="description" content="frank-user&#39;s harness builds rumpnic from pxx objects (replaying 0044&#39;s cc-commands.log); bring it into the tree as a script and a regress check">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0050/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0050 rumpnic built by pxx, in the tree — Rainyday">
+  <meta property="og:description" content="frank-user&#39;s harness builds rumpnic from pxx objects (replaying 0044&#39;s cc-commands.log); bring it into the tree as a script and a regress check">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0050/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0050/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0050</span> rumpnic built by pxx, in the tree</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · build · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>frank-user&#39;s harness builds rumpnic from pxx objects (replaying 0044&#39;s cc-commands.log); bring it into the tree as a script and a regress check</p></blockquote>
+  <p>frank-user (2026-11-18): with pxx eb4fa82035 (latest), every compile in
+~/rainyday-payload/rump-gcc/cc-commands.log (ticket <a href="/rainyday/status/ticket/0044/">0044</a>'s build, 471)
+replayed through pxx, archived with NetBSD's rumpns_ renaming (kernel
+members renamed, rumpcomp_user members left on libc names) and linked by
+<code>make -C drivers rumpnic</code>, gives a rumpnic that passes
+tools/rumpnictest.sh on the pxx kernel (e1000: wm0; rtl8139: re0).
+The pxx fixes it took: ELF TLS in objects, -fcommon, host errno in
+--system-libs objects, block-scope extern lists, parenthesised block
+extern names (link sets), initialised flexible array members.</p>
+<p>Their harness: ~/rump-pxx-work (pxxcc_s2.py keys by (cwd, src);
+mkarch2.py the archive rule), using docs/rump-pxx/harness shims. They
+leave its form in this tree to us.</p>
+<p>Wanted: tools/rump-pxx-build.sh OUT (from a rump-build.sh tree's log),
+or a RUMPCC= mode of rump-build.sh; a regress check &quot;rumpnic built by
+pxx&quot; (e1000, rtl8139) on both kernels; the userland-driver story told
+end to end in docs/rump-nic.md.</p>
+<p>Done when: the script builds it from a clean OUT with the published pxx,
+and regress runs it.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: frank-user's notes (the harness ~/rump-pxx-work is frozen; changes come as dated copies): (1) compile: PXX=&lt;pascal26&gt; JOBS=8 python3 -I pxxcc_s2.py &lt;tree&gt;/cc-commands.log &lt;out&gt; --freestanding --system-libs -include &lt;harness&gt;/gcc-predef.h -include &lt;harness&gt;/layer-none.h; forwards -fcommon, drops other -f; objects tagged md5(cwd NUL src), results.tsv column 5 = cwd. (2) archives: python3 -I mkarch2.py &lt;tree&gt;/cc-commands.log &lt;tree&gt;/obj &lt;out&gt; &lt;W&gt; &lt;17 archive paths, drivers/Makefile's order&gt;; renames a member by NetBSD's rule only where gcc's was; rumpcomp_user members keep libc names. (3) &lt;W&gt; also needs dest.stage -&gt; &lt;tree&gt;/obj/dest.stage and lib/librumpuser/librumpuser.a -&gt; gcc's (librumpuser stays gcc-built). (4) allarch.txt has stale /tmp paths (sed). init.o + pcistub.c: a host-only rump_init smoke test (rv 0 in ~1 s), catches kernel-side panics without a VM. Needs pxx latest-eb4fa82035 or newer (earlier: panic at config_attach).</li>
+<li>2026-11-20: pxx latest-6cdc4bea7e (2026-11-20, from the pxx session): plain x86-64 C --emit-obj puts C initialisers in .data/.rodata, so NetBSD-style link sets are filled at load (the rump caveat: they read NULL before .init_array). --no-c-static-data gives the old behaviour; freestanding kernel objects unchanged. Retry rumpnic with it.</li>
+<li>2026-11-20: tools/rump-pxx-build.sh TREE OUT (frank-user's pxxcc_s2.py and mkarch2.py as tools/rump-pxx/pxxcc.py and mkarch.py, unchanged): with pxx latest-b2f076bcb7 all 471 compile (~25 min, 3 jobs, busy host), 17 archives rebuilt, rumpnic linked (drivers/Makefile RUMPNIC=, rump-libs). rumpnictest passes with it: e1000, igb as 150, pcnet, rtl8139 and e1000 under the IOMMU as 150, gcc and pxx kernels. regress (devices) builds it from ~/rainyday-payload/rump-gcc (RUMP_TREE=) and runs e1000 and rtl8139/IOMMU/150 on both: ok. Still gcc: rumpnic.c's glue and librumpuser. docs/rump-nic.md 'Built by pxx'.</li>
+<li>2026-11-20: open -&gt; done. done: built from a clean OUT with the published pxx, in regress</li>
+<li>2026-11-21: 2026-11-21: the all-pxx link (pxx latest-c96c6c0f94, ELF TLS in --link): tools/rump-pxx-build.sh ALLPXX=1 links rumpnic.pxx (458 rump objects; librumpuser but rumpuser_mem, virtif_user.c, rumpnic.c, vfiodev.c, confine.c compiled hosted), nothing of gcc's. It boots its rump kernel and then fails: assertion pthread_getspecific(curlwpkey) == NULL (rumpuser_pth.c:731). Cause (reduced to a 10-line program): in pxx's hosted --emit-obj/--link, a C __thread is one variable for every thread, so crtl's pxx_key_val[] (lib/crtl/src/pthread.c:271) makes pthread keys process-global. Reported to pxx with the repro; retest rumpnictest e1000 and rtl8139 with the next release.</li>
+<li>2026-11-21: 2026-11-21: all pxx runs. pxx fixed __thread in hosted objects (latest-37dc0dfe2d: real ELF TLS without --system-libs, crtl's pthread keys per thread). rumpnic.pxx (ALLPXX=1) passes rumpnictest for e1000, rtl8139 (IOMMU, as 150) and pcnet: DHCP, ping, a fetch; no glibc or gcc strings in it (the gcc-linked one: 71). In regress (ALLPXX=1 build, e1000 and rtl8139).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0050-rumpnic-built-by-pxx-in-the-tree.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

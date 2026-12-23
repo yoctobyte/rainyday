@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0099 M5: ReactOS&#39;s services under NOT (eventlog, RPC/DCOM, plugplay) — Rainyday</title>
+  <meta name="description" content="ReactOS&#39;s services started by services.exe under NOT in a full install (eventlog, rpcss/DCOM, plugplay, ...): eventvwr says the RPC server is unavailable; NOT&#39;s ncalrpc/LPC as their transport">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0099/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0099 M5: ReactOS&#39;s services under NOT (eventlog, RPC/DCOM, plugplay) — Rainyday">
+  <meta property="og:description" content="ReactOS&#39;s services started by services.exe under NOT in a full install (eventlog, rpcss/DCOM, plugplay, ...): eventvwr says the RPC server is unavailable; NOT&#39;s ncalrpc/LPC as their transport">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0099/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0099/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0099</span> M5: ReactOS&#39;s services under NOT (eventlog, RPC/DCOM, plugplay)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>ReactOS&#39;s services started by services.exe under NOT in a full install (eventlog, rpcss/DCOM, plugplay, ...): eventvwr says the RPC server is unavailable; NOT&#39;s ncalrpc/LPC as their transport</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>services.exe runs under NOT (lsass, the SCM), but ReactOS's own services do not start in a full install: eventvwr gets 'the RPC server is unavailable'. eventlog, rpcss (DCOM's activator), plugplay and the like, over NOT's LPC/ncalrpc.</p>
+<p>Done when: a full not-bundle install starts eventlog and rpcss; eventvwr lists the logs; an out-of-process COM server (a local server) is activated.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: From <a href="/rainyday/status/ticket/0098/">0098</a>: cryptdlg's and w32time's registration need services.exe (and lsass) running while not-register runs; once services work under NOT, not-register could start them first.</li>
+<li>2026-12-11: open -&gt; working. started</li>
+<li>2026-12-11: Done. The services' own files were what was missing: tools/not-service-files.sh lists every service's ImagePath and ServiceDll in NOT's registry, plus services.exe, lsass and the spooler's by-name DLLs; not-bundle ships them, and rulswtest stages them when services run. NOT now starts not/not-start once ready, as Windows's session manager would: services.exe and lsass (NOT_SERVICES=0: not), then not-register (so cryptdlg's and w32time's registration find the service manager). rulswtest APPSTART=1 does the same. With that: eventlog, rpcss, DcomLaunch (plugplay), the svchost groups (srvsvc, wkssvc, browser, schedsvc...) start, and eventvwr lists the System and Application logs. New user/ntcomsrv.c is an out-of-process COM server and its client in one: activated over rpcss (CLSCTX_LOCAL_SERVER), its IPersist::GetClassID answers from the server's process. Check: APPSTART=1 APP=ntcomsrv.exe APPFILES=ntcomsrv.exe=... APPPRE='cp /tmp/ntcomsrv.exe .; regsvr32 ole32, oleaut32, actxprxy' (actxprxy: IServiceProvider's proxy, which combase marshals its class objects to rpcss with). Left, not in this ticket: the spooler's localspl fails its DllMain (c0000142); wbem's wmisvc is not on ReactOS's ISO; services.exe's first RegisterEventSource calls come before eventlog is up (1722).</li>
+<li>2026-12-11: working -&gt; done. services start with NOT; eventvwr lists logs; a local COM server activated</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0099-m5-reactos-s-services-under-not-eventlog-rpc-dcom.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

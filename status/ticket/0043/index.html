@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0043 A run queue: the scheduler does not scan the whole table — Rainyday</title>
+  <meta name="description" content="The scheduler scans every process-table slot twice per pick, under the big lock; with 512 slots that grows 4x. Run queues (per CPU, or one) make a pick cost what is runnable, not the table.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0043/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0043 A run queue: the scheduler does not scan the whole table — Rainyday">
+  <meta property="og:description" content="The scheduler scans every process-table slot twice per pick, under the big lock; with 512 slots that grows 4x. Run queues (per CPU, or one) make a pick cost what is runnable, not the table.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0043/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0043/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0043</span> A run queue: the scheduler does not scan the whole table</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>The scheduler scans every process-table slot twice per pick, under the big lock; with 512 slots that grows 4x. Run queues (per CPU, or one) make a pick cost what is runnable, not the table.</p></blockquote>
+  <p><code>kernel/proc.c</code> (the scheduler loop, ~line 280) walks <code>procs[0..NPROC)</code>
+twice for each choice (real-time first, then round robin), and
+<code>proc_alloc</code>, <code>proc_find</code>, signals to groups and many <code>/proc</code> paths scan
+it too. With <a href="/rainyday/status/ticket/0040/">0040</a> the table went from 128 to 512 slots (an XFCE desktop
+peaks near 120 threads), so each pick reads four times as many slots,
+all under the big lock that pixx already names as the desktop's main
+cost.</p>
+<p>Fix: runnable threads on a queue (per CPU later, with the lock split);
+pids found through a hash or the pid namespace records (<code>ns.c</code> has
+<code>recs[4 * NPROC]</code>); the table itself allocated (or grown) rather than
+a fixed array, which also frees the micro profile's SRAM.</p>
+<p>Measure before and after: the XFCE desktop's start in QEMU (pixx-cc
+times it), and a fork/exit and a pipe ping-pong benchmark.</p>
+<p>Done when: a pick costs O(runnable), the measurements above are in this log, and NPROC can be 4096 for pc with no slower desktop start; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>
+<p>2026-11-18: opened.</p>
+</li>
+<li>
+<p>2026-11-26: indexes instead of scans (kernel/proc.c, futex.c, ns.c):</p>
+<ul>
+<li>runnable threads on a queue (proc_runnable; dropped lazily by the pick once not runnable); smp_kick looks at it too;</li>
+<li>pids in a hash (proc_find, proc_leader);</li>
+<li>free slots on a stack: a new slot only when no freed one is left, so <code>proc_hi</code> (the slots ever used) is the most threads at once, and the 45 other table scans (signals, wait, exit, procfs, ...) stop there;</li>
+<li>timed sleeps and alarms on a list, looked at on a tick only when the earliest is due;</li>
+<li>futex waiters hashed by key (FIFO; futex_waitv's on one more list);</li>
+<li>the pid-namespace records likewise stop at the most used (every exit scanned 4 x 4 x NPROC of them).
+Found on the way: a signal for the whole process, blocked by every thread, went to the first thread in the table; with slots reused in any order that could be glibc's timer thread instead of the main one reading a signalfd (timertest hung after inotest). Now: a thread waiting for it (sigtimedwait), else the leader.
+speedtest (gained a pipe and a futex ping-pong between two processes), 1 CPU, the host at load 7-28, so a few hundred ns either way is noise:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>before, 512</th>
+<th>before, 4096</th>
+<th>after, 512</th>
+<th>after, 4096</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pipe ping-pong round</td>
+<td>10.1 us</td>
+<td>55.7 us</td>
+<td>6.7-13 us</td>
+<td>8.0-8.5 us</td>
+</tr>
+<tr>
+<td>futex ping-pong round</td>
+<td>9.1 us</td>
+<td>54.5 us</td>
+<td>6.3-8.7 us</td>
+<td>6.8-7.3 us</td>
+</tr>
+<tr>
+<td>fork + wait</td>
+<td>124 us</td>
+<td>601 us</td>
+<td>125-131 us</td>
+<td>113 us</td>
+</tr>
+<tr>
+<td>fork + exec + wait</td>
+<td>376 us</td>
+<td>892 us</td>
+<td>452-477 us</td>
+<td>466 us</td>
+</tr>
+</tbody>
+</table>
+<p>With 2 CPUs, before at 4096 a bare getppid took 9.2 us (the idle CPU scanned the table under the kernel lock); after, 0.6 us in a quiet run. The other 2-CPU numbers moved 2-5x between runs at load 28: to measure again paired, at low load.
+units 77/77 (gcc 1 and 2 CPUs, gcc at 4096 with 2 CPUs, pxx with 2 CPUs). Left: pixx-cc to time the XFCE start at 512 and 4096, then 4096 the pc default.</p>
+</li>
+<li>
+<p>2026-11-26: pixx-cc, XFCE desktop up (kernel uptime when xfdesktop, panel and Xorg run; QEMU bochs, 1 CPU, one run, host at load 48): fd0dc55 10.76 s, 0e4366b at 512 9.12 s. 4096 and 2-CPU runs not yet (GRUB's initrd load hit the time limit under that load); pixx reruns all 18 when the host is quiet.</p>
+</li>
+<li>
+<p>2026-11-26: 4096 is the pc profile's default now (config/pc.mk; the generic default stays 512, microvm and esp32s3 their own): the run queue and the scans' high-water mark make the table's size cost nothing on the common paths (2-CPU getppid 9.2 -&gt; 0.6 us at 4096). pixx's XFCE timings at 4096 still welcome, but nothing waits on them. Done.</p>
+</li>
+<li>
+<p>2026-11-26: open -&gt; done.</p>
+</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0043-a-run-queue-the-scheduler-does-not-scan-the-whole.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

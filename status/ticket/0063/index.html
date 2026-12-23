@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0063 Shutdown and reboot as a real PC needs them — Rainyday</title>
+  <meta name="description" content="Write caches flushed, the other CPUs stopped, devices quiet and the IOMMU off before the machine goes off or restarts; the ACPI sleep sequence as the specification gives it; more ways to restart; panic=N; the power button turns it off">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0063/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0063 Shutdown and reboot as a real PC needs them — Rainyday">
+  <meta property="og:description" content="Write caches flushed, the other CPUs stopped, devices quiet and the IOMMU off before the machine goes off or restarts; the ACPI sleep sequence as the specification gives it; more ways to restart; panic=N; the power button turns it off">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0063/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0063/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0063</span> Shutdown and reboot as a real PC needs them</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · acpi · opened 2026-11-21</span></p>
+  
+  
+  <blockquote><p>Write caches flushed, the other CPUs stopped, devices quiet and the IOMMU off before the machine goes off or restarts; the ACPI sleep sequence as the specification gives it; more ways to restart; panic=N; the power button turns it off</p></blockquote>
+  <p>The owner (2026-11-21): on real hardware we want proper shutdown and
+reboot. What the kernel did, read 2026-11-21:</p>
+<ul>
+<li>Disks' write caches were never flushed: no FLUSH CACHE (AHCI), no
+Flush or shutdown notification (NVMe), no VIRTIO_BLK_T_FLUSH. A real
+disk can lose what it said it wrote, if the power goes then.</li>
+<li>The other CPUs ran on through power off, restart and panic (VEC_STOP
+had a handler, nobody sent it; a CPU spinning for the big lock has
+interrupts off, so it needs an NMI).</li>
+<li>Devices kept their bus mastering, and VT-d its translation, into the
+firmware's restart (Linux turns VT-d off at shutdown: some firmware
+hangs on a machine left so). A driver's device with DMA on and the
+IOMMU off can write anywhere: bus mastering goes off first.</li>
+<li>PM1 control was written as SLP_TYP|SLP_EN in one write, clearing
+SCI_EN and the rest; the specification (7.4.2.1) has SLP_TYP first,
+then SLP_EN, the other bits kept, WAK_STS cleared and the GPEs off.</li>
+<li>Restart: the FADT's reset register (I/O or memory, not PCI
+configuration space), the keyboard controller, port CF9, with no wait
+between them and nothing after.</li>
+<li>The QEMU exit port (0xF4) was written on any machine.</li>
+<li>No panic=N (restart N seconds after a panic): an unattended box stays
+down.</li>
+<li>KEY_POWER reached user space, and nothing there listened.</li>
+</ul>
+<p>Done when: each of these is done and checked in QEMU (the flushes and
+the shutdown notification seen in QEMU's trace; restart by each way;
+power off through the power button in the live image); gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-21: opened.</li>
+<li>2026-11-21: Done (2026-11-21): all of the above. tools/downtest.sh (in regress's ACPI section), gcc and pxx: q35 with 4 CPUs (3 busy) and a SATA, an NVMe and a virtio disk, each written: QEMU's trace shows FLUSH CACHE EXT and the NVMe Flush and shutdown notification, the kernel names each disk flushed, the machine goes off through \_S5; every reboot= way restarts pc and q35 (pc's FADT has no reset register: reboot=acpi goes on to the keyboard controller there); panic=1 restarts after a double fault; busybox acpid with the live image's handler turns the machine off on QMP system_powerdown. A planted bug (no NMI sent) is caught: 'other CPUs did not stop'. The live ISO (mklive over the Alpine minirootfs) went off through acpid, poweroff and init on QEMU's power button. Not checked: a real PC.</li>
+<li>2026-11-21: Left: USB disks (usbhid serves them as nbd devices) get no flush: nbd's NBD_CMD_FLUSH (when the server sets NBD_FLAG_SEND_FLUSH) and usbhid's SCSI SYNCHRONIZE CACHE. busybox init's ::shutdown umount -a -r runs before it kills usbhid, so what was written reaches the stick; its own cache is not flushed.</li>
+<li>2026-11-21: open -&gt; done. precommit green both kernels; downtest PASS gcc and pxx</li>
+<li>2026-11-21: First real PC, 2026-11-21: fordprefect (HP Pavilion 500-301nd, AMD A10-7800, UEFI, no IOMMU), the live image by GRUB's grub-reboot from its Ubuntu disk with rainyday.run/report/reboot=1: the job ran and reported, then the restart (FADT reset register, CF9 value 6) brought it back to Ubuntu 9 s later. Power off there: not checked yet (needs someone at the box to press the button).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0063-shutdown-and-reboot-as-a-real-pc-needs-them.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

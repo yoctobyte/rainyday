@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0150 A strip-rewritten dwrite.dll does not load under NOT — Rainyday</title>
+  <meta name="description" content="Wine 11.0&#39;s dwrite.dll, stripped of its debug sections (x86_64-w64-mingw32-strip --strip-debug), no longer loads under NOT (d2d1&#39;s delay-load of it finds nothing); the unstripped one does; the sections&#39; layout is the same">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0150/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0150 A strip-rewritten dwrite.dll does not load under NOT — Rainyday">
+  <meta property="og:description" content="Wine 11.0&#39;s dwrite.dll, stripped of its debug sections (x86_64-w64-mingw32-strip --strip-debug), no longer loads under NOT (d2d1&#39;s delay-load of it finds nothing); the unstripped one does; the sections&#39; layout is the same">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0150/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0150/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0150</span> A strip-rewritten dwrite.dll does not load under NOT</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-13</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>Wine 11.0&#39;s dwrite.dll, stripped of its debug sections (x86_64-w64-mingw32-strip --strip-debug), no longer loads under NOT (d2d1&#39;s delay-load of it finds nothing); the unstripped one does; the sections&#39; layout is the same</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: Found 12-13 doing <a href="/rainyday/status/ticket/0145/">0145</a>. With wine-build.sh's DLLs stripped (--strip-debug), tools/d3d11-check.sh NOTGPU=1's d2drect crashed at 0 (d2d1.dll+0x1a2dc, its call to DWriteCreateFactory: dwrite.dll not loaded, so the delay-load hook gave nothing). Everything stripped but dwrite: PASS; nothing stripped: PASS. Stripped vs not: the sections' names, sizes, addresses and file offsets the same, only the .debug_* sections gone; the headers differ in Characteristics (+0x200, IMAGE_FILE_DEBUG_STRIPPED), TimeDateStamp, CheckSum, SizeOfImage (0x32b000 -&gt; 0x73000). The other stripped DLLs (d3d11, dxgi, wined3d, d3dcompiler_47, d2d1...) load. Next: load the stripped dwrite.dll with a LoadLibrary probe in the VM and read NOT's log (peload's mapping, its DllMain: init_local_fontfile_loader, __wine_init_unix_call). Until then wine-build.sh copies the DLLs as built.</li>
+<li>2026-12-14: 12-14, narrowed: the stripped dwrite.dll loads under NOT on its own (a LoadLibrary probe: at its base and relocated) and its DWriteCreateFactory makes a factory both ways. The failure is only in d3d11-check NOTGPU=1 with all of wine-build's DLLs stripped (twice out of twice); all stripped but dwrite passes. d2d1 sits at its preferred base (rdx = its IID_IDWriteFactory, unrelocated); the crash is a jump to 0 straight from its DWriteCreateFactory thunk (the stack's top is d2d1's return address). notext.dll's ResolveDelayLoadedAPI now says on stderr when a delay-load fails (DLL!function, not loaded / no such function, the error): it said nothing in the failing run, so the delay-load either succeeded or was not reached through it. Next: a d2d1-only probe (D2D1CreateFactory, then a WIC bitmap render target: no Direct3D, no not-gpu), and NOT's call log (APPS_TRACE's USR1) around the crash. Parked: the DLLs ship unstripped meanwhile, nothing lost but size.</li>
+<li>2026-12-16: 12-16, found. Only dwrite stripped is enough (the other DLLs unstripped), 1 run in 4-5, so a race or a layout. d2drect's vectored handler (now kept: each access fault said, module+offset and address): ntdll.dll+0x7d15, ReactOS's loader snapping dwrite's imports (DllBase+FirstThunk of its 2nd descriptor, gdi32; the 1st, advapi32, on the same page, was read). NOT's NtProtectVirtualMemory takes the old protection from /proc/PID/maps (region()); with NOT logging when an address is not there: 'not: 30: /proc/30/maps ends at 32767 bytes, before 0x7f491afed000', 4 protects of dwrite's pages 'not in maps', then the fault. The kernel cuts generated proc files at 32 KiB (ramfs.c GEN_MAX) and regenerates them per read: <a href="/rainyday/status/ticket/0151/">0151</a> (kernel, rainyday). Stripping most likely only decides where dwrite lands (its 0x73000 bytes fit a high gap past maps' end; the unstripped 0x32b000 lands elsewhere; not checked): the bug is any DLL mapped past the 32 KiB. NOT now says so once on stderr (the cut) and, with NOT_MAPS_CHECK=1, each protect not in maps. Blocked on <a href="/rainyday/status/ticket/0151/">0151</a>.</li>
+<li>2026-12-16: open -&gt; blocked.</li>
+<li>2026-12-16: 12-16, done with <a href="/rainyday/status/ticket/0151/">0151</a> (rainyday's 50f5c32: generated proc files uncut, one text per open file). On a kernel built at 50f5c32: d3d11-check NOTGPU=1 with the stripped dwrite.dll, 10 runs of 10 pass, and maps is never cut. wine-build.sh strips again (--strip-debug: 60 MB to 13; WINE_DEBUGINFO=1 keeps the debug information). On the stripped DLLs: d3d11-check NOTGPU=1, d3d8-ddraw-check and ntd3d9-check PASS. A kernel before 50f5c32 (the NUC's bc07d1b among them) can still fail this way: notgpu-nuc.sh runs want a head image again.</li>
+<li>2026-12-16: blocked -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0150-a-strip-rewritten-dwrite-dll-does-not-load-under.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

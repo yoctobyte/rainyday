@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0192 Beyond the big kernel lock: many-core scaling — Rainyday</title>
+  <meta name="description" content="Split the big kernel lock where measurements show contention: measure first, hot paths out of it, then per-subsystem locks; a build option keeps the single lock.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0192/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0192 Beyond the big kernel lock: many-core scaling — Rainyday">
+  <meta property="og:description" content="Split the big kernel lock where measurements show contention: measure first, hot paths out of it, then per-subsystem locks; a build option keeps the single lock.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0192/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0192/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0192</span> Beyond the big kernel lock: many-core scaling</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">umbrella · proc · priority 60 · opened 2026-12-23</span></p>
+  
+  
+  <blockquote><p>Split the big kernel lock where measurements show contention: measure first, hot paths out of it, then per-subsystem locks; a build option keeps the single lock.</p></blockquote>
+  <p>Rainyday is SMP, but the kernel runs under one big lock (arch/common/smp.c:
+bkl_lock, released on sleep, handed over since <a href="/rainyday/status/ticket/0170/">0170</a>). User code and the
+userland drivers' threads run in parallel; time inside the kernel does
+not. With a kernel share k per CPU, the lock caps a machine at about 1/k
+CPUs. Userland drivers raise k for I/O (each I/O crosses the kernel once
+more than on Linux). The boxes we use have 4 cores at least (the NUC 4
+threads, borg 8, plexus 12, seven more): this matters for parallel builds,
+multi-stream networking, servers (<a href="/rainyday/status/ticket/0164/">0164</a>) and many cores.</p>
+<p>The owner (2026-12-23): an umbrella; a build option, since with 4 cores
+or fewer the finer locks may only add overhead. Not to wait for all the
+CPU ports (<a href="/rainyday/status/ticket/0167/">0167</a>), see the order below.</p>
+<p>Plan, each step its own ticket:</p>
+<ol>
+<li>Measure: the lock's wait and hold time per system call and per
+holder, by a build option (BKLSTAT=1, a /proc file), at 1, 2, 4 and 8
+CPUs: a parallel build, multi-stream TCP, the USB and GPU driver
+paths, pipes and futexes. On seven (many cores, KVM), and the NUC.
+Decides whether and where the rest goes.</li>
+<li>The hottest calls off the lock, where step 1 points: likely futex,
+time, pipe and socket reads and writes, the gate path between the
+kernel and the driver processes.</li>
+<li>A lock per subsystem, the big lock kept around what is not split yet
+(Linux's way): the scheduler with per-CPU run queues, memory with
+per-CPU page caches, files and the page cache, the network.
+Throughout: a lock-order checker (as Linux's lockdep) from the start;
+the units at 4 and 8 CPUs; long stress runs on seven; aarch64 as well as
+x86-64, since x86's strong memory order hides missing barriers.</li>
+</ol>
+<p>Build option: the new locks are written once, through asm/spinlock.h's
+portable type. BIGLOCK=1 (the default until the numbers say otherwise)
+makes them compile to nothing, so a small box keeps today's kernel
+exactly; BIGLOCK=0 builds the split kernel. Both are built in regress.</p>
+<p>Order against the ports: start now, alongside them. The split is
+portable code; a port needs only its asm/spinlock.h and asm/atomic.h
+(small), and aarch64 is already there to catch ordering bugs x86 hides.
+Ports after aarch64 add their primitives as they come.</p>
+<p>Done when: step 1's numbers are in; each hot path step 1 found is off the
+lock, or the numbers show it need not be; BIGLOCK=0 passes the units at 8
+CPUs on x86-64 and aarch64, with a parallel build on seven at least 1.5x
+faster at 8 CPUs than BIGLOCK=1, and BIGLOCK=1 no slower than today.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-23: opened.</li>
+<li>2026-12-23: Step 1, first numbers: the kernel built on Rainyday (tools/kernelhost.sh KPROF=1, gcc kernel, frozen pxx fa121ca7f934, make -jN at -smp N, KVM on seven; output byte-equal to the host's build each time). make's seconds: 1 CPU 124, 2 61, 4 35, 8 24 (2.03x, 3.54x, 5.17x). Seven's native Linux, the same build: -j2 51.7 s, -j4 26.0, -j8 14.2 (2 -&gt; 8: 3.65x; Rainyday 2.54x). The big lock: held 0.64-0.69 s in every run (at 8 CPUs 2.8% of the build's time, so free 97% of it); waits at system call entry 0.002 s (1 CPU), 0.10 (2), 0.14 (4), 0.34 (8). Page faults' time grows with the CPUs (pascal26's ~1500 faults each: 179 us a fault at 1 CPU, 300-460 at 8, while the lock is held 25-42 us of it): about 3 CPU-seconds at 8 CPUs, of 192 (8 x 24 s). So for a parallel build the lock costs about 2% at 8 CPUs; it is not what keeps Rainyday at 5.2x. The rest of the gap is idle CPUs: to find (wakeup latency of a halted vCPU, the disk's one INTx interrupt (irq 11), make's own serial parts). Caveats: /proc/kprof's table was full (1024 lines), so small entries are missing; a trap's wait for the lock and a waking sleeper's wait are inside the trap's time, not counted as 'lock wait'. tools/kernelhost.sh: KPROF=1; the top-level include/ archived with kernel/ (the uapi headers; it built nothing without them); a frozen pxx copied without git.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0192-beyond-the-big-kernel-lock-many-core-scaling.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

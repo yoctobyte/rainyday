@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0045 Regions in a tree — Rainyday</title>
+  <meta name="description" content="a process&#39;s regions are a linked list walked under the big lock: 65,000 of them make each mm call slow for every CPU">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0045/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0045 Regions in a tree — Rainyday">
+  <meta property="og:description" content="a process&#39;s regions are a linked list walked under the big lock: 65,000 of them make each mm call slow for every CPU">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0045/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0045/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0045</span> Regions in a tree</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">hardening · mm · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>a process&#39;s regions are a linked list walked under the big lock: 65,000 of them make each mm call slow for every CPU</p></blockquote>
+  <p>A process's regions (<code>struct vma</code>) are a singly linked list. uvm_find,
+uvm_new's gap search, mprotect/munmap splits and map_full (ticket <a href="/rainyday/status/ticket/0018/">0018</a>)
+all walk it, under the big kernel lock. Up to MAX_MAP_COUNT (65530)
+regions are allowed, as on Linux, so one process can make every one of its
+mm calls cost tens of thousands of steps while the other CPUs wait for
+the lock. Found running <code>reftest limit</code> (<a href="/rainyday/status/ticket/0018/">0018</a>): splitting one region page
+by page to the limit takes about 16 minutes here, about a second on Linux.</p>
+<p>Not a hole (nothing is corrupted), but a cheap way for any user to slow
+the whole machine, and real programs (browsers, JVMs, sanitizers) have
+thousands of regions.</p>
+<p>Fix: an ordered tree (a red-black tree, or a skip list) keyed by start,
+with the list kept for in-order walks if that is simpler; a region count
+in struct mm so map_full is O(1).</p>
+<p>Done when: <code>reftest limit</code> finishes in seconds on both kernels, and the
+quick list runs it.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-20: Done: the regions are also in an AVL tree by start (mm/vma.c; the list stays, in no order, for the code that walks it, with back links so unlinking is O(1)); struct mm counts them (map_full O(1)). uvm_find, lowest_overlap (now also uvm_overlap: brk's check), uvm_merge's neighbours, uvm_remove (from the lowest region meeting the range on), uvm_protect, uvm_sealed go down the tree. The empty heap is kept out of the tree (it may lie inside another mapping); brk and mremap's grow-in-place say when a region's end changed (uvm_resized); a region whose start moves is taken out and put back; fork's copy indexes its new list (uvm_index). vma.check=1: after each change list and tree are checked against each other (count, marks, order, no overlap, heights, balance) and a disagreement panics. Found by the new user/vmatest (20,000 random mmap/munmap/mprotect/mremap/brk/fork steps against a model, checked with mincore and /proc/self/maps; Linux passes): mprotect and a moving mremap did not join a region with like neighbours as Linux does, so a region split and protected back stayed in pieces and a later mremap of it was EFAULT; both join now (uvm_protect repeats the merge until nothing joins). reftest runs the map limit by default now (65,530 splits): 0.1 s gcc, 0.4 s pxx; the kernel before: 113 s (fails the test's 30 s bound). vmatest and reftest in the quick list; vmatest ok with vma.check=1.</li>
+<li>2026-11-20: open -&gt; done. tree, vmatest, reftest limit in the quick list</li>
+<li>2026-11-20: ultrareview 1 (a62bde0~1..47fdc22): the heap's region was freed when munmap or a MAP_FIXED mmap covered it whole, and brk then used the freed block (and since <a href="/rainyday/status/ticket/0045/">0045</a> linked it into the tree): an unprivileged use after free, pre-existing. Now the heap stays as an empty region. vmatest checks both ways (crashed on the old kernel). Also from the review: range_free and MAP_FIXED_NOREPLACE through uvm_overlap; uvm_unmapped walks the tree down (no list copy, no sort).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0045-regions-in-a-tree.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

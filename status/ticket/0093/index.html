@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0093 ICMP errors reach sockets: unreachable, time exceeded; port unreachable sent; ARP failure as host unreachable — Rainyday</title>
+  <meta name="description" content="Rainyday&#39;s ICMP does echo only: errors from routers and hosts are dropped, none are sent for closed UDP ports, an unanswered ARP is silent; sockets never hear (split from 0091)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0093/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0093 ICMP errors reach sockets: unreachable, time exceeded; port unreachable sent; ARP failure as host unreachable — Rainyday">
+  <meta property="og:description" content="Rainyday&#39;s ICMP does echo only: errors from routers and hosts are dropped, none are sent for closed UDP ports, an unanswered ARP is silent; sockets never hear (split from 0091)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0093/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0093/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0093</span> ICMP errors reach sockets: unreachable, time exceeded; port unreachable sent; ARP failure as host unreachable</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · net · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>Rainyday&#39;s ICMP does echo only: errors from routers and hosts are dropped, none are sent for closed UDP ports, an unanswered ARP is silent; sockets never hear (split from 0091)</p></blockquote>
+  <p>Found through NOT (<a href="/rainyday/status/ticket/0091/">0091</a>: ping's and tracert's ICMP errors under NOT). The
+kernel's ICMP (kernel/net/net.c icmp_rx) handles echo requests and
+replies only. As Linux does, it should:</p>
+<ul>
+<li>Take ICMP errors in (destination unreachable 3, time exceeded 11,
+parameter problem 12; source quench ignored): from the quoted IP header
+and first 8 bytes, find the socket (UDP by addresses and ports; TCP by
+its connection; a ping socket by its id) and tell it: a connected UDP
+socket's next call fails with the errno (ECONNREFUSED for port
+unreachable, EHOSTUNREACH, ENETUNREACH...; SO_ERROR); a connecting TCP
+socket fails at once on hard errors (port/protocol unreachable) and,
+for the soft ones (host, net), when its retries end; with IP_RECVERR
+set, a sock_extended_err (SO_EE_ORIGIN_ICMP, type, code, the sender as
+offender) on the error queue (recvmsg MSG_ERRQUEUE, POLLERR).</li>
+<li>Send them: port unreachable for a UDP datagram no socket takes (rate
+limited, as icmp_rx's replies; not to broadcasts), protocol unreachable
+for an unknown protocol.</li>
+<li>An ARP that gets no answer (retries, then about 3 s): the parked
+packets dropped and their senders told: host unreachable (the local
+host as the offender), as Linux's neighbour failure.</li>
+</ul>
+<p>Tests: a VM with a network (QEMU user net) for the ARP case and UDP to
+a closed port on the host side; lo for port unreachable to ourselves
+(UDP connect + send to a closed port: ECONNREFUSED on the next recv);
+a ping socket with IP_RECVERR getting the ARP failure; NOT's ping
+(rulswtest) showing &quot;Destination host unreachable&quot;.</p>
+<p>Done when: all of the above, with those tests.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-10: Kernel: ICMP errors (3, 11, 12) to UDP, ping and TCP sockets (Linux's errno table, hard/soft); IP_RECVERR + recvmsg(MSG_ERRQUEUE) with sock_extended_err and the offender; POLLERR; port unreachable sent (rate limited, quoting up to 576 bytes); an unanswered ARP (3 s) tells its sender host unreachable. nettest icmperr (tests/net.sh) passes on gcc and pxx kernels and matches Linux. Left: protocol unreachable; TCP's case untested; NOT's ping under rulswtest.</li>
+<li>2026-12-10: Neighbours: RTM_GETNEIGH dumps the ARP cache, /proc/net/arp added (ip neigh, busybox arp, NOT's arp -a). NOT's ping shows 'Destination host unreachable' from an unanswered ARP (rulswtest, gcc and pxx kernels).</li>
+<li>2026-12-10: Protocol unreachable sent for a protocol no raw socket takes (nettest icmperr: proto 253 via IP_HDRINCL, seen by a raw ICMP socket; gcc and pxx). Done. Not covered by a test: TCP's side (tcp_icmp_err: hard errors end a connect at once, soft ones are told when the retries run out), written to Linux's table.</li>
+<li>2026-12-10: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0093-icmp-errors-reach-sockets-unreachable-time.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

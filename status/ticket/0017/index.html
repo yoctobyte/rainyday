@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0017 A mapping never gets more than its file allows — Rainyday</title>
+  <meta name="description" content="mprotect adds PROT_WRITE/PROT_EXEC to a read-only shared file mapping (any user writes /etc/passwd); mremap grows device regions over all of RAM.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0017/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0017 A mapping never gets more than its file allows — Rainyday">
+  <meta property="og:description" content="mprotect adds PROT_WRITE/PROT_EXEC to a read-only shared file mapping (any user writes /etc/passwd); mremap grows device regions over all of RAM.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0017/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0017/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0017</span> A mapping never gets more than its file allows</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · mm · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>mprotect adds PROT_WRITE/PROT_EXEC to a read-only shared file mapping (any user writes /etc/passwd); mremap grows device regions over all of RAM.</p></blockquote>
+  <p>Audit C1 (<strong>reproduced</strong>: uid 1000 rewrote a root-owned 0644 file), C7,
+and Medium <code>F_ADD_SEALS</code>.</p>
+<ul>
+<li><code>uvm_protect</code> (<code>mm/vma.c:342</code>) sets <code>v-&gt;prot</code> with no check; the
+file's open mode, the mount's noexec/ro, seals and <code>SHM_RDONLY</code> are
+checked only in <code>sys_mmap</code> (<code>syscall.c:1073</code>). Record the most a region
+may ever have (<code>VMA_MAYWRITE</code>, <code>VMA_MAYEXEC</code>, set where it is made:
+mmap, shmat, exec) and refuse more in mprotect, as Linux's <code>VM_MAY*</code>.</li>
+<li><code>sys_mremap</code> (<code>syscall.c:1270</code>, <code>:1292</code>) grows a <code>VMA_IO</code> region in
+place or moves it with its flags; <code>uvm_fault</code> maps <code>off + N</code> with no
+end. Refuse growing <code>VMA_IO</code> (Linux: <code>VM_DONTEXPAND</code>), and bound the
+fault by the device's length.</li>
+<li><code>F_ADD_SEALS</code> with <code>F_SEAL_WRITE</code> while a writable shared mapping
+exists: <code>-EBUSY</code>.</li>
+<li><code>fb_mmap</code>, <code>vfio_dev_mmap</code> ignore the fd's access mode.</li>
+</ul>
+<p>Done when: <code>user/mprottest.c</code>: as uid 1000, mprotect RW on a read-only shared map of a root file fails (EACCES), so does PROT_EXEC on noexec, writing a sealed memfd, and mremap growth of /dev/fb0; Linux, gcc and pxx kernels.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: VMA_NOWRITE/VMA_NOEXEC set at mmap (fd mode, seals, noexec mount), shmat (SHM_RDONLY) and device maps (fd mode); uvm_protect refuses more (EACCES); mremap does not grow VMA_IO (EFAULT, as Linux's VM_DONTEXPAND); F_SEAL_WRITE is EBUSY while a shared map could write (Linux's rule). user/mprottest.c: ok on Linux (as a user), gcc and pxx (units, and an ISO boot with /dev/fb0); tests/security/mprotect-write.c: not reproduced. Full units 51/51 at -smp 4 and make test/test-sh, both kernels.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0017-a-mapping-never-gets-more-than-its-file-allows.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

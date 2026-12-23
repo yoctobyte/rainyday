@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0003 Units and profiles in the build — Rainyday</title>
+  <meta name="description" content="Optional subsystems are whole units chosen by a profile; #ifdef on configuration only in headers and the Makefile.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0003/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0003 Units and profiles in the build — Rainyday">
+  <meta property="og:description" content="Optional subsystems are whole units chosen by a profile; #ifdef on configuration only in headers and the Makefile.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0003/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0003/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0003</span> Units and profiles in the build</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · build · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>Optional subsystems are whole units chosen by a profile; #ifdef on configuration only in headers and the Makefile.</p></blockquote>
+  <p>State: done (the mechanism and seven units; more units as follow-ups below)</p>
+<p>The Makefile chooses whole files per unit (<code>ARCH</code>, <code>PROFILE</code>, Linux's
+<code>obj-$(CONFIG_X)</code> pattern); a generated or hand-kept <code>config.h</code> per
+profile defines <code>CONFIG_*</code>; each unit's header gives inline stubs when
+off. First units: PCI, ACPI, AHCI, NVMe, e1000, virtio, namespaces,
+seccomp, ptrace, ext2/3/4, networking, the screen console.</p>
+<p>Done when: <code>make PROFILE=pc</code> gives today's kernel; switching a unit off
+builds and boots (minus that feature); no <code>#ifdef CONFIG_</code> in <code>.c</code> bodies
+except with a comment.</p>
+<h2 id="how-it-works">How it works</h2>
+<ul>
+<li><code>kernel/config/&lt;profile&gt;.mk</code> sets <code>ARCH</code> and <code>CONFIG_&lt;UNIT&gt; := y</code> for
+each unit that is on. <code>make PROFILE=&lt;name&gt;</code> (default <code>pc</code>) builds into
+<code>build/&lt;toolchain&gt;</code> for <code>pc</code>, <code>build/&lt;toolchain&gt;-&lt;profile&gt;</code> otherwise.</li>
+<li>The Makefile names a unit's files with <code>$(call unit,NAME,files)</code>, in
+the source list's own order (so the link order, and the <code>pc</code> kernel,
+stay as they were: byte-identical with gcc and with pxx).</li>
+<li><code>$(BUILD)/include/config.h</code> is generated from the profile: one
+<code>#define CONFIG_&lt;UNIT&gt; 1</code> per unit that is on. Headers include it.</li>
+<li>A unit's header declares its functions when it is on and gives
+<code>static inline</code> stubs when it is off (PCI finds nothing, a disk driver
+finds no disks, seccomp answers <code>EINVAL</code> as Linux without it does).</li>
+<li><code>make check-units</code> fails on a <code>#if</code> over a <code>CONFIG_</code> in any <code>.c</code> file
+(an exception carries <code>unit-ifdef-ok</code> and a reason).</li>
+</ul>
+<h2 id="units-so-far">Units so far</h2>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>Files</th>
+<th>Off means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SCREEN</code></td>
+<td><code>arch/x86_64/screen.c</code>, <code>kbd.c</code>, <code>dev/font.c</code></td>
+<td>serial console only</td>
+</tr>
+<tr>
+<td><code>PCI</code></td>
+<td><code>dev/pci.c</code>, <code>arch/x86_64/pci.c</code></td>
+<td>no PCI devices (virtio over MMIO still works)</td>
+</tr>
+<tr>
+<td><code>VIRTIO</code></td>
+<td><code>dev/virtio.c</code>, <code>dev/virtio_blk.c</code>, <code>net/virtio_net.c</code></td>
+<td>no virtio disks or network</td>
+</tr>
+<tr>
+<td><code>AHCI</code></td>
+<td><code>dev/ahci.c</code></td>
+<td>no SATA disks</td>
+</tr>
+<tr>
+<td><code>NVME</code></td>
+<td><code>dev/nvme.c</code></td>
+<td>no NVMe disks</td>
+</tr>
+<tr>
+<td><code>NBD</code></td>
+<td><code>dev/nbd.c</code></td>
+<td>no /dev/nbdN (no USB storage)</td>
+</tr>
+<tr>
+<td><code>E1000</code></td>
+<td><code>net/e1000.c</code></td>
+<td>no Intel network card</td>
+</tr>
+<tr>
+<td><code>SECCOMP</code></td>
+<td><code>seccomp.c</code></td>
+<td><code>seccomp(2)</code> and <code>PR_SET_SECCOMP</code> answer <code>EINVAL</code></td>
+</tr>
+<tr>
+<td><code>AML</code></td>
+<td><code>acpi/aml.c</code>, <code>acpi/acpi_ns.c</code>, <code>acpi/ec.c</code>, <code>arch/x86_64/acpi_aml.c</code>, <code>acpi_os.c</code></td>
+<td>PCI lines as the firmware wrote them, <code>\_S5</code> by pattern, no power button</td>
+</tr>
+</tbody>
+</table>
+<p>Profiles: <code>pc</code> (all of them) and <code>microvm</code> (virtio only: Firecracker and
+QEMU's microvm).</p>
+<h2 id="follow-ups-units-still-to-make">Follow-ups (units still to make)</h2>
+<p>Units for ptrace, namespaces, ACPI, ext2/3/4, networking as a whole,
+the screen's arch split, and the <code>micro</code> profile itself (<a href="/rainyday/status/ticket/0004/">0004</a>).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0003-units-and-profiles.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

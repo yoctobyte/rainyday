@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0006 Locking primitives per arch — Rainyday</title>
+  <meta name="description" content="Atomics and spinlocks per arch, so locking does not hard-code x86 instructions.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0006/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0006 Locking primitives per arch — Rainyday">
+  <meta property="og:description" content="Atomics and spinlocks per arch, so locking does not hard-code x86 instructions.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0006/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0006/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0006</span> Locking primitives per arch</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · arch · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>Atomics and spinlocks per arch, so locking does not hard-code x86 instructions.</p></blockquote>
+  <p>State: in progress</p>
+<p>Atomics, spinlocks, memory barriers and the big kernel lock go through
+<code>asm/atomic.h</code> / <code>asm/spinlock.h</code>. A uniprocessor arch without atomic
+instructions (ESP32-C3) gets interrupt-disabling versions. Prepares
+splitting the big kernel lock without hard-coding x86.</p>
+<p>Done when: no <code>lock</code>-prefixed inline assembly or x86 builtins outside
+<code>arch/</code>; regression green at 4 CPUs.</p>
+<h2 id="progress">Progress</h2>
+<ul>
+<li>No inline assembly is left outside <code>arch/</code>: the six private
+<code>barrier()</code> copies in the drivers became <code>asm/barrier.h</code> with Linux's
+names, each use classified: <code>dma_wmb()</code> before handing a ring entry or
+descriptor to the device, <code>dma_rmb()</code> after seeing the device's index
+(NVMe completions, virtio-blk's wait). On x86 both are compiler
+barriers; other arches put fences there. <code>pause</code> in wait loops became
+<code>cpu_relax()</code> (<code>asm/cpu.h</code>).</li>
+<li>The atomics the portable code uses (<code>cmpxchg32</code>, futex and proc) are
+in <code>asm/atomic.h</code> since <a href="/rainyday/status/ticket/0001/">0001</a>; the big kernel lock's <code>xchg</code> is inside
+<code>arch/x86_64/smp.c</code> behind <code>bkl_lock</code>/<code>bkl_unlock</code>.</li>
+</ul>
+<p>Left: an <code>asm/atomic.h</code> for a uniprocessor arch without atomic
+instructions (interrupts off around the operation) comes with that arch;
+splitting the big kernel lock needs a portable spinlock type, which
+belongs to that work.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-26: done: no inline assembly, __sync/__atomic builtins or lock prefixes outside arch/ (grep, 2026-11-26); quick units 81/81 at 4 CPUs on gcc and pxx today. The uniprocessor no-atomics atomic.h comes with such an arch, and the portable spinlock type with splitting the big kernel lock: neither is this ticket's.</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0006-locking-per-arch.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

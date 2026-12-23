@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0152 App round 3: Direct3D 9/11, DirectDraw, desktop programs — Rainyday</title>
+  <meta name="description" content="App round 3 (poke 12-16): Direct3D 9, Direct3D 11 and DirectDraw programs, and desktop ones: DOSBox-X (DirectDraw, Direct3D 9), WinMerge (Win32/GDI); mpv and KeePassXC tried and set aside (Windows 10 DLLs ReactOS has not got)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0152/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0152 App round 3: Direct3D 9/11, DirectDraw, desktop programs — Rainyday">
+  <meta property="og:description" content="App round 3 (poke 12-16): Direct3D 9, Direct3D 11 and DirectDraw programs, and desktop ones: DOSBox-X (DirectDraw, Direct3D 9), WinMerge (Win32/GDI); mpv and KeePassXC tried and set aside (Windows 10 DLLs ReactOS has not got)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0152/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0152/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0152</span> App round 3: Direct3D 9/11, DirectDraw, desktop programs</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-16</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>App round 3 (poke 12-16): Direct3D 9, Direct3D 11 and DirectDraw programs, and desktop ones: DOSBox-X (DirectDraw, Direct3D 9), WinMerge (Win32/GDI); mpv and KeePassXC tried and set aside (Windows 10 DLLs ReactOS has not got)</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-16: opened.</li>
+<li>2026-12-16: 12-16, picked (the owner named none; poke: D3D9, D3D11, DirectDraw, freely licensed or freeware without an account, one or two desktop programs). Fetched from GitHub releases, each SHA-256 as GitHub's digest: mpv (shinchiro 20261210), DOSBox-X 2026.12.01 (vsbuild win64: its SDL 1 build, which has SDL's DirectDraw driver and its own Direct3D 9 output), WinMerge 2.16.60.2, KeePassXC 2.8.0. Test files: user/apps/redblue.mkv (2 s, FFV1, red|blue), redblue.com (34 bytes: mode 13h, half red half blue), hello2.txt. Missing calls added to notext.dll (20; UPSTREAM.md) and NOT's vulkan-1.dll (not/drv/notvk.c: Vulkan's loader with no driver). Set aside, recorded here and not fixed: KeePassXC (Qt 6: Qt6Core imports icuuc.dll, Windows 10's ICU; Qt6Gui imports d3d12.dll, which the owner ruled out) and this mpv (dwmapi, shcore, avrt, bcryptprimitives, and the core-winrt/core-path/synch-l1-2 API sets, which forward to combase and kernelbase: ReactOS has none of them; whole Wine DLLs for these would be the next layer, larger than round 3). mpv's d3d11 output would want FL 10+ in the VM anyway (not-gpu). Left: DOSBox-X (DirectDraw: hangs after wined3d's start, being traced; then Direct3D 9) and WinMerge (its window titled 'WinMerge': runs).</li>
+<li>2026-12-16: 12-16, the round in the default set: apps-check dosboxx PASS (DOSBox-X on GDI: redblue.com's red and blue in a window titled by the program) and winmerge PASS (hello.txt and hello2.txt compared, the changed line's yellow in its window); rulswtest and d3d11-check NOTGPU=1 PASS with notext's additions and vulkan-1.dll. Open from it: <a href="/rainyday/status/ticket/0153/">0153</a> (DOSBox-X's DirectDraw and Direct3D 9 paths stall: apps-check dosboxx-ddraw / dosboxx-d3d9, not in the default set), <a href="/rainyday/status/ticket/0154/">0154</a> (WinMerge's menu labels garbled). Not reached this round: a Direct3D 11 program (mpv set aside: Windows 10 DLLs); DirectDraw and Direct3D 8/9 are covered by ntddraw, ntd3d8, ntd3d9 and d3ddemo meanwhile.</li>
+<li>2026-12-17: 12-17: Direct3D 11 and 9 through a real library. SDL 2.32.10's own SDL2.dll (libsdl-org's mingw build, zlib, unchanged; sha256 as GitHub's digest) under user/sdlrender.c (SDL's renderer forced to one backend: blue clear, red rectangle, read back with SDL_RenderReadPixels). tools/sdlrender-check.sh: direct3d (Wine's d3d9) fully right on softpipe, 67 frames. direct3d11 (Wine's d3d11 plus dxgi, SDL's fxc-compiled shaders): through not-gpu (NOTGPU=1, wined3d at 11_0) fully right, red middle and blue corner; on softpipe (9_3) the device and its clear only, the draw comes out empty, as d3d11tri's. NtUserClipCursor and NtUserGetClipCursor (SDL calls them each frame) now keep the rectangle (not confining the host's pointer); user/ntclip.c in the suite. Left: DOSBox-X's DirectDraw and D3D9 (<a href="/rainyday/status/ticket/0153/">0153</a>).</li>
+<li>2026-12-17: 12-17, closed: round 3 covered. Direct3D 9 (SDL's direct3d; DOSBox-X's GDI path in the default set), Direct3D 11 (SDL's direct3d11 through not-gpu), DirectDraw and Direct3D 8 (our own ntddraw and ntd3d8), desktop: WinMerge and DOSBox-X in apps-check. Elsewhere: DOSBox-X's own DirectDraw and D3D9 outputs (<a href="/rainyday/status/ticket/0153/">0153</a>), WinMerge's toolbar labels (<a href="/rainyday/status/ticket/0154/">0154</a>); mpv and KeePassXC need Windows 10 DLLs ReactOS has not got.</li>
+<li>2026-12-17: open -&gt; done.</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0153/">0153 DOSBox-X&#39;s DirectDraw and Direct3D 9 outputs stall</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0154/">0154 WinMerge&#39;s menu labels garbled</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0152-app-round-3-direct3d-9-11-directdraw-desktop.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

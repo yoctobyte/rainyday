@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0134 Printing through the spooler to a file printer — Rainyday</title>
+  <meta name="description" content="a RAW job through ReactOS&#39;s spooler (winspool, RPC, spoolsv, localspl, winprint, localmon) to a file printer, NOT&#39;s &#34;File Printer&#34; on port C:\print.prn; three localspl bugs fixed (0031)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0134/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0134 Printing through the spooler to a file printer — Rainyday">
+  <meta property="og:description" content="a RAW job through ReactOS&#39;s spooler (winspool, RPC, spoolsv, localspl, winprint, localmon) to a file printer, NOT&#39;s &#34;File Printer&#34; on port C:\print.prn; three localspl bugs fixed (0031)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0134/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0134/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0134</span> Printing through the spooler to a file printer</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0131/">0131 App round 2: new kinds (sound player, HTTPS download, printing)</a></p>
+  
+  <blockquote><p>a RAW job through ReactOS&#39;s spooler (winspool, RPC, spoolsv, localspl, winprint, localmon) to a file printer, NOT&#39;s &#34;File Printer&#34; on port C:\print.prn; three localspl bugs fixed (0031)</p></blockquote>
+  <p>Printing is the third kind of the second app round (<a href="/rainyday/status/ticket/0131/">0131</a>). It goes the way Windows prints: the program's
+job reaches the spooler service over RPC, is spooled to a file, and a print processor sends it to a port. A
+file printer, whose port is a file, needs no printer hardware and its output can be checked.</p>
+<p>What can print: a program that writes its own printer language (RAW: PCL, PostScript, a label printer's
+commands), as many do. A program's Print menu (GDI: CreateDC on a printer, StartDoc, drawing, EndPage) needs
+a printer driver, and ReactOS has none: that is <a href="/rainyday/status/ticket/0137/">0137</a>.</p>
+<p>Done when: tools/ntprint-check.sh passes. user/ntprint.c waits for the Spooler, sends a 64 KB RAW job to
+&quot;File Printer&quot;, waits for the queue to empty, and the file C:\print.prn holds the job's bytes exactly.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: NOT's registry (machine.reg) gains a printer, &quot;File Printer&quot;: winprint, RAW, port C:\print.prn (a
+Local Port named by a path; it is listed in ...\CurrentVersion\Ports, which localmon reads at the spooler's start).
+not-start (and not-bundle.sh) makes system32\spool\PRINTERS, the spool files' folder that ReactOS's setup makes.
+Without it StartDocPrinter fails with 3 (CreateFileW of 00001.SPL).</li>
+<li>2026-12-12: localspl (patch not/reactos/0031, all trees; ros-build builds localspl now), three bugs:
+(1) LocalStartDocPrinter checked the datatype through pPrinterHandle-&gt;pJob, which it had just checked
+was NULL: any StartDocPrinter with both a datatype and an output file faulted in spoolsv (the client got
+998). It now uses the printer's print processor. It also keeps the output file the job names, and the
+printing thread passes it to the print processor (it passed NULL). ReactOS's non-spooled path, the one
+winspool takes when an output file is named, still writes nothing (LocalWritePrinter's body is #if 0).
+So a job to FILE: does not print; a port named by a path does.
+(2) Once a job was printed, localmon's EndDocPort freed it through SetJob(JOB_CONTROL_SENT_TO_PRINTER).
+winprint's ClosePrinter of its &quot;File Printer, Job 1&quot; handle then freed it again, and spoolsv died
+(c0000005 in ntdll's heap, then 1722 for every client). A job handle no longer frees its job; only a
+handle that started one does.
+(3) The handle that added the job (AddJob) kept it after ScheduleJob, so its ClosePrinter would free it a
+second time too. ScheduleJob now detaches the job from that handle.</li>
+<li>2026-12-12: ntprint-check PASSES: job 1, the queue empty, C:\print.prn 65536 bytes, its first line and last
+26 bytes right, and spoolsv still answering.</li>
+<li>2026-12-12: done. With localspl built by ros-build (and all of <a href="/rainyday/status/ticket/0133/">0133</a>'s DLLs): the suite PASSES, ntprint-check PASSES. ntcon-stress 0 of 30 on a kernel at 522cdd3 (<a href="/rainyday/status/ticket/0127/">0127</a> closed). GDI printing: <a href="/rainyday/status/ticket/0137/">0137</a>.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0134-printing-through-the-spooler-to-a-file-printer.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

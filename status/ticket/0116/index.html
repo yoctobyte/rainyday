@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0116 Loader intermittently snaps kernel32!InitializeConditionVariable for shlwapi.dll (0xc0000139) — Rainyday</title>
+  <meta name="description" content="now and then a process dies at load: ReactOS&#39;s loader says shlwapi.dll imports InitializeConditionVariable, which the ISO&#39;s shlwapi does not">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0116/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0116 Loader intermittently snaps kernel32!InitializeConditionVariable for shlwapi.dll (0xc0000139) — Rainyday">
+  <meta property="og:description" content="now and then a process dies at load: ReactOS&#39;s loader says shlwapi.dll imports InitializeConditionVariable, which the ISO&#39;s shlwapi does not">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0116/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0116/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0116</span> Loader intermittently snaps kernel32!InitializeConditionVariable for shlwapi.dll (0xc0000139)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>now and then a process dies at load: ReactOS&#39;s loader says shlwapi.dll imports InitializeConditionVariable, which the ISO&#39;s shlwapi does not</p></blockquote>
+  <p>Now and then a process dies at load with hard error 0xc0000139. ReactOS's loader logs 'Failed to snap kernel32.dll!InitializeConditionVariable for shlwapi.dll' (ldrpe.c:1034; the name after 'for' is the importing module). Seen in 2 of about 6 runs on 2026-12-11/12: once in a svchost under APPSTART=1, once in fc.exe in the plain suite (which then misses its fc lines).</p>
+<p>What is known:</p>
+<ul>
+<li>The image holds only the ISO's shlwapi (md5 435fe7ab...). Neither its imports nor its delay imports include condition variables (checked). It resolves against the ISO's kernel32 (pe-missing rc 0).</li>
+<li>The only image DLLs that import condition variables are kernelbase_ros.dll and shcore.dll. They are in the image since <a href="/rainyday/status/ticket/0112/">0112</a> (built into ros-patched; rulswtest stages patched DLLs the ISO lacks). No ISO module imports them or their api-ms-win names.</li>
+<li>NOT maps an image section by re-reading its file by path (nt_file.c img_parse/img_fill). It has no cache and is single-threaded, so the static buffer in img_fill is not a race.</li>
+<li>The failure was seen before <a href="/rainyday/status/ticket/0111/">0111</a>'s thread-stack change too, so that change is not its cause.</li>
+</ul>
+<p>Next: catch it with the path that NOT mapped for the shlwapi section (log the path when the section's name and file differ, or log every image section's path in a few runs). Also try leaving kernelbase_ros and shcore out of the plain image (stage them only with APPWINRT, as for shell32 and shlwapi).</p>
+<p>Done when: the cause is found and fixed; the plain image without duplicate entries.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: A second form, in fc.exe: 'LdrpMapDll failed with status c0000135 for dll combase.dll'. Only the patched shcore.dll imports combase, and fc.exe imports only shlwapi, msvcrt and kernel32. So the module loaded as shlwapi.dll has shcore's contents. A passing run with a log line for every image section made from shcore or kernelbase_ros printed none.</li>
+<li>2026-12-12: Cause found: not a loader or NOT bug. A log with the loader's stack at the open showed that kernelbase_ros opened shcore, and that the shlwapi loaded was the patched one: it imports kernelbase_ros and shcore. The image had duplicate entries for it, the patched ones later, and the kernel keeps the last copy. The duplicates came from rulswtest's loop that adds patched DLLs the ISO lacks: '! ls $ros | grep -iqx NAME'. Under 'set -o pipefail', grep -q exits at the first match, ls can die of SIGPIPE, and the pipeline then fails, so the ! added DLLs the ISO has: a random set each run (seen: kernel32, shlwapi, iphlpapi, shell32...). Fixed in rulswtest and not-bundle.sh (the same pattern) with 'find -maxdepth 1 -iname NAME -print -quit'. This random patched kernel32/shlwapi in the plain image probably also explains <a href="/rainyday/status/ticket/0111/">0111</a>'s one-off nthello hang and ntcon timeout.</li>
+<li>2026-12-12: Plain suite after the fix: PASS, no duplicate entries in the image.</li>
+<li>2026-12-12: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0116-loader-intermittently-snaps-kernel32.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

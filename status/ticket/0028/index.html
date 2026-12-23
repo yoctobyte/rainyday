@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0028 ext2/ext4: a hostile image is refused, not trusted — Rainyday</title>
+  <meta name="description" content="Inode size, per-group counts, extent headers, dirent lengths and inode numbers from the disk are used as indexes and lengths without checks: out-of-bounds kernel writes from a crafted image.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0028/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0028 ext2/ext4: a hostile image is refused, not trusted — Rainyday">
+  <meta property="og:description" content="Inode size, per-group counts, extent headers, dirent lengths and inode numbers from the disk are used as indexes and lengths without checks: out-of-bounds kernel writes from a crafted image.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0028/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0028/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0028</span> ext2/ext4: a hostile image is refused, not trusted</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>Inode size, per-group counts, extent headers, dirent lengths and inode numbers from the disk are used as indexes and lengths without checks: out-of-bounds kernel writes from a crafted image.</p></blockquote>
+  <p>Audit H11.</p>
+<ul>
+<li>Superblock: <code>inode_size</code> a power of two in [128, block size]; blocks
+and inodes per group at most block size × 8; <code>inodes_count</code> at most per
+group × groups; <code>first_data_block</code> and <code>reserved_gdt</code> sane
+(<code>fs/ext2.c:2869</code>).</li>
+<li>Extents: <code>entries &lt;= max &lt;= capacity</code> (4 in the inode, <code>(bsize-12)/12</code>
+in a block), each child's depth one less than its parent's
+(<code>:948</code>, <code>:1016</code>, <code>:1136</code>); <code>ext_trunc</code> bounded.</li>
+<li><code>icache_put</code> (<code>:582</code>): no doubling that wraps.</li>
+<li><code>dir_walk</code>: <code>name_len + 8 &lt;= rec_len &lt;= what is left of the block</code>.</li>
+<li>A failed check: the mount fails (EUCLEAN) or the inode is marked bad,
+logged once.</li>
+</ul>
+<p>Done when: a set of crafted images (tools/, one per check) each refused or read safely, and a short fuzz run (mutating a small ext4 image, mounting it through a loop device, listing and reading it) with no crash; gcc.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: kernel/fs/ext2.c: a 'checks' section (sb_check, gd_check, block_ok, ino_ok, dirent_ok, ext_hdr_ok, ext_node_ok, raw_inode_ok, corrupt; pure, to share with the user-space driver of <a href="/rainyday/status/ticket/0057/">0057</a>). Superblock: inode_size a power of two in [128, bsize], blocks/inodes per group &lt;= bsize<em>8 (ipg &gt;= inodes per block), inodes_count &lt;= groups</em>ipg, first_data_block = (bsize==1024), reserved_gdt &lt;= bsize/4, descriptors fit in group 0, inode tables fit the disk; every group descriptor at mount and at each gd_get (bitmaps/table inside the disk, high halves 0). Inodes at iget: a known type, links &gt; 0, file_acl, direct/indirect block numbers or the extent root (entries &lt;= max &lt;= 4) checked; refused -&gt; EUCLEAN. Extent nodes checked at each walk (entries &lt;= max &lt;= (bsize-12)/12, depth = parent's - 1, keys ascending, blocks inside the disk, hi halves 0); ext_trunc checks each child before recursing and loops on the count it checked; entries rechecked before each memmove that follows a sleep (ext_room_ok), ext_punch/ext_drop_empty free blocks after the tree is changed; root depth capped. icache_put: 64-bit doubling, capped at inodes_count+1. dir_walk: 12 &lt;= rec_len, rec_len%4 == 0, name_len+8 &lt;= rec_len &lt;= what is left, inode 0/root/[first_ino, inodes_count] -&gt; else EUCLEAN for the walk (lookups, unlink, rmdir, rename return it). Block numbers: data/tree/indirect blocks must lie in [past the descriptors, blocks_count); alloc_block skips others, free_block ignores them. Bad inode: info-&gt;bad, read/write/truncate/punch fail EUCLEAN; first damage logged once per mount. Mount fails EUCLEAN on a bad superblock, descriptor or root. Also fixed (found by the test): getdents on a mounted ext root (parent NULL) dereferenced NULL (syscall.c getdents_dyn). Test: tools/ext-hostile.sh KERNEL (24 crafted images, one per check, + 3 sound ones incl. 4k ext4 with an htree, then 200 fuzzed copies each of a 1k ext4 and ext2 image) with user/exthostile.c; in tools/regress.sh disks section (not in units' quick list: needs the images). gcc and pxx: ok; seed 7 x600 ok. Old kernel: r-ext-loop never finishes (ext_trunc recursion), fuzz hangs, r-ext-rootmax/node-entries read without error. Left: logical (not memory) damage from blocks shared between files is not detected (no full system-zone/bitmap cross-check); concurrent writers of one file can still confuse an extent path across a sleep (bounds now hold; that is <a href="/rainyday/status/ticket/0023/">0023</a>'s race).</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0028-ext2-ext4-a-hostile-image-is-refused-not-trusted.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

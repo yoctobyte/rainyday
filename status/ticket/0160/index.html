@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0160 A hostile NOT: /dev/rulsw fuzzed as root — Rainyday</title>
+  <meta name="description" content="user/rulswfuzz: random replies of every kind, contexts of random bytes, threads, interrupts, wrong tags, garbage, kills and reopens against NT children making random calls and exceptions; nothing found in the kernel">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0160/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0160 A hostile NOT: /dev/rulsw fuzzed as root — Rainyday">
+  <meta property="og:description" content="user/rulswfuzz: random replies of every kind, contexts of random bytes, threads, interrupts, wrong tags, garbage, kills and reopens against NT children making random calls and exceptions; nothing found in the kernel">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0160/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0160/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0160</span> A hostile NOT: /dev/rulsw fuzzed as root</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-17</span></p>
+  
+  
+  <blockquote><p>user/rulswfuzz: random replies of every kind, contexts of random bytes, threads, interrupts, wrong tags, garbage, kills and reopens against NT children making random calls and exceptions; nothing found in the kernel</p></blockquote>
+  <p>Poke's robustness pass (12-17), next to <a href="/rainyday/status/ticket/0159/">0159</a>. NOT is trusted, but a bug in it should not hang or crash the kernel, and an NT thread must stay killable whatever NOT answers.</p>
+<p>user/rulswfuzz.c (its header lists the moves). It checks that the kernel keeps serving requests (none for 10 s is a hang, with a sysrq-w dump) and that every child is reaped within 10 s of SIGKILL.</p>
+<p>Two of its first results were the fuzzer's own bugs, not the kernel's. It answered an INTERRUPT's call with the thread id as the tag: three threads waited for ever. That's correct behaviour, and the debug dump of the queues showed them in <code>taken</code>. Its reopen was EBUSY while a just-forked child still held the old file (Unix semantics; it now retries).</p>
+<p>Done when: it passes on both kernels, on 1 and 2 CPUs, with several seeds; in the quick list.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: 3 rounds x pxx/gcc, 1 and 2 CPUs, time seeds (1797525730 ... 1797526945), 20 s each: rulswfuzz 98k-186k requests a run, privfuzz 330k-666k calls, all ok. No kernel finding. In the quick list.</li>
+<li>2026-12-17: open -&gt; done. passes; no kernel finding</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0160-a-hostile-not-dev-rulsw-fuzzed-as-root.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

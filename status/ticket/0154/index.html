@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0154 WinMerge&#39;s menu labels garbled — Rainyday</title>
+  <meta name="description" content="&#34;WinMerge&#39;s Dutch menu bar under NOT: the items between Bestand and Venster are garbled, differently each run (four in one run, three in another), while Bestand and Venster are right: menu text from freed or wrong memory?&#34;">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0154/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0154 WinMerge&#39;s menu labels garbled — Rainyday">
+  <meta property="og:description" content="&#34;WinMerge&#39;s Dutch menu bar under NOT: the items between Bestand and Venster are garbled, differently each run (four in one run, three in another), while Bestand and Venster are right: menu text from freed or wrong memory?&#34;">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0154/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0154/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0154</span> WinMerge&#39;s menu labels garbled</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-16</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0152/">0152 App round 3: Direct3D 9/11, DirectDraw, desktop programs</a></p>
+  
+  <blockquote><p>&#34;WinMerge&#39;s Dutch menu bar under NOT: the items between Bestand and Venster are garbled, differently each run (four in one run, three in another), while Bestand and Venster are right: menu text from freed or wrong memory?&#34;</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-16: opened.</li>
+<li>2026-12-16: 12-16, seen in apps-check winmerge (<a href="/rainyday/status/ticket/0152/">0152</a>) twice: run 1 'pßT§ê?', 'Àn', 'p?¥ê?', '?rS§ê?'; run 2 'ð¯Ĥ'µ?', '?Ýö?µ?', 'ºûĤ'µ?'. The dialogs' Dutch text (the file dialog, the line-ending question) is right, so the font and the resources are fine; only the menu bar. WinMerge sets its menu labels at run time from its translations (.po), so NOT's menu item text (win32k's menus, NNT M4: owner 12-07) is the suspect: a string kept by pointer and not copied?</li>
+<li>2026-12-16: 12-16, narrowed: not NOT's menus. NOT_TRACE=menutext (new: each item's text as NtUserThunkedMenuItemInfo sets it) shows WinMerge setting the right Dutch labels on its menu bars (Help, Venster, Plugins, Gereedschap, Samenvoegen, Beeld, Bewerken, Bestand: last to first). NOT's own bar drawing (nt_win.c item_label) is never called for WinMerge: its menu bar is its own, a toolbar that reads the labels back (GetMenuString / GetMenuItemInfo: ReactOS user32 from the shared heap). user/ntmenutext.c (new, in rulswtest's suite) does what WinMerge does (8 items, relabelled last to first with the same mask) and reads each back both ways: all right. So the garbling is in drawing the toolbar's text: ReactOS's comctl32 toolbar (a button's iString as a string pointer, comctl32 6's way) or uxtheme's text drawing, both ReactOS's (layer 4). Left open at low priority: one program's own menu bar; next would be a toolbar probe with iString pointers.</li>
+<li>2026-12-17: 12-17: NOT ruled out further, and left at low priority. WinMerge's MenuBar.cpp (its source): labels read with GetMenuItemInfo(MIIM_TYPE | MIIM_STATE | MIIM_SUBMENU) into 256 chars, padded with spaces, added as TB_ADDBUTTONS string pointers from a temporary vector, drawn by comctl32's default (custom draw only sets colours); rebuilt on each menu change. user/ntmenutext.c now also reads MIIM_TYPE that way: right. user/nttoolbar.c (new, in the suite): a list toolbar of the 8 Dutch labels from an overwritten scratch buffer, then deleted and re-added twice from freed heap strings, read back with TB_GETBUTTONTEXT and drawn: right on comctl32 5 and 6 (by hand, with a manifest), pictures clean. Seen in passing: ReactOS comctl32's TOOLBAR_ButtonHasString tests HIWORD(iString), not IS_INTRESOURCE (Wine's fix), so a label copy at an address with bits 16-31 zero would be taken for an index; under NOT none of 2000 small heap blocks had that, so probably not this. The suite now carries comctl32, imm32, uxtheme and the common-controls assemblies (the default activation context points comctl32 at winsxs); ntwin's GetGuiResources now counts a brush of its own, as the incidental GDI objects went with comctl32 there. Next, if picked up: WinMerge under NOT_TRACE of TB_* messages to its menu bar.</li>
+<li>2026-12-22: fixed. NOT_TRACE=text (new: each ExtTextOutW's and batched text-out's characters) showed the bad labels as the bytes of a heap pointer, one per character. A diagnostic comctl32 (set_string_index and the draw's text logged) showed the copy made right at TB_ADDBUTTONSW, then for most buttons a delete (copy freed) and an ANSI insert from that freed pointer: MFC's CToolBar::_SetButton, which compares TB_GETBUTTON's result with the button it wants by memcmp and on a difference deletes and inserts. ReactOS's TOOLBAR_GetButton cleared bReserved[0..1] only; on 64-bit the field is 6 bytes, so 4 bytes of stack garbage made equal buttons differ. ReactOS patch <a href="/rainyday/status/ticket/0039/">0039</a> zeroes all of it. WinMerge's menu bar now reads Bestand, Bewerken, Beeld, Gereedschap, Plugins, Venster, Help (trace and picture), apps-check winmerge PASS.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0154-winmerge-s-menu-labels-garbled.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

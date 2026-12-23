@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0159 Root fuzzing of loops and block devices: a block size taken away under dirty blocks divided by zero — Rainyday</title>
+  <meta name="description" content="user/privfuzz (root: loop-control, LOOP_*, BLKPG, BLKRRPART, partition I/O, sysfs, mounts, hostile MBRs) panicked the kernel in a minute: bwrite divided by a block size of 0">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0159/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0159 Root fuzzing of loops and block devices: a block size taken away under dirty blocks divided by zero — Rainyday">
+  <meta property="og:description" content="user/privfuzz (root: loop-control, LOOP_*, BLKPG, BLKRRPART, partition I/O, sysfs, mounts, hostile MBRs) panicked the kernel in a minute: bwrite divided by a block size of 0">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0159/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0159/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0159</span> Root fuzzing of loops and block devices: a block size taken away under dirty blocks divided by zero</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-12-17</span></p>
+  
+  
+  <blockquote><p>user/privfuzz (root: loop-control, LOOP_*, BLKPG, BLKRRPART, partition I/O, sysfs, mounts, hostile MBRs) panicked the kernel in a minute: bwrite divided by a block size of 0</p></blockquote>
+  <p>Poke (12-17): a robustness pass. tools/fuzz.sh on head (0bd168ad's code), seed 1217, 10 minutes each with 2 CPUs: pxx 2.41 M calls, gcc 5.19 M, nothing found. Its generations run as uid 1000, so the root-only surfaces added since <a href="/rainyday/status/ticket/0055/">0055</a> were never fuzzed: loops, partitions, BLKPG, block sizes (<a href="/rainyday/status/ticket/0070/">0070</a>, <a href="/rainyday/status/ticket/0126/">0126</a>).</p>
+<p>user/privfuzz.c: root, an 8 MiB tmpfs file with a random MBR, eight loops, and two workers making random calls for SECS seconds (the list is in the file's header). A supervisor reports a worker whose count stops for 20 s.</p>
+<p>Found:</p>
+<ol>
+<li>A kernel panic within the first minute (gcc: trap 0, divide error, in bwrite; the pxx kernel just went silent). LOOP_SET_BLOCK_SIZE and a loop's unbind synced, forgot the device's blocks and then set bsize to 0. But bsync sleeps, so another worker could write a block meanwhile, and bcache_forget skips blocks that are held. A block of the device was left with bsize 0, and the next sync divided by spb() = 0 in run_max.</li>
+</ol>
+<p>Fixed:</p>
+<ol>
+<li>bcache_drop_disk(d): writes the disk's blocks, waits (a tick at a time) until none is held or dirty, then forgets them all. Its caller changes the size before it sleeps again. Loop unbind and LOOP_SET_BLOCK_SIZE use it, and SET_BLOCK_SIZE checks for EBUSY again afterwards. Backstop: bwrite of a block whose device has no block size is EIO (dirty cleared) and run_max no longer divides by 0.</li>
+</ol>
+<p>Done when: privfuzz passes on both kernels, on 1 and 2 CPUs.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-17: opened.</li>
+<li>2026-12-17: privfuzz ok after the fix: gcc 2 CPUs 60 s 2.24 M calls; pxx 2 CPUs 1.52 M, 1 CPU 0.98 M; looptest, partscantest, blkcachetest ok. In the quick list (20 s).</li>
+<li>2026-12-17: open -&gt; done. the panic fixed; privfuzz in the quick list</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0159-root-fuzzing-of-loops-and-block-devices-a-block.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

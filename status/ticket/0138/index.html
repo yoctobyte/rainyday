@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0138 An exception raised in the loader at startup faults in RtlVirtualUnwind before reaching its handler — Rainyday</title>
+  <meta name="description" content="during LdrpInitializeProcess, ntdll&#39;s RtlRaiseStatus (handler two frames up, LdrpSnapIAT&#39;s _SEH2) faults in RtlVirtualUnwind (UWOP_PUSH_NONVOL through Rsp 0xfffff80049000000); 0135 worked around it">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0138/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0138 An exception raised in the loader at startup faults in RtlVirtualUnwind before reaching its handler — Rainyday">
+  <meta property="og:description" content="during LdrpInitializeProcess, ntdll&#39;s RtlRaiseStatus (handler two frames up, LdrpSnapIAT&#39;s _SEH2) faults in RtlVirtualUnwind (UWOP_PUSH_NONVOL through Rsp 0xfffff80049000000); 0135 worked around it">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0138/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0138/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0138</span> An exception raised in the loader at startup faults in RtlVirtualUnwind before reaching its handler</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-13</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>during LdrpInitializeProcess, ntdll&#39;s RtlRaiseStatus (handler two frames up, LdrpSnapIAT&#39;s _SEH2) faults in RtlVirtualUnwind (UWOP_PUSH_NONVOL through Rsp 0xfffff80049000000); 0135 worked around it</p></blockquote>
+  <p>Found in <a href="/rainyday/status/ticket/0135/">0135</a>. A missing import made LdrpSnapThunk call RtlRaiseStatus(STATUS_ENTRYPOINT_NOT_FOUND). Its
+caller, LdrpSnapIAT, catches it with _SEH2 one frame up. The dispatch still faulted in RtlVirtualUnwind+0x463,
+an UWOP_PUSH_NONVOL reading through the unwind context's Rsp, which was 0xfffff80049000000. An earlier op of
+the same frame had set it, probably UWOP_SET_FPREG from a junk Rbp.</p>
+<p>The faults then nested until the stack was full. __seh2$$filter frames are on the stack, so the filter ran
+and it was the unwind (RtlUnwindEx) that failed.</p>
+<p>RaiseException from the program's own code is caught fine (the suite's &quot;RaiseException caught&quot;). So the
+failure is either in walking ntdll's own gcc frames during the loader's start, or in the frames NOT puts below
+LdrInitializeThunk. Those are peload's pe_start, and LdrInitializeThunk's <code>mov rbp, 0; .setframe rbp, 0</code>.</p>
+<p>Patch <a href="/rainyday/status/ticket/0034/">0034</a> (<a href="/rainyday/status/ticket/0135/">0135</a>) avoids the raise: the snap returns the status, as Windows does. Any other exception during
+the loader's start would still hit this.</p>
+<p>Moving peload's start CONTEXT off the stack made no difference.</p>
+<p>Done when: an exception raised and caught inside ntdll while the process starts (a test: a DLL's import
+snapped with the old raise, or an ntdll _SEH2 path that is hit at startup) is caught without a fault.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: cause found, and it is not NOT's frames. With NOT_TRACE=exception and the whole log (APPLOG),
+the first fault is in <code>__seh2$$filter__232</code>, LdrpSnapIAT's filter, which __C_specific_handler calls:
+<code>mov %rbx,-0x68(%rbp); mov %rsi,-0x78(%rbp)</code> ahead of the jump to <code>__seh2_global_filter_func</code>, which is
+the thing that sets rbp to the frame. rbp was still the caller's, 0xfffff80049000000. The RtlVirtualUnwind
+fault came after, from the dispatch of that fault. Why gcc puts code there (PSEH2's gcc amd64 macros,
+sdk/lib/pseh/include/pseh/pseh2_64.h): <code>_SEH3$_EMIT_DEFS</code>'s asm goto names the filter and finally labels as
+targets. gcc therefore sees a path from the end of the try into them and puts that edge's register stores at
+the label. In the except case it also thinks the filter funclet falls through into the except block, which
+keeps variables live there. A scan of every filter and finally entry (objdump, code ahead of the jmp other
+than <code>mov %rbp,%rax</code> and the lea) found 35 in our patched set: ntdll (LdrLoadDll,
+LdrpRunInitializeRoutines, LdrpSnapIAT, RtlCreateUserProcess), kernel32 11 (OutputDebugStringA,
+QueryDosDeviceW, EnumResourceNamesW...), user32 6 (IntCallWindowProcA/W, User32CallHookProcFromKernel...),
+crypt32 10 (ASN.1 decoders), ws2_32 getsockopt, comctl32 TREEVIEW_GetItemT, winspool SpoolerInit. They work
+only when rbp happens to be the function's own frame.
+Patch <a href="/rainyday/status/ticket/0035/">0035</a> (all trees). Its first form (all registers clobbered on the single asm goto, plus
+<code>__builtin_unreachable()</code>) left the entries clean but made gcc put begin_try in a reload block after the
+try: 33 of ntdll's 50 scopes were empty, and the DllMain test's exception went unhandled. Address-only
+bounds (<code>&quot;i&quot;(&amp;&amp;label)</code>) gave 1-byte scopes. The final form:
+<ul>
+<li>the filter's and finally's entry is a stub in the label's asm itself (mov %rbp,%rax; lea; jmp), so
+nothing gcc puts at the C label runs;</li>
+<li>the asm goto for the filter and except labels clobbers all registers but rbp and rsp;</li>
+<li>the try's bounds are in an asm goto of their own, without clobbers;</li>
+<li><code>__builtin_unreachable()</code> follows each jump.
+tools/pseh-check.py checks the built DLLs: entries, and scopes of a byte or less. New test
+tools/ntinitfault-check.sh (user/ntinitfault.c): a DLL whose DllMain faults at process start must end the
+process with 0xc0000142 (status 66) and no fault. On the old set: status 5, the same unhandled 0xc0000005 at
+ntdll+0x46633. With <a href="/rainyday/status/ticket/0035/">0035</a>: PASS. Found on the way, not fixed here: gcc lays out parts of a try body outside
+its scope, as it always did (<a href="/rainyday/status/ticket/0139/">0139</a>).</li>
+</ul>
+</li>
+<li>2026-12-13: open -&gt; done. ntinitfault-check PASS (a DLL's DllMain fault at process start caught by ntdll: 0xc0000142); every filter/finally entry in the patched set clean (tools/pseh-check.py); suite, ntmissing, ntgdiprint, ntprint and all 11 apps PASS. Body layout outside scopes: <a href="/rainyday/status/ticket/0139/">0139</a>.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0138-an-exception-raised-in-the-loader-at-startup.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

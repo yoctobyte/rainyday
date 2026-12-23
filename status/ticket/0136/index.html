@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0136 A pty slave&#39;s write drops what the master&#39;s ring has no room for (no wait, no EAGAIN) — Rainyday</title>
+  <meta name="description" content="kernel/tty.c&#39;s pty_slave_out drops a byte when the master&#39;s ring (TTY_RING, 4 KB) is full and tty_write still returns n: a writer to a pty whose reader is slow loses output silently (NOT&#39;s console: 0127)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0136/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0136 A pty slave&#39;s write drops what the master&#39;s ring has no room for (no wait, no EAGAIN) — Rainyday">
+  <meta property="og:description" content="kernel/tty.c&#39;s pty_slave_out drops a byte when the master&#39;s ring (TTY_RING, 4 KB) is full and tty_write still returns n: a writer to a pty whose reader is slow loses output silently (NOT&#39;s console: 0127)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0136/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0136/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0136</span> A pty slave&#39;s write drops what the master&#39;s ring has no room for (no wait, no EAGAIN)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · tty · opened 2026-12-12</span></p>
+  
+  
+  <blockquote><p>kernel/tty.c&#39;s pty_slave_out drops a byte when the master&#39;s ring (TTY_RING, 4 KB) is full and tty_write still returns n: a writer to a pty whose reader is slow loses output silently (NOT&#39;s console: 0127)</p></blockquote>
+  <p>What and why. tty_write (kernel/tty.c) puts each byte through t-&gt;out; for a pty's slave that is pty_slave_out,
+which stores it only <code>if (t-&gt;mtail - t-&gt;mhead &lt; TTY_RING)</code> and otherwise drops it, and tty_write returns n
+whatever was kept. So a pty slave's write never blocks (blocking fd) and never gives EAGAIN (O_NONBLOCK): output
+past 4 KB that the master has not read yet is lost without a word. Linux blocks the writer (or EAGAIN) until the
+master reads.</p>
+<p>Found from NOT's side (<a href="/rainyday/status/ticket/0127/">0127</a>): ntcon's tall-buffer step redraws ~8 KB at once; when ptyrun (the master's reader)
+is slow on a busy VM, the redraw's tail and everything after it (&quot;ready for keys&quot;) never reach ptyrun. NOT's
+console keeps unsent output in a backlog on EAGAIN (<a href="/rainyday/status/ticket/0127/">0127</a>'s first fix), but the kernel never says EAGAIN. Seen
+12-12 in the suite: con.raw ends mid-row-20 of the redraw; NOT's dump: nothing staged, nothing in the backlog,
+&quot;ready for keys&quot; drawn (dirty 0).</p>
+<p>Done when: a pty slave's write takes only what the master's ring has room for: a blocking fd waits for room
+(signals end the wait as usual), O_NONBLOCK gives a short count or -EAGAIN; poll's POLLOUT on the slave says
+room; the master's read wakes a waiting writer. Echo (input side) unchanged. Checked by: a slave write of 64 KB
+with the master read slowly arrives whole; rulswtest's ntcon (and tools/ntcon-stress.sh) never stalls.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: open -&gt; done. fixed in 654ad03: blocking writers wait, O_NONBLOCK short/EAGAIN, POLLOUT means room; user/ptyfulltest.c (gcc+pxx ok). tools/ptytest.sh fails the same on a Dec 11 kernel: not this change</li>
+<li>2026-12-12: tools/ptytest.sh PASS on 654ad03 with /bin/busybox (the payload busybox has no sh/telnetd: that was the earlier FAIL)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0136-a-pty-slave-s-write-drops-what-the-master-s-ring.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

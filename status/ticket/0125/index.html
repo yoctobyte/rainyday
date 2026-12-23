@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0125 a bind mount of /dev can&#39;t be unmounted while any device is open (EBUSY), and /proc/PID/fd names every device file by the bind&#39;s path — Rainyday</title>
+  <meta name="description" content="umount of a bind of /dev is EBUSY while devices are open through the original; /proc/PID/fd names device files by the bind&#39;s path (NUC, PipeWire chroot)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0125/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0125 a bind mount of /dev can&#39;t be unmounted while any device is open (EBUSY), and /proc/PID/fd names every device file by the bind&#39;s path — Rainyday">
+  <meta property="og:description" content="umount of a bind of /dev is EBUSY while devices are open through the original; /proc/PID/fd names device files by the bind&#39;s path (NUC, PipeWire chroot)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0125/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0125/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0125</span> a bind mount of /dev can&#39;t be unmounted while any device is open (EBUSY), and /proc/PID/fd names every device file by the bind&#39;s path</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-12-12</span></p>
+  
+  
+  <blockquote><p>umount of a bind of /dev is EBUSY while devices are open through the original; /proc/PID/fd names device files by the bind&#39;s path (NUC, PipeWire chroot)</p></blockquote>
+  <p>Seen on the NUC (12-12, head feff288) while chrooting a PipeWire root from sda5: after <code>mount --bind /dev /mnt/rd/snd/dev</code>, <code>umount /mnt/rd/snd/dev</code> says EBUSY although nothing was opened through the bind (every process's open device files were opened through the original /dev), and <code>ls -l /proc/PID/fd</code> of every process (init, dropbear, acpid...) names its /dev files by the bind's path, /mnt/rd/snd/dev/... . <code>umount -l</code> works. Linux: a bind is busy only for files opened through it; a file's name is the mount it was opened through (f-&gt;mnt).</p>
+<p>Likely: the busy check counts opens on the tree's inodes (shared by both mounts) instead of files whose f-&gt;mnt is the mount; fs_name picks a mount for the inode instead of the file's own.</p>
+<p>Done when: a bind of /dev unmounts while devices are open through the original; /proc/PID/fd names files by the mount they were opened through; a unit test (mnttest) checks both.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: open -&gt; done. fixed: the console file (init's 0-2, the kernel's) had /dev/console's inode but no mount, so the busy check matched it by filesystem against every mount of devtmpfs (a bind too) and its name took the newest mount of the inode (the bind). It now carries devtmpfs's own mount (set when first handed out, after root= may have moved /dev). mnttest: a bind of /dev with the console and a /dev/null open through /dev unmounts, and no fd is named by the bind. Units mnttest newmnttest pivottest ttyperm vttest pidnstest nstest ok; disktest (root= on ext2) clean.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0125-a-bind-mount-of-dev-can-t-be-unmounted-while-any.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0151 procfs: generated files cut at 32 KiB, regenerated per read — Rainyday</title>
+  <meta name="description" content="/proc/PID/maps (all generated proc files) cut at 32 KiB (ramfs.c GEN_MAX) and regenerated on every read(): a process with many mappings loses its highest regions from maps, so NOT reports mapped pages as free/no-access (0150&#39;s dwrite.dll load fault)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0151/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0151 procfs: generated files cut at 32 KiB, regenerated per read — Rainyday">
+  <meta property="og:description" content="/proc/PID/maps (all generated proc files) cut at 32 KiB (ramfs.c GEN_MAX) and regenerated on every read(): a process with many mappings loses its highest regions from maps, so NOT reports mapped pages as free/no-access (0150&#39;s dwrite.dll load fault)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0151/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0151/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0151</span> procfs: generated files cut at 32 KiB, regenerated per read</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-12-16</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0092/">0092 telnetd: a telnet session ends at once (pseudo-terminals under busybox telnetd)</a></p>
+  
+  <blockquote><p>/proc/PID/maps (all generated proc files) cut at 32 KiB (ramfs.c GEN_MAX) and regenerated on every read(): a process with many mappings loses its highest regions from maps, so NOT reports mapped pages as free/no-access (0150&#39;s dwrite.dll load fault)</p></blockquote>
+  <p>Kernel side (rainyday's), found by rainyday-userspace in <a href="/rainyday/status/ticket/0150/">0150</a>.</p>
+<p>kernel/fs/ramfs.c fs_read(): a generated file (ip-&gt;gen) is built into a GEN_MAX (32768) buffer <strong>on every
+read()</strong>, cut to 32767 bytes, and the slice at <code>off</code> is returned. Two faults:</p>
+<ol>
+<li><strong>Cut at 32 KiB.</strong> gen_pid_maps's APPEND stops at n. A Windows program under NOT with Wine's D3D/D2D DLLs
+and Mesa has more than ~600 regions (each image's sections its own protection), so the highest regions
+(where an image that missed its base lands, 0x7f...) are not in maps at all. Linux's maps has no limit.</li>
+<li><strong>Regenerated per read.</strong> A reader in pieces (stdio: 1-4 KiB reads) gets each piece from a fresh
+generation: a region mapped or unmapped by another thread between two reads shifts the text, and lines
+are skipped or doubled (Linux's seq_file resumes at the last region instead).</li>
+</ol>
+<p>Effect under NOT (not/nt_mem.c region(): /proc/PID/maps is how NOT knows a range): NtProtectVirtualMemory's
+old protection comes back as PAGE_NOACCESS for a mapped page, so ntdll's import snapping (protect RW, write,
+protect back to &quot;old&quot;) leaves the page PROT_NONE and its next read faults (<a href="/rainyday/status/ticket/0150/">0150</a>: dwrite.dll's IAT,
+STATUS_ACCESS_VIOLATION in LdrpHandle..ImportDescriptor, LoadLibrary error 998). NtQueryVirtualMemory
+(VirtualQuery) reads the same file: mapped memory reported MEM_FREE, which an allocator may then map over.
+Seen: <code>not: 30: /proc/30/maps ends at 32767 bytes, before 0x7f491afed000</code> and the fault there, 1 run in 5.</p>
+<p>Fix suggestion (yours to pick): generate maps (and the other per-pid files) with no fixed cap (grow the
+buffer, or a size pass first), and keep one generation per open file: built on the read at offset 0, the
+later reads served from it (as seq_file), freed at close.</p>
+<p>Done when: tools/d3d11-check.sh NOTGPU=1 with <a href="/rainyday/status/ticket/0150/">0150</a>'s stripped dwrite.dll passes 10 runs out of 10, and a process with &gt;1000 regions sees all of them in /proc/self/maps, read in 1 KiB pieces while another thread maps and unmaps.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-16: opened.</li>
+<li>2026-12-16: 2026-12-16 (kernel session): fixed. fs_gen: a generated file's text in a buffer as big as it needs (from 32 KiB, doubled while the generator's length says it did not fit, up to 16 MiB). read(): one text per open file, made at a read from offset 0 and served to the reads after it (as seq_file: a reader in pieces sees one whole text; a read from 0 again, after a seek, makes it anew); freed with the file. user/mapsbigtest (in the quick list): 3000 regions, maps 144 KiB read in 1000-byte pieces: all there, in order; then 20 reads in 512-byte pieces while a thread maps and unmaps: each one text, in order, none twice. ok on gcc and pxx; on 320adb4 it fails (the text cut at 32 KiB mid-line). Other gen readers (sendfile, splice, the kernel's own fs_read) get the whole text too, made per call.</li>
+<li>2026-12-16: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0151-procfs-generated-files-cut-at-32-kib-regenerated.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

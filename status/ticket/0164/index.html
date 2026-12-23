@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0164 Rainyday as a server: a server&#39;s stack, inventory — Rainyday</title>
+  <meta name="description" content="a server&#39;s stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0164/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0164 Rainyday as a server: a server&#39;s stack, inventory — Rainyday">
+  <meta property="og:description" content="a server&#39;s stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0164/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0164/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0164</span> Rainyday as a server: a server&#39;s stack, inventory</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">research · net · priority 30 · opened 2026-12-19</span></p>
+  
+  
+  <blockquote><p>a server&#39;s stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing</p></blockquote>
+  <p>Owner 2026-12-19: could Rainyday take over server tasks? The example is a small gateway:
+nginx, Python apps, VPN tunnels. Don't build everything yet; first test what
+works and list what is missing. amd64 hardware dodges the aarch64 port (see
+<a href="/rainyday/status/ticket/0163/">0163</a> part 2).</p>
+<p>How it was tested: Alpine 3.24 on the pxx kernel in QEMU (1 CPU, 1 GB, user
+net), <code>tools/alpineboot.sh</code> with <code>CMDS='sh /root/srv.sh'</code>. The guest script
+is <code>tools/srvcheck-guest.sh</code>: apk add, then one <code>SRV ok|FAIL</code> line per
+check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.</p>
+<h2 id="works-run-7-on-5860cb8">Works (run 7, on 5860cb8)</h2>
+<ul>
+<li><strong>nginx:</strong> static files, TLS (ed25519), HTTP/2, sendfile of 8 MB, basic
+auth, reload, and proxy_pass to gunicorn.</li>
+<li><strong>Python 3.12:</strong> sqlite3, ssl, asyncio, threads, multiprocessing (with
+/dev/shm mounted), subprocess, a venv with pip installing flask and
+gunicorn from PyPI, gunicorn -w 2 behind nginx (50 requests).</li>
+<li><strong>Firewall:</strong> nft tables, chains and rules, and a drop that takes effect.</li>
+<li><strong>Other:</strong> socat as a TCP forwarder (systemd-socket-proxyd's role),
+outbound HTTPS.</li>
+<li><strong>OpenVPN 2.7:</strong> p2p over UDP, both ends &quot;Initialization Sequence
+Completed&quot;.</li>
+<li><strong>Tailscale:</strong> tailscaled with <code>--tun=userspace-networking</code> (no tun, no
+routes, needs no kernel support) starts; not logged in.</li>
+</ul>
+<h2 id="fixed-on-the-way">Fixed on the way</h2>
+<ul>
+<li>48ee64a: FIOASYNC, O_ASYNC, F_SETOWN and SIGIO on sockets. nginx
+served nothing because its workers never started.</li>
+<li>273cbc9, 09ea7ce: TUN flags IFF_ONE_QUEUE and IFF_VNET_HDR, and
+offloads (checksum, TSO4 segmentation). TUNSETIFF had refused OpenVPN,
+wireguard-go and tailscaled.</li>
+<li>5860cb8: per-device MTU (SIOCSIFMTU, ip link set mtu). TCP's MSS follows
+it, and IP sends nothing over it.</li>
+</ul>
+<h2 id="missing-roughly-in-order-of-what-it-needs">Missing, roughly in order of what it needs</h2>
+<ol>
+<li><strong>IPv6: done (<a href="/rainyday/status/ticket/0165/">0165</a>, 12-20/21).</strong> Real IPv6: addresses, SLAAC, DAD, neighbour discovery, routes and rules, multicast, path MTU, raw sockets, fragments; [::] servers and Python's http.server work.</li>
+<li><strong>Policy routing: done in 9516109</strong> (tables, rules, fwmark, SO_MARK). tailscaled with a real tun now starts, installs its rules 5210-5270, and waits at NeedsLogin. Logging in needs an auth key from the owner. At <code>tailscale up</code>, its netfilter rules go through iptables (item 4): use <code>--netfilter-mode=off</code> until then. Before: no <code>ip rule</code>, one table. tailscaled with a
+real tun stops at &quot;router.Up: adding IP rules: operation not supported&quot;.
+A Tailscale gate in two tailnets needs it. Alternatively, run two
+tailscaleds in userspace-networking mode (works now, but has no
+tailnet IPs on the host: SOCKS/HTTP proxy only).</li>
+<li><strong>wireguard-go: works since 467df44 and 38a3aa3</strong> (handshake and transfer between two local interfaces). Before: the device started (tun, offloads, MTU), but <code>wg set</code>
+gets EPROTO from its UAPI socket and the daemon then exits. The likely
+cause is wireguard-go reading the request off the unix stream socket
+(Go's netpoll, edge-triggered epoll). Not yet found; the strace recipe
+is in the log below. Kernel WireGuard is absent, which is fine:
+userspace is how Tailscale runs it anyway.</li>
+<li><strong>iptables: done (12-21).</strong> iptables-nft and ufw work: the xtables
+matches an ordinary or ufw ruleset uses (tcp, udp, icmp, comment,
+state/conntrack --ctstate, multiport, addrtype, limit; REJECT, LOG), the
+revision probe, nft's own limit and log, base chains with counters, and
+ip6 tables (run on IPv6 packets since <a href="/rainyday/status/ticket/0165/">0165</a>). ufw enable, allow,
+reload and disable pass; REJECT is enforced. Any other match is refused
+by name, so iptables says which one is missing.</li>
+<li><strong>IP fragmentation: done (270f684, <a href="/rainyday/status/ticket/0165/">0165</a>)</strong>, IPv4 and IPv6: reassembled before the filter, sent past the path MTU (not TCP). Jumbo frames are a future ticket (a 10 Gb adapter).</li>
+<li><strong>Not tried yet:</strong> libvirt/KVM. It needs /dev/kvm inside
+Rainyday, i.e. nested virtualization or the hardware, plus bridges or
+veth. Bridges since ed9dcc1 (<a href="/rainyday/status/ticket/0166/">0166</a>), KVM since <a href="/rainyday/status/ticket/0166/">0166</a> (libvirt's virtqemud runs a guest). Still none: veth, and moving interfaces between network namespaces (a second namespace has its own lo only; RTM_NEWLINK of another kind: EOPNOTSUPP). That is what containers (podman, Docker) and libvirt's per-guest networks need: its own ticket when wanted (devices, addresses and routes per namespace through net.c). Also not tried: cloudflared
+(outbound only, should be easy) and systemd units with their
+sandboxing (<a href="/rainyday/status/ticket/0070/">0070</a>; OpenRC is used here).</li>
+</ol>
+<p>Done when: each item has a decision (do it, ticket it, or work around it),
+and a run of <code>srvcheck-guest.sh</code> on the NUC (amd64 hardware) matches
+QEMU's.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-19: opened. Seven runs: nginx, Python, OpenVPN and nft pass;
+four kernel fixes (above). wireguard-go strace recipe:
+<code>strace -f -o /tmp/st wireguard-go -f wg0 &amp; wg set wg0 listen-port 51820 private-key K</code>, then look at the UAPI connection's reads (fd after
+accept4 on wg0.sock). Logs are in /scratch/rainyday/srv/run*.log, vpn*.log.</li>
+<li>2026-12-19: wireguard-go fixed. (1) accept of an already-closed unix client left
+the peer name unwritten; Go failed the accept and wireguard-go exited
+(467df44). (2) UDP delivery gave datagrams to the IPV6_V6ONLY twin
+socket (38a3aa3). The IPv6 stub is 99c3bb6. http.server works; it just
+starts slowly (check wait 15 s). Left: policy routing, iptables xt-compat,
+fragmentation, libvirt.</li>
+<li>2026-12-19: policy routing (9516109, fibtest). tailscaled on tailscale0:
+Engine created, rules in place, NeedsLogin. Next: iptables-nft's two
+kernel gaps (the xtables revision probe, base chains with a policy),
+then a real login on an ephemeral key, if the owner wants one.</li>
+<li>2026-12-21: iptables-nft and ufw (nft.c, nfttest). Left: a real
+Tailscale login (owner's key), the NUC run, libvirt later.</li>
+<li>2026-12-23: the Missing list brought up to date: IPv6 and fragments done (<a href="/rainyday/status/ticket/0165/">0165</a>), ip6 rules run, bridges and KVM there (<a href="/rainyday/status/ticket/0166/">0166</a>); veth and namespaces moving links the one big gap left.</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0166/">0166 Virtualization on Rainyday</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0191/">0191 Network namespaces with devices: veth, ip link set netns</a> <span class="fg-soft">open</span></li>
+  <li><a href="/rainyday/status/ticket/0165/">0165 IPv6, a real stack</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0164-rainyday-as-a-server-via-s-stack-inventory.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

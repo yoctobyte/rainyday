@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0115 GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113) — Rainyday</title>
+  <meta name="description" content="GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0115/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0115 GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113) — Rainyday">
+  <meta property="og:description" content="GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0115/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0115/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0115</span> GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF&#39;s black menu band (0113)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-11</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-11: opened.</li>
+<li>2026-12-11: SumatraPDF 3.5.2 (tools/apps-check.sh sumatrapdf) renders its page, but NOT lacks NtGdiBeginPath, NtGdiPolyDraw, NtGdiEndPath and NtGdiFillPath (19/13/6/6 calls at start). A black band covers its menu bar and the title's text (picture: CACHE/shot/sumatrapdf). Next: check whether the band is the menu drawn with paths, or win32k's menu bar.</li>
+<li>2026-12-11: Notepad++ (<a href="/rainyday/status/ticket/0112/">0112</a>) shows the same thing: its tab bar and status bar are black. NtUserGetUpdateRgn, now there, did not change it. Candidates: DefWindowProc's WM_PRINT (0x317, asked for 3 times) and the GDI paths. Both programs: tools/apps-check.sh, the pictures in CACHE/shot.</li>
+<li>2026-12-11: Two causes. (1) Notepad++ paints its tab bar and status bar by sending them WM_PRINT (PRF_CLIENT|PRF_ERASEBKGND) into a memory DC, and DefWindowProc's win32k part did not handle it. It now does, as win32k's DefWndPrint: PRF_CHECKVISIBLE, then WM_ERASEBKGND and WM_PRINTCLIENT with the DC (PRF_NONCLIENT, CHILDREN, OWNED not done, as in ReactOS). (2) SumatraPDF draws its tabs in the title bar through GDI+, which on a DC uses GDI paths. NOT now has them, per DC in logical coordinates. BeginPath, EndPath, AbortPath and CloseFigure. Inside a path, LineTo, Polygon, Polyline, PolylineTo and Rectangle record instead of drawing. PolyDraw (MOVETO, LINETO, BEZIERTO, CLOSEFIGURE) records in a path and draws otherwise. FillPath, StrokePath and StrokeAndFillPath flatten (Beziers as 16 lines) and fill all figures at once by the fill mode. PathToRegion and SelectClipPath. Also a bug that predates this: NOT read the fill mode from DC_ATTR's jFillMode, but gdi32 sets lFillMode, so WINDING never worked, in Polygon either. user/ntpath.c (15 checks: fills, ALTERNATE and WINDING, a Bezier, the region's box, a clip path, PolyDraw drawing) is in the suite now. Notepad++: tab bar and status bar drawn. SumatraPDF: its title-bar tabs drawn ('Home', 'hello.pdf').</li>
+<li>2026-12-11: open -&gt; done. WM_PRINT; GDI paths; lFillMode</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0115-gdi-paths-beginpath-polydraw-endpath-fillpath-and.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

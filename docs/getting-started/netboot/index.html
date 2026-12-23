@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network boot — Rainyday docs</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/getting-started/netboot/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Network boot — Rainyday docs">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/getting-started/netboot/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How it works</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/riscv64/">64-bit RISC-V</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="boot-over-the-network">Boot over the network</h1>
+<p>For a machine you try many kernels on, a USB stick gets old quickly. With
+PXE the machine fetches the kernel from a server at every start.</p>
+<h2 id="the-servers-directory">The server's directory</h2>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span><span class="nv">NETDIR</span><span class="o">=</span>/srv/netboot<span class="w"> </span>tools/mklive.sh<span class="w"> </span>kernel/build/gcc/rainyday.elf<span class="w"> </span>userland<span class="w"> </span>live.iso
+</pre></div>
+</code></pre>
+<p>This makes the live image as before, and fills <code>/srv/netboot</code> for a TFTP
+server: GRUB for BIOS and UEFI, its menu, the kernel and the initial RAM
+filesystem. For another system than the live one, use
+<a href="https://github.com/yoctobyte/rainyday/blob/main/tools/mknetboot.sh"><code>tools/mknetboot.sh</code></a> KERNEL INITRD DIR.</p>
+<p>Either way, the machine you build on needs GRUB's files for both BIOS and
+UEFI. Without them the script stops.</p>
+<h2 id="telling-the-machine">Telling the machine</h2>
+<p>The DHCP server must name the TFTP server and the file to load:</p>
+<table>
+<thead>
+<tr>
+<th>Firmware</th>
+<th>Boot file</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BIOS</td>
+<td><code>boot/grub/i386-pc/core.0</code></td>
+</tr>
+<tr>
+<td>UEFI</td>
+<td><code>boot/grub/x86_64-efi/core.efi</code></td>
+</tr>
+</tbody>
+</table>
+<p>Many routers have fields for this (&quot;next server&quot; and &quot;boot file&quot;, options 66
+and 67). If yours has not, <code>dnsmasq</code> can add the answer beside the router's
+own DHCP, as a proxy. For the network 192.168.1.0/24:</p>
+<pre><code><div class="highlight"><pre><span></span>port=0
+dhcp-range=192.168.1.0,proxy
+pxe-service=x86PC,"Rainyday",boot/grub/i386-pc/core
+pxe-service=X86-64_EFI,"Rainyday",boot/grub/x86_64-efi/core.efi
+enable-tftp
+tftp-root=/srv/netboot
+</pre></div>
+</code></pre>
+<h2 id="settings-per-machine">Settings per machine</h2>
+<p>GRUB reads two extra files from the server, when they are there:</p>
+<ul>
+<li><code>boot/grub/local.cfg</code>, for every machine;</li>
+<li><code>boot/grub/mac-52:54:00:12:34:56.cfg</code>, for the machine whose network card
+has that address (lower case).</li>
+</ul>
+<p>They can set:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rainyday_extra</code></td>
+<td>Words added to the kernel's command line</td>
+</tr>
+<tr>
+<td><code>rainyday_cmdline</code></td>
+<td>The whole command line instead</td>
+</tr>
+<tr>
+<td><code>rainyday_initrd</code></td>
+<td>Another initial RAM filesystem on the server</td>
+</tr>
+<tr>
+<td><code>rainyday_screen</code></td>
+<td>A screen size, <code>WxH</code></td>
+</tr>
+<tr>
+<td><code>root</code></td>
+<td><code>(http,SERVER:PORT)</code>: load the big files by HTTP, much faster than TFTP</td>
+</tr>
+</tbody>
+</table>
+<h2 id="run-a-job-without-a-keyboard">Run a job without a keyboard</h2>
+<p>The live system can fetch a script, run it, send back what it printed, and
+turn the machine off:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rainyday.run=URL</code></td>
+<td>A shell script to fetch and run once the network is up</td>
+</tr>
+<tr>
+<td><code>rainyday.report=URL</code></td>
+<td>Where to POST its output and exit status</td>
+</tr>
+<tr>
+<td><code>rainyday.poweroff=1</code></td>
+<td>Then turn off</td>
+</tr>
+<tr>
+<td><code>rainyday.reboot=1</code></td>
+<td>Or restart</td>
+</tr>
+</tbody>
+</table>
+<p><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/netboot-serve.py"><code>tools/netboot-serve.py</code></a> is a small server for
+the other side: it serves the directory by HTTP and keeps each report as a
+file. A machine that starts, tests a kernel and reports takes under half a
+minute in QEMU.</p>
+<blockquote>
+<p>The script comes over plain HTTP, and runs as root. Use this on a network
+you trust.</p>
+</blockquote>
+<p>A machine that must come back by itself has two more helpers: the chipset's
+watchdog, and <code>rainyday.netwatch</code>. See
+<a href="../../using/servers/#machines-nobody-watches">Servers</a>.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/getting-started/install/">← Install it</a>
+    <a class="next" href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+<script>
+  (function () {
+    var b = document.querySelector(".docs-menu");
+    b.parentNode.classList.add("folds");
+    b.addEventListener("click", function () {
+      b.setAttribute("aria-expanded", b.parentNode.classList.toggle("open"));
+    });
+  })();
+</script>
+
+</body>
+</html>

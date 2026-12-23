@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0013 Network drivers: several interfaces, TUN/TAP, NetBSD&#39;s drivers through rump — Rainyday</title>
+  <meta name="description" content="Several network interfaces, TUN/TAP, and NetBSD&#39;s NIC drivers as processes through rump.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0013/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0013 Network drivers: several interfaces, TUN/TAP, NetBSD&#39;s drivers through rump — Rainyday">
+  <meta property="og:description" content="Several network interfaces, TUN/TAP, and NetBSD&#39;s NIC drivers as processes through rump.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0013/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0013/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0013</span> Network drivers: several interfaces, TUN/TAP, NetBSD&#39;s drivers through rump</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · net · opened 2026-11-15</span></p>
+  
+  
+  <blockquote><p>Several network interfaces, TUN/TAP, and NetBSD&#39;s NIC drivers as processes through rump.</p></blockquote>
+  <p>State: done (2026-11-26).</p>
+<p>Real machines mostly have NICs the kernel does not drive (Realtek
+8111/8168 on most consumer boards, Intel I225/I226 on newer ones), and
+QEMU and VirtualBox cannot emulate those. NetBSD has drivers for nearly
+all of them. Through rump they can run as ordinary processes over the
+device gate, as usbhid does, instead of each being written here.</p>
+<p>Done when: in QEMU, rump's <code>wm</code>, <code>pcn</code> and <code>vioif</code> each drive a card as
+a process, and the card's traffic goes through Rainyday's own TCP/IP stack
+(ping, a TCP transfer, DHCP) on an interface beside the kernel's e1000;
+gcc and pxx; in regress.</p>
+<h2 id="steps">Steps</h2>
+<ol>
+<li><strong>Several network interfaces.</strong> Today the stack has one Ethernet
+interface (the global <code>netif</code>, first card only). It needs an array:
+each interface with its name, index, MAC, address, state, counters
+and send function; the outgoing interface chosen per packet (its
+subnet, else the default route's); netlink (<code>ip link/addr/route</code>),
+sysfs, /proc/net and AF_PACKET listing all of them. Every e1000,
+e1000e, igb and virtio-net card then gets an interface.
+<em>Done:</em> up to eight interfaces; e1000 takes up to four cards.
+tools/multinictest.sh (virtio-net, e1000e, igb on three networks,
+DHCP on two, a fetch through each). Its guest uses pxx's busybox
+since 28292a07c7 (the host's before). Before that: pxx's bound only
+AF_INET up to 9685a15027 (89ec512880 fixed it); variables set with
+putenv/setenv were lost across exec, so udhcpc's script got no
+$interface (fixed in 3576cc8d67); and its busybox config left out
+FEATURE_FANCY_PING, so <code>ping -c N</code> was not understood (the config,
+not pxx: gcc with the same config says the same). Its config also
+leaves out FANCY_HEAD/TAIL, so the tests say <code>tail -n N</code>.</li>
+<li><strong>TUN/TAP</strong> (Linux's <code>/dev/net/tun</code>, <code>TUNSETIFF</code>): a process makes
+an interface; frames the stack sends to it are read from the fd, and
+frames written to the fd are received. This is to network drivers
+what uinput is to usbhid and NBD to USB disks.
+<em>Done:</em> net/tun.c. TAP (a random locally administered MAC) and TUN
+(an l3 interface: no ARP, ARPHRD_NONE), with or without struct
+tun_pi; the name from the request, or tapN/tunN; it goes when the
+file is closed (TUNSETPERSIST: off only). netlink, sysfs (made and
+removed with it) and /proc/net/dev show it, with its drop counters.
+tools/tuntest.sh: user/tapecho plays the host behind a TAP and a
+TUN; ping through each, a full-size frame, and the interfaces gone
+after.</li>
+<li><strong>The rump PCI glue over vfiodev</strong> (about 400–600 lines, estimated in
+<a href="/rainyday/status/ticket/0011/">0011</a>'s spike), and a frame bridge from rump's ifnet to a TAP fd.
+First with <code>wm</code> (QEMU's e1000/e1000e/igb), <code>pcn</code> and <code>vioif</code>; built
+by gcc, then pxx (the toolchain is the main risk: docs/rump-usb.md).
+<em>With gcc:</em> drivers/rumpnic (docs/rump-nic.md). wm (e1000, e1000e,
+igb) and pcn (pcnet) each drive QEMU's card as a process, and Rainyday's
+own stack does DHCP, ping and a TCP fetch through it, also under the
+IOMMU; tools/rumpnictest.sh, in regress. Found on the way and fixed:
+the gate's BARs are virtual now (sizing works, as with Linux), and
+vfiodev's DMA memory is aligned in its virtual address too. With
+<code>-u USER</code> it gives up root under seccomp, as usbhid does (shared code
+now: drivers/lib/confine.c); that found a kernel bug, tgkill's
+si_code, which hung glibc's setuid in any threaded process. Its
+interface is eth0 (eth%d) in Rainyday, renamed from virtif's tun0: Rainyday
+renames interfaces now (<code>ip link set X name Y</code>, SIOCSIFNAME; only
+while down, as Linux; tuntest checks it). In the live image: cards
+no kernel driver took are gated after boot (sysfs <code>driver_override</code>
+and <code>drivers_probe</code>, new in the kernel), init runs rumpnic for them,
+and DHCP follows. Also <code>re</code> (QEMU's rtl8139 is an 8139C+; on real
+boards the 8168/8111), and <code>rge</code> and <code>igc</code>, linked in but untested
+(QEMU has neither): rump components of ours, as NetBSD has none
+(drivers/rumpnic/components). The rump
+kernel built by pxx: done (ticket <a href="/rainyday/status/ticket/0050/">0050</a>, tools/rump-pxx-build.sh; wm,
+pcn, re pass, in regress); rumpnic.c's glue and librumpuser still gcc.
+Open: vioif (three local changes to NetBSD's rump tree, for a
+card Rainyday drives itself: docs/rump-nic.md; re took its place in the
+check).</li>
+<li><strong>USB network</strong> for real-hardware test boxes (any box with USB gets a
+network): rump components for <code>cdce</code> (CDC-ECM) and <code>ure</code>
+(RTL8152/8153). QEMU's <code>usb-net</code> checks CDC.
+<em>Done for CDC-ECM, differently:</em> usbhid already holds every USB
+controller with its own stack (not rump), so ECM went there, written
+from the CDC 1.2 and ECM 1.2 specifications: drivers/usbhid/ether.c,
+an interface per adapter (a TAP nbdkeeper makes, with the adapter's
+MAC: <code>ip link set X address</code> and SIOCSIFHWADDR are new in the kernel,
+as is TUNSETCARRIER for its link). Receiving needs a bulk-IN endpoint
+always read, which xHCI has now (usbdev_bulk_in_stream); EHCI, OHCI
+and UHCI not yet. A device's configuration is now its first one that
+is neither vendor-specific nor RNDIS (QEMU's usb-net lists RNDIS
+first; RTL8153 adapters their vendor one, then ECM). tools/usbnettest.sh:
+DHCP, ping, fetch and unplug, as uid 150 under seccomp, gcc and pxx;
+in regress. In the live image rc.netlate now keeps watching, so an
+adapter plugged in later gets DHCP too. Open: <code>ure</code> in its vendor
+mode, NCM and RNDIS adapters, the other three controllers. EHCI's
+stream is written (four chained 2 KiB qTDs, a short packet going on
+to the next) but cannot be checked in QEMU: its usb-net is full speed
+only, and its hub too, so nothing high-speed and CDC sits on an EHCI
+port. It waits, untested and uncommitted, as
+~/rainyday-payload/patches/ehci-bulk-in-stream-untested.patch, for the
+test box and a real USB 2.0 adapter.</li>
+<li><strong>The test box's own NIC</strong>, from its <code>rainyday-hwreport</code>: most likely
+<code>re</code> (Realtek) or <code>igc</code> (I225/I226), both in NetBSD.</li>
+</ol>
+<h2 id="what-netbsd-has-overview-2026-11-15">What NetBSD has (overview, 2026-11-15)</h2>
+<p>Ready-made rump components (checked in NetBSD-current's
+<code>sys/rump/dev/lib</code>): <code>wm</code>, <code>pcn</code>, <code>vioif</code>, <code>iwn</code> with <code>net80211</code>,
+<code>usbhc</code> (xHCI/EHCI/OHCI/UHCI), <code>umass</code>, <code>ucom</code>, <code>ulpt</code>, <code>ubt</code>, <code>hdaudio</code>,
+<code>auich</code>, <code>eap</code>, <code>scsipi</code>, virtio <code>ld</code>/<code>vioscsi</code>. In NetBSD's kernel but
+with no rump component yet (each needs a small one, as the HID one in
+<a href="/rainyday/status/ticket/0011/">0011</a>'s spike: about 60 lines): <code>re</code>, <code>rge</code>, <code>igc</code>, <code>bge</code>, <code>alc</code>, <code>msk</code>,
+<code>nfe</code>, <code>vr</code>, <code>vmx</code>, <code>fxp</code>, <code>tlp</code>; USB <code>cdce</code>, <code>ure</code>, <code>axe</code>/<code>axen</code>,
+<code>urndis</code>; Wi-Fi <code>iwm</code>, <code>athn</code>, <code>run</code>, <code>urtwn</code>, <code>bwfm</code>; <code>ahcisata</code>,
+<code>nvme</code>. Not checked in the source yet: <code>igc</code>, <code>rge</code> (believed in NetBSD
+10). Not in NetBSD: Intel AX200/AX210/BE200 Wi-Fi, Realtek PCIe Wi-Fi,
+Qualcomm ath10k/11k, MediaTek mt76.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-20: step 3: the rump kernel built by pxx (<a href="/rainyday/status/ticket/0050/">0050</a> done).</li>
+<li>2026-11-21: rumpnic all by pxx (the pxx session, 2026-11-21, scratch): the 471 rump objects, librumpuser's 12 files and rumpnic.c/vfiodev.c/confine.c all compile with pxx; pxx --link's link_set sections and -fcommon symbols fixed in 87caca74ef (not yet pushed). Left: ELF TLS (lwproc.o's __thread curlwp, GOTTPOFF): pxx --link has no PT_TLS and its threads set up no fs TLS, a pxx runtime decision (their backlog-decide/feature-a-pxx-link-has-no-elf-tls). Until then rumpnic is linked by gcc, its rump kernel compiled by pxx (tools/rump-pxx-build.sh).</li>
+<li>2026-11-21: First real card, 2026-11-21: fordprefect's RTL8168 (10ec:8168 rev 0c) by NetBSD's re in rumpnic (gcc kernel, no IOMMU): link, DHCP, the job fetched and its report posted. Its MAC is the TAP's random one, so the box gets another lease each boot: rumpnic should give the TAP the card's MAC.</li>
+<li>2026-11-26: open -&gt; done. done-when met: wm (e1000, igb; IOMMU), pcn (pcnet; IOMMU, gated after boot), re (rtl8139) and now vioif (virtio-net 1.0) each drive QEMU's card as a process, as uid 150 under seccomp, through Rainyday's stack (DHCP, ping, a 300 KB fetch); rumpnic by gcc and all by pxx; in regress. The TAP takes the card's MAC (one DHCP lease on a real box; rumpnictest checks it). rumpnic -v shows the rump kernel's autoconf messages.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0013-network-drivers-through-rump.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

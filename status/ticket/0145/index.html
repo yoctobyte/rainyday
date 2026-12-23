@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0145 Wine 10&#39;s Direct3D 10/11, DXGI and Direct2D on NOT (wined3d) — Rainyday</title>
+  <meta name="description" content="Wine 10&#39;s Direct3D stack (wined3d, d3d8-11, dxgi, d3dcompiler_47, d2d1) on NOT: measured to fit ReactOS&#39;s DLLs but for 12 small exports; replaces ReactOS&#39;s older d3dwine and adds D3D10/11 and Direct2D.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0145/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0145 Wine 10&#39;s Direct3D 10/11, DXGI and Direct2D on NOT (wined3d) — Rainyday">
+  <meta property="og:description" content="Wine 10&#39;s Direct3D stack (wined3d, d3d8-11, dxgi, d3dcompiler_47, d2d1) on NOT: measured to fit ReactOS&#39;s DLLs but for 12 small exports; replaces ReactOS&#39;s older d3dwine and adds D3D10/11 and Direct2D.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0145/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0145/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0145</span> Wine 10&#39;s Direct3D 10/11, DXGI and Direct2D on NOT (wined3d)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-13</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>Wine 10&#39;s Direct3D stack (wined3d, d3d8-11, dxgi, d3dcompiler_47, d2d1) on NOT: measured to fit ReactOS&#39;s DLLs but for 12 small exports; replaces ReactOS&#39;s older d3dwine and adds D3D10/11 and Direct2D.</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: Measured 2026-12-13 against the Wine 10.0 PE builds on plexus (/usr/lib/x86_64-linux-gnu/wine/x86_64-windows) and ReactOS's DLLs (the ISO's system32, ros-patched, their _vista siblings, notext.dll): wined3d, d3d8, d3d9, ddraw, d3d10, d3d10_1, d3d10core, d3d11, dxgi, d3dcompiler_39/47, d2d1, dcomp, dxcore, rtworkq, mfplat, mf, mfreadwrite, xaudio2_9, xinput1_4 import only ordinary Windows DLLs (no win32u, no Wine-only ntdll calls, no Unix-side .so). What ReactOS lacks: wined3d 10 (9 gdi32 D3DKMT* calls: adapters, devices, video memory; stubs make wined3d fall back to its defaults; and kernel32 SetThreadDescription), ResolveDelayLoadedAPI (kernel32: the delay-load helper of d2d1 and the mf* DLLs), SetThreadDescription (xinput1_4), kernelbase.dll for mfplat/mfreadwrite. All fit in notext.dll. Not usable as they are: dwrite (FreeType in a Unix .so), winegstreamer (GStreamer, Unix), winevulkan (Unix); d3d12 needs vkd3d over Vulkan. ReactOS's own d3d8/d3d9/ddraw are on its older wined3d (d3dwine.dll); Wine 10's replace them. Plan: the 12 exports in notext.dll; Wine 10's DLLs into the image (built from Wine's source with mingw, as the distro compiles on install; the host's binaries for the first trial); a D3D11 test (a triangle through d3d11/dxgi, read back like d3ddemo's) on llvmpipe, then the real GPU (<a href="/rainyday/status/ticket/0120/">0120</a>).</li>
+<li>2026-12-13: Owner 2026-12-13: base on Wine 11.0 (the stable line, its 11.0.x point releases); pinned as WINE_TAG in not/upstream.conf (<a href="/rainyday/status/ticket/0146/">0146</a>). Measured against the host's Wine 10 PE DLLs; recheck against 11.0. Order: after the single ReactOS commit.</li>
+<li>2026-12-13: Trial with the host's Wine 10.0 PE DLLs (d3d11, dxgi, wined3d, d3dcompiler_47 beside the program): Direct3D 11 runs on NOT. notext.dll got 11 exports (SetThreadDescription; ResolveDelayLoadedAPI; gdi32's D3DKMT*: wined3d gives up on the adapter and each display without OpenAdapterFromLuid, OpenAdapterFromGdiDisplayName and CreateDevice, so they describe one adapter with fixed handles; video memory and DCs over texture memory say not supported, where wined3d has fallbacks). New user/d3d11tri.c + tools/d3d11-check.sh: a red triangle over a blue clear, shaders by d3dcompiler_47, read back from the back buffer. NOTGPU=1 (not-gpu with the overlay's llvmpipe, as <a href="/rainyday/status/ticket/0120/">0120</a>'s e2e): feature level 11_0, middle ff0000 corner 0000ff, PASS. Default (softpipe in the program): softpipe lacks ARB/EXT_polygon_offset_clamp, so wined3d stops at 9_3, where Wine's d3d11 runs only a shader's Direct3D 9 part (AON9), which Wine's d3dcompiler_47 does not write: a gap in Wine, not filled; that mode checks the device only (PASS). Debug channels: Wine's PE DLLs read WINEDEBUG as they load, and NOT does not pass the VM shell's environment, so d3d11tri.exe FRAMES CHANNELS reruns itself as a child with it set (tools/d3d11-check.sh WINEDEBUG=...). rulswtest PASS with the new notext.dll. Next: Wine 11.0's own DLLs (built from the tag in not/upstream.conf), then d2d1 and d3d10, then into the image.</li>
+<li>2026-12-13: Wine 11.0 from its release tarball (SHA-256 and Alexandre Julliard's signature checked; pinned in not/upstream.conf): new tools/wine-build.sh (the PE half only, configured without the Unix side's libraries; d3d11, dxgi, wined3d, d3dcompiler_47; 5 minutes at -j2). Its imports against ReactOS: one export more than 10.0's, gdi32's D3DKMTEscape (Wine's private present-rectangle escape; its answer unused): in notext.dll, not supported. tools/d3d11-check.sh now takes wine-build's DLLs: NOTGPU=1 PASS (11_0, middle ff0000 corner 0000ff). upstream-check checks the Wine tarball too.</li>
+<li>2026-12-13: Direct2D: Wine 11.0's d2d1 draws on a D3D11 swap chain's surface (user/d2drect.c, in tools/d3d11-check.sh's NOTGPU=1 run: a red rectangle over blue, read back right; PASS with the triangle). d2d1 makes a DirectWrite factory for every render target, so it needs dwrite.dll: Wine's PE half, unchanged, built too; without its Unix side (FreeType) it loads and makes factories, and text, its font part, is not there (Wine's, not filled). Its 4 exports ReactOS lacks in notext.dll: RtlFindExportedRoutineByName (an export-table lookup: Wine's startup asks ntdll for its Unix-call entry with it, does not find it, goes on) and gdi32's GetFontRealizationInfo/GetFontFileInfo/GetFontFileData (failing: no DirectWrite fonts from GDI ones). wine-build.sh now builds d3d10, d3d10_1, d3d10core, d3dcompiler_39, d2d1 and dwrite too (imports all covered). rulswtest PASS.</li>
+<li>2026-12-13: Into the image: tools/not-bundle.sh takes WINE_OUT (default wine-build's output): Wine's DLLs into NOT's system32 as they are, with what they import from ReactOS in the closure. Tried: a bundle of notepad.exe has d3d10*, d3d11, dxgi, wined3d, d3dcompiler_39/47, d2d1, dwrite beside Mesa's opengl32. ReactOS's d3d8/d3d9/ddraw stay on its own older wined3d (d3dwine.dll); moving them to Wine 11's is a separate step. Seen: not-bundle and not-winrt take the VS 2015+ runtime (vcruntime140, msvcp140*) from the host's Wine package (Ubuntu's 10.0), a source not/upstream.conf did not name.</li>
+<li>2026-12-13: The VS 2015+ runtime (vcruntime140, msvcp140*: tools/not-winrt.sh, <a href="/rainyday/status/ticket/0100/">0100</a>) now from Wine 11.0 too (tools/wine-build.sh), not the host's Wine package (10.0, a source the manifest did not name); not-bundle's Wine loop leaves those to not-winrt (msvcp140_atomic_wait's kernelbase import renamed there). Same imports as 10.0's. apps-check: all 11 PASS (mpg123 after the fix logged on <a href="/rainyday/status/ticket/0141/">0141</a>).</li>
+<li>2026-12-13: ReactOS's d3d8, d3d9 and ddraw replaced by Wine 11.0's (wine-build.sh), on its wined3d: in the image (not-bundle: ReactOS's d3d9/d3dwine only without Wine's) and in the tests (rulswtest's APP closure takes a DLL Wine's build has from there, with its imports; WINE_OUT). ntd3d9-check PASS (it loads wined3d.dll now, and writes each line whole: ReactOS's msvcrt writes unbuffered output a character at a time, and wined3d's thread's fixme landed inside), d3ddemo-check PASS (softpipe, 14.3 fps), notgpu-e2e PASS (d3ddemo 84.3 fps through not-gpu, was 26.9 on ReactOS's 2018 wined3d), d3d11-check NOTGPU=1 PASS, rulswtest PASS. Tried stripping wine-build's DLLs (60 MB -&gt; 13 MB): dwrite.dll then does not load under NOT: <a href="/rainyday/status/ticket/0150/">0150</a>; they stay as built. Not tested on their own: d3d8, ddraw (no test program yet).</li>
+<li>2026-12-16: 12-16: test programs for Direct3D 8 (user/ntd3d8.c: ntd3d9.c's triangle through d3d8) and DirectDraw 7 (user/ntddraw.c: colour-fill blits into an off-screen surface, read back by Lock, blitted to the window through a clipper), both on Wine 11.0's DLLs: tools/d3d8-ddraw-check.sh PASS.</li>
+<li>2026-12-17: 12-17: a real library's Direct3D 11 runs: SDL 2.32.10's D3D11 renderer through NOT (<a href="/rainyday/status/ticket/0152/">0152</a>, tools/sdlrender-check.sh NOTGPU=1: drawn and read back right; softpipe: device and clear).</li>
+<li>2026-12-17: 12-17, closed: what the ticket set out to do runs on NOT with Wine 11.0 (not/upstream.conf WINE_TAG), installed by tools/not-bundle.sh. wined3d over Mesa's opengl32, d3d8 and ddraw (tools/d3d8-ddraw-check.sh), d3d9 (ntd3d9-check, SDL's direct3d), d3d11 plus dxgi plus d3dcompiler_47 (tools/d3d11-check.sh; device and clear on softpipe at 9_3, drawn through not-gpu at 11_0 and on the NUC's HD 6000, <a href="/rainyday/status/ticket/0120/">0120</a>), Direct2D (d2drect), and a real library's D3D11: SDL 2.32.10 (tools/sdlrender-check.sh, <a href="/rainyday/status/ticket/0152/">0152</a>). Elsewhere: DOSBox-X's DirectDraw and D3D9 paths (<a href="/rainyday/status/ticket/0153/">0153</a>: Mesa softpipe plus ReactOS heap growth); what Wine itself lacks (DirectWrite fonts, d3d12) stays out, as the owner decided.</li>
+<li>2026-12-17: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0145-wine-10-s-direct3d-10-11-dxgi-and-direct2d-on-not.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

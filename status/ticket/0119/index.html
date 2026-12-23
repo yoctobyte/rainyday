@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0119 Acceptance widened: an MSI installer that installs then runs, a .NET Framework WinForms program, a d3d9 demo — Rainyday</title>
+  <meta name="description" content="apps-check gets kinds not covered yet: 7-Zip&#39;s MSI through msiexec then its 7z; wine-mono&#39;s mcs compiling a WinForms program that runs; a small d3d9 program on softpipe">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0119/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0119 Acceptance widened: an MSI installer that installs then runs, a .NET Framework WinForms program, a d3d9 demo — Rainyday">
+  <meta property="og:description" content="apps-check gets kinds not covered yet: 7-Zip&#39;s MSI through msiexec then its 7z; wine-mono&#39;s mcs compiling a WinForms program that runs; a small d3d9 program on softpipe">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0119/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0119/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0119</span> Acceptance widened: an MSI installer that installs then runs, a .NET Framework WinForms program, a d3d9 demo</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>apps-check gets kinds not covered yet: 7-Zip&#39;s MSI through msiexec then its 7z; wine-mono&#39;s mcs compiling a WinForms program that runs; a small d3d9 program on softpipe</p></blockquote>
+  <p>poke's item 2 (12-12, the owner asleep): widen acceptance with app kinds not covered yet. Three: an installer that installs and then runs, a .NET Framework WinForms program (wine-mono, only if it builds within the CPU rules: its released binary is used, nothing built), and a small d3d9 game or demo on softpipe.</p>
+<p>Each is a case in tools/apps-check.sh, fetched by tools/apps-fetch.sh (pinned SHA-256, never shipped).</p>
+<p>Done when: apps-check passes 7zipmsi, winforms and the d3d9 case; the plain suite still passes.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: d3d9 demo: user/d3ddemo.c is our own small demo, not a fetched one. No pinned x64 d3d9 demo binary turned up, and writing it keeps it ours. It is a lit, textured cube turning in a PeekMessage game loop, drawn from vertex and index buffers, a texture made in code, a D24S8 depth buffer and fixed-function lighting, plus a red square behind it that the depth test must hide. It reads its own frames back (GetRenderTargetData). tools/d3ddemo-check.sh runs it through ReactOS's d3d9 (wined3d) over Mesa softpipe in a 2 GiB VM. Result: PASS. 379 frames in 60 s (6.3 a second on softpipe, the host loaded); the cube lit in both read-back frames, the square hidden, the background right, the picture moving; 0 calls failed.</li>
+<li>2026-12-12: MSI: 7-Zip 25.01's x64 MSI (the 7zipmsi case, pinned) is installed by ReactOS's msiexec, /qn with INSTALLDIR, then the installed 7z.exe makes and lists an archive. PASS. Fixed on the way: files NOT creates with a program's name (.exe/.com/.scr), or renames to one, get +x, so a program an installer wrote can be started from Linux too (nt_file.c runnable_name).</li>
+<li>2026-12-12: .NET (the winforms case): wine-mono 9.4.0's released x86 tarball (it has the 64-bit runtime). The hash is pinned, and the same file from WineHQ and from its GitHub release agrees. Nothing is built. Only bin, etc and lib/mono/{4.0,4.5,gac} go in, 113 MiB, at C:\ReactOS\mono\mono-2.0, where ReactOS's mscoree looks first. In the VM, wine-mono's mcs.exe (itself a .NET program) compiles user/apps/nethello.cs, and the WinForms program runs. It reports a 64-bit .NET 4 runtime, a handle, visible, a button click taken, and 'nethello: ok'. What it took:</li>
+<li>not/pe_il.h: AnyCPU IL-only PE32 images as PE32+, as Windows x64 maps them (peload and image sections). A program starts in mscoree!_CorExeMain through an added import page; a DLL's i386 stub entry is dropped. mono LoadLibrary's the assemblies (mscorlib etc.), and these load converted.</li>
+<li>not/impfix.h + not/drv/notext.c: imports a ReactOS DLL lacks are pointed at its _vista sibling or at notext.dll, NOT's own small DLL of Windows functions ReactOS lacks: GetCurrentProcessorNumberEx, CancelIoEx, K32* (psapi), TryAcquireSRWLockExclusive, inet_pton... notext can also override a function ReactOS gets wrong for NOT (ovr_kernel32_HeapCreate). No ReactOS file is patched. With the patched kernel32 (APPWINRT), libmono needs only 2 imports moved; with the ISO's kernel32, 26.</li>
+<li>HeapCreate(HEAP_CREATE_ENABLE_EXECUTE): ReactOS's kernel32 drops the flag and its heap commits read-write. Linux then faults mono's delegate thunks there (the first window message: a NullReferenceException in NativeWindow's WindowClass.Callback). notext's override makes such a heap: reserved and committed executable through a commit routine, 64 MiB, not growable.</li>
+<li>Static TLS: ReactOS's loader gives TLS only to DLLs loaded at the start. libmono has .tls, and mscoree LoadLibrary's it, so the .NET program's start page also imports libmono by its path (when installed) and it loads with the program.</li>
+<li>NtUserWaitMessage (WinForms' loop spun on it, the log flooding the console).</li>
+<li>NtGdiGetNearestColor.</li>
+<li>An intermittent 'Could not load Mono': img_fill wrote the IL start page at an uninitialized offset for any image impfix changed. Fixed.</li>
+<li>tools: apps-check per-case VM memory, APPREG and APPEXTRA (more VM time for mcs), tars as ustar (busybox reads long paths), APPS_TRACE=2. NOT_TRACE=prefixes (and wndproc, exception with the fault's Linux mapping, vm): a light call log that a slow console does not cut.
+Open: the form's client area is not painted. The frame and caption are drawn, and the button's focus rectangle (XOR); the red background, the label and the button face are not. gdiplus (Wine's) draws into DIBs and StretchDIBits/AlphaBlend's them to the window (38 StretchDIBits seen). NtGdiGetGlyphOutline is still missing (gdiplus' text). So the winforms case still fails its picture check (red); its functional checks pass.</li>
+<li>2026-12-12: WinForms painted. The black client area came from NtGdiGetNearestColor missing: WinForms fills its background through it, and the failed call read as black. Now it returns the colour itself (NOT's DCs are true colour). Text: Mono's WinForms draws strings through gdiplus, which rasterizes in software with GetGlyphOutline. Added NtGdiGetGlyphOutline: GGO_METRICS, GGO_BITMAP and GGO_GRAY2/4/8_BITMAP from NOT's own glyphs (stb_truetype), with GGO_GLYPH_INDEX. Outlines (GGO_NATIVE/BEZIER) are not done yet (GDI_ERROR), and the matrix is not applied. The winforms case now PASSES: a red form with its label 'WinForms on NOT' and its button 'Click' drawn, and the functional checks. Done-when met: an MSI installer installs and its program runs (7zipmsi), a .NET WinForms app runs (winforms), a d3d9 demo runs on softpipe (d3ddemo-check.sh).</li>
+<li>2026-12-12: open -&gt; done. an MSI installer, a .NET WinForms app and a d3d9 demo all pass</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0119-acceptance-widened-an-msi-installer-that-installs.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

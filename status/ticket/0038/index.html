@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0038 Drivers parse hostile devices safely — Rainyday</title>
+  <meta name="description" content="USB descriptors, HID reports, xHCI/EHCI/OHCI/UHCI schedules and rump&#39;s glue take lengths from the device: a hostile USB stick should crash at most its own process, and better not even that.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0038/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0038 Drivers parse hostile devices safely — Rainyday">
+  <meta property="og:description" content="USB descriptors, HID reports, xHCI/EHCI/OHCI/UHCI schedules and rump&#39;s glue take lengths from the device: a hostile USB stick should crash at most its own process, and better not even that.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0038/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0038/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0038</span> Drivers parse hostile devices safely</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">research · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>USB descriptors, HID reports, xHCI/EHCI/OHCI/UHCI schedules and rump&#39;s glue take lengths from the device: a hostile USB stick should crash at most its own process, and better not even that.</p></blockquote>
+  <p>Audit item 11 and &quot;not covered&quot;. <code>drivers/lib/usb.c:205</code> (hub endpoint
+over-read), <code>drivers/usbhid/hid.c:143</code> (shift by -1), the schedule code in
+<code>drivers/lib/*hci.c</code>, <code>drivers/rumpnic</code>'s rumpuser glue.</p>
+<p>Read them as an attacker's device would drive them, and fuzz the
+descriptor and report parsers on the host (they are plain C: a small
+harness with libFuzzer or AFL, outside the tree's build). This is defence
+in depth: <a href="/rainyday/status/ticket/0039/">0039</a> shows what a compromised driver still cannot do.</p>
+<p>Done when: the parsers fuzzed for an hour each with no finding left open; the schedule code read; findings filed.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-26: Read as a hostile device drives them, and fuzzed (tools/fuzz-drivers: libFuzzer, ASan and UBSan, on the host). Found and fixed: (1) every configuration walker checked a descriptor fits the configuration but not that it is as long as its type: a 2-byte 'endpoint' or 'interface' at the end made the readers of bytes 2..8 read past it (usbhid.c's interface and endpoint, usb.c's hub endpoint loop, which had no fit check at all, storage.c's and ether.c's SuperSpeed companions; attach_fuzz finds the storage one on the old code in 5 min); (2) hid.c's field() shifted by -1 for a 0-bit field (the audited one; hid_fuzz finds it in a minute); (3) hid_parse: size x count and max - min overflowed int (found by hid_fuzz, now unsigned and 64-bit); (4) the schedule code read: xHCI took an event's TRB address unaligned (4 bytes past the ring) and a buffer address not at a buffer's start (a report past the last buffer); UHCI's actual length, OHCI's current buffer pointer and EHCI's bytes-left were the controller's word, and any of them could make the copy-out overflow the caller's buffer: each is now clamped to its TD's own length; (5) read_config's buffer zeroed (a short answer left heap bytes), rumpnic's BAR range check without wrap. rumpnic's glue otherwise passes the device's words only to the NetBSD drivers (theirs to parse). Drivers build with gcc and pxx. Hour runs of both harnesses next.</li>
+<li>2026-11-26: The hour of hid_fuzz found one more: an absolute axis's value minus its logical minimum overflowed int32 (both from the descriptor); now 64-bit, clamped to the int range. The crash input is in the corpus; the hour restarted on the fixed code.</li>
+<li>2026-11-26: attach_fuzz (USB enumeration over a hostile device: descriptors, hubs, companions): an hour, 66.5 M runs, nothing. hid_fuzz found a second overflow (the key array's usage index: usage + value - minimum in int32), fixed in 3d1593f; its hour is running again.</li>
+<li>2026-11-26: open -&gt; done. hid_fuzz an hour on the fixed code: 21.4 M runs, nothing; attach_fuzz an hour: 66.5 M runs, nothing. Findings (all fixed, inputs in the corpora): the HID sign shift by -1, the storage companion over-read, the absolute axis and key-array overflows; descriptor walls in usb.c, usbhid, storage, ether and the host controllers.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0038-drivers-parse-hostile-devices-safely.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0124 Sound after 0101: WASAPI basics (NOT&#39;s mmdevapi), ALSA fallback, a null sink, the tone checked through PipeWire — Rainyday</title>
+  <meta name="description" content="WASAPI/MMDevice through NOT&#39;s own mmdevapi over not-audio; aplay (ALSA) fallback; a real-time null sink; pw-cat fixed and checked end to end">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0124/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0124 Sound after 0101: WASAPI basics (NOT&#39;s mmdevapi), ALSA fallback, a null sink, the tone checked through PipeWire — Rainyday">
+  <meta property="og:description" content="WASAPI/MMDevice through NOT&#39;s own mmdevapi over not-audio; aplay (ALSA) fallback; a real-time null sink; pw-cat fixed and checked end to end">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0124/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0124/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0124</span> Sound after 0101: WASAPI basics (NOT&#39;s mmdevapi), ALSA fallback, a null sink, the tone checked through PipeWire</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>WASAPI/MMDevice through NOT&#39;s own mmdevapi over not-audio; aplay (ALSA) fallback; a real-time null sink; pw-cat fixed and checked end to end</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<p>poke 12-12 (owner's order): sound to the host through a helper (not-snd: here not-audio, <a href="/rainyday/status/ticket/0101/">0101</a>'s), PipeWire or
+Pulse first, ALSA as fallback, a null sink without a host; winmm/waveOut, DirectSound and the MMDevice/WASAPI
+basics; checked with a tone, the result recorded.</p>
+<p><a href="/rainyday/status/ticket/0101/">0101</a> already did: winmm (notaud.drv: wave out, the mixer), DirectSound (Wine's over winmm), not-audio with
+pw-cat or pacat and a test file backend. Missing: WASAPI (ReactOS ships no mmdevapi: its tree's, Wine's, is
+left out of the build, no longer compiles there, and wants Wine's audio drivers), ALSA, a null sink (without a
+player not-audio just ended: no FIFO, so no wave device either), and any check of the real players.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: open -&gt; working. started</li>
+<li>2026-12-12: Built (not committed yet):</li>
+<li>not-audio: picks the first output that is really there: PipeWire's socket and pw-cat, then PulseAudio's socket and pacat, then a writable /dev/snd playback device and aplay (ALSA; Windows' packed 24-bit as S24_3LE), else the new null sink. The null sink drops samples at the rate they would play, kept 0.2 s ahead, so programs' positions and timing behave as with a card. A stream whose player dies goes on in the null sink. NOT_AUDIO=null|aplay is new; none still means no helper.</li>
+<li>Bug from <a href="/rainyday/status/ticket/0101/">0101</a>: pw-cat was run without --raw, so it took stdin for a sound file and failed at once. Nothing ever played through PipeWire; <a href="/rainyday/status/ticket/0101/">0101</a> could not see it, having no sound server to test with. Fixed.</li>
+<li>WASAPI: not/drv/notmmdev.c is NOT's own mmdevapi.dll. MMDeviceEnumerator offers one render endpoint, 'NOT Speakers', and no capture. Shared-mode IAudioClient (any PCM/float format the players take) with IAudioRenderClient, IAudioClock and ISimpleAudioVolume, event-driven or polled; IAudioEndpointVolume is the mixer's master volume. A client's buffer drains a period at a time into the same FIFO; while the FIFO is full the drain waits, so the padding falls at the host's pace. Registered in machine.reg; built by not-audio-build.sh; shipped by not-bundle.</li>
+<li>rulswtest stages mmdevapi.dll beside notaud.drv. The WASAPI check is its own: tools/wasapi-check.sh runs user/ntwasapi.c in APP mode, which stages its COM imports. Putting ole32 and its COM DLLs into the suite's base set made ntcon hang (2 of 2 runs): a console request NOT never answered, shown by the timing change. That is ticket <a href="/rainyday/status/ticket/0127/">0127</a>, not this one.</li>
+<li>Checks: tools/wasapi-check.sh (VM): endpoint, name, mix format 48 kHz/2/float; a half-second 440 Hz tone drained, position 24000 of 24000; its hash the same as not-audio's record; endpoint volume set and read back. tools/not-audio-host-test.sh (host, nothing of the session's sound reached): the null sink's pace (2 s in 2.00 s); a dead player's stream going on; aplay through ALSA's file plugin, the tone bit-exact; pw-cat through a private PipeWire (dummy driver, pipe-tunnel sink, a private WirePlumber with every hardware monitor off), the tone bit-exact after 8192 bytes of the server's silence. Recorded result: all four PASS.</li>
+<li>2026-12-12: working -&gt; done. Checked: wasapi-check (VM) PASS, not-audio-host-test (null, gone, aplay, pw-cat through a private PipeWire: the tone bit-exact) PASS, plain suite PASS. The ntcon hang seen on the way is <a href="/rainyday/status/ticket/0127/">0127</a>.</li>
+<li>2026-12-12: the WASAPI check is back in rulswtest's base set (ntwasapi, with the COM DLLs staged) now that <a href="/rainyday/status/ticket/0127/">0127</a>,
+the console output dropped by a slow terminal, is fixed; tools/wasapi-check.sh is gone.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0124-sound-after-0101-wasapi-basics-not-s-mmdevapi-alsa.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

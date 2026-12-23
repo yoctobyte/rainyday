@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0008 The device gate (VFIO-style) — Rainyday</title>
+  <meta name="description" content="The device gate: a VFIO-style interface that gives a driver process its device, with per-user ownership.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0008/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0008 The device gate (VFIO-style) — Rainyday">
+  <meta property="og:description" content="The device gate: a VFIO-style interface that gives a driver process its device, with per-user ownership.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0008/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0008/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0008</span> The device gate (VFIO-style)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · gate · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>The device gate: a VFIO-style interface that gives a driver process its device, with per-user ownership.</p></blockquote>
+  <p>State: done without an IOMMU (2026-11-14); the IOMMU side is <a href="/rainyday/status/ticket/0010/">0010</a>.</p>
+<p>Let a process own a PCI device: its BARs mapped, DMA memory with bus
+addresses, MSI/MSI-X or line interrupts delivered as an eventfd, reset
+on release. Follow Linux's VFIO ABI where it fits (so DPDK/SPDK-style
+programs could run), else UIO's. Ownership by uid: a device is handed to
+a driver user by an admin step; the kernel's own driver lets go first.
+Policy without an IOMMU per <code>docs/design.md</code> (trusted driver users only,
+logged; a strict mode refusing DMA).</p>
+<p>Done when: a test program in <code>user/</code> takes over a QEMU device (e.g. a
+second virtio or NVMe disk), reads a block through its own queue with
+interrupts, and gives the device back; a user who does not own the
+device is refused.</p>
+<p>What rump's PCI hypercalls need (<code>docs/rump-usb.md</code>, section 3b), so
+the gate must offer: configuration-space reads and writes, a BAR mapped
+into the process, an interrupt delivered to a thread, DMA memory that is
+contiguous, aligned as asked and does not cross a 64 KiB boundary (or
+the boundary asked for), with its bus address; and a lookup from a
+virtual address in that memory to its bus address.</p>
+<h2 id="done">Done</h2>
+<p>Linux's VFIO ABI, its no-IOMMU mode (<code>dev/vfio.c</code>, unit VFIO):</p>
+<ul>
+<li><code>vfio-pci.ids=VVVV:DDDD[,...]</code> keeps devices from the kernel's drivers
+(<code>pci_find*</code> skip them). Each is a group, <code>/dev/vfio/noiommu-N</code> (root,
+0600: an admin hands it over with <code>chown</code>), plus the container
+<code>/dev/vfio/vfio</code>. Opening a group needs CAP_SYS_RAWIO: the trusted
+driver user of <code>docs/design.md</code>. <code>vfio.enable_unsafe_noiommu_mode=0</code>
+refuses them all. The boot log says which devices are gated and that
+their DMA reaches all memory.</li>
+<li>Device file: GET_INFO, GET_REGION_INFO (BARs, config space), pread and
+pwrite at <code>index &lt;&lt; 40</code> (BAR and ROM addresses, MSI and MSI-X kept by
+the kernel), mmap of memory BARs (uncached), GET_IRQ_INFO, SET_IRQS
+for MSI and MSI-X to eventfds (and loopback triggers), RESET by FLR.
+Release: interrupts off, no bus mastering or decoding, FLR.</li>
+<li>DMA memory: <code>MAP_HUGETLB</code> (private, 2 MiB pieces, physically contiguous,
+present from the start) and <code>/proc/&lt;pid&gt;/pagemap</code> (frame numbers for
+CAP_SYS_ADMIN), as DPDK does without an IOMMU.</li>
+<li>On the way: MSI vectors with a context and freeable, 64 of them;
+<code>eventfd_signal</code>; contiguous frames in the frame allocator.</li>
+<li><code>user/vfiotest.c</code>: a small NVMe driver through the gate (admin queue,
+identify, I/O queues, read block 0 with MSI-X interrupts), give back,
+reopen and see it reset; refused to a non-owner (EACCES), to an owner
+without CAP_SYS_RAWIO (EPERM), and to a second opener (EBUSY). Passes on
+both kernels. Runs in the quick check (where it says &quot;no device&quot;).</li>
+</ul>
+<p>Later (2026-11-14): line interrupts (INTx) as Linux has them: masked
+(command register bit 10) when this device asserts its shared line,
+unmasked by the driver (ACTION_UNMASK); ACTION_MASK too. The reset now
+puts the configuration space back (FLR clears the BARs). <code>vfiotest intx</code>
+passes with and without the IOMMU.</p>
+<h2 id="not-yet">Not yet</h2>
+<ul>
+<li>Handing over a device a kernel driver already has (unbind at run time),
+and <code>/sys/bus/pci/.../iommu_group</code>, <code>/sys/kernel/iommu_groups</code>.</li>
+<li>Multiple MSI vectors (MSI, not MSI-X).</li>
+<li>Seccomp profiles and per-driver users: policy, when the first driver
+(<a href="/rainyday/status/ticket/0011/">0011</a>) runs.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0008-device-gate.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

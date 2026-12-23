@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0004 The `micro` profile compiles for a 32-bit target — Rainyday</title>
+  <meta name="description" content="The micro profile compiles for a 32-bit target (Xtensa or RV32), keeping the portable code 32-bit clean.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0004/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0004 The `micro` profile compiles for a 32-bit target — Rainyday">
+  <meta property="og:description" content="The micro profile compiles for a 32-bit target (Xtensa or RV32), keeping the portable code 32-bit clean.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0004/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0004/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0004</span> The `micro` profile compiles for a 32-bit target</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · build · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>The micro profile compiles for a 32-bit target (Xtensa or RV32), keeping the portable code 32-bit clean.</p></blockquote>
+  <p>State: in progress (needs <a href="/rainyday/status/ticket/0005/">0005</a> for the rest)</p>
+<p>A <code>micro</code> profile (the shared core, no MMU, UART console, a RAM or small
+filesystem) compiled by pxx for Xtensa (ESP32-S3) or RV32, and by gcc for
+a 32-bit target as the reference. Compile and link only; booting is the
+ESP32 port, later. Finds 64-bit assumptions and unaligned accesses.
+pxx gaps go to a pxx session (lockstep).</p>
+<p>Done when: the regression builds <code>micro</code> with both compilers, warnings
+clean.</p>
+<h2 id="first-measurement-2026-11-14">First measurement (2026-11-14)</h2>
+<p>Tools on plexus: Espressif's gcc 15.2 for Xtensa (<code>xtensa-esp32s3-elf-gcc</code>)
+and RISC-V (<code>riscv32-esp-elf-gcc</code>) in <code>~/.espressif/tools</code>, and
+Espressif's QEMU for both (a later boot test). pxx: <code>--target=xtensa</code>
+and <code>--target=riscv32</code>.</p>
+<p>A syntax-only pass of every portable <code>.c</code> file with the ESP32-S3 gcc
+(<code>-Wall -Wextra</code>, the x86 <code>asm/</code> headers standing in): no errors, 652
+warnings.</p>
+<ul>
+<li>518 casts between pointers and integers of another size: user
+addresses carried as <code>uint64_t</code> (system call arguments, <code>user_ok</code>,
+copy-in and copy-out). Linux carries them as <code>unsigned long</code>; so
+should Rainyday (pointer-sized on both).</li>
+<li>130 <code>printf</code> formats (<code>%lu</code> with <code>uint64_t</code>, and the like).</li>
+<li>2 shifts wider than the type.</li>
+</ul>
+<p>By file: <code>syscall.c</code> 324, <code>fs/procfs.c</code> 177, <code>net/socket.c</code> 55,
+<code>proc.c</code> 40, <code>mm.h</code> 32, then a long tail of under 30 each.</p>
+<h2 id="progress">Progress</h2>
+<ul>
+<li>User addresses: 173 functions took a <code>uint64_t</code> parameter that they
+cast to a pointer; those parameters are now <code>unsigned long</code>
+(pointer-sized), and the 55 header prototypes follow. Done by a script
+with one rule (cast to a pointer = an address); 64-bit quantities
+(offsets, flags) stay <code>uint64_t</code>. On x86-64 the two types are the
+same, and both kernels are byte-identical to before (gcc and pxx).</li>
+<li>The ESP32-S3 pass is now 0 errors and 290 warnings: 177 are <code>printf</code>
+formats in <code>fs/procfs.c</code> (<code>%lu</code> with <code>uint64_t</code>: wants <code>%llu</code> once
+kprintf's <code>ll</code> is checked), most of the rest are physical addresses
+and <code>P2V</code>/<code>V2P</code> in <code>mm.h</code>, which belong to the MMU unit (<a href="/rainyday/status/ticket/0005/">0005</a>).</li>
+<li><code>printf</code> formats: Rainyday's formatter now follows C (<code>l</code> is <code>long</code>, <code>ll</code>
+is <code>long long</code>); every 64-bit value prints with <code>%ll…</code>. The kernel has
+its own <code>include/stdint.h</code>, the same on every arch as Linux's u8..u64
+are: 64 bits is <code>long long</code>, 32 bits is <code>int</code> (the ESP toolchains'
+newlib makes it <code>long</code>), pointer-sized is <code>long</code>. gcc and pxx both
+take it over their own. Both x86-64 kernels and both profiles build
+without warnings.</li>
+<li>The ESP32-S3 pass: 0 errors, 163 warnings, all casts between pointers
+and integers of another size: physical addresses as <code>uint64_t</code>
+(<code>mm.h</code>'s <code>P2V</code>, <code>dev/dma.h</code>, <code>boot.c</code>'s multiboot) and the trap
+frame's 64-bit registers holding user addresses (<code>syscall.c</code>,
+<code>proc.c</code>, <code>signal.c</code>, <code>ptrace.c</code>). Both belong to the port itself: a
+<code>phys_addr_t</code> per arch, and per-arch trap frames and system call entry.</li>
+</ul>
+<h2 id="second-measurement-2026-11-16-rainyday-29ca5dd-pxx-f2629553ba">Second measurement (2026-11-16, rainyday 29ca5dd, pxx f2629553ba)</h2>
+<p>The same pass after two days of PC work (USB, rump NICs, netboot):</p>
+<ul>
+<li>ESP32-S3 gcc, syntax only, the 60 portable files: 0 errors, 155
+warnings (93 integer-to-pointer, 59 pointer-to-integer casts: the
+port's physical addresses and trap frame, as above; 3 shifts wider
+than the type). Nothing new.</li>
+<li>Objects (<code>-Os -mlongcalls</code>): 22 of 60 compile. The other 38 include an
+x86 <code>asm/</code> header with inline asm in it (35 of them <code>cpu_index</code>'s
+<code>str</code>); the real port brings its own <code>asm/</code> headers.</li>
+<li>Code size: those 22 are 0.74 of their x86-64 <code>-Os</code> size; scaled, the
+portable core is about <strong>250 KB of Xtensa code</strong>. Flash is not the
+problem (4-16 MB).</li>
+<li>RAM is: the portable files' static data is 4.6 MB. The biggest:
+<code>pmm refs</code> 2 MB and <code>ram</code> 128 KB (sized from the arch's
+<code>DIRECT_MAP_SIZE</code>, so a port's own layout.h shrinks them), <code>procs</code>
+603 KB (<code>NPROC</code> 128 x a 4.8 KB <code>struct proc</code>), virtio's buffers
+1.4 MB (not a micro unit), <code>ns recs</code> 72 KB (4 x NPROC), <code>log_buf</code>
+64 KB. Against the S3's 512 KB SRAM (8 MB with PSRAM), <code>NPROC</code> and
+<code>LOG_SIZE</code> need to be profile values, which the profile mechanism
+(units on/off only) cannot say yet.</li>
+<li>pxx <code>--target=xtensa --freestanding</code>: 9 of 60 compile. The rest stop
+at the x86 inline asm; 13 of those only have it in unused <code>static inline</code> functions, which gcc drops (pxx gap g20 in docs/rump-pxx).
+Where both compile, pxx's objects are 8-15x gcc's: each carries an
+ESP-IDF application runtime (<code>app_main</code>, <code>PXXIdfStdWrite</code>, atexit,
+<code>PXXNilRef</code>; about 7 KB, against 1.4 KB for an x86-64 freestanding
+object), and the code is larger (<code>memset</code> 1.3 KB). Both are pxx work.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+<li>2026-11-26: done: the 32-bit no-MMU profile is esp32s3 (Xtensa LX7; the ticket's micro), and it builds with gcc and pxx, no warnings (2026-11-26); regress's profiles section builds it on both and fails on a warning. RV32 is not a profile yet: it comes with a board.</li>
+<li>2026-11-26: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0004-micro-profile-builds.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

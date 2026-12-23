@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0059 audit leftovers after the 0023-0037 fixes — Rainyday</title>
+  <meta name="description" content="smaller things the fixing agents saw outside their tickets, not yet done">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0059/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0059 audit leftovers after the 0023-0037 fixes — Rainyday">
+  <meta property="og:description" content="smaller things the fixing agents saw outside their tickets, not yet done">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0059/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0059/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0059</span> audit leftovers after the 0023-0037 fixes</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">hardening · security · opened 2026-11-20</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>smaller things the fixing agents saw outside their tickets, not yet done</p></blockquote>
+  <p>The agents fixing 0023-0037 (2026-11-20) listed what they saw outside their
+scope. The cheap ones were done at the merge (<a href="/rainyday/status/ticket/0031/">0031</a>'s log); these were
+left, and each is now fixed with a test or rejected with a reason (Log):</p>
+<ul>
+<li>/proc checks by fsuid: fixed (fsperm, accesstest).</li>
+<li>protected_fifos / protected_regular: fixed (fsperm 'sticky').</li>
+<li>TIOCSPGRP/TCSETS* SIGTTOU, TIOCSCTTY read check: fixed (ttyperm).</li>
+<li>ext2/4 block map freed under a sleeping write: fixed, inode lock
+(user/extrace through nbd; fails on eb028f9).</li>
+<li>ext2/4 file blocks on the system zone (bitmaps, inode tables, sb/gdt
+copies): fixed, block_validity (ext-hostile r-zone-*).</li>
+<li>ext2/4 blocks shared between two files: rejected (Log).</li>
+<li>rumpnic threads keep the old root: rejected (Linux's behaviour; Log).</li>
+<li>VFIO Device Control MPS/MRRS/phantom: fixed, virtual (vfiotest);
+MSI-X after an owner FLR: as designed (Log).</li>
+<li>Read-only region with a pinned page: checked, safe (Log).</li>
+<li>mincore page by page under the big lock: fixed (mincoretest).</li>
+<li>Symlink nesting 8: kept, by choice.</li>
+<li>ext2_mount failure leak: checked, none.</li>
+</ul>
+<p>Done when: each item fixed with a test, or rejected here with a reason.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-20: opened.</li>
+<li>2026-11-20: /proc/&lt;pid&gt; files check the caller's fsuid/fsgid (ptrace_may_access_fs; ptrace, process_vm_<em>, pidfd_getfd keep the real ids, as Linux's FSCREDS/REALCREDS). protected_fifos and protected_regular (1, as systemd sets them; 0-2 in /proc/sys/fs): O_CREAT without O_EXCL of another's file or FIFO in a sticky world-writable directory is EACCES (cred.c may_create_in_sticky; fsperm 'sticky'). A background job's TIOCSPGRP, TCSETS</em>, TCFLSH: SIGTTOU (EINTR) unless ignored or blocked, EIO from an orphaned group (tty.c bg_change); TIOCSCTTY through a write-only descriptor EPERM without CAP_SYS_ADMIN (ttyperm 'background', passes on Linux too). Since /proc/&lt;pid&gt; is root's while not dumpable, a process may still search its own fd directory (procfs_own_fd_dir, as proc_fd_permission): fsperm's proc case caught that.</li>
+<li>2026-11-20: VFIO: Device Control's Max Payload Size, Max Read Request Size and Phantom Functions are virtual for the owner (as vfio-pci): writes reach a copy, the device keeps the kernel's, and an FLR puts the kernel's back (vfio.c DEVCTL_KEPT; vfiotest, fails on the old kernel). MSI-X after an owner FLR: as designed, the reset turns the device's interrupts off first, as VFIO_DEVICE_RESET does; the owner sets them again (struck). ext2/4: a file's block map is one caller's at a time (ilock: read, write, truncate, punch, getpage, writeback), so a block looked up before a sleep is not freed and reused meanwhile; by review (no test makes the loop device sleep at the right moment); ext-hostile ok on gcc and pxx. A read-only region with a pinned page: checked, safe (a device write needs a writable region, made the process's own first; a read-only pin is mapped read-only in the IOMMU). rumpnic's threads keeping the old root: Linux's behaviour too (unshare(CLONE_NEWNS) moves only the caller); they are behind the seccomp filter with no open, openat, exec or chdir, so only newfstatat path lookups remain: rejected. Left: mincore page by page (speed), cross-checks of blocks shared between files (logical damage only; for <a href="/rainyday/status/ticket/0057/">0057</a>'s user-space ext).</li>
+<li>2026-11-20: Tests for what was left: ext2/4's inode lock now has user/extrace (in tools/ext-hostile.sh): an ext2 image served through /dev/nbd0 by a thread that holds back the read a partial write needs; meanwhile a truncate frees the file's blocks and a new file fills the disk. On eb028f9 (no lock) the truncate frees 41 blocks during the hold and the new file reads back zeros where the held write landed; now the truncate waits and the file is intact (gcc, pxx). The system zone (ext4's block_validity): every group's superblock/descriptor copies, bitmaps and inode table, sorted at mount; a file's data, extent, indirect or xattr block there is EUCLEAN, and allocation and freeing skip it, so a crafted image cannot hand a writer an inode table (another file made set-uid) or a bitmap (blocks given out twice); ext-hostile r-zone-ext-itable, r-zone-direct-bitmap, r-zone-ind-itable fail on the old kernel and pass now. mincore: page tables not there are stepped over (uvm_next; the no-MMU build walks regions) and the CPU is given up every 1M pages; user/mincoretest (quick list): over 256 GiB mapped and untouched, another process's system calls ran at 0.4% of their rate for 1.2 s on the old kernel, 81-91% now. Blocks shared between two files: rejected. Finding them is a whole-disk scan (fsck's); Linux does not do it at runtime either; the damage stays in the files of the damaged image, kernel memory is safe (<a href="/rainyday/status/ticket/0028/">0028</a>), and the harmful case, a file block on metadata, is the system zone above. A free block the bitmap marks used, or the reverse, is the same kind (allocation never hands out the system zone). grouptest (bridge, multifunction) passes.</li>
+<li>2026-11-20: open -&gt; done. every item fixed with a test or rejected with a reason</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0059-audit-leftovers-after-the-0023-0037-fixes.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

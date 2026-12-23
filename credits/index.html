@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thanks to — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/credits/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Thanks to — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/credits/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<article class="docs-page">
+  <h1 id="thanks-to">Thanks to</h1>
+<p>A small kernel can do this much only because it stands on decades of other
+people's work. Our thanks go to:</p>
+<h2 id="the-kernels">The kernels</h2>
+<ul>
+<li><strong>Linux</strong>, Linus Torvalds and its thousands of developers. Rainyday's
+whole interface is Linux's, every test runs on Linux first, and Linux's
+graphics drivers drive its screens.</li>
+<li><strong><a href="https://github.com/gmkurtzer/ginux">Ginux</a></strong>, the Linux-compatible
+kernel in Rust that showed how small one can be. Rainyday started from its
+design.</li>
+<li><strong>NetBSD</strong>, and <strong>Antti Kantee</strong>, who made its drivers run outside a
+kernel. Rainyday's network cards, USB and removable disks rest on that, and
+on <strong>buildrump.sh</strong>.</li>
+<li><strong>FreeBSD</strong> and the <strong>drm-kmod</strong> developers, for LinuxKPI, which lets
+Linux's graphics drivers run on a kernel that is not Linux.</li>
+<li><strong>The BSDs</strong> at large, for decades of clean code that anyone may build on.</li>
+</ul>
+<h2 id="the-windows-side">The Windows side</h2>
+<ul>
+<li><strong>ReactOS</strong>, for Windows' system libraries as free software.</li>
+<li><strong>Wine</strong>, for more than thirty years of finding out how Windows really
+behaves, and for its Direct3D and runtime libraries.</li>
+<li><strong>Mono</strong>, for .NET.</li>
+<li><strong>DXVK</strong>, for Direct3D on Vulkan.</li>
+<li><strong>Sean Barrett</strong>, for <code>stb_truetype</code>, which draws the letters.</li>
+</ul>
+<h2 id="the-software-that-runs-on-it">The software that runs on it</h2>
+<p>Each of these runs unchanged, and each is a test no checklist could write.</p>
+<ul>
+<li><strong>Alpine Linux</strong> and <strong>musl</strong>, small and clean enough to be the first thing
+a new kernel runs.</li>
+<li><strong>Arch Linux</strong>, <strong>systemd</strong> and <strong>GNOME</strong>.</li>
+<li><strong>Mesa</strong>, <strong>Xorg</strong>, <strong>Wayland</strong>, <strong>Weston</strong> and <strong>PipeWire</strong>.</li>
+<li><strong>BusyBox</strong>, <strong>toybox</strong>, <strong>mksh</strong>, <strong>dropbear</strong>, <strong>libusb</strong>, <strong>ntfs-3g</strong> and
+<strong>exfat</strong>: programs that do one job well.</li>
+</ul>
+<h2 id="the-tools">The tools</h2>
+<ul>
+<li><strong><a href="https://pxxc.org/">pxx</a></strong>, the compiler Rainyday is written for.</li>
+<li><strong>gcc</strong> and <strong>clang</strong>, against which every pxx-built kernel is checked.</li>
+<li><strong>QEMU</strong>, with <strong>SeaBIOS</strong> and <strong>OVMF</strong>, on which nearly every test runs
+first.</li>
+<li><strong>CBMC</strong>, for the proofs, and <strong>ACPICA</strong>, whose compiler builds the ACPI
+tests.</li>
+<li><strong>GRUB</strong>, which boots it all.</li>
+</ul>
+<h2 id="the-hardware">The hardware</h2>
+<ul>
+<li><strong>AMD</strong> and <strong>Intel</strong>, whose engineers write open graphics drivers, and
+<strong>linux-firmware</strong>, which carries the firmware those cards need.</li>
+<li><strong>Espressif</strong>, for documented chips, an open SDK and a QEMU of their own.</li>
+</ul>
+<hr />
+<p>What each part's licence is, and which files in the repository came from
+elsewhere, is under <a href="/rainyday/license/">Licence</a> and in
+<a href="https://github.com/yoctobyte/rainyday/blob/main/NOTICE"><code>NOTICE</code></a>.</p>
+
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

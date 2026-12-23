@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0040 fork EAGAIN at desktop start: the process table is full — Rainyday</title>
+  <meta name="description" content="fork fails with EAGAIN during the XFCE desktop&#39;s start (VirtualBox, pixx ISO): most likely the 128-slot process table (threads count) running out.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0040/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0040 fork EAGAIN at desktop start: the process table is full — Rainyday">
+  <meta property="og:description" content="fork fails with EAGAIN during the XFCE desktop&#39;s start (VirtualBox, pixx ISO): most likely the 128-slot process table (threads count) running out.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0040/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0040/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0040</span> fork EAGAIN at desktop start: the process table is full</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>fork fails with EAGAIN during the XFCE desktop&#39;s start (VirtualBox, pixx ISO): most likely the 128-slot process table (threads count) running out.</p></blockquote>
+  <p>Reported by pixx-cc, 2026-11-18: VirtualBox on borg (8 GB, 2 CPUs),
+rainyday d0d6fff built by pxx, the pixx ISO's &quot;Alpine desktop (XFCE)&quot;.
+The serial log shows three times, around the desktop's start:</p>
+<pre><code>/etc/rc.netlate: line 9/12: can't fork: Resource temporarily unavailable
+</code></pre>
+<p><code>clone</code> returns EAGAIN only when <code>proc_alloc</code> finds no free slot
+(<code>kernel/proc.c:1113</code>); <code>NPROC</code> is 128 (<code>kernel/proc.h:16</code>, the <code>pc</code>
+profile's default) and every thread takes a slot. XFCE with dbus, GTK's
+worker threads, and the rc scripts could well reach 128. Check first:
+count processes and threads at the moment (<code>/proc</code> listing or a kernel
+log line when the table is full), in QEMU with the same ISO.</p>
+<p>Fix: a larger table for <code>pc</code> (or one that grows: procs allocated, a pid
+map), and a one-time log line &quot;process table full&quot; so it is never
+silent. Also <code>RLIMIT_NPROC</code> reported as what it really is.</p>
+<p>Done when: the pixx XFCE entry starts with no fork failure in QEMU and in VirtualBox, and a fork bomb as a user (with a ulimit) ends in EAGAIN with one log line, the system still usable; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: pixx-cc measured (QEMU q35, 4 CPUs, pxx d0d6fff, Alpine XFCE): peak 46 processes / 120 threads at 62-136 s, steady 39/92; xfwm4, xfdesktop, xfce4-session 7 threads each. 128 slots are 94% used in QEMU; VirtualBox went over. Cause confirmed: the table; NPROC well above 128.</li>
+<li>2026-11-18: fixed: CONFIG_NPROC 512 for pc (was 128; the micro profile keeps its own 8), and one log line when the table fills ('process table full'). user/proctabletest.c (100 processes + 300 threads at once; in the quick list): ok on Linux, FAIL with EAGAIN on the old kernel, ok on gcc and pxx; units 53/53 at -smp 4, make test/test-sh both. The scheduler's full-table scan is now 4x longer: ticket <a href="/rainyday/status/ticket/0043/">0043</a>. Not yet checked in VirtualBox (pixx-cc's VM).</li>
+<li>2026-11-18: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0040-fork-eagain-process-table-full.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

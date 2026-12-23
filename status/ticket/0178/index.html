@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0178 ppc64le: boot to a shell on QEMU pseries — Rainyday</title>
+  <meta name="description" content="The kernel on 64-bit little-endian POWER (POWER9 up, radix tables, as a PAPR partition), on arch/common">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0178/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0178 ppc64le: boot to a shell on QEMU pseries — Rainyday">
+  <meta property="og:description" content="The kernel on 64-bit little-endian POWER (POWER9 up, radix tables, as a PAPR partition), on arch/common">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0178/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0178/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0178</span> ppc64le: boot to a shell on QEMU pseries</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · arch · opened 2026-12-22</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0167/">0167 CPU ports: Rainyday on other 64-bit machines, aarch64 first</a></p>
+  
+  <blockquote><p>The kernel on 64-bit little-endian POWER (POWER9 up, radix tables, as a PAPR partition), on arch/common</p></blockquote>
+  <p>The fourth port on arch/common, after aarch64, riscv64 and loongarch64 (<a href="/rainyday/status/ticket/0167/">0167</a>,
+<a href="/rainyday/status/ticket/0175/">0175</a>, <a href="/rainyday/status/ticket/0177/">0177</a>), and the first whose user ABI is not asm-generic's.</p>
+<p>Entered from Open Firmware as Linux's kernel is; its device tree flattened by
+prom.c; radix page tables, the kernel's as process 0's, a program's under a
+process number each CPU has for itself, TLBIEL and messages between CPUs
+(arch/common/tlb.c, LoongArch's moved there); a program's memory out of the
+kernel's reach but in uaccess.S (AMR, IAMR); interrupts by XICS, the console by
+hypervisor calls, PCI's configuration space, the clock and the other CPUs' start by
+RTAS. Powerpc's own system call numbers, error convention, ioctl numbers,
+struct termios, open flags, socket options, System V structures, signal frame,
+register sets and vDSO: made into the common ones at the arch's edge (abi.c).</p>
+<p>Not here: MSI (RTAS wants the device before it gives a number; lines only); DMA
+past the default window's 1 GiB but for virtio; client-architecture-support (so a real
+hypervisor may give hash tables: QEMU without it starts radix as asked);
+XIVE; SCV; MMA; machines without a hypervisor (powernv).</p>
+<p>Done when: tools/archtest.sh ppc64le and the quick list of tools/units.sh pass.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: written; the four boot machines pass (POWER9 with 1 and 4 CPUs, POWER10, PCI with virtio, NVMe, AHCI, e1000).</li>
+<li>2026-12-23: the quick list passes, 130 of 130, on POWER9 and on POWER10 with 2 CPUs (over reruns: vdsotest's error check was wrong for powerpc's convention; sleeptest on POWER10 needed a run beside less, the host is loaded). TCP to itself over lo went past a 16 KiB kernel stack: 24 KiB here (the net/ half: f63f16a, the kernel session's).</li>
+<li>2026-12-23: after the changes to shared files: loongarch64 130 of 130, riscv64 131 of 131, aarch64 129 of 130 (sleeptest: one mean of 2022 us, the host loaded), boot machines all; x86-64 32 touched tests with 1 and 4 CPUs, not its full suite; pxx not built.</li>
+<li>Never run on real hardware, nor under a real hypervisor.</li>
+<li>2026-12-23: open -&gt; done. boots, the quick list passes on POWER9 and POWER10</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0178-ppc64le-boot-to-a-shell-on-qemu-pseries.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

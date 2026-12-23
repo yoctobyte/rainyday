@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0020 User strings are copied once — Rainyday</title>
+  <meta name="description" content="memfd_create and the xattr calls strlen a user string twice; a racing thread overflows a kernel stack buffer.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0020/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0020 User strings are copied once — Rainyday">
+  <meta property="og:description" content="memfd_create and the xattr calls strlen a user string twice; a racing thread overflows a kernel stack buffer.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0020/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0020/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0020</span> User strings are copied once</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>memfd_create and the xattr calls strlen a user string twice; a racing thread overflows a kernel stack buffer.</p></blockquote>
+  <p>Audit C8. <code>syscall.c:2376</code> (<code>memfd_create</code>: <code>char full[260]</code>), <code>:3598</code>
+(<code>xattr_name</code>: <code>name[256]</code>). The quick fix is a bounded copy into the
+kernel buffer once and only that copy used afterwards
+(<code>strncpy_from_user</code>-like, even before <a href="/rainyday/status/ticket/0024/">0024</a> makes it fault-safe).</p>
+<p>Then look for the pattern everywhere: <code>grep -n 'strlen((const char \*)'</code>
+and every <code>uvm_string_ok</code> whose string is read again after the check (path
+lookup, <code>sethostname</code>, <code>prctl(PR_SET_NAME)</code>, netlink names, mount
+options).</p>
+<p>Done when: no kernel code reads a user string twice (a list of the call sites checked, in this log), and <code>user/stringtest.c</code> races a NUL toggle against memfd_create and setxattr for a few seconds with no crash; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: open -&gt; working. claimed by rainyday</li>
+<li>2026-11-18: fixed: uvm_strncpy (mm/vma.c) copies a user string reading each byte once; user_string(va, max, slot) copies into the thread's own buffers (4 slots, made on first use, freed with the thread). Every user_path site in syscall.c (21), mount.c's ustr (11: mount, umount, pivot_root, fsopen, fsconfig...), memfd_create and xattr names copy once and use only the copy; execve's path and copy_strv's second pass are bounded copies. Found on the way (audit C9): copy_strv read argv twice into a heap buffer sized by the first read: heap overflow, reproduced on the old kernel ('panic: kfree: corrupt block header'). Left: the getdents compat path post-processes the user's buffer in place (only the caller's own memory: <a href="/rainyday/status/ticket/0024/">0024</a>). user/stringtest.c (quick list): ok on Linux, gcc and pxx at -smp 2/4; panics the old kernel. Units 55/55 at -smp 4, make test/test-sh, Alpine from disk (pxx kernel), both.</li>
+<li>2026-11-18: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0020-user-strings-are-copied-once.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

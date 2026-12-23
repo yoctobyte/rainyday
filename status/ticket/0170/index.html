@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0170 yield() keeps the big lock from the other CPUs — Rainyday</title>
+  <meta name="description" content="a long system call that yields still shuts every other CPU out while its caller is alone on its own">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0170/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0170 yield() keeps the big lock from the other CPUs — Rainyday">
+  <meta property="og:description" content="a long system call that yields still shuts every other CPU out while its caller is alone on its own">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0170/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0170/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0170</span> yield() keeps the big lock from the other CPUs</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-22</span></p>
+  
+  
+  <blockquote><p>a long system call that yields still shuts every other CPU out while its caller is alone on its own</p></blockquote>
+  <p><code>yield()</code> queues its caller and goes to <code>scheduler()</code>, which gives the big
+lock up only when it finds nothing to run. A caller alone on its CPU is
+found again at once, so the lock is never free: another CPU that wants it
+(any system call) waits for the whole call, although the call &quot;gives the CPU
+up now and then&quot;. <code>syscall_break()</code> ends in the same <code>yield()</code>.</p>
+<p>Seen with mincoretest (256 GiB mapped, a child counting getppid calls):</p>
+<ul>
+<li>x86-64, KVM on seven, <code>-smp 2</code>: 3 of 3 runs, the child at 0% of its rate
+during the call. The test says ok all the same: the call takes 0.06 s and
+it only looks at the rate from 0.5 s on. With <code>-smp 1</code>: 87-95%.</li>
+<li>aarch64, TCG, <code>-smp 2</code>: 0.51 s, 35 calls/s against 80177/s before: FAIL.</li>
+</ul>
+<p>Idea (not tried): count the CPUs waiting in <code>bkl_lock()</code>; in <code>yield()</code>, if
+there are any, unlock and wait (bounded) until one has taken it, then lock
+again. Just unlocking is not enough: with an exchange lock the CPU that let
+go mostly wins it back. Nobody waiting: no cost.</p>
+<p>On one emulated ARM CPU the test is borderline besides (0-16% where 5% is
+wanted): the call yields every 4 GiB, some 11 ms apart there; by time
+(<code>syscall_break()</code>) would do better. Found from <a href="/rainyday/status/ticket/0167/">0167</a>.</p>
+<p>Done when: with two CPUs the child keeps a fair share during the call
+(mincoretest looks at the rate however short the call), and <a href="/rainyday/status/ticket/0157/">0157</a>'s
+ping-pongs are no slower.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-22: opened.</li>
+<li>2026-12-22: open -&gt; done. fixed: bkl_lock counts its waiters; bkl_handover (yield, and syscall_break at each break) keeps off the lock for an eighth of its hold since the last handover (20 us .. 1 ms) when any wait. x86-64 KVM on seven, -smp 2, 3 runs: mincoretest's child at 11-15% of its rate during the call (was 0%), the test now looks from 20 ms; -smp 1 84%. <a href="/rainyday/status/ticket/0157/">0157</a>'s ping-pongs no slower (pipe 7.8-11.3 us a round against 13.0 before, futex 0.75-2.9 us against 2.1). aarch64 builds; its TCG run not checked yet.</li>
+<li>2026-12-22: aarch64 checked (from <a href="/rainyday/status/ticket/0167/">0167</a>): the handover alone brought 35 calls/s to 1500-2000 at -smp 2 under TCG, still under the 5% wanted, as mincore offered the CPU only every 4 GiB (11 ms there: over a tick, and a handover is 1 ms at most). It now calls syscall_break() every 64 MiB: ARM 39-59% of the rate with 1 CPU, 7-17% with 2 and 4; x86-64 KVM 49-54% with 1, 2 and 4. mincoretest's own flaw besides: 513 pages resident when the mapping's address fell so that page 5 got a 2 MiB page (about 1 run in 100); it asks for none now.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0170-yield-keeps-the-big-lock-from-the-other-cpus.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

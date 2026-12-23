@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0104 M5: 3D: OpenGL to the host&#39;s GL, then Direct3D (wined3d) — Rainyday</title>
+  <meta name="description" content="opengl32 to the host&#39;s GL (an EGL/GLX context in the display helper, its surface the window&#39;s), then Wine&#39;s wined3d for d3d8/9/11 and dxgi; dxdiag runs today without 3D">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0104/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0104 M5: 3D: OpenGL to the host&#39;s GL, then Direct3D (wined3d) — Rainyday">
+  <meta property="og:description" content="opengl32 to the host&#39;s GL (an EGL/GLX context in the display helper, its surface the window&#39;s), then Wine&#39;s wined3d for d3d8/9/11 and dxgi; dxdiag runs today without 3D">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0104/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0104/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0104</span> M5: 3D: OpenGL to the host&#39;s GL, then Direct3D (wined3d)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>opengl32 to the host&#39;s GL (an EGL/GLX context in the display helper, its surface the window&#39;s), then Wine&#39;s wined3d for d3d8/9/11 and dxgi; dxdiag runs today without 3D</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>No 3D: opengl32 has no ICD. A GL context from the host (EGL or GLX, in the display helper, rendering into the window's surface), then Wine's wined3d for Direct3D 8/9/11 and dxgi.</p>
+<p>Done when: a GL test program draws a triangle seen in the window's picture; then a d3d9 one.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: <strong>OpenGL: done, in software.</strong>
+<ul>
+<li>ReactOS's opengl32 has its own software GL 1.1 (Mesa 2.6, through SetDIBitsToDevice); it needs no ICD.
+It worked once NOT answered NtGdiGetDCDword (GetObjectType's memory-DC question) and NtGdiExtEscape
+(opengl32 asking the display driver for an ICD: none, 0).</li>
+<li>user/ntgl.c is in rulswtest: a red triangle on blue, read back from the back buffer and, after
+SwapBuffers, from the window.</li>
+</ul>
+</li>
+<li>2026-12-11: <strong>Direct3D 9: not yet.</strong>
+<ul>
+<li>user/ntd3d9.c (not in the suite yet): Direct3DCreate9 fails. wined3d (d3dwine.dll) skips every
+PFD_GENERIC_FORMAT pixel format by design (GDI software GL 1.1), so it finds none (&quot;No suitable pixel
+formats found&quot;). GL 1.1 would be far too little for it anyway.</li>
+<li>It needs a modern GL behind opengl32: the host's (this ticket's first idea) or, where there is no GPU
+(the test VM), a modern software one: Mesa's softpipe or llvmpipe, built for Windows.</li>
+</ul>
+</li>
+<li>2026-12-11: <strong>done: Direct3D 9 over Mesa's GL.</strong>
+<ul>
+<li><strong>The GL: tools/mesa-build.sh.</strong> Mesa 24.2.8's opengl32 for Windows (gallium softpipe, GL 3.3, no LLVM),
+built from the release tarball (MIT, SHA-256 pinned) with mingw: nice'd, 2 jobs, memory-capped,
+cached.
+<ul>
+<li>Windows 7's API, so no WaitOnAddress.</li>
+<li>ReactOS's msvcrt has no qsort_s, so Mesa's calls are renamed to our own heap sort (and its _<em>imp</em>
+pointer, as stdlib.h declares it dllimport).</li>
+<li>Two DLLs: opengl32.dll in ReactOS's one's place, and libgallium_wgl.dll.</li>
+</ul>
+</li>
+<li><strong>NOT fixes:</strong>
+<ul>
+<li>A new thread starts 40 bytes below its stack's top (the kernel's home space, as Windows' and
+ReactOS's KiInitializeContextThread). An exception's unwind used to read past the stack's top, and
+the second fault killed the process (wined3d's command-stream thread).</li>
+<li>WM_NCCALCSIZE's answer is kept inside the window and never inverted (wined3d's 10x10 window).</li>
+<li>NtGdiGetDeviceGammaRamp (the identity) and NtGdiSetDeviceGammaRamp (the identity only: NOT's
+displays apply no gamma).</li>
+<li>Crash reports now give rcx, rdx, r8, r9, rsp and an access violation's address. A failed exception
+dispatch says where the thread was, its stack's bounds and the fault.</li>
+</ul>
+</li>
+<li><strong>Check: tools/ntd3d9-check.sh</strong> (APP mode, VM with 2 GiB). user/ntd3d9.c draws a red triangle on blue
+through d3d9 → wined3d → Mesa → GDI; it is read back from the window and seen in its picture. wined3d
+calls the adapter &quot;NVIDIA GeForce 8800 GTX&quot; (its default for a GL it does not know).</li>
+<li><strong>Memory:</strong> at the suite's 512 MiB, wined3d plus softpipe died in RtlAllocateHeap's memset. The fault
+was on memory NOT had committed (MAP_NORESERVE), probably the VM out of memory (not proven); Windows
+would fail the commit instead. At 2 GiB it runs.</li>
+<li><strong>Bundle:</strong> tools/not-bundle.sh ships Mesa's opengl32 and libgallium_wgl with d3d9 and d3dwine when
+MESA_OUT has them.</li>
+<li><strong>Not done:</strong>
+<ul>
+<li>The host's GPU (a GL ICD carrying calls to the host): later, with the GPU drivers.</li>
+<li>llvmpipe: needs LLVM built for mingw; asked first, per poke.</li>
+<li>d3d8, ddraw, d3d10/11 and dxgi: untried (wined3d has them).</li>
+<li>The VM's memory question above.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0104-m5-3d-opengl-to-the-host-s-gl-then-direct3d.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

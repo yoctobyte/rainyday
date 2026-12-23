@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0117 NOT follows the host&#39;s settings: keyboard layout, locale, time zone, DPI, colours — Rainyday</title>
+  <meta name="description" content="time zone, locale, keyboard layout, DPI and colours from the host desktop, live; no ReactOS tool running for it">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0117/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0117 NOT follows the host&#39;s settings: keyboard layout, locale, time zone, DPI, colours — Rainyday">
+  <meta property="og:description" content="time zone, locale, keyboard layout, DPI and colours from the host desktop, live; no ReactOS tool running for it">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0117/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0117/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0117</span> NOT follows the host&#39;s settings: keyboard layout, locale, time zone, DPI, colours</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>time zone, locale, keyboard layout, DPI and colours from the host desktop, live; no ReactOS tool running for it</p></blockquote>
+  <p>The owner's decision of 12-10 (docs/not-owner-decisions.md, Look): NOT follows the host's settings. Keyboard layout and layout switching, locale, time zone, fonts/DPI and colours come from the host desktop, with no ReactOS tool (input.dll, intl.cpl, timedate.cpl) running in the background.</p>
+<p>Done when: user/nthost.c (plain suite) checks each: the time zone and local time, the user's locale, DPI and the system colours as the host gives them, and a change while running.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: Part 1: time zone and locale. not/nt_tz.c reads the host's zone ($TZ: a file, a name, or a bare POSIX rule; else /etc/localtime): the TZif table for the offset now, its footer's POSIX rule for the DST dates (NT's own form). It publishes the shared page's TimeZoneBias and TimeZoneId, re-checked each second (changes, DST), and answers SystemCurrentTimeZoneInformation and SystemTimeOfDayInformation. Against glibc's localtime for 12 zones (southern DST, +5:30, Dublin's negative DST, Lord Howe's 30-minute DST, abolished DST, a bare rule, no zone): no mismatch in 207k-1.2M times each, 1990-2060. Also found: NOT's BASE_STATIC_SERVER_DATA had TermsrvClientTimeZoneId 0, so kernel32 took a terminal server's zero bias for local time. It is now TIME_ZONE_ID_INVALID (offset 0x1AFC). not/nt_locale.c: the user's locale from LC_ALL/LC_TIME/LANG, the UI language from LC_ALL/LANGUAGE/LC_MESSAGES/LANG, about 100 ll_TT to LCID; the system locale stays en-US (1252's tables only). Keyboard layout and switching were already followed (not-x11 and not-wl: BKM_LAYOUT/BKM_KEYMAP). user/nthost.c in the suite (NOT run with TZ=CET-1CEST,M3.5.0,M10.5.0/3 LC_TIME=nl_NL.UTF-8): zone, local time +60, locale 0413 (decimal ',', 'maart'), UI and system 0409. Plain suite PASS.</li>
+<li>2026-12-12: Part 2: the host desktop's look. The display helpers tell NOT a new BKM_SETTINGS (scheme=light|dark, accent=RRGGBB, dpi=N), at start and on each change. Both not-x11 and not-wl read the desktop portal (not/hostlook.h): org.freedesktop.appearance color-scheme and accent-color, and GNOME's text-scaling-factor for DPI. That is one 'gdbus call' each at start, then a 'gdbus monitor' child for changes; no gdbus or portal: nothing told; NOT_HOST_LOOK=0: off. not-x11 also takes Xft.dpi from the root's RESOURCE_MANAGER, live. not/nt_hostset.c makes the system colours from it: the classic scheme for light, a dark one for dark, the accent on the selection, the active caption, hot-light and the menu highlight, text black or white by luminance. syscolors_set changes gpsi's colours and the system brushes in place, so handles stay valid. win_syscolors_changed posts WM_SYSCOLORCHANGE and repaints every top-level window, frames too. NtUserSetSysColors is implemented on the same path. DPI: LOGPIXELSX/Y and gpsi-&gt;dmLogPixels. Checked on plexus's own desktop: the portal answers (accent ED5B00, 100%). The parser handles ReadOne and Read forms and a monitor change line. ppm: an input line 'settings k=v ...'. nthost in the suite: dark scheme with accent 3584E4 and 120 dpi (GetSysColor, GetSysColorBrush, LOGPIXELSY); then, live, light with E01B24 and WM_SYSCOLORCHANGE; all right. Plain suite: everything but ntcon's key test (<a href="/rainyday/status/ticket/0118/">0118</a>, also seen before <a href="/rainyday/status/ticket/0117/">0117</a>; ntcon runs before nthost).</li>
+<li>2026-12-12: Done. Left for the owner (morning list via poke): the host's UI font in place of the OpenDyslexic default; full DPI scaling of NOT's own metrics (now: LOGPIXELS only, as 'large fonts'); the system locale and ANSI code page from the host (needs more code page tables); the locale is read from the environment at NOT's start (not live).</li>
+<li>2026-12-12: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0117-not-follows-the-host-s-settings-keyboard-layout.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0024 copy_from_user and copy_to_user: a bad pointer is EFAULT — Rainyday</title>
+  <meta name="description" content="User memory is dereferenced in place, so a fault kills the process mid-syscall (leaking state) and values are read twice; copy helpers with an exception table fix both and allow SMAP.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0024/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0024 copy_from_user and copy_to_user: a bad pointer is EFAULT — Rainyday">
+  <meta property="og:description" content="User memory is dereferenced in place, so a fault kills the process mid-syscall (leaking state) and values are read twice; copy helpers with an exception table fix both and allow SMAP.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0024/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0024/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0024</span> copy_from_user and copy_to_user: a bad pointer is EFAULT</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · arch · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>User memory is dereferenced in place, so a fault kills the process mid-syscall (leaking state) and values are read twice; copy helpers with an exception table fix both and allow SMAP.</p></blockquote>
+  <p>Audit root cause 1, Medium &quot;mid-syscall kill&quot;, recvmsg's iovec and
+<code>si_code</code> re-reads.</p>
+<ul>
+<li><code>copy_from_user</code>, <code>copy_to_user</code>, <code>strncpy_from_user</code>, <code>get_user</code>,
+<code>put_user</code>: an exception table in <code>entry.S</code>/<code>cpu.c</code>, so a fault in them
+returns <code>-EFAULT</code> instead of <code>proc_kill_self</code> (<code>arch/x86_64/cpu.c:211</code>).</li>
+<li>Every syscall copies its arguments in once, works on the copy, copies
+results out. Mechanical, file by file; <code>uvm_range_ok</code> stays as the fast
+pre-check.</li>
+<li>With every access going through the helpers, SMAP can be turned on
+(<code>stac</code>/<code>clac</code> in them): <a href="/rainyday/status/ticket/0030/">0030</a>.</li>
+<li>pxx must assemble <code>stac</code>/<code>clac</code> and the exception table section; file
+in pxx what it lacks.</li>
+</ul>
+<p>Done when: a kernel fault on a user pointer outside the helpers panics in a debug build (so none is left); <code>user/efaulttest.c</code> passes bad, read-only and racing-unmapped buffers to each syscall family and gets EFAULT, never a kill; Linux, gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-19: pxx (2026-11-19): stac/clac being added to pxx; __ex_table works in .S files (.section __ex_table), not in inline asm. Decision: the user copies are a .S file, so only stac/clac is needed.</li>
+<li>2026-11-19: pxx latest-d964010224 has stac/clac (.S and inline); a .S __ex_table assembles byte-identical to gas (pxx test/gas_frontend_extable.S).</li>
+<li>2026-11-19: Stage 1 (2026-11-19): arch/x86_64/uaccess.S (copy_from/to_user, strncpy_from_user, get_user_u32, cmpxchg_user_u32; a fault in its range resumes at uaccess_fault: -EFAULT; no __ex_table needed, the same for gcc and pxx; stac/clac behind uaccess_smap for <a href="/rainyday/status/ticket/0030/">0030</a>). Converted: syscall.c, net/<em>, tty, dev/</em> ioctls (vfio included), proc/signal/ptrace/procvm/elf, futex (one load, atomic user cmpxchg), mqueue, numa, seccomp, prctl, timex, ns, madvise, mount, lock, cred. user/efaulttest: ~70 cases (read-only, PROT_NONE, unmapped, kernel buffers); the old kernel dies at the first. Left: the read/write data buffers into file and driver ops (a design choice put to the owner: bounce at the syscall, or a user/kernel flag), the device read paths (fb, evdev, uinput, eventfd/timerfd/signalfd/inotify reads: held back, they break sendfile until that is settled), 4 KiB PATH_MAX stack buffers in sys_mkdirat and resolve_check, the debug-build panic for any other kernel fault on a user address.</li>
+<li>2026-11-19: 2026-11-19: the 4 KiB PATH_MAX stack buffers gone (sys_mkdirat trims the thread's own user_path copy in place; resolve_check takes a kmalloc'd buffer of the path's length). uvm_string_ok removed (no callers; user_string already goes through strncpy_from_user). misctest: mkdir &quot;dir//&quot; and &quot;/&quot;, &quot;///&quot;. A -Wframe-larger-than=1024 sweep of the kernel: the largest frames left are ~1.5 KiB packet buffers (net/packet.c, net/net.c, net/socket.c, net/tcp.c, elf.c); several nest on a send path, on a 16 KiB kernel stack: worth a look with the stack-depth work, not urgent.</li>
+<li>2026-11-19: 2026-11-19, stage 2 (the owner chose the kernel buffer; the opaque-buffer variant stays an optional later step): read, write, pread, pwrite, readv, writev, preadv(2), pwritev(2) and vmsplice copy their data through one kernel buffer of at most 64 KiB (syscall.c rw_user). Below the syscall layer no file, driver, pipe, socket or sysctl sees a user address (sendfile, splice, nbd already handed them kernel memory). Pieces: reads of seekable files, /dev/zero and /dev/random go on to the full count, other reads return what one read brought; writes continue while each piece is taken whole (PIPE_BUF stays atomic; a datagram is one piece). readv/writev gather into the one buffer: a writev to a datagram socket is now one datagram (it was one per iovec). UACCESS_DIRECT (asm/uaccess.h; Xtensa): no buffer, the range-checked user pointer goes straight down (the owner: lower safety on the ESP boards is fine). The held-back device-read conversion (7ea0e17) is not needed: those drivers see kernel memory now. uaccess.strict=1: any kernel access to user memory outside uaccess.S panics (units.sh default); without it the access is logged, a protection fault kills the process, a missing page is mapped as before. Checked under QEMU TCG -cpu max with SMAP on and uaccess.strict=1, -smp 2: all 62 units ran with no stray access (futextest and cputimetest are timing-sensitive under TCG; they pass when rerun, and on KVM). efaulttest: bad buffers to read/write/readv/preadv/pwritev/pipe, 1 MiB reads and pipe writes whole, a datagram writev/readv.</li>
+<li>2026-11-19: open -&gt; done. all user memory through uaccess; read/write data through the kernel buffer; uaccess.strict; SMAP (<a href="/rainyday/status/ticket/0030/">0030</a>) found nothing left. Optional follow-up: <a href="/rainyday/status/ticket/0058/">0058</a>.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0024-copy-from-user-efault.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

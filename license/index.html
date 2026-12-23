@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Licence — Rainyday</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/license/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Licence — Rainyday">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/license/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<article class="docs-page">
+  <h1 id="licence">Licence</h1>
+<p>Rainyday is free software under the <a href="https://github.com/yoctobyte/rainyday/blob/main/LICENSE">MIT licence</a>. You may use,
+change and pass it on, also in closed products, as long as the copyright
+notice stays with it.</p>
+<h2 id="the-exceptions">The exceptions</h2>
+<p>A few files came from other projects and keep their own terms. They are
+marked, and listed in <a href="https://github.com/yoctobyte/rainyday/blob/main/NOTICE"><code>NOTICE</code></a>; the texts are in
+<a href="https://github.com/yoctobyte/rainyday/blob/main/LICENSES"><code>LICENSES/</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Licence</th>
+<th>In the kernel?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Memory set-up and Wi-Fi data for the ESP32-S3, from Espressif</td>
+<td>Apache-2.0</td>
+<td>In the ESP32-S3 kernel only</td>
+</tr>
+<tr>
+<td>The virtio bus of a graphics driver process, after Linux's</td>
+<td>GPL-2.0</td>
+<td>No</td>
+</tr>
+<tr>
+<td>One of Linux's own test programs</td>
+<td>GPL-2.0</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Patches to ReactOS and Linux drivers</td>
+<td>Those of the files they change</td>
+<td>No</td>
+</tr>
+<tr>
+<td>A few FreeBSD headers</td>
+<td>BSD-2-Clause</td>
+<td>No</td>
+</tr>
+<tr>
+<td>stb_truetype, and parts after virglrenderer and X.Org</td>
+<td>MIT and similar</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<p>GPL code is never built into the kernel. That is a rule of the project.</p>
+<h2 id="what-you-build-with-it">What you build with it</h2>
+<p>Rainyday runs drivers and programs of many other projects. They are not in
+its repository, and have their own licences: BSD for NetBSD's drivers,
+GPL-2.0 for Linux's graphics drivers, and so on. When you give someone an
+image with those on it, their terms are yours to follow. <a href="/rainyday/docs/drivers/licences/">Licences of
+drivers</a> says what the tools do to help.</p>
+<p>Closed libraries for the ESP32's radio come from Espressif. They are fetched
+by a script when you ask for them, and never passed on.</p>
+<h2 id="contributions">Contributions</h2>
+<p>See <a href="/rainyday/contribute/">Contribute</a>. Until 17 November 2026 the licence was
+Apache-2.0.</p>
+
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

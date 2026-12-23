@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0133 An HTTPS download by a real program: aria2 through Schannel, curl through crypt32&#39;s store — Rainyday</title>
+  <meta name="description" content="HTTPS downloads by real programs against rulswtest&#39;s https-srv: aria2 through Schannel (its own certificate check), curl (LibreSSL) through crypt32&#39;s root store; a rogue CA&#39;s server refused by both">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0133/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0133 An HTTPS download by a real program: aria2 through Schannel, curl through crypt32&#39;s store — Rainyday">
+  <meta property="og:description" content="HTTPS downloads by real programs against rulswtest&#39;s https-srv: aria2 through Schannel (its own certificate check), curl (LibreSSL) through crypt32&#39;s root store; a rogue CA&#39;s server refused by both">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0133/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0133/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0133</span> An HTTPS download by a real program: aria2 through Schannel, curl through crypt32&#39;s store</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0131/">0131 App round 2: new kinds (sound player, HTTPS download, printing)</a></p>
+  
+  <blockquote><p>HTTPS downloads by real programs against rulswtest&#39;s https-srv: aria2 through Schannel (its own certificate check), curl (LibreSSL) through crypt32&#39;s root store; a rogue CA&#39;s server refused by both</p></blockquote>
+  <p>What and why. The app round's (<a href="/rainyday/status/ticket/0131/">0131</a>) download: a real program fetching over HTTPS on NOT, the server's certificate
+from the test CA NOT trusts (NOT_CA_FILE), and a rogue CA's server refused.</p>
+<p>Done when: tools/apps-check.sh's curl and aria2 pass: the body fetched, the rogue refused (curl 60; aria2 an error,
+no request sent), the https-srv GET seen.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: curl (8.24.0 from curl.se, mingw): its build has LibreSSL, not Schannel; it trusts the Windows store
+(crypt32's Root, NOT's CA). Missing imports first (0xc0000139): ws2_32's inet_pton/InetNtopW... (<a href="/rainyday/status/ticket/0025/">0025</a>: their
+Vista gate lifted), iphlpapi's if_nametoindex (<a href="/rainyday/status/ticket/0026/">0026</a>). Then PASS: body right, rogue exit 60, TLS 1.3 GET.</li>
+<li>2026-12-12: aria2 1.37.0 (WinTLS: Schannel). Imports: iphlpapi's FreeMibTable, GetBestRoute2,
+GetUnicastIpAddressTable (<a href="/rainyday/status/ticket/0026/">0026</a>, from c-ares), msvcrt's _difftime64 (<a href="/rainyday/status/ticket/0027/">0027</a>; msvcrt now built: ros-build's core set).
+Then, one at a time:
+<ul>
+<li>GetAdaptersAddresses gave a broken unicast list (aria2's fault at +0x570d5): a DNS server name that fails to
+convert (the empty NameServer) had its structure written but not taken, so the next adapter was laid over it,
+its FirstUnicastAddress the stale iSockaddrLength 0x10. <a href="/rainyday/status/ticket/0028/">0028</a>: converted first, nothing written on failure.</li>
+<li>schannel gave back only ISC_RET_ALLOCATED_MEMORY; aria2 checks it got all it asked (0x819c). <a href="/rainyday/status/ticket/0029/">0029</a>: the
+stream, sequence, replay and confidentiality bits always, the rest as asked (newer Wine's).</li>
+<li>SECPKG_ATTR_CIPHER_INFO unsupported: aria2 takes its protocol from it (assert(0) otherwise). <a href="/rainyday/status/ticket/0029/">0029</a>: from the
+connection info and mbedtls' suite (0x303 for TLS 1.2, the suite's id and name).</li>
+<li>Then it downloaded, and so did the rogue: ReactOS's schannel checks no certificate (mbedtls VERIFY_NONE) and
+ignored SCH_CRED_AUTO_CRED_VALIDATION. <a href="/rainyday/status/ticket/0029/">0029</a>: after the handshake, unless the credential or the request asks
+for manual validation, crypt32's chain and SSL policy with the target name (SCH_CRED_NO_SERVERNAME_CHECK
+honoured; revocation not checked): CERT_E_UNTRUSTEDROOT -&gt; SEC_E_UNTRUSTED_ROOT, CN -&gt; WRONG_PRINCIPAL...</li>
+<li>crypt32 (<a href="/rainyday/status/ticket/0030/">0030</a>, 56ca095's only: crypt32 now built): the SSL policy matched no iPAddress name (a server named
+127.0.0.1 refused), and took a partial chain (an issuer in no store) as trusted: so the rogue was taken. Both
+fixed: an IPv4 iPAddress entry matched, a partial chain CERT_E_UNTRUSTEDROOT (as Windows).
+Found on the way: wininet's and winhttp's rogue refusal in nthttps-check (12057) was a revocation failure, not
+the CA: with a partial chain taken they did not check trust either. Fixed by <a href="/rainyday/status/ticket/0030/">0030</a> for them too.
+aria2 PASS: TLS 1.2 ECDHE-RSA-AES256-GCM-SHA384, body right; the rogue refused (800b0109) before any request.</li>
+</ul>
+</li>
+<li>2026-12-12: ntcon stalled once in the suite run with these (<a href="/rainyday/status/ticket/0127/">0127</a>'s signature): its cause found in the kernel,
+<a href="/rainyday/status/ticket/0136/">0136</a> (a pty slave's write drops what the master's ring has no room for); not from this work.</li>
+</ul>
+<p>2026-12-12: done. With crypt32, schannel and msvcrt built from 56ca095 by ros-build: the suite PASSES, nthttps-check PASSES (untrusted codes unchanged: 12057 and 12157), and apps-check PASSES all ten apps (putty, 7zip, notepadpp, sumatrapdf, jpegview, 7zipmsi, winforms, mpg123, curl, aria2).</p>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0133-an-https-download-by-a-real-program-curl-through.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

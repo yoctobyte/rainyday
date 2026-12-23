@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0049 The console tells its keymap: KDGKBENT and KDGKBSENT — Rainyday</title>
+  <meta name="description" content="KDGKBENT/KDGKBSENT on the console: Linux&#39;s US keymap in its encoding; X&#39;s kdrive builds its key map from it, and without it no letter reached st">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0049/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0049 The console tells its keymap: KDGKBENT and KDGKBSENT — Rainyday">
+  <meta property="og:description" content="KDGKBENT/KDGKBSENT on the console: Linux&#39;s US keymap in its encoding; X&#39;s kdrive builds its key map from it, and without it no letter reached st">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0049/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0049/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0049</span> The console tells its keymap: KDGKBENT and KDGKBSENT</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · tty · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>KDGKBENT/KDGKBSENT on the console: Linux&#39;s US keymap in its encoding; X&#39;s kdrive builds its key map from it, and without it no letter reached st</p></blockquote>
+  <p>Asked by pixx-cc (2026-11-18, after <a href="/rainyday/status/ticket/0048/">0048</a>): pxx-built TinyX's kdrive
+builds its key map from KDGKBENT (8 tables x 128 keys); all ENOTTY, so in
+the dwm desktop only Return reached st. Linux, same binaries: typing works.</p>
+<p>Answered from tables written from &lt;linux/keyboard.h&gt;'s encoding and the
+input key codes (not Linux's defkeymap.c): US; tables 0 plain, 1 shift,
+2 AltGr (holes), 4 ctrl, 5 shift+ctrl, 8 alt, 12 ctrl+alt; K_NOSUCHMAP /
+K_HOLE for the rest, as Linux. KDGKBSENT: Linux's default function key
+strings. KDSKBENT (changing the map), KDSETLED: not done (ENOTTY).</p>
+<p>Done when: user/kbmaptest.c passes on gcc and pxx and fails on the old
+kernel; pixx: typing reaches st in the dwm desktop.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: done: keymap_entry/keymap_string in tty.c (generic: the ESP32 build has it too). kbmaptest (quick list): 20 entries + F1's string; the old kernel fails every entry; new ok. Not run on Linux: a VT's keymap needs a console (not root on plexus). Units 60/60 at -smp 4 both, make test/test-sh, esp32-hello, Alpine (pxx). Typing in st: pixx-cc to confirm.</li>
+<li>2026-11-18: open -&gt; done.</li>
+<li>2026-11-18: confirmed by pixx-cc: in the dwm desktop (gcc kernel, QEMU) typing 'echo Hello_World 123 |&amp;;:' reaches st exactly, capitals and shifted symbols included; Alt+Shift+Return opens a second st; this map in use (pxx2's fallback not triggered). Pinned in pixx.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0049-the-console-tells-its-keymap-kdgkbent-and.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

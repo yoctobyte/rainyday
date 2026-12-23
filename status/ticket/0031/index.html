@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0031 The audit&#39;s low-severity list — Rainyday</title>
+  <meta name="description" content="ARP learning, broadcast echo, ping sockets&#39; ICMP types, MSS 0, put_name over-read, netlink IFNAME, device-trusted lengths, kmalloc size wrap, mq_timedsend leak, loop name, uinput null, IPC seq wrap, MAP_FIXED_NOREPLACE.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0031/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0031 The audit&#39;s low-severity list — Rainyday">
+  <meta property="og:description" content="ARP learning, broadcast echo, ping sockets&#39; ICMP types, MSS 0, put_name over-read, netlink IFNAME, device-trusted lengths, kmalloc size wrap, mq_timedsend leak, loop name, uinput null, IPC seq wrap, MAP_FIXED_NOREPLACE.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0031/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0031/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0031</span> The audit&#39;s low-severity list</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · security · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>ARP learning, broadcast echo, ping sockets&#39; ICMP types, MSS 0, put_name over-read, netlink IFNAME, device-trusted lengths, kmalloc size wrap, mq_timedsend leak, loop name, uinput null, IPC seq wrap, MAP_FIXED_NOREPLACE.</p></blockquote>
+  <p>The Low list of docs/security-audit-2026-11-18.md, and the Medium items no other child takes (SysV
+semaphore <code>seq</code> wrap, <code>ipc.c:636</code>). Small, independent; do them in
+passing, or split one out when it grows. Tick them off in the log.</p>
+<p>Done when: each item fixed or rejected with a reason, in the log.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-20: net items done (net/net.c, net/tcp.c, net/socket.c, net/netlink.c; tested by user/tcptest.c, gcc and pxx, each failing on the old kernel except netlink): ARP learns only from a unicast neighbour on the interface's subnet, not our own address, a new entry only from a packet to us (a request for our address or the reply to ours), else it only updates one there; an echo request to a broadcast or multicast address is not answered; ping sockets (SOCK_DGRAM, IPPROTO_ICMP) send type 8 code 0 only, else EINVAL as Linux; a peer MSS below 88 is raised to 88 (0 stalled the connection); netlink IFLA_IFNAME is copied and terminated (ifname_attr) before RTM_GETLINK looks it up (was strcmp on the attribute in place; not observable from a test, by reading only); the IP ID is no longer one global counter (ticket <a href="/rainyday/status/ticket/0025/">0025</a>). put_name (net/unix.c): already clamped to sizeof sa in the tree (&quot;a 108-byte path has no room for its NUL&quot;), nothing to do.</li>
+<li>2026-11-20: 2026-11-20 (lead): ping sockets open to every user (seen by the network agent): kept. Linux's own default ping_group_range is '1 0' (nobody), but systemd &gt;= 243 sets it to all groups, as Ubuntu and most current systems run; ping sockets send only echo requests (now enforced) and were made for exactly this. Rejected as a change.</li>
+<li>2026-11-20: Non-network items (branch fix-misc): kmalloc refuses a size whose header and page rounding would wrap or whose page count passes 32 bits (no caller found; by review). SysV IPC: sleepers in semtimedop, msgsnd, msgrcv keep a 64-bit generation, not the 14-bit seq that wrapped after 16,383 remove/create cycles (by review: the wakeup comes long before 16,383 cycles in a test). uinput: UI_DEV_DESTROY makes the next device before it lets the old one go, so u-&gt;dev is never 0 (out of memory: ENOMEM, device kept). MAP_FIXED_NOREPLACE: already by regions (1ec7769, ticket <a href="/rainyday/status/ticket/0019/">0019</a>); the same page-by-page walk was left in msync/mincore's range_mapped, now by regions too; rangetest maps 16 TiB PROT_NONE and runs NOREPLACE, msync, mincore over it (the old kernel did not finish in 60 s; now instant; Linux, gcc, pxx ok). Device lengths: virtio-net takes a used length only up to its buffer, ignores (does not repost) an id that is not one of its descriptors, and reclaims at most its own tx descriptors; e1000/igb take a written-back length only up to BUFSZ (untested: needs a hostile device model). Rejected: the mq_timedsend leak (since <a href="/rainyday/status/ticket/0024/">0024</a> a copy that cannot be made returns EFAULT and the message is freed; no exit mid-copy any more); the loop name (terminated since 17cb428, <a href="/rainyday/status/ticket/0024/">0024</a>). Left: put_name (net/unix.c, with the network items); a device that keeps setting DD or moving its used index keeps the IRQ handler looping (no budget).</li>
+<li>2026-11-20: 2026-11-20 (lead): after the merges, the agents' out-of-scope finds handled: e1000/igb and virtio-net interrupt handlers take at most a ring's worth per interrupt; pagemap's exclusive bit counts DMA pins out; statx gives a pipe's or socket's number as fstat; pidfd_send_signal to a process group carries the caller's siginfo; /proc/&lt;pid&gt; is root's while the process is not dumpable (procfs_owner on every id or dumpable change). What is left went to <a href="/rainyday/status/ticket/0059/">0059</a>.</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0031-audit-low-severity-list.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

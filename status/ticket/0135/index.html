@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0135 A failed load (0xc0000139) ends in a fault in RtlVirtualUnwind, not with its status — Rainyday</title>
+  <meta name="description" content="missing import -&gt; hard error 0xc0000139, then 0xc0000005 at ntdll+0x46633 (RtlVirtualUnwind reading through Rsp); the process should end with the status">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0135/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0135 A failed load (0xc0000139) ends in a fault in RtlVirtualUnwind, not with its status — Rainyday">
+  <meta property="og:description" content="missing import -&gt; hard error 0xc0000139, then 0xc0000005 at ntdll+0x46633 (RtlVirtualUnwind reading through Rsp); the process should end with the status">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0135/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0135/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0135</span> A failed load (0xc0000139) ends in a fault in RtlVirtualUnwind, not with its status</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-12</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>missing import -&gt; hard error 0xc0000139, then 0xc0000005 at ntdll+0x46633 (RtlVirtualUnwind reading through Rsp); the process should end with the status</p></blockquote>
+  <p>Seen in <a href="/rainyday/status/ticket/0133/">0133</a>: curl.exe and aria2c.exe each imported an export nobody had. NOT logged &quot;hard error 0xc0000139
+(curl.exe)&quot;, then &quot;unhandled exception 0xc0000005 at ntdll.dll+0x46633: the process ends&quot;, and the status was 5.
+0x46633 is in RtlVirtualUnwind (the 56ca095 gcc ntdll): <code>mov (%rcx),%r10</code> with rcx = the context's Rsp, a saved
+register read from the stack. Guess: the loader's failure is raised, and the unwind walks past
+LdrInitializeThunk into the first frame peload builds (Rsp = ctx - 0x28, no return address, no unwind
+information that ends the walk). Windows ends such a process with the status (0xc0000139) and no fault.</p>
+<p>Done when: a program with a missing import ends with 0xc0000139 as its status, without the fault (a test: a
+small exe importing a name that does not exist).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-13: Reproduced with tools/ntmissing-check.sh. user/ntmissing.c imports kernel32's
+RainydayNoSuchExport through a dlltool import library. The fault came before LdrpInitFailure, in the first
+walk: the snap's RtlRaiseStatus, which LdrpSnapIAT's _SEH2 one frame up should catch.
+<ul>
+<li>Moving peload's start CONTEXT off the stack (it held the entry's address above the first frame) made no
+difference.</li>
+<li>Patch <a href="/rainyday/status/ticket/0034/">0034</a> (ntdll), done as Windows and Wine do it:
+<ul>
+<li>LdrpSnapThunk returns STATUS_ENTRYPOINT_NOT_FOUND or STATUS_ORDINAL_NOT_FOUND after the hard error,
+instead of raising it. Its callers took the raise's code as the status, so they behave the same.</li>
+<li>A failed process start ends with NtTerminateProcess(status) after LdrpInitFailure, instead of a raise
+nothing handles.</li>
+</ul>
+</li>
+<li>ntmissing-check: hard error 0xc0000139, status 0xc0000139 (57 as the shell sees it), no fault: PASS.</li>
+<li>The unwind fault itself is <a href="/rainyday/status/ticket/0138/">0138</a>.</li>
+</ul>
+</li>
+<li>2026-12-13: open -&gt; done. ntmissing-check PASS (status 57, hard error 0xc0000139, no fault) with patch <a href="/rainyday/status/ticket/0034/">0034</a>; suite, ntgdiprint, ntprint and all 11 apps-check PASS on the rebuilt set. Root cause of the unwind fault split out as <a href="/rainyday/status/ticket/0138/">0138</a>.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0135-a-failed-load-0xc0000139-ends-in-a-fault-in.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

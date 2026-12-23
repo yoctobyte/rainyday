@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0121 stat() of /proc/PID/fd/N fails (ENOENT) for a socket or pipe: Linux gives its inode (S_ISSOCK/S_ISFIFO) — Rainyday</title>
+  <meta name="description" content="/proc fd magic links of sockets and pipes followed by text, so stat fails; Linux resolves them to the inode">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0121/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0121 stat() of /proc/PID/fd/N fails (ENOENT) for a socket or pipe: Linux gives its inode (S_ISSOCK/S_ISFIFO) — Rainyday">
+  <meta property="og:description" content="/proc fd magic links of sockets and pipes followed by text, so stat fails; Linux resolves them to the inode">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0121/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0121/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0121</span> stat() of /proc/PID/fd/N fails (ENOENT) for a socket or pipe: Linux gives its inode (S_ISSOCK/S_ISFIFO)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · fs · opened 2026-12-12</span></p>
+  
+  
+  <blockquote><p>/proc fd magic links of sockets and pipes followed by text, so stat fails; Linux resolves them to the inode</p></blockquote>
+  <p>A process inspecting another's fds (NOT, lsof, systemd, ls -l /proc/self/fd style tools) stat()s /proc/PID/fd/N. On Linux a socket's or pipe's link resolves to its inode; here it gives ENOENT.</p>
+<p>Done when: stat(/proc/self/fd/N) of a socket gives S_ISSOCK and of a pipe S_ISFIFO; open() of a pipe's link opens that pipe; a socket's open gives ENXIO, as on Linux.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-12: opened.</li>
+<li>2026-12-12: Found by userspace (<a href="/rainyday/status/ticket/0120/">0120</a>), 12-12. kernel/fs/procfs.c fd_magic follows a fd link by its text unless the file has no name left. A socket's text is &quot;socket:[N]&quot; and a pipe's (without an inode) &quot;pipe:[N]&quot;: no such path, so stat()/open() of /proc/PID/fd/N give ENOENT. On Linux the magic link goes to the inode itself (stat: S_ISSOCK/S_ISFIFO; open of a pipe's link works and is a common trick; a socket's open gives ENXIO). Seen: NOT's fd_device_type stat()s the client's /proc fd, got ENOENT for not-gpu's socketpair and took it for the console, so it ran OEM-&gt;UTF-8 over the bytes: the vtest stream was corrupted. NOT now reads the link's name when stat fails (no kernel dependency), so nothing in userspace waits on this. Proposed: in fd_magic, sockets and pipes resolve to their own inode, like unlinked files do.</li>
+<li>2026-12-12: open -&gt; done. fixed: a pipe's or socket's /proc/PID/fd/N, followed, is an inode of its own per descriptor (S_IFIFO 0600 / S_IFSOCK 0777, st_ino the pipe:[N]/socket:[N] number, the process's uid), as Linux's pipefs/sockfs; opened, a pipe's joins the same pipe (as /dev/stdin in a pipeline), a socket's is ENXIO. user/accesstest checks stat, the open and ENXIO.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0121-stat-of-proc-pid-fd-n-fails-enoent-for-a-socket-or.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0041 PS/2 mouse in VirtualBox, and a boot line for it — Rainyday</title>
+  <meta name="description" content="In VirtualBox (piix3, PS/2) the mouse does not move in X; QEMU&#39;s works with the same ISO. mouse_init has no reset and fails silently; the boot log says nothing about the mouse.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0041/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0041 PS/2 mouse in VirtualBox, and a boot line for it — Rainyday">
+  <meta property="og:description" content="In VirtualBox (piix3, PS/2) the mouse does not move in X; QEMU&#39;s works with the same ISO. mouse_init has no reset and fails silently; the boot log says nothing about the mouse.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0041/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0041/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0041</span> PS/2 mouse in VirtualBox, and a boot line for it</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · dev · opened 2026-11-18</span></p>
+  
+  
+  <blockquote><p>In VirtualBox (piix3, PS/2) the mouse does not move in X; QEMU&#39;s works with the same ISO. mouse_init has no reset and fails silently; the boot log says nothing about the mouse.</p></blockquote>
+  <p>Reported by pixx-cc, 2026-11-18: VirtualBox on borg (piix3, PS/2
+keyboard and mouse, e1000), the pixx ISO's XFCE entry, rainyday d0d6fff
+(pxx build): the mouse does not move in X. In QEMU (q35, PS/2) the same
+ISO's mouse works (event1, &quot;PS/2&quot;, X's pointer moves). The owner is
+checking whether it is only VirtualBox not capturing the input (with no
+guest additions, a PS/2 mouse moves only once the VM has captured the
+pointer).</p>
+<p><code>mouse_init</code> (<code>kernel/arch/x86_64/kbd.c:219</code>): enables the second port,
+sets its interrupt bit, then sends 0xF6 (defaults) and 0xF4 (reporting),
+each expecting 0xFA as the very next byte. No reset (0xFF, then 0xAA and
+the device id 0x00), no flush of bytes already waiting, and any failure
+returns silently. A slower acknowledgement, a stray keyboard byte, or a
+controller that wants a reset first would leave the mouse off with nothing
+in the log.</p>
+<p>Fix: flush, reset (0xFF: 0xFA, 0xAA, id), then defaults and reporting,
+with the timeouts Linux's psmouse uses; a boot line either way, &quot;ps/2
+mouse: found (id N)&quot; or &quot;ps/2 mouse: none (reason)&quot;.</p>
+<p>Done when: the boot log names the mouse (found or why not) in QEMU and VirtualBox, and the pointer moves in X in VirtualBox once captured; gcc and pxx.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened.</li>
+<li>2026-11-18: pixx-cc on borg, a fresh headless VBox VM (piix3, PS/2, vmsvga, BIOS) with d0d6fff: event0-2 exist, and relative events sent through the VBox API (IMouse.putMouseEvent) move the X pointer. mouse_init works in VBox; the owner's dead mouse is VBox not capturing (no Guest Additions: relative motion only after a click into the window). Prio down to 20; the reset/flush/boot line stays as hardening.</li>
+<li>2026-11-20: 2026-11-20: mouse_init flushes, resets (0xFF: 0xFA, 0xAA within ~1 s, the id), resends on 0xFE (3 times), passes keyboard bytes on while waiting, and says so either way: 'ps/2 mouse: found (id N)' or 'none (reason)'; without a reset acknowledgement it tries defaults and reporting as before. QEMU (gcc): 'found (id 0)', inputtest ok. VirtualBox: pixx-cc's check of 2026-11-18 stands (the mouse works there once the pointer is captured); the new boot line will show there on the next pixx ISO.</li>
+<li>2026-11-20: open -&gt; done. merged to main 2026-11-20; pre-commit set green on gcc and pxx; leftovers in <a href="/rainyday/status/ticket/0059/">0059</a></li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0041-ps2-mouse-in-virtualbox.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

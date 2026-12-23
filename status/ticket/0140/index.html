@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0140 An exception caught in a thread NOT made: RtlUnwindEx returns instead of reaching the except block — Rainyday</title>
+  <meta name="description" content="tools/ntthreadfault-check.sh: a DLL_THREAD_ATTACH fault, found by LdrpInitializeThread&#39;s handler, ends in an int3 after RtlUnwindEx returns (MSVC and clang-cl ntdll alike; gcc&#39;s does not even find the handler, 0139)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0140/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0140 An exception caught in a thread NOT made: RtlUnwindEx returns instead of reaching the except block — Rainyday">
+  <meta property="og:description" content="tools/ntthreadfault-check.sh: a DLL_THREAD_ATTACH fault, found by LdrpInitializeThread&#39;s handler, ends in an int3 after RtlUnwindEx returns (MSVC and clang-cl ntdll alike; gcc&#39;s does not even find the handler, 0139)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0140/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0140/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0140</span> An exception caught in a thread NOT made: RtlUnwindEx returns instead of reaching the except block</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-13</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>tools/ntthreadfault-check.sh: a DLL_THREAD_ATTACH fault, found by LdrpInitializeThread&#39;s handler, ends in an int3 after RtlUnwindEx returns (MSVC and clang-cl ntdll alike; gcc&#39;s does not even find the handler, 0139)</p></blockquote>
+  <p>Found in <a href="/rainyday/status/ticket/0139/">0139</a>'s clang-cl experiment. tools/ntthreadfault-check.sh (user/ntthreadfault.c): a DLL whose DllMain
+faults on DLL_THREAD_ATTACH. On Windows, LdrpInitializeThread's _SEH2_EXCEPT catches it and the thread runs its
+routine. Here, with the ISO's MSVC ntdll and with a clang-cl one, the handler is found (dispatch works), but
+the unwind to it returns: <code>__C_specific_handler</code> calls RtlUnwindEx, which never returns, and the int3 the
+compiler put after the call ends the process (0x80000003 at MSVC ntdll+0x5eb2d, clang-cl ntdll+0x325a4). With
+gcc's ntdll the handler is not even found (<a href="/rainyday/status/ticket/0139/">0139</a>). The same unwind on the process's first thread works
+(tools/ntinitfault-check.sh, DLL_PROCESS_ATTACH). So it is likely how NOT starts a thread (nt_thread.c: the
+APC frame of LdrInitializeThunk on its stack, the TEB's stack base and limit), a frame RtlpUnwindInternal
+cannot walk or a limit that puts the target frame off the stack.</p>
+<p>Done when: tools/ntthreadfault-check.sh passes with the ISO's ntdll (ROS_PATCHED without ntdll.dll).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-13: opened.</li>
+<li>2026-12-13: Fixed in not/nt_thread.c: a new thread's TEB StackLimit counts kernel32's guard page in (BaseCreateStack puts it under a 4 KiB commit; NT's kernel would move StackLimit when the stack touched it, and NOT keeps no guard pages). The exception's frames there are now inside [StackLimit, StackBase), so RtlUnwindEx reaches the handler. Below the guard page the reserve faults as before and exception() grows the stack. ntthreadfault-check PASS with the ISO's MSVC ntdll and with clang-cl's; gcc's ntdll still misses the handler (<a href="/rainyday/status/ticket/0139/">0139</a>, its scopes). Suite, ntinitfault and all 11 apps PASS (one suite run lost the DirectSound 'played' line, a timing flake: the rerun passed). Tried first and dropped: real PAGE_GUARD pages (PROT_NONE plus a table); NOT's own writes into those stacks then failed, and winforms, mpg123 and curl broke. Not done: a guard page off a stack still never raises STATUS_GUARD_PAGE_VIOLATION (nothing in the suite or apps needs it).</li>
+<li>2026-12-13: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0140-an-exception-caught-in-a-thread-not-made.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

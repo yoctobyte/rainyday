@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0086 ford: the current kernel grinds to a halt under pixx&#39;s XFCE image (ea96fbf was fine) — Rainyday</title>
+  <meta name="description" content="on ford (AMD A10, RTL8168 via rumpnic, pixx&#39;s Alpine XFCE image) the kernel at c0d12c7 slows until it stops answering; pixx&#39;s ea96fbf kernel on the same image runs fine">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0086/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0086 ford: the current kernel grinds to a halt under pixx&#39;s XFCE image (ea96fbf was fine) — Rainyday">
+  <meta property="og:description" content="on ford (AMD A10, RTL8168 via rumpnic, pixx&#39;s Alpine XFCE image) the kernel at c0d12c7 slows until it stops answering; pixx&#39;s ea96fbf kernel on the same image runs fine">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0086/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0086/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0086</span> ford: the current kernel grinds to a halt under pixx&#39;s XFCE image (ea96fbf was fine)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-07</span></p>
+  
+  
+  <blockquote><p>on ford (AMD A10, RTL8168 via rumpnic, pixx&#39;s Alpine XFCE image) the kernel at c0d12c7 slows until it stops answering; pixx&#39;s ea96fbf kernel on the same image runs fine</p></blockquote>
+  <p>Seen 2026-12-07 (<a href="/rainyday/status/ticket/0084/">0084</a>'s NOT-on-X test on ford; netboot config not-xfce = pixx-xfce with only the kernel swapped: the pxx build at c0d12c7):</p>
+<ul>
+<li>pixx's run loop polls pixx-cmd.sh every 6-7 s on ea96fbf; on c0d12c7 every 20-40 s from the start, then not at all (~4 min after it began a download).</li>
+<li>ping 400-1200 ms with loss, then 75% loss. Plexus's TCP view of a 4 MB HTTP download to ford: rtt 6 s (min 0.64 s), receive-window limited 72% of the time, ~7 KB/s: ford's receiving side starved, not the wire.</li>
+<li>Before NOT ran: the bundle never finished, so neither not nor a Windows program ran. Both boots the same (the first one hung the same way at the same step).</li>
+<li>The NUC (Intel, Alpine graphics root in a tmpfs, Xorg on fbdev) on the same kernel source: fine all day. So: AMD/ford hardware, or pixx's desktop stack (drmhost/amdgpu, usbhid, the XFCE session) on the newer kernel.</li>
+<li>68 kernel commits in ea96fbf..c0d12c7.</li>
+</ul>
+<p>Next: reproduce in QEMU with pixx's image (pixx-alpine-desktop) and the current kernel, see whether it starves there; else bisect on ford (each hang needs the owner's power button: few, well-chosen steps; or a watchdog config first, rainyday-wd).</p>
+<p>Done when: the current kernel runs pixx's XFCE image on ford at ea96fbf's speed.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-07: opened.</li>
+<li>2026-12-07: QEMU (pixx's image, virtio-gpu desktop, e1000): the current kernel and pixx's 12-05 kernel alike, 4 MB in 0.3 s, load 0: not reproduced; ford-specific. Baseline correction: pixx's ford kernel is the 12-05 07:17 build (about f2943ef; it already has sp5100_tco, whose petter sleeps 10 s: not it); range f2943ef..c0d12c7, ~16 kernel commits. CPU clock (0e070f8) is Intel-only. Ford-only paths left: rumpnic RTL8168, OHCI USB (usbfs/rumpusb 546a6bf), radeon, no IOMMU; and the TCP rework (73b919f) under ford's timing. Next on ford: an early top + /proc/interrupts report.</li>
+<li>2026-12-12: Ford is back, on Tuya plug PM4 with the BIOS set to power on after power loss, so it can be power-cycled remotely (15 s off). Findings:
+<ul>
+<li>The baseline, c0d12c7 under nnt-xfce, one minute after boot: 77% kernel time, 27 processes runnable (drmhost-radeon, every usbhid), loadavg reading 0.00 (a separate bug), a 1.5 MB download in 24 s.</li>
+<li>Head did not come up at all on this image. A bisect over gcc builds found 4493ddc, the vDSO: the image's static rumpnic is from before 50e37bb and crashes at start under any vDSO, so ford had no network. New boot option vdso=0 (Linux's) gives no process a vDSO. Head with vdso=0 comes up on ford in 45 s, idle 98.8%, polling every 5 s. But pixx's XFCE session died about 12 s after boot (Wnck: default_icon_at_size: assertion failed (base); the session ends, X exits), so that boot has no desktop and the grind can't show.</li>
+<li>5aeba08 and 60b7c59 (with vdso=0 where needed) come up, then stop answering within about 3 minutes without posting their status: the grind.</li>
+<li>pixx's own kernel (pixx-rainyday.elf, 12-04) did NOT come up twice from a cold PM4 boot today (it fetched the kernel and initrd, then nothing). So &quot;pixx's kernel is fine&quot; no longer holds as a baseline, or ford's cold boots are flaky under this image. Left ford on nnt-xfce (c0d12c7), which comes up.</li>
+<li>Next: a fresh pixx image with current drivers (rumpnic after 50e37bb), so there's no vdso=0 and no 11-26 userland. Then measure the grind with the desktop up, using an early probe through pixx-cmd.sh. Don't bisect on single boots: they aren't reliable here.</li>
+</ul>
+</li>
+<li>2026-12-13: Ford by hand (PM4, owner OK), head c6eb5ea (gcc):
+<ul>
+<li>pixx's new 1213 image (drivers by pxx d7f056e5cf at fcf2e5b) does not come up on ford under any kernel: head, head with vdso=0, and c0d12c7 all give no network, so no report. The same image with our gcc rumpnic (head) laid over it as a second cpio comes up in ~60 s. So the pxx-built rumpnic fails on ford's RTL8168; QEMU has no re(4) device, so pixx's QEMU runs can't see it. Told pixx-7c.</li>
+<li>With that image: XFCE up (xfwm4, panel), and no grind. At 33 s 92% idle; at 2.4 and 9.3 min 97% idle; a 1.5 MB download in 0.16-0.21 s (c0d12c7: 77% kernel time and 24 s). A 2 h soak is running (probes every 10 min).</li>
+</ul>
+</li>
+<li>2026-12-13 (2): &quot;no network&quot; on ford, with pixx-7c (single PM4 cold boots, 300-400 s each; ford's cold boots vary 30-270 s to network and are sometimes flaky, so single results are weak):
+<ul>
+<li>Not rumpnic: 1212 with 1213's pxx rumpnic (1212x) has network on c0d12c7; the pxx bisect (rounds of 3) was abandoned as built from mixed drivers.</li>
+<li>One-driver swaps into 1212x on c0d12c7: usbhid yes, gpud yes, drmhost (fcf2e5b) no, twice. pixx's rc.live ran gpud synchronously before ifup (fixed in pixx bc3cb77: in the background); 1213c (that fix) still had no network on head and on c0d12c7.</li>
+<li>With 1213c and gpud started 600 s late (an rc.live overlay): network in 32 s, and at 600 s drmhost-radeon served card0 ('the console on the driver's buffer') and the system stayed up (probes every 15 s through 900 s). So 1213's drmhost works when it starts after the network; started at boot alongside rumpnic, the network never comes. Interrupts looked normal (the NIC on its own MSI vector).</li>
+<li>Kernel side, with 1212 (drmhost of 85e17e1) and vdso=0: 9ab5274, 71062e6, 422f276, bf2ac5d, 9416009 yes; 654ad03, fe9c3d1, head no: the three <a href="/rainyday/status/ticket/0087/">0087</a> DRM commits (0e629b4, 50a8f0b, 90c1fd3) lie between; not narrowed (built: /boot/bis-*.elf on the netboot root). A timing effect fits both sides (the drmhost build and the kernel's DRM call path change when the two drivers' startups overlap).</li>
+<li>Next: a deterministic order on ford (drmhost first, rumpnic held until it serves card0; then the reverse), with the kernel log kept to a RAM file posted once the network is up; then 0e629b4/50a8f0b/90c1fd3 each, repeated.</li>
+<li>Also seen: a SysRq 't' dump every 10 s from 30 s after boot left 1212x without network (not followed up).</li>
+</ul>
+</li>
+<li>2026-12-13: ford, 2026-12-13 evening: ce5cfe9 (head) with 1213c-late2 (gpud 600 s late) has no network either (with and without ramoops), so it is not only drmhost's start alongside rumpnic. 9416009 (+pstore) with 1213c-late2: none too; c0d12c7 with it, which had network at 18:47, had none at 21:38 (4 cold boots in a row without network; Alpine right after: up in 54 s): ford's cold boots are worse than thought. Its kernel log after a watchdog reset can now be read (<a href="/rainyday/status/ticket/0148/">0148</a>): the next step is ktest=hang at ~60 s on a failing boot, then Alpine reads why.</li>
+<li>2026-12-14: 2026-12-14: found, with the RAM crash log (<a href="/rainyday/status/ticket/0148/">0148</a>: ktest=hangN, Alpine reads the log after the watchdog's reset) and a debug kernel (not committed): no eth0 because rumpnic (the 1213 image's, pxx-built) panics at every start, ~once a second for minutes (init respawns it). The chain: rumpnic drops to drv-net after rump_init; pxx's crtl setxid broadcast tgkills each thread with signal 63 (CRTL_SETXID_SIG, pthread.c); a rump thread in nanosleep gets EINTR (right, as Linux); pxx's crtl nanosleep (time.c) returns the raw syscall result, -4, not -1 with errno EINTR, and zeroes rem; librumpuser's rumpuser_clock_sleep loops only on -1/EINTR, so kpause's KASSERT(rv == 0) (emul.c:151) panics the rump kernel. Not the kernel's: our nanosleep returns -EINTR and a right remainder. Why kernels differ (c0d12c7 fine, head not): timing (which thread sleeps when the broadcast comes; 50a8f0b's exact short sleeps make kpause's sleeps short and frequent); ford's flaky cold boots the same race. Fix belongs in pxx's crtl (nanosleep: -1/errno, rem from the kernel); until then, the gcc-built rumpnic or dropping privileges before rump_init. Reported to pxx and pixx-7c.</li>
+<li>2026-12-14: check: head 320adb4 with pixx's 1214gcc image (1213 with the gcc-built rumpnic and usbhid of fcf2e5b): 3 cold boots in a row (PM4), network after 42 s each. pxx's crtl fix (nanosleep: -1/errno, the kernel's rem) is 419c2c2aa9 on pxx's branch claude/nanosleep; to check again with a pxx-rumpnic image once it is on master.</li>
+<li>2026-12-14: closed: head 320adb4 with pixx's 1214pxx image (rumpnic and usbhid by pxx c3167d963b, the nanosleep fix; sha fbce7785…): 3 cold boots in a row on ford, network after 39, 39, 43 s.</li>
+<li>2026-12-14: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0086-ford-the-current-kernel-grinds-to-a-halt-under.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

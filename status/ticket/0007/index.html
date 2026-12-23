@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0007 `/dev/fb0`, evdev and `uinput` — Rainyday</title>
+  <meta name="description" content="/dev/fb0, evdev and uinput, the interfaces userland drivers and X use.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0007/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0007 `/dev/fb0`, evdev and `uinput` — Rainyday">
+  <meta property="og:description" content="/dev/fb0, evdev and uinput, the interfaces userland drivers and X use.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0007/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0007/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0007</span> `/dev/fb0`, evdev and `uinput`</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · dev · opened 2026-11-14</span></p>
+  
+  
+  <blockquote><p>/dev/fb0, evdev and uinput, the interfaces userland drivers and X use.</p></blockquote>
+  <p>State: done (2026-11-14).</p>
+<p>The generic interfaces a desktop and userland drivers need: <code>/dev/fb0</code>
+(fbdev ioctls, mmap) over the boot framebuffer; <code>/dev/input/event*</code>
+(evdev) fed by the PS/2 keyboard and a PS/2 mouse; <code>/dev/uinput</code>, so a
+process can create input devices. Linux is the reference; tests in
+<code>user/</code> run on Linux first.</p>
+<p>Done when: a test program draws on <code>/dev/fb0</code>; <code>evtest</code>-style reading of
+the keyboard works; a <code>uinput</code> device made by a test shows up as an
+event device and its keys reach a reader.</p>
+<h2 id="done">Done</h2>
+<ul>
+<li><code>dev/fb.c</code> (unit FB): <code>/dev/fb0</code> over the loader's direct-RGB
+framebuffer, one mode; read/write/lseek, the FBIO* ioctls with Linux's
+layouts, shared mmap (VMA_IO regions, uncached). <code>KDSETMODE</code> keeps the
+text console off it. <code>user/fbtest.c</code> needs a GRUB boot (QEMU <code>-kernel</code>
+gives no pixel framebuffer; there it says so and passes).</li>
+<li><code>dev/input.c</code> (unit INPUT): input devices, <code>/dev/input/eventN</code> (major
+13), a queue per reader with SYN_DROPPED on overflow, the EVIOC* ioctls
+(ids, name, bits, key state, abs, grab, revoke, clock), writes injected.</li>
+<li><code>dev/uinput.c</code>: <code>/dev/uinput</code>, UI_SET_*BIT, UI_DEV_SETUP or the older
+write of <code>uinput_user_dev</code>, UI_ABS_SETUP, CREATE, DESTROY, GET_SYSNAME.</li>
+<li>PS/2 (<code>arch/x86_64/kbd.c</code>): the keyboard as Linux key codes, the mouse
+(port 2, IRQ 12) as buttons and relative motion; both whether or not
+there is a screen.</li>
+<li><code>user/inputtest.c</code> (the uinput part runs in the quick check);
+<code>inputtest ps2</code> with keys and mouse sent through QEMU's monitor.</li>
+<li>Found on the way: EFER.NXE was never set, so any PTE_NX page faulted
+forever. Fixed in <code>arch/x86_64</code> (on when CPUID has it).</li>
+</ul>
+<h2 id="not-yet-when-a-client-needs-it">Not yet (when a client needs it)</h2>
+<ul>
+<li><code>/sys/class/input/*</code> and uevents: libinput and udev find devices there.</li>
+<li><code>KDSKBMODE</code> (K_OFF, so a desktop's keys do not also reach the shell),
+keyboard LEDs, MSC_SCAN, wheel mice (IntelliMouse handshake), touchpads.</li>
+<li>uinput force feedback; mode setting on <code>/dev/fb0</code> (KMS/DRM is its own ticket).</li>
+<li>Not run on Linux first: a uinput device on the workstation would type
+into its desktop. The test follows Linux's documented behaviour.</li>
+</ul>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: moved into the ticket folders (status was the State line above).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0007-fb-evdev-uinput.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

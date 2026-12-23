@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0103 M5: fonts added at run time (AddFontResource) — Rainyday</title>
+  <meta name="description" content="NtGdiAddFontResourceW (and the Ex and memory forms): fonts added at run time, private and public; fontview says tahoma.ttf is not a valid font file">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0103/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0103 M5: fonts added at run time (AddFontResource) — Rainyday">
+  <meta property="og:description" content="NtGdiAddFontResourceW (and the Ex and memory forms): fonts added at run time, private and public; fontview says tahoma.ttf is not a valid font file">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0103/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0103/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0103</span> M5: fonts added at run time (AddFontResource)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-10</span></p>
+  
+  
+  <blockquote><p>NtGdiAddFontResourceW (and the Ex and memory forms): fonts added at run time, private and public; fontview says tahoma.ttf is not a valid font file</p></blockquote>
+  <p>Part of <a href="/rainyday/status/ticket/0083/">0083</a>'s M5 (Wine's higher DLLs, everyday apps). From the M5 survey of
+2026-12-10 (13 ReactOS programs in rulswtest's APP mode; see <a href="/rainyday/status/ticket/0083/">0083</a>'s log).</p>
+<p>NtGdiAddFontResourceW is not implemented: fontview says a TrueType file is not a font; apps that bring their own fonts (AddFontResourceEx, AddFontMemResourceEx) get none.</p>
+<p>Done when: fontview shows tahoma.ttf; a test adds a private font and draws with it.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-10: opened.</li>
+<li>2026-12-11: done.
+<ul>
+<li><strong>The calls:</strong> NtGdiAddFontResourceW, NtGdiRemoveFontResourceW, NtGdiAddFontMemResourceEx,
+NtGdiRemoveFontMemResourceEx and NtGdiGetFontResourceInfoInternalW (types 0–4, as ReactOS's win32k
+answers; fontview asks for 1 and 2).
+<ul>
+<li>Added faces come first for their family name.</li>
+<li>Public ones are everyone's until NOT stops. FR_PRIVATE and memory fonts belong to the process and
+go when it ends.</li>
+<li>Each TTC face is added. EnumFontFamilies lists the added families; GetFontData gives their bytes.</li>
+</ul>
+</li>
+<li><strong>Parsed outside NOT (not/nt_fontd.c):</strong> stb_truetype trusts what it reads, and a program's font may be
+hostile (a web font, say).
+<ul>
+<li>A helper forked from NOT parses and draws them. It closes every descriptor but its socket to NOT,
+takes an arena for its memory, then seals itself in seccomp strict mode (read, write, exit). The
+Rainyday kernel supports that mode.</li>
+<li>NOT checks each answer's sizes and bounds. A helper that dies, lies or takes over 3 s is killed; its
+faces fall back, and the next font forks a new one.</li>
+<li>On the host, 300 corrupted copies of a font, drawn: the helper crashed 6 times (inside
+stb_truetype), NOT carried on, and /proc showed Seccomp: 1. Junk and truncated files are refused
+before stb sees them.</li>
+<li>The system's own faces (ReactOS/Fonts) are still read in NOT, as before.</li>
+</ul>
+</li>
+<li><strong>Checks:</strong>
+<ul>
+<li>user/ntfonts.c in rulswtest: Source Sans Pro (from the CD, staged outside Fonts) added privately from
+its file and then from memory. Each time it is found by name, enumerated, described, draws unlike
+Tahoma, and falls back once removed.</li>
+<li>fontview C:\ReactOS\Fonts\tahoma.ttf (APP mode) shows the font: title, character set, and samples at
+8 to 36 points.</li>
+</ul>
+</li>
+<li><strong>Not done:</strong>
+<ul>
+<li>Fonts installed into Fonts (fontview's Install) are not loaded at NOT's next start: the system faces
+are still nt_font.c's table.</li>
+<li>Family names match on ASCII case only; non-ASCII names enumerate as '?'.</li>
+<li>No synthetic bold or italic for an added face without that style.</li>
+<li>GetTextFace returns the name asked for, as before (so ntfonts tells faces apart by GetFontData size).</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0103-m5-fonts-added-at-run-time-addfontresource.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

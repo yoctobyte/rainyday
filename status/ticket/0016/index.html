@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0016 Driver isolation: the walls around userland drivers — Rainyday</title>
+  <meta name="description" content="A driver process, compromised or buggy, cannot reach beyond its device: not kernel memory, not other devices, not other processes, under each of the gate&#39;s three modes.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0016/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0016 Driver isolation: the walls around userland drivers — Rainyday">
+  <meta property="og:description" content="A driver process, compromised or buggy, cannot reach beyond its device: not kernel memory, not other devices, not other processes, under each of the gate&#39;s three modes.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0016/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0016/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0016</span> Driver isolation: the walls around userland drivers</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">umbrella · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>A driver process, compromised or buggy, cannot reach beyond its device: not kernel memory, not other devices, not other processes, under each of the gate&#39;s three modes.</p></blockquote>
+  <p><code>docs/userland-drivers.md</code> promises, per mode:</p>
+<table>
+<thead>
+<tr>
+<th>mode</th>
+<th>promise</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IOMMU (+ interrupt remapping)</td>
+<td>any driver user; the device reaches only that process's DMA buffers</td>
+</tr>
+<tr>
+<td>no IOMMU, trusted driver users</td>
+<td>as an in-kernel driver, plus crash isolation</td>
+</tr>
+<tr>
+<td>no IOMMU, strict</td>
+<td>no DMA drivers</td>
+</tr>
+</tbody>
+</table>
+<p>The audit (docs/security-audit-2026-11-18.md: H10, C7, and Medium &quot;device gate&quot;) found the promise
+broken at the edges: interrupts forgeable without interrupt remapping,
+BAR addresses trusted, config bits passed through, alias groups ignored,
+and a confinement that is weaker than documented. The children fix those
+and, in <a href="/rainyday/status/ticket/0039/">0039</a>, turn the table above into tests.</p>
+<p>Done when: the children are done, and <a href="/rainyday/status/ticket/0039/">0039</a>'s hostile-driver tests pass in every mode QEMU can give (with and without an IOMMU, with and without interrupt remapping).</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-26: open -&gt; done. every child done (0033-0039, <a href="/rainyday/status/ticket/0056/">0056</a>): the gate's walls, each with a test; hostile devices parsed safely (<a href="/rainyday/status/ticket/0038/">0038</a>).</li>
+</ul>
+
+  <h2>Its tickets</h2>
+  <ul><li><a href="/rainyday/status/ticket/0033/">0033 No forged interrupts from a driver process</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0034/">0034 BARs are checked before they are handed out</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0035/">0035 Config space: the kernel keeps what is the kernel&#39;s</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0036/">0036 Isolation groups: aliases and peer-to-peer DMA</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0037/">0037 Driver confinement as documented</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0038/">0038 Drivers parse hostile devices safely</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0039/">0039 Hostile-driver tests: the gate&#39;s promise, checked per mode</a> <span class="fg-soft">done</span></li>
+  <li><a href="/rainyday/status/ticket/0056/">0056 DMA-mapped pages and fork</a> <span class="fg-soft">done</span></li>
+  </ul>
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0016-driver-isolation.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

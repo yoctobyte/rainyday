@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0033 No forged interrupts from a driver process — Rainyday</title>
+  <meta name="description" content="With an IOMMU but no interrupt remapping, any driver user writes the MSI-X table or DMAs to 0xFEE00000: NMIs, INITs, any vector on any CPU.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0033/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0033 No forged interrupts from a driver process — Rainyday">
+  <meta property="og:description" content="With an IOMMU but no interrupt remapping, any driver user writes the MSI-X table or DMAs to 0xFEE00000: NMIs, INITs, any vector on any CPU.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0033/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0033/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0033</span> No forged interrupts from a driver process</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · gate · opened 2026-11-18</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0016/">0016 Driver isolation: the walls around userland drivers</a></p>
+  
+  <blockquote><p>With an IOMMU but no interrupt remapping, any driver user writes the MSI-X table or DMAs to 0xFEE00000: NMIs, INITs, any vector on any CPU.</p></blockquote>
+  <p>Audit H10 (first half). <code>dev/vfio.c:783</code>, <code>:679-688</code>;
+<code>arch/x86_64/vtd.c:507</code>.</p>
+<ul>
+<li>IOMMU without interrupt remapping is not &quot;isolated&quot;: require
+<code>CAP_SYS_RAWIO</code>, as Linux's <code>allow_unsafe_interrupts=0</code>, and log the
+mode at boot.</li>
+<li>The MSI-X table and PBA pages are not mmap'able and not writable through
+the BAR region; the kernel programs them from <code>VFIO_DEVICE_SET_IRQS</code>.</li>
+<li>The device's MSI-X table offset and count checked against the BAR's
+size (<code>dev/vfio.c:325</code>).</li>
+</ul>
+<p>Done when: <a href="/rainyday/status/ticket/0039/">0039</a>'s tests: a driver writing its MSI-X table, or DMAing to the interrupt window, is refused or has no effect; QEMU q35 with intel-iommu, with and without intremap.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).</li>
+<li>2026-11-18: The model (<a href="/rainyday/status/ticket/0053/">0053</a>) adds a third hole: vtd.c gives an I/O APIC the DMAR does not name an entry with no source check (SVT 0), so any device raises that line's vector. Fix as Linux: no remapping then. And the MSI-X table: with remapping, writing it reaches only the device's own entries (a DMA to the interrupt window does as much), so hiding it is defence in depth; without remapping only trusted users drive devices.</li>
+<li>2026-11-19: Fixed: vtd.c turns remapping on only if the DMAR names every I/O APIC (a known source per entry; iommu_irq_ioapic refuses an unknown one); iommu_irq_remapped(). vfio.c: a group needs CAP_SYS_RAWIO unless the IOMMU and remapping both confine the device (the boot line says which); the MSI-X table and PBA checked within a memory BAR at boot (else no MSI-X offered: the kernel wrote where the device said), and kept from pread/pwrite (all ones, writes dropped, as Linux). mmap of the table's page stays (Linux allows it with remapping; without, the driver is trusted anyway). Test: vfiotest (an owner without the cap per mode; the table read and written through the region); the unfixed kernel fails both, in every mode. The unnamed-I/O-APIC case is the model's (QEMU's DMAR always names it).</li>
+<li>2026-11-19: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0033-no-forged-interrupts-from-a-driver-process.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rainyday, a small Linux-compatible kernel</title>
+  <meta name="description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Rainyday, a small Linux-compatible kernel">
+  <meta property="og:description" content="Rainyday is a small kernel in C that runs unmodified Linux programs, with its device drivers as ordinary processes. Built by pxx, gcc or clang.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1797972609">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="home-layout">
+    
+<aside class="home-map">
+  <h2 class="home-h">Site map</h2>
+  <ul class="home-links">
+    <li><a href="/rainyday/docs/">Documentation</a>
+      <ul>
+        <li><a href="/rainyday/docs/getting-started/">Getting started</a></li>
+        <li><a href="/rainyday/docs/using/">Using it</a></li>
+        <li><a href="/rainyday/docs/architecture/">How it works</a></li>
+        <li><a href="/rainyday/docs/drivers/">Drivers</a></li>
+        <li><a href="/rainyday/docs/windows/">Windows programs</a></li>
+        <li><a href="/rainyday/docs/platforms/">Platforms</a></li>
+        <li><a href="/rainyday/docs/security/">Security</a></li>
+        <li><a href="/rainyday/docs/development/">Development</a></li>
+        <li><a href="/rainyday/docs/reference/">Reference</a></li>
+        
+      </ul>
+    </li>
+    <li><a href="/rainyday/compatibility/">Compatibility</a></li>
+    <li><a href="/rainyday/status/">Status</a>
+      <ul>
+        <li><a href="/rainyday/status/tickets/">Tickets</a></li>
+        <li><a href="/rainyday/status/resolved/">Resolved</a></li>
+      </ul>
+    </li>
+    <li><a href="/rainyday/news/">News</a></li>
+    <li><a href="/rainyday/contribute/">Contribute</a></li>
+    <li><a href="/rainyday/credits/">Thanks to</a></li>
+    <li><a class="external" href="https://github.com/yoctobyte/rainyday">Source</a></li>
+    <li><a href="https://pxxc.org/">pxx, the compiler</a></li>
+    <li><a href="https://pxxc.org/nodisx/">Nodisx, an installer that compiles your system</a></li>
+    
+  </ul>
+</aside>
+<section class="home-main docs-page">
+  <h1 style="color: var(--accent); font-size: 3rem; text-align: center; margin: 0.25rem 0 1rem;">Rainyday</h1>
+<p>Rainyday is a small kernel written in C that runs unmodified Linux programs.
+Alpine's packages, ssh, nginx, systemd and a Wayland desktop run on it as
+they are.</p>
+<p>Programs see an ordinary monolithic kernel: a system call is one call. The
+hardware sees something else. Most drivers are ordinary processes, fenced
+off by the IOMMU, so a driver that crashes takes a process with it, not the
+machine. Those drivers are NetBSD's and Linux's own, unchanged.</p>
+<p>It is built by <a href="https://pxxc.org/">pxx</a>, a compiler written from scratch.
+gcc and clang build it too, and every change is tested on both the pxx-built
+and the gcc-built kernel.</p>
+<h2 id="try-it">Try it</h2>
+<p>You need <code>git</code>, <code>make</code>, <code>gcc</code> and QEMU. The kernel builds in under a minute.</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/yoctobyte/rainyday
+<span class="nb">cd</span><span class="w"> </span>rainyday
+make<span class="w"> </span>-C<span class="w"> </span>kernel<span class="w"> </span><span class="nv">TOOLCHAIN</span><span class="o">=</span>gcc<span class="w"> </span>-j4
+</pre></div>
+</code></pre>
+<p>Then <a href="/rainyday/docs/getting-started/run/">boot it into a shell</a>, or
+<a href="/rainyday/docs/getting-started/alpine/">start Alpine Linux on it</a>.</p>
+<h2 id="what-it-does">What it does</h2>
+<ul>
+<li><strong>Linux's interface.</strong> About 320 of its system calls, with <code>/proc</code>, <code>/sys</code>,
+namespaces, seccomp, Landlock, ptrace, FUSE and nftables.</li>
+<li><strong>Drivers as processes.</strong> NetBSD's network cards and USB stack, and
+Linux's graphics drivers, each behind <a href="/rainyday/docs/drivers/device-gate/">the device
+gate</a>.</li>
+<li><strong>A real network stack.</strong> IPv4 and IPv6, firewall and NAT, bridges, TUN
+and TAP.</li>
+<li><strong>Real hardware.</strong> It has run on an Intel NUC and an AMD desktop. On the
+NUC, network and disk speeds are within 3% of Alpine Linux's.</li>
+<li><strong>Windows programs, as an experiment.</strong> 64-bit programs such as 7-Zip,
+Notepad++ and PuTTY, through <a href="/rainyday/docs/windows/">a server process</a>.</li>
+<li><strong>More than PCs.</strong> It boots on 64-bit ARM and RISC-V in QEMU, and on the ESP32-S3, a
+microcontroller without an MMU.</li>
+</ul>
+<h2 id="what-it-is-not">What it is not</h2>
+<p>Rainyday is a study project, begun in November 2026: it exists to learn how
+kernels work, by building one. The code is written <a href="/rainyday/docs/development/#written-with-ai">with AI
+assistance</a>. It is not meant for
+production. It is not a distribution, there is no release, and it should not
+hold data you cannot lose. It has <a href="/rainyday/docs/reference/limits/">one big kernel
+lock</a>, and it does not use the ext4 journal.</p>
+<p><a href="/rainyday/docs/">Documentation</a> · <a href="/rainyday/compatibility/">What runs on it</a> ·
+<a href="/rainyday/status/">Status</a> · <a href="/rainyday/credits/">Thanks to</a></p>
+
+</section>
+<aside class="home-status">
+  <h2 class="home-h">News</h2>
+  <ul class="home-feed">
+    
+    <li><a href="/rainyday/news/launch/">Rainyday is public</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="https://pxxc.org/blog/more-code-more-hardware/">Developer news: more code, more hardware</a>
+      <span class="fg-soft home-date">2026-12-07</span></li>
+    
+    <li><a href="https://pxxc.org/blog/rainyday-on-real-hardware/">Rainyday boots on real hardware</a>
+      <span class="fg-soft home-date">2026-11-21</span></li>
+    
+  </ul>
+  
+  
+  <h2 class="home-h">Latest resolved</h2>
+  <ul class="home-feed">
+    
+    <li><a href="/rainyday/status/ticket/0193/">App round 5: Rust, Go, SQLite</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0190/">sysctls Alpine sets, and kernel.hotplug for mdev</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0179/">licence-failsafe boot: the kernel on shipped binaries alone</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0178/">ppc64le: boot to a shell on QEMU pseries</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0176/">nbd partition node stays after a USB stick is pulled</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0173/">ISO 9660 for the install disc, in a process of our own</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0149/">NOT&#39;s userland on one ReactOS commit</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+    <li><a href="/rainyday/status/ticket/0042/">Rainyday on GitHub</a>
+      <span class="fg-soft home-date">2026-12-23</span></li>
+    
+  </ul>
+  <p class="fg-soft"><a href="/rainyday/status/resolved/">All resolved →</a></p>
+  
+</aside>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1787846214"></script>
+  
+</body>
+</html>
