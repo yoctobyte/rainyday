@@ -23,6 +23,64 @@ Work is done by the session "rainyday ports" in ~/rainyday-ports.
 
 Done when: its children are.
 
+## 32-bit machines: a design on paper (2026-12-23; not started, the owner's word wanted)
+
+**Short:** ARMv7 with LPAE first (QEMU `virt`, Cortex-A7/A15), one CPU, then more; ARMv6 (the Pi Zero W)
+after it, as a second page-table format and a board of its own; i686 last. The shared code is nearer than expected: the
+ESP32 port (xtensa) is 32 bits already, without an MMU.
+
+**Measured.** The 90 shared C files of the aarch64 profile through `clang --target=armv7a -fsyntax-only`, with aarch64's
+headers: no errors, 11 warnings, all of them shifts past 32 bits (mm/uvm.c 9, mm/vmalloc.c 1, mm/invariants.c 1). That
+says types convert, not that layouts are right, and nothing was linked or run.
+
+**What the shared code assumes**
+1. *Page tables.* mm/vm.h: `PTE_NX` is `1UL << 63`, `PTE_ADDR` a 64-bit mask: to be ULL (all 11 warnings).
+   arch/common/vm.c: tables of 512 entries, 39 or 48 bits. LPAE has just such entries of 64 bits and tables of 512, its
+   first level 4 entries long: it can be fitted to that file. ARM's short descriptors (4096 and 256 entries of 32 bits)
+   and i686 without PAE cannot: a vm.c of their own.
+2. *All RAM mapped.* P2V is used about 145 times outside arch/. With programs below 3 GiB and the kernel in the top one,
+   some 768 MiB of RAM fit beside vmalloc and devices; RAM past that would stay unused (no "highmem": it would touch each
+   of those places). Enough for a Pi Zero (512 MiB). VMALLOC_SIZE and IOMAP_SIZE are 512 GiB now, to be about 128 MiB
+   each; ASLR gets few bits.
+3. *Structures programs see.* USER_ILP32 (uabi.h, syscall.c, signal.c) has words, iovecs, sigaction, the time64 calls
+   and 64-bit arguments in register pairs. ARM's EABI puts pairs in even registers as Xtensa does; i386 does not, and
+   aligns 64-bit fields to 4 (a struct of u32 + u64: 12 bytes, not 16), so i386 is a third layout. Refused so far with ENOSYS, needed
+   by any real userland: sendmsg, recvmsg, recvmmsg, stat64's family, statfs64, mq_* and semtimedop's timeouts. Not
+   looked at for 32 bits at all (0 uses of USER_ILP32): elf.c (Elf64 only), ptrace.c, procvm.c, vdso.c, ipc.c, ptimer.c,
+   netlink.c, nft.c, fuse.c, keys.c, landlock.c, bpf.c, dri.c, rulsw.c, ntsync.c. Many of those have fixed-width
+   layouts and may need nothing; each has to be read. rulsw (NT) stays 64-bit only.
+4. *64-bit values read without the lock* (`ticks`, clocks, counters): one load on 64 bits, two on 32, so a reader can
+   get half of an update. fs/event.c says so and rests on xtensa having one CPU. Hence one CPU first; before SMP every
+   such reader is to be found.
+5. *64-bit division* calls helpers (`__aeabi_uldivmod`, `__udivdi3`): a small file of our own.
+6. *Tests:* user/*.c and the tools assume 64-bit longs in places (each 64-bit port found some).
+
+**ARMv7 against ARMv6**
+
+| | ARMv7 with LPAE (Cortex-A7, A15) | ARMv6 (ARM1176, Pi Zero W) |
+|---|---|---|
+| Page tables | 64-bit entries, arch/common/vm.c adapted | short descriptors: a new vm.c, 16 KiB first level |
+| Kernel kept from running program pages | PXN | no PXN: only by leaving them unmapped, or by domains |
+| Barriers, atomics | dmb/dsb/isb, ldrex | CP15 writes; ldrexd and the thread register are there (v6K) |
+| Interrupts, timer | GICv2 and the generic timer: aarch64's drivers, other register access | BCM2835's own controller and timer: new |
+| Disk, network | virtio, PCI: there | SD host controller: new; no Ethernet: USB (dwc2, new) or Wi-Fi (SDIO and a blob) |
+| Start | Image and device tree, like aarch64's | Pi firmware's kernel.img, ATAGs or a tree |
+| QEMU | `virt` (it refuses arm1176 and cortex-a8) | `raspi0` only: PL011, SD, dwc2 |
+| Userland | Debian armhf, Alpine armv7 | Alpine armhf, Raspbian; Debian's armhf is ARMv7 |
+
+*Cost in lines, estimated from riscv64's 2,900 and aarch64's 4,500 in arch/:* ARMv7 about 3,000 in arch/ and 600 to 1,000
+shared (point 3 most of it, which every 32-bit port then has). ARMv6 on top: about 600 for tables and CPU, then 1,500 to
+2,500 of drivers (interrupts, timer, SD, dwc2) to be useful on the board; to a shell on the serial port only, far fewer.
+ARMv6 first would cost all of that at once, with the poorest test machine. ARMv7 parts older than LPAE (Cortex-A8, A9) come with
+ARMv6's tables.
+
+**Steps:** (1) PTE_* as ULL, elf.c by a class macro, division helpers: harmless to the others, testable on them. (2)
+arch/arm for `virt`, one CPU, initramfs to a shell. (3) the refused calls and the files of point 3; quick list. (4) Alpine
+armv7 from disk. (5) SMP after point 4's search. (6) ARMv6 tables, `raspi0`, then the real Zero W on its serial port.
+
+**Questions for the owner, with the default taken until answered:** start at all? (default: no; parked) - ARMv7 before the
+Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted at all? (last, or never)
+
 ## Log
 
 - 2026-12-22: opened.
@@ -51,3 +109,4 @@ Done when: its children are.
 - 2026-12-23: riscv64: the Advanced Interrupt Architecture (arch/riscv64/aia.c): an APLIC alone (direct mode) or with IMSICs: message interrupts, all to the boot CPU. archtest aplic-lines, imsic (hotplug too), imsic-mmio; all 8 machines ok; Alpine from NVMe with IMSICs ok. QEMU's APLIC alone gives a level twice (266 where the PLIC has 134; read as: still up when claimed, so latched again): an empty handler call, left so. Not yet: ACPI on riscv64, ASIDs.
 - 2026-12-23: a pxx kernel for aarch64: not yet. ~/pxx-frozen/latest's pascal26 has the target, but compiles none of the kernel's 113 C files for it: its inline assembler there lacks mrs/msr, the barriers and memory operands (nearly every file has them by the headers); --emit-obj has no R_AARCH64_CALL26 across sections (--function-sections); some units "need run-time initialisation". riscv64, loongarch64 and ppc64le are not among its targets. A matter for pxx's side first.
 - 2026-12-23: riscv64's list 131 of 131 (mapsbigtest, sleeptest alone, on a loaded host). x86-64's 32 touched tests after the shared changes: gcc 32/32 on 1 and 4 CPUs, pxx 32/32 and 31/32 (smptest's time, load 40).
+- 2026-12-23: a design for 32-bit ports written above (paper only, asked for by poke); four questions for the owner in it, defaults named.
