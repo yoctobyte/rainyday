@@ -1,0 +1,51 @@
+Rainyday (NOT, ticket 0193): kernel32's RaiseFailFastException, a stub exported for 0x603+ only, implemented.
+
+HotSpot's jvm.dll (Temurin 21) imports it: without the export jvm.dll does not load ("Failed to load jvm.dll").
+It ends the process at once with the record's code (STATUS_FAIL_FAST_EXCEPTION if none), no handler run, as
+Windows does without error reporting. Applies after 0008.
+
+diff --git a/dll/win32/kernel32/client/except.c b/dll/win32/kernel32/client/except.c
+index 7b352af..e4db16b 100644
+--- a/dll/win32/kernel32/client/except.c
++++ b/dll/win32/kernel32/client/except.c
+@@ -692,6 +692,27 @@ Quit:
+     return EXCEPTION_EXECUTE_HANDLER;
+ }
+ 
++/* Rainyday (NOT, ticket 0193): Windows 7's RaiseFailFastException, a stub for 0x603+ only: the process ends at once,
++   no handler run (as Windows' without WER: its code the record's, else STATUS_FAIL_FAST_EXCEPTION). HotSpot's jvm.dll
++   imports it, so without it jvm.dll did not load at all. */
++VOID
++WINAPI
++RaiseFailFastException(IN PEXCEPTION_RECORD pExceptionRecord OPTIONAL,
++                       IN PCONTEXT pContextRecord OPTIONAL,
++                       IN DWORD dwFlags);
++
++VOID
++WINAPI
++RaiseFailFastException(IN PEXCEPTION_RECORD pExceptionRecord OPTIONAL,
++                       IN PCONTEXT pContextRecord OPTIONAL,
++                       IN DWORD dwFlags)
++{
++    UNREFERENCED_PARAMETER(pContextRecord);
++    UNREFERENCED_PARAMETER(dwFlags);
++    NtTerminateProcess(NtCurrentProcess(),
++                       pExceptionRecord ? pExceptionRecord->ExceptionCode : (NTSTATUS)0xC0000602L);
++}
++
+ /*
+  * @implemented
+  */
+diff --git a/dll/win32/kernel32/kernel32.spec b/dll/win32/kernel32/kernel32.spec
+index 0710d6c..588b0d3 100644
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -952,7 +952,7 @@
+ @ stdcall QueueUserAPC(ptr long long)
+ @ stdcall QueueUserWorkItem(ptr ptr long)
+ @ stdcall -norelay RaiseException(long long long ptr)
+-@ stdcall -stub -version=0x603+ RaiseFailFastException(ptr ptr long)
++@ stdcall RaiseFailFastException(ptr ptr long)
+ @ stdcall ReOpenFile(ptr long long long)
+ @ stdcall ReadConsoleA(long ptr long ptr ptr)
+ @ stdcall ReadConsoleInputA(long ptr long ptr)
