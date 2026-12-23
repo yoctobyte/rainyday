@@ -169,6 +169,15 @@ extern uint8_t uaccess_smap;
 #define CR4_SMAP (1UL << 21)
 static int no_smep, no_smap;
 static int idle_halt_only;              /* idle=halt: hlt only, no MWAIT C-states */
+/* MDS/TAA (0163): the CPU's fill, store and load-port buffers cleared by
+   VERW (with a memory operand) on each way back to user mode and before
+   each VM entry (entry.S, vmx_entry.S), on a CPU that has the flaw and
+   microcode that says MD_CLEAR (CPUID 7 EDX bit 10), as Linux's default.
+   mds=off or mitigations=off leave it off; mds=force turns it on whatever
+   the CPU says (a test of these paths: VERW is old, without the microcode
+   it only checks the selector). */
+uint8_t cpu_mds_clear;
+static int no_mds, force_mds;
 
 int cpu_protect_param(const char *w)
 {
@@ -178,6 +187,10 @@ int cpu_protect_param(const char *w)
         no_smap = 1;
     else if (strcmp(w, "idle=halt") == 0)
         idle_halt_only = 1;
+    else if (strcmp(w, "mds=off") == 0 || strcmp(w, "mitigations=off") == 0)
+        no_mds = 1;
+    else if (strcmp(w, "mds=force") == 0)
+        force_mds = 1;
     else
         return 0;
     return 1;
@@ -217,8 +230,8 @@ static uint64_t perf_effective_mhz(void)        /* APERF/MPERF over a short busy
 /* the speculative-execution flaws this CPU has (sysfs's
    devices/system/cpu/vulnerabilities): by its vendor and, on Intel, the
    IA32_ARCH_CAPABILITIES bits that say a flaw is not there (RDCL_NO:
-   Meltdown and L1TF; SSB_NO; MDS_NO). Nothing is mitigated yet: an
-   affected CPU is "Vulnerable", said at boot too (0163) */
+   Meltdown and L1TF; SSB_NO; MDS_NO). What is mitigated says how, as
+   Linux's text; the rest is "Vulnerable", said at boot too (0163) */
 #define MSR_ARCH_CAPABILITIES 0x10A
 const char *cpu_vulnerability(const char *name)
 {
@@ -250,7 +263,8 @@ const char *cpu_vulnerability(const char *name)
     if (!strcmp(name, "meltdown") || !strcmp(name, "l1tf"))
         return amd || (caps & 1) ? none : vuln;
     if (!strcmp(name, "mds"))
-        return amd || (caps & (1u << 5)) ? none : vuln;
+        return amd || (caps & (1u << 5)) ? none :
+               cpu_mds_clear ? "Mitigation: Clear CPU buffers; SMT vulnerable" : vuln;
     return 0;
 }
 
@@ -377,6 +391,8 @@ void cpu_protect(void)
         uaccess_smap = 1;
     }
     write_cr4(cr4);
+    if (force_mds || ((r[3] & (1u << 10)) && !no_mds && !strncmp(cpu_vulnerability("mds"), "Vulnerable", 10)))
+        cpu_mds_clear = 1;              /* (the boot CPU decides; the others follow it) */
     static int said;
     if (!said++) {
         kprintf("rainyday: SMEP %s, SMAP %s\n", (cr4 & CR4_SMEP) ? "on" : "off", (cr4 & CR4_SMAP) ? "on" : "off");

@@ -53,6 +53,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "ns.h"
 #include "uabi.h"
 #include "kprof.h"
+#include "nospec.h"
 
 
 #define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
@@ -119,7 +120,7 @@ struct file *fd_peek(long fd)
 {
     if (fd < 0 || fd >= NFILE || !current->fdt)
         return 0;
-    return current->fdt->files[fd];
+    return current->fdt->files[array_index_nospec(fd, NFILE)];    /* (0163: Spectre v1) */
 }
 
 /* A descriptor's file, any kind: also one opened with O_PATH (for what
@@ -5937,9 +5938,17 @@ long syscall_run(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, ui
     return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
 }
 
+/* every arch's syscall numbers (and so the switch's jump table) are below
+   it: a larger one is no call */
+#define SYS_NR_BOUND 1024
+
 static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t a3, uint64_t a4, uint64_t a5)
 {
+    /* Spectre v1 (0163): the switch's table read with a number masked to
+       its range, so a call number past it reads no kernel memory while the
+       CPU speculates past the range check */
+    nr = nr < SYS_NR_BOUND ? array_index_nospec(nr, SYS_NR_BOUND) : SYS_NR_BOUND;
     switch (nr) {
     case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);
     case __NR_connect:            return sys_connect((long)a0, a1, a2);

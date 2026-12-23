@@ -36,6 +36,15 @@ vmx_run:
     .byte 0x0f, 0x79, 0xc4          /* vmwrite %rsp, field %rax */
     movq 120(%rdi), %rax
     movq %rax, %cr2
+    /* MDS/TAA (0163): the CPU's buffers cleared before the guest runs, as
+       on the way back to user mode (entry.S's MDS_CLEAR); before the cmpl,
+       whose flags the jne below needs */
+    cmpb $0, cpu_mds_clear(%rip)
+    je 3f
+    pushq $0x18                     /* KERNEL_DS: VERW's operand */
+    .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */
+    addq $8, %rsp
+3:
     cmpl $0, %esi                   /* (the flags survive the moves below) */
     movq 0(%rdi), %rax
     movq 8(%rdi), %rbx

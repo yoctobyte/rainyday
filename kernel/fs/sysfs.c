@@ -2194,8 +2194,8 @@ void sysfs_init(void)
     text("devices/system/cpu/present", "%s\n", list);
     text("devices/system/cpu/kernel_max", "%d\n", MAXCPU - 1);
     /* the CPU's speculative-execution flaws, as Linux names them (lscpu,
-       spectre-meltdown-checker): what applies, told as it is. Rainyday
-       mitigates none of them yet (0163: the scope is the owner's call) */
+       spectre-meltdown-checker): what applies, told as it is; what is
+       mitigated says how (cpu_vulnerability; 0163) */
     static const char *const vulns[] = { "meltdown", "spectre_v1", "spectre_v2", "spec_store_bypass", "l1tf", "mds" };
     mkdirs("devices/system/cpu/vulnerabilities");
     char said[96];

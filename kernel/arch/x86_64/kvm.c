@@ -3335,5 +3335,7 @@ void kvm_make_node(void)
         kprintf("kvm: no /dev/kvm (%s)\n", vmx.why ? vmx.why : "?");
         return;
     }
-    fs_mknod(fs_ipath(mount_devroot()), "kvm", S_IFCHR | 0666, DEV_KVM);
+    /* root's only, as Linux's kernel makes it; udev's rule (static_node=kvm)
+       gives it to group kvm, 0660 (0015: it was 0666, any user's) */
+    fs_mknod(fs_ipath(mount_devroot()), "kvm", S_IFCHR | 0600, DEV_KVM);
 }

@@ -183,6 +183,27 @@ static void procfd_place_test(void)
         printf("misctest: FAIL /proc/self/fd by place (reads %d, dup %d, missed %d)\n", reads, dup, missed), bad = 1;
 }
 
+/* MDS (0163): booted with mds=force, an affected CPU's buffers are
+   cleared on every way back to user mode, and sysfs says so */
+static void mds_test(void)
+{
+    char cl[1024] = "", v[128] = "";
+    int fd = open("/proc/cmdline", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, cl, sizeof cl - 1);
+        cl[n > 0 ? n : 0] = 0;
+        close(fd);
+    }
+    fd = open("/sys/devices/system/cpu/vulnerabilities/mds", O_RDONLY);
+    if (fd < 0)
+        return;                         /* (a CPU whose flaws are not known) */
+    ssize_t n = read(fd, v, sizeof v - 1);
+    v[n > 0 ? n : 0] = 0;
+    close(fd);
+    if (strstr(cl, "mds=force") && strncmp(v, "Not affected", 12) && strncmp(v, "Mitigation", 10))
+        printf("misctest: FAIL mds=force, yet mds says %s", v), bad = 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--environ"))
@@ -191,6 +212,7 @@ int main(int argc, char **argv)
     boot_vga_test();
     dirent_pad_test();
     procfd_place_test();
+    mds_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());

@@ -10,7 +10,21 @@
 
 #define SYSCALL_VECTOR 0x100
 
-        .macro PUSH_REGS
+        /* MDS/TAA (0163, cpu.c's cpu_mds_clear): VERW with a memory operand
+   clears the CPU's buffers; the last thing before going back to user
+   mode, the registers already the user's. Its operand is a data selector
+   put in the frame's vector slot at 0(%rsp), no longer needed. (VERW by
+   bytes: 0f 00 /5, verw (%rsp), as pxx's assembler has no mnemonic.) The
+   flags it changes are the kernel's: SYSRET takes r11, IRETQ the frame. */
+.macro MDS_CLEAR
+        cmpb $0, cpu_mds_clear(%rip)
+        je 9f
+        movq $KERNEL_DS, (%rsp)
+        .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */
+9:
+.endm
+
+.macro PUSH_REGS
         pushq %rax
         pushq %rbx
         pushq %rcx
@@ -300,6 +314,7 @@ syscall_common:
         shrq $47, %rcx
         jnz trap_exit
         POP_REGS                        /* (rcx the rip, r11 the flags again) */
+        MDS_CLEAR                       /* (the frame's vector slot its operand) */
         movq 5*8(%rsp), %rsp            /* past vector, error, rip, cs, rflags: the user's rsp */
         sysretq
 
@@ -308,6 +323,10 @@ trap_return:                            /* (struct trapframe *tf) */
         movq %rdi, %rsp
 trap_exit:
         POP_REGS
+        testb $3, 3*8(%rsp)             /* to user mode (the frame's cs) */
+        jz 1f
+        MDS_CLEAR
+1:
         addq $16, %rsp                  /* vector, error */
         iretq
 
