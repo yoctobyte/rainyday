@@ -52,7 +52,7 @@ for name in "${names[@]}"; do
                 #  both streams; tonecheck.sh counts each channel's cycles: 2 s of 440 Hz left, 660 Hz right)
                 pre+=" && cp /tmp/tone.mp3 ../../apps/ && { ../../apps/mpg123/mpg123.exe -q -o win32 'C:\\apps\\tone.mp3' > /tmp/bg-waveout.out 2>&1; echo \"waveout status \$?\" >> /tmp/bg-waveout.out; }"   # (in a file: a console program's terminal takes the console's lines)
                 app="mpg123.exe -q -o win32_wasapi 'C:\\apps\\tone.mp3'" status=0 reg=0 secs=40
-                post='i=0; while ! grep -q "^close 2" /tmp/audio/audio.log 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done; sh /tmp/tonecheck.sh /tmp/audio'
+                post='i=0; while ! grep -q "^close 2" /tmp/audio/audio.log 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done; sh /tmp/tonecheck.sh /tmp/audio'
                 # (the WASAPI stream's close waited for: not-audio's file backend plays at the real pace since 0141,
                 #  so it may still be taking the last of it as the program ends)
                 out=('rulsw: bg-waveout.out> waveout status 0'
