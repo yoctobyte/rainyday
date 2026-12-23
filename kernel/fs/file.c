@@ -482,9 +482,11 @@ void inode_drop(struct inode *ip)
         ip->ops->released(ip);
     else if (!ip->ops && ip->nlink == 0 && (ip->mode & S_IFMT) == S_IFREG)
         fs_truncate(ip, 0);
+    int heap = ip->heap;                /* (a namespace's file: gone() may free what it is in) */
     if (!ip->ops && ip->nlink == 0 && ip->gone)
         ip->gone(ip);
-    inode_reclaim(ip);
+    if (heap)
+        inode_reclaim(ip);
 }
 
 /* An inode with no name left and no one holding it (no open file, no
