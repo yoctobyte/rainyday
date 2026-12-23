@@ -1111,8 +1111,13 @@ int unix_poll(struct socket *s)
         if (!to || to->rq_count < UQ_MAX)
             ev |= POLLOUT;
     }
-    if (s->connected && (s->peer_gone || !s->peer) && s->type != SOCK_DGRAM)
-        ev |= POLLIN | POLLHUP;
+    if (s->connected && s->type != SOCK_DGRAM) {
+        if (!s->peer || (s->peer_gone && s->shut_wr))
+            ev |= POLLIN | POLLHUP;
+        else if (s->peer_gone)          /* (it writes no more, but still reads: no hangup, as Linux; dockerd
+                                           takes one for a client that left) */
+            ev |= POLLIN | 0x2000 /* POLLRDHUP */;
+    }
     if (s->shut_rd)
         ev |= POLLIN;
     return ev;

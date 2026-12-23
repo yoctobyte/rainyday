@@ -1533,6 +1533,62 @@ static void genl_request(struct out *o, const struct nlmsghdr *h)
         reply_error(o, h, 0);
 }
 
+/* RTM_GETROUTE for one destination ("ip route get"; dockerd asks so whether a
+   gateway can be reached): the route a packet there would take */
+static int route_get(struct out *o, const struct nlmsghdr *h)
+{
+    if (h->len < sizeof *h + sizeof(struct rtmsg))
+        return -EINVAL;
+    const struct rtmsg *q = (const void *)(h + 1);
+    int six = q->family == AF_INET6_, len = six ? 16 : 4;
+    if (!six && q->family != AF_INET)
+        return -EOPNOTSUPP;
+    const uint8_t *dst = find_attr(h, sizeof *q, RTA_DST, (uint32_t)len);
+    const uint32_t *oif = find_attr(h, sizeof *q, RTA_OIF, 4), *mark = find_attr(h, sizeof *q, 16 /* RTA_MARK */, 4);
+    if (!dst)
+        return -EINVAL;
+    int local, dev = LO_INDEX, err = -ENETUNREACH;
+    uint8_t hop[16], src[16];
+    uint32_t ip = 0, gw = 0, from = 0, was = net_tx_mark;
+    if (!six) {
+        memcpy(&ip, dst, 4);
+        ip = ntohl(ip);
+    }
+    local = six ? ip6_is_ours(dst) : net_is_ours(ip);
+    if (!local) {
+        net_tx_mark = mark ? *mark : 0;
+        struct netdev *d = six ? ip6_route(dst, oif ? (int)*oif : 0, hop, &err) : net_route(ip, &gw);
+        net_tx_mark = was;
+        if (!d || (oif && *oif && *oif != (uint32_t)d->index))
+            return err;
+        dev = d->index;
+        from = d->ip;
+        if (gw == ip)
+            gw = 0;
+    } else {
+        from = ip;
+    }
+    struct rtmsg *r = begin(o, RTM_NEWROUTE, 0, sizeof *r);
+    r->family = q->family;
+    r->dst_len = (uint8_t)(len * 8);
+    r->table = 254;
+    r->type = local ? 2 : 1;            /* RTN_LOCAL, RTN_UNICAST */
+    r->flags = 0x200;                   /* RTM_F_CLONED */
+    attr32(o, RTA_TABLE, 254);
+    attr(o, RTA_DST, dst, (uint32_t)len);
+    if (!six && gw)
+        attr_ip(o, RTA_GATEWAY, gw);
+    if (six && !local && !in6_eq(hop, dst))
+        attr(o, RTA_GATEWAY, hop, 16);
+    attr32(o, RTA_OIF, (uint32_t)dev);
+    if (six && ip6_src_for(dst, local ? 0 : dev, src))
+        attr(o, RTA_PREFSRC, src, 16);
+    else if (!six && from)
+        attr_ip(o, RTA_PREFSRC, from);
+    end(o);
+    return 0;
+}
+
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
     if (s->proto == NETLINK_NETFILTER && nft_on())
@@ -1582,6 +1638,10 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                         link_msg(o, index, 0);
                     else
                         reply_error(o, h, -ENODEV);
+                } else if (h->type == RTM_GETROUTE) {
+                    int e = route_get(o, h);
+                    if (e < 0)
+                        reply_error(o, h, e);
                 } else {
                     reply_error(o, h, -EOPNOTSUPP);
                 }

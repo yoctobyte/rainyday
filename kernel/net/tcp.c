@@ -1601,6 +1601,8 @@ int tcp_poll(struct socket *s)
         return POLLOUT | POLLHUP;
     if (t->rlen || t->fin_rcvd || s->shut_rd)
         ev |= POLLIN;
+    if (t->fin_rcvd)
+        ev |= 0x2000;                   /* POLLRDHUP */
     if (t->err)
         ev |= POLLERR;
     if (t->state == CLOSED)

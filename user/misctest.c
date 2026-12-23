@@ -7,6 +7,9 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <linux/rtnetlink.h>
+#include <linux/netlink.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <linux/kcmp.h>
 #include <linux/openat2.h>
@@ -221,6 +224,38 @@ static void lengths(int type)
     close(sv[0]), close(sv[1]);
 }
 
+/* one side done writing is no hangup: the other may still write (dockerd takes one for a client that left) */
+static void half_closed(void)
+{
+    int sv[2];
+    char b[4];
+    check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && shutdown(sv[0], SHUT_WR) == 0);
+    struct pollfd p = { sv[1], POLLIN | POLLOUT | POLLRDHUP, 0 };
+    check("half closed: in, out and RDHUP, no HUP", poll(&p, 1, 0) == 1 && p.revents == (POLLIN | POLLOUT | POLLRDHUP));
+    check("and it can still be written to", write(sv[1], "x", 1) == 1 && read(sv[0], b, 4) == 1);
+    close(sv[0]);
+    check("closed: HUP", poll(&p, 1, 0) == 1 && (p.revents & POLLHUP));
+    close(sv[1]);
+}
+
+/* one route asked for: 127.0.0.1's is local, by lo */
+static void route_asked(void)
+{
+    struct { struct nlmsghdr h; struct rtmsg r; struct rtattr a; unsigned char ip[4]; } q;
+    char b[1024];
+    memset(&q, 0, sizeof q);
+    q.h.nlmsg_len = sizeof q, q.h.nlmsg_type = RTM_GETROUTE, q.h.nlmsg_flags = NLM_F_REQUEST;
+    q.r.rtm_family = AF_INET, q.r.rtm_dst_len = 32;
+    q.a.rta_len = 8, q.a.rta_type = RTA_DST;
+    q.ip[0] = 127, q.ip[3] = 1;
+    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    check("ask", send(fd, &q, sizeof q, 0) == sizeof q && recv(fd, b, sizeof b, 0) > 0);
+    struct nlmsghdr *h = (void *)b;
+    struct rtmsg *r = (void *)(h + 1);
+    check("the route to 127.0.0.1", h->nlmsg_type == RTM_NEWROUTE && r->rtm_type == RTN_LOCAL && r->rtm_dst_len == 32);
+    close(fd);
+}
+
 /* whose a pipe or socket with no name is (containerd hands a container its output so) */
 static int reopened(int fd)     /* by user 1000: 0, or errno */
 {
@@ -259,6 +294,8 @@ int main(int argc, char **argv)
     owners();
     lengths(SOCK_SEQPACKET);
     lengths(SOCK_DGRAM);
+    half_closed();
+    route_asked();
     if (argc > 1 && !strcmp(argv[1], "--environ"))
         return environ_child();
     environ_test();
