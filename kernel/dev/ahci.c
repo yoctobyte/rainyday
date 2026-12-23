@@ -128,6 +128,7 @@ struct sd {
     uint64_t t0;                        /* (ahci.stats: when the command in flight was issued) */
     /* an ATAPI drive's (a CD or DVD: sr0 ..), read only, 2048-byte blocks */
     int atapi, srno;
+    int sdno;                           /* a disk's number: sda is 0 (its minors sdno * SD_MINORS) */
     int media;                          /* a disc is in, its size read */
     int changed;                        /* the disc may differ from the one cached: reads fail until an open looks */
     int ua_seen;                        /* a unit attention since CDROM_MEDIA_CHANGED last asked */
@@ -766,14 +767,30 @@ static int sd_slot(void)
 
 static int hba_release(void *arg);
 
-static int nsr;
+/* the lowest number no other present drive of its kind has: sda for the
+   first disk whatever port or slot it is on, and a disk pulled and put
+   back gets its letter again (0172 gave a CD drive's slot number to the
+   disk after it: sdb for the only disk) */
+static int drive_no(const struct sd *self, int atapi)
+{
+    for (int n = 0;; n++) {
+        int taken = 0;
+        for (int i = 0; i < nsd && !taken; i++) {
+            const struct sd *o = &sds[i];
+            if (o != self && !o->gone && o->port && o->atapi == atapi && o->blk && (atapi ? o->srno : o->sdno) == n)
+                taken = 1;
+        }
+        if (!taken)
+            return n;
+    }
+}
 
 /* an ATAPI drive on its port (started): sr0 ..; its disc looked at, not waited for */
 static int sr_add(struct sd *s, const struct pci_dev *d, int port)
 {
     if (s->max_sect < 16)
         return -1;
-    s->srno = nsr;
+    s->srno = drive_no(s, 1);
     s->changed = 1;
     sr_probe(s, 0);
     char name[8];
@@ -781,7 +798,6 @@ static int sr_add(struct sd *s, const struct pci_dev *d, int port)
     struct blkdev *b = blk_add(name, DEV(SR_MAJOR, s->srno), s->media ? (uint64_t)s->blocks * 4 : 0, 1, sr_rw, s);
     if (!b)
         return -1;
-    nsr++;
     b->lbsize = 2048;
     b->noparts = 1;                     /* (a hybrid ISO's MBR: the disc is the filesystem, as Linux's sr) */
     b->open = sr_open;
@@ -862,9 +878,10 @@ static int controller(const struct pci_dev *d, struct hba *h)
             wr(p, P_IS, 0xFFFFFFFFu);
             continue;
         }
+        s->sdno = drive_no(s, 0);
         char name[8];
-        ksnprintf(name, sizeof name, "sd%c", 'a' + k);
-        struct blkdev *b = blk_add(name, DEV(SD_MAJOR, k * SD_MINORS), s->sectors, 0, sd_rw, s);
+        ksnprintf(name, sizeof name, "sd%c", 'a' + s->sdno);
+        struct blkdev *b = blk_add(name, DEV(SD_MAJOR, s->sdno * SD_MINORS), s->sectors, 0, sd_rw, s);
         if (b && s->max_sect > BLK_MAX_SECTORS)
             b->max_sectors = s->max_sect;
         if (!b)
@@ -1019,7 +1036,7 @@ static void hba_resume(void *arg)
             wait_reg(p, P_SSTS, 0xF, 3, 1000);
         }
         if ((rd(p, P_SSTS) & 0xF) != 3 || port_start(s) < 0)
-            kprintf("rainyday: ahci sd%c: not back after the wake\n", 'a' + h->disk[i]);
+            kprintf("rainyday: ahci %s: not back after the wake\n", sds[h->disk[i]].blk ? sds[h->disk[i]].blk->name : "?");
     }
     wr(h->regs, HBA_IS, rd(h->regs, HBA_IS));
     wr(h->regs, GHC, rd(h->regs, GHC) | GHC_IE);
