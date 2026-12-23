@@ -277,6 +277,7 @@ static void m_table(int type, const char *name)
 }
 
 static const char *chain_type = "filter";
+static int chain_prio;
 static void m_chain(const char *t, const char *c, int hook, int policy)
 {
     begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE, fam);
@@ -285,7 +286,7 @@ static void m_chain(const char *t, const char *c, int hook, int policy)
     if (hook >= 0) {
         size_t h = nest(NFTA_CHAIN_HOOK);
         a32(NFTA_HOOK_HOOKNUM, (uint32_t)hook);
-        a32(NFTA_HOOK_PRIORITY, 0);
+        a32(NFTA_HOOK_PRIORITY, (uint32_t)chain_prio);
         nest_end(h);
         a32(NFTA_CHAIN_POLICY, (uint32_t)policy);
         astr(NFTA_CHAIN_TYPE, chain_type);
@@ -754,6 +755,29 @@ static void nat_part(void)
     n = udp4(p, REMOTE, 7001, GUEST, 4001, 64);
     put(to, p, n);
     check("new from outside to a guest: dropped by the forward filter", next4(ti, IPPROTO_UDP) == 0);
+    /* a raw chain (-300, before NAT) dropping what comes for the guest from outside, as Docker's: not the answers */
+    n = udp4(p, REMOTE, 7002, GUEST, 53, 64);
+    put(to, p, n);
+    check("sent to the guest's 53 itself: passes", next4(ti, IPPROTO_UDP) == n);
+    chain_prio = -300;
+    batch_begin();
+    m_chain("nat4", "raw", NF_INET_PRE_ROUTING, NF_ACCEPT);
+    rule_begin("nat4", "raw");
+    e_meta(NFT_META_IIF);
+    e_cmp(&oi, 4);
+    e_payload(NFT_PAYLOAD_NETWORK_HEADER, 16, 4);
+    e_cmp(&to_a, 4);
+    e_verdict(NF_DROP, 0);
+    rule_end();
+    batch_end();
+    chain_prio = 0;
+    check("a raw chain taken", talk() == 0);
+    n = udp4(p, REMOTE, 7003, GUEST, 53, 64);
+    put(to, p, n);
+    check("sent to the guest itself: dropped before NAT", next4(ti, IPPROTO_UDP) == 0);
+    n = udp4(p, REMOTE, 53, OUT_GW, 4000, 64);
+    put(to, p, n);
+    check("an answer, not yet the guest's there: passes", next4(ti, IPPROTO_UDP) == n && a4(got + 16) == GUEST);
 
     /* where NAT cannot run: refused */
     batch_begin();

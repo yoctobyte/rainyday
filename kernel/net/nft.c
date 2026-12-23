@@ -2015,34 +2015,73 @@ static int nat_chains(int hook, uint8_t *ip, size_t len, int iif, int oif)
     return 1;
 }
 
+/* a hook's filter chains of priorities lo to hi: 0 dropped */
+#define PRIO_MIN (-2147483647 - 1)
+#define PRIO_MAX 2147483647
+#define PRIO_CT   (-200)                /* Linux's NF_IP_PRI_CONNTRACK, _NAT_DST, _NAT_SRC */
+#define PRIO_DNAT (-100)
+#define PRIO_SNAT 100
+static int filter_chains(struct chain *const *v, int n, const uint8_t *ip, size_t len, int iif, int oif, int six,
+                         int ct, int32_t lo, int32_t hi)
+{
+    struct pkt p;
+    int made = 0;
+    for (int i = 0; i < n; i++) {
+        if (v[i]->prio < lo || v[i]->prio > hi)
+            continue;
+        if (!made++) {
+            pkt_init(&p, ip, len, iif, oif, six);
+            p.ct = ct;
+        }
+        if (run_chain(v[i], &p) == V_DROP)
+            return 0;
+    }
+    return 1;
+}
+
+/* Conntrack and NAT come between the chains, at Linux's priorities: a raw
+   chain (-300) sees a packet nothing tracks yet, one before -100 an
+   answer's destination before NAT gives it back its own (Docker's raw
+   table drops what is sent to a container's address from outside, and
+   lets the answers by so) */
 int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
 {
     if (hook < 0 || hook >= HOOKS || len < 20)
         return 1;
     int to_hook = hook == NFT_PREROUTING || hook == NFT_OUTPUT, from_hook = hook == NFT_INPUT || hook == NFT_POSTROUTING;
-    int nat = nft_nat_on();
-    if (to_hook)
+    int nat = nft_nat_on(), n = nn()->nhooked[hook];
+    struct chain *const *v = nn()->hooked[hook];
+    int32_t from = PRIO_MIN, till = PRIO_MAX;   /* the chains still to run, before the source's NAT */
+    if (to_hook) {
         cur.mark = hook == NFT_OUTPUT ? net_tx_mark : 0;
-    if (nn()->ct_used && to_hook)
-        ct_look(ip, len, 0);            /* (where Linux's conntrack looks: before the filter) */
-    if (nat && to_hook) {               /* (the destination's NAT: before the filter, as Linux's at -100) */
-        nat_dst_stage(ip, len);
-        if (nc.fresh && !nat_chains(hook, ip, len, iif, oif))
-            goto drop;
+        if (nn()->ct_used) {
+            if (!filter_chains(v, n, ip, len, iif, oif, 0, CT_INVALID, from, PRIO_CT - 1))
+                goto drop;
+            from = PRIO_CT;
+            ct_look(ip, len, 0);
+        }
+        if (nat) {
+            if (!filter_chains(v, n, ip, len, iif, oif, 0, cur.state, from, PRIO_DNAT - 1))
+                goto drop;
+            from = PRIO_DNAT;
+            nat_dst_stage(ip, len);
+            if (nc.fresh && !nat_chains(hook, ip, len, iif, oif))
+                goto drop;
+        }
     }
-    struct pkt p;
-    pkt_init(&p, ip, len, iif, oif, 0);
-    p.ct = cur.state;
-    for (int i = 0; i < nn()->nhooked[hook]; i++)
-        if (run_chain(nn()->hooked[hook][i], &p) == V_DROP)
-            goto drop;
-    if (nat && from_hook) {             /* (the source's: after it, as Linux's at 100) */
+    if (nat && from_hook)
+        till = PRIO_SNAT;
+    if (!filter_chains(v, n, ip, len, iif, oif, 0, cur.state, from, till))
+        goto drop;
+    if (nat && from_hook) {
         if (nc.fresh) {
             if (!nat_chains(hook, ip, len, iif, oif))
                 goto drop;
         } else {
             nat_src_stage(ip);
         }
+        if (!filter_chains(v, n, ip, len, iif, oif, 0, cur.state, PRIO_SNAT + 1, PRIO_MAX))
+            goto drop;
     }
     if (nn()->ct_used && from_hook) {
         ct_confirm();
@@ -2055,26 +2094,30 @@ drop:
     return 0;
 }
 
-/* an IPv6 packet: ip6 and inet tables' chains (ticket 0165) */
 int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
     if (hook < 0 || hook >= HOOKS || len < 40)
         return 1;
-    if (hook == NFT_PREROUTING || hook == NFT_OUTPUT)
+    struct chain *const *v = nn()->hooked6[hook];
+    int n = nn()->nhooked6[hook];
+    int32_t from = PRIO_MIN;
+    if (hook == NFT_PREROUTING || hook == NFT_OUTPUT) {
         cur.mark = hook == NFT_OUTPUT ? net_tx_mark : 0;
-    if (nn()->ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
-        ct_look(ip, len, 1);
-    struct pkt p;
-    pkt_init(&p, ip, len, iif, oif, 1);
-    p.ct = cur.state;
-    for (int i = 0; i < nn()->nhooked6[hook]; i++)
-        if (run_chain(nn()->hooked6[hook][i], &p) == V_DROP) {
-            cur.pending = 0;
-            return 0;
+        if (nn()->ct_used) {
+            if (!filter_chains(v, n, ip, len, iif, oif, 1, CT_INVALID, from, PRIO_CT - 1))
+                goto drop;
+            from = PRIO_CT;
+            ct_look(ip, len, 1);
         }
+    }
+    if (!filter_chains(v, n, ip, len, iif, oif, 1, cur.state, from, PRIO_MAX))
+        goto drop;
     if (nn()->ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
         ct_confirm();
     return 1;
+drop:
+    cur.pending = 0;
+    return 0;
 }
 
 /* ---- the reply ---- */
