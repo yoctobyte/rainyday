@@ -47,8 +47,8 @@ int main(void)
     st = nt(NR_NtClose, 12345, 0, 0, 0, 0, 0, 0, 0, 0);
     snprintf(line, sizeof line, "rulsw: NtClose of a bad handle %#x\n", st);
     say(line);
-    st = nt(NR_NtYieldExecution, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    snprintf(line, sizeof line, "rulsw: NtYieldExecution %#x\n", st);
+    st = nt(NR_NtAddBootEntry, 0, 0, 0, 0, 0, 0, 0, 0, 0);   /* (a call NOT will not have: boot entries) */
+    snprintf(line, sizeof line, "rulsw: NtAddBootEntry %#x\n", st);
     say(line);
     st = nt(NR_NtWriteFile, 8, 0, 0, 0, (uint64_t)iosb, 16, 10, 0, 0);    /* (a bad buffer: write's EFAULT) */
     snprintf(line, sizeof line, "rulsw: NtWriteFile of a bad buffer %#x\n", st);

@@ -621,10 +621,10 @@ need '^rulsw: hello from an NT process$'
 need '^rulsw: NtWriteFile status 0, iosb 0 32$'
 need '^rulsw: NtClose of a bad handle 0xc0000008$'
 grep -aq '^rulsw: log: not: views full' "$c" && { echo "rulswtest: NOT's view table filled (views not let go)"; ok=0; }
-need '^rulsw: NtYieldExecution 0xc0000002$'
+need '^rulsw: NtAddBootEntry 0xc0000002$'
 need '^rulsw: NtWriteFile of a bad buffer 0xc0000005$'
 need '^rulsw: exit 42$'
-need '^rulsw: log: not: not implemented: NtYieldExecution (288)$'
+need '^rulsw: log: not: not implemented: NtAddBootEntry (9)$'
 need '^rulsw: ntraw: hello from a PE$'
 need '^rulsw: ntraw: TEB ok$'
 need '^rulsw: ntraw: PEB in rcx and gs:0x60 ok$'
@@ -881,7 +881,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   grep -aq '^rulsw: ntm3: still here' "$c" && { echo "rulswtest: the crash went on"; ok=0; }
   grep -a '^rulsw: log: ros: .*Failed' "$c" && { echo "rulswtest: ReactOS reports a failure"; ok=0; }
 fi
-grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtYieldExecution (288)$' && { echo "rulswtest: calls not implemented"; ok=0; }
+grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtAddBootEntry (9)$' && { echo "rulswtest: calls not implemented"; ok=0; }
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 [[ $ok == 1 ]] && echo "rulswtest: PASS" || { echo "rulswtest: FAILED"; exit 1; }

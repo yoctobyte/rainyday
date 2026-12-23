@@ -303,11 +303,11 @@ static const struct { const char *name; int nargs; } nt_calls[] = {
     { "NtGetNlsSectionPtr", 5 },
 };
 #define NT_NCALLS 301
+#define NR_NtAddBootEntry 9
 #define NR_NtClose 27
 #define NR_NtReadFile 191
 #define NR_NtTerminateProcess 266
 #define NR_NtWriteFile 284
-#define NR_NtYieldExecution 288
 
 /* and win32k's, from not/w32ksvc.lst: numbered from 0x1000 */
 static const struct { const char *name; int nargs; } w32k_calls[] = {

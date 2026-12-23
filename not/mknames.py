@@ -8,7 +8,7 @@ out = ["/* Generated from not/sysfuncs.lst by not/mknames.py: ReactOS's NT syste
 out += ['    { "%s", %s },' % (n, a) for n, a in lines]
 out += ['};', '#define NT_NCALLS %d' % len(lines)]
 out += ['#define NR_%s %d' % (n, i) for i, (n, a) in enumerate(lines)
-        if n in ('NtClose', 'NtWriteFile', 'NtTerminateProcess', 'NtYieldExecution', 'NtReadFile')]
+        if n in ('NtClose', 'NtWriteFile', 'NtTerminateProcess', 'NtAddBootEntry', 'NtReadFile')]
 w = [l.split() for l in open(os.path.join(here, 'w32ksvc.lst')) if l.strip() and not l.startswith('#')]
 out += ['', "/* and win32k's, from not/w32ksvc.lst: numbered from 0x1000 */",
         'static const struct { const char *name; int nargs; } w32k_calls[] = {']
