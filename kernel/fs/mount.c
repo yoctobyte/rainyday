@@ -62,7 +62,7 @@ int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t 
                 uint64_t *ffree);
 
 enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE, K_CGROUP,
-       K_AUTOFS };
+       K_AUTOFS, K_NSFS };
 
 static const struct {
     const char *name;
@@ -76,6 +76,7 @@ static const struct {
     { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
     { "fuse", K_FUSE, 0x65735546 }, { "fuseblk", K_FUSE, 0x65735546 },
     { "cgroup2", K_CGROUP, 0x63677270 }, { "autofs", K_AUTOFS, 0x0187 },
+    { "nsfs", K_NSFS, 0x6e736673 },     /* a namespace's file bound somewhere (ip netns add): only by bind() */
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -360,6 +361,8 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
     m->ns = where.mnt->ns;
     ksnprintf(m->src, sizeof m->src, "%s", src);
     where.ip->mountpoint++;
+    if (ns_file(root))
+        inode_hold(root);               /* (the namespace lives while its file is mounted) */
     m->next = mounts;
     mounts = m;
     changed(&mount_changes);
@@ -381,11 +384,14 @@ static void detach(struct mount *m)
             *pp = m->next;
             break;
         }
+    int held = m->parent != m && ns_file(m->root);
     m->parent = m;
     m->where = m->root;
     group_leave(m);                     /* (its slaves to its master, were it the last) */
     m->master = 0;
     changed(&mount_changes);
+    if (held)
+        inode_drop(m->root);
 }
 
 static int ext2_last(struct mount *m, int force);
@@ -939,6 +945,13 @@ static int copy_below(struct mount *src, struct inode *root, struct mount *dst, 
    below it as well); the new mount has from's mount's flags */
 static int bind(struct path from, struct path where, int rec)
 {
+    if (ns_file(from.ip)) {             /* (/proc/PID/ns/net: on no mount itself) */
+        int e = 0;
+        if (ns_of_inode(from.ip)->kind == NS_MNT)
+            return -EINVAL;             /* (it could hold itself; Linux takes a newer one's) */
+        struct mount *n = attach(where, from.ip, type_of("nsfs"), "nsfs", 0, &e);
+        return n ? propagate_mount(n->parent, n) : e;
+    }
     if (!from.mnt)
         return -EINVAL;
     if (from.mnt->unbindable)
@@ -1095,7 +1108,7 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
     if (!(type = ustr(type, 64, 2)))
         return -EFAULT;
     int t = type_of((const char *)type);
-    if (t < 0 || types[t].kind == K_ROOTFS)
+    if (t < 0 || types[t].kind == K_ROOTFS || types[t].kind == K_NSFS)
         return -ENODEV;
     const char *opts = data ? (const char *)(unsigned long)ustr(data, 4096, 3) : 0;
     int f = mnt_flags(flags);
@@ -1337,7 +1350,10 @@ int mount_describe_info(struct proc *p, char *buf, size_t n)
             continue;
         char dir[256], root[256], opts[64], md[400], mr[400], ms[400];
         mount_point(m, dir, sizeof dir);
-        if (fs_inner_path(m->root, root, sizeof root) < 0)
+        struct ns *nf = ns_of_inode(m->root);
+        if (nf)
+            ksnprintf(root, sizeof root, "%s:[%lu]", ns_kind_name(nf->kind), (unsigned long)nf->inode.ino);
+        else if (fs_inner_path(m->root, root, sizeof root) < 0)
             ksnprintf(root, sizeof root, "/");
         mnt_opts(m->flags, opts, sizeof opts);
         int sbro = ext2_of(m) && ext2_readonly(ext2_of(m));
@@ -1591,7 +1607,7 @@ long sys_fsopen(unsigned long name, unsigned flags)
     if (!(name = ustr(name, 64, 0)))
         return -EFAULT;
     int t = type_of((const char *)name);
-    if (t < 0 || types[t].kind == K_ROOTFS)
+    if (t < 0 || types[t].kind == K_ROOTFS || types[t].kind == K_NSFS)
         return -ENODEV;
     struct fsctx *c = kzalloc(sizeof *c);
     if (!c)

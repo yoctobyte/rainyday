@@ -27,7 +27,8 @@ r netns-del ip netns del c1
 sleep 1
 r veth-gone sh -c '! ip link show v0'
 ip link del br9; nft delete table ip t
-# --- podman, its default network (a bridge, by netavark)
+# --- podman, its default network (a bridge, by netavark); no overlayfs here: vfs
+export STORAGE_DRIVER=vfs
 mkdir -p /tmp/img/bin /tmp/img/etc /tmp/img/lib && cp /bin/busybox /tmp/img/bin/ && cp /lib/ld-musl-x86_64.so.1 /tmp/img/lib/
 for a in sh ip ping wget cat; do ln -s busybox /tmp/img/bin/$a; done
 r import sh -c 'tar -C /tmp/img -c . | podman import - localhost/bb:1'

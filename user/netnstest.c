@@ -6,7 +6,8 @@
    of one's own. Two namespaces joined by a bridge in the first. A TUN made
    in a namespace is not seen outside. A name taken there: EEXIST. A
    namespace's end takes its veth and the other end with it, again and
-   again (no interface left behind). Needs root. Prints "netnstest: ok". */
+   again (no interface left behind); one whose file is bound somewhere
+   (ip netns add) lives until that is unmounted. Needs root. Prints "netnstest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -23,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -403,6 +405,25 @@ int main(void)
         close(n);
         check("... gone with it", gone("nl0"));
     }
+
+    /* ip netns add: the namespace held by its file, bound to another */
+    const char *pin = "/tmp/netnstest.pin";
+    close(open(pin, O_CREAT | O_WRONLY | O_CLOEXEC, 0));
+    check("unshare", unshare(CLONE_NEWNET) == 0);
+    check("bind /proc/self/ns/net", mount("/proc/self/ns/net", pin, "none", MS_BIND, 0) == 0);
+    in(home);
+    int p = open(pin, O_RDONLY | O_CLOEXEC);
+    check("a pair into it", p >= 0 && veth("np0", "np1", p) == 0);
+    close(p);
+    usleep(300000);
+    check("held by the mount alone", if_nametoindex("np0") != 0);
+    p = open(pin, O_RDONLY | O_CLOEXEC);
+    in(p);
+    check("entered again: np1 there", if_nametoindex("np1") != 0);
+    in(home);
+    close(p);
+    check("umount", umount2(pin, MNT_DETACH) == 0 && unlink(pin) == 0);
+    check("... gone with it", gone("np0"));
 
     printf(bad ? "netnstest: FAILED\n" : "netnstest: ok\n");
     return bad;
