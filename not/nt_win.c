@@ -8161,7 +8161,10 @@ void nt_user_system_parameters_info(struct call *c)
     uint64_t pv = arg(c, 2);
     static const struct { uint32_t act, value; } u32[] = {
         { 0x0001, 1 },    /* SPI_GETBEEP */
+        { 0x0005, 1 },    /* SPI_GETBORDER */
         { 0x000A, 31 },   /* SPI_GETKEYBOARDSPEED */
+        { 0x000E, 900 },  /* SPI_GETSCREENSAVETIMEOUT */
+        { 0x0010, 0 },    /* SPI_GETSCREENSAVEACTIVE */
         { 0x0016, 1 },    /* SPI_GETKEYBOARDDELAY */
         { 0x0019, 1 },    /* SPI_GETICONTITLEWRAP */
         { 0x001B, 0 },    /* SPI_GETMENUDROPALIGNMENT */
@@ -8176,17 +8179,22 @@ void nt_user_system_parameters_info(struct call *c)
         { 0x0068, 3 },    /* SPI_GETWHEELSCROLLLINES */
         { 0x006A, 400 },  /* SPI_GETMENUSHOWDELAY */
         { 0x006C, 3 },    /* SPI_GETWHEELSCROLLCHARS */
+        { 0x005E, 0 },    /* SPI_GETMOUSETRAILS */
         { 0x0070, 10 },   /* SPI_GETMOUSESPEED */
+        { 0x1000, 0 },    /* SPI_GETACTIVEWINDOWTRACKING */
         { 0x1002, 0 },    /* SPI_GETMENUANIMATION */
         { 0x1004, 0 },    /* SPI_GETCOMBOBOXANIMATION */
         { 0x1006, 0 },    /* SPI_GETLISTBOXSMOOTHSCROLLING */
         { 0x1008, 1 },    /* SPI_GETGRADIENTCAPTIONS */
         { 0x100A, 1 },    /* SPI_GETKEYBOARDCUES (mnemonics always underlined, as NOT's menus) */
+        { 0x100E, 1 },    /* SPI_GETHOTTRACKING */
         { 0x1012, 0 },    /* SPI_GETMENUFADE */
         { 0x1014, 0 },    /* SPI_GETSELECTIONFADE */
         { 0x1016, 0 },    /* SPI_GETTOOLTIPANIMATION */
         { 0x1018, 0 },    /* SPI_GETTOOLTIPFADE */
         { 0x101A, 0 },    /* SPI_GETCURSORSHADOW */
+        { 0x101C, 0 },    /* SPI_GETMOUSESONAR */
+        { 0x101E, 0 },    /* SPI_GETMOUSECLICKLOCK */
         { 0x1020, 0 },    /* SPI_GETMOUSEVANISH */
         { 0x1022, 0 },    /* SPI_GETFLATMENU */
         { 0x1024, 0 },    /* SPI_GETDROPSHADOW */
@@ -8196,6 +8204,7 @@ void nt_user_system_parameters_info(struct call *c)
         { 0x2006, 1 },    /* SPI_GETCARETWIDTH */
         { 0x200E, 1 },    /* SPI_GETFOCUSBORDERWIDTH */
         { 0x2010, 1 },    /* SPI_GETFOCUSBORDERHEIGHT */
+        { 0x2016, 5 },    /* SPI_GETMESSAGEDURATION */
     };
     for (size_t i = 0; i < sizeof u32 / sizeof u32[0]; i++)
         if (u32[i].act == act) {
@@ -8203,6 +8212,11 @@ void nt_user_system_parameters_info(struct call *c)
             return;
         }
     switch (act) {
+    case 0x0003: {                      /* SPI_GETMOUSE: Windows' defaults (thresholds 6 and 10, acceleration 1) */
+        int32_t m[3] = { 6, 10, 1 };
+        done_value(c, pv && !poke(c->q.pid, pv, m, sizeof m));
+        return;
+    }
     case 0x0030: {                      /* SPI_GETWORKAREA */
         int32_t r[4];
         work_area(r);
