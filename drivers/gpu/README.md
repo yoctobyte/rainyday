@@ -136,7 +136,8 @@ Files:
 - `linux-headers`: headers Linux has and drm-kmod lacks (the GEM shmem
   helper's), taken from Linux's tree.
 
-The trees (`~/gpu-ref`, or FREEBSD=, LKPI=, DRMKMOD=, LINUX=):
+The trees (`~/gpu-ref`, or FREEBSD=, LKPI=, DRMKMOD=, LINUX=), which
+`drivers/gpu/fetch.sh` fetches at the revisions this was made with:
 freebsd-src (sparse: sys/compat/linuxkpi, sys/sys, sys/vm, sys/kern,
 sys/amd64/include, sys/x86/include, sys/dev/pci, sys/net*, sys/bsm,
 sys/security, sys/contrib/ck, sys/tools, sys/dev/{iicbus,backlight,fb,vt,
