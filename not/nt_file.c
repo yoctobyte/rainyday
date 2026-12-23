@@ -650,7 +650,10 @@ void nt_query_information_file(struct call *c)
         done(c, poke(c->q.pid, info, b, 8) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
         return;
     }
-    if ((uint32_t)arg(c, 4) == 9) {     /* FileNameInformation: FileNameLength, FileName (on its volume: no drive) */
+    if ((uint32_t)arg(c, 4) == 9 || (uint32_t)arg(c, 4) == 0x12) {   /* FileNameInformation: FileNameLength, FileName
+                                           (on its volume: no drive); FileAllInformation: the same after its fixed
+                                           part (libuv's stat, Node, 0195) */
+        uint32_t all = (uint32_t)arg(c, 4) == 0x12 ? 96 : 0;
         const char *nm = h->name ? h->name : "\\";
         if (!strncmp(nm, "\\??\\", 4) && nm[4] && nm[5] == ':')
             nm += 6;
@@ -659,19 +662,30 @@ void nt_query_information_file(struct call *c)
         size_t tl = strlen(t);
         if (tl > 1 && t[tl - 1] == '\\')
             t[tl - 1] = 0;
-        uint8_t fb[4 + 2048];
-        uint32_t wl = (uint32_t)to_utf16(t, (uint16_t *)(fb + 4), 1024) * 2;
-        *(uint32_t *)fb = wl;
-        if (len < 4) {
+        uint8_t fb[96 + 4 + 2048] = { 0 };
+        if (all) {                      /* Basic 0, Standard 40, Internal 64, Ea 72, Access 76, Position 80 (0: not
+                                           read here; libuv's stat does not use it), Mode 88, Alignment 92, Name 96 */
+            basic_info(&st, fb);
+            *(uint64_t *)(fb + 40) = (uint64_t)st.st_blocks * 512;
+            *(uint64_t *)(fb + 48) = (uint64_t)st.st_size;
+            *(uint32_t *)(fb + 56) = (uint32_t)st.st_nlink;
+            fb[61] = S_ISDIR(st.st_mode);
+            *(uint64_t *)(fb + 64) = (uint64_t)st.st_ino;
+            *(uint32_t *)(fb + 76) = h->access ? h->access : 0x1FFFFF;
+            *(uint32_t *)(fb + 88) = (uint32_t)h->x[4];   /* (its FILE_SYNCHRONOUS_IO_* options) */
+        }
+        uint32_t wl = (uint32_t)to_utf16(t, (uint16_t *)(fb + all + 4), 1024) * 2;
+        *(uint32_t *)(fb + all) = wl;
+        if (len < all + 4) {
             done(c, STATUS_INFO_LENGTH_MISMATCH);
             return;
         }
-        uint32_t k = 4 + wl <= len ? 4 + wl : (uint32_t)len;
+        uint32_t k = all + 4 + wl <= len ? all + 4 + wl : (uint32_t)len;
         if (poke(c->q.pid, info, fb, k)) {
             done(c, STATUS_ACCESS_VIOLATION);
             return;
         }
-        done(c, iosb(c, arg(c, 1), k < 4 + wl ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, k));
+        done(c, iosb(c, arg(c, 1), k < all + 4 + wl ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, k));
         return;
     }
     uint8_t b[0x40] = { 0 };

@@ -518,6 +518,47 @@ static struct thr *thread_of_handle(struct call *c, uint64_t h)
     return x ? thread(x->x[3] ? (int)x->x[3] : c->q.pid, (int)x->x[0], 1) : 0;
 }
 
+/* NtOpenThread(handle*, access, oa, CLIENT_ID*): a handle to a thread of the caller's own process (any thread
+   Linux has in it), or of another NOT process's that NOT made (its record known); others: access denied, as
+   NtOpenProcess. The thread found by its Linux id (Linux's ids are global: /proc/TID/status names its process);
+   the CLIENT_ID's process, when given, must be that one (libuv, Node: 0195) */
+void nt_open_thread(struct call *c)
+{
+    uint64_t cid[2] = { 0, 0 };
+    if (!arg(c, 0) || !arg(c, 3) || peek(c->q.pid, arg(c, 3), cid, sizeof cid)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    int tid = (int)(cid[1] >> 2), tgid = 0;
+    char p[64], l[128];
+    snprintf(p, sizeof p, "/proc/%d/status", tid);
+    FILE *f = tid > 0 ? fopen(p, "r") : 0;
+    while (f && fgets(l, sizeof l, f))
+        if (sscanf(l, "Tgid: %d", &tgid) == 1)
+            break;
+    if (f)
+        fclose(f);
+    if (!tgid || (cid[0] && cid[0] != NT_ID(tgid))) {
+        done(c, 0xC000000Bu);           /* STATUS_INVALID_CID */
+        return;
+    }
+    if (tgid != c->q.pid && !thread(tgid, tid, 0)) {
+        done(c, STATUS_ACCESS_DENIED);
+        return;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_THREAD, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = (uint64_t)tid;
+    if (tgid != c->q.pid)
+        h->x[3] = (uint64_t)tgid;
+    h->access = (uint32_t)arg(c, 1);
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 int thread_exited(int pid, uint64_t tid)
 {
     struct thr *t = thread(pid, (int)tid, 0);

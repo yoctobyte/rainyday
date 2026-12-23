@@ -1007,6 +1007,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtOpenThreadTokenEx", nt_open_thread_token },
     { "NtQueryObject", nt_query_object },
     { "NtOpenProcess", nt_open_process },
+    { "NtOpenThread", nt_open_thread },
     { "NtOpenProcessToken", nt_open_process_token },
     { "NtOpenProcessTokenEx", nt_open_process_token_ex },
     { "NtDuplicateToken", nt_duplicate_token },
