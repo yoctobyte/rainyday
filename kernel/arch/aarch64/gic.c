@@ -227,7 +227,7 @@ void irq_unmask(int irq)
     dw32(GICD_ISENABLER + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
 }
 
-static void mask(int irq)
+void irq_mask(int irq)
 {
     if (is_lpi(irq)) {
         its_unmap(irq);
@@ -242,6 +242,12 @@ static void trigger(int irq, int edge)
 {
     uint32_t r = GICD_ICFGR + (uint32_t)irq / 16 * 4, bit = 2u << (irq % 16 * 2);
     dw32(r, edge ? d32(r) | bit : d32(r) & ~bit);
+}
+
+void irq_edge(int irq)
+{
+    if (irq >= 32 && irq < nirq)
+        trigger(irq, 1);
 }
 
 static int add(int irq, void (*fn)(void), void (*fn_arg)(void *), void *arg)
@@ -266,7 +272,7 @@ static void drop(int irq, void (*fn_arg)(void *), void *arg)
         left += lines[i].irq == irq;
     }
     if (!left && irq >= 32 && irq < nirq)
-        mask(irq);
+        irq_mask(irq);
 }
 
 void irq_register(int irq, void (*fn)(void))
@@ -349,7 +355,7 @@ void msi_free(int vec)
 {
     if (vec < msi_first || vec >= msi_first + msi_count)
         return;
-    mask(vec);
+    irq_mask(vec);
     for (int i = 0; i < NLINE; i++)
         if (lines[i].irq == vec)
             lines[i] = (struct line){ 0, 0, 0, 0 };
@@ -414,7 +420,7 @@ void gic_handle(int user)
                         l.fn_arg(l.arg);
                 }
                 if (!any)
-                    mask((int)irq);     /* (nobody's: it would come again for ever) */
+                    irq_mask((int)irq);     /* (nobody's: it would come again for ever) */
             }
         }
         dsb_sy();

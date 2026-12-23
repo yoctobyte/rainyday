@@ -3,24 +3,28 @@
    tables do not tell (efi_acpi.c made a tree of those): virtio devices in
    memory (LNRO0005), the PCI root's interrupt lines (_PRT) and its window
    to the I/O ports (_CRS). Then what the interpreter reaches the machine
-   with (acpi/aml_os.h). Not yet: events (the Generic Event Device: a power
-   button, hotplug), batteries. */
+   with (acpi/aml_os.h). Events come from the Generic Event Device (ACPI 6.5
+   §5.6.9): the power button; hotplug by them, batteries and buttons on
+   GPIO lines not yet. */
 #include <stdint.h>
 #include <stdarg.h>
 #include "asm/io.h"
 #include "asm/clock.h"
+#include "asm/irq.h"
 #include "asm/layout.h"
 #include "../../acpi/acpi.h"
 #include "../../acpi/acpi_ns.h"
 #include "../../acpi/aml.h"
 #include "../../acpi/aml_os.h"
 #include "../../acpi/power.h"
+#include "../../dev/input.h"
 #include "../../dev/virtio.h"
 #include "../../kmalloc.h"
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
 #include "../../mm.h"
+#include "../../proc.h"
 #include "../common/common.h"
 #include "arm64.h"
 
@@ -176,6 +180,93 @@ int acpi_root_line(int dev, int pin)
     return loaded && acpi_ns_pci_route(0, 0, (uint8_t)dev, (uint8_t)pin, &r) == 0 && r.gsi >= 32 ? (int)r.gsi : -1;
 }
 
+/* ---- events ---- */
+
+#define KEY_POWER 116
+#define BUS_HOST 0x19
+static struct input_dev *button;
+static struct { aml_node *dev; uint32_t gsi; uint8_t level; volatile uint8_t came; } ged[8];
+static int nged, event_bit = -1;
+
+static void notify(aml_node *n, uint64_t value)
+{
+    if (value == 0x80 && is_a(n, "PNP0C0C", 0x0C0CD041)) {
+        kprintf("acpi: the power button\n");
+        for (int down = 1; button && down >= 0; down--) {
+            input_event(button, EV_KEY, KEY_POWER, down);
+            input_sync(button);
+        }
+        return;
+    }
+    char path[64];
+    aml_path(n, path, sizeof path);
+    kprintf("acpi: Notify(%s, %#llx)\n", path, (unsigned long long)value);
+}
+
+/* the interrupt: only noted; its method runs from the scheduler */
+static void ged_irq(void *arg)
+{
+    int i = (int)(long)arg;
+    if (ged[i].level)
+        irq_mask((int)ged[i].gsi);      /* (it stays up until the method has looked) */
+    ged[i].came = 1;
+    defer_raise(event_bit);
+}
+
+static void ged_work(void)
+{
+    for (int i = 0; i < nged; i++) {
+        if (!ged[i].came)
+            continue;
+        ged[i].came = 0;
+        aml_obj *arg = aml_int(ged[i].gsi), *r = 0;
+        if (arg)
+            aml_eval_path(ged[i].dev, "_EVT", &arg, 1, &r);
+        aml_put(r);
+        aml_put(arg);
+        if (ged[i].level)
+            irq_unmask((int)ged[i].gsi);
+    }
+}
+
+static int event_device(aml_node *n, void *arg)
+{
+    if (!n->obj || n->obj->type != AML_DEVICE || !(aml_sta(n) & 1))
+        return 0;
+    if (is_a(n, "PNP0C0C", 0x0C0CD041))
+        *(int *)arg = 1;
+    if (!is_a(n, "ACPI0013", 0))
+        return 0;
+    aml_obj *crs = 0;
+    uint8_t low;
+    aml_eval_path(n, "_CRS", 0, 0, &crs);
+    for (int i = 0; nged < 8 && acpi_res_irq(crs, i, &ged[nged].gsi, &ged[nged].level, &low) == 0; i++) {
+        ged[nged].dev = n;
+        nged++;
+    }
+    aml_put(crs);
+    return 0;
+}
+
+static void events_init(void)
+{
+    int has_button = 0;
+    aml_walk(0, event_device, &has_button);
+    aml_set_notify(notify);
+    if (has_button && nged && (button = input_new("Power Button", BUS_HOST, 0, 1))) {
+        input_set(button, EV_KEY, KEY_POWER);
+        if (input_register(button) < 0)
+            button = 0;
+    }
+    if (!nged || (event_bit = defer_register(ged_work)) < 0)
+        return;
+    for (int i = 0; i < nged; i++) {
+        if (!ged[i].level)
+            irq_edge((int)ged[i].gsi);
+        irq_register_arg((int)ged[i].gsi, ged_irq, (void *)(long)i);
+    }
+}
+
 void acpi_aml_init(void)
 {
     int l, n = 0, tables = 1, bus_max;
@@ -199,9 +290,11 @@ void acpi_aml_init(void)
     acpi_ns_init_devices();
     loaded = 1;
     aml_walk(0, device, &n);
+    events_init();
     struct acpi_prt *r;
-    kprintf("acpi: %d table%s; %d virtio devices, %d PCI interrupt routes, I/O ports %s\n", tables, tables == 1 ? "" : "s",
-            n, acpi_ns_pci_routes(&r), pci_io ? "reached" : "not reached");
+    kprintf("acpi: %d table%s; %d virtio devices, %d PCI interrupt routes, I/O ports %s, %d event interrupt(s)%s\n", tables, tables == 1 ? "" : "s",
+            n, acpi_ns_pci_routes(&r), pci_io ? "reached" : "not reached", nged,
+            button ? ", a power button" : "");
 }
 
 /* ---- what is not there ---- */

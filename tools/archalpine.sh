@@ -10,6 +10,7 @@
 # UEFI=1           by UEFI firmware (aarch64), ACPI and all
 # GRUB=1           (aarch64) as installed: a GPT disk, GRUB on its EFI system partition, the kernel in /boot;
 #                  the firmware finds it by itself, QEMU loads nothing
+# BUTTON=1         turned off by the host (QEMU's system_powerdown: ACPI's power button, acpid), not by a command
 # DISK=virtio|nvme|ahci   the root disk (virtio). KEEP=1 keeps the work directory.
 # Prints "archalpine: ok"; exits 1 unless all was as it should.
 set -uo pipefail
@@ -51,6 +52,7 @@ link() { mkdir -p "$tree/etc/runlevels/$1"; for s in "${@:2}"; do [[ -e $tree/et
 link sysinit devfs dmesg mdev
 link boot bootmisc hostname hwclock procfs seedrng sysctl syslog networking
 link default crond
+[[ ${BUTTON:-} == 1 ]] && link default acpid              # (without an input device to read it ends at once)
 link shutdown killprocs mount-ro savecache
 [[ ${GRUB:-} == 1 ]] && mkdir -p "$tree/boot" && cp "$kernel" "$tree/boot/vmlinuz-rainyday"
 size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
@@ -81,7 +83,7 @@ mkfifo "$work/in"
 # shellcheck disable=SC2086
 timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-${arch%le}" -machine "${MACHINE:-$machine}" "${cpu[@]}" -m 1G "${more[@]}" ${QEMU_EXTRA:-} \
   "${boot[@]}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -monitor none -display none -no-reboot \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -monitor "unix:$work/mon,server=on,wait=off" -display none -no-reboot \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!
 exec 3> "$work/in"
@@ -92,7 +94,13 @@ if wait_for "login:"; then
   printf 'root\r' >&3
   if wait_for "alpine-rainyday:~#"; then
     printf '%s\r' "cat /etc/alpine-release; uname -m; rc-status -a; ifconfig eth0 | grep inet; ${CMDS:-true}; dd if=/dev/urandom of=/root/f bs=64k count=64 2>/dev/null; sync; sha256sum /root/f; echo CMDS-\$((6*7))" >&3
-    wait_for "CMDS-42" && printf 'poweroff\r' >&3
+    if wait_for "CMDS-42"; then
+      if [[ ${BUTTON:-} == 1 ]]; then
+        python3 -Ic 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b"system_powerdown\n"); time.sleep(1)' "$work/mon"
+      else
+        printf 'poweroff\r' >&3
+      fi
+    fi
   fi
 fi
 wait "$qemu"; st=$?                      # (33: powered off, by semihosting)
