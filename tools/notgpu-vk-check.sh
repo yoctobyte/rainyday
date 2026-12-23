@@ -5,7 +5,7 @@
 # \\.\NotGpu -> not-gpu -> virglrenderer's venus -> its render server -> a host Vulkan. The VM has no GPU: the
 # host's Vulkan is lavapipe, from the test-only Alpine overlay (tools/notgpu-overlay.sh NOTGPU_VK=1); Rainyday's
 # image is not changed. VM: 3 GiB (the overlay is 252 MB in its memory).
-#   tools/notgpu-vk-check.sh KERNEL BUSYBOX
+#   tools/notgpu-vk-check.sh KERNEL BUSYBOX     (VK_ARGS=debug: venus's own diagnostics in the output)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
@@ -25,7 +25,7 @@ pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; c
 printf "#!/bin/sh\nNOTGPU_LOG=@LOG@ /usr/lib/not/not-gpu.real; echo \"not-gpu \$\$: exit status \$?\" >&2\n" > /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 cp /tmp/vulkan_virtio.dll /tmp/virtio_icd.json '"$s32"'/; cp /tmp/vulkan-1.dll /tmp/ntvk.exe .'
 pre=${pre//@LOG@/${NOTGPU_LOG:-}}     # (NOTGPU_LOG=debug: all of virglrenderer's messages in NOT's log)
-flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPSECS=${VK_SECS:-120} APPEXTRA=300 APP='ntvk.exe' APPDLLS='cfgmgr32.dll advapi32.dll user32.dll gdi32.dll' APPLOG="$w/log" \
+flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPSECS=${VK_SECS:-120} APPEXTRA=300 APP="ntvk.exe ${VK_ARGS:-}" APPDLLS='cfgmgr32.dll advapi32.dll user32.dll gdi32.dll' APPLOG="$w/log" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh ntvk.exe=$w/ntvk.exe vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/vk.out" && cp "$w/log" "$SEVEN_OUT/vk.log" 2>/dev/null   # (a seven job: kept)

@@ -4,10 +4,12 @@
    device, then has the GPU fill a buffer (vkCmdFillBuffer: a command buffer, a submit, a fence) and reads it back
    from mapped host-visible memory: the ring, a blob's mapping and a wait, each once.
    Lines: "ntvk: instance 1.x.y", "ntvk: device NAME (Vulkan 1.x.y)", "ntvk: fill ok", "ntvk: ok".
+   "ntvk debug": venus's own diagnostics first (VN_DEBUG=init,result,vtest; on its stderr, the app's).
    Built with mingw against the pinned Vulkan-Headers (VK_NO_PROTOTYPES: all through vkGetInstanceProcAddr). */
 #define VK_NO_PROTOTYPES
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
 
@@ -20,9 +22,11 @@ static void ver(char *b, uint32_t v)
     sprintf(b, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "debug"))  /* (the driver's msvcrt is ours: it sees this) */
+        _putenv("VN_DEBUG=init,result,vtest");
     HMODULE vk = LoadLibraryA("vulkan-1.dll");
     if (!vk) { printf("ntvk: no vulkan-1.dll (%lu)\n", GetLastError()); return 1; }
     gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(vk, "vkGetInstanceProcAddr");
