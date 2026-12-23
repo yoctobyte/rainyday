@@ -831,3 +831,107 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
         DisableThreadLibraryCalls(h);
     return TRUE;
 }
+
+/* ---- for Wine 11's wow64.dll and wow64cpu.dll (0200): the ntdll exports they import that ReactOS's lacks ---- */
+
+#define NOTEXT_STATUS_NOT_IMPLEMENTED ((NTSTATUS)0xC0000002L)
+
+/* NT calls ReactOS's ntdll has no stub for. NOT serves four of them, at its own numbers past ReactOS's table
+   (not/sysfuncs.lst: 297-300); the others answer STATUS_NOT_IMPLEMENTED until a 32-bit program needs them */
+#define NOTEXT_SYSCALL(name, nr) \
+    __asm__(".globl notext_" #name "\n\t" "notext_" #name ":\n\t" "movq %rcx, %r10\n\t" "movl $" #nr ", %eax\n\t" \
+            "syscall\n\t" "ret\n\t");
+NOTEXT_SYSCALL(NtGetNextProcess, 297)
+NOTEXT_SYSCALL(NtGetNextThread, 298)
+NOTEXT_SYSCALL(NtInitializeNlsFiles, 299)
+NOTEXT_SYSCALL(NtGetNlsSectionPtr, 300)
+
+NTSTATUS WINAPI notext_NtNotImplemented(void) { return NOTEXT_STATUS_NOT_IMPLEMENTED; }
+
+BOOLEAN WINAPI notext_RtlIsProcessorFeaturePresent(ULONG feature) { return IsProcessorFeaturePresent(feature) != 0; }
+
+BOOLEAN WINAPI notext_RtlIsCurrentProcess(HANDLE h)
+{
+    return h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId();
+}
+
+void WINAPI notext_RtlExitUserProcess(NTSTATUS st) { ExitProcess((UINT)st); }
+
+/* RtlCreateProcessParametersEx: ReactOS's RtlCreateProcessParameters, then normalized if asked (flags bit 0, as
+   Windows' RTL_USER_PROCESS_PARAMETERS_NORMALIZED) */
+NTSTATUS NTAPI RtlCreateProcessParameters(PVOID *, PUNICODE_STRING, PUNICODE_STRING, PUNICODE_STRING, PUNICODE_STRING,
+                                          PVOID, PUNICODE_STRING, PUNICODE_STRING, PUNICODE_STRING, PUNICODE_STRING);
+PVOID NTAPI RtlNormalizeProcessParams(PVOID);
+NTSTATUS WINAPI notext_RtlCreateProcessParametersEx(PVOID *pp, PUNICODE_STRING image, PUNICODE_STRING dllpath,
+                                                    PUNICODE_STRING curdir, PUNICODE_STRING cmdline, PVOID env,
+                                                    PUNICODE_STRING title, PUNICODE_STRING desktop,
+                                                    PUNICODE_STRING shell, PUNICODE_STRING runtime, ULONG flags)
+{
+    NTSTATUS st = RtlCreateProcessParameters(pp, image, dllpath, curdir, cmdline, env, title, desktop, shell, runtime);
+    if (!st && (flags & 1))
+        RtlNormalizeProcessParams(*pp);
+    return st;
+}
+
+/* WoW64's own: the machines (current 0 for a 64-bit process, i386 for a WoW64 one; native AMD64), the 32-bit
+   context of the calling thread's selectors only so far (Rainyday's GDT, as Windows': CS 0x23, SS 0x2B) */
+NTSTATUS WINAPI notext_RtlWow64GetProcessMachines(HANDLE process, USHORT *current, USHORT *native)
+{
+    ULONG_PTR wow = 0;
+    NTSTATUS st = NtQueryInformationProcess(process, ProcessWow64Information, &wow, sizeof wow, 0);
+    if (st)
+        return st;
+    if (current)
+        *current = wow ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
+    if (native)
+        *native = IMAGE_FILE_MACHINE_AMD64;
+    return 0;
+}
+
+NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
+{
+    if (thread != GetCurrentThread() && GetThreadId(thread) != GetCurrentThreadId())
+        return NOTEXT_STATUS_NOT_IMPLEMENTED;
+    if (c->ContextFlags & WOW64_CONTEXT_CONTROL)
+        c->SegCs = 0x23, c->SegSs = 0x2B;
+    return c->ContextFlags & ~(WOW64_CONTEXT_i386 | WOW64_CONTEXT_CONTROL) ? NOTEXT_STATUS_NOT_IMPLEMENTED : 0;
+}
+
+/* the cross-process work lists (an emulator's, ARM64EC): none here */
+PVOID WINAPI notext_RtlWow64PopAllCrossProcessWorkFromWorkList(PVOID list, BOOLEAN *flush)
+{
+    (void)list;
+    if (flush)
+        *flush = FALSE;
+    return 0;
+}
+PVOID WINAPI notext_RtlWow64PopCrossProcessWorkFromFreeList(PVOID list) { (void)list; return 0; }
+BOOLEAN WINAPI notext_RtlWow64PushCrossProcessWorkOntoFreeList(PVOID list, PVOID e) { (void)list, (void)e; return FALSE; }
+BOOLEAN WINAPI notext_RtlWow64PushCrossProcessWorkOntoWorkList(PVOID list, PVOID e, PVOID *unused)
+{
+    (void)list, (void)e, (void)unused;
+    return FALSE;
+}
+void WINAPI notext_RtlOpenCrossProcessEmulatorWorkConnection(HANDLE process, HANDLE *section, PVOID *addr)
+{
+    (void)process;
+    *section = 0;
+    *addr = 0;
+}
+
+/* the extended (XSTATE) context: not offered; callers fall back to the plain CONTEXT */
+NTSTATUS WINAPI notext_RtlGetExtendedContextLength(ULONG flags, ULONG *len) { (void)flags, (void)len; return NOTEXT_STATUS_NOT_SUPPORTED; }
+NTSTATUS WINAPI notext_RtlInitializeExtendedContext(PVOID c, ULONG flags, PVOID *cex)
+{
+    (void)c, (void)flags, (void)cex;
+    return NOTEXT_STATUS_NOT_SUPPORTED;
+}
+ULONG WINAPI notext_RtlCopyExtendedContext(PVOID dst, ULONG flags, PVOID src) { (void)dst, (void)flags, (void)src; return NOTEXT_STATUS_NOT_SUPPORTED; }
+
+/* Wine's debug channel output (its PE DLLs import it from Wine's ntdll): no header, so the macros print nothing */
+int __cdecl notext___wine_dbg_header(int cls, void *channel, const char *function)
+{
+    (void)cls, (void)channel, (void)function;
+    return -1;
+}
+int __cdecl notext___wine_dbg_output(const char *s) { return s ? (int)strlen(s) : 0; }

@@ -91,7 +91,25 @@ information only), SetWaitableTimerEx (SetWaitableTimer, its tolerable delay a h
 supported", as ConvertInterfaceLuidToNameW: no MIB_IF_ROW2 tables in ReactOS), and overrides of ReactOS's kernel32
 (an `ovr_kernel32_` export, every import of it sent here): CreateWaitableTimerExW (a stub that raised there),
 InitializeProcThreadAttributeList, UpdateProcThreadAttribute and DeleteProcThreadAttributeList (the handle list
-honoured by inheriting all inheritable handles, the rest as if not asked). Called through user32, advapi32, shell32, ole32 looked up when first
+honoured by inheriting all inheritable handles, the rest as if not asked). For Wine 11's wow64.dll and wow64cpu.dll
+(0200, 32-bit programs), the ntdll exports ReactOS's lacks: NtGetNextProcess, NtGetNextThread,
+NtInitializeNlsFiles and NtGetNlsSectionPtr (system call stubs at NOT's own numbers, 297-300); NT6 calls answering
+STATUS_NOT_IMPLEMENTED until a 32-bit program needs them (NtAlertMultipleThreadByThreadId,
+NtAlertThreadByThreadId, NtAllocateReserveObject, NtAllocateVirtualMemoryEx, NtCancelIoFileEx,
+NtCancelSynchronousIoFile, NtCommitTransaction, NtCompareObjects, NtContinueEx,
+NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, NtCreateKeyTransacted, NtCreateSectionEx, NtCreateThreadEx,
+NtCreateTransaction, NtCreateUserProcess, NtFlushBuffersFileEx, NtFlushProcessWriteBuffers, NtMapViewOfSectionEx,
+NtOpenKeyEx, NtOpenKeyTransacted, NtOpenKeyTransactedEx, NtQueryLicenseValue, NtQuerySystemInformationEx,
+NtQueueApcThreadEx2, NtRemoveIoCompletionEx, NtRollbackTransaction, NtSetInformationVirtualMemory,
+NtSetIoCompletionEx, NtTraceControl, NtUnmapViewOfSectionEx, NtWaitForAlertByThreadId, RtlWow64SetThreadContext,
+RtlWow64GetThreadSelectorEntry); RtlIsProcessorFeaturePresent, RtlIsCurrentProcess, RtlExitUserProcess,
+RtlCreateProcessParametersEx (ReactOS's RtlCreateProcessParameters, normalized if asked),
+RtlWow64GetProcessMachines (by ProcessWow64Information), RtlWow64GetThreadContext (the calling thread's CS 0x23
+and SS 0x2B only), the cross-process work lists' RtlWow64PopAllCrossProcessWorkFromWorkList,
+RtlWow64PopCrossProcessWorkFromFreeList, RtlWow64PushCrossProcessWorkOntoFreeList,
+RtlWow64PushCrossProcessWorkOntoWorkList and RtlOpenCrossProcessEmulatorWorkConnection (none: empty),
+RtlGetExtendedContextLength, RtlInitializeExtendedContext, RtlCopyExtendedContext (no XSTATE context: "not
+supported"), and Wine's __wine_dbg_header and __wine_dbg_output (no output). Called through user32, advapi32, shell32, ole32 looked up when first
 used: notext.dll itself imports kernel32, ntdll and ws2_32 only.
 
 `not/drv/notvk.c` (layer 5 too, a whole DLL of ours): vulkan-1.dll, Vulkan's loader as on a machine with no
