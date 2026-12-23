@@ -30,7 +30,7 @@ r tcp-out-by-nat ip netns exec c1 wget -q -T 10 -O /dev/null http://dl-cdn.alpin
 ip -n c1 -br addr
 r netns-del ip netns del c1
 sleep 1
-r veth-gone sh -c '! ip link show v0'
+r veth-gone sh -c 'for i in 1 2 3 4 5; do ip link show v0 >/dev/null 2>&1 || exit 0; sleep 1; done; exit 1'   # (a namespace ends in the background)
 ip link del br9; nft delete table ip t
 # --- podman, its default network (a bridge, by netavark); no overlayfs here: vfs
 export STORAGE_DRIVER=vfs

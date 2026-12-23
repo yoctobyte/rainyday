@@ -1069,7 +1069,7 @@ static int change_here(const struct nlmsghdr *h)
                 return err;
         }
         if (i->index == LO_INDEX) {
-            if (i->change & IFF_UP || i->change == 0)
+            if (i->change & IFF_UP || (i->change == 0 && i->flags))
                 lo_set_up(i->flags & IFF_UP);
             return 0;
         }
@@ -1083,7 +1083,8 @@ static int change_here(const struct nlmsghdr *h)
             if (err)
                 return err;
         }
-        if (i->change & IFF_UP || i->change == 0)
+        /* a mask of 0 is all of them, but flags and mask both 0: leave them (as Linux) */
+        if (i->change & IFF_UP || (i->change == 0 && i->flags))
             netdev_set_up(d, i->flags & IFF_UP);
         return 0;
     }

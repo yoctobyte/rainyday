@@ -192,6 +192,11 @@ int main(void)
     check("brt1 master br0", link_req(RTM_SETLINK, 0, "brt1", 0, br, 1) == 0);
     check("br0 a port of br0: refused", link_req(RTM_SETLINK, 0, "br0", 0, br, -1) != 0);
     check("br0 up", link_req(RTM_SETLINK, 0, "br0", 0, -1, 1) == 0);
+    struct ifreq ir;
+    memset(&ir, 0, sizeof ir);
+    strcpy(ir.ifr_name, "br0");
+    check("a setlink with no flags and no mask leaves it up", link_req(RTM_SETLINK, 0, "br0", 0, -1, -1) == 0 &&
+          ioctl(nl, SIOCGIFFLAGS, &ir) == 0 && (ir.ifr_flags & IFF_UP));
     if (access("/sys/class/net", F_OK) != 0) {     /* (sysfs where the run has none) */
         mkdir("/sys", 0755);
         mount("sysfs", "/sys", "sysfs", 0, 0);
