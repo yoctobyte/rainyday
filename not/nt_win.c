@@ -595,6 +595,19 @@ void nt_user_register_class_ex_wow(struct call *c)
     uint32_t o = k ? heap_alloc(W32K_CLS_SIZE + (uint32_t)cls_extra) : 0;
     if (!o) {
         fprintf(stderr, "not: class %s: %s\n", name, k ? "no shared heap left" : "class table full");
+        static int told;
+        if (!k && !told++) {            /* (once: who holds them, a process's classes kept past its end?) */
+            for (int i = 0; i < NCLASS; i++) {
+                int pid = classes[i].pid, n = 0, seen = 0;
+                for (int j = 0; j < i && !seen; j++)
+                    seen = classes[j].pid == pid;
+                if (seen)
+                    continue;
+                for (int j = i; j < NCLASS; j++)
+                    n += classes[j].pid == pid;
+                fprintf(stderr, "not: classes: process %d holds %d%s\n", pid, n, process_alive(pid) ? "" : " (gone)");
+            }
+        }
         done_value(c, 0);
         return;
     }

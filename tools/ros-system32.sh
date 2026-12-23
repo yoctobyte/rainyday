@@ -4,7 +4,7 @@
 # versions in not/reactos/<commit, 7>/), then its reactos/ tree (system32, Fonts, winsxs, ...) assembled from the
 # live CD's own file list. Kernel-mode parts that fail (ntoskrnl's and the HAL's MASM, boot video) are left out:
 # NOT runs none of them. The result is a ROS_SYSTEM32 for the tests (OUT/system32) whose DLLs are all patched
-# already: test it with ROS_PATCHED= (empty). The pinned trees (not/upstream.conf) stay the default until it passes.
+# already (a COMMIT file beside it): tools/ros-default.sh makes it the default, with ROS_PATCHED empty.
 #   tools/ros-system32.sh [COMMIT [OUT]]   (default: not/upstream.conf's ROS_ONE_COMMIT, origin/master the newest; OUT default /scratch/rainyday/ros-<7>-sys)
 #   ROS_REPO=the clone (default /scratch/rainyday/ros-0db2415)  ROS_WORK=where the trees go (default /scratch/rainyday)
 #   ROS_JOBS=threads (default 2)
