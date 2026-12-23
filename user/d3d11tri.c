@@ -64,31 +64,24 @@ static unsigned pixel(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture
 int main(int argc, char **argv)
 {
     int frames = argc > 1 ? atoi(argv[1]) : 30;
-    /* argv[2]: WINEDEBUG's value, or VAR=VALUE;VAR=VALUE... (DXVK_LOG_LEVEL, VK_LOADER_DEBUG, VN_DEBUG): read as the
-       DLLs load, so set in a child; D3D11TRI_CHILD marks it */
-    if (argc > 2 && !GetEnvironmentVariableA("D3D11TRI_CHILD", 0, 0)) {
+    /* argv[2]: VAR=VALUE;VAR=VALUE... (DXVK_LOG_LEVEL, VK_LOADER_DEBUG, VN_DEBUG): set here, before d3d11.dll
+       loads (it is loaded below, not imported); or WINEDEBUG's value, which ntdll reads at the start: so in a child */
+    if (argc > 2 && strchr(argv[2], '=')) {
+        char list[1024], *v, *next;
+        snprintf(list, sizeof list, "%s", argv[2]);
+        for (v = list; v && *v; v = next) {
+            char *eq;
+            next = strchr(v, ';');
+            if (next)
+                *next++ = 0;
+            if ((eq = strchr(v, '=')))
+                *eq = 0, SetEnvironmentVariableA(v, eq + 1);
+        }
+    } else if (argc > 2 && !GetEnvironmentVariableA("WINEDEBUG", 0, 0)) {
         STARTUPINFOA si = { sizeof si };
         PROCESS_INFORMATION pi;
         DWORD st = 1;
-        SetEnvironmentVariableA("D3D11TRI_CHILD", "1");
-        si.dwFlags = STARTF_USESTDHANDLES;   /* (its output and DXVK's log where this one's go) */
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        if (!strchr(argv[2], '='))
-            SetEnvironmentVariableA("WINEDEBUG", argv[2]);
-        else {
-            char list[1024], *v, *next;
-            snprintf(list, sizeof list, "%s", argv[2]);
-            for (v = list; v && *v; v = next) {
-                char *eq;
-                next = strchr(v, ';');
-                if (next)
-                    *next++ = 0;
-                if ((eq = strchr(v, '=')))
-                    *eq = 0, SetEnvironmentVariableA(v, eq + 1);
-            }
-        }
+        SetEnvironmentVariableA("WINEDEBUG", argv[2]);
         if (!CreateProcessA(0, GetCommandLineA(), 0, 0, TRUE, 0, 0, 0, &si, &pi))
             return 1;
         WaitForSingleObject(pi.hProcess, INFINITE);
@@ -122,7 +115,15 @@ int main(int argc, char **argv)
     IDXGISwapChain *sc = 0;
     ID3D11Device *dev = 0;
     ID3D11DeviceContext *ctx = 0;
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(0, D3D_DRIVER_TYPE_HARDWARE, 0, 0, want, sizeof want / sizeof *want, D3D11_SDK_VERSION, &sd,
+    PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN create = 0;
+    HMODULE d3d11 = LoadLibraryA("d3d11.dll");
+    if (d3d11)
+        create = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)(void *)GetProcAddress(d3d11, "D3D11CreateDeviceAndSwapChain");
+    if (!create) {
+        printf("d3d11tri: no d3d11.dll (%lu)\n", GetLastError());
+        return 1;
+    }
+    HRESULT hr = create(0, D3D_DRIVER_TYPE_HARDWARE, 0, 0, want, sizeof want / sizeof *want, D3D11_SDK_VERSION, &sd,
                                                &sc, &dev, &got, &ctx);
     printf("d3d11tri: device %08lx\n", hr);
     if (FAILED(hr)) {
