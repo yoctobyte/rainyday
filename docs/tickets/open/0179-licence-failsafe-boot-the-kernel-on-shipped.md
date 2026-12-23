@@ -10,8 +10,7 @@ created: 2026-12-23
 summary: the Nodisx licence-failsafe boot's kernel side: the pc kernel on shipped binaries alone, tested
 ---
 
-# 0177 licence-failsafe boot: the kernel on shipped binaries alone
-
+# 0179 licence-failsafe boot: the kernel on shipped binaries alone
 
 Nodisx's licence-failsafe boot entry (nodisx docs/DESIGN.md, owner
 decision 2026-12-22, 140c832) runs on the shipped binaries alone:
