@@ -39,11 +39,11 @@ pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; c
 cp /tmp/vulkan_virtio.dll /tmp/virtio_icd.json '"$s32"'/; cp /tmp/vulkan-1.dll /tmp/d3d11tri.exe /tmp/d3d11.dll /tmp/dxgi.dll /tmp/d3dcompiler_47.dll /tmp/wined3d.dll .'
 [[ -n ${DXVK_DUMP:-} ]] && pre+="; (sleep $DXVK_DUMP; kill -USR2 \$(pidof not)) &"   # (DXVK_DUMP=secs: NOT's unanswered calls then, in its log)
 mkdir -p "$w/shot"
-flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPEXTRA=300 APPWINRT=1 APPSECS=${DXVK_SECS:-150} APPSHOT="$w/shot" \
+flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPEXTRA=300 APPWINRT=1 APPSECS=${DXVK_SECS:-150} APPSHOT="$w/shot" APPLOG="$w/log" \
   APPDLLS='advapi32.dll gdi32.dll user32.dll cfgmgr32.dll opengl32.dll' APP="d3d11tri.exe 30${DXVK_ENV:+ $DXVK_ENV}" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d3d11tri.exe=$w/d3d11tri.exe d3d11.dll=$dx/x64/d3d11.dll dxgi.dll=$dx/x64/dxgi.dll d3dcompiler_47.dll=$wine/d3dcompiler_47.dll wined3d.dll=$wine/wined3d.dll vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
-[[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/dxvk.out"   # (a seven job: kept)
+[[ -n ${SEVEN_OUT:-} ]] && cp "$w/log" "$SEVEN_OUT/dxvk.log" 2>/dev/null; [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/dxvk.out"   # (a seven job: kept)
 ok=1
 for l in 'rulsw: app> d3d11tri: device 00000000' 'rulsw: app> d3d11tri: feature level b000' 'rulsw: app> d3d11tri: ok' \
          'rulsw: app status 0'; do
