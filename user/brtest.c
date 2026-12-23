@@ -340,7 +340,7 @@ int main(void)
     check("SIOCBRADDIF br1 brt1", ioctl(s, SIOCBRADDIF, &q) == 0);
     check("SIOCBRDELBR br1", ioctl(s, SIOCBRDELBR, "br1") == 0);
     check("brt1 free again", link_req(RTM_SETLINK, 0, "brt1", 0, 0, -1) == 0);
-    check("ip link del brt1 (a TAP): EOPNOTSUPP", link_req(RTM_DELLINK, 0, "brt1", 0, -1, -1) == -EOPNOTSUPP);
+    check("ip link del brt1 (a TAP)", link_req(RTM_DELLINK, 0, "brt1", 0, -1, -1) == 0 && !if_nametoindex("brt1"));
     if (!bad)
         printf("brtest: ok\n");
     return bad;

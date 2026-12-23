@@ -273,7 +273,7 @@ static void link_msg(struct out *o, int index, uint16_t flags)
         attr32(o, 5 /* IFLA_LINK */, (uint32_t)((struct netdev *)d->priv)->index);
     if (d && (d->bridge || d->veth || d->master || tun_is(d))) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
         struct rtattr *li = (struct rtattr *)(o->buf + o->len);
-        li->type = 18 | 0x8000;         /* (NLA_F_NESTED) */
+        li->type = 18;                  /* (without NLA_F_NESTED, as Linux: ip tuntap show skips it with that) */
         o->len += sizeof *li;
         if (d->veth)
             attr(o, 1, "veth", 5);

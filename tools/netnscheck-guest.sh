@@ -32,6 +32,9 @@ r netns-del ip netns del c1
 sleep 1
 r veth-gone sh -c 'for i in 1 2 3 4 5; do ip link show v0 >/dev/null 2>&1 || exit 0; sleep 1; done; exit 1'   # (a namespace ends in the background)
 ip link del br9; nft delete table ip t
+ip tuntap add t9 mode tap user 1000
+r tuntap-show sh -c 'ip tuntap show | grep -q "^t9: tap persist user 1000"'
+r tuntap-del sh -c 'ip tuntap del t9 mode tap && ! ip link show t9'
 # --- podman, its default network (a bridge, by netavark); no overlayfs here: vfs
 export STORAGE_DRIVER=vfs
 mkdir -p /tmp/img/bin /tmp/img/etc /tmp/img/lib && cp /bin/busybox /tmp/img/bin/ && cp /lib/ld-musl-x86_64.so.1 /tmp/img/lib/
