@@ -64,6 +64,13 @@ static const uint8_t code[] = {
     0xE6, 0x1A,             /* out 0x1a, al      (0) */
     0x89, 0xF0,             /* mov ax, si */
     0xE6, 0x1B,             /* out 0x1b, al      (0x02) */
+    0xB8, 0x00, 0x30,       /* mov ax, 0x3000 */
+    0x8E, 0xC0,             /* mov es, ax        (0x30000: a coalesced zone) */
+    0x31, 0xFF,             /* xor di, di */
+    0xB8, 0x34, 0x12,       /* mov ax, 0x1234 */
+    0xB9, 0x04, 0x00,       /* mov cx, 4 */
+    0xF3, 0xAB,             /* rep stosw         (into the ring: no exits) */
+    0xE6, 0x1C,             /* out 0x1c, al      (0x34) */
     0x66, 0x31, 0xC0,       /* xor eax, eax */
     0x0F, 0xA2,             /* cpuid             (the table's: ebx 0x1234) */
     0x89, 0xD8,             /* mov ax, bx */
@@ -394,6 +401,9 @@ int main(void)
     int ev = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     struct kvm_ioeventfd ie = { .addr = 0x16, .len = 1, .fd = ev, .flags = KVM_IOEVENTFD_FLAG_PIO };
     CHECK(ioctl(vm, KVM_IOEVENTFD, &ie) == 0, "ioeventfd: %s", strerror(errno));
+    CHECK(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_COALESCED_MMIO) == 2, "COALESCED_MMIO: the ring at page 2");
+    struct kvm_coalesced_mmio_zone cz = { .addr = 0x30000, .size = 0x100 };
+    CHECK(ioctl(vm, KVM_REGISTER_COALESCED_MMIO, &cz) == 0, "coalesced zone: %s", strerror(errno));
 
     int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
     CHECK(vcpu >= 0, "KVM_CREATE_VCPU: %s", strerror(errno));
@@ -466,6 +476,20 @@ int main(void)
     want_out(vcpu, 0x19, 0x12, "di after the strings");
     want_out(vcpu, 0x1A, 0, "cx after rep movsb");
     want_out(vcpu, 0x1B, 0x02, "si after rep movsb");
+    want_out(vcpu, 0x1C, 0x34, "after the coalesced stores, no exit for them");
+    if (sz >= 3 * 4096) {
+        struct kvm_coalesced_mmio_ring *ring = (void *)((uint8_t *)run + 2 * 4096);
+        uint32_t n = 0;
+        for (uint32_t k = ring->first; k != ring->last && n < 8; k = (k + 1) % (uint32_t)((4096 - 8) / sizeof ring->coalesced_mmio[0]), n++) {
+            struct kvm_coalesced_mmio *e = &ring->coalesced_mmio[k];
+            CHECK(e->phys_addr == 0x30000u + 2 * n && e->len == 2 && e->data[0] == 0x34 && e->data[1] == 0x12,
+                  "ring entry %u: %#llx len %u", n, (unsigned long long)e->phys_addr, e->len);
+        }
+        CHECK(n == 4, "the ring holds %u writes, not 4", n);
+        ring->first = ring->last;       /* (emptied, as a VMM does) */
+    } else {
+        CHECK(0, "vCPU mmap size %d: no room for the ring", sz);
+    }
     uint64_t cnt = 0;
     CHECK(read(ev, &cnt, 8) == 8 && cnt == 1, "ioeventfd count %llu", (unsigned long long)cnt);
     want_out(vcpu, 0x18, 0x34, "cpuid");

@@ -134,7 +134,8 @@ struct kvm_run {
 #define KVM_INTERNAL_ERROR_DELIVERY_EV 3
 #define KVM_EXIT_IO_IN  0
 #define KVM_EXIT_IO_OUT 1
-#define KVM_RUN_PAGES   2               /* kvm_run, then port I/O's data (KVM_PIO_PAGE_OFFSET 1) */
+#define KVM_RUN_PAGES   3               /* kvm_run, port I/O's data (KVM_PIO_PAGE_OFFSET 1), the VM's coalesced MMIO ring (2) */
+#define KVM_CZONES      16              /* coalesced MMIO zones a VM may have */
 
 /* ---- the insides ---- */
 
@@ -210,6 +211,8 @@ struct kvm_irqfd_ent {
 
 struct kvm_vm {
     int refs;                           /* its file and each vCPU's */
+    uint64_t cring;                     /* the coalesced MMIO ring's frame: page 2 of each vCPU's mmap */
+    struct { uint64_t addr; uint32_t size; } czone[KVM_CZONES];     /* (size 0: unused) */
     struct mm *mm;                      /* the VMM's memory: slots are addresses in it */
     uint64_t eptp;                      /* EPT's root, with its type and walk length */
     uint64_t ept_root;                  /* (its frame) */
