@@ -1,6 +1,7 @@
 # rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
 # with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
-# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, the win32 WSI (VK_KHR_win32_surface)
+# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, the win32 WSI (VK_KHR_win32_surface,
+# VK_KHR_swapchain; venus a "software" WSI device there: CPU images)
 # (without DXGI or DirectComposition: GDI, as ReactOS has neither), and the Linux-only bits fenced off.
 --- a/meson.build	2026-12-23 06:07:04.117145226 +0100
 +++ b/meson.build	2026-12-23 06:07:04.121945211 +0100
@@ -155,6 +156,22 @@
  #ifndef VK_USE_PLATFORM_WIN32_KHR
        .EXT_headless_surface = true,
  #endif
+--- a/src/virtio/vulkan/vn_physical_device.c	2026-12-23 12:40:30.111426424 +0100
++++ b/src/virtio/vulkan/vn_physical_device.c	2026-12-23 12:40:30.136701685 +0100
+@@ -948,8 +948,13 @@
+    }
+ 
+ #ifdef VN_USE_WSI_PLATFORM
++#ifdef _WIN32
++   /* rainyday 0169: the win32 WSI presents CPU images with GDI, waiting for each one: no dma-bufs or sync fds */
++   if (true) {
++#else
+    if (can_external_mem &&
+        physical_dev->renderer_sync_fd.semaphore_importable) {
++#endif
+       exts->KHR_incremental_present = true;
+       exts->KHR_swapchain = true;
+       exts->KHR_swapchain_mutable_format = true;
 --- a/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.378563789 +0100
 +++ b/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.381573200 +0100
 @@ -10,7 +10,9 @@
@@ -444,6 +461,22 @@
     }
     const struct VkRingPriorityInfoMESA priority_info = {
        .sType = VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA,
+--- a/src/virtio/vulkan/vn_wsi.c	2026-12-23 12:40:30.111187210 +0100
++++ b/src/virtio/vulkan/vn_wsi.c	2026-12-23 12:40:30.136042154 +0100
+@@ -81,7 +81,13 @@
+       &physical_dev->wsi_device, vn_physical_device_to_handle(physical_dev),
+       vn_wsi_proc_addr, alloc, -1, &physical_dev->instance->dri_options,
+       &(struct wsi_device_options){
++#ifdef _WIN32
++         /* rainyday 0169: the win32 WSI's CPU images (GDI), which the common WSI waits for before it copies them
++            only for a "software" device; no dma-buf fds to ask for there */
++         .sw_device = true,
++#else
+          .sw_device = false,
++#endif
+          .extra_xwayland_image = true,
+       });
+    if (result != VK_SUCCESS)
 --- a/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 12:16:42.039791552 +0100
 +++ b/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 12:16:42.068065049 +0100
 @@ -961,21 +961,12 @@
