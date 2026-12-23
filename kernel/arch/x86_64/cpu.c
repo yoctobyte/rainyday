@@ -178,6 +178,58 @@ static int idle_halt_only;              /* idle=halt: hlt only, no MWAIT C-state
    it only checks the selector). */
 uint8_t cpu_mds_clear;
 static int no_mds, force_mds;
+static int cr3_bench;                   /* cr3bench: KPTI's cost measured at boot (0163, step 0) */
+
+/* KPTI's step 0 (0163): what a CR3 switch costs on this CPU, as KPTI would
+   pay it twice per system call. 1000 writes of the current CR3, each
+   followed by a touch of 64 pages (the TLB's refill: the kernel maps
+   nothing global, so a flush loses its own entries too), timed by the TSC;
+   then the same with PCID and the no-flush bit (63), CR4.PCIDE on for the
+   while (the boot CPU, interrupts off, CR3's PCID 0). Cycles per write. */
+static uint8_t cr3_pages[64 * 4096] __attribute__((aligned(4096)));
+static inline uint64_t tsc_now(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile ("lfence; rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
+    return (uint64_t)hi << 32 | lo;
+}
+static uint64_t cr3_round(uint64_t cr3, int touch)
+{
+    uint64_t t0 = tsc_now();
+    for (int i = 0; i < 1000; i++) {
+        write_cr3(cr3);
+        if (touch)
+            for (int p = 0; p < 64; p++)
+                ((volatile uint8_t *)cr3_pages)[p * 4096]++;
+    }
+    return (tsc_now() - t0) / 1000;
+}
+static void cr3_measure(void)
+{
+    uint64_t cr3 = read_cr3(), touch_only;
+    uint64_t t0 = tsc_now();
+    for (int i = 0; i < 1000; i++)
+        for (int p = 0; p < 64; p++)
+            ((volatile uint8_t *)cr3_pages)[p * 4096]++;
+    touch_only = (tsc_now() - t0) / 1000;
+    uint64_t flush = cr3_round(cr3, 0), flush_t = cr3_round(cr3, 1);
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    if (!(r[2] & (1u << 17)) || (cr3 & 0xFFF)) {
+        kprintf("cr3bench: write %llu cycles, write + 64 page touches %llu (the touches alone %llu); no PCID\n",
+                (unsigned long long)flush, (unsigned long long)flush_t, (unsigned long long)touch_only);
+        return;
+    }
+    uint64_t cr4 = read_cr4();
+    write_cr4(cr4 | (1ul << 17));
+    uint64_t keep = cr3_round(cr3 | (1ul << 63), 0), keep_t = cr3_round(cr3 | (1ul << 63), 1);
+    write_cr3(cr3);                     /* (a flush, then PCIDE off again: CR3's PCID is 0) */
+    write_cr4(cr4);
+    kprintf("cr3bench: write %llu cycles, write + 64 page touches %llu (the touches alone %llu); "
+            "PCID no-flush write %llu, + touches %llu\n",
+            (unsigned long long)flush, (unsigned long long)flush_t, (unsigned long long)touch_only,
+            (unsigned long long)keep, (unsigned long long)keep_t);
+}
 
 int cpu_protect_param(const char *w)
 {
@@ -191,6 +243,8 @@ int cpu_protect_param(const char *w)
         no_mds = 1;
     else if (strcmp(w, "mds=force") == 0)
         force_mds = 1;
+    else if (strcmp(w, "cr3bench") == 0)
+        cr3_bench = 1;
     else
         return 0;
     return 1;
@@ -396,6 +450,8 @@ void cpu_protect(void)
     static int said;
     if (!said++) {
         kprintf("rainyday: SMEP %s, SMAP %s\n", (cr4 & CR4_SMEP) ? "on" : "off", (cr4 & CR4_SMAP) ? "on" : "off");
+        if (cr3_bench)
+            cr3_measure();
         /* VT-x as the firmware left it: IA32_FEATURE_CONTROL (0x3a; only
            there when CPUID says VMX): bit 0 lock, bit 2 VMX outside SMX */
         cpuid(1, 0, r);
