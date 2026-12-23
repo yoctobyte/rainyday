@@ -11390,3 +11390,74 @@ void nt_user_disable_thread_ime(struct call *c)
 {
     done_value(c, 1);
 }
+
+/* ---- window stations and desktops: one of each, as a session with one interactive desktop shows them
+   (WinSta0, its Default). Their handles are fixed values, the same in every process; closing them does
+   nothing. NOT keeps no other ones: creating more is not done. ---- */
+#define WINSTA_HANDLE 0x7FFFF000ull
+#define DESKTOP_HANDLE 0x7FFFF004ull
+
+void nt_user_get_thread_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }
+void nt_user_get_process_window_station(struct call *c) { done_value(c, WINSTA_HANDLE); }
+void nt_user_open_input_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }
+void nt_user_open_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }        /* (whichever name: Default) */
+void nt_user_open_window_station(struct call *c) { done_value(c, WINSTA_HANDLE); }  /* (WinSta0) */
+
+/* NtUserCloseDesktop, NtUserCloseWindowStation, NtUserSetThreadDesktop, NtUserSetProcessWindowStation,
+   NtUserSwitchDesktop (handle): TRUE for ours */
+void nt_user_desktop_true(struct call *c)
+{
+    int ok = arg(c, 0) == DESKTOP_HANDLE || arg(c, 0) == WINSTA_HANDLE;
+    if (!ok)
+        set_last_error(c, 6 /* ERROR_INVALID_HANDLE */);
+    done_value(c, ok);
+}
+
+/* NtUserGetObjectInformation(handle, index, buffer, length, *needed): UOI_FLAGS 1, UOI_NAME 2, UOI_TYPE 3,
+   UOI_USER_SID 4 (none), UOI_IO 6 (the input desktop: TRUE) */
+void nt_user_get_object_information(struct call *c)
+{
+    uint64_t h = arg(c, 0), buf = arg(c, 2), need_at = arg(c, 4);
+    uint32_t idx = (uint32_t)arg(c, 1), len = (uint32_t)arg(c, 3), desk = h == DESKTOP_HANDLE;
+    if (!desk && h != WINSTA_HANDLE) {
+        set_last_error(c, 6);
+        done_value(c, 0);
+        return;
+    }
+    uint8_t b[64] = { 0 };
+    uint32_t n = 0;
+    const char *s = 0;
+    switch (idx) {
+    case 1:                             /* USEROBJECTFLAGS: fInherit, fReserved, dwFlags (WSF_VISIBLE; a desktop's 0) */
+        *(uint32_t *)(b + 8) = desk ? 0 : 1;
+        n = 12;
+        break;
+    case 2: s = desk ? "Default" : "WinSta0"; break;
+    case 3: s = desk ? "Desktop" : "WindowStation"; break;
+    case 4: n = 0; break;
+    case 6: *(uint32_t *)b = 1; n = 4; break;
+    default:
+        set_last_error(c, 87 /* ERROR_INVALID_PARAMETER */);
+        done_value(c, 0);
+        return;
+    }
+    if (s) {
+        size_t k = strlen(s);
+        for (size_t i = 0; i <= k; i++)
+            *(uint16_t *)(b + 2 * i) = (uint8_t)s[i];
+        n = (uint32_t)(2 * (k + 1));
+    }
+    if (need_at)
+        poke(c->q.pid, need_at, &n, 4);
+    if (n > len) {
+        set_last_error(c, 122 /* ERROR_INSUFFICIENT_BUFFER */);
+        done_value(c, 0);
+        return;
+    }
+    if (n && poke(c->q.pid, buf, b, n)) {
+        set_last_error(c, 998 /* ERROR_NOACCESS */);
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, 1);
+}

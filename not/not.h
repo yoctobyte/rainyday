@@ -314,7 +314,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
         nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
-        nt_gdi_ellipse, nt_gdi_arc_internal, nt_user_disable_thread_ime, nt_gdi_poly_poly_draw, nt_gdi_begin_path, nt_gdi_end_path, nt_gdi_abort_path, nt_gdi_close_figure, nt_gdi_fill_path, nt_gdi_stroke_path, nt_gdi_stroke_and_fill_path, nt_gdi_path_to_region, nt_gdi_select_clip_path, nt_gdi_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
+        nt_gdi_ellipse, nt_gdi_arc_internal, nt_user_disable_thread_ime, nt_user_get_thread_desktop, nt_user_get_process_window_station, nt_user_open_input_desktop, nt_user_open_desktop, nt_user_open_window_station, nt_user_desktop_true, nt_user_get_object_information, nt_gdi_poly_poly_draw, nt_gdi_begin_path, nt_gdi_end_path, nt_gdi_abort_path, nt_gdi_close_figure, nt_gdi_fill_path, nt_gdi_stroke_path, nt_gdi_stroke_and_fill_path, nt_gdi_path_to_region, nt_gdi_select_clip_path, nt_gdi_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
         nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible, nt_gdi_add_font_resource_w, nt_gdi_remove_font_resource_w,
         nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex, nt_gdi_get_font_resource_info_internal_w,
