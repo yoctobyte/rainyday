@@ -7,6 +7,7 @@
 # Checks the device, feature level 11_0, the picture and the window. VM: 3 GiB.
 #   tools/dxvk-check.sh KERNEL BUSYBOX     (DXVK_HUD etc. not passed; DXVK's log is on the program's stderr)
 #   WINE_PE=dir: Wine's x86_64 PE DLLs (d3dcompiler_47; default tools/wine-build.sh's)  DXVK_DIR=its release, unpacked
+#   DXVK_ENV=VAR=VALUE;...: set for d3d11tri (DXVK_LOG_LEVEL=debug;VK_LOADER_DEBUG=all;VN_DEBUG=init,vtest), no spaces
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
@@ -37,7 +38,7 @@ pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; c
 cp /tmp/vulkan_virtio.dll /tmp/virtio_icd.json '"$s32"'/; cp /tmp/vulkan-1.dll /tmp/d3d11tri.exe /tmp/d3d11.dll /tmp/dxgi.dll /tmp/d3dcompiler_47.dll /tmp/wined3d.dll .'
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPEXTRA=300 APPWINRT=1 APPSECS=${DXVK_SECS:-150} APPSHOT="$w/shot" \
-  APPDLLS='advapi32.dll gdi32.dll user32.dll cfgmgr32.dll opengl32.dll' APP="d3d11tri.exe 30" \
+  APPDLLS='advapi32.dll gdi32.dll user32.dll cfgmgr32.dll opengl32.dll' APP="d3d11tri.exe 30${DXVK_ENV:+ $DXVK_ENV}" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d3d11tri.exe=$w/d3d11tri.exe d3d11.dll=$dx/x64/d3d11.dll dxgi.dll=$dx/x64/dxgi.dll d3dcompiler_47.dll=$wine/d3dcompiler_47.dll wined3d.dll=$wine/wined3d.dll vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/dxvk.out"   # (a seven job: kept)

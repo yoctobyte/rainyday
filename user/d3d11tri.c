@@ -64,11 +64,27 @@ static unsigned pixel(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture
 int main(int argc, char **argv)
 {
     int frames = argc > 1 ? atoi(argv[1]) : 30;
-    if (argc > 2 && !GetEnvironmentVariableA("WINEDEBUG", 0, 0)) {   /* (read as the DLLs load: so in a child) */
+    /* argv[2]: WINEDEBUG's value, or VAR=VALUE;VAR=VALUE... (DXVK_LOG_LEVEL, VK_LOADER_DEBUG, VN_DEBUG): read as the
+       DLLs load, so set in a child; D3D11TRI_CHILD marks it */
+    if (argc > 2 && !GetEnvironmentVariableA("D3D11TRI_CHILD", 0, 0)) {
         STARTUPINFOA si = { sizeof si };
         PROCESS_INFORMATION pi;
         DWORD st = 1;
-        SetEnvironmentVariableA("WINEDEBUG", argv[2]);
+        SetEnvironmentVariableA("D3D11TRI_CHILD", "1");
+        if (!strchr(argv[2], '='))
+            SetEnvironmentVariableA("WINEDEBUG", argv[2]);
+        else {
+            char list[1024], *v, *next;
+            snprintf(list, sizeof list, "%s", argv[2]);
+            for (v = list; v && *v; v = next) {
+                char *eq;
+                next = strchr(v, ';');
+                if (next)
+                    *next++ = 0;
+                if ((eq = strchr(v, '=')))
+                    *eq = 0, SetEnvironmentVariableA(v, eq + 1);
+            }
+        }
         if (!CreateProcessA(0, GetCommandLineA(), 0, 0, TRUE, 0, 0, 0, &si, &pi))
             return 1;
         WaitForSingleObject(pi.hProcess, INFINITE);
