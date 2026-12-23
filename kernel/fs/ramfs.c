@@ -405,7 +405,7 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
             int r = may_follow_link(ip.ip, next);
             if (r < 0)
                 return r;
-            if ((rf & WALK_NO_SYMLINKS) || ((rf & WALK_NO_MAGICLINKS) && (next->magic || next->gen)))
+            if ((rf & WALK_NO_SYMLINKS) || ((rf & WALK_NO_MAGICLINKS) && magic_link(next)))
                 return -ELOOP;
             struct path to;
             int mr = next->magic ? next->magic(next, &to) : MAGIC_TEXT;

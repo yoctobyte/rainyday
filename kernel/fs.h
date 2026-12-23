@@ -408,6 +408,12 @@ int mount_root(const char *src, int ro);
 struct inode *mount_devroot(void);
 struct inode *mount_ptsroot(void);
 struct inode *mount_procroot(void);
+/* one of /proc's magic links (fd/N, exe, cwd, root, ns/...), which lead to a place, not by a path: openat2's
+   RESOLVE_NO_MAGICLINKS. /proc/self, thread-self and mounts are ordinary ones, their text made when read */
+static inline int magic_link(const struct inode *ip)
+{
+    return ip->magic || (ip->gen && ip->dparent != mount_procroot());
+}
 struct inode *mount_sysroot(void);
 struct netdev;
 #ifdef CONFIG_SYSFS

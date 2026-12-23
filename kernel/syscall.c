@@ -4937,7 +4937,7 @@ static int resolve_prefixes(struct path dir, const char *path, size_t n, char *p
         if ((ip->mode & S_IFMT) == S_IFLNK) {
             if (resolve & RESOLVE_NO_SYMLINKS)
                 return -ELOOP;
-            if ((resolve & RESOLVE_NO_MAGICLINKS) && ip->gen)
+            if ((resolve & RESOLVE_NO_MAGICLINKS) && magic_link(ip))
                 return -ELOOP;          /* /proc's generated links */
             if ((resolve & (RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS)) && ip->link) {
                 /* the link's own directory: the prefix up to its last '/' */

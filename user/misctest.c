@@ -321,6 +321,12 @@ int main(int argc, char **argv)
     close(fd);
     check("no magic links", openat2_(root, "proc/self/fd/0", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS) == -1 &&
                             errno == ELOOP);
+    fd = openat2_(root, "proc/self/fd", O_RDONLY | O_DIRECTORY, 0, RESOLVE_NO_MAGICLINKS);
+    check("/proc/self is no magic link", fd >= 0);
+    close(fd);
+    fd = openat2_(root, "proc/thread-self/status", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS);
+    check("nor /proc/thread-self", fd >= 0);
+    close(fd);
     /* through an ordinary symlink: where it leads counts (the second audit) */
     check("symlinks for openat2", symlinkat("/proc/self/status", d, "toproc") == 0 &&
                                   symlinkat("/proc/self/fd/0", d, "tomagic") == 0);
