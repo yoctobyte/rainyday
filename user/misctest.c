@@ -327,6 +327,16 @@ int main(int argc, char **argv)
     fd = openat2_(root, "proc/thread-self/status", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS);
     check("nor /proc/thread-self", fd >= 0);
     close(fd);
+    int fc = (int)syscall(430 /* fsopen */, "proc", 0);
+    if (fc >= 0 && syscall(431 /* fsconfig */, fc, 6, 0, 0, 0) == 0) {
+        char n[64];
+        int m = (int)syscall(432 /* fsmount */, fc, 0, 0), pd = openat(m, "sys", O_PATH | O_DIRECTORY);
+        snprintf(n, sizeof n, "/proc/self/fd/%d", pd);
+        fd = open(n, O_RDONLY | O_DIRECTORY);
+        check("a directory on a mount that is nowhere, reopened by /proc/self/fd", m >= 0 && pd >= 0 && fd >= 0);
+        close(fd), close(pd), close(m);
+    }
+    close(fc);
     /* through an ordinary symlink: where it leads counts (the second audit) */
     check("symlinks for openat2", symlinkat("/proc/self/status", d, "toproc") == 0 &&
                                   symlinkat("/proc/self/fd/0", d, "tomagic") == 0);

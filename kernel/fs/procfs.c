@@ -901,10 +901,11 @@ static struct inode *fd_target(struct inode *link, struct file *f)
     return ip;
 }
 
-/* followed: a file with no name left (unlinked, still open) is the file
-   itself, as Linux's magic link (systemd's fd_reopen; its text names
-   nothing), and so is a symlink (an O_PATH one: not followed on, systemd
-   reads its attributes so); anything else by its text */
+/* followed: the file itself, where it was opened, as Linux's magic link:
+   one with no name left (unlinked, still open: systemd's fd_reopen), on a
+   mount that is nowhere (fsmount's: runc's /proc), or hidden by a later
+   one; a symlink (an O_PATH one) is not followed on. By its text only what
+   is no file of a filesystem */
 static int fd_magic(struct inode *ip, struct path *to)
 {
     struct proc *p = proc_find(ip->arg);
@@ -920,8 +921,6 @@ static int fd_magic(struct inode *ip, struct path *to)
         return 0;
     }
     if (!f || f->kind != FILE_INODE || !f->inode)
-        return MAGIC_TEXT;
-    if (f->inode->nlink && (f->inode->mode & S_IFMT) != S_IFLNK)
         return MAGIC_TEXT;
     *to = (struct path){ f->mnt, f->inode };
     return 0;
