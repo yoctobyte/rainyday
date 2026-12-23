@@ -74,9 +74,9 @@ or fetched over the network, the way DKMS builds ZFS on Debian.
 This is a choice, not something the licences ask: a drmhost is a separate
 program, and its binary may be shipped with its complete source beside it,
 as distributions ship gcc. From 2026-12-07 to 2026-12-22 that was the
-second way allowed here, and `tools/mklive.sh` still makes such images
-(ticket 0088) until ticket 0174 is done; those are for the project's own
-test machines.
+second way allowed here (ticket 0088). `tools/mklive.sh` now leaves the
+binaries out; `GPU_BINARIES=1` still puts them in, with their source, for
+the project's own test machines.
 
 What never happens is GPLv2 code built into or for the kernel itself (the
 row above). The glue that lets such drivers run is our own code or

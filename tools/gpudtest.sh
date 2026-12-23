@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rainyday-gpud (ticket 0065) in QEMU, booted through GRUB (an ISO: the
 # firmware's framebuffer, as on a real machine) with QEMU's standard VGA,
-# which Linux's bochs driver takes (drivers/gpu's drmhost). Three boots:
+# which Linux's bochs driver takes (drivers/gpu's drmhost). Five boots:
 #   auto   gpud gates the card, drmhost serves it as card0 (as drv-gpu),
 #          the kernel's console moves to the driver's buffer
 #   safe   rainyday.graphics=safe: nothing gated, the firmware's screen
@@ -9,6 +9,9 @@
 #          back untouched, the console back on the firmware's screen
 #   held   a driver ends leaving a child that maps the card: the card stays
 #          held, gpud names the child, and gives it back when it exits (0053)
+#   late   the driver is not there at boot (0174): the firmware's screen, the
+#          card in /run/gpu/wanted; put in place, gpud takes the card
+# The table is drivers/gpu/pci-ids.txt, and DRMHOST's own must be in it.
 # Each boot's screen is dumped and must show text (lit pixels).
 #   tools/gpudtest.sh KERNEL.elf BUSYBOX [DRMHOST]
 #   KEEP=1  keep the work directory
@@ -18,9 +21,10 @@ kernel=$1 bb=$2 dh=${3:-$here/../drivers/gpu/build/drmhost}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-gpud.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] && echo "gpudtest: kept $work" || rm -rf -- "$work"' EXIT
 [[ -x $dh ]] || { echo "gpudtest: no $dh"; exit 1; }
-# the table, as mklive makes it
-"$dh" --ids 2>/dev/null | grep -E '^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{6} [0-9a-f]{6} ' |
-  awk '{ $7 = "drmhost-radeon"; print }' > "$work/ids"
+# the table, as mklive has it
+cp "$here/../drivers/gpu/pci-ids.txt" "$work/ids"
+"$dh" --ids 2>/dev/null | grep -E '^([0-9a-f]{4} ){4}([0-9a-f]{6} ){2}' | awk '{ $7 = "drmhost-radeon"; print }' > "$work/own"
+grep ' drmhost-radeon$' "$work/ids" | cmp -s - "$work/own" || { echo "gpudtest: pci-ids.txt is not this drmhost's table (drivers/gpu/mkids.sh)"; exit 1; }
 grep -q '^1234 1111 ffff ffff' "$work/ids" || { echo "gpudtest: bochs not in drmhost's table"; exit 1; }
 awk '{ $7 = "drmhost-broken"; print }' "$work/ids" > "$work/ids-broken"
 printf '#!/bin/sh\necho "drmhost: no device: made to fail"\nexit 3\n' > "$work/broken"
@@ -46,6 +50,14 @@ case $(cat /proc/cmdline) in
     echo "gpu: held $(grep -c 'card held by pid' /run/gpu/gpud.log) $(grep -c 'card given back' /run/gpu/gpud.log)"
     i=0; while [ $i -lt 30 ] && ! grep -q 'card given back' /run/gpu/gpud.log; do sleep 1; i=$((i + 1)); done   # (whole seconds: busybox's sleep)
     echo "gpu: let go $(grep -c 'card given back' /run/gpu/gpud.log)" ;;
+  *gpudtest=late*)
+    b=/usr/libexec/rainyday; mv $b/drmhost-radeon /root-dh
+    GPUD_WAIT=30 /usr/sbin/rainyday-gpud &
+    i=0; while [ $i -lt 20 ] && [ ! -s /run/gpu/wanted ]; do sleep 1; i=$((i + 1)); done
+    echo "gpu: wanted $(cat /run/gpu/wanted)"
+    echo "gpu: late, before: $(ls /dev/dri 2>/dev/null | wc -w) cards"
+    cp /root-dh $b/.new && mv $b/.new $b/drmhost-radeon
+    wait $!; echo "gpu: late, wanted $(wc -l < /run/gpu/wanted)" ;;
   *) GPUD_WAIT=30 /usr/sbin/rainyday-gpud ;;
 esac
 p=$(cat /run/gpu/*.pid 2>/dev/null)
@@ -168,5 +180,14 @@ need held 'rainyday-gpud: 0000:00:01.0: card held by pid [0-9]* (drmhost-holder)
 need held '^gpu: held 1 0$'
 need held '^gpu: let go 1$'
 need held 'screen: back from the device gate'
+
+boot late "gpudtest=late"
+need late 'rainyday-gpud: 0000:00:01.0 (1234:1111): drmhost-radeon is not here (yet)'
+need late '^gpu: wanted 0000:00:01.0 1234:1111 drmhost-radeon'
+need late '^gpu: late, before: 0 cards'
+need late 'rainyday-gpud: 0000:00:01.0: dri/card0 served as /dev/dri/card0'
+need late '^gpu: late, wanted 0'
+need late 'screen: on the display driver.s buffer'
+need late '^gpu: card0 .*card0'
 
 [[ $ok == 1 ]] && echo "gpudtest: PASS" || { echo "gpudtest: FAIL"; exit 1; }

@@ -37,3 +37,4 @@ framebuffer, builds drmhost-virtio on the machine, and gpud serves
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-23: mklive without drmhost binaries by default (GPU_BINARIES=1 keeps them, with firmware and source); drivers/gpu/pci-ids.txt, the cards' table, in the repository (drivers/gpu/mkids.sh; the built drivers' tables the same); gpud: a card whose driver is missing keeps the firmware's screen, /run/gpu/wanted names the driver, taken within seconds of its coming. gpudtest (five boots) PASS on seven. The installed system never started gpud: it does now, with a safe graphics entry; it also keeps rumpusb's lines. Image, NVMe install, BIOS and UEFI starts checked in VMs.

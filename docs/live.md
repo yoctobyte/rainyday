@@ -171,25 +171,34 @@ stub's list, and falling back without it).
 
 ## Display drivers
 
-When drivers/gpu's drmhost binaries were built before the image, the live
-system carries them in /usr/libexec/rainyday. That is Linux's DRM drivers
+The image carries no display driver, only what starts one: they are Linux's
+DRM drivers (GPL-2.0), handed out as source and built on the machine
+(PROVENANCE.md, ticket 0174). Until its driver is there a card keeps the
+firmware's screen, and /run/gpu/wanted names the driver it needs. Put that
+binary into /usr/libexec/rainyday (under another name first, then renamed)
+and the card is taken within seconds, without a restart.
+
+`GPU_BINARIES=1 tools/mklive.sh ...` puts drivers/gpu's drmhost binaries in,
+for our own test machines, with their source in /usr/src: Linux's DRM drivers
 as processes (ticket 0064), one binary per family: drmhost-radeon (which
 also has bochs), drmhost-amdgpu, drmhost-i915, drmhost-nouveau and
 drmhost-virtio (QEMU's virtio-gpu). Where two
 tables claim a card (AMD's SI and CIK generations), the first in that order
 takes it, unless the boot line says otherwise (`rainyday.gpu=amdgpu`: amdgpu
-for such a card). The image also carries their firmware in /lib/firmware, unpacked
+for such a card). Such an image also carries their firmware in /lib/firmware, unpacked
 from the build host's linux-firmware: radeon/, amdgpu/, i915/, and the part
 of nvidia/ nouveau loads (GSP 535.113.01, no Tegra, nothing of NVIDIA's own
 driver). Those come to some 150 MB of the image's memory; the binaries are
-installed without their debug information (their symbols kept). Two
-small DRM clients come along to see a driver work: `gfxdemo` (moving
+installed without their debug information (their symbols kept).
+
+Two small DRM clients come along to see a driver work: `gfxdemo` (moving
 pictures, page-flipped on vblank) and `kmstest`.
 
 init runs `rainyday-gpud` once. For each display controller no kernel
 driver holds:
 1. It looks the card up in the drivers' own PCI tables
-   (/usr/share/rainyday/gpu/ids, made from each binary's `--ids`).
+   (/usr/share/rainyday/gpu/ids: drivers/gpu/pci-ids.txt, which
+   drivers/gpu/mkids.sh makes from each binary's `--ids`).
 2. It gives the card to the device gate.
 3. It starts the matching drmhost, which runs as the user `drv-gpu` once
    it serves the card. For Intel graphics on bus 0 it first copies the
@@ -215,7 +224,7 @@ every driver away. Each driver's output goes to /run/gpu/SLOT.log, and
 gpud's verdicts are in /run/gpu/gpud.log and on the console.
 
 Checked by tools/gpudtest.sh (QEMU's VGA through GRUB: auto, safe, a
-failing driver, and a card held after its driver's end), which is part of
+failing driver, a card held after its driver's end, and a driver that comes after boot), which is part of
 precommit. On real hardware: radeon on an AMD Bonaire card, and i915 on
 an Intel NUC (HD 6000), where Vulkan (hasvk), VA-API (iHD) and vkmark run
 from Alpine's packages (ticket 0087).

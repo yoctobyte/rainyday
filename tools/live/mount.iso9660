@@ -1,0 +1,5 @@
+#!/bin/sh
+# mount.iso9660: mount(8)'s helper for CDs, DVDs and their images: isofs, our
+# own reader, confined, over FUSE (ticket 0173). mount SPEC DIR [-o OPTS]; the
+# options change nothing: always read-only, nosuid, nodev
+exec /usr/sbin/isofs -d "$1" "$2"

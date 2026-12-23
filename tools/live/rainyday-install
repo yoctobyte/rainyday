@@ -73,18 +73,15 @@ for d in dev proc sys run tmp mnt media; do
     mkdir -p "/mnt/$d"
 done
 chmod 1777 /mnt/tmp
-# (the driver instances under their own names, usbhid.1 ... as the live
-# image has them: busybox init keeps one entry per command)
+# (the USB and network drivers as this live system starts them: usbhid or
+# NetBSD's stack, rumpusb, with its clients; rumpnic)
 {
     echo "::sysinit:/etc/rc.rainyday"
     echo "tty1::respawn:/sbin/getty 38400 tty1 linux"
-    for i in 1 2 3 4 5 6 7 8; do
-        [ -e "/usr/sbin/usbhid.$i" ] && echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
-    done
-    for i in 1 2; do
-        [ -e "/usr/sbin/rumpnic.$i" ] && echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
-    done
+    grep -E '^::respawn:.*/usr/sbin/(usbhid|usbhid-bus|rumpusb|rumpnic)[. ]' /etc/inittab
     [ -x /etc/rc.netlate ] && echo "::respawn:/etc/rc.netlate"
+    # (display drivers as processes, once they are in /usr/libexec/rainyday)
+    [ -x /usr/sbin/rainyday-gpud ] && echo "::once:/usr/sbin/rainyday-gpud"
     # (the power button: acpid runs /etc/acpi/PWRF/00000080, a poweroff)
     [ -x /sbin/acpid ] && [ -x /etc/acpi/PWRF/00000080 ] && echo "::respawn:/sbin/acpid -f"
     echo "::ctrlaltdel:/sbin/reboot"
@@ -106,14 +103,12 @@ hostname -F /etc/hostname
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
 chmod 755 /mnt/etc/rc.rainyday
-# USB keyboards and mice: the userland driver, if this image has it, with
+# USB keyboards and mice: the userland drivers, if this image has them, with
 # every xHCI, EHCI, OHCI and UHCI controller kept for it (an instance for each
 # controller: each takes the first one nobody holds; the rest wait)
 gate=
-if [ -x /usr/sbin/usbhid ]; then
+if [ -x /usr/sbin/usbhid ] || [ -x /usr/sbin/rumpusb ]; then
     gate=" vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0310:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
-else
-    sed -i '/usbhid/d' /mnt/etc/inittab
 fi
 echo "UUID=$uuid / ext4 defaults 0 1" > /mnt/etc/fstab
 echo rainyday > /mnt/etc/hostname
@@ -161,6 +156,10 @@ menuentry "Rainyday" {
 menuentry "Rainyday, the firmware's screen size" {
     multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate
     if [ "\$grub_platform" = pc ]; then set gfxpayload=text; fi
+    boot
+}
+menuentry "Rainyday, safe graphics" {
+    multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate rainyday.graphics=safe
     boot
 }
 EOF

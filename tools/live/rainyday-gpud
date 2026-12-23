@@ -24,6 +24,12 @@
 # did may have left the screen dark: the console is on the serial line
 # too, and rainyday.graphics=safe (the boot menu's "safe graphics") keeps
 # every driver away next time. Each driver's output: /run/gpu/SLOT.log.
+#
+# A driver may come later (ticket 0174: images carry none, they are built on
+# the machine): a card whose driver is not in $GPUD_BIN yet keeps the
+# firmware's screen, /run/gpu/wanted says which (SLOT VENDOR:DEVICE BINARY),
+# and the card is taken once the binary is there. Put it there whole: copied
+# under another name in that directory, then renamed.
 ids=${GPUD_IDS:-/usr/share/rainyday/gpu/ids}
 bin=${GPUD_BIN:-/usr/libexec/rainyday}
 wait=${GPUD_WAIT:-60}
@@ -56,6 +62,7 @@ match() {
 }
 match1() {
   while read -r iv idv isv isd icls imask ib; do
+    case $iv in '#'*) continue ;; esac
     [ -z "$only" ] || [ "$ib" = "$only" ] || continue
     [ "$iv" = ffff ] || [ "$iv" = "$1" ] || continue
     [ "$idv" = ffff ] || [ "$idv" = "$2" ] || continue
@@ -70,6 +77,9 @@ match1() {
 hex4() { v=$(cat "$1" 2>/dev/null); v=${v#0x}; echo "$v"; }
 
 card=0
+late=                                   # (the later rounds: only the cards in wanted)
+: > "$run/wanted"
+cards() {
 for d in /sys/bus/pci/devices/*; do
   [ -e "$d/uevent" ] || continue
   cls= drv=
@@ -78,11 +88,21 @@ for d in /sys/bus/pci/devices/*; do
   done < "$d/uevent"
   case $cls in 3????) ;; *) continue ;; esac      # (PCI_CLASS: hex, no leading zero)
   slot=${d##*/}
+  if [ -n "$late" ]; then
+    b=$(sed -n "s/^$slot [^ ]* //p" "$run/wanted")
+    [ -n "$b" ] && [ -x "$bin/$b" ] || continue
+    sed -i "/^$slot /d" "$run/wanted"
+  fi
   [ -z "$drv" ] || { say "$slot: $drv has it"; continue; }
   v=$(hex4 "$d/vendor") dv=$(hex4 "$d/device") sv=$(hex4 "$d/subsystem_vendor") sd=$(hex4 "$d/subsystem_device")
   b=$(match "$v" "$dv" "$sv" "$sd" "$cls")
-  if [ -z "$b" ] || [ ! -x "$bin/$b" ]; then
-    say "$slot ($v:$dv): no driver for it here: the firmware's screen"
+  if [ -z "$b" ]; then
+    say "$slot ($v:$dv): no driver for it: the firmware's screen"
+    continue
+  fi
+  if [ ! -x "$bin/$b" ]; then
+    say "$slot ($v:$dv): $b is not here (yet): the firmware's screen until it is"
+    echo "$slot $v:$dv $b" >> "$run/wanted"
     continue
   fi
   before=$(ls /dev/vfio 2>/dev/null)
@@ -176,5 +196,12 @@ for d in /sys/bus/pci/devices/*; do
   fi
   say "$slot: $(grep -a '^drmhost: .* served as' "$lg" | head -n 1 | sed 's/^drmhost: //')"
   card=$((card + 1))
+done
+}
+cards
+late=1
+while [ -s "$run/wanted" ]; do
+  sleep 3
+  while read -r _ _ b; do [ -x "$bin/$b" ] && echo "$b"; done < "$run/wanted" | grep -q . && cards
 done
 exit 0

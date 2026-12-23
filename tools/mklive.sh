@@ -117,6 +117,13 @@ if [[ -x $rumpfs ]]; then
   for ty in vfat msdos iso9660 udf; do ln -sf mount.rumpfs "$t/sbin/mount.$ty"; done
   install -m 644 "$here/../drivers/rumpfs/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd-fs"
 fi
+# ISO 9660 by our own reader, drivers/build/isofs, when built (ticket 0173): before rumpfs's
+isofs=${ISOFS:-$here/../drivers/build/isofs}
+if [[ -x $isofs ]]; then
+  install -m 755 "$isofs" "$t/usr/sbin/isofs"
+  mkdir -p "$t/sbin"; rm -f "$t/sbin/mount.iso9660"
+  install -m 755 "$here/live/mount.iso9660" "$t/sbin/mount.iso9660"
+fi
 # NTFS and exFAT: Alpine's ntfs-3g and fuse-exfat in USERLAND (docs/live.md), as their own helpers; util-linux's
 # mount(8) names blkid's "ntfs" ntfs3, the kernel's, and looks for mount.ntfs3 (ticket 0126 step 3)
 [[ -e $t/sbin/mount.ntfs-3g && ! -e $t/sbin/mount.ntfs3 ]] && ln -s mount.ntfs-3g "$t/sbin/mount.ntfs3"
@@ -136,14 +143,16 @@ if [[ -x $rumpnic ]]; then
     echo 'drv-net:!::0:::::' >> "$t/etc/shadow"
   }
 fi
-# display drivers (ticket 0065): drivers/gpu's drmhost binaries, when
-# built (GPUDIR=... another place), one per driver family: drmhost (bochs
-# and radeon: installed as drmhost-radeon), drmhost-i915, drmhost-amdgpu,
-# ...; their PCI tables (each binary's --ids) in one table for
-# rainyday-gpud, which init runs once; their firmware from FIRMWARE=
-# (default /lib/firmware, the build host's linux-firmware: .zst and .xz
-# unpacked). rainyday.graphics=safe (GRUB's "safe graphics") keeps them
-# off the cards.
+# display drivers (tickets 0065, 0174): rainyday-gpud, which init runs, and
+# its table of cards (drivers/gpu/pci-ids.txt), but no driver: they are
+# Linux's (GPL-2.0), handed out as source only and built on the machine
+# (PROVENANCE.md); gpud takes the card when its driver has come.
+# GPU_BINARIES=1, for our own test machines: drivers/gpu's drmhost binaries
+# too, those built (GPUDIR=... another place), one per driver family: drmhost
+# (bochs and radeon: installed as drmhost-radeon), drmhost-i915,
+# drmhost-amdgpu, ...; their firmware from FIRMWARE= (default /lib/firmware,
+# the build host's linux-firmware: .zst and .xz unpacked) and their source.
+# rainyday.graphics=safe (GRUB's "safe graphics") keeps them off the cards.
 gpudir=${GPUDIR:-$here/../drivers/gpu/build}
 fwsrc=${FIRMWARE:-/lib/firmware}
 # a family's firmware (FIRMWARE/radeon, amdgpu, i915; nvidia for nouveau),
@@ -170,19 +179,19 @@ fwcopy() {
   done
 }
 gpus=()
-for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do
+if [[ ${GPU_BINARIES:-0} == 1 ]]; then for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do
   [[ -x $b && -f $b ]] || continue
   n=${b##*/}; [[ $n == drmhost ]] && n=drmhost-radeon
   gpus+=("$n")
   install -D -m 755 "$b" "$t/usr/libexec/rainyday/$n"
   strip --strip-debug "$t/usr/libexec/rainyday/$n"   # (its symbols kept: backtraces)
-  "$b" --ids 2>/dev/null | grep -E '^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{6} [0-9a-f]{6} ' |
-    awk -v n="$n" '{ $7 = n; print }' >> "$work/gpu-ids"
   fam=${n#drmhost-}
   case $fam in nouveau) fw=nvidia ;; *) fw=$fam ;; esac
   [[ -d $fwsrc/$fw ]] && fwcopy "$fwsrc/$fw" "$t/lib/firmware/$fw"
-done
+done; fi
 if ((${#gpus[@]})); then
+  "$here/../drivers/gpu/mkids.sh" "$gpudir" 2>/dev/null | cmp -s - "$here/../drivers/gpu/pci-ids.txt" ||
+    echo "mklive: WARNING: drivers/gpu/pci-ids.txt is not these binaries' table (drivers/gpu/mkids.sh)" >&2
   # their complete source beside them (GPL-2.0; ticket 0088): GPUSRC= a
   # tarball made for these binaries, else drivers/gpu/srcs.sh makes one
   # (kept in GPUDIR, made again when a binary is newer)
@@ -194,18 +203,19 @@ if ((${#gpus[@]})); then
   fi
   [[ -s $gsrc ]] || { echo "mklive: no source for the display drivers ($gsrc): not shipping them without it" >&2; exit 1; }
   install -D -m 644 "$gsrc" "$t/usr/src/drmhost-sources.tar.gz"
-  install -D -m 644 "$work/gpu-ids" "$t/usr/share/rainyday/gpu/ids"
-  install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
-  # and two DRM clients to see a driver work: gfxdemo (moving pictures,
-  # page-flipped, for GFX_SECONDS) and kmstest (bars, flips, fences)
-  gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/gfxdemo" "$here/../user/gfxdemo.c" -lm
-  gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/kmstest" "$here/../user/kmstest.c"
-  grep -q '^drv-gpu:' "$t/etc/passwd" || {
-    echo 'drv-gpu:x:152:152:display driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
-    echo 'drv-gpu:x:152:' >> "$t/etc/group"
-    echo 'drv-gpu:!::0:::::' >> "$t/etc/shadow"
-  }
 fi
+install -D -m 644 "$here/../drivers/gpu/pci-ids.txt" "$t/usr/share/rainyday/gpu/ids"
+install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
+mkdir -p "$t/usr/libexec/rainyday"
+# and two DRM clients to see a driver work: gfxdemo (moving pictures,
+# page-flipped, for GFX_SECONDS) and kmstest (bars, flips, fences)
+gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/gfxdemo" "$here/../user/gfxdemo.c" -lm
+gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/kmstest" "$here/../user/kmstest.c"
+grep -q '^drv-gpu:' "$t/etc/passwd" || {
+  echo 'drv-gpu:x:152:152:display driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
+  echo 'drv-gpu:x:152:' >> "$t/etc/group"
+  echo 'drv-gpu:!::0:::::' >> "$t/etc/shadow"
+}
 ln -sf /sbin/init "$t/init"
 # Each driver instance under its own name (usbhid.1 ... usbhid.8, links
 # to the one program): busybox init keeps one entry per command, so eight
@@ -239,7 +249,7 @@ ln -sf /sbin/init "$t/init"
     done
   fi
   echo "::respawn:/etc/rc.netlate"       # (rumpnic's interfaces, USB adapters')
-  ((${#gpus[@]})) && echo "::once:/usr/sbin/rainyday-gpud"
+  echo "::once:/usr/sbin/rainyday-gpud"
   # ssh (SSH_KEYS=): host keys made at first use (-R), keys only (-s)
   [[ -n ${SSH_KEYS:-} ]] && echo "::respawn:/usr/sbin/dropbear -F -R -E -s"
   if [[ -e $t/sbin/acpid ]]; then        # the power button: busybox acpid, its handler a poweroff
