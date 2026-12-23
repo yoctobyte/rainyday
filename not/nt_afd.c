@@ -51,7 +51,7 @@ enum {
     GET_CONNECT_DATA = 22, GET_CONNECT_OPTIONS = 23, GET_DISCONNECT_DATA = 24, GET_DISCONNECT_OPTIONS = 25,
     SET_CONNECT_DATA_SIZE = 26, SET_CONNECT_OPTIONS_SIZE = 27, SET_DISCONNECT_DATA_SIZE = 28,
     SET_DISCONNECT_OPTIONS_SIZE = 29, GET_INFO = 30, EVENT_SELECT = 33, ENUM_NETWORK_EVENTS = 34,
-    DEFER_ACCEPT = 35, GET_PENDING_CONNECT_DATA = 41,
+    DEFER_ACCEPT = 35, GET_PENDING_CONNECT_DATA = 41, SUPER_ACCEPT = 32, SUPER_CONNECT = 49,
 };
 /* the poll state's events, and their index in the status array (FD_*_BIT) */
 enum {
@@ -92,7 +92,7 @@ struct afd {
 };
 static struct afd *afds;
 
-enum { O_CONNECT, O_RECV, O_SEND, O_SELECT, O_LISTEN, O_ICMP };
+enum { O_CONNECT, O_RECV, O_SEND, O_SELECT, O_LISTEN, O_ICMP, O_SUPER_ACCEPT };
 struct aop {
     struct aop *next;
     int kind;
@@ -368,6 +368,8 @@ int afd_set_info(struct call *c, struct handle *h)
 /* ---- the poll state ---- */
 
 static void select_try_all(void);
+static uint64_t connect_data_sent(struct aop *o);
+static struct afd *afd_at(int pid, uint64_t h);
 
 static void es_signal(struct afd *a)
 {
@@ -413,7 +415,7 @@ static void refresh(struct afd *a)
             for (struct aop *o = ops, *n; o; o = n) {
                 n = o->next;
                 if (o->a == a && o->kind == O_CONNECT)
-                    op_finish(o, st, 0);
+                    op_finish(o, st, !e ? connect_data_sent(o) : 0);
             }
             if (!e)
                 refresh(a);
@@ -445,6 +447,16 @@ static void refresh(struct afd *a)
             a->state &= ~EV_OOB;
     }
     es_signal(a);
+}
+
+/* SUPER_CONNECT's (ConnectEx's) data, sent once connected: how much went (a stream's send buffer takes a first
+   send whole in practice; what did not go is not retried: ConnectEx reports what was sent) */
+static uint64_t connect_data_sent(struct aop *o)
+{
+    if (!o->data || !o->len || o->a->fd < 0)
+        return 0;
+    ssize_t n = send(o->a->fd, o->data, o->len, MSG_NOSIGNAL | MSG_DONTWAIT);
+    return n > 0 ? (uint64_t)n : 0;
 }
 
 /* ---- operations: answered now, or kept till their socket is ready ---- */
@@ -701,6 +713,57 @@ static int try_listen(struct aop *o, uint32_t *st, uint64_t *info)
     return 0;
 }
 
+/* SUPER_ACCEPT (AcceptEx): the listener's next connection given to the accept socket (as WAIT_FOR_LISTEN and
+   ACCEPT together), then into out: the receive data (what is there now, up to ReceiveDataLength: not waited
+   for), the local address, the remote one, each a Windows sockaddr at its area's start and its length in the
+   area's last WORD (where msafd's GetAcceptExSockaddrs reads it). o->addr: the accept socket's handle;
+   afdflags, tdiflags, addrlen: the three lengths */
+static int try_super_accept(struct aop *o, uint32_t *st, uint64_t *info)
+{
+    struct afd *t = afd_at(o->pid, o->addr);
+    uint32_t r = o->afdflags, l = o->tdiflags, m = (uint32_t)o->addrlen;
+    if (!t || t == o->a || (uint64_t)r + l + m > o->outlen || l < 18 || m < 18) {
+        *st = STATUS_INVALID_PARAMETER, *info = 0;
+        return 0;
+    }
+    struct acc *x = acc_next(o->a);
+    if (!x)
+        return 1;
+    for (struct acc **pp = &o->a->accq; *pp; pp = &(*pp)->next)
+        if (*pp == x) {
+            *pp = x->next;
+            break;
+        }
+    if (t->fd >= 0)
+        close(t->fd);
+    t->fd = x->fd, t->connected = 1, t->connecting = 0, t->listening = 0, t->state = 0;
+    free(x);
+    uint8_t *b = calloc(1, (size_t)r + l + m);
+    if (!b) {
+        *st = STATUS_NO_MEMORY, *info = 0;
+        return 0;
+    }
+    ssize_t got = r ? recv(t->fd, b, r, MSG_DONTWAIT) : 0;
+    if (got < 0)
+        got = 0;
+    for (int peer = 0; peer < 2; peer++) {
+        struct sockaddr_storage sa;
+        socklen_t salen = sizeof sa;
+        uint32_t at = peer ? r + l : r, room = peer ? m : l;
+        memset(&sa, 0, sizeof sa);
+        if ((peer ? getpeername : getsockname)(t->fd, (struct sockaddr *)&sa, &salen) || salen > room - 2)
+            continue;
+        uint16_t n = (uint16_t)sa_to_win(&sa, salen, b + at);
+        memcpy(b + at + room - 2, &n, 2);
+    }
+    int bad = poke(o->pid, o->out, b, (size_t)r + l + m);
+    free(b);
+    o->a->es_dis &= ~EV_ACCEPT;
+    refresh(t);
+    *st = bad ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS, *info = bad ? 0 : (uint64_t)got;
+    return 0;
+}
+
 /* ---- select: AFD_POLL_INFO {LARGE_INTEGER Timeout; ULONG HandleCount; ULONG_PTR Exclusive;
    {SOCKET Handle; ULONG Events; NTSTATUS Status} Handles[]}; the answer in place: Events = those that are
    so, Status 0 ---- */
@@ -934,7 +997,8 @@ static void run(struct afd *a)
         uint32_t st = 0;
         uint64_t info = 0;
         int more = o->kind == O_RECV ? try_recv(o, &st, &info) : o->kind == O_SEND ? try_send(o, &st, &info)
-                 : o->kind == O_LISTEN ? try_listen(o, &st, &info) : o->kind == O_ICMP ? try_icmp(o, &st, &info) : 1;
+                 : o->kind == O_LISTEN ? try_listen(o, &st, &info) : o->kind == O_ICMP ? try_icmp(o, &st, &info)
+                 : o->kind == O_SUPER_ACCEPT ? try_super_accept(o, &st, &info) : 1;
         if (!more) {
             op_finish(o, st, info);
             n = ops;                    /* (the list changed: from the start; those done are gone) */
@@ -1784,6 +1848,73 @@ void afd_ioctl(struct call *c, struct handle *h)
     case GET_CONNECT_DATA: case GET_CONNECT_OPTIONS: case GET_DISCONNECT_DATA: case GET_DISCONNECT_OPTIONS:
         answer(c, op_new(c, a, -1), STATUS_SUCCESS, 0);        /* (TCP/IP has no connect data) */
         return;
+    case SUPER_CONNECT: {               /* AFD_SUPER_CONNECT_INFO {BOOLEAN SanActive; TRANSPORT_ADDRESS} (ConnectEx);
+                                           out: the data to send once connected */
+        struct sockaddr_storage sa;
+        socklen_t salen;
+        if (inlen < 12 || ta_to_sa(b + 4, inlen - 4, &sa, &salen) || a->fd < 0) {
+            answer(c, 0, STATUS_INVALID_PARAMETER, 0);
+            return;
+        }
+        struct aop *o = op_new(c, a, O_CONNECT);
+        if (!o) {
+            answer(c, 0, STATUS_NO_MEMORY, 0);
+            return;
+        }
+        if (outlen) {                   /* (copied now: the buffer is the caller's till the operation ends) */
+            o->data = malloc(outlen), o->len = outlen;
+            if (!o->data || peek(pid, out, o->data, outlen)) {
+                answer(c, o, o->data ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY, 0);
+                return;
+            }
+        }
+        if (connect(a->fd, (struct sockaddr *)&sa, salen) == 0) {
+            a->connected = 1;
+            set_ev(a, EV_CONNECT, B_CONNECT, 0);
+            uint64_t sent = connect_data_sent(o);
+            refresh(a);
+            select_try_all();
+            answer(c, o, STATUS_SUCCESS, sent);
+            return;
+        }
+        if (errno == EINPROGRESS) {
+            a->connecting = 1;
+            a->state &= ~(EV_CONNECT | EV_CONNECT_FAIL);
+            keep(c, o);
+            return;
+        }
+        uint32_t st = from_errno_net(errno);
+        set_ev(a, EV_CONNECT_FAIL, B_CONNECT, st);
+        es_signal(a);
+        select_try_all();
+        answer(c, o, st, 0);
+        return;
+    }
+    case SUPER_ACCEPT: {                /* AFD_SUPER_ACCEPT_INFO {BOOLEAN SanActive, FixAddressAlignment; HANDLE
+                                           AcceptHandle; ULONG ReceiveDataLength, LocalAddressLength,
+                                           RemoteAddressLength} (AcceptEx), on the listener */
+        if (!a->listening || inlen < 28) {
+            answer(c, 0, STATUS_INVALID_PARAMETER, 0);
+            return;
+        }
+        struct aop *o = op_new(c, a, O_SUPER_ACCEPT);
+        if (!o) {
+            answer(c, 0, STATUS_NO_MEMORY, 0);
+            return;
+        }
+        memcpy(&o->addr, b + 8, 8);
+        o->afdflags = *(uint32_t *)(b + 16), o->tdiflags = *(uint32_t *)(b + 20), o->addrlen = *(uint32_t *)(b + 24);
+        uint32_t st;
+        uint64_t info;
+        if (try_super_accept(o, &st, &info)) {
+            keep(c, o);
+            return;
+        }
+        refresh(a);
+        select_try_all();
+        answer(c, o, st, info);
+        return;
+    }
     default:
         fprintf(stderr, "not: AFD operation %d: not implemented\n", op);
         answer(c, 0, ST_INVALID_DEVICE_REQUEST, 0);
