@@ -775,6 +775,12 @@ int pipe_query_info(struct call *c, struct handle *h)
                 : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 40));
         return 1;
     }
+    if (cls == 14) {                    /* FilePositionInformation: a pipe's is 0, as NT's npfs */
+        uint64_t z = 0;
+        done(c, len < 8 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, &z, 8) ? STATUS_ACCESS_VIOLATION
+                : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 8));
+        return 1;
+    }
     if (cls == 5) {                     /* FileStandardInformation: what there is to read as its size */
         uint64_t b[3] = { 0, in ? (uint64_t)data_bytes(in, e, 0, 0) : 0, 1 };
         b[0] = b[1];

@@ -859,6 +859,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiLineTo", nt_gdi_line_to },
     { "NtGdiRectangle", nt_gdi_rectangle },
     { "NtGdiEllipse", nt_gdi_ellipse },
+    { "NtGdiArcInternal", nt_gdi_arc_internal },
+    { "NtUserDisableThreadIme", nt_user_disable_thread_ime },
     { "NtGdiPolyPolyDraw", nt_gdi_poly_poly_draw },
     { "NtGdiBeginPath", nt_gdi_begin_path },
     { "NtGdiEndPath", nt_gdi_end_path },

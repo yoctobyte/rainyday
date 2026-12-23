@@ -11333,3 +11333,9 @@ void nt_user_get_combo_box_info(struct call *c)
     }
     wnd_call(c, w, 0x0164 /* CB_GETCOMBOBOXINFO */, 0, arg(c, 1), 0, -1, combo_info_sent, 0);
 }
+
+/* NtUserDisableThreadIme(thread id): NOT keeps no IME windows (the host's input method composes): done */
+void nt_user_disable_thread_ime(struct call *c)
+{
+    done_value(c, 1);
+}

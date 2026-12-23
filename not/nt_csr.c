@@ -305,6 +305,13 @@ void nt_request_wait_reply_port(struct call *c)
         if (verbose)
             fprintf(stderr, "not:   csr: console call %u declined (no console object yet)\n", api & 0xFFFF);
         st = STATUS_INVALID_HANDLE;
+    } else if (api == (CONSRV << 16 | 547)) {   /* ConsolepVerifyIoHandle: IsValid (Data + 0): no console objects in
+                                                   NOT, so none is a console's (kernel32 asks it for its handles) */
+        uint32_t no = 0;
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + MSG_DATA, &no, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    } else if (api == (CONSRV << 16 | 549)) {   /* ConsolepFree (FreeConsole): nothing kept for it */
+        st = STATUS_SUCCESS;
     } else if (api == (USERSRV << 16 | 1029)) {        /* UserpGetThreadConsoleDesktop: ThreadId, ConsoleDesktop
                                                        (Data + 8): none (GetThreadDesktop's first step, since
                                                        ReactOS's 2026 user32) */

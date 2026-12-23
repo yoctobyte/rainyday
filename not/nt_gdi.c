@@ -26,6 +26,7 @@
    StretchDIBits and SetDIBitsToDevice (uncompressed DIBs), monochrome
    conversions as Windows', GetDeviceCaps. */
 #define _GNU_SOURCE
+#include <math.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -5513,5 +5514,75 @@ void nt_gdi_set_device_gamma_ramp(struct call *c)
                 done_value(c, 0);
                 return;
             }
+    done_value(c, 1);
+}
+
+/* NtGdiArcInternal(type, hdc, l, t, r, b, xstart, ystart, xend, yend): an arc of the ellipse in the rectangle,
+   counterclockwise from the ray through the start point to the ray through the end one (both whole: the
+   same ray, the whole ellipse). type 0 Arc, 1 ArcTo (a line from the current position to its start; its end
+   the new one), 2 Chord (closed by a line, the brush inside), 3 Pie (closed through the centre) */
+void nt_gdi_arc_internal(struct call *c)
+{
+    uint32_t type = (uint32_t)arg(c, 0);
+    struct gobj *dc = gobj_get(arg(c, 1), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!a || type > 3 || dc_tools(dc, &p, &br, &di) || canvas_of(dc, &v, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t l = (int32_t)arg(c, 2), t = (int32_t)arg(c, 3), r = (int32_t)arg(c, 4), b = (int32_t)arg(c, 5);
+    if (l > r) { int32_t k = l; l = r; r = k; }
+    if (t > b) { int32_t k = t; t = b; b = k; }
+    double cx = (l + r - 1) / 2.0, cy = (t + b - 1) / 2.0, ax = (r - l - 1) / 2.0, ay = (b - t - 1) / 2.0;
+    if (ax < 0.5 || ay < 0.5) {
+        canvas_done(&v);
+        done_value(c, 1);
+        return;
+    }
+    double a0 = atan2(-((int32_t)arg(c, 7) - cy) / ay, ((int32_t)arg(c, 6) - cx) / ax),
+           a1 = atan2(-((int32_t)arg(c, 9) - cy) / ay, ((int32_t)arg(c, 8) - cx) / ax);
+    if (a1 <= a0)
+        a1 += 2 * M_PI;
+    int n = (int)((a1 - a0) * (ax > ay ? ax : ay) / 2) + 2;       /* (a point every two pixels or so) */
+    if (n > 4096)
+        n = 4096;
+    int32_t *pt = malloc(sizeof *pt * 2 * (n + 2));
+    if (!pt) {
+        canvas_done(&v);
+        done_value(c, 0);
+        return;
+    }
+    int m = 0;
+    for (int i = 0; i <= n; i++, m++) {
+        double th = a0 + (a1 - a0) * i / n;
+        pt[2 * m] = (int32_t)lround(cx + ax * cos(th));
+        pt[2 * m + 1] = (int32_t)lround(cy - ay * sin(th));
+    }
+    if (type == 3) {                    /* (the pie's centre) */
+        pt[2 * m] = (int32_t)lround(cx), pt[2 * m + 1] = (int32_t)lround(cy);
+        m++;
+    }
+    if (type >= 2 && br != ~0u) {
+        uint32_t cnt = (uint32_t)m;
+        poly_fill_n(&v, pt, &cnt, 1, br, p.rop2, 0);
+    }
+    int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent);
+    if (p.color != ~0u) {
+        int phase = 0;
+        if (type == 1)
+            line(&v, cur[0], cur[1], pt[0], pt[1], &p, &phase);
+        for (int i = 0; i + 1 < m; i++)
+            line(&v, pt[2 * i], pt[2 * i + 1], pt[2 * i + 2], pt[2 * i + 3], &p, &phase);
+        if (type >= 2)
+            line(&v, pt[2 * (m - 1)], pt[2 * (m - 1) + 1], pt[0], pt[1], &p, &phase);
+    }
+    if (type == 1)
+        cur[0] = pt[2 * n], cur[1] = pt[2 * n + 1];
+    free(pt);
+    canvas_done(&v);
     done_value(c, 1);
 }
