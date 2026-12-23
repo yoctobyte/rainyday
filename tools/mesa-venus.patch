@@ -444,15 +444,14 @@
     }
     const struct VkRingPriorityInfoMESA priority_info = {
        .sType = VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA,
---- a/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 06:07:04.415573790 +0100
-+++ b/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 06:07:04.420774118 +0100
-@@ -962,18 +962,13 @@
+--- a/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 12:16:42.039791552 +0100
++++ b/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 12:16:42.068065049 +0100
+@@ -961,21 +961,12 @@
+    wsi->alloc = alloc;
     wsi->wsi = wsi_device;
  
-    if (!wsi_device->sw) {
-+      /* rainyday 0169 (tools/mesa-venus.patch): no DXGI or DirectComposition (ReactOS has neither): the swapchains'
-+         CPU images, presented with GDI, as for a driver without a D3D12 queue (venus has none) */
-       wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
+-   if (!wsi_device->sw) {
+-      wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
 -      if (!wsi->dxgi.factory) {
 -         vk_free(alloc, wsi);
 -         result = VK_ERROR_INITIALIZATION_FAILED;
@@ -460,13 +459,18 @@
 -      }
 -      wsi->dxgi.dcomp = dcomp_get_device();
 -      if (!wsi->dxgi.dcomp) {
-+      wsi->dxgi.dcomp = wsi->dxgi.factory ? dcomp_get_device() : NULL;
-+      if (!wsi->dxgi.dcomp && wsi->dxgi.factory) {
-          wsi->dxgi.factory->Release();
+-         wsi->dxgi.factory->Release();
 -         vk_free(alloc, wsi);
 -         result = VK_ERROR_INITIALIZATION_FAILED;
 -         goto fail;
-+         wsi->dxgi.factory = NULL;
-       }
-    }
+-      }
+-   }
++   /* rainyday 0169 (tools/mesa-venus.patch): no DXGI factory or DirectComposition: the swapchains' CPU images,
++      presented with GDI, as for a driver without a D3D12 queue (venus has none; ReactOS has neither). Not even asked
++      for: the dxgi.dll found first may be DXVK's, whose CreateDXGIFactory2, called here from inside DXVK's own adapter
++      enumeration (vkEnumeratePhysicalDevices), waited on DXVK's lock for ever */
++   wsi->dxgi.factory = NULL;
++   wsi->dxgi.dcomp = NULL;
  
+    wsi->base.get_support = wsi_win32_surface_get_support;
+    wsi->base.get_capabilities2 = wsi_win32_surface_get_capabilities2;
