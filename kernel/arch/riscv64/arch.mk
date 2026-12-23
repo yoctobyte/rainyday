@@ -6,7 +6,7 @@
 # linker relaxation, so gp stays the program's too.
 ARCH_SRCS := arch/riscv64/boot.S arch/riscv64/entry.S arch/riscv64/uaccess.S arch/riscv64/fpu.S arch/riscv64/canary.c \
         arch/riscv64/cpu.c arch/riscv64/vm.c arch/riscv64/plic.c arch/riscv64/timer.c arch/riscv64/smp.c \
-        arch/riscv64/setup.c arch/riscv64/thread.c arch/riscv64/signal.c arch/riscv64/cpuinfo.c \
+        arch/common/efi_stub.c arch/riscv64/setup.c arch/riscv64/thread.c arch/riscv64/signal.c arch/riscv64/cpuinfo.c \
         $(call unit,PTRACE,arch/riscv64/ptrace_regs.c) $(call unit,VDSO,arch/riscv64/vdso.S)
 include arch/common/common.mk
 
@@ -21,7 +21,7 @@ CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -ffreestanding -fno-pic -fstack-protect
            -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -mno-relax -fno-omit-frame-pointer \
            -fno-asynchronous-unwind-tables -fno-builtin $(INCLUDES)
 COMPILE  = $(RISCV64_CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/arch/riscv64/canary.o: CFLAGS += -fno-stack-protector
+$(BUILD)/arch/riscv64/canary.o $(BUILD)/arch/common/efi_stub.o: CFLAGS += -fno-stack-protector
 LINK     = $(RISCV64_LD) -static -z max-page-size=0x1000 --build-id=none -T arch/riscv64/kernel.ld -o $@ $(OBJS)
 LINK_DEPS := arch/riscv64/kernel.ld
 

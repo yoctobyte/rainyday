@@ -157,6 +157,13 @@ riscv64)
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"
   run rv64-smp4 4 -machine virt -cpu rv64 "${mmio[@]}"
   run rva23-smp2 2 -machine virt -cpu rva23s64 "${mmio[@]}"
+  # by UEFI firmware (Debian's and Ubuntu's qemu-efi-riscv64; RISCV_EFI=... another), which has a device tree without ACPI
+  uefi=${RISCV_EFI:-/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd}
+  if [[ -r $uefi ]]; then
+    run uefi-smp2 2 -machine virt,acpi=off -cpu rv64 -drive "if=pflash,unit=0,format=raw,readonly=on,file=$uefi" "${mmio[@]}"
+  else
+    echo "archtest: no $uefi: the UEFI machine left out"
+  fi
   disks=3
   run pci-lines 2 -machine virt -cpu rv64 "${pci[@]}" -device e1000,netdev=n0 ;;
 *) echo "archtest: no machines for $arch"; exit 1 ;;

@@ -30,7 +30,8 @@ struct load_file {
 
 int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);     /* rtc.c */
 extern char _start[], __bss_start[], _end[];
-void efi_enter(void *kernel, void *tree, uint64_t bytes) __attribute__ ((noreturn));   /* the arch's: caches cleaned, the MMU off, in */
+/* the arch's: caches cleaned, the MMU off, in (hart: EFI_BOOT_HART's) */
+void efi_enter(void *kernel, void *tree, uint64_t bytes, uint64_t hart) __attribute__ ((noreturn));
 
 void efi_say(struct system_table *st, const char *s)
 {
@@ -324,6 +325,16 @@ status efi_entry(void *image, struct system_table *st)
         b.epoch = days_from_civil_k(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second +
                   (t.zone >= -1440 && t.zone <= 1440 ? t.zone * 60 : 0);
 
+    uint64_t hart = 0;
+#ifdef EFI_BOOT_HART                    /* (asm/layout.h: RISC-V's own protocol tells which one this is) */
+    static const struct guid g_hart = { 0xCCD15FEC, 0x6F73, 0x4EEC, { 0x83, 0x95, 0x3E, 0x69, 0xE4, 0xB9, 0x40, 0xBF } };
+    struct hart_protocol { uint64_t revision; status (*get)(struct hart_protocol *p, uint64_t *hart); } *hp;
+    if (bs->locate_protocol(&g_hart, 0, (void **)&hp) || hp->get(hp, &hart)) {
+        efi_say(st, "rainyday: the firmware does not say which hart this is\n");
+        return EFI_ERR(UNSUPPORTED);
+    }
+#endif
+
     /* the kernel, zeros and all, at a 2 MiB boundary; the tree and the map: room for them to grow */
     uint64_t all = (uint64_t)(_end - _start), file = (uint64_t)(__bss_start - _start);
     uint64_t room = be(tree[1]) + 128 * 1024, map_room = 128 * 1024;
@@ -347,7 +358,7 @@ status efi_entry(void *image, struct system_table *st)
         if (size / b.desc_size > 1500 || write_tree(tree, nt, &b) < 0)
             break;
         if (bs->exit_boot_services(image, key) == 0)
-            efi_enter(k, nt, file);
+            efi_enter(k, nt, file, hart);
     }
     efi_say(st, "rainyday: the firmware did not let go\n");
     return EFI_ERR(LOAD_ERROR);

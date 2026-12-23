@@ -33,6 +33,8 @@ struct boot_services {
     status (*locate_device_path)(const struct guid *g, void **path, void **handle);
     void *install_table, *images[4];
     status (*exit_boot_services)(void *image, uint64_t key);
+    void *later[10];
+    status (*locate_protocol)(const struct guid *g, void *registration, void **iface);
 };
 struct time { uint16_t year; uint8_t month, day, hour, minute, second, pad; uint32_t ns; int16_t zone; uint8_t dst, pad2; };
 struct system_table {

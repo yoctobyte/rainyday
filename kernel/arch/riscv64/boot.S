@@ -21,8 +21,13 @@
         .option norvc
         .globl _start
 _start:
-        j       start                   /* code0 */
-        nop                             /* code1 */
+        .short  0x5A4D                  /* code0: c.li s4, -13, whose bytes are "MZ": a PE program for UEFI */
+        .option push
+        .option rvc
+        .option norelax
+        j       start_far
+        .balign 8
+        .option pop
         .quad   0x200000                /* text_offset */
         .quad   _image_size             /* with the bss (the linker script) */
         .quad   0                       /* little-endian */
@@ -31,7 +36,60 @@ _start:
         .quad   0
         .ascii  "RISCV\0\0\0"
         .ascii  "RSC\x05"
+        .long   pe - _start
+
+        /* the PE32+ headers (UEFI 2.10, 2.1.1; the PE format's own names), the
+           file's offsets the same as memory's; efi_entry: arch/common/efi_stub.c */
+        .balign 8
+pe:     .ascii  "PE\0\0"
+        .short  0x5064, 2               /* Machine: RISCV64; sections */
+        .long   0, 0, 0
+        .short  sections - optional
+        .short  0x206                   /* an executable, without line numbers and debug data */
+optional:
+        .short  0x20B                   /* PE32+ */
+        .byte   2, 0
+        .long   _pe_text_size, _pe_data_size, 0
+        .long   _pe_entry
+        .long   0x1000                  /* BaseOfCode */
+        .quad   0                       /* ImageBase */
+        .long   0x1000, 0x1000          /* SectionAlignment, FileAlignment */
+        .short  0, 0
+        .short  3, 0                    /* the image's version: 3 on, loaders offer the initramfs by LoadFile2 */
+        .short  0, 0
         .long   0
+        .long   _image_size, 0x1000     /* SizeOfImage, SizeOfHeaders */
+        .long   0
+        .short  10, 0x100               /* an EFI application; NX_COMPAT */
+        .quad   0, 0, 0, 0              /* stack and heap */
+        .long   0, 6
+        .quad   0, 0, 0, 0, 0, 0        /* the directories: none */
+sections:
+        .ascii  ".text\0\0\0"
+        .long   _pe_text_size, 0x1000, _pe_text_size, 0x1000, 0, 0
+        .short  0, 0
+        .long   0x60000020              /* code, executed and read */
+        .ascii  ".data\0\0\0"
+        .long   _pe_data_all, _pe_data, _pe_data_size, _pe_data, 0, 0
+        .short  0, 0
+        .long   0xC0000040              /* read and written */
+        .balign 4096
+
+/* efi_enter(kernel, tree, bytes, hart): UEFI has let go; paging off (it maps
+   memory where it is), and the kernel copied to a0 */
+        .globl  efi_enter
+efi_enter:
+        csrw    sie, zero
+        csrci   sstatus, SR_SIE
+        fence   rw, rw
+        fence.i
+        mv      t0, a0
+        mv      a0, a3
+        csrw    satp, zero
+        sfence.vma
+        jr      t0
+
+start_far:
 
 start:
         csrw    sie, zero

@@ -27,6 +27,8 @@
 #define ARCH_PIE_BASE   0x0000002AAAAAA000
 #define ARCH_ASLR_BITS  23
 
+#define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM: dtb.c */
+#define EFI_BOOT_HART                        /* efi_stub.c */
 #define ARCH_MACHINE "riscv64"               /* uname's machine, AT_PLATFORM */
 #define ELF_MACHINE 243                      /* EM_RISCV */
 #define ARCH_GENERIC_STAT                    /* struct stat, semid64_ds: asm-generic's */
