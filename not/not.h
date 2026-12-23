@@ -160,6 +160,12 @@ void afds_process_gone(int pid);
 int afd_cancel(int pid, struct handle *h);
 int afd_pollfds(struct pollfd *pf, int max);    /* the sockets to watch, into pf; how many */
 void afd_polled(const struct pollfd *pf, int n);
+/* directory change notification (nt_dirwatch.c) */
+int dirwatch_pollfd(struct pollfd *pf);         /* the inotify fd into pf: 1, or none: 0 */
+void dirwatch_polled(const struct pollfd *pf);
+void dirwatch_drop(int pid, uint64_t h);        /* a handle closed (~0: the process gone) */
+int dirwatch_cancel(int pid, uint64_t h);       /* NtCancelIoFile: its waiting calls; how many */
+void nt_notify_change_directory_file(struct call *c);
 int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
 int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
 int con_call(struct call *c, uint32_t api);

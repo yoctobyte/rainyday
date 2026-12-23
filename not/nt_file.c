@@ -438,6 +438,7 @@ static void open_done(struct call *c, int64_t r)
     }
     h->fd = (int)r;
     h->x[0] = c->v[1];
+    h->x[4] = c->v[3];                  /* (FILE_SYNCHRONOUS_IO_*: NtNotifyChangeDirectoryFile holds the caller) */
     h->name = strdup(nm->nt);
     h->path = strdup(nm->lin);
     free(nm);
@@ -522,6 +523,7 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
         done(c, iosb(c, arg(c, 3), STATUS_NOT_A_DIRECTORY, 0));
         return;
     }
+    c->v[3] = options & 0x30;
     if (isdir || (options & FILE_DIRECTORY_FILE)) {
         flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
         if (!exists && disposition != 2 && disposition != 3) {     /* (only CREATE and OPEN_IF make one) */
@@ -1809,7 +1811,8 @@ static void cancel(struct call *c, uint64_t out)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    int n = h->kind == H_PIPE ? pipe_cancel(c->q.pid, h) : h->kind == H_AFD ? afd_cancel(c->q.pid, h) : 0;
+    int n = h->kind == H_PIPE ? pipe_cancel(c->q.pid, h) : h->kind == H_AFD ? afd_cancel(c->q.pid, h) :
+            h->kind == H_FILE ? dirwatch_cancel(c->q.pid, arg(c, 0)) : 0;
     uint32_t st = n || out == arg(c, 1) ? STATUS_SUCCESS : 0xC0000225u;    /* (Ex, nothing: STATUS_NOT_FOUND) */
     done(c, iosb(c, out, st, 0));
 }

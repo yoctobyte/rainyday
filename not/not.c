@@ -353,8 +353,10 @@ void handle_free(int pid, uint64_t h)
             afd_handle_close(x);
         if (x->kind == H_PROCESS || x->kind == H_THREAD)
             proc_handle_close(x);
-        if (x->kind == H_FILE)
+        if (x->kind == H_FILE) {
             file_locks_drop(pid, h);
+            dirwatch_drop(pid, h);
+        }
         free(x->name);
         free(x->path);
         obj_put(x->o);
@@ -481,6 +483,7 @@ void process_gone(int pid)
     con_process_gone(pid);
     token_process_gone(pid);
     file_locks_process_gone(pid);
+    dirwatch_drop(pid, ~0ull);
     views_process_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
@@ -1122,6 +1125,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtRemoveIoCompletion", nt_remove_io_completion },
     { "NtQueryIoCompletion", nt_query_io_completion },
     { "NtFlushBuffersFile", nt_flush_buffers_file },
+    { "NtNotifyChangeDirectoryFile", nt_notify_change_directory_file },
     { "NtCancelIoFile", nt_cancel_io_file },
     { "NtCancelIoFileEx", nt_cancel_io_file_ex },
     { "NtCreateWaitablePort", nt_create_port },
@@ -1598,7 +1602,7 @@ int main(int argc, char **argv)
         }
         mono_cache = mono_ns(CLOCK_MONOTONIC);
         struct rulsw_req q;
-        static struct pollfd pf[2 + 256];
+        static struct pollfd pf[2 + 257];
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
 #define ST_LAP(i) do { if (stats) { uint64_t t_ = mono_ns(CLOCK_MONOTONIC); st_k[i] += t_ - st_l; st_l = t_; } } while (0)
         uint64_t st_l = st_a;
@@ -1651,9 +1655,10 @@ int main(int argc, char **argv)
         ST_LAP(6);
         int ns = afd_pollfds(pf + 2, 248);     /* (Winsock's sockets: nt_afd.c) */
         int nc = con_pollfds(pf + 2 + ns, 8);  /* (consoles' terminals: nt_con.c) */
+        int nw = dirwatch_pollfd(pf + 2 + ns + nc);    /* (directories watched: nt_dirwatch.c) */
         ST_LAP(7);
         uint64_t st_b = stats ? mono_ns(CLOCK_MONOTONIC) : 0;
-        int r = poll(pf, 2 + (nfds_t)ns + (nfds_t)nc, ms);     /* (a display fd of -1: not polled) */
+        int r = poll(pf, 2 + (nfds_t)ns + (nfds_t)nc + (nfds_t)nw, ms);     /* (a display fd of -1: not polled) */
         mono_cache = mono_ns(CLOCK_MONOTONIC);
         uint64_t st_c = stats ? mono_cache : 0;
         if (r <= 0) {
@@ -1667,6 +1672,8 @@ int main(int argc, char **argv)
             afd_polled(pf + 2, ns);
         if (nc)
             con_polled(pf + 2 + ns, nc);
+        if (nw)
+            dirwatch_polled(pf + 2 + ns + nc);
         if (pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)))
             display_input();            /* (the display helper's input: messages queued for the windows) */
         if (!(pf[0].revents & POLLIN))
