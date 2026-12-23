@@ -2804,6 +2804,13 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
         e->a = flags;
         return 0;
     }
+    if (target && !strcmp(n, "MARK")) {           /* v2: mark, mask */
+        NEED(8);
+        e->op = XT_SETMARK;
+        e->a = le32(in);
+        e->b = le32(in + 4);
+        return 0;
+    }
     if (target) {                       /* LOG: level, logflags, prefix[30] */
         NEED(32);
         e->op = XT_LOG;
@@ -2877,13 +2884,6 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
         e->a = le32(in);
         e->b = le32(in + 4);
         e->len = in[8] != 0;
-        return 0;
-    }
-    if (!strcmp(n, "MARK")) {           /* v2: mark, mask */
-        NEED(8);
-        e->op = XT_SETMARK;
-        e->a = le32(in);
-        e->b = le32(in + 4);
         return 0;
     }
     if (!strcmp(n, "addrtype")) {       /* v1: source, dest, flags */
