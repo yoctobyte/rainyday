@@ -10,8 +10,8 @@ on top of upstream code has a place and a reason. The versions and hashes are in
 |---|-------|------------|-------|
 | 0 | Kernel (RULSW) | Sees a PE at exec, marks the process NT, forwards its NT system calls to NOT. Nothing else NT. | yes, rainyday's |
 | 1 | NOT | NT's executive and win32k in user space: PE loading, processes, memory, objects, registry, windows, GDI, input. | yes |
-| 2 | ReactOS | The Windows userland (ntdll, kernel32, user32, gdi32, comctl32, shell32, ...), at the commits pinned. | no |
-| 3 | Our ReactOS patches | `not/reactos/NNNN-*.patch` (all trees; a commit's own version in `not/reactos/<commit>/`). | yes |
+| 2 | ReactOS | The Windows userland (ntdll, kernel32, user32, gdi32, comctl32, shell32, ...), from one commit, `ROS_ONE_COMMIT` (2f40c31), built by `tools/ros-system32.sh`. | no |
+| 3 | Our ReactOS patches | `not/reactos/NNNN-*.patch`, and `not/reactos/2f40c31/` for that commit's own versions and its own patches. | yes |
 | 4 | Build compatibility | `tools/ros-clangcl/` (wrapper) and its `tree.patch`: ReactOS built with clang-cl on Linux. | yes |
 | 5 | notext.dll | `not/drv/notext.c`: exports ReactOS's DLLs lack, which NOT's loader adds (impfix). | yes |
 | 6 | Whole DLLs from elsewhere | wine-mono (.NET), Mesa (opengl32); Wine's at `WINE_TAG` (tools/wine-build.sh): Direct3D 10/11, DXGI, Direct2D, dwrite's PE half (0145), the VS 2015+ runtime (0100). Taken as they are. | no |
@@ -31,24 +31,32 @@ Never: rewriting ReactOS's sources around our compiler or our design (owner, 013
 
 ## The ReactOS patches (layer 3)
 
-The core tree (56ca095) takes all but the shell ones; the shell tree (0db2415) takes all.
+Since 0149 NOT's ReactOS is one commit, 2f40c31 (`ROS_ONE_COMMIT`). `tools/ros-system32.sh` applies every
+`not/reactos/NNNN-*.patch` and every `not/reactos/2f40c31/NNNN-*.patch`, in number order; where both have one of the
+same name, the commit's own version is taken. The earlier two trees (56ca095 for the core DLLs, 0db2415 for the
+shell) and their patches in `not/reactos/56ca095/` are kept only for the old way of building
+(`tools/ros-build.sh`); 0023 and 0030 belong to it alone.
 
 **What only NOT gives: the host's desktop, NOT's clock** (ReactOS's own way when NOT is absent):
 0002 comdlg32 file chooser, 0017 shell32 folder chooser, 0018 comdlg32 IFileDialog, 0020 comdlg32 colour
 chooser, 0021 user32 message box, 0001 kernel32 time from the TSC (NOT's KUSER_SHARED_DATA clock).
 
 **Newer Windows exports ReactOS lacks** (Vista and 7 calls programs import):
-0008 kernel32 (+ a 56ca095 version), 0011 kernel32 date/time formats, 0023 kernel32 what 56ca095 lacks
-(56ca095 only), 0012 and 0019 shell32 shell items, 0013 uxtheme, 0025 ws2_32 address conversions, 0026
-iphlpapi interfaces and addresses, 0027 msvcrt difftime, 0014 dwmapi and 0024 avrt built always.
+0008 kernel32 (2f40c31's own version), 0011 kernel32 date/time formats (likewise), 0012 and 0019 shell32 shell
+items, 0013 uxtheme, 0025 ws2_32 address conversions, 0026 iphlpapi interfaces and addresses, 0027 msvcrt
+difftime, 0014 dwmapi and 0024 avrt built always, 0036 kernel32 fibers on amd64, 0042 user32 display config and
+DPI-aware calls, 0045 kernel32 GetQueuedCompletionStatusEx (Go's runtime), 0046 kernel32 RaiseFailFastException
+(Java's HotSpot).
 
 **Bugs in ReactOS** (candidates to send upstream, the owner's call):
 0003 ws2_32 canonical names, 0004 iphlpapi IcmpSendEcho2 on x64, 0005 ftp receive buffers, 0006 taskmgr and
 0007 msconfig tab pages, 0009 winmm 64-bit timer data, 0010 comctl32 icon metric ordinals, 0015 user32 PNG
 icons, 0016 comctl32 GetWindowSubclass, 0022 ntdll static TLS for later DLLs, 0028 iphlpapi DNS server name,
-0029 schannel certificate check and cipher info, 0030 crypt32 SSL policy (56ca095 version), 0031 localspl
-double free and output file, 0032 gdi32 printer DCs and inverted tests, 0033 winspool driverless printers,
-0034 ntdll a failed load's status.
+0029 schannel certificate check and cipher info, 0031 localspl double free and output file, 0032 gdi32 printer
+DCs and inverted tests, 0033 winspool driverless printers, 0034 ntdll a failed load's status, 0035 advapi32's
+OWNER RIGHTS SID, 0037 and 0038 the heap's decommit and big blocks, 0039 comctl32 toolbar buttons, 0040 the
+user default locale, 0041 ucrt strnlen, 0043 crypt32 SSL policy (IP address names, partial chains), 0044 amd64
+RtlUnwindEx's collided unwind (MinGW's C++ cleanups).
 
 ## The compatibility patch (layer 4)
 
@@ -81,6 +89,6 @@ Vulkan driver (vkCreateInstance VK_ERROR_INCOMPATIBLE_DRIVER), so that a program
 
 ## Open
 
-- One ReactOS commit instead of two: blocked (0149): no current x64 system32 upstream; options for the owner.
+- One ReactOS commit instead of two: done (0149), 2f40c31, built from source.
 - Wine 11.0 (0145): Direct3D 11 and Direct2D run, built from the signed tarball and in the image (not-bundle).
   Not yet: ReactOS's own d3d8/d3d9/ddraw onto Wine 11's wined3d; DirectWrite's fonts (Wine's Unix side: not ours).
