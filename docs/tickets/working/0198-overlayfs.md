@@ -5,7 +5,7 @@ area: fs
 prio: 50
 parent: 
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-23
 summary: no overlayfs: podman and Docker copy whole images (podman's vfs driver) instead of stacking layers
 ---
@@ -24,3 +24,4 @@ STORAGE_DRIVER=overlay.
 ## Log
 
 - 2026-12-23: opened, from 0191's podman check.
+- 2026-12-23: open -> working. taken by rainyday-2, on branch night
