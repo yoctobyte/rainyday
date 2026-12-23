@@ -45,6 +45,25 @@ static const uint8_t code[] = {
     0xA0, 0x00, 0x00,       /* mov al, [0]       (read: memory, 0xC3) */
     0xE6, 0x17,             /* out 0x17, al */
     0xC6, 0x06, 0x08, 0x00, 0x11,   /* mov byte [8], 0x11   (a write: MMIO) */
+    0xB8, 0x00, 0x10,       /* mov ax, 0x1000 */
+    0x8E, 0xC0,             /* mov es, ax        (0x10000: MMIO) */
+    0x31, 0xFF,             /* xor di, di */
+    0xB8, 0x41, 0x07,       /* mov ax, 0x0741 */
+    0xB9, 0x03, 0x00,       /* mov cx, 3 */
+    0xFC,                   /* cld */
+    0xF3, 0xAB,             /* rep stosw         (three MMIO writes, a VGA BIOS's way) */
+    0x31, 0xC0,             /* xor ax, ax */
+    0x8E, 0xD8,             /* mov ds, ax */
+    0xBE, 0x00, 0x11,       /* mov si, 0x1100    ("abc") */
+    0xBF, 0x10, 0x00,       /* mov di, 0x10 */
+    0xB9, 0x02, 0x00,       /* mov cx, 2 */
+    0xF3, 0xA4,             /* rep movsb         (memory to MMIO: two writes) */
+    0x89, 0xF8,             /* mov ax, di */
+    0xE6, 0x19,             /* out 0x19, al      (0x12) */
+    0x89, 0xC8,             /* mov ax, cx */
+    0xE6, 0x1A,             /* out 0x1a, al      (0) */
+    0x89, 0xF0,             /* mov ax, si */
+    0xE6, 0x1B,             /* out 0x1b, al      (0x02) */
     0x66, 0x31, 0xC0,       /* xor eax, eax */
     0x0F, 0xA2,             /* cpuid             (the table's: ebx 0x1234) */
     0x89, 0xD8,             /* mov ax, bx */
@@ -433,6 +452,20 @@ int main(void)
               run->mmio.data[0] == 0x11, "ro write: exit %u at %#llx", run->exit_reason,
               (unsigned long long)run->mmio.phys_addr);
     CHECK(rom[8] == 0, "read-only slot written");
+    for (int k = 0; k < 3; k++)
+        if (step(vcpu, "rep stosw") == 0)
+            CHECK(run->exit_reason == KVM_EXIT_MMIO && run->mmio.is_write && run->mmio.phys_addr == 0x10000u + 2u * (unsigned)k &&
+                  run->mmio.len == 2 && run->mmio.data[0] == 0x41 && run->mmio.data[1] == 0x07,
+                  "rep stosw %d: exit %u at %#llx len %u", k, run->exit_reason, (unsigned long long)run->mmio.phys_addr,
+                  run->mmio.len);
+    for (int k = 0; k < 2; k++)
+        if (step(vcpu, "rep movsb") == 0)
+            CHECK(run->exit_reason == KVM_EXIT_MMIO && run->mmio.is_write && run->mmio.phys_addr == 0x10010u + (unsigned)k &&
+                  run->mmio.len == 1 && run->mmio.data[0] == "ab"[k],
+                  "rep movsb %d: exit %u at %#llx", k, run->exit_reason, (unsigned long long)run->mmio.phys_addr);
+    want_out(vcpu, 0x19, 0x12, "di after the strings");
+    want_out(vcpu, 0x1A, 0, "cx after rep movsb");
+    want_out(vcpu, 0x1B, 0x02, "si after rep movsb");
     uint64_t cnt = 0;
     CHECK(read(ev, &cnt, 8) == 8 && cnt == 1, "ioeventfd count %llu", (unsigned long long)cnt);
     want_out(vcpu, 0x18, 0x34, "cpuid");

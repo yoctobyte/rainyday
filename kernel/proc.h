@@ -485,6 +485,7 @@ long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long
 long sys_set_mempolicy_home_node(uint64_t start, uint64_t len, uint64_t home, uint64_t flags);
 struct mm *mm_new(void);
 long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
+long futex_wake_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3);    /* (no big lock: 0192) */
 long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t uaddr2, uint32_t val3);
 long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts, int clock);
 long sys_futex2_wake(uint64_t uaddr, uint64_t mask, int n, unsigned flags);
@@ -515,7 +516,9 @@ void yield(void);
    signal checks in such loops; with the one lock, every other process
    waited; 0055). Regular files stop only for 2, as Linux's. */
 int syscall_break(void);
-int sleep_on(void *chan);               /* -EINTR when a signal is pending */
+int sleep_on(void *chan);
+int sleep_until_flag(void *chan, uint64_t tick, volatile int *flag);
+void proc_runnable_locked(struct proc *p);       /* (sched_lock held: spin.h) */               /* -EINTR when a signal is pending */
 void sleep_nointr(void *chan);                 /* until a wakeup (or any signal); loop */
 void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */
 int sleep_until(void *chan, uint64_t tick);

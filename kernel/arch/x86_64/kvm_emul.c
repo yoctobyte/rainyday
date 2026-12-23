@@ -1,7 +1,11 @@
 /* Rainyday x86-64: /dev/kvm's little emulator (ticket 0166): the guest's
    page tables walked for a linear address, and the instructions that
    reach MMIO decoded: MOV in its forms (88, 89, 8A, 8B, C6, C7, A0-A3)
-   and MOVZX, MOVSX (0F B6, B7, BE, BF), with their prefixes. Anything
+   and MOVZX, MOVSX (0F B6, B7, BE, BF), STOS and MOVS with or without
+   REP (AA, AB, A4, A5; MOVS only from memory to MMIO), with their
+   prefixes. A string goes one element per exit: its registers move and,
+   while rCX is not 0, the same instruction runs again (the next element's
+   access exits again). A VGA BIOS clears its text screen so. Anything
    else is refused (the VMM sees an emulation failure): never guessed.
 
    Both work on a vCPU that is not loaded: its state all in struct
@@ -120,12 +124,20 @@ int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op)
     int lm = (v->sregs.efer & EFER_LMA) && v->sregs.cs.l;
     int def32 = lm || v->sregs.cs.db;
     int osz = def32 ? 4 : 2, asz = lm ? 8 : def32 ? 4 : 2;
-    int rex = 0, i = 0;
+    int rex = 0, i = 0, rep = 0, seg = 3;       /* (seg: es cs ss ds fs gs; DS unless overridden) */
     for (;; i++) {
         if (i >= have)
             return 0;
         uint8_t c = b[i];
-        if (c == 0x66)
+        if (c == 0xF3 || c == 0xF2)
+            rep = 1;                    /* (REPNE on STOS and MOVS: as REP) */
+        else if (c == 0x26) seg = 0;
+        else if (c == 0x2E) seg = 1;
+        else if (c == 0x36) seg = 2;
+        else if (c == 0x3E) seg = 3;
+        else if (c == 0x64) seg = 4;
+        else if (c == 0x65) seg = 5;
+        else if (c == 0x66)
             osz = def32 ? 2 : 4;
         else if (c == 0x67)
             asz = lm ? 4 : def32 ? 2 : 4;
@@ -148,6 +160,32 @@ int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op)
         opc = b[i++];
     }
     memset(op, 0, sizeof *op);
+    /* STOS: [ES:rDI] = AL/AX/EAX/RAX; MOVS: [ES:rDI] = [seg:rSI] */
+    if (!two && (opc == 0xAA || opc == 0xAB || opc == 0xA4 || opc == 0xA5)) {
+        int len = (opc & 1) ? osz : 1;
+        uint64_t m = len == 8 ? ~0ull : (1ull << (8 * len)) - 1;
+        op->is_write = 1;
+        op->len = len;
+        op->str = opc >= 0xAA ? 1 : 2;
+        op->rep = rep;
+        op->asz = asz;
+        if (op->str == 1) {
+            op->data = kvm_reg(v, 0) & m;
+            return i;
+        }
+        const struct kvm_segment *sg[6] = { &v->sregs.es, &v->sregs.cs, &v->sregs.ss, &v->sregs.ds,
+                                            &v->sregs.fs, &v->sregs.gs };
+        uint64_t am = asz == 8 ? ~0ull : (1ull << (8 * asz)) - 1;
+        uint64_t la = (kvm_reg(v, 6) & am) + ((lm && seg < 4) ? 0 : sg[seg]->base);
+        if (!lm)
+            la &= 0xFFFFFFFFull;
+        uint64_t gpa, d = 0;
+        if ((la & 4095) + (uint64_t)len > 4096 || kvm_gva_to_gpa(v, la, 0, &gpa) < 0 ||
+            kvm_read_gpa(v, gpa, &d, (uint64_t)len) < 0)
+            return 0;                   /* (from MMIO too, or across a page: not here) */
+        op->data = d & m;
+        return i;
+    }
     /* the moffs forms: no ModRM */
     if (!two && opc >= 0xA0 && opc <= 0xA3) {
         int len = (opc & 1) ? osz : 1;
@@ -235,4 +273,30 @@ int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op)
     op->dlen = kind == 2 ? len : osz;
     op->sext = kind == 5;
     return i;
+}
+
+/* after a write's exit: a plain one's next rip; a string's registers
+   moved one element (DF says which way, the address size how much of
+   them), and while a REP's count is not 0 the same rip again */
+uint64_t kvm_mmio_after(struct kvm_vcpu *v, const struct kvm_mmio_op *op, int n)
+{
+    if (!op->str)
+        return v->rip + (uint64_t)n;
+    uint64_t m = op->asz == 8 ? ~0ull : (1ull << (8 * op->asz)) - 1;
+    uint64_t d = (v->rflags & 0x400) ? (uint64_t)-(int64_t)op->len : (uint64_t)op->len;
+    /* (a 32-bit address size in 64-bit mode writes the register whole, zero-extended) */
+    uint64_t keep = op->asz == 2 ? ~m : 0;
+    int regs[2] = { 7, 6 };
+    for (int k = 0; k < op->str; k++) {
+        uint64_t x = kvm_reg(v, regs[k]);
+        kvm_set_reg(v, regs[k], (x & keep) | ((x + d) & m));
+    }
+    if (op->rep) {
+        uint64_t c = kvm_reg(v, 1);
+        uint64_t c1 = (c - 1) & m;
+        kvm_set_reg(v, 1, (c & keep) | c1);
+        if (c1)
+            return v->rip;
+    }
+    return v->rip + (uint64_t)n;
 }
