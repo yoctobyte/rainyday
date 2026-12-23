@@ -1,6 +1,7 @@
 #pragma once
 /* overlayfs (fs/overlay.c), for fs/mount.c; without CONFIG_OVERLAY a mount
    of one is ENODEV */
+#include "config.h"
 #include "../fs.h"
 
 #ifdef CONFIG_OVERLAY

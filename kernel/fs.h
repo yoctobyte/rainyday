@@ -199,6 +199,7 @@ unsigned long dentry_cookie(void);      /* for an entry put at the head of a dir
 #define FILE_KVM     42            /* /dev/kvm (arch/x86_64/kvm.c, ticket 0166) */
 #define FILE_KVM_VM  43            /* one of its VMs */
 #define FILE_KVM_VCPU 44           /* a VM's vCPU */
+#define FILE_BPF     45            /* a BPF program (bpfdev.c, ticket 0202) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;

@@ -16,5 +16,10 @@ struct inode *cgroup_root(void);
 struct cgroup;
 struct cgroup *cgroup_ns_take(struct proc *p);  /* a new cgroup namespace's root: p's cgroup, held */
 void cgroup_ns_drop(struct cgroup *cg);
+struct cgroup *cgroup_current(void);            /* the current process's */
+struct cgroup *cgroup_parent(struct cgroup *cg);
+struct cgroup *cgroup_of_fd(long fd);           /* a cgroup's directory, open: 0 if it is none */
+struct cgdev;
+struct cgdev **cgroup_devs(struct cgroup *cg);  /* its device programs (bpfdev.c) */
 struct inode *cgroup_mount_root(void);          /* what a cgroup2 mount shows: the caller's namespace's root */
 #endif

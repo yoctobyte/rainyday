@@ -9,6 +9,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../cgroup.h"
+#include "../bpfdev.h"
 #include "autofs.h"
 
 static int dotname(const char *name, size_t len);
@@ -1579,6 +1580,9 @@ int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev)
     int w = walk_parent(cwd, path, &dir, &name, &len, &m);
     if (w < 0)
         return w;
+    if ((mode & S_IFMT) == S_IFBLK || ((mode & S_IFMT) == S_IFCHR && rdev))  /* (0:0: an overlay's whiteout) */
+        if ((w = cgdev_allowed(mode, rdev, DEV_MKNOD)) < 0)
+            return w;
     if (dir->ops) {
         if (dir_lookup(dir, name, len, &ip) == 0)
             return -EEXIST;

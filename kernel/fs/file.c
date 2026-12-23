@@ -1,5 +1,6 @@
 /* Rainyday: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
+#include "../bpfdev.h"
 #include "../fuse.h"
 #include "autofs.h"
 #include "../proc.h"
@@ -411,6 +412,8 @@ void file_put(struct file *f)
             d->opens--;
         loop_open(d, -1);
     }
+    if (f->kind == FILE_BPF)
+        bpfprog_close(f->priv);
     if (f->kind == FILE_FSCTX)
         mount_ctx_close(f->priv);
     if (f->kind == FILE_INODE && f->priv)

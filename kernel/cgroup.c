@@ -32,6 +32,7 @@
 #include "panic.h"
 #include "lib/string.h"
 #include "cgroup.h"
+#include "bpfdev.h"
 #include "ns.h"
 
 struct cgroup {
@@ -50,6 +51,7 @@ struct cgroup {
     int pids_peak;
     int pids_hit;                       /* forks refused at its limit (pids.events) */
     struct inode *pids_events;
+    struct cgdev *devs;                 /* its device programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
 
@@ -62,8 +64,20 @@ static struct cgroup *cg_of(struct proc *p)
 
 static void put(struct cgroup *cg)
 {
-    if (--cg->refs == 0 && cg != &root_cg)
+    if (--cg->refs == 0 && cg != &root_cg) {
+        cgdev_drop(cg->devs);
         kfree(cg);
+    }
+}
+
+struct cgroup *cgroup_current(void) { return cg_of(current); }
+struct cgroup *cgroup_parent(struct cgroup *cg) { return cg->parent; }
+struct cgdev **cgroup_devs(struct cgroup *cg) { return &cg->devs; }
+
+struct cgroup *cgroup_of_fd(long fd)
+{
+    struct file *f = fd_get_raw(fd);
+    return f && f->kind == FILE_INODE && f->inode && (f->inode->mode & S_IFMT) == S_IFDIR ? f->inode->cg : 0;
 }
 
 /* n threads come into (n > 0) or leave (n < 0) cg: the counts up the tree;

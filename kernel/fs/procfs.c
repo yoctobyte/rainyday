@@ -844,6 +844,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
         return event_name(f, buf, n);
     if (f->kind == FILE_SECCOMP)
         return ksnprintf(buf, n, "anon_inode:seccomp notify");
+    if (f->kind == FILE_BPF)
+        return ksnprintf(buf, n, "anon_inode:bpf-prog");
     if (f->kind == FILE_LANDLOCK)
         return ksnprintf(buf, n, "anon_inode:[landlock-ruleset]");
     if (f->inode && fs_name(f->mnt, f->inode, buf, n) == 0)

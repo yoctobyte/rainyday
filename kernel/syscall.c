@@ -7,6 +7,7 @@
    goes down to the files and drivers as a user pointer checked against
    the process's regions (user_ok) and then used directly. */
 #include "cgroup.h"
+#include "bpfdev.h"
 #define CLONE_INTO_CGROUP 0x200000000ULL
 #define CLONE_CLEAR_SIGHAND 0x100000000ULL
 #include <stdint.h>
@@ -293,6 +294,10 @@ static long open_found(struct path at, int flags, int created)
     }
     if ((type == S_IFCHR || type == S_IFBLK) && (mount_flags(at.mnt) & MNT_NODEV))
         return -EACCES;                 /* devices on a nodev mount do not open */
+    if ((type == S_IFCHR || type == S_IFBLK) &&
+        (r = cgdev_allowed(ip->mode, ip->rdev, ((flags & O_ACCMODE) != 1 ? DEV_READ : 0) |
+                                                   ((flags & O_ACCMODE) != 0 ? DEV_WRITE : 0))) < 0)
+        return r;                       /* (its cgroup's device program: a container's) */
     if (type != S_IFCHR && type != S_IFBLK && type != S_IFIFO && type != S_IFSOCK &&
         ((flags & O_ACCMODE) != 0 || (flags & O_TRUNC)) && (r = mount_writable(at)) < 0)
         return r;                       /* written through a read-only mount */
@@ -6663,8 +6668,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     /* not here, and probed by systemd for every unit (it falls back
        quietly, as on a Linux built without them): ENOSYS unlogged, so
        the log's unsupported calls are real gaps */
-    case __NR_bpf:                /* (BPF firewalling, device and bind filters) */
     case __NR_open_tree_attr:     return -ENOSYS;   /* (it falls back to open_tree + mount_setattr) */
+    case __NR_bpf:                return sys_bpf((int)a0, a1, (unsigned)a2);
     case __NR_landlock_create_ruleset: return sys_landlock_create_ruleset(a0, a1, (uint32_t)a2);
     case __NR_landlock_add_rule:  return sys_landlock_add_rule((long)(int)a0, (int)a1, a2, (uint32_t)a3);
     case __NR_landlock_restrict_self: return sys_landlock_restrict_self((long)(int)a0, (uint32_t)a1);

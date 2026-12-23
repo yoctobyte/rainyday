@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "overlay.h"
+#include "../bpfdev.h"
 #include "../fuse.h"
 #include "autofs.h"
 #include "../proc.h"
@@ -1029,6 +1030,9 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
             return -EINVAL;
         if ((dev->mode & S_IFMT) != S_IFBLK)
             return -ENOTBLK;
+        int no = cgdev_allowed(dev->mode, dev->rdev, DEV_READ | (*ro ? 0 : DEV_WRITE));
+        if (no < 0)
+            return no;
         struct blkdev *d = blk_find(dev->rdev);
         if (!d || !d->sectors)
             return -ENXIO;
