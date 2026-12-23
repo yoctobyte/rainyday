@@ -1709,7 +1709,7 @@ static void free_from(struct inode *ip, uint32_t keep)
     if (info(ip)->raw.flags & EXTENTS_FL)
         ext_free_from(ip, keep);
     else
-        free_range(ip, keep, ~0UL);
+        free_range(ip, keep, ~0ULL);
 }
 
 /* ---- file data ---- */

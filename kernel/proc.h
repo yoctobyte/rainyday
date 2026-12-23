@@ -132,7 +132,7 @@ struct k_sigaction {
 #define SA_NODEFER   0x40000000
 #define SA_RESETHAND 0x80000000
 
-#define SIGBIT(s) (1UL << ((s) - 1))
+#define SIGBIT(s) (1ULL << ((s) - 1))
 
 /* the parts of a process its threads share (CLONE_VM, CLONE_FILES, CLONE_SIGHAND) */
 struct mm {

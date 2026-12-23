@@ -400,7 +400,7 @@ int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac)
 static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int create)
 {
     int slot = -1, found = 0;
-    uint64_t oldest = ~0UL;
+    uint64_t oldest = ~0ULL;
     for (int i = 0; i < ARP_ENTRIES; i++) {
         if (arp_cache[i].ip == ip && arp_cache[i].index == d->index && arp_cache[i].when) {
             slot = i;

@@ -218,7 +218,7 @@ int randomize_va_space = 2;
 
 static uint64_t rnd_pages(int bits)
 {
-    return (random_u64() & ((1UL << bits) - 1)) << 12;
+    return (random_u64() & ((1ULL << bits) - 1)) << 12;
 }
 
 /* the extent of an image's PT_LOAD segments, and their largest alignment */
@@ -247,7 +247,7 @@ static int read_headers(struct inode *ip, Elf64_Ehdr *eh, Elf64_Phdr *ph)
 
 static void image_span(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, struct span *s)
 {
-    s->lo = ~0UL;
+    s->lo = ~0ULL;
     s->hi = 0;
     s->align = PAGE_SIZE;
     for (int i = 0; i < eh->e_phnum; i++) {

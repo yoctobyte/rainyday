@@ -159,3 +159,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   run yet, no such port); PAGE_ROUND_* are 64 bits wide everywhere. aarch64's image the same bytes; x86-64's (gcc) one
   compare with its sides swapped before a jne. archtest cortex-a57 ok, 6 of 6 touched x86-64 tests ok. Left of step 1:
   about 100 other masks to read through, the division helpers.
+- 2026-12-23: step 1: the masks and shifts read through in the shared code (mm, dev, fs, net, top level). Wrong on 32 bits
+  and mended: SIGBIT (signals past 32: the ESP32 build had that too), select's bits past 32, a PCI address against 4 GiB,
+  elf.c's and ext2's "no limit", the CPU masks. The rest are on program addresses, which fit. RLIM_INFINITY is ~0UL everywhere
+  alike, left. aarch64's image the same bytes; x86-64's differs in six signal functions (gcc's choice of instructions):
+  11 touched tests ok on 1 and 4 CPUs, 9 with the pxx kernel. The ESP32 build itself was not made or run. Left: the
+  division helpers, then arch/arm.

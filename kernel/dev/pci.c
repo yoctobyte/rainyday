@@ -879,7 +879,7 @@ uint64_t pci_bar_addr(const struct pci_dev *d, int n)
     if ((bar & 6) == 4 && n < 5)
         a |= (uint64_t)pci_bar(d, n + 1) << 32;
 #ifdef ARCH_PCI_OFFSET
-    if (a && a < 1UL << 32)
+    if (a && a < 1ULL << 32)
         a += pci_mem_offset;            /* (what the CPU sees) */
 #endif
     return a;

@@ -528,7 +528,7 @@ __attribute__((weak)) int idle_poll(void) { return 0; }
 void scheduler(void)
 {
     struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
-    uint64_t me = 1UL << cpu_index();
+    uint64_t me = 1ULL << cpu_index();
     c->cur = 0;
     for (;;) {
         if (deferred_pending)

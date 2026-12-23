@@ -3905,8 +3905,8 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
         (eset && copy_from_user(want_e, eset, bytes)))
         return -EFAULT;                 /* (eset read only to fault as Linux does) */
     for (long fd = nfds; fd < SEL_WORDS * 64; fd++) {       /* (bits past nfds: not asked) */
-        want_r[fd / 64] &= ~(1UL << (fd % 64));
-        want_w[fd / 64] &= ~(1UL << (fd % 64));
+        want_r[fd / 64] &= ~(1ULL << (fd % 64));
+        want_w[fd / 64] &= ~(1ULL << (fd % 64));
     }
     for (long fd = 0; fd < nfds; fd++)
         if ((sel_bit(want_r, fd) || sel_bit(want_w, fd)) && !fd_peek(fd))
@@ -3921,11 +3921,11 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
                 continue;
             int ev = fd_poll(fd);
             if (r && (ev & (POLLIN | POLLHUP | POLLERR))) {
-                got_r[fd / 64] |= 1UL << (fd % 64);
+                got_r[fd / 64] |= 1ULL << (fd % 64);
                 count++;
             }
             if (w && (ev & (POLLOUT | POLLERR))) {
-                got_w[fd / 64] |= 1UL << (fd % 64);
+                got_w[fd / 64] |= 1ULL << (fd % 64);
                 count++;
             }
         }
@@ -4448,7 +4448,7 @@ static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
     struct proc *q = sched_target(pid, 1, &err);
     if (!q)
         return err;
-    uint64_t online = ncpu >= 64 ? ~0UL : (1UL << ncpu) - 1;
+    uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
     m &= online;
     if (!m)
         return -EINVAL;                 /* none of the CPUs there are */
@@ -5439,7 +5439,7 @@ static long sys_sched_getaffinity(int pid, uint64_t size, unsigned long mask)
     struct proc *q = sched_target(pid, 0, &err);
     if (!q)
         return err;
-    uint64_t online = ncpu >= 64 ? ~0UL : (1UL << ncpu) - 1;
+    uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
     uint64_t m = q->cpus_allowed ? q->cpus_allowed : online;
     return put_user(m, mask) ? -EFAULT : 8;   /* (the 8 bytes it returns: the rest is not its) */
 }
