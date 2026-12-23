@@ -181,7 +181,7 @@ static int fd_limit(void)
 
 static int fd_put(struct fdtable *t, struct file *f, int lowest, int limit, int cloexec)
 {
-    int fd = fdt_find(t, lowest, limit);
+    int fd = fdtab_find(t, lowest, limit);
     if (fd >= 0) {
         t->files[fd] = f;
         t->cloexec[fd] = (uint8_t)(cloexec != 0);
@@ -439,7 +439,7 @@ long sys_close(long fd)
     struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
-    fdt_clear(current->fdt, (int)fd);
+    fdtab_clear(current->fdt, (int)fd);
     file_close(f);
     return 0;
 }
@@ -1761,7 +1761,7 @@ static long sys_dup2(long oldfd, long newfd)
     if (oldfd == newfd)
         return newfd;
     struct fdtable *t = current->fdt;
-    if (fdt_grow(t, (int)newfd) < 0)
+    if (fdtab_grow(t, (int)newfd) < 0)
         return -ENOMEM;
     if (t->reserved[newfd])
         return -EBUSY;                  /* (Linux's: a number promised, not yet filled) */

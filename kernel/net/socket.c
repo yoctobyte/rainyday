@@ -1105,7 +1105,7 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
     long fb = install_socket(b, flags);
     if (fb < 0) {
         struct file *f = fd_get(fa);
-        fdt_clear(current->fdt, (int)fa);
+        fdtab_clear(current->fdt, (int)fa);
         file_close(f);
         return fb;
     }
@@ -1114,7 +1114,7 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
         for (int i = 0; i < 2; i++) {   /* (unmapped meanwhile: as if never made) */
             struct file *f = fd_get(fds[i]);
             if (f && f->kind == FILE_SOCKET && (f->sock == a || f->sock == b)) {
-                fdt_clear(current->fdt, fds[i]);
+                fdtab_clear(current->fdt, fds[i]);
                 file_close(f);
             }
         }

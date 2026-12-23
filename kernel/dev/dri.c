@@ -119,7 +119,7 @@ static void host_put(struct dri_host *h)
 static void unreserve_all(struct dri_req *q)
 {
     for (int i = 0; i < q->nres; i++)
-        fdt_clear(q->rfdt, q->res[i]);
+        fdtab_clear(q->rfdt, q->res[i]);
     q->nres = 0;
     if (q->rfdt) {
         fdt_put(q->rfdt);
@@ -768,7 +768,7 @@ static long reserve_fd(struct dri_host *h, unsigned long arg)
         return -EMFILE;
     uint64_t n = q->caller->rlim[7].cur;
     int limit = n < NFILE ? (int)n : NFILE;
-    int fd = fdt_find(t, 0, limit);
+    int fd = fdtab_find(t, 0, limit);
     if (fd < 0)
         return fd;
     t->reserved[fd] = 1;
@@ -800,7 +800,7 @@ static long install_fd(struct dri_host *h, unsigned long arg)
     if (a.fd >= 0 && !passable(f = fd_get(a.fd)))
         return -EINVAL;
     struct fdtable *t = q->rfdt;
-    fdt_clear(t, a.target);
+    fdtab_clear(t, a.target);
     if (f) {
         f->refs++;
         t->files[a.target] = f;

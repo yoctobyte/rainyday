@@ -288,7 +288,7 @@ static long addfd(struct listener *l, unsigned long arg)
         uint64_t lim = t->rlim[7].cur;
         if (a.newfd >= (lim < NFILE ? lim : NFILE))
             return -EBADF;
-        if (fdt_grow(t->fdt, (int)a.newfd) < 0)
+        if (fdtab_grow(t->fdt, (int)a.newfd) < 0)
             return -ENOMEM;
         if (t->fdt->reserved[a.newfd])
             return -EBUSY;
@@ -601,7 +601,7 @@ static long set_filter(unsigned flags, unsigned long uprog)
                 on_path = a == t->seccomp;
             if (!on_path) {
                 if (lf) {
-                    fdt_clear(current->fdt, lfd);
+                    fdtab_clear(current->fdt, lfd);
                     kfree(f->l);
                     kfree(lf);
                 }

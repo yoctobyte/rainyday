@@ -163,7 +163,7 @@ struct mm {
 
 struct fdtable {
     int refs;
-    int max;                    /* the entries there are: grown by doubling (fdt_grow), never less */
+    int max;                    /* the entries there are: grown by doubling (fdtab_grow), never less */
     int next;                   /* no free one below it */
     struct file **files;        /* one block: these, cloexec, reserved. It moves as the table grows */
     uint8_t *cloexec;
@@ -172,9 +172,9 @@ struct fdtable {
 };
 
 void fdt_put(struct fdtable *t);
-int fdt_grow(struct fdtable *t, int fd);        /* fd has an entry: 0 or -ENOMEM */
-int fdt_find(struct fdtable *t, int lowest, int limit);    /* the lowest free one from lowest on, or -EMFILE, -ENOMEM */
-void fdt_clear(struct fdtable *t, int fd);      /* free again: no file (the caller has it), not promised */
+int fdtab_grow(struct fdtable *t, int fd);        /* fd has an entry: 0 or -ENOMEM */
+int fdtab_find(struct fdtable *t, int lowest, int limit);    /* the lowest free one from lowest on, or -EMFILE, -ENOMEM */
+void fdtab_clear(struct fdtable *t, int fd);      /* free again: no file (the caller has it), not promised */
 
 struct sighand {
     int refs;

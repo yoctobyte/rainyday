@@ -365,7 +365,7 @@ static void mm_put(struct mm *m)
 
 /* room for descriptor fd (kmalloc does not sleep: the table is as the
    caller saw it, but for where its arrays are) */
-int fdt_grow(struct fdtable *t, int fd)
+int fdtab_grow(struct fdtable *t, int fd)
 {
     if (fd < t->max)
         return 0;
@@ -389,21 +389,21 @@ int fdt_grow(struct fdtable *t, int fd)
     return 0;
 }
 
-int fdt_find(struct fdtable *t, int lowest, int limit)
+int fdtab_find(struct fdtable *t, int lowest, int limit)
 {
     int fd = lowest > t->next ? lowest : t->next;
     while (fd < t->max && fd < limit && (t->files[fd] || t->reserved[fd]))
         fd++;
     if (fd >= limit)
         return -EMFILE;
-    if (fdt_grow(t, fd) < 0)
+    if (fdtab_grow(t, fd) < 0)
         return -ENOMEM;
     if (lowest <= t->next)
         t->next = fd;
     return fd;
 }
 
-void fdt_clear(struct fdtable *t, int fd)
+void fdtab_clear(struct fdtable *t, int fd)
 {
     t->files[fd] = 0;
     t->cloexec[fd] = 0;
@@ -420,7 +420,7 @@ static struct fdtable *fdt_copy(struct fdtable *src)
     int top = src ? src->max - 1 : 0;   /* (a table as large as what is open asks for) */
     while (top > 0 && !src->files[top])
         top--;
-    if (fdt_grow(t, top) < 0) {
+    if (fdtab_grow(t, top) < 0) {
         kfree(t);
         return 0;
     }
@@ -2126,7 +2126,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     for (int i = 0; i < p->fdt->max; i++)
         if (p->fdt->files[i] && p->fdt->cloexec[i]) {
             struct file *f = p->fdt->files[i];
-            fdt_clear(p->fdt, i);
+            fdtab_clear(p->fdt, i);
             file_close(f);
         }
     for (int s = 1; s <= NSIG; s++)

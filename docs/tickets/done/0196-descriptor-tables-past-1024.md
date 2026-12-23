@@ -29,3 +29,5 @@ podman runs without --ulimit.
 
 - 2026-12-23: opened, from 0191's podman check.
 - 2026-12-23: open -> working. taken by rainyday-2, on branch night
+- 2026-12-23: built: a table starts with 64 entries and doubles as needed, up to 2^20 (1024 without an MMU); a hint where the lowest free one may be; what was 10 KiB for every process is 640 bytes for most. RLIMIT_NOFILE 1024 soft, 4096 hard at boot as Linux; fs.nr_open 1048576, to where root may raise it. poll takes as many as the limit, select a set as large as the table. /proc/PID/fd's inode numbers are wider (a pid and 20 bits). user/nfiletest.c (passes on Linux too): 20000 dups 9 ms, fork, marking them and exec 10 ms, close_range 2 ms. Units 151/151 (gcc, seven, 4 CPUs, f4ee7016); pxx 6/6. podman runs without --ulimit (tools/netnscheck-guest.sh).
+- 2026-12-23: working -> done.
