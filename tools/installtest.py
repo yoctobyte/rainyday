@@ -9,7 +9,7 @@ Cases: MEDIUM-FIRMWARE-DISK, by default
 MEDIUM cd or usb, FIRMWARE bios or uefi, DISK sata, nvme or usb. JOBS=2 cases at
 a time (2 CPUs, 1 GB each). WORK=DIR for the disks (sparse, 3 GB each), KEEP=1.
 UEFI starts of the medium need an ISO made where GRUB has its x86_64-efi files.
-Needs KVM, OVMF, e2fsprogs, sfdisk. Prints "installtest: PASS" or what failed."""
+Needs KVM, OVMF, e2fsprogs, sfdisk, xorriso. Prints "installtest: PASS" or what failed."""
 import concurrent.futures
 import json
 import os
@@ -100,8 +100,9 @@ class VM:
         self.s.close()
 
 
-def on_disk(work, disk, name):
-    """the installed root on the host: e2fsck, and the file's sum as written and as read"""
+def on_disk(work, disk, name, kernel):
+    """the installed root on the host: e2fsck, the kernel the image's, and the file's sum as
+    written and as read"""
     o = subprocess.run(["sfdisk", "-J", disk], check=True, capture_output=True, text=True).stdout
     part = json.loads(o)["partitiontable"]["partitions"][2]
     p = os.path.join(work, name + ".p3")
@@ -112,12 +113,14 @@ def on_disk(work, disk, name):
         raise Fail("e2fsck after %s: %s" % (name, f.stdout[-500:]))
     cat = lambda x: subprocess.run(["debugfs", "-R", "cat " + x, p], capture_output=True).stdout
     said, real = cat("/keep.md5").split()[:1], subprocess.run(["md5sum"], input=cat("/keep"), capture_output=True).stdout.split()[:1]
+    if cat("/boot/rainyday.elf") != kernel:
+        raise Fail("the installed kernel is not the one the image starts")
     os.unlink(p)
     if not said or said != real:
         raise Fail("after %s: the file's sum is %s, not %s" % (name, real, said))
 
 
-def case(work, iso, spec):
+def case(work, iso, spec, kernel):
     medium, firmware, kind = spec.split("-")
     disk, notes = os.path.join(work, spec + ".img"), []
     with open(disk, "wb") as f:
@@ -157,7 +160,7 @@ def case(work, iso, spec):
             vm.off()
         finally:
             vm.kill()
-        on_disk(work, disk, name)
+        on_disk(work, disk, name, kernel)
     os.unlink(disk)
     return ", ".join(notes)
 
@@ -172,9 +175,14 @@ def main():
             sys.exit("installtest: no such case: " + c)
     work = os.environ.get("WORK") or tempfile.mkdtemp(prefix="rainyday-install.")
     os.makedirs(work, exist_ok=True)
+    k = os.path.join(work, "kernel")
+    subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/boot/rainyday.elf", k], check=True, capture_output=True)
+    with open(k, "rb") as f:
+        kernel = f.read()
+    os.unlink(k)
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as ex:
-        jobs = {ex.submit(case, work, iso, c): c for c in cases}
+        jobs = {ex.submit(case, work, iso, c, kernel): c for c in cases}
         for j in concurrent.futures.as_completed(jobs):
             try:
                 print("installtest: %s ok (%s)" % (jobs[j], j.result()), flush=True)
@@ -187,4 +195,5 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
