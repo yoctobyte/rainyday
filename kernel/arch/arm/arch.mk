@@ -5,9 +5,9 @@
 # not yet (ticket 0167).
 # The kernel must not touch the VFP registers (a program's are in them).
 ARCH_SRCS := arch/arm/boot.S arch/arm/entry.S arch/arm/uaccess.S arch/arm/fpu.S arch/arm/aeabi.S arch/arm/div.c arch/arm/canary.c \
-        arch/arm/cpu.c arch/arm/vm.c arch/common/gic.c arch/arm/timer.c arch/arm/smp.c \
+        arch/arm/cpu.c arch/arm/vm.c arch/common/gic.c arch/arm/timer.c arch/common/smp_psci.c \
         arch/arm/setup.c arch/arm/thread.c arch/arm/signal.c arch/arm/cpuinfo.c \
-        $(call unit,PTRACE,arch/arm/ptrace_regs.c)
+        $(call unit,PTRACE,arch/arm/ptrace_regs.c) $(call unit,VDSO,arch/arm/vdso.c)
 include arch/common/common.mk
 
 ifneq ($(TOOLCHAIN),gcc)

@@ -809,9 +809,11 @@ int poll_sleep(uint64_t deadline)
 void acct_enter(struct proc *p)
 {
     uint64_t now = clock_ns(), d = now - p->acct_since;
-    p->utime += d;
-    this_cpu->user_ns += d;
-    p->acct_since = now;
+    /* (not under the lock: volatile, so that a 32-bit CPU too writes each
+       at once, never a half that another CPU reads) */
+    *(volatile uint64_t *)&p->utime += d;
+    *(volatile uint64_t *)&this_cpu->user_ns += d;
+    *(volatile uint64_t *)&p->acct_since = now;
 }
 
 void acct_kernel(struct proc *p)

@@ -11,10 +11,11 @@
  *          the image at KERNEL_VMA, in pages (image_ptes): its text read-only,
  *          the rest not executable; in the direct map the 2 MiB pieces with the
  *          device tree and the image (vm.c adds the rest of RAM)
- *   TTBR0  idmap: the GiB the image runs in, for the moment the MMU comes on.
- *          RAM at 0x80000000 is in TTBR1's half: there the direct map's piece
- *          is that same address, and executable until vm.c maps RAM. (RAM that
- *          begins elsewhere above 2 GiB: not handled.)
+ *   TTBR0  idmap: the GiB the image runs in, and the image at KERNEL_VMA, for
+ *          the moment the MMU comes on: TTBCR gives it all addresses then
+ *          (RAM may be in the upper half), and its lower half after. (RAM
+ *          from 0xC0000000: not handled, that GiB is the image's.)
+ * The other CPUs come in at secondary_start, by PSCI (arch/common/smp_psci.c).
  */
 
 #include "asm/layout.h"
@@ -30,6 +31,7 @@
 
 /* EAE; T0SZ = 0; T1SZ = 1: TTBR1 the upper 2 GiB; walks write-back, inner shareable */
 #define TTBCR_VALUE     (1 << 31 | 1 << 8 | 1 << 10 | 3 << 12 | 1 << 16 | 1 << 24 | 1 << 26 | 3 << 28)
+#define TTBCR_IDMAP     (TTBCR_VALUE & ~(1 << 16))      /* T1SZ = 0: TTBR0 for everything */
 
         .syntax unified
         .arch   armv7-a
@@ -116,27 +118,32 @@ start:
         bl      map_piece
         add     r4, r10, #0x200000
         bl      map_piece
-        mov     r12, #0
-        lsr     r4, r8, #21             /* the image: from its first 2 MiB to its last, run from here too */
+        lsr     r4, r8, #21             /* the image: from its first 2 MiB to its last */
         lsl     r4, r4, #21
-4:      bl      map_piece_x
+4:      bl      map_piece
         add     r4, r4, #0x200000
         cmp     r4, r6
         blo     4b
 
-        /* the identity map: the GiB this runs in */
+        /* the identity map: the GiB this runs in; and the image */
         PA      r0, idmap_pgd
         lsr     r2, r8, #30
         lsl     r3, r2, #30
         ldr     r4, =BLOCK_NORMAL
         orr     r3, r3, r4
         str     r3, [r0, r2, lsl #3]
+        PA      r1, boot_pgd
+        ldr     r3, [r1, #3 * 8]
+        str     r3, [r0, #3 * 8]
 
         PA      r0, __bss_start
         PA      r1, _end
         bl      invalidate
+        ldr     lr, =high
 
-        /* the MMU on */
+/* the MMU on, with boot.S's tables, and what else each CPU has of its own;
+   then to lr, an address in the image. Uses r0, r1 */
+mmu_on:
         mrc     p15, 0, r0, c0, c0, 0   /* Cortex-A7, A12, A15, A17: ACTLR.SMP, or their caches stay off or alone */
         ldr     r1, =0xFF00FFF0
         and     r0, r0, r1
@@ -157,7 +164,7 @@ start:
         mcr     p15, 0, r0, c10, c2, 0
         mov     r0, #0
         mcr     p15, 0, r0, c10, c2, 1
-        ldr     r0, =TTBCR_VALUE
+        ldr     r0, =TTBCR_IDMAP
         mcr     p15, 0, r0, c2, c0, 2
         mov     r1, #0
         PA      r0, idmap_pgd
@@ -190,10 +197,30 @@ start:
         dsb     sy
         mcr     p15, 0, r0, c1, c0, 0
         isb
-        ldr     pc, =high
+        ldr     pc, =1f
         .ltorg
 
         .text
+1:      ldr     r0, =TTBCR_VALUE        /* TTBR1 from here on (this runs at the same place by both) */
+        mcr     p15, 0, r0, c2, c0, 2
+        isb
+        mov     r0, #0
+        mcr     p15, 0, r0, c8, c7, 0
+        dsb     nsh
+        isb
+        bx      lr
+
+secondary_high:
+        mcr     p15, 0, r10, c13, c0, 4 /* TPIDRPRW: its number */
+        ldr     r0, =secondary_stack
+        ldr     sp, [r0]
+        mov     r11, #0
+        mov     lr, #0
+        bl      secondary_main
+1:      wfi
+        b       1b
+        .ltorg
+
 high:
         ldr     r0, =kernel_delta
         str     r8, [r0]
@@ -216,12 +243,23 @@ high:
         .ltorg
 
         .section .head.text, "ax"
+/* another CPU, started by PSCI: the MMU off, r0 its number */
+        .globl  secondary_start
+secondary_start:
+        cpsid   aif
+        mov     r10, r0
+        bl      to_svc
+        adr     r8, secondary_start
+        ldr     r7, =secondary_start
+        sub     r7, r8, r7
+        ldr     lr, =secondary_high
+        b       mmu_on
+        .ltorg
+
 /* the 2 MiB with physical address r4 into the direct map (r1 boot_pmds, r9
-   where RAM begins), outside its reach: left out; not executable but by _x.
-   Uses r2, r3, r12 */
+   where RAM begins), outside its reach: left out. Uses r2, r3, r12 */
 map_piece:
         mov     r12, #XN_HI
-map_piece_x:
         subs    r2, r4, r9
         bxlo    lr
         cmp     r2, #DIRECT_MAP_SIZE

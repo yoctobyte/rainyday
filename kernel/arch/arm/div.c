@@ -1,6 +1,8 @@
 /* Rainyday arm: 64-bit division from the CPU's 32-bit one (aeabi.S has the
    names the compiler calls). Nothing here may divide 64 bits itself. */
 #include <stdint.h>
+#define DIV64 static inline
+#include "div64.h"
 
 uint64_t arm_udivmod64(uint64_t n, uint64_t d, uint64_t *rem);
 int64_t arm_sdivmod64(int64_t n, int64_t d, int64_t *rem);
@@ -17,20 +19,12 @@ uint64_t arm_udivmod64(uint64_t n, uint64_t d, uint64_t *rem)
         return nl / dl;
     }
     uint64_t q = 0;
-    if (!dh && dl <= 0xFFFF) {          /* long division, 16 bits a step */
-        uint32_t r = nh % dl, a = r << 16 | nl >> 16, qm = a / dl;
-        r = a % dl;
-        a = r << 16 | (nl & 0xFFFF);
-        *rem = a % dl;
-        return (uint64_t)(nh / dl) << 32 | ((uint64_t)qm << 16) + a / dl;
-    }
-    if (!dh) {                          /* the upper word at once, the rest bit by bit */
+    if (!dh) {                          /* a word at a time */
+        uint32_t r;
         q = (uint64_t)(nh / dl) << 32;
-        n = (uint64_t)(nh % dl) << 32 | nl;
-        if (n < d) {
-            *rem = n;
-            return q;
-        }
+        q |= div64(nh % dl, nl, dl, &r);
+        *rem = r;
+        return q;
     }
     int s = __builtin_clzll(d) - __builtin_clzll(n);
     d <<= s;

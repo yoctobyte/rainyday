@@ -183,3 +183,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   a variadic %lu given 64 bits in sysfs.
   Left: the vDSO, SMP (point 4), Alpine from disk (step 4), the kuser helpers page for older programs, a faster 64-bit
   division, adjtimex and the oldest stat calls; no hardware seen.
+- 2026-12-23: **ARMv7: Alpine from disk, more than one CPU, the vDSO (steps 4 and 5).** tools/archalpine.sh armv7: a stock
+  Alpine armv7 (OpenRC, syslog, DHCP, getty and login, power off, the disk clean after) on 1 and 4 CPUs. The other CPUs
+  start by PSCI with aarch64's code (now arch/common/smp_psci.c). *Point 4, the 64-bit values read without the lock:* all
+  kernel code but a few lines runs under it; LDRD and STRD of an aligned value are whole with LPAE, and what is volatile
+  compiles to them, so `ticks` was right already. One was not: acct_enter charges user time before it takes the lock
+  (volatile now). boot.S: TTBR0 translates everything until the MMU is on, so RAM at 0x80000000 needs no special case.
+  The vDSO (arch/arm/vdso.c, in C: clock_gettime, clock_gettime64, gettimeofday; its own 64 by 32 division, the kernel's
+  nanosecond exactly); vdso.c builds a 32-bit ELF too.
+  The kernel divides 64 bits by 32 the same way now (div64.h), not bit by bit.
+  Left: the kuser helpers page (with ARMv6, whose programs use it), adjtimex and the oldest stat calls; no hardware seen.

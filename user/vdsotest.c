@@ -11,6 +11,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sched.h>
@@ -46,10 +47,23 @@
 #define V "__kernel_"
 #define VERSION "LINUX_2.6.15"
 #define HAVE_TIME 1
+#elif defined __arm__                   /* (the C library's time_t: 32 or 64 bits; gettimeofday: 32 bits only) */
+#define V "__vdso_"
+#define VERSION "LINUX_2.6"
+#define HAVE_TIME 0
+#undef SYS_gettimeofday
+#define SYS_gettimeofday 78
+#define SYS_time SYS_gettimeofday
+#undef SYS_clock_gettime
+#define SYS_clock_gettime (sizeof(time_t) == 8 ? 403 : 263)
+#define CGT (sizeof(time_t) == 8 ? V "clock_gettime64" : V "clock_gettime")
 #else
 #define V "__vdso_"
 #define VERSION "LINUX_2.6"
 #define HAVE_TIME 1
+#endif
+#ifndef CGT
+#define CGT V "clock_gettime"
 #endif
 
 #ifndef CLONE_NEWTIME
@@ -65,31 +79,36 @@ static void check(const char *what, int ok)
 }
 
 typedef int (*cgt_t)(clockid_t, struct timespec *);
-typedef int (*gtod_t)(struct timeval *, void *);
+#ifdef __arm__
+struct tv_k { int32_t tv_sec, tv_usec; };
+#else
+#define tv_k timeval
+#endif
+typedef int (*gtod_t)(struct tv_k *, void *);
 typedef time_t (*time_t_t)(time_t *);
 
 /* a symbol of the vDSO, as musl's __vdsosym finds it: by name, and by version LINUX_2.6 */
 static void *vsym(const char *name)
 {
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)getauxval(AT_SYSINFO_EHDR);
+    ElfW(Ehdr) *eh = (ElfW(Ehdr) *)getauxval(AT_SYSINFO_EHDR);
     if (!eh || memcmp(eh->e_ident, ELFMAG, SELFMAG))
         return 0;
-    Elf64_Phdr *ph = (Elf64_Phdr *)((char *)eh + eh->e_phoff);
+    ElfW(Phdr) *ph = (ElfW(Phdr) *)((char *)eh + eh->e_phoff);
     size_t base = (size_t)-1;
-    Elf64_Dyn *dyn = 0;
+    ElfW(Dyn) *dyn = 0;
     for (int i = 0; i < eh->e_phnum; i++) {
         if (ph[i].p_type == PT_LOAD && base == (size_t)-1)
             base = (size_t)eh + ph[i].p_offset - ph[i].p_vaddr;
         else if (ph[i].p_type == PT_DYNAMIC)
-            dyn = (Elf64_Dyn *)((char *)eh + ph[i].p_offset);
+            dyn = (ElfW(Dyn) *)((char *)eh + ph[i].p_offset);
     }
     if (base == (size_t)-1 || !dyn)
         return 0;
     char *str = 0;
-    Elf64_Sym *sym = 0;
+    ElfW(Sym) *sym = 0;
     Elf32_Word *hash = 0;
-    Elf64_Half *versym = 0;
-    Elf64_Verdef *verdef = 0;
+    ElfW(Half) *versym = 0;
+    ElfW(Verdef) *verdef = 0;
     for (; dyn->d_tag; dyn++) {
         void *p = (void *)(base + dyn->d_un.d_ptr);
         switch (dyn->d_tag) {
@@ -108,15 +127,15 @@ static void *vsym(const char *name)
         if (strcmp(name, str + sym[i].st_name))
             continue;
         if (versym && verdef) {         /* its version's name */
-            Elf64_Verdef *d = verdef;
+            ElfW(Verdef) *d = verdef;
             for (;;) {
                 if (!(d->vd_flags & VER_FLG_BASE) && (d->vd_ndx & 0x7fff) == (versym[i] & 0x7fff))
                     break;
                 if (!d->vd_next)
                     return 0;
-                d = (Elf64_Verdef *)((char *)d + d->vd_next);
+                d = (ElfW(Verdef) *)((char *)d + d->vd_next);
             }
-            Elf64_Verdaux *a = (Elf64_Verdaux *)((char *)d + d->vd_aux);
+            ElfW(Verdaux) *a = (ElfW(Verdaux) *)((char *)d + d->vd_aux);
             if (strcmp(str + a->vda_name, VERSION))
                 return 0;
         }
@@ -196,7 +215,7 @@ int main(void)
     setvbuf(stdout, 0, _IONBF, 0);
     char line[256];
     check("AT_SYSINFO_EHDR given", getauxval(AT_SYSINFO_EHDR) != 0);
-    vcgt = (cgt_t)vsym(V "clock_gettime");
+    vcgt = (cgt_t)vsym(CGT);
     vgtod = (gtod_t)vsym(V "gettimeofday");
     vtime = HAVE_TIME ? (time_t_t)vsym(V "time") : time;
     check(V "clock_gettime, " V "gettimeofday, " V "time found (" VERSION ")", vcgt && vgtod && vtime);
@@ -217,6 +236,19 @@ int main(void)
             all = 0;
         }
     check("clocks 0 1 4 5 6 7 11: between two system calls, 2000 times each", all);
+#ifdef __arm__
+    int (*both[2])(clockid_t, void *) = { (int (*)(clockid_t, void *))vsym(V "clock_gettime"),
+                                          (int (*)(clockid_t, void *))vsym(V "clock_gettime64") };
+    all = both[0] && both[1];
+    for (int i = 0; all && i < 2000; i++) {
+        struct { int32_t s, ns; } n0, n1;
+        struct { int64_t s, ns; } w;
+        all = !both[0](CLOCK_REALTIME, &n0) && !both[1](CLOCK_REALTIME, &w) && !both[0](CLOCK_REALTIME, &n1) &&
+              n0.s * 1000000000LL + n0.ns <= w.s * 1000000000 + w.ns &&
+              w.s * 1000000000 + w.ns <= n1.s * 1000000000LL + n1.ns;
+    }
+    check("32-bit and 64-bit time agree", all);
+#endif
     struct timespec t;
     check("CPU clocks through the system call", vcgt(CLOCK_PROCESS_CPUTIME_ID, &t) == 0 &&
           vcgt(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
@@ -227,7 +259,7 @@ int main(void)
     check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-100, &t) == -EINVAL);
 #endif
 
-    struct timeval a, b;
+    struct tv_k a, b;
     struct timespec c;
     syscall(SYS_gettimeofday, &a, 0);
     int r = vgtod(&b, 0);
@@ -304,11 +336,12 @@ int main(void)
         if (!deny_time_calls())
             _exit(2);
         struct timespec x, y;
-        struct timeval z;
+        struct tv_k z;
+        struct timeval zl;
         int sys = sys_cgt(CLOCK_MONOTONIC, &x) < 0 && errno == EPERM;
         int ok = vcgt(CLOCK_MONOTONIC, &x) == 0 && vcgt(CLOCK_REALTIME, &y) == 0 &&
                  vcgt(CLOCK_MONOTONIC_COARSE, &y) == 0 && vgtod(&z, 0) == 0 && vtime(0) > 0 &&
-                 clock_gettime(CLOCK_MONOTONIC, &y) == 0 && ns(&y) >= ns(&x) && gettimeofday(&z, 0) == 0;
+                 clock_gettime(CLOCK_MONOTONIC, &y) == 0 && ns(&y) >= ns(&x) && gettimeofday(&zl, 0) == 0;
         _exit(sys && ok ? 0 : 1);
     }
     waitpid(pid, &st, 0);

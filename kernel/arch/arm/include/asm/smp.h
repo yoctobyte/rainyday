@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include "asm/layout.h"
 
-#define MAXCPU 8                        /* (one is started so far: smp.c) */
+#define MAXCPU 8
 
 struct proc;
 

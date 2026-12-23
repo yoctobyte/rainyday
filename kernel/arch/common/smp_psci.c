@@ -1,5 +1,5 @@
-/* Rainyday aarch64: starting the other CPUs (PSCI). The rest is
-   arch/common/smp.c. */
+/* Rainyday: ARM, 64 and 32 bits: starting the other CPUs (PSCI). The rest is
+   smp.c. */
 #include <stdint.h>
 #include "asm/smp.h"
 #include "asm/trap.h"
@@ -7,7 +7,7 @@
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
-#include "arm64.h"
+#include "gic_arch.h"
 
 extern char secondary_start[];          /* boot.S */
 uint64_t secondary_stack;
@@ -23,7 +23,7 @@ void secondary_main(void)
 
 void smp_start(void)
 {
-    uint64_t me = read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL;
+    uint64_t me = gic_mpidr();
     cpus[0].mpidr = me;
     int next = 1, bus = fdt_path("/cpus");
     for (int n = fdt_next(0); bus >= 0 && n >= 0 && next < MAXCPU; n = fdt_next(n)) {

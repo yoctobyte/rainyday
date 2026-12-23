@@ -35,14 +35,29 @@ static struct vvar *vv;                 /* its page 0, as the kernel writes it *
 
 /* ---- the ELF image ------------------------------------------------------ */
 
+#ifdef USER_ILP32                       /* a word of the program's ELF (ELFCLASS32 or 64) */
+typedef uint32_t eword;
+#else
+typedef uint64_t eword;
+#endif
 struct ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
     uint32_t version;
-    uint64_t entry, phoff, shoff;
+    eword entry, phoff, shoff;
     uint32_t flags;
     uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
 };
+#ifdef USER_ILP32
+struct phdr {
+    uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+};
+struct sym {
+    uint32_t name, value, size;
+    uint8_t info, other;
+    uint16_t shndx;
+};
+#else
 struct phdr {
     uint32_t type, flags;
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
@@ -53,6 +68,7 @@ struct sym {
     uint16_t shndx;
     uint64_t value, size;
 };
+#endif
 struct verdef {
     uint16_t version, flags, ndx, cnt;
     uint32_t hash, aux, next;
@@ -87,7 +103,7 @@ static int build(uint8_t *page)
        the code (16-aligned) */
     uint64_t at = sizeof(struct ehdr);
     uint64_t ph_at = at;            at += 2 * sizeof(struct phdr);
-    uint64_t dyn_at = at;           at += 10 * 16;
+    uint64_t dyn_at = at;           at += 10 * 2 * sizeof(eword);
     uint64_t hash_at = at;          at += (2 + 1 + (uint64_t)NSYM) * 4;
     at = (at + 7) & ~7UL;
     uint64_t sym_at = at;           at += (uint64_t)NSYM * sizeof(struct sym);
@@ -120,6 +136,7 @@ static int build(uint8_t *page)
 
     struct ehdr *e = (struct ehdr *)page;
     memcpy(e->ident, "\177ELF\2\1\1", 7);   /* 64-bit, little-endian, version 1 */
+    e->ident[4] = sizeof(eword) / 4;    /* (or 32-bit) */
     e->type = 3;                        /* ET_DYN */
     e->machine = ELF_MACHINE;
     e->version = 1;
@@ -127,13 +144,14 @@ static int build(uint8_t *page)
     e->ehsize = sizeof *e;
     e->phentsize = sizeof(struct phdr);
     e->phnum = 2;
-    e->shentsize = 64;
+    e->shentsize = sizeof(eword) == 8 ? 64 : 40;
     struct phdr *ph = (struct phdr *)(page + ph_at);
-    ph[0] = (struct phdr){ 1, 5, 0, 0, 0, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE };     /* PT_LOAD, r-x */
-    ph[1] = (struct phdr){ 2, 4, dyn_at, dyn_at, dyn_at, 10 * 16, 10 * 16, 8 };  /* PT_DYNAMIC */
+    ph[0] = (struct phdr){ .type = 1, .flags = 5, .filesz = PAGE_SIZE, .memsz = PAGE_SIZE, .align = PAGE_SIZE };     /* PT_LOAD, r-x */
+    ph[1] = (struct phdr){ .type = 2, .flags = 4, .offset = (eword)dyn_at, .vaddr = (eword)dyn_at, .paddr = (eword)dyn_at,
+                          .filesz = 20 * sizeof(eword), .memsz = 20 * sizeof(eword), .align = sizeof(eword) };  /* PT_DYNAMIC */
 
-    uint64_t *dyn = (uint64_t *)(page + dyn_at);
-    uint64_t d[] = {
+    eword *dyn = (eword *)(page + dyn_at);
+    const eword d[] = {
         4, hash_at,                     /* DT_HASH */
         5, str_at,                      /* DT_STRTAB */
         6, sym_at,                      /* DT_SYMTAB */
@@ -202,7 +220,7 @@ void vdso_update(void)
 void vdso_tick(uint64_t t)
 {
     if (vv)
-        vv->ticks = t;                  /* (one aligned store: read whole) */
+        *(volatile uint64_t *)&vv->ticks = t;   /* (one aligned store: read whole) */
 }
 
 void vdso_init(void)

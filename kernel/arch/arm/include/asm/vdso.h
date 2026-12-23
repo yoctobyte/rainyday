@@ -1,0 +1,16 @@
+/* Rainyday arm: the vDSO's symbols, as Linux names them here (arch/arm/vdso.c
+   has the code; the portable vdso.c builds the ELF) */
+#ifndef RAINYDAY_ASM_VDSO_H
+#define RAINYDAY_ASM_VDSO_H
+
+extern const char vdso_clock_gettime[], vdso_clock_gettime64[], vdso_gettimeofday[], vdso_clock_getres[];
+
+#define VDSO_VERSION "LINUX_2.6"
+
+#define VDSO_SYMS \
+    { "__vdso_clock_gettime", vdso_clock_gettime, 0 }, \
+    { "__vdso_clock_gettime64", vdso_clock_gettime64, 0 }, \
+    { "__vdso_gettimeofday", vdso_gettimeofday, 0 }, \
+    { "__vdso_clock_getres", vdso_clock_getres, 0 }
+
+#endif

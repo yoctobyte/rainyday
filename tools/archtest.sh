@@ -158,16 +158,16 @@ aarch64)
   disks=3
   run uefi-acpi-lines 2 -machine virt,gic-version=3,its=off -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device e1000,netdev=n0
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
-armv7)                          # (one CPU so far)
+armv7)
   disks=1 msi=none
-  run cortex-a15 1 -machine virt -cpu cortex-a15 "${mmio[@]}"
-  run cortex-a7-el2 1 -machine virt,virtualization=on -cpu cortex-a7 "${mmio[@]}"
+  run cortex-a15 2 -machine virt -cpu cortex-a15 "${mmio[@]}"
+  run cortex-a7-el2 4 -machine virt,virtualization=on -cpu cortex-a7 "${mmio[@]}"
   mem=3G                        # (more RAM than the kernel maps)
   run cortex-a15-3g 1 -machine virt -cpu cortex-a15 "${mmio[@]}"
   disks=3 msi=v2m mem=512M
-  run pci-msi 1 -machine virt -cpu cortex-a15 "${pci[@]}" -device e1000,netdev=n0
+  run pci-msi 2 -machine virt -cpu cortex-a15 "${pci[@]}" -device e1000,netdev=n0
   msi=none
-  run pci-lines 1 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
+  run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
 riscv64)
   disks=1 msi=none
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"
