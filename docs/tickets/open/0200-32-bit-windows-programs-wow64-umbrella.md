@@ -57,8 +57,10 @@ wow64.dll widens every NT call and calls the 64-bit ntdll, which reaches NOT as 
 1. **0201: kernel, compat mode for user threads (rainyday's).**
    - A thread runs and faults in compat mode with its state whole: CS 0x23, its signal frame, sigreturn and RULSW's
      exception path.
-   - A per-thread 32-bit fs base: set_thread_area's GDT TLS slots, which Wine reaches through `int $0x80`, so a
-     minimal int 0x80 entry or a patched wow64cpu.
+   - A per-thread 32-bit fs base: set_thread_area's GDT TLS slots, through x86-64 Linux's own 64-bit
+     set_thread_area (syscall 205: its number is in unistd.h, not implemented yet). NOT delegates it into each 32-bit
+     thread as the thread starts, as Windows' kernel sets its TEB selector (0x3B). This needs no int 0x80: that is
+     only Wine's Unix side's way, and ours is not Wine's Unix side.
    - Mappings under 4 GiB.
    - Security-sensitive: core kernel, under 0051's review.
 2. **ReactOS i386 userland:** tools/ros-system32.sh for i386 on seven (gcc i386 is ReactOS's well-used build, PSEH2
@@ -113,8 +115,8 @@ wow64.dll widens every NT call and calls the 64-bit ntdll, which reaches NOT as 
 
 ## Open questions
 
-- Is a minimal `int $0x80` entry (only set_thread_area) acceptable in the kernel, or should we patch wow64cpu's
-  selector setup to a 64-bit call instead? That is a marked patch to Wine, so it needs the owner's OK.
+- ~~int 0x80 or a patched wow64cpu?~~ Neither: on Linux, Wine's selector comes from its own Unix-side ntdll, which
+  NOT does not use. NOT delegates the 64-bit set_thread_area (205) into the thread (log 12-23).
 - 16-bit: is DOSBox for DOS enough, or are Win16 programs wanted too (that means a kernel LDT)?
 
 Done when: M1-M3 pass in the suite and apps-check. M4 gets its own ticket when it is taken up.
@@ -129,3 +131,4 @@ Done when: M1-M3 pass in the suite and apps-check. M4 gets its own ticket when i
 (2) Syscall remap: of ReactOS i386's 296 NT calls (sysfuncs.lst order), 220 have a thunk in Wine's 264-entry ALL_SYSCALLS32 (by name: a generated table). 76 have none, mostly boot, power, profile and driver-admin calls (STATUS_NOT_IMPLEMENTED is enough). Seven of them are calls NOT serves: NtCreateProcess, NtCreateWaitablePort, NtRequestPort, NtGetPlugPlayEvent, NtPlugPlayControl, NtQueryDebugFilterState, NtSetUuidSeed.
 (3) Of calls NOT serves, Wine's thunk is a stub for 11: all of LPC (NtConnectPort, NtSecureConnectPort, NtAcceptConnectPort, NtListenPort, NtReplyPort, NtReplyWaitReceivePort(Ex), NtRequestWaitReplyPort), NtCreateThread (ReactOS's i386 kernel32 creates threads with it: CONTEXT32 and INITIAL_TEB), NtRaiseHardError, and NtSetInformationProcess (some classes).
 So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening plus the CSR bodies on top, NtCreateThread and NtCreateProcess, and the remainder small.
+- 2026-12-23: Open question 1 settled by the design, no owner call needed: Wine's int 0x80 set_thread_area is in its Unix-side ntdll (alloc_fs_sel), which NOT does not run. In NOT, the server delegates x86-64's own 64-bit set_thread_area (syscall 205) into each 32-bit thread at start. The kernel needs no int 0x80 entry; wow64cpu needs no patch.
