@@ -87,6 +87,7 @@ uint64_t peb_of(struct call *c);
    stack pointer, where nothing lives while it waits (x64 Windows code
    keeps no red zone); slot 0.. for more than one at a time */
 uint64_t scratch(struct call *c, int slot, const void *data, size_t n);
+void threads_show(void);                    /* (SIGUSR2: each live thread's rip, stack, modules: nt_thread.c) */
 uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno as an NTSTATUS */
 /* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
 uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);

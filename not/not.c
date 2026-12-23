@@ -1349,6 +1349,7 @@ static void live_dump(void)
             n++;
         }
     fprintf(stderr, "not: dump: %d\n", n);
+    threads_show();                     /* (and where each thread is, as it stops: a spin in user mode too) */
     con_dump();
 }
 

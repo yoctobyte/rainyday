@@ -30,6 +30,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "not.h"
+#include <signal.h>
 
 #define CTX_SIZE   0x4D0
 #define CTX_P1     0x00                 /* P1Home .. P4Home: 8 apart */
@@ -480,7 +481,7 @@ struct cb {
     callback_k *k;
     void *state;
 };
-enum { OP_GET, OP_SET, OP_TERM, OP_RUN };
+enum { OP_GET, OP_SET, OP_TERM, OP_RUN, OP_SHOW };   /* (OP_SHOW: where it is, logged: SIGUSR2's dump) */
 
 /* work in another process (remote_run): on one of its threads, held; the held call's own state kept aside */
 struct rop {
@@ -1029,6 +1030,45 @@ static void end_thread(struct thr *t, struct call *on, uint32_t status)
         op_pop(t, 0xC000004Bu);         /* STATUS_THREAD_IS_TERMINATING */
 }
 
+static void op_add(struct thr *t, int kind, struct call *req, uint32_t status);
+static uint64_t show_at[NTHREAD];       /* (OP_SHOW: where its CONTEXT was put, in its process) */
+
+/* OP_SHOW's CONTEXT got: the thread's rip, rsp and registers, its modules, the top of its stack (a thread that
+   spins in user mode, no call of NOT's in sight: where; tools/unwind.py walks the stack) */
+static void op_show_done(struct call *c, int64_t r)
+{
+    struct thr *t = &thr[c->v[11]];
+    uint8_t ctx[CTX_SIZE];
+    if (r >= 0 && !peek(c->q.pid, show_at[t - thr], ctx, sizeof ctx)) {
+        uint64_t rip = *(const uint64_t *)(ctx + CTX_RIP), sp = *(const uint64_t *)(ctx + CTX_RSP), st[16];
+        fprintf(stderr, "not: dump: thread %d/%d at rip %#llx rsp %#llx\n", t->pid, t->tid,
+                (unsigned long long)rip, (unsigned long long)sp);
+        fprintf(stderr, "not:   stackdump %#llx %#llx regs", (unsigned long long)rip, (unsigned long long)sp);
+        for (int i = 0; i < 16; i++)
+            fprintf(stderr, " %llx", *(const unsigned long long *)(ctx + 0x78 + 8 * i));
+        fprintf(stderr, "\n");
+        modules_dump(c);
+        for (uint64_t o = 0; o < 0x2000; o += sizeof st) {
+            if (peek(c->q.pid, sp + o, st, sizeof st))
+                break;
+            fprintf(stderr, "not:   stackdump+%#llx", (unsigned long long)o);
+            for (int i = 0; i < 16; i++)
+                fprintf(stderr, " %llx", (unsigned long long)st[i]);
+            fprintf(stderr, "\n");
+        }
+    } else
+        fprintf(stderr, "not: dump: thread %d/%d: its context not got (%lld)\n", t->pid, t->tid, (long long)r);
+    op_done(c, r);
+}
+
+/* SIGUSR2's dump: every live thread's whereabouts (OP_SHOW), as each one stops */
+void threads_show(void)
+{
+    for (int i = 0; i < NTHREAD; i++)
+        if (thr[i].pid && !thr[i].gone && kill(thr[i].pid, 0) == 0)
+            op_add(&thr[i], OP_SHOW, 0, 0);
+}
+
 static void run_ops(struct thr *t)
 {
     while (t->ops && !t->busy) {
@@ -1042,6 +1082,8 @@ static void run_ops(struct thr *t)
                      ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
             else if (o->kind == OP_SET)
                 st = ctx_merge(o->req, t->frame, addr) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            else if (o->kind == OP_SHOW)
+                fprintf(stderr, "not: dump: thread %d/%d: not started\n", t->pid, t->tid);
             else {
                 struct call *pc = t->parked;
                 t->parked = 0;
@@ -1093,7 +1135,15 @@ static void run_ops(struct thr *t)
         t->busy = 1;
         tc->busy = 1;
         tc->v[11] = (uint64_t)(t - thr);
-        if (o->kind == OP_GET)
+        if (o->kind == OP_SHOW) {
+            static uint8_t full[CTX_SIZE];
+            *(uint32_t *)(full + CTX_FLAGS) = 0x10000B;     /* CONTEXT_FULL */
+            show_at[t - thr] = scratch(tc, 1, full, sizeof full);
+            if (show_at[t - thr])
+                get_context(tc, show_at[t - thr], op_show_done);
+            else
+                op_done(tc, -1);
+        } else if (o->kind == OP_GET)
             get_context(tc, addr, op_done);
         else
             set_context(tc, addr, op_done);
