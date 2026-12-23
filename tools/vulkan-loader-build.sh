@@ -6,6 +6,7 @@
 #
 # Built from the loader's and the headers' tag tarballs (Apache-2.0; their SHA-256 pinned in not/upstream.conf)
 # with mingw, at most 2 jobs, nice'd, memory capped, under a timeout; cached per version.
+# ReactOS's msvcrt has not five of the loader's secure CRT calls: tools/vulkan-secure-crt.c's, linked in.
 # No MASM here: the loader's C fallback (no trampolines for extensions it does not know: unknown functions
 # are then not dispatched; DXVK asks only for known ones).
 #   tools/vulkan-loader-build.sh [OUTDIR]   (default /scratch/rainyday/us/vulkan/out)
@@ -16,7 +17,7 @@ ver=$(pin VULKAN_VERSION)
 [[ -n $ver ]] || { echo "vulkan-loader-build: no VULKAN_VERSION in not/upstream.conf"; exit 1; }
 work=${VULKAN_WORK:-/scratch/rainyday/us/vulkan}
 out=${1:-$work/out}
-stamp="$ver mingw-1"
+stamp="$ver mingw-2 secure-crt-$(sha256sum < "$(dirname "$0")/vulkan-secure-crt.c" | cut -c1-8)"
 if [[ -f $out/vulkan-1.dll && -f $out/stamp && $(cat "$out/stamp") == "$stamp" ]]; then
   echo "vulkan-loader-build: $out/vulkan-1.dll (cached)"; exit 0
 fi
@@ -41,6 +42,8 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
 b=$work/build-$ver
+mkdir -p "$b"
+x86_64-w64-mingw32-gcc -O2 -Wall -c -o "$b/secure_crt.o" "$(dirname "$0")/vulkan-secure-crt.c"
 hb=$work/build-headers-$ver
 [[ -f $hb/done ]] || { cmake -S "$hdr" -B "$hb" -G Ninja -DCMAKE_INSTALL_PREFIX="$hb/inst" >/dev/null &&
                        cmake --install "$hb" >/dev/null && touch "$hb/done"; }
@@ -48,7 +51,7 @@ hb=$work/build-headers-$ver
   -DCMAKE_TOOLCHAIN_FILE="$work/mingw64.cmake" -DCMAKE_BUILD_TYPE=Release \
   -DVulkanHeaders_DIR="$hb/inst/share/cmake/VulkanHeaders" -DCMAKE_PREFIX_PATH="$hb/inst" \
   -DUSE_MASM=OFF -DUSE_GAS=OFF -DBUILD_TESTS=OFF -DENABLE_WERROR=OFF \
-  -DCMAKE_SHARED_LINKER_FLAGS="-static -static-libgcc"
+  -DCMAKE_SHARED_LINKER_FLAGS="-static -static-libgcc $b/secure_crt.o"
 ( ulimit -v 4000000; timeout 3600 nice -n 19 ninja -C "$b" -j2 )
 dll=$(find "$b" -name vulkan-1.dll | head -1)
 [[ -n $dll ]] || { echo "vulkan-loader-build: no vulkan-1.dll built"; exit 1; }
