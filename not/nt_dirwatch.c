@@ -8,7 +8,8 @@
    and its IOSB, event (none given: the handle's own, which waits then see) and APC done when they come. More than the caller's buffer holds: STATUS_NOTIFY_ENUM_DIR, nothing (the
    program reads the directory again), as NT's. The subtree (WatchTree): every directory under it watched too (inotify
    watches one directory), new ones as they come, names relative ("sub\\name"); up to 256 directories a handle,
-   past that its changes not seen. Not done: a completion port's packet. The handle closed or NtCancelIoFile: STATUS_CANCELLED. */
+   past that its changes not seen. A completion port the handle is bound to (FileCompletionInformation, which NOT keeps
+   for files here) gets the packet, its context the call's APC context (the OVERLAPPED), when no APC is given. The handle closed or NtCancelIoFile: STATUS_CANCELLED. */
 
 #include <dirent.h>
 #include <errno.h>
@@ -42,6 +43,42 @@ static struct dwatch {
 } *watches;
 
 static int ifd = -1;
+
+/* files bound to a completion port (FileCompletionInformation): theirs, by process and handle */
+static struct fport { struct fport *next; int pid; uint64_t h, key; struct iocp *q; } *fports;
+
+static struct fport *fport_of(int pid, uint64_t h)
+{
+    for (struct fport *p = fports; p; p = p->next)
+        if (p->pid == pid && p->h == h)
+            return p;
+    return 0;
+}
+
+/* NtSetInformationFile(FileCompletionInformation {port, key}) on a file: bound (once, as NT's) */
+uint32_t file_bind_port(int pid, uint64_t h, uint64_t port, uint64_t key)
+{
+    if (fport_of(pid, h))
+        return STATUS_INVALID_PARAMETER;
+    struct iocp *q = iocp_ref(pid, port);
+    if (!q)
+        return STATUS_INVALID_HANDLE;
+    struct fport *p = calloc(1, sizeof *p);
+    if (!p) {
+        iocp_unref(q);
+        return STATUS_NO_MEMORY;
+    }
+    *p = (struct fport){ fports, pid, h, key, q };
+    fports = p;
+    return STATUS_SUCCESS;
+}
+
+/* an operation's end through the handle's port, if bound and no APC: 1 */
+static int port_post(int pid, uint64_t h, uint64_t apc, uint64_t ctx, uint32_t st, uint64_t info)
+{
+    struct fport *p = apc ? 0 : fport_of(pid, h);
+    return p && !iocp_post(p->q, p->key, ctx, st, info);
+}
 
 #define WMASK (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | \
                IN_DELETE_SELF | IN_ONLYDIR)
@@ -125,6 +162,8 @@ static void finish(struct dwatch *w, uint32_t st, uint64_t info)
                 event_obj_set(w->event, 1);
             if (w->apc)
                 apc_queue(w->pid, w->tid, w->apc, w->apcctx, w->iosb, 0);
+            else
+                port_post(w->pid, w->h, 0, w->apcctx, st, info);
         }
     }
     if (w->event) {
@@ -244,6 +283,7 @@ void nt_notify_change_directory_file(struct call *c)
         uint64_t info;
         uint32_t st = take(w, c->q.pid, w->buf, len, &info);
         iosb_poke(c->q.pid, w->iosb, st, info);
+        port_post(c->q.pid, w->h, arg(c, 2), arg(c, 3), st, info);   /* (NT's: a packet for an at-once end too) */
         done(c, st);
         return;
     }
@@ -335,9 +375,19 @@ void dirwatch_polled(const struct pollfd *pf)
             deliver(w);
 }
 
-/* a handle closed (h) or a process gone (h ~0): its watches end, a waiting call STATUS_CANCELLED */
+/* a handle closed (h) or a process gone (h ~0): its watches end, a waiting call STATUS_CANCELLED; its port let go */
 void dirwatch_drop(int pid, uint64_t h)
 {
+    for (struct fport **pp = &fports; *pp;) {
+        struct fport *p = *pp;
+        if (p->pid == pid && (h == ~0ull || p->h == h)) {
+            *pp = p->next;
+            iocp_unref(p->q);
+            free(p);
+        } else {
+            pp = &p->next;
+        }
+    }
     for (struct dwatch **pp = &watches; *pp;) {
         struct dwatch *w = *pp;
         if (w->pid != pid || (h != ~0ull && w->h != h)) {

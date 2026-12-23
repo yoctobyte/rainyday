@@ -1588,6 +1588,15 @@ void nt_set_information_file(struct call *c)
     case 0x13:                          /* FileAllocationInformation: (space comes as it is written) */
         set_done(c, 0);
         return;
+    case 0x1E: {                        /* FileCompletionInformation {port, key}: the handle bound (nt_dirwatch.c) */
+        if (len < 16) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint32_t st = file_bind_port(c->q.pid, arg(c, 0), *(uint64_t *)b, *(uint64_t *)(b + 8));
+        done(c, iosb(c, arg(c, 1), st, 0));
+        return;
+    }
     case 0x14:                          /* FileEndOfFileInformation */
         delegate(c, set_done, L_ftruncate, (uint64_t)h->fd, *(uint64_t *)b, 0, 0, 0, 0);
         return;

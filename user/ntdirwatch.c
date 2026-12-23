@@ -3,7 +3,8 @@
    synchronous handle: a file made by another thread comes back as FILE_ACTION_ADDED with its name; (3) overlapped
    with an event: a rename comes back as RENAMED_OLD_NAME then RENAMED_NEW_NAME; (4) CancelIo ends a waiting one
    with ERROR_OPERATION_ABORTED; (5) the subtree: a file made in a directory under it comes back as "sub\\d.txt".
-   Prints "ntdirwatch: ok" when all five are right. */
+   (6) a completion port the handle is bound to gets the packet (its key, the OVERLAPPED, the bytes).
+   Prints "ntdirwatch: ok" when all six are right. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -134,6 +135,28 @@ int main(void)
     snprintf(from, sizeof from, "%s\\d.txt", sub);
     DeleteFileA(from);
     RemoveDirectoryA(sub);
+
+    /* (6) */
+    d = CreateFileA(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, 0);
+    HANDLE port = CreateIoCompletionPort(d, 0, 77, 0);
+    OVERLAPPED ov2 = { 0 };
+    rc = port && ReadDirectoryChangesW(d, buf, sizeof buf, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, 0, &ov2, 0);
+    Sleep(100);
+    touch("e.txt");
+    DWORD n2 = 0;
+    ULONG_PTR key = 0;
+    OVERLAPPED *pov = 0;
+    res = rc && GetQueuedCompletionStatus(port, &n2, &key, &pov, 3000);
+    show(buf, res ? n2 : 0, s, sizeof s);
+    printf("ntdirwatch: port: %d, %d, key %lu, overlapped %s, %lu bytes: %s\n", rc, res, (unsigned long)key,
+           pov == &ov2 ? "its" : "other", n2, s);
+    ok &= res && key == 77 && pov == &ov2 && !strncmp(s, "1:e.txt", 7);
+    CloseHandle(d);
+    if (port)
+        CloseHandle(port);
+    snprintf(from, sizeof from, "%s\\e.txt", dir);
+    DeleteFileA(from);
 
     DeleteFileA(to);
     snprintf(from, sizeof from, "%s\\a.txt", dir);
