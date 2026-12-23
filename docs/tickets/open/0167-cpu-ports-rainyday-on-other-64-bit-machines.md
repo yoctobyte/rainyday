@@ -44,6 +44,13 @@ riscv64 is done (0167's log); the ESP32-S3 port is Xtensa.
 Later or never, unless asked: sparc64 (big-endian, register windows), 32-bit PowerPC. Not planned: alpha, hppa, sh4, m68k.
 Defaults taken with the go: ARMv7 before ARMv6; RAM past about 768 MiB unused on 32 bits; QEMU only until there is hardware.
 
+**pxx beside this** (its docs, 2026-12-23): it makes code for x86-64, i386, aarch64, arm32, riscv32, xtensa and wasm32;
+not for riscv64, loongarch64, ppc64 or MIPS. So this kernel has more machines than pxx, and they meet in the 32-bit
+ones. To use from it: arm32 and i386 rebuild pxx itself byte for byte, so its static programs are a second compiler's tests for
+ARMv7 and i686 here; its sweep for hard-coded widths states relations (`2 * sizeof(void *)`), not a number for
+each target: the same for this kernel's layout checks. Its kernel builds elsewhere still want system instructions in inline assembly
+(the aarch64 finding in the log).
+
 ## 32-bit machines: a design on paper (2026-12-23; the owner's go came the same day)
 
 **Short:** ARMv7 with LPAE first (QEMU `virt`, Cortex-A7/A15), one CPU, then more; ARMv6 (the Pi Zero W)
@@ -131,3 +138,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-23: a pxx kernel for aarch64: not yet. ~/pxx-frozen/latest's pascal26 has the target, but compiles none of the kernel's 113 C files for it: its inline assembler there lacks mrs/msr, the barriers and memory operands (nearly every file has them by the headers); --emit-obj has no R_AARCH64_CALL26 across sections (--function-sections); some units "need run-time initialisation". riscv64, loongarch64 and ppc64le are not among its targets. A matter for pxx's side first.
 - 2026-12-23: riscv64's list 131 of 131 (mapsbigtest, sleeptest alone, on a loaded host). x86-64's 32 touched tests after the shared changes: gcc 32/32 on 1 and 4 CPUs, pxx 32/32 and 31/32 (smptest's time, load 40).
 - 2026-12-23: a design for 32-bit ports written above (paper only, asked for by poke); four questions for the owner in it, defaults named.
+- 2026-12-23: arch/mips begun: layout, page table format, start, TLB refill, entry and exit, all assembled, none run; no C
+  files and no profile yet, so nothing builds a kernel. QEMU's `loongson3-virt` and `malta` both enter with the command
+  line as 32-bit pointers in a1 (the initramfs in it: rd_start, rd_size). clang has no -msym32. The big part left is the
+  ABI: MIPS numbers system calls, errors, signals, ioctls and socket constants its own way. Debian 12 has glibc and
+  busybox for mips64el and mipsel (in /scratch/rainyday/{mips64el,mipsel}); Alpine has neither today.
