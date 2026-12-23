@@ -94,7 +94,7 @@ mount -t proc proc /proc 2>/dev/null; mkdir -p /sys /tmp; mount -t sysfs sys /sy
 mkdir -p /tmp/i /tmp/j /tmp/b; cd /root
 if [ -x /bin/usbhid ]; then for i in 1 2; do usbhid -w & done; fi
 sums() { (cd "$1" && find . -type f -print0 | xargs -0 md5sum | LC_ALL=C sort); }
-isofs -d -w 20 "LABEL=RD RR" /tmp/i; echo "it: mounted $?"
+o=$(isofs -d -w 20 "LABEL=RD RR" /tmp/i 2>&1); echo "it: mounted $? $o"
 grep ' /tmp/i ' /proc/mounts | sed 's/^/it: mount /'
 echo "it: many $(ls -l /tmp/i/many | grep -c file-number)"
 sums /tmp/i > /tmp/s; cmp /tmp/s /root/sums && echo "it: rock sums same" || diff /root/sums /tmp/s | head -5
@@ -135,7 +135,7 @@ timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu h
   -kernel "$kernel" -initrd "$work/u.cpio" -append "$append" < /dev/null > /dev/null 2>&1
 grep -a '^it: \|isofs:\|panic' "$work/console" | tr -d '\r'
 need() { grep -aqE "$1" "$work/console" || bad "missing: $1"; }
-need '^it: mounted 0'
+need '^it: mounted 0 .?$'
 [[ $dev == nbd0 ]] && dev='nbd[01]'       # (whichever stick came first)
 need '^it: mount /dev/'"$dev"' /tmp/i fuse(.isofs)? ro,nosuid,nodev'
 need '^it: many 3000'

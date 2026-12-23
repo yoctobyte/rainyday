@@ -7,7 +7,8 @@
      fatfs [-d] [-v] [-u USER | -U] [-o OPTS] DEVICE DIR
      fatfs -t DEVICE       every file read, its CRC-32 printed (writes nothing)
 
-     -d  in the background once mounted    -v  requests on stderr
+     -d  in the background once mounted, the caller's input and output let go
+     -v  requests on stderr
      -u  the user it becomes (65534:65534)    -U  keep root (for debugging)
      DIR /dev/fd/N: requests come on that descriptor, mounted already (libfuse's
          convention; tools/fatfstest.py drives the program with it, no root needed)
@@ -1796,6 +1797,19 @@ int main(int argc, char **argv)
     if (mount(src, dir, "fuse.fatfs", (readonly ? MS_RDONLY : 0) | MS_NOSUID | MS_NODEV, mo) < 0) {
         fprintf(stderr, "fatfs: mounting on %s: %s\n", dir, strerror(errno));
         return 1;
+    }
+    if (ready >= 0 && !verbose) {       /* the caller's input and output let go ($(fatfs -d ...) would
+                                           wait for them); what is said from here on: the kernel's log */
+        int nul = open("/dev/null", O_RDWR), log = open("/dev/kmsg", O_WRONLY);
+        if (nul >= 0) {
+            dup2(nul, 0);
+            dup2(nul, 1);
+            dup2(log >= 0 ? log : nul, 2);
+        }
+        if (nul > 2)
+            close(nul);
+        if (log > 2)
+            close(log);
     }
     if (user && confine_become("fatfs", user, allowed, (int)(sizeof allowed / sizeof allowed[0])) < 0) {
         fprintf(stderr, "fatfs: giving up root: %s\n", strerror(errno));

@@ -1127,6 +1127,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "isofs: mounting on %s: %s\n", dir, strerror(errno));
         return 1;
     }
+    if (ready >= 0 && !verbose) {       /* the caller's input and output let go ($(isofs -d ...) would
+                                           wait for them); what is said from here on: the kernel's log */
+        int nul = open("/dev/null", O_RDWR), log = open("/dev/kmsg", O_WRONLY);
+        if (nul >= 0) {
+            dup2(nul, 0);
+            dup2(nul, 1);
+            dup2(log >= 0 ? log : nul, 2);
+        }
+        if (nul > 2)
+            close(nul);
+        if (log > 2)
+            close(log);
+    }
     if (user && confine_become("isofs", user, allowed, (int)(sizeof allowed / sizeof allowed[0])) < 0) {
         fprintf(stderr, "isofs: giving up root: %s\n", strerror(errno));
         umount2(dir, MNT_DETACH);

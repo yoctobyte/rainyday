@@ -27,7 +27,7 @@ cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null; mkdir -p /sys /tmp; mount -t sysfs sys /sys 2>/dev/null; mount -t tmpfs tmpfs /tmp
 mkdir -p /tmp/a /tmp/b; cd /root
-fatfs -d /dev/vda /tmp/a; echo "ft: mounted $?"
+o=$(fatfs -d /dev/vda /tmp/a 2>&1); echo "ft: mounted $? $o"   # (in $( ): -d lets go of the output)
 grep ' /tmp/a ' /proc/mounts | sed 's/^/ft: mount /'
 pid=$(pidof fatfs); echo "ft: confined $(awk '/^Uid/ {u=$2} /^Seccomp:/ {s=$2} END {print u, s}' /proc/$pid/status)"
 echo "ft: hostfile $(md5sum < '/tmp/a/efi/boot/FROM THE HOST.BIN' | cut -c1-32)"
@@ -64,7 +64,7 @@ tr -d '\r' < "$work/console" > "$work/c"
 grep -a '^ft: \|fatfs:\|panic' "$work/c" | grep -v '^ft: sum'
 need() { grep -aqE "$1" "$work/c" || bad "missing: $1"; }
 sum=$(md5sum < "$work/r" | cut -c1-32)
-need '^ft: mounted 0'
+need '^ft: mounted 0 $'
 need '^ft: mount /dev/vda /tmp/a fuse(.fatfs)? rw,nosuid,nodev'
 need '^ft: confined 65534 2'
 need "^ft: hostfile $sum"
