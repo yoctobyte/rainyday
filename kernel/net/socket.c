@@ -1602,7 +1602,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     memset(&from, 0, sizeof from);     /* (a recv that ends early fills none of it: kernel stack otherwise) */
     long r;
     if (s->domain == AF_UNIX)
-        r = unix_recv(s, tmp, room, nb, flags & MSG_PEEK);
+        r = unix_recv(s, tmp, room, nb, flags & (MSG_PEEK | MSG_TRUNC));
     else if (s->type == SOCK_STREAM)
         r = tcp_recv(s, tmp, room, nb, flags & MSG_PEEK);
     else
@@ -1938,11 +1938,11 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         from.sport = s->rport;
         struct urights *rights = 0;
         if (s->domain == AF_UNIX)
-            r = unix_recvmsg(s, tmp, total, nb, flags & MSG_PEEK, &rights);
+            r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights);  /* (cut: msg_flags says) */
         else if (s->type == SOCK_STREAM)
             r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
         else
-            r = dgram_recv(s, tmp, total, nb, flags & (MSG_PEEK | MSG_TRUNC), &from);
+            r = dgram_recv(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &from);
         uint32_t src = from.src;
         uint16_t sport = from.sport;
         uint64_t off = 0, got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
@@ -2039,6 +2039,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             put_user(m->namelen, msg + MSGHDR_NAMELEN);
         controllen_out(msg, m->controllen);
         put_user(m->flags, msg + MSGHDR_FLAGS);
+        if (r > 0 && (uint64_t)r > total && !(flags & MSG_TRUNC))
+            r = (long)total;            /* (what was read, unless the whole length is asked) */
     } else {
         uint64_t off = 0;
         for (uint64_t i = 0; i < m->iovlen && off < total; i++) {

@@ -943,7 +943,8 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     uint64_t k = n < d->len ? n : d->len;
     /* the copy to the user may sleep, and another reader take d meanwhile:
        taken off first; a peek copies it (ticket 0023) */
-    if (peek) {
+    long full = (peek & 0x20) ? (long)d->len : (long)k;     /* MSG_TRUNC: the message's own length */
+    if (peek & 0x02) {
         char *c = kmalloc(k ? k : 1);
         if (!c)
             return -ENOMEM;
@@ -976,7 +977,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         s->last_pid = d->cr_pid;        /* (a peek's credentials are its message's, not the last read's) */
         s->last_uid = d->cr_uid;
         s->last_gid = d->cr_gid;
-        return (long)k;
+        return full;
     }
     s->rq_head = d->next;
     if (!s->rq_head)
@@ -992,7 +993,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     else
         urights_free(d->rights);
     kfree(d);
-    return (long)k;
+    return full;
 }
 
 /* a stream: the descriptors queued where these bytes will start, before
@@ -1075,6 +1076,7 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
     return msg_send(s, to, buf, n, nonblock, rights);
 }
 
+/* peek: MSG_PEEK and/or MSG_TRUNC, as dgram_recv's */
 long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
 {
     return unix_recvmsg(s, buf, n, nonblock, peek, 0);
@@ -1085,7 +1087,7 @@ long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int pee
     if (rp)
         *rp = 0;
     if (is_stream(s))
-        return stream_recv(s, buf, n, nonblock, peek, rp);
+        return stream_recv(s, buf, n, nonblock, peek & 0x02, rp);
     return msg_recv(s, buf, n, nonblock, peek, rp);
 }
 

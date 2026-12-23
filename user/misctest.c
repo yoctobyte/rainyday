@@ -204,6 +204,23 @@ static void mds_test(void)
         printf("misctest: FAIL mds=force, yet mds says %s", v), bad = 1;
 }
 
+/* a packet cut short: its own length by MSG_TRUNC (runc asks so, with no buffer), msg_flags by recvmsg */
+static void lengths(int type)
+{
+    int sv[2];
+    char b[8];
+    check("socketpair", socketpair(AF_UNIX, type, 0, sv) == 0 && send(sv[0], "0123456789", 10, 0) == 10 &&
+                        send(sv[0], "abc", 3, 0) == 3);
+    check("a packet's length, peeked", recv(sv[1], 0, 0, MSG_PEEK | MSG_TRUNC) == 10);
+    check("cut without MSG_TRUNC", recv(sv[1], b, 4, MSG_PEEK) == 4 && !memcmp(b, "0123", 4));
+    struct iovec v = { b, 4 };
+    struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1 };
+    check("recvmsg says it was cut", recvmsg(sv[1], &m, 0) == 4 && (m.msg_flags & MSG_TRUNC));
+    m.msg_flags = 0;
+    check("and when it was not", recvmsg(sv[1], &m, MSG_TRUNC) == 3 && !(m.msg_flags & MSG_TRUNC));
+    close(sv[0]), close(sv[1]);
+}
+
 /* whose a pipe or socket with no name is (containerd hands a container its output so) */
 static int reopened(int fd)     /* by user 1000: 0, or errno */
 {
@@ -240,6 +257,8 @@ static void owners(void)
 int main(int argc, char **argv)
 {
     owners();
+    lengths(SOCK_SEQPACKET);
+    lengths(SOCK_DGRAM);
     if (argc > 1 && !strcmp(argv[1], "--environ"))
         return environ_child();
     environ_test();
