@@ -8,6 +8,10 @@
 # the disk is lost: the installer says so and asks first (or, unattended,
 # RAINYDAY_INSTALL_YES=yes). RAINYDAY_INSTALL_PASSWORD=keep keeps the live
 # system's root password (none) instead of asking for one.
+#
+# A USB disk (nbdN: usbhid, a program, serves it) starts through a small
+# initramfs, /boot/initrd-usb: usbhid takes the controllers there first,
+# then the root is mounted and init started from it (ticket 0180).
 set -e
 die() { echo "rainyday-install: $*" >&2; exit 1; }
 
@@ -15,6 +19,7 @@ disks() {
     for d in /sys/block/*; do
         n=${d##*/}
         case $n in loop*|ram*|sr*) continue ;; esac
+        [ "$(cat "$d/size")" -gt 0 ] || continue        # (an nbd node nothing is on)
         echo "$n $(( $(cat "$d/size") / 2048 )) MiB"
     done
 }
@@ -34,6 +39,11 @@ dev=/dev/$disk
 [ -b "$dev" ] || die "$dev: no such disk"
 size=$(( $(cat "/sys/block/$disk/size") / 2048 ))
 [ "$size" -ge 512 ] || die "$dev: $size MiB is too small (512 MiB at least)"
+usb=
+case $disk in nbd*)
+    usb=1
+    [ -x /usr/sbin/usbhid ] || die "$dev: this system has no usbhid, which a system on a USB disk starts with" ;;
+esac
 case $disk in *[0-9]) part=${dev}p ;; *) part=$dev ;; esac
 
 echo "This erases everything on $dev ($size MiB) and installs Rainyday there."
@@ -119,6 +129,44 @@ if [ "${RAINYDAY_INSTALL_PASSWORD:-}" != keep ]; then
     chroot /mnt passwd root
 fi
 
+initrd= root="root=UUID=$uuid"
+if [ -n "$usb" ]; then
+    echo "== the USB disk's initramfs"
+    initrd="module2 /boot/initrd-usb initrd" root=      # (root= is a disk the kernel itself has)
+    r=/mnt/tmp/initrd-usb
+    mkdir -p "$r/bin" "$r/lib" "$r/dev" "$r/proc" "$r/sys" "$r/run" "$r/tmp" "$r/mnt" "$r/etc" "$r/var/empty"
+    cp /bin/busybox "$r/bin/busybox"
+    for l in /lib/ld-musl-*; do [ -e "$l" ] && cp -L "$l" "$r/lib/"; done
+    grep '^\(root\|drv-usb\):' /etc/passwd > "$r/etc/passwd"
+    grep '^\(root\|drv-usb\):' /etc/group > "$r/etc/group"
+    for i in 1 2 3 4 5 6 7 8; do ln -s usbhid "$r/bin/usbhid.$i"; done
+    cp /usr/sbin/usbhid "$r/bin/usbhid"
+    cat > "$r/init" <<EOF
+#!/bin/busybox sh
+# the root is on a USB disk: its driver first, then the disk, then its init
+exec < /dev/console > /dev/console 2>&1
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+for i in 1 2 3 4 5 6 7 8; do /bin/usbhid.\$i -w -u drv-usb & done
+n=0
+while [ \$n -lt 60 ]; do
+    d=\$(findfs UUID=$uuid 2> /dev/null) && [ -b "\$d" ] && mount -t ext4 "\$d" /mnt 2> /dev/null && break
+    n=\$((n + 1)); sleep 1
+done
+if [ ! -x /mnt/sbin/init ]; then
+    echo "initrd-usb: no disk with the root, UUID $uuid, after \$n s; a shell:"
+    exec sh
+fi
+mount -t devtmpfs dev /mnt/dev
+umount /sys; umount /proc
+exec switch_root /mnt /sbin/init
+EOF
+    chmod 755 "$r/init"
+    (cd "$r" && find . | cpio -o -H newc 2> /dev/null) > /mnt/boot/initrd-usb
+    rm -rf "$r"
+fi
+
 echo "== the boot loader"
 g=/mnt/boot/grub
 mkdir -p "$g"
@@ -145,21 +193,25 @@ if [ -n "\$rainyday_try" ]; then
 fi
 menuentry "Rainyday" {
     if [ -n "\$rainyday_trial" ]; then
-        multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate rainyday.screen_try=\$rainyday_trial
+        multiboot2 /boot/rainyday.elf $root$gate rainyday.screen_try=\$rainyday_trial
+        $initrd
         set gfxpayload="\$rainyday_trial"
     else
-        multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate
+        multiboot2 /boot/rainyday.elf $root$gate
+        $initrd
         if [ -n "\$rainyday_screen" ]; then set gfxpayload="\$rainyday_screen"; fi
     fi
     boot
 }
 menuentry "Rainyday, the firmware's screen size" {
-    multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate
+    multiboot2 /boot/rainyday.elf $root$gate
+    $initrd
     if [ "\$grub_platform" = pc ]; then set gfxpayload=text; fi
     boot
 }
 menuentry "Rainyday, safe graphics" {
-    multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate rainyday.graphics=safe
+    multiboot2 /boot/rainyday.elf $root$gate rainyday.graphics=safe
+    $initrd
     boot
 }
 EOF

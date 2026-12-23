@@ -119,6 +119,12 @@ changes anything, then:
   embedded lines: they find the root by its filesystem UUID and read
   `/boot/grub/grub.cfg` there.
 
+A USB disk (`rainyday-install nbd1`, say: `/dev/nbdN`, which usbhid serves)
+gets a small initramfs too, `/boot/initrd-usb`, since the disk's driver is a
+program: it starts usbhid, waits for the root by its UUID, mounts it and
+starts its init (ticket 0180). Checked in QEMU by BIOS and UEFI; on no real
+machine yet.
+
 Unattended: `RAINYDAY_INSTALL_YES=yes RAINYDAY_INSTALL_PASSWORD=keep rainyday-install
 sda` (the second keeps the live system's empty root password; tests only).
 
