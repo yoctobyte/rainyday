@@ -64,6 +64,8 @@ struct fs_ops {
 #define MAGIC_TEXT 1
 struct path;
 struct proc;
+struct file;
+
 struct inode {
     uint64_t ino;
     uint32_t mode;              /* type and permission bits, as in st_mode */
@@ -100,6 +102,11 @@ struct inode {
     int (*dyn_lookup)(struct inode *dir, const char *name, size_t len, struct inode **out);
     int (*dyn_list)(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
                     uint32_t *mode);    /* 0: an entry, -1: no more */
+    /* the same, by a place that stays good when entries go between two
+       reads (rm -r): the entry at *pos or the first after it, and *pos
+       where to go on (0: the start; any value may come from an lseek).
+       1: an entry, 0: no more, or an error */
+    int (*dyn_next)(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
     struct inode *dparent;      /* the directory of its last link (to name its path) */
     /* a disk filesystem's inode */
     struct fs_ops *ops;
@@ -142,6 +149,7 @@ struct dentry {
     char *name;
     struct inode *inode;
     struct dentry *next;
+    unsigned long cookie;       /* its place for getdents (dentry_cookie): lists are newest first */
 };
 
 #define FILE_INODE   1             /* a ramfs regular file or directory */
@@ -223,7 +231,8 @@ struct file {
     uint64_t seen;              /* inode->changes: the count it has told of */
     uint32_t rblocked, wblocked;    /* reads and writes it said EAGAIN to: where an
                                        edge-triggered epoll may tell again (fs/event.c) */
-    char *gen;                  /* a generated file's text, made at a read from 0 and served
+    char *gen;                  /* (a FUSE directory: its listing, read at the start)
+                                   a generated file's text, made at a read from 0 and served
                                    to the reads after it (as Linux's seq_file: a reader in
                                    pieces sees one whole text; ticket 0151) */
     uint64_t gen_len;

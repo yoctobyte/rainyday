@@ -361,7 +361,7 @@ static long open_tmpfile(struct path dir, const char *path, int flags, uint32_t 
         return r;
     if ((d.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    if (d.ip->ops ? !d.ip->ops->tmpfile : (d.ip->gen || d.ip->dyn_list || procfs_locked(d.ip)))
+    if (d.ip->ops ? !d.ip->ops->tmpfile : (d.ip->gen || d.ip->dyn_list || d.ip->dyn_next || procfs_locked(d.ip)))
         return -EOPNOTSUPP;
     if ((r = landlock_parent(d, "#", LL_MAKE_REG)) < 0)
         return r;
@@ -1366,7 +1366,7 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
     uint64_t pos = 0;
     for (;;) {
         char name[256];                 /* (NAME_MAX and its NUL: a name of 64 or more was cut) */
-        uint64_t ino;
+        uint64_t ino, next = f->off + 1;
         uint32_t mode;
         if (f->off == 0) {
             name[0] = '.', name[1] = 0, ino = dir->ino, mode = S_IFDIR;
@@ -1374,6 +1374,14 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
             /* (a mounted ext root has no parent here: its own, as on Linux) */
             name[0] = name[1] = '.', name[2] = 0, mode = S_IFDIR;
             ino = dir->parent ? dir->parent->ino : dir->ino;
+        } else if (dir->dyn_next) {
+            next = f->off - 2;
+            int r = dir->dyn_next(f, &next, name, sizeof name, &ino, &mode);
+            if (r < 0 && pos == 0)
+                return r;
+            if (r <= 0)
+                break;
+            next += 2;
         } else if (dir->dyn_list(dir, f->off - 2, name, sizeof name, &ino, &mode) < 0) {
             break;
         }
@@ -1387,27 +1395,28 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
         memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
         e->d_ino = ino;
-        e->d_off = (int64_t)f->off + 1;
+        e->d_off = (int64_t)next;
         e->d_reclen = (uint16_t)reclen;
         e->d_type = dirent_type(mode);
         memcpy(e->d_name, name, len + 1);
         pos += reclen;
-        f->off++;
+        f->off = next;
     }
     return (long)pos;
 }
 
-/* f->off counts entries: 0 is ".", 1 is "..", then the children in order.
+/* f->off: 0 is ".", 1 is "..", 2 the first child, and from there the cookie
+   of the last child given: the ones below it are still to come. (It was a
+   count of entries: with some unlinked between two reads, as rm -r does,
+   as many others were passed over.)
    Into a kernel buffer: the walk of the children does not sleep in a user
    write (ticket 0023) */
 static long getdents_k(struct file *f, char *buf, uint64_t n)
 {
     struct inode *dir = f->inode;
-    if (dir->dyn_list)
+    if (dir->dyn_list || dir->dyn_next)
         return getdents_dyn(f, buf, n);
     struct dentry *d = dir->children;
-    for (uint64_t i = 2; d && i < f->off; i++)
-        d = d->next;
     uint64_t pos = 0;
     char vname[16];
     for (;;) {
@@ -1422,9 +1431,8 @@ static long getdents_k(struct file *f, char *buf, uint64_t n)
         } else if (d) {
             name = procfs_list_name(dir, d->name, vname, sizeof vname);
             ip = d->inode;
-            if (ip->hidden || !name) {
+            if (ip->hidden || !name || (f->off > 2 && d->cookie >= f->off)) {
                 d = d->next;
-                f->off++;
                 continue;
             }
         } else {
@@ -1440,14 +1448,15 @@ static long getdents_k(struct file *f, char *buf, uint64_t n)
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
         memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
         e->d_ino = ip->ino;
-        e->d_off = (int64_t)f->off + 1;
+        uint64_t next = f->off < 2 ? f->off + 1 : d->cookie;
+        e->d_off = (int64_t)next;
         e->d_reclen = (uint16_t)reclen;
         e->d_type = dirent_type(ip->mode);
         memcpy(e->d_name, name, len + 1);
         pos += reclen;
         if (f->off >= 2)
             d = d->next;
-        f->off++;
+        f->off = next;
     }
     return (long)pos;
 }

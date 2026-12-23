@@ -186,6 +186,16 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
     return 0;
 }
 
+/* getdents's place in a list of children: a number only going up, given
+   as an entry is put at the head (from 3: getdents has 0 to 2 for ".",
+   ".." and the first child). A listing goes on below the last one it gave,
+   whatever went or came meanwhile */
+static unsigned long dentry_cookie(void)
+{
+    static unsigned long last = 2;
+    return ++last;
+}
+
 static int dir_add(struct inode *dir, const char *name, size_t len, struct inode *ip)
 {
     struct dentry *d = kmalloc(sizeof *d);
@@ -199,6 +209,7 @@ static int dir_add(struct inode *dir, const char *name, size_t len, struct inode
     copy[len] = 0;
     d->name = copy;
     d->inode = ip;
+    d->cookie = dentry_cookie();
     d->next = dir->children;
     dir->children = d;
     if ((ip->mode & S_IFMT) == S_IFDIR)
@@ -1367,6 +1378,7 @@ static int do_rename(struct path obase, const char *oldpath, struct path nbase, 
     *olink = d->next;
     kfree(d->name);
     d->name = copy;
+    d->cookie = dentry_cookie();
     d->next = ndir->children;
     ndir->children = d;
     if (isdir && odir != ndir) {

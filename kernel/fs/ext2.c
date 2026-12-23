@@ -761,8 +761,7 @@ static void inode_flush(struct inode *ip)
 
 static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out);
-static int dir_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
-                    uint32_t *mode);
+static int dir_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
 
 /* (ino <= inodes_count: the table grows to at most inodes_count + 1) */
 static void icache_put(uint32_t ino, struct inode *ip)
@@ -848,7 +847,7 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
     uint32_t type = ip->mode & S_IFMT;
     if (type == S_IFDIR) {
         ip->dyn_lookup = dir_lookup;
-        ip->dyn_list = dir_list;
+        ip->dyn_next = dir_next;
     } else if (type == S_IFCHR || type == 0060000) {
         ip->rdev = dev_from_raw(r);
     } else if (type == S_IFLNK) {
@@ -2050,15 +2049,16 @@ static void dir_csum(struct inode *dir, struct buf *b)
             crc32c(inode_seed(dir), b->data, fs->bsize - DIR_TAIL);
 }
 
-/* -EUCLEAN when an entry is damaged (no entry after it is used) */
-static int dir_walk(struct inode *dir, dirent_fn fn, void *arg)
+/* every entry from *lb's block on, *lb the block fn is in;
+   -EUCLEAN when an entry is damaged (no entry after it is used) */
+static int dir_walk_from(struct inode *dir, uint32_t *lbp, dirent_fn fn, void *arg)
 {
     struct ext2_fs *fs = dir->sb;
     uint32_t nblocks = (uint32_t)(dir->size / fs->bsize);
     if (info(dir)->bad)
         return -EUCLEAN;
-    for (uint32_t lb = 0; lb < nblocks; lb++) {
-        uint32_t pb = bmap(dir, lb, 0);
+    for (; *lbp < nblocks; ++*lbp) {
+        uint32_t pb = bmap(dir, *lbp, 0);
         if (!pb) {
             if (info(dir)->bad)
                 return -EUCLEAN;
@@ -2089,6 +2089,12 @@ static int dir_walk(struct inode *dir, dirent_fn fn, void *arg)
             return r;
     }
     return 0;
+}
+
+static int dir_walk(struct inode *dir, dirent_fn fn, void *arg)
+{
+    uint32_t lb = 0;
+    return dir_walk_from(dir, &lb, fn, arg);
 }
 
 /* before changing a directory: a hash tree index goes (we keep only the
@@ -2192,8 +2198,12 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
     return 0;
 }
 
+/* a place in a directory: a byte in it. Entries never move (one unlinked
+   is joined to the one before it), so the first entry at or after the end
+   of the last one given is the next, whatever went meanwhile */
 struct list_arg {
-    uint64_t want, seen;
+    uint64_t pos;                       /* wanted from here; then the end of the one found */
+    uint32_t lb;
     char *name;
     size_t n;
     uint64_t ino;
@@ -2203,16 +2213,15 @@ struct list_arg {
 
 static int list_fn(struct ext2_fs *fs, struct buf *b, struct ext2_dirent *e, struct ext2_dirent *prev, void *arg)
 {
-    (void)b;
     (void)prev;
     struct list_arg *a = arg;
-    if (!e->inode)
+    uint64_t at = (uint64_t)a->lb * fs->bsize + (uint64_t)((uint8_t *)e - (uint8_t *)b->data);
+    if (!e->inode || at < a->pos)
         return 0;
     if ((e->name_len == 1 && e->name[0] == '.') ||
         (e->name_len == 2 && e->name[0] == '.' && e->name[1] == '.'))
         return 0;                       /* getdents adds those itself */
-    if (a->seen++ != a->want)
-        return 0;
+    a->pos = at + e->rec_len;
     size_t k = e->name_len < a->n - 1 ? e->name_len : a->n - 1;
     memcpy(a->name, e->name, k);
     a->name[k] = 0;
@@ -2228,16 +2237,20 @@ static int list_fn(struct ext2_fs *fs, struct buf *b, struct ext2_dirent *e, str
     return 1;
 }
 
-static int dir_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
-                    uint32_t *mode)
+static int dir_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode)
 {
-    struct list_arg a = { index, 0, name, n, 0, 0, 0 };
-    dir_walk(dir, list_fn, &a);
+    struct inode *dir = f->inode;
+    struct ext2_fs *fs = dir->sb;
+    if (*pos >= dir->size)
+        return 0;
+    struct list_arg a = { *pos, (uint32_t)(*pos / fs->bsize), name, n, 0, 0, 0 };
+    int r = dir_walk_from(dir, &a.lb, list_fn, &a);
     if (!a.found)
-        return -1;
+        return r < 0 ? r : 0;
+    *pos = a.pos;
     *ino = a.ino;
     *mode = a.mode;
-    return 0;
+    return 1;
 }
 
 struct add_arg {

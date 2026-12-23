@@ -93,11 +93,6 @@ struct fnode {
     int stale;                          /* written or punched since: stat asks the server (its blocks) */
     struct proc *holder;                /* the node's lock (the open handle, the cached pages) */
     int depth;
-    char *list;                         /* a directory's listing (fuse_dirents), cached */
-    uint32_t list_len;
-    int list_ok;
-    uint64_t at_index;                  /* where the last listing call was: the next one starts there */
-    uint32_t at_pos;
 };
 
 static struct fs_ops fuse_ops;
@@ -492,13 +487,8 @@ static void attr_set(struct inode *ip, const struct fuse_attr *a)
     ip->rdev = a->rdev;
 }
 
-static void dir_changed(struct inode *dir)
-{
-    node(dir)->list_ok = 0;
-}
-
 static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out);
-static int dir_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino, uint32_t *mode);
+static int dir_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
 
 static struct fnode **bucket(struct fconn *c, uint64_t nodeid)
 {
@@ -546,7 +536,7 @@ static struct inode *node_get(struct fconn *c, uint64_t nodeid, const struct fus
     uint32_t type = ip->mode & S_IFMT;
     if (type == S_IFDIR) {
         ip->dyn_lookup = dir_lookup;
-        ip->dyn_list = dir_list;
+        ip->dyn_next = dir_next;
     }
     fn->hnext = *bucket(c, nodeid);
     *bucket(c, nodeid) = fn;
@@ -614,9 +604,10 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
     return entry(dir, &e, r, name, len, out);
 }
 
-/* a directory's listing, read whole (OPENDIR, READDIR until empty, RELEASEDIR) */
-static int list_fill(struct inode *dir)
+/* a directory's listing, read whole into f->gen (OPENDIR, READDIR until empty, RELEASEDIR) */
+static int list_fill(struct file *f)
 {
+    struct inode *dir = f->inode;
     struct fnode *fn = node(dir);
     struct fconn *c = fn->c;
     struct fuse_open_in oi = { O_RDONLY, 0 };
@@ -681,12 +672,9 @@ static int list_fill(struct inode *dir)
         kfree(buf);
         return err;
     }
-    kfree(fn->list);
-    fn->list = buf;
-    fn->list_len = len;
-    fn->list_ok = 1;
-    fn->at_index = 0;
-    fn->at_pos = 0;
+    kfree(f->gen);
+    f->gen = buf;
+    f->gen_len = len;
     return 0;
 }
 
@@ -695,40 +683,33 @@ static int dot(const struct fuse_dirent *d)
     return (d->namelen == 1 && d->name[0] == '.') || (d->namelen == 2 && d->name[0] == '.' && d->name[1] == '.');
 }
 
-static int dir_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino, uint32_t *mode)
+/* a place in a directory: a byte of the listing this open file read at its
+   start (as Linux's servers see it: one opendir, one listing), so what is
+   unlinked meanwhile moves nothing */
+static int dir_next(struct file *f, uint64_t *posp, char *name, size_t n, uint64_t *ino, uint32_t *mode)
 {
-    struct fnode *fn = node(dir);
-    if (index == 0 || !fn->list_ok) {   /* (a listing from the start: read anew) */
-        if (fn->c->dead || list_fill(dir) < 0)
-            return -1;
+    if (*posp == 0 || !f->gen) {
+        int r = node(f->inode)->c->dead ? -ENOTCONN : list_fill(f);
+        if (r < 0)
+            return r;
     }
-    uint64_t at = 0;
-    uint32_t pos = 0;
-    if (index >= fn->at_index) {        /* (going on from the last call) */
-        at = fn->at_index;
-        pos = fn->at_pos;
-    }
-    while (pos < fn->list_len) {
-        struct fuse_dirent *d = (struct fuse_dirent *)(fn->list + pos);
-        uint32_t next = pos + (uint32_t)FUSE_DIRENT_SIZE(d);
-        if (dot(d)) {                   /* getdents adds those itself */
-            pos = next;
+    uint64_t pos = (*posp + 7) & ~7ULL;         /* (an lseek's may be any: bounds, not trust) */
+    while (pos < f->gen_len && f->gen_len - pos >= FUSE_NAME_OFFSET) {
+        struct fuse_dirent *d = (struct fuse_dirent *)(f->gen + pos);
+        if (d->namelen == 0 || d->namelen > 255 || FUSE_DIRENT_SIZE(d) > f->gen_len - pos)
+            break;
+        pos += FUSE_DIRENT_SIZE(d);
+        if (dot(d))                     /* getdents adds those itself */
             continue;
-        }
-        if (at == index) {
-            size_t k = d->namelen < n - 1 ? d->namelen : n - 1;
-            memcpy(name, d->name, k);
-            name[k] = 0;
-            *ino = d->ino;
-            *mode = (d->type & 017) << DT_SHIFT;
-            fn->at_index = at + 1;
-            fn->at_pos = next;
-            return 0;
-        }
-        at++;
-        pos = next;
+        size_t k = d->namelen < n - 1 ? d->namelen : n - 1;
+        memcpy(name, d->name, k);
+        name[k] = 0;
+        *ino = d->ino;
+        *mode = (d->type & 017) << DT_SHIFT;
+        *posp = pos;
+        return 1;
     }
-    return -1;
+    return 0;
 }
 
 /* ---- the node's lock, and its open handle on the server ---- */
@@ -1094,7 +1075,6 @@ static int fuse_create(struct inode *dir, const char *name, size_t len, uint32_t
         struct fuse_mknod_in mi = { mode, rdev, 0, 0 };
         r = call_name(c, FUSE_MKNOD, dn, &mi, sizeof mi, name, len, 0, 0, &e, sizeof e);
     }
-    dir_changed(dir);
     return entry(dir, &e, r, name, len, out);
 }
 
@@ -1104,7 +1084,6 @@ static int fuse_unlink(struct inode *dir, const char *name, size_t len, int isdi
     dir_lookup(dir, name, len, &ip);    /* (its link count drops: stat shows it) */
     long r = call_name(conn(dir), isdir ? FUSE_RMDIR : FUSE_UNLINK, node(dir)->nodeid, 0, 0, name, len, 0, 0,
                        0, 0);
-    dir_changed(dir);
     if (r < 0)
         return (int)r;
     if (ip) {
@@ -1127,7 +1106,6 @@ static int fuse_link(struct inode *dir, const char *name, size_t len, struct ino
     struct fuse_entry_out e;
     memset(&e, 0, sizeof e);
     long r = call_name(conn(dir), FUSE_LINK, node(dir)->nodeid, &li, sizeof li, name, len, 0, 0, &e, sizeof e);
-    dir_changed(dir);
     struct inode *got;
     return entry(dir, &e, r, name, len, &got);
 }
@@ -1140,8 +1118,6 @@ static int fuse_rename(struct inode *odir, const char *oname, size_t olen, struc
     dir_lookup(ndir, nname, nlen, &t);
     struct fuse_rename_in ri = { node(ndir)->nodeid };
     long r = call_name(conn(odir), FUSE_RENAME, node(odir)->nodeid, &ri, sizeof ri, oname, olen, nname, nlen, 0, 0);
-    dir_changed(odir);
-    dir_changed(ndir);
     if (r < 0)
         return (int)r;
     if (t && t != ip) {
