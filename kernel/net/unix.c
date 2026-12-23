@@ -76,6 +76,7 @@ struct socket *unix_new(int type)
     s->domain = AF_UNIX;
     s->type = type;
     s->net = net_now();
+    s->made_uid = current->euid;
     net_hold(s->net);
     /* (a stream socket's ring: at its first byte, so the connections
        queued for accept cost little) */
@@ -543,7 +544,7 @@ long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
     } else {
         if ((r = landlock_parent(current->cwd, name, LL_MAKE_SOCK)) < 0)
             return r;
-        r = fs_mknod(current->cwd, name, S_IFSOCK | (0777 & ~current->umask), 0);
+        r = fs_mknod(current->cwd, name, S_IFSOCK | (0777 & ~s->nomode & ~current->umask), 0);
         if (r == -EEXIST)
             return -EADDRINUSE;
         if (r < 0)

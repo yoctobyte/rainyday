@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -74,7 +75,10 @@ int main(void)
     a.sun_family = AF_UNIX;
     strcpy(a.sun_path, path);
     int l = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct stat st;
+    check("fchmod of an unbound socket", fchmod(l, 0700) == 0);      /* (conmon: the name bind makes gets it) */
     check("bind", bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 1) == 0);
+    check("its name: 0700", stat(path, &st) == 0 && (st.st_mode & 0777) == 0700);
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
     check("connect", connect(c, (struct sockaddr *)&a, sizeof a) == 0);
     int s = accept(l, 0, 0);

@@ -89,6 +89,8 @@ struct socket {
     uint32_t nl_groups;         /* AF_NETLINK: the multicast groups it listens to (bind) */
     int reuseaddr;              /* SO_REUSEADDR: a stream bind shares the port with others' not listening */
     int broadcast;              /* SO_BROADCAST: a UDP socket may send to a broadcast address */
+    uint32_t made_uid;          /* who made it: its inode's owner */
+    uint16_t nomode;            /* fchmod's mode bits taken away (0: 0777), a UNIX socket's name gets them */
     int passcred;               /* SO_PASSCRED: each datagram's sender in SCM_CREDENTIALS */
     int nl_pktinfo;             /* NETLINK_PKTINFO: each message's group in a control message */
     int domain;                 /* AF_INET or AF_UNIX */

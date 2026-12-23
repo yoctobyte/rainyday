@@ -1096,6 +1096,7 @@ static long sys_fstat(long fd, unsigned long out)
     } else if (f->kind == FILE_SOCKET) {
         fill_stat(&sock_inode, &st);
         st.ino = f->sock->id;
+        st.mode &= ~(uint32_t)f->sock->nomode;
     } else
         fill_stat(&anon_inode, &st);
     return stat_out(out, &st);
@@ -1612,6 +1613,12 @@ static long sys_fchmod(long fd, uint32_t mode)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
+    if (f->kind == FILE_SOCKET) {       /* (conmon: before the bind, for the name it makes) */
+        if (current->euid != f->sock->made_uid && !capable(CAP_FOWNER))
+            return -EPERM;
+        f->sock->nomode = (uint16_t)(~mode & 0777);
+        return 0;
+    }
     if (!f->inode)
         return -EPERM;
     return do_chmod((struct path){ f->mnt, f->inode }, mode);

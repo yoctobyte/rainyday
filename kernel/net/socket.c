@@ -42,6 +42,7 @@ struct socket *sock_new(int type, int proto)
     s->type = type;
     s->proto = proto;
     s->net = net_now();
+    s->made_uid = current->euid;
     net_hold(s->net);
     s->next = sockets;
     sockets = s;
