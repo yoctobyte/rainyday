@@ -469,7 +469,7 @@ static uint16_t class_atom(struct call *c, uint64_t us, int add, char *name, siz
 
 /* ---- classes ---- */
 
-#define NCLASS 256
+#define NCLASS 2048                     /* (the 2026 comctl32: some 60 classes in every GUI process, versioned ones too) */
 static struct cls {
     int pid;                            /* (0: free) */
     uint16_t atom;
