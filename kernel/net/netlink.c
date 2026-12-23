@@ -388,7 +388,7 @@ static void dump6(struct out *o, uint16_t type)
     struct ip6_addr_info x;
     if (type == RTM_GETADDR) {
         if (loopback_ok())
-            addr6_msg(o, &x, 1, NLM_F_MULTI);
+            addr6_msg(o, 0, 1, NLM_F_MULTI);     /* (::1: x is not read) */
         if (!net_in_first())
             return;
         for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0; i++)
