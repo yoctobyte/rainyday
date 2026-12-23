@@ -15,6 +15,8 @@ export ROS_ONE_TREE=${ROS_ONE_TREE:-$in/ros-2f40c31-sys-b}   # (the one-commit t
 export WINE_OUT=${WINE_OUT:-$in/scratch/us/wine/out} WINE_PE=${WINE_PE:-$in/scratch/us/wine/out}
 export APPS_CACHE=${APPS_CACHE:-$in/scratch/us/apps} SDL_DIR=${SDL_DIR:-$in/scratch/us/sdl2}
 export NOTGPU_OVERLAY=${NOTGPU_OVERLAY:-$in/scratch/us/notgpu-overlay}
+export NOTGPU_VK_OVERLAY=${NOTGPU_VK_OVERLAY:-$in/scratch/us/notgpu-overlay-vk}   # (0169: tools/notgpu-vk-check.sh's)
+export VULKAN_OUT=${VULKAN_OUT:-$in/scratch/us/vulkan/out} VULKAN_HEADERS=${VULKAN_HEADERS:-$in/scratch/us/vulkan/include}
 export MESA_DIR=$in/scratch/us/mesa   # (MESA_OUT left to the scripts' own choice of out or out-notgpu: set it from this)
 export NOT_PORTAL=0 NOT_PRINT_CUPS=0  # (tests never reach a real desktop)
 exec bash -c "$*"

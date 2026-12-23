@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-venus}
 vkl=${VULKAN_OUT:-/scratch/rainyday/us/vulkan/out}
-ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay-vk}
+ov=${NOTGPU_VK_OVERLAY:-/scratch/rainyday/us/notgpu-overlay-vk}
 hdr=${VULKAN_HEADERS:-/scratch/rainyday/us/vulkan/build-headers-1.3.289/inst/include}
 [[ -f $mesa/vulkan_virtio.dll ]] || VENUS=1 "$here/mesa-build.sh" "$mesa" || exit 1
 [[ -f $vkl/vulkan-1.dll ]] || "$here/vulkan-loader-build.sh" "$vkl" || exit 1
