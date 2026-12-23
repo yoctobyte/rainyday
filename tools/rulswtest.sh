@@ -84,7 +84,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/wow64win.dll" "$here
 wow32=0   # (0200 M1: a 32-bit program, nthello32, with ROS_SYSWOW64=ReactOS's i386 system32 (tools/ros-system32.sh, ROS_ARCH=i386))
 if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   llb=$(ls -d /usr/lib/llvm-2[0-9]/bin 2>/dev/null | sort -V | tail -1)
-  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n' > "$work/k32.def"
+  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n' > "$work/k32.def"
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
@@ -702,7 +702,7 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
-  if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; fi
+  if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; fi
 fi
   need '^rulsw: nttoolbar status 0$'; need '^rulsw: nttoolbar: ok$'   # (0154: toolbar labels, comctl32's system32 one)
   need '^rulsw: ntwin status 0$'

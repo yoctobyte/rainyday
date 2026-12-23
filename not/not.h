@@ -60,7 +60,7 @@ struct call {
     int inherit;                                /* its OBJECT_ATTRIBUTES ask OBJ_INHERIT: the handles it makes */
     int sa_n;                                   /* (arg's cache of the stack's arguments 4..: how many read, -1 none) */
     uint64_t sa[12];
-    int wow;                                    /* a 32-bit caller's (WoW64, 0200: nt_csr.c's NtWow64CsrCall): its
+    int wow;                                    /* a 32-bit caller's (WoW64, 0200: nt_csr.c's NtWow64Call): its
                                                    arguments made 64-bit here, the structures they point at 32-bit */
 };
 
@@ -306,7 +306,8 @@ void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uin
 int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
 int waits_gone(uint64_t tag);
 handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port,
-        nt_wow64_csr_call;
+        nt_wow64_call;
+void nt_wow64_create_thread(struct call *c);    /* (nt_thread.c: NtWow64Call's NtCreateThread) */
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;

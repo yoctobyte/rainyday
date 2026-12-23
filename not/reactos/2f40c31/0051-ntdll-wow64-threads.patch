@@ -1,0 +1,15 @@
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index a113654..04269db 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2942,6 +2942,10 @@ LdrpInit(PCONTEXT Context,
+         {
+             /* This is a new thread initializing */
+             LdrpInitializeThread(Context);
++#ifdef _WIN64
++            if (LdrpWow64Initialize)    /* (a 32-bit program's thread: wow64 runs its 32-bit side; Rainyday NOT 0200) */
++                LdrpWow64Initialize(Context);
++#endif
+         }
+     }
+ 

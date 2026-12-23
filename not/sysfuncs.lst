@@ -303,4 +303,4 @@ NtGetNextProcess 5
 NtGetNextThread 6
 NtInitializeNlsFiles 4
 NtGetNlsSectionPtr 5
-NtWow64CsrCall 2
+NtWow64Call 2

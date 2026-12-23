@@ -470,6 +470,8 @@ static struct thr {
     struct apc { struct apc *next; uint64_t routine, a[3]; } *apcs;
     struct op { struct op *next; int kind; uint32_t status; struct call *req; void *run; } *ops;  /* waiting for it to stop */
     struct cb *cbs;                     /* win32k's callbacks it is in, innermost first */
+    uint16_t wow_fs;                    /* a 32-bit program's thread (0200): its fs selector, set at its start for */
+    uint64_t wow_teb32;                 /* its TEB32 */
 } thr[NTHREAD];
 
 /* a callback in progress: the call it came from (its context, kept here
@@ -780,17 +782,70 @@ static void created(struct call *c, int64_t r)
     t->suspend = (int)c->v[3];
     t->frame = c->v[1];
     t->teb = c->v[0];
+    t->wow_fs = c->v[7] ? (uint16_t)c->v[8] : 0;
+    t->wow_teb32 = c->v[7] ? c->v[0] + 0x4000 : 0;
     h->x[0] = (uint64_t)tid;
     if (rq != c)
         h->x[3] = (uint64_t)c->q.pid;
     uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
     poke(c->q.pid, c->v[0] + 0x40, id, 16);            /* ClientId */
     poke(c->q.pid, c->v[0] + 0x7D8, id, 16);           /* RealClientId */
+    uint32_t id32[2] = { (uint32_t)id[0], (uint32_t)id[1] };
+    if (c->v[7]) {                      /* (a 32-bit program's: its TEB32's ClientId, RealClientId too) */
+        poke(c->q.pid, c->v[0] + 0x4000 + 0x20, id32, 8);
+        poke(c->q.pid, c->v[0] + 0x4000 + 0x6B4, id32, 8);
+    }
     if (arg(rq, 4))
-        poke(rq->q.pid, arg(rq, 4), id, 16);
+        rq->wow ? poke(rq->q.pid, arg(rq, 4), id32, 8) : poke(rq->q.pid, arg(rq, 4), id, 16);
     if (verbose)
-        fprintf(stderr, "not:   thread %d made%s\n", tid, t->suspend ? ", suspended" : "");
-    ct_done(c, poke(rq->q.pid, arg(rq, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        fprintf(stderr, "not:   thread %d made%s%s\n", tid, t->suspend ? ", suspended" : "", c->v[7] ? " (32-bit)" : "");
+    ct_done(c, poke(rq->q.pid, arg(rq, 0), &hv, rq->wow ? 4 : 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+/* (a 32-bit program's thread, 0200: its TEB32 at TEB+0x4000 and its CPU area at +0x5000, as peload makes the
+   first thread's. ctx: the 64-bit start CONTEXT and INITIAL_TEB, then the caller's I386 CONTEXT and INITIAL_TEB32.
+   The fs selector is the creator's (its CPU area's SegFs: each thread's slot is the same, its base its own TEB32) */
+#define WOW_CTX32 (CTX_SIZE + 40)
+static int wow_teb32(struct call *c, uint64_t teb, uint8_t *t, const uint8_t *ctx)
+{
+    const uint8_t *c32 = ctx + WOW_CTX32;
+    const uint32_t *it32 = (const uint32_t *)(c32 + 0x2CC);
+    int32_t off = 0;
+    uint64_t cpu = 0;
+    uint32_t peb32 = 0, fs = 0;
+    if (peek(c->q.pid, c->q.teb + 0x180C, &off, 4) || !off || peek(c->q.pid, c->q.teb + off + 0x30, &peb32, 4) ||
+        peek(c->q.pid, c->q.teb + 0x1488, &cpu, 8) || !cpu || peek(c->q.pid, cpu + 4 + 0x90, &fs, 4))
+        return -1;
+    uint8_t t32[0x1000] = { 0 };
+    uint32_t b = (uint32_t)(teb + 0x4000);
+    *(uint32_t *)(t32 + 0x000) = ~0u;               /* ExceptionList */
+    *(uint32_t *)(t32 + 0x004) = it32[2];           /* StackBase, StackLimit */
+    *(uint32_t *)(t32 + 0x008) = it32[3];
+    *(uint32_t *)(t32 + 0x018) = b;                 /* Self */
+    *(uint32_t *)(t32 + 0x020) = (uint32_t)NT_ID(c->q.pid);
+    *(uint32_t *)(t32 + 0x030) = peb32;
+    *(uint32_t *)(t32 + 0x0C4) = 0x409;             /* CurrentLocale */
+    *(uint16_t *)(t32 + 0xBFA) = 261 * 2;           /* StaticUnicodeString */
+    *(uint32_t *)(t32 + 0xBFC) = b + 0xC00;
+    *(uint32_t *)(t32 + 0xE0C) = it32[4];           /* DeallocationStack */
+    *(uint32_t *)(t32 + 0xF70) = (uint32_t)teb;     /* GdiBatchCount: the 64-bit TEB */
+    *(uint32_t *)(t32 + 0xFDC) = (uint32_t)-0x4000; /* WowTebOffset */
+    *(uint32_t *)(t + 0x180C) = 0x4000;
+    *(uint64_t *)(t + 0x1488) = teb + 0x5000;       /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    uint8_t cp[4 + 0x2CC];
+    memset(cp, 0, 4);
+    *(uint16_t *)(cp + 2) = 0x14C;
+    memcpy(cp + 4, c32, 0x2CC);
+    uint8_t *x = cp + 4;
+    *(uint32_t *)(x + 0x00) = 0x10027;
+    *(uint32_t *)(x + 0x8C) = 0x2B, *(uint32_t *)(x + 0x90) = fs, *(uint32_t *)(x + 0x94) = 0x2B;
+    *(uint32_t *)(x + 0x98) = 0x2B, *(uint32_t *)(x + 0xBC) = 0x23, *(uint32_t *)(x + 0xC8) = 0x2B;
+    if (!*(uint32_t *)(x + 0xC0))
+        *(uint32_t *)(x + 0xC0) = 0x202;
+    if (!*(uint16_t *)(x + 0xCC))
+        *(uint16_t *)(x + 0xCC) = 0x27F, *(uint32_t *)(x + 0xCC + 24) = 0x1F80;
+    c->v[8] = fs;
+    return poke(c->q.pid, teb + 0x4000, t32, sizeof t32) || poke(c->q.pid, teb + 0x5000, cp, sizeof cp);
 }
 
 static void teb_mapped(struct call *c, int64_t r)
@@ -842,7 +897,8 @@ static void teb_mapped(struct call *c, int64_t r)
     *(uint16_t *)(t + 0x125A) = 261 * 2;           /* StaticUnicodeString over StaticUnicodeBuffer */
     *(uint64_t *)(t + 0x1260) = teb + 0x1268;
     *(uint64_t *)(t + 0x1478) = it[4];             /* DeallocationStack */
-    int bad = poke(c->q.pid, teb, t, 0x2000);
+    int bad = c->v[7] ? wow_teb32(c, teb, t, ctx) : 0;
+    bad |= poke(c->q.pid, teb, t, 0x2000);
     free(t);
     /* NT's thread start: an APC to LdrInitializeThunk(0, ntdll's base, 0), the CONTEXT the caller gave
        to go on with afterwards (KiUserApcDispatcher's NtContinue) */
@@ -887,6 +943,7 @@ static void remote_thread_go(struct call *c, struct call *held)
     c->p = 0;
     held->v[3] = (uint8_t)arg(c, 7) != 0;
     held->v[6] = 1;
+    held->v[7] = 0;
     delegate(held, teb_mapped, L_mmap, 0, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
@@ -926,6 +983,7 @@ static void inj_go(struct call *req, struct call *held)
     held->p = 0;
     held->v[3] = 0;
     held->v[6] = 2;
+    held->v[7] = 0;
     delegate(held, inj_stack, L_mmap, 0, INJ_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
@@ -937,6 +995,53 @@ int thread_inject(int pid, uint64_t entry, uint64_t param)
     rq->v[0] = entry, rq->v[1] = param;
     remote_run(pid, rq, inj_go);
     return 1;
+}
+
+/* NtCreateThread from a 32-bit program (NtWow64Call kind 5, c->wow: ThreadHandle, access, attributes, process,
+   ClientId, the I386 CONTEXT, INITIAL_TEB32, suspended). As Windows' kernel for WoW64: the thread's 64-bit side
+   (wow64's) its own stack and TEB, below 4 GiB with the TEB32 and CPU area (wow_teb32); it starts as any (ntdll's
+   LdrInitializeThunk, whose LdrpInit hands it to Wow64LdrpInitialize: ReactOS patch 0051) */
+#define WOW_STACK64 (256 * 1024)
+static void wow_stack_mapped(struct call *c, int64_t r)
+{
+    uint8_t *ctx = c->p;
+    if (r < 0 && r > -4096) {
+        free(ctx);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t base = (uint64_t)r, top = base + WOW_STACK64;
+    *(uint32_t *)(ctx + CTX_FLAGS) = 0x100003;      /* CONTEXT_AMD64 | CONTROL | INTEGER */
+    *(uint16_t *)(ctx + CTX_SEGCS) = 0x33;
+    *(uint16_t *)(ctx + CTX_SEGSS) = 0x2B;
+    *(uint32_t *)(ctx + CTX_EFLAGS) = 0x202;
+    *(uint64_t *)(ctx + CTX_RSP) = top - 0x100;
+    *(uint64_t *)(ctx + CTX_RIP) = ntdll_sym(c, "RtlExitUserThread");    /* (wow64 never comes back: if it did) */
+    uint64_t it[5] = { 0, 0, top, base, base };
+    memcpy(ctx + CTX_SIZE, it, sizeof it);
+    delegate(c, teb_mapped, L_mmap, 0, 0x6000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
+             (uint64_t)-1, 0);
+}
+
+void nt_wow64_create_thread(struct call *c)
+{
+    if (arg(c, 3) != (uint64_t)-1 && arg(c, 3) != 0xFFFFFFFFull) {    /* (another process's: not yet) */
+        done(c, STATUS_NOT_SUPPORTED);
+        return;
+    }
+    uint8_t *ctx = calloc(1, WOW_CTX32 + 0x2CC + 20);
+    if (!ctx || peek(c->q.pid, arg(c, 5), ctx + WOW_CTX32, 0x2CC) || peek(c->q.pid, arg(c, 6), ctx + WOW_CTX32 + 0x2CC, 20)) {
+        free(ctx);
+        done(c, ctx ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
+        return;
+    }
+    thread(c->q.pid, c->q.tid, 1);
+    c->p = ctx;
+    c->v[3] = (uint8_t)arg(c, 7) != 0;
+    c->v[6] = 0;
+    c->v[7] = 1;
+    delegate(c, wow_stack_mapped, L_mmap, 0, WOW_STACK64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             (uint64_t)-1, 0);
 }
 
 void nt_create_thread(struct call *c)
@@ -965,6 +1070,7 @@ void nt_create_thread(struct call *c)
     c->p = ctx;
     c->v[3] = (uint8_t)arg(c, 7) != 0;
     c->v[6] = 0;
+    c->v[7] = 0;
     delegate(c, teb_mapped, L_mmap, 0, 0x4000 /* (the TEB, NOT's scratch pages) */, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
@@ -983,7 +1089,26 @@ static void let_go(struct thr *t)
     cont(c, j);
 }
 
-/* RULSW_NR_THREAD_START: a new thread's first call */
+static void thread_parked(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 0);
+    if (!t) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    t->parked = c;
+    if (!t->suspend)
+        let_go(t);
+}
+
+static void wow_fs_set(struct call *c, int64_t r)
+{
+    if (r < 0)
+        fprintf(stderr, "not: thread %d: its 32-bit fs not set (%lld)\n", c->q.tid, (long long)r);
+    thread_parked(c);
+}
+
+/* RULSW_NR_THREAD_START: a new thread's first call (a 32-bit program's: its TEB32's slot set first, on it) */
 void thread_start(struct call *c)
 {
     struct thr *t = thread(c->q.pid, c->q.tid, 0);
@@ -991,9 +1116,15 @@ void thread_start(struct call *c)
         done(c, STATUS_UNSUCCESSFUL);
         return;
     }
-    t->parked = c;
-    if (!t->suspend)
-        let_go(t);
+    if (t->wow_fs) {
+        uint32_t ud[4] = { t->wow_fs >> 3, (uint32_t)t->wow_teb32, 0xFFF, 0x41 };   /* user_desc: seg_32bit, useable */
+        uint64_t at = scratch(c, 0, ud, sizeof ud);
+        if (at) {
+            delegate(c, wow_fs_set, 205 /* set_thread_area */, at, 0, 0, 0, 0, 0);
+            return;
+        }
+    }
+    thread_parked(c);
 }
 
 /* ---- another thread: operations once it is stopped ----

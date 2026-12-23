@@ -163,7 +163,7 @@ So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening pl
   C:\windows\system32.
 
 2026-12-23 (night): more of M1/M2, ahead of the first run:
-- NOT serves a 32-bit program's CSR calls itself. Wine's wow64 thunks no LPC at all. NtWow64CsrCall (301) takes them
+- NOT serves a 32-bit program's CSR calls itself. Wine's wow64 thunks no LPC at all. NtWow64Call (301) takes them
   and runs nt_csr.c with i386's layouts, measured from ReactOS's headers with clang-cl i686.
 - notext spells C:\ReactOS\system32 as C:\windows\system32 for Wine's redirection to syswow64.
 - Exceptions: patch 0049 sets the amd64 ntdll's Wow64PrepareForException hook (it was there, never set). NOT's
