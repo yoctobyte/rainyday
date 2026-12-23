@@ -32,6 +32,7 @@ flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPWINRT=1 ROS_SYSTEM32="${R
   APPSECS=120 APPEXTRA=300 APPDLLS='d3d9.dll' APP='d3ddemo.exe 60' APPLOG="$w/log" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d3ddemo.exe=$w/d3ddemo.exe ntgl.exe=$w/ntgl.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+[[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/e2e.out" && cp "$w/log" "$SEVEN_OUT/e2e.log" 2>/dev/null   # (a seven job: kept)
 grep -a 'bg-ntgl.out>\|bg-notgpu.out>\|d3ddemo:\|virgl\|app status\|e2e: not-gpu killed' "$w/out"
 grep -a 'not-gpu\|virgl\|vtest' "$w/log" 2>/dev/null | head -${E2E_LOGLINES:-10}
 ok=1
