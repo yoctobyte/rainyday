@@ -76,7 +76,7 @@ for name in "${names[@]}"; do
                 dlls+=" regsvr32.exe rsaenh.dll schannel.dll mbedtls.dll"
                 out=('rulsw: bg-pre.out> rsaenh registered 0' 'rulsw: bg-post.out> rainyday https ok 8443'
                      'rulsw: bg-post.out> rogue status [1-9][0-9]*'
-                     "rulsw: log: ros: [0-9]*: the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
+                     "rulsw: log: ros: [0-9]*: \(err:([^)]*) \)\{0,1\}the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
                      'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
