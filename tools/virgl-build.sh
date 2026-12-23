@@ -22,6 +22,11 @@ tar=$work/virglrenderer-$ver.tar.bz2
 echo "$sha  $tar" | sha256sum -c --quiet || { echo "virgl-build: $tar is not the tarball pinned here"; exit 1; }
 src=$work/virglrenderer-$ver
 [[ -d $src ]] || tar -C "$work" -xjf "$tar"
+vh=$(sha256sum < "$here/virgl-vtest.patch" | cut -c1-12)      # (tools/virgl-vtest.patch: vtest's file fresh, then patched)
+if [[ ! -f $src/.rainyday-vtest-$vh ]]; then
+  tar -C "$src" --strip-components=1 -xjf "$tar" "virglrenderer-$ver/vtest/vtest_renderer.c" &&
+    patch -s -d "$src" -p1 < "$here/virgl-vtest.patch" && rm -f "$src"/.rainyday-vtest-* && touch "$src/.rainyday-vtest-$vh"
+fi
 venus=${VIRGL_VENUS:-0}
 b=$work/build-$ver; [[ $venus == 1 ]] && b=$b-venus
 export PATH=$py/bin:$PATH

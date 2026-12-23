@@ -39,6 +39,12 @@ fi
 for a in awk sort wc; do [[ -e $R/bin/$a ]] || ln -s busybox "$R/bin/$a"; done
 mkdir -p "$R/src"
 [[ -d $R/src/virglrenderer-1.3.0 ]] || tar -C "$R/src" -xjf /scratch/rainyday/us/virgl/virglrenderer-1.3.0.tar.bz2
+vh=$(sha256sum < "$here/virgl-vtest.patch" | cut -c1-12)     # (tools/virgl-vtest.patch, 0169: vtest's file fresh, then patched)
+if [[ ! -f $R/src/virglrenderer-1.3.0/.rainyday-vtest-$vh ]]; then
+  tar -C "$R/src/virglrenderer-1.3.0" --strip-components=1 -xjf /scratch/rainyday/us/virgl/virglrenderer-1.3.0.tar.bz2 \
+    virglrenderer-1.3.0/vtest/vtest_renderer.c && patch -s -d "$R/src/virglrenderer-1.3.0" -p1 < "$here/virgl-vtest.patch" &&
+    rm -f "$R"/src/virglrenderer-1.3.0/.rainyday-vtest-* && touch "$R/src/virglrenderer-1.3.0/.rainyday-vtest-$vh"
+fi
 cp "$here/../not/not-gpu.c" "$R/src/"
 bwrap --bind "$R" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --die-with-parent /bin/sh -c '
   set -e; cd /src; HW='"$hw"'; VK='"$vk"'; S=virglrenderer-1.3.0; B=b; VEN=false
