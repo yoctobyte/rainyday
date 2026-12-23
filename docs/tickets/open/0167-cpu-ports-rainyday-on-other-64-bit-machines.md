@@ -23,7 +23,20 @@ Work is done by the session "rainyday ports" in ~/rainyday-ports.
 
 Done when: its children are.
 
-## 32-bit machines: a design on paper (2026-12-23; not started, the owner's word wanted)
+## All sane architectures: the order (owner, 2026-12-23: 32-bit is a go; "ports for all 'sane' architectures", MIPS named)
+
+Three things make a port dear in the shared code: 32 bits, big-endian, and a TLB filled by software. Each is paid for once.
+
+1. **mips64el** (64 bits, little-endian): nearest to loongarch64: TLB refill in software, direct-mapped windows. QEMU
+   `loongson3-virt` (PCIe, virtio) first, `malta` after it.
+2. **ARMv7 with LPAE**: pays for 32 bits (the design below).
+3. **mipsel, riscv32**: 32 bits again, over the 64-bit ports' own files. Then **ARMv6** (Pi Zero W), **i686** last.
+4. **s390x or ppc64 big-endian**: pays for big-endian (device registers, disk formats, network). Then mips and mips64 big-endian.
+
+Later or never, unless asked: sparc64 (big-endian, register windows), 32-bit PowerPC. Not planned: alpha, hppa, sh4, m68k.
+Defaults taken with the go: ARMv7 before ARMv6; RAM past about 768 MiB unused on 32 bits; QEMU only until there is hardware.
+
+## 32-bit machines: a design on paper (2026-12-23; the owner's go came the same day)
 
 **Short:** ARMv7 with LPAE first (QEMU `virt`, Cortex-A7/A15), one CPU, then more; ARMv6 (the Pi Zero W)
 after it, as a second page-table format and a board of its own; i686 last. The shared code is nearer than expected: the
