@@ -47,7 +47,7 @@ extern char _end[];                     /* the linker: end of the kernel's .bss 
 
 /* panic=N: restart N seconds after a panic (a negative N: at once), as
    Linux; 0, the default: stay halted */
-static int opt_panic;
+int opt_panic;                          /* panic=, kernel.panic: seconds to the restart (0 never, <0 at once) */
 
 void panic(const char *msg)
 {

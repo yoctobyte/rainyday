@@ -740,6 +740,8 @@ static void enqueue_accept(struct tcb *t)
 }
 
 /* the SYN-ACK for a cookie: nothing kept */
+int tcp_rfc1337;
+
 static void send_cookie(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, uint32_t seq,
                         const uint8_t *opt, size_t optlen)
 {
@@ -893,6 +895,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
        window did before: a blind attacker needed a few guesses. */
     swnd = (uint32_t)wnd << t->snd_wscale;     /* (no SYN from here on) */
     if (flags & F_RST) {
+        if (t->state == TIME_WAIT && tcp_rfc1337)
+            return;                     /* (RFC 1337's hazard: TIME_WAIT kept, as Linux's tcp_rfc1337) */
         uint32_t rmax = (uint32_t)MAX_WINDOW << t->rcv_wscale;
         uint32_t rwnd = rbuf_free(t) > rmax ? rmax : rbuf_free(t);
         if (seq != t->rcv_nxt) {

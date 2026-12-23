@@ -1564,6 +1564,97 @@ static long sysctl_forwarding(struct inode *ip, uint64_t off, void *buf, uint64_
     return r;
 }
 
+/* sysctls that are an int with a set of values: what the kernel does is
+   what is taken; the others are EOPNOTSUPP ("what is taken is enforced").
+   Those with one value say how Rainyday already is (no redirects taken,
+   no source routes, syncookies when the half-open fill up, no bpf). */
+extern int opt_panic;
+static int sc_syncookies = 1, sc_no = 0, sc_bpf_off = 2;
+static const struct {
+    const char *path;
+    int *v;
+    uint32_t ok;                        /* the values taken: bit n for n (0..30); ~0: any */
+} sc_ints[] = {
+    { "sys/net/ipv4/tcp_syncookies", &sc_syncookies, 1u << 1 },
+    { "sys/net/ipv4/tcp_rfc1337", &tcp_rfc1337, 3 },
+    { "sys/net/ipv4/conf/all/rp_filter", &ip_rp_filter[0], 7 },
+    { "sys/net/ipv4/conf/default/rp_filter", &ip_rp_filter[1], 7 },
+    { "sys/net/ipv4/conf/all/accept_redirects", &sc_no, 1 },
+    { "sys/net/ipv4/conf/default/accept_redirects", &sc_no, 1 },
+    { "sys/net/ipv4/conf/all/secure_redirects", &sc_no, 1 },
+    { "sys/net/ipv4/conf/default/secure_redirects", &sc_no, 1 },
+    { "sys/net/ipv4/conf/all/accept_source_route", &sc_no, 1 },
+    { "sys/net/ipv4/conf/default/accept_source_route", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/accept_redirects", &sc_no, 1 },
+    { "sys/net/ipv6/conf/default/accept_redirects", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/accept_source_route", &sc_no, 1 },
+    { "sys/net/ipv6/conf/default/accept_source_route", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/use_tempaddr", &sc_no, 1 },        /* (no temporary addresses: RFC 8981 not done) */
+    { "sys/net/ipv6/conf/default/use_tempaddr", &sc_no, 1 },
+    { "sys/kernel/panic", &opt_panic, ~0u },
+    { "sys/kernel/unprivileged_bpf_disabled", &sc_bpf_off, 6 },    /* (no bpf(2) at all: disabled is true) */
+};
+
+static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    unsigned i = (unsigned)ip->arg;
+    int v = *sc_ints[i].v;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    uint32_t ok = sc_ints[i].ok;
+    if (ok != ~0u && (v < 0 || v > 30 || !(ok >> v & 1)))
+        return v < 0 || v > 30 ? -EINVAL : -EOPNOTSUPP;
+    if (sc_ints[i].v == &ip_rp_filter[0] || sc_ints[i].v == &ip_rp_filter[1] || sc_ints[i].v == &tcp_rfc1337) {
+        if (!net_in_first())
+            return v ? -EOPNOTSUPP : r;  /* (another namespace's: its own not kept; as forwarding) */
+    }
+    if (sc_ints[i].v == &sc_bpf_off)
+        return r;                       /* (1 and 2 both true; read back as 2: no way to turn it on) */
+    *sc_ints[i].v = v;
+    return r;
+}
+
+/* net.ipv4.ping_group_range: "LO HI" (socket.c's ping_group_ok) */
+static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char text[32];
+    if (!write) {
+        long len = ksnprintf(text, sizeof text, "%u\t%u\n", ping_group_lo, ping_group_hi);
+        if (off >= (uint64_t)len)
+            return 0;
+        if (n > (uint64_t)len - off)
+            n = (uint64_t)len - off;
+        memcpy(buf, text + off, n);
+        return (long)n;
+    }
+    if (off || n >= sizeof text)
+        return -EINVAL;
+    memcpy(text, buf, n);
+    text[n] = 0;
+    uint64_t v[2] = { 0, 0 };
+    const char *s = text;
+    for (int k = 0; k < 2; k++) {
+        while (*s == ' ' || *s == '\t')
+            s++;
+        if (*s < '0' || *s > '9')
+            return -EINVAL;
+        while (*s >= '0' && *s <= '9' && v[k] <= 0xFFFFFFFFu)
+            v[k] = v[k] * 10 + (uint64_t)(*s++ - '0');
+        if (v[k] > 0xFFFFFFFEu)
+            return -EINVAL;
+    }
+    while (*s == ' ' || *s == '\t' || *s == '\n')
+        s++;
+    if (*s)
+        return -EINVAL;
+    if (!net_in_first())
+        return -EOPNOTSUPP;
+    ping_group_lo = (uint32_t)v[0], ping_group_hi = (uint32_t)v[1];
+    return (long)n;
+}
+
 static long gen_mqueue(struct inode *ip, char *buf, size_t n)
 {
     return mqueue_sysctl(ip->arg, buf, n);
@@ -1658,6 +1749,11 @@ void procfs_init(void)
                     ip->rw = sysctl_forwarding;
             }
     }
+    for (unsigned i = 0; i < sizeof sc_ints / sizeof sc_ints[0]; i++)
+        if (fs_create(fs_ipath(mount_procroot()), sc_ints[i].path, S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_choice, ip->arg = (int)i;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/net/ipv4/ping_group_range", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_ping_group;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/idle_deep_us", S_IFREG | 0644, &ip) == 0)

@@ -989,9 +989,27 @@ static int martian(const uint8_t *p, size_t len)
 }
 
 /* an IP packet from an interface (not from ourselves: loop_run) */
+/* net.ipv4.conf.{all,default}.rp_filter: the higher counts, as Linux's
+   max(all, the device's); a device's own is default's (no per-device
+   files). 1 strict: the source must route back out of the interface it
+   came in on; 2 loose: out of any. Dropped otherwise (spoofed sources;
+   RFC 3704). DHCP is not hurt: udhcpc listens on a packet socket until
+   its address is set, and a source of 0 is not looked at. */
+int ip_rp_filter[2];                    /* all, default */
+
+static int rp_ok(const uint8_t *p, int iif)
+{
+    int mode = ip_rp_filter[0] > ip_rp_filter[1] ? ip_rp_filter[0] : ip_rp_filter[1];
+    uint32_t src = get32(((const struct ip_hdr *)p)->src), hop;
+    if (!mode || !src || !net_in_first())
+        return 1;
+    struct netdev *d = net_route(src, &hop);
+    return d && (mode == 2 || d->index == iif);
+}
+
 static void ip_rx_wire(const uint8_t *p, size_t len, int iif)
 {
-    if (!martian(p, len))
+    if (!martian(p, len) && rp_ok(p, iif))
         net_rx_ip_local(p, len, iif);
 }
 

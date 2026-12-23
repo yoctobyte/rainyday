@@ -990,6 +990,23 @@ static int put_nl_addr(unsigned long addr, unsigned long lenp, uint32_t port)
     return put_user(len, lenp);
 }
 
+/* net.ipv4.ping_group_range: the groups that may open ping sockets (both
+   ends taken). Everyone by default (Linux's "1 0" lets nobody: ping would
+   need CAP_NET_RAW, which busybox's does not have) */
+uint32_t ping_group_lo = 0, ping_group_hi = 2147483647u;
+
+int ping_group_ok(void)
+{
+    struct proc *p = current;
+    uint32_t lo = ping_group_lo, hi = ping_group_hi;
+    if (p->egid >= lo && p->egid <= hi)
+        return 1;
+    for (int i = 0; i < p->ngroups; i++)
+        if (p->groups[i] >= lo && p->groups[i] <= hi)
+            return 1;
+    return 0;
+}
+
 long sys_socket(int domain, int type, int proto)
 {
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -1043,6 +1060,8 @@ long sys_socket(int domain, int type, int proto)
             proto = IPPROTO_UDP;
         if (proto != IPPROTO_UDP && proto != IPPROTO_ICMP && proto != IPPROTO_ICMPV6)
             return -EPROTONOSUPPORT;
+        if (proto != IPPROTO_UDP && !ping_group_ok())
+            return -EACCES;             /* (a ping socket: net.ipv4.ping_group_range's groups, as Linux) */
     } else if (type == SOCK_RAW) {
         if (proto <= 0 || proto > 255)
             return -EPROTONOSUPPORT;
