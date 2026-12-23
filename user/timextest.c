@@ -120,6 +120,13 @@ int main(int argc, char **argv)
         t.maxerror = 1000;
         r = adjtimex(&t);
         check("unsynced", r == TIME_ERROR && (t.status & STA_UNSYNC) && t.maxerror == 1000);
+        /* the error grows by 500 us a second, idle ones too */
+        sleep(4);
+        memset(&t, 0, sizeof t);
+        adjtimex(&t);
+        if (t.maxerror < 2000 || t.maxerror > 4000)
+            printf("timextest: maxerror after 4 s: %ld\n", (long)t.maxerror);
+        check("maxerror grows", t.maxerror >= 2000 && t.maxerror <= 4000);
     }
     if (!bad)
         printf("timextest: ok\n");

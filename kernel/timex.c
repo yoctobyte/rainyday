@@ -81,8 +81,13 @@ void timex_tick(void)
     }
     if (ns)
         realtime_shift(ns);
-    if (maxerror < 16000000 && ticks % HZ == 0)
-        maxerror += 500;                /* it grows by the tolerance, 500 us a second */
+    static int n;                       /* (its own count: ticks has gone on by many already when
+                                           this runs for each of them, after an idle halt) */
+    if (++n >= HZ) {
+        n = 0;
+        if (maxerror < 16000000)
+            maxerror += 500;            /* it grows by the tolerance, 500 us a second */
+    }
 }
 
 static long adjust(struct timex_k *t)
