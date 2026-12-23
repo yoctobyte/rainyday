@@ -49,6 +49,8 @@ static inline void kusd_update(volatile uint8_t *k)
     kusd_time(k, 0x320, itime / 156250);        /* TickCount (15.625 ms ticks) */
 }
 
+#define KUSD_WOW64_SYSCALL 0x7FFD0000u    /* (a page peload maps in a WoW64 process: jmp dword ptr fs:[0xC0]) */
+
 static inline void kusd_fill(uint8_t *k)
 {
     memset(k, 0, 0x1000);
@@ -66,6 +68,8 @@ static inline void kusd_fill(uint8_t *k)
     for (unsigned i = 0; i < sizeof feats / sizeof feats[0]; i++)
         k[0x274 + feats[i]] = 1;                /* ProcessorFeatures */
     kusd_w32(k, 0x2E8, (uint32_t)sysconf(_SC_PHYS_PAGES));        /* NumberOfPhysicalPages */
+    kusd_w32(k, 0x300, KUSD_WOW64_SYSCALL);     /* SystemCall: a 32-bit ntdll's way in (0200: peload's stub there in
+                                                   a WoW64 process, through TEB32's WOW32Reserved; 64-bit code: unused) */
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     kusd_w32(k, 0x330, (uint32_t)(ts.tv_nsec ^ ts.tv_sec << 20 ^ (long)getpid() << 8));   /* Cookie */

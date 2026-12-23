@@ -307,13 +307,32 @@ NTSTATUS WINAPI notext_D3DKMTEscape(const void *e) { (void)e; return NOTEXT_STAT
 
 /* RtlFindExportedRoutineByName: a module's export by name, from its export table (no forwarders followed, as
    on Windows). Wine's DLLs look for their Unix side's entry in ntdll with it: not there, so they go without. */
+/* (Wine's wow64 writes the 32-bit ntdll's __wine_syscall_dispatcher and __wine_unix_call_dispatcher, and wow64cpu
+   reads the 64-bit one's __wine_unix_call_dispatcher: ReactOS's have none. Variables of ours instead, 0200: the
+   system calls go through TEB32's WOW32Reserved, which wow64 sets too (peload's stub at SharedUserData's
+   SystemCall); Unix calls fail) */
+static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args) { (void)h, (void)code, (void)args; return NOTEXT_STATUS_NOT_SUPPORTED; }
+static ULONG notext_wine_syscall_dispatcher32, notext_wine_unix_call_dispatcher32;
+static void *notext_wine_unix_call_dispatcher64 = (void *)notext_no_unix_call;
+static PVOID notext_wine_variable(PVOID base, PCSTR name, int is32)
+{
+    (void)base;
+    if (!strcmp(name, "__wine_syscall_dispatcher"))
+        return is32 ? &notext_wine_syscall_dispatcher32 : 0;
+    if (!strcmp(name, "__wine_unix_call_dispatcher"))
+        return is32 ? (PVOID)&notext_wine_unix_call_dispatcher32 : (PVOID)&notext_wine_unix_call_dispatcher64;
+    return 0;
+}
+
 PVOID NTAPI notext_RtlFindExportedRoutineByName(PVOID base, PCSTR name)
 {
     BYTE *b = base;
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-    IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    int is32 = nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC;   /* (a 32-bit module's: WoW64, 0200) */
+    IMAGE_DATA_DIRECTORY *dd = is32 ? &((IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT]
+                                    : &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
     if (!dd->Size)
-        return 0;
+        return notext_wine_variable(base, name, is32);
     IMAGE_EXPORT_DIRECTORY *ex = (IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
     DWORD *names = (DWORD *)(b + ex->AddressOfNames), *funcs = (DWORD *)(b + ex->AddressOfFunctions);
     WORD *ords = (WORD *)(b + ex->AddressOfNameOrdinals);
@@ -329,7 +348,7 @@ PVOID NTAPI notext_RtlFindExportedRoutineByName(PVOID base, PCSTR name)
         }
         if (c < 0) lo = mid + 1; else hi = mid;
     }
-    return 0;
+    return notext_wine_variable(base, name, is32);
 }
 
 /* gdi32's font-file calls behind DirectWrite's GDI interop (a DirectWrite font from a GDI one): Windows 10's,

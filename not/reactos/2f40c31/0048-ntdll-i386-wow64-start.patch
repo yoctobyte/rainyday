@@ -1,0 +1,53 @@
+diff --git a/dll/ntdll/dispatch/i386/dispatch.S b/dll/ntdll/dispatch/i386/dispatch.S
+index 7564f39..47be66c 100644
+--- a/dll/ntdll/dispatch/i386/dispatch.S
++++ b/dll/ntdll/dispatch/i386/dispatch.S
+@@ -26,17 +26,22 @@ EXTERN _ZwRaiseException@12:PROC
+ PUBLIC _LdrInitializeThunk@16
+ _LdrInitializeThunk@16:
+ 
+-    /* Get the APC Context */
+-    lea eax, [esp+16]
+-
+-    /* Send it as the first parameter */
+-    mov [esp+4], eax
++    /* Rainyday NOT, 0200: this ntdll runs only in a WoW64 process, where Wine's wow64.dll calls it as Windows'
++       does, LdrInitializeThunk(CONTEXT *, 0, 0, 0): the context by pointer (not inline in a kernel APC frame), no
++       ntdll base (LdrpInitializeProcess finds its own). The context is continued after LdrpInit */
++    mov esi, [esp+4]
+ 
+     /* Terminate the frame list */
+     xor ebp, ebp
+ 
+-    /* Jump into the C initialization routine */
+-    jmp _LdrpInit@12
++    push 0
++    push 0
++    push esi
++    call _LdrpInit@12
++    push 1
++    push esi
++    call _ZwContinue@8
++    int 3
+ 
+ 
+ _KiUserApcExceptionHandler:
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index b522284..ccb302c 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2038,6 +2038,14 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+ 
+     /* Save the NTDLL Base address */
+     NtDllBase = SystemArgument1;
++#ifdef _M_IX86
++    /* (none from WoW64's start, Rainyday NOT 0200: its own) */
++    if (!NtDllBase)
++    {
++        extern IMAGE_DOS_HEADER __ImageBase;
++        NtDllBase = &__ImageBase;
++    }
++#endif
+ 
+     /* If this is a Native Image */
+     if (NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_NATIVE)

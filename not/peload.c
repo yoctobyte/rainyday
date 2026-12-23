@@ -60,8 +60,11 @@ static uint64_t u64(const uint8_t *p) { return u32(p) | (uint64_t)u32(p + 4) << 
 
 /* ---- images ---- */
 
+static int wow;                         /* a 32-bit program (WoW64, 0200): what peload maps is below 4 GiB */
+
 struct image {
     uint8_t *base;
+    int is32;                           /* PE32 (i386) */
     uint32_t size, entry, ndir;
     uint16_t subsystem, submajor, subminor;
     uint64_t stack_reserve;
@@ -86,7 +89,9 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
         die(path, "a 32-bit-only .NET program");
     static struct impfix fix;           /* (imports ReactOS's DLL lacks: from its _vista sibling or notext.dll) */
     int fixed = 0;
-    if (!il) {
+    uint32_t pe0 = u32(hdr + 0x3C);
+    int is32 = pe0 + 26 <= (uint32_t)n && u16(hdr + pe0 + 4) == 0x14C;
+    if (!il && !is32) {
         char sys32[PATH_MAX];
         snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root);
         fixed = imp_fix(fd, hdr, (size_t)n, sys32, &fix);
@@ -95,20 +100,20 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     if (pe + 24 + 240 > (uint32_t)n || memcmp(hdr + pe, "PE\0\0", 4))
         die(path, "not a PE file (a DOS program?)");
     const uint8_t *fh = hdr + pe + 4, *oh = fh + 20;
-    if (u16(fh) != 0x8664)
-        die(path, "not x86-64 (32-bit PE: not yet)");
-    if (u16(oh) != 0x20B)
-        die(path, "not PE32+");
+    if (u16(fh) != 0x8664 && !is32)
+        die(path, "neither x86-64 nor i386");
+    if (u16(oh) != (is32 ? 0x10B : 0x20B))
+        die(path, is32 ? "not PE32" : "not PE32+");
     uint16_t nsec = u16(fh + 2), ohsize = u16(fh + 16);
     uint32_t size = u32(oh + 56), hsize = u32(oh + 60);
-    uint64_t want = u64(oh + 24);
+    uint64_t want = is32 ? u32(oh + 28) : u64(oh + 24);
     const uint8_t *sec = oh + ohsize;
     if (sec + 40 * nsec > hdr + n || hsize > size)
         die(path, "headers beyond the first 4 KiB");
     uint8_t *base = relocate_anyway ? MAP_FAILED
         : mmap((void *)want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (base == MAP_FAILED)
-        base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (is32 ? MAP_32BIT : 0), -1, 0);
     if (base == MAP_FAILED)
         die(path, "no room for the image");
     memcpy(base, hdr, hsize < (uint32_t)n ? hsize : (uint32_t)n);
@@ -131,14 +136,15 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     }
     const uint8_t *moh = base + (oh - hdr);
     im->base = base;
+    im->is32 = is32;
     im->size = size;
     im->entry = u32(moh + 16);
     im->subsystem = u16(moh + 68);
     im->submajor = u16(moh + 48);
     im->subminor = u16(moh + 50);
-    im->stack_reserve = u64(moh + 72);
-    im->ndir = u32(moh + 108);
-    im->dir = moh + 112;
+    im->stack_reserve = is32 ? u32(moh + 72) : u64(moh + 72);      /* (PE32: the four sizes are 32-bit) */
+    im->ndir = u32(moh + (is32 ? 92 : 108));
+    im->dir = moh + (is32 ? 96 : 112);
     /* relocations (directory 5): the difference added where they say */
     int64_t delta = (int64_t)((uint64_t)base - want);
     if (delta && im->ndir > 5) {
@@ -154,6 +160,8 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
                 uint16_t e = u16(blk + k);
                 if (e >> 12 == 10)          /* IMAGE_REL_BASED_DIR64 */
                     *(uint64_t *)(base + page + (e & 0xFFF)) += (uint64_t)delta;
+                else if (e >> 12 == 3 && is32)     /* IMAGE_REL_BASED_HIGHLOW */
+                    *(uint32_t *)(base + page + (e & 0xFFF)) += (uint32_t)delta;
                 else if (e >> 12 == 3 && il > 0)   /* HIGHLOW: a .NET program's i386 stub (not run) */
                     continue;
                 else if (e >> 12 != 0)
@@ -161,7 +169,10 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
             }
             off += bsz;
         }
-        W64(base, (oh - hdr) + 24, (uint64_t)base);     /* (the headers say where it is now) */
+        if (is32)
+            W32(base, (oh - hdr) + 28, (uint64_t)base);
+        else
+            W64(base, (oh - hdr) + 24, (uint64_t)base);     /* (the headers say where it is now) */
     }
     /* sections' protections */
     for (int i = 0; i < nsec; i++) {
@@ -293,7 +304,7 @@ extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry,
 
 static void *page(uint64_t size)
 {
-    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (wow ? MAP_32BIT : 0), -1, 0);
     if (p == MAP_FAILED)
         die("no memory", 0);
     return p;
@@ -305,7 +316,7 @@ static void *map_file(const char *path)
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0)
         die(path, strerror(errno));
-    void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | (wow ? MAP_32BIT : 0), fd, 0);
     close(fd);
     if (p == MAP_FAILED)
         die(path, "mmap");
@@ -333,6 +344,155 @@ static void shared_user_data(void)
         die("the shared user data page (0x7FFE0000)", "taken");
     kusd_fill(k);
     mprotect(k, 0x1000, PROT_READ);
+}
+
+/* ---- WoW64 (0200): a 32-bit program, run as Windows runs one ----
+   Windows' own design, with Wine's wow64.dll and wow64cpu.dll: the process is a 64-bit one (its ntdll, PEB, TEB
+   and loader as ever), whose 64-bit loader (ReactOS patch 0047) sees the i386 image and hands over to
+   Wow64LdrpInitialize. That one runs the 32-bit side on CS 0x23 and turns its system calls into the 64-bit ones.
+   Made here, as Windows' kernel makes them: the i386 ntdll (C:\ReactOS\syswow64) mapped, and its entry points
+   in the 64-bit ntdll's LdrSystemDllInitBlock (Wine's layout); a PEB32 with WOW64INFO after it, a TEB32 (0x4000
+   after the TEB, its WowTebOffset), a 32-bit stack, process parameters in the 32-bit layout (over the same
+   strings), the CPU area (TEB TlsSlots[1]: the first I386_CONTEXT, at the program's entry), fs's selector for
+   the TEB32 (set_thread_area), and the page SharedUserData's SystemCall names (a 32-bit ntdll's way in:
+   jmp fs:[0xC0], TEB32's WOW32Reserved, wow64cpu's way out). All of it below 4 GiB. Returns fs's selector */
+#include <asm/ldt.h>
+
+static uint32_t lo32(const void *p)
+{
+    if ((uint64_t)p >> 32)
+        die("WoW64", "a mapping above 4 GiB");
+    return (uint32_t)(uint64_t)p;
+}
+
+static void ustr32(uint8_t *to, const uint8_t *from)   /* UNICODE_STRING -> UNICODE_STRING32 */
+{
+    W16(to, 0, u16(from));
+    W16(to, 2, u16(from + 2));
+    W32(to, 4, lo32((const void *)u64(from + 8)));
+}
+
+static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, uint8_t *teb, uint8_t *peb, uint64_t ssize)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/c/ReactOS/syswow64/ntdll.dll", root);
+    struct image n32;
+    map_image(path, &n32, 0);
+    if (!n32.is32)
+        die(path, "not i386");
+    uint64_t *blk = (uint64_t *)export(ntdll, "LdrSystemDllInitBlock");
+    if (!blk)
+        die("WoW64", "the 64-bit ntdll has no LdrSystemDllInitBlock (ReactOS patch 0047)");
+    static const char *const eps[] = { "LdrInitializeThunk", "KiUserExceptionDispatcher", "KiUserApcDispatcher",
+                                       "KiUserCallbackDispatcher", "RtlUserThreadStart" };
+    for (int i = 0; i < 5; i++) {   /* pLdrInitializeThunk at 24 .. pRtlUserThreadStart at 56 */
+        blk[3 + i] = export(&n32, eps[i]);
+        if (!blk[3 + i] && i < 4)
+            die(path, eps[i]);
+    }
+    blk[9] = (uint64_t)n32.base;                /* ntdll_handle */
+
+    uint8_t *stk = page(ssize), *t32 = teb + 0x4000, *p32 = page(0x1000), *cpu = page(0x1000);
+    uint32_t top = lo32(stk) + (uint32_t)ssize, pid = (uint32_t)getpid() << 2, tid = (uint32_t)syscall(SYS_gettid) << 2;
+    /* TEB32 (Wine's TEB32: Windows' x86 TEB) */
+    W32(t32, 0x000, ~0u);                       /* NtTib.ExceptionList: none */
+    W32(t32, 0x004, top);                       /* NtTib.StackBase */
+    W32(t32, 0x008, lo32(stk));                 /* NtTib.StackLimit */
+    W32(t32, 0x018, lo32(t32));                 /* NtTib.Self */
+    W32(t32, 0x020, pid);                       /* ClientId */
+    W32(t32, 0x024, tid);
+    W32(t32, 0x030, lo32(p32));                 /* Peb */
+    W32(t32, 0x0C4, 0x409);                     /* CurrentLocale */
+    W32(t32, 0x6B4, pid);                       /* RealClientId */
+    W32(t32, 0x6B8, tid);
+    W16(t32, 0xBF8, 0);                         /* StaticUnicodeString over StaticUnicodeBuffer */
+    W16(t32, 0xBFA, 261 * 2);
+    W32(t32, 0xBFC, lo32(t32 + 0xC00));
+    W32(t32, 0xE0C, lo32(stk));                 /* DeallocationStack */
+    W32(t32, 0xF70, lo32(teb));                 /* GdiBatchCount: the 64-bit TEB, as Wine's */
+    W32(t32, 0xFDC, (uint32_t)-0x4000);         /* WowTebOffset: back to it */
+    W32(teb, 0x180C, 0x4000);                   /* the 64-bit TEB's WowTebOffset */
+
+    /* PEB32 (x86 Windows' layout), from the PEB */
+    W32(p32, 0x08, lo32(exe->base));            /* ImageBaseAddress */
+    W32(p32, 0x58, lo32((void *)u64(peb + 0xA0)));  /* AnsiCodePageData, OemCodePageData, UnicodeCaseTableData */
+    W32(p32, 0x5C, lo32((void *)u64(peb + 0xA8)));
+    W32(p32, 0x60, lo32((void *)u64(peb + 0xB0)));
+    W32(p32, 0x64, u32(peb + 0xB8));            /* NumberOfProcessors */
+    W64(p32, 0x70, u64(peb + 0xC0));            /* CriticalSectionTimeout */
+    W32(p32, 0x78, u64(peb + 0xC8));            /* HeapSegmentReserve, HeapSegmentCommit, the decommit thresholds */
+    W32(p32, 0x7C, u64(peb + 0xD0));
+    W32(p32, 0x80, u64(peb + 0xD8));
+    W32(p32, 0x84, u64(peb + 0xE0));
+    W32(p32, 0x8C, (0x1000 - 0x600) / 4);       /* MaximumNumberOfHeaps */
+    W32(p32, 0x90, lo32(p32 + 0x600));          /* ProcessHeaps (WOW64INFO is at 0x480: Wine's sizeof (PEB32)) */
+    W32(p32, 0xA4, u32(peb + 0x118));           /* OSMajorVersion .. OSPlatformId */
+    W32(p32, 0xA8, u32(peb + 0x11C));
+    W16(p32, 0xAC, u16(peb + 0x120));
+    W16(p32, 0xAE, u16(peb + 0x122));
+    W32(p32, 0xB0, u32(peb + 0x124));
+    W32(p32, 0xB4, u32(peb + 0x128));           /* ImageSubsystem, its versions */
+    W32(p32, 0xB8, u32(peb + 0x12C));
+    W32(p32, 0xBC, u32(peb + 0x130));
+    W32(p32, 0xC0, (uint32_t)u64(peb + 0x138)); /* ImageProcessAffinityMask */
+    /* the process parameters, 32-bit, over the 64-bit ones' strings (normalized, below 4 GiB) */
+    const uint8_t *pp = (const uint8_t *)u64(peb + 0x20);
+    uint8_t *pp32 = page(0x1000);
+    W32(pp32, 0x00, 0x1000);                    /* MaximumLength, Length */
+    W32(pp32, 0x04, 0x290);
+    W32(pp32, 0x08, u32(pp + 0x08));            /* Flags, DebugFlags */
+    W32(pp32, 0x0C, u32(pp + 0x0C));
+    W32(pp32, 0x10, (uint32_t)u64(pp + 0x10));  /* ConsoleHandle, ConsoleFlags, StandardInput, Output, Error */
+    W32(pp32, 0x14, u32(pp + 0x18));
+    W32(pp32, 0x18, (uint32_t)u64(pp + 0x20));
+    W32(pp32, 0x1C, (uint32_t)u64(pp + 0x28));
+    W32(pp32, 0x20, (uint32_t)u64(pp + 0x30));
+    ustr32(pp32 + 0x24, pp + 0x38);             /* CurrentDirectory: DosPath, Handle */
+    W32(pp32, 0x2C, (uint32_t)u64(pp + 0x48));
+    ustr32(pp32 + 0x30, pp + 0x50);             /* DllPath (its system32: wow64 redirects it) */
+    ustr32(pp32 + 0x38, pp + 0x60);             /* ImagePathName */
+    ustr32(pp32 + 0x40, pp + 0x70);             /* CommandLine */
+    W32(pp32, 0x48, lo32((void *)u64(pp + 0x80)));  /* Environment */
+    for (int i = 0; i < 9; i++)                 /* StartingX .. WindowFlags, ShowWindowFlags */
+        W32(pp32, 0x4C + 4 * i, u32(pp + 0x88 + 4 * i));
+    ustr32(pp32 + 0x70, pp + 0xB0);             /* WindowTitle, DesktopInfo, ShellInfo, RuntimeData */
+    ustr32(pp32 + 0x78, pp + 0xC0);
+    ustr32(pp32 + 0x80, pp + 0xD0);
+    ustr32(pp32 + 0x88, pp + 0xE0);
+    W32(p32, 0x10, lo32(pp32));                 /* ProcessParameters */
+
+    /* fs: the TEB32 */
+    struct user_desc ud = { .entry_number = ~0u, .base_addr = lo32(t32), .limit = 0xFFF, .seg_32bit = 1, .useable = 1 };
+    if (syscall(SYS_set_thread_area, &ud) < 0)
+        die("WoW64: set_thread_area", strerror(errno));
+    uint16_t fs = (uint16_t)(ud.entry_number << 3 | 3);
+
+    /* the CPU area: WOW64_CPURESERVED (Flags, Machine), then the I386_CONTEXT the program starts with */
+    W16(cpu, 2, 0x14C);
+    uint8_t *c = cpu + 4;
+    W32(c, 0x00, 0x10027);                      /* ContextFlags: i386 control, integer, segments, extended */
+    W16(c, 0x1C, 0x27F);                        /* FloatSave.ControlWord */
+    W32(c, 0x8C, 0x2B); W32(c, 0x90, fs); W32(c, 0x94, 0x2B); W32(c, 0x98, 0x2B);   /* SegGs, SegFs, SegEs, SegDs */
+    W32(c, 0xA4, lo32(p32));                    /* Ebx: the PEB32 */
+    W32(c, 0xB0, lo32(exe->base) + exe->entry); /* Eax, Eip: the entry (it gets nothing more; its return: none) */
+    W32(c, 0xB8, lo32(exe->base) + exe->entry);
+    W32(c, 0xBC, 0x23);                         /* SegCs */
+    W32(c, 0xC0, 0x202);                        /* EFlags */
+    W32(c, 0xC4, top - 16);                     /* Esp */
+    W32(c, 0xC8, 0x2B);                         /* SegSs */
+    W16(c, 0xCC, 0x27F);                        /* ExtendedRegisters (FXSAVE): FCW, MXCSR */
+    W32(c, 0xCC + 24, 0x1F80);
+    W64(teb, 0x1488, cpu);                      /* TlsSlots[WOW64_TLS_CPURESERVED] */
+
+    /* SharedUserData's SystemCall (kusd.h): jmp dword ptr fs:[0xC0] */
+    uint8_t *sc = mmap((void *)(uint64_t)KUSD_WOW64_SYSCALL, 0x1000, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (sc != (uint8_t *)(uint64_t)KUSD_WOW64_SYSCALL)
+        die("WoW64: the system call page", "taken");
+    static const uint8_t jmp[] = { 0x64, 0xFF, 0x25, 0xC0, 0x00, 0x00, 0x00 };
+    memcpy(sc, jmp, sizeof jmp);
+    mprotect(sc, 0x1000, PROT_READ | PROT_EXEC);
+    return fs;
 }
 
 int main(int argc, char **argv)
@@ -366,11 +526,13 @@ int main(int argc, char **argv)
         root = getenv("NOT_ROOT");
     struct image exe;
     map_image(argv[1], &exe, getenv("PELOAD_RELOCATE") != 0);   /* (the tests: the relocations' path) */
-    int full = has_imports(&exe);
+    wow = exe.is32;
+    int full = has_imports(&exe) || wow;
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
     uint64_t ssize = exe.stack_reserve > (1u << 20) ? (exe.stack_reserve + 0xFFFF) & ~0xFFFFull : 1u << 20;
-    uint8_t *stk = page(ssize), *teb = page(0x4000) /* (and NOT's scratch pages after it) */, *peb = page(0x1000);
+    uint8_t *stk = page(ssize), *teb = page(wow ? 0x6000 : 0x4000) /* (and NOT's scratch pages after it; WoW64: then
+                                                                        the TEB32) */, *peb = page(0x1000);
     uint64_t top = (uint64_t)stk + ssize;
     W64(teb, 0x08, top);                        /* NtTib.StackBase */
     W64(teb, 0x10, stk);                        /* NtTib.StackLimit */
@@ -558,10 +720,15 @@ params_done:
     W64(ctx, 0x98, ctxa - 0x28);                /* Rsp */
     W64(ctx, 0xF8, (uint64_t)exe.base + exe.entry);    /* Rip */
 
+    uint16_t fs32 = wow ? wow64_setup(&exe, &ntdll, teb, peb, ssize) : 0;
+
     if (syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)teb) < 0)
         die("arch_prctl(ARCH_SET_GS)", strerror(errno));
     fflush(0);
     if (prctl(PR_RULSW_ENTER, 0, 0, 0, 0) < 0)
         die(errno == ENXIO ? "no NOT running (/dev/rulsw)" : "PR_RULSW_ENTER", strerror(errno));
+    if (fs32)       /* (the TEB32's selector: what 32-bit code finds its TEB by, and wow64cpu its selector. Last: glibc's
+                       thread pointer is fs's base, and peload's C is done) */
+        __asm__ volatile("mov %0, %%fs" :: "r"(fs32));
     pe_start(thunk, ctxa - 0x28, ctxa, (uint64_t)exe.base + exe.entry, (uint64_t)ntdll.base);
 }

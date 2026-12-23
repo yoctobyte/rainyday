@@ -80,6 +80,16 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntclip.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdirwatch.exe" "$here/../user/ntdirwatch.c" || exit 1   # (directory changes: nt_dirwatch.c)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntjob.exe" "$here/../user/ntjob.c" || exit 1   # (job objects, KILL_ON_JOB_CLOSE: 0195)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwow64.exe" "$here/../user/ntwow64.c" || exit 1   # (Wine's WoW64 DLLs load: 0200)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/wow64win.dll" "$here/../not/drv/wow64win.c" || exit 1   # (0200: wow64's win32k table)
+wow32=0   # (0200 M1: a 32-bit program, nthello32, with ROS_SYSWOW64=ReactOS's i386 system32 (tools/ros-system32.sh, ROS_ARCH=i386))
+if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
+  llb=$(ls -d /usr/lib/llvm-2[0-9]/bin 2>/dev/null | sort -V | tail -1)
+  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n' > "$work/k32.def"
+  "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
+  "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
+  "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
+  wow32=1 || { echo "rulswtest: nthello32 did not build"; exit 1; }
+fi
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttoolbar.exe" "$here/../user/nttoolbar.c" -lcomctl32 || exit 1   # (0154: toolbar labels)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
@@ -254,6 +264,13 @@ if [[ -n $ros ]]; then
   for f in wow64.dll wow64cpu.dll; do   # (Wine 11's WoW64 half, tools/wine-build.sh: 0200's ntwow64 case)
     [[ -f $wowdir/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$wowdir/$f")
   done
+  m2+=("usr/lib/not/c/ReactOS/system32/wow64win.dll=$work/wow64win.dll")
+  if [[ $wow32 == 1 ]]; then   # (the 32-bit side: ReactOS i386's, in syswow64)
+    for f in ntdll.dll kernel32.dll kernel32_vista.dll; do
+      [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
+    done
+    m2+=("bin/nthello32.exe=$work/nthello32.exe")
+  fi
   m2+=("usr/lib/not/c/ReactOS/system32/vulkan-1.dll=$work/vulkan-1.dll")   # (not/drv/notvk.c: a program importing Vulkan loads; no driver)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntmenutext.exe=$work/ntmenutext.exe" "bin/ntclip.exe=$work/ntclip.exe" "bin/ntdirwatch.exe=$work/ntdirwatch.exe" "bin/ntjob.exe=$work/ntjob.exe" "bin/ntwow64.exe=$work/ntwow64.exe" "bin/nttoolbar.exe=$work/nttoolbar.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
   [[ $tlstest == 1 ]] && m2+=("bin/nttls.exe=$work/nttls.exe" "bin/nttlsdll.dll=$work/nttlsdll.dll")   # (0128)
@@ -367,6 +384,10 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntdirwatch.exe > /tmp/dirwatch.out; echo "rulsw: ntdirwatch status $?"; sed "s/^/rulsw: /" /tmp/dirwatch.out
   timeout 30 ntjob.exe > /tmp/job.out; echo "rulsw: ntjob status $?"; sed "s/^/rulsw: /" /tmp/job.out
   timeout 30 ntwow64.exe > /tmp/wow64.out; echo "rulsw: ntwow64 status $?"; sed "s/^/rulsw: /" /tmp/wow64.out
+  if [ -f /bin/nthello32.exe ]; then   # (0200 M1: wow64 opens C:\windows\system32: the image's windows is ReactOS)
+    ln -s ReactOS /usr/lib/not/c/windows
+    timeout 30 nthello32.exe > /tmp/h32.out 2>&1; echo "rulsw: nthello32 status $?"; sed "s/^/rulsw: /" /tmp/h32.out
+  fi
   timeout 30 nttoolbar.exe 0 > /tmp/tb.out; echo "rulsw: nttoolbar status $?"; sed "s/^/rulsw: /" /tmp/tb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   [ -f "/tmp/disp/Retitled in NOT.ppm" ] && echo "rulsw: ntwin: the host's title followed SetWindowText"
@@ -681,6 +702,7 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
+  if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; fi
 fi
   need '^rulsw: nttoolbar status 0$'; need '^rulsw: nttoolbar: ok$'   # (0154: toolbar labels, comctl32's system32 one)
   need '^rulsw: ntwin status 0$'
