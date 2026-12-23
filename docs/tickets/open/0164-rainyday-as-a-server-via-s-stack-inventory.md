@@ -49,10 +49,7 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
 
 ## Missing, roughly in order of what it needs
 
-1. **IPv6: none at all.** Since 99c3bb6, AF_INET6 sockets are a dual-stack stub with IPv4 inside, so [::] servers work; real IPv6 is still missing. Before that, AF_INET6 was EAFNOSUPPORT. Python's
-   `http.server` binds `::` and dies. Tailscale disables tunneled IPv6.
-   Anything that listens on `[::]` fails, and many servers do by default.
-   Also needed for the public internet. The biggest item.
+1. **IPv6: done (0165, 12-20/21).** Real IPv6: addresses, SLAAC, DAD, neighbour discovery, routes and rules, multicast, path MTU, raw sockets, fragments; [::] servers and Python's http.server work.
 2. **Policy routing: done in 9516109** (tables, rules, fwmark, SO_MARK). tailscaled with a real tun now starts, installs its rules 5210-5270, and waits at NeedsLogin. Logging in needs an auth key from the owner. At `tailscale up`, its netfilter rules go through iptables (item 4): use `--netfilter-mode=off` until then. Before: no `ip rule`, one table. tailscaled with a
    real tun stops at "router.Up: adding IP rules: operation not supported".
    A Tailscale gate in two tailnets needs it. Alternatively, run two
@@ -68,16 +65,13 @@ check. The run takes about 40 min under SCHED_IDLE; most of that is apk and pip.
    matches an ordinary or ufw ruleset uses (tcp, udp, icmp, comment,
    state/conntrack --ctstate, multiport, addrtype, limit; REJECT, LOG), the
    revision probe, nft's own limit and log, base chains with counters, and
-   ip6 tables (kept, never run: no IPv6 packets). ufw enable, allow,
+   ip6 tables (run on IPv6 packets since 0165). ufw enable, allow,
    reload and disable pass; REJECT is enforced. Any other match is refused
    by name, so iptables says which one is missing.
-5. **IP fragmentation (owner 12-19: not needed now; jumbo frames are a future ticket, when a 10 Gb adapter can be tested):** none sent (DF always) and none reassembled.
-   This is fine with VPN MTUs set right; it is a gap for UDP to the open
-   internet.
+5. **IP fragmentation: done (270f684, 0165)**, IPv4 and IPv6: reassembled before the filter, sent past the path MTU (not TCP). Jumbo frames are a future ticket (a 10 Gb adapter).
 6. **Not tried yet:** libvirt/KVM. It needs /dev/kvm inside
    Rainyday, i.e. nested virtualization or the hardware, plus bridges or
-   veth. There are no veth, bridges, or moving interfaces between network
-   namespaces (RTM_NEWLINK kind: EOPNOTSUPP). Also not tried: cloudflared
+   veth. Bridges since ed9dcc1 (0166), KVM since 0166 (libvirt's virtqemud runs a guest). Still none: veth, and moving interfaces between network namespaces (a second namespace has its own lo only; RTM_NEWLINK of another kind: EOPNOTSUPP). That is what containers (podman, Docker) and libvirt's per-guest networks need: its own ticket when wanted (devices, addresses and routes per namespace through net.c). Also not tried: cloudflared
    (outbound only, should be easy) and systemd units with their
    sandboxing (0070; OpenRC is used here).
 
@@ -104,3 +98,4 @@ QEMU's.
   then a real login on an ephemeral key, if the owner wants one.
 - 2026-12-21: iptables-nft and ufw (nft.c, nfttest). Left: a real
   Tailscale login (owner's key), the NUC run, libvirt later.
+- 2026-12-23: the Missing list brought up to date: IPv6 and fragments done (0165), ip6 rules run, bridges and KVM there (0166); veth and namespaces moving links the one big gap left.

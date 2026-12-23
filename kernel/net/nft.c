@@ -74,7 +74,7 @@ enum {
 
 #define FAM_INET 1                      /* NFPROTO_INET */
 #define FAM_IPV4 2                      /* NFPROTO_IPV4 */
-#define FAM_IPV6 10                     /* NFPROTO_IPV6: tables kept, never run (no IPv6 packets here) */
+#define FAM_IPV6 10                     /* NFPROTO_IPV6: run on IPv6 packets (ipv6.c's nft_hook6) */
 
 /* table */
 #define TA_NAME 1
