@@ -2,7 +2,7 @@
 id: 0082
 type: feature
 area: dev
-prio: 60
+prio: 20
 parent: 
 blocked-by:
 owner:
@@ -132,3 +132,4 @@ Done when: items 1-3 measured and done, with CPU for black within about
 - 2026-12-13: The per-transfer cost found: NetBSD's xhci_start sets an Intel controller's interrupt moderation to 250 us (XHCI_IMOD_DEFAULT_LP, a LynxPoint rate); Linux's xhci uses 40 us. RDUSB_LAT (c28e8e0) on the NUC: rumpusb's own path ~4 us (handler 2, callback 2), ~280 us between submit and the interrupt. rumpusb now writes IMOD(0) itself after rump_init (-i USEC, default 40; NetBSD's code unchanged; its driver writes IMOD only at start and resume) (d09828f). NUC, head d09828f: a control transfer 40.1 us (was 250; Alpine 40); a 512-byte read 322 us (was 820; Alpine 213); the stick's reads 20.4/26.6 MB/s (were 17.7/25.1; Alpine 22.3/33.6), writes 7.6/9.7 (were 7.4/7.8; Alpine 9.8/9.9). Left: ~1 ms per 120 KiB command on big reads, ~110 us per small command; EHCI's threshold (NetBSD 2 microframes, Linux 1) not set, as USBCMD is the running driver's.
   Found: a restarted rumpusb (inittab's respawn, or killed by hand) on the NUC's xHCI no longer sees the devices on root ports (the stick, the ESP32-C3, Bluetooth); those behind the external hub come back. That was the 'boot race' above (its first start had failed). Reproducible: kill rumpusb.N; to fix next.
 - 2026-12-13: The restart loss fixed (e05cdbd). Not reproduced in QEMU; on the NUC every second restart of the xHCI's rumpusb lost its root ports' devices (1, 3, 5 fine; 2, 4 not): a restart leaves them powered and connected with no change bits, and NetBSD's uhub_explore looks only at ports whose change bits are set (Linux's hub activation treats a connected port without a device as new). rdusb_rescan_roots, after rump_init: each root port connected without a device gets NetBSD's up_reattach and its bus an explore (as usb_needs_reattach; NetBSD's code unchanged; usb.c's softc begins with its bus). NUC, head e05cdbd: six restarts in a row, the stick (nbd0), the ESP32-C3 and Bluetooth back every time. Seen once: the audio device on root port 1 detached and attached again ~4 s after (one extra enumeration on a restart).
+- 2026-12-23: parked at low priority: the goals are met. Left: a real replug on the NUC (someone at the box), shared transfer buffers (5) and streams (8), both optional.
