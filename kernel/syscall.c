@@ -4342,6 +4342,7 @@ static long sys_statfs(struct path p, unsigned long out, int small)
     } else if (!p.ip || !mount_statfs(p, st)) {
         memset(st, 0, sizeof *st);
         st->f_type = 0x858458f6;        /* RAMFS_MAGIC */
+        st->f_flags = 0x20 | mount_flags(p.mnt);    /* (ST_VALID, and the mount's: a read-only clone) */
         st->f_bsize = st->f_frsize = PAGE_SIZE;
         st->f_blocks = frames_total();
         st->f_bfree = st->f_bavail = frames_free();
