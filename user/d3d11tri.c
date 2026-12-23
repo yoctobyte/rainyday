@@ -64,14 +64,14 @@ static unsigned pixel(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture
 int main(int argc, char **argv)
 {
     int frames = argc > 1 ? atoi(argv[1]) : 30;
-    /* argv[2]: VAR=VALUE;VAR=VALUE... (DXVK_LOG_LEVEL, VK_LOADER_DEBUG, VN_DEBUG): set here, before d3d11.dll
+    /* argv[2]: VAR=VALUE@VAR=VALUE... ('@': the suite's APP line goes through a shell) (DXVK_LOG_LEVEL, VK_LOADER_DEBUG, VN_DEBUG): set here, before d3d11.dll
        loads (it is loaded below, not imported); or WINEDEBUG's value, which ntdll reads at the start: so in a child */
     if (argc > 2 && strchr(argv[2], '=')) {
         char list[1024], *v, *next;
         snprintf(list, sizeof list, "%s", argv[2]);
         for (v = list; v && *v; v = next) {
             char *eq;
-            next = strchr(v, ';');
+            next = strchr(v, '@');
             if (next)
                 *next++ = 0;
             if ((eq = strchr(v, '=')))

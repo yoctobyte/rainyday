@@ -7,7 +7,7 @@
 # Checks the device, feature level 11_0, the picture and the window. VM: 3 GiB.
 #   tools/dxvk-check.sh KERNEL BUSYBOX     (DXVK_HUD etc. not passed; DXVK's log is on the program's stderr)
 #   WINE_PE=dir: Wine's x86_64 PE DLLs (d3dcompiler_47; default tools/wine-build.sh's)  DXVK_DIR=its release, unpacked
-#   DXVK_ENV=VAR=VALUE;...: set for d3d11tri (DXVK_LOG_LEVEL=debug;VK_LOADER_DEBUG=all;VN_DEBUG=init,vtest), no spaces
+#   DXVK_ENV=VAR=VALUE@...: set for d3d11tri (DXVK_LOG_LEVEL=debug@VK_LOADER_DEBUG=all@VN_DEBUG=init,vtest), no spaces
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
