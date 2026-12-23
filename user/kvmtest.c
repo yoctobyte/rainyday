@@ -252,6 +252,95 @@ out:
     close(vm);
 }
 
+/* x2APIC (0166): a real-mode guest turns IA32_APIC_BASE's EXTD on, enables
+   the APIC by its SVR MSR, reads its ID and LDR MSRs, sends itself
+   vector 0x40 by SELF IPI with interrupts off, then waits in sti; hlt; its
+   handler EOIs by MSR 0x80B. */
+static const uint8_t x2_code[] = {
+    0x66, 0xB9, 0x1B, 0, 0, 0,          /* mov ecx, 0x1b */
+    0x0F, 0x32,                         /* rdmsr */
+    0x66, 0x0D, 0x00, 0x0C, 0, 0,       /* or eax, 0xc00: EN, EXTD */
+    0x0F, 0x30,                         /* wrmsr */
+    0x66, 0xB9, 0x0F, 0x08, 0, 0,       /* mov ecx, 0x80f: SVR */
+    0x66, 0xB8, 0xFF, 0x01, 0, 0,       /* mov eax, 0x1ff */
+    0x66, 0x31, 0xD2,                   /* xor edx, edx */
+    0x0F, 0x30,
+    0x66, 0xB9, 0x02, 0x08, 0, 0,       /* mov ecx, 0x802: ID */
+    0x0F, 0x32,
+    0xE6, 0x19,                         /* out 0x19, al */
+    0x66, 0xB9, 0x0D, 0x08, 0, 0,       /* mov ecx, 0x80d: LDR */
+    0x0F, 0x32,
+    0xE6, 0x1B,                         /* out 0x1b, al */
+    0x66, 0xB9, 0x3F, 0x08, 0, 0,       /* mov ecx, 0x83f: SELF IPI */
+    0x66, 0xB8, 0x40, 0, 0, 0,          /* mov eax, 0x40 */
+    0x66, 0x31, 0xD2,
+    0x0F, 0x30,
+    0xFB,                               /* loop: sti */
+    0xF4,                               /* hlt */
+    0x80, 0x3E, 0x00, 0x05, 0x01,       /* cmp byte [0x500], 1 */
+    0x72, 0xF7,                         /* jb loop */
+    0xA0, 0x00, 0x05,                   /* mov al, [0x500] */
+    0xE6, 0x1A,                         /* out 0x1a, al */
+    0xFA, 0xF4,
+};
+static const uint8_t x2_handler[] = {
+    0x66, 0x50, 0x66, 0x51, 0x66, 0x52, /* push eax, ecx, edx */
+    0xFE, 0x06, 0x00, 0x05,             /* inc byte [0x500] */
+    0x66, 0xB9, 0x0B, 0x08, 0, 0,       /* mov ecx, 0x80b: EOI */
+    0x66, 0x31, 0xC0, 0x66, 0x31, 0xD2,
+    0x0F, 0x30,
+    0x66, 0x5A, 0x66, 0x59, 0x66, 0x58,
+    0xCF,                               /* iret */
+};
+
+static void x2apic(int kvm)
+{
+    int vm = ioctl(kvm, KVM_CREATE_VM, 0);
+    if (vm < 0 || ioctl(vm, KVM_CREATE_IRQCHIP, 0) != 0) {
+        CHECK(0, "x2apic: VM, irqchip: %s", strerror(errno));
+        if (vm >= 0)
+            close(vm);
+        return;
+    }
+    uint8_t *mem = mmap(0, 0x10000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    memcpy(mem + 0x1000, x2_code, sizeof x2_code);
+    memcpy(mem + 0x1300, x2_handler, sizeof x2_handler);
+    mem[0x100] = 0x00;                  /* vector 0x40: 0000:1300 */
+    mem[0x101] = 0x13;
+    struct kvm_userspace_memory_region m = { .slot = 0, .guest_phys_addr = 0, .memory_size = 0x10000,
+                                             .userspace_addr = (uint64_t)(uintptr_t)mem };
+    CHECK(ioctl(vm, KVM_SET_USER_MEMORY_REGION, &m) == 0, "x2apic: slot 0");
+    int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
+    int sz = ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0);
+    run = vcpu < 0 ? MAP_FAILED : mmap(0, (size_t)sz, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu, 0);
+    CHECK(run != MAP_FAILED, "x2apic: vcpu");
+    if (run == MAP_FAILED)
+        goto out;
+    struct kvm_sregs s;
+    CHECK(ioctl(vcpu, KVM_GET_SREGS, &s) == 0, "x2apic: GET_SREGS");
+    s.cs.base = s.ds.base = s.ss.base = s.es.base = 0;
+    s.cs.selector = s.ds.selector = s.ss.selector = s.es.selector = 0;
+    CHECK(ioctl(vcpu, KVM_SET_SREGS, &s) == 0, "x2apic: SET_SREGS");
+    struct kvm_regs r = { .rip = 0x1000, .rflags = 2, .rsp = 0x8000 };
+    CHECK(ioctl(vcpu, KVM_SET_REGS, &r) == 0, "x2apic: SET_REGS");
+    want_out(vcpu, 0x19, 0, "x2apic: the ID MSR: 0");
+    want_out(vcpu, 0x1B, 1, "x2apic: the LDR MSR: cluster 0, bit 0");
+    signal(SIGALRM, on_alarm);
+    alarm(5);
+    want_out(vcpu, 0x1A, 1, "x2apic: the SELF IPI taken, EOI'd by MSR");
+    alarm(0);
+    struct { struct kvm_msrs h; struct kvm_msr_entry e; } q = { .h.nmsrs = 1, .e.index = 0x1B };
+    CHECK(ioctl(vcpu, KVM_GET_MSRS, &q) == 1 && (q.e.data & 0xD00) == 0xD00, "x2apic: APIC_BASE %#llx (BSP, EN, EXTD)",
+          (unsigned long long)q.e.data);
+    struct kvm_lapic_state l;
+    CHECK(ioctl(vcpu, KVM_GET_LAPIC, &l) == 0 && !(lapic_reg(&l, 0x120) & 1), "x2apic: vector 0x40 out of the ISR after the EOI");
+    q.e.data = 0xFEE00900;              /* (x2APIC straight to xAPIC: the guest may not; the VMM may) */
+    CHECK(ioctl(vcpu, KVM_SET_MSRS, &q) == 1, "x2apic: the VMM sets APIC_BASE back to xAPIC");
+    close(vcpu);
+out:
+    close(vm);
+}
+
 int main(void)
 {
     int kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -362,6 +451,7 @@ done:
     close(vm);
     split_irqchip(kvm);
     full_irqchip(kvm);
+    x2apic(kvm);
     close(kvm);
     if (!fails)
         printf("kvmtest: ok\n");

@@ -136,6 +136,11 @@ static void accept(struct kvm_vcpu *v, int vec, int level)
     kvm_kick(v);
 }
 
+static int x2(struct kvm_vcpu *v)
+{
+    return (v->apic_base & (1ull << 10)) != 0;
+}
+
 static int ldr_match(struct kvm_vcpu *v, uint32_t dest)
 {
     uint32_t ldr = reg(v, APIC_LDR) >> 24, model = reg(v, APIC_DFR) >> 28;
@@ -144,10 +149,24 @@ static int ldr_match(struct kvm_vcpu *v, uint32_t dest)
     return (ldr >> 4) == (dest >> 4) && (ldr & dest & 0xF) != 0;      /* cluster */
 }
 
+/* an x2APIC message's destination (32 bits: from an x2APIC's ICR) on v:
+   physical, its x2APIC id (all ones: everyone); logical, cluster mode
+   (bits 31-16 the cluster, 15-0 a mask in it) */
+static int x2_match(struct kvm_vcpu *v, int logical, uint32_t dest)
+{
+    if (dest == 0xFFFFFFFFu)
+        return 1;
+    if (!logical)
+        return (uint32_t)v->id == dest;
+    uint32_t ldr = x2(v) ? reg(v, APIC_LDR) : ((uint32_t)(v->id >> 4) << 16) | (1u << (v->id & 15));
+    return (ldr >> 16) == (dest >> 16) && (ldr & dest & 0xFFFF) != 0;
+}
+
 /* delivery mode: 0 fixed, 1 lowest priority (to the first that matches), 4 NMI, 5 INIT, 6 SIPI;
-   shorthand: 0 none, 1 self, 2 all, 3 all but self. The count of vCPUs it reached. */
-static int deliver(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int logical, uint32_t dest, int mode,
-                   int vec, int level, int trig)
+   shorthand: 0 none, 1 self, 2 all, 3 all but self. The count of vCPUs it reached. wide: dest is an
+   x2APIC's 32 bits (its ICR), else xAPIC's 8 (an xAPIC's ICR, the IOAPIC, an MSI) */
+static int deliver_w(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int logical, uint32_t dest, int mode,
+                     int vec, int level, int trig, int wide)
 {
     int n = 0;
     for (int i = 0; i < vm->nvcpu; i++) {
@@ -161,10 +180,12 @@ static int deliver(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int l
             hit = 1;
         else if (shorthand == 3)
             hit = v != src;
+        else if (wide)
+            hit = x2_match(v, logical, dest);
         else if (!logical)
-            hit = dest == 0xFF || (reg(v, APIC_ID) >> 24) == dest;
+            hit = dest == 0xFF || (x2(v) ? (uint32_t)v->id : reg(v, APIC_ID) >> 24) == dest;
         else
-            hit = dest == 0xFF || ldr_match(v, dest);
+            hit = dest == 0xFF || (!x2(v) && ldr_match(v, dest));
         if (!hit || !(v->apic_base & (1ull << 11)))
             continue;
         switch (mode) {
@@ -204,6 +225,12 @@ static int deliver(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int l
             break;
     }
     return n;
+}
+
+static int deliver(struct kvm_vm *vm, struct kvm_vcpu *src, int shorthand, int logical, uint32_t dest, int mode,
+                   int vec, int level, int trig)
+{
+    return deliver_w(vm, src, shorthand, logical, dest, mode, vec, level, trig, 0);
 }
 
 int lapic_irq(struct kvm_vm *vm, int logical, uint32_t dest, int mode, int vec, int trig)
@@ -397,6 +424,77 @@ int lapic_write(struct kvm_vcpu *v, uint32_t off, uint32_t x)
         break;                          /* (read-only ones, reserved: ignored) */
     }
     return 0;
+}
+
+/* ---- x2APIC: the registers as MSRs 0x800-0x8FF (0166) ----
+   Entered by IA32_APIC_BASE's EXTD bit (kvm.c's msr_set: lapic_x2_enter);
+   then the MMIO window is gone. The ID is the vCPU's, the LDR the cluster
+   form, ICR one 64-bit MSR (its high half a 32-bit destination), SELF IPI
+   0x83F; DFR, ICR2 and the reserved ones #GP, as the read-only ones written */
+void lapic_x2_enter(struct kvm_vcpu *v)
+{
+    set_reg(v, APIC_LDR, ((uint32_t)(v->id >> 4) << 16) | (1u << (v->id & 15)));
+}
+
+static int x2_reg_ok(uint32_t off, int write)
+{
+    switch (off) {
+    case APIC_ID: case APIC_VER: case APIC_PPR: case APIC_LDR: case APIC_TMCCT:
+        return !write;
+    case APIC_EOI:
+        return write;
+    case APIC_TPR: case APIC_SVR: case APIC_ESR: case APIC_ICR: case APIC_LVTT: case APIC_LVTTHM: case APIC_LVTPC:
+    case APIC_LVT0: case APIC_LVT1: case APIC_LVTERR: case APIC_CMCI: case APIC_TMICT: case APIC_TDCR:
+        return 1;
+    case 0x3F0:                         /* SELF IPI */
+        return write;
+    }
+    return !write && off >= APIC_ISR && off < APIC_ISR + 0x180;   /* ISR, TMR, IRR */
+}
+
+int lapic_x2_rdmsr(struct kvm_vcpu *v, uint32_t msr, uint64_t *val)
+{
+    uint32_t off = (msr - 0x800) << 4, lo;
+    if (!x2(v) || !x2_reg_ok(off, 0))
+        return -1;
+    if (off == APIC_ID) {
+        *val = (uint32_t)v->id;
+        return 0;
+    }
+    if (off == APIC_LDR) {
+        *val = reg(v, APIC_LDR);
+        return 0;
+    }
+    lapic_read(v, off, &lo);
+    *val = lo;
+    if (off == APIC_ICR)
+        *val |= (uint64_t)reg(v, APIC_ICR2) << 32;
+    return 0;
+}
+
+/* -1: #GP; 0; or a level vector's EOI, + 1 (the IOAPIC to be told, as lapic_write's) */
+int lapic_x2_wrmsr(struct kvm_vcpu *v, uint32_t msr, uint64_t x)
+{
+    uint32_t off = (msr - 0x800) << 4;
+    if (!x2(v) || !x2_reg_ok(off, 1) || (off != APIC_ICR && (x >> 32)))
+        return -1;
+    if ((off == APIC_EOI || off == APIC_ESR) && x)
+        return -1;
+    if (off == 0x3F0) {                 /* SELF IPI: a fixed, edge interrupt to itself */
+        if ((x & 0xFF) < 16)
+            return -1;
+        accept(v, (int)(x & 0xFF), 0);
+        return 0;
+    }
+    if (off == APIC_ICR) {
+        uint32_t lo = (uint32_t)x & ~(1u << 12);
+        set_reg(v, APIC_ICR, lo);
+        set_reg(v, APIC_ICR2, (uint32_t)(x >> 32));
+        deliver_w(v->vm, v, (int)((lo >> 18) & 3), (int)((lo >> 11) & 1), (uint32_t)(x >> 32), (int)((lo >> 8) & 7),
+                  (int)(lo & 0xFF), (int)((lo >> 14) & 1), (int)((lo >> 15) & 1), 1);
+        return 0;
+    }
+    return lapic_write(v, off, (uint32_t)x);
 }
 
 /* ---- irqfds (the GSI routing: kvm_irqchip.c) ---- */

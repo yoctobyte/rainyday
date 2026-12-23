@@ -283,6 +283,7 @@ struct kvm_vcpu {
     int slow;                           /* an exit to finish with the vCPU not loaded (kvm.c's SLOW_*) */
     uint64_t slow_qual, slow_gpa;
     uint32_t slow_info, slow_len;
+    int x2_eoi;                         /* SLOW_X2EOI: a level vector's EOI by the x2APIC's MSR, + 1 */
     int mmio_read_pending;              /* an MMIO read: its value into the register */
     int mmio_reg, mmio_len, mmio_sext, mmio_dlen;
     uint64_t mmio_next_rip;
@@ -344,6 +345,9 @@ void lapic_timer_check(struct kvm_vcpu *v, uint64_t now);
 int lapic_accepts_extint(struct kvm_vcpu *v);   /* LINT0 takes the PIC's interrupts */
 void lapic_set_tpr(struct kvm_vcpu *v, uint64_t cr8);
 uint64_t lapic_get_tpr(struct kvm_vcpu *v);
+void lapic_x2_enter(struct kvm_vcpu *v);           /* IA32_APIC_BASE's EXTD set: the x2APIC's LDR */
+int lapic_x2_rdmsr(struct kvm_vcpu *v, uint32_t msr, uint64_t *val);       /* MSRs 0x800-0x8FF: 0, or -1 (#GP) */
+int lapic_x2_wrmsr(struct kvm_vcpu *v, uint32_t msr, uint64_t x);  /* -1 #GP, 0, or a level EOI's vector + 1 */
 long lapic_msi(struct kvm_vm *vm, uint32_t addr_lo, uint32_t data);  /* an MSI delivered: >0 delivered, 0 none took it */
 long kvm_set_gsi_routing(struct kvm_vm *vm, uint64_t arg);
 long kvm_irqfd(struct kvm_vm *vm, uint64_t arg);

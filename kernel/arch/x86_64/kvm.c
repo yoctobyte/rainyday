@@ -1130,7 +1130,7 @@ static void cpuid_filter(uint32_t fn, uint32_t idx, uint32_t r[4])
     switch (fn) {
     case 1:
         r[2] &= ~((1u << 3) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 15) | (1u << 18) |
-                  (1u << 21) | (1u << 24) | (1u << 27));       /* MONITOR VMX SMX EIST TM2 PDCM DCA x2APIC TSC-deadline OSXSAVE */
+                  (1u << 24) | (1u << 27));       /* MONITOR VMX SMX EIST TM2 PDCM DCA TSC-deadline OSXSAVE */
         r[2] |= 1u << 31;               /* a hypervisor */
         r[3] &= ~((1u << 22) | (1u << 29) | (1u << 31));   /* ACPI TM PBE (MCE, MCA: their MSRs are here) */
         r[1] &= 0x0000FFFFu;            /* (APIC id, counts: the VMM's) */
@@ -1448,11 +1448,20 @@ static int msr_set(struct kvm_vcpu *v, uint32_t i, uint64_t x, int host)
         if (L)
             vmwrite(C_TSC_OFFSET, v->tsc_offset);
         return 0;
-    case 0x1B:
-        if (!host && ((x ^ v->apic_base) & (1ull << 10)))
-            return -1;                  /* (no x2APIC) */
+    case 0x1B: {
+        /* EN (11), EXTD (10: x2APIC, with the APIC here only); the
+           SDM's moves: x2APIC to xAPIC only through disabled, disabled to
+           x2APIC only through xAPIC, never EXTD without EN */
+        uint64_t old = v->apic_base, on = x & (3ull << 10), was = old & (3ull << 10);
+        if (on == (1ull << 10) || (x & 0x2FFull) || (x >> 36) || ((on & (1ull << 10)) && !v->vm->kapic))
+            return -1;
+        if (!host && ((was == (3ull << 10) && on == (1ull << 11)) || (was == 0 && on == (3ull << 10))))
+            return -1;
         v->apic_base = x;
+        if (on == (3ull << 10) && was != on)
+            lapic_x2_enter(v);
         return 0;
+    }
     case 0x3A: return host ? 0 : -1;
     case 0x8B: case 0x79: case 0x140: case 0x1D9: return 0;
     case 0x179: if (!host) return -1; v->mcg_cap = x; return 0;
@@ -1824,7 +1833,7 @@ static long set_ioeventfd(struct kvm_vm *vm, uint64_t arg)
 /* ---- the run loop ---- */
 
 enum { GO = 0, OUT_USER = 1, SLOW = 2 };
-enum { SLOW_EPT = 1, SLOW_STRIO, SLOW_PDPTE, SLOW_HLT };     /* (SLOW_HLT: only the loop's top: vcpu_wait, kvmclock) */
+enum { SLOW_EPT = 1, SLOW_STRIO, SLOW_PDPTE, SLOW_HLT, SLOW_X2EOI };     /* (SLOW_HLT: only the loop's top: vcpu_wait, kvmclock) */
 
 static volatile uint8_t ept_all_stale[MAXCPU];     /* a VM gone: its EPTP may come again (an INVEPT of all first) */
 
@@ -2031,7 +2040,8 @@ static int enter_once(struct kvm_vcpu *v)
     }
     case X_RDMSR: {
         uint64_t x;
-        if (msr_get(v, (uint32_t)v->g.rcx, &x, 0) < 0) {
+        uint32_t m = (uint32_t)v->g.rcx;
+        if (v->vm->kapic && m >= 0x800 && m <= 0x8FF ? lapic_x2_rdmsr(v, m, &x) < 0 : msr_get(v, m, &x, 0) < 0) {
             gp(v);
             return GO;
         }
@@ -2041,6 +2051,19 @@ static int enter_once(struct kvm_vcpu *v)
         return GO;
     }
     case X_WRMSR:
+        if (v->vm->kapic && (uint32_t)v->g.rcx >= 0x800 && (uint32_t)v->g.rcx <= 0x8FF) {
+            int e = lapic_x2_wrmsr(v, (uint32_t)v->g.rcx, (v->g.rdx << 32) | (uint32_t)v->g.rax);
+            if (e < 0) {
+                gp(v);
+                return GO;
+            }
+            skip(v);
+            if (e == 0)
+                return GO;
+            v->x2_eoi = e;              /* (a level vector's EOI: the IOAPIC told off the CPU, as the MMIO one's) */
+            v->slow = SLOW_X2EOI;
+            return SLOW;
+        }
         if (msr_set(v, (uint32_t)v->g.rcx, (v->g.rdx << 32) | (uint32_t)v->g.rax, 0) < 0) {
             gp(v);
             return GO;
@@ -2227,9 +2250,20 @@ static int slow(struct kvm_vcpu *v)
         return string_io(v);
     if (k == SLOW_HLT)
         return GO;                      /* (vcpu_wait at the loop's top) */
+    if (k == SLOW_X2EOI) {
+        int e = v->x2_eoi;
+        if (v->vm->full) {
+            ioapic_eoi(v->vm, e - 1);
+            return GO;
+        }
+        v->run->exit_reason = KVM_EXIT_IOAPIC_EOI;
+        v->run->eoi.vector = (uint8_t)(e - 1);
+        return OUT_USER;
+    }
     /* SLOW_EPT */
     uint64_t gpa = v->slow_gpa, q = v->slow_qual;
-    if (v->vm->kapic && (v->apic_base & (1ull << 11)) && (gpa & ~0xFFFull) == (v->apic_base & ~0xFFFull)) {
+    if (v->vm->kapic && (v->apic_base & (3ull << 10)) == (1ull << 11) &&
+        (gpa & ~0xFFFull) == (v->apic_base & ~0xFFFull)) {     /* (an x2APIC has no MMIO window) */
         struct kvm_mmio_op op;          /* the local APIC's registers: here */
         int n = kvm_decode_mmio(v, &op);
         if (n <= 0)
