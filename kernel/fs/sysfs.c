@@ -43,8 +43,16 @@
 #include "../acpi/power.h"
 #include "asm/smp.h"
 
+/* the arch's word on a speculative-execution flaw (Linux's
+   /sys/devices/system/cpu/vulnerabilities text), or 0: no file */
+__attribute__((weak)) const char *cpu_vulnerability(const char *name)
+{
+    (void)name;
+    return 0;
+}
+
 /* fixed text, made at boot: ip->arg indexes it */
-#define NTEXT 256
+#define NTEXT 320                      /* (full: a text silently not made; the CPU flaws added 6) */
 static char *texts[NTEXT];
 static int ntexts;
 
@@ -2164,6 +2172,26 @@ void sysfs_init(void)
     text("devices/system/cpu/possible", "%s\n", list);
     text("devices/system/cpu/present", "%s\n", list);
     text("devices/system/cpu/kernel_max", "%d\n", MAXCPU - 1);
+    /* the CPU's speculative-execution flaws, as Linux names them (lscpu,
+       spectre-meltdown-checker): what applies, told as it is. Rainyday
+       mitigates none of them yet (0163: the scope is the owner's call) */
+    static const char *const vulns[] = { "meltdown", "spectre_v1", "spectre_v2", "spec_store_bypass", "l1tf", "mds" };
+    mkdirs("devices/system/cpu/vulnerabilities");
+    char said[96];
+    int ns = 0;
+    said[0] = 0;
+    for (unsigned i = 0; i < sizeof vulns / sizeof vulns[0]; i++) {
+        const char *v = cpu_vulnerability(vulns[i]);
+        if (v) {
+            char vp[64];
+            ksnprintf(vp, sizeof vp, "devices/system/cpu/vulnerabilities/%s", vulns[i]);
+            text(vp, "%s\n", v);
+            if (!strncmp(v, "Vulnerable", 10))
+                ns += ksnprintf(said + ns, sizeof said - (size_t)ns, " %s", vulns[i]);
+        }
+    }
+    if (said[0])
+        kprintf("rainyday: CPU flaws not mitigated:%s (/sys/devices/system/cpu/vulnerabilities)\n", said);
     for (int c = 1; c < ncpu; c++) {
         char d[48], l[48];
         ksnprintf(d, sizeof d, "devices/system/cpu/cpu%d", c);

@@ -214,6 +214,46 @@ static uint64_t perf_effective_mhz(void)        /* APERF/MPERF over a short busy
     return m ? base * 100 * a / m : 0;
 }
 
+/* the speculative-execution flaws this CPU has (sysfs's
+   devices/system/cpu/vulnerabilities): by its vendor and, on Intel, the
+   IA32_ARCH_CAPABILITIES bits that say a flaw is not there (RDCL_NO:
+   Meltdown and L1TF; SSB_NO; MDS_NO). Nothing is mitigated yet: an
+   affected CPU is "Vulnerable", said at boot too (0163) */
+#define MSR_ARCH_CAPABILITIES 0x10A
+const char *cpu_vulnerability(const char *name)
+{
+    static int known;
+    static int intel, amd, other;
+    static uint64_t caps;
+    if (!known) {
+        uint32_t r[4];
+        known = 1;
+        cpuid(0, 0, r);
+        uint32_t maxleaf = r[0];
+        intel = r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E;    /* GenuineIntel */
+        amd = (r[1] == 0x68747541 && r[3] == 0x69746E65 && r[2] == 0x444D4163) ||   /* AuthenticAMD */
+              (r[1] == 0x6F677948 && r[3] == 0x6E65476E && r[2] == 0x656E6975);     /* HygonGenuine */
+        other = !intel && !amd;
+        if (intel && maxleaf >= 7) {
+            cpuid(7, 0, r);
+            if (r[3] & (1u << 29))      /* (the MSR is there) */
+                caps = rdmsr(MSR_ARCH_CAPABILITIES);
+        }
+    }
+    static const char vuln[] = "Vulnerable", none[] = "Not affected";
+    if (other)
+        return 0;                       /* (another vendor, or an emulator's own: not known) */
+    if (!strcmp(name, "spectre_v1") || !strcmp(name, "spectre_v2"))
+        return vuln;
+    if (!strcmp(name, "spec_store_bypass"))
+        return intel && (caps & (1u << 4)) ? none : vuln;
+    if (!strcmp(name, "meltdown") || !strcmp(name, "l1tf"))
+        return amd || (caps & 1) ? none : vuln;
+    if (!strcmp(name, "mds"))
+        return amd || (caps & (1u << 5)) ? none : vuln;
+    return 0;
+}
+
 static void cpu_perf(void)
 {
     static int checked;
