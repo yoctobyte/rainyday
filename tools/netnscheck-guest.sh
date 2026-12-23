@@ -35,8 +35,8 @@ ip link del br9; nft delete table ip t
 ip tuntap add t9 mode tap user 1000
 r tuntap-show sh -c 'ip tuntap show | grep -q "^t9: tap persist user 1000"'
 r tuntap-del sh -c 'ip tuntap del t9 mode tap && ! ip link show t9'
-# --- podman, its default network (a bridge, by netavark); no overlayfs here: vfs
-export STORAGE_DRIVER=vfs
+# --- podman, its layers on overlayfs, its default network (a bridge, by netavark)
+export STORAGE_DRIVER=overlay
 mkdir -p /tmp/img/bin /tmp/img/etc /tmp/img/lib && cp /bin/busybox /tmp/img/bin/ && cp /lib/ld-musl-x86_64.so.1 /tmp/img/lib/
 for a in sh ip ping wget cat; do ln -s busybox /tmp/img/bin/$a; done
 r import sh -c 'tar -C /tmp/img -c . | podman import - localhost/bb:1'
@@ -46,3 +46,13 @@ r run-bridge podman run --rm $P localhost/bb:1 /bin/ip addr
 podman run --rm $P localhost/bb:1 /bin/ip addr 2>&1 | grep -a 'inet \|rror' | head -5
 r ping-gateway podman run --rm $P --cap-add NET_RAW localhost/bb:1 /bin/ping -c 1 -W 3 10.88.0.1
 r out-by-nat podman run --rm $P localhost/bb:1 /bin/sh -c 'wget -q -T 10 -O /dev/null http://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml'
+r overlay-driver sh -c 'podman info 2>/dev/null | grep -q "graphDriverName: overlay"'
+r overlay-root sh -c "podman run --rm $P --network none localhost/bb:1 /bin/sh -c '/bin/busybox grep \" / overlay \" /proc/mounts' | grep -q lowerdir || podman run --rm $P --network none localhost/bb:1 /bin/sh -c '/bin/busybox grep \" / overlay \" /proc/mounts'"
+r layer-1 podman run --name k1 $P --network none localhost/bb:1 /bin/sh -c 'echo one > /f; /bin/busybox rm /bin/wget; /bin/busybox mkdir /d; echo x > /d/x'
+r commit podman commit -q k1 localhost/bb:2
+r layer-2 podman run --rm $P --network none localhost/bb:2 /bin/sh -c 'read a < /f; [ "$a" = one ] && [ ! -e /bin/wget ] && [ -e /d/x ] && /bin/busybox rm -r /d && [ ! -e /d ] && echo two > /f'
+r layer-1-kept podman run --rm $P --network none localhost/bb:2 /bin/sh -c 'read a < /f; [ "$a" = one ] && [ -e /d/x ]'
+r diff sh -c 'podman diff k1 | grep -q "^D /bin/wget"'
+r remove podman rm k1
+r remove-images podman rmi -f localhost/bb:2 localhost/bb:1
+r overlay-gone sh -c '! grep " overlay " /proc/mounts'
