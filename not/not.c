@@ -1057,7 +1057,6 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtFlushKey", nt_flush_key },
     { "NtNotifyChangeKey", nt_notify_change_key },
     { "NtNotifyChangeMultipleKeys", nt_notify_change_key },
-    { "NtYieldExecution", 0 },          /* (M0's test: stays not implemented) */
     { "NtCreateEvent", nt_create_event },
     { "NtOpenEvent", nt_open_event },
     { "NtPulseEvent", nt_pulse_event },
@@ -1084,6 +1083,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtWaitForMultipleObjects", nt_wait_for_multiple_objects },
     { "NtDelayExecution", nt_delay_execution },
     { "NtYieldExecution", nt_yield_execution },
+    { "NtSetThreadExecutionState", nt_set_thread_execution_state },
     { "NtCreateKeyedEvent", nt_create_keyed_event },
     { "NtOpenKeyedEvent", nt_create_keyed_event },
     { "NtWaitForKeyedEvent", nt_wait_for_keyed_event },

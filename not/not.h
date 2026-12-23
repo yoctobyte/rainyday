@@ -279,7 +279,7 @@ void waits_wake(int pid);                       /* its waits that are satisfied 
 void threads_gone(int pid);
 handler nt_raise_exception, nt_raise_hard_error, nt_open_directory_object, nt_create_directory_object;
 handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_for_single_object,
-        nt_wait_for_multiple_objects, nt_delay_execution, nt_yield_execution, nt_create_keyed_event, nt_wait_for_keyed_event,
+        nt_wait_for_multiple_objects, nt_delay_execution, nt_yield_execution, nt_set_thread_execution_state, nt_create_keyed_event, nt_wait_for_keyed_event,
         nt_release_keyed_event, nt_query_debug_filter_state;
 uint64_t event_new(int pid, int set, int manual);  /* a handle; 0: no room */
 handler nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_open_event, nt_open_mutant,

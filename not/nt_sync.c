@@ -705,6 +705,27 @@ void nt_yield_execution(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtSetThreadExecutionState(NewFlags, *PreviousFlags): an app asks the system to stay awake (a player, a game:
+   ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED, ES_CONTINUOUS). NOT does not hold the host awake (the desktop's own
+   inhibit is the host's business); it keeps the last continuous state, as Windows does per thread, and answers the
+   previous one. Flags beyond the known four: STATUS_INVALID_PARAMETER */
+void nt_set_thread_execution_state(struct call *c)
+{
+    static uint32_t state = 0x80000000;         /* ES_CONTINUOUS: nothing required */
+    uint32_t flags = (uint32_t)arg(c, 0), prev = state;
+    if (flags & ~0x80000047u) {
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (flags & 0x80000000u)
+        state = flags;
+    if (arg(c, 1) && poke(c->q.pid, arg(c, 1), &prev, 4)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
 /* a wait nothing ends (not an APC either): only the thread's end */
 void wait_forever(struct call *c)
 {
