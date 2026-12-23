@@ -10,7 +10,8 @@
 #   $GPU_SRC/recipe/gpu-NAME/ and $GPU_SRC/dl/gpu-NAME-src.tar.xz
 # (GPU_SRC: default /usr/src/rainyday-gpu, else /iso), with $PXX (default
 # $GPU_SRC/pxx/compiler/pascal26, else pxx). Then it goes to $GPUD_BIN, and gpud
-# takes the card. JOBS: compiles at once (default: the processors).
+# takes the card. JOBS: compiles at once (default: the processors,
+# fewer when the memory is short).
 bin=${GPUD_BIN:-/usr/libexec/rainyday}
 run=${GPUD_RUN:-/run/gpu} yes= list=
 while getopts yl o; do case $o in y) yes=1 ;; l) list=1 ;; *) exit 2 ;; esac; done
@@ -18,7 +19,13 @@ src=${GPU_SRC:-}
 [ -n "$src" ] || for src in /usr/src/rainyday-gpu /iso; do [ -d "$src/recipe" ] && break; done
 pxx=${PXX:-}
 [ -n "$pxx" ] || { pxx=$src/pxx/compiler/pascal26; [ -x "$pxx" ] || pxx=$(command -v pxx); }
-jobs=${JOBS:-$(grep -c '^processor' /proc/cpuinfo)}
+jobs=${JOBS:-}
+if [ -z "$jobs" ]; then              # (a compile takes up to 350 MB: no more at once than fit in the memory free)
+  jobs=$(grep -c '^processor' /proc/cpuinfo)
+  fit=$(awk '/^MemAvailable:/ { print int($2 / 409600) - 1 }' /proc/meminfo)
+  [ "$jobs" -le "${fit:-1}" ] || jobs=$fit
+  [ "$jobs" -ge 1 ] || jobs=1
+fi
 [ -s "$run/wanted" ] || { echo "no card here waits for a display driver"; exit 0; }
 tmp=$(mktemp -d) || exit 1
 trap 'rm -r -f "$tmp"' EXIT

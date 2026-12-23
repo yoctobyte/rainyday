@@ -9,7 +9,7 @@
 #   tools/gpuonsitetest.sh KERNEL.elf BUSYBOX RECIPES PXX-DIR
 # RECIPES: NODISX_WORK, with recipe/gpu-virtio/ and dl/gpu-virtio-src.tar.xz.
 # PXX-DIR: pxx's compiler/ and lib/ (default ~/pxx-frozen/latest).
-#   SMP=4  JOBS=4  KEEP=1  the work directory kept   OUT=FILE  the console's log
+#   SMP=4  JOBS=N (default: rainyday-gpu-driver's choice)  KEEP=1  the work directory kept   OUT=FILE  the console's log
 # Slow: pxx takes about 6 s of CPU for each of the 208 compiles (TIMEOUT=2400).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -37,7 +37,7 @@ s=\$(date +%s)
 b=/usr/libexec/rainyday
 echo no | rainyday-gpu-driver | sed 's/^/gos: no: /'
 [ -e \$b/drmhost-virtio ] || echo "gos: nothing built after a no"
-echo yes | JOBS=${JOBS:-4} rainyday-gpu-driver > /tmp/drv.out; r=\$?
+echo yes | JOBS=${JOBS:-} rainyday-gpu-driver > /tmp/drv.out; r=\$?
 sed 's/^/gos: yes: /' /tmp/drv.out
 echo "gos: built rc=\$r in \$((\$(date +%s) - s)) s"
 [ \$r = 0 ] || { echo GOS-DONE; poweroff -f; }
@@ -55,7 +55,7 @@ EOF
   "usr/sbin/rainyday-gpu-driver=$here/live/rainyday-gpu-driver" "usr/sbin/rainyday-gpud=$here/live/rainyday-gpud" "usr/share/rainyday/gpu/ids=$here/../drivers/gpu/pci-ids.txt" \
   "iso/recipe/gpu-virtio=$rec/recipe/gpu-virtio/" "iso/dl/gpu-virtio-src.tar.xz=$rec/dl/gpu-virtio-src.tar.xz" \
   "iso/pxx/compiler=$pxx/compiler/" "iso/pxx/lib=$pxx/lib/" > /dev/null || exit 1
-timeout "${TIMEOUT:-2400}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${SMP:-4}" -m 3G \
+timeout "${TIMEOUT:-2400}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${SMP:-4}" -m "${MEM:-4G}" \
   -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -kernel "$kernel" -initrd "$work/root.cpio" \
   -serial "file:$work/console" -display none -no-reboot -vga none \
   -device virtio-gpu-pci,disable-legacy=on,iommu_platform=on < /dev/null > /dev/null 2>&1
