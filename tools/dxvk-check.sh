@@ -8,7 +8,8 @@
 #   tools/dxvk-check.sh KERNEL BUSYBOX     (DXVK_HUD etc. not passed; DXVK's log is on the program's stderr)
 #   DXVK_APP=d3ddemo: user/d3ddemo.c instead (Direct3D 9: DXVK's d3d9; a lit, textured cube, 20 s; DXVK_ENV not
 #             passed to it): its device, its own picture checks ("d3ddemo: ok") and its window
-#   WINE_PE=dir: Wine's x86_64 PE DLLs (d3dcompiler_47; default tools/wine-build.sh's)  DXVK_DIR=its release, unpacked
+#   WINE_PE=dir: Wine's x86_64 PE DLLs (d3dcompiler_47; default tools/wine-build.sh's)  DXVK_DIR=DXVK's DLLs (x64/):
+#     default tools/dxvk-build.sh's (DXVK_SRC_OUT) where built, else the pinned release's
 #   DXVK_FRAMES=n: frames d3d11tri draws (30)
 #   DXVK_DUMP=secs: NOT's unanswered calls dumped that long after the start (a hang: where)
 #   DXVK_ENV=VAR=VALUE@...: set for d3d11tri (DXVK_LOG_LEVEL=debug@VK_LOADER_DEBUG=all@VN_DEBUG=init,vtest), no spaces
@@ -26,7 +27,9 @@ ov=${NOTGPU_VK_OVERLAY:-/scratch/rainyday/us/notgpu-overlay-vk}
 [[ -f $vkl/vulkan-1.dll ]] || "$here/vulkan-loader-build.sh" "$vkl" || exit 1
 [[ -f $ov/alp.tar ]] || NOTGPU_VK=1 "$here/notgpu-overlay.sh" "$ov" || exit 1
 dx=${DXVK_DIR:-}
-if [[ -z $dx ]]; then                   # (the pinned release, fetched once, its SHA-256 checked)
+src=${DXVK_SRC_OUT:-/scratch/rainyday/us/dxvk-src/out}   # (tools/dxvk-build.sh's, from source: the default where built)
+[[ -z $dx && -f $src/x64/d3d11.dll ]] && dx=$src
+if [[ -z $dx ]]; then                   # (else the pinned release, fetched once, its SHA-256 checked)
   dw=${DXVK_WORK:-${APPS_CACHE:-/scratch/rainyday/us}/dxvk}
   mkdir -p "$dw" && tar=$dw/dxvk-$ver.tar.gz
   [[ -f $tar ]] || curl -sSfL -o "$tar" "https://github.com/doitsujin/dxvk/releases/download/v$ver/dxvk-$ver.tar.gz" || exit 1
