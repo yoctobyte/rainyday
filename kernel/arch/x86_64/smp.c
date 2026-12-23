@@ -30,6 +30,8 @@ static int xchg(volatile int *p, int v)
     return v;
 }
 
+void kpti_user_flush(void);
+
 /* a flush another CPU asked for: done here, as a waiter may hold the lock */
 static void tlb_service(struct cpu *c)
 {
@@ -42,6 +44,7 @@ static void tlb_service(struct cpu *c)
     } else {
         write_cr3(read_cr3());
     }
+    kpti_user_flush();                  /* (PCID: the user's tables' entries too) */
     c->flush = 0;
 }
 

@@ -196,6 +196,8 @@ static int no_mds, force_mds;
 static int cr3_bench;                   /* cr3bench: KPTI's cost measured at boot (0163, step 0) */
 static int pti_want;                    /* pti=on (default off for now: 0163) */
 int cpu_pti_wanted(void) { return pti_want; }
+static int no_pcid;                     /* nopcid: KPTI without PCID */
+int cpu_nopcid(void) { return no_pcid; }
 
 /* KPTI's step 0 (0163): what a CR3 switch costs on this CPU, as KPTI would
    pay it twice per system call. 1000 writes of the current CR3, each
@@ -266,6 +268,8 @@ int cpu_protect_param(const char *w)
         pti_want = 1;
     else if (strcmp(w, "pti=off") == 0 || strcmp(w, "nopti") == 0)
         pti_want = 0;
+    else if (strcmp(w, "nopcid") == 0)
+        no_pcid = 1;
     else
         return 0;
     return 1;

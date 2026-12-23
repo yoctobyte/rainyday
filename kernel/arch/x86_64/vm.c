@@ -16,9 +16,11 @@ uint64_t vm_kernel_pml4(void)
     return KERNEL_IMAGE_TO_PHYS(boot_pml4);
 }
 
+void kpti_user_flush(void);
 static inline void invlpg(uint64_t va)
 {
     __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+    kpti_user_flush();
 }
 
 void vm_init(void)
@@ -109,9 +111,25 @@ extern uint8_t ist_stack[];
 extern uint8_t kpti_tables[];
 extern char entry_text_start[], entry_text_end[];
 int cpu_pti_wanted(void);
+int cpu_nopcid(void);
 extern int nx_supported;
 #define KPTI_ON_BYTE 40
 #define kpti_on (kpti_area[0][KPTI_ON_BYTE])
+#define kpti_pcid (kpti_area[0][42])     /* (entry.S's KPTI_PCID) */
+#define KPTI_CPU_PCIDE 48               /* (each CPU's page: CR4.PCIDE on here) */
+#define CR3_NOFLUSH (1UL << 63)
+#define CR4_PCIDE (1UL << 17)
+
+/* PCID (with KPTI): the kernel's tables run as PCID 1, the user's as 2, so
+   a switch between them keeps both's TLB entries (the no-flush bit). A
+   process switch flushes 1 (vm_switch's write) and has the next way out
+   flush 2; so does anything that drops a mapping of user memory here
+   (invlpg, a shootdown): invlpg reaches only the PCID loaded. */
+void kpti_user_flush(void)
+{
+    if (kpti_on && kpti_pcid)
+        ((uint64_t *)kpti_area[cpu_index()])[3] &= ~CR3_NOFLUSH;     /* (entry.S's KPTI_UCR3) */
+}
 static uint64_t kpti_upper[256];        /* the user tables' PML4 entries 256..511 */
 
 static uint64_t *kpti_table(uint64_t *e)
@@ -165,17 +183,31 @@ static void kpti_mirror(uint64_t pml4, int i)
 
 void vm_switch(uint64_t pml4)
 {
-    write_cr3(pml4);
+    int c = cpu_index();
+    uint64_t *slot = (uint64_t *)kpti_area[c];
+    if (kpti_pcid && !kpti_area[c][KPTI_CPU_PCIDE]) {
+        uint64_t cr4 = read_cr4();      /* (CR3's PCID is still 0 here: allowed) */
+        if (!(cr4 & CR4_PCIDE))
+            write_cr4(cr4 | CR4_PCIDE);
+        kpti_area[c][KPTI_CPU_PCIDE] = 1;
+    }
+    uint64_t k = kpti_pcid ? pml4 | 1 : pml4;
+    write_cr3(k);                       /* (no no-flush bit: the last process's PCID 1 entries go) */
     this_cpu->cr3 = pml4;
-    ((uint64_t *)kpti_area[cpu_index()])[2] = pml4;    /* (entry.S's KPTI_KCR3) */
+    slot[2] = kpti_pcid ? k | CR3_NOFLUSH : k;          /* KPTI_KCR3: entering keeps them */
+    slot[3] = (pml4 + 4096) | (kpti_pcid ? 2 : 0);      /* KPTI_UCR3: the first way out flushes PCID 2 */
 }
 
 uint64_t vm_create(void)
 {
     if (!kpti_on && cpu_pti_wanted()) {
         kpti_build();
+        uint32_t r[4];
+        cpuid(1, 0, r);
+        kpti_pcid = (r[2] & (1u << 17)) && !cpu_nopcid();
         kpti_on = 1;
-        kprintf("rainyday: KPTI on (pti=on): user mode runs on tables with only the entry pages of the kernel\n");
+        kprintf("rainyday: KPTI on (pti=on): user mode runs on tables with only the entry pages of the kernel%s\n",
+                kpti_pcid ? ", PCID 1 and 2" : ", no PCID");
     }
     uint64_t pml4 = kpti_on ? frames_alloc_contig(2, 8192) : frame_alloc();
     if (!pml4)

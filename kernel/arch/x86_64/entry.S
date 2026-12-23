@@ -20,7 +20,9 @@
 #define KPTI_URSP   0                   /* the user's rsp at SYSCALL */
 #define KPTI_KSTACK 8                   /* the current process's kernel stack top */
 #define KPTI_KCR3   16                  /* its kernel page tables */
+#define KPTI_UCR3   24                  /* its user page tables (the no-flush bit while PCID 2 is good) */
 #define KPTI_ON     40                  /* (CPU 0's page) */
+#define KPTI_PCID   42                  /* (CPU 0's page) PCID: kernel 1, user 2 */
 #define KPTI_MDS    41                  /* (CPU 0's page) */
 #define VERW_RSP    .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */
 #define STR_EAX     .byte 0x0f, 0x00, 0xc8          /* str %eax: TSS_SEL + 16 * cpu */
@@ -307,7 +309,11 @@ trap_common:
         jne 4f
         movq %rax, 16(%rsp)             /* (NMI's error slot: 0 otherwise) */
 4:
-        andq $-4097, %rax
+        andq $-8192, %rax               /* the kernel's tables: X, PCID 1 or none */
+        cmpb $0, kpti_area+KPTI_PCID(%rip)
+        je 6f
+        orq $1, %rax
+6:
         movq %rax, %cr3
 1:
         popq %rax
@@ -422,9 +428,13 @@ kpti_sysret:
         movq 56(%rsp), %rbx
         movq %rbx, 24(%rax)
         movq %rax, %rsp
-        movq %cr3, %rax
-        orq $0x1000, %rax
-        movq %rax, %cr3
+        andq $-4096, %rax               /* this CPU's kpti_area page */
+        movq KPTI_UCR3(%rax), %rbx
+        movq %rbx, %cr3
+        cmpb $0, kpti_area+KPTI_PCID(%rip)
+        je 5f
+        btsq $63, KPTI_UCR3(%rax)       /* (PCID 2's entries good from here) */
+5:
         cmpb $0, kpti_area+KPTI_MDS(%rip)
         je 1f
         VERW_RSP
@@ -459,9 +469,13 @@ kpti_iret:
         movq 64(%rsp), %rbx
         movq %rbx, 56(%rax)
         movq %rax, %rsp
-        movq %cr3, %rax
-        orq $0x1000, %rax
-        movq %rax, %cr3
+        andq $-4096, %rax               /* this CPU's kpti_area page */
+        movq KPTI_UCR3(%rax), %rbx
+        movq %rbx, %cr3
+        cmpb $0, kpti_area+KPTI_PCID(%rip)
+        je 5f
+        btsq $63, KPTI_UCR3(%rax)       /* (PCID 2's entries good from here) */
+5:
         cmpb $0, kpti_area+KPTI_MDS(%rip)
         je 1f
         VERW_RSP
