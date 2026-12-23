@@ -450,8 +450,8 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].tgid == p->tgid)
             threads++;
-    APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\n", p->name,
-           state, pid_vnr(p->tgid), pid_vnr(p->pid), p->parent ? pid_vnr(p->parent->pid) : 0,
+    APPEND("Name:\t%s\nUmask:\t%04o\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\n", p->name,
+           (unsigned)(p->umask & 0777), state, pid_vnr(p->tgid), pid_vnr(p->pid), p->parent ? pid_vnr(p->parent->pid) : 0,
            t ? pid_vnr(t->tgid) : 0);
     /* its numbers in the reader's pid namespace and each one below it */
     static const char *const nsnames[] = { "NStgid", "NSpid", "NSpgid", "NSsid" };

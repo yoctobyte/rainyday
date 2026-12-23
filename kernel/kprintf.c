@@ -355,6 +355,10 @@ static void format(struct sink *s, const char *fmt, va_list ap)
             put_unsigned(s, longs >= 2 ? va_arg(ap, uint64_t) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned),
                          10, width, pad, 0, left);
             break;
+        case 'o':
+            put_unsigned(s, longs >= 2 ? va_arg(ap, uint64_t) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned),
+                         8, width, pad, 0, left);
+            break;
         case 'x':
         case 'X':
         case 'p': {

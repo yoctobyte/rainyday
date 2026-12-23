@@ -597,6 +597,18 @@ int main(int argc, char **argv)
         char *nl = ca ? strchr(ca, '\n') : 0;
         check("Cpus_allowed: ends in 1", ca && nl && nl[-1] == '1' && (nl - ca < 16 || nl[-2] == '0'));
         check("Cpus_allowed_list: 0", cl && strncmp(cl + 19, "0\n", 2) == 0);
+        {                               /* Umask, after Name (systemd's get_process_umask) */
+            mode_t um = umask(027);
+            sf = open("/proc/self/status", O_RDONLY);
+            sn = sf >= 0 ? read(sf, st, sizeof st - 1) : -1;
+            if (sf >= 0)
+                close(sf);
+            st[sn > 0 ? sn : 0] = 0;
+            umask(um);
+            char *u = strstr(st, "\nUmask:\t");
+            check("status: Umask 0027 after Name", u && !strncmp(u + 8, "0027\n", 5) && !strncmp(st, "Name:", 5) &&
+                  strchr(st, '\n') == u);
+        }
         sched_setaffinity(0, sizeof was, &was);
         char fv[8] = { 0 };
         int ff = open("/proc/sys/net/ipv4/ip_forward", O_RDONLY);
