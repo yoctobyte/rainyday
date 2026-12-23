@@ -215,6 +215,21 @@ fi
 install -D -m 644 "$here/../drivers/gpu/pci-ids.txt" "$t/usr/share/rainyday/gpu/ids"
 install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
 # (the firmware its drivers may ask for is fetched on the machine, after a yes: only its table here)
+install -m 755 "$here/live/rainyday-gpu-driver" "$t/usr/sbin/rainyday-gpu-driver"
+# GPU_RECIPES=DIR (recipe/gpu-NAME, dl/gpu-NAME-src.tar.xz: pxx's tools/nodisx/gpu) and GPU_PXX=DIR (pxx's
+# compiler/ and lib/): the drivers' source and the compiler, for rainyday-gpu-driver to build them there
+if [[ -n ${GPU_RECIPES:-} ]]; then
+  gs=$t/usr/src/rainyday-gpu
+  : "${GPU_PXX:?mklive: GPU_RECIPES needs GPU_PXX, a directory with the compiler/ and lib/ of pxx}"
+  mkdir -p "$gs/recipe" "$gs/dl" "$gs/pxx/compiler"
+  cp "${GPUREF:-$HOME/gpu-ref}/linux-6.14/LICENSES/preferred/GPL-2.0" "$gs/GPL-2.0"
+  for r in "$GPU_RECIPES"/recipe/gpu-*; do
+    cp -r "$r" "$gs/recipe/"; cp "$GPU_RECIPES/dl/${r##*/}-src.tar.xz" "$gs/dl/"
+  done
+  install -m 755 "$GPU_PXX/compiler/pascal26" "$gs/pxx/compiler/pascal26"
+  cp -rL "$GPU_PXX/lib" "$gs/pxx/lib"
+  [[ -d $GPU_PXX/compiler/builtin ]] && cp -rL "$GPU_PXX/compiler/builtin" "$gs/pxx/compiler/"
+fi
 install -m 755 "$here/live/rainyday-gpu-firmware" "$t/usr/sbin/rainyday-gpu-firmware"
 install -m 644 "$here/../drivers/gpu/firmware.txt" "$t/usr/share/rainyday/gpu/firmware"
 mkdir -p "$t/usr/libexec/rainyday"

@@ -47,6 +47,15 @@ agree() { # LICENCE
   mkdir -p "$dest"
   get "$1" "$2" "${4:-$1}" "$tmp/lic" && cp "$tmp/lic" "$dest/$1" || return 1
   if [ -z "$yes" ]; then
+    cat <<TEXT
+
+Why you are asked: firmware is a program for the graphics card's own processors.
+Only the card's maker can build it, so it comes as a binary, without source.
+Rainyday carries none: with your yes the files above are downloaded from the
+linux-firmware collection, under their maker's licence. Without them this card's
+driver may not start or may lack functions; the screen stays as it is now.
+
+TEXT
     echo "Their licence: $dest/$1"
     echo "--------"; head -n 80 "$dest/$1"; [ "$(wc -l < "$dest/$1")" -gt 80 ] && echo "... (the rest in the file)"; echo "--------"
     printf 'Fetch them under this licence? Type yes: '

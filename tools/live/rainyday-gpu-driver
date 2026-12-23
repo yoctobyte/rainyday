@@ -1,0 +1,59 @@
+#!/bin/sh
+# rainyday-gpu-driver [-y] [-l]: the display driver this machine's card needs,
+# built here from source, after a yes (ticket 0174). The drivers are Linux's
+# (GPL-2.0): images carry them as source only (PROVENANCE.md), so it says why it
+# asks, and nothing is built without the answer.
+#   -l  only list what is wanted     -y  no questions: you agree
+#
+# rainyday-gpud keeps the list, /run/gpu/wanted (SLOT VENDOR:DEVICE BINARY). A
+# recipe (pxx's tools/nodisx/gpu) builds the binary with pxx alone, from
+#   $GPU_SRC/recipe/gpu-NAME/ and $GPU_SRC/dl/gpu-NAME-src.tar.xz
+# (GPU_SRC: default /usr/src/rainyday-gpu, else /iso), with $PXX (default
+# $GPU_SRC/pxx/compiler/pascal26, else pxx). Then it goes to $GPUD_BIN, and gpud
+# takes the card. JOBS: compiles at once (default: the processors).
+bin=${GPUD_BIN:-/usr/libexec/rainyday}
+run=${GPUD_RUN:-/run/gpu} yes= list=
+while getopts yl o; do case $o in y) yes=1 ;; l) list=1 ;; *) exit 2 ;; esac; done
+src=${GPU_SRC:-}
+[ -n "$src" ] || for src in /usr/src/rainyday-gpu /iso; do [ -d "$src/recipe" ] && break; done
+pxx=${PXX:-}
+[ -n "$pxx" ] || { pxx=$src/pxx/compiler/pascal26; [ -x "$pxx" ] || pxx=$(command -v pxx); }
+jobs=${JOBS:-$(grep -c '^processor' /proc/cpuinfo)}
+[ -s "$run/wanted" ] || { echo "no card here waits for a display driver"; exit 0; }
+tmp=$(mktemp -d) || exit 1
+trap 'rm -r -f "$tmp"' EXIT
+rc=0
+for b in $(awk '{ print $3 }' "$run/wanted" | sort -u); do
+  n=${b#drmhost-} r=$src/recipe/gpu-${b#drmhost-}
+  cards=$(awk -v b="$b" '$3 == b { printf "%s%s", s, $2; s = ", " }' "$run/wanted")
+  echo "Graphics card $cards: its driver is Linux's \"$n\" ($b)."
+  if [ ! -f "$r/onsite.sh" ]; then echo "  Its source is not here ($r)."; rc=1; continue; fi
+  if [ ! -x "$pxx" ]; then echo "  The compiler, pxx, is not here."; rc=1; continue; fi
+  [ -n "$list" ] && { echo "  Its source: $src/dl/gpu-$n-src.tar.xz"; continue; }
+  if [ -z "$yes" ]; then
+    cat <<TEXT
+
+Why you are asked: this driver is GPL-2.0 code from Linux. Rainyday itself is
+MIT, and is handed out without the built driver: only its source is here. If you
+agree, it is built now, on this machine, for this machine.
+
+  - $(wc -l < "$r/units") files are compiled, $jobs at a time. That takes minutes. Nothing is downloaded.
+  - The driver runs as a process of its own, not in the kernel.
+  - The source: $src/dl/gpu-$n-src.tar.xz
+$([ -f "$src/GPL-2.0" ] && echo "  - The licence: $src/GPL-2.0")
+
+If you say no, the screen stays as it is now, without the card's acceleration.
+TEXT
+    printf 'Build the driver? Type yes: '
+    read -r a; [ "$a" = yes ] || { echo "not built"; rc=1; continue; }
+  fi
+  # (PXX_NO_HOST_INCLUDE: the recipe's own headers only)
+  if DL=$src/dl PXX=$pxx PXX_NO_HOST_INCLUDE=1 JOBS=$jobs sh "$r/onsite.sh" "$tmp/w" "$tmp/d" &&
+     mkdir -p "$bin" && cp "$tmp/d/sbin/$b" "$bin/.$b.new" && mv "$bin/.$b.new" "$bin/$b"; then
+    echo "$b built: rainyday-gpud takes the card now. Should it need firmware, rainyday-gpu-firmware asks for that."
+  else
+    echo "$b: not built"; rc=1
+  fi
+  rm -r -f "$tmp/w" "$tmp/d"
+done
+exit $rc

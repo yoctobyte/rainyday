@@ -29,7 +29,8 @@
 # the machine): a card whose driver is not in $GPUD_BIN yet keeps the
 # firmware's screen, /run/gpu/wanted says which (SLOT VENDOR:DEVICE BINARY),
 # and the card is taken once the binary is there. Put it there whole: copied
-# under another name in that directory, then renamed.
+# under another name in that directory, then renamed (rainyday-gpu-driver builds it
+# from source and does that, after a yes).
 #
 # Firmware the same way: a driver that ends because a file is not there leaves
 # its card waiting, /run/gpu/firmware-wanted says for which (SLOT VENDOR:DEVICE

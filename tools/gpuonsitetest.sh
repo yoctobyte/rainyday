@@ -3,8 +3,9 @@
 # its virtio-gpu behind an IOMMU: the guest has busybox, pxx, a recipe of pxx's
 # tools/nodisx/gpu (record.sh made it: the compile list and exactly the source it
 # opens) and rainyday-gpud with drivers/gpu/pci-ids.txt, but no driver. gpud leaves
-# the card and says which it wants; the recipe builds drmhost-virtio with pxx alone;
-# put in place, gpud takes the card, and kmstest draws on it.
+# the card and says which it wants; rainyday-gpu-driver says why it asks, builds
+# nothing after a no, and after a yes the recipe builds drmhost-virtio with pxx
+# alone; put in place, gpud takes the card, and kmstest draws on it.
 #   tools/gpuonsitetest.sh KERNEL.elf BUSYBOX RECIPES PXX-DIR
 # RECIPES: NODISX_WORK, with recipe/gpu-virtio/ and dl/gpu-virtio-src.tar.xz.
 # PXX-DIR: pxx's compiler/ and lib/ (default ~/pxx-frozen/latest).
@@ -33,10 +34,13 @@ i=0; while [ \$i -lt 20 ] && [ ! -s /run/gpu/wanted ]; do sleep 1; i=\$((i + 1))
 echo "gos: wanted \$(cat /run/gpu/wanted)"
 which gcc cc ld make python3 bash && echo "gos: a build tool is here"
 s=\$(date +%s)
-DL=/iso/dl PXX_NO_HOST_INCLUDE=1 PXX=/iso/pxx/compiler/pascal26 JOBS=${JOBS:-4} sh /iso/recipe/gpu-virtio/onsite.sh /tmp/w /tmp/dest
-echo "gos: built rc=\$? in \$((\$(date +%s) - s)) s"
 b=/usr/libexec/rainyday
-cp /tmp/dest/sbin/drmhost-virtio \$b/.new && mv \$b/.new \$b/drmhost-virtio || { echo GOS-DONE; poweroff -f; }
+echo no | rainyday-gpu-driver | sed 's/^/gos: no: /'
+[ -e \$b/drmhost-virtio ] || echo "gos: nothing built after a no"
+echo yes | JOBS=${JOBS:-4} rainyday-gpu-driver > /tmp/drv.out; r=\$?
+sed 's/^/gos: yes: /' /tmp/drv.out
+echo "gos: built rc=\$r in \$((\$(date +%s) - s)) s"
+[ \$r = 0 ] || { echo GOS-DONE; poweroff -f; }
 wait \$g
 echo "gos: \$(ls -l \$b/drmhost-virtio)"
 echo "gos: cards \$(ls /dev/dri | tr '\n' ' ')"
@@ -48,7 +52,7 @@ echo GOS-DONE
 poweroff -f
 EOF
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/kmstest=$work/kmstest" \
-  "usr/sbin/rainyday-gpud=$here/live/rainyday-gpud" "usr/share/rainyday/gpu/ids=$here/../drivers/gpu/pci-ids.txt" \
+  "usr/sbin/rainyday-gpu-driver=$here/live/rainyday-gpu-driver" "usr/sbin/rainyday-gpud=$here/live/rainyday-gpud" "usr/share/rainyday/gpu/ids=$here/../drivers/gpu/pci-ids.txt" \
   "iso/recipe/gpu-virtio=$rec/recipe/gpu-virtio/" "iso/dl/gpu-virtio-src.tar.xz=$rec/dl/gpu-virtio-src.tar.xz" \
   "iso/pxx/compiler=$pxx/compiler/" "iso/pxx/lib=$pxx/lib/" > /dev/null || exit 1
 timeout "${TIMEOUT:-2400}" qemu-system-x86_64 -enable-kvm -cpu host -smp "${SMP:-4}" -m 3G \
@@ -61,6 +65,9 @@ grep -a '^gos: \|^rainyday-gpud\|^onsite\|^kms\|^drmhost\|panic' "$work/out" | c
 ok=1
 need() { grep -aqE "$1" "$work/out" || { echo "gpuonsitetest: missing: $1"; ok=0; }; }
 need '^gos: wanted 0000:[0-9a-f:.]+ 1af4:1050 drmhost-virtio'
+need '^gos: no: Why you are asked: this driver is GPL-2.0'
+need '^gos: no: .*not built'
+need '^gos: nothing built after a no'
 need '^gos: built rc=0'
 need '^rainyday-gpud: .* served as /dev/dri/card0'
 need '^gos: uid 152'

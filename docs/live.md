@@ -188,12 +188,17 @@ DRM drivers (GPL-2.0), handed out as source and built on the machine
 (PROVENANCE.md, ticket 0174). Until its driver is there a card keeps the
 firmware's screen, and /run/gpu/wanted names the driver it needs. Put that
 binary into /usr/libexec/rainyday (under another name first, then renamed)
-and the card is taken within seconds, without a restart.
+and the card is taken within seconds, without a restart. `rainyday-gpu-driver`
+does all of it: it says why it asks (GPL-2.0 code, handed out as source and
+built on your own machine), and after a yes pxx builds the driver from the source
+on the image. `-l` only lists. The source and the compiler are on an image made
+with `GPU_RECIPES=DIR GPU_PXX=DIR tools/mklive.sh ...`; without them the command
+says that they are missing.
 
 Some cards' drivers need firmware: programs for the card's own processors, which
 only their maker can build. Images carry none. A driver that ends for want of a
-file leaves its card waiting, and `rainyday-gpu-firmware` lists the files, shows
-their licence, asks, and fetches them from linux-firmware at one fixed release,
+file leaves its card waiting, and `rainyday-gpu-firmware` lists the files, says why
+it asks, shows their licence, asks once per licence, and fetches them from linux-firmware at one fixed release,
 each checked against `drivers/gpu/firmware.txt` (made by
 `drivers/gpu/mkfirmware.py`); then the driver starts by itself. `-l` only lists.
 

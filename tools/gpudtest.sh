@@ -217,6 +217,7 @@ need held 'screen: back from the device gate'
 
 boot fw "gpudtest=fw"
 need fw '^gpu: fw: wanted 0000:00:01.0 1234:1111 drmhost-radeon radeon/test_pfp.bin'
+need fw '^gpu: fw: no: Why you are asked: firmware is a program'
 need fw '^gpu: fw: no: .*not fetched'
 need fw '^gpu: fw: after a no: 0 files'
 need fw '^gpu: fw: bad: .*test_me.bin: not the file the table describes'
