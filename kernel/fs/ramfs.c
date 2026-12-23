@@ -632,6 +632,8 @@ int fs_unlink(struct path cwd, const char *path)
         return r;
     if (procfs_locked(dir))
         return -EPERM;
+    if (mount_covers(victim))
+        return -EBUSY;                  /* (podman unlinks its namespace's file and counts on this) */
     if (dir->ops) {
         if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;

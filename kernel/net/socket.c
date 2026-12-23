@@ -999,12 +999,10 @@ static int put_nl_addr(unsigned long addr, unsigned long lenp, uint32_t port)
 /* net.ipv4.ping_group_range: the groups that may open ping sockets (both
    ends taken). Everyone by default (Linux's "1 0" lets nobody: ping would
    need CAP_NET_RAW, which busybox's does not have) */
-uint32_t ping_group_lo = 0, ping_group_hi = 2147483647u;
-
 int ping_group_ok(void)
 {
     struct proc *p = current;
-    uint32_t lo = ping_group_lo, hi = ping_group_hi;
+    uint32_t lo = net_nif()->ping_group_lo, hi = net_nif()->ping_group_hi;
     if (p->egid >= lo && p->egid <= hi)
         return 1;
     for (int i = 0; i < p->ngroups; i++)

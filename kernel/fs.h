@@ -442,6 +442,7 @@ static inline void sysfs_block_change(struct blkdev *d) { (void)d; }
 #endif
 void mount_shutdown(void);
 int mount_describe(struct proc *p, char *buf, size_t n);  /* p's namespace's (0: the caller's) */
+int mount_covers(struct inode *ip);                 /* something is mounted on it, in the caller's namespace */
 int mount_statfs(struct path p, void *out);     /* 1: filled in (a mounted filesystem) */
 int mount_describe_info(struct proc *p, char *buf, size_t n);   /* /proc/PID/mountinfo */
 

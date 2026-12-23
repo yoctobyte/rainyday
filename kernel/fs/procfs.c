@@ -1648,7 +1648,7 @@ static const struct {
     uint32_t ok;                        /* the values taken: bit n for n (0..30); ~0: any */
 } sc_ints[] = {
     { "sys/net/ipv4/tcp_syncookies", &sc_syncookies, 1u << 1 },
-    { "sys/net/ipv4/tcp_rfc1337", &tcp_rfc1337, 3 },
+    { "sys/net/ipv4/tcp_rfc1337", &netif.tcp_rfc1337, 3 },
     { "sys/net/ipv4/conf/all/rp_filter", &netif.ip_rp_filter[0], 7 },
     { "sys/net/ipv4/conf/default/rp_filter", &netif.ip_rp_filter[1], 7 },
     { "sys/net/ipv4/conf/all/accept_redirects", &sc_no, 1 },
@@ -1674,6 +1674,8 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     for (int k = 0; k < 2; k++)
         if (at == &netif.ip_rp_filter[k])
             at = &net_nif()->ip_rp_filter[k];   /* (a namespace's own) */
+    if (at == &netif.tcp_rfc1337)
+        at = &net_nif()->tcp_rfc1337;
     int v = *at;
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
@@ -1681,10 +1683,6 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     uint32_t ok = sc_ints[i].ok;
     if (ok != ~0u && (v < 0 || v > 30 || !(ok >> v & 1)))
         return v < 0 || v > 30 ? -EINVAL : -EOPNOTSUPP;
-    if (at == &tcp_rfc1337) {
-        if (!net_in_first())
-            return v ? -EOPNOTSUPP : r;  /* (another namespace's: its own not kept) */
-    }
     if (sc_ints[i].v == &sc_bpf_off)
         return r;                       /* (1 and 2 both true; read back as 2: no way to turn it on) */
     *at = v;
@@ -1733,7 +1731,7 @@ static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_
     (void)ip;
     char text[32];
     if (!write) {
-        long len = ksnprintf(text, sizeof text, "%u\t%u\n", ping_group_lo, ping_group_hi);
+        long len = ksnprintf(text, sizeof text, "%u\t%u\n", net_nif()->ping_group_lo, net_nif()->ping_group_hi);
         if (off >= (uint64_t)len)
             return 0;
         if (n > (uint64_t)len - off)
@@ -1761,9 +1759,7 @@ static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_
         s++;
     if (*s)
         return -EINVAL;
-    if (!net_in_first())
-        return -EOPNOTSUPP;
-    ping_group_lo = (uint32_t)v[0], ping_group_hi = (uint32_t)v[1];
+    net_nif()->ping_group_lo = (uint32_t)v[0], net_nif()->ping_group_hi = (uint32_t)v[1];
     return (long)n;
 }
 

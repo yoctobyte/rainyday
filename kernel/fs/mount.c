@@ -299,6 +299,14 @@ static struct ext2_fs *ext2_of(struct mount *m)
     return types[m->type].kind == K_EXT2 ? m->root->sb : 0;
 }
 
+int mount_covers(struct inode *ip)
+{
+    for (struct mount *m = ip->mountpoint ? mounts : 0; m; m = m->next)
+        if (m->where == ip && m->parent != m && m->ns == cur_ns())
+            return 1;
+    return 0;
+}
+
 int mount_uses(struct blkdev *d)
 {
     for (struct mount *m = mounts; m; m = m->next)

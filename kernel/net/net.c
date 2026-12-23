@@ -11,7 +11,7 @@
 #include "../ns.h"
 #include "nft.h"
 
-struct netif netif;
+struct netif netif = { .ping_group_hi = PING_GROUP_ALL };
 
 /* ---- network namespaces ----
    A packet carries no namespace: the work at hand does. net_ctx is the
@@ -1267,7 +1267,10 @@ int net_ns_new(struct ns *n)
         return -ENOMEM;
     reaper = 1;
     n->net.nif = kzalloc(sizeof *n->net.nif);
-    return n->net.nif ? 0 : -ENOMEM;
+    if (!n->net.nif)
+        return -ENOMEM;
+    n->net.nif->ping_group_hi = PING_GROUP_ALL;
+    return 0;
 }
 
 void net_init(void)

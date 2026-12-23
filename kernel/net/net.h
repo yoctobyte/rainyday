@@ -82,6 +82,8 @@ struct netif {
     int lo_up, lo_addr;
     int ip_forwarding;           /* /proc/sys/net/ipv4/ip_forward: IPv4 routed between its interfaces */
     int ip_rp_filter[2];         /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
+    int tcp_rfc1337;             /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
+    uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
     int hlim6;                   /* IPv6's hop limit (0: 64), as a router said */
     struct fib_rule *rules[2];   /* its rules, IPv4's and IPv6's, once changed; 0: Linux's defaults (net/fib.c) */
     struct nft_net *nft;         /* its packet filter, once it has one (net/nft.c) */
@@ -89,6 +91,7 @@ struct netif {
 
 struct ns;
 extern struct netif netif;
+#define PING_GROUP_ALL 2147483647u       /* (ping sockets for everyone: socket.c) */
 extern struct netdev netdevs[NETDEV_MAX];
 
 /* a new interface, named prefix and the lowest number free (eth0, eth1),
@@ -206,8 +209,6 @@ void lo_set_up(int up);
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len);    /* from the driver */
 void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len);   /* an l3 interface's IPv4 packet */
 #define IP_FILTERED (-1000)            /* ip_send's: the packet filter dropped it (net/nft.c) */
-extern int tcp_rfc1337;                 /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
-extern uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
 int ping_group_ok(void);                /* the caller's groups in it: may open a ping socket */
 void net_rx_ip_local(const uint8_t *pkt, size_t len, int iif);   /* an IPv4 packet for us, in on interface iif (lo: 1) */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
