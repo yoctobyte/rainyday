@@ -54,7 +54,7 @@ else
   echo "not-winrt: no Wine source at $wsrc: no api-ms-win-core-path-l1-1-0.dll" >&2
 fi
 # api-ms-win-core-synch-l1-2-0.dll (Windows 8's synchronisation API set: Rust's std imports WaitOnAddress and
-# WakeByAddress* from it; ReactOS has none, 0178): each of its names Rainyday's kernel32 exports, forwarded there
+# WakeByAddress* from it; ReactOS has none, 0193): each of its names Rainyday's kernel32 exports, forwarded there
 k32=$s32/$(ls "$s32" | grep -ix kernel32.dll | head -1)
 $pt exports "$k32" | awk '{print $1}' | sort -u > "$b/k32.exp"
 syn="AcquireSRWLockExclusive AcquireSRWLockShared CancelWaitableTimer CreateEventA CreateEventExA CreateEventExW CreateEventW
