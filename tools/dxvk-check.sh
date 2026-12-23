@@ -7,6 +7,7 @@
 # Checks the device, feature level 11_0, the picture and the window. VM: 3 GiB.
 #   tools/dxvk-check.sh KERNEL BUSYBOX     (DXVK_HUD etc. not passed; DXVK's log is on the program's stderr)
 #   WINE_PE=dir: Wine's x86_64 PE DLLs (d3dcompiler_47; default tools/wine-build.sh's)  DXVK_DIR=its release, unpacked
+#   DXVK_DUMP=secs: NOT's unanswered calls dumped that long after the start (a hang: where)
 #   DXVK_ENV=VAR=VALUE@...: set for d3d11tri (DXVK_LOG_LEVEL=debug@VK_LOADER_DEBUG=all@VN_DEBUG=init,vtest), no spaces
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,6 +37,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/d3d11tri.exe" "$here/../user/d3
 s32=/usr/lib/not/c/ReactOS/system32
 pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 cp /tmp/vulkan_virtio.dll /tmp/virtio_icd.json '"$s32"'/; cp /tmp/vulkan-1.dll /tmp/d3d11tri.exe /tmp/d3d11.dll /tmp/dxgi.dll /tmp/d3dcompiler_47.dll /tmp/wined3d.dll .'
+[[ -n ${DXVK_DUMP:-} ]] && pre+="; (sleep $DXVK_DUMP; kill -USR2 \$(pidof not)) &"   # (DXVK_DUMP=secs: NOT's unanswered calls then, in its log)
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPEXTRA=300 APPWINRT=1 APPSECS=${DXVK_SECS:-150} APPSHOT="$w/shot" \
   APPDLLS='advapi32.dll gdi32.dll user32.dll cfgmgr32.dll opengl32.dll' APP="d3d11tri.exe 30${DXVK_ENV:+ $DXVK_ENV}" \
