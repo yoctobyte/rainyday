@@ -37,6 +37,66 @@ typedef struct {
     uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
 } Elf64_Phdr;
 
+#ifdef USER_ILP32
+/* a 32-bit program's headers: read as they are in the file, then widened */
+typedef struct {
+    unsigned char e_ident[EI_NIDENT];
+    uint16_t e_type, e_machine;
+    uint32_t e_version;
+    uint32_t e_entry, e_phoff, e_shoff;
+    uint32_t e_flags;
+    uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+} file_ehdr;
+typedef struct {
+    uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align;
+} file_phdr;
+_Static_assert(sizeof(file_ehdr) == 52 && sizeof(file_phdr) == 32, "ELF32");
+#define FILE_CLASS 1
+
+static int ehdr_in(struct inode *ip, Elf64_Ehdr *eh)
+{
+    file_ehdr f;
+    if (fs_read(ip, 0, &f, sizeof f) != (long)sizeof f)
+        return -1;
+    memset(eh, 0, sizeof *eh);
+    memcpy(eh->e_ident, f.e_ident, EI_NIDENT);
+    eh->e_type = f.e_type;
+    eh->e_machine = f.e_machine;
+    eh->e_entry = f.e_entry;
+    eh->e_phoff = f.e_phoff;
+    eh->e_flags = f.e_flags;
+    eh->e_phentsize = f.e_phentsize;
+    eh->e_phnum = f.e_phnum;
+    return 0;
+}
+
+static int phdrs_in(struct inode *ip, const Elf64_Ehdr *eh, Elf64_Phdr *ph)
+{
+    file_phdr f[MAX_PHDRS];
+    long n = (long)(eh->e_phnum * sizeof f[0]);
+    if (fs_read(ip, eh->e_phoff, f, (uint64_t)n) != n)
+        return -1;
+    for (int i = 0; i < eh->e_phnum; i++)
+        ph[i] = (Elf64_Phdr){ f[i].p_type, f[i].p_flags, f[i].p_offset, f[i].p_vaddr, f[i].p_paddr,
+                              f[i].p_filesz, f[i].p_memsz, f[i].p_align };
+    return 0;
+}
+#else
+typedef Elf64_Phdr file_phdr;
+#define FILE_CLASS 2
+
+static int ehdr_in(struct inode *ip, Elf64_Ehdr *eh)
+{
+    return fs_read(ip, 0, eh, sizeof *eh) == (long)sizeof *eh ? 0 : -1;
+}
+
+static int phdrs_in(struct inode *ip, const Elf64_Ehdr *eh, Elf64_Phdr *ph)
+{
+    long n = (long)(eh->e_phnum * sizeof *ph);
+    return fs_read(ip, eh->e_phoff, ph, (uint64_t)n) == n ? 0 : -1;
+}
+#endif
+
 /* auxiliary vector keys */
 #define AT_NULL   0
 #define AT_PHDR   3
@@ -175,17 +235,14 @@ struct loaded {
 /* Map the PT_LOAD segments of ip into p at bias (ET_DYN) or as linked. */
 static int read_headers(struct inode *ip, Elf64_Ehdr *eh, Elf64_Phdr *ph)
 {
-    if (fs_read(ip, 0, eh, sizeof *eh) != (long)sizeof *eh ||
-        memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != 2 ||
+    if (ehdr_in(ip, eh) < 0 ||
+        memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != FILE_CLASS ||
         eh->e_machine != ELF_MACHINE)
         return -ENOEXEC;
     if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_phnum > MAX_PHDRS ||
-        eh->e_phentsize != sizeof(Elf64_Phdr))
+        eh->e_phentsize != sizeof(file_phdr))
         return -ENOEXEC;
-    long phbytes = (long)(eh->e_phnum * sizeof(Elf64_Phdr));
-    if (fs_read(ip, eh->e_phoff, ph, (uint64_t)phbytes) != phbytes)
-        return -ENOEXEC;
-    return 0;
+    return phdrs_in(ip, eh, ph) < 0 ? -ENOEXEC : 0;
 }
 
 static void image_span(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, struct span *s)
@@ -379,7 +436,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint64_t platform_va = sp;
 
     uint64_t auxv[] = {
-        AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh.e_phnum,
+        AT_PHDR, phdr_va, AT_PHENT, sizeof(file_phdr), AT_PHNUM, eh.e_phnum,
         AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry, AT_BASE, interp_base,
         AT_FLAGS, 0, AT_HWCAP, arch_hwcap(), AT_HWCAP2, ARCH_HWCAP2, AT_CLKTCK, HZ,
         AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, signal_frame_size(),

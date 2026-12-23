@@ -8,8 +8,8 @@
 #include "config.h"
 
 #define PAGE_SIZE   4096UL
-#define PAGE_ROUND_DOWN(a) ((a) & ~(PAGE_SIZE - 1))
-#define PAGE_ROUND_UP(a)   (((a) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1))
+#define PAGE_ROUND_DOWN(a) ((a) & ~(PAGE_SIZE - 1ULL))         /* (ULL: a physical address may be wider than a word) */
+#define PAGE_ROUND_UP(a)   (((a) + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL))
 
 #define P2V(pa) ((void *)(unsigned long)((uint64_t)(pa) + DIRECT_MAP))
 #define V2P(va) ((uint64_t)(unsigned long)(va) - DIRECT_MAP)

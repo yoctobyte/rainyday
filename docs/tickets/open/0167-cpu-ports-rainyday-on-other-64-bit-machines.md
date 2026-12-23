@@ -155,3 +155,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   clang --target=armv7a are gone; the aarch64 and x86-64 (gcc) images are byte for byte what they were. Still to read
   for this step: masks like `~0xFFFUL` and PAGE_SIZE on physical addresses (on 32 bits they cut off what is above 4 GiB),
   elf.c's Elf64 types, the 64-bit division helpers.
+- 2026-12-23: step 1 on: elf.c reads 32-bit programs' headers where USER_ILP32 is set (widened into the 64-bit ones; not
+  run yet, no such port); PAGE_ROUND_* are 64 bits wide everywhere. aarch64's image the same bytes; x86-64's (gcc) one
+  compare with its sides swapped before a jne. archtest cortex-a57 ok, 6 of 6 touched x86-64 tests ok. Left of step 1:
+  about 100 other masks to read through, the division helpers.
