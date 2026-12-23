@@ -32,7 +32,7 @@ export STORAGE_DRIVER=vfs
 mkdir -p /tmp/img/bin /tmp/img/etc /tmp/img/lib && cp /bin/busybox /tmp/img/bin/ && cp /lib/ld-musl-x86_64.so.1 /tmp/img/lib/
 for a in sh ip ping wget cat; do ln -s busybox /tmp/img/bin/$a; done
 r import sh -c 'tar -C /tmp/img -c . | podman import - localhost/bb:1'
-P="--runtime crun --cgroups=disabled"
+P="--runtime crun --cgroups=disabled --ulimit nofile=1024:1024"   # (podman asks for 1048576: ticket 0196)
 r run-no-net podman run --rm $P --network none localhost/bb:1 /bin/ip addr
 r run-bridge podman run --rm $P localhost/bb:1 /bin/ip addr
 podman run --rm $P localhost/bb:1 /bin/ip addr 2>&1 | grep -a 'inet \|rror' | head -5

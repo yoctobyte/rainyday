@@ -335,6 +335,13 @@ static long gen_self(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d", current ? pid_vnr(current->tgid) : 1);
 }
 
+/* /proc/thread-self: the calling thread's own directory (Go programs: podman's namespaces) */
+static long gen_thread_self(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%d/task/%d", current ? pid_vnr(current->tgid) : 1, current ? pid_vnr(current->pid) : 1);
+}
+
 /* /proc/mounts: a link to self/mounts, as Linux (O_NOFOLLOW on it: ELOOP,
    systemd's test-fs-util; the reader's own mount namespace) */
 static long gen_mounts_link(struct inode *ip, char *buf, size_t n)
@@ -1810,6 +1817,7 @@ void procfs_init(void)
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
     mkgen("interrupts", S_IFREG | 0444, gen_interrupts, 0);
     mkgen("self", S_IFLNK | 0777, gen_self, 0);
+    mkgen("thread-self", S_IFLNK | 0777, gen_thread_self, 0);
     fs_create(fs_ipath(mount_procroot()), "sys", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/kernel", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
