@@ -149,6 +149,7 @@ struct mm {
     uint64_t brk;
     uint64_t mmap_base;         /* mappings are placed in gaps below this (top-down) */
     struct inode *exe;          /* the program it runs (held; ETXTBSY while it does) */
+    struct mount *exe_mnt;      /* ... and the mount it was found on (/proc/PID/exe) */
     uint64_t stack_top;         /* the end of the main stack (randomized) */
     struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
     uint64_t stack_guard;       /* no MMU: the main stack's lowest words, a pattern checked (0: none) */

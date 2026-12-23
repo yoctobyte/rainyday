@@ -585,6 +585,21 @@ static long pid_comm(struct inode *ip, uint64_t off, void *buf, uint64_t n, int 
     return (long)n;
 }
 
+/* followed: the program itself, on the mount it was run from, whatever its
+   name is now (as Linux's magic link: crun runs itself from a read-only
+   mount and looks here whether it does) */
+static int exe_magic(struct inode *ip, struct path *to)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || !p->mm || !p->mm->exe)
+        return -ENOENT;
+    if (!ptrace_may_access_fs(p))
+        return -EACCES;
+    to->ip = p->mm->exe;
+    to->mnt = p->mm->exe_mnt;
+    return 0;
+}
+
 static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
@@ -2235,7 +2250,9 @@ static void add_entries(struct proc *p)
                 mi->changes = &mount_changes;
             continue;
         }
-        mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
+        struct inode *g = mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
+        if (g && gens[i] == gen_pid_exe)
+            g->magic = exe_magic;
     }
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {

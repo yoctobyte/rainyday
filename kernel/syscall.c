@@ -3342,7 +3342,8 @@ static long sys_execveat(long dirfd, unsigned long path, uint64_t argv, uint64_t
         if (f->kind != FILE_INODE || !f->inode)
             return -EACCES;
         ksnprintf(name, sizeof name, "/dev/fd/%d", (int)dirfd);
-        return proc_execveat(current->cwd, f->inode, name, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
+        struct path at = { f->mnt, f->inode };      /* (the mount it was opened on: its noexec, nosuid, ro) */
+        return proc_execveat(at, f->inode, name, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
     }
     struct path dir;
     int r = at_dir(dirfd, path, &dir);

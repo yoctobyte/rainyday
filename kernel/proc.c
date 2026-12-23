@@ -319,7 +319,7 @@ struct mm *mm_new(void)
 }
 
 /* the program an address space runs: held, and not to be written */
-static void mm_set_exe(struct mm *m, struct inode *ip)
+static void mm_set_exe(struct mm *m, struct inode *ip, struct mount *mnt)
 {
     if (ip) {
         inode_hold(ip);
@@ -330,6 +330,7 @@ static void mm_set_exe(struct mm *m, struct inode *ip)
         inode_drop(m->exe);
     }
     m->exe = ip;
+    m->exe_mnt = mnt;
 }
 
 static void mm_put(struct mm *m);
@@ -358,7 +359,7 @@ static void mm_put(struct mm *m)
         return;
     uvm_space_free(m);
     uvm_free_list(m->vmas);
-    mm_set_exe(m, 0);
+    mm_set_exe(m, 0, 0);
     kfree(m);
 }
 
@@ -1623,7 +1624,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         c->mm->arg_end = p->mm->arg_end;
         c->mm->mmap_base = p->mm->mmap_base;
         c->mm->stack_top = p->mm->stack_top;
-        mm_set_exe(c->mm, p->mm->exe);
+        mm_set_exe(c->mm, p->mm->exe, p->mm->exe_mnt);
     }
     if (flags & CLONE_FILES) {
         c->fdt = p->fdt;
@@ -2016,7 +2017,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         p->exec_gains = 0;
         goto out;
     }
-    mm_set_exe(p->mm, ip);
+    mm_set_exe(p->mm, ip, xm);
     if (old) {                          /* the old image's robust futexes and joiners, as at exit */
         struct mm *nm = p->mm;
         p->mm = old;
