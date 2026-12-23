@@ -140,6 +140,8 @@ static int line_of(int dev, int pin)
 {
     int n, m;
     const uint8_t *map = fdt_prop(node, "interrupt-map", &n), *mask = fdt_prop(node, "interrupt-map-mask", &m);
+    if (!map)
+        return acpi_root_line(dev, pin - 1);
     if (!map || !mask || m < 16)
         return -1;
     uint32_t addr = (uint32_t)dev << 11 & (uint32_t)fdt_cells(mask, 1);

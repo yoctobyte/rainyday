@@ -150,7 +150,11 @@ aarch64)
   run uefi-acpi-its 4 -machine virt,gic-version=3 -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   msi=v2m
   run uefi-acpi-v2m 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
-  msi=none
+  # what only the DSDT's code tells: virtio in memory; PCI's lines (no ITS)
+  disks=1 msi=none
+  run uefi-acpi-mmio 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${mmio[@]}"
+  disks=3
+  run uefi-acpi-lines 2 -machine virt,gic-version=3,its=off -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device e1000,netdev=n0
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
 riscv64)
   disks=1 msi=none

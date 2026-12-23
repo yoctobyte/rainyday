@@ -16,5 +16,20 @@ aml_on_stack:
     pop %rbx
     ret
     .size aml_on_stack, . - aml_on_stack
+#elif defined(__aarch64__)
+    .text
+    .globl aml_on_stack
+aml_on_stack:
+    stp x29, x30, [sp, #-32]!
+    str x19, [sp, #16]
+    mov x29, sp
+    mov x19, sp
+    mov sp, x0
+    mov x0, x2
+    blr x1
+    mov sp, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 #endif
     .section .note.GNU-stack, "", @progbits

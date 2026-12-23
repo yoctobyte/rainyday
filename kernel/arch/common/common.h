@@ -7,6 +7,8 @@
 #define RAINYDAY_ARCH_COMMON_H
 
 #include <stdint.h>
+#include "config.h"
+#include "asm/layout.h"
 
 /* ---- dtb.c ---- */
 extern uint64_t boot_dtb;               /* the device tree, physical (the arch's boot.S) */
@@ -62,6 +64,12 @@ void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this
 
 /* ---- pci.c ---- */
 /* the host bridge and its devices' configuration space: ecam.c, or the arch's */
+/* ACPI's word (an arch with ARCH_ACPI_LINES): the line of a root device's pin 0-3; -1 none */
+#if defined ARCH_ACPI_LINES && defined CONFIG_AML
+int acpi_root_line(int dev, int pin);
+#else
+static inline int acpi_root_line(int dev, int pin) { (void)dev; (void)pin; return -1; }
+#endif
 int pci_host(int *bus_max);             /* its node, and the highest bus it could have; -1: none */
 uint32_t pci_host_read(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off);
 void pci_host_write(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off, uint32_t v);

@@ -6,10 +6,10 @@
      MADT  the CPUs, the interrupt controller, its message frames or ITS
      GTDT  the timer's interrupts        FADT  PSCI, and how it is called
      SPCR  the serial console            MCFG  PCI's configuration space
-   The DSDT's code is not run, so what only that tells is not there: devices
-   that are not on PCI (virtio over MMIO), PCI's interrupt lines (devices
-   need MSI) and its windows (the addresses the firmware gave out stay:
-   "linux,pci-probe-only"). Nor is the IORT read: an ITS is taken to know a
+   What only the DSDT's code tells comes later, from acpi_aml.c (the root
+   pointer is passed on, "rainyday,rsdp"): virtio devices not on PCI, PCI's
+   interrupt lines and I/O ports. PCI's windows are not looked for: the
+   addresses the firmware gave out stay ("linux,pci-probe-only"). Nor is the IORT read: an ITS is taken to know a
    function by its bus, device and function number, as most do. */
 #include <stdint.h>
 #include "../../lib/string.h"
@@ -262,6 +262,8 @@ const uint32_t *efi_acpi_tree(struct system_table *st)
 
     node(&t, "chosen");
     cell(&t, "linux,pci-probe-only", 1);
+    uint32_t root[2] = { (uint32_t)((uint64_t)rsdp >> 32), (uint32_t)(uint64_t)rsdp };
+    cells(&t, "rainyday,rsdp", root, 2);
     if (spcr)
         text(&t, "stdout-path", "/serial");
     end(&t);

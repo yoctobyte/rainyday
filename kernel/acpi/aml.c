@@ -2426,11 +2426,11 @@ static aml_obj *call_by_name(struct ctx *c, aml_node *m)
    table's thousand nested Add()s, overflowed the 16 KiB kernel stack;
    0032). A method level is several frames (~1.5 KiB), so 8 KiB of the
    kernel stack was 5 levels: too few for firmware (_STA, _OSI chains).
-   An evaluation from outside therefore runs on a stack of its own (x86-64:
-   aml_stack below), and the budget is that stack less a margin for the
+   An evaluation from outside therefore runs on a stack of its own (x86-64
+   and aarch64: aml_stack below), and the budget is that stack less a margin for the
    OS layer's calls. Sleep and Stall wait in place under the big lock, so
    no second evaluation from outside starts while one is on it. */
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 #define AML_OWN_STACK (64 * 1024)
 #define AML_STACK_MAX (AML_OWN_STACK - 8192)
 static uint8_t aml_stack[AML_OWN_STACK] __attribute__((aligned(16)));
@@ -2965,7 +2965,7 @@ static int enter(struct entry *e)
         return r;
     }
     aml_deadline = aml_os_ticks_100ns() + MAX_EVAL_100NS;
-#if defined(__x86_64__)
+#ifdef AML_OWN_STACK
     int r = (int)on_stack(aml_stack + sizeof aml_stack, eval_entry, e);
 #else
     int r = (int)on_stack(0, eval_entry, e);
