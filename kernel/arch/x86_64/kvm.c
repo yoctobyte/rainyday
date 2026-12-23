@@ -636,6 +636,8 @@ static long set_memory(struct kvm_vm *vm, uint64_t arg)
 #define MSR_KGSBASE  0xC0000102
 #define MSR_TSC_AUX  0xC0000103
 
+extern const uint64_t cpu_gdt_size;    /* cpu.c: one CPU's GDT, bytes */
+
 struct __attribute__((packed)) dtr {
     uint16_t limit;
     uint64_t base;
@@ -916,7 +918,7 @@ static void vcpu_leave(struct kvm_vcpu *v)
         __asm__ volatile (".byte 0x8e, 0xc0" : : "a"(v->h_es));
     struct dtr gd;
     sgdt(&gd);
-    gd.limit = 8 * (8 + 2 * MAXCPU) - 1;        /* (a VM exit leaves it 0xFFFF; cpu.c's table) */
+    gd.limit = (uint16_t)(cpu_gdt_size - 1);    /* (a VM exit leaves it 0xFFFF; cpu.c's table, its TLS slots too) */
     __asm__ volatile (".byte 0x0f, 0x01, 0x10" : : "a"(&gd) : "memory");     /* lgdt (%rax) */
     vmcs_store(v);
 }

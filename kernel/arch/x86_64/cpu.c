@@ -70,6 +70,7 @@ struct kpti_tables {
 } __attribute__((aligned(4096)));
 struct kpti_tables kpti_tables;
 const uint64_t kpti_tables_size = sizeof(struct kpti_tables);
+const uint64_t cpu_gdt_size = sizeof kpti_tables.gdts[0];
 #define gdt (kpti_tables.gdts[0])        /* (made here, copied to the others) */
 #define idt (kpti_tables.idt)
 
