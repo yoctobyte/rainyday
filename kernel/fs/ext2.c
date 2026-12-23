@@ -118,6 +118,7 @@ struct ext2_fs {
     uint32_t meta_end;                  /* past the superblock and descriptors: data from here */
     uint32_t itable_blocks;             /* a group's inode table */
     int complained;                     /* a damaged structure was logged */
+    int unread;                         /* a block could not be read since this was cleared: see no_space */
     int has_filetype, readonly;
     int extents, csum, gdt_csum, sparse, huge_file;
     uint32_t seed;                      /* metadata_csum: crc32c of the uuid (or stored) */
@@ -347,10 +348,36 @@ static void sb_dirty(struct ext2_fs *fs, struct buf *b)
     bdirty(b);
 }
 
+/* a block of the filesystem, through the cache; a failure noted */
+static struct buf *fsread(struct ext2_fs *fs, uint32_t blk)
+{
+    struct buf *b = bread(fs->bdev, blk);
+    if (!b)
+        fs->unread = 1;
+    return b;
+}
+
+/* a block to be written whole, zeros for now; a failure noted */
+static struct buf *fszero(struct ext2_fs *fs, uint32_t blk)
+{
+    struct buf *b = bget_zero(fs->bdev, blk);
+    if (!b)
+        fs->unread = 1;
+    return b;
+}
+
+/* why an allocation gave nothing: the disk full, or not to be read (pulled
+   out). fs->unread cleared before it (a sleeper between may set or clear it:
+   the other error then, no more) */
+static int no_space(const struct ext2_fs *fs)
+{
+    return fs->unread ? -EIO : -ENOSPC;
+}
+
 /* adjust the free counts kept in the superblock */
 static void sb_add(struct ext2_fs *fs, int dblocks, int dinodes)
 {
-    struct buf *b = bread(fs->bdev, fs->sb_block);
+    struct buf *b = fsread(fs, fs->sb_block);
     if (!b)
         return;
     *(uint32_t *)sb_field(fs, b, 12) += (uint32_t)dblocks;
@@ -365,7 +392,7 @@ static struct buf *gd_get(struct ext2_fs *fs, uint32_t g, struct ext2_gd **gd)
     uint32_t per = fs->bsize / fs->desc_size;
     if (g >= fs->ngroups)
         return 0;
-    struct buf *b = bread(fs->bdev, fs->gdt_block + g / per);
+    struct buf *b = fsread(fs, fs->gdt_block + g / per);
     if (!b)
         return 0;
     *gd = (struct ext2_gd *)(b->data + (g % per) * fs->desc_size);
@@ -444,7 +471,7 @@ static uint32_t group_blocks(struct ext2_fs *fs, uint32_t g)
    table when they lie in it, and the bits past the group's end */
 static struct buf *init_block_bitmap(struct ext2_fs *fs, uint32_t g, struct ext2_gd *gd)
 {
-    struct buf *bm = bget_zero(fs->bdev, gd->block_bitmap);
+    struct buf *bm = fszero(fs, gd->block_bitmap);
     if (!bm)
         return 0;
     uint32_t first = fs->first_data_block + g * fs->bpg, n = group_blocks(fs, g);
@@ -488,7 +515,7 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
             continue;
         }
         int fresh = (gd->flags & BG_BLOCK_UNINIT) != 0;
-        struct buf *bm = fresh ? init_block_bitmap(fs, g, gd) : bread(fs->bdev, gd->block_bitmap);
+        struct buf *bm = fresh ? init_block_bitmap(fs, g, gd) : fsread(fs, gd->block_bitmap);
         if (!bm) {
             brelse(gb);
             return 0;
@@ -535,7 +562,7 @@ static void free_block(struct ext2_fs *fs, uint32_t blk)
         brelse(gb);
         return;
     }
-    struct buf *bm = bread(fs->bdev, gd->block_bitmap);
+    struct buf *bm = fsread(fs, gd->block_bitmap);
     if (bm) {
         if (bm->data[bit / 8] & (1 << (bit % 8))) {
             bm->data[bit / 8] &= (uint8_t)~(1 << (bit % 8));
@@ -564,14 +591,14 @@ static uint32_t alloc_inode(struct ext2_fs *fs, uint32_t goal_group, int dir)
         }
         struct buf *bm;
         if (gd->flags & BG_INODE_UNINIT) {  /* never used: an all-free bitmap */
-            bm = bget_zero(fs->bdev, gd->inode_bitmap);
+            bm = fszero(fs, gd->inode_bitmap);
             if (bm) {
                 for (uint32_t bit = fs->ipg; bit < fs->bsize * 8; bit++)
                     bm->data[bit / 8] |= (uint8_t)(1 << (bit % 8));
                 gd->flags &= (uint16_t)~BG_INODE_UNINIT;
             }
         } else {
-            bm = bread(fs->bdev, gd->inode_bitmap);
+            bm = fsread(fs, gd->inode_bitmap);
         }
         if (!bm) {
             brelse(gb);
@@ -609,7 +636,7 @@ static void free_inode_bit(struct ext2_fs *fs, uint32_t ino, int dir)
     struct buf *gb = gd_get(fs, g, &gd);
     if (!gb)
         return;
-    struct buf *bm = bread(fs->bdev, gd->inode_bitmap);
+    struct buf *bm = fsread(fs, gd->inode_bitmap);
     if (bm) {
         if (bm->data[bit / 8] & (1 << (bit % 8))) {
             bm->data[bit / 8] &= (uint8_t)~(1 << (bit % 8));
@@ -745,7 +772,7 @@ static void inode_flush(struct inode *ip)
     uint32_t blk, off;
     if (inode_loc(fs, in->ino, &blk, &off) < 0)
         return;
-    struct buf *b = bread(fs->bdev, blk);
+    struct buf *b = fsread(fs, blk);
     if (!b)
         return;
     memcpy(b->data + off, r, sizeof *r);
@@ -800,7 +827,7 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
     uint32_t blk, off;
     if (inode_loc(fs, ino, &blk, &off) < 0)
         return 0;
-    struct buf *b = bread(fs->bdev, blk);
+    struct buf *b = fsread(fs, blk);
     if (!b)
         return 0;
     *err = -ENOMEM;
@@ -883,7 +910,7 @@ static int inode_bad(struct inode *ip, const char *what)
 /* a data block just allocated: it reads as zeros until written */
 static void zero_block(struct ext2_fs *fs, uint32_t b)
 {
-    struct buf *z = bget_zero(fs->bdev, b);
+    struct buf *z = fszero(fs, b);
     if (z) {
         bdirty(z);
         brelse(z);
@@ -983,7 +1010,7 @@ static int ext_walk(struct inode *ip, uint32_t n, struct ext_path *p)
             return -1;
         }
         p[l].pick = ext_pick(p[l].h, n);
-        struct buf *b = bread(fs->bdev, ext_index(p[l].h)[p[l].pick].leaf_lo);
+        struct buf *b = fsread(fs, ext_index(p[l].h)[p[l].pick].leaf_lo);
         if (!b) {
             ext_path_free(p, l);
             return -1;
@@ -1031,7 +1058,7 @@ static struct buf *ext_new_node(struct inode *ip, uint32_t goal, int depth, uint
     uint32_t b = alloc_block(fs, goal);
     if (!b)
         return 0;
-    struct buf *nb = bget_zero(fs->bdev, b);
+    struct buf *nb = fszero(fs, b);
     if (!nb) {
         free_block(fs, b);
         return 0;
@@ -1275,7 +1302,7 @@ static void ext_trunc(struct inode *ip, struct ext_hdr *h, uint32_t keep)
                 x[out++] = x[i];        /* wholly kept */
                 continue;
             }
-            struct buf *b = bread(fs->bdev, x[i].leaf_lo);
+            struct buf *b = fsread(fs, x[i].leaf_lo);
             if (!b) {
                 x[out++] = x[i];
                 continue;
@@ -1317,7 +1344,7 @@ static void ext_free_from(struct inode *ip, uint32_t keep)
     /* a root left with one child that fits in it takes the child's place */
     while (h->depth && h->entries == 1) {
         uint32_t child = ext_index(h)[0].leaf_lo;
-        struct buf *b = bread(fs->bdev, child);
+        struct buf *b = fsread(fs, child);
         if (!b)
             break;
         struct ext_hdr *ch = (struct ext_hdr *)b->data;
@@ -1526,7 +1553,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
             uint32_t b = alloc_block(fs, goal);
             if (!b)
                 return 0;
-            struct buf *z = bget_zero(fs->bdev, b);
+            struct buf *z = fszero(fs, b);
             brelse(z);
             in->raw.block[n] = b;
             ip->blocks += fs->bsize / 512;
@@ -1553,7 +1580,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
         uint32_t b = alloc_block(fs, goal);
         if (!b)
             return 0;
-        struct buf *z = bget_zero(fs->bdev, b);
+        struct buf *z = fszero(fs, b);
         brelse(z);
         *slot = b;
         ip->blocks += fs->bsize / 512;
@@ -1568,7 +1595,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
         for (int i = 1; i < level; i++)
             div *= per;
         uint32_t idx = (n / div) % per;
-        struct buf *b = bread(fs->bdev, blk);
+        struct buf *b = fsread(fs, blk);
         if (!b)
             return 0;
         uint32_t *e = (uint32_t *)b->data + idx;
@@ -1582,7 +1609,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
                 brelse(b);
                 return 0;
             }
-            struct buf *z = bget_zero(fs->bdev, nb);
+            struct buf *z = fszero(fs, nb);
             brelse(z);
             *e = nb;
             bdirty(b);
@@ -1611,7 +1638,7 @@ static int free_tree(struct inode *ip, uint32_t blk, int level, uint64_t first, 
         inode_bad(ip, "indirect block");
         return 0;                       /* kept: not ours to free */
     }
-    struct buf *b = bread(fs->bdev, blk);
+    struct buf *b = fsread(fs, blk);
     if (!b)
         return 0;
     uint32_t *e = (uint32_t *)b->data;
@@ -1711,7 +1738,7 @@ static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
         }
         uint32_t pb = bmap(ip, lb, 0);
         if (pb) {
-            struct buf *b = bread(fs->bdev, pb);
+            struct buf *b = fsread(fs, pb);
             if (!b)
                 return done ? (long)done : -EIO;
             memcpy((char *)buf + done, b->data + in, chunk);
@@ -1861,13 +1888,14 @@ static long write_range_unl(struct inode *ip, uint64_t off, const void *buf, uin
         uint64_t chunk = fs->bsize - in;
         if (chunk > n - done)
             chunk = n - done;
+        fs->unread = 0;
         uint32_t pb = bmap(ip, lb, 1);
         if (!pb) {
-            err = info(ip)->bad ? -EUCLEAN : -ENOSPC;
+            err = info(ip)->bad ? -EUCLEAN : no_space(fs);
             break;
         }
         /* a whole block is not read first */
-        struct buf *b = in == 0 && chunk == fs->bsize ? bget_whole(fs->bdev, pb) : bread(fs->bdev, pb);
+        struct buf *b = in == 0 && chunk == fs->bsize ? bget_whole(fs->bdev, pb) : fsread(fs, pb);
         if (!b) {
             err = -EIO;
             break;
@@ -1904,7 +1932,7 @@ static int ext2_truncate_unl(struct inode *ip, uint64_t size)
         /* zero the tail of the last block, so growing again reads zeros */
         if (size % fs->bsize) {
             uint32_t pb = bmap(ip, (uint32_t)(size / fs->bsize), 0);
-            struct buf *b = pb ? bread(fs->bdev, pb) : 0;
+            struct buf *b = pb ? fsread(fs, pb) : 0;
             if (b) {
                 memset(b->data + size % fs->bsize, 0, fs->bsize - size % fs->bsize);
                 bdirty(b);
@@ -2064,7 +2092,7 @@ static int dir_walk_from(struct inode *dir, uint32_t *lbp, dirent_fn fn, void *a
                 return -EUCLEAN;
             continue;
         }
-        struct buf *b = bread(fs->bdev, pb);
+        struct buf *b = fsread(fs, pb);
         if (!b)
             return -EIO;
         uint32_t end = fs->csum && dir_has_tail(fs, b) ? fs->bsize - DIR_TAIL : fs->bsize;
@@ -2111,7 +2139,7 @@ static void dir_prepare(struct inode *dir)
         uint32_t nblocks = (uint32_t)(dir->size / fs->bsize);
         for (uint32_t lb = 0; lb < nblocks; lb++) {
             uint32_t pb = bmap(dir, lb, 0);
-            struct buf *b = pb ? bread(fs->bdev, pb) : 0;
+            struct buf *b = pb ? fsread(fs, pb) : 0;
             if (!b)
                 continue;
             if (!dir_has_tail(fs, b)) {
@@ -2312,10 +2340,11 @@ static int dir_add(struct inode *dir, const char *name, size_t len, uint32_t ino
     if (!a.done) {
         /* a new block at the end */
         uint32_t lb = (uint32_t)(dir->size / fs->bsize);
+        fs->unread = 0;
         uint32_t pb = bmap(dir, lb, 1);
         if (!pb)
-            return -ENOSPC;
-        struct buf *b = bread(fs->bdev, pb);
+            return no_space(fs);
+        struct buf *b = fsread(fs, pb);
         if (!b)
             return -EIO;
         memset(b->data, 0, fs->bsize);
@@ -2505,7 +2534,7 @@ static int ea_inode_area(struct inode *ip, struct buf **bp, uint8_t **start, uin
     uint32_t blk, off;
     if (inode_loc(fs, info(ip)->ino, &blk, &off) < 0)
         return -EIO;
-    struct buf *b = bread(fs->bdev, blk);
+    struct buf *b = fsread(fs, blk);
     if (!b)
         return -EIO;
     uint8_t *d = b->data + off;
@@ -2551,7 +2580,7 @@ static int ea_read(struct inode *ip, struct easet *s)
     }
     uint32_t acl = info(ip)->raw.file_acl;
     if (acl) {
-        b = bread(fs->bdev, acl);
+        b = fsread(fs, acl);
         if (!b) {
             ea_free(s);
             return -EIO;
@@ -2620,7 +2649,7 @@ static void ea_drop_block(struct inode *ip)
     uint32_t acl = in->raw.file_acl;
     if (!acl)
         return;
-    struct buf *b = bread(fs->bdev, acl);
+    struct buf *b = fsread(fs, acl);
     struct ea_hdr *h = b ? (struct ea_hdr *)b->data : 0;
     if (h && h->magic == EA_MAGIC && h->refcount > 1) {
         h->refcount--;                  /* shared: the others keep it */
@@ -2665,7 +2694,7 @@ static int ea_write(struct inode *ip, struct easet *s)
     if (!in_inode && s->n) {
         /* the block: this file's own one, or a new one */
         uint32_t acl = in->raw.file_acl;
-        struct buf *b = acl ? bread(fs->bdev, acl) : 0;
+        struct buf *b = acl ? fsread(fs, acl) : 0;
         if (b && (((struct ea_hdr *)b->data)->refcount > 1 ||
                   ((struct ea_hdr *)b->data)->magic != EA_MAGIC)) {
             brelse(b);
@@ -2674,13 +2703,14 @@ static int ea_write(struct inode *ip, struct easet *s)
             acl = 0;
         }
         if (!b) {
+            fs->unread = 0;
             acl = alloc_block(fs, fs->first_data_block + ino_group(fs, in->ino) * fs->bpg);
             if (!acl) {
                 if (ib)
                     brelse(ib);
-                return -ENOSPC;
+                return no_space(fs);
             }
-            b = bget_zero(fs->bdev, acl);
+            b = fszero(fs, acl);
             if (!b) {
                 free_block(fs, acl);
                 if (ib)
@@ -2962,16 +2992,17 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
     if (len > 255)
         return -ENAMETOOLONG;
     int isdir = (mode & S_IFMT) == S_IFDIR;
+    fs->unread = 0;
     uint32_t ino = alloc_inode(fs, ino_group(fs, info(dir)->ino), isdir);
     if (!ino)
-        return -ENOSPC;
+        return no_space(fs);
     if (ino < fs->icap && fs->icache[ino])
         return corrupt(fs, ino, "inode bitmap");    /* free there, in use here */
     /* a fresh on-disk inode */
     uint32_t blk, off;
     if (inode_loc(fs, ino, &blk, &off) < 0)
         return -EIO;
-    struct buf *b = bread(fs->bdev, blk);
+    struct buf *b = fsread(fs, blk);
     if (!b)
         return -EIO;
     struct ext2_inode *r = (struct ext2_inode *)(b->data + off);
@@ -3007,10 +3038,11 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
     int err = 0;
     if (isdir) {
         /* "." and ".." in the first block */
+        fs->unread = 0;
         uint32_t pb = bmap(ip, 0, 1);
-        struct buf *db = pb ? bread(fs->bdev, pb) : 0;
+        struct buf *db = pb ? fsread(fs, pb) : 0;
         if (!db) {
-            err = -ENOSPC;
+            err = no_space(fs);
         } else {
             memset(db->data, 0, fs->bsize);
             struct ext2_dirent *d = (struct ext2_dirent *)db->data;
@@ -3040,8 +3072,9 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
             ip->size = tl;
         } else if (tl < fs->bsize) {
             ip->size = 0;
-            if (ext2_write(ip, 0, link, tl) != (long)tl)
-                err = -ENOSPC;
+            long w = ext2_write(ip, 0, link, tl);
+            if (w != (long)tl)
+                err = w < 0 ? (int)w : -ENOSPC;
         } else {
             err = -ENAMETOOLONG;
         }
@@ -3297,7 +3330,7 @@ static void sb_state(struct ext2_fs *fs, uint16_t state)
 {
     if (fs->readonly)
         return;
-    struct buf *b = bread(fs->bdev, fs->sb_block);
+    struct buf *b = fsread(fs, fs->sb_block);
     if (!b)
         return;
     *(uint16_t *)sb_field(fs, b, 58) = state;
@@ -3589,7 +3622,7 @@ int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t 
 {
     if (fs->gone)
         return -EINVAL;
-    struct buf *b = bread(fs->bdev, fs->sb_block);
+    struct buf *b = fsread(fs, fs->sb_block);
     if (!b)
         return -EIO;
     *bsize = fs->bsize;
