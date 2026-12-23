@@ -1453,7 +1453,7 @@ static int msr_set(struct kvm_vcpu *v, uint32_t i, uint64_t x, int host)
            SDM's moves: x2APIC to xAPIC only through disabled, disabled to
            x2APIC only through xAPIC, never EXTD without EN */
         uint64_t old = v->apic_base, on = x & (3ull << 10), was = old & (3ull << 10);
-        if (on == (1ull << 10) || (x & 0x2FFull) || (x >> 36) || ((on & (1ull << 10)) && !v->vm->kapic))
+        if (on == (1ull << 10) || (x & 0x2FFull) || (x >> 52) || ((on & (1ull << 10)) && !v->vm->kapic))
             return -1;
         if (!host && ((was == (3ull << 10) && on == (1ull << 11)) || (was == 0 && on == (3ull << 10))))
             return -1;
