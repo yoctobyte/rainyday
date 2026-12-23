@@ -327,6 +327,12 @@ int main(int argc, char **argv)
     fd = openat2_(root, "proc/self/fd", O_RDONLY | O_DIRECTORY, 0, RESOLVE_NO_MAGICLINKS);
     check("/proc/self is no magic link", fd >= 0);
     close(fd);
+    fd = openat2_(root, "proc/self/fd/0", O_PATH | O_NOFOLLOW, 0, RESOLVE_NO_MAGICLINKS);
+    check("a magic link opened as itself", fd >= 0);
+    close(fd);
+    fd = openat2_(d, "l", O_PATH | O_NOFOLLOW, 0, RESOLVE_NO_SYMLINKS);
+    check("a symlink opened as itself", fd >= 0);
+    close(fd);
     fd = openat2_(root, "proc/thread-self/status", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS);
     check("nor /proc/thread-self", fd >= 0);
     close(fd);

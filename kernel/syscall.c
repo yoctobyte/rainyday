@@ -4882,82 +4882,11 @@ static long sys_close_range(unsigned first, unsigned last, unsigned flags)
     return 0;
 }
 
-/* openat2's resolve flags, checked on each prefix of the path: no symlink
-   (RESOLVE_NO_SYMLINKS), no /proc magic link (NO_MAGICLINKS), no other
-   filesystem (NO_XDEV) */
-#define RESOLVE_NO_XDEV       0x01
-#define RESOLVE_NO_MAGICLINKS 0x02
-#define RESOLVE_NO_SYMLINKS   0x04
+/* openat2's resolve flags that are looked at here (the others, no symlink,
+   no magic link, no other mount: fs/ramfs.c's walk) */
 #define RESOLVE_BENEATH       0x08
 #define RESOLVE_IN_ROOT       0x10
 #define RESOLVE_CACHED        0x20
-
-static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve,
-                            uint32_t dev, int depth);
-
-static int resolve_walk(struct path dir, const char *path, uint64_t resolve, uint32_t dev, int depth)
-{
-    size_t n = strlen(path);
-    if (n >= PATH_MAX)
-        return -ENAMETOOLONG;
-    if (depth > 8)
-        return -ELOOP;
-    char *pre = kmalloc(n + 1);         /* (not 4 KiB of a 16 KiB kernel stack) */
-    if (!pre)
-        return -ENOMEM;
-    int r = resolve_prefixes(dir, path, n, pre, resolve, dev, depth);
-    kfree(pre);
-    return r;
-}
-
-static int resolve_check(struct path dir, const char *path, uint64_t resolve)
-{
-    return resolve_walk(dir, path, resolve, dir.ip->dev, 0);
-}
-
-/* each prefix of path, as the open will meet it. A plain symlink's text
-   is walked the same way when NO_XDEV or NO_MAGICLINKS is asked: where it
-   leads counts too (a link to another mount, or to /proc/self/ns/net,
-   had passed: the second audit) */
-static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve,
-                            uint32_t dev, int depth)
-{
-    for (size_t i = 0; i <= n; i++) {
-        if (i < n && path[i] != '/')
-            continue;
-        if (i == 0 || path[i - 1] == '/')
-            continue;                   /* "//" or a leading "/" */
-        memcpy(pre, path, i);
-        pre[i] = 0;
-        struct inode *ip;
-        if (fs_lookup_nofollow(dir, pre, &ip) < 0)
-            return 0;                   /* the open says what is missing */
-        if ((resolve & RESOLVE_NO_XDEV) && ip->dev != dev)
-            return -EXDEV;
-        if ((ip->mode & S_IFMT) == S_IFLNK) {
-            if (resolve & RESOLVE_NO_SYMLINKS)
-                return -ELOOP;
-            if ((resolve & RESOLVE_NO_MAGICLINKS) && magic_link(ip))
-                return -ELOOP;          /* /proc's generated links */
-            if ((resolve & (RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS)) && ip->link) {
-                /* the link's own directory: the prefix up to its last '/' */
-                size_t k = i;
-                while (k > 0 && pre[k - 1] != '/')
-                    k--;
-                struct path ld = dir;
-                if (k > 0) {
-                    pre[k] = 0;
-                    if (fs_lookup_path(dir, pre, &ld) < 0)
-                        return 0;
-                }
-                int r = resolve_walk(ip->link[0] == '/' ? current->root : ld, ip->link, resolve, dev, depth + 1);
-                if (r < 0)
-                    return r;
-            }
-        }
-    }
-    return 0;
-}
 
 /* openat2: openat's flags and mode in a structure, with resolve flags.
    RESOLVE_IN_ROOT is chroot for the lookup (the start directory is the
@@ -5016,9 +4945,8 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
     struct path saved = current->root;
     if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
         current->root = dir;
-    r = resolve_check(dir, p, resolve);
-    current->walk_resolve = (uint32_t)resolve;   /* (and in the walk itself: the open's own) */
-    long fd = r < 0 ? r : open_at(dirfd, path, (int)flags, (uint32_t)mode);
+    current->walk_resolve = (uint32_t)resolve;  /* (kept by the walk itself: fs/ramfs.c) */
+    long fd = open_at(dirfd, path, (int)flags, (uint32_t)mode);
     current->walk_resolve = 0;
     current->root = saved;
     return fd;
