@@ -1,6 +1,6 @@
 # rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
 # with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
-# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, the win32 WSI
+# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, the win32 WSI (VK_KHR_win32_surface)
 # (without DXGI or DirectComposition: GDI, as ReactOS has neither), and the Linux-only bits fenced off.
 --- a/meson.build	2026-12-23 06:07:04.117145226 +0100
 +++ b/meson.build	2026-12-23 06:07:04.121945211 +0100
@@ -143,6 +143,18 @@
     return VK_SUCCESS;
 +#endif
  }
+--- a/src/virtio/vulkan/vn_instance.c	2026-12-23 11:45:53.566041119 +0100
++++ b/src/virtio/vulkan/vn_instance.c	2026-12-23 11:45:53.598853250 +0100
+@@ -48,6 +48,9 @@
+ #ifdef VK_USE_PLATFORM_XLIB_KHR
+       .KHR_xlib_surface = true,
+ #endif
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++      .KHR_win32_surface = true,   /* (rainyday 0169: Mesa's win32 WSI, GDI's presentation; DXVK asks for it) */
++#endif
+ #ifndef VK_USE_PLATFORM_WIN32_KHR
+       .EXT_headless_surface = true,
+ #endif
 --- a/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.378563789 +0100
 +++ b/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.381573200 +0100
 @@ -10,7 +10,9 @@
