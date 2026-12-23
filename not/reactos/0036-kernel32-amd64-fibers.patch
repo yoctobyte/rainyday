@@ -16,7 +16,7 @@ diff --git a/dll/win32/kernel32/client/amd64/fiber.S b/dll/win32/kernel32/client
 index 7e378d2..7b6c4e4 100644
 --- a/dll/win32/kernel32/client/amd64/fiber.S
 +++ b/dll/win32/kernel32/client/amd64/fiber.S
-@@ -3,30 +3,81 @@
+@@ -3,30 +3,85 @@
   * PROJECT:     ReactOS system libraries
   * FILE:        dll/win32/kernel32/client/amd64/fiber.S
   * PURPOSE:     Fiber context switch code for the amd64 architecture
@@ -47,6 +47,10 @@ index 7e378d2..7b6c4e4 100644
 +    mov rax, gs:[HEX(20)]
 +    mov rcx, [rax + HEX(30) + CxRcx]
 +    mov rdx, [rax + HEX(30) + CxRdx]
++    /* As if called: BaseThreadStartup's entry wants rsp 8 past a 16-byte boundary and its home space below the
++       stack's top (CreateFiberEx's Rsp is the stack's 16-aligned base: movaps in the fiber faulted, 0169) */
++    and rsp, -16
++    sub rsp, HEX(28)
 +    jmp BaseThreadStartup
  ENDFUNC
  
