@@ -4,7 +4,7 @@
    device, then has the GPU fill a buffer (vkCmdFillBuffer: a command buffer, a submit, a fence) and reads it back
    from mapped host-visible memory: the ring, a blob's mapping and a wait, each once.
    Lines: "ntvk: instance 1.x.y", "ntvk: device NAME (Vulkan 1.x.y)", "ntvk: fill ok", "ntvk: ok".
-   "ntvk debug": venus's own diagnostics first (VN_DEBUG=init,result,vtest; on its stderr, the app's); "nofb": fences
+   "ntvk debug": venus's own diagnostics first (VN_DEBUG=init,result,vtest; on its stderr, the app's); "dxgi": a dxgi.dll beside it loaded first; "nofb": fences
    asked for over the ring instead of read from their feedback slots (VN_PERF=no_fence_feedback).
    Built with mingw against the pinned Vulkan-Headers (VK_NO_PROTOTYPES: all through vkGetInstanceProcAddr). */
 #define VK_NO_PROTOTYPES
@@ -29,6 +29,12 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {             /* (the driver's msvcrt is ours: it sees these) */
         if (!strcmp(argv[i], "debug")) _putenv("VN_DEBUG=init,result,vtest");
         if (!strcmp(argv[i], "nofb")) _putenv("VN_PERF=no_fence_feedback");   /* (fences asked for, not read from feedback) */
+        if (!strcmp(argv[i], "dxgi")) {   /* (a dxgi.dll beside the program loaded first, as DXVK's d3d11 has it; then the
+                                             loader's own load, of system32's by its full path: a different DLL or none) */
+            HMODULE here = LoadLibraryA("dxgi.dll"), sys = LoadLibraryW(L"C:\\ReactOS\\system32\\dxgi.dll");
+            printf("ntvk: dxgi.dll %p, system32's %p%s\n", (void *)here, (void *)sys, here && sys == here ? " (the same one)" : "");
+            fflush(stdout);
+        }
     }
     HMODULE vk = LoadLibraryA("vulkan-1.dll");
     if (!vk) { printf("ntvk: no vulkan-1.dll (%lu)\n", GetLastError()); return 1; }

@@ -24,9 +24,10 @@ s32=/usr/lib/not/c/ReactOS/system32
 pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu.real; chmod 755 /usr/lib/not/not-gpu.real
 printf "#!/bin/sh\nNOTGPU_LOG=@LOG@ /usr/lib/not/not-gpu.real; echo \"not-gpu \$\$: exit status \$?\" >&2\n" > /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 cp /tmp/vulkan_virtio.dll /tmp/virtio_icd.json '"$s32"'/; cp /tmp/vulkan-1.dll /tmp/ntvk.exe .'
+[[ -n ${VK_DXGI:-} ]] && pre+='; cp /tmp/dxgi.dll .'   # (VK_DXGI=a dxgi.dll, DXVK's: beside ntvk, for "ntvk dxgi")
 pre=${pre//@LOG@/${NOTGPU_LOG:-}}     # (NOTGPU_LOG=debug: all of virglrenderer's messages in NOT's log)
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPSECS=${VK_SECS:-120} APPEXTRA=300 APP="ntvk.exe ${VK_ARGS:-}" APPDLLS='cfgmgr32.dll advapi32.dll user32.dll gdi32.dll' APPLOG="$w/log" \
-  APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh ntvk.exe=$w/ntvk.exe vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
+  APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh ntvk.exe=$w/ntvk.exe vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json${VK_DXGI:+ dxgi.dll=$VK_DXGI}" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/vk.out" && cp "$w/log" "$SEVEN_OUT/vk.log" 2>/dev/null   # (a seven job: kept)
 grep -a 'ntvk:\|app status\|not-gpu \|venus\|MESA\|vtest' "$w/out" | head -${VK_LINES:-30}
