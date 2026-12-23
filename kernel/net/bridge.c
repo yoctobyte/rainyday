@@ -107,6 +107,8 @@ static void fdb_forget(int index)
 
 void br_timer(void)
 {
+    if (ticks % HZ)
+        return;                         /* (FDB_AGE is minutes: once a second is enough) */
     for (int i = 0; i < FDB_MAX; i++)
         if (fdb[i].br && ticks - fdb[i].seen > FDB_AGE)
             memset(&fdb[i], 0, sizeof fdb[i]);
