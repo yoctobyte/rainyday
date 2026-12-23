@@ -72,7 +72,8 @@ static int ovl_lookup(struct inode *dir, const char *name, size_t len, struct in
 static int ovl_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
 
 static struct onode *node(struct inode *ip) { return ip->fsdata; }
-static struct inode *real(struct onode *n) { return n->up ? n->up : n->low[0]; }
+/* the one on top (0: a removed directory's) */
+static struct inode *real(struct onode *n) { return n->up ? n->up : n->nlow ? n->low[0] : 0; }
 static int is_dir(const struct inode *ip) { return (ip->mode & S_IFMT) == S_IFDIR; }
 static int whiteout(const struct inode *ip) { return (ip->mode & S_IFMT) == S_IFCHR && ip->rdev == 0; }
 
@@ -109,6 +110,8 @@ static int opaque(struct ovl *o, struct inode *dir)
 static void mirror(struct onode *n)
 {
     struct inode *ip = n->ip, *r = real(n);
+    if (!r)
+        return;
     ip->mode = r->mode;
     ip->uid = r->uid, ip->gid = r->gid;
     ip->size = r->size;
@@ -169,16 +172,10 @@ static struct onode *node_new(struct ovl *o, struct inode *up, struct inode **lo
     return n;
 }
 
-/* its real ones let go (the inode is about to be freed: fs_inode_free
-   frees the onode, its fsdata) */
-static void node_end(struct onode *n)
+/* its real ones let go: a removed directory has none (who is in it still
+   finds it empty), nor has an inode about to be freed */
+static void layers_drop(struct onode *n)
 {
-    if (!n->pprev)
-        return;
-    *n->pprev = n->next;
-    if (n->next)
-        n->next->pprev = n->pprev;
-    n->pprev = 0;
     struct inode *up = n->up, **low = n->low;
     int nlow = n->nlow;
     n->up = 0, n->low = 0, n->nlow = 0;
@@ -189,10 +186,26 @@ static void node_end(struct onode *n)
     kfree(low);
 }
 
-/* no name left: gone now, or at its last close */
+static void node_end(struct onode *n)
+{
+    if (!n->pprev)
+        return;
+    *n->pprev = n->next;
+    if (n->next)
+        n->next->pprev = n->pprev;
+    n->pprev = 0;
+    layers_drop(n);
+}
+
+/* no name left: gone now, or at its last close. (A directory's inode stays
+   until the unmount: it may be someone's working directory) */
 static void ovl_released(struct inode *ip)
 {
-    if (ip->nlink == 0 && !ip->opens && !ip->execs && !is_dir(ip))
+    if (ip->nlink || ip->opens || ip->execs || ip->mountpoint)
+        return;
+    if (is_dir(ip))
+        layers_drop(node(ip));
+    else
         node_end(node(ip));
 }
 
@@ -503,7 +516,7 @@ static int copy_up(struct onode *n, uint64_t size)
     if (!o->upper)
         return -EROFS;
     if (!ip->dparent || !ip->dname || !ip->nlink)
-        return -ESTALE;                 /* (removed while open, never copied) */
+        return is_dir(ip) ? -ENOENT : -ESTALE;  /* (removed while open, never copied) */
     struct onode *d = node(ip->dparent);
     int r = copy_up(d, 0);
     if (r < 0)
@@ -856,13 +869,16 @@ static long ovl_fiemap(struct inode *ip, uint64_t start, uint64_t len, struct fs
 
 static long ovl_getxattr(struct inode *ip, const char *name, void *buf, size_t size)
 {
-    return hidden_xattr(name) ? -EOPNOTSUPP : xattr_get_kernel(real(node(ip)), name, buf, size);
+    struct inode *r = real(node(ip));
+    return hidden_xattr(name) ? -EOPNOTSUPP : r ? xattr_get_kernel(r, name, buf, size) : -ENODATA;
 }
 
 static int ovl_setxattr(struct inode *ip, const char *name, const void *val, size_t size, int flags)
 {
     if (hidden_xattr(name))
         return -EOPNOTSUPP;
+    if (!real(node(ip)))
+        return -ENOENT;
     long has = xattr_get_kernel(real(node(ip)), name, 0, 0);
     if (has < 0 && has != -ENODATA)
         return (int)has;
@@ -876,9 +892,9 @@ static int ovl_setxattr(struct inode *ip, const char *name, const void *val, siz
 
 static long ovl_listxattr(struct inode *ip, char *buf, size_t size)
 {
-    char *all = kzalloc(65536 + 16);
+    char *all = real(node(ip)) ? kzalloc(65536 + 16) : 0;
     if (!all)
-        return -ENOMEM;
+        return real(node(ip)) ? -ENOMEM : 0;
     long n = xattr_list_kernel(real(node(ip)), all, 65536), len = 0;
     for (long at = 0; at < n;) {
         long k = (long)strlen(all + at) + 1;

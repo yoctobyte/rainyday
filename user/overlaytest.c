@@ -119,6 +119,10 @@ static void layers(void)
     CHECK(pwrite(fd, "end", 3, 8 << 20) == 3, "holes");
     close(fd);
     CHECK(chmod("l2/b", 0640) == 0, "chmod lower");
+    /* user 1000 kept out by an ACL: u::rw- u:1000:--- g::r-- m::r-- o::r-- */
+    static const unsigned char acl[] = { 2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 2, 0, 0, 0, 0xe8, 3, 0, 0,
+        4, 0, 4, 0, 255, 255, 255, 255, 16, 0, 4, 0, 255, 255, 255, 255, 32, 0, 4, 0, 255, 255, 255, 255 };
+    int acls = !*extra && setxattr("l2/both/y", "system.posix_acl_access", acl, sizeof acl, 0) == 0;
 
     /* only lower ones: read-only */
     CHECK(mnt("lowerdir=l1:l2") == 0, "mount without an upper");
@@ -164,10 +168,28 @@ static void layers(void)
         CHECK(listxattr("m/both", b, sizeof b) == 0, "the overlay's own attributes hidden");
     }
 
+    if (acls) {
+        CHECK(getxattr("u/both/y", "system.posix_acl_access", b, sizeof b) == sizeof acl, "an ACL copied up");
+        CHECK(setxattr("m/deep/er/f", "system.posix_acl_access", acl, sizeof acl, 0) == 0, "an ACL set");
+        pid_t pid = fork();
+        if (pid == 0) {
+            if (setgid(1000) || setuid(1000))
+                _exit(1);
+            _exit(open("m/ln", O_RDONLY) < 0 ? 2 : open("m/deep/er/f", O_RDONLY) >= 0 ? 3 : errno == EACCES ? 0 : 4);
+        }
+        int ws = 0;
+        waitpid(pid, &ws, 0);
+        CHECK(ws == 0, "an ACL holds");
+    }
+
     /* removing */
     CHECK(unlink("m/a") == 0 && gone("m/a") && whiteout("u/a") && is("l1/a", "one"), "unlink: whiteout");
     CHECK(rmdir("m/dir") < 0 && errno == ENOTEMPTY, "rmdir of a full one");
     CHECK(unlink("m/dir/k") == 0 && rmdir("m/dir") == 0 && gone("m/dir") && whiteout("u/dir"), "rmdir");
+    CHECK(mkdir("m/wd", 0755) == 0 && chdir("m/wd") == 0 && rmdir("../wd") == 0, "the working directory removed");
+    CHECK(!strcmp(names("."), "") && open("n", O_CREAT | O_WRONLY, 0600) < 0 && errno == ENOENT &&
+          listxattr(".", b, sizeof b) == 0 && stat(".", &st) == 0, "and still there, empty");
+    CHECK(chdir("../..") == 0 || chdir("/tmp/ovl") == 0, "back out");
     CHECK(mkdir("m/dir", 0755) == 0 && !strcmp(names("m/dir"), ""), "made again: empty");
     CHECK(unlink("m/rmd/z") == 0 && !strcmp(names("m/rmd"), ""), "whiteout in a merged directory");
     put("m/new", "new"), put("m/dir/q", "q");
@@ -287,16 +309,15 @@ int main(int argc, char **argv)
     }
     layers();
     more();
-    chdir("/tmp");
-    CHECK(umount("/tmp/ovl") == 0, "the layers' tmpfs unmounted");
+    CHECK(chdir("/tmp") == 0 && umount("/tmp/ovl") == 0, "the layers' tmpfs unmounted");
     if (!*extra && system("d=/tmp/ovl.img; dd if=/dev/zero of=$d bs=1M count=24 2>/dev/null && "
                           "mke2fs -F $d >/dev/null 2>&1 && mount -o loop -t ext2 $d /tmp/ovl 2>/dev/null") == 0 &&
         chdir("/tmp/ovl") == 0) {
         where = "ext2";
         layers();
         more();
-        chdir("/tmp");
-        CHECK(umount("/tmp/ovl") == 0, "the layers' disk unmounted");
+        printf("overlaytest: on ext2 too\n");
+        CHECK(chdir("/tmp") == 0 && umount("/tmp/ovl") == 0, "the layers' disk unmounted");
     } else {
         printf("overlaytest: no ext2 on a loop device here: tmpfs only\n");
     }
