@@ -8,7 +8,9 @@
    and its mistakes stay its own; virglrenderer checks each command.
 
    A resource's memory comes as SCM_RIGHTS on the stream: IOCTL_NOTGPU_RECV_FD has the program take it
-   (recvmsg, delegated) and makes it a section (H_SECTION on that fd, MAP_SHARED when mapped). */
+   (recvmsg, delegated) and makes it a section (H_SECTION on that fd, MAP_SHARED when mapped). The byte sent with
+   the fd (tools/virgl-vtest.patch, 0169) is where the memory's data starts in it, in pages: 0 for a plain one;
+   lavapipe's exported memory has a header first. The section is the data only: its views start there. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -186,10 +188,14 @@ static void statted(struct call *c, int64_t r)
     }
     h->fd = (int)c->v[1];
     h->x[0] = 0;                        /* (data, not an image) */
-    h->x[1] = (uint64_t)sb.st_size;
+    uint64_t start = c->v[3] * 4096;    /* (the data's start: the byte sent with the fd) */
+    if (start >= (uint64_t)sb.st_size)
+        start = 0;
+    h->x[1] = (uint64_t)sb.st_size - start;
     h->x[2] = 0x04;                     /* PAGE_READWRITE */
     h->x[3] = c->v[1];                  /* (views map this fd, shared) */
-    recv_reply(c, STATUS_SUCCESS, hv, (uint64_t)sb.st_size);
+    h->x[4] = start;
+    recv_reply(c, STATUS_SUCCESS, hv, h->x[1]);
 }
 
 static void received(struct call *c, int64_t r)
@@ -208,6 +214,7 @@ static void received(struct call *c, int64_t r)
     int fd;
     memcpy(&fd, m.ctl + CMSG_LEN(0), sizeof fd);
     c->v[1] = (uint64_t)fd;
+    c->v[3] = m.byte;                   /* (the data's start in pages; 0 but for lavapipe's memory) */
     struct stat z;
     memset(&z, 0, sizeof z);
     c->v[2] = scratch(c, 1, &z, sizeof z);

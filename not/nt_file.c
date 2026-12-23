@@ -1211,7 +1211,7 @@ void nt_map_view_of_section(struct call *c)
         prot |= PROT_EXEC;
     int flags = (protect & 0x88 ? MAP_PRIVATE : MAP_SHARED) | (base ? MAP_FIXED_NOREPLACE : 0) |
                 (s->x[3] == (uint64_t)-1 ? MAP_ANONYMOUS : 0);  /* (one view of a pagefile section: not shared with another yet) */
-    delegate(c, data_mapped, L_mmap, base, c->v[1], (uint64_t)prot, (uint64_t)flags, s->x[3], off & ~0xFFFull);
+    delegate(c, data_mapped, L_mmap, base, c->v[1], (uint64_t)prot, (uint64_t)flags, s->x[3], (off & ~0xFFFull) + s->x[4]);
 }
 
 /* NtUnmapViewOfSection(process, base) */

@@ -105,7 +105,7 @@ struct handle {
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
     int fd_pid;                                 /* (0: fd is the handle's process's; else that process's, till
                                                    its own: a handle duplicated into a process not started) */
-    uint64_t x[4];
+    uint64_t x[5];                              /* (H_SECTION: x[4] its data's start in its fd, 0 but for not-gpu's) */
     char *name;                                 /* its NT name (for names relative to it) */
     char *path;                                 /* its Linux path */
     struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
