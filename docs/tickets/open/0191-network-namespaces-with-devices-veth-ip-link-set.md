@@ -105,3 +105,4 @@ with its default (bridge) network.
   7. A netnstest unit (veth across two namespaces: ping, TCP, nft in each,
      the end of one), then podman's default bridge network in Alpine.
   Roughly 1-2 days for 1-6 with tests; step 1 alone is small.
+- 2026-12-23: decided (the owner let me decide this one, directly): go: build it in the seven steps above, after 0163's cheap mitigations and 0192's second measurement. Why: the one large gap 0164 lists, and the design keeps the existing locking.
