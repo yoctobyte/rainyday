@@ -157,7 +157,10 @@ for name in "${names[@]}"; do
                 #  OpenSSL's hash, zlib; notext.dll's ETW, ResolveLocaleName and ConvertInterfaceIndexToLuid)
                 #  (NODE_SKIP_PLATFORM_CHECK: Node's own switch past its Windows 8.1 check; NOT reports ReactOS's
                 #  version, and that stays: a newer one for every program would be a claim NOT does not keep)
-                pre+=" && export NODE_SKIP_PLATFORM_CHECK=1 && cp /tmp/nodehello.js ../../apps/ && { timeout -s KILL 300 ../../apps/node/node.exe C:/apps/nodehello.js > /tmp/bg-node.out 2>&1; echo \"node status \$?\" >> /tmp/bg-node.out; }"
+                pre+=" && export NODE_SKIP_PLATFORM_CHECK=1 && cp /tmp/nodehello.js ../../apps/"
+                [[ -n ${NODE_DIAG:-} ]] && for e in 'console.log(1)' 'console.log(require("fs").existsSync("C:/"))' 'setTimeout(()=>console.log("t"),50)' 'console.log(require("os").cpus().length)'; do   # (NODE_DIAG=1: smaller steps first)
+                  pre+=" && { timeout -s KILL 60 ../../apps/node/node.exe -e '$e' >> /tmp/bg-nd.out 2>&1; echo \"nd status \$?\" >> /tmp/bg-nd.out; }"; done
+                pre+=" && { timeout -s KILL 300 ../../apps/node/node.exe C:/apps/nodehello.js > /tmp/bg-node.out 2>&1; echo \"node status \$?\" >> /tmp/bg-node.out; }"
                 app='node.exe -v' status=0 reg=0 secs=60 extra=320 mem=3G
                 out=('rulsw: bg-node.out> nodehello: http hi over http' 'rulsw: bg-node.out> nodehello: worker sum 500000500000'
                      'rulsw: bg-node.out> nodehello: child child says hi' 'rulsw: bg-node.out> nodehello: ok' 'rulsw: bg-node.out> node status 0') ;;
