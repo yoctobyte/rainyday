@@ -12,6 +12,9 @@
 #include <stddef.h>
 #include "proc.h"
 #include "random.h"
+#include "cred.h"
+#include "errno.h"
+#include "uaccess.h"
 #include "lib/string.h"
 #include "asm/clock.h"
 
@@ -312,4 +315,55 @@ uint64_t random_u64(void)
     uint64_t v;
     random_bytes(&v, sizeof v);
     return v;
+}
+
+/* /dev/random's and /dev/urandom's requests (linux/random.h). The pool is
+   not counted in bits: 256 are always there, and "credited" means the key is
+   made anew from it at once (seedrng, systemd: the last boot's seed). */
+long random_ioctl(uint64_t req, unsigned long arg)
+{
+    int32_t head[2];                    /* bits it is worth, bytes that follow */
+    switch ((uint32_t)req) {
+    case 0x80045200:                    /* RNDGETENTCNT */
+        head[0] = 256;
+        return put_user(head[0], arg);
+    case 0x40045201:                    /* RNDADDTOENTCNT */
+        if (!capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        if (get_user(head[0], arg))
+            return -EFAULT;
+        return head[0] < 0 ? -EINVAL : 0;
+    case 0x40085203: {                  /* RNDADDENTROPY */
+        if (!capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        if (copy_from_user(head, arg, sizeof head))
+            return -EFAULT;
+        if (head[0] < 0 || head[1] < 0)
+            return -EINVAL;
+        uint8_t part[64];
+        uint32_t n = (uint32_t)head[1] < 65536 ? (uint32_t)head[1] : 65536;
+        long r = 0;
+        arg += sizeof head;
+        for (uint32_t k; n && !r; n -= k, arg += k) {
+            k = n < sizeof part ? n : sizeof part;
+            if (copy_from_user(part, arg, k))
+                r = -EFAULT;
+            else
+                mix(part, k);
+        }
+        memset(part, 0, sizeof part);
+        if (!r && head[0] > 0)
+            reseed();
+        return r;
+    }
+    case 0x5204:                        /* RNDZAPENTCNT, RNDCLEARPOOL: nothing is counted */
+    case 0x5206:
+        return capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
+    case 0x5207:                        /* RNDRESEEDCRNG */
+        if (!capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        reseed();
+        return 0;
+    }
+    return -ENOTTY;
 }

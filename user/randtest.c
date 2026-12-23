@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/random.h>
 #include <sys/auxv.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/random.h>
@@ -125,6 +127,26 @@ int main(int argc, char **argv)
                   is_uuid4(u2) && strcmp(u1, u2) != 0);
     check("entropy_avail", read_line("/proc/sys/kernel/random/entropy_avail", u1, sizeof u1) > 0 &&
                            atoi(u1) > 0);
+
+    /* a saved seed credited (seedrng, systemd-random-seed): root's alone */
+    struct { int bits, size; unsigned char b[32]; } seed = { 256, 32, "a seed" };
+    int rf = open("/dev/urandom", O_RDWR), avail = 0;
+    check("RNDGETENTCNT", ioctl(rf, RNDGETENTCNT, &avail) == 0 && avail > 0 && avail <= 256);
+    check("RNDADDENTROPY", ioctl(rf, RNDADDENTROPY, &seed) == 0 && ioctl(rf, RNDRESEEDCRNG) == 0);
+    seed.bits = -1;
+    check("RNDADDENTROPY of less than nothing", ioctl(rf, RNDADDENTROPY, &seed) == -1 && errno == EINVAL);
+    check("RNDADDENTROPY from nowhere", ioctl(rf, RNDADDENTROPY, 8UL) == -1 && errno == EFAULT);
+    check("another request", ioctl(rf, 0x5401) == -1 && errno == ENOTTY);
+    pid_t low = fork();
+    if (low == 0) {
+        seed.bits = 256;
+        _exit(setuid(1000) < 0 || ioctl(rf, RNDADDENTROPY, &seed) != -1 || errno != EPERM ||
+              ioctl(rf, RNDRESEEDCRNG) != -1 || errno != EPERM);
+    }
+    int lst = -1;
+    waitpid(low, &lst, 0);
+    check("RNDADDENTROPY not root", lst == 0);
+    close(rf);
 
     /* AT_RANDOM: different in each program */
     char out[2][64];

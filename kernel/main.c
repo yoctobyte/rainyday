@@ -276,6 +276,9 @@ static void make_dev(void)
             ksnprintf(name, sizeof name, "ttyS%d", k);
             fs_mknod(fs_ipath(dev), name, S_IFCHR | 0660, DEV(4, 64 + k));
         }
+#ifdef ARCH_TTY_NAME                    /* (asm/layout.h: what Linux calls the first one there, as inittabs do) */
+    fs_mknod(fs_ipath(dev), ARCH_TTY_NAME, S_IFCHR | 0660, DEV_TTYS0);
+#endif
     if (fb_present())
         fs_mknod(fs_ipath(dev), "fb0", S_IFCHR | 0660, DEV_FB0);
     input_make_nodes();                 /* input/eventN, uinput */

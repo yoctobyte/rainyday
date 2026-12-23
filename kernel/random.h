@@ -20,4 +20,5 @@ void random_add(const void *data, size_t n);   /* entropy (or anything) into the
 void random_add_interrupt(int irq);
 void random_bytes(void *buf, size_t n);
 uint64_t random_u64(void);
+long random_ioctl(uint64_t req, unsigned long arg);     /* /dev/random's: a saved seed credited */
 #endif

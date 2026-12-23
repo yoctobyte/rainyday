@@ -1925,6 +1925,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return blkdev_ioctl(blk_find(f->inode->rdev), req, arg);
     if (f->kind == FILE_RTC)
         return rtc_ioctl(req, arg);
+    if (f->kind == FILE_RANDOM)
+        return random_ioctl(req, arg);
     if (f->kind == FILE_FB)
         return fb_ioctl(req, arg);
     if (f->kind == FILE_EVDEV)

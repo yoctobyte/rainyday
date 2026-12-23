@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-22
-summary: the kernel on CPUs other than x86-64 and Xtensa: aarch64 (QEMU virt, then boards), later riscv64
+summary: the kernel on CPUs other than x86-64 and Xtensa: aarch64 (QEMU virt, then boards), riscv64, loongarch64, ppc64le
 ---
 
 # 0167 CPU ports: Rainyday on other 64-bit machines, aarch64 first
@@ -36,3 +36,5 @@ Done when: its children are.
 - 2026-12-22: aarch64: a GICv3's ITS driven (arch/aarch64/its.c): MSI and MSI-X as LPIs, 64 of them, all to the boot CPU, each mapped for its own device only. arm64test: a machine with it, message interrupts counted in /proc/interrupts, and a virtio disk hot-added and pulled out twice (GICv2m and ITS). Untested: an ITS that does not snoop caches, a loader that left LPIs on, real hardware.
 - 2026-12-22: mincoretest, cause found: yield() does not let another CPU have the big lock when its caller is the only one to run on its CPU; every arch, own ticket.
 - 2026-12-22: The owner, 12-22: the goal is all common CPU architectures; carry on with them. Order: riscv64 next (64-bit, MMU, device tree: shares aarch64's base).
+- 2026-12-23: tools/archalpine.sh ARCH: a stock Alpine 3.25 from an ext4 disk (root=), its own init, OpenRC, DHCP, getty and login on the console, files checked on the host after power-off: ok on aarch64 (virtio, NVMe with 2 CPUs, AHCI), riscv64 (virtio, AHCI), loongarch64 and ppc64le (virtio). Found and fixed: /dev/ttyAMA0 and /dev/hvc0 (another node for ttyS0, ARCH_TTY_NAME); RNDADDENTROPY and its kin (every arch: seedrng could not credit a saved seed); ahci.c gave a read or write up after 5 s and lost it (seen once by chance, then by a throttled disk; a disk that spins up takes longer): 30 s now. QEMU 10.2.1 itself crashes when a port is stopped with a write in flight.
+- 2026-12-23: left as they are, not a port's: Alpine's sysctl.conf sets 14 names /proc/sys does not have (tcp_syncookies, rp_filter, accept_redirects, accept_source_route, use_tempaddr, kernel.panic, ...), and mdev's service wants /proc/sys/kernel/hotplug.
