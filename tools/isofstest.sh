@@ -6,6 +6,8 @@
 # a virtio disk found by its label, mounted and compared (sums, links, modes,
 # 3000 files in one directory, a tree 12 deep), refused writes, the process
 # confined, gone after umount; the Joliet one from a file; the big one's end.
+#   MEDIA=sr0  the disc in a SATA CD drive (/dev/sr0); MEDIA=usb: on a USB stick,
+#              which drivers/build/usbhid (USBHID=...) serves as /dev/nbd0
 #   ISOFS=...  the program (default drivers/build/isofs; build-pxx/isofs: pxx's)
 #   BUSYBOX=... static, for the guest    BIG=0  without the 4 GB file (needs
 #   10 GB under TMPDIR, sparse)    KEEP=1
@@ -78,7 +80,7 @@ f=open('$work/b/huge','r+b')
 for at in (0,2147483000,4294965000,4294967290,4499999989): f.seek(at); f.write(b'mark%08x'%(at&0xffffffff))"
   mk -R -iso-level 3 -V RDBIG -o "$work/b.iso" "$work/b"
   compare huge "$work/b.iso" "$work/b"
-  hugesum=$(tail -c 300000000 "$work/b/huge" | md5sum | cut -d' ' -f1)
+  hugesum=$(dd if="$work/b/huge" bs=1M skip=4100 2>/dev/null | md5sum | cut -d' ' -f1)
   rm "$work/b/huge"
 fi
 [[ $# -gt 0 ]] || { [[ $fail == 0 ]] && echo "isofstest: PASS (no kernel given: not mounted)" || echo "isofstest: FAIL"; exit $fail; }
@@ -90,8 +92,9 @@ cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null; mkdir -p /sys /tmp; mount -t sysfs sys /sys 2>/dev/null; mount -t tmpfs tmpfs /tmp
 mkdir -p /tmp/i /tmp/j /tmp/b; cd /root
+if [ -x /bin/usbhid ]; then for i in 1 2; do usbhid -w & done; fi
 sums() { (cd "$1" && find . -type f -print0 | xargs -0 md5sum | LC_ALL=C sort); }
-isofs -d -w 5 "LABEL=RD RR" /tmp/i; echo "it: mounted $?"
+isofs -d -w 20 "LABEL=RD RR" /tmp/i; echo "it: mounted $?"
 grep ' /tmp/i ' /proc/mounts | sed 's/^/it: mount /'
 echo "it: many $(ls -l /tmp/i/many | grep -c file-number)"
 sums /tmp/i > /tmp/s; cmp /tmp/s /root/sums && echo "it: rock sums same" || diff /root/sums /tmp/s | head -5
@@ -104,21 +107,37 @@ umount /tmp/i; sleep 1; echo "it: gone $(pidof isofs | wc -w)"
 isofs -d /root/j.iso /tmp/j; echo "it: joliet mounted $?"; (sums /tmp/j | grep -v ' ./many/') > /tmp/s; cmp /tmp/s /root/jsums && echo "it: joliet sums same"
 umount /tmp/j
 isofs -d LABEL=NOSUCH /tmp/j 2>&1 | sed 's/^/it: nolabel /'
-if isofs -d LABEL=RDBIG /tmp/b 2>/dev/null; then echo "it: huge $(stat -c %s /tmp/b/huge) $(tail -c 300000000 /tmp/b/huge | md5sum | cut -d' ' -f1)"; umount /tmp/b; fi
+if isofs -d -w 5 LABEL=RDBIG /tmp/b 2>/dev/null; then echo "it: huge $(stat -c %s /tmp/b/huge) $(dd if=/tmp/b/huge bs=1M skip=4100 2>/tmp/dd | md5sum | cut -d' ' -f1)"; echo "it: speed $(tail -n 1 /tmp/dd)"; umount /tmp/b; fi
 echo "it: done"
 EOF
+more=() dev=vda
+[[ ${MEDIA:-} == usb ]] && more=("bin/usbhid=${USBHID:-$here/../drivers/build/usbhid}")
 bb=${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx53fd}
 "$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "bin/isofs=$isofs" "root/j.iso=$work/j.iso" \
-  "root/sums=$work/sums" "root/jsums=$work/jsums" > /dev/null || exit 1
-big=(); [[ ${BIG:-1} == 1 ]] && big=(-drive "file=$work/b.iso,format=raw,if=virtio,readonly=on")
-timeout "${TIMEOUT:-240}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -smp 2 -m 1G \
+  "root/sums=$work/sums" "root/jsums=$work/jsums" "${more[@]}" > /dev/null || exit 1
+discs=("$work/rr.iso"); [[ ${BIG:-1} == 1 ]] && discs+=("$work/b.iso")
+drives=() append="kmalloc.poison=1" n=0
+case ${MEDIA:-} in
+  sr0) dev=sr0; drives=(-machine q35) ;;
+  usb) dev=nbd0; drives=(-device qemu-xhci,id=hc); append+=" vfio-pci.ids=1b36:000d" ;;
+esac
+for d in "${discs[@]}"; do
+  case ${MEDIA:-} in
+    sr0) drives+=(-drive "if=none,id=d$n,media=cdrom,format=raw,readonly=on,file=$d" -device "ide-cd,drive=d$n,bus=ide.$n") ;;
+    usb) drives+=(-drive "if=none,id=d$n,format=raw,readonly=on,file=$d" -device "usb-storage,bus=hc.0,drive=d$n") ;;
+    *) drives+=(-drive "file=$d,format=raw,if=virtio,readonly=on") ;;
+  esac
+  n=$((n + 1))
+done
+timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -smp 2 -m 1G \
   -serial file:"$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -drive "file=$work/rr.iso,format=raw,if=virtio,readonly=on" "${big[@]}" \
-  -kernel "$kernel" -initrd "$work/u.cpio" -append "kmalloc.poison=1" < /dev/null > /dev/null 2>&1
+  "${drives[@]}" \
+  -kernel "$kernel" -initrd "$work/u.cpio" -append "$append" < /dev/null > /dev/null 2>&1
 grep -a '^it: \|isofs:\|panic' "$work/console" | tr -d '\r'
 need() { grep -aqE "$1" "$work/console" || bad "missing: $1"; }
 need '^it: mounted 0'
-need '^it: mount /dev/vda /tmp/i fuse(.isofs)? ro,nosuid,nodev'
+[[ $dev == nbd0 ]] && dev='nbd[01]'       # (whichever stick came first)
+need '^it: mount /dev/'"$dev"' /tmp/i fuse(.isofs)? ro,nosuid,nodev'
 need '^it: many 3000'
 need '^it: rock sums same'
 need '^it: link hello.txt from the host abs /sub/deeper 465'
