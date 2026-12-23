@@ -124,6 +124,14 @@ if [[ -x $isofs ]]; then
   mkdir -p "$t/sbin"; rm -f "$t/sbin/mount.iso9660"
   install -m 755 "$here/live/mount.iso9660" "$t/sbin/mount.iso9660"
 fi
+# FAT by our own fatfs the same way (ticket 0181)
+fatfs=${FATFS:-$here/../drivers/build/fatfs}
+if [[ -x $fatfs ]]; then
+  install -m 755 "$fatfs" "$t/usr/sbin/fatfs"
+  mkdir -p "$t/sbin"; rm -f "$t/sbin/mount.vfat" "$t/sbin/mount.msdos"
+  install -m 755 "$here/live/mount.vfat" "$t/sbin/mount.vfat"
+  ln -s mount.vfat "$t/sbin/mount.msdos"
+fi
 # NTFS and exFAT: Alpine's ntfs-3g and fuse-exfat in USERLAND (docs/live.md), as their own helpers; util-linux's
 # mount(8) names blkid's "ntfs" ntfs3, the kernel's, and looks for mount.ntfs3 (ticket 0126 step 3)
 [[ -e $t/sbin/mount.ntfs-3g && ! -e $t/sbin/mount.ntfs3 ]] && ln -s mount.ntfs-3g "$t/sbin/mount.ntfs3"

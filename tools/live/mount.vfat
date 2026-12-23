@@ -1,0 +1,8 @@
+#!/bin/sh
+# mount.vfat: mount(8)'s helper for FAT disks (USB sticks, EFI partitions):
+# fatfs, our own program, confined, over FUSE (ticket 0181).
+# mount.vfat SPEC DIR [-nsvf] [-o OPTS] (ro, uid=, gid=, umask=, fmask=, dmask=)
+spec=$1 dir=$2 opts=
+shift 2
+while getopts nsvfo:t: o; do [ "$o" = o ] && opts=$OPTARG; done
+exec /usr/sbin/fatfs -d ${opts:+-o "$opts"} "$spec" "$dir"

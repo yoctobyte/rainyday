@@ -26,8 +26,10 @@ itself.
    util-linux's mount, umount and blkid (ticket 0126) make a plain
    `mount /dev/sdb1 /mnt` work by the type blkid finds: util-linux's mount
    runs /sbin/mount.TYPE, i.e. ntfs-3g (mklive links mount.ntfs3 to it:
-   util-linux names NTFS ntfs3), fuse-exfat, or rumpfs for FAT, ISO 9660 and
-   UDF (busybox's mount never runs a helper). `tools/livemounttest.sh KERNEL
+   util-linux names NTFS ntfs3), fuse-exfat, our own fatfs and isofs for FAT
+   and ISO 9660 (`make -C drivers` builds them), or rumpfs for UDF (busybox's
+   mount runs a helper only if built with FEATURE_MOUNT_HELPERS; without it:
+   `fatfs -d /dev/sdb1 /mnt`). `tools/livemounttest.sh KERNEL
    USERLAND` checks it.
 3. **The image**: `tools/mklive.sh kernel/build/gcc/rainyday.elf USERLAND
    rainyday-live.iso` (55 MB).

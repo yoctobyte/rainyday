@@ -12,6 +12,7 @@ USBHID_SRC := usbhid/usbhid.c usbhid/acm.c usbhid/uvc.c usbhid/uac.c lib/alsa.c 
 USBHID_HDR := lib/usb.h lib/usbfs.h usbhid/acm.h usbhid/uvc.h usbhid/uac.h lib/alsa.h lib/usbhc.h usbhid/hid.h usbhid/storage.h usbhid/ether.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h lib/confine.h
 TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
 ISOFS_SRC  := isofs/isofs.c lib/confine.c
+FATFS_SRC  := fatfs/fatfs.c lib/confine.c
 CONFINE_TEST_SRC := lib/confine_test.c lib/confine.c lib/vfiodev.c
 
 ifdef PXX
@@ -25,6 +26,8 @@ $(OUT)/usbhid: $(addprefix $(OUT)/obj/,$(USBHID_SRC:.c=.o))
 $(OUT)/vfiodev_test: $(addprefix $(OUT)/obj/,$(TEST_SRC:.c=.o))
 	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
 $(OUT)/isofs: $(addprefix $(OUT)/obj/,$(ISOFS_SRC:.c=.o))
+	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
+$(OUT)/fatfs: $(addprefix $(OUT)/obj/,$(FATFS_SRC:.c=.o))
 	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
 $(OUT)/confine_test: $(addprefix $(OUT)/obj/,$(CONFINE_TEST_SRC:.c=.o))
 	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
@@ -40,6 +43,10 @@ $(OUT)/vfiodev_test: $(TEST_SRC) lib/vfiodev.h
 $(OUT)/isofs: $(ISOFS_SRC) lib/confine.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(ISOFS_SRC)
+# fatfs: FAT12, 16 and 32, read and written, over FUSE (ticket 0181)
+$(OUT)/fatfs: $(FATFS_SRC) lib/confine.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(FATFS_SRC)
 $(OUT)/confine_test: $(CONFINE_TEST_SRC) lib/vfiodev.h lib/confine.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(CONFINE_TEST_SRC)
@@ -104,7 +111,7 @@ endif
 rump-libs:
 	@echo $(RUMP_LIBS)
 
-all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid $(OUT)/isofs
+all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid $(OUT)/isofs $(OUT)/fatfs
 
 clean:
 	rm -r -f build build-pxx
