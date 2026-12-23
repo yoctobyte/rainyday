@@ -486,7 +486,10 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
         free(nm);                       /* (Winsock's \Device\Afd: nt_afd.c) */
         return;
     }
-    if (!st)
+    if (!st && (!strcasecmp(nm->nt, "\\??\\NUL") || !strcasecmp(nm->nt, "\\Device\\Null")))
+        snprintf(nm->lin, sizeof nm->lin, "/dev/null");   /* (the NUL device: Linux's; FILE_DEVICE_NULL by its rdev.
+                                           Node opens it for a standard handle that is not there, 0195) */
+    else if (!st)
         st = nt_to_linux(nm->nt, nm->lin, sizeof nm->lin);
     if (verbose)
         fprintf(stderr, "not:   %s -> %s\n", nm->nt, st ? "?" : nm->lin);
