@@ -145,6 +145,11 @@ aarch64)
   run pci-msi 2 -machine virt -cpu cortex-a57 "${pci[@]}" -device e1000,netdev=n0
   msi=its
   run pci-its 2 -machine virt,gic-version=3 -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+  # ACPI alone, as servers have it: PCI as the firmware set it up, message interrupts only
+  # (-cpu max: edk2 2025.11 itself hangs at EL1 with it, before any kernel)
+  run uefi-acpi-its 4 -machine virt,gic-version=3 -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+  msi=v2m
+  run uefi-acpi-v2m 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   msi=none
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
 riscv64)

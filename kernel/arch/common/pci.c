@@ -219,6 +219,41 @@ static void setup_bus(uint8_t bus, int rdev, int turn)
         }
 }
 
+/* everything on bus as the firmware set it up ("linux,pci-probe-only": it
+   gave the addresses out, and did not say which are free) */
+static void keep_bus(uint8_t bus, int rdev, int turn)
+{
+    for (int dev = 0; dev < 32; dev++)
+        for (int fn = 0; fn < 8; fn++) {
+            uint8_t d = (uint8_t)dev, f = (uint8_t)fn;
+            if ((pci_cfg_read32(bus, d, f, 0) & 0xFFFF) == 0xFFFF) {
+                if (fn == 0)
+                    break;
+                continue;
+            }
+            uint32_t type = pci_cfg_read32(bus, d, f, 0x0C) >> 16 & 0xFF, cmd = pci_cfg_read32(bus, d, f, 4) & 0xFFFF;
+            uint32_t line = pci_cfg_read32(bus, d, f, 0x3C);
+            int pin = line >> 8 & 0xFF, irq = -1;
+            if (pin >= 1 && pin <= 4)
+                irq = rdev < 0 ? line_of(dev, pin) : line_of(rdev, (pin - 1 + dev + turn) % 4 + 1);
+            pci_cfg_write32(bus, d, f, 0x3C, (line & ~0xFFu) | (irq > 0 && irq < 255 ? (uint32_t)irq : 0xFF));
+            if ((type & 0x7F) == 1) {
+                uint32_t b = pci_cfg_read32(bus, d, f, 0x18);
+                uint8_t sub = (uint8_t)(b >> 8), top = (uint8_t)(b >> 16);
+                if (sub > bus && top >= sub && top <= bus_max) {
+                    if (top > last_bus)
+                        last_bus = top;
+                    pci_cfg_write32(bus, d, f, 4, cmd | 7);
+                    keep_bus(sub, rdev < 0 ? dev : rdev, rdev < 0 ? 0 : dev + turn);
+                }
+            } else {
+                pci_cfg_write32(bus, d, f, 4, cmd & ~7u);       /* (a driver turns on what it uses) */
+            }
+            if (fn == 0 && !(type & 0x80))
+                break;
+        }
+}
+
 int pci_cfg_present(void)
 {
     static int is = -1;
@@ -230,7 +265,10 @@ int pci_cfg_present(void)
         return 0;
     ranges_read();
     last_bus = 0;
-    setup_bus(0, -1, 0);
+    if (fdt_u32(fdt_path("/chosen"), "linux,pci-probe-only", 0))
+        keep_bus(0, -1, 0);
+    else
+        setup_bus(0, -1, 0);
     is = 1;
     return 1;
 }

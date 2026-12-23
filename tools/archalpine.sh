@@ -7,6 +7,7 @@
 #                                          alpine-base, by its own apk under qemu-user; needs the network)
 #   tools/archalpine.sh ARCH [KERNEL]      boot it
 # CMDS: more to run once logged in. TIMEOUT: seconds for the run (300). QEMU_EXTRA, QEMU_CPU, MACHINE.
+# UEFI=1           by UEFI firmware (aarch64), ACPI and all
 # DISK=virtio|nvme|ahci   the root disk (virtio). KEEP=1 keeps the work directory.
 # Prints "archalpine: ok"; exits 1 unless all was as it should.
 set -uo pipefail
@@ -58,7 +59,7 @@ esac
 mkfifo "$work/in"
 # shellcheck disable=SC2086
 timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-${arch%le}" -machine "${MACHINE:-$machine}" "${cpu[@]}" -m 1G "${more[@]}" ${QEMU_EXTRA:-} \
-  -kernel "$kernel" -append "root=$root rw ${KARGS:-}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
+  ${UEFI:+-bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd} -kernel "$kernel" -append "root=$root rw ${KARGS:-}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -monitor none -display none -no-reboot \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!

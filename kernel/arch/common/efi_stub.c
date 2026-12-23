@@ -12,49 +12,10 @@
    memcpy, memset and rtc.c's days_from_civil_k of the rest. */
 #include <stdint.h>
 #include <stddef.h>
+#include "asm/layout.h"
 #include "../../lib/string.h"
+#include "efi_stub.h"
 
-typedef uint64_t status;                /* 0 fine, else the top bit set */
-#define EFI_ERR(n) (1ULL << 63 | (n))
-#define LOAD_ERROR 1
-#define UNSUPPORTED 3
-#define BUFFER_TOO_SMALL 5
-#define PG 4096ULL
-
-struct guid { uint32_t a; uint16_t b, c; uint8_t d[8]; };
-struct desc { uint32_t type, pad; uint64_t phys, virt, pages, attr; };
-#define ATTR_WB 8ULL
-
-struct text_out {
-    void *reset;
-    status (*string)(struct text_out *t, const uint16_t *s);
-};
-struct boot_services {
-    uint8_t hdr[24];
-    void *tpl[2];
-    status (*allocate_pages)(int how, int type, uint64_t pages, uint64_t *at);
-    void *free_pages;
-    status (*get_memory_map)(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size, uint32_t *version);
-    void *pool[2], *events[6], *protocols[3];
-    status (*handle_protocol)(void *handle, const struct guid *g, void **iface);
-    void *reserved, *notify, *locate_handle;
-    status (*locate_device_path)(const struct guid *g, void **path, void **handle);
-    void *install_table, *images[4];
-    status (*exit_boot_services)(void *image, uint64_t key);
-};
-struct time { uint16_t year; uint8_t month, day, hour, minute, second, pad; uint32_t ns; int16_t zone; uint8_t dst, pad2; };
-struct system_table {
-    uint8_t hdr[24];
-    void *vendor;
-    uint32_t revision, pad;
-    void *in_handle, *in, *out_handle;
-    struct text_out *out;
-    void *err_handle, *err;
-    struct { uint8_t hdr[24]; status (*get_time)(struct time *t, void *caps); } *runtime;
-    struct boot_services *boot;
-    uint64_t ntables;
-    struct { struct guid g; void *table; } *tables;
-};
 struct loaded_image {
     uint32_t revision, pad;
     void *parent, *system, *device, *path, *reserved;
@@ -71,7 +32,7 @@ int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);     /* rtc.c */
 extern char _start[], __bss_start[], _end[];
 void efi_enter(void *kernel, void *tree, uint64_t bytes) __attribute__ ((noreturn));   /* the arch's: caches cleaned, the MMU off, in */
 
-static void say(struct system_table *st, const char *s)
+void efi_say(struct system_table *st, const char *s)
 {
     uint16_t w[2] = { 0, 0 };
     for (; *s; s++) {
@@ -84,7 +45,7 @@ static void say(struct system_table *st, const char *s)
     }
 }
 
-static int same(const void *a, const void *b, size_t n)
+int efi_same(const void *a, const void *b, size_t n)
 {
     const uint8_t *x = a, *y = b;
     while (n && *x == *y)
@@ -93,8 +54,6 @@ static int same(const void *a, const void *b, size_t n)
 }
 
 /* ---- the tree, written anew ---- */
-
-static uint32_t be(uint32_t v) { return __builtin_bswap32(v); }
 
 struct out { uint32_t *p; };            /* where the next word goes */
 
@@ -183,14 +142,14 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
                 len++;
             uint32_t words = 1 + len / 4 + 1;
             depth++;
-            if (depth == 2 && !skip && len >= 6 && same(name, "memory", 6) && (!name[6] || name[6] == '@'))
+            if (depth == 2 && !skip && len >= 6 && efi_same(name, "memory", 6) && (!name[6] || name[6] == '@'))
                 skip = depth;           /* (the firmware's map says it) */
             if (!skip) {
                 memcpy(o.p, in, words * 4);
                 o.p += words;
             }
             in += words;
-            chosen = depth == 2 && len == 6 && same(name, "chosen", 6);
+            chosen = depth == 2 && len == 6 && efi_same(name, "chosen", 6);
             if (chosen) {
                 had_chosen = 1;
         ours:
@@ -263,11 +222,11 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
         } else if (t == 3) {            /* a property */
             uint32_t len = be(in[1]), words = 3 + (len + 3) / 4;
             const char *name = names + be(in[2]);
-            int drop = skip || (chosen && ((b->args && same(name, "bootargs", 9)) ||
-                                           (b->initrd_size && same(name, "linux,initrd-", 13))));
-            if (depth == 1 && same(name, "#address-cells", 15))
+            int drop = skip || (chosen && ((b->args && efi_same(name, "bootargs", 9)) ||
+                                           (b->initrd_size && efi_same(name, "linux,initrd-", 13))));
+            if (depth == 1 && efi_same(name, "#address-cells", 15))
                 acells = be(in[3]);
-            if (depth == 1 && same(name, "#size-cells", 12))
+            if (depth == 1 && efi_same(name, "#size-cells", 12))
                 scells = be(in[3]);
             if (!drop) {
                 memcpy(o.p, in, words * 4);
@@ -301,7 +260,7 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
 
 /* ---- in ---- */
 
-static void *pages(struct boot_services *bs, uint64_t bytes)
+void *efi_pages(struct boot_services *bs, uint64_t bytes)
 {
     uint64_t at = 0;
     return bs->allocate_pages(0, 2, (bytes + PG - 1) / PG, &at) ? 0 : (void *)at;
@@ -322,16 +281,20 @@ status efi_entry(void *image, struct system_table *st)
 
     const uint32_t *tree = 0;
     for (uint64_t i = 0; i < st->ntables; i++)
-        if (same(&st->tables[i].g, &g_dtb, sizeof g_dtb))
+        if (efi_same(&st->tables[i].g, &g_dtb, sizeof g_dtb))
             tree = st->tables[i].table;
+#ifdef EFI_ACPI_TREE                    /* (asm/layout.h) */
+    if (!tree)
+        tree = efi_acpi_tree(st);
+#endif
     if (!tree) {
-        say(st, "rainyday: this firmware gives no device tree (ACPI alone is not enough yet)\n");
+        efi_say(st, "rainyday: this firmware gives no device tree this can start with\n");
         return EFI_ERR(UNSUPPORTED);
     }
 
     if (bs->handle_protocol(image, &g_image, (void **)&li) == 0 && li->options && li->options_size > 2) {
         uint32_t n = li->options_size / 2;
-        char *a = pages(bs, n + 1);
+        char *a = efi_pages(bs, n + 1);
         if (a) {
             uint32_t k = 0;
             for (; k < n && li->options[k]; k++)
@@ -346,9 +309,9 @@ status efi_entry(void *image, struct system_table *st)
     if (bs->locate_device_path(&g_file2, &path, &handle) == 0 && bs->handle_protocol(handle, &g_file2, (void **)&lf) == 0) {
         uint64_t size = 0;
         if (lf->load(lf, path, 0, &size, 0) == EFI_ERR(BUFFER_TOO_SMALL) && size) {
-            void *at = pages(bs, size);
+            void *at = efi_pages(bs, size);
             if (!at || lf->load(lf, path, 0, &size, at)) {
-                say(st, "rainyday: the initramfs could not be loaded\n");
+                efi_say(st, "rainyday: the initramfs could not be loaded\n");
                 return EFI_ERR(LOAD_ERROR);
             }
             b.initrd = (uint64_t)at;
@@ -364,11 +327,11 @@ status efi_entry(void *image, struct system_table *st)
     /* the kernel, zeros and all, at a 2 MiB boundary; the tree and the map: room for them to grow */
     uint64_t all = (uint64_t)(_end - _start), file = (uint64_t)(__bss_start - _start);
     uint64_t room = be(tree[1]) + 128 * 1024, map_room = 128 * 1024;
-    uint8_t *k = pages(bs, all + (2ULL << 20));
-    uint32_t *nt = pages(bs, room);
-    uint8_t *map = pages(bs, map_room);
+    uint8_t *k = efi_pages(bs, all + (2ULL << 20));
+    uint32_t *nt = efi_pages(bs, room);
+    uint8_t *map = efi_pages(bs, map_room);
     if (!k || !nt || !map) {
-        say(st, "rainyday: not enough memory\n");
+        efi_say(st, "rainyday: not enough memory\n");
         return EFI_ERR(LOAD_ERROR);
     }
     k = (uint8_t *)(((uint64_t)k + (2ULL << 20) - 1) & ~((2ULL << 20) - 1));
@@ -386,6 +349,6 @@ status efi_entry(void *image, struct system_table *st)
         if (bs->exit_boot_services(image, key) == 0)
             efi_enter(k, nt, file);
     }
-    say(st, "rainyday: the firmware did not let go\n");
+    efi_say(st, "rainyday: the firmware did not let go\n");
     return EFI_ERR(LOAD_ERROR);
 }
