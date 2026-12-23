@@ -773,6 +773,13 @@ int pipe_query_info(struct call *c, struct handle *h)
     uint64_t iosb = arg(c, 1), buf = arg(c, 2);
     uint32_t len = (uint32_t)arg(c, 3), cls = (uint32_t)arg(c, 4);
     int e = (int)h->x[1];
+    if (cls == 0x10) {                  /* FileModeInformation: FILE_SYNCHRONOUS_IO_NONALERT (0x20) for a synchronous
+                                           handle (libuv's uv_pipe_open asks: a child's stdio, 0195) */
+        uint32_t m = (h->x[2] & HF_SYNC) ? 0x20u : 0;
+        done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, &m, 4) ? STATUS_ACCESS_VIOLATION
+                : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 4));
+        return 1;
+    }
     if (cls == 8) {                     /* FileAccessInformation: the access the handle was granted (libuv, 0195) */
         uint32_t a = h->access ? h->access : 0x1F01FF;
         done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, &a, 4) ? STATUS_ACCESS_VIOLATION

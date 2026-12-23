@@ -712,6 +712,10 @@ void nt_query_information_file(struct call *c)
         *(uint64_t *)b = (uint64_t)st.st_size;
         n = 0x10;
         break;
+    case 0x10:                          /* FileModeInformation: the open's FILE_SYNCHRONOUS_IO_* options (0195) */
+        *(uint32_t *)b = (uint32_t)h->x[4];
+        n = 4;
+        break;
     case 8:                             /* FileAccessInformation: the access the handle was granted */
         *(uint32_t *)b = h->access ? h->access : 0x1FFFFF;
         n = 4;
