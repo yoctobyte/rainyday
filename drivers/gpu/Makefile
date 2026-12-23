@@ -64,7 +64,7 @@ $(addprefix $(GEN)/,$(KOBJIF)):
 
 $(OUT)/h/%.o: host/%.c host/hc.h
 	@mkdir -p $(dir $@)
-	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi $< -o $@
+	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi -idirafter $(DRMKMOD)/include/uapi -D__user= $< -o $@
 
 # host/istolen.c's decoding on a fake configuration space (make build/istolentest)
 $(OUT)/istolentest: test/istolentest.c host/istolen.c
