@@ -202,6 +202,7 @@ uint64_t vm_create(void)
 {
     if (!kpti_on && cpu_pti_wanted()) {
         kpti_build();
+        ((uint64_t *)kpti_area[0])[4] = vm_kernel_pml4();      /* (entry.S's KPTI_BOOTCR3) */
         uint32_t r[4];
         cpuid(1, 0, r);
         kpti_pcid = (r[2] & (1u << 17)) && !cpu_nopcid();

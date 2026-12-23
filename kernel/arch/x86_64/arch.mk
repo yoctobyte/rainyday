@@ -18,6 +18,13 @@ $(BUILD)/arch/x86_64/canary.o: CFLAGS += -fno-stack-protector   # (its frame is 
 LINK     = $(CC) -nostdlib -static -no-pie -Wl,--build-id=none \
            -Wl,-z,max-page-size=0x1000 -Wl,-T,arch/x86_64/gnu.ld -o $@ $(OBJS)
 LINK_DEPS := arch/x86_64/gnu.ld
+# a multiboot loader copies the file flat (the header's load_addr to
+# load_end_addr): each loaded segment's file offset less its address must
+# be the same, or .data lands a page off and the boot faults at once
+LINK_CHECK = @! command -v readelf >/dev/null || readelf -lW $@ | awk 'function h(x, i, v) { v = 0; x = tolower(substr(x, 3)); \
+             for (i = 1; i <= length(x); i++) v = v * 16 + index("0123456789abcdef", substr(x, i, 1)) - 1; return v } \
+             $$1 == "LOAD" { d = h($$2) - h($$4) % 4294967296; if (n++ && d != d0) { print "rainyday.elf: segments not flat in the file (a multiboot loader would misplace .data)"; bad = 1 } d0 = d } \
+             END { exit bad }' || { rm -f $@; exit 1; }
 else
 # --freestanding: no C runtime pulled into the objects, only the freestanding
 # headers (stdint.h, stddef.h, stdarg.h); --link with it supplies no _start.

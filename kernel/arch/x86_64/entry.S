@@ -21,6 +21,7 @@
 #define KPTI_KSTACK 8                   /* the current process's kernel stack top */
 #define KPTI_KCR3   16                  /* its kernel page tables */
 #define KPTI_UCR3   24                  /* its user page tables (the no-flush bit while PCID 2 is good) */
+#define KPTI_BOOTCR3 32                 /* (CPU 0's page) the kernel's own tables: bit 12 may be set */
 #define KPTI_ON     40                  /* (CPU 0's page) */
 #define KPTI_PCID   42                  /* (CPU 0's page) PCID: kernel 1, user 2 */
 #define KPTI_MDS    41                  /* (CPU 0's page) */
@@ -305,6 +306,12 @@ trap_common:
         movq %cr3, %rax
         testq $0x1000, %rax
         jz 1f
+        pushq %rbx                      /* (boot_pml4 is anywhere: not the user's) */
+        movq %rax, %rbx
+        andq $-4096, %rbx
+        cmpq kpti_area+KPTI_BOOTCR3(%rip), %rbx
+        popq %rbx
+        je 1f
         cmpq $2, 8(%rsp)
         jne 4f
         movq %rax, 16(%rsp)             /* (NMI's error slot: 0 otherwise) */

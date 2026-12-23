@@ -80,6 +80,7 @@ $(BUILD)/%.o: %.S $(HDRS) $(TOOL)
 
 $(BUILD)/rainyday.elf: $(OBJS) $(LINK_DEPS) $(TOOL)
 	$(LINK)
+	$(LINK_CHECK)
 	@ln -sfn rainyday.elf $(BUILD)/nilix.elf    # (the name before 2026-11-18, for scripts that copy it)
 
 # The first program: a pxx-built static hello (userland is always pxx's).

@@ -421,7 +421,9 @@ boot_gdt_ptr64:
 kernel_delta:   .quad 0                 /* where the image is less where it was linked */
 
         .bss
-        .balign 8192                    /* (boot_pml4 8 KiB aligned: KPTI tells tables by CR3's bit 12) */
+        .balign 4096                    /* (no more: a multiboot loader copies the file flat, so .data's
+                                           page in the file must be its page in memory; an 8 KiB
+                                           aligned .bss made GNU ld skip one in memory only) */
         /* the boot CPU's stack, first: below it nothing of the kernel's (it
            used to end at the page tables, which a deep boot, VirtualBox's
            ACPI under the pxx kernel, overwrote); main.c paints it and
