@@ -5,8 +5,16 @@
 # A marked patch, applied -p1 by tools/virgl-build.sh and tools/notgpu-overlay.sh; an opaque fd that does not map is
 # refused as before.
 --- a/vtest/vtest_renderer.c	2026-02-10 14:43:59.000000000 +0100
-+++ b/vtest/vtest_renderer.c	2026-12-23 06:26:38.857489243 +0100
-@@ -436,11 +436,12 @@
++++ b/vtest/vtest_renderer.c	2026-12-23 06:28:15.849047867 +0100
+@@ -44,6 +44,7 @@
+ #include <sys/uio.h>
+ #include <sys/socket.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>   /* (rainyday 0169: fstat, below) */
+ #ifdef HAVE_EVENTFD_H
+ #include <sys/eventfd.h>
+ #endif
+@@ -436,11 +437,12 @@
     return size;
  }
  
@@ -21,7 +29,7 @@
      struct msghdr msgh = { 0 };
      memset(buf, 0, sizeof(buf));
  
-@@ -470,6 +471,11 @@
+@@ -470,6 +472,11 @@
      return 0;
  }
  
@@ -33,7 +41,7 @@
  static int
  vtest_receive_fd(int socket_fd)
  {
-@@ -1405,6 +1411,7 @@
+@@ -1405,6 +1412,7 @@
     }
  
     /* export blob */
@@ -41,7 +49,7 @@
     if (args.blob_mem == VIRGL_RENDERER_BLOB_MEM_HOST3D) {
        uint32_t fd_type;
        ret = virgl_renderer_resource_export_blob(res->res_id, &fd_type, &fd);
-@@ -1412,6 +1419,25 @@
+@@ -1412,6 +1420,25 @@
           vtest_unref_resource(res);
           return report_failed_call("virgl_renderer_resource_export_blob", ret);
        }
@@ -67,7 +75,7 @@
        if (fd_type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF &&
            fd_type != VIRGL_RENDERER_BLOB_FD_TYPE_SHM) {
           close(fd);
-@@ -1432,7 +1458,7 @@
+@@ -1432,7 +1459,7 @@
        return ret;
     }
  
