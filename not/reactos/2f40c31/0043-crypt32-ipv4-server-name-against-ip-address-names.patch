@@ -1,0 +1,61 @@
+Rainyday (NOT, ticket 0169): crypt32 matches an IPv4 server name against a certificate's iPAddress names.
+
+CERT_CHAIN_POLICY_SSL compared the server name with the subject alternative name's dNSName entries only, so a
+server reached by its address (https://127.0.0.1/, as Windows matches it: RFC 2818) was refused with
+CERT_E_CN_NO_MATCH though its certificate names that address (IP:127.0.0.1). A dotted IPv4 server name is now
+matched against the iPAddress entries, and against those only. IPv6 names are left as they were.
+
+diff --git a/dll/win32/crypt32/chain.c b/dll/win32/crypt32/chain.c
+index 5e4288eda37..6f50b3974e2 100644
+--- a/dll/win32/crypt32/chain.c
++++ b/dll/win32/crypt32/chain.c
+@@ -3142,12 +3142,33 @@ static BOOL WINAPI verify_basic_constraints_policy(LPCSTR szPolicyOID,
+     return TRUE;
+ }
+ 
++/* Rainyday (NOT, ticket 0169): a server name that is a dotted IPv4 address, its four bytes (RFC 2818: an address is
++ * matched against the iPAddress entries of the subject alternative name, never a dNSName) */
++static BOOL parse_ipv4(LPCWSTR s, BYTE out[4])
++{
++    int i;
++
++    for (i = 0; i < 4; i++)
++    {
++        DWORD v = 0, digits = 0;
++
++        while (*s >= '0' && *s <= '9' && digits < 4)
++            v = v * 10 + (*s++ - '0'), digits++;
++        if (!digits || v > 255 || (i < 3 && *s++ != '.'))
++            return FALSE;
++        out[i] = (BYTE)v;
++    }
++    return !*s;
++}
++
+ static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
+  LPCWSTR server_name)
+ {
+     BOOL matches = FALSE;
+     CERT_ALT_NAME_INFO *subjectName;
+     DWORD size;
++    BYTE ip[4];
++    BOOL is_ip = parse_ipv4(server_name, ip);
+ 
+     TRACE_(chain)("%s\n", debugstr_w(server_name));
+     /* This could be spoofed by the embedded NULL vulnerability, since the
+@@ -3171,7 +3192,14 @@ static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
+          */
+         for (i = 0; !matches && i < subjectName->cAltEntry; i++)
+         {
+-            if (subjectName->rgAltEntry[i].dwAltNameChoice ==
++            if (is_ip)
++            {
++                if (subjectName->rgAltEntry[i].dwAltNameChoice == CERT_ALT_NAME_IP_ADDRESS &&
++                    subjectName->rgAltEntry[i].IPAddress.cbData == 4 &&
++                    !memcmp(subjectName->rgAltEntry[i].IPAddress.pbData, ip, 4))
++                    matches = TRUE;
++            }
++            else if (subjectName->rgAltEntry[i].dwAltNameChoice ==
+              CERT_ALT_NAME_DNS_NAME)
+             {
+                 TRACE_(chain)("dNSName: %s\n", debugstr_w(
