@@ -28,10 +28,18 @@ Done when: its children are.
 Three things make a port dear in the shared code: 32 bits, big-endian, and a TLB filled by software. Each is paid for once.
 
 1. **mips64el** (64 bits, little-endian): nearest to loongarch64: TLB refill in software, direct-mapped windows. QEMU
-   `loongson3-virt` (PCIe, virtio) first, `malta` after it.
+   `loongson3-virt` (PCIe, virtio) first, `malta` after it. Written as `arch/mips`, one directory for 32 and 64 bits and
+   both byte orders (register width, load/store names and frame offsets by macro), as the owner wants old routers too.
 2. **ARMv7 with LPAE**: pays for 32 bits (the design below).
-3. **mipsel, riscv32**: 32 bits again, over the 64-bit ports' own files. Then **ARMv6** (Pi Zero W), **i686** last.
-4. **s390x or ppc64 big-endian**: pays for big-endian (device registers, disk formats, network). Then mips and mips64 big-endian.
+3. **mipsel** (routers: MT7621 and its like; QEMU `malta`), **riscv32** (QEMU `virt`; the ESP32-C3 has no MMU, a case
+   of its own): 32 bits again, over the 64-bit ports' own files.
+4. **mips big-endian** (Atheros routers; QEMU `malta`): pays for big-endian (device registers, disk formats, network).
+   Then s390x or ppc64.
+5. **ARMv6** (Pi Zero W), **i686** last.
+
+A router needs more than the CPU: its SoC's interrupt controller, Ethernet and flash, and a kernel small enough for
+32 to 128 MiB of RAM. Those wait for a named box.
+riscv64 is done (0167's log); the ESP32-S3 port is Xtensa.
 
 Later or never, unless asked: sparc64 (big-endian, register windows), 32-bit PowerPC. Not planned: alpha, hppa, sh4, m68k.
 Defaults taken with the go: ARMv7 before ARMv6; RAM past about 768 MiB unused on 32 bits; QEMU only until there is hardware.
