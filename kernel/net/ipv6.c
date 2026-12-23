@@ -121,6 +121,8 @@ int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t vali
 {
     if (plen < 0 || plen > 128 || in6_is_mc(a) || in6_is_any(a) || in6_eq(a, in6_loopback) || !dev_of(index))
         return -EINVAL;
+    if (dev_of(index)->conf[NC_DISABLE6])
+        return -EACCES;
     struct a6 *x = addr_find(index, a);
     int fresh = !x;
     if (!x) {
@@ -1009,7 +1011,7 @@ static void rx6(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
 /* from an interface: not from ourselves, not to or from ::1, not from a multicast address */
 void ip6_rx_wire(struct netdev *d, const uint8_t *pkt, size_t len)
 {
-    if (len < 40)
+    if (len < 40 || d->conf[NC_DISABLE6])
         return;
     const uint8_t *src = pkt + 8, *dst = pkt + 24;
     if (in6_is_mc(src) || in6_eq(src, in6_loopback) || in6_eq(dst, in6_loopback) || in6_is_v4mapped(src) ||
@@ -1068,7 +1070,7 @@ void ip6_timer(void)
             continue;
         }
         net_ctx = d->net;
-        if (!ll_done[i] && d->up && !d->l3 && (d->mac[0] | d->mac[1] | d->mac[2] | d->mac[3] | d->mac[4] | d->mac[5]))
+        if (!ll_done[i] && d->up && !d->l3 && !d->conf[NC_DISABLE6] && (d->mac[0] | d->mac[1] | d->mac[2] | d->mac[3] | d->mac[4] | d->mac[5]))
             ll_make(d, i);
         if (ll_done[i] && rs_left[i] && d->up && d->conf[NC_ACCEPT_RA] && ticks >= rs_next[i]) {
             rs_send(d);
@@ -1130,4 +1132,14 @@ void ip6_dev_gone(int index)
             nds[i].used = 0;
     if (index >= NETDEV_INDEX0 && index < NETDEV_INDEX0 + NETDEV_MAX)
         ll_done[index - NETDEV_INDEX0] = 0;
+}
+
+/* disable_ipv6: on, what IPv6 had on it goes; off, it starts anew (a
+   link-local address, by the timer, when it is up) */
+void ip6_disable(struct netdev *d, int off)
+{
+    if (off == d->conf[NC_DISABLE6])
+        return;
+    d->conf[NC_DISABLE6] = (uint8_t)off;
+    ip6_dev_gone(d->index);
 }

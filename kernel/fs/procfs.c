@@ -1749,7 +1749,7 @@ static const struct {
     { { "forwarding", -2, 1 }, { "rp_filter", NC_RP_FILTER, 2 }, { "route_localnet", NC_ROUTE_LOCALNET, 1 },
       { "arp_notify", NC_ARP_NOTIFY, 1 }, { "accept_redirects", -1, 0 }, { "secure_redirects", -1, 0 },
       { "accept_source_route", -1, 0 } },
-    { { "forwarding", -1, 0 }, { "disable_ipv6", -1, 0 }, { "accept_ra", NC_ACCEPT_RA, 1 },
+    { { "forwarding", -1, 0 }, { "disable_ipv6", NC_DISABLE6, 1 }, { "accept_ra", NC_ACCEPT_RA, 1 },
       { "autoconf", NC_AUTOCONF, 1 }, { "accept_dad", NC_ACCEPT_DAD, 1 }, { "accept_redirects", -1, 0 },
       { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 } },
 };
@@ -1770,7 +1770,9 @@ static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         return r;
     if (v < 0 || v > dev_conf[six][k].max)
         return -EOPNOTSUPP;             /* (what is taken is done) */
-    if (c >= 0)
+    if (c == NC_DISABLE6)
+        ip6_disable(d, v);
+    else if (c >= 0)
         d->conf[c] = (uint8_t)v;
     return r;
 }

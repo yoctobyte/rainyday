@@ -360,6 +360,19 @@ int main(void)
           proc_int("/proc/sys/net/ipv4/conf/nv1/arp_notify", 1) == 1);
     check("A: ipv6/conf/nv1/accept_ra 1, then 0", proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", -1) == 1 &&
           proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", 0) == 0 && proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", -1) == 0);
+    check("A: disable_ipv6 1: no address given", proc_int("/proc/sys/net/ipv6/conf/nv1/disable_ipv6", 1) == 1 &&
+          proc_int("/proc/sys/net/ipv6/conf/nv1/disable_ipv6", -1) == 1);
+    {
+        char l[256];
+        int seen = 0;
+        FILE *f = fopen("/proc/net/if_inet6", "r");
+        while (f && fgets(l, sizeof l, f))
+            seen |= strstr(l, "nv1") != 0;
+        if (f)
+            fclose(f);
+        check("A: no IPv6 address on it", !seen);
+    }
+    check("A: disable_ipv6 0", proc_int("/proc/sys/net/ipv6/conf/nv1/disable_ipv6", 0) == 0);
     check("A: accept_redirects 1 refused", proc_int("/proc/sys/net/ipv4/conf/nv1/accept_redirects", 1) == '?' - '0');
     in(b);
     check("B: ip_forward 1, IPv6 not disabled", proc_int("/proc/sys/net/ipv6/conf/all/disable_ipv6", -1) == 0);

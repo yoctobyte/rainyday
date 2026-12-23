@@ -48,6 +48,7 @@ enum {
     NC_ACCEPT_RA,               /* 0: router advertisements not listened to */
     NC_AUTOCONF,                /* 0: no addresses from their prefixes */
     NC_ACCEPT_DAD,              /* 0: a new address is usable at once */
+    NC_DISABLE6,                /* 1: no IPv6 on it: no addresses, nothing received (ip6_disable) */
     NC_N
 };
 
@@ -304,6 +305,7 @@ void ip6_rx_wire(struct netdev *d, const uint8_t *pkt, size_t len);
 void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif);
 void ip6_timer(void);
 void ip6_dev_gone(int index);
+void ip6_disable(struct netdev *d, int off);    /* disable_ipv6 written */
 /* net.c's, for ipv6.c: a frame out (mac 0 on an l3 interface), the loop queue */
 int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len);
 int net_loop_send(const uint8_t *pkt, size_t len);
