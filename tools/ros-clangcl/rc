@@ -2,4 +2,10 @@
 # rc for the clang-cl build (0139 experiment): llvm-rc, UTF-8 sources (ReactOS's .rc are). MESSAGETABLE, which llvm-rc
 # does not know and would take as a type by that name (FormatMessage then finds none: ERROR_RESOURCE_TYPE_NOT_FOUND,
 # arp's and kernel32's own messages, 0149): RT_MESSAGETABLE's number, 11, through the preprocessor
+# i386 (ROS_ARCH, 0200): llvm-rc's preprocessor targets x86-64 whatever the build's; its 64-bit macros taken away and
+# i386's given, so crtdefs.h's _USE_32BIT_TIME_T check and the resources' own #ifdef _WIN64 see a 32-bit build
+if [ "${ROS_ARCH:-amd64}" = i386 ]; then
+  exec /usr/lib/llvm-21/bin/llvm-rc /C 65001 /D MESSAGETABLE=11 /U _WIN64 /U _M_AMD64 /U _M_X64 /U __x86_64__ \
+    /U __amd64__ /D _M_IX86=600 /D _X86_ /D __i386__ "$@"
+fi
 exec /usr/lib/llvm-21/bin/llvm-rc /C 65001 /D MESSAGETABLE=11 "$@"

@@ -39,7 +39,14 @@ static inline int kusd_clock_read(const volatile uint8_t *k, uint64_t *ns, int64
             return 0;
         t = kusd_rdtsc();
         uint64_t d = (int64_t)(t - c->tsc0) > 0 ? t - c->tsc0 : 0;   /* (another CPU a hair behind) */
+#if defined(__SIZEOF_INT128__)
         n = c->ns0 + (uint64_t)((unsigned __int128)d * c->mult >> 32);
+#else                                   /* (i386: no __int128; the same 96-bit product's bits 32-95, 0200) */
+        {
+            uint64_t dl = d & 0xFFFFFFFFu, dh = d >> 32, ml = c->mult & 0xFFFFFFFFu, mh = c->mult >> 32;
+            n = c->ns0 + (dh * mh << 32) + dh * ml + dl * mh + (dl * ml >> 32);
+        }
+#endif
         if (real_off)
             *real_off = c->real_off;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
