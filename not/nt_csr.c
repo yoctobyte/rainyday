@@ -305,6 +305,11 @@ void nt_request_wait_reply_port(struct call *c)
         if (verbose)
             fprintf(stderr, "not:   csr: console call %u declined (no console object yet)\n", api & 0xFFFF);
         st = STATUS_INVALID_HANDLE;
+    } else if (api == (USERSRV << 16 | 1029)) {        /* UserpGetThreadConsoleDesktop: ThreadId, ConsoleDesktop
+                                                       (Data + 8): none (GetThreadDesktop's first step, since
+                                                       ReactOS's 2026 user32) */
+        uint64_t none = 0, reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + MSG_DATA + 8, &none, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (USERSRV << 16 | 1027)) {        /* UserpRegisterServicesProcess: ProcessId (Data + 0); once */
         static uint32_t services_pid;
         uint32_t pid = *(uint32_t *)(m + MSG_DATA);

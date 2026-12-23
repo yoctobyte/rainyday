@@ -653,7 +653,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
-  need '^rulsw: ntm3: system time in ticks$'      # (ReactOS's own kernel32: the page's ticks)
+  if [[ $pfeat == "${ROS_SYSTEM32:-}" && -n $pfeat ]]; then need '^rulsw: ntm3: system time in \(ticks\|steps under 1 ms\)$'   # (the one-commit tree's kernel32 is Rainyday's: its patched run checks the steps)
+  else need '^rulsw: ntm3: system time in ticks$'; fi     # (ReactOS's own kernel32: the page's ticks)
   for m in 'key made' 'made again: opened, any case' 'values read back (sz, dword, binary, multi, default)' \
            'short buffer: overflow, size told' 'missing value: not found' 'five values enumerated' \
            'key information counts' "found among SOFTWARE's subkeys" 'CurrentControlSet is ControlSet001' "ReactOS's hive: code page 437 in c_437.nls" 'HARDWARE: the system, processor 0' \

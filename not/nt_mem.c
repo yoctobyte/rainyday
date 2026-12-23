@@ -576,3 +576,15 @@ void nt_flush_instruction_cache(struct call *c)
 {
     done(c, STATUS_SUCCESS);
 }
+
+/* NtFlushVirtualMemory(process, *base, *size, iosb): a file view's pages to its file. NOT's views of files
+   write through the host's page cache, which reaches the file by itself: success, the range as asked */
+void nt_flush_virtual_memory(struct call *c)
+{
+    struct { uint32_t st, pad; uint64_t info; } io = { STATUS_SUCCESS, 0, 0 };
+    if (arg(c, 3) && poke(c->q.pid, arg(c, 3), &io, sizeof io)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
