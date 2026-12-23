@@ -51,7 +51,7 @@ for n in $(grep -o '\b00[0-9][0-9]\b' <(sed -n '/^## The ReactOS patches/,/^## T
     no "not/UPSTREAM.md lists patch $n, which is gone"
 done
 for e in $(sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=.*/\1/p' "$here/../not/drv/notext.def"); do
-  case $e in K32*) e=K32 ;; ovr_kernel32_HeapCreate) e=HeapCreate ;; esac
+  case $e in K32*) e=K32 ;; ovr_*_*) e=${e#ovr_*_} ;; esac   # (an override: by the function's own name)
   grep -q "$e" "$doc" || no "notext.dll's $e is not in not/UPSTREAM.md"
 done
 ((bad)) && { echo "upstream-check: FAILED"; exit 1; }

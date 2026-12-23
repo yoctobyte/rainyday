@@ -152,6 +152,13 @@ for name in "${names[@]}"; do
                 app='bin/java.exe -version' status=0 reg=0 secs=60 extra=320 mem=3G
                 out=('rulsw: bg-java.out> jhello: threads sum 500000500000' 'rulsw: bg-java.out> jhello: null pointer caught'
                      'rulsw: bg-java.out> jhello: stack overflow caught$' 'rulsw: bg-java.out> jhello: ok' 'rulsw: bg-java.out> java status 0') ;;
+    node)       # (0195: Node.js 16, the last for Windows 8.1, runs user/apps/nodehello.js: libuv's completion-port
+                #  I/O (an HTTP server and client on loopback, a child's pipe), timers, a worker thread, a file,
+                #  OpenSSL's hash, zlib; notext.dll's ETW, ResolveLocaleName and ConvertInterfaceIndexToLuid)
+                pre+=" && cp /tmp/nodehello.js ../../apps/ && { timeout -s KILL 300 ../../apps/node/node.exe C:/apps/nodehello.js > /tmp/bg-node.out 2>&1; echo \"node status \$?\" >> /tmp/bg-node.out; }"
+                app='node.exe -v' status=0 reg=0 secs=60 extra=320 mem=3G
+                out=('rulsw: bg-node.out> nodehello: http hi over http' 'rulsw: bg-node.out> nodehello: worker sum 500000500000'
+                     'rulsw: bg-node.out> nodehello: child child says hi' 'rulsw: bg-node.out> nodehello: ok' 'rulsw: bg-node.out> node status 0') ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
@@ -169,7 +176,7 @@ for name in "${names[@]}"; do
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")

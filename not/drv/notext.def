@@ -64,3 +64,8 @@ EXPORTS
     RegisterPowerSettingNotification = notext_RegisterPowerSettingNotification
     UnregisterPowerSettingNotification = notext_UnregisterPowerSettingNotification
     BCryptDeriveKeyPBKDF2 = notext_BCryptDeriveKeyPBKDF2
+    ConvertInterfaceIndexToLuid = notext_ConvertInterfaceIndexToLuid
+    EventRegister = notext_EventRegister
+    EventUnregister = notext_EventUnregister
+    EventWriteTransfer = notext_EventWriteTransfer
+    ResolveLocaleName = notext_ResolveLocaleName

@@ -20,3 +20,4 @@ ripgrep	d0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1	https:/
 fzf	128e05a05222008c5798688c34aacfe7df66cc0f41b94cdf561ee1b735ca9a8b	https://github.com/junegunn/fzf/releases/download/v0.57.0/fzf-0.57.0-windows_amd64.zip	MIT (fzf 0.57.0, Go; 0193)
 sqlite	8c7fffbf4eec1f43e63153cca6deb018e4360d4d6b0d99bbdd2a541c53b7fa1c	https://www.sqlite.org/2024/sqlite-tools-win-x64-3470200.zip	Public domain (SQLite 3.47.2 tools; 0193)
 java	1749b36cfac273cee11802bf3e90caada5062de6a3fef1a3814c0568b25fd654	https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jre_x64_windows_hotspot_21.0.5_11.zip	GPL-2.0 with the Classpath exception (Eclipse Temurin 21.0.5+11 JRE, HotSpot; 0193)
+node	f8bb35f6c08dc7bf14ac753509c06ed1a7ebf5b390cd3fbdc8f8c1aedd020ec3	https://nodejs.org/dist/v16.20.2/node-v16.20.2-win-x64.zip	MIT, and its parts' licences (Node.js 16.20.2, the last for Windows 8.1; its SHASUMS256.txt agrees; 0195)

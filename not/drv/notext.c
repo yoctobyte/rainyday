@@ -654,6 +654,69 @@ DWORD WINAPI notext_ConvertInterfaceLuidToNameW(const void *luid, WCHAR *name, S
     return ERROR_INVALID_PARAMETER;
 }
 
+/* ConvertInterfaceIndexToLuid (Vista's iphlpapi): no LUID known (as above): Windows' answer for an index it does
+   not have (Node's libuv, 0195) */
+DWORD WINAPI notext_ConvertInterfaceIndexToLuid(ULONG index, void *luid)
+{
+    (void)index;
+    if (!luid)
+        return ERROR_INVALID_PARAMETER;
+    memset(luid, 0, 8);
+    return ERROR_FILE_NOT_FOUND;
+}
+
+/* EventRegister, EventUnregister, EventWriteTransfer (Vista's ETW, advapi32): NOT has no event tracing, as a
+   Windows with no trace session listening: a provider registered (a handle of its own, never enabled, its
+   callback never called), events written to no one (Node, 0195) */
+typedef ULONGLONG notext_reghandle;
+ULONG WINAPI notext_EventRegister(const GUID *id, void *cb, void *ctx, notext_reghandle *h)
+{
+    static LONG n;
+    (void)cb, (void)ctx;
+    if (!id || !h)
+        return ERROR_INVALID_PARAMETER;
+    *h = 0x4E4F540000000000ull | (ULONG)InterlockedIncrement(&n);   /* ("NOT", a count) */
+    return ERROR_SUCCESS;
+}
+ULONG WINAPI notext_EventUnregister(notext_reghandle h) { (void)h; return ERROR_SUCCESS; }
+ULONG WINAPI notext_EventWriteTransfer(notext_reghandle h, const void *desc, const GUID *act, const GUID *rel,
+                                       ULONG n, void *data)
+{
+    (void)h, (void)desc, (void)act, (void)rel, (void)n, (void)data;
+    return ERROR_SUCCESS;
+}
+
+/* ResolveLocaleName (Windows 7's kernel32): the closest locale this system has: the name itself when valid, else
+   its language's default (the part before the first '-'), the user's own for NULL; 0 when none (Node's ICU,
+   0195). Through ReactOS's own LocaleNameToLCID and LCIDToLocaleName */
+int WINAPI notext_ResolveLocaleName(const WCHAR *name, WCHAR *out, int len)
+{
+    WCHAR buf[LOCALE_NAME_MAX_LENGTH];
+    LCID id;
+    if (!name)
+        id = GetUserDefaultLCID();
+    else if (!(id = LocaleNameToLCID(name, 0))) {
+        int i = 0;
+        for (; name[i] && name[i] != L'-' && name[i] != L'_' && i < LOCALE_NAME_MAX_LENGTH - 1; i++)
+            buf[i] = name[i];
+        buf[i] = 0;
+        id = i ? LocaleNameToLCID(buf, 0) : 0;
+    }
+    int n = id ? LCIDToLocaleName(id, buf, LOCALE_NAME_MAX_LENGTH, 0) : 0;
+    if (!n) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (!out)
+        return n;
+    if (len < n) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    memcpy(out, buf, (size_t)n * sizeof *out);
+    return n;
+}
+
 /* SHGetKnownFolderPath (Vista): the known folders that have a CSIDL, through SHGetFolderPathW; the path in
    CoTaskMemAlloc's memory, as Windows gives it */
 HRESULT WINAPI notext_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *out)

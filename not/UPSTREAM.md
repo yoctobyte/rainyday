@@ -81,7 +81,17 @@ with a CSIDL, through SHGetFolderPathW), SetCurrentProcessExplicitAppUserModelID
 UnregisterTouchWindow, GetTouchInputInfo, CloseTouchInputHandle (no touch), GetDisplayConfigBufferSizes,
 QueryDisplayConfig, DisplayConfigGetDeviceInfo ("not supported"), SetWindowDisplayAffinity,
 RegisterPowerSettingNotification and UnregisterPowerSettingNotification (accepted, never sent),
-BCryptDeriveKeyPBKDF2 ("not supported"). Called through user32, advapi32, shell32, ole32 looked up when first
+BCryptDeriveKeyPBKDF2 ("not supported"). For 0195 (Node.js 16): ConvertInterfaceIndexToLuid (no LUID known, as
+ConvertInterfaceLuidToNameW), EventRegister, EventUnregister, EventWriteTransfer (no event tracing: registered,
+never enabled), ResolveLocaleName (the name, its language's default or the user's, by ReactOS's own locale
+calls). For round 4 and since (w64devkit, Python, Teeworlds): msvcrt's _time32, AddDllDirectory and
+RemoveDllDirectory (a list of the program's own, searched after its directory), CopyFile2 (CopyFileExW, no
+progress routine), PssCaptureSnapshot, PssQuerySnapshot, PssFreeSnapshot (a snapshot of the process's basic
+information only), SetWaitableTimerEx (SetWaitableTimer, its tolerable delay a hint), GetIfTable2Ex ("not
+supported", as ConvertInterfaceLuidToNameW: no MIB_IF_ROW2 tables in ReactOS), and overrides of ReactOS's kernel32
+(an `ovr_kernel32_` export, every import of it sent here): CreateWaitableTimerExW (a stub that raised there),
+InitializeProcThreadAttributeList, UpdateProcThreadAttribute and DeleteProcThreadAttributeList (the handle list
+honoured by inheriting all inheritable handles, the rest as if not asked). Called through user32, advapi32, shell32, ole32 looked up when first
 used: notext.dll itself imports kernel32, ntdll and ws2_32 only.
 
 `not/drv/notvk.c` (layer 5 too, a whole DLL of ours): vulkan-1.dll, Vulkan's loader as on a machine with no
