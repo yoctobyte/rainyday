@@ -307,9 +307,12 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
     struct cmd_header *h = &s->list[0];
     uint64_t t0 = s->t0;
     int slept = 0;
-    /* (a flush may take long: the cache written out, ATA allows 30 s) */
+    /* (a flush may take long: the cache written out, ATA allows 30 s; a
+       read or write too: a sleeping disk spins up first, some 10 s, and a
+       slow one queues; given up at 5 s, its data was lost: EIO) */
     /* (a CD's read may spin the disc up first: MMC allows some 20 s) */
-    uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL :
+    uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT || cmd == ATA_READ_DMA_EXT ||
+                             cmd == ATA_WRITE_DMA_EXT ? 30000000000ULL :
                      cmd == ATA_PACKET ? 20000000000ULL : 5000000000ULL;
     for (uint64_t until = clock_ns() + limit; ; ) {
         uint32_t is = rd(s->port, P_IS);
