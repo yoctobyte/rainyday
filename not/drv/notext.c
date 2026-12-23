@@ -864,6 +864,8 @@ NOTEXT_SYSCALL(NtGetNextProcess, 297)
 NOTEXT_SYSCALL(NtGetNextThread, 298)
 NOTEXT_SYSCALL(NtInitializeNlsFiles, 299)
 NOTEXT_SYSCALL(NtGetNlsSectionPtr, 300)
+NOTEXT_SYSCALL(NtWow64CsrCall, 301)   /* (NOT's own: a 32-bit program's CSR calls, nt_csr.c; no export) */
+NTSTATUS WINAPI notext_NtWow64CsrCall(ULONG kind, UINT *args);
 
 NTSTATUS WINAPI notext_NtNotImplemented(void) { return NOTEXT_STATUS_NOT_IMPLEMENTED; }
 
@@ -972,6 +974,13 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
             return NOTEXT_STATUS_NOT_IMPLEMENTED;
     }
     UINT table = num >> 12 & 3, id = num & 0xFFF;
+    if (table == 0)                     /* (LPC, which Wine's thunks leave out: NOT's CSR calls, in i386's layouts) */
+        switch (id) {
+        case 33: return notext_NtWow64CsrCall(1, args);     /* NtConnectPort */
+        case 218: return notext_NtWow64CsrCall(2, args);    /* NtSecureConnectPort */
+        case 208: return notext_NtWow64CsrCall(3, args);    /* NtRequestWaitReplyPort */
+        case 195: return notext_NtWow64CsrCall(4, args);    /* NtRegisterThreadTerminatePort */
+        }
     if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
         return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;
     return real(wow64map[id], args);
