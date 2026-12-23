@@ -1,5 +1,9 @@
---- a/meson.build	2026-12-23 05:07:04.321067698 +0100
-+++ b/meson.build	2026-12-23 05:07:04.324985212 +0100
+# rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
+# with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
+# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, the win32 WSI
+# (without DXGI or DirectComposition: GDI, as ReactOS has neither), and the Linux-only bits fenced off.
+--- a/meson.build	2026-12-23 06:07:04.117145226 +0100
++++ b/meson.build	2026-12-23 06:07:04.121945211 +0100
 @@ -579,7 +579,7 @@
  endif
  
@@ -9,8 +13,8 @@
    dep_dxheaders = dependency('directx-headers', required : false)
    if not dep_dxheaders.found()
      dep_dxheaders = dependency('DirectX-Headers',
---- a/src/virtio/vulkan/meson.build	2026-12-23 05:07:04.346068132 +0100
-+++ b/src/virtio/vulkan/meson.build	2026-12-23 05:07:04.348904681 +0100
+--- a/src/virtio/vulkan/meson.build	2026-12-23 06:07:04.150875732 +0100
++++ b/src/virtio/vulkan/meson.build	2026-12-23 06:07:04.154102146 +0100
 @@ -70,12 +70,13 @@
    'vn_ring.c',
    'vn_renderer_internal.c',
@@ -53,8 +57,8 @@
    link_depends : vulkan_icd_link_depends,
    gnu_symbol_visibility : 'hidden',
    install : true,
---- a/src/virtio/vulkan/vn_common.c	2026-12-23 05:07:04.472681101 +0100
-+++ b/src/virtio/vulkan/vn_common.c	2026-12-23 05:07:04.476039380 +0100
+--- a/src/virtio/vulkan/vn_common.c	2026-12-23 06:07:04.284498599 +0100
++++ b/src/virtio/vulkan/vn_common.c	2026-12-23 06:07:04.289601146 +0100
 @@ -412,3 +412,15 @@
  
     return tls;
@@ -71,8 +75,8 @@
 +void vk_meta_object_list_reset(void *device, void *mol) { (void)device, (void)mol; }
 +void vk_meta_object_list_finish(void *device, void *mol) { (void)device, (void)mol; }
 +#endif
---- a/src/virtio/vulkan/vn_common.h	2026-12-23 05:07:04.441069782 +0100
-+++ b/src/virtio/vulkan/vn_common.h	2026-12-23 05:07:04.448017312 +0100
+--- a/src/virtio/vulkan/vn_common.h	2026-12-23 06:07:04.253505534 +0100
++++ b/src/virtio/vulkan/vn_common.h	2026-12-23 06:07:04.257520760 +0100
 @@ -20,16 +20,36 @@
  #include <stdint.h>
  #include <stdlib.h>
@@ -119,8 +123,8 @@
  #else
     return syscall(SYS_gettid);
  #endif
---- a/src/virtio/vulkan/vn_device.c	2026-12-23 05:07:04.541071519 +0100
-+++ b/src/virtio/vulkan/vn_device.c	2026-12-23 05:07:04.546071606 +0100
+--- a/src/virtio/vulkan/vn_device.c	2026-12-23 06:07:04.348911158 +0100
++++ b/src/virtio/vulkan/vn_device.c	2026-12-23 06:07:04.353967678 +0100
 @@ -643,6 +643,11 @@
     uint64_t *pTimestamps,
     uint64_t *pMaxDeviation)
@@ -139,8 +143,8 @@
     return VK_SUCCESS;
 +#endif
  }
---- a/src/virtio/vulkan/vn_queue.c	2026-12-23 05:07:04.570072023 +0100
-+++ b/src/virtio/vulkan/vn_queue.c	2026-12-23 05:07:04.573987582 +0100
+--- a/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.378563789 +0100
++++ b/src/virtio/vulkan/vn_queue.c	2026-12-23 06:07:04.381573200 +0100
 @@ -10,7 +10,9 @@
  
  #include "vn_queue.h"
@@ -151,8 +155,8 @@
  #include "venus-protocol/vn_protocol_driver_event.h"
  #include "venus-protocol/vn_protocol_driver_fence.h"
  #include "venus-protocol/vn_protocol_driver_queue.h"
---- a/src/virtio/vulkan/vn_renderer.h	2026-12-23 05:07:04.373017545 +0100
-+++ b/src/virtio/vulkan/vn_renderer.h	2026-12-23 05:07:04.376160637 +0100
+--- a/src/virtio/vulkan/vn_renderer.h	2026-12-23 06:07:04.178099560 +0100
++++ b/src/virtio/vulkan/vn_renderer.h	2026-12-23 06:07:04.181603043 +0100
 @@ -233,6 +233,10 @@
                     const VkAllocationCallbacks *alloc,
                     struct vn_renderer **renderer)
@@ -172,8 +176,8 @@
  }
  
  static inline void
---- a/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 05:07:04.407069192 +0100
-+++ b/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 05:07:04.411392147 +0100
+--- a/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 06:07:04.215789835 +0100
++++ b/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 06:07:04.224199047 +0100
 @@ -7,6 +7,24 @@
   */
  
@@ -404,8 +408,8 @@
     }
  
     mtx_destroy(&vtest->sock_mutex);
---- a/src/virtio/vulkan/vn_ring.c	2026-12-23 05:07:04.504070877 +0100
-+++ b/src/virtio/vulkan/vn_ring.c	2026-12-23 05:07:04.507477347 +0100
+--- a/src/virtio/vulkan/vn_ring.c	2026-12-23 06:07:04.315821395 +0100
++++ b/src/virtio/vulkan/vn_ring.c	2026-12-23 06:07:04.319101728 +0100
 @@ -5,7 +5,9 @@
  
  #include "vn_ring.h"
@@ -428,3 +432,29 @@
     }
     const struct VkRingPriorityInfoMESA priority_info = {
        .sType = VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA,
+--- a/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 06:07:04.415573790 +0100
++++ b/src/vulkan/wsi/wsi_common_win32.cpp	2026-12-23 06:07:04.420774118 +0100
+@@ -962,18 +962,13 @@
+    wsi->wsi = wsi_device;
+ 
+    if (!wsi_device->sw) {
++      /* rainyday 0169 (tools/mesa-venus.patch): no DXGI or DirectComposition (ReactOS has neither): the swapchains'
++         CPU images, presented with GDI, as for a driver without a D3D12 queue (venus has none) */
+       wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
+-      if (!wsi->dxgi.factory) {
+-         vk_free(alloc, wsi);
+-         result = VK_ERROR_INITIALIZATION_FAILED;
+-         goto fail;
+-      }
+-      wsi->dxgi.dcomp = dcomp_get_device();
+-      if (!wsi->dxgi.dcomp) {
++      wsi->dxgi.dcomp = wsi->dxgi.factory ? dcomp_get_device() : NULL;
++      if (!wsi->dxgi.dcomp && wsi->dxgi.factory) {
+          wsi->dxgi.factory->Release();
+-         vk_free(alloc, wsi);
+-         result = VK_ERROR_INITIALIZATION_FAILED;
+-         goto fail;
++         wsi->dxgi.factory = NULL;
+       }
+    }
+ 
