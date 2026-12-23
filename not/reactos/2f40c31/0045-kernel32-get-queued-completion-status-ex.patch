@@ -1,0 +1,95 @@
+Rainyday (NOT, ticket 0193): kernel32's GetQueuedCompletionStatusEx, a stub, implemented.
+
+The stub returned FALSE and set no error. Go's runtime (fzf, every Go program) waits for its I/O with it in
+its network poller and takes FALSE without WAIT_TIMEOUT as fatal: "runtime: netpoll failed". Built on
+NtRemoveIoCompletion, as GetQueuedCompletionStatus is (ReactOS's ntdll has no NtRemoveIoCompletionEx): the
+first packet waited for with the timeout, any more already queued taken at once. fAlertable is not honoured.
+Applies after 0008 (which drops the export's -version=0x600+).
+
+--- a/dll/win32/kernel32/client/file/iocompl.c
++++ b/dll/win32/kernel32/client/file/iocompl.c
+@@ -184,6 +184,73 @@
+     return TRUE;
+ }
+ 
++/* Rainyday (NOT, ticket 0193): Vista's GetQueuedCompletionStatusEx, which was a stub (FALSE, no error set: Go's
++   runtime ends there, "netpoll failed"). ReactOS's ntdll has no NtRemoveIoCompletionEx, so: the first packet waited
++   for as GetQueuedCompletionStatus does, then any more already queued taken at once, up to ulCount. Each entry's
++   Internal is its I/O status, its bytes the IOSB's Information. fAlertable is not honoured (NtRemoveIoCompletion
++   does not wait alertably): an APC waits for the next packet or the timeout. */
++BOOL
++WINAPI
++GetQueuedCompletionStatusEx(IN HANDLE CompletionHandle,
++                            OUT LPOVERLAPPED_ENTRY lpCompletionPortEntries,
++                            IN ULONG ulCount,
++                            OUT PULONG ulNumEntriesRemoved,
++                            IN DWORD dwMilliseconds,
++                            IN BOOL fAlertable);
++
++BOOL
++WINAPI
++GetQueuedCompletionStatusEx(IN HANDLE CompletionHandle,
++                            OUT LPOVERLAPPED_ENTRY lpCompletionPortEntries,
++                            IN ULONG ulCount,
++                            OUT PULONG ulNumEntriesRemoved,
++                            IN DWORD dwMilliseconds,
++                            IN BOOL fAlertable)
++{
++    NTSTATUS Status;
++    IO_STATUS_BLOCK IoStatus;
++    LARGE_INTEGER Time;
++    PLARGE_INTEGER TimePtr;
++    ULONG n = 0;
++
++    UNREFERENCED_PARAMETER(fAlertable);
++    if (!ulCount || !lpCompletionPortEntries || !ulNumEntriesRemoved)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    *ulNumEntriesRemoved = 0;
++    TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
++    while (n < ulCount)
++    {
++        if (n)
++        {
++            Time.QuadPart = 0;      /* (the rest: only those already queued) */
++            TimePtr = &Time;
++        }
++        Status = NtRemoveIoCompletion(CompletionHandle,
++                                      (PVOID*)&lpCompletionPortEntries[n].lpCompletionKey,
++                                      (PVOID*)&lpCompletionPortEntries[n].lpOverlapped,
++                                      &IoStatus,
++                                      TimePtr);
++        if (!NT_SUCCESS(Status) || Status == STATUS_TIMEOUT)
++        {
++            if (n)
++                break;
++            if (Status == STATUS_TIMEOUT)
++                SetLastError(WAIT_TIMEOUT);
++            else
++                BaseSetLastNTError(Status);
++            return FALSE;
++        }
++        lpCompletionPortEntries[n].Internal = (ULONG_PTR)IoStatus.Status;
++        lpCompletionPortEntries[n].dwNumberOfBytesTransferred = (DWORD)IoStatus.Information;
++        n++;
++    }
++    *ulNumEntriesRemoved = n;
++    return TRUE;
++}
++
+ /*
+  * @implemented
+  */
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -594,7 +594,7 @@
+ @ stdcall GetProfileStringA(str str str ptr long)
+ @ stdcall GetProfileStringW(wstr wstr wstr ptr long)
+ @ stdcall GetQueuedCompletionStatus(long ptr ptr ptr long)
+-@ stdcall -stub GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
++@ stdcall GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
+ @ stdcall GetShortPathNameA(str ptr long)
+ @ stdcall GetShortPathNameW(wstr ptr long)
+ @ stdcall GetStartupInfoA(ptr)

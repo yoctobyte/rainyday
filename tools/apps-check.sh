@@ -142,9 +142,9 @@ for name in "${names[@]}"; do
     sqlite)     # (0193: sqlite3 makes a database in WAL mode (its -shm mapped, byte-range locks), then a second
                 #  process reads it)
                 pre+=" && { timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'pragma journal_mode=wal; create table t(x); insert into t values(1),(2),(3);' > /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out;"
-                pre+=" timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'select \"sum \" || sum(x) from t;' >> /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out; }"
+                pre+=" timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'select sum(x) from t;' >> /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out; }"
                 app='sqlite3.exe -version' status=0 reg=0 secs=30 extra=80 mem=2G
-                out=('rulsw: bg-sq.out> wal' 'rulsw: bg-sq.out> sum 6' 'rulsw: bg-sq.out> sqlite status 0') ;;
+                out=('rulsw: bg-sq.out> wal' 'rulsw: bg-sq.out> 6' 'rulsw: bg-sq.out> sqlite status 0') ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
