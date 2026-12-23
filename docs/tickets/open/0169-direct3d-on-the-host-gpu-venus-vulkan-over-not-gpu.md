@@ -24,3 +24,19 @@ Done when: d3d11tri and d3ddemo draw through DXVK on venus on a real GPU (the NU
   - program: Mesa's virtio Vulkan driver (vulkan_virtio.dll) built for Windows, its vn_renderer_vtest over \\.\NotGpu as 0120's virgl winsys (tools/mesa-notgpu.patch's transport: WriteFile/ReadFile, blob memory as a section from IOCTL_NOTGPU_RECV_FD, MapViewOfFile for mmap); vn_renderer_virtgpu left out on Windows. SYNC_WAIT answers with an eventfd, which NOT does not pass as a handle: first by polling SYNC_READ, later an ioctl that waits on it. WSI: Mesa's win32 WSI (lavapipe's: the image copied to a DIB, StretchDIBits), venus's vn_wsi built for win32.
   - then: the Khronos loader (vulkan-1.dll, mingw), the ICD's JSON in HKLM\SOFTWARE\Khronos\Vulkan\Drivers (machine.reg), DXVK's d3d9/d3d11/dxgi (mingw) where tools/apps-check now puts wined3d's.
   - testable without a GPU: venus on the host's lavapipe (VK_ICD_FILENAMES for not-gpu) in the test VM; the NUC for the done-when.
+- 2026-12-23: Vulkan through NOT works end to end on lavapipe in rulswtest's VM: tools/notgpu-vk-check.sh PASS (seven
+  20261223-052836-d1e6): user/ntvk.c names the device ("Virtio-GPU Venus (llvmpipe (LLVM 22.1.3, 128 bits))", Vulkan
+  1.3.269), has the GPU fill a 64 KiB buffer, waits on its fence and reads it back. What it took, each found in a run:
+  - tools/mesa-venus.patch (Mesa 24.2.8, VENUS=1 in tools/mesa-build.sh: vulkan_virtio.dll): vn_renderer_vtest over
+    \\.\NotGpu (ReadFile/WriteFile, blobs as sections, syncs polled), virtgpu and libdrm out, the Linux-only bits fenced
+    (gettid, getpriority, libsync, calibrated timestamps, drm.h's ioctls), and the win32 WSI without DXGI or
+    DirectComposition (CPU images through GDI: venus has no D3D12 queue anyway; it failed vkEnumeratePhysicalDevices).
+  - the Khronos loader 1.3.289 (tools/vulkan-loader-build.sh, mingw): tools/vulkan-loader.patch (no dxgi.dll: it called
+    CreateDXGIFactory1 through NULL, and without a factory read no drivers), tools/vulkan-secure-crt.c (five secure CRT
+    calls ReactOS's msvcrt has not). Found by not/registry/machine.reg's HKLM\SOFTWARE\Khronos\Vulkan\Drivers.
+  - NOT: NtYieldExecution (venus spins on its ring with it); a not-gpu blob's section starts where its data does.
+  - tools/virgl-vtest.patch (vtest in not-gpu): lavapipe without /dev/udmabuf exports opaque memfds, which vtest
+    refused; taken when they map, and their data's start (Mesa's os_malloc_aligned_fd puts a header page first) sent
+    as the fd's byte. On a real GPU vkr prefers dma-bufs: that path is unchanged.
+  - the VM's host side: tools/notgpu-overlay.sh NOTGPU_VK=1 (vtest with venus, Alpine's virgl_render_server, loader,
+    lavapipe). Next: DXVK (d3d9/d3d11/dxgi) on it, then the NUC for the done-when (no GPU lease needed there).
