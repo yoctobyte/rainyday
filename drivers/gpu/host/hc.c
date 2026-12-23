@@ -337,8 +337,10 @@ void *hc_firmware(const char *name, size_t *len)
         return 0;
     snprintf(path, sizeof path, "%s/%s", dir ? dir : "/lib/firmware", name);
     FILE *f = fopen(path, "rb");
-    if (!f)
+    if (!f) {
+        fprintf(stderr, "drmhost: firmware missing: %s\n", name);     /* (rainyday-gpud reads this) */
         return 0;
+    }
     void *data = 0;
     if (fseek(f, 0, SEEK_END) == 0) {
         long n = ftell(f);

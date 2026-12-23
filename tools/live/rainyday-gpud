@@ -30,6 +30,12 @@
 # firmware's screen, /run/gpu/wanted says which (SLOT VENDOR:DEVICE BINARY),
 # and the card is taken once the binary is there. Put it there whole: copied
 # under another name in that directory, then renamed.
+#
+# Firmware the same way: a driver that ends because a file is not there leaves
+# its card waiting, /run/gpu/firmware-wanted says for which (SLOT VENDOR:DEVICE
+# BINARY NAME), and it is started again once /lib/firmware has it
+# (rainyday-gpu-firmware fetches it, after a yes). What a driver that serves its
+# card did without is in /run/gpu/firmware-missing, the same way.
 ids=${GPUD_IDS:-/usr/share/rainyday/gpu/ids}
 bin=${GPUD_BIN:-/usr/libexec/rainyday}
 wait=${GPUD_WAIT:-60}
@@ -79,6 +85,9 @@ hex4() { v=$(cat "$1" 2>/dev/null); v=${v#0x}; echo "$v"; }
 card=0
 late=                                   # (the later rounds: only the cards in wanted)
 : > "$run/wanted"
+: > "$run/firmware-wanted"
+: > "$run/firmware-missing"
+missing() { sed -n 's/^drmhost: firmware missing: \([A-Za-z0-9_.+\/-]*\)$/\1/p' "$lg" 2>/dev/null; }
 cards() {
 for d in /sys/bus/pci/devices/*; do
   [ -e "$d/uevent" ] || continue
@@ -121,6 +130,11 @@ for d in /sys/bus/pci/devices/*; do
       echo "$before" | grep -qx "$g" || grp=$g
     done
   fi
+  if [ -z "$grp" ]; then                          # (gated before, given back: its node stayed)
+    grp=$(cat "$run/$slot.group" 2>/dev/null)
+    [ -n "$grp" ] && [ -e "/dev/vfio/$grp" ] || grp=
+  fi
+  [ -n "$grp" ] && echo "$grp" > "$run/$slot.group"
   if [ -z "$grp" ]; then
     say "$slot: gated, but no group node: given back"
     echo "$slot" > /sys/bus/pci/drivers/vfio-pci/unbind
@@ -192,16 +206,28 @@ for d in /sys/bus/pci/devices/*; do
   done
   if [ -e "$run/$slot.gone" ]; then
     grep -a '^drmhost:' "$lg" | tail -n 3 | while read -r l; do say "$slot: $l"; done
+    fw=$(missing | head -n 1)
+    if [ -n "$fw" ] && [ ! -e "/lib/firmware/$fw" ]; then
+      echo "$slot $v:$dv $b $fw" >> "$run/firmware-wanted"
+      say "$slot: it waits for its firmware: rainyday-gpu-firmware fetches it"
+    fi
     continue
   fi
   say "$slot: $(grep -a '^drmhost: .* served as' "$lg" | head -n 1 | sed 's/^drmhost: //')"
+  missing | while read -r fw; do echo "$slot $v:$dv $b $fw"; done >> "$run/firmware-missing"
   card=$((card + 1))
 done
 }
 cards
 late=1
-while [ -s "$run/wanted" ]; do
+while [ -s "$run/wanted" ] || [ -s "$run/firmware-wanted" ]; do
   sleep 3
+  # (a card whose firmware has come: its driver is wanted again)
+  while read -r s i b fw; do
+    [ -s "/lib/firmware/$fw" ] || continue
+    sed -i "/^$s /d" "$run/firmware-wanted"
+    echo "$s $i $b" >> "$run/wanted"
+  done < "$run/firmware-wanted"
   while read -r _ _ b; do [ -x "$bin/$b" ] && echo "$b"; done < "$run/wanted" | grep -q . && cards
 done
 exit 0

@@ -1,0 +1,94 @@
+#!/bin/sh
+# rainyday-gpu-firmware [-y] [-l]: the firmware a display driver asked for and
+# did not find, fetched (ticket 0174). Firmware is a program for the card's own
+# processors, which only its maker can build: images carry none, and this asks
+# before it fetches any, with its licence.
+#   -l  only list what is missing     -y  no questions: you agree to the licences
+#
+# The drivers name what they lack (/run/gpu/SLOT.log), rainyday-gpud keeps the
+# list: /run/gpu/firmware-wanted (the card waits for it: SLOT VENDOR:DEVICE
+# BINARY NAME) and firmware-missing (the driver runs without). A file comes from
+# linux-firmware at the release $FW_TABLE names, checked against the table's
+# checksum, into /lib/firmware; gpud starts the driver again when it is there.
+# For radeon and amdgpu all files of the same chip come at once.
+table=${FW_TABLE:-/usr/share/rainyday/gpu/firmware}
+dest=${FW_DEST:-/lib/firmware}
+run=${FW_RUN:-/run/gpu} yes= list=
+while getopts yl o; do case $o in y) yes=1 ;; l) list=1 ;; *) exit 2 ;; esac; done
+[ -r "$table" ] || { echo "no table of firmware ($table)"; exit 1; }
+tag=$(sed -n 's/^tag //p' "$table")
+url=${FW_URL:-https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$tag}
+tmp=$(mktemp -d) || exit 1
+trap 'rm -r -f "$tmp"' EXIT
+agreed=" MIT "
+
+# the names wanted: the first a waiting card lacks, and what running ones miss
+wanted() {
+  cat "$run/firmware-wanted" 2>/dev/null | while read -r _ _ _ n; do echo "$n"; done
+  cat "$run/firmware-missing" 2>/dev/null | while read -r _ _ _ n; do echo "$n"; done
+}
+# name $1's lines in the table, itself last (gpud watches for it): the chip's,
+# "radeon/bonaire_", "amdgpu/gc_11_0_0_"; elsewhere the one file
+group() {
+  p=
+  case $1 in radeon/*|amdgpu/*) p=$(echo "$1" | sed -n 's/^\([a-z]*\/[A-Za-z0-9]*\(_[0-9][0-9]*\)*_\).*/\1/p') ;; esac
+  [ -n "$p" ] && awk -v p="$p" -v n="$1" 'index($1, p) == 1 && $1 != n' "$table"
+  awk -v n="$1" '$1 == n' "$table"
+}
+get() { # NAME BLOB PATH FILE: fetched and right
+  wget -q -O "$4" "$url/$3" || { echo "  $1: could not be fetched from $url"; return 1; }
+  s=$({ printf 'blob %s\0' "$(wc -c < "$4" | tr -d ' ')"; cat "$4"; } | sha1sum | cut -d' ' -f1)
+  [ "$s" = "$2" ] || { echo "  $1: not the file the table describes (checksum): not used"; return 1; }
+}
+agree() { # LICENCE
+  case $agreed in *" $1 "*) return 0 ;; esac
+  l=$(awk -v n="$1" '$1 == n && $3 == "-"' "$table")
+  set -- $l
+  mkdir -p "$dest"
+  get "$1" "$2" "${4:-$1}" "$tmp/lic" && cp "$tmp/lic" "$dest/$1" || return 1
+  if [ -z "$yes" ]; then
+    echo "Their licence: $dest/$1"
+    echo "--------"; head -n 80 "$dest/$1"; [ "$(wc -l < "$dest/$1")" -gt 80 ] && echo "... (the rest in the file)"; echo "--------"
+    printf 'Fetch them under this licence? Type yes: '
+    read -r a; [ "$a" = yes ] || { echo "not fetched"; return 1; }
+  fi
+  agreed="$agreed$1 "
+}
+
+tried=" " got=0
+while :; do
+  name=
+  for n in $(wanted); do
+    case $tried in *" $n "*) ;; *) [ -s "$dest/$n" ] || { name=$n; break; } ;; esac
+  done
+  if [ -z "$name" ]; then
+    # a card given its files: does its driver ask for more?
+    [ -n "$waited" ] || break
+    waited=
+    i=0; while [ $i -lt "${FW_WAIT:-30}" ] && ! ls /dev/dri/card* > /dev/null 2>&1; do
+      sleep 1; i=$((i + 1))
+      for n in $(wanted); do case $tried in *" $n "*) ;; *) i=999 ;; esac; done
+    done
+    [ $i -ge 999 ] && continue
+    break
+  fi
+  tried="$tried$name "
+  group "$name" > "$tmp/list"
+  if [ ! -s "$tmp/list" ]; then echo "$name: not in linux-firmware $tag"; continue; fi
+  echo "$(wc -l < "$tmp/list") firmware file(s) from linux-firmware $tag:"
+  while read -r n _ l _; do echo "  $n ($l)"; done < "$tmp/list"
+  [ -n "$list" ] && continue
+  for l in $(awk '{ print $3 }' "$tmp/list" | sort -u); do agree "$l" || exit 1; done
+  while read -r n b _ p; do
+    [ -s "$dest/$n" ] && continue
+    get "$n" "$b" "${p:-$n}" "$tmp/f" || exit 1
+    mkdir -p "$dest/${n%/*}" && cp "$tmp/f" "$dest/$n.new" && mv "$dest/$n.new" "$dest/$n" || exit 1
+    got=$((got + 1))
+  done < "$tmp/list"
+  grep -q " $name\$" "$run/firmware-wanted" 2>/dev/null && waited=1
+done
+[ -n "$list" ] && exit 0
+[ "$tried" = " " ] && { echo "no driver here misses firmware"; exit 0; }
+echo "$got file(s) fetched into $dest"
+[ -s "$run/firmware-missing" ] && echo "a driver that runs already uses them from its next start"
+[ ! -s "$run/firmware-wanted" ]

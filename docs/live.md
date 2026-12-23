@@ -190,6 +190,13 @@ firmware's screen, and /run/gpu/wanted names the driver it needs. Put that
 binary into /usr/libexec/rainyday (under another name first, then renamed)
 and the card is taken within seconds, without a restart.
 
+Some cards' drivers need firmware: programs for the card's own processors, which
+only their maker can build. Images carry none. A driver that ends for want of a
+file leaves its card waiting, and `rainyday-gpu-firmware` lists the files, shows
+their licence, asks, and fetches them from linux-firmware at one fixed release,
+each checked against `drivers/gpu/firmware.txt` (made by
+`drivers/gpu/mkfirmware.py`); then the driver starts by itself. `-l` only lists.
+
 `GPU_BINARIES=1 tools/mklive.sh ...` puts drivers/gpu's drmhost binaries in,
 for our own test machines, with their source in /usr/src: Linux's DRM drivers
 as processes (ticket 0064), one binary per family: drmhost-radeon (which

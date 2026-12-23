@@ -214,6 +214,9 @@ if ((${#gpus[@]})); then
 fi
 install -D -m 644 "$here/../drivers/gpu/pci-ids.txt" "$t/usr/share/rainyday/gpu/ids"
 install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
+# (the firmware its drivers may ask for is fetched on the machine, after a yes: only its table here)
+install -m 755 "$here/live/rainyday-gpu-firmware" "$t/usr/sbin/rainyday-gpu-firmware"
+install -m 644 "$here/../drivers/gpu/firmware.txt" "$t/usr/share/rainyday/gpu/firmware"
 mkdir -p "$t/usr/libexec/rainyday"
 # and two DRM clients to see a driver work: gfxdemo (moving pictures,
 # page-flipped, for GFX_SECONDS) and kmstest (bars, flips, fences)

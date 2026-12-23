@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rainyday-gpud (ticket 0065) in QEMU, booted through GRUB (an ISO: the
 # firmware's framebuffer, as on a real machine) with QEMU's standard VGA,
-# which Linux's bochs driver takes (drivers/gpu's drmhost). Five boots:
+# which Linux's bochs driver takes (drivers/gpu's drmhost). Six boots:
 #   auto   gpud gates the card, drmhost serves it as card0 (as drv-gpu),
 #          the kernel's console moves to the driver's buffer
 #   safe   rainyday.graphics=safe: nothing gated, the firmware's screen
@@ -11,6 +11,9 @@
 #          held, gpud names the child, and gives it back when it exits (0053)
 #   late   the driver is not there at boot (0174): the firmware's screen, the
 #          card in /run/gpu/wanted; put in place, gpud takes the card
+#   fw     the driver lacks two firmware files, one after the other: the card
+#          waits, rainyday-gpu-firmware asks and fetches them (from a server
+#          in the guest), a wrong file is refused, and gpud takes the card
 # The table is drivers/gpu/pci-ids.txt, and DRMHOST's own must be in it.
 # Each boot's screen is dumped and must show text (lit pixels).
 #   tools/gpudtest.sh KERNEL.elf BUSYBOX [DRMHOST]
@@ -58,6 +61,21 @@ case $(cat /proc/cmdline) in
     echo "gpu: late, before: $(ls /dev/dri 2>/dev/null | wc -w) cards"
     cp /root-dh $b/.new && mv $b/.new $b/drmhost-radeon
     wait $!; echo "gpu: late, wanted $(wc -l < /run/gpu/wanted)" ;;
+  *gpudtest=fw*)
+    b=/usr/libexec/rainyday; mv $b/drmhost-radeon /root-dh; cp /usr/share/fwdriver $b/drmhost-radeon
+    ifconfig lo 127.0.0.1 up; httpd -p 127.0.0.1:80 -h /usr/share/fw
+    export FW_URL=http://127.0.0.1 FW_TABLE=/usr/share/fw/table
+    GPUD_WAIT=30 /usr/sbin/rainyday-gpud &
+    i=0; while [ $i -lt 20 ] && [ ! -s /run/gpu/firmware-wanted ]; do sleep 1; i=$((i + 1)); done
+    echo "gpu: fw: wanted $(cat /run/gpu/firmware-wanted)"
+    echo no | rainyday-gpu-firmware | sed 's/^/gpu: fw: no: /'
+    echo "gpu: fw: after a no: $(ls /lib/firmware/radeon 2>/dev/null | wc -w) files"
+    mv /usr/share/fw/radeon/test_me.bin /me; echo other > /usr/share/fw/radeon/test_me.bin
+    echo yes | rainyday-gpu-firmware | sed 's/^/gpu: fw: bad: /'
+    mv /me /usr/share/fw/radeon/test_me.bin
+    echo yes | rainyday-gpu-firmware > /fw.out; echo "gpu: fw: fetched, exit $?"; sed 's/^/gpu: fw: /' /fw.out
+    wait
+    echo "gpu: fw: $(ls /lib/firmware/radeon | tr '\n' ' ')" ;;
   *) GPUD_WAIT=30 /usr/sbin/rainyday-gpud ;;
 esac
 p=$(cat /run/gpu/*.pid 2>/dev/null)
@@ -106,9 +124,25 @@ int main(void)
 }
 EOF2
 gcc -O2 -static -I "$here/../include/uapi" -o "$work/holder" "$work/holder.c" || { echo "gpudtest: no holder"; exit 1; }
+# a driver that needs test_pfp.bin, then other_1_0_x.bin, and then is the real one
+cat > "$work/fwdriver" <<'EOF3'
+#!/bin/sh
+for f in radeon/test_pfp.bin radeon/other_1_0_x.bin; do
+  [ -s /lib/firmware/$f ] || { echo "drmhost: firmware missing: $f"; echo "drmhost: no device: no firmware"; exit 4; }
+done
+exec /root-dh
+EOF3
+chmod 755 "$work/fwdriver"
+mkdir -p "$work/fw/radeon"
+echo "a licence for a test" > "$work/fw/LICENSE.test"
+for f in test_pfp test_me other_1_0_x other_1_1_x; do head -c 3000 /dev/urandom > "$work/fw/radeon/$f.bin"; done
+{ echo "tag test"; echo "LICENSE.test $(git hash-object "$work/fw/LICENSE.test") -"
+  for f in test_me test_pfp other_1_0_x other_1_1_x; do echo "radeon/$f.bin $(git hash-object "$work/fw/radeon/$f.bin") LICENSE.test"; done; } > "$work/fw/table"
+fwfiles=(); for f in table LICENSE.test radeon/{test_pfp,test_me,other_1_0_x,other_1_1_x}.bin; do fwfiles+=("usr/share/fw/$f=$work/fw/$f"); done
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" \
   "usr/sbin/rainyday-gpud=$here/live/rainyday-gpud" "usr/libexec/rainyday/drmhost-radeon=$dh" \
-  "usr/libexec/rainyday/drmhost-broken=$work/broken" \
+  "usr/libexec/rainyday/drmhost-broken=$work/broken" "usr/share/fwdriver=$work/fwdriver" "${fwfiles[@]}" \
+  "usr/sbin/rainyday-gpu-firmware=$here/live/rainyday-gpu-firmware" \
   "usr/share/rainyday/gpu/ids=$work/ids" "usr/share/rainyday/gpu/ids-broken=$work/ids-broken" \
   "usr/libexec/rainyday/drmhost-holder=$work/holder" "usr/share/rainyday/gpu/ids-holder=$work/ids-holder" >/dev/null
 ok=1
@@ -180,6 +214,16 @@ need held 'rainyday-gpud: 0000:00:01.0: card held by pid [0-9]* (drmhost-holder)
 need held '^gpu: held 1 0$'
 need held '^gpu: let go 1$'
 need held 'screen: back from the device gate'
+
+boot fw "gpudtest=fw"
+need fw '^gpu: fw: wanted 0000:00:01.0 1234:1111 drmhost-radeon radeon/test_pfp.bin'
+need fw '^gpu: fw: no: .*not fetched'
+need fw '^gpu: fw: after a no: 0 files'
+need fw '^gpu: fw: bad: .*test_me.bin: not the file the table describes'
+need fw '^gpu: fw: fetched, exit 0'
+need fw '^gpu: fw: other_1_0_x.bin test_me.bin test_pfp.bin $'    # (not other_1_1_x: another chip)
+need fw 'rainyday-gpud: 0000:00:01.0: dri/card0 served as /dev/dri/card0'
+need fw '^gpu: card0 .*card0'
 
 boot late "gpudtest=late"
 need late 'rainyday-gpud: 0000:00:01.0 (1234:1111): drmhost-radeon is not here (yet)'
