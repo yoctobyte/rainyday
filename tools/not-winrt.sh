@@ -71,7 +71,7 @@ n=api-ms-win-core-synch-l1-2-0
 { echo "LIBRARY $n.dll"; echo EXPORTS
   for f in $syn; do grep -qx "$f" "$b/k32.exp" && echo "$f=kernel32.$f"; done; } > "$b/$n.def"
 $CC -shared -nostdlib -Wl,--entry,DllMain -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
-# bcryptprimitives.dll (Windows 8's ProcessPrng: Rust's std takes its random numbers there; 0178): over bcrypt's system
+# bcryptprimitives.dll (Windows 8's ProcessPrng: Rust's std takes its random numbers there; 0193): over bcrypt's system
 # RNG (BCryptGenRandom, as CPython's os.urandom here), RtlGenRandom (advapi32's SystemFunction036) if that fails
 cat > "$b/bcp.c" <<'C'
 #include <windows.h>

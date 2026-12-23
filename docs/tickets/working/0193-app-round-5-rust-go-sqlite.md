@@ -1,0 +1,21 @@
+---
+id: 0193
+type: umbrella
+area: proc
+prio: 40
+parent: 0083
+blocked-by:
+owner:
+created: 2026-12-23
+summary: App round 5: new language runtimes and a database: ripgrep (Rust's std), fzf (Go's runtime), sqlite3 (WAL: shared memory, byte-range locks); the 15-app batch had stopped finding gaps
+---
+
+# 0193 App round 5: Rust, Go, SQLite
+
+What and why: the round-1..4 batch (15 apps) ran clean on 12-23 (seven 20261223-145039-829d: no call NOT lacks). New gaps need programs that use Windows differently: Rust's std (Windows 8 API sets: WaitOnAddress, ProcessPrng), Go's runtime (its own threads, timers and I/O, kernel32 only) and SQLite's WAL (a mapped -shm, locks between processes). Qt 6 (KeePassXC) stays out: Windows 10 DLLs (0152).
+
+Done when: apps-check ripgrep, fzf and sqlite pass.
+
+## Log
+
+- 2026-12-23: Number 0193: the kernel tree's local tickets run to 0192 (told rainyday). not-winrt gains api-ms-win-core-synch-l1-2-0.dll (54 of the set's names, forwarded to Rainyday's kernel32) and bcryptprimitives.dll (ProcessPrng over BCryptGenRandom, RtlGenRandom as fallback): ripgrep imports both. First run: seven 20261223-161007-2e95.
