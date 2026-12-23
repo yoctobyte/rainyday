@@ -311,6 +311,9 @@ int main(int argc, char **argv)
     close(fd);
     check("in root abs elsewhere", openat2_(d, "/etc/passwd", O_RDONLY, 0, RESOLVE_IN_ROOT) == -1 &&
                                    errno == ENOENT);
+    int oa = open("/proc/self/oom_score_adj", O_WRONLY);
+    check("oom_score_adj with NULs after it", write(oa, "0\0\0\0", 4) == 4);
+    close(oa);
     int root = open("/", O_RDONLY | O_DIRECTORY);
     check("no xdev", openat2_(root, "proc/self/status", O_RDONLY, 0, RESOLVE_NO_XDEV) == -1 &&
                      errno == EXDEV);

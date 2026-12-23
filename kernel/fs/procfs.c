@@ -2148,7 +2148,7 @@ static long pid_oom_adj(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         v = v * 10 + (s[i] - '0');
     while (i < n && (s[i] == '\n' || s[i] == ' '))
         i++;
-    if (!digits || i != n || v > 1000)
+    if (!digits || (i != n && s[i]) || v > 1000)     /* (a NUL ends it, as on Linux: runc writes its padding too) */
         return -EINVAL;
     if (neg)
         v = -v;
