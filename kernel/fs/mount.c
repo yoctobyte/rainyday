@@ -820,6 +820,8 @@ void mount_init(void)
     devroot = fs_instance();
     ptsroot = fs_instance();
     procroot = fs_instance();
+    if (procroot)
+        procroot->ino = 1;              /* (Linux's PROC_ROOT_INO: runc looks, to know a real one) */
     sysroot = fs_instance();            /* mounted by init, as on Linux */
     if (!devroot || !ptsroot || !procroot || !sysroot)
         panic("mount: out of memory");
