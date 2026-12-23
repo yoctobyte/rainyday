@@ -110,9 +110,9 @@ int main(int argc, char **argv)
     waitpid(c, &st, 0);
     CHECK(st == 0, "a child: all there, exec closes the marked ones");
     long t3 = ms();
-    CHECK(syscall(SYS_close_range, 5u, ~0u, 0u) == 0 && there(4) && !there(5) && !there(HIGH), "close_range 5 up");
+    CHECK(syscall(SYS_close_range, src + 1, ~0u, 0u) == 0 && there(src) && !there(src + 1) && !there(HIGH), "close_range past src");
     long t4 = ms();
-    CHECK(dup(src) == 5 && close(5) == 0, "the lowest again: 5");
+    CHECK(dup(src) == src + 1 && close(src + 1) == 0, "the lowest again");
 
     pthread_t th[4];
     long n[4] = { 0 };
@@ -120,9 +120,9 @@ int main(int argc, char **argv)
         pthread_create(&th[i], 0, grower, &n[i]);
     for (int i = 0; i < 4; i++)
         pthread_join(th[i], 0);
-    CHECK(n[0] + n[1] + n[2] + n[3] == 12000 && there(12004) && !there(12005), "4 threads, 12000 more in one table");
+    CHECK(n[0] + n[1] + n[2] + n[3] == 12000 && there(src + 12000) && !there(src + 12001), "4 threads, 12000 more in one table");
     rl.rlim_cur = 100;
-    CHECK(setrlimit(RLIMIT_NOFILE, &rl) == 0 && there(12004) && dup(src) == -1 && errno == EMFILE, "the limit lowered: those stay, no new one");
+    CHECK(setrlimit(RLIMIT_NOFILE, &rl) == 0 && there(src + 12000) && dup(src) == -1 && errno == EMFILE, "the limit lowered: those stay, no new one");
     printf("nfiletest: %d dups %ld ms, fork, marking and exec %ld ms, close_range %ld ms\n", MANY, t1 - t0, t3 - t2, t4 - t3);
     if (!bad)
         printf("nfiletest: ok\n");
