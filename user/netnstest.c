@@ -410,7 +410,7 @@ int main(void)
     const char *pin = "/tmp/netnstest.pin";
     close(open(pin, O_CREAT | O_WRONLY | O_CLOEXEC, 0));
     check("unshare", unshare(CLONE_NEWNET) == 0);
-    check("bind /proc/self/ns/net", mount("/proc/self/ns/net", pin, "none", MS_BIND, 0) == 0);
+    check("bind /proc/self/ns/net", mount("/proc/self/ns/net", pin, "none", MS_BIND | MS_REC | MS_SHARED, 0) == 0);
     in(home);
     int p = open(pin, O_RDONLY | O_CLOEXEC);
     check("a pair into it", p >= 0 && veth("np0", "np1", p) == 0);

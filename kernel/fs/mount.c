@@ -1082,7 +1082,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
         changed(&mount_changes);
         return 0;
     }
-    if (flags & MS_PROPAGATION) {       /* shared, slave, private, unbindable (MS_REC: beneath too) */
+    if ((flags & MS_PROPAGATION) && !(flags & MS_BIND)) {   /* shared, slave, private, unbindable (MS_REC:
+                                           beneath too); with MS_BIND a bind, the type not looked at, as Linux */
         if (!where.mnt || where.ip != where.mnt->root)
             return -EINVAL;
         return set_prop(where.mnt, flags, (flags & MS_REC) != 0);
