@@ -34,6 +34,7 @@ extern const char *trace_name;     /* syscall.c */
 #include "asm/cpu.h"
 #include "ns.h"
 #include "rulsw.h"
+#include "spin.h"
 
 struct proc procs[NPROC];
 volatile uint64_t ticks;
@@ -95,6 +96,10 @@ static void pid_hash_remove(struct proc *p)
 }
 
 static struct proc *rq_head, *rq_tail;
+/* (CONFIG_BIGLOCK=n) the run queue, the sleepers' lists and the moves
+   between sleeping and runnable: what a wake without the big lock
+   touches (spin.h) */
+struct spin sched_lock;
 
 static void rq_remove(struct proc *p)
 {
@@ -117,6 +122,13 @@ static void rq_remove(struct proc *p)
    pick) */
 void proc_runnable(struct proc *p)
 {
+    spin_lock(&sched_lock);
+    proc_runnable_locked(p);
+    spin_unlock(&sched_lock);
+}
+
+void proc_runnable_locked(struct proc *p)
+{
     p->state = P_RUNNABLE;
     if (p->on_rq)
         return;
@@ -132,10 +144,13 @@ void proc_runnable(struct proc *p)
 
 int proc_any_runnable(uint64_t mask)
 {
-    for (struct proc *q = rq_head; q; q = q->rq_next)
+    int any = 0;
+    spin_lock(&sched_lock);
+    for (struct proc *q = rq_head; q && !any; q = q->rq_next)
         if (q->state == P_RUNNABLE && (!q->cpus_allowed || (q->cpus_allowed & mask)))
-            return 1;
-    return 0;
+            any = 1;
+    spin_unlock(&sched_lock);
+    return any;
 }
 
 static struct proc *tl_head;
@@ -464,7 +479,9 @@ static void proc_free(struct proc *p)
     kfree(p->held);
     p->held = 0;
     p->held_max = 0;
+    spin_lock(&sched_lock);
     rq_remove(p);
+    spin_unlock(&sched_lock);
     tl_remove(p);
     pid_hash_remove(p);
     futex_forget(p);
@@ -539,6 +556,7 @@ void scheduler(void)
            runnable leave the queue here */
         struct proc *p = 0, *first = 0, *n;
         int best = 0;
+        spin_lock(&sched_lock);
         for (struct proc *q = rq_head; q; q = n) {
             n = q->rq_next;
             if (q->state != P_RUNNABLE) {
@@ -568,13 +586,17 @@ void scheduler(void)
         if (!p)
             p = first;
         if (!p) {
+            spin_unlock(&sched_lock);
             /* nothing to run: off any process's page tables (they may be
                freed), and the lock free while halted */
             uvm_leave();
             c->idle = 1;
             kprof_hold(0, 0);
             bkl_unlock();
-            if (!idle_poll())           /* (a while awake first: work handed over soon skips the halt) */
+            if (FINE_LOCKS && __atomic_load_n(&rq_head, __ATOMIC_SEQ_CST)) {
+                /* (a wake without the big lock since the look: its kick
+                   may have missed this CPU's idle) */
+            } else if (!idle_poll())           /* (a while awake first: work handed over soon skips the halt) */
                 irq_enable_and_halt();
             bkl_lock();
             kprof_hold(0, KPROF_HOLD_SCHED);
@@ -583,6 +605,7 @@ void scheduler(void)
         }
         rq_remove(p);
         p->state = P_RUNNING;
+        spin_unlock(&sched_lock);
         c->cur = p;
         c->need_resched = 0;
         p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
@@ -680,16 +703,33 @@ static void wait_unlink(struct proc *p)
 
 int sleep_until(void *chan, uint64_t tick)
 {
+    return sleep_until_flag(chan, tick, 0);
+}
+
+/* the same, not at all if *flag is set (checked under sched_lock, where a
+   wake without the big lock sets it: futex.c) */
+int sleep_until_flag(void *chan, uint64_t tick, volatile int *flag)
+{
     struct proc *p = current;
     if (signal_pending(p))
         return -EINTR;
-    wait_link(p, chan);
     p->wake_tick = tick;
     p->wake_ns = tick && tick == p->hr_tick ? p->hr_ns : 0;   /* (this call's own timeout: its exact end) */
     proc_deadline(p);
+    spin_lock(&sched_lock);
+    if (flag && *flag) {
+        spin_unlock(&sched_lock);
+        p->wake_tick = 0;
+        p->wake_ns = 0;
+        return 0;
+    }
+    wait_link(p, chan);
     p->state = P_SLEEPING;
+    spin_unlock(&sched_lock);
     sched();
+    spin_lock(&sched_lock);
     wait_unlink(p);
+    spin_unlock(&sched_lock);
     p->wake_tick = 0;
     p->wake_ns = 0;
     return signal_pending(p) ? -EINTR : 0;
@@ -699,12 +739,16 @@ int sleep_until(void *chan, uint64_t tick)
 void sleep_nointr(void *chan)
 {
     struct proc *p = current;
+    p->nointr = 1;
+    spin_lock(&sched_lock);
     wait_link(p, chan);
     p->state = P_SLEEPING;
-    p->nointr = 1;
+    spin_unlock(&sched_lock);
     sched();
     p->nointr = 0;
+    spin_lock(&sched_lock);
     wait_unlink(p);
+    spin_unlock(&sched_lock);
 }
 
 /* the same, with a time limit: for a wait the caller must sit out
@@ -712,14 +756,18 @@ void sleep_nointr(void *chan)
 void sleep_nointr_until(void *chan, uint64_t tick)
 {
     struct proc *p = current;
-    wait_link(p, chan);
     p->wake_tick = tick;
     proc_deadline(p);
-    p->state = P_SLEEPING;
     p->nointr = 1;
+    spin_lock(&sched_lock);
+    wait_link(p, chan);
+    p->state = P_SLEEPING;
+    spin_unlock(&sched_lock);
     sched();
     p->nointr = 0;
+    spin_lock(&sched_lock);
     wait_unlink(p);
+    spin_unlock(&sched_lock);
     p->wake_tick = 0;
 }
 
@@ -728,12 +776,16 @@ int sleep_killable(void *chan)
     struct proc *p = current;
     if (p->sig_pending & SIGBIT(SIGKILL))
         return -EINTR;
+    p->killable = 1;
+    spin_lock(&sched_lock);
     wait_link(p, chan);
     p->state = P_SLEEPING;
-    p->killable = 1;
+    spin_unlock(&sched_lock);
     sched();
     p->killable = 0;
+    spin_lock(&sched_lock);
     wait_unlink(p);
+    spin_unlock(&sched_lock);
     return (p->sig_pending & SIGBIT(SIGKILL)) ? -EINTR : 0;
 }
 
@@ -746,9 +798,11 @@ void wakeup(void *chan)
 {
     if (kprof_on && chan == &poll_chan)  /* who wakes every poller: by the caller's place */
         kprof_add(0, KPROF_WAKE | (int)((uint64_t)(unsigned long)__builtin_return_address(0) & 0x3FFFFFF), 0);
+    spin_lock(&sched_lock);
     for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
         if (p->chan == chan && p->state == P_SLEEPING)
-            proc_runnable(p);
+            proc_runnable_locked(p);
+    spin_unlock(&sched_lock);
 }
 
 /* one of chan's sleepers, the longest asleep there (the list's last: a
@@ -757,11 +811,13 @@ void wakeup(void *chan)
 void wakeup_one(void *chan)
 {
     struct proc *one = 0;
+    spin_lock(&sched_lock);
     for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
         if (p->chan == chan && p->state == P_SLEEPING)
             one = p;
     if (one)
-        proc_runnable(one);
+        proc_runnable_locked(one);
+    spin_unlock(&sched_lock);
 }
 
 static uint64_t poll_bit(const void *obj)
@@ -784,9 +840,11 @@ void poll_key_all(void)
 void poll_wake_key(const void *obj)
 {
     uint64_t bit = poll_bit(obj);
+    spin_lock(&sched_lock);
     for (struct proc *p = waitq[whash(&poll_chan)]; p; p = p->wnext)
         if (p->chan == &poll_chan && p->state == P_SLEEPING && (!p->poll_keyed || (p->poll_keys & bit)))
-            proc_runnable(p);
+            proc_runnable_locked(p);
+    spin_unlock(&sched_lock);
 }
 
 int poll_sleep(uint64_t deadline)

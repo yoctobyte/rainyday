@@ -35,6 +35,7 @@ CONFIG_ND_PENDING ?= 4      # frames waiting for one IPv6 neighbour
 CONFIG_NET_DGRAM ?= 65536   # the largest datagram sent whole (UDP, raw, ICMP): more is EMSGSIZE
 CONFIG_KPROF_SLOTS ?= 1024  # the sampling profiler's distinct places
 CONFIG_KPROF_REPORT ?= 65536    # its report's text, at most
+CONFIG_BIGLOCK  ?= y          # y: the big kernel lock alone (today's kernel); n: finer locks beside it (0192, spin.h)
 BUILD     := build/$(TOOLCHAIN)$(if $(filter-out pc,$(PROFILE)),-$(PROFILE))
 # include/: the kernel's own stdint.h (fixed widths the same on every arch);
 # the portable code includes "asm/<name>.h" (the arch's interface) and

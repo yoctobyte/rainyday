@@ -36,6 +36,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/dri.h"
 #include "dev/usbfs.h"
 #include "rulsw.h"
+#include "spin.h"
 #include "ntsync.h"
 #include "kvm.h"
 #include <rainyday/rpusb.h>             /* (RPUSB_HOST_MAX) */
@@ -5743,21 +5744,34 @@ long syscall_dispatch(struct trapframe *tf)
    kprof still counts their time, with no lock wait), nor for NT processes or a 32-bit ABI's translated numbers.
    user_return takes the lock after all if it has work (a signal, a
    reschedule, ...). */
-static int nolock_call(struct proc *me, uint64_t nr)
+static int nolock_call(struct proc *me, struct trapframe *tf)
 {
 #ifdef USER_ILP32
-    (void)me, (void)nr;
+    (void)me, (void)tf;
     return 0;
 #else
+    uint64_t nr = tf_nr(tf);
     if (zero_watch_on || trace_name || me->pt_flags || me->seccomp_mode || rulsw_on(me))
         return 0;
+    if (FINE_LOCKS && nr == __NR_futex) {       /* a private wake (CONFIG_BIGLOCK=n) */
+        int op = (int)tf_arg(tf, 1), cmd = op & ~128;
+        return (op & 128) && (cmd == 1 || cmd == 10);   /* FUTEX_PRIVATE_FLAG; FUTEX_WAKE, FUTEX_WAKE_BITSET */
+    }
     return nr == __NR_getpid || nr == __NR_gettid || nr == __NR_getuid || nr == __NR_geteuid ||
            nr == __NR_getgid || nr == __NR_getegid;
 #endif
 }
 
-static long nolock_dispatch(struct proc *me, uint64_t nr)
+static long nolock_dispatch(struct proc *me, struct trapframe *tf)
 {
+    uint64_t nr = tf_nr(tf);
+    if (nr == __NR_futex) {
+        long r = futex_wake_nolock(tf_arg(tf, 0), (int)tf_arg(tf, 1), (uint32_t)tf_arg(tf, 2),
+                                   (uint32_t)tf_arg(tf, 5));
+        if (r > 0)
+            smp_kick();                 /* (an idle CPU for whom it woke) */
+        return r;
+    }
     switch (nr) {
     case __NR_getpid:  return pid_vnr(me->tgid);
     case __NR_gettid:  return pid_vnr(me->pid);
@@ -5773,10 +5787,10 @@ static long syscall_dispatch1(struct trapframe *tf)
 {
     struct proc *me = current;
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
-    if (nolock_call(me, tf_nr(tf))) {
+    if (nolock_call(me, tf)) {
         me->orig_nr = tf_nr(tf);
         me->hr_tick = 0;
-        long r = nolock_dispatch(me, tf_nr(tf));
+        long r = nolock_dispatch(me, tf);
         tf_set_ret(tf, (uint64_t)r);
         me->nolock = 1;
         return r;
