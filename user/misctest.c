@@ -204,6 +204,30 @@ static void mds_test(void)
         printf("misctest: FAIL mds=force, yet mds says %s", v), bad = 1;
 }
 
+/* 0163: Spectre v1 mitigated on x86-64 (user pointers masked, user-indexed
+   tables by array_index_nospec), so the file never says Vulnerable there;
+   and a kernel address is still refused (the mask only works under speculation) */
+static void spectre_v1_test(void)
+{
+#if defined(__x86_64__)
+    char v[128] = "";
+    int fd = open("/sys/devices/system/cpu/vulnerabilities/spectre_v1", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, v, sizeof v - 1);
+        v[n > 0 ? n : 0] = 0;
+        close(fd);
+        if (!strncmp(v, "Vulnerable", 10))
+            printf("misctest: FAIL spectre_v1 says %s", v), bad = 1;
+    }
+    errno = 0;
+    if (write(1, (const void *)0xffff800000000000ul, 1) != -1 || errno != EFAULT)
+        printf("misctest: FAIL a kernel address written out: errno %d\n", errno), bad = 1;
+    errno = 0;
+    if (write(1, (const void *)0x00007ffffffffff0ul, 64) != -1 || errno != EFAULT)
+        printf("misctest: FAIL a range past the user half: errno %d\n", errno), bad = 1;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--environ"))
@@ -213,6 +237,7 @@ int main(int argc, char **argv)
     dirent_pad_test();
     procfd_place_test();
     mds_test();
+    spectre_v1_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());
