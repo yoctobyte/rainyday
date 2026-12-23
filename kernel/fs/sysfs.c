@@ -286,12 +286,12 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
     case NA_BROADCAST:
         k = ksnprintf(buf, n, "%s\n", lo || d->l3 ? "00:00:00:00:00:00" : "ff:ff:ff:ff:ff:ff");
         break;
-    case NA_MTU:      return put(buf, n, "%lu\n", lo ? 65536 : ETH_MTU);
+    case NA_MTU:      return put(buf, n, "%llu\n", lo ? 65536 : ETH_MTU);
     case NA_IFINDEX:
-    case NA_IFLINK:   return put(buf, n, "%lu\n", (uint64_t)index);
-    case NA_TYPE:     return put(buf, n, "%lu\n", lo ? 772 : d->l3 ? 65534 : 1);
-    case NA_ADDR_LEN: return put(buf, n, "%lu\n", lo || !d->l3 ? 6 : 0);
-    case NA_TXQLEN:   return put(buf, n, "%lu\n", 1000);
+    case NA_IFLINK:   return put(buf, n, "%llu\n", (uint64_t)index);
+    case NA_TYPE:     return put(buf, n, "%llu\n", lo ? 772 : d->l3 ? 65534 : 1);
+    case NA_ADDR_LEN: return put(buf, n, "%llu\n", lo || !d->l3 ? 6 : 0);
+    case NA_TXQLEN:   return put(buf, n, "%llu\n", 1000);
     case NA_UEVENT:
         k = ksnprintf(buf, n, "INTERFACE=%s\nIFINDEX=%d\n", lo ? "lo" : d->name, index);
         break;
@@ -299,9 +299,9 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
         k = ksnprintf(buf, n, "%s", !up || !carrier ? "down\n" : lo ? "unknown\n" : "up\n");
         break;
     case NA_CARRIER:                    /* (as Linux: not while it is down) */
-        return up ? put(buf, n, "%lu\n", (uint64_t)carrier) : -EINVAL;
+        return up ? put(buf, n, "%llu\n", (uint64_t)carrier) : -EINVAL;
     case NA_FLAGS:
-        return put(buf, n, "0x%lx\n", (lo ? 0x8 : d->l3 ? 0x1090 : 0x1002) | (uint64_t)(up ? 1 : 0));
+        return put(buf, n, "0x%llx\n", (lo ? 0x8 : d->l3 ? 0x1090 : 0x1002) | (uint64_t)(up ? 1 : 0));
     default: {
         uint64_t v = 0;
         if (d) {
@@ -309,7 +309,7 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
                                 d->rx_dropped, d->tx_dropped };
             v = all[which - NA_RX_BYTES];
         }
-        return put(buf, n, "%lu\n", v);
+        return put(buf, n, "%llu\n", v);
     }
     }
     return k < (int)n ? k : (long)n;
@@ -320,13 +320,13 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
 static long gen_disk_size(struct inode *ip, char *buf, size_t n)
 {
     struct blkdev *d = blk_find((uint32_t)ip->arg);
-    return put(buf, n, "%lu\n", d ? d->sectors : 0);
+    return put(buf, n, "%llu\n", d ? d->sectors : 0);
 }
 
 static long gen_disk_ro(struct inode *ip, char *buf, size_t n)
 {
     struct blkdev *d = blk_find((uint32_t)ip->arg);
-    return put(buf, n, "%lu\n", (uint64_t)(d && d->readonly));
+    return put(buf, n, "%llu\n", (uint64_t)(d && d->readonly));
 }
 
 /* a loop device's file (reading it unbound: ENOENT, as Linux has none) */
@@ -514,7 +514,7 @@ static long gen_rtc(struct inode *ip, char *buf, size_t n)
         return ksnprintf(buf, n, "%04d-%02d-%02d\n", t[0], t[1], t[2]);
     if (ip->arg == 1)
         return ksnprintf(buf, n, "%02d:%02d:%02d\n", t[3], t[4], t[5]);
-    return put(buf, n, "%lu\n", rtc_epoch());
+    return put(buf, n, "%llu\n", rtc_epoch());
 }
 
 /* an interface's directory: under its PCI function, as Linux's

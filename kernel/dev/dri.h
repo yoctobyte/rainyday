@@ -35,7 +35,7 @@ void dribuf_owner_gone(const void *owner);
 long dribuf_dmabuf_new(const void *owner, const struct drihost_dmabuf *a, int cloexec);
 void dri_buf_gone(const void *owner, uint64_t id);
 uint64_t dribuf_id(struct file *f);
-long dribuf_lseek(struct file *f, int64_t off, int whence);
+int64_t dribuf_lseek(struct file *f, int64_t off, int whence);
 long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
                  uint64_t *pa, int *wc, struct file **devf);
 long dribuf_ioctl(struct file *f, uint64_t req, unsigned long arg);
@@ -59,7 +59,7 @@ static inline long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg
 static inline int drihost_poll(struct file *f) { (void)f; return 0; }
 static inline void dri_make_nodes(void) {}
 /* (no fences or buffers are ever made: these see none) */
-static inline long dribuf_lseek(struct file *f, int64_t off, int whence) { (void)f; (void)off; (void)whence; return -29; }
+static inline int64_t dribuf_lseek(struct file *f, int64_t off, int whence) { (void)f; (void)off; (void)whence; return -29; }
 static inline long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
                                uint64_t *pa, int *wc, struct file **devf)
 { (void)f; (void)len; (void)prot; (void)off; (void)mapf; (void)foff; (void)pa; (void)wc; (void)devf; return -19; }

@@ -6,10 +6,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void *kmalloc(size_t n);
-void *kzalloc(size_t n);
+/* (the sizes 64 bits on every arch: a 32-bit size_t would cut a product
+   that is too large to a small block) */
+void *kmalloc(uint64_t n);
+void *kzalloc(uint64_t n);
 void kfree(void *p);
-void *krealloc(void *p, size_t n);
+void *krealloc(void *p, uint64_t n);
 char *kstrdup(const char *s);
 
 struct kmalloc_stats {

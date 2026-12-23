@@ -34,6 +34,9 @@
 #elif defined __powerpc64__
 #define ARCH_HERE AUDIT_ARCH_PPC64LE
 #define TRAP_RET 0
+#elif defined __arm__
+#define ARCH_HERE AUDIT_ARCH_ARM
+#define TRAP_RET 0
 #else
 #define ARCH_HERE AUDIT_ARCH_X86_64
 #define TRAP_RET SYS_getppid

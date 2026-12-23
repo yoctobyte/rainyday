@@ -4,11 +4,11 @@
 # one), sysroot/ (glibc, Linux's headers and libgcc: Debian's or Ubuntu's cross
 # packages; riscv64's from Debian stable whatever the host is, as Ubuntu's need
 # an RVA23 CPU, with vectors).
-#   tools/arch-fetch.sh aarch64|riscv64|...    (the machine's name, uname -m)
+#   tools/arch-fetch.sh aarch64|riscv64|...    (Alpine's name for it: uname -m's but for armv7)
 set -euo pipefail
 arch=${1:?usage: arch-fetch.sh ARCH}
 case $arch in
-  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; *) deb=$arch ;;
+  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; armv7) deb=armhf ;; *) deb=$arch ;;
 esac
 d=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 site=https://dl-cdn.alpinelinux.org/alpine/latest-stable

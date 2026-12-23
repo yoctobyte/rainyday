@@ -4,11 +4,12 @@
 #   ARCH=riscv64 tools/arch-cc.sh cc's arguments...
 A=${ARCH:?arch-cc: ARCH=}
 case $A in
-  ppc64le) T=powerpc64le-linux-gnu ;; *) T=$A-linux-gnu ;;
+  ppc64le) T=powerpc64le-linux-gnu ;; armv7) T=arm-linux-gnueabihf ;; *) T=$A-linux-gnu ;;
 esac
 case $A in
   riscv64) M=-march=rv64gc ;;                   # (Ubuntu's clang makes RVA23 code)
   loongarch64) M=-Wl,--no-relax ;;              # (lld 21 leaves IRELATIVE's addresses behind: a crash before main)
+  armv7) M='-march=armv7-a -mfpu=vfpv3-d16' ;;
   *) M= ;;
 esac
 R=${RAINYDAY_ARCHES:-/scratch/rainyday}/$A/sysroot/usr

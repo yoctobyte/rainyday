@@ -55,7 +55,6 @@ int signal_wanted(struct proc *p, int sig)
 
 /* siginfo_t as Linux lays it out for x86-64: signo, errno, code, then a
    union at 16 whose shape the signal and code choose */
-#define SI_FIELDS (UWORD == 4 ? 12 : 16)        /* siginfo's union: after three ints, word-aligned */
 
 void siginfo_out(int sig, const struct ksiginfo *k, void *out)
 {

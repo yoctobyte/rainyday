@@ -72,7 +72,7 @@ static void ranges_read(void)
             room[IO].next = bus > 0x1000 ? bus : 0x1000;        /* (0: "no address"; the first of it left to old devices) */
             room[IO].end = 0xC000;      /* (dev/pci.c's hotplug has the rest) */
         } else if (kind >= 2) {
-            int k = bus + size <= 1UL << 32 ? MEM : HIGH;
+            int k = bus + size <= 1ULL << 32 ? MEM : HIGH;
             if (room[k].end)
                 continue;
             if (bus != cpu) {

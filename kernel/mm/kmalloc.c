@@ -130,14 +130,14 @@ static void *alloc_large(size_t total)
     return h;
 }
 
-void *kmalloc(size_t n)
+void *kmalloc(uint64_t n)
 {
     /* no more than fits: n + HEADER, rounded up to a page, does not wrap,
        and its page count fits the header's 32 bits (audit: no caller was
        found that asks more, but such a size came back as a small block) */
     if (n > (size_t)-1 - 2 * PAGE_SIZE || n / PAGE_SIZE >= (size_t)UINT32_MAX - 1)
         return 0;
-    size_t total = n + HEADER;
+    size_t total = (size_t)n + HEADER;
     struct header *h;
     if (total <= ((size_t)1 << MAX_SHIFT)) {
         int cls = 0;
@@ -157,11 +157,11 @@ void *kmalloc(size_t n)
     return (char *)h + HEADER;
 }
 
-void *kzalloc(size_t n)
+void *kzalloc(uint64_t n)
 {
     void *p = kmalloc(n);
     if (p)
-        memset(p, 0, n);
+        memset(p, 0, (size_t)n);
     return p;
 }
 
@@ -206,7 +206,7 @@ void kmalloc_stats(struct kmalloc_stats *s)
     s->small_live = small_live;
 }
 
-void *krealloc(void *p, size_t n)
+void *krealloc(void *p, uint64_t n)
 {
     if (!p)
         return kmalloc(n);

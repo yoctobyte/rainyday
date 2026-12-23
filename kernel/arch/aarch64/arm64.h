@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include "../common/common.h"
+#include "../common/gic.h"
 
 #define read_sysreg(r) ({ uint64_t v_; __asm__ volatile ("mrs %0, " #r : "=r"(v_)); v_; })
 #define write_sysreg(v, r) ({ uint64_t v_ = (v); __asm__ volatile ("msr " #r ", %0" : : "r"(v_) : "memory"); })
@@ -17,13 +18,6 @@ static inline void dsb_sy(void) { __asm__ volatile ("dsb sy" : : : "memory"); }
 #define ID_FIELD(r, b) ((read_sysreg(r) >> (b)) & 0xF)
 
 extern int cpu_has_pan;                 /* cpu.c */
-
-/* gic.c */
-int gic_init(void);                     /* the interrupt controller the device tree names; -1: none known */
-void gic_cpu_init(void);                /* another CPU's part of it */
-void gic_handle(int user);              /* the interrupts pending, each to its handler */
-void irq_percpu(int irq, void (*fn)(int user));    /* a private interrupt's (PPI's) handler, one for all CPUs */
-void irq_percpu_on(int irq);            /* enabled on this CPU */
 
 /* its.c: message interrupts of a GICv3 */
 #define LPI_FIRST 8192

@@ -430,9 +430,9 @@ uint64_t uvm_mapped(struct proc *p, uint64_t lo, uint64_t hi, int data)
 int uvm_may_grow(struct proc *p, uint64_t n, int data)
 {
     uint64_t as = p->rlim[9].cur, dl = p->rlim[2].cur;
-    if (as != ~0UL && (n > as || uvm_mapped(p, 0, USER_TOP, 0) > as - n))
+    if (as != ~0ULL && (n > as || uvm_mapped(p, 0, USER_TOP, 0) > as - n))
         return 0;
-    if (data && dl != ~0UL && (n > dl || uvm_mapped(p, 0, USER_TOP, 1) > dl - n))
+    if (data && dl != ~0ULL && (n > dl || uvm_mapped(p, 0, USER_TOP, 1) > dl - n))
         return 0;
     return 1;
 }

@@ -382,7 +382,7 @@ int main(int argc, char **argv)
     /* robust futexes: get_robust_list, and owners that die */
     struct robust_list_head *head;
     size_t len;
-    check("get_robust_list", syscall(SYS_get_robust_list, 0, &head, &len) == 0 && head && len == 24);
+    check("get_robust_list", syscall(SYS_get_robust_list, 0, &head, &len) == 0 && head && len == 3 * sizeof(long));
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
     pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST);

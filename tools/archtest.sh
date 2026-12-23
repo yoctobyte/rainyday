@@ -22,7 +22,8 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mount -t tmpfs tmp /tmp; cd /tmp
 t() { if [ "$2" = "$3" ]; then echo "arch: ok $1"; else echo "arch: FAIL $1: got '$2', not '$3'"; fi; }
-t machine "$(uname -m)" "$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline)"
+m=$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline); [ "$m" = armv7 ] && m=armv7l
+t machine "$(uname -m)" "$m"
 t release "$(. /etc/os-release; echo $ID)" alpine
 t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
 t arithmetic "$(awk 'BEGIN { printf "%.6f", exp(1) * 3 }')" 8.154845
@@ -76,7 +77,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   [[ -z ${ONLY:-} || $ONLY == "$name" ]] || return 0
   mkdir "$w"; cd "$w" || exit 1
   names+=("$name")
-  [[ $arch == aarch64 ]] && more=(-semihosting-config enable=on,target=native)
+  [[ $arch == aarch64 || $arch == armv7 ]] && more=(-semihosting-config enable=on,target=native)
   while (( $(jobs -rp | wc -l) >= ${JOBS:-3} )); do wait -n; done
   (
   for i in 0 1 2; do head -c 1048576 /dev/urandom > "disk$i"; done
@@ -85,7 +86,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   head -c 1048576 /dev/urandom > hot; hot=$(sha256sum < hot | cut -d' ' -f1)
   : > log
   [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
-  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-${arch%le}" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
+  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
     -qmp unix:qmp,server=on,wait=off -serial stdio -global virtio-mmio.force-legacy=false \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
@@ -105,6 +106,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   ) &
 }
 names=()
+qemu=${arch%le}; [[ $arch == armv7 ]] && qemu=arm
 done=33                         # QEMU's status after a shutdown
 mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
 # PCI: each device on the root bus or behind a port of its own
@@ -156,6 +158,16 @@ aarch64)
   disks=3
   run uefi-acpi-lines 2 -machine virt,gic-version=3,its=off -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device e1000,netdev=n0
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
+armv7)                          # (one CPU so far)
+  disks=1 msi=none
+  run cortex-a15 1 -machine virt -cpu cortex-a15 "${mmio[@]}"
+  run cortex-a7-el2 1 -machine virt,virtualization=on -cpu cortex-a7 "${mmio[@]}"
+  mem=3G                        # (more RAM than the kernel maps)
+  run cortex-a15-3g 1 -machine virt -cpu cortex-a15 "${mmio[@]}"
+  disks=3 msi=v2m mem=512M
+  run pci-msi 1 -machine virt -cpu cortex-a15 "${pci[@]}" -device e1000,netdev=n0
+  msi=none
+  run pci-lines 1 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
 riscv64)
   disks=1 msi=none
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"

@@ -19,6 +19,7 @@
 #include "lib/string.h"
 #include "mm.h"
 #include "uaccess.h"
+#include "uabi.h"
 #include "asm/layout.h"
 #include "asm/atomic.h"
 
@@ -506,6 +507,8 @@ static long timeout2(unsigned long uts, int clock, uint64_t *tick)
     int64_t ts[2];
     if (copy_from_user(ts, uts, sizeof ts))
         return -EFAULT;
+    if (UWORD == 4)                     /* (its nsec is a long; what follows it is padding) */
+        ts[1] = (int32_t)ts[1];
     long r = abs_tick(clock, ts, tick);
     if (r == 0 && *tick == 0)
         *tick = 1;

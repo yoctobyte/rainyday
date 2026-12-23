@@ -31,7 +31,7 @@ struct fs_ops {
     int (*rename)(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
                   const char *nname, size_t nlen);
     long (*read)(struct inode *ip, uint64_t off, void *buf, uint64_t n);
-    long (*seek_data)(struct inode *ip, uint64_t off, int hole);   /* lseek SEEK_DATA/SEEK_HOLE (0: none) */
+    int64_t (*seek_data)(struct inode *ip, uint64_t off, int hole);   /* lseek SEEK_DATA/SEEK_HOLE (0: none) */
     long (*write)(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
     int (*truncate)(struct inode *ip, uint64_t size);
     /* free the blocks wholly inside [off, off + len) and zero the rest of
@@ -544,7 +544,7 @@ long event_install(int kind, void *priv, int flags);   /* a new descriptor for i
 #define FS_MTIME 2
 #define FS_CTIME 4
 void fs_stamp(struct inode *ip, int what);
-long fs_seek_data(struct inode *ip, uint64_t off, int hole);    /* SEEK_DATA (0), SEEK_HOLE (1); -ENXIO */
+int64_t fs_seek_data(struct inode *ip, uint64_t off, int hole);    /* SEEK_DATA (0), SEEK_HOLE (1); -ENXIO */
 void fs_atime(struct inode *ip);        /* a read: relatime's rule */
 #define FSN_ACCESS      0x001
 #define FSN_MODIFY      0x002

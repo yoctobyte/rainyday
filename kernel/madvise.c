@@ -17,6 +17,7 @@
 #include "fs.h"
 #include "kmalloc.h"
 #include "uaccess.h"
+#include "uabi.h"
 
 #define MADV_NORMAL          0
 #define MADV_RANDOM          1
@@ -182,7 +183,7 @@ static long advise(struct proc *p, uint64_t start, uint64_t len, int advice)
     if (!known(advice))
         return -EINVAL;
     uint64_t rlen = PAGE_ROUND_UP(len);
-    if (rlen < len || start + rlen < start)
+    if (rlen < len || start + rlen < start || (UWORD == 4 && (start + rlen) >> 32))
         return -EINVAL;
     uint64_t end = start + rlen;
     if (end == start)
@@ -230,10 +231,11 @@ long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, 
     uint64_t *iov = kmalloc(n ? n * 16 : 1);
     if (!iov)
         return -ENOMEM;
-    if (copy_from_user(iov, uiov, n * 16)) {
+    if (copy_from_user(iov, uiov, n * IOVEC_SIZE)) {
         kfree(iov);
         return -EFAULT;
     }
+    IOVECS_WIDEN(iov, n);
     long err = 0, done = 0;
     struct proc *t = pidfd_proc(pidfd, 0, &err);
     int self = t && t->mm == current->mm;
@@ -288,7 +290,7 @@ long sys_mseal(uint64_t start, uint64_t len, uint64_t flags)
     if (flags || (start & (PAGE_SIZE - 1)))
         return -EINVAL;
     uint64_t rlen = PAGE_ROUND_UP(len);
-    if (rlen < len || start + rlen < start)
+    if (rlen < len || start + rlen < start || (UWORD == 4 && (start + rlen) >> 32))
         return -EINVAL;
     uint64_t end = start + rlen;
     if (end == start)

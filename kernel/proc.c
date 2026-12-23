@@ -288,7 +288,7 @@ static struct proc *proc_alloc(void)
     p->umask = 022;
     /* Linux's defaults: what fork does not copy over, init starts with */
     for (int r = 0; r < NRLIMIT; r++)
-        p->rlim[r].cur = p->rlim[r].max = ~0UL;     /* RLIM_INFINITY */
+        p->rlim[r].cur = p->rlim[r].max = ~0ULL;     /* RLIM_INFINITY */
     p->rlim[3].cur = 8 << 20;                       /* RLIMIT_STACK: 8 MiB */
     p->rlim[4].cur = 0;                             /* RLIMIT_CORE */
     p->rlim[7].cur = 1024;                          /* RLIMIT_NOFILE */
@@ -848,7 +848,7 @@ void itimer_cpu_set(struct proc *l, int which, uint64_t value, uint64_t interval
    second after, SIGKILL at the hard one) */
 static void cpu_limits(struct proc *p)
 {
-    int limited = p->rlim[0].cur != ~0UL || p->rlim[0].max != ~0UL;
+    int limited = p->rlim[0].cur != ~0ULL || p->rlim[0].max != ~0ULL;
     struct proc *l = proc_leader(p);
     if (!limited && !l->itv_at[0] && !l->itv_at[1])
         return;
@@ -1062,17 +1062,16 @@ static void robust_exit(struct proc *p)
     uint64_t head = p->robust_head;
     if (!head || !p->mm)
         return;
-    uint64_t h[3];
+    uint8_t h[3 * UWORD], w[UWORD];
     if (copy_from_user(h, head, sizeof h))
         return;
-    int64_t off = (int64_t)h[1];
-    uint64_t pending = h[2] & ~1UL;
-    uint64_t e = h[0] & ~1UL;
+    int64_t off = arg_long(get_word(h + UWORD));
+    uint64_t pending = get_word(h + 2 * UWORD) & ~1ULL;
+    uint64_t e = get_word(h) & ~1ULL;
     for (int n = 0; e && e != head && n < 2048; n++) {
-        uint64_t next;
-        if (get_user(next, e))
+        if (copy_from_user(w, e, sizeof w))
             break;
-        next &= ~1UL;
+        uint64_t next = get_word(w) & ~1ULL;
         if (e != pending)
             owner_died(p, e + (uint64_t)off);
         e = next;
@@ -1524,9 +1523,10 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
         if (w.pid) {
             si[0] = SIGCHLD;
             si[2] = w.code;
-            si[4] = w.pid;
-            si[5] = (int32_t)w.uid;
-            si[6] = w.code == CLD_EXITED ? (w.status >> 8) & 0xFF :
+            int u = SI_FIELDS / 4;
+            si[u] = w.pid;
+            si[u + 1] = (int32_t)w.uid;
+            si[u + 2] = w.code == CLD_EXITED ? (w.status >> 8) & 0xFF :
                     w.code == CLD_STOPPED ? (w.status >> 8) & 0xFF :
                     w.code == CLD_CONTINUED ? SIGCONT : w.status & 0x7F;
         }
@@ -1582,7 +1582,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     /* RLIMIT_NPROC: the processes and threads of the caller's real user, as
        Linux counts them; root and CAP_SYS_RESOURCE or CAP_SYS_ADMIN not
        held to it (ticket 0066: one user could fill the table) */
-    if (p->rlim[6].cur != ~0UL && p->uid != 0 && !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN)) {
+    if (p->rlim[6].cur != ~0ULL && p->uid != 0 && !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN)) {
         uint64_t mine = 0;
         for (int i = 0; i < proc_hi; i++)
             if (procs[i].state != P_UNUSED && procs[i].uid == p->uid)

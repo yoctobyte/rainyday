@@ -26,6 +26,11 @@
 #define BIG      (1UL << 36)
 #define PLACE    0x2000000000UL
 #define NEAR     0x1000000000UL
+#elif defined __arm__
+#define PAST_END 0x70000000UL
+#define BIG      (1UL << 29)
+#define PLACE    0x40000000UL
+#define NEAR     0x28000000UL
 #else
 #define PAST_END 0x7ff000000000UL
 #endif

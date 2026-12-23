@@ -235,6 +235,8 @@ int main(void)
        nothing of libc's lands in the arena's holes */
 #ifdef __riscv
     arena = (char *)0x1000000000UL;         /* (Sv39: 256 GiB for a program) */
+#elif defined __arm__
+    arena = (char *)0x40000000UL;
 #else
     arena = (char *)0x100000000000UL;
 #endif

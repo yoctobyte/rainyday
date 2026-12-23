@@ -9,6 +9,7 @@
 
    The timers live in one table; the tick looks only when one is armed. */
 #include <stdint.h>
+#include "uabi.h"
 #include "proc.h"
 #include "ns.h"
 #include "errno.h"
@@ -133,7 +134,7 @@ static void disarm(struct ptimer *t)
     t->next = 0;
 }
 
-/* sev: a struct sigevent (value 0, signo 8, notify 12, tid 16), or 0 for
+/* sev: a struct sigevent (value, a word; then signo, notify, tid), or 0 for
    SIGALRM with the timer id as its value */
 long ptimer_create(int clock, const uint8_t *sev, int *idp)
 {
@@ -149,10 +150,10 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp)
     uint64_t value = 0;
     struct proc *thread = current;
     if (sev) {
-        value = *(const uint64_t *)sev;
-        signo = *(const int32_t *)(sev + 8);
-        notify = *(const int32_t *)(sev + 12);
-        tid = *(const int32_t *)(sev + 16);
+        value = get_word(sev);
+        signo = *(const int32_t *)(sev + UWORD);
+        notify = *(const int32_t *)(sev + UWORD + 4);
+        tid = *(const int32_t *)(sev + UWORD + 8);
         if (notify == SIGEV_THREAD_ID) {
             thread = proc_find_user(tid);
             if (!thread || !live_proc(thread) || thread->tgid != l->tgid)

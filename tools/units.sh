@@ -17,7 +17,7 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    (or riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+# ARCH=aarch64    (or armv7, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
 #                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
@@ -43,6 +43,7 @@ if [[ $arch != x86_64 ]]; then
     aarch64) QEMU_CPU=${QEMU_CPU:--cpu cortex-a57} ;;
     ppc64le) QEMU_CPU=${QEMU_CPU:--cpu power9} MACHINE=${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}
       QEMU_EXTRA="-nodefaults ${QEMU_EXTRA:-}" ;;
+    armv7) QEMU_CPU=${QEMU_CPU:--cpu cortex-a15} BUSYBOX_RUN=${BUSYBOX_RUN/%qemu-armv7/qemu-arm} ;;
     *) QEMU_CPU=${QEMU_CPU:-} ;;
   esac
 fi
@@ -52,13 +53,14 @@ tests=("$@")
 work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
+small=; [[ $arch == armv7 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 extra=()
 for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
     "${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}" --threadsafe -I"$here/../include/uapi" "$here/../user/$t.c" "$work/$t" >"$work/$t.cc" 2>&1 ||
       { grep -m1 error "$work/$t.cc"; exit 1; }
   elif [[ $arch != x86_64 ]]; then
-    ARCH=$arch "$here/arch-cc.sh" -O2 -w -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
+    ARCH=$arch "$here/arch-cc.sh" -O2 -w -pthread $small -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   else
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
@@ -82,8 +84,8 @@ else
 fi
 if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
-  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-${arch%le}" -machine "${MACHINE:-virt}" ${QEMU_CPU} -m 1G ${QEMU_EXTRA:-} \
-    ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 ]] && echo "-semihosting-config enable=on,target=native") \
+  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( [[ $arch == armv7 ]] && echo arm || echo "${arch%le}")" -machine "${MACHINE:-virt}" ${QEMU_CPU} -m 1G ${QEMU_EXTRA:-} \
+    ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv7 ]] && echo "-semihosting-config enable=on,target=native") \
     -global virtio-mmio.force-legacy=false -netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le ]] && echo pci || echo device),netdev=n0 "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086

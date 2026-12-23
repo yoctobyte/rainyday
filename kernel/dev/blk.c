@@ -4,6 +4,7 @@
    moved by where the partition starts. Each has its node in devtmpfs. */
 #include <stdint.h>
 #include "blk.h"
+#include "../uabi.h"
 #include "../fs.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -320,11 +321,6 @@ void blk_drop_parts(struct blkdev *disk)
 #define BLKPG_DEL_PARTITION     2
 #define BLKPG_RESIZE_PARTITION  3
 
-struct blkpg_ioctl_arg {
-    int32_t op, flags, datalen;
-    uint64_t data;                      /* (a user pointer) */
-};
-
 struct blkpg_partition {
     int64_t start, length;              /* in bytes */
     int32_t pno;
@@ -353,18 +349,22 @@ static int overlaps(struct blkdev *disk, uint64_t start, uint64_t n, int skip)
 
 long blk_pg(struct blkdev *disk, unsigned long arg)
 {
-    struct blkpg_ioctl_arg a;
+    /* struct blkpg_ioctl_arg: op, flags, datalen, and a pointer to the partition */
+    uint8_t a[UWORD == 4 ? 16 : 24];
+    int32_t op;
     struct blkpg_partition pp;
     if (!capable(CAP_SYS_ADMIN))
         return -EACCES;
-    if (copy_from_user(&a, arg, sizeof a) || copy_from_user(&pp, (unsigned long)a.data, sizeof pp))
+    if (copy_from_user(a, arg, sizeof a) ||
+        copy_from_user(&pp, (unsigned long)get_word(a + sizeof a - UWORD), sizeof pp))
         return -EFAULT;
     if (disk->partno || disk->noparts)
         return -EINVAL;
+    memcpy(&op, a, 4);
     int pno = pp.pno;
     if (pno <= 0 || pno >= VD_MINORS)
         return -EINVAL;
-    if (a.op == BLKPG_DEL_PARTITION) {
+    if (op == BLKPG_DEL_PARTITION) {
         struct blkdev *p = part_of(disk, pno);
         if (!p)
             return -ENXIO;
@@ -374,13 +374,13 @@ long blk_pg(struct blkdev *disk, unsigned long arg)
         drop_part(p);
         return 0;
     }
-    if (a.op != BLKPG_ADD_PARTITION && a.op != BLKPG_RESIZE_PARTITION)
+    if (op != BLKPG_ADD_PARTITION && op != BLKPG_RESIZE_PARTITION)
         return -EINVAL;
     if (pp.start < 0 || pp.length <= 0 || pp.start + pp.length < 0 ||
         (pp.start | pp.length) & (int64_t)(blk_lbsize(disk) - 1))
         return -EINVAL;
     uint64_t start = (uint64_t)pp.start / 512, n = (uint64_t)pp.length / 512;
-    if (a.op == BLKPG_ADD_PARTITION) {
+    if (op == BLKPG_ADD_PARTITION) {
         if (part_of(disk, pno) || overlaps(disk, start, n, 0))
             return -EBUSY;
         struct blkdev *p = blk_add_part(disk, pno, start, n);

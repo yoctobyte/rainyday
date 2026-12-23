@@ -156,7 +156,7 @@ int main(void)
     CHECK(find("micetest mouse", &mn, &en, bits, sizeof bits) == 0 && mn >= 0 && en >= 0,
           "/proc/bus/input/devices: the mouse with mouseN and eventN");
     printf("micetest: listed with mouse%d event%d\n%s", mn, en, bits);
-    CHECK(strstr(bits, "B: EV=7\n") && strstr(bits, "B: REL=103\n") && strstr(bits, "B: KEY=1f0000 0 0 0 0\n"),
+    CHECK(strstr(bits, "B: EV=7\n") && strstr(bits, "B: REL=103\n") && strstr(bits, sizeof(long) == 4 ? "B: KEY=1f0000 0 0 0 0 0 0 0 0\n" : "B: KEY=1f0000 0 0 0 0\n"),
           "the mouse's bitmaps as Linux prints them");
     char path[64];
     snprintf(path, sizeof path, "/dev/input/mouse%d", mn);

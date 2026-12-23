@@ -57,7 +57,7 @@ static void set_adj(int v)
 /* touch pages of a huge mapping until killed; MB done reported through w */
 static void hog(int w, long limit_mb)
 {
-    size_t len = (size_t)64 << 30;
+    size_t len = sizeof(long) == 4 ? (size_t)0x70000000 : (size_t)(64ULL << 30);    /* (or most of a 32-bit half) */
     char *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED)
         _exit(3);

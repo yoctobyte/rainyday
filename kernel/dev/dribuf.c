@@ -362,14 +362,14 @@ uint64_t dribuf_id(struct file *f)
     return f->kind == FILE_DMABUF ? ((struct dbuf *)f->priv)->id : 0;
 }
 
-long dribuf_lseek(struct file *f, int64_t off, int whence)
+int64_t dribuf_lseek(struct file *f, int64_t off, int whence)
 {
     struct dbuf *d = f->priv;
     int64_t base = whence == 0 ? 0 : whence == 1 ? (int64_t)f->off : whence == 2 ? (int64_t)d->size : -1;
     if (base < 0 || base + off < 0)
         return -EINVAL;
     f->off = (uint64_t)(base + off);
-    return (long)f->off;
+    return (int64_t)f->off;
 }
 
 /* a buffer's mmap: its memfd's pages (*mapf, held, at *foff) or its

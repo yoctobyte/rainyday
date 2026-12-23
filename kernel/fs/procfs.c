@@ -26,6 +26,7 @@ extern uint64_t boot_epoch;
 #include "../net/socket.h"
 #include "../multiboot.h"
 #include "../uaccess.h"
+#include "../uabi.h"
 #include "../keys.h"
 #include "asm/smp.h"
 #include "asm/setup.h"
@@ -410,11 +411,11 @@ static long gen_pid_limits(struct inode *ip, char *buf, size_t n)
     APPEND("%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
     for (int r = 0; r < NRLIMIT; r++) {
         char soft[24], hard[24];
-        if (p->rlim[r].cur == ~0UL)
+        if (p->rlim[r].cur == ~0ULL)
             ksnprintf(soft, sizeof soft, "unlimited");
         else
             ksnprintf(soft, sizeof soft, "%llu", p->rlim[r].cur);
-        if (p->rlim[r].max == ~0UL)
+        if (p->rlim[r].max == ~0ULL)
             ksnprintf(hard, sizeof hard, "unlimited");
         else
             ksnprintf(hard, sizeof hard, "%llu", p->rlim[r].max);
@@ -601,10 +602,11 @@ static long gen_pid_auxv(struct inode *ip, char *buf, size_t n)
     struct proc *p = proc_find(ip->arg);
     if (!p || !p->mm || !ptrace_may_access_fs(p))
         return 0;
-    size_t k = (size_t)p->mm->auxv_words * 8;
+    size_t k = (size_t)p->mm->auxv_words * UWORD;
     if (k > n)
         k = n;
-    memcpy(buf, p->mm->auxv, k);
+    for (size_t i = 0; (i + 1) * UWORD <= k; i++)
+        put_word(buf + i * UWORD, p->mm->auxv[i]);
     return (long)k;
 }
 

@@ -1,4 +1,4 @@
-/* Rainyday: what the 64-bit machines with an MMU and a device tree share
+/* Rainyday: what the machines with an MMU and a device tree share
    (arch/common/: page tables, the big lock, the tick, the device tree's
    memory, PCI, clock and serial ports), and what each such arch provides
    for it. x86-64 and Xtensa have their own of all this. Beside these an

@@ -18,7 +18,7 @@ int dtb_init(void)
 {
     static int r = 1;
     if (r > 0)                          /* (boot.S mapped it, in the direct map's first part) */
-        r = boot_dtb && !(boot_dtb & 7) && boot_dtb < DIRECT_MAP_SIZE ? fdt_init(P2V(boot_dtb)) : -1;
+        r = boot_dtb && !(boot_dtb & 7) && boot_dtb - RAM_BASE < DIRECT_MAP_SIZE ? fdt_init(P2V(boot_dtb)) : -1;
     return r;
 }
 

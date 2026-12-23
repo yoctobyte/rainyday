@@ -27,6 +27,7 @@
 #include "../proc.h"
 #include "../fs.h"
 #include "../errno.h"
+#include "asm/layout.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -45,8 +46,11 @@ enum {
 #define F_PSH 0x08
 #define F_ACK 0x10
 
-#define SBUF (256 * 1024)               /* a ring: sent-unacked, then unsent */
-#define RBUF (256 * 1024)               /* a ring: received, not yet read */
+#ifndef ARCH_TCP_BUF
+#define ARCH_TCP_BUF (256 * 1024)
+#endif
+#define SBUF ARCH_TCP_BUF               /* a ring: sent-unacked, then unsent */
+#define RBUF ARCH_TCP_BUF               /* a ring: received, not yet read */
 #define RCV_WSCALE 3                    /* RBUF >> 3 fits the 16-bit window field */
 _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define MSS_DEFAULT 536

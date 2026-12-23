@@ -19,6 +19,10 @@
 #include "common.h"
 #include "pt.h"
 
+#ifndef PT_KERNEL_LOW
+#define PT_KERNEL_LOW DIRECT_MAP        /* where the kernel's addresses begin */
+#endif
+
 int nx_supported = 1;
 
 uint64_t vm_kernel_pml4(void)
@@ -75,7 +79,7 @@ static uint64_t table_alloc(void)       /* zeroed; before the allocator runs, fr
 #ifdef PT_DIRECT_FIXED                  /* (a window of the CPU's: all there from the start) */
 void vm_map_ram(void) { }
 uint64_t arch_direct_map(uint64_t top) { (void)top; return DIRECT_MAP_SIZE; }
-#else
+#elif !defined PT_DIRECT_OWN            /* (32 bits: the arch's own vm_map_ram and arch_direct_map) */
 /* RAM [lo, hi) into the direct map: whole GiBs as one block, the rest of a
    GiB in 2 MiB ones (a partly covered 2 MiB too: the ends of RAM), so
    that no device register beside RAM gets a cacheable alias. boot.S has
@@ -254,7 +258,7 @@ static int is_user(uint64_t pml4, uint64_t va)
 /* the level-2 entry for va (tables above made if create); 0: none */
 static uint64_t *walk_pd(uint64_t pml4, uint64_t va, int create)
 {
-    if (pml4 == vm_kernel_pml4() ? va < DIRECT_MAP : va >= USER_TOP)
+    if (pml4 == vm_kernel_pml4() ? va < PT_KERNEL_LOW : va >= USER_TOP)
         return 0;                       /* (a program's space: only its half) */
     uint64_t *table = pml4 == vm_kernel_pml4() ? pt_kernel : P2V(pml4);
     for (int shift = PT_TOP_SHIFT; shift > 21; shift -= 9) {
@@ -511,7 +515,7 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
            allow; a fault after gives the rest back, page by page */
         uint64_t *pde = walk_pd(pml4, va, 0);
         uint64_t f = pt_flags(*pde, 1), keep = f & flags & (PTE_W | PTE_U);
-        *pde = pt_leaf(PTE_ADDR(f), (f & ~(PTE_W | PTE_U) & ~PTE_ADDR(~0UL)) | keep | (flags & PTE_NX) | PTE_PS, 1);
+        *pde = pt_leaf(PTE_ADDR(f), (f & ~(PTE_W | PTE_U) & ~PTE_ADDR(~0ULL)) | keep | (flags & PTE_NX) | PTE_PS, 1);
         tlb_va(pml4, va);
         return 1;
     }

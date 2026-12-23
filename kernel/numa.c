@@ -15,6 +15,7 @@
 #include "fs.h"
 #include "lib/string.h"
 #include "uaccess.h"
+#include "uabi.h"
 
 #define MPOL_DEFAULT             0
 #define MPOL_PREFERRED           1
@@ -312,8 +313,10 @@ long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long
     }
     for (uint64_t i = 0; i < count; i += PIECE) {
         uint64_t k = count - i < PIECE ? count - i : PIECE;
-        if (copy_from_user(pages, upages + i * 8, k * 8))
+        if (copy_from_user(pages, upages + i * UWORD, k * UWORD))
             return -EFAULT;
+        for (uint64_t j = k; UWORD == 4 && j-- > 0;)    /* (widened in place, the last first) */
+            pages[j] = get_word((const uint8_t *)pages + j * UWORD);
         struct proc *t = target(pid, &err);
         if (!t)
             return err;

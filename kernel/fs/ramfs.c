@@ -38,14 +38,14 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
    are its pages never written (or punched); a disk's by its own map;
    anything else all data, with the hole at its end (Linux's generic
    answer). Past the end: -ENXIO. */
-long fs_seek_data(struct inode *ip, uint64_t off, int hole)
+int64_t fs_seek_data(struct inode *ip, uint64_t off, int hole)
 {
     if (off >= ip->size)
         return -ENXIO;
     if (ip->ops)
-        return ip->ops->seek_data ? ip->ops->seek_data(ip, off, hole) : hole ? (long)ip->size : (long)off;
+        return ip->ops->seek_data ? ip->ops->seek_data(ip, off, hole) : hole ? (int64_t)ip->size : (int64_t)off;
     if ((ip->mode & S_IFMT) != S_IFREG || ip->gen || ip->rw || ip->rom)
-        return hole ? (long)ip->size : (long)off;
+        return hole ? (int64_t)ip->size : (int64_t)off;
     uint64_t pg = off / PAGE_SIZE;
     for (; pg * PAGE_SIZE < ip->size; pg++) {
         int present = pg < ip->npages && ip->pages[pg];
@@ -54,8 +54,8 @@ long fs_seek_data(struct inode *ip, uint64_t off, int hole)
     }
     uint64_t at = pg * PAGE_SIZE > off ? pg * PAGE_SIZE : off;
     if (!hole)
-        return at < ip->size ? (long)at : -ENXIO;
-    return at < ip->size ? (long)at : (long)ip->size;
+        return at < ip->size ? (int64_t)at : -ENXIO;
+    return at < ip->size ? (int64_t)at : (int64_t)ip->size;
 }
 
 /* ---- times ---- */

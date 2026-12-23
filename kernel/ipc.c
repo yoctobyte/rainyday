@@ -12,6 +12,7 @@
    channel that every change wakes; a removed set or queue wakes them with
    EIDRM. */
 #include <stdint.h>
+#include "uabi.h"
 #include "asm/mman.h"
 #include "proc.h"
 #include "fs.h"
@@ -74,7 +75,7 @@ extern uint64_t boot_epoch;
 #define SEMVMX 32767
 #define MSGMAX 8192                     /* one message */
 #define MSGMNB 16384                    /* a queue, by default */
-#define SHMMAX 0x7FFFFFFFFFFFF000UL
+#define SHMMAX 0x7FFFFFFFFFFFF000ULL
 
 struct kperm {
     int used;
@@ -227,6 +228,24 @@ static void perm_out(struct kperm *p, struct ipc_perm_k *o)
     o->cgid = p->cgid;
     o->mode = (uint16_t)p->mode;
     o->seq = p->seq;
+}
+
+/* the 32-bit programs' ipc64_perm, nine words (what perm_set reads is where it
+   is above); a time is two, its high half after the low */
+static __attribute__((unused)) uint32_t *perm32(uint32_t *w, struct kperm *p)
+{
+    struct ipc_perm_k o;
+    perm_out(p, &o);
+    memcpy(w, &o, 28);
+    w[7] = w[8] = 0;
+    return w + 9;
+}
+
+static __attribute__((unused)) uint32_t *time32(uint32_t *w, int64_t t)
+{
+    w[0] = (uint32_t)t;
+    w[1] = (uint32_t)((uint64_t)t >> 32);
+    return w + 2;
 }
 
 /* IPC_SET: owner, group and the permission bits */
@@ -406,17 +425,32 @@ static long shm_stat(struct shm *s, int index, void *buf, int by_index)
     o.cpid = pid_vnr(s->cpid);
     o.lpid = pid_vnr(s->lpid);
     o.nattch = (uint64_t)shm_nattch(s);
+#ifdef USER_ILP32
+    uint32_t *w = perm32(buf, &s->p);
+    *w++ = (uint32_t)o.segsz;
+    w = time32(time32(time32(w, o.atime), o.dtime), o.ctime);
+    w[0] = (uint32_t)o.cpid, w[1] = (uint32_t)o.lpid, w[2] = (uint32_t)o.nattch, w[3] = w[4] = 0;
+    _Static_assert(SHMID_SIZE == (9 + 1 + 6 + 5) * 4, "shmid64_ds");
+#else
     memcpy(buf, &o, sizeof o);
+#endif
     return by_index ? make_id(&s->p, index, NSHM) : 0;
 }
 
-/* buf checked by the caller for 112 bytes */
+/* longs, the program's; what does not fit one: its largest */
+static void put_longs(void *buf, const uint64_t *v, int n)
+{
+    for (int i = 0; i < n; i++)
+        put_word((char *)buf + i * UWORD, UWORD == 4 && v[i] > 0xFFFFFFFF ? 0xFFFFFFFF : v[i]);
+}
+
+/* buf checked by the caller for SHMID_SIZE bytes */
 long sys_shmctl(int id, int cmd, void *buf)
 {
     cmd &= ~IPC_64;
     if (cmd == IPC_INFO) {
         uint64_t info[9] = { SHMMAX, 1, NSHM, NSHM, SHMMAX / PAGE_SIZE, 0, 0, 0, 0 };
-        memcpy(buf, info, sizeof info);
+        put_longs(buf, info, 9);
         int top = 0;
         for (int i = 0; i < NSHM; i++)
             if (ipc()->shms[i].p.used)
@@ -434,7 +468,7 @@ long sys_shmctl(int id, int cmd, void *buf)
                 info[2] += PAGE_ROUND_UP(ipc()->shms[i].size) / PAGE_SIZE;
                 top = i;
             }
-        memcpy(buf, info, sizeof info);
+        put_longs(buf, info, 6);
         return top;
     }
     if (cmd == SHM_STAT || cmd == SHM_STAT_ANY) {
@@ -684,7 +718,12 @@ static void sem_stat(struct semset *s, void *buf)
     o.otime = s->otime;
     o.ctime = s->ctime;
     o.nsems = (uint64_t)s->nsems;
+#ifdef USER_ILP32
+    uint32_t *w = time32(time32(perm32(buf, &s->p), o.otime), o.ctime);
+    w[0] = (uint32_t)o.nsems, w[1] = w[2] = 0;
+#else
     memcpy(buf, &o, sizeof o);
+#endif
 }
 
 /* the size of what arg points at, for the caller to check (0: a value) */
@@ -693,7 +732,7 @@ long semctl_argsize(int id, int cmd)
     cmd &= ~IPC_64;
     switch (cmd) {
     case IPC_STAT: case SEM_STAT: case SEM_STAT_ANY: case IPC_SET:
-        return sizeof(struct semid_ds_k);
+        return UWORD == 4 ? 64 : sizeof(struct semid_ds_k);
     case IPC_INFO: case SEM_INFO:
         return 40;
     case GETALL: case SETALL: {
@@ -997,10 +1036,17 @@ static void msq_stat(struct msq *q, void *buf)
     o.qbytes = q->qbytes;
     o.lspid = pid_vnr(q->lspid);
     o.lrpid = pid_vnr(q->lrpid);
+#ifdef USER_ILP32
+    uint32_t *w = time32(time32(time32(perm32(buf, &q->p), o.stime), o.rtime), o.ctime);
+    w[0] = (uint32_t)o.cbytes, w[1] = (uint32_t)o.qnum, w[2] = (uint32_t)o.qbytes;
+    w[3] = (uint32_t)o.lspid, w[4] = (uint32_t)o.lrpid, w[5] = w[6] = 0;
+    _Static_assert(MSQID_SIZE == (9 + 6 + 7) * 4, "msqid64_ds");
+#else
     memcpy(buf, &o, sizeof o);
+#endif
 }
 
-/* buf checked by the caller for 120 bytes */
+/* buf checked by the caller for MSQID_SIZE bytes */
 long sys_msgctl(int id, int cmd, void *buf)
 {
     cmd &= ~IPC_64;
@@ -1039,7 +1085,7 @@ long sys_msgctl(int id, int cmd, void *buf)
     case IPC_SET: {
         if (!owner(&q->p))
             return -EPERM;
-        uint64_t qbytes = ((struct msqid_ds_k *)buf)->qbytes;
+        uint64_t qbytes = UWORD == 4 ? ((const uint32_t *)buf)[17] : ((struct msqid_ds_k *)buf)->qbytes;
         if (qbytes > MSGMNB && qbytes > q->qbytes && !capable(CAP_SYS_RESOURCE))
             return -EPERM;
         perm_set(&q->p, buf);

@@ -25,6 +25,12 @@
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { printf("lfsofftest: FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
+#ifdef __arm__                          /* (a pair of registers, from an even one) */
+#define OFF(o) 0L, (long)(o), (long)((long long)(o) >> 32)
+#else
+#define OFF(o) (o)
+#endif
+
 int main(void)
 {
     const char *dir = getenv("LFSDIR") ? getenv("LFSDIR") : "/tmp";   /* (a RAM file system: its largest file INT64_MAX) */
@@ -41,11 +47,11 @@ int main(void)
     CHECK(write(fd, "hello", 5) == 5, "write");
 
     /* the raw system calls: libc may check the offset itself */
-    long r = syscall(SYS_pwrite64, fd, buf, 8192L, -4096L);
+    long r = syscall(SYS_pwrite64, fd, buf, 8192L, OFF(-4096L));
     CHECK(r < 0 && errno == EINVAL, "pwrite at -4096: %ld %s", r, strerror(errno));
-    r = syscall(SYS_pwrite64, fd, buf, 4096L, -4096L * 1000);
+    r = syscall(SYS_pwrite64, fd, buf, 4096L, OFF(-4096L * 1000));
     CHECK(r < 0 && errno == EINVAL, "pwrite at a large negative offset: %ld %s", r, strerror(errno));
-    r = syscall(SYS_pread64, fd, buf, 8192L, -4096L);
+    r = syscall(SYS_pread64, fd, buf, 8192L, OFF(-4096L));
     CHECK(r < 0 && errno == EINVAL, "pread at -4096: %ld %s", r, strerror(errno));
 
     CHECK(lseek(fd, INT64_MAX, SEEK_SET) == INT64_MAX, "lseek to INT64_MAX");
@@ -72,9 +78,11 @@ int main(void)
         close(fd2);
     }
 
+#ifndef __arm__                         /* (mmap2 counts pages: no range of its can wrap) */
     errno = 0;
     void *m = (void *)syscall(SYS_mmap, 0L, 8192L, (long)PROT_READ, (long)MAP_SHARED, (long)fd, -4096L);
     CHECK(m == MAP_FAILED && errno == EOVERFLOW, "mmap of a range that wraps: %p %s", m, strerror(errno));
+#endif
 
     struct stat st;
     CHECK(fstat(fd, &st) == 0 && st.st_size == 5, "size still 5: %lld", (long long)st.st_size);

@@ -1,10 +1,11 @@
-/* Rainyday aarch64: the interrupt controller: ARM's GIC, version 2 (its
+/* Rainyday, ARM's 64- and 32-bit machines: the interrupt controller: ARM's GIC, version 2 (its
    distributor and a CPU interface in memory) or 3 (a redistributor per CPU,
    the CPU interface in system registers), as the device tree says. One
    priority; shared interrupts go to the boot CPU. Version 3's are put in
    group 1 (non-secure); version 2's stay as they reset, as Linux leaves
    them: with the security extension the firmware put them in group 1 and
    our enable bits are group 1's, without it both are group 0's. Registers: ARM IHI 0048B and IHI 0069.
+   Version 3's system registers: the arch's gic_arch.h (gicc_*).
 
    Numbers (INTIDs): 0..15 the CPUs' messages (SGI), 16..31 each CPU's own
    (PPI: its timer), 32 on shared (SPI). */
@@ -19,7 +20,7 @@
 #include "../../panic.h"
 #include "../../random.h"
 #include "../../lib/fdt.h"
-#include "arm64.h"
+#include "gic_arch.h"
 
 /* the distributor */
 #define GICD_CTLR       0x0000
@@ -115,7 +116,7 @@ static void private_init(volatile uint8_t *r)   /* SGIs and PPIs: off, idle */
 
 static void v3_cpu(int cpu)
 {
-    uint64_t me = read_sysreg(mpidr_el1);
+    uint64_t me = gic_mpidr();
     uint32_t aff = (uint32_t)((me >> 32 & 0xFF) << 24 | (me & 0xFFFFFF));
     for (uint64_t at = 0; at + GICR_FRAMES <= redist_size;) {
         volatile uint8_t *r = redists + at;
@@ -135,12 +136,7 @@ static void v3_cpu(int cpu)
     for (int i = 0; i < 1000000 && (readl(r + GICR_WAKER) & 4); i++)
         __asm__ volatile ("yield");
     private_init(r + GICR_SGI);
-    write_sysreg(read_sysreg(s3_0_c12_c12_5) | 1, s3_0_c12_c12_5);     /* ICC_SRE_EL1: system registers */
-    isb();
-    write_sysreg(0xF0, s3_0_c4_c6_0);           /* ICC_PMR_EL1: every priority below */
-    write_sysreg(0, s3_0_c12_c12_4);            /* ICC_CTLR_EL1: EOI drops and deactivates */
-    write_sysreg(1, s3_0_c12_c12_7);            /* ICC_IGRPEN1_EL1 */
-    isb();
+    gicc_on();
 }
 
 void gic_cpu_init(void)
@@ -202,7 +198,7 @@ int gic_init(void)
     gic_cpu_init();
     for (int i = 32; i < nirq; i++)
         if (version == 3)
-            writeq(read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL, dist + GICD_IROUTER + 8 * i);
+            writeq(gic_mpidr() & 0xFF00FFFFFFULL, dist + GICD_IROUTER + 8 * i);
         else
             writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
     uint64_t size;
@@ -381,9 +377,8 @@ void ipi_send(int cpu, int sgi)
     dsb_ishst();                        /* (what it is about is seen first) */
     if (version == 3) {
         uint64_t a = cpus[cpu].mpidr;
-        write_sysreg((a >> 32 & 0xFF) << 48 | (a >> 16 & 0xFF) << 32 | (a >> 8 & 0xFF) << 16 |
-                     (a >> 4 & 0xF) << 44 | (uint64_t)sgi << 24 | 1UL << (a & 0xF), s3_0_c12_c11_5); /* ICC_SGI1R_EL1 */
-        isb();
+        gicc_sgi((a >> 32 & 0xFF) << 48 | (a >> 16 & 0xFF) << 32 | (a >> 8 & 0xFF) << 16 |
+                     (a >> 4 & 0xF) << 44 | (uint64_t)sgi << 24 | 1ULL << (a & 0xF));
     } else if (version == 2) {
         dw32(GICD_SGIR, (uint32_t)v2_mask[cpu] << 16 | (uint32_t)sgi);
     }
@@ -394,7 +389,7 @@ void ipi_send(int cpu, int sgi)
 void gic_handle(int user)
 {
     for (;;) {
-        uint32_t iar = version == 3 ? (uint32_t)read_sysreg(s3_0_c12_c12_0) : readl(cpuif + GICC_IAR);
+        uint32_t iar = version == 3 ? gicc_ack() : readl(cpuif + GICC_IAR);
         dsb_sy();
         uint32_t irq = version == 3 ? iar & 0xFFFFFF : iar & 0x3FF;
         if (irq >= SPURIOUS && !is_lpi((int)irq))
@@ -425,8 +420,7 @@ void gic_handle(int user)
         }
         dsb_sy();
         if (version == 3) {
-            write_sysreg(iar, s3_0_c12_c12_1);
-            isb();
+            gicc_eoi(iar);
         } else {
             writel(iar, cpuif + GICC_EOIR);
         }

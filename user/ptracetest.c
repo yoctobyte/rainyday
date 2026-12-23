@@ -128,6 +128,20 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     r->gpr[0] = nr;
     setregs(pid, r);
 }
+#elif defined __arm__
+#define user_regs_struct user_regs
+#define PC(r)     (r).uregs[15]
+#define SP(r)     (r).uregs[13]
+#define RET(r)    (r).uregs[0]
+#define BRK       0xE7F001F0UL            /* the undefined instruction gdb takes */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   ".inst 0xE7F001F0"
+#define BRK_PAST  0
+#define SKIPPED_RET(r) (1)                /* (r0: still the argument) */
+static long getregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_GETREGS, pid, 0, r); }
+static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_SETREGS, pid, 0, r); }
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->uregs[7]; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr) { (void)r; ptrace(23, pid, 0, nr); }  /* SET_SYSCALL */
 #else
 #define PC(r)     (r).rip
 #define SP(r)     (r).rsp
@@ -293,6 +307,17 @@ int main(int argc, char **argv)
     unsigned long vr[34 * 2];
     struct iovec vio = { vr, sizeof vr };
     check("vmx regset", ptrace(PTRACE_GETREGSET, pid, (void *)0x100, &vio) == 0 && vio.iov_len == sizeof vr);
+#elif defined __arm__
+    errno = 0;
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)60, 0);
+    check("peekuser pc", errno == 0 && (unsigned long)v == regs.uregs[15]);
+    unsigned long long vfp[33];
+    struct iovec fio = { vfp, sizeof vfp };
+    check("vfp regset", ptrace(PTRACE_GETREGSET, pid, (void *)0x400, &fio) == 0 && fio.iov_len == 260 &&
+                        ptrace(PTRACE_SETREGSET, pid, (void *)0x400, &fio) == 0);
+    check("getvfpregs", ptrace(27, pid, 0, vfp) == 0);
+    unsigned long tls = 0;
+    check("tls", ptrace(22, pid, 0, &tls) == 0 && tls == (unsigned long)__builtin_thread_pointer());
 #elif !defined __aarch64__              /* (none of the older requests on arm64) */
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
@@ -449,7 +474,7 @@ int main(int argc, char **argv)
     }
     check("step: stop", stopped_with(pid, SIGSTOP));
     siginfo_t sinfo;
-#if defined __riscv || defined __loongarch__    /* (none in the architecture; not done yet) */
+#if defined __riscv || defined __loongarch__ || defined __arm__   /* (none in the architecture; not done yet) */
     check("no single step: eio", ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == -1 && errno == EIO);
     ptrace(PTRACE_CONT, pid, 0, 0);
 #else

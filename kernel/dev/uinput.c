@@ -7,6 +7,7 @@
    offered. */
 #include <stdint.h>
 #include "input.h"
+#include "../uabi.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../errno.h"
@@ -39,12 +40,6 @@ struct uinput_user_dev {                /* the older setup, by write() */
     struct input_id_k id;
     uint32_t ff_effects_max;
     int32_t absmax[64], absmin[64], absfuzz[64], absflat[64];
-};
-
-struct input_event_u {
-    int64_t sec, usec;
-    uint16_t type, code;
-    int32_t value;
 };
 
 int uinput_open(struct file **out, int flags)
@@ -109,12 +104,12 @@ long uinput_write(struct file *f, const void *buf, uint64_t n)
         u->named = name[0] != 0;
         return (long)n;
     }
-    if (n < sizeof(struct input_event_u))
+    if (n < INPUT_EVENT_SIZE)
         return -EINVAL;
     uint64_t done = 0;
-    for (; n - done >= sizeof(struct input_event_u); done += sizeof(struct input_event_u)) {
-        struct input_event_u e;
-        memcpy(&e, (const char *)buf + done, sizeof e);
+    for (; n - done >= INPUT_EVENT_SIZE; done += INPUT_EVENT_SIZE) {
+        struct { uint16_t type, code; int32_t value; } e;
+        memcpy(&e, (const char *)buf + done + 2 * UWORD, sizeof e);
         input_event(u->dev, e.type, e.code, e.value);
     }
     return (long)done;

@@ -87,6 +87,14 @@ static void *die_holding(void *arg)
     return 0;
 }
 
+/* the calls newer than 64-bit time take its struct timespec everywhere */
+static const void *wide(const struct timespec *t)
+{
+    static int64_t w[2];
+    w[0] = t->tv_sec, w[1] = t->tv_nsec;
+    return w;
+}
+
 static struct futex_waitv wv[2];
 static volatile long waitv_r = -99;
 
@@ -248,9 +256,9 @@ int main(void)
     abs.tv_nsec += 20000000;
     if (abs.tv_nsec >= 1000000000)
         abs.tv_sec++, abs.tv_nsec -= 1000000000;
-    check("waitv timeout", syscall(SYS_futex_waitv, wv, 2, 0, &abs, CLOCK_MONOTONIC) == -1 &&
+    check("waitv timeout", syscall(SYS_futex_waitv, wv, 2, 0, wide(&abs), CLOCK_MONOTONIC) == -1 &&
                            errno == ETIMEDOUT);
-    check("waitv bad clock", syscall(SYS_futex_waitv, wv, 2, 0, &abs, CLOCK_PROCESS_CPUTIME_ID) == -1 &&
+    check("waitv bad clock", syscall(SYS_futex_waitv, wv, 2, 0, wide(&abs), CLOCK_PROCESS_CPUTIME_ID) == -1 &&
                              errno == EINVAL);
 
     /* futex2: wake, wait, requeue */
@@ -258,7 +266,7 @@ int main(void)
     abs.tv_nsec += 20000000;
     if (abs.tv_nsec >= 1000000000)
         abs.tv_sec++, abs.tv_nsec -= 1000000000;
-    check("futex2 wait", syscall(SYS_futex_wait2, &f1, 0, 0xFFFFFFFFUL, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, &abs,
+    check("futex2 wait", syscall(SYS_futex_wait2, &f1, 0, 0xFFFFFFFFUL, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE, wide(&abs),
                                  CLOCK_MONOTONIC) == -1 && errno == ETIMEDOUT);
     check("futex2 wake", syscall(SYS_futex_wake2, &f1, 0xFFFFFFFFUL, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE) == 0);
     check("futex2 bad", syscall(SYS_futex_wake2, &f1, 0xFFFFFFFFUL, 1, 0) == -1 && errno == EINVAL);

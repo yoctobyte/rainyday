@@ -10,6 +10,7 @@
 #include "lib/string.h"
 #include "kmalloc.h"
 #include "uaccess.h"
+#include "uabi.h"
 
 /* another thread group, with the same ids throughout, dumpable (not a
    set-id program, nor one that changed its ids since), and no capability
@@ -125,10 +126,12 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
     if (!l)
         return -ENOMEM;
     uint64_t *r = l + lcnt * 2;
-    if (copy_from_user(l, liov, lcnt * 16) || copy_from_user(r, riov, rcnt * 16)) {
+    if (copy_from_user(l, liov, lcnt * IOVEC_SIZE) || copy_from_user(r, riov, rcnt * IOVEC_SIZE)) {
         kfree(l);
         return -EFAULT;
     }
+    IOVECS_WIDEN(l, lcnt);
+    IOVECS_WIDEN(r, rcnt);
     long total = process_vm_iov(pid, l, lcnt, r, rcnt, write);
     kfree(l);
     return total;

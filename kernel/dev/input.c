@@ -9,6 +9,7 @@
    /proc/bus/input/devices. */
 #include <stdint.h>
 #include "input.h"
+#include "../uabi.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -23,7 +24,7 @@
 #define QLEN 128                        /* events a reader may fall behind */
 #define KEY_CNT 0x300
 
-struct input_event_k {                  /* Linux's struct input_event, 64-bit */
+struct input_event_k {                  /* struct input_event, as a 64-bit program has it (uabi.h) */
     int64_t sec, usec;
     uint16_t type, code;
     int32_t value;
@@ -398,7 +399,7 @@ int evdev_poll(struct file *f)
 long evdev_read(struct file *f, void *buf, uint64_t n)
 {
     struct evclient *c = f->priv;
-    if (n < sizeof(struct input_event_k))
+    if (n < INPUT_EVENT_SIZE)
         return -EINVAL;
     while (c->head == c->tail) {
         if (gone(c))
@@ -411,9 +412,13 @@ long evdev_read(struct file *f, void *buf, uint64_t n)
     if (gone(c))
         return -ENODEV;
     uint64_t done = 0;
-    while (c->head != c->tail && n - done >= sizeof(struct input_event_k)) {
-        memcpy((char *)buf + done, &c->q[c->tail++ % QLEN], sizeof(struct input_event_k));
-        done += sizeof(struct input_event_k);
+    while (c->head != c->tail && n - done >= INPUT_EVENT_SIZE) {
+        const struct input_event_k *e = &c->q[c->tail++ % QLEN];
+        char *b = (char *)buf + done;
+        put_word(b, (uint64_t)e->sec);
+        put_word(b + UWORD, (uint64_t)e->usec);
+        memcpy(b + 2 * UWORD, &e->type, 8);     /* (type, code, value) */
+        done += INPUT_EVENT_SIZE;
     }
     return (long)done;
 }
@@ -424,12 +429,12 @@ long evdev_write(struct file *f, const void *buf, uint64_t n)
     struct evclient *c = f->priv;
     if (gone(c))
         return -ENODEV;
-    if (n < sizeof(struct input_event_k))
+    if (n < INPUT_EVENT_SIZE)
         return -EINVAL;
     uint64_t done = 0;
-    for (; n - done >= sizeof(struct input_event_k); done += sizeof(struct input_event_k)) {
+    for (; n - done >= INPUT_EVENT_SIZE; done += INPUT_EVENT_SIZE) {
         struct input_event_k e;
-        memcpy(&e, (const char *)buf + done, sizeof e);
+        memcpy(&e.type, (const char *)buf + done + 2 * UWORD, 8);
         input_event(c->dev, e.type, e.code, e.value);
     }
     return (long)done;
@@ -912,40 +917,35 @@ long mousedev_write(struct file *f, const void *buf, uint64_t n)
 
 /* ---- /proc/bus/input/devices ---- */
 
-static long put_bitmap(char *buf, long len, size_t n, const char *name, const uint64_t *b, int max)
+/* a bitmap as Linux prints it: the program's longs, the highest first */
+static long sbits(char *buf, long len, size_t n, const uint64_t *b, int max)
 {
-    int skip = 1;
-    if (len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len, "B: %s=", name);
-    for (int i = (max + 63) / 64 - 1; i >= 0; i--) {
-        if (skip && !b[i])
+    int skip = 1, bits = UWORD * 8;
+    for (int i = (max + bits - 1) / bits - 1; i >= 0; i--) {
+        uint64_t w = UWORD == 8 ? b[i] : (uint32_t)(b[i / 2] >> (i % 2 * 32));
+        if (skip && !w)
             continue;
         skip = 0;
         if (len < (long)n)
-            len += ksnprintf(buf + len, n - (size_t)len, "%lx%s", (unsigned long)b[i], i > 0 ? " " : "");
-    }
-    if (len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len, "%s\n", skip ? "0" : "");
-    return len;
-}
-
-/* ---- sysfs (fs/sysfs.c): devices/virtual/input/inputN and its eventN, as Linux's input core lays them out
-   (what udev's input_id reads: the capabilities, properties and id files; and inputN's uevent) ---- */
-
-static long sbits(char *buf, long len, size_t n, const uint64_t *b, int max)    /* Linux's: words, highest first */
-{
-    int skip = 1;
-    for (int i = (max + 63) / 64 - 1; i >= 0; i--) {
-        if (skip && !b[i])
-            continue;
-        skip = 0;
-        if (len < (long)n)
-            len += ksnprintf(buf + len, n - (size_t)len, "%lx%s", (unsigned long)b[i], i > 0 ? " " : "");
+            len += ksnprintf(buf + len, n - (size_t)len, "%llx%s", (unsigned long long)w, i > 0 ? " " : "");
     }
     if (len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len, "%s", skip ? "0" : "");
     return len;
 }
+
+static long put_bitmap(char *buf, long len, size_t n, const char *name, const uint64_t *b, int max)
+{
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "B: %s=", name);
+    len = sbits(buf, len, n, b, max);
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "\n");
+    return len;
+}
+
+/* ---- sysfs (fs/sysfs.c): devices/virtual/input/inputN and its eventN, as Linux's input core lays them out
+   (what udev's input_id reads: the capabilities, properties and id files; and inputN's uevent) ---- */
 
 static long line_bits(char *buf, long len, size_t n, const char *name, const uint64_t *b, int max)
 {

@@ -18,6 +18,7 @@
 #include "lib/string.h"
 #include "ns.h"
 #include "uaccess.h"
+#include "uabi.h"
 
 #define O_RDONLY   0
 #define O_WRONLY   1
@@ -67,6 +68,30 @@ static int orphans;
 struct mq_attr_k {
     int64_t flags, maxmsg, msgsize, curmsgs, pad[4];
 };
+
+/* the program's: eight longs */
+static long attr_in(struct mq_attr_k *a, unsigned long u)
+{
+    uint8_t b[8 * UWORD];
+    if (copy_from_user(b, u, sizeof b))
+        return -EFAULT;
+    a->flags = arg_long(get_word(b));
+    a->maxmsg = arg_long(get_word(b + UWORD));
+    a->msgsize = arg_long(get_word(b + 2 * UWORD));
+    a->curmsgs = arg_long(get_word(b + 3 * UWORD));
+    return 0;
+}
+
+static long attr_out(unsigned long u, const struct mq_attr_k *a)
+{
+    uint8_t b[8 * UWORD];
+    memset(b, 0, sizeof b);
+    put_word(b, (uint64_t)a->flags);
+    put_word(b + UWORD, (uint64_t)a->maxmsg);
+    put_word(b + 2 * UWORD, (uint64_t)a->msgsize);
+    put_word(b + 3 * UWORD, (uint64_t)a->curmsgs);
+    return copy_to_user(u, b, sizeof b);
+}
 
 /* each IPC namespace has its own queues: the first one's are here */
 static struct inode *first_root;
@@ -207,7 +232,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
     if (r < 0)
         return r;
     struct mq_attr_k a = { 0, DFLT_MSG, DFLT_MSGSIZE, 0, { 0 } };
-    if (uattr && copy_from_user(&a, uattr, sizeof a))     /* (in first, as Linux) */
+    if (uattr && attr_in(&a, uattr))     /* (in first, as Linux) */
         return -EFAULT;
     struct inode *ip;
     int acc = oflag & 3;
@@ -408,7 +433,7 @@ long sys_mq_timedreceive(int fd, unsigned long ubuf, uint64_t len, unsigned long
 
 long sys_mq_notify(int fd, unsigned long usev)
 {
-    /* struct sigevent: sigval (8), signo, notify; in first, as Linux */
+    /* struct sigevent: sigval (a word), signo, notify; in first, as Linux */
     uint8_t sev[64];
     if (usev && copy_from_user(sev, usev, sizeof sev))
         return -EFAULT;
@@ -422,11 +447,10 @@ long sys_mq_notify(int fd, unsigned long usev)
             q->notify_tgid = 0;
         return 0;
     }
-    uint64_t value;
+    uint64_t value = get_word(sev);
     int32_t signo, how;
-    memcpy(&value, sev, 8);
-    memcpy(&signo, sev + 8, 4);
-    memcpy(&how, sev + 12, 4);
+    memcpy(&signo, sev + UWORD, 4);
+    memcpy(&how, sev + UWORD + 4, 4);
     if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
         return -EINVAL;
     if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
@@ -446,7 +470,7 @@ long sys_mq_notify(int fd, unsigned long usev)
 long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
 {
     struct mq_attr_k a;
-    if (unew && copy_from_user(&a, unew, sizeof a))     /* (in first, as Linux) */
+    if (unew && attr_in(&a, unew))     /* (in first, as Linux) */
         return -EFAULT;
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
@@ -456,7 +480,7 @@ long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
         return -EINVAL;
     if (uold) {                         /* (out before the change: a bad buffer changes nothing) */
         struct mq_attr_k o = { f->flags & O_NONBLOCK, q->maxmsg, q->msgsize, q->curmsgs, { 0 } };
-        if (copy_to_user(uold, &o, sizeof o))
+        if (attr_out(uold, &o))
             return -EFAULT;
     }
     if (unew)

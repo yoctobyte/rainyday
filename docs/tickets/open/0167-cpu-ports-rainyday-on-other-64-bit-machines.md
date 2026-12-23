@@ -78,6 +78,8 @@ says types convert, not that layouts are right, and nothing was linked or run.
    some 768 MiB of RAM fit beside vmalloc and devices; RAM past that would stay unused (no "highmem": it would touch each
    of those places). Enough for a Pi Zero (512 MiB). VMALLOC_SIZE and IOMAP_SIZE are 512 GiB now, to be about 128 MiB
    each; ASLR gets few bits.
+   *Built otherwise (2026-12-23):* an even split, 2 GiB for a program and 2 for the kernel: 1.5 GiB of RAM used, vmalloc
+   and devices 256 and 192 MiB. A program's address is then never negative as a long either.
 3. *Structures programs see.* USER_ILP32 (uabi.h, syscall.c, signal.c) has words, iovecs, sigaction, the time64 calls
    and 64-bit arguments in register pairs. ARM's EABI puts pairs in even registers as Xtensa does; i386 does not, and
    aligns 64-bit fields to 4 (a struct of u32 + u64: 12 bytes, not 16), so i386 is a third layout. Refused so far with ENOSYS, needed
@@ -165,3 +167,19 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   alike, left. aarch64's image the same bytes; x86-64's differs in six signal functions (gcc's choice of instructions):
   11 touched tests ok on 1 and 4 CPUs, 9 with the pxx kernel. The ESP32 build itself was not made or run. Left: the
   division helpers, then arch/arm.
+- 2026-12-23: **ARMv7 with LPAE runs (steps 2 and 3).** kernel/arch/arm (profile `armv7`, clang and lld only; one CPU):
+  boot.S (a zImage's header, SVC or HYP mode, the image anywhere in RAM), LPAE tables through arch/common/vm.c, PXN but no
+  PAN, the GIC driver shared with aarch64 (now arch/common/gic.c), generic timer, signals, VFP/NEON state, ptrace (no
+  single step: the CPU has none, EIO as Linux). tools/archtest.sh armv7: 5 machines (Cortex-A15, A7 from HYP mode, 3 GiB
+  of RAM of which half is used, PCI with GICv2m, PCI with GICv3 and lines). The quick list with glibc in Thumb/ARM code
+  and 32-bit time (tools/ilp32-tests.h: the tests' raw calls made with 32-bit registers): all but vdsotest.
+  *What 32-bit programs were refused or given wrong, mended in the shared code* (uabi.h: UWORD, msghdr, cmsghdr, iovecs,
+  siginfo, input_event): sendmsg and recvmsg, statfs, stat64, F_GETLK64, recvmmsg/mq/semtimedop timeouts, System V IPC's
+  structures, sigevent, mq_attr, robust lists (refused, so robust mutexes never worked), waitid's and sigqueue's siginfo,
+  process_vm_*, move_pages, BLKPG, BLKGETSIZE64, evdev; what lies after tv_nsec in a 64-bit timespec is padding.
+  *Wrong only where the kernel itself is 32-bit:* _llseek's result through a `long` (its upper half was not written);
+  "no limit" (~0UL) read as 4 GiB; kmalloc's size_t cutting a product too large to a small block (a sparse file's page
+  table: a write past it; kmalloc takes 64 bits on every arch now); madvise past 4 GiB discarding instead of EINVAL;
+  a variadic %lu given 64 bits in sysfs.
+  Left: the vDSO, SMP (point 4), Alpine from disk (step 4), the kuser helpers page for older programs, a faster 64-bit
+  division, adjtimex and the oldest stat calls; no hardware seen.

@@ -13,6 +13,7 @@
 #include "lib/string.h"
 #include "kmalloc.h"
 #include "uaccess.h"
+#include "uabi.h"
 
 #define EI_NIDENT 16
 #define ET_EXEC   2
@@ -136,6 +137,24 @@ static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
     return r == (long)n ? 0 : -EFAULT;
 }
 
+/* n of the kernel's 64-bit words to va as the program's words */
+static int words_out(struct proc *p, uint64_t va, const uint64_t *v, size_t n)
+{
+#ifdef USER_ILP32
+    uint32_t w[32];
+    for (size_t i = 0, k; i < n; i += k) {
+        for (k = 0; k < 32 && i + k < n; k++)
+            w[k] = (uint32_t)v[i + k];
+        int r = copy_out(p, va + i * 4, w, k * 4);
+        if (r < 0)
+            return r;
+    }
+    return 0;
+#else
+    return copy_out(p, va, v, n * 8);
+#endif
+}
+
 /* Copy file bytes [off, off+n) to user address va of p. */
 static int load_bytes(struct proc *p, struct inode *ip, uint64_t off, uint64_t va, uint64_t n)
 {
@@ -202,6 +221,9 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
 #else
 #define PIE_BASE    0x0000555555554000UL
 #define ASLR_BITS   28
+#endif
+#ifndef ARCH_STACK_BITS                 /* pages the stack's top moves by */
+#define ARCH_STACK_BITS 22
 #endif
 #define AT_BASE     7
 #define ADDR_NO_RANDOMIZE 0x0040000         /* personality(2): this process's layout fixed */
@@ -347,7 +369,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
 {
     struct loaded prog, interp;
     int rnd = randomize_va_space > 0 && !(p->personality & ADDR_NO_RANDOMIZE);
-    uint64_t stack_top = USER_STACK_TOP - (rnd ? rnd_pages(22) : 0);
+    uint64_t stack_top = USER_STACK_TOP - (rnd ? rnd_pages(ARCH_STACK_BITS) : 0);
     uint64_t mmap_top = stack_top - USER_STACK_SIZE - PAGE_SIZE - (rnd ? rnd_pages(ASLR_BITS) : 0);
     int r = load_image(p, ip, dyn_bias(ip, PIE_BASE, rnd ? rnd_pages(ASLR_BITS) : 0, 0), &prog);
     if (r < 0)
@@ -450,21 +472,21 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         AT_NULL, 0,
     };
     size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + sizeof auxv / 8;
-    sp = (sp - words * 8) & ~15UL;      /* argc ends up 16-byte aligned */
+    sp = (sp - words * UWORD) & ~15UL;  /* argc ends up 16-byte aligned */
 
     uint64_t v = (uint64_t)argc;
     if (r == 0)
-        r = copy_out(p, sp, &v, 8);
+        r = words_out(p, sp, &v, 1);
     if (r == 0)
-        r = copy_out(p, sp + 8, argv_va, ((size_t)argc + 1) * 8);
+        r = words_out(p, sp + UWORD, argv_va, (size_t)argc + 1);
     if (r == 0)
-        r = copy_out(p, sp + 8 + ((size_t)argc + 1) * 8, envp_va, ((size_t)envc + 1) * 8);
-    p->auxv_va = sp + 8 + ((size_t)argc + envc + 2) * 8;
+        r = words_out(p, sp + ((size_t)argc + 2) * UWORD, envp_va, (size_t)envc + 1);
+    p->auxv_va = sp + ((size_t)argc + envc + 3) * UWORD;
     _Static_assert(sizeof auxv <= sizeof p->mm->auxv, "saved auxv");
     memcpy(p->mm->auxv, auxv, sizeof auxv);
     p->mm->auxv_words = (int)(sizeof auxv / 8);
     if (r == 0)
-        r = copy_out(p, p->auxv_va, auxv, sizeof auxv);
+        r = words_out(p, p->auxv_va, auxv, sizeof auxv / 8);
     kfree(vec);
     if (r < 0)
         return -E2BIG;
@@ -480,9 +502,12 @@ void elf_auxv_creds(struct proc *p, int secure)
 {
     /* the copy on the new stack (p is current, in its new image): each
        entry read in, a changed value written back */
-    for (uint64_t va = p->auxv_va; va; va += 16) {
-        uint64_t a[2];
-        if (copy_from_user(a, va, sizeof a) || a[0] == AT_NULL)
+    for (uint64_t va = p->auxv_va; va; va += 2 * UWORD) {
+        uint8_t w[2 * UWORD];
+        if (copy_from_user(w, va, sizeof w))
+            break;
+        uint64_t a[2] = { get_word(w), get_word(w + UWORD) };
+        if (a[0] == AT_NULL)
             break;
         switch (a[0]) {
         case AT_UID:    a[1] = p->uid; break;
@@ -492,7 +517,8 @@ void elf_auxv_creds(struct proc *p, int secure)
         case AT_SECURE: a[1] = (uint64_t)secure; break;
         default:        continue;
         }
-        if (put_user(a[1], va + 8))
+        put_word(w, a[1]);
+        if (copy_to_user(va + UWORD, w, UWORD))
             break;
     }
     for (int i = 0; i + 1 < p->mm->auxv_words; i += 2) {

@@ -51,6 +51,48 @@ static inline int64_t arg_long(uint64_t a)
 static inline uint64_t iov_base(unsigned long iov, long i) { return get_word((const char *)iov + i * IOVEC_SIZE); }
 static inline uint64_t iov_len(unsigned long iov, long i) { return get_word((const char *)iov + i * IOVEC_SIZE + UWORD); }
 
+/* struct msghdr: name, namelen, iov, iovlen, control, controllen, flags, a
+   word each; struct mmsghdr: that and an unsigned */
+#define MSGHDR_SIZE       (7 * UWORD)
+#define MSGHDR_NAMELEN    UWORD         /* (where recvmsg's answers go) */
+#define MSGHDR_CONTROLLEN (5 * UWORD)
+#define MSGHDR_FLAGS      (6 * UWORD)
+#define MMSGHDR_SIZE      (8 * UWORD)
+/* struct cmsghdr: its length, a word; level, type; then the data, the next
+   one at a word's boundary */
+#define CMSG_HDR          (UWORD + 8)
+#define CMSG_SPACE(n)     ((CMSG_HDR + (uint64_t)(n) + UWORD - 1) & ~(uint64_t)(UWORD - 1))
+static inline void cmsg_head(uint8_t *c, uint64_t len, int32_t level, int32_t type)
+{
+    put_word(c, CMSG_HDR + len);
+    memcpy(c + UWORD, &level, 4);
+    memcpy(c + UWORD + 4, &type, 4);
+}
+
+/* n iovecs read from the program into 64-bit pairs (iov: n * 16 bytes) */
+#define IOVECS_WIDEN(iov, n) do {                                                   \
+        if (UWORD == 4)                 /* (in place, the last first) */            \
+            for (uint64_t i_ = (n) * 2; i_-- > 0;)                                  \
+                (iov)[i_] = get_word((const uint8_t *)(iov) + i_ * UWORD);          \
+    } while (0)
+
+/* siginfo_t: signo, errno, code, then a union at a word's boundary */
+#define SI_FIELDS (UWORD == 4 ? 12 : 16)
+
+/* struct input_event: its time two longs, then type, code, value */
+#define INPUT_EVENT_SIZE (2 * UWORD + 8)
+
+/* System V IPC's structures (ipc.c) */
+#ifdef USER_ILP32
+#define SHMID_SIZE   84
+#define SHMINFO_SIZE 36
+#define MSQID_SIZE   88
+#else
+#define SHMID_SIZE   112
+#define SHMINFO_SIZE 72
+#define MSQID_SIZE   120
+#endif
+
 /* struct rusage: two timevals, then 14 longs */
 #define RUSAGE_SIZE (18 * UWORD)
 

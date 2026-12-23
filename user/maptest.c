@@ -75,6 +75,8 @@ int main(void)
     /* hints */
 #ifdef __riscv
     char *want = (char *)0x1000000000UL;    /* (Sv39: 256 GiB for a program) */
+#elif defined __arm__
+    char *want = (char *)0x40000000UL;
 #else
     char *want = (char *)0x200000000000UL;
 #endif

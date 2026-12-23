@@ -24,8 +24,14 @@
 #define USER_TOP 0x0001000000000000UL
 #elif defined __riscv
 #define USER_TOP 0x0000004000000000UL
+#elif defined __arm__
+#define USER_TOP 0x80000000UL
+#define KERNEL   0xC0000000UL
 #else
 #define USER_TOP 0x0000800000000000UL
+#endif
+#ifndef KERNEL
+#define KERNEL   0xffff800000000000UL
 #endif
 
 static int bad;
@@ -59,7 +65,7 @@ int main(void)
     if (b1 != b0 + 4 * PG)
         fail("brk grow", (long)b1);
     memset((void *)b0, 'h', 4 * PG);
-    uint64_t asks[] = { ~0UL, ~0UL - PG + 2, USER_TOP + PG, 0xffff800000000000UL };
+    uint64_t asks[] = { ~0UL, ~0UL - PG + 2, USER_TOP + PG, KERNEL };
     for (int i = 0; i < 4; i++) {
         uint64_t r = (uint64_t)syscall(SYS_brk, asks[i]);
         if (r != b1)

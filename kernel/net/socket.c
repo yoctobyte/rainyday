@@ -15,6 +15,7 @@
 #include "../cred.h"
 #include "../errno.h"
 #include "../uaccess.h"
+#include "../uabi.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -1662,10 +1663,42 @@ struct msghdr_k {
 #define MSG_CTRUNC_K 0x08
 #define MSG_CMSG_CLOEXEC_K 0x40000000
 
-/* where recvmsg's answers go in the user's struct msghdr */
-#define MSGHDR_NAMELEN    8
-#define MSGHDR_CONTROLLEN 40
-#define MSGHDR_FLAGS      48
+/* the user's struct msghdr (uabi.h), and recvmsg's answers into it */
+static long msghdr_in(struct msghdr_k *m, unsigned long msg)
+{
+    uint8_t b[MSGHDR_SIZE];
+    if (copy_from_user(b, msg, sizeof b))
+        return -EFAULT;
+    m->name = get_word(b);
+    memcpy(&m->namelen, b + MSGHDR_NAMELEN, 4);
+    m->iov = get_word(b + 2 * UWORD);
+    m->iovlen = get_word(b + 3 * UWORD);
+    m->control = get_word(b + 4 * UWORD);
+    m->controllen = get_word(b + MSGHDR_CONTROLLEN);
+    memcpy(&m->flags, b + MSGHDR_FLAGS, 4);
+    return 0;
+}
+
+static void controllen_out(unsigned long msg, uint64_t n)
+{
+    uint8_t b[UWORD];
+    put_word(b, n);
+    copy_to_user(msg + MSGHDR_CONTROLLEN, b, sizeof b);
+}
+
+/* one control message after those there (m->controllen: so far), or MSG_CTRUNC */
+static void cmsg_out(struct msghdr_k *m, uint64_t room, int level, int type, const void *data, uint64_t n)
+{
+    uint8_t c[64];
+    memset(c, 0, sizeof c);
+    cmsg_head(c, n, level, type);
+    memcpy(c + CMSG_HDR, data, n);
+    uint64_t at = m->controllen, k = CMSG_SPACE(n);
+    if (room >= at + k && copy_to_user(m->control + at, c, k) == 0)
+        m->controllen = at + k;
+    else
+        m->flags |= MSG_CTRUNC_K;
+}
 
 /* sendmsg's control messages: the descriptors of an SCM_RIGHTS, held
    (*out; 0: none); others are ignored. Copied in whole before any
@@ -1673,7 +1706,7 @@ struct msghdr_k {
 static long take_rights(const struct msghdr_k *m, struct urights **out)
 {
     *out = 0;
-    if (!m->control || m->controllen < 16)
+    if (!m->control || m->controllen < CMSG_HDR)
         return 0;
     if (m->controllen > 4096)
         return -EFAULT;
@@ -1685,18 +1718,18 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
         e = -EFAULT;
         goto out;
     }
-    for (uint64_t at = 0; at + 16 <= m->controllen;) {
+    for (uint64_t at = 0; at + CMSG_HDR <= m->controllen;) {
         uint64_t len;
         int32_t level, type;
-        memcpy(&len, c + at, 8);
-        memcpy(&level, c + at + 8, 4);
-        memcpy(&type, c + at + 12, 4);
-        if (len < 16 || len > m->controllen - at) {
+        len = get_word(c + at);
+        memcpy(&level, c + at + UWORD, 4);
+        memcpy(&type, c + at + UWORD + 4, 4);
+        if (len < CMSG_HDR || len > m->controllen - at) {
             e = -EINVAL;
             break;
         }
         if (level == SOL_SOCKET_K && type == SCM_RIGHTS_K) {
-            int n = (int)((len - 16) / 4);
+            int n = (int)((len - CMSG_HDR) / 4);
             if (n > SCM_MAX_FD || *out) {
                 e = -EINVAL;
                 break;
@@ -1714,7 +1747,7 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
             r->uid = 0;
             for (int i = 0; i < n; i++) {
                 int32_t fd;
-                memcpy(&fd, c + at + 16 + 4 * i, 4);
+                memcpy(&fd, c + at + CMSG_HDR + 4 * i, 4);
                 struct file *f = fd_get_raw(fd);
                 if (!f) {
                     urights_free(r);
@@ -1730,7 +1763,7 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
             }
             *out = r;
         }
-        at += (len + 7) & ~7ull;
+        at += (len + UWORD - 1) & ~(uint64_t)(UWORD - 1);
     }
 out:
     kfree(c);
@@ -1746,11 +1779,11 @@ out:
    MSG_CTRUNC) */
 static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, int flags)
 {
-    int fit = room >= 16 ? (int)((room - 16) / 4) : 0;
+    int fit = room >= CMSG_HDR ? (int)((room - CMSG_HDR) / 4) : 0;
     if (fit > r->n)
         fit = r->n;
     /* (looked at before the descriptors are made; written by copies after) */
-    if (fit && !uvm_range_ok(current, m->control, 16 + 4 * (uint64_t)fit))
+    if (fit && !uvm_range_ok(current, m->control, CMSG_HDR + 4 * (uint64_t)fit))
         fit = 0;
     int k = 0;
     int32_t *fds = fit ? kmalloc(4 * (size_t)fit) : 0;
@@ -1771,10 +1804,11 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
                     fit < r->n ? "" : ", no descriptor free");
     }
     if (k) {
-        struct { uint64_t len; int32_t level, type; } h = { 16 + 4 * (uint64_t)k, SOL_SOCKET_K, SCM_RIGHTS_K };
-        if (copy_to_user(m->control, &h, sizeof h) == 0 &&
-            copy_to_user(m->control + 16, fds, 4 * (uint64_t)k) == 0) {
-            uint64_t space = (h.len + 7) & ~7ull;
+        uint8_t h[CMSG_HDR];
+        cmsg_head(h, 4 * (uint64_t)k, SOL_SOCKET_K, SCM_RIGHTS_K);
+        if (copy_to_user(m->control, h, sizeof h) == 0 &&
+            copy_to_user(m->control + CMSG_HDR, fds, 4 * (uint64_t)k) == 0) {
+            uint64_t space = CMSG_SPACE(4 * (uint64_t)k);
             m->controllen = space < room ? space : room;
         } else {
             m->flags |= MSG_CTRUNC_K;   /* (unmapped since it was looked at) */
@@ -1840,26 +1874,23 @@ static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, c
         m->namelen = sizeof sa;
         put_user(m->namelen, msg + MSGHDR_NAMELEN);
     }
-    uint8_t c[48];                      /* cmsghdr 16, sock_extended_err 16, sockaddr_in 16 */
+    uint8_t c[32];                      /* sock_extended_err 16, sockaddr_in 16 */
     memset(c, 0, sizeof c);
-    uint64_t clen = 16 + 32;
-    int32_t level = 0, type = 11;               /* IPPROTO_IP, IP_RECVERR */
-    memcpy(c, &clen, 8), memcpy(c + 8, &level, 4), memcpy(c + 12, &type, 4);
-    memcpy(c + 16, &e->ee_errno, 4);
-    c[20] = e->origin, c[21] = e->type, c[22] = e->code;
-    memcpy(c + 24, &e->info, 4);
+    memcpy(c, &e->ee_errno, 4);
+    c[4] = e->origin, c[5] = e->type, c[6] = e->code;
+    memcpy(c + 8, &e->info, 4);
     struct sockaddr_in_k off_sa;
     memset(&off_sa, 0, sizeof off_sa);
     off_sa.family = AF_INET;
     off_sa.addr = htonl(e->offender);
-    memcpy(c + 32, &off_sa, 16);
-    uint64_t controllen = 0;
-    if (r >= 0 && m->control && m->controllen >= sizeof c && copy_to_user(m->control, c, sizeof c) == 0)
-        controllen = sizeof c;
-    else if (r >= 0)
-        flags |= 0x08;                  /* MSG_CTRUNC */
-    put_user(controllen, msg + MSGHDR_CONTROLLEN);
-    put_user(flags, msg + MSGHDR_FLAGS);
+    memcpy(c + 16, &off_sa, 16);
+    uint64_t room = m->control ? m->controllen : 0;
+    m->controllen = 0;
+    m->flags = (int32_t)flags;
+    if (r >= 0)
+        cmsg_out(m, room, 0, 11, c, sizeof c);  /* IPPROTO_IP, IP_RECVERR */
+    controllen_out(msg, m->controllen);
+    put_user(m->flags, msg + MSGHDR_FLAGS);
     kfree(e);
     return r;
 }
@@ -1867,17 +1898,18 @@ static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, c
 static long msg_one(long fd, unsigned long msg, int flags, int recv)
 {
     struct msghdr_k mh, *m = &mh;
-    if (copy_from_user(m, msg, sizeof *m))
+    if (msghdr_in(m, msg))
         return -EFAULT;
     if (m->iovlen > 64)
         return -EFAULT;
     uint64_t *iov = kmalloc(m->iovlen ? m->iovlen * 16 : 1);
     if (!iov)
         return -ENOMEM;
-    if (copy_from_user(iov, m->iov, m->iovlen * 16)) {
+    if (copy_from_user(iov, m->iov, m->iovlen * IOVEC_SIZE)) {
         kfree(iov);
         return -EFAULT;
     }
+    IOVECS_WIDEN(iov, m->iovlen);
     uint64_t total = 0;
     for (uint64_t i = 0; i < m->iovlen; i++)
         total += iov[i * 2 + 1];
@@ -1977,70 +2009,36 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         }
         if (r >= 0 && (s->domain == AF_NETLINK || s->domain == AF_UNIX) && s->passcred && m->control) {
             /* SCM_CREDENTIALS: struct cmsghdr, then struct ucred (pid, uid,
-               gid): 16 + 12, padded to 32. libudev ignores a hotplug event
-               without it */
-            uint8_t c[32];
-            memset(c, 0, sizeof c);
-            uint64_t clen = 28;
-            int32_t level = SOL_SOCKET_K, type = 2;   /* SCM_CREDENTIALS */
-            memcpy(c, &clen, 8);
-            memcpy(c + 8, &level, 4);
-            memcpy(c + 12, &type, 4);
-            memcpy(c + 16, &from.cr_pid, 4);
-            memcpy(c + 20, &from.cr_uid, 4);
-            memcpy(c + 24, &from.cr_gid, 4);
-            uint64_t at = m->controllen;        /* (after an SCM_RIGHTS) */
-            if (room >= at + 32 && copy_to_user(m->control + at, c, sizeof c) == 0)
-                m->controllen = at + 32;
-            else
-                m->flags |= 0x08;                   /* MSG_CTRUNC */
+               gid). libudev ignores a hotplug event without it */
+            uint32_t c[3] = { (uint32_t)from.cr_pid, from.cr_uid, from.cr_gid };
+            cmsg_out(m, room, SOL_SOCKET_K, 2, c, sizeof c);    /* (after an SCM_RIGHTS) */
         }
         if (r >= 0 && s->domain == AF_NETLINK && s->nl_pktinfo && m->control) {
             /* struct cmsghdr, then struct nl_pktinfo (the group's number,
-               0 for an answer): 16 + 4, padded to 24; after what is there */
-            uint8_t c[24];
-            memset(c, 0, sizeof c);
-            uint64_t clen = 20;
-            int32_t level = 270, type = 3;              /* SOL_NETLINK, NETLINK_PKTINFO */
+               0 for an answer); after what is there */
             uint32_t g = 0;
             for (uint32_t b = from.nl_groups; b; b >>= 1)
                 g++;                                    /* (one bit: its number) */
-            memcpy(c, &clen, 8);
-            memcpy(c + 8, &level, 4);
-            memcpy(c + 12, &type, 4);
-            memcpy(c + 16, &g, 4);
-            uint64_t at = m->controllen;
-            if (room >= at + 24 && copy_to_user(m->control + at, c, sizeof c) == 0)
-                m->controllen = at + 24;
-            else
-                m->flags |= 0x08;                       /* MSG_CTRUNC */
+            cmsg_out(m, room, 270, 3, &g, sizeof g);    /* SOL_NETLINK, NETLINK_PKTINFO */
         }
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
-            /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
-            uint8_t c[40];
+            /* struct cmsghdr, then struct tpacket_auxdata */
+            uint8_t c[20];
             memset(c, 0, sizeof c);
-            uint64_t clen = 36;
-            int32_t level = 263, type = 8;          /* SOL_PACKET, PACKET_AUXDATA */
-            memcpy(c, &clen, 8);
-            memcpy(c + 8, &level, 4);
-            memcpy(c + 12, &type, 4);
             uint32_t aux[3];
             aux[0] = 1;                             /* tp_status: TP_STATUS_USER */
             aux[1] = (uint32_t)r;                   /* tp_len */
             aux[2] = (uint32_t)(r > 0 && (uint64_t)r > total ? total : (uint64_t)r);
-            memcpy(c + 16, aux, sizeof aux);
+            memcpy(c, aux, sizeof aux);
             uint16_t offs[2];
             offs[0] = s->type == SOCK_RAW ? 0 : ETH_HLEN;  /* tp_mac */
             offs[1] = ETH_HLEN;                     /* tp_net */
-            memcpy(c + 28, offs, sizeof offs);
-            if (room >= 40 && copy_to_user(m->control, c, sizeof c) == 0)
-                m->controllen = 40;
-            else
-                m->flags |= 0x08;                   /* MSG_CTRUNC */
+            memcpy(c + 12, offs, sizeof offs);
+            cmsg_out(m, room, 263, 8, c, sizeof c);     /* SOL_PACKET, PACKET_AUXDATA */
         }
         if (named)
             put_user(m->namelen, msg + MSGHDR_NAMELEN);
-        put_user(m->controllen, msg + MSGHDR_CONTROLLEN);
+        controllen_out(msg, m->controllen);
         put_user(m->flags, msg + MSGHDR_FLAGS);
     } else {
         uint64_t off = 0;

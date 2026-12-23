@@ -558,7 +558,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
 static int fsize_ok(uint64_t size)
 {
     uint64_t lim = current->rlim[1].cur;
-    if (lim == ~0UL || size <= lim)
+    if (lim == ~0ULL || size <= lim)
         return 1;
     signal_send(current, SIGXFSZ);
     return 0;
@@ -613,7 +613,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
             return -EFBIG;
         n = (uint64_t)INT64_MAX - *off;
     }
-    if (n && (f->inode->mode & S_IFMT) == S_IFREG && current->rlim[1].cur != ~0UL) {
+    if (n && (f->inode->mode & S_IFMT) == S_IFREG && current->rlim[1].cur != ~0ULL) {
         uint64_t lim = current->rlim[1].cur;
         if (*off >= lim) {              /* (at or past the limit: nothing, and the signal) */
             fsize_ok(*off + 1);
@@ -820,7 +820,7 @@ static long sys_write(long fd, uint64_t buf, uint64_t n)
 
 
 /* sendfile: through a kernel buffer (the file paths accept kernel memory) */
-static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t count)
+static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t count, int small)
 {
     struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
     if (!in || !out)
@@ -834,8 +834,11 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
 #undef SF_MODED
     uint64_t off = 0, *offv = &in->off;
     if (offp) {
-        if (get_user(off, offp))
+        uint32_t o32 = 0;               /* (small: a 32-bit program's old off_t) */
+        if (small ? get_user(o32, offp) : get_user(off, offp))
             return -EFAULT;
+        if (small)
+            off = (uint64_t)(int64_t)(int32_t)o32;
         if ((int64_t)off < 0)
             return -EINVAL;
         offv = &off;
@@ -869,7 +872,8 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
             break;
     }
     kfree(buf);
-    if (offp && done >= 0 && put_user(off, offp))
+    uint32_t o32 = (uint32_t)off;
+    if (offp && done >= 0 && (small ? put_user(o32, offp) : put_user(off, offp)))
         return -EFAULT;
     return done;
 }
@@ -938,7 +942,8 @@ static long sys_rwv(long fd, unsigned long iov, long count, int write)
     return r;
 }
 
-static long sys_lseek(long fd, int64_t off, int whence)
+/* (64 bits on every arch: a file offset does not fit a 32-bit long) */
+static int64_t sys_lseek(long fd, int64_t off, int whence)
 {
     struct file *f = fd_get(fd);
     if (!f)
@@ -966,7 +971,7 @@ static long sys_lseek(long fd, int64_t off, int whence)
             return -EINVAL;
         if (off < 0)
             return -ENXIO;
-        long r = fs_seek_data(f->inode, (uint64_t)off, whence == 4);
+        int64_t r = fs_seek_data(f->inode, (uint64_t)off, whence == 4);
         if (r >= 0)
             f->off = (uint64_t)r;
         return r;
@@ -982,7 +987,7 @@ static long sys_lseek(long fd, int64_t off, int whence)
     if (__builtin_add_overflow(base, off, &to) || to < 0)
         return -EINVAL;                 /* (past INT64_MAX, or before 0: Linux's vfs_setpos) */
     f->off = (uint64_t)to;
-    return (long)f->off;
+    return to;
 }
 
 struct linux_stat {
@@ -1028,6 +1033,45 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     st->rdev = ip->rdev;
 }
 
+#ifdef ARCH_STAT64
+/* struct stat64 of ARM's 32-bit ABI (arch/arm/include/uapi/asm/stat.h) */
+struct stat64_k {
+    uint64_t dev;
+    uint32_t pad0, ino32, mode, nlink, uid, gid;
+    uint64_t rdev;
+    uint32_t pad3;
+    int64_t size;
+    uint32_t blksize;
+    uint64_t blocks;
+    uint32_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
+    uint64_t ino;
+};
+_Static_assert(sizeof(struct stat64_k) == 104, "stat64");
+
+static long stat_out(unsigned long out, const struct linux_stat *s)
+{
+    struct stat64_k k;
+    memset(&k, 0, sizeof k);
+    k.dev = s->dev;
+    k.ino = s->ino;
+    k.ino32 = (uint32_t)s->ino;
+    k.mode = s->mode;
+    k.nlink = (uint32_t)s->nlink;
+    k.uid = s->uid;
+    k.gid = s->gid;
+    k.rdev = s->rdev;
+    k.size = s->size;
+    k.blksize = (uint32_t)s->blksize;
+    k.blocks = (uint64_t)s->blocks;
+    k.atime = (uint32_t)s->atime, k.atime_ns = (uint32_t)s->atime_ns;
+    k.mtime = (uint32_t)s->mtime, k.mtime_ns = (uint32_t)s->mtime_ns;
+    k.ctime = (uint32_t)s->ctime, k.ctime_ns = (uint32_t)s->ctime_ns;
+    return copy_to_user(out, &k, sizeof k);
+}
+#else
+static long stat_out(unsigned long out, const struct linux_stat *s) { return copy_to_user(out, s, sizeof *s); }
+#endif
+
 static struct inode console_inode = { .ino = 0, .mode = S_IFCHR | 0620, .nlink = 1,
                                       .rdev = DEV_CONSOLE };
 static struct inode pipe_inode = { .ino = 0, .mode = 0010600, .nlink = 1 };   /* S_IFIFO */
@@ -1054,7 +1098,7 @@ static long sys_fstat(long fd, unsigned long out)
         st.ino = f->sock->id;
     } else
         fill_stat(&anon_inode, &st);
-    return copy_to_user(out, &st, sizeof st);
+    return stat_out(out, &st);
 }
 
 static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int flags)
@@ -1077,7 +1121,7 @@ static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int f
         return r;
     struct linux_stat st;
     fill_stat(ip, &st);
-    return copy_to_user(out, &st, sizeof st);
+    return stat_out(out, &st);
 }
 
 /* name_to_handle_at, open_by_handle_at: a file named by a handle rather
@@ -1802,12 +1846,15 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
         ip->seals |= (uint32_t)arg;
         return 0;
     }
+#ifdef USER_ILP32
+    case 12: case 13: case 14:          /* F_GETLK64, F_SETLK64, F_SETLKW64: the 64-bit struct flock */
+#endif
     case 5: case 6: case 7:             /* F_GETLK, F_SETLK, F_SETLKW */
     case 36: case 37: case 38: {        /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
         long r = lock_fcntl(f, cmd, arg);
         /* a close of fd while it waited (or read the flock) dropped the
            process's locks on the file: the new one goes too, as on Linux */
-        if (r == 0 && (cmd == 6 || cmd == 7) && fd_peek(fd) != f)
+        if (r == 0 && (cmd == 6 || cmd == 7 || cmd == 13 || cmd == 14) && fd_peek(fd) != f)
             lock_close_fd(f);
         return r;
     }
@@ -2779,9 +2826,11 @@ static long sys_time(unsigned long out)
 {
     struct timespec_k ts;
     now(0, &ts);
-    if (out && put_user(ts.sec, out))
+    uint8_t w[UWORD];
+    put_word(w, (uint64_t)ts.sec);
+    if (out && copy_to_user(out, w, sizeof w))
         return -EFAULT;
-    return ts.sec;
+    return (long)ts.sec;
 }
 
 /* a period in ticks, rounded up */
@@ -2986,7 +3035,7 @@ static long sys_shmctl_u(int id, int cmd, unsigned long buf)
     int c = cmd & ~0x100;
     if (c == 0 || c == 11 || c == 12)   /* RMID, LOCK, UNLOCK: no buffer */
         return sys_shmctl(id, cmd, 0);
-    return ipc_bounced(shmctl_k, id, cmd, buf, 112, 0);
+    return ipc_bounced(shmctl_k, id, cmd, buf, SHMID_SIZE, 0);
 }
 
 static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned long timeout)
@@ -3017,16 +3066,17 @@ static long sys_msgsnd_u(int id, unsigned long msgp, uint64_t size, int flag)
 {
     if ((int64_t)size < 0)
         return -EINVAL;
-    int64_t mtype;                      /* (its type first, as Linux: EFAULT before EINVAL) */
-    if (get_user(mtype, msgp))
+    uint8_t w[UWORD];                   /* (its type first, as Linux: EFAULT before EINVAL) */
+    if (copy_from_user(w, msgp, sizeof w))
         return -EFAULT;
+    int64_t mtype = arg_long(get_word(w));
     if (size > MSGMAX_K)
         return -EINVAL;
     char *k = kmalloc(8 + size);        /* (copied in first: as the ctl calls) */
     if (!k)
         return -ENOMEM;
     memcpy(k, &mtype, 8);
-    if (copy_from_user(k + 8, msgp + 8, size)) {
+    if (copy_from_user(k + 8, msgp + UWORD, size)) {
         kfree(k);
         return -EFAULT;
     }
@@ -3040,7 +3090,7 @@ static long sys_msgrcv_u(int id, unsigned long msgp, uint64_t size, int64_t type
     if ((int64_t)size < 0)
         return -EINVAL;
     /* checked first: a message taken off the queue is not put back */
-    if (!user_ok(msgp, 8 + size))
+    if (!user_ok(msgp, UWORD + size))
         return -EFAULT;
     if (size > MSGMAX_K)
         size = MSGMAX_K;
@@ -3048,7 +3098,10 @@ static long sys_msgrcv_u(int id, unsigned long msgp, uint64_t size, int64_t type
     if (!k)
         return -ENOMEM;
     long r = sys_msgrcv(id, k, size, type, flag);
-    if (r >= 0 && copy_to_user(msgp, k, 8 + (uint64_t)r))
+    uint64_t mtype;
+    memcpy(&mtype, k, 8);
+    put_word(k + 8 - UWORD, mtype);     /* (the type a long, just before the text) */
+    if (r >= 0 && copy_to_user(msgp, k + 8 - UWORD, UWORD + (uint64_t)r))
         r = -EFAULT;
     kfree(k);
     return r;
@@ -3058,7 +3111,7 @@ static long sys_msgctl_u(int id, int cmd, unsigned long buf)
 {
     if ((cmd & ~0x100) == 0)            /* IPC_RMID */
         return sys_msgctl(id, cmd, 0);
-    return ipc_bounced(msgctl_k, id, cmd, buf, 120, 0);
+    return ipc_bounced(msgctl_k, id, cmd, buf, MSQID_SIZE, 0);
 }
 
 #ifdef __NR_ipc
@@ -3174,9 +3227,9 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
                                            others had it, as Linux refuses, the second audit) */
         memset(&k, 0, sizeof k);
         k.code = u[2];
-        k.pid = u[4];
-        k.uid = u[5];
-        memcpy(&k.value, (const uint8_t *)u + 24, 8);
+        k.pid = u[SI_FIELDS / 4];
+        k.uid = u[SI_FIELDS / 4 + 1];
+        k.value = get_word(u + SI_FIELDS / 4 + 2);
     } else {
         siginfo_user(&k, thread ? SI_TKILL : SI_USER);  /* (as Linux: a thread's is tkill's) */
     }
@@ -3326,9 +3379,10 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, unsigned long uinfo)
     struct ksiginfo k;
     memset(&k, 0, sizeof k);
     k.code = u[2];
-    k.pid = u[4] > 0 && pid_global(u[4]) ? pid_global(u[4]) : u[4];  /* (shown again as given) */
-    k.uid = u[5];
-    memcpy(&k.value, (const uint8_t *)u + 24, 8);
+    const int32_t *v = u + SI_FIELDS / 4;
+    k.pid = v[0] > 0 && pid_global(v[0]) ? pid_global(v[0]) : v[0];  /* (shown again as given) */
+    k.uid = v[1];
+    k.value = get_word(v + 2);
     return tid > 0 ? signal_send_info(t, sig, &k) : signal_send_process_info(proc_leader(t), sig, &k);
 }
 
@@ -4261,6 +4315,13 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
     return 0;
 }
 
+#ifdef USER_ILP32                       /* the size a program gives with it: 88 where 64 bits are 8-aligned */
+#define STATFS64_SIZE 84
+#define STATFS64_OK(n) ((n) == 84 || (n) == 88)
+#else
+#define STATFS64_OK(n) ((n) == 120)
+#endif
+
 struct statfs_k {
     int64_t f_type, f_bsize;
     uint64_t f_blocks, f_bfree, f_bavail, f_files, f_ffree;
@@ -4268,7 +4329,8 @@ struct statfs_k {
     int64_t f_namelen, f_frsize, f_flags, f_spare[4];
 };
 
-static long sys_statfs(struct path p, unsigned long out)
+/* small: a 32-bit program's older struct, all words */
+static long sys_statfs(struct path p, unsigned long out, int small)
 {
     struct statfs_k k, *st = &k;
     if (ns_file(p.ip)) {
@@ -4284,7 +4346,31 @@ static long sys_statfs(struct path p, unsigned long out)
         st->f_bfree = st->f_bavail = frames_free();
         st->f_namelen = 255;
     }
+#ifdef USER_ILP32
+    if (small) {
+        if ((st->f_blocks | st->f_bfree | st->f_bavail | st->f_files | st->f_ffree) >> 32)
+            return -EOVERFLOW;
+        uint32_t w[16] = { (uint32_t)st->f_type, (uint32_t)st->f_bsize, (uint32_t)st->f_blocks,
+            (uint32_t)st->f_bfree, (uint32_t)st->f_bavail, (uint32_t)st->f_files, (uint32_t)st->f_ffree,
+            (uint32_t)st->f_fsid[0], (uint32_t)st->f_fsid[1], (uint32_t)st->f_namelen,
+            (uint32_t)st->f_frsize, (uint32_t)st->f_flags };
+        return copy_to_user(out, w, sizeof w);
+    }
+    /* struct statfs64 of the 32-bit ABIs: 84 bytes of it */
+    struct {
+        uint32_t type, bsize;
+        uint64_t n[5];
+        int32_t fsid[2];
+        uint32_t namelen, frsize, flags, spare[4], pad;
+    } s = { (uint32_t)st->f_type, (uint32_t)st->f_bsize,
+            { st->f_blocks, st->f_bfree, st->f_bavail, st->f_files, st->f_ffree },
+            { st->f_fsid[0], st->f_fsid[1] }, (uint32_t)st->f_namelen, (uint32_t)st->f_frsize,
+            (uint32_t)st->f_flags, { 0 }, 0 };
+    return copy_to_user(out, &s, STATFS64_SIZE);
+#else
+    (void)small;
     return copy_to_user(out, st, sizeof *st);
+#endif
 }
 
 /* ---- scheduling policy (sched_*) ---- */
@@ -4650,8 +4736,10 @@ static long sys_get_robust_list(int pid, unsigned long head, unsigned long len)
     if (p != current && !ptrace_may_access(p))     /* (Linux's PTRACE_MODE_READ: a setuid program's
                                                        real uid is its caller's, the second audit) */
         return -EPERM;
-    uint64_t h = p->robust_head, n = 24;
-    if (put_user(h, head) || put_user(n, len))
+    uint8_t h[UWORD], n[UWORD];
+    put_word(h, p->robust_head);
+    put_word(n, 3 * UWORD);
+    if (copy_to_user(head, h, UWORD) || copy_to_user(len, n, UWORD))
         return -EFAULT;
     return 0;
 }
@@ -4982,7 +5070,7 @@ static long sys_mmsg(long fd, unsigned long vec, unsigned vlen, int flags, unsig
         vlen = 1024;
     /* the vector is checked first: a datagram taken is not put back if its
        msg_len cannot be written (each msghdr is net/socket.c's to read) */
-    if (!user_ok(vec, (uint64_t)vlen * 64))
+    if (!user_ok(vec, (uint64_t)vlen * MMSGHDR_SIZE))
         return -EFAULT;
     uint64_t deadline = 0;
     if (recv && timeout) {
@@ -4998,14 +5086,14 @@ static long sys_mmsg(long fd, unsigned long vec, unsigned vlen, int flags, unsig
         int fl = flags & ~0x10000;      /* MSG_WAITFORONE */
         if (recv && i > 0 && (flags & 0x10000))
             fl |= 0x40;                 /* MSG_DONTWAIT */
-        long r = sys_msg(fd, vec + (uint64_t)i * 64, fl, recv);
+        long r = sys_msg(fd, vec + (uint64_t)i * MMSGHDR_SIZE, fl, recv);
         if (r < 0) {
             if (i == 0)
                 return r;
             break;
         }
         uint32_t n = (uint32_t)r;
-        if (put_user(n, vec + (uint64_t)i * 64 + 56)) {
+        if (put_user(n, vec + (uint64_t)i * MMSGHDR_SIZE + MSGHDR_SIZE)) {
             if (i == 0)
                 return -EFAULT;
             break;
@@ -5708,9 +5796,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
 #ifdef USER_ILP32
 /* A 32-bit program (asm/layout.h: USER_ILP32). Its time64 calls take the
    64-bit structures the kernel's own handlers already use; the calls with
-   32-bit time and rlimit/tms are translated (ilp32_time32, below); the
-   structures not yet laid out for it (the old stat family, statfs,
-   sendmsg/recvmsg, adjtimex, mq/sem/recvmmsg's timeouts) are refused
+   32-bit time and rlimit/tms are translated (ilp32_time, below); the
+   structures not yet laid out for it (the old stat family, adjtimex) are refused
    (ENOSYS: a libc falls back) rather than written past its buffer. */
 static const uint16_t ilp32_time64[][2] = {
     { __NR_clock_gettime64, __NR_clock_gettime },
@@ -5734,28 +5821,20 @@ static const uint16_t ilp32_time64[][2] = {
     { __NR_sched_rr_get_interval_time64, __NR_sched_rr_get_interval },
 };
 
-static const uint16_t ilp32_refused[] = {
+static const uint64_t ilp32_refused[] = {
     __NR_clock_adjtime,
-    __NR_recvmmsg,
-    __NR_mq_timedsend,
-    __NR_mq_timedreceive,
-    __NR_semtimedop,
     __NR_utime,
     __NR_futimesat,
     __NR_adjtimex,
     __NR_stat,
     __NR_lstat,
     __NR_fstat,
+#ifndef ARCH_STAT64
     __NR_stat64,
     __NR_lstat64,
     __NR_fstat64,
     __NR_fstatat64,
-    __NR_sendmsg,
-    __NR_recvmsg,
-    __NR_statfs,
-    __NR_fstatfs,
-    __NR_statfs64,
-    __NR_fstatfs64,
+#endif
 };
 
 /* the number the dispatcher takes, or -1: refused */
@@ -5788,6 +5867,10 @@ static const struct { uint16_t nr; uint8_t arg, kind, dir, arg2, kind2, dir2; } 
     { __NR_ppoll,                 2, T_TS,   D_INOUT, 0, 0, 0 },
     { __NR_pselect6,              4, T_TS,   D_INOUT, 0, 0, 0 },
     { __NR_rt_sigtimedwait,       2, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_recvmmsg,              4, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_mq_timedsend,          4, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_mq_timedreceive,       4, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_semtimedop,            3, T_TS,   D_IN, 0, 0, 0 },
     { __NR_futex,                 3, T_TS,   D_IN, 0, 0, 0 },     /* (only the ops with a timeout) */
     { __NR_timer_settime,         2, T_ITS,  D_IN,    3, T_ITS, D_OUT },
     { __NR_timer_gettime,         1, T_ITS,  D_OUT, 0, 0, 0 },
@@ -5812,7 +5895,7 @@ static unsigned t32_words(int k)
 
 static int64_t t32_widen(int k, uint32_t w)
 {
-    if (k == T_RLIM)                    /* RLIM_INFINITY is ~0UL in both */
+    if (k == T_RLIM)                    /* RLIM_INFINITY is ~0ULL in both */
         return w == 0xFFFFFFFFu ? -1 : (int64_t)w;
     if (k == T_TMS)
         return (int64_t)w;              /* (clock_t counts up) */
@@ -5826,7 +5909,11 @@ static uint32_t t32_narrow(int k, int64_t v)
     return (uint32_t)v;                 /* (32-bit time: Linux's compat truncates too) */
 }
 
-static long ilp32_time32(struct trapframe *tf, uint64_t nr)
+/* wide: the same call with 64-bit time. Its structures are the kernel's own,
+   but for tv_nsec, a long: the four bytes after it are padding, whatever
+   is in them (Linux's get_timespec64 drops them too), so a structure with
+   something there is copied as well, less that. */
+static long ilp32_time(struct trapframe *tf, uint64_t nr, int wide)
 {
     unsigned e;
     for (e = 0; e < sizeof ilp32_t32 / sizeof ilp32_t32[0] && ilp32_t32[e].nr != nr; e++)
@@ -5839,13 +5926,14 @@ static long ilp32_time32(struct trapframe *tf, uint64_t nr)
     if (nr == __NR_futex) {
         int op = (int)a[1] & 127;       /* (less FUTEX_PRIVATE_FLAG, FUTEX_CLOCK_REALTIME) */
         if (op != 0 && op != 6 && op != 9 && op != 11 && op != 13)   /* WAIT, LOCK_PI, WAIT_BITSET, WAIT_REQUEUE_PI, LOCK_PI2 */
-            return dispatch_args(tf, nr, a[0], a[1], a[2], a[3], a[4], a[5]);   /* (a3 is a value) */
+            return wide ? -ENOSYS : dispatch_args(tf, nr, a[0], a[1], a[2], a[3], a[4], a[5]);   /* (a3 is a value) */
     }
     uint64_t sp = tf_sp(tf) & ~(uint64_t)15;
     struct { int arg, kind, dir; uint64_t user, shadow; } p[2] = {
         { ilp32_t32[e].arg, ilp32_t32[e].kind, ilp32_t32[e].dir, 0, 0 },
         { ilp32_t32[e].arg2, ilp32_t32[e].kind2, ilp32_t32[e].dir2, 0, 0 },
     };
+    int shadows = 0;
     uint64_t below = 128;               /* (past the window ABI's save area) */
     for (int j = 0; j < 2 && p[j].kind; j++) {
         p[j].user = a[p[j].arg] & 0xFFFFFFFFu;
@@ -5854,16 +5942,35 @@ static long ilp32_time32(struct trapframe *tf, uint64_t nr)
         unsigned n = t32_words(p[j].kind);
         uint32_t w[4];
         int64_t v[4];
-        if (copy_from_user(w, p[j].user, 4 * n) < 0)
-            return -EFAULT;             /* (an output too: the copy back would fail) */
-        for (unsigned i = 0; i < n; i++)
-            v[i] = t32_widen(p[j].kind, w[i]);
+        if (wide) {
+            int pad = 0;
+            if (!(p[j].dir & D_IN)) {
+                p[j].user = 0;          /* (written by the handler itself) */
+                continue;
+            }
+            if (copy_from_user(v, p[j].user, 8 * n) < 0)
+                return -EFAULT;
+            for (unsigned i = 1; i < n; i += 2)
+                pad |= v[i] != (int32_t)v[i], v[i] = (int32_t)v[i];
+            if (!pad) {
+                p[j].user = 0;
+                continue;
+            }
+        } else {
+            if (copy_from_user(w, p[j].user, 4 * n) < 0)
+                return -EFAULT;         /* (an output too: the copy back would fail) */
+            for (unsigned i = 0; i < n; i++)
+                v[i] = t32_widen(p[j].kind, w[i]);
+        }
+        shadows++;
         below += 8 * n;
         p[j].shadow = sp - below;
         if (copy_to_user(p[j].shadow, v, 8 * n) < 0)
             return -EFAULT;             /* (no room below the stack pointer) */
         a[p[j].arg] = p[j].shadow;
     }
+    if (wide && !shadows)
+        return -ENOSYS;                 /* (as it is: the caller's way) */
     long r = dispatch_args(tf, nr, a[0], a[1], a[2], a[3], a[4], a[5]);
     for (int j = 0; j < 2 && p[j].kind; j++) {
         if (!p[j].user || !(p[j].dir & D_OUT))
@@ -5873,6 +5980,11 @@ static long ilp32_time32(struct trapframe *tf, uint64_t nr)
         int64_t v[4];
         if (copy_from_user(v, p[j].shadow, 8 * n) < 0)
             return -EFAULT;
+        if (wide) {
+            if (copy_to_user(p[j].user, v, 8 * n) < 0)
+                return -EFAULT;
+            continue;
+        }
         for (unsigned i = 0; i < n; i++)
             w[i] = t32_narrow(p[j].kind, v[i]);
         if (copy_to_user(p[j].user, w, 4 * n) < 0)
@@ -5891,18 +6003,21 @@ static long dispatch(struct trapframe *tf)
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
 #ifdef USER_ILP32
-    long t = ilp32_time32(tf, nr);
+    long t = ilp32_time(tf, nr, 0);
     if (t != -ENOSYS)
         return t;
     long n32 = ilp32_nr(nr);
     if (n32 < 0)
         return -ENOSYS;
+    if ((uint64_t)n32 != nr && (t = ilp32_time(tf, (uint64_t)n32, 1)) != -ENOSYS)
+        return t;
     nr = (uint64_t)n32;
     if (nr == __NR_lseek || nr == __NR_truncate || nr == __NR_ftruncate)
         a1 = (uint64_t)arg_long(a1);    /* off_t: signed, 32 bits */
     /* loff_t in a register pair: the low word in the next even argument,
        then the high (Linux/Xtensa's C convention; measured with
-       qemu-xtensa -strace, 2026-11-26). Each onto its 64-bit call. */
+       qemu-xtensa -strace, 2026-11-26). Each onto its 64-bit call; one
+       this ABI has no number for (it is past SYS_NR_BOUND): its handler. */
 #define PAIR(lo, hi) ((uint32_t)(lo) | (uint64_t)(hi) << 32)
     switch (nr) {
     case __NR_pread64: case __NR_pwrite64:          /* fd, buf, count, -, pos */
@@ -5918,14 +6033,12 @@ static long dispatch(struct trapframe *tf)
         a2 = PAIR(a2, a3), a3 = PAIR(a4, a5);
         break;
     case __NR_fadvise64_64:                         /* fd, advice, off, len */
-        { uint64_t x = a1, off = PAIR(a2, a3); nr = __NR_fadvise64, a1 = off, a2 = PAIR(a4, a5), a3 = x; }
-        break;
+        return sys_advise((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (int)a1);
     case __NR_readahead:                            /* fd, -, off, count */
         a1 = PAIR(a2, a3), a2 = a4;
         break;
     case __NR_sync_file_range2:                     /* fd, flags, off, nbytes */
-        { uint64_t x = a1, off = PAIR(a2, a3); nr = __NR_sync_file_range, a1 = off, a2 = PAIR(a4, a5), a3 = x; }
-        break;
+        return sys_sync_file_range((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (unsigned)a1);
     }
 #undef PAIR
 #endif
@@ -6131,7 +6244,10 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_mknod:              return sys_mknodat(AT_FDCWD, a0, (uint32_t)a1, a2);
     case __NR_mknodat:            return sys_mknodat((long)(int)a0, a1, (uint32_t)a2, a3);
     case __NR_fchmodat:           return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
-    case __NR_sendfile:           return sys_sendfile((long)a0, (long)a1, a2, a3);
+    case __NR_sendfile:           return sys_sendfile((long)a0, (long)a1, a2, a3, 0);
+#ifdef __NR_sendfile32
+    case __NR_sendfile32:         return sys_sendfile((long)a0, (long)a1, a2, a3, 1);
+#endif
     case __NR_reboot:
         if (!capable(CAP_SYS_BOOT))
             return -EPERM;
@@ -6153,34 +6269,42 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
     case __NR_utimes:
     case __NR_futimesat:          return 0;
-#ifdef __NR_statfs64                    /* (powerpc's libcs: the size between) */
-    case __NR_statfs64:
-        if (a1 != 120)
-            return -EINVAL;
-        a1 = a2;
-        /* fall through */
+#ifdef ARCH_STAT64
+    case __NR_stat64:             return sys_fstatat(AT_FDCWD, a0, a1, 0);
+    case __NR_lstat64:            return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
+    case __NR_fstat64:            return sys_fstat((long)a0, a1);
+    case __NR_fstatat64:          return sys_fstatat((long)(int)a0, a1, a2, (int)a3);
 #endif
-    case __NR_statfs:             {
+#ifdef __NR_statfs64                    /* (powerpc's libcs, 32-bit programs: the size between) */
+    case __NR_statfs64:
+#endif
+    case __NR_statfs: {
+        if (nr != __NR_statfs) {
+            if (!STATFS64_OK(a1))
+                return -EINVAL;
+            a1 = a2;
+        }
         struct path p;
         if (!(a0 = user_path(a0, 0)))
             return -EFAULT;
         int r = fs_lookup_path(current->cwd, (const char *)(unsigned long)a0, &p);
         if (r < 0)
             return r;
-        return sys_statfs(p, a1);
+        return sys_statfs(p, a1, nr == __NR_statfs);
     }
-#ifdef __NR_fstatfs64                   /* (powerpc's libcs: the size between) */
+#ifdef __NR_fstatfs64                    /* (powerpc's libcs, 32-bit programs: the size between) */
     case __NR_fstatfs64:
-        if (a1 != 120)
-            return -EINVAL;
-        a1 = a2;
-        /* fall through */
 #endif
-    case __NR_fstatfs:            {
+    case __NR_fstatfs: {
+        if (nr != __NR_fstatfs) {
+            if (!STATFS64_OK(a1))
+                return -EINVAL;
+            a1 = a2;
+        }
         struct file *f = fd_get_raw((long)a0);
         if (!f)
             return -EBADF;
-        return sys_statfs((struct path){ f->mnt, f->inode }, a1);
+        return sys_statfs((struct path){ f->mnt, f->inode }, a1, nr == __NR_fstatfs);
     }
     case __NR_chroot:             return sys_chroot(a0);
     case __NR_mount:              return sys_mount(a0, a1, a2, a3, a4);
@@ -6260,8 +6384,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
 #endif
 #ifdef __NR__llseek
     case __NR__llseek: {
-        long at = sys_lseek((long)a0, (int64_t)(a1 << 32 | (uint32_t)a2), (int)a4);
-        return at < 0 ? at : put_user(at, a3);
+        int64_t at = sys_lseek((long)a0, (int64_t)(a1 << 32 | (uint32_t)a2), (int)a4);
+        return at < 0 ? (long)at : put_user(at, a3);
     }
 #endif
 #ifdef __NR_ugetrlimit
@@ -6279,7 +6403,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_semctl:             return sys_semctl_u((int)a0, (int)a1, (int)a2, a3);
     case __NR_msgget:             return sys_msgget((int32_t)a0, (int)a1);
     case __NR_msgsnd:             return sys_msgsnd_u((int)a0, a1, a2, (int)a3);
-    case __NR_msgrcv:             return sys_msgrcv_u((int)a0, a1, a2, (int64_t)a3, (int)a4);
+    case __NR_msgrcv:             return sys_msgrcv_u((int)a0, a1, a2, arg_long(a3), (int)a4);
     case __NR_msgctl:             return sys_msgctl_u((int)a0, (int)a1, a2);
     case __NR_inotify_init:       return sys_inotify_init1(0);
     case __NR_inotify_init1:      return sys_inotify_init1((int)a0);
@@ -6300,7 +6424,10 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_open:               return sys_openat(AT_FDCWD, a0, (int)a1, (uint32_t)a2);
     case __NR_openat:             return sys_openat((long)(int)a0, a1, (int)a2, (uint32_t)a3);
     case __NR_close:              return sys_close((long)a0);
-    case __NR_lseek:              return sys_lseek((long)a0, (int64_t)a1, (int)a2);
+    case __NR_lseek:              {
+        int64_t at = sys_lseek((long)a0, (int64_t)a1, (int)a2);
+        return UWORD == 4 && at > 0x7FFFFFFF ? -EOVERFLOW : (long)at;
+    }
     case __NR_stat:               return sys_fstatat(AT_FDCWD, a0, a1, 0);
     case __NR_lstat:              return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
     case __NR_fstat:              return sys_fstat((long)a0, a1);
@@ -6372,7 +6499,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     }
     case __NR_futex:              return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
     case __NR_set_robust_list:
-        if (a1 != 24)
+        if (a1 != 3 * UWORD)
             return -EINVAL;
         current->robust_head = a0;
         return 0;

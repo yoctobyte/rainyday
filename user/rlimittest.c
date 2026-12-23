@@ -147,7 +147,7 @@ static void fsize(void)
     _exit(0);
 }
 
-static long sysctl_get(const char *path)
+static long long sysctl_get(const char *path)
 {
     char b[32] = { 0 };
     int fd = open(path, O_RDONLY);
@@ -155,7 +155,7 @@ static long sysctl_get(const char *path)
         return -1;
     ssize_t n = read(fd, b, sizeof b - 1);
     close(fd);
-    return n > 0 ? strtol(b, 0, 10) : -1;
+    return n > 0 ? strtoll(b, 0, 10) : -1;
 }
 
 static int sysctl_put(const char *path, const char *v)
@@ -190,7 +190,7 @@ static void nr_open(void)
     if (sysctl_put("/proc/sys/fs/nr_open", t) < 0)
         FAIL("fs.nr_open back (errno %d)", errno);
     if (sysctl_put("/proc/sys/fs/file-max", "9223372036854775807") < 0 ||
-        sysctl_get("/proc/sys/fs/file-max") != 9223372036854775807L)
+        sysctl_get("/proc/sys/fs/file-max") != 9223372036854775807LL)
         FAIL("fs.file-max (errno %d)", errno);
     _exit(0);
 }

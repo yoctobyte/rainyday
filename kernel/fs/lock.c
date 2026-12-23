@@ -16,6 +16,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../uaccess.h"
+#include "../uabi.h"
 #include "../net/socket.h"
 
 #define F_RDLCK 0
@@ -165,6 +166,11 @@ struct flock_k {
     int32_t pid, pad2;
 };
 
+struct flock32_k {                      /* a 32-bit program's old one */
+    int16_t type, whence;
+    int32_t start, len, pid;
+};
+
 /* fcntl F_GETLK/F_SETLK/F_SETLKW and the F_OFD_ forms */
 long lock_fcntl(struct file *f, int cmd, unsigned long arg)
 {
@@ -172,8 +178,17 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
     if (!ip)
         return f->kind == FILE_SOCKET ? -ENOMEM : -EBADF;
     struct flock_k fl0, *fl = &fl0;     /* (copied in once; F_GETLK's answer copied out) */
-    if (copy_from_user(&fl0, arg, sizeof fl0))
+    int small = UWORD == 4 && cmd <= 7; /* (a 32-bit program's F_GETLK64 to F_SETLKW64, 12 on, and F_OFD_: this struct) */
+    if (cmd >= 12 && cmd <= 14)
+        cmd -= 7;
+    if (small) {
+        struct flock32_k s;
+        if (copy_from_user(&s, arg, sizeof s))
+            return -EFAULT;
+        fl0 = (struct flock_k){ s.type, s.whence, 0, s.start, s.len, s.pid, 0 };
+    } else if (copy_from_user(&fl0, arg, sizeof fl0)) {
         return -EFAULT;
+    }
     int ofd = cmd >= 36;
     int family = ofd ? OFD : POSIX;
     uint64_t owner = ofd ? (uint64_t)(unsigned long)f : (uint64_t)current->tgid;
@@ -211,6 +226,12 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
             fl->start = (int64_t)l->start;
             fl->len = l->end == INT64_MAX ? 0 : (int64_t)(l->end - l->start + 1);
             fl->pid = l->family == POSIX ? pid_vnr(l->pid) : -1;
+        }
+        if (small) {
+            if (fl->start > 0x7FFFFFFF || fl->len > 0x7FFFFFFF)
+                return -EOVERFLOW;
+            struct flock32_k s = { fl->type, fl->whence, (int32_t)fl->start, (int32_t)fl->len, fl->pid };
+            return copy_to_user(arg, &s, sizeof s);
         }
         return copy_to_user(arg, &fl0, sizeof fl0);
     }

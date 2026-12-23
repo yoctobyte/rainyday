@@ -24,6 +24,7 @@
 #include "errno.h"
 #include "kmalloc.h"
 #include "uaccess.h"
+#include "uabi.h"
 #include "lib/string.h"
 #include "asm/trap.h"
 #include "asm/layout.h"
@@ -354,6 +355,14 @@ static long attach(int pid, int seize, uint64_t opts)
     return 0;
 }
 
+/* a long of the tracer's */
+static long word_out(uint64_t v, unsigned long at)
+{
+    uint8_t w[UWORD];
+    put_word(w, v);
+    return copy_to_user(at, w, sizeof w);
+}
+
 long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
 {
     struct proc *me = current;
@@ -383,6 +392,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
        comes between the lookup and the last use of q (ticket 0023). */
     uint64_t in[16];                        /* a siginfo, a mask */
     uint64_t iov[2] = { 0, 0 }, n = 0;
+    uint8_t w[IOVEC_SIZE];
     uint8_t *x = 0;                          /* a register set's bytes, in or out */
     /* a register set: GETREGSET, SETREGSET (addr its type, data an iovec),
        or the arch's older requests for one (data the registers) */
@@ -406,8 +416,11 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         long size = arch_regset_size(type);
         iov[0] = data;
         iov[1] = (uint64_t)size;
-        if (!old && copy_from_user(iov, data, 16))
-            return -EFAULT;
+        if (!old) {
+            if (copy_from_user(w, data, IOVEC_SIZE))
+                return -EFAULT;
+            iov[0] = get_word(w), iov[1] = get_word(w + UWORD);
+        }
         if (size < 0)
             return size;
         n = iov[1] < (uint64_t)size ? iov[1] : (uint64_t)size;
@@ -435,26 +448,26 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     switch (req) {
     case PTRACE_PEEKTEXT:
     case PTRACE_PEEKDATA: {
-        uint64_t v;
         struct mm *m = mm_hold(q);
-        long got = uvm_access(q, m, addr, &v, 8, 0, 1);
+        long got = uvm_access(q, m, addr, w, UWORD, 0, 1);
         mm_drop(m);
-        if (got != 8)
+        if (got != UWORD)
             return -EIO;
-        return put_user(v, data);
+        return copy_to_user(data, w, UWORD);
     }
     case PTRACE_POKETEXT:
     case PTRACE_POKEDATA:
     {
         struct mm *m = mm_hold(q);
-        long got = uvm_access(q, m, addr, &data, 8, 1, 1);
+        put_word(w, data);
+        long got = uvm_access(q, m, addr, w, UWORD, 1, 1);
         mm_drop(m);
-        return got == 8 ? 0 : -EIO;
+        return got == UWORD ? 0 : -EIO;
     }
     case PTRACE_PEEKUSER: {
         uint64_t v;
         long r = arch_peekuser(q, addr, &v);
-        return r ? r : put_user(v, data);
+        return r ? r : word_out(v, data);
     }
     case PTRACE_POKEUSER:
         return arch_pokeuser(q, addr, data);
@@ -466,7 +479,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         } else {
             arch_regset_get(q, type, x);
             /* (q not looked at from here) */
-            if (copy_to_user(iov[0], x, n) || (!old && put_user(n, data + 8)))
+            if (copy_to_user(iov[0], x, n) || (!old && word_out(n, data + UWORD)))
                 r = -EFAULT;
         }
         kfree(x);
@@ -513,7 +526,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     case PTRACE_GETEVENTMSG:
     {
         uint64_t v = q->pt_msg;
-        return put_user(v, data);
+        return word_out(v, data);
     }
     case PTRACE_GETSIGINFO: {
         if (q->pt_kind == PTS_GROUP)
@@ -536,11 +549,12 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         const int32_t *u = (const int32_t *)in;
         memset(&q->pt_si, 0, sizeof q->pt_si);
         q->pt_si.code = u[2];
-        q->pt_si.pid = u[4];
-        q->pt_si.uid = u[5];
-        q->pt_si.status = u[6];
-        q->pt_si.value = in[3];
-        q->pt_si.addr = in[2];
+        u += SI_FIELDS / 4;
+        q->pt_si.pid = u[0];
+        q->pt_si.uid = u[1];
+        q->pt_si.status = u[2];
+        q->pt_si.value = get_word(u + 2);
+        q->pt_si.addr = get_word(u);
         q->pt_si_set = 1;
         return 0;
     }
@@ -559,5 +573,5 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     }
     uint64_t v, at = 0;                 /* the arch's own */
     long r = arch_ptrace(q, req, addr, data, &v, &at);
-    return r || !at ? r : put_user(v, at);
+    return r || !at ? r : word_out(v, at);
 }
