@@ -6,7 +6,7 @@
 #
 # Built from the loader's and the headers' tag tarballs (Apache-2.0; their SHA-256 pinned in not/upstream.conf)
 # with mingw, at most 2 jobs, nice'd, memory capped, under a timeout; cached per version.
-# ReactOS's msvcrt has not five of the loader's secure CRT calls: tools/vulkan-secure-crt.c's, linked in.
+# tools/vulkan-loader.patch (marked): no dxgi.dll there, so DXGI fails instead of a NULL call. ReactOS's msvcrt has not five of the loader's secure CRT calls: tools/vulkan-secure-crt.c's, linked in.
 # No MASM here: the loader's C fallback (no trampolines for extensions it does not know: unknown functions
 # are then not dispatched; DXVK asks only for known ones).
 #   tools/vulkan-loader-build.sh [OUTDIR]   (default /scratch/rainyday/us/vulkan/out)
@@ -17,7 +17,8 @@ ver=$(pin VULKAN_VERSION)
 [[ -n $ver ]] || { echo "vulkan-loader-build: no VULKAN_VERSION in not/upstream.conf"; exit 1; }
 work=${VULKAN_WORK:-/scratch/rainyday/us/vulkan}
 out=${1:-$work/out}
-stamp="$ver mingw-2 secure-crt-$(sha256sum < "$(dirname "$0")/vulkan-secure-crt.c" | cut -c1-8)"
+phash=$(cat "$(dirname "$0")/vulkan-loader.patch" "$(dirname "$0")/vulkan-secure-crt.c" | sha256sum | cut -c1-12)
+stamp="$ver mingw-2 $phash"
 if [[ -f $out/vulkan-1.dll && -f $out/stamp && $(cat "$out/stamp") == "$stamp" ]]; then
   echo "vulkan-loader-build: $out/vulkan-1.dll (cached)"; exit 0
 fi
@@ -30,6 +31,11 @@ for r in Loader Headers; do
   [[ -d $work/src/Vulkan-$r-$ver ]] || tar -C "$work/src" -xzf "$tar"
 done
 hdr=$work/src/Vulkan-Headers-$ver
+lsrc=$work/src/Vulkan-Loader-$ver-$phash      # (the patched source: its own, made again when the patch changes)
+if [[ ! -d $lsrc ]]; then
+  rm -rf "$lsrc.tmp" && mkdir -p "$lsrc.tmp" && tar -C "$lsrc.tmp" --strip-components=1 -xzf "$work/dl/Vulkan-Loader-$ver.tar.gz"
+  patch -s -d "$lsrc.tmp" -p1 < "$(dirname "$0")/vulkan-loader.patch" && mv "$lsrc.tmp" "$lsrc"
+fi
 cat > "$work/mingw64.cmake" <<'EOF'
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
@@ -41,13 +47,13 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
-b=$work/build-$ver
+b=$work/build-$ver-$phash
 mkdir -p "$b"
 x86_64-w64-mingw32-gcc -O2 -Wall -c -o "$b/secure_crt.o" "$(dirname "$0")/vulkan-secure-crt.c"
 hb=$work/build-headers-$ver
 [[ -f $hb/done ]] || { cmake -S "$hdr" -B "$hb" -G Ninja -DCMAKE_INSTALL_PREFIX="$hb/inst" >/dev/null &&
                        cmake --install "$hb" >/dev/null && touch "$hb/done"; }
-[[ -f $b/build.ninja ]] || cmake -S "$work/src/Vulkan-Loader-$ver" -B "$b" -G Ninja \
+[[ -f $b/build.ninja ]] || cmake -S "$lsrc" -B "$b" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$work/mingw64.cmake" -DCMAKE_BUILD_TYPE=Release \
   -DVulkanHeaders_DIR="$hb/inst/share/cmake/VulkanHeaders" -DCMAKE_PREFIX_PATH="$hb/inst" \
   -DUSE_MASM=OFF -DUSE_GAS=OFF -DBUILD_TESTS=OFF -DENABLE_WERROR=OFF \
