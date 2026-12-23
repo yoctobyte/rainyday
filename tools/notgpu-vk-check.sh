@@ -28,6 +28,7 @@ pre=${pre//@LOG@/${NOTGPU_LOG:-}}     # (NOTGPU_LOG=debug: all of virglrenderer'
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPSECS=${VK_SECS:-120} APPEXTRA=300 APP='ntvk.exe' APPDLLS='cfgmgr32.dll advapi32.dll user32.dll gdi32.dll' APPLOG="$w/log" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh ntvk.exe=$w/ntvk.exe vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+[[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/vk.out" && cp "$w/log" "$SEVEN_OUT/vk.log" 2>/dev/null   # (a seven job: kept)
 grep -a 'ntvk:\|app status\|not-gpu \|venus\|MESA\|vtest' "$w/out" | head -${VK_LINES:-30}
 grep -a 'not-gpu\|virgl\|vtest\|venus\|not implemented' "$w/log" 2>/dev/null | sort | uniq -c | sort -rn | head -${VK_LOGLINES:-15}
 ok=1
