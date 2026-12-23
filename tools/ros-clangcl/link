@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# link for ReactOS's clang-cl build: lld-link. For i386 (ROS_ARCH, 0200), an import library's .def (spec2def --ms
+# --implib: "NAME=_stub_NAME", which MSVC's LIB matches to the stub object's decorated __stub_NAME@N) is written
+# decorated (NAME@N stdcall, @NAME@N fastcall, NAME cdecl and data, each by its stub's PUBLIC symbol in the
+# _stubs.asm beside it) and made by llvm-dlltool -k, MinGW's way: lld-link's /LIB /DEF decorates no i386 names as
+# MSVC's LIB does, and every import had lost its @N (kernel32 linked against _RtlFreeHeap@12, found _RtlFreeHeap)
+lld=$(command -v lld-link)
+if [[ ${ROS_ARCH:-amd64} == i386 && " $* " == *" /LIB "* && " $* " == *"_implib.def "* ]]; then
+  def= out=
+  for x in "$@"; do case $x in /DEF:*) def=${x#/DEF:};; /OUT:*) out=${x#/OUT:};; esac; done
+  stubs=${def%_implib.def}_stubs.asm d=$(mktemp) || exit 1
+  trap 'rm -f "$d"' EXIT
+  python3 -I - "$def" "$stubs" "$d" <<'PY' || exit 1
+import re, sys
+deff, stubs, out = sys.argv[1:]
+pub = {}
+for l in open(stubs, errors='replace'):
+    m = re.match(r'\s*PUBLIC\s+(@?)_?_stub_(.+?)(@\d+)?\s*$', l)
+    if m:
+        pub[m.group(2)] = (m.group(1), m.group(3) or '')
+o = []
+for l in open(deff, errors='replace'):
+    l = l.rstrip('\n')
+    m = re.match(r'^(\s*)(\S+)=_stub_(\S+)(.*)$', l)
+    if m:
+        fast, at = pub.get(m.group(3), ('', ''))
+        o.append('%s%s%s%s%s' % (m.group(1), fast, m.group(2), at, m.group(4)))
+    elif l.startswith('NAME '):
+        o.append('LIBRARY ' + l[5:])
+    else:
+        o.append(l)
+open(out, 'w').write('\n'.join(o) + '\n')
+PY
+  exec "$(command -v llvm-dlltool || echo /usr/lib/llvm-21/bin/llvm-dlltool)" -m i386 -k -d "$d" -l "$out"
+fi
+exec "$lld" "$@"

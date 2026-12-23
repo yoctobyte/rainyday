@@ -16,7 +16,7 @@ export ROS_ARCH=${ROS_ARCH:-amd64}
 t=$ROS_TREE/output-clangcl-$ROS_ARCH/tools
 mkdir -p "$t"
 for f in cl ml64 rc; do ln -sf "$here/$f" "$t/$f"; done
-ln -sf "$(command -v lld-link)" "$t/link"
+ln -sf "$here/link" "$t/link"   # (its i386 import .def rewriting: 0200)
 ln -sf "$(command -v llvm-lib || echo /usr/lib/llvm-21/bin/llvm-lib)" "$t/lib"
 ln -sf "$(command -v llvm-mt || echo /usr/lib/llvm-21/bin/llvm-mt)" "$t/mt"
 ln -sf "$(command -v x86_64-w64-mingw32-windmc)" "$t/mc"
@@ -34,6 +34,9 @@ cd "$ROS_TREE/output-clangcl-$ROS_ARCH"
 # (the rc shim changed since this tree's resources were made: they are made again; ninja does not track the shim)
 h=$(sha256sum "$here/rc" | cut -c1-16)
 [[ -f .rc-shim && $(cat .rc-shim) == "$h" ]] || { find . -name '*.res' -delete; echo "$h" > .rc-shim; }
+# (the same for the link shim's import libraries: made again when it changed)
+h=$(sha256sum "$here/link" | cut -c1-16)
+[[ -f .link-shim && $(cat .link-shim) == "$h" ]] || { find . -name '*_tmp.lib' -delete; echo "$h" > .link-shim; }
 export PATH=$t:$PATH
 [[ -f build.ninja ]] || nice -n 10 cmake -G Ninja -DENABLE_CCACHE:BOOL=0 -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$here/toolchain-clangcl.cmake" \
   -DROS_TREE="$ROS_TREE" -DROS_CLANGCL_TOOLS="$t" -DARCH:STRING=$ROS_ARCH -DUSE_CLANG_CL:BOOL=1 -DCMAKE_BUILD_TYPE=Release .. > cmake.log

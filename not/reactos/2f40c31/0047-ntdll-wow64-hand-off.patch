@@ -1,0 +1,102 @@
+diff --git a/dll/ntdll/def/ntdll.spec b/dll/ntdll/def/ntdll.spec
+index 2972b41..18a4dea 100644
+--- a/dll/ntdll/def/ntdll.spec
++++ b/dll/ntdll/def/ntdll.spec
+@@ -202,6 +202,8 @@
+ @ stdcall -version=0x600+ MD5Init(ptr)
+ @ stdcall -version=0x600+ MD5Update(ptr ptr long)
+ @ extern NlsAnsiCodePage
++@ extern -arch=x86_64 LdrSystemDllInitBlock
++@ extern -arch=x86_64 __wine_unix_call_dispatcher
+ @ extern NlsMbCodePageTag
+ @ extern NlsMbOemCodePageTag
+ @ stdcall NtAcceptConnectPort(ptr long ptr long long ptr)
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index b5214c7..84ef1a3 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -28,6 +28,17 @@ UNICODE_STRING Kernel32String = RTL_CONSTANT_STRING(L"kernel32.dll");
+ const UNICODE_STRING LdrpDotLocal = RTL_CONSTANT_STRING(L".Local");
+ 
+ BOOLEAN LdrpInLdrInit;
++
++#ifdef _WIN64
++/* Rainyday NOT, 0200: 32-bit programs through Wine's wow64.dll, as Windows' WoW64. peload (NOT's process start,
++   as Windows' kernel) fills LdrSystemDllInitBlock (Wine's layout, win10-2004's) with the i386 ntdll's base and
++   entry points; __wine_unix_call_dispatcher is what wow64cpu.dll looks for (no Unix calls here: it fails them).
++   LdrpInitializeProcess hands an i386 image to Wow64LdrpInitialize, which runs the program and never returns */
++ULONG64 LdrSystemDllInitBlock[16];
++static NTSTATUS NTAPI LdrpNoUnixCall(ULONG64 Handle, ULONG Code, PVOID Args) { return STATUS_NOT_SUPPORTED; }
++PVOID __wine_unix_call_dispatcher = (PVOID)LdrpNoUnixCall;
++static VOID (NTAPI *LdrpWow64Initialize)(PCONTEXT);
++#endif
+ LONG LdrpProcessInitialized;
+ BOOLEAN LdrpLoaderLockInit;
+ BOOLEAN LdrpLdrDatabaseIsSetup;
+@@ -2076,6 +2087,10 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+                                               TRUE,
+                                               IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
+                                               &ConfigSize);
++#ifdef _WIN64
++    if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
++        LoadConfig = NULL;              /* (a 32-bit image's: its own layout, the 32-bit ntdll's to read, 0200) */
++#endif
+ 
+     /* Setup the Heap Parameters */
+     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));
+@@ -2210,6 +2225,16 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+ 
+     /* Setup the Heap */
+     RtlInitializeHeapManager();
++#ifdef _WIN64
++    if (NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)   /* (a 32-bit image's header, 0200) */
++        Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
++                                         NULL,
++                                         ((PIMAGE_NT_HEADERS32)NtHeader)->OptionalHeader.SizeOfHeapReserve,
++                                         ((PIMAGE_NT_HEADERS32)NtHeader)->OptionalHeader.SizeOfHeapCommit,
++                                         NULL,
++                                         &HeapParameters);
++    else
++#endif
+     Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
+                                      NULL,
+                                      NtHeader->OptionalHeader.SizeOfHeapReserve,
+@@ -2514,6 +2539,27 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+         DPRINT1("We don't support .NET applications yet\n");
+     }
+ 
++#ifdef _WIN64
++    if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
++    {
++        /* A 32-bit program (0200): no 64-bit kernel32 nor imports; wow64.dll takes it from here (LdrpInit) */
++        UNICODE_STRING Wow64String = RTL_CONSTANT_STRING(L"wow64.dll");
++        ANSI_STRING Wow64InitName = RTL_CONSTANT_STRING("Wow64LdrpInitialize");
++        PVOID Wow64Base, Wow64Init;
++
++        Status = LdrLoadDll(NULL, NULL, &Wow64String, &Wow64Base);
++        if (NT_SUCCESS(Status))
++            Status = LdrGetProcedureAddress(Wow64Base, &Wow64InitName, 0, &Wow64Init);
++        if (!NT_SUCCESS(Status))
++        {
++            DPRINT1("LDR: a 32-bit program, and no wow64.dll's Wow64LdrpInitialize: 0x%08lx\n", Status);
++            return Status;
++        }
++        LdrpWow64Initialize = Wow64Init;
++        return STATUS_SUCCESS;
++    }
++#endif
++
+     if (NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI ||
+         NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI)
+     {
+@@ -2861,6 +2907,10 @@ LdrpInit(PCONTEXT Context,
+         {
+             /* Set the process as Initialized */
+             _InterlockedIncrement(&LdrpProcessInitialized);
++#ifdef _WIN64
++            if (LdrpWow64Initialize)    /* (a 32-bit program: Wine's wow64 runs it, never returning; 0200) */
++                LdrpWow64Initialize(Context);
++#endif
+         }
+     }
+     else
