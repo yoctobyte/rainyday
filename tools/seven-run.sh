@@ -10,7 +10,7 @@ in=${SEVEN_CACHE:?seven-run: not in a seven job}/in
 export K=$in/k/${SEVEN_K:-rainyday.elf} B=$in/payload/busybox-pxx53fd
 export RAINYDAY_PAYLOAD=$in/payload
 export ROS_ISO=${ROS_ISO:-$in/reactos-livecd-0.4.17-dev-1354-g0db2415-x64-msvc-win-dbg.iso}   # (the live CD: drivers/etc, winsxs, fonts for the suite)
-export ROS_ONE_TREE=${ROS_ONE_TREE:-$in/ros-2f40c31-sys-h}   # (the one-commit tree, 0149; tools/ros-default.sh picks it, else ros-iso + ros-patched)
+export ROS_ONE_TREE=${ROS_ONE_TREE:-$in/ros-2f40c31-sys-i}   # (the one-commit tree, 0149; tools/ros-default.sh picks it, else ros-iso + ros-patched)
 [[ -d $ROS_ONE_TREE/system32 ]] || { export ROS_SYSTEM32=${ROS_SYSTEM32-$in/scratch/ros-iso/system32}; export ROS_PATCHED=${ROS_PATCHED-$in/scratch/ros-patched}; }
 export WINE_OUT=${WINE_OUT:-$in/scratch/us/wine/out} WINE_PE=${WINE_PE:-$in/scratch/us/wine/out}
 export APPS_CACHE=${APPS_CACHE:-$in/scratch/us/apps} SDL_DIR=${SDL_DIR:-$in/scratch/us/sdl2}

@@ -19,3 +19,4 @@ Done when: apps-check ripgrep, fzf and sqlite pass.
 ## Log
 
 - 2026-12-23: Number 0193: the kernel tree's local tickets run to 0192 (told rainyday). not-winrt gains api-ms-win-core-synch-l1-2-0.dll (54 of the set's names, forwarded to Rainyday's kernel32) and bcryptprimitives.dll (ProcessPrng over BCryptGenRandom, RtlGenRandom as fallback): ripgrep imports both. First run: seven 20261223-161007-2e95.
+- 2026-12-23: ReactOS patch 0045: GetQueuedCompletionStatusEx (a stub; Go's netpoller died). Rebuilt as sys-i (seven 20261223-162614-400f): fzf, sqlite, ripgrep PASS. ripgrep's GetConsoleScreenBufferInfo probe on its redirected stdout now STATUS_INVALID_HANDLE in NOT (4a8e6e5). seven-run's default tree: sys-i.
