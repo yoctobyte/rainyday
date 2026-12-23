@@ -12,6 +12,7 @@
 #   WINE_PE=dir, MESA_OUT=dir, ROS_SYSTEM32: as tools/d3d11-check.sh's
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 ver=2.32.10 sum=83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2
 sdl=${SDL_DIR:-/scratch/rainyday/us/sdl2}
 X=$sdl/x/SDL2-$ver/x86_64-w64-mingw32

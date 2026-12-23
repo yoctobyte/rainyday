@@ -14,6 +14,7 @@
 #   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
 [[ -n ${WINE_PE:-} || -f $wine/wined3d.dll ]] || "$here/wine-build.sh" "$wine" || exit 1
 gpu=${NOTGPU:-0}

@@ -7,6 +7,7 @@
 #   tools/nthttps-check.sh KERNEL BUSYBOX     (ROS_SYSTEM32 as rulswtest's; default the ISO's extracted system32)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-https.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 cat > "$w/pre.sh" <<'EOS'

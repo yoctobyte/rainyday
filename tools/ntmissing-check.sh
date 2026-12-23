@@ -6,6 +6,7 @@
 #   tools/ntmissing-check.sh KERNEL BUSYBOX     (ROS_SYSTEM32, ROS_PATCHED as rulswtest's); KEEP=FILE: the VM's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-ntmissing.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 printf 'LIBRARY kernel32.dll\nEXPORTS\nRainydayNoSuchExport\n' > "$w/missing.def"

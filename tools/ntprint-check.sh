@@ -7,6 +7,7 @@
 #   TRACE=1: NOT's verbose log from the program's start (tools/unwind.py's stack dumps); KEEP=FILE: the VM's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-print.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -municode -O2 -Wall -o "$w/ntprint.exe" "$here/../user/ntprint.c" -lwinspool -ladvapi32 || exit 1

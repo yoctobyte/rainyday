@@ -22,6 +22,7 @@ for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || expo
 here=$(cd "$(dirname "$0")" && pwd)
 root=$1; shift
 s32=${ROS_SYSTEM32:?ROS_SYSTEM32: ReactOS system32}
+. "$here/ros-default.sh"   # (ROS_PATCHED: none for the one-commit tree, patched throughout; 0149)
 CC=${NOTCC:-gcc -O2 -Wall -static}
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-notb.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
@@ -112,7 +113,7 @@ if [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]]; then   # (Mesa's 
 fi
 for f in $wdlls; do install -m 644 "$wineout/$f" "$d/system32/$f"; done   # (Wine's, as they are: 0145)
 [[ -n $wdlls ]] || echo "not-bundle: no Wine DLLs in $wineout (tools/wine-build.sh): no Direct3D 10/11, Direct2D" >&2
-patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
+patched=$ROS_PATCHED
 for f in "$patched"/*.dll "$patched"/*.exe; do        # (those the closure took, and DLLs the ISO lacks; patched programs too: taskmgr's, msconfig's pages)
   [[ -f $f ]] || continue
   lf=$(ls "$d/system32" | grep -ix -- "${f##*/}" | head -1) || true

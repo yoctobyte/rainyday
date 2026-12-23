@@ -5,6 +5,7 @@
 #   tools/ntcon-stress.sh KERNEL BUSYBOX [N]       (N default 15)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 n=${3:-15}
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-ntcon.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT

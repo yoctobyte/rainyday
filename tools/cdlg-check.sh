@@ -5,6 +5,7 @@
 #   tools/cdlg-check.sh KERNEL BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-cdlg.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntcdlg.exe" "$here/../user/ntcdlg.c" -lshell32 -lole32 -luuid -lcomdlg32 || exit 1

@@ -7,6 +7,7 @@
 #   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
 [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-d3ddemo.XXXXXX")

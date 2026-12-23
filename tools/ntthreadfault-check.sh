@@ -5,6 +5,7 @@
 #   tools/ntthreadfault-check.sh KERNEL BUSYBOX     (ROS_SYSTEM32, ROS_PATCHED as rulswtest's); KEEP=FILE: the VM's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-ntthreadfault.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 cc=${PECC:-x86_64-w64-mingw32-gcc}

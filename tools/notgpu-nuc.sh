@@ -14,6 +14,7 @@
 # NUC has is the one run (its uname said in the result); a head build there is rainyday's (mklive).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 what=${1:?prepare or run}
 P=${2:-/scratch/rainyday/us/notgpu-nuc}
 cap() { systemd-run --user --scope -p MemoryMax="${CAP:-8G}" -q timeout -k 5 "$@"; }   # (owner 12-14: memory cap + timeout)

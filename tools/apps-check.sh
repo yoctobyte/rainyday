@@ -13,6 +13,7 @@
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
 "$here/apps-fetch.sh" "$cache" "${@%-*}" > /dev/null || exit 1

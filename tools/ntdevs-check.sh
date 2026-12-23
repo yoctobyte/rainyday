@@ -6,6 +6,7 @@
 #   ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-devs.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntdevs.exe" "$here/../user/ntdevs.c" -lsetupapi || exit 1

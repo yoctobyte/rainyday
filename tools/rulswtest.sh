@@ -44,6 +44,8 @@
 set -uo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
+pfeat=$ROS_PATCHED; [[ -z $pfeat && -n $ROS_SYSTEM32 && -f $ROS_SYSTEM32/../COMMIT ]] && pfeat=$ROS_SYSTEM32   # (where the patched DLLs are, for what the checks expect of them)
 kernel=$1 bb=$2
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rulsw.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
@@ -176,7 +178,7 @@ appsxs=()                               # (APP: the side-by-side assemblies too,
 if [[ -n ${APP:-} ]]; then
   for f in "$appdir"/../winsxs/*_*/*; do
     [[ -f $f ]] || continue
-    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/${f##*/}  # (a patched one: comctl32, 0010)
+    p=$ROS_PATCHED/${f##*/}  # (a patched one: comctl32, 0010)
     [[ $f == *.dll && -f $p ]] || p=$f
     appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$p")
   done
@@ -185,7 +187,7 @@ ros=${ROS_SYSTEM32:-}
 if [[ -n $ros && -z ${APP:-} ]]; then   # (the suite's comctl32 from ROS_SYSTEM32's winsxs too, as from the ISO below)
   for f in "$ros"/../winsxs/amd64_microsoft.windows.common-controls_*/*; do
     [[ -f $f ]] || continue
-    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/${f##*/}
+    p=$ROS_PATCHED/${f##*/}
     [[ $f == *.dll && -f $p ]] || p=$f
     appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$p")
   done
@@ -199,7 +201,7 @@ if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
   if [[ -z ${APP:-} ]] && 7z x -y -o"$work/sxsa" "$iso" 'reactos/winsxs/amd64_microsoft.windows.common-controls_*' >/dev/null; then
     for f in "$work"/sxsa/reactos/winsxs/*_*/*; do   # (the suite's comctl32, nttoolbar: the default context's 5.82 and 6.0)
       [[ -f $f ]] || continue
-      p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/${f##*/}
+      p=$ROS_PATCHED/${f##*/}
       [[ $f == *.dll && -f $p ]] || p=$f
       appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$p")
     done
@@ -219,7 +221,7 @@ for f in hosts networks protocol services; do
 done
 if [[ -n $ros ]]; then
   for f in shcore.dll kernelbase_ros.dll; do   # (a later ReactOS's shlwapi imports them: fc.exe, 0149)
-    [[ -f $ros/$f && ! -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$ros/$f")
+    [[ -f $ros/$f && ! -f $ROS_PATCHED/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$ros/$f")
   done
   for f in locale.nls normnfc.nls normnfd.nls normnfkc.nls normnfkd.nls normidna.nls; do   # (a later ReactOS's NLS files,
     [[ -f $ros/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$ros/$f")                   #  NtGetNlsSectionPtr's: 0149)
@@ -229,7 +231,7 @@ if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
     src=$ros/$f
-    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
+    p=$ROS_PATCHED/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
     [[ $f != kernel32.dll && -f $p ]] && src=$p
     [[ $f == ntdll.dll && ${PATCHED_NTDLL:-1} == 0 ]] && src=$ros/$f   # (PATCHED_NTDLL=0: the ISO's ntdll, not 0128's;
                                         #  that one is built from the system32's own commit, 0129)
@@ -238,7 +240,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  for p in "${ROS_PATCHED-/scratch/rainyday/ros-patched}"/*.dll; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
+  for p in ${ROS_PATCHED:+"$ROS_PATCHED"/*.dll}; do   # (patched DLLs the ISO lacks: dwmapi, 0014)
     [[ -f $p && -z $(find "$ros" -maxdepth 1 -iname "${p##*/}" -print -quit) ]] && m2+=("usr/lib/not/c/ReactOS/system32/${p##*/}=$p")
   done
   for f in ${wine_files[@]+"${wine_files[@]}"}; do   # (Wine's, as the image's: 0145; a ReactOS one of the name not taken)
@@ -264,7 +266,7 @@ if [[ -n $ros ]]; then
   m2+=("var/lib/not/machine.reg=$here/../not/registry/machine.reg" "var/lib/not/user.reg=$here/../not/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
-  patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
+  patched=$pfeat
   if [[ -n $patched && -f $patched/kernel32.dll ]]; then
     m2+=("bin/p/ntm3.exe=$work/ntm3.exe" "bin/p/kernel32.dll=$patched/kernel32.dll")
   fi
@@ -531,7 +533,7 @@ echo RULSW-DONE
 poweroff -f
 EOS
 [[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"
-[[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && sed -i '2i ds=ds' "$work/run.sh"   # (ntaudio's DirectSound: 0009's winmm)     # (SHOT=FILE.ppm: nttext's window kept there)
+[[ -f $pfeat/winmm.dll ]] && sed -i '2i ds=ds' "$work/run.sh"   # (ntaudio's DirectSound: 0009's winmm)     # (SHOT=FILE.ppm: nttext's window kept there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NOT's log)
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   [[ -n $appinf ]] && m2+=("usr/lib/not/c/ReactOS/inf/syssetup.inf=$appinf" "usr/lib/not/not-register=$here/../not/not-register")
@@ -543,7 +545,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
     ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
     for f in "$work"/winrt/*.dll; do m2+=("usr/lib/not/c/ReactOS/system32/${f##*/}=$f"); done
     if [[ -n ${ROS_PATCHED-x} ]]; then  # (ROS_PATCHED= empty: a system32 patched throughout, ros-system32's: its own kernel32)
-      pk=${ROS_PATCHED-/scratch/rainyday/ros-patched}/kernel32.dll
+      pk=$ROS_PATCHED/kernel32.dll
       [[ -f $pk ]] || { echo "rulswtest: APPWINRT: no patched kernel32 ($pk: tools/ros-build.sh)"; exit 1; }
       m2+=("usr/lib/not/c/ReactOS/system32/kernel32.dll=$pk")
     fi
@@ -729,14 +731,14 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ -n $n ]] && grep -aq "^rulsw: audio: close .*, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntaudio's $k ($n)"; ok=0; }
   done
   need '^rulsw: ntaudio: PlaySound 1,'
-  [[ $tlstest == 1 && ${PATCHED_NTDLL:-1} == 1 && -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ntdll.dll ]] && { need '^rulsw: nttls status 0$'; need '^rulsw: nttls: static TLS of a DLL loaded later right$'; }   # (0128: the patched ntdll's)
+  [[ $tlstest == 1 && ${PATCHED_NTDLL:-1} == 1 && -f $pfeat/ntdll.dll ]] && { need '^rulsw: nttls status 0$'; need '^rulsw: nttls: static TLS of a DLL loaded later right$'; }   # (0128: the patched ntdll's)
   need '^rulsw: ntwasapi status 0$'; need '^rulsw: ntwasapi: render default 0, 1 render endpoints, capture default 0x80070490$'   # (0124)
   need '^rulsw: ntwasapi: "NOT Speakers"$'; need '^rulsw: ntwasapi: 48000 Hz, 2 channels, 32 bits, initialized 0, buffer 4800 frames$'
   need '^rulsw: ntwasapi drained 1, position 24000 of 24000 frames (frequency 48000), stopped 0$'; need '^rulsw: ntwasapi endpoint volume set 0.25 read 0.25$'
   n=$(grep -a '^rulsw: ntwasapi tone' "$c" | sed -n 's/.* \([0-9]*\) bytes, hash \([0-9a-f]*\)$/\1 bytes, hash \2/p')
   [[ -n $n ]] && grep -aq "^rulsw: ntwasapi: audio: close .*: 48000 Hz, 2 channels, 32 bits float, $n\$" "$c" || { echo "rulswtest: missing: not-audio's record of ntwasapi's tone ($n)"; ok=0; }
-  [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound played 0, cursor moved 1, stopped 1$'   # (0009's winmm)
-  [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound took its time 1$'   # (0141: not-audio's file backend paced)
+  [[ -f $pfeat/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound played 0, cursor moved 1, stopped 1$'   # (0009's winmm)
+  [[ -f $pfeat/winmm.dll ]] && need '^rulsw: ntaudio: DirectSound took its time 1$'   # (0141: not-audio's file backend paced)
   need '^rulsw: ntwaitbench: round trip [0-9.]* us, wait [0-9.]* us$'; need '^rulsw: ntwaitbench: call [0-9.]* us$'     # (0085: the waits work; their times said)
   need '^rulsw: ntpipe: anonymous pipe right'
   need '^rulsw: ntpipe: message pipe right'
@@ -854,7 +856,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: app ntcon: status 58$'                                   # (no handler: ExitProcess(CONTROL_C_EXIT))
   need '^rulsw: app telnet> .*hi-42'                                     # (ReactOS's telnet in NOT's console)
   [[ -n ${BBTELNETD:-} ]] && need '^rulsw: app telnetd> .*td-42'          # (and against busybox's telnetd)
-  if [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
+  if [[ -f $pfeat/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
     need '^rulsw: app ftp> -rw-r--r-- .* hello.txt'
     need '^rulsw: app ftp got> hello-from-ftpd'
   fi

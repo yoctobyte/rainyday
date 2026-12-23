@@ -7,6 +7,7 @@
 #   tools/notgpu-e2e-check.sh KERNEL BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
 ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay}
 [[ -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1

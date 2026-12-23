@@ -5,9 +5,10 @@
 #   tools/tls-check.sh KERNEL BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-tls.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
-[[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ntdll.dll ]] || { echo "tls-check: no patched ntdll (tools/ros-build.sh)"; exit 1; }
+[[ -f $ROS_PATCHED/ntdll.dll ]] || { echo "tls-check: no patched ntdll (tools/ros-build.sh)"; exit 1; }
 clang --target=x86_64-w64-windows-gnu --sysroot=/usr/x86_64-w64-mingw32 -O2 -c -o "$w/nttlsdll.o" "$here/../user/nttlsdll.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -shared -s -o "$w/nttlsdll.dll" "$w/nttlsdll.o" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/nttls.exe" "$here/../user/nttls.c" || exit 1
