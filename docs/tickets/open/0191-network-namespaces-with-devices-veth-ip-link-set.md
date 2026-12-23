@@ -43,3 +43,65 @@ with its default (bridge) network.
 ## Log
 
 - 2026-12-23: opened.
+- 2026-12-23: a design for the owner to say yes or no to (no code yet).
+
+  **Approach: tag, don't copy.** The tables stay where they are, global
+  and of the sizes they have; each entry gets the namespace it belongs to,
+  a small number (0 the first, up to NETNS_MAX, 16 to start: an unshare
+  past it ENOSPC, as Linux's max_net_namespaces), and every lookup adds
+  "and it is the namespace at hand". The other way, a struct of every
+  table per namespace, moves ~40 tables and all their code at once: tags
+  can land table by table, with nothing changing while every device is
+  still in namespace 0. The cost: the tables' room is shared (one
+  namespace could fill the ARP cache for all), so later a per-namespace
+  share of each (a quota at insert), as Linux's gc_thresh per netns.
+
+  **What gets the tag** (file: tables):
+  - net.c: netdevs (the device's namespace: the root of it all),
+    arp_cache, pending (ARP's queue), netif's gw/dns/gw_index (an array by
+    namespace), ip_forwarding, ip_rp_filter, icmp_rate.
+  - ipv6.c: addrs, routes, pmtus, nds; ll_done/rs_left/rs_next are per
+    device already (they follow it).
+  - fib.c: routes, rules, rules6 (each namespace starts with Linux's
+    default rules: made at the namespace's first use).
+  - frag.c: fqs. bridge.c: fdb follows its bridge's device.
+  - nft.c: tables (each namespace its own ruleset, genid, handles), the
+    hooked/natc/hooked6 arrays by namespace number, flows and nats tagged.
+  - sockets: already their namespace's (sock's ns, net_use).
+  - sysctls: 0190's globals become arrays by namespace; another
+    namespace's writes then taken instead of EOPNOTSUPP.
+
+  **Packets.** Out: a socket's send already runs in its namespace
+  (net_use). In: a frame from a device is handled in the device's
+  namespace (net_ctx set around net_rx: the mechanism exists), so routing,
+  ARP, the filter and the socket lookup see only that namespace's. Each
+  net_in_first() gate (net.c 15, netlink.c 19, ipv6.c 3, packet.c 3,
+  nft.c 2, tun.c 1, procfs.c 5) becomes "the device's namespace is the one
+  at hand" or goes.
+
+  **Locking.** All of it runs under the big lock, as now: no new locks.
+  A namespace's end: its holds count (ns.h: sockets and packets in it,
+  loopq's included) reaches 0, then its veths are deleted (with their
+  peers, as Linux), its other devices go back to namespace 0 (down, their
+  addresses flushed), and every entry with its tag is cleared; the number
+  is free again only after that.
+
+  **Steps, each landing on its own (with the net units: tcptest,
+  inet6test, fibtest, nfttest, brtest, tunvnettest, martiantest, closetest,
+  sysctltest, multinictest):**
+  1. Namespace numbers; netdev's tag; device lookups (nl_dev, by name,
+     link dumps, /sys/class/net, /proc/net/dev, SIOCGIF*) see their
+     namespace's. Nothing visible changes (all devices in 0).
+  2. Frames in handled in their device's namespace; the net_in_first()
+     gates rewritten.
+  3. ARP, ND, IPv6 addresses, routes, rules, pmtu, fragments tagged; netif's
+     and the sysctls by namespace.
+  4. nft per namespace (rulesets, hooks, conntrack, NAT).
+  5. veth (RTM_NEWLINK kind veth, VETH_INFO_PEER; a frame out of one end
+     is net_rx on the other, in its namespace).
+  6. ip link set DEV netns PID|NAME (IFLA_NET_NS_PID, IFLA_NET_NS_FD):
+     down, flushed, moved (a name taken there: EEXIST, as Linux), a
+     uevent each side. A namespace's end as above.
+  7. A netnstest unit (veth across two namespaces: ping, TCP, nft in each,
+     the end of one), then podman's default bridge network in Alpine.
+  Roughly 1-2 days for 1-6 with tests; step 1 alone is small.
