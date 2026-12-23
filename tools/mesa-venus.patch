@@ -1,8 +1,5 @@
-# rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
-# with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
-# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, win32 WSI.
---- a/meson.build	2026-12-23 04:29:46.026155471 +0100
-+++ b/meson.build	2026-12-23 04:29:46.083113468 +0100
+--- a/meson.build	2026-12-23 05:07:04.321067698 +0100
++++ b/meson.build	2026-12-23 05:07:04.324985212 +0100
 @@ -579,7 +579,7 @@
  endif
  
@@ -12,8 +9,8 @@
    dep_dxheaders = dependency('directx-headers', required : false)
    if not dep_dxheaders.found()
      dep_dxheaders = dependency('DirectX-Headers',
---- a/src/virtio/vulkan/meson.build	2026-12-23 04:10:19.783442000 +0100
-+++ b/src/virtio/vulkan/meson.build	2026-12-23 04:11:01.230706532 +0100
+--- a/src/virtio/vulkan/meson.build	2026-12-23 05:07:04.346068132 +0100
++++ b/src/virtio/vulkan/meson.build	2026-12-23 05:07:04.348904681 +0100
 @@ -70,12 +70,13 @@
    'vn_ring.c',
    'vn_renderer_internal.c',
@@ -44,8 +41,118 @@
  
  if with_platform_wayland or with_platform_x11
    libvn_files += files('vn_wsi.c')
---- a/src/virtio/vulkan/vn_renderer.h	2026-12-23 04:10:51.401788466 +0100
-+++ b/src/virtio/vulkan/vn_renderer.h	2026-12-23 04:11:01.230140451 +0100
+@@ -119,7 +127,10 @@
+   link_with : vn_libs,
+   dependencies : [vn_deps],
+   c_args : [vn_flags],
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections],
++  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections,
++               with_platform_windows ? ['-Wl,--exclude-all-symbols'] : []],   # (rainyday 0169: only the ICD's own
++                                       #  exports, else every symbol is kept and gc-sections cannot drop the runtime's
++                                       #  unused parts)
+   link_depends : vulkan_icd_link_depends,
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+--- a/src/virtio/vulkan/vn_common.c	2026-12-23 05:07:04.472681101 +0100
++++ b/src/virtio/vulkan/vn_common.c	2026-12-23 05:07:04.476039380 +0100
+@@ -412,3 +412,15 @@
+ 
+    return tls;
+ }
++
++#ifdef _WIN32
++/* rainyday 0169: the lite runtime's command buffers name the meta object list, which only the full runtime
++   (vk_meta.c) has: on PE the shared dispatch tables keep those references alive. Venus records no meta
++   operations: nothing to keep. */
++void vk_meta_object_list_init(void *mol);
++void vk_meta_object_list_reset(void *device, void *mol);
++void vk_meta_object_list_finish(void *device, void *mol);
++void vk_meta_object_list_init(void *mol) { (void)mol; }
++void vk_meta_object_list_reset(void *device, void *mol) { (void)device, (void)mol; }
++void vk_meta_object_list_finish(void *device, void *mol) { (void)device, (void)mol; }
++#endif
+--- a/src/virtio/vulkan/vn_common.h	2026-12-23 05:07:04.441069782 +0100
++++ b/src/virtio/vulkan/vn_common.h	2026-12-23 05:07:04.448017312 +0100
+@@ -20,16 +20,36 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef _WIN32
+ #include <sys/syscall.h>
++#else
++__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);   /* (rainyday 0169) */
++#endif
+ #include <vulkan/vulkan.h>
+ 
+ #include "c11/threads.h"
++#ifdef _WIN32
++/* (rainyday 0169: drm.h's ioctls are not for Windows: its types only, for drm_fourcc.h's constants) */
++#define _DRM_H_
++typedef uint8_t __u8;
++typedef uint16_t __u16;
++typedef uint32_t __u32;
++typedef uint64_t __u64;
++typedef int32_t __s32;
++typedef int64_t __s64;
++#endif
+ #include "drm-uapi/drm_fourcc.h"
+ #include "util/bitscan.h"
+ #include "util/bitset.h"
+ #include "util/compiler.h"
+ #include "util/detect_os.h"
++#ifndef _WIN32
+ #include "util/libsync.h"
++#else
++/* (rainyday 0169: no sync_file fds on Windows; venus only meets -1 there) */
++static inline int sync_wait(int fd, int timeout) { (void)fd; (void)timeout; return 0; }
++static inline bool sync_valid_fd(int fd) { (void)fd; return false; }
++#endif
+ #include "util/list.h"
+ #include "util/macros.h"
+ #include "util/os_time.h"
+@@ -554,6 +574,8 @@
+ {
+ #if DETECT_OS_ANDROID
+    return gettid();
++#elif defined(_WIN32)
++   return (pid_t)GetCurrentThreadId();
+ #else
+    return syscall(SYS_gettid);
+ #endif
+--- a/src/virtio/vulkan/vn_device.c	2026-12-23 05:07:04.541071519 +0100
++++ b/src/virtio/vulkan/vn_device.c	2026-12-23 05:07:04.546071606 +0100
+@@ -643,6 +643,11 @@
+    uint64_t *pTimestamps,
+    uint64_t *pMaxDeviation)
+ {
++#ifdef _WIN32
++   /* (rainyday 0169: no host clocks to calibrate against here) */
++   (void)device, (void)timestampCount, (void)pTimestampInfos, (void)pTimestamps, (void)pMaxDeviation;
++   return VK_ERROR_FEATURE_NOT_PRESENT;
++#else
+    struct vn_device *dev = vn_device_from_handle(device);
+    uint64_t begin, end, max_clock_period = 0;
+    VkResult ret;
+@@ -693,4 +698,5 @@
+    *pMaxDeviation = vk_time_max_deviation(begin, end, max_clock_period);
+ 
+    return VK_SUCCESS;
++#endif
+ }
+--- a/src/virtio/vulkan/vn_queue.c	2026-12-23 05:07:04.570072023 +0100
++++ b/src/virtio/vulkan/vn_queue.c	2026-12-23 05:07:04.573987582 +0100
+@@ -10,7 +10,9 @@
+ 
+ #include "vn_queue.h"
+ 
++#ifndef _WIN32
+ #include "util/libsync.h"
++#endif
+ #include "venus-protocol/vn_protocol_driver_event.h"
+ #include "venus-protocol/vn_protocol_driver_fence.h"
+ #include "venus-protocol/vn_protocol_driver_queue.h"
+--- a/src/virtio/vulkan/vn_renderer.h	2026-12-23 05:07:04.373017545 +0100
++++ b/src/virtio/vulkan/vn_renderer.h	2026-12-23 05:07:04.376160637 +0100
 @@ -233,6 +233,10 @@
                     const VkAllocationCallbacks *alloc,
                     struct vn_renderer **renderer)
@@ -65,13 +172,14 @@
  }
  
  static inline void
---- a/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 04:10:19.769151975 +0100
-+++ b/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 04:10:44.479584421 +0100
-@@ -7,6 +7,23 @@
+--- a/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 05:07:04.407069192 +0100
++++ b/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 05:07:04.411392147 +0100
+@@ -7,6 +7,24 @@
   */
  
  #include <errno.h>
 +#ifdef _WIN32
++#include <stdint.h>
 +/* rainyday 0169 (tools/mesa-venus.patch): on Windows the stream is NOT's \\.\NotGpu, to its 3D helper
 +   not-gpu (virglrenderer with venus on the host's Vulkan), as 0120's virgl winsys: fds are HANDLEs, a blob's
 +   memory a section (IOCTL_NOTGPU_RECV_FD, rainyday's not/notgpu.h), mapped with MapViewOfFile; syncs waited on
@@ -80,7 +188,7 @@
 +#define IOCTL_NOTGPU_RECV_FD 0x00222040u
 +struct notgpu_fd { uint64_t section, size; };
 +#define NOTGPU(fd) ((HANDLE)(intptr_t)(fd))
-+#define close(fd) CloseHandle(NOTGPU(fd))
++#define vt_close(fd) CloseHandle(NOTGPU(fd))
 +#define MAP_FAILED NULL
 +static void *notgpu_mmap(size_t size, int fd)
 +{
@@ -91,16 +199,17 @@
  #include <netinet/in.h>
  #include <poll.h>
  #include <sys/mman.h>
-@@ -14,6 +31,8 @@
+@@ -14,6 +32,9 @@
  #include <sys/types.h>
  #include <sys/un.h>
  #include <unistd.h>
 +#define notgpu_mmap(size, fd) mmap(NULL, (size), PROT_READ | PROT_WRITE, MAP_SHARED, (fd), 0)
++#define vt_close(fd) close(fd)
 +#endif
  
  #include "util/os_file.h"
  #include "util/os_misc.h"
-@@ -74,6 +93,15 @@
+@@ -74,6 +95,15 @@
  static int
  vtest_connect_socket(struct vn_instance *instance, const char *path)
  {
@@ -116,7 +225,13 @@
     struct sockaddr_un un;
     int sock;
  
-@@ -94,13 +122,19 @@
+@@ -89,18 +119,24 @@
+ 
+    if (connect(sock, (struct sockaddr *)&un, sizeof(un)) == -1) {
+       vn_log(instance, "failed to connect to %s: %s", path, strerror(errno));
+-      close(sock);
++      vt_close(sock);
+       return -1;
     }
  
     return sock;
@@ -136,7 +251,7 @@
        if (unlikely(ret < 0)) {
           vn_log(vtest->instance,
                  "lost connection to rendering server on %zu read %zi %d",
-@@ -116,6 +150,16 @@
+@@ -116,6 +152,16 @@
  static int
  vtest_receive_fd(struct vtest *vtest)
  {
@@ -153,7 +268,7 @@
     char cmsg_buf[CMSG_SPACE(sizeof(int))];
     char dummy;
     struct msghdr msg = {
-@@ -142,13 +186,19 @@
+@@ -142,13 +188,19 @@
     }
  
     return *((int *)CMSG_DATA(cmsg));
@@ -173,7 +288,7 @@
        if (unlikely(ret < 0)) {
           vn_log(vtest->instance,
                  "lost connection to rendering server on %zu write %zi %d",
-@@ -681,8 +731,7 @@
+@@ -681,8 +733,7 @@
         * check for VCMD_PARAM_HOST_COHERENT_DMABUF_BLOB, we know vtest can
         * lie.
         */
@@ -183,7 +298,16 @@
        if (ptr == MAP_FAILED) {
           vn_log(vtest->instance, "failed to mmap %d of size %zu rw: %s",
                  bo->res_fd, bo->base.mmap_size, strerror(errno));
-@@ -705,7 +754,12 @@
+@@ -690,7 +741,7 @@
+          bo->base.mmap_ptr = ptr;
+          /* we don't need the fd anymore */
+          if (!shareable) {
+-            close(bo->res_fd);
++            vt_close(bo->res_fd);
+             bo->res_fd = -1;
+          }
+       }
+@@ -705,7 +756,12 @@
  {
     const struct vtest_bo *bo = (struct vtest_bo *)_bo;
     const bool shareable = bo->blob_flags & VCMD_BLOB_FLAG_SHAREABLE;
@@ -196,16 +320,27 @@
  }
  
  static bool
-@@ -823,7 +877,7 @@
+@@ -717,7 +773,7 @@
+    if (bo->base.mmap_ptr)
+       munmap(bo->base.mmap_ptr, bo->base.mmap_size);
+    if (bo->res_fd >= 0)
+-      close(bo->res_fd);
++      vt_close(bo->res_fd);
+ 
+    mtx_lock(&vtest->sock_mutex);
+    vtest_vcmd_resource_unref(vtest, bo->base.res_id);
+@@ -823,8 +879,8 @@
     mtx_unlock(&vtest->sock_mutex);
  
     void *ptr =
 -      mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, res_fd, 0);
+-   close(res_fd);
 +      notgpu_mmap(size, res_fd);
-    close(res_fd);
++   vt_close(res_fd);
     if (ptr == MAP_FAILED) {
        mtx_lock(&vtest->sock_mutex);
-@@ -846,6 +900,7 @@
+       vtest_vcmd_resource_unref(vtest, res_id);
+@@ -846,6 +902,7 @@
     return &shmem->base;
  }
  
@@ -213,7 +348,7 @@
  static VkResult
  sync_wait_poll(int fd, int poll_timeout)
  {
-@@ -865,6 +920,7 @@
+@@ -865,6 +922,7 @@
  
     return ret ? VK_SUCCESS : VK_TIMEOUT;
  }
@@ -221,7 +356,7 @@
  
  static int
  timeout_to_poll_timeout(uint64_t timeout)
-@@ -895,6 +951,23 @@
+@@ -895,6 +953,23 @@
      * is set to non-zero by GPU after the syncs signal.  That would allow us
      * to do a quick check (or spin a bit) before waiting.
      */
@@ -245,11 +380,51 @@
     mtx_lock(&vtest->sock_mutex);
     const int fd =
        vtest_vcmd_sync_wait(vtest, flags, poll_timeout, wait->syncs,
-@@ -905,6 +978,7 @@
-    close(fd);
+@@ -902,9 +977,10 @@
+    mtx_unlock(&vtest->sock_mutex);
+ 
+    VkResult result = sync_wait_poll(fd, poll_timeout);
+-   close(fd);
++   vt_close(fd);
  
     return result;
 +#endif
  }
  
  static VkResult
+@@ -962,8 +1038,10 @@
+    vn_renderer_shmem_cache_fini(&vtest->shmem_cache);
+ 
+    if (vtest->sock_fd >= 0) {
++#ifndef _WIN32
+       shutdown(vtest->sock_fd, SHUT_RDWR);
+-      close(vtest->sock_fd);
++#endif
++      vt_close(vtest->sock_fd);
+    }
+ 
+    mtx_destroy(&vtest->sock_mutex);
+--- a/src/virtio/vulkan/vn_ring.c	2026-12-23 05:07:04.504070877 +0100
++++ b/src/virtio/vulkan/vn_ring.c	2026-12-23 05:07:04.507477347 +0100
+@@ -5,7 +5,9 @@
+ 
+ #include "vn_ring.h"
+ 
++#ifndef _WIN32
+ #include <sys/resource.h>
++#endif
+ 
+ #include "venus-protocol/vn_protocol_driver_transport.h"
+ 
+@@ -325,9 +327,11 @@
+    int prio = 0;
+    bool ring_priority = false;
+    if (instance->renderer->info.vk_mesa_venus_protocol_spec_version >= 2) {
++#ifndef _WIN32
+       errno = 0;
+       prio = getpriority(PRIO_PROCESS, 0);
+       ring_priority = !(prio == -1 && errno);
++#endif
+    }
+    const struct VkRingPriorityInfoMESA priority_info = {
+       .sType = VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA,

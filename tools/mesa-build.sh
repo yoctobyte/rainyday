@@ -120,10 +120,12 @@ for n in opengl32 libgallium_wgl; do
   x86_64-w64-mingw32-strip -o "$out/$n.dll" "$dll"
 done
 if ((venus)); then
-  dll=$(find "$b" -name vulkan_virtio.dll | head -1)
-  [[ -n $dll ]] || { echo "mesa-build: no vulkan_virtio.dll built"; exit 1; }
+  dll=$(find "$b" -name libvulkan_virtio.dll | head -1)
+  [[ -n $dll ]] || { echo "mesa-build: no libvulkan_virtio.dll built"; exit 1; }
   x86_64-w64-mingw32-strip -o "$out/vulkan_virtio.dll" "$dll"
-  j=$(find "$b" -name 'virtio_icd*.json' | head -1); [[ -n $j ]] && cp "$j" "$out/virtio_icd.json"
+  api=$(sed -n 's/.*"api_version": "\([0-9.]*\)".*/\1/p' "$(find "$b" -name 'virtio_icd.x86_64.json' | head -1)")
+  printf '{\n    "file_format_version": "1.0.0",\n    "ICD": { "library_path": ".\\\\vulkan_virtio.dll", "api_version": "%s" }\n}\n' \
+    "${api:-1.3.0}" > "$out/virtio_icd.json"     # (the loader's manifest: the DLL beside it; Mesa's names a Linux .so)
 fi
 echo "$stamp" > "$out/stamp"
-echo "mesa-build: $out/opengl32.dll, libgallium_wgl.dll"
+echo "mesa-build: $out/opengl32.dll, libgallium_wgl.dll"; ((!venus)) || echo "mesa-build: $out/vulkan_virtio.dll, virtio_icd.json"
