@@ -9,6 +9,8 @@
 # file removed gives its 64 MiB back (MemFree). In 150 MiB (MEM=) it boots;
 # the same image unaligned (copied: twice in memory at the peak) does not.
 #   tools/initrdadopttest.sh KERNEL.elf BUSYBOX
+# Another arch: ARCH=aarch64 or riscv64, its Image and its busybox; CC=
+# (tools/arch-cc.sh by itself).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-adopt.XXXXXX"); trap 'rm -rf -- "$w"' EXIT
@@ -16,7 +18,14 @@ head -c $((64 << 20)) /dev/urandom > "$w/big"
 head -c $((17 * 4096 - 100)) /dev/urandom > "$w/tail"
 echo replaced > "$w/r2"; head -c 8192 /dev/zero > "$w/r1"
 bigsum=$(md5sum < "$w/big" | cut -c1-32); tailsum=$(md5sum < "$w/tail" | cut -c1-32)
-gcc -O2 -static -o "$w/tailtest" -x c - <<'EOC'
+arch=${ARCH:-x86_64}
+if [[ $arch == x86_64 ]]; then
+  cc=${CC:-gcc} machine=(-enable-kvm -cpu host -device "isa-debug-exit,iobase=0xf4,iosize=0x04") mem=${MEM:-150}
+else
+  cc=${CC:-$here/arch-cc.sh} machine=(-machine virt) mem=${MEM:-300}
+  [[ $arch == aarch64 ]] && machine+=(-cpu cortex-a57 -semihosting-config "enable=on,target=native")
+fi
+cat > "$w/tailtest.c" <<'EOC'
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -44,6 +53,7 @@ int main(void)
     return 0;
 }
 EOC
+"$cc" -O2 -static -o "$w/tailtest" "$w/tailtest.c"
 cat > "$w/init.sh" <<EOS
 #!/bin/sh
 mount -t proc proc /proc
@@ -62,8 +72,8 @@ for al in --page-align-big ""; do
     tailtest="$w/tailtest" big="$w/big" tail="$w/tail" r="$w/r1" > /dev/null
   python3 -I "$here/mkcpio.py" $al "$w/b.cpio" r="$w/r2" > /dev/null
   cat "$w/a.cpio" "$w/b.cpio" > "$w/img.cpio"
-  timeout 90 qemu-system-x86_64 -enable-kvm -cpu host -m ${MEM:-150} -kernel "$1" -initrd "$w/img.cpio" \
-    -display none -no-reboot -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  timeout -k 5 90 "qemu-system-$arch" "${machine[@]}" -m "$mem" -kernel "$1" -initrd "$w/img.cpio" \
+    -display none -no-reboot -serial stdio \
     -append "-- /bin/sh /init.sh" < /dev/null 2>&1 | tr -d "\r" > "$w/out${al:+-aligned}" || true
 done
 grep -a '^adopt:\|initramfs:' "$w/out-aligned" "$w/out"
@@ -76,8 +86,8 @@ grep -aq 'KiB kept where they lay' "$a" || { echo "initrdadopttest: nothing adop
 back=$(grep -a '^adopt: given back' "$a" | awk '{ print $4 }')
 [[ -n $back ]] && (( back >= 62 )) || { echo "initrdadopttest: the big file's memory not given back ($back MiB)"; ok=0; }
 if grep -aq 'initramfs: .*error 12' "$w/out"; then
-  echo "initrdadopttest: in ${MEM:-150} MiB the unaligned image (copied) does not fit; the aligned one does"
+  echo "initrdadopttest: in $mem MiB the unaligned image (copied) does not fit; the aligned one does"
 else
-  echo "initrdadopttest: (the unaligned image fits in ${MEM:-150} MiB too)"
+  echo "initrdadopttest: (the unaligned image fits in $mem MiB too)"
 fi
 (( ok )) && echo "initrdadopttest: PASS" || { echo "initrdadopttest: FAIL"; exit 1; }

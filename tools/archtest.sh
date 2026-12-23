@@ -52,11 +52,11 @@ t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\(
 cat /proc/interrupts
 # messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
 want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
-case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec or none" ;; esac
+case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; xics) r='XICS-MSI' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec, xics or none" ;; esac
 if [ -n "$r" ]; then
   t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
   # a disk put in a slot, read, pulled out, twice (the host does it at these words)
-  for i in 1 2; do
+  for i in $([ "$want" = xics ] || echo 1 2); do     # (no slots to put one in there)
     echo "HOT-ADD $i"; n=0; while [ ! -e /dev/vdb ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
     echo "hot: waited $n"; t "hot-added $i" "$( { sha256sum < /dev/vdb; } 2>&1)" "$(sed 's/.*hot=\([0-9a-f]*\).*/\1  -/' /proc/cmdline)"
     grep -E "$r" /proc/interrupts
@@ -84,8 +84,8 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   seeded=$(sums)
   head -c 1048576 /dev/urandom > hot; hot=$(sha256sum < hot | cut -d' ' -f1)
   : > log
-  [[ $msi == none ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
-  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-${arch%le}" "$@" "${more[@]}" -smp "$n" -m 512M -display none -no-reboot \
+  [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
+  timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-${arch%le}" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
     -qmp unix:qmp,server=on,wait=off -serial stdio -global virtio-mmio.force-legacy=false \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
@@ -121,17 +121,17 @@ loongarch64)                    # (no devices but on PCI; no way to give QEMU a 
   run max-smp2 2 -machine virt -cpu max "${virtio[@]}"
   disks=3 msi=vec
   run pci-msi 2 -machine virt -cpu la464 "${pci[@]}" -device e1000,netdev=n0 ;;
-ppc64le)                        # (PCI by the firmware's calls, a conventional bus; no messages yet)
+ppc64le)                        # (PCI by the firmware's calls, a conventional bus)
   done=0 disks=1 msi=none
   pseries=pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off     # (what TCG has not)
   virtio=(-nodefaults -device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
   run power9-1 1 -machine $pseries -cpu power9 "${virtio[@]}"
   run power9-smp4 4 -machine $pseries -cpu power9 "${virtio[@]}"
   run power10-smp2 2 -machine $pseries -cpu power10 "${virtio[@]}"
-  disks=3
-  run pci-lines 2 -machine $pseries -cpu power9 -nodefaults -device pci-bridge,id=p1,chassis_nr=1 \
-    -device virtio-blk-pci,drive=d0,bus=p1,addr=1 -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1 \
-    -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0 -device e1000,netdev=n0 ;;
+  disks=3 msi=xics mem=3G       # (more than the bridge's first DMA window: a bigger one is made)
+  run pci-3g 2 -machine $pseries -cpu power9 -nodefaults -device pci-bridge,id=p1,chassis_nr=1 \
+    -device virtio-blk-pci,drive=d0,bus=p1,addr=1,disable-legacy=on -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1 \
+    -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0 -device e1000,netdev=n0 ${QEMU_EXTRA:-} ;;
 aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"

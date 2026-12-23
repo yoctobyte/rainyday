@@ -3,8 +3,9 @@
    ending one by hypervisor calls. A source has a number of up to 24 bits;
    the kernel's lines are small numbers for those in use (a PCI device's
    register has 8 bits for it), given out by irq_spec. All go to the first CPU.
-   No messages (MSI) yet: a device's come only through RTAS, which wants to know
-   the device before it gives a number. */
+   Messages (MSI) too are RTAS's: it wants to know the device before it gives a
+   source, and tells the device itself what to write: msi_alloc gives a line
+   without one, msi_message asks for it. */
 #include <stdint.h>
 #include "asm/irq.h"
 #include "asm/smp.h"
@@ -14,6 +15,8 @@
 #include "../../kprintf.h"
 #include "../../random.h"
 #include "../../lib/fdt.h"
+#include "../../dev/pci.h"
+#include "asm/io.h"
 #include "ppc64.h"
 
 #define NLINES 128
@@ -110,14 +113,85 @@ void irq_unmask(int irq)
         turn(irq, 1);
 }
 
-int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
-int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
-void msi_free(int vec) { (void)vec; }
+/* ---- messages ---- */
 
-int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
+#define NO_SOURCE 0xFFFFFFFFu           /* (a line of msi_alloc's, its device not known yet) */
+static uint32_t msi_of[NLINES];         /* 1 + the function (bus, device, function) the line's messages are of; 0 none */
+static int change_msi = -1, query_source = -1;
+
+/* function 1: how many (0: none any more); 3 MSI's, 4 MSI-X's */
+static int ask_msi(uint32_t rid, uint32_t function, uint32_t n, uint32_t *got)
 {
-    (void)dev; (void)irq; (void)address; (void)data;
-    return -ENOSYS;
+    uint32_t out[3];                    /* how many, the sequence number, the kind */
+    int r = rtas_call(change_msi, 6, 4, out, rid << 8, pci_buid_hi, pci_buid_lo, function, n, 1u);
+    *got = r == 0 ? out[0] : 0;
+    return r;
+}
+
+static int msi_new(void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    int line = 1, h = 0;
+    while (line < NLINES && source[line])
+        line++;
+    while (h < NHAND && hands[h].line)
+        h++;
+    if (change_msi == -1 || query_source == -1 || line == NLINES || h == NHAND)
+        return -1;
+    source[line] = NO_SOURCE;
+    msi_of[line] = 0;
+    hands[h] = (struct hand){ line, fn, fn_arg, arg };
+    return line;
+}
+
+int msi_alloc(void (*fn)(void)) { return msi_new(fn, 0, 0); }
+int msi_alloc_arg(void (*fn)(void *), void *arg) { return msi_new(0, fn, arg); }
+
+void msi_free(int line)
+{
+    uint32_t got;
+    if (line < 1 || line >= NLINES || !source[line])
+        return;
+    for (int i = 0; i < NHAND; i++)
+        if (hands[i].line == line)
+            hands[i] = (struct hand){ 0, 0, 0, 0 };
+    if (on[line])
+        turn(line, 0);
+    if (msi_of[line])
+        ask_msi(msi_of[line] - 1, 1, 0, &got);
+    source[line] = 0;
+    msi_of[line] = 0;
+}
+
+/* RTAS has written the message into the device: read it there, for a caller
+   that writes it itself. Which kind is wanted: dev/pci.c turns MSI-X's
+   "all masked" on before it asks. */
+int msi_message(uint32_t rid, int line, uint64_t *address, uint32_t *data)
+{
+    struct pci_dev d = { .bus = (uint8_t)(rid >> 8), .dev = (uint8_t)(rid >> 3 & 31), .fn = (uint8_t)(rid & 7) };
+    int cap = pci_cap(&d, 0x05), x = pci_cap(&d, 0x11);
+    int msix = x && (pci_read32(&d, (uint8_t)x) >> 30 & 1);
+    uint32_t got, src[2];               /* (the source, whether it is a level) */
+    if (line < 1 || line >= NLINES || source[line] != NO_SOURCE || (!msix && !cap))
+        return -EINVAL;
+    if (ask_msi(rid, msix ? 4 : 3, 1, &got) != 0 || got < 1)
+        return -EIO;
+    msi_of[line] = rid + 1;
+    if (rtas_call(query_source, 4, 3, src, rid << 8, pci_buid_hi, pci_buid_lo, 0u) != 0)
+        return -EIO;
+    if (msix) {
+        uint32_t table = pci_read32(&d, (uint8_t)(x + 4));
+        volatile uint8_t *e = ioremap(pci_bar_addr(&d, table & 7) + (table & ~7u), 16);
+        if (!e)
+            return -ENOMEM;
+        *address = readl(e) | (uint64_t)readl(e + 4) << 32;
+        *data = readl(e + 8);
+    } else {
+        int wide = pci_read32(&d, (uint8_t)cap) >> 23 & 1;
+        *address = pci_read32(&d, (uint8_t)(cap + 4)) | (wide ? (uint64_t)pci_read32(&d, (uint8_t)(cap + 8)) << 32 : 0);
+        *data = pci_read32(&d, (uint8_t)(cap + (wide ? 12 : 8))) & 0xFFFF;
+    }
+    source[line] = src[0];
+    return turn(line, 1) == 0 ? 0 : -EIO;
 }
 
 /* ---- one came ---- */
@@ -181,6 +255,8 @@ int xics_init(void)
     int_off = rtas_token("ibm,int-off");
     if (set_xive < 0 || int_on < 0 || int_off < 0)
         return -1;
+    change_msi = rtas_token("ibm,change-msi");
+    query_source = rtas_token("ibm,query-interrupt-source-number");
     xics_cpu_init();
     return 0;
 }
@@ -217,7 +293,7 @@ long arch_interrupts(char *buf, size_t n)
         for (int c = 0; c < MAXCPU; c++)
             if (cpus[c].online)
                 APPEND(" %10u", c ? 0 : counts[i]);
-        APPEND("  XICS %u  device\n", source[i]);
+        APPEND("  XICS%s %u  device\n", msi_of[i] ? "-MSI" : "", source[i]);
     }
     static const char *const names[2][2] = { { "LOC", "timer" }, { "IPI", "messages between CPUs" } };
     for (int k = 0; k < 2; k++) {

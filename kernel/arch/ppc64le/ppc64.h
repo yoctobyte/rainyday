@@ -51,6 +51,7 @@ extern uint64_t rtas_base, rtas_entry, rtas_size;       /* prom.c */
 
 void isync_all(void);
 void irq_count(int what);               /* one of the CPU's own: 0 timer, 1 a message */
+extern uint32_t pci_buid_hi, pci_buid_lo;               /* rtas.c: the PCI host bridge, as RTAS names it */
 int xics_init(void);
 void xics_cpu_init(void);
 void xics_handle(void);
