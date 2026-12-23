@@ -19,6 +19,11 @@ r bridge sh -c 'ip link add br9 type bridge && ip link set v0 master br9 && ip l
 r inside sh -c 'ip -n c1 addr add 10.99.0.2/24 dev v1 && ip -n c1 link set v1 up && ip -n c1 link set lo up && ip -n c1 route add default via 10.99.0.1'
 r ping-in ping -c 2 -W 2 10.99.0.2
 r ping-out ip netns exec c1 ping -c 2 -W 2 10.99.0.1
+iptables -t mangle -A PREROUTING -s 10.99.0.2 -p icmp -j MARK --set-mark 5
+iptables -A INPUT -m mark --mark 5 -j DROP
+r marked-dropped sh -c '! ip netns exec c1 ping -c 1 -W 1 10.99.0.1'
+iptables -t mangle -F; iptables -F
+r unmarked-passes ip netns exec c1 ping -c 1 -W 2 10.99.0.1
 echo 1 > /proc/sys/net/ipv4/ip_forward
 r masquerade nft 'add table ip t; add chain ip t post { type nat hook postrouting priority 100; }; add rule ip t post ip saddr 10.99.0.0/24 oifname "eth0" masquerade'
 r tcp-out-by-nat ip netns exec c1 wget -q -T 10 -O /dev/null http://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml

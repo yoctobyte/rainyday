@@ -1009,7 +1009,10 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
         return;
     }
     uint32_t hop;
+    uint32_t mark_was = net_tx_mark;
+    net_tx_mark = nft_mark();           /* (prerouting's: ip rule fwmark) */
     struct netdev *d = net_route(dst, &hop);
+    net_tx_mark = mark_was;
     if (!d || !d->up || d->master) {
         icmp_error_from(p, total, 3, 0, 0, 1);
         return;

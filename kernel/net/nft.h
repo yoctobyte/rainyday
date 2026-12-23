@@ -25,6 +25,7 @@ struct ns;
 int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif);     /* (NAT may rewrite it) */
 /* NAT at work (a nat rule, or a binding left): received packets are worked on in a copy */
 int nft_nat_on(void);
+uint32_t nft_mark(void);
 long nft_send(struct socket *s, const char *buf, uint64_t n);  /* the netlink side */
 static inline int nft_on(void) { return 1; }
 void nft_ns_gone(struct netif *f, struct ns *n);      /* a network namespace ended (net.c) */
@@ -37,6 +38,7 @@ static inline int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
     return 1;
 }
 static inline int nft_nat_on(void) { return 0; }
+static inline uint32_t nft_mark(void) { return 0; }
 static inline long nft_send(struct socket *s, const char *buf, uint64_t n)
 {
     (void)s; (void)buf;

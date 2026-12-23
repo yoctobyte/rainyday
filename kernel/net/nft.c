@@ -185,7 +185,7 @@ enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_C
        E_XT, E_NAT };                   /* E_NAT: masq, nat, redir and xtables' MASQUERADE, SNAT, DNAT, REDIRECT */                          /* E_XT: an xtables match or target (iptables-nft's "match", "target") */
 /* E_XT's kinds (in op) */
 enum { XT_TCP = 1, XT_UDP, XT_ICMP, XT_COMMENT, XT_STATE, XT_MULTIPORT, XT_ADDRTYPE, XT_LIMIT, XT_REJECT, XT_LOG,
-       XT_NLIMIT, XT_HL, XT_RT };                     /* (and nftables' own limit and log: XT_NLIMIT, XT_LOG) */
+       XT_NLIMIT, XT_HL, XT_RT, XT_MARK, XT_SETMARK };                     /* (and nftables' own limit and log: XT_NLIMIT, XT_LOG) */
 
 struct rule {
     struct rule *next;
@@ -719,6 +719,7 @@ static struct {
     int pending;                        /* a new flow, to keep if the packet passes */
     struct flow f;
     uint32_t state;
+    uint32_t mark;                      /* its mark, from prerouting or output (SO_MARK's) to postrouting */
 } cur;
 
 /* a packet's flow key: addresses (IPv4 as ::ffff:a.b.c.d), protocol,
@@ -968,6 +969,12 @@ static struct nat nats[NAT_MAX];
 static int nat_ho[NAT_HASH], nat_hr[NAT_HASH];  /* the chains' heads (index + 1; 0: none) */
 static int nat_count;                   /* places in use (expired ones until taken again) */
 static int nat_hand;                    /* where a free place is looked for next */
+
+/* the packet at hand's mark (a forwarded one is routed by it: ip rule fwmark) */
+uint32_t nft_mark(void)
+{
+    return cur.mark;
+}
 
 int nft_nat_on(void)
 {
@@ -1696,6 +1703,11 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
     }
     case XT_COMMENT:
         return V_CONTINUE;
+    case XT_MARK:                       /* -m mark --mark a/b */
+        return ((cur.mark & e->b) == e->a) != (e->len != 0) ? V_CONTINUE : V_BREAK;
+    case XT_SETMARK:                    /* -j MARK --set-xmark a/b */
+        cur.mark = (cur.mark & ~e->b) ^ e->a;
+        return V_CONTINUE;
     case XT_STATE: {
         uint32_t bit = p->ct ? p->ct : 64;      /* (none: untracked) */
         return ((e->a & bit) != 0) != (e->b != 0) ? V_CONTINUE : V_BREAK;
@@ -1850,6 +1862,10 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
         return V_CONTINUE;
     }
     case E_META: {
+        if (e->op) {                    /* meta mark set */
+            cur.mark = regs[e->sreg];
+            return V_CONTINUE;
+        }
         uint32_t *d = regs + e->dreg;
         *d = 0;
         switch (e->a) {
@@ -1860,7 +1876,7 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
             break;
         case MK_NFPROTO: R[e->dreg * 4] = p->v6 ? FAM_IPV6 : FAM_IPV4; break;
         case MK_L4PROTO: R[e->dreg * 4] = p->l4proto; break;
-        case MK_MARK: break;            /* (no marks here: 0) */
+        case MK_MARK: *d = cur.mark; break;
         case MK_IIF: case MK_IIFTYPE:
             if (!p->iif)
                 return V_BREAK;
@@ -2005,6 +2021,8 @@ int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
         return 1;
     int to_hook = hook == NFT_PREROUTING || hook == NFT_OUTPUT, from_hook = hook == NFT_INPUT || hook == NFT_POSTROUTING;
     int nat = nft_nat_on();
+    if (to_hook)
+        cur.mark = hook == NFT_OUTPUT ? net_tx_mark : 0;
     if (nn()->ct_used && to_hook)
         ct_look(ip, len, 0);            /* (where Linux's conntrack looks: before the filter) */
     if (nat && to_hook) {               /* (the destination's NAT: before the filter, as Linux's at -100) */
@@ -2042,6 +2060,8 @@ int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
     if (hook < 0 || hook >= HOOKS || len < 40)
         return 1;
+    if (hook == NFT_PREROUTING || hook == NFT_OUTPUT)
+        cur.mark = hook == NFT_OUTPUT ? net_tx_mark : 0;
     if (nn()->ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
         ct_look(ip, len, 1);
     struct pkt p;
@@ -2672,6 +2692,10 @@ static int xt_known(int family, int target, const char *n, uint32_t rev)
         return rev <= 2;
     if (target && family != FAM_IPV6 && (!strcmp(n, "MASQUERADE") || !strcmp(n, "REDIRECT")))
         return rev == 0;
+    if (target && !strcmp(n, "MARK"))
+        return rev == 2;
+    if (!target && !strcmp(n, "mark"))
+        return rev == 1;
     if (target)
         return rev == 0 && (!strcmp(n, "REJECT") || !strcmp(n, "LOG"));
     if (!strcmp(n, "conntrack"))
@@ -2845,6 +2869,21 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
             if (in[32 + i])
                 e->a |= 1u << i;
         e->b = in[0] | (uint32_t)in[1] << 8 | (uint32_t)(in[47] & 1) << 16;
+        return 0;
+    }
+    if (!strcmp(n, "mark")) {           /* v1: mark, mask, invert */
+        NEED(12);
+        e->op = XT_MARK;
+        e->a = le32(in);
+        e->b = le32(in + 4);
+        e->len = in[8] != 0;
+        return 0;
+    }
+    if (!strcmp(n, "MARK")) {           /* v2: mark, mask */
+        NEED(8);
+        e->op = XT_SETMARK;
+        e->a = le32(in);
+        e->b = le32(in + 4);
         return 0;
     }
     if (!strcmp(n, "addrtype")) {       /* v1: source, dest, flags */
@@ -3033,11 +3072,19 @@ static int expr_parse(struct batch *b, struct table *t, const char *name, const 
     if (strcmp(name, "meta") == 0) {
         if ((err = nested(data, tb, 3)) < 0)
             return err;
-        if (tb[3])
-            return -EOPNOTSUPP;         /* (setting one: a mark, a priority) */
         e->kind = E_META;
         if (be32(tb[2], &e->a) < 0)
             return -EINVAL;
+        if (tb[3]) {                    /* setting one: a mark (a priority: not here) */
+            if (e->a != MK_MARK)
+                return -EOPNOTSUPP;
+            int w = data_reg(tb[3], 4);
+            if (w < 0)
+                return -EINVAL;
+            e->op = 1;
+            e->sreg = (uint8_t)w;
+            return 0;
+        }
         switch (e->a) {
         case MK_LEN: case MK_MARK: case MK_IIF: case MK_OIF: len = 4; break;
         case MK_PROTOCOL: case MK_IIFTYPE: case MK_OIFTYPE: len = 2; break;
