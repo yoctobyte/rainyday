@@ -189,7 +189,7 @@ static void *io_map(uint64_t pa, uint64_t size, uint64_t how)
     for (uint64_t a = first; a < end; a += PAGE_SIZE, va += PAGE_SIZE)
         if (vm_map(vm_kernel_pml4(), va, a, PTE_W | how | PTE_NX) < 0)
             return 0;
-    void *r = (void *)(iomap_next + (pa - first));
+    void *r = (void *)(unsigned long)(iomap_next + (pa - first));
     iomap_next = va;
     return r;
 }

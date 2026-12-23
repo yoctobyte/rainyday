@@ -153,6 +153,18 @@ int main(void)
     int n = epoll_wait(ep, out, 8, 0);
     check("pipe ready", n == 1 && out[0].data.u64 == 1 && out[0].events == EPOLLIN);
     check("level-triggered", epoll_wait(ep, out, 8, 0) == 1);
+    {   /* two at once, all 64 bits of their data (the array's stride and the padding: per arch) */
+        int e2 = eventfd(1, 0), e3 = eventfd(1, 0), ep2 = epoll_create1(0);
+        struct epoll_event a = { .events = EPOLLIN, .data.u64 = 0x1122334455667788ULL };
+        struct epoll_event b = { .events = EPOLLIN, .data.u64 = 0x99AABBCCDDEEFF01ULL };
+        epoll_ctl(ep2, EPOLL_CTL_ADD, e2, &a);
+        epoll_ctl(ep2, EPOLL_CTL_ADD, e3, &b);
+        int two = epoll_wait(ep2, out, 8, 0);
+        check("two events, 64-bit data", two == 2 && out[0].events == EPOLLIN && out[1].events == EPOLLIN &&
+              (out[0].data.u64 ^ out[1].data.u64) == (a.data.u64 ^ b.data.u64) &&
+              (out[0].data.u64 == a.data.u64 || out[0].data.u64 == b.data.u64));
+        close(ep2), close(e2), close(e3);
+    }
     char c;
     check("read x", read(p[0], &c, 1) == 1);
     its.it_value.tv_nsec = 30 * 1000000;

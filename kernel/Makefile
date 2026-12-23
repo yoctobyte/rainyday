@@ -55,7 +55,7 @@ include arch/$(ARCH)/arch.mk
 MEM_SRCS ?= lib/memcpy.c          # (memset, memcpy: an arch.mk may name its own)
 SRCS := $(ARCH_SRCS) $(CORE_SRCS) $(MEM_SRCS)
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
-HDRS := $(wildcard *.h include/*.h lib/*.h mm/*.h arch/$(ARCH)/*.h arch/common/*.h arch/$(ARCH)/include/asm/*.h net/*.h dev/*.h acpi/*.h) $(CONFIG_H)
+HDRS := $(wildcard *.h include/*.h lib/*.h mm/*.h arch/*/*.h arch/*/include/asm/*.h net/*.h dev/*.h acpi/*.h) $(CONFIG_H)
 
 
 all: $(BUILD)/rainyday.elf

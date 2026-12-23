@@ -21,6 +21,9 @@
 #include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
+#ifdef __i386__
+#define REG_RIP REG_EIP
+#endif
 
 #define BAD 0x8000000000000000ULL       /* non-canonical */
 

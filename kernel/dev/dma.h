@@ -12,7 +12,7 @@
 
 static inline uint64_t dma_addr(const void *p)
 {
-    uint64_t v = (uint64_t)p;
+    uint64_t v = (unsigned long)p;
     return v >= KERNEL_VMA ? image_phys(p) : V2P(p);
 }
 

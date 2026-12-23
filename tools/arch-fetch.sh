@@ -4,14 +4,15 @@
 # one), sysroot/ (glibc, Linux's headers and libgcc: Debian's or Ubuntu's cross
 # packages; riscv64's from Debian stable whatever the host is, as Ubuntu's need
 # an RVA23 CPU, with vectors).
-#   tools/arch-fetch.sh aarch64|riscv64|...    (Alpine's name for it: uname -m's but for armv7; armv6: its armhf)
+#   tools/arch-fetch.sh aarch64|riscv64|...    (Alpine's name for it: uname -m's but for armv7; armv6: its armhf; i686: its x86)
 set -euo pipefail
 arch=${1:?usage: arch-fetch.sh ARCH}
 case $arch in
-  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; armv7) deb=armhf ;; armv6) deb=armel ;; *) deb=$arch ;;
+  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; armv7) deb=armhf ;; armv6) deb=armel ;; i686) deb=i386 ;; *) deb=$arch ;;
 esac
 d=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 [[ $arch == armv6 ]] && arch=armhf             # (Alpine's name; Debian's armhf is ARMv7, its armel has no VFP registers in calls)
+[[ $arch == i686 ]] && arch=x86
 site=https://dl-cdn.alpinelinux.org/alpine/latest-stable
 mkdir -p "$d"; dl=$(mktemp -d "$d/dl.XXXXXX"); cd "$dl"
 get() { curl -fsS --max-time 300 -o "$1" "$2"; }

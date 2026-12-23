@@ -43,6 +43,9 @@ static long probe(const char *text, int ac)
         __asm__ volatile ("pushfq; orq $0x40000, (%%rsp); popfq; syscall"
                           : "=a"(r) : "0"((long)SYS_write), "D"((long)fd), "S"(text), "d"(n)
                           : "rcx", "r11", "memory");
+#elif defined __i386__
+        __asm__ volatile ("pushfl; orl $0x40000, (%%esp); popfl; int $0x80"
+                          : "=a"(r) : "0"((long)SYS_write), "b"((long)fd), "c"(text), "d"(n) : "memory");
 #else
         r = -ENODEV;
 #endif
@@ -86,7 +89,7 @@ int main(void)
     }
     static char buf[64] = "user data";
     one("smap", "smap", buf, 0);
-#ifdef __x86_64__
+#if defined __x86_64__ || defined __i386__
     if (!strstr(note, "smap off"))
         one("smap with AC set", "smap", buf, 1);
     static const unsigned char ret[] = { 0xC3 };

@@ -158,12 +158,11 @@ static int set_lock(struct inode *ip, int family, uint64_t owner, int type, uint
     return r;
 }
 
-/* struct flock on x86-64 */
+/* struct flock with 64-bit offsets (where those are aligned to 4, i386's: no padding) */
 struct flock_k {
     int16_t type, whence;
-    int32_t pad;
     int64_t start, len;
-    int32_t pid, pad2;
+    int32_t pid;
 };
 
 struct flock32_k {                      /* a 32-bit program's old one */
@@ -185,7 +184,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
         struct flock32_k s;
         if (copy_from_user(&s, arg, sizeof s))
             return -EFAULT;
-        fl0 = (struct flock_k){ s.type, s.whence, 0, s.start, s.len, s.pid, 0 };
+        fl0 = (struct flock_k){ s.type, s.whence, s.start, s.len, s.pid };
     } else if (copy_from_user(&fl0, arg, sizeof fl0)) {
         return -EFAULT;
     }

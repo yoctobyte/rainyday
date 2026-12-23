@@ -16,6 +16,22 @@ aml_on_stack:
     pop %rbx
     ret
     .size aml_on_stack, . - aml_on_stack
+#elif defined(__i386__)                 /* (the arguments on the caller's stack; ebx callee-saved) */
+    .text
+    .globl aml_on_stack
+    .type aml_on_stack, @function
+aml_on_stack:
+    push %ebx
+    mov %esp, %ebx
+    mov 16(%ebx), %eax
+    mov 12(%ebx), %edx
+    mov 8(%ebx), %esp
+    push %eax
+    call *%edx
+    mov %ebx, %esp
+    pop %ebx
+    ret
+    .size aml_on_stack, . - aml_on_stack
 #elif defined(__aarch64__)
     .text
     .globl aml_on_stack

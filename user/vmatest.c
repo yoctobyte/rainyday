@@ -180,6 +180,14 @@ static long raw(long nr, long a, long b, long c, long d, long e, long f)
                       : : "cr0", "memory", "r9", "r10", "r11", "r12", "ctr");
     return r3;
 }
+#elif defined __i386__                  /* (and i386's: the kernel's entry is told by the thread's block) */
+static long raw(long nr, long a, long b, long c, long d, long e, long f)
+{
+    long w[2] = { nr, f }, r;
+    __asm__ volatile ("pushl %%ebp; movl 4(%%eax), %%ebp; movl (%%eax), %%eax; int $0x80; popl %%ebp"
+                      : "=a"(r) : "0"(w), "b"(a), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
+    return r;
+}
 #else
 #define raw(nr, a, b, c, d, e, f) syscall(nr, a, b, c, d, e, f)
 #endif
@@ -235,7 +243,7 @@ int main(void)
        nothing of libc's lands in the arena's holes */
 #ifdef __riscv
     arena = (char *)0x1000000000UL;         /* (Sv39: 256 GiB for a program) */
-#elif defined __arm__
+#elif defined __arm__ || defined __i386__
     arena = (char *)0x40000000UL;
 #else
     arena = (char *)0x100000000000UL;

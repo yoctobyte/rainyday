@@ -25,6 +25,7 @@
 #define ARCH_BULK_MEMORY    1
 #define BULK_SRAM_RESERVE   16              /* pages */
 #define USER_ILP32      1                   /* programs' long and pointers: 32 bits (their structures' layout) */
+#define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_INITRAMFS_IN_ROM 1             /* the initramfs stays in flash: its files' pages (fs/initramfs.c) */
 
 /* The user window (window.c): 128 entries of the cache MMU (256..383, 64

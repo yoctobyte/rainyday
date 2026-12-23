@@ -190,9 +190,9 @@ int apic_init(void)
 {
     if (acpi_init() < 0 || !acpi.nioapic)
         return -1;
-    lapic = P2V(acpi.lapic_phys);
+    lapic = ioremap(acpi.lapic_phys, PAGE_SIZE);        /* (x86-64: in the direct map) */
     for (int n = 0; n < acpi.nioapic; n++)
-        ioapic[n] = P2V(acpi.ioapic_phys[n]);
+        ioapic[n] = ioremap(acpi.ioapic_phys[n], PAGE_SIZE);
     /* the PICs: every line masked (they stay programmed at 32..47, so a
        stray one is still a known vector) */
     outb(0x21, 0xFF);

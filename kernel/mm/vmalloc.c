@@ -82,7 +82,7 @@ void *kpages_alloc(uint64_t pages)
             return 0;
         }
     }
-    return (void *)va;
+    return (void *)(unsigned long)va;
 }
 
 /* frames someone else holds (a memfd's pages), mapped together here, one
@@ -101,12 +101,12 @@ void *kpages_map(const uint64_t *pa, uint64_t pages)
         }
         frame_ref(pa[i]);
     }
-    return (void *)va;
+    return (void *)(unsigned long)va;
 }
 
 void kpages_free(void *p, uint64_t pages)
 {
-    uint64_t va = (uint64_t)p;
+    uint64_t va = (unsigned long)p;
     tlb_defer_begin();                  /* (one shootdown for the block, not one a page) */
     for (uint64_t i = 0; i < pages; i++)
         frame_free_flushed(vm_unmap(vm_kernel_pml4(), va + i * PAGE_SIZE));

@@ -143,20 +143,32 @@ static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRAC
 static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->uregs[7]; }
 static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr) { (void)r; ptrace(23, pid, 0, nr); }  /* SET_SYSCALL */
 #else
-#define PC(r)     (r).rip
+#ifdef __i386__
+#define PCREG     eip
+#define SP(r)     (r).esp
+#define RET(r)    (r).eax
+#else
+#define PCREG     rip
 #define SP(r)     (r).rsp
 #define RET(r)    (r).rax
+#endif
+#define PC(r)     (r).PCREG
 #define BRK       0xCCUL
 #define BRK_MASK  0xFFUL
+#ifdef __i386__
+#define ORIG      orig_eax
+#else
+#define ORIG      orig_rax
+#endif
 #define BRK_ASM   "int3"
 #define BRK_PAST  1
 #define SKIPPED_RET(r) ((r) == -ENOSYS)
 static long getregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_GETREGS, pid, 0, r); }
 static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_SETREGS, pid, 0, r); }
-static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->orig_rax; }
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->ORIG; }
 static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
 {
-    r->orig_rax = nr;
+    r->ORIG = nr;
     setregs(pid, r);
 }
 #endif
@@ -320,10 +332,10 @@ int main(int argc, char **argv)
     check("tls", ptrace(22, pid, 0, &tls) == 0 && tls == (unsigned long)__builtin_thread_pointer());
 #elif !defined __aarch64__              /* (none of the older requests on arm64) */
     errno = 0;
-    v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
-    check("peekuser rip", errno == 0 && (unsigned long)v == regs.rip);
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs) + offsetof(struct user_regs_struct, PCREG), 0);
+    check("peekuser rip", errno == 0 && (unsigned long)v == (unsigned long)PC(regs));
     struct user_fpregs_struct fp;
-    check("getfpregs", ptrace(PTRACE_GETFPREGS, pid, 0, &fp) == 0 && fp.cwd == 0x37F);
+    check("getfpregs", ptrace(PTRACE_GETFPREGS, pid, 0, &fp) == 0 && (fp.cwd & 0xFFFF) == 0x37F);
 #else
     struct user_fpsimd_struct fp;
     struct iovec fio = { &fp, sizeof fp };

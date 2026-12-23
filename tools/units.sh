@@ -17,7 +17,7 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    (or armv7, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+# ARCH=aarch64    (or armv7, armv6, i686, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
 #                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
@@ -39,6 +39,8 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == loongarch64 ]] && quick="$(grep -vx nxtest <<< "$quick") lasxtest"
   # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
+  # (no vDSO on i686)
+  [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
   case $arch in
@@ -48,6 +50,8 @@ if [[ $arch != x86_64 ]]; then
     armv7) QEMU_CPU=${QEMU_CPU:--cpu cortex-a15} BUSYBOX_RUN=${BUSYBOX_RUN/%qemu-armv7/qemu-arm} ;;
     armv6) MACHINE=${MACHINE:-raspi0}; mem=512M; BUSYBOX_RUN=${BUSYBOX_RUN/%qemu-armv6/qemu-arm}      # (no PCI, no virtio: no network)
       QEMU_EXTRA="-dtb $payload/dtb/bcm2708-rpi-zero.dtb ${QEMU_EXTRA:-}" ;;
+    i686) QEMU_CPU=${QEMU_CPU:--enable-kvm -cpu host} MACHINE=${MACHINE:-pc} BUSYBOX_RUN=env
+      QEMU_EXTRA="-device isa-debug-exit,iobase=0xf4,iosize=0x04 ${QEMU_EXTRA:-}" ;;
     *) QEMU_CPU=${QEMU_CPU:-} ;;
   esac
 fi
@@ -58,7 +62,7 @@ work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 [[ $arch == armv6 ]] && echo "date -s @$(date +%s) >/dev/null" >> "$work/run.sh"      # (a Raspberry Pi has no clock)
-small=; [[ $arch == armv[67] ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
+small=; [[ $arch == armv[67] || $arch == i686 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 extra=()
 for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
@@ -89,16 +93,16 @@ else
 fi
 if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
-  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( [[ $arch == armv[67] ]] && echo arm || echo "${arch%le}")" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
+  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
     ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
-    -global virtio-mmio.force-legacy=false $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
+    $([[ $arch == i686 ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \
   ${SERIAL:--serial file:$work/console} -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${boot[@]}" </dev/null >/dev/null 2>&1
 fi
-grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
+grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|[re]ip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
 ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")
 echo "units: $ok/${#tests[@]} ok$(grep -aq UNITS-DONE "$work/console" || echo ' (did not finish)')"
 [[ $ok == "${#tests[@]}" ]]

@@ -133,16 +133,6 @@ struct signalfd {
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
 
-/* packed on x86-64 only (Linux's EPOLL_PACKED); elsewhere data is
-   8-aligned: 16 bytes */
-struct epoll_event_k {
-    uint32_t events;
-#if defined USER_ILP32 || defined ARCH_EPOLL_PADDED
-    uint32_t pad;
-#endif
-    uint64_t data;
-} __attribute__((packed));
-
 struct epitem {
     int fd;
     struct file *file;

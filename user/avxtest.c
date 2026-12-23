@@ -34,14 +34,21 @@ static void check(const char *what, int ok)
 
 typedef struct { uint64_t q[4]; } ymm_t;
 
-static void set_ymm9(const ymm_t *v)
+#define N 7                             /* (an i386 program has eight of them) */
+#ifdef __i386__
+#define FX 112                          /* (FSAVE's form comes first in its frame) */
+#else
+#define FX 0
+#endif
+
+static void set_ymm7(const ymm_t *v)
 {
-    __asm__ volatile("vmovdqu %0, %%ymm9" : : "m"(*v) : "xmm9");
+    __asm__ volatile("vmovdqu %0, %%ymm7" : : "m"(*v) : "xmm7");
 }
 
-static void get_ymm9(ymm_t *v)
+static void get_ymm7(ymm_t *v)
 {
-    __asm__ volatile("vmovdqu %%ymm9, %0" : "=m"(*v));
+    __asm__ volatile("vmovdqu %%ymm7, %0" : "=m"(*v));
 }
 
 static ymm_t pattern(uint64_t seed)
@@ -59,10 +66,10 @@ static void *spinner(void *arg)
 {
     uint64_t seed = (uint64_t)(uintptr_t)arg;
     ymm_t want = pattern(seed), got;
-    set_ymm9(&want);
+    set_ymm7(&want);
     for (int i = 0; i < 2000; i++) {
         sched_yield();
-        get_ymm9(&got);
+        get_ymm7(&got);
         if (!same(got, want))
             return (void *)1;
     }
@@ -76,9 +83,9 @@ static void clobber(int sig, siginfo_t *si, void *ctx)
     (void)sig;
     (void)si;
     ymm_t junk = pattern(999);
-    set_ymm9(&junk);
+    set_ymm7(&junk);
     ucontext_t *uc = ctx;
-    uint8_t *fp = (uint8_t *)uc->uc_mcontext.fpregs;
+    uint8_t *fp = (uint8_t *)uc->uc_mcontext.fpregs + FX;
     uint32_t m1, xsize, m2;
     memcpy(&m1, fp + 464, 4);
     memcpy(&xsize, fp + 480, 4);
@@ -92,12 +99,12 @@ static void edit_frame(int sig, siginfo_t *si, void *ctx)
     (void)sig;
     (void)si;
     ucontext_t *uc = ctx;
-    uint8_t *fp = (uint8_t *)uc->uc_mcontext.fpregs;
-    /* YMM9's upper half: the AVX part (offset from CPUID 0xD.2), 16 bytes each */
+    uint8_t *fp = (uint8_t *)uc->uc_mcontext.fpregs + FX;
+    /* YMM7's upper half: the AVX part (offset from CPUID 0xD.2), 16 bytes each */
     unsigned a, b, c, d;
     __cpuid_count(0xD, 2, a, b, c, d);
     uint64_t hi[2] = { 0x1111111111111111ULL, 0x2222222222222222ULL };
-    memcpy(fp + b + 9 * 16, hi, 16);
+    memcpy(fp + b + N * 16, hi, 16);
     fp[512] |= 4;                       /* XSTATE_BV: AVX present */
 }
 
@@ -142,9 +149,9 @@ int main(void)
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGUSR1, &sa, 0);
     ymm_t want = pattern(42), got;
-    set_ymm9(&want);
+    set_ymm7(&want);
     raise(SIGUSR1);
-    get_ymm9(&got);
+    get_ymm7(&got);
     check("signal keeps ymm", same(got, want));
     check("frame magic", magic_ok);
     check("uc_fp_xstate", xstate_flag);
@@ -152,28 +159,28 @@ int main(void)
     /* a handler that changes the saved state */
     sa.sa_sigaction = edit_frame;
     sigaction(SIGUSR2, &sa, 0);
-    set_ymm9(&want);
+    set_ymm7(&want);
     raise(SIGUSR2);
-    get_ymm9(&got);
+    get_ymm7(&got);
     check("frame edit", got.q[0] == want.q[0] && got.q[1] == want.q[1] &&
                         got.q[2] == 0x1111111111111111ULL && got.q[3] == 0x2222222222222222ULL);
 
     /* fork */
-    set_ymm9(&want);
+    set_ymm7(&want);
     pid_t pid = fork();
     if (pid == 0) {
         ymm_t g;
-        get_ymm9(&g);
+        get_ymm7(&g);
         _exit(same(g, want) ? 0 : 1);
     }
     int st;
     check("fork keeps ymm", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
-    /* ptrace: the child's YMM9 seen through NT_X86_XSTATE */
+    /* ptrace: the child's YMM7 seen through NT_X86_XSTATE */
     pid = fork();
     if (pid == 0) {
         ymm_t v = pattern(7);
-        set_ymm9(&v);
+        set_ymm7(&v);
         ptrace(PTRACE_TRACEME, 0, 0, 0);
         raise(SIGSTOP);
         _exit(0);
@@ -184,8 +191,8 @@ int main(void)
     long pr = ptrace(PTRACE_GETREGSET, pid, (void *)0x202, &iov);
     __cpuid_count(0xD, 2, a, b, c, d);
     ymm_t seen, v7 = pattern(7);
-    memcpy(&seen.q[0], xs + 160 + 9 * 16, 16);
-    memcpy(&seen.q[2], xs + b + 9 * 16, 16);
+    memcpy(&seen.q[0], xs + 160 + N * 16, 16);
+    memcpy(&seen.q[2], xs + b + N * 16, 16);
     uint64_t xcr0;
     memcpy(&xcr0, xs + 464, 8);
     check("xstate regset", pr == 0 && iov.iov_len >= 576 && (xcr0 & 7) == 7 && same(seen, v7));

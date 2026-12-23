@@ -353,7 +353,7 @@ long dri_read(struct file *f, void *buf, uint64_t n)
     if (kept)
         return r;
     if (r >= 0) {
-        r = q->outsize < q->r.len ? q->outsize : (long)q->r.len;
+        r = q->outsize < q->r.len ? (long)q->outsize : (long)q->r.len;
         memcpy(buf, q->out, (uint64_t)r);
     }
     req_free(q);
