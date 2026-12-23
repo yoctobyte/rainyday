@@ -4,7 +4,8 @@
    device, then has the GPU fill a buffer (vkCmdFillBuffer: a command buffer, a submit, a fence) and reads it back
    from mapped host-visible memory: the ring, a blob's mapping and a wait, each once.
    Lines: "ntvk: instance 1.x.y", "ntvk: device NAME (Vulkan 1.x.y)", "ntvk: fill ok", "ntvk: ok".
-   "ntvk debug": venus's own diagnostics first (VN_DEBUG=init,result,vtest; on its stderr, the app's).
+   "ntvk debug": venus's own diagnostics first (VN_DEBUG=init,result,vtest; on its stderr, the app's); "nofb": fences
+   asked for over the ring instead of read from their feedback slots (VN_PERF=no_fence_feedback).
    Built with mingw against the pinned Vulkan-Headers (VK_NO_PROTOTYPES: all through vkGetInstanceProcAddr). */
 #define VK_NO_PROTOTYPES
 #include <windows.h>
@@ -25,8 +26,10 @@ static void ver(char *b, uint32_t v)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 1 && !strcmp(argv[1], "debug"))  /* (the driver's msvcrt is ours: it sees this) */
-        _putenv("VN_DEBUG=init,result,vtest");
+    for (int i = 1; i < argc; i++) {             /* (the driver's msvcrt is ours: it sees these) */
+        if (!strcmp(argv[i], "debug")) _putenv("VN_DEBUG=init,result,vtest");
+        if (!strcmp(argv[i], "nofb")) _putenv("VN_PERF=no_fence_feedback");   /* (fences asked for, not read from feedback) */
+    }
     HMODULE vk = LoadLibraryA("vulkan-1.dll");
     if (!vk) { printf("ntvk: no vulkan-1.dll (%lu)\n", GetLastError()); return 1; }
     gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(vk, "vkGetInstanceProcAddr");
