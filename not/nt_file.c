@@ -350,7 +350,7 @@ void nt_query_object(struct call *c)
 {
     static const char *const types[] = { "", "File", "Key", "Section", "Event", "ALPC Port", "Directory",
                                          "KeyedEvent", "Thread", "Mutant", "Semaphore", "Timer", "SymbolicLink",
-                                         "File", "File", "IoCompletion", "Process", "Token", "File" };
+                                         "File", "File", "IoCompletion", "Process", "Token", "File", "Job" };
     uint64_t hv = arg(c, 0), buf = arg(c, 2);
     uint32_t cls = (uint32_t)arg(c, 1), len = (uint32_t)arg(c, 3);
     int pseudo = hv >= (uint64_t)-6;

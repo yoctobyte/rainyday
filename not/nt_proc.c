@@ -123,6 +123,40 @@ void nt_open_process(struct call *c)
     done(c, STATUS_ACCESS_DENIED);
 }
 
+/* job objects (0195: libuv puts the children it starts in one, KILL_ON_JOB_CLOSE, and ends without it): a handle of
+   its own (H_JOB; waitable: never signalled, as a job whose processes have not all ended), its limits taken and
+   its processes taken note of, nothing enforced yet (no kill on close, no limits: a child outlives its job) */
+void nt_create_job_object(struct call *c)
+{
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_JOB, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->o = event_obj_new(0, 1);
+    h->access = (uint32_t)arg(c, 1);
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+/* NtSetInformationJobObject(job, class, info, len): taken (see above) */
+void nt_set_information_job_object(struct call *c)
+{
+    if (!handle_get(c->q.pid, arg(c, 0), H_JOB)) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (verbose)
+        fprintf(stderr, "not: NtSetInformationJobObject: class %llu taken, not enforced\n", (unsigned long long)arg(c, 1));
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtAssignProcessToJobObject(job, process): taken (see above) */
+void nt_assign_process_to_job_object(struct call *c)
+{
+    done(c, handle_get(c->q.pid, arg(c, 0), H_JOB) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
+}
+
 /* NtIsProcessInJob(process, job): no jobs here */
 void nt_is_process_in_job(struct call *c)
 {
