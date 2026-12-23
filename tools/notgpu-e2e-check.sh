@@ -8,7 +8,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
-mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
+mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out-notgpu}   # (MESA_DIR: seven-run.sh's)
 ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay}
 [[ -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1
 [[ -f $ov/alp.tar ]] || "$here/notgpu-overlay.sh" "$ov" || exit 1
