@@ -61,6 +61,7 @@ void arch_init_early(void)
     const char *model = fdt_prop(0, "model", &l);
     kprintf("rainyday: %s; device tree: %u bytes\n", model ? model : "an unnamed machine", fdt_size());
     cpu_init();
+    boot_screen();
 }
 
 int arch_param(const char *w)

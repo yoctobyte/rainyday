@@ -39,7 +39,7 @@ vmx_run:
     /* MDS/TAA (0163): the CPU's buffers cleared before the guest runs, as
        on the way back to user mode (entry.S's MDS_CLEAR); before the cmpl,
        whose flags the jne below needs */
-    cmpb $0, cpu_mds_clear(%rip)
+    cmpb $0, kpti_area+41(%rip)       /* (KPTI_MDS: entry.S) */
     je 3f
     pushq $0x18                     /* KERNEL_DS: VERW's operand */
     .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */

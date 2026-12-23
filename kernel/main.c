@@ -438,6 +438,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     iommu_irq_init();                   /* interrupt remapping (VT-d), before the PCI drivers */
     acpi_aml_init();                    /* the firmware's namespace: PCI routing, the power button */
     virtio_blk_init();
+    virtio_input_init();
     ahci_init();
     nvme_init();
     iommu_init();                       /* the drivers' devices pass through, gated ones are confined */

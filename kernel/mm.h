@@ -87,5 +87,6 @@ extern uint64_t page_tables;            /* frames holding page tables (0 without
 /* A device's registers at [pa, pa + size): in the direct map when they
    are inside it, else mapped uncached at IOMAP_BASE (for good). 0: no room. */
 void *ioremap(uint64_t pa, uint64_t size);
+void *ioremap_wc(uint64_t pa, uint64_t size);    /* the same for a framebuffer: writes may be combined, any address read or written */
 
 #endif

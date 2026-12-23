@@ -12,4 +12,6 @@ static inline void barrier(void)
 static inline void dma_wmb(void) { __asm__ volatile ("dmb oshst" : : : "memory"); }
 static inline void dma_rmb(void) { __asm__ volatile ("dmb osh" : : : "memory"); }
 
+static inline void cpu_wait(void) { __asm__ volatile ("wfi" : : : "memory"); }       /* for an interrupt, masked or not */
+
 #endif

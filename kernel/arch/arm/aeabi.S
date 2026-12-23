@@ -3,7 +3,6 @@
    quotient in r0:r1, the remainder in r2:r3), over div.c's. A division by
    zero gives 0 and the dividend. */
         .syntax unified
-        .arch   armv7-a
         .arm
         .text
         .globl  __aeabi_uldivmod, __aeabi_ldivmod

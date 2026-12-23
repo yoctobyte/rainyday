@@ -103,6 +103,7 @@ void arch_init_early(void)
     kprintf("rainyday: %s; device tree: %u bytes\n", model ? model : "an unnamed machine", fdt_size());
     cpuinfo_init();
     cpu_init();
+    boot_screen();
     find_knob("syscon-poweroff", &off_knob);
     find_knob("syscon-reboot", &reset_knob);
 }

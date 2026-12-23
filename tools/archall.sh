@@ -29,7 +29,9 @@ bad=0
 for t in "${tests[@]}"; do
   grep -aqE "^$t: ok" "$out"/w*/console || { echo "archall: $t did not pass"; grep -ahE "^$t:.*FAIL" "$out"/w*/console | head -5; bad=1; }
 done
-grep -ahE 'panic|outside uaccess|unhandled' "$out"/w*/console && bad=1
+# (smaptest has the kernel touch user memory: told as such in the line after)
+awk '/outside uaccess/ { held = $0; next } held != "" { if (!/\(smaptest\)/) { print held; n++ } held = "" }
+     /panic|unhandled/ && !/^panictest/ { print; n++ } END { if (held != "") { print held; n++ } exit n > 0 }' "$out"/w*/console || bad=1
 echo "archall: ${#tests[@]} tests, logs in $out"
 [[ $bad == 0 ]] && echo "archall: ok"
 exit $bad

@@ -7,7 +7,7 @@
 # already (a COMMIT file beside it): tools/ros-default.sh makes it the default, with ROS_PATCHED empty.
 #   tools/ros-system32.sh [COMMIT [OUT]]   (default: not/upstream.conf's ROS_ONE_COMMIT, origin/master the newest; OUT default /scratch/rainyday/ros-<7>-sys)
 #   ROS_REPO=the clone (default /scratch/rainyday/ros-0db2415)  ROS_WORK=where the trees go (default /scratch/rainyday)
-#   ROS_JOBS=threads (default 2)
+#   ROS_JOBS=threads (default 2)  ROS_ARCH=amd64 (default) or i386 (32-bit, 0200: OUT default ros-<7>-sys32)
 # On seven (its job queue, the low lane; the tree in $SEVEN_CACHE, the result in $SEVEN_OUT):
 #   seven --low -c 8 -m 16 -t 12h -d -- 'ROS_JOBS=8 tools/ros-system32.sh'
 set -uo pipefail
@@ -25,7 +25,7 @@ if [[ -n ${ROS_SRC:-} ]]; then          # (offline, on site: the pinned commit's
   echo "ros-system32: ReactOS $c from $ROS_SRC, tree $t, out $out"
   mkdir -p "$t" || exit 1
   # (a clean tree each time but the build's output: unpacked over itself, the patched files put back first)
-  find "$t" -mindepth 1 -maxdepth 1 ! -name output-clangcl-amd64 -exec rm -rf {} + &&
+  find "$t" -mindepth 1 -maxdepth 1 ! -name 'output-clangcl-*' -exec rm -rf {} + &&
     tar -xzf "$ROS_SRC" -C "$t" --strip-components=1 || exit 1
 else
 if [[ ! -d $repo/.git ]]; then
@@ -37,8 +37,10 @@ s=${c:0:7} t=$work/ros-$s
 out=${2:-${SEVEN_OUT:+$SEVEN_OUT/ros-$s-sys}}; out=${out:-$work/ros-$s-sys}
 echo "ros-system32: ReactOS $c ($(git -C "$repo" log -1 --format=%cd "$c")), tree $t, out $out"
 [[ -e $t/.git ]] || git -C "$repo" worktree add -q -f --detach "$t" "$c" || exit 1
-git -C "$t" checkout -q -f --detach "$c" && git -C "$t" clean -qfd -e output-clangcl-amd64 || exit 1
+git -C "$t" checkout -q -f --detach "$c" && git -C "$t" clean -qfd -e 'output-clangcl-*' || exit 1
 fi
+arch=${ROS_ARCH:-amd64}; export ROS_ARCH=$arch
+if [[ $arch == i386 && -z ${2:-} ]]; then out=${out%-sys}-sys32; fi
 bad=0
 for n in $( (cd "$pdir" && ls *.patch; [[ -d $pdir/$s ]] && (cd "$pdir/$s" && ls *.patch)) | sort -u); do
   p=$pdir/$s/$n; [[ -f $p ]] || p=$pdir/$n
@@ -52,7 +54,7 @@ if [[ -n ${SEVEN_CACHE:-} ]]; then      # (the job's checkout goes away: CMake's
   cp -a "$here/ros-clangcl/." "$work/ros-clangcl/"
   bld=$work/ros-clangcl
 fi
-ROS_TREE=$t "$bld/build.sh" -k 0 livecd > "$t/build.log" 2>&1
+ROS_TREE=$t ROS_ARCH=$arch "$bld/build.sh" -k 0 livecd > "$t/build.log" 2>&1
 echo "ros-system32: build rc $? ($(grep -c 'FAILED:' "$t/build.log") failed edges)"
 grep 'FAILED:' "$t/build.log" | cut -c1-160 | sed 's/^/ros-system32: /'
 rm -rf "$out" && mkdir -p "$out" || exit 1
@@ -62,7 +64,7 @@ while IFS='=' read -r dst src; do
   dst=${dst#reactos/}
   mkdir -p "$out/$(dirname "$dst")"
   if [[ -f $src ]]; then cp "$src" "$out/$dst"; n=$((n+1)); else echo "ros-system32: missing $dst"; miss=$((miss+1)); fi
-done < "$t/output-clangcl-amd64/boot/livecd.Release.lst"
+done < "$t/output-clangcl-$arch/boot/livecd.Release.lst"
 echo "$c" > "$out/COMMIT"
 cp "$t/build.log" "$out/build.log"
 echo "ros-system32: $out: $n files, $miss missing"

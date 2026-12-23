@@ -47,7 +47,8 @@ cp "$kernel" "$r/boot/rainyday.elf"
 cp -a /usr/lib/grub/x86_64-efi "$r/boot/grub/"
 
 # rainyday-install's own text: grub.cfg (with its variables) and rc.rainyday
-uuid=$(cat /proc/sys/kernel/random/uuid) gate=
+uuid=$(cat /proc/sys/kernel/random/uuid) gate= initrd=
+root="root=UUID=$uuid"
 g=$r/boot/grub
 inst=$here/live/rainyday-install
 eval "cat > \"\$g/grub.cfg\" <<EOF

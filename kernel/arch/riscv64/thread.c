@@ -107,6 +107,7 @@ void arch_thread_sync(struct proc *p)
 uint64_t arch_initial_ctx(struct trapframe *tf)
 {
     uint64_t *sp = (uint64_t *)tf - 14;
+    tf->status = 0;                     /* (no vectors: arch_switch_in looks before a process the kernel starts has a frame) */
     memset(sp, 0, 14 * 8);
     sp[0] = (uint64_t)fork_trampoline;
     return (uint64_t)sp;

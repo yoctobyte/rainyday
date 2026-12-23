@@ -80,6 +80,12 @@ static int port_post(int pid, uint64_t h, uint64_t apc, uint64_t ctx, uint32_t s
     return p && !iocp_post(p->q, p->key, ctx, st, info);
 }
 
+/* the same for another kind of handle bound here (pipes, 0195): 1 if a packet went */
+int file_port_post(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info)
+{
+    return port_post(pid, h, 0, ctx, st, info);
+}
+
 #define WMASK (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | \
                IN_DELETE_SELF | IN_ONLYDIR)
 

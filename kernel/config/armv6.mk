@@ -1,0 +1,18 @@
+# Profile armv6: a Raspberry Pi 1 or Zero (BCM2835, ARM1176) with its device
+# tree: QEMU's raspi0. A serial console and an initramfs; no disk, network
+# or USB driver yet (0167).
+ARCH            := armv6
+CONFIG_MMU      := y
+CONFIG_SYSFS    := y
+CONFIG_FUSE     := y
+CONFIG_KEYS     := y
+CONFIG_INPUT    := y
+CONFIG_SCREEN   := y
+CONFIG_FB       := y
+CONFIG_DRI      := y
+CONFIG_USBFS    := y
+CONFIG_SECCOMP  := y
+CONFIG_NBD      := y
+CONFIG_NFTABLES := y
+CONFIG_PTRACE   := y
+CONFIG_INVARIANTS := y

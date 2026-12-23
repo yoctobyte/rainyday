@@ -185,8 +185,14 @@ struct drihost_console {
                                    DRIHOST_DRAWN says the kernel drew (1) */
 };
 
-/* (_IO and _IOW written out: the kernel has no <linux/ioctl.h>) */
+/* (_IO and _IOW written out: the kernel has no <linux/ioctl.h>. Powerpc's
+   programs have three bits of direction: none 1, read 2, write 4) */
+#if defined __powerpc__ && defined __linux__     /* (the kernel is built for no system) */
+#define DRIHOST_IOC_(dir, nr, size) \
+    (((dir) == 0 ? 1u << 29 : ((dir) & 1) << 31 | ((dir) & 2) << 29) | ((size) << 16) | (0xDB << 8) | (nr))
+#else
 #define DRIHOST_IOC_(dir, nr, size) (((dir) << 30) | ((size) << 16) | (0xDB << 8) | (nr))
+#endif
 #define DRIHOST_REGISTER DRIHOST_IOC_(0u, 1, 0)                     /* _IO(0xDB, 1); arg: N (0..63) */
 #define DRIHOST_ACCESS   DRIHOST_IOC_(1u, 2, sizeof(struct drihost_access))   /* _IOW */
 #define DRIHOST_READY    DRIHOST_IOC_(1u, 3, sizeof(struct drihost_ready))    /* _IOW */

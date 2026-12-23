@@ -79,7 +79,8 @@ struct pop {
     char name[256];                     /* (OP_WAIT) */
     uint64_t deadline;                  /* (OP_WAIT: CLOCK_MONOTONIC ns; 0 none) */
     struct call *c;                     /* synchronous: the call kept (answered when done) */
-    int pid;                            /* overlapped: where the answer goes */
+    int pid, tid;                       /* overlapped: where the answer goes */
+    uint64_t h, apc, apcctx;            /* (overlapped: its handle, APC and context: the APC or the port's packet) */
     uint64_t buf, iosb;
     uint32_t len;
     struct obj *event;
@@ -193,6 +194,10 @@ static void op_answer(struct pop *o, uint32_t st, uint64_t info)
         write_iosb(o->pid, o->iosb, st, info);
         if (o->event)
             event_obj_set(o->event, 1);
+        if (o->apc)
+            apc_queue(o->pid, o->tid, o->apc, o->apcctx, o->iosb, 0);
+        else
+            file_port_post(o->pid, o->h, o->apcctx, st, info);
     }
     if (o->event)
         obj_put(o->event);
@@ -331,7 +336,8 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
     if (sync)
         o->c = c;
     else {
-        o->pid = c->q.pid, o->iosb = iosb;
+        o->pid = c->q.pid, o->tid = c->q.tid, o->iosb = iosb;
+        o->h = arg(c, 0), o->apc = arg(c, 2), o->apcctx = arg(c, 3);
         if (event)
             o->event = event_ref(c->q.pid, event);
         if (o->event)                   /* (cleared as the operation starts, as NT's I/O manager does: a reused
@@ -365,6 +371,13 @@ static void done_now(struct call *c, int sync, uint64_t event, uint64_t iosb, ui
             event_obj_set(o, 1);
             obj_put(o);
         }
+    }
+    if (!sync && !(st >> 30 == 3)) {    /* (an overlapped one's end, at once: its APC or the port's packet, as
+                                           NT's I/O manager; failures at once: the status only) */
+        if (arg(c, 2))
+            apc_queue(c->q.pid, c->q.tid, arg(c, 2), arg(c, 3), iosb, 0);
+        else
+            file_port_post(c->q.pid, arg(c, 0), arg(c, 3), st, info);
     }
     done(c, st);
 }
@@ -760,6 +773,19 @@ int pipe_query_info(struct call *c, struct handle *h)
     uint64_t iosb = arg(c, 1), buf = arg(c, 2);
     uint32_t len = (uint32_t)arg(c, 3), cls = (uint32_t)arg(c, 4);
     int e = (int)h->x[1];
+    if (cls == 0x10) {                  /* FileModeInformation: FILE_SYNCHRONOUS_IO_NONALERT (0x20) for a synchronous
+                                           handle (libuv's uv_pipe_open asks: a child's stdio, 0195) */
+        uint32_t m = (h->x[2] & HF_SYNC) ? 0x20u : 0;
+        done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, &m, 4) ? STATUS_ACCESS_VIOLATION
+                : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 4));
+        return 1;
+    }
+    if (cls == 8) {                     /* FileAccessInformation: the access the handle was granted (libuv, 0195) */
+        uint32_t a = h->access ? h->access : 0x1F01FF;
+        done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, &a, 4) ? STATUS_ACCESS_VIOLATION
+                : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 4));
+        return 1;
+    }
     if (cls == 23) {                    /* FilePipeInformation: ReadMode, CompletionMode */
         uint32_t b[2] = { (h->x[2] & HF_MESSAGE) ? 1u : 0, (h->x[2] & HF_NOWAIT) ? 1u : 0 };
         done(c, len < 8 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, b, 8) ? STATUS_ACCESS_VIOLATION
@@ -796,6 +822,17 @@ int pipe_set_info(struct call *c, struct handle *h)
     uint64_t iosb = arg(c, 1), buf = arg(c, 2);
     uint32_t len = (uint32_t)arg(c, 3), cls = (uint32_t)arg(c, 4), b[2];
     struct pinst *in = inst_of(h);
+    if (cls == 0x1e) {                          /* FileCompletionInformation {port, key}: bound (nt_dirwatch.c keeps it;
+                                                   libuv's pipes to a child, Node: 0195) */
+        uint64_t pk[2];
+        if (len < 16 || peek(c->q.pid, arg(c, 2), pk, 16)) {
+            done(c, len < 16 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
+            return 1;
+        }
+        uint32_t st = file_bind_port(c->q.pid, arg(c, 0), pk[0], pk[1]);
+        done(c, write_iosb(c->q.pid, iosb, st, 0));
+        return 1;
+    }
     if (cls == 14) {                            /* FilePositionInformation: a pipe has none; taken (as NT's I/O manager) */
         done(c, write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 0));
         return 1;

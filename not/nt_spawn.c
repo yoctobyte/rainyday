@@ -597,6 +597,29 @@ int proc_query_thread(struct call *c)
     return 1;
 }
 
+/* a process handle's Linux pid, for one NOT made that has not ended (0: none) */
+int proc_pid_of(int pid, uint64_t h)
+{
+    struct nproc *p = rec_of(handle_get(pid, h, H_PROCESS));
+    return p && p->state != PR_GONE ? p->pid : 0;
+}
+
+/* a process NOT made ended by NOT (a job's KILL_ON_JOB_CLOSE): as NtTerminateProcess of it */
+void proc_kill_pid(int lpid, uint32_t code)
+{
+    for (struct nproc *p = procs; p; p = p->next)
+        if (p->pid == lpid && p->state != PR_GONE) {
+            p->code = code, p->coded = 1;
+            kill(p->pid, SIGKILL);
+            if (p->state == PR_PENDING) {
+                waitpid(p->pid, 0, 0);
+                process_gone(p->pid);
+                ended(p, p->code);
+            }
+            return;
+        }
+}
+
 int proc_terminate(struct call *c)
 {
     struct nproc *p = proc_of(c, arg(c, 0));

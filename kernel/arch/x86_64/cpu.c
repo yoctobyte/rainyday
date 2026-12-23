@@ -42,19 +42,35 @@ struct table_ptr {
     uint64_t base;
 } __attribute__((packed));
 
-static struct tss tss[MAXCPU];
+/* KPTI (0163): what the CPU reads on its way in from user mode, before
+   the kernel's page tables are back, is mapped in the user's tables too,
+   each in pages of its own (nothing else of the kernel's shares them):
+   entry.S's kpti_area (a page per CPU: its syscall slots, kernel CR3, the
+   TSS, the entry stack), the GDT and IDT (kpti_tables), the IST stacks,
+   and entry.S's code. vm.c builds that mapping (kpti_build). */
+extern uint8_t kpti_area[MAXCPU][4096];
+#define KPTI_AREA_TSS 64
+#define KPTI_ON_BYTE  40                /* (CPU 0's page: entry.S's KPTI_ON, KPTI_MDS) */
+#define KPTI_MDS_BYTE 41
+#define cpu_mds_clear (kpti_area[0][KPTI_MDS_BYTE])
+#define tss(i) ((struct tss *)&kpti_area[i][KPTI_AREA_TSS])
 
 /* NMI, double fault, machine check: each on a stack of its own per CPU
    (the TSS's IST 1-3), so a double fault from a kernel stack that ran out,
    or an NMI on a broken stack, still gets to say so (ticket 0030). They
    only panic (trap): nothing sleeps or switches on these stacks. */
 #define IST_SIZE 4096
-static uint8_t ist_stack[MAXCPU][3][IST_SIZE] __attribute__((aligned(16)));
-static uint64_t gdt[8 + 2 * MAXCPU];
-static struct idt_gate idt[256];
+uint8_t ist_stack[MAXCPU][3][IST_SIZE] __attribute__((aligned(4096)));
+struct kpti_tables {
+    struct idt_gate idt[256];
+    uint64_t gdt[8 + 2 * MAXCPU];
+} __attribute__((aligned(4096)));
+struct kpti_tables kpti_tables;
+#define gdt (kpti_tables.gdt)
+#define idt (kpti_tables.idt)
 
 extern uint64_t isr_table[VEC_MSI0 + NMSI];
-extern uint64_t syscall_slots[MAXCPU][2];       /* entry.S: user rsp, kernel rsp */
+#define syscall_slot(i, k) (((uint64_t *)kpti_area[i])[k])  /* 0: the user's rsp, 1: the kernel stack, 2: kernel CR3 */
 extern uint64_t syscall_entries[MAXCPU];
 
 static void make_gdt(void)
@@ -70,11 +86,11 @@ static void make_gdt(void)
     /* TSS_SEL + 16 * cpu: 16-byte system descriptors, type 9 (available
        64-bit TSS), one per CPU */
     for (int i = 0; i < MAXCPU; i++) {
-        uint64_t base = (uint64_t)&tss[i];
-        uint64_t limit = sizeof tss[i] - 1;
-        tss[i].iomap_base = sizeof tss[i];      /* no I/O permission bitmap */
+        uint64_t base = (uint64_t)tss(i);
+        uint64_t limit = sizeof(struct tss) - 1;
+        tss(i)->iomap_base = sizeof(struct tss);    /* no I/O permission bitmap */
         for (int k = 0; k < 3; k++)
-            tss[i].ist[k] = (uint64_t)&ist_stack[i][k][IST_SIZE];
+            tss(i)->ist[k] = (uint64_t)&ist_stack[i][k][IST_SIZE];
         gdt[8 + 2 * i] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
                        | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
         gdt[9 + 2 * i] = base >> 32;
@@ -176,9 +192,12 @@ static int idle_halt_only;              /* idle=halt: hlt only, no MWAIT C-state
    mds=off or mitigations=off leave it off; mds=force turns it on whatever
    the CPU says (a test of these paths: VERW is old, without the microcode
    it only checks the selector). */
-uint8_t cpu_mds_clear;
 static int no_mds, force_mds;
 static int cr3_bench;                   /* cr3bench: KPTI's cost measured at boot (0163, step 0) */
+static int pti_want;                    /* pti=on (default off for now: 0163) */
+int cpu_pti_wanted(void) { return pti_want; }
+static int no_pcid;                     /* nopcid: KPTI without PCID */
+int cpu_nopcid(void) { return no_pcid; }
 
 /* KPTI's step 0 (0163): what a CR3 switch costs on this CPU, as KPTI would
    pay it twice per system call. 1000 writes of the current CR3, each
@@ -240,11 +259,17 @@ int cpu_protect_param(const char *w)
     else if (strcmp(w, "idle=halt") == 0)
         idle_halt_only = 1;
     else if (strcmp(w, "mds=off") == 0 || strcmp(w, "mitigations=off") == 0)
-        no_mds = 1;
+        no_mds = 1, pti_want = 0;
     else if (strcmp(w, "mds=force") == 0)
         force_mds = 1;
     else if (strcmp(w, "cr3bench") == 0)
         cr3_bench = 1;
+    else if (strcmp(w, "pti=on") == 0)
+        pti_want = 1;
+    else if (strcmp(w, "pti=off") == 0 || strcmp(w, "nopti") == 0)
+        pti_want = 0;
+    else if (strcmp(w, "nopcid") == 0)
+        no_pcid = 1;
     else
         return 0;
     return 1;
@@ -314,7 +339,9 @@ const char *cpu_vulnerability(const char *name)
         return vuln;
     if (!strcmp(name, "spec_store_bypass"))
         return intel && (caps & (1u << 4)) ? none : vuln;
-    if (!strcmp(name, "meltdown") || !strcmp(name, "l1tf"))
+    if (!strcmp(name, "meltdown"))
+        return amd || (caps & 1) ? none : kpti_area[0][KPTI_ON_BYTE] ? "Mitigation: PTI" : vuln;
+    if (!strcmp(name, "l1tf"))
         return amd || (caps & 1) ? none : vuln;
     if (!strcmp(name, "mds"))
         return amd || (caps & (1u << 5)) ? none :
@@ -567,8 +594,10 @@ void cpu_init_ap(int cpu)
 void cpu_set_kernel_stack(uint64_t top)
 {
     int i = cpu_index();
-    tss[i].rsp0 = top;
-    syscall_slots[i][1] = top;
+    /* (KPTI: the CPU arrives on its entry stack, and entry.S moves the
+       frame here) */
+    tss(i)->rsp0 = kpti_area[0][KPTI_ON_BYTE] ? (uint64_t)&kpti_area[i][4096] : top;
+    syscall_slot(i, 1) = top;
 }
 
 static const char *const exception_names[32] = {

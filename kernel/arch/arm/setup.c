@@ -53,6 +53,16 @@ void machine_stop_others(void)
     smp_stop_others();
 }
 
+uint64_t boot_noise(void) { return read_cp64(1, c14); }        /* CNTVCT */
+
+void irq_handle(int user) { gic_handle(user); }
+
+int arch_random_word(uint64_t *v)       /* (none in the CPU) */
+{
+    (void)v;
+    return 0;
+}
+
 void arch_init_early(void)
 {
     cpus[0].online = 1;
@@ -60,6 +70,7 @@ void arch_init_early(void)
     const char *model = fdt_prop(0, "model", &l);
     kprintf("rainyday: %s; device tree: %u bytes\n", model ? model : "an unnamed machine", fdt_size());
     cpu_init();
+    boot_screen();
 }
 
 int arch_param(const char *w)
@@ -79,4 +90,5 @@ void arch_init_devices(void)
     timer_cpu_init();
     smp_start();                        /* the other CPUs: idle until there is work */
     virtio_mmio_scan();
+    kuser_init();
 }

@@ -7,18 +7,21 @@
 #define RAINYDAY_ASM_IO_H
 
 #include <stdint.h>
+#include "asm/barrier.h"
 
 #define RAINYDAY_MMIO_RW(sfx, type, insn)                                        \
     static inline type read##sfx(const volatile void *addr)                   \
     {                                                                          \
         uint32_t v;                                                            \
-        __asm__ volatile ("ldr" insn " %0, [%1]\n\tdmb osh"                    \
+        __asm__ volatile ("ldr" insn " %0, [%1]"                                 \
                           : "=r"(v) : "r"(addr) : "memory");                   \
+        dma_rmb();                                                             \
         return (type)v;                                                        \
     }                                                                          \
     static inline void write##sfx(type v, volatile void *addr)                \
     {                                                                          \
-        __asm__ volatile ("dmb oshst\n\tstr" insn " %0, [%1]"                  \
+        dma_wmb();                                                             \
+        __asm__ volatile ("str" insn " %0, [%1]"                               \
                           : : "r"((uint32_t)v), "r"(addr) : "memory");         \
     }
 RAINYDAY_MMIO_RW(b, uint8_t, "b")
@@ -48,7 +51,8 @@ static inline void outl(uint16_t port, uint32_t v) { if (pci_io) writel(v, pci_i
 
 static inline void cpu_halt(void)       /* masked, for good */
 {
-    __asm__ volatile ("cpsid aif\n\twfi");
+    __asm__ volatile ("cpsid aif");
+    cpu_wait();
 }
 
 #endif

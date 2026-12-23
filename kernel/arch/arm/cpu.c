@@ -2,6 +2,7 @@
    trap(), for everything but system calls. As aarch64's. */
 #include <stdint.h>
 #include "asm/trap.h"
+#include "asm/abort.h"
 #include "asm/smp.h"
 #include "asm/clock.h"
 #include "asm/cpu.h"
@@ -40,25 +41,20 @@ long arch_probe(int kind, uint64_t va)
         smash(48);                      /* (returns into __stack_chk_fail: a panic) */
         return 0;
     }
-    if (kind != 1 || va >= USER_TOP)    /* (no PAN) */
+    if ((kind != 1 && !(kind == 0 && KERNEL_HAS_PAN)) || va >= USER_TOP)
         return -ENODEV;
     uaccess_probing = 1;
-    ((void (*)(void))(unsigned long)va)();
+    if (kind == 1)
+        ((void (*)(void))(unsigned long)va)();
+    else
+        (void)*(volatile uint8_t *)(unsigned long)va;
     uaccess_probing = 0;
     return 0;                           /* (not reached: it faulted) */
 }
 
 /* ---- exceptions ---- */
 
-/* an abort's syndrome (FSR, LPAE's format) */
-#define FSR_WNR         (1u << 11)
-#define FSR_CM          (1u << 13)      /* cache maintenance: says "write", is not */
-#define FSC(tf)         ((tf)->fsr & 0x3F)
-#define FSC_TRANSLATION 0x04            /* + the level */
-#define FSC_ACCESS      0x08
-#define FSC_PERMISSION  0x0C
-#define FSC_ALIGN       0x21
-#define FSC_DEBUG       0x22
+#define KIND(tf) abort_kind((tf)->fsr)
 
 static int is_abort(const struct trapframe *tf)
 {
@@ -73,8 +69,7 @@ static int is_fetch(const struct trapframe *tf)
 /* an abort the page tables answer for (a page missing or not allowing it) */
 static int is_page_fault(const struct trapframe *tf)
 {
-    unsigned f = FSC(tf) & 0x3C;
-    return is_abort(tf) && (f == FSC_TRANSLATION || f == FSC_ACCESS || f == FSC_PERMISSION);
+    return is_abort(tf) && (KIND(tf) == ABORT_MISSING || KIND(tf) == ABORT_DENIED);
 }
 
 static const char *what(const struct trapframe *tf)
@@ -83,8 +78,8 @@ static const char *what(const struct trapframe *tf)
     case VEC_UNDEF: return "undefined instruction";
     case VEC_IRQ:   return "interrupt";
     case VEC_FIQ:   return "FIQ";
-    case VEC_PABT:  return FSC(tf) == FSC_DEBUG ? "breakpoint" : "instruction abort";
-    case VEC_DABT:  return FSC(tf) == FSC_ALIGN ? "misaligned access" : "data abort";
+    case VEC_PABT:  return KIND(tf) == ABORT_DEBUG ? "breakpoint" : "instruction abort";
+    case VEC_DABT:  return KIND(tf) == ABORT_ALIGN ? "misaligned access" : "data abort";
     }
     return "a vector never used";
 }
@@ -104,15 +99,15 @@ static int fault_signal(const struct trapframe *tf, int *code)
     *code = 1;
     if (tf->vector == VEC_UNDEF)
         return is_breakpoint(tf) ? SIGTRAP : SIGILL;    /* TRAP_BRKPT; ILL_ILLOPC */
-    if (!is_abort(tf) || FSC(tf) == FSC_ALIGN)
+    if (!is_abort(tf) || KIND(tf) == ABORT_ALIGN)
         return SIGBUS;                  /* BUS_ADRALN */
-    if (is_fetch(tf) && FSC(tf) == FSC_DEBUG)
+    if (is_fetch(tf) && KIND(tf) == ABORT_DEBUG)
         return SIGTRAP;                 /* (BKPT) */
     if (!is_page_fault(tf)) {           /* (an external abort) */
         *code = 3;
         return SIGBUS;
     }
-    *code = (FSC(tf) & 0x3C) == FSC_PERMISSION ? 2 : 1;     /* SEGV_ACCERR, SEGV_MAPERR */
+    *code = KIND(tf) == ABORT_DENIED ? 2 : 1;     /* SEGV_ACCERR, SEGV_MAPERR */
     return SIGSEGV;
 }
 
@@ -160,9 +155,9 @@ static int stray_user_access(struct trapframe *tf)
 {
     if (tf_user(tf) || in_uaccess(tf))
         return 0;
-    int there = (FSC(tf) & 0x3C) == FSC_PERMISSION;
+    int there = KIND(tf) == ABORT_DENIED;
     kprintf("rainyday: kernel access to user memory outside uaccess: pc %#x, address %#x%s\n",
-            tf->pc, tf->far, there ? " (a page that is there: PXN)" : "");
+            tf->pc, tf->far, there ? " (a page that is there)" : "");
     if (uaccess_probing) {
         uaccess_probing = 0;
         return 1;                       /* (a test asked for it: the process goes) */
@@ -204,13 +199,13 @@ void trap(struct trapframe *tf)
         current->orig_nr = (uint64_t)-1;        /* not a syscall */
 
     if (tf->vector == VEC_IRQ) {
-        gic_handle(user);
+        irq_handle(user);
         goto out;
     }
     int pf = -1;                        /* a user address's page fault: uvm_fault's answer */
     int user_page = is_page_fault(tf) && tf->far < USER_TOP;
     if (user_page && current && !stray_user_access(tf) &&
-        !(is_fetch(tf) && (FSC(tf) & 0x3C) == FSC_PERMISSION))
+        !(is_fetch(tf) && KIND(tf) == ABORT_DENIED))
         pf = uvm_fault(current, tf->far, !is_fetch(tf) && (tf->fsr & FSR_WNR) && !(tf->fsr & FSR_CM));
     if (pf == 0 || (pf == -ENOMEM && oom_fault(user))) {
         /* a user page the process may touch, now mapped; or no memory for

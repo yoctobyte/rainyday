@@ -2,7 +2,7 @@
 # the Makefile after the profile; unit() and the CONFIG_ values are set).
 # boot.S first: its .multiboot section must land in the first 8 KiB.
 ARCH_SRCS := lib/lz.c arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/uaccess.S arch/x86_64/canary.c arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/s3ctx.S arch/x86_64/tsc.c arch/x86_64/crc32c.S $(call unit,VDSO,arch/x86_64/vdso.S) arch/x86_64/sp5100_tco.c arch/x86_64/itco.c \
-        $(call unit,SCREEN,arch/x86_64/screen.c arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/efi.c arch/x86_64/vm.c \
+        $(call unit,SCREEN,arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/efi.c arch/x86_64/vm.c \
         $(call unit,PCI,arch/x86_64/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c arch/x86_64/thread.c arch/x86_64/signal.c $(call unit,PTRACE,arch/x86_64/ptrace_regs.c) \
         $(call unit,KVM,arch/x86_64/kvm.c arch/x86_64/kvm_emul.c arch/x86_64/kvm_lapic.c arch/x86_64/kvm_irqchip.c arch/x86_64/vmx_entry.S) \
         $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_power.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c)
@@ -18,6 +18,13 @@ $(BUILD)/arch/x86_64/canary.o: CFLAGS += -fno-stack-protector   # (its frame is 
 LINK     = $(CC) -nostdlib -static -no-pie -Wl,--build-id=none \
            -Wl,-z,max-page-size=0x1000 -Wl,-T,arch/x86_64/gnu.ld -o $@ $(OBJS)
 LINK_DEPS := arch/x86_64/gnu.ld
+# a multiboot loader copies the file flat (the header's load_addr to
+# load_end_addr): each loaded segment's file offset less its address must
+# be the same, or .data lands a page off and the boot faults at once
+LINK_CHECK = @! command -v readelf >/dev/null || readelf -lW $@ | awk 'function h(x, i, v) { v = 0; x = tolower(substr(x, 3)); \
+             for (i = 1; i <= length(x); i++) v = v * 16 + index("0123456789abcdef", substr(x, i, 1)) - 1; return v } \
+             $$1 == "LOAD" { d = h($$2) - h($$4) % 4294967296; if (n++ && d != d0) { print "rainyday.elf: segments not flat in the file (a multiboot loader would misplace .data)"; bad = 1 } d0 = d } \
+             END { exit bad }' || { rm -f $@; exit 1; }
 else
 # --freestanding: no C runtime pulled into the objects, only the freestanding
 # headers (stdint.h, stddef.h, stdarg.h); --link with it supplies no _start.

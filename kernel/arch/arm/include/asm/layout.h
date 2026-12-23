@@ -35,7 +35,10 @@ extern unsigned long long ram_base;
 #define ARCH_STACK_BITS 11                  /* 8 MiB */
 #define USER_ILP32      1                   /* programs' long and pointers: 32 bits */
 
-#define ARCH_MACHINE "armv7l"                /* uname's machine, AT_PLATFORM */
+#ifndef ARCH_MACHINE                         /* (armv6 has its own) */
+#define ARCH_MACHINE "armv7l"                /* uname's machine */
+#define ARCH_PLATFORM "v7l"                  /* AT_PLATFORM: musl chooses its atomics by it */
+#endif
 #define ELF_MACHINE 40                       /* EM_ARM */
 #define ARCH_GENERIC_STAT
 #define ARCH_NO_STEP                         /* no single step in the CPU: ptrace(PTRACE_SINGLESTEP) is EIO */

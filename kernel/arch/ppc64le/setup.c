@@ -55,6 +55,7 @@ void arch_init_early(void)
             (unsigned long long)rtas_size);
     cpuinfo_init();
     cpu_init();
+    boot_screen();
 }
 
 int arch_param(const char *w)

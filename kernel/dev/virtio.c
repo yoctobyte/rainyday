@@ -464,6 +464,16 @@ uint8_t vio_cfg8(struct vio *v, int off)
     return v->dev ? readb(v->dev + off) : 0;
 }
 
+void vio_cfg8_set(struct vio *v, int off, uint8_t x)
+{
+    if (v->mmio)
+        writeb(x, v->mmio + M_CONFIG + off);
+    else if (v->io)
+        outb((uint16_t)(v->io + L_CONFIG + off), x);
+    else if (v->dev)
+        writeb(x, v->dev + off);
+}
+
 uint32_t vio_cfg32(struct vio *v, int off)
 {
     if (v->mmio)

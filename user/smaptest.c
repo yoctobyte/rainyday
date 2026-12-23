@@ -10,6 +10,8 @@
                syscall (AC is what opens user memory to the kernel under
                SMAP: the syscall entry must clear it)
      smep      a call of a page of the child's holding a ret
+   On the other arches what does the same there: PAN and PXN (ARM; domains on
+   ARMv6), SUM (RISC-V), the radix tables' keys (POWER); no "smap AC".
    A CPU without SMAP (or SMEP) prints so and passes that case: run under
    QEMU's -cpu max (TCG) to see both. No probe file: nothing to test.
    Prints "smaptest: ok". */
@@ -37,9 +39,13 @@ static long probe(const char *text, int ac)
         return -errno;
     long r, n = (long)strlen(text);
     if (ac) {
+#ifdef __x86_64__
         __asm__ volatile ("pushfq; orq $0x40000, (%%rsp); popfq; syscall"
                           : "=a"(r) : "0"((long)SYS_write), "D"((long)fd), "S"(text), "d"(n)
                           : "rcx", "r11", "memory");
+#else
+        r = -ENODEV;
+#endif
     } else {
         r = syscall(SYS_write, fd, text, n);
         if (r < 0)
@@ -80,14 +86,28 @@ int main(void)
     }
     static char buf[64] = "user data";
     one("smap", "smap", buf, 0);
+#ifdef __x86_64__
     if (!strstr(note, "smap off"))
         one("smap with AC set", "smap", buf, 1);
+    static const unsigned char ret[] = { 0xC3 };
+#elif defined __aarch64__
+    static const unsigned int ret[] = { 0xD65F03C0 };
+#elif defined __arm__
+    static const unsigned int ret[] = { 0xE12FFF1E };
+#elif defined __riscv
+    static const unsigned int ret[] = { 0x00008067 };
+#elif defined __loongarch__
+    static const unsigned int ret[] = { 0x4C000020 };
+#elif defined __powerpc__
+    static const unsigned int ret[] = { 0x4E800020 };
+#endif
     unsigned char *code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (code == MAP_FAILED) {
         printf("smaptest: FAIL mmap (errno %d)\n", errno);
         return 1;
     }
-    code[0] = 0xC3;                     /* ret */
+    memcpy(code, ret, sizeof ret);
+    __builtin___clear_cache((char *)code, (char *)code + sizeof ret);
     one("smep", "smep", code, 0);
     if (bad)
         return 1;

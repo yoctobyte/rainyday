@@ -263,6 +263,8 @@ static void handle_copy(struct handle *d, const struct handle *s, int from, int 
         iocp_handle_dup(d);
     if (d->kind == H_AFD)
         afd_handle_dup(d);
+    if (d->kind == H_JOB)
+        job_handle_dup(d);
     if (d->kind == H_PROCESS || d->kind == H_THREAD)
         proc_handle_dup(d);
 }
@@ -351,12 +353,16 @@ void handle_free(int pid, uint64_t h)
             iocp_handle_close(x);
         if (x->kind == H_AFD)
             afd_handle_close(x);
+        if (x->kind == H_JOB)
+            job_handle_close(x);
         if (x->kind == H_PROCESS || x->kind == H_THREAD)
             proc_handle_close(x);
         if (x->kind == H_FILE) {
             file_locks_drop(pid, h);
             dirwatch_drop(pid, h);
         }
+        if (x->kind == H_PIPE)
+            dirwatch_drop(pid, h);      /* (its completion port's binding, kept there) */
         free(x->name);
         free(x->path);
         obj_put(x->o);
@@ -461,6 +467,8 @@ void nt_duplicate_object(struct call *c)
         iocp_handle_dup(h);
     if (h->kind == H_AFD)
         afd_handle_dup(h);
+    if (h->kind == H_JOB)
+        job_handle_dup(h);
     if (h->kind == H_PROCESS || h->kind == H_THREAD)
         proc_handle_dup(h);
     if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
@@ -497,6 +505,8 @@ void process_gone(int pid)
             iocp_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_AFD)
             afd_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_JOB)
+            job_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_PROCESS || cl->h[i].kind == H_THREAD)
             proc_handle_close(&cl->h[i]);
         free(cl->h[i].name);
@@ -1007,6 +1017,10 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtOpenThreadTokenEx", nt_open_thread_token },
     { "NtQueryObject", nt_query_object },
     { "NtOpenProcess", nt_open_process },
+    { "NtOpenThread", nt_open_thread },
+    { "NtCreateJobObject", nt_create_job_object },
+    { "NtSetInformationJobObject", nt_set_information_job_object },
+    { "NtAssignProcessToJobObject", nt_assign_process_to_job_object },
     { "NtOpenProcessToken", nt_open_process_token },
     { "NtOpenProcessTokenEx", nt_open_process_token_ex },
     { "NtDuplicateToken", nt_duplicate_token },

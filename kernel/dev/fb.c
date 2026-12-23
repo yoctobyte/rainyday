@@ -93,7 +93,7 @@ void fb_driver_attach(uint64_t pa, struct file *mf, uint64_t moff, void *va, uin
                for a larger buffer at the same address, had fb_rw write
                past it, into whatever ioremap gave next: the second
                audit's gate H3) */
-            vram_maps[i].va = ioremap(pa, need);
+            vram_maps[i].va = ioremap_wc(pa, need);
             vram_maps[i].pa = vram_maps[i].va ? pa : 0;
             vram_maps[i].len = vram_maps[i].va ? need : 0;
         }
@@ -164,7 +164,7 @@ static uint8_t *map(void)
     if (drv.on)
         return drv.va;
     if (!mem)
-        mem = ioremap(boot.fb_addr, fb_size());
+        mem = ioremap_wc(boot.fb_addr, fb_size());
     return mem;
 }
 

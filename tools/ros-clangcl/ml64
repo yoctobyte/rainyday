@@ -5,6 +5,8 @@ obj= src=
 while (($#)); do case $1 in /Fo) obj=$2; shift;; /Fo*) obj=${1#/Fo};; /Ta) src=$2; shift;; esac; shift; done
 [[ -n $obj && -n $src ]] || { echo "ml64 shim: no /Fo or /Ta" >&2; exit 2; }
 cc=(x86_64-w64-mingw32-gcc -c)   # (GNU as: clang's assembler rejects asmpp's .func and .if ne)
+tg=x86_64-pc-windows-msvc
+[[ ${ROS_ARCH:-amd64} == i386 ]] && cc+=(-m32) tg=i686-pc-windows-msvc   # (32-bit, 0200: the same assembler, pe-i386)
 d=$(mktemp -d) || exit 1
 trap 'rm -rf "$d"' EXIT
 if [[ $(head -1 "$src") == "# rainyday-gnu-asm" ]]; then
@@ -17,7 +19,7 @@ if [[ $(head -1 "$src") == "# rainyday-gnu-asm" ]]; then
     #  .func and .ENDPROLOG of ReactOS's asm macros that LLVM's refuses)
     grep -qiE '^[[:space:]]*(ALIAS[[:space:]]*<|\.weakref[[:space:]])' "$src" ||
       exec "${cc[@]}" -x assembler "$d/g.s" -o "$obj"
-    exec clang --target=x86_64-pc-windows-msvc -c -x assembler "$d/g.s" -o "$obj"
+    exec clang --target=$tg -c -x assembler "$d/g.s" -o "$obj"
   fi
   # (MASM's hex literals, 10h, that a macro passes on to GNU directives (.seh_savereg rdx, 10h: rpcrt4's, 0149):
   #  as 0x10)
@@ -30,10 +32,11 @@ fi
 # ALIAS is MASM's weak external (search ALIAS, so the import library indexes it: 0142, msvcrt's -impsym _swprintf).
 # What llvm-ml does not take goes through ReactOS's asmpp to GNU as.
 ml=$(command -v llvm-ml || echo /usr/lib/llvm-21/bin/llvm-ml)
-"$ml" -m64 -nologo -c -Fo "$obj" "$src" > "$d/ml.err" 2>&1 && exit 0
-${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/host-tools/bin/asmpp "$src" > "$d/s.s" 2>"$d/err" ||
+mb=-m64; [[ ${ROS_ARCH:-amd64} == i386 ]] && mb=-m32
+"$ml" $mb -nologo -c -Fo "$obj" "$src" > "$d/ml.err" 2>&1 && exit 0
+${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-${ROS_ARCH:-amd64}/host-tools/bin/asmpp "$src" > "$d/s.s" 2>"$d/err" ||
   { cat "$d/ml.err" "$d/err" >&2; exit 1; }
 for inc in $(grep -o '#include "[^"]*\.inc\.h"' "$d/s.s" | sed 's/.*"\(.*\)\.h"/\1/'); do
-  ${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/host-tools/bin/asmpp "$(dirname "$src")/$inc" > "$d/$inc.h" || exit 1
+  ${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-${ROS_ARCH:-amd64}/host-tools/bin/asmpp "$(dirname "$src")/$inc" > "$d/$inc.h" || exit 1
 done
-exec "${cc[@]}" -x assembler-with-cpp -D__ASM__ -I"$d" -I"$(dirname "$src")" -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/sdk/include/asm   -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/gnu-inc -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-amd64/sdk/include/asm "$d/s.s" -o "$obj"
+exec "${cc[@]}" -x assembler-with-cpp -D__ASM__ -I"$d" -I"$(dirname "$src")" -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/sdk/include/asm   -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-${ROS_ARCH:-amd64}/gnu-inc -I${ROS_TREE:-/scratch/rainyday/ros-56ca095}/output-clangcl-${ROS_ARCH:-amd64}/sdk/include/asm "$d/s.s" -o "$obj"

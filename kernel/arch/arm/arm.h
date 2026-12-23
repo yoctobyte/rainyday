@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "../common/common.h"
 #include "../common/gic.h"
+#include "asm/barrier.h"
 
 /* read_cp(op1, CRn, CRm, op2), write_cp(v, ...); 64-bit registers: op1, CRm */
 #define read_cp(op1, n, m, op2) ({ uint32_t v_; \
@@ -16,10 +17,19 @@
 #define write_cp64(v, op1, m) ({ uint64_t v_ = (v); \
     __asm__ volatile ("mcrr p15, " #op1 ", %0, %1, " #m : : "r"((uint32_t)v_), "r"((uint32_t)(v_ >> 32)) : "memory"); })
 
+#if __ARM_ARCH >= 7
 static inline void isb(void) { __asm__ volatile ("isb" : : : "memory"); }
 static inline void dsb_ish(void) { __asm__ volatile ("dsb ish" : : : "memory"); }
 static inline void dsb_ishst(void) { __asm__ volatile ("dsb ishst" : : : "memory"); }
 static inline void dsb_sy(void) { __asm__ volatile ("dsb sy" : : : "memory"); }
+#define KERNEL_HAS_PAN 0
+#else                                   /* ARMv6: as CP15 operations */
+static inline void isb(void) { write_cp(0, 0, c7, c5, 4); }
+static inline void dsb_sy(void) { write_cp(0, 0, c7, c10, 4); }
+#define KERNEL_HAS_PAN 1                /* (by domains: arch/armv6/include/asm/insn.h) */
+#endif
+void irq_handle(int user);              /* the arch's interrupt controller: what is pending, each to its handler */
+void kuser_init(void);                  /* thread.c: the page of helpers programs call */
 
 /* (a GICv3's ITS: not driven on 32 bits; its messages would come as these) */
 #define LPI_FIRST 8192
@@ -30,6 +40,7 @@ static inline int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *da
 static inline void its_unmap(int lpi) { (void)lpi; }
 
 /* setup.c */
+uint64_t boot_noise(void);              /* before anything is set up: a number that differs from boot to boot */
 long psci(uint32_t fn, uint32_t a, uint32_t b, uint32_t c);    /* -1 (not supported) without PSCI */
 #define PSCI_CPU_ON     0x84000003u
 #define PSCI_SYSTEM_OFF 0x84000008u

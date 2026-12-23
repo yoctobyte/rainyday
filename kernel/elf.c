@@ -115,6 +115,9 @@ static int phdrs_in(struct inode *ip, const Elf64_Ehdr *eh, Elf64_Phdr *ph)
 #define AT_EXECFN 31
 #define AT_FLAGS  8
 #define AT_PLATFORM 15
+#ifndef ARCH_PLATFORM
+#define ARCH_PLATFORM ARCH_MACHINE
+#endif
 #define AT_HWCAP  16
 #define AT_CLKTCK 17
 #define AT_SECURE 23
@@ -454,7 +457,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint64_t random_va = sp;
     sp -= 8;                            /* (room for "x86_64", "xtensa") */
     if (r == 0)
-        r = copy_out(p, sp, ARCH_MACHINE, sizeof ARCH_MACHINE);
+        r = copy_out(p, sp, ARCH_PLATFORM, sizeof ARCH_PLATFORM);
     uint64_t platform_va = sp;
 
     uint64_t auxv[] = {

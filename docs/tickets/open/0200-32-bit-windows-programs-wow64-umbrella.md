@@ -1,0 +1,137 @@
+---
+id: 0200
+type: umbrella
+area: proc
+prio: 80
+parent: 0083
+blocked-by:
+owner:
+created: 2026-12-23
+summary: 32-bit Windows programs on NOT (WoW64), and later 16-bit ones. Owner 12-23: 32-bit matters, users expect it (it reverses 0144's "64-bit only"). 16-bit (old installers, old database software) is low prio.
+---
+
+# 0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT
+
+The owner on 2026-12-23: "i think 32 bit is most relevant ... 32-bit support is actually important, since that is
+what users will expect." 16-bit is "relevant to installers and some old database stuff, low prio". This reverses
+0144's decision C (64-bit only, 12-13). 0144's investigation (option A: Windows' own WoW64 design in the process,
+reusing Wine's system-call half) is the base. The numbers below are re-measured against Wine 11.0, the base since
+0145, and ReactOS 2f40c31.
+
+## Why it matters more than "32-bit has been phased out"
+
+- **Installers.** Most NSIS and Inno Setup installers are 32-bit PE, even those that install 64-bit programs. Without
+  32-bit, many 64-bit apps can't be installed. Today the app rounds take the portable zips only.
+- **Older software and plug-ins:** 32-bit-only programs, old games, line-of-business and database front ends.
+
+## Where things stand (2026-12-23, read from the code)
+
+- **NOT:** `not/peload.c` refuses PE32 ("not x86-64 (32-bit PE: not yet)"); every call layout is the 64-bit one.
+- **Kernel:** as on 12-13. The GDT has USER32_CS (0x23, cpu.c). SYSCALL from compat mode gives -ENOSYS
+  (`syscall32_ignore`). There is no int 0x80 entry, no set_thread_area or modify_ldt, and no LDT.
+- **Wine 11.0** (/scratch/rainyday/us/wine/wine-11.0). The new WoW64 is the default mode and is what this plan
+  reuses. Sizes:
+
+  | DLL | Lines | Role |
+  |---|---|---|
+  | wow64.dll | 8,479 | The NT call thunks: the one to reuse |
+  | wow64cpu.dll | 449 | The mode switch |
+  | wow64win.dll | 8,311 | Wine's win32u interface, not NOT's ReactOS win32k: no use to us |
+
+  On Linux, Wine's 32-bit TEB selector comes from `set_thread_area` through `int $0x80`, called from 64-bit code
+  (`alloc_fs_sel`, dlls/ntdll/unix/signal_x86_64.c). Wine 11's ANNOUNCE: "16-bit applications are supported in the
+  new WoW64 mode" (through NtSetLdtEntries, so an LDT; krnl386.exe16 and winevdm are there).
+- **ReactOS 2f40c31:** an i386 build is ReactOS's main one, but it has no WoW64 of its own. Call tables:
+  296 NT calls (sysfuncs.lst) and 741 win32k calls (w32ksvc32.h).
+- **Toolchain:** i686-w64-mingw32-gcc is on plexus, enough for 32-bit test programs.
+
+## Design (0144's option A)
+
+A 32-bit process holds the 64-bit ntdll (ReactOS amd64, as now) plus a WoW64 layer. The 32-bit code runs in compat
+mode (CS 0x23). ReactOS's i386 ntdll enters through `SharedUserData->SystemCall`, pointed at wow64cpu's mode switch.
+wow64.dll widens every NT call and calls the 64-bit ntdll, which reaches NOT as today. **NOT's core keeps seeing
+64-bit calls only.**
+
+## Children (to open as each starts)
+
+1. **0201: kernel, compat mode for user threads (rainyday's).**
+   - A thread runs and faults in compat mode with its state whole: CS 0x23, its signal frame, sigreturn and RULSW's
+     exception path.
+   - A per-thread 32-bit fs base: set_thread_area's GDT TLS slots, through x86-64 Linux's own 64-bit
+     set_thread_area (syscall 205: its number is in unistd.h, not implemented yet). NOT delegates it into each 32-bit
+     thread as the thread starts, as Windows' kernel sets its TEB selector (0x3B). This needs no int 0x80: that is
+     only Wine's Unix side's way, and ours is not Wine's Unix side.
+   - Mappings under 4 GiB.
+   - Security-sensitive: core kernel, under 0051's review.
+2. **ReactOS i386 userland:** tools/ros-system32.sh for i386 on seven (gcc i386 is ReactOS's well-used build, PSEH2
+   included), into the same patch set (not/reactos/2f40c31/).
+3. **NOT: 32-bit processes.**
+   - peload takes PE32 (32-bit image under 4 GiB), maps both ntdlls, and builds PEB32/TEB32 beside the 64-bit ones.
+   - ProcessWow64Information, SystemEmulationBasicInformation and friends; CreateProcess of a 32-bit image.
+4. **wow64.dll glue.**
+   - The ~52 imports ReactOS's amd64 ntdll lacks (0144's count, to recount against Wine 11): NT6 stubs and ~15 Rtl
+     ones for real.
+   - The syscall-number remap from ReactOS i386 to Wine's (generated).
+   - A ReactOS ntdll patch: Wow64LdrpInitialize, and Wow64PrepareForException on faults.
+5. **NOT's own thunks where Wine has none.**
+   - CSR messages (console, basesrv's process creation): Wine has no csrss, so wow64.dll doesn't widen them.
+   - The AFD and other ioctls that carry pointers, where Wine's don't fit ours.
+6. **win32k thunks (the bulk):** 741 NtUser/NtGdi calls, mostly generated from ReactOS's tables, with hand thunks for
+   structures that hold pointers; user-mode callbacks (window procedures, KeUserModeCallback) in 32 bits.
+7. **Graphics and sound for 32-bit:** 32-bit opengl32 and Vulkan through not-gpu's protocol, D3D (Wine 11's wined3d
+   i386, DXVK x86), notaud.
+8. **Tests and app rounds.** Each pins an app by its hash and checks a fixed output.
+   - Programs: a `-m32` console hello, then GUI, then the same suite cases built 32-bit.
+   - Apps: 32-bit builds of the round 1-6 apps, then NSIS and Inno installers run to completion.
+9. **16-bit (low prio).** Long mode has no virtual-8086 mode, so DOS (real-mode) programs need an emulator: that is
+   why 64-bit Windows has no NTVDM.
+   - 16-bit protected-mode code does run natively in compat mode with an LDT: Win16 programs, the way Wine 11's
+     WoW64 runs them (krnl386.exe16, winevdm).
+   - Needs a kernel LDT: modify_ldt with 16-bit segments, DPL 3 only, no call gates, and an espfix64-style fix for
+     16-bit stacks. Security-sensitive.
+   - Old installers' 16-bit stubs: 64-bit Windows swaps the known ones (InstallShield, ACME) for 32-bit equivalents;
+     we can do the same, or run them under Win16.
+   - DOS programs: DOSBox(-X) as a Linux program on Rainyday, or an emulating NTVDM. This is the cheap way, and it
+     needs no kernel work.
+
+## Milestones
+
+- **M1:** a 32-bit console program (`i686-w64-mingw32-gcc`) prints and exits under NOT. Needs children 1-5.
+- **M2:** a 32-bit GUI program, then the 32-bit suite cases. Needs child 6.
+- **M3:** 32-bit apps and installers (NSIS, Inno) in apps-check. Needs child 7 for the graphics apps.
+- **M4 (low prio):** Win16 under the LDT, the installer stubs, DOS under DOSBox.
+
+## Cost (rough, from 0144, adjusted)
+
+| Part | Estimate |
+|---|---|
+| Kernel (rainyday's) | 3-5 days |
+| ReactOS i386 build | a few days |
+| NOT process creation and loader | 1-2 weeks |
+| wow64.dll glue, the two ntdll patches, CSR thunks | ~1-1.5 weeks |
+| win32k thunks and callbacks | 2-3 weeks |
+| **M1-M3** | **about 6-8 weeks** |
+| M4 | 1-2 weeks more (a kernel LDT, Win16), or a few days for DOS only through DOSBox |
+
+## Open questions
+
+- ~~int 0x80 or a patched wow64cpu?~~ Neither: on Linux, Wine's selector comes from its own Unix-side ntdll, which
+  NOT does not use. NOT delegates the 64-bit set_thread_area (205) into the thread (log 12-23).
+- 16-bit: is DOSBox for DOS enough, or are Win16 programs wanted too (that means a kernel LDT)?
+
+Done when: M1-M3 pass in the suite and apps-check. M4 gets its own ticket when it is taken up.
+
+## Log
+
+- 2026-12-23: opened from the owner's request: investigate 32-bit (and 16-bit, low prio) and make an umbrella. 0144's
+  design re-measured against Wine 11.0: the new WoW64 is Wine's default and supports 16-bit; its 32-bit fs selector
+  comes from set_thread_area through int 0x80. ReactOS 2f40c31 has 296 NT and 741 win32k calls.
+- 2026-12-23: Measured against Wine 11.0 and ReactOS 2f40c31 (wow64.dll and wow64cpu.dll built from the 11.0 tarball on plexus).
+(1) wow64.dll imports 272 ntdll symbols. ReactOS's amd64 ntdll (sys-j) lacks 55 of them: 35 Nt calls and 20 others (RtlWow64Get/SetThreadContext, RtlWow64GetProcessMachines, RtlWow64GetThreadSelectorEntry, the 4 cross-process work-list calls, the extended-context trio, RtlFindExportedRoutineByName, RtlCreateProcessParametersEx, RtlExitUserProcess, RtlIsCurrentProcess, RtlIsProcessorFeaturePresent, RtlOpenCrossProcessEmulatorWorkConnection, RtlRunOnceExecuteOnce, and Wine's own __wine_dbg_header/_output).
+(2) Syscall remap: of ReactOS i386's 296 NT calls (sysfuncs.lst order), 220 have a thunk in Wine's 264-entry ALL_SYSCALLS32 (by name: a generated table). 76 have none, mostly boot, power, profile and driver-admin calls (STATUS_NOT_IMPLEMENTED is enough). Seven of them are calls NOT serves: NtCreateProcess, NtCreateWaitablePort, NtRequestPort, NtGetPlugPlayEvent, NtPlugPlayControl, NtQueryDebugFilterState, NtSetUuidSeed.
+(3) Of calls NOT serves, Wine's thunk is a stub for 11: all of LPC (NtConnectPort, NtSecureConnectPort, NtAcceptConnectPort, NtListenPort, NtReplyPort, NtReplyWaitReceivePort(Ex), NtRequestWaitReplyPort), NtCreateThread (ReactOS's i386 kernel32 creates threads with it: CONTEXT32 and INITIAL_TEB), NtRaiseHardError, and NtSetInformationProcess (some classes).
+So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening plus the CSR bodies on top, NtCreateThread and NtCreateProcess, and the remainder small.
+- 2026-12-23: Open question 1 settled by the design, no owner call needed: Wine's int 0x80 set_thread_area is in its Unix-side ntdll (alloc_fs_sel), which NOT does not run. In NOT, the server delegates x86-64's own 64-bit set_thread_area (syscall 205) into each 32-bit thread at start. The kernel needs no int 0x80 entry; wow64cpu needs no patch.
+- 2026-12-23: How wow64cpu gets its 32-bit fs: it reads fs32_sel from RtlCaptureContext's SegFs in 64-bit mode (cpu.c:332), as on Windows, where a thread's fs already holds the TEB32 selector. cs32 and ss32 come from RtlWow64GetThreadContext. So each 32-bit thread must start with fs loaded with its set_thread_area selector, before the 64-bit ntdll runs. That reloads FS_BASE, so anything Linux-side in the process (peload after start, any libc TLS) must not need FS_BASE then; to check in child 3. wow64cpu also looks up __wine_unix_call_dispatcher in ntdll: one of the glue's exports (child 4).
+- 2026-12-23: M1 step 1 done: Wine 11's wow64.dll and wow64cpu.dll load in a 64-bit NOT process with every import resolved, and their entry points are there (Wow64LdrpInitialize, Wow64SystemServiceEx, BTCpuSimulate). user/ntwow64 is in the suite: PASS on seven (20261223-211106-d18b). Next: the ReactOS i386 userland (build running), then child 3 (32-bit process creation), which waits on 0201 for the switch into compat mode.
+- 2026-12-23: The 32-bit NT call path from the 64-bit side works: ReactOS i386 numbers go through notext's Wow64SystemServiceEx override, into Wine's thunk, then NOT. NtYieldExecution gives 0, NtClose of a bad handle gives STATUS_INVALID_HANDLE, a call with no Wine thunk gives STATUS_INVALID_SYSTEM_SERVICE. ntwow64 PASS in the suite (seven 20261223-213820-0898). ReactOS i386 build, round 3: kusd_clock.h without __int128, resources preprocessed as 32-bit.

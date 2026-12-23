@@ -2,7 +2,8 @@
    worker per online CPU (pairs for the ping-pongs), each mode for SECS
    seconds; prints the total rate and, under Rainyday, the time the
    workers waited for the big lock (/proc/kprof's lockN lines, root).
-   Modes: getppid (no shared state), pipe (a ping-pong per pair), futex (a
+   Modes: getpid (no shared state: without the big lock since 0192's
+   step 2), getppid (the same, under the lock), pipe (a ping-pong per pair), futex (a
    wake/wait ping-pong per pair), tcp (a loopback stream per pair, 64 KiB
    writes). The same static binary runs on Linux for comparison
    (taskset -c 0-N-1). Always passes: it measures. */
@@ -38,12 +39,12 @@ static double now(void)
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-static void w_getppid(int me)
+static void w_getppid(int me, long nr)
 {
     uint64_t n = 0;
     while (!*stop) {
         for (int i = 0; i < 256; i++)
-            syscall(SYS_getppid);
+            syscall(nr);
         n += 256;
         counts[me] = n;
     }
@@ -156,8 +157,9 @@ static double kprof_lockwait(void)
 
 static void run(const char *mode, int ncpu)
 {
-    int nw = !strcmp(mode, "getppid") ? ncpu : ncpu & ~1;
-    if (nw < 2 && strcmp(mode, "getppid"))
+    int single = !strcmp(mode, "getppid") || !strcmp(mode, "getpid");
+    int nw = single ? ncpu : ncpu & ~1;
+    if (nw < 2 && !single)
         nw = 2;
     memset((void *)counts, 0, 64 * sizeof *counts);
     *stop = 0;
@@ -165,10 +167,10 @@ static void run(const char *mode, int ncpu)
     int prof = kprof_ctl("1") == 0;
     pid_t pids[64];
     int np = 0;
-    for (int w = 0; w < nw; w += strcmp(mode, "getppid") ? 2 : 1) {
-        if (!strcmp(mode, "getppid")) {
+    for (int w = 0; w < nw; w += single ? 1 : 2) {
+        if (single) {
             if ((pids[np++] = fork()) == 0)
-                w_getppid(w), _exit(0);
+                w_getppid(w, !strcmp(mode, "getpid") ? SYS_getpid : SYS_getppid), _exit(0);
         } else if (!strcmp(mode, "pipe")) {
             int ab[2], ba[2];
             if (pipe(ab) || pipe(ba))
@@ -208,7 +210,7 @@ static void run(const char *mode, int ncpu)
     for (int i = 0; i < np; i++)
         waitpid(pids[i], 0, 0);
     double lw = prof ? (kprof_ctl("0"), kprof_lockwait()) : -1;
-    const char *unit = !strcmp(mode, "tcp") ? "MiB/s" : !strcmp(mode, "getppid") ? "calls/s" : "rounds/s";
+    const char *unit = !strcmp(mode, "tcp") ? "MiB/s" : single ? "calls/s" : "rounds/s";
     if (lw >= 0)
         printf("scaletest: %-7s %2d CPUs %2d workers %12.0f %s, big lock waited %.3f s of %.1f\n",
                mode, ncpu, np, total / dt, unit, lw, np * dt);
@@ -229,8 +231,8 @@ int main(int argc, char **argv)
     counts = m;
     stop = (volatile int *)((char *)m + 4000);
     signal(SIGPIPE, SIG_IGN);
-    const char *modes[] = { "getppid", "pipe", "futex", "tcp" };
-    for (int i = 0; i < 4; i++)
+    const char *modes[] = { "getpid", "getppid", "pipe", "futex", "tcp" };
+    for (int i = 0; i < 5; i++)
         run(modes[i], ncpu);
     printf("scaletest: ok\n");
     return 0;

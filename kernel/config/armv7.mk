@@ -1,6 +1,5 @@
 # Profile armv7: a 32-bit ARM machine with LPAE and a device tree: QEMU's virt
-# (Cortex-A7, A15). PCI and virtio over MMIO, a serial console. Not yet: USB,
-# a screen (0167).
+# (Cortex-A7, A15). PCI and virtio over MMIO, a serial console and a screen.
 ARCH            := arm
 CONFIG_VIRTIO   := y
 CONFIG_PCI      := y
@@ -12,6 +11,10 @@ CONFIG_SYSFS    := y
 CONFIG_FUSE     := y
 CONFIG_KEYS     := y
 CONFIG_INPUT    := y
+CONFIG_SCREEN   := y    # the console on the loader's framebuffer (or a display driver's), and keyboards
+CONFIG_FB       := y    # /dev/fb0
+CONFIG_DRI      := y    # /dev/dri, served by a process
+CONFIG_USBFS    := y    # /dev/bus/usb, served by a process
 CONFIG_SECCOMP  := y
 CONFIG_NBD      := y
 CONFIG_NFTABLES := y

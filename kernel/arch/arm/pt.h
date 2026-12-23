@@ -45,6 +45,8 @@ static inline uint64_t pt_hw(uint64_t f, int user)
         d |= D_RO;
     if (user)
         d |= D_NG | D_PXN | (f & PTE_U ? D_USER : 0) | (f & PTE_NX ? D_XN : 0);
+    else if (f & PTE_U)                 /* (the kernel's half, for programs: kuser_init) */
+        d |= D_USER | D_PXN;
     else if (f & PTE_NX)
         d |= D_XN | D_PXN;
     return d;

@@ -568,3 +568,17 @@ index f3e434a6615..42069fab471 100644
  #else
  # define __ASM_DEFINE_FUNC(name,code) void __asm_dummy_##__LINE__(void) { \
      asm(".text\n\t.align 4\n\t.globl " name "\n\t" __ASM_FUNC_TYPE(name) __ASM_SEH("\n\t.seh_proc " name) "\n" name ":\n\t" \
+diff --git a/sdk/include/vcruntime/mmintrin.h b/sdk/include/vcruntime/mmintrin.h
+index 28124c9..be5826d 100644
+--- a/sdk/include/vcruntime/mmintrin.h
++++ b/sdk/include/vcruntime/mmintrin.h
+@@ -262,7 +262,8 @@ __m64 _mm_set1_pi8(char b);
+ #pragma intrinsic(_mm_set1_pi8)
+ 
+ /* Use inline functions on GCC/Clang */
+-#else // GCC / Clang  Clang-CL
++#elif !defined(__clang__) || __clang_major__ < 20 /* GCC / Clang  Clang-CL (MMX builtins gone in clang 20: only the
++                                                     prototypes above, for i386 too: 0200) */
+ 
+ /*
+ - GCC: https://github.com/gcc-mirror/gcc/blob/master/gcc/config/i386/mmintrin.h

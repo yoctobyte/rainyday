@@ -13,7 +13,7 @@ struct file;
 #ifdef CONFIG_DRI
 int dri_open(uint32_t rdev, struct file **out, int flags);
 void dri_close(struct file *f);
-long dri_ioctl(struct file *f, uint64_t req, unsigned long arg);
+long dri_ioctl(struct file *f, uint64_t req, uint32_t cmd, unsigned long arg);
 long dri_read(struct file *f, void *buf, uint64_t n);
 int dri_poll(struct file *f);
 long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
@@ -45,7 +45,7 @@ long dribuf_userptr(struct proc *t, struct mm *m, uint64_t addr, uint64_t len, i
 #else
 static inline int dri_open(uint32_t rdev, struct file **out, int flags) { (void)rdev; (void)out; (void)flags; return -6; }
 static inline void dri_close(struct file *f) { (void)f; }
-static inline long dri_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
+static inline long dri_ioctl(struct file *f, uint64_t req, uint32_t cmd, unsigned long arg) { (void)f; (void)req; (void)cmd; (void)arg; return -25; }
 static inline long dri_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
 static inline int dri_poll(struct file *f) { (void)f; return 0; }
 static inline long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,

@@ -30,13 +30,15 @@ numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest f
 fcaptest acltest nstest netnstest exemnttest mnttest looptest blkcachetest partscantest fiemaptest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest dotnametest epollnesttest epolledgetest cgrouptest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest inet6test unixgonetest fibtest brtest kvmtest asidtest lfsofftest srtest sysctltest dirpostest"
 arch=${ARCH:-x86_64}
 # (speedtest: minutes under emulation; name it to run it)
-x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest smaptest syscall32test dritest dribuftest devhosttest vfiotest fbtest speedtest "
+x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest syscall32test vfiotest speedtest "
 if [[ $arch != x86_64 ]]; then
   payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
   quick=$(for t in $quick; do [[ $x86only == *" $t "* ]] || echo "$t"; done)
   [[ $arch == riscv64 ]] && quick+=" vectortest"
   # (nxtest: QEMU 10.2.1 does not enforce it there, ticket 0177; name it to run it)
   [[ $arch == loongarch64 ]] && quick="$(grep -vx nxtest <<< "$quick") lasxtest"
+  # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
+  [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
   case $arch in
@@ -44,6 +46,8 @@ if [[ $arch != x86_64 ]]; then
     ppc64le) QEMU_CPU=${QEMU_CPU:--cpu power9} MACHINE=${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}
       QEMU_EXTRA="-nodefaults ${QEMU_EXTRA:-}" ;;
     armv7) QEMU_CPU=${QEMU_CPU:--cpu cortex-a15} BUSYBOX_RUN=${BUSYBOX_RUN/%qemu-armv7/qemu-arm} ;;
+    armv6) MACHINE=${MACHINE:-raspi0}; mem=512M; BUSYBOX_RUN=${BUSYBOX_RUN/%qemu-armv6/qemu-arm}      # (no PCI, no virtio: no network)
+      QEMU_EXTRA="-dtb $payload/dtb/bcm2708-rpi-zero.dtb ${QEMU_EXTRA:-}" ;;
     *) QEMU_CPU=${QEMU_CPU:-} ;;
   esac
 fi
@@ -53,7 +57,8 @@ tests=("$@")
 work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
-small=; [[ $arch == armv7 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
+[[ $arch == armv6 ]] && echo "date -s @$(date +%s) >/dev/null" >> "$work/run.sh"      # (a Raspberry Pi has no clock)
+small=; [[ $arch == armv[67] ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 extra=()
 for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
@@ -84,9 +89,9 @@ else
 fi
 if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
-  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( [[ $arch == armv7 ]] && echo arm || echo "${arch%le}")" -machine "${MACHINE:-virt}" ${QEMU_CPU} -m 1G ${QEMU_EXTRA:-} \
-    ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv7 ]] && echo "-semihosting-config enable=on,target=native") \
-    -global virtio-mmio.force-legacy=false -netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le ]] && echo pci || echo device),netdev=n0 "${boot[@]}" </dev/null >/dev/null 2>&1
+  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( [[ $arch == armv[67] ]] && echo arm || echo "${arch%le}")" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
+    ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
+    -global virtio-mmio.force-legacy=false $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \

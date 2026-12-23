@@ -100,7 +100,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS, H_TOKEN, H_AFD };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS, H_TOKEN, H_AFD, H_JOB };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -166,6 +166,11 @@ void dirwatch_polled(const struct pollfd *pf);
 void dirwatch_drop(int pid, uint64_t h);        /* a handle closed (~0: the process gone) */
 int dirwatch_cancel(int pid, uint64_t h);       /* NtCancelIoFile: its waiting calls; how many */
 uint32_t file_bind_port(int pid, uint64_t h, uint64_t port, uint64_t key);   /* FileCompletionInformation on a file */
+int file_port_post(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info);   /* its packet, if bound */
+void job_handle_dup(struct handle *h);          /* job objects (nt_proc.c) */
+void job_handle_close(struct handle *h);
+int proc_pid_of(int pid, uint64_t h);           /* a process handle's Linux pid (nt_spawn.c), 0: none */
+void proc_kill_pid(int lpid, uint32_t code);
 void nt_notify_change_directory_file(struct call *c);
 int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
 int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
@@ -214,7 +219,8 @@ handler nt_create_io_completion, nt_open_io_completion, nt_set_io_completion, nt
 handler nt_flush_buffers_file, nt_cancel_io_file, nt_cancel_io_file_ex;
 handler nt_create_port, nt_listen_port, nt_accept_connect_port, nt_complete_connect_port, nt_request_port,
         nt_reply_port, nt_reply_wait_receive_port, nt_reply_wait_receive_port_ex;
-handler nt_query_information_process, nt_open_process, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
+handler nt_query_information_process, nt_open_process, nt_open_thread, nt_create_job_object,
+    nt_set_information_job_object, nt_assign_process_to_job_object, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
         nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
         nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
         nt_query_install_ui_language;
