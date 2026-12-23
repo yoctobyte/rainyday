@@ -109,7 +109,9 @@ and SS 0x2B only), the cross-process work lists' RtlWow64PopAllCrossProcessWorkF
 RtlWow64PopCrossProcessWorkFromFreeList, RtlWow64PushCrossProcessWorkOntoFreeList,
 RtlWow64PushCrossProcessWorkOntoWorkList and RtlOpenCrossProcessEmulatorWorkConnection (none: empty),
 RtlGetExtendedContextLength, RtlInitializeExtendedContext, RtlCopyExtendedContext (no XSTATE context: "not
-supported"), and Wine's __wine_dbg_header and __wine_dbg_output (no output). Called through user32, advapi32, shell32, ole32 looked up when first
+supported"), Wine's __wine_dbg_header and __wine_dbg_output (no output), and an override of wow64.dll's
+Wow64SystemServiceEx (`ovr_wow64_`: ReactOS's i386 NT call numbers mapped onto Wine's table, not/drv/wow64map.h from
+tools/mkwow64map.py). Called through user32, advapi32, shell32, ole32 looked up when first
 used: notext.dll itself imports kernel32, ntdll and ws2_32 only.
 
 `not/drv/notvk.c` (layer 5 too, a whole DLL of ours): vulkan-1.dll, Vulkan's loader as on a machine with no

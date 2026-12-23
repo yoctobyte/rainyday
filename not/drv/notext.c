@@ -935,3 +935,25 @@ int __cdecl notext___wine_dbg_header(int cls, void *channel, const char *functio
     return -1;
 }
 int __cdecl notext___wine_dbg_output(const char *s) { return s ? (int)strlen(s) : 0; }
+
+/* Wow64SystemServiceEx(num, args), every import of it (wow64cpu.dll's: a 32-bit program's NT call) sent here
+   (0200): ReactOS's i386 ntdll numbers its calls in ReactOS's order; Wine's wow64.dll indexes its own table.
+   The number is mapped by name (not/drv/wow64map.h, tools/mkwow64map.py), then Wine's runs. win32k's (table 1):
+   ours, not written yet */
+#include "wow64map.h"
+#define NOTEXT_STATUS_INVALID_SYSTEM_SERVICE ((NTSTATUS)0xC000001CL)
+typedef NTSTATUS (WINAPI *notext_svc_fn)(UINT, UINT *);
+NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
+{
+    static notext_svc_fn real;
+    if (!real) {
+        HMODULE w = GetModuleHandleA("wow64.dll");
+        real = w ? (notext_svc_fn)(void *)GetProcAddress(w, "Wow64SystemServiceEx") : 0;
+        if (!real)
+            return NOTEXT_STATUS_NOT_IMPLEMENTED;
+    }
+    UINT table = num >> 12 & 3, id = num & 0xFFF;
+    if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
+        return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;
+    return real(wow64map[id], args);
+}

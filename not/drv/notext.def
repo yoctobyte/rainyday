@@ -122,3 +122,4 @@ EXPORTS
     NtWaitForAlertByThreadId = notext_NtNotImplemented
     RtlWow64SetThreadContext = notext_NtNotImplemented
     RtlWow64GetThreadSelectorEntry = notext_NtNotImplemented
+    ovr_wow64_Wow64SystemServiceEx = notext_Wow64SystemServiceEx

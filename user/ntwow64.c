@@ -20,7 +20,16 @@ int main(void)
     LONG st = m ? m(GetCurrentProcess(), &cur, &nat) : -1;
     printf("ntwow64: Wow64LdrpInitialize %d, Wow64SystemServiceEx %d, BTCpuSimulate %d; machines %#lx: current %#x, native %#x\n",
            init != 0, svc != 0, sim != 0, (unsigned long)st, cur, nat);
-    int ok = init && svc && sim && !st && cur == 0 && nat == 0x8664;
+    /* a 32-bit NT call's way in, as wow64cpu makes it: ReactOS i386 numbers through notext's override of
+       Wow64SystemServiceEx into Wine's thunks, then NOT (NtYieldExecution 288; NtClose 27 of a bad handle) */
+    typedef LONG (WINAPI *svc_fn)(UINT, UINT *);
+    svc_fn sv = nx ? (svc_fn)(void *)GetProcAddress(nx, "ovr_wow64_Wow64SystemServiceEx") : 0;
+    UINT bad[1] = { 0x1234 };
+    LONG y = sv ? sv(288, 0) : -1, cl = sv ? sv(27, bad) : -1, none = sv ? sv(9, 0) : -1;
+    printf("ntwow64: 32-bit calls: NtYieldExecution %#lx, NtClose(bad) %#lx, NtAddBootEntry %#lx\n", (unsigned long)y,
+           (unsigned long)cl, (unsigned long)none);
+    int ok = init && svc && sim && !st && cur == 0 && nat == 0x8664 && y >= 0 && (unsigned long)cl == 0xC0000008ul &&
+             (unsigned long)none == 0xC000001Cul;
     printf("ntwow64: %s\n", ok ? "ok" : "differs");
     return ok ? 0 : 1;
 }
