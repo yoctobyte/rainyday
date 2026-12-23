@@ -42,7 +42,20 @@ void envcfg_init(void);                 /* this CPU: what programs may do to cac
 
 /* plic.c */
 int plic_init(void);                    /* the interrupt controller the device tree names; -1: none known */
+int riscv_context(int node);            /* which of a controller's contexts is the boot CPU's supervisor one; -1 */
 void plic_handle(void);                 /* the interrupts pending, each to its handler */
+/* aia.c: the controllers of newer machines; interrupts from AIA_MSI + 1 on are messages */
+#define AIA_MSI     1024
+#define AIA_MSI_MAX 2048
+int aia_init(int *lines);               /* -1: none here; else how many lines, and 1 */
+int aia_spec(const uint32_t *c, int n, int *level);
+void aia_mask(int irq);
+void aia_unmask(int irq);
+int aia_take(void);
+void aia_done(int irq);
+int aia_msi_new(void);
+void aia_msi_free(int irq);
+int aia_message(int irq, uint64_t *address, uint32_t *data);
 void irq_count(int cause);              /* one of the CPU's own: for /proc/interrupts */
 
 #endif

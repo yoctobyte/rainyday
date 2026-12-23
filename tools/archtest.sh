@@ -52,7 +52,7 @@ t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\(
 cat /proc/interrupts
 # messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
 want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
-case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; xics) r='XICS-MSI' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec, xics or none" ;; esac
+case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; xics) r='XICS-MSI' ;; imsic) r='IMSIC' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec, xics, imsic or none" ;; esac
 if [ -n "$r" ]; then
   t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
   # a disk put in a slot, read, pulled out, twice (the host does it at these words)
@@ -169,7 +169,13 @@ riscv64)
     echo "archtest: no $uefi: the UEFI machine left out"
   fi
   disks=3
-  run pci-lines 2 -machine virt -cpu rv64 "${pci[@]}" -device e1000,netdev=n0 ;;
+  run pci-lines 2 -machine virt -cpu rv64 "${pci[@]}" -device e1000,netdev=n0
+  # the newer interrupt controllers: an APLIC alone; with IMSICs (messages; the lines as such)
+  run aplic-lines 2 -machine virt,aia=aplic -cpu rv64 "${pci[@]}" -device e1000,netdev=n0
+  msi=imsic
+  run imsic 2 -machine virt,aia=aplic-imsic -cpu max "${pci[@]}" -device e1000,netdev=n0
+  disks=1 msi=none
+  run imsic-mmio 4 -machine virt,aia=aplic-imsic,aia-guests=1 -cpu rv64 "${mmio[@]}" ;;
 *) echo "archtest: no machines for $arch"; exit 1 ;;
 esac
 wait

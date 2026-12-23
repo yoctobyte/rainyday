@@ -1,8 +1,9 @@
 /* Rainyday riscv64: the platform interrupt controller (RISC-V's PLIC, its
    specification 1.0.0): up to 1023 lines, each with a priority; a context
    per CPU and mode with its own enables, threshold and claim register. All
-   lines go to the boot CPU. Interrupts by message (AIA's IMSIC) are not
-   driven yet: devices use their lines. */
+   lines go to the boot CPU. Where aia.c has found the newer controllers, it is
+   asked in the PLIC's place, and has interrupts by message too (from AIA_MSI
+   on); the handlers are here for both. */
 #include <stdint.h>
 #include "asm/io.h"
 #include "asm/irq.h"
@@ -20,7 +21,7 @@
 #define THRESHOLD(ctx)  (0x200000 + 0x1000 * (uint32_t)(ctx))
 #define CLAIM(ctx)      (0x200004 + 0x1000 * (uint32_t)(ctx))
 
-#define NIRQ  1024
+#define NIRQ  (AIA_MSI + AIA_MSI_MAX)
 #define NLINE 64                        /* handlers on shared lines, all together */
 static struct line {
     int irq;
@@ -30,6 +31,7 @@ static struct line {
 } lines[NLINE];
 
 static volatile uint8_t *plic;
+static int aia;                         /* aia.c's, not a PLIC */
 static int nirq, ctx = -1;              /* lines it has; the boot CPU's supervisor context */
 static uint32_t counts[NIRQ];           /* (all on the boot CPU) */
 static uint32_t own[MAXCPU][16];        /* each CPU's timer and messages, by scause */
@@ -38,7 +40,9 @@ void irq_count(int cause) { own[cpu_index()][cause & 15]++; }
 
 int irq_spec(const uint32_t *c, int n, int *level)      /* { its number }: the PLIC takes them all as levels */
 {
-    if (n < 1 || c[0] == 0 || c[0] >= NIRQ)
+    if (aia)
+        return aia_spec(c, n, level);
+    if (n < 1 || c[0] == 0 || (int)c[0] >= nirq)
         return -1;
     *level = 1;
     return (int)c[0];
@@ -46,7 +50,7 @@ int irq_spec(const uint32_t *c, int n, int *level)      /* { its number }: the P
 
 /* the context whose interrupts-extended entry is the boot CPU's own
    controller with the supervisor's external interrupt */
-static int find_context(int node)
+int riscv_context(int node)
 {
     int n;
     const uint8_t *x = fdt_prop(node, "interrupts-extended", &n);
@@ -63,15 +67,19 @@ static int find_context(int node)
 
 int plic_init(void)
 {
+    if (aia_init(&nirq) == 0) {
+        aia = 1;
+        return 0;
+    }
     int node = fdt_find(0, "riscv,plic0");
     if (node < 0)
         node = fdt_find(0, "sifive,plic-1.0.0");
     uint64_t a, n;
-    if (node < 0 || fdt_reg(node, 0, &a, &n) < 0 || (ctx = find_context(node)) < 0 || !(plic = ioremap(a, n)))
+    if (node < 0 || fdt_reg(node, 0, &a, &n) < 0 || (ctx = riscv_context(node)) < 0 || !(plic = ioremap(a, n)))
         return -1;
     nirq = (int)fdt_u32(node, "riscv,ndev", 0) + 1;
-    if (nirq > NIRQ)
-        nirq = NIRQ;
+    if (nirq > AIA_MSI)
+        nirq = AIA_MSI;
     for (int i = 1; i < nirq; i++)
         writel(1, plic + PRIORITY(i));
     for (int i = 0; i < nirq; i += 32)
@@ -85,19 +93,27 @@ void irq_unmask(int irq)
 {
     if (irq < 1 || irq >= nirq)
         return;
+    if (aia) {
+        aia_unmask(irq);
+        return;
+    }
     volatile uint8_t *r = plic + ENABLE(ctx) + irq / 32 * 4;
     writel(readl(r) | 1u << (irq % 32), r);
 }
 
 static void mask(int irq)
 {
+    if (aia) {
+        aia_mask(irq);
+        return;
+    }
     volatile uint8_t *r = plic + ENABLE(ctx) + irq / 32 * 4;
     writel(readl(r) & ~(1u << (irq % 32)), r);
 }
 
 static int add(int irq, void (*fn)(void), void (*fn_arg)(void *), void *arg)
 {
-    if (irq < 1 || irq >= nirq)
+    if (irq < 1 || (irq >= nirq && irq <= AIA_MSI))
         return -1;
     for (int i = 0; i < NLINE; i++)
         if (!lines[i].irq) {
@@ -140,39 +156,75 @@ int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), voi
 
 void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg) { drop((int)gsi, fn_arg, arg); }
 
-int msi_alloc(void (*fn)(void)) { (void)fn; return -1; }
-int msi_alloc_arg(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return -1; }
-void msi_free(int vec) { (void)vec; }
+static int msi_new(void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    int irq = aia ? aia_msi_new() : -1;
+    if (irq >= 0 && add(irq, fn, fn_arg, arg) < 0) {
+        aia_msi_free(irq);
+        irq = -1;
+    }
+    return irq;
+}
+
+int msi_alloc(void (*fn)(void)) { return msi_new(fn, 0, 0); }
+int msi_alloc_arg(void (*fn)(void *), void *arg) { return msi_new(0, fn, arg); }
+
+void msi_free(int vec)
+{
+    if (vec <= AIA_MSI)
+        return;
+    for (int i = 0; i < NLINE; i++)
+        if (lines[i].irq == vec)
+            lines[i] = (struct line){ 0, 0, 0, 0 };
+    aia_msi_free(vec);
+}
 
 int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
 {
-    (void)dev; (void)irq; (void)address; (void)data;
-    return -ENOSYS;
+    (void)dev;
+    return aia && aia_message(irq, address, data) == 0 ? 0 : -ENOSYS;
+}
+
+static int run(int irq)                 /* 0: nobody's */
+{
+    counts[irq]++;
+    random_add_interrupt(irq);
+    int any = 0;
+    for (int i = 0; i < NLINE; i++) {
+        struct line l = lines[i];
+        if (l.irq != irq)
+            continue;
+        any = 1;
+        if (l.fn)
+            l.fn();
+        else if (l.fn_arg)
+            l.fn_arg(l.arg);
+    }
+    return any;
 }
 
 void plic_handle(void)
 {
-    uint32_t irq;
-    if (cpu_index() != 0 || !plic)
+    int irq;
+    if (cpu_index() != 0)
         return;
-    while ((irq = readl(plic + CLAIM(ctx))) != 0) {
-        if (irq < NIRQ)
-            counts[irq]++;
-        random_add_interrupt((int)irq);
-        int any = 0;
-        for (int i = 0; i < NLINE; i++) {
-            struct line l = lines[i];
-            if (l.irq != (int)irq)
+    if (aia) {
+        while ((irq = aia_take()) != 0) {
+            if (irq < 0)
                 continue;
-            any = 1;
-            if (l.fn)
-                l.fn();
-            else if (l.fn_arg)
-                l.fn_arg(l.arg);
+            if (!run(irq) && irq < nirq)
+                mask(irq);
+            aia_done(irq);
         }
-        writel(irq, plic + CLAIM(ctx)); /* (complete: taken only while the line is enabled) */
-        if (!any)
-            mask((int)irq);             /* (nobody's: it would come again for ever) */
+        return;
+    }
+    if (!plic)
+        return;
+    while ((irq = (int)readl(plic + CLAIM(ctx))) != 0) {
+        int any = irq < nirq && run(irq);
+        writel((uint32_t)irq, plic + CLAIM(ctx));       /* (complete: taken only while the line is enabled) */
+        if (!any && irq < nirq)
+            mask(irq);                  /* (nobody's: it would come again for ever) */
     }
 }
 
@@ -201,14 +253,14 @@ long arch_interrupts(char *buf, size_t n)
         if (cpus[c].online)
             APPEND("       CPU%-2d", c);
     APPEND("\n");
-    for (int i = 1; i < nirq; i++) {
+    for (int i = 1; i < NIRQ; i++) {
         if (!counts[i])
             continue;
         APPEND("%3d:", i);
         for (int c = 0; c < MAXCPU; c++)
             if (cpus[c].online)
                 APPEND(" %10u", c ? 0 : counts[i]);
-        APPEND("  PLIC  device\n");
+        APPEND("  %s  device\n", !aia ? "PLIC" : i > AIA_MSI ? "IMSIC" : "APLIC");
     }
     static const struct { const char *tag, *name; int cause; } cpu[] = {
         { "TMR", "timer", IRQ_TIMER }, { "IPI", "messages between CPUs", IRQ_SOFT },
