@@ -251,6 +251,8 @@ int main(int argc, char **argv)
     check("fadvise", posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL) == 0);
     check("fadvise bad", posix_fadvise(fd, 0, 0, 99) == EINVAL);
     check("sync_file_range", sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE) == 0);
+    check("syncfs", syscall(SYS_syncfs, fd) == 0);
+    check("syncfs bad", syscall(SYS_syncfs, -1) == -1 && errno == EBADF);
     check("sync_file_range bad", sync_file_range(fd, 0, 0, 8) == -1 && errno == EINVAL);
     close(fd);
 

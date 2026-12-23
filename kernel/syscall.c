@@ -6112,7 +6112,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_mount:              return sys_mount(a0, a1, a2, a3, a4);
     case __NR_umount2:            return sys_umount(a0, (int)a1);
     case __NR_sync:
-    case __NR_syncfs:             return sys_sync();
+    case __NR_syncfs:             return fd_get((long)a0) ? sys_sync() : -EBADF;
     case __NR_fsync:              return sys_fsync((long)a0, 0);
     case __NR_fdatasync:          return sys_fsync((long)a0, 1);
     case __NR_chown:              return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, 0, -1);
