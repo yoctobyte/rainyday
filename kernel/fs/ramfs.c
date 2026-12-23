@@ -4,6 +4,7 @@
 #include "../mm.h"
 #include "../kmalloc.h"
 #include "../errno.h"
+#include "../kprintf.h"
 #include "../lib/string.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -1290,52 +1291,10 @@ int fs_rename(struct path obase, const char *oldpath, struct path nbase, const c
     return r;
 }
 
-static int do_rename(struct path obase, const char *oldpath, struct path nbase, const char *newpath)
+/* a RAM directory's entry moved, over what was there */
+static int ram_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir, const char *nname,
+                      size_t nlen)
 {
-    struct inode *odir, *ndir;
-    struct mount *om, *nm;
-    const char *oname, *nname;
-    size_t olen, nlen;
-    int r = walk_parent(obase, oldpath, &odir, &oname, &olen, &om);
-    if (r < 0)
-        return r;
-    r = walk_parent(nbase, newpath, &ndir, &nname, &nlen, &nm);
-    if (r < 0)
-        return r;
-    if (dotname(oname, olen) || dotname(nname, nlen))
-        return -EBUSY;                  /* (Linux's: "." and ".." are not names to move) */
-    if (odir->sb != ndir->sb || odir->dev != ndir->dev || om != nm)
-        return -EXDEV;
-    if ((r = writable(om)) < 0)
-        return r;
-    {
-        struct inode *src, *dst;
-        if ((r = dir_lookup(odir, oname, olen, &src)) < 0)
-            return r;
-        if ((r = may_delete(odir, src)) < 0)
-            return r;
-        if (dir_lookup(ndir, nname, nlen, &dst) == 0)
-            r = dst == src ? 0 : may_delete(ndir, dst);
-        else
-            r = may(ndir, 3);
-        if (r < 0)
-            return r;
-        /* a directory moving to another parent rewrites its ".." */
-        if ((src->mode & S_IFMT) == S_IFDIR && odir != ndir && (r = may(src, 2)) < 0)
-            return r;
-        if (procfs_locked(odir))
-            return -EPERM;
-    }
-    if (odir->ops) {
-        struct inode *ip, *t;
-        if ((r = dir_lookup(odir, oname, olen, &ip)) < 0)
-            return r;
-        if ((ip->mode & S_IFMT) == S_IFDIR && fs_is_ancestor(ip, ndir))
-            return -EINVAL;
-        if (dir_lookup(ndir, nname, nlen, &t) == 0 && t->mountpoint)
-            return -EBUSY;
-        return odir->ops->rename(odir, oname, olen, ndir, nname, nlen);
-    }
     struct dentry **olink = dir_slot(odir, oname, olen);
     if (!olink)
         return -ENOENT;
@@ -1389,6 +1348,55 @@ static int do_rename(struct path obase, const char *oldpath, struct path nbase, 
         ip->parent = ndir;
     }
     return 0;
+}
+
+static int do_rename(struct path obase, const char *oldpath, struct path nbase, const char *newpath)
+{
+    struct inode *odir, *ndir;
+    struct mount *om, *nm;
+    const char *oname, *nname;
+    size_t olen, nlen;
+    int r = walk_parent(obase, oldpath, &odir, &oname, &olen, &om);
+    if (r < 0)
+        return r;
+    r = walk_parent(nbase, newpath, &ndir, &nname, &nlen, &nm);
+    if (r < 0)
+        return r;
+    if (dotname(oname, olen) || dotname(nname, nlen))
+        return -EBUSY;                  /* (Linux's: "." and ".." are not names to move) */
+    if (odir->sb != ndir->sb || odir->dev != ndir->dev || om != nm)
+        return -EXDEV;
+    if ((r = writable(om)) < 0)
+        return r;
+    {
+        struct inode *src, *dst;
+        if ((r = dir_lookup(odir, oname, olen, &src)) < 0)
+            return r;
+        if ((r = may_delete(odir, src)) < 0)
+            return r;
+        if (dir_lookup(ndir, nname, nlen, &dst) == 0)
+            r = dst == src ? 0 : may_delete(ndir, dst);
+        else
+            r = may(ndir, 3);
+        if (r < 0)
+            return r;
+        /* a directory moving to another parent rewrites its ".." */
+        if ((src->mode & S_IFMT) == S_IFDIR && odir != ndir && (r = may(src, 2)) < 0)
+            return r;
+        if (procfs_locked(odir))
+            return -EPERM;
+    }
+    if (odir->ops) {
+        struct inode *ip, *t;
+        if ((r = dir_lookup(odir, oname, olen, &ip)) < 0)
+            return r;
+        if ((ip->mode & S_IFMT) == S_IFDIR && fs_is_ancestor(ip, ndir))
+            return -EINVAL;
+        if (dir_lookup(ndir, nname, nlen, &t) == 0 && t->mountpoint)
+            return -EBUSY;
+        return odir->ops->rename(odir, oname, olen, ndir, nname, nlen);
+    }
+    return ram_rename(odir, oname, olen, ndir, nname, nlen);
 }
 
 /* renameat2's RENAME_EXCHANGE: the two names swap what they name, at once.
@@ -1454,6 +1462,109 @@ int fs_exchange(struct path obase, const char *oldpath, struct path nbase, const
     fsn_child(odir, FSN_MOVED_TO, oname, olen, b, cookie);
     fsn_self(a, FSN_MOVE_SELF);
     fsn_self(b, FSN_MOVE_SELF);
+    return 0;
+}
+
+/* ---- a layer's entries, by its directory's inode (fs/overlay.c): any
+   filesystem's, unchecked and unannounced; the caller saw to who may ---- */
+
+int fs_ll_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    return dir_lookup(dir, name, len, out);
+}
+
+int fs_ll_create(struct inode *dir, const char *name, size_t len, uint32_t mode, uint32_t rdev, const char *link,
+                 struct inode **out)
+{
+    if (dir->ops)
+        return dir->ops->create(dir, name, len, mode, rdev, link, out);
+    if (dir_find(dir, name, len))
+        return -EEXIST;
+    struct inode *ip = inode_new(mode, dir->dev);
+    if (!ip)
+        return -ENOMEM;
+    ip->rdev = rdev;
+    if (link && (!(ip->link = kstrdup(link)) || !(ip->size = strlen(link)))) {
+        fs_inode_free(ip);
+        return -ENOMEM;
+    }
+    int r = dir_add(dir, name, len, ip);
+    if (r < 0) {
+        fs_inode_free(ip);
+        return r;
+    }
+    if ((mode & S_IFMT) == S_IFDIR)
+        dir->nlink++;
+    fs_stamp(dir, FS_MTIME | FS_CTIME);
+    *out = ip;
+    return 0;
+}
+
+int fs_ll_unlink(struct inode *dir, const char *name, size_t len, int isdir)
+{
+    struct inode *ip;
+    int r = dir_lookup(dir, name, len, &ip);
+    if (r < 0)
+        return r;
+    if (((ip->mode & S_IFMT) == S_IFDIR) != isdir)
+        return isdir ? -ENOTDIR : -EISDIR;
+    if (ip->mountpoint)
+        return -EBUSY;
+    if (dir->ops) {
+        if ((r = dir->ops->unlink(dir, name, len, isdir)) == 0 && !isdir)
+            inode_reclaim(ip);
+        return r;
+    }
+    if (isdir && ip->children)
+        return -ENOTEMPTY;
+    struct dentry **link = dir_slot(dir, name, len), *d = *link;
+    *link = d->next;
+    kfree(d->name);
+    kfree(d);
+    fs_stamp(dir, FS_MTIME | FS_CTIME);
+    if (isdir) {
+        dir->nlink--;
+        ip->nlink = 0;
+        return 0;
+    }
+    if (--ip->nlink == 0 && !ip->opens)
+        fs_truncate(ip, 0);
+    inode_reclaim(ip);
+    return 0;
+}
+
+int fs_ll_link(struct inode *dir, const char *name, size_t len, struct inode *ip)
+{
+    if (dir->ops)
+        return dir->ops->link ? dir->ops->link(dir, name, len, ip) : -EPERM;
+    int r = dir_add(dir, name, len, ip);
+    if (r == 0)
+        ip->nlink++;
+    return r;
+}
+
+int fs_ll_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir, const char *nname, size_t nlen)
+{
+    if (odir->ops)
+        return odir->ops->rename(odir, oname, olen, ndir, nname, nlen);
+    int r = ram_rename(odir, oname, olen, ndir, nname, nlen);
+    struct inode *ip;
+    if (r == 0 && dir_lookup(ndir, nname, nlen, &ip) == 0)
+        ip->dparent = ndir;
+    return r;
+}
+
+/* a RAM directory's entries, the newest first; *pos: the cookie of the last one given (0: none yet) */
+int fs_ll_next(struct inode *dir, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode)
+{
+    for (struct dentry *d = dir->children; d; d = d->next)
+        if (!*pos || d->cookie < *pos) {
+            ksnprintf(name, n, "%s", d->name);
+            *ino = d->inode->ino;
+            *mode = d->inode->mode;
+            *pos = d->cookie;
+            return 1;
+        }
     return 0;
 }
 

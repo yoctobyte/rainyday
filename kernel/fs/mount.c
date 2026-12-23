@@ -62,7 +62,7 @@ int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t 
                 uint64_t *ffree);
 
 enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE, K_CGROUP,
-       K_AUTOFS, K_NSFS };
+       K_AUTOFS, K_NSFS, K_OVERLAY };
 
 static const struct {
     const char *name;
@@ -76,6 +76,7 @@ static const struct {
     { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
     { "fuse", K_FUSE, 0x65735546 }, { "fuseblk", K_FUSE, 0x65735546 },
     { "cgroup2", K_CGROUP, 0x63677270 }, { "autofs", K_AUTOFS, 0x0187 },
+    { "overlay", K_OVERLAY, 0x794c7630 },
     { "nsfs", K_NSFS, 0x6e736673 },     /* a namespace's file bound somewhere (ip netns add): only by bind() */
 };
 #define NTYPES (sizeof types / sizeof types[0])
@@ -338,6 +339,8 @@ static int ext2_last(struct mount *m, int force)
     for (struct mount *c = mounts; c; c = c->next)
         if (c != m && ext2_of(c) == f)
             return 0;
+    if (ovl_uses(f))                    /* (a layer of an overlay: busy; lazily: it stays mounted, unseen) */
+        return force ? 0 : -EBUSY;
     return ext2_umount(f, force);
 }
 
@@ -382,8 +385,12 @@ static void group_leave(struct mount *m);
 /* m is no longer mounted. Its memory stays: an open file, a working
    directory or a root may still name it (umount -l, -f); it is then a
    tree of its own, with nothing above its root. */
+static int busy(struct mount *m);
 static void detach(struct mount *m)
 {
+    int ov = types[m->type].kind == K_OVERLAY, used = ov && busy(m);
+    for (struct mount *c = ov ? mounts : 0; c; c = c->next)
+        used |= c != m && types[c->type].kind == K_OVERLAY && c->root->sb == m->root->sb;
     if (m->parent != m)                 /* (a namespace's bottom mount is on nothing: its
                                            "where" is its own root, another's mount point) */
         m->where->mountpoint--;
@@ -400,6 +407,8 @@ static void detach(struct mount *m)
     changed(&mount_changes);
     if (held)
         inode_drop(m->root);
+    if (ov)
+        ovl_umount(m->root, !used);     /* (its last mount, and nothing in it used) */
 }
 
 static int ext2_last(struct mount *m, int force);
@@ -1044,6 +1053,8 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
         return opts ? fuse_mount(opts, root) : -EINVAL;
     case K_AUTOFS:
         return autofs_mount(opts, root);
+    case K_OVERLAY:
+        return ovl_mount(opts, ro, root);
     case K_TMPFS:
         if (!(*root = fs_instance()))
             return -ENOMEM;
@@ -1137,6 +1148,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
             fuse_umount(root);
         if (types[t].kind == K_AUTOFS)
             autofs_umount(root);
+        if (types[t].kind == K_OVERLAY)
+            ovl_umount(root, 1);
         return r;
     }
     return propagate_mount(made->parent, made);
@@ -1396,10 +1409,11 @@ int mount_describe_info(struct proc *p, char *buf, size_t n)
             tl += ksnprintf(tags + tl, sizeof tags - (size_t)tl, " master:%d", m->master);
         if (m->unbindable)
             ksnprintf(tags + tl, sizeof tags - (size_t)tl, " unbindable");
-        len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s%s - %s %s %s\n", m->id,
+        int ov = types[m->type].kind == K_OVERLAY;
+        len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s%s - %s %s %s%s%s\n", m->id,
                          m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF,
                          mangle(root, mr, sizeof mr), mangle(dir, md, sizeof md), opts, tags, types[m->type].name,
-                         mangle(m->src, ms, sizeof ms), sopt);
+                         mangle(m->src, ms, sizeof ms), sopt, ov ? "," : "", ov ? ovl_opts(m->root) : "");
     }
     return len < (int)n ? len : (int)n - 1;
 }
@@ -1433,6 +1447,18 @@ int mount_statfs(struct path p, void *out)
         st->f_bfree = st->f_bavail = bfree;
         st->f_files = files;
         st->f_ffree = ffree;
+    } else if (types[m->type].kind == K_OVERLAY) {      /* the upper layer's room */
+        struct inode *top = ovl_top(m->root);
+        struct path tp = { mount_find(top), top };
+        struct statfs_k in;
+        if (tp.mnt && tp.mnt != m && mount_statfs(tp, &in)) {
+            in.f_type = st->f_type, in.f_flags = st->f_flags, in.f_fsid[0] = st->f_fsid[0];
+            *st = in;
+        } else {
+            st->f_bsize = st->f_frsize = PAGE_SIZE;
+            st->f_blocks = frames_total();
+            st->f_bfree = st->f_bavail = frames_free();
+        }
     } else if (types[m->type].kind == K_FUSE) {
         uint64_t bsize, blocks, bfree, bavail, files, ffree;
         if (fuse_statfs(m->root, &bsize, &blocks, &bfree, &bavail, &files, &ffree) < 0)
@@ -1512,7 +1538,7 @@ struct fsctx {
     int phase;
     char src[64];
     struct inode *srcip;                /* the source, when given as a place */
-    char opts[256];                     /* "key=value,...": tmpfs's mode= */
+    char opts[4096];                    /* "key=value,...": tmpfs's mode=, an overlay's layers */
     int ro;                             /* "ro": the filesystem read-only */
     struct mount *anon;                 /* made: the mount fsmount hands out */
     struct mount *pick;                 /* fspick's */
@@ -1688,6 +1714,8 @@ static int ctx_create(struct fsctx *c, int excl)
     if (!c->anon) {
         if (fresh)
             ext2_umount(fresh, 1);
+        if (types[t].kind == K_OVERLAY)
+            ovl_umount(root, 1);
         return -ENOMEM;
     }
     c->type = t;

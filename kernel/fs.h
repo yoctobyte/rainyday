@@ -317,6 +317,20 @@ int xattr_anon(const char *name, int write);    /* a pipe's or socket's answer *
 void xattr_drop(struct inode *ip);              /* a RAM inode's, all of them (it is freed) */
 long xattr_get_kernel(struct inode *ip, const char *name, void *buf, size_t size);  /* unchecked */
 void file_kill_privs(struct inode *ip, int chown);  /* written, truncated, chowned */
+long xattr_list_kernel(struct inode *ip, char *buf, size_t size);   /* unchecked */
+/* a layer's entries, by inode, unchecked (fs/ramfs.c, for fs/overlay.c) */
+int fs_ll_lookup(struct inode *dir, const char *name, size_t len, struct inode **out);
+int fs_ll_create(struct inode *dir, const char *name, size_t len, uint32_t mode, uint32_t rdev, const char *link,
+                 struct inode **out);
+int fs_ll_unlink(struct inode *dir, const char *name, size_t len, int isdir);
+int fs_ll_link(struct inode *dir, const char *name, size_t len, struct inode *ip);
+int fs_ll_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir, const char *nname, size_t nlen);
+int fs_ll_next(struct inode *dir, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
+int ovl_mount(const char *opts, int *ro, struct inode **root);      /* fs/overlay.c */
+void ovl_umount(struct inode *root, int gone);
+int ovl_uses(const void *sb);
+const char *ovl_opts(const struct inode *root);
+struct inode *ovl_top(const struct inode *root);
 int mount_keeps_xattrs(struct inode *ip);    /* a RAM filesystem that keeps them (tmpfs) */
 int xattr_store(struct inode *ip, const char *name, const void *val, size_t size);  /* unchecked; val 0 removes */
 

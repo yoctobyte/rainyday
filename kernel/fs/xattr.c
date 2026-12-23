@@ -176,6 +176,14 @@ long xattr_get_kernel(struct inode *ip, const char *name, void *buf, size_t size
     return ip->ops ? ip->ops->getxattr(ip, name, buf, size) : ram_get(ip, name, buf, size);
 }
 
+/* the names as kept, unchecked */
+long xattr_list_kernel(struct inode *ip, char *buf, size_t size)
+{
+    if (!kept(ip))
+        return 0;
+    return ip->ops ? ip->ops->listxattr(ip, buf, size) : ram_list(ip, buf, size);
+}
+
 /* A regular file written, truncated or given to another owner carries no
    privilege on: set-user-id goes, set-group-id with group execute goes
    (a writer with CAP_FSETID keeps both; a chown never does), and so does
