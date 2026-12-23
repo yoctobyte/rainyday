@@ -842,6 +842,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserSetCursorIconData", nt_user_set_cursor_icon_data },
     { "NtGdiCreateCompatibleDC", nt_gdi_create_compatible_dc },
     { "NtGdiSelectBitmap", nt_gdi_select_bitmap },
+    { "NtGdiGetDCforBitmap", nt_gdi_get_dc_for_bitmap },
     { "NtGdiBitBlt", nt_gdi_bit_blt },
     { "NtGdiStretchBlt", nt_gdi_stretch_blt },
     { "NtGdiStretchDIBitsInternal", nt_gdi_stretch_dibits_internal },

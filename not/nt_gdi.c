@@ -2977,6 +2977,21 @@ void nt_gdi_select_bitmap(struct call *c)
     bitmap_let_go(c, old, old);
 }
 
+/* NtGdiGetDCforBitmap(hbm): the memory DC it is selected into, 0 when none (user32's CopyImage, some toolkits) */
+void nt_gdi_get_dc_for_bitmap(struct call *c)
+{
+    uint64_t hbm = arg(c, 0);
+    if (gobj_get(hbm, LO_BITMAP))
+        for (uint32_t i = 16; i < NGOBJ; i++) {
+            struct gobj *o = gobjs[i];
+            if (o && o->type == LO_DC && o->memory && o->hbm == hbm) {
+                done_value(c, (uint64_t)*(uint16_t *)AREA(GE(i) + W32K_GDI_TABLE_ENTRY_FullUnique) << 16 | i);
+                return;
+            }
+        }
+    done_value(c, 0);
+}
+
 /* NtGdiGetDCObject-like: a DC's colours and origin */
 struct dcinfo { int32_t ox, oy; uint32_t fg, bg, brush; int mono; };
 
