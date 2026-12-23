@@ -796,6 +796,10 @@ int pipe_set_info(struct call *c, struct handle *h)
     uint64_t iosb = arg(c, 1), buf = arg(c, 2);
     uint32_t len = (uint32_t)arg(c, 3), cls = (uint32_t)arg(c, 4), b[2];
     struct pinst *in = inst_of(h);
+    if (cls == 14) {                            /* FilePositionInformation: a pipe has none; taken (as NT's I/O manager) */
+        done(c, write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 0));
+        return 1;
+    }
     if (cls != 23)
         return 0;
     if (len < 8 || peek(c->q.pid, buf, b, 8)) {

@@ -939,6 +939,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserEndMenu", nt_user_end_menu },
     { "NtUserSetMenu", nt_user_set_menu },
     { "NtUserGetMenuItemRect", nt_user_get_menu_item_rect },
+    { "NtUserGetMenuBarInfo", nt_user_get_menu_bar_info },
     { "NtUserHiliteMenuItem", nt_user_hilite_menu_item },
     { "NtUserGetSystemMenu", nt_user_get_system_menu },
     { "NtUserMoveWindow", nt_user_move_window },

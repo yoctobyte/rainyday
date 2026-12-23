@@ -357,7 +357,7 @@ handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_s
 handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
 handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
     nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,
-    nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect,
+    nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect, nt_user_get_menu_bar_info,
     nt_user_hilite_menu_item, nt_user_get_system_menu;
 void nt_user_create_menu(struct call *c, int popup);
 handler nt_user_show_window, nt_user_defer_window_pos, nt_user_end_defer_window_pos_ex, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,

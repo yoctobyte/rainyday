@@ -4385,6 +4385,8 @@ static void def_window_proc(struct call *c, uint32_t w)
                     nc_paint(w);
             }
         }
+    } else if (msg == 0x000B) {         /* WM_SETREDRAW: taken; NOT keeps drawing (redraw off is only a saving) */
+        result = 0;
     } else if (msg == WM_NCPAINT) {
         nc_paint(w);
     } else if (msg == WM_NCACTIVATE) {  /* (wParam: active; the frame redrawn so; TRUE: go ahead) */
@@ -6541,6 +6543,47 @@ void nt_user_get_menu_item_rect(struct call *c)
     int32_t r[4] = { ox + (int32_t)IT32(it, xItem), oy + (int32_t)IT32(it, yItem), 0, 0 };
     r[2] = r[0] + (int32_t)IT32(it, cxItem), r[3] = r[1] + (int32_t)IT32(it, cyItem);
     done_value(c, poke(c->q.pid, arg(c, 3), r, 16) ? 0 : 1);
+}
+
+/* NtUserGetMenuBarInfo(hwnd, idObject, idItem, MENUBARINFO *): the menu bar's (OBJID_MENU, -3) rectangle in screen
+   coordinates, or with idItem (1-based) that item's; its menu; neither focused. OBJID_SYSMENU and OBJID_CLIENT
+   (a popup's): FALSE, ERROR_INVALID_MENU_HANDLE (NOT's system menu and popups are its own) */
+void nt_user_get_menu_bar_info(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t id = (int32_t)arg(c, 1), item = (int32_t)arg(c, 2);
+    uint32_t cb = 0;
+    if (!w || peek(c->q.pid, arg(c, 3), &cb, 4) || cb != 48) {
+        set_last_error(c, w ? 87 : 1400);   /* ERROR_INVALID_PARAMETER, ERROR_INVALID_WINDOW_HANDLE */
+        done_value(c, 0);
+        return;
+    }
+    uint64_t hm = A64(WND(w, IDMenu));
+    uint32_t m = id == -3 && !(A32(WND(w, style)) & WS_CHILD) ? menu_of(hm) : 0;
+    if (!m || item < 0) {
+        set_last_error(c, 1401);            /* ERROR_INVALID_MENU_HANDLE */
+        done_value(c, 0);
+        return;
+    }
+    bar_layout(w);
+    uint8_t mbi[48] = { 0 };
+    int32_t *r = (int32_t *)(mbi + 4);
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rc = (int32_t *)AREA(WND(w, rcClient));
+    if (item) {
+        uint32_t it = menu_item(m, item - 1);
+        if (!it) {
+            set_last_error(c, 87);
+            done_value(c, 0);
+            return;
+        }
+        r[0] = rw[0] + (int32_t)IT32(it, xItem), r[1] = rw[1] + (int32_t)IT32(it, yItem);
+        r[2] = r[0] + (int32_t)IT32(it, cxItem), r[3] = r[1] + (int32_t)IT32(it, cyItem);
+    } else {                            /* (the bar: the client area's width, just above it) */
+        r[0] = rc[0], r[2] = rc[2], r[3] = rc[1], r[1] = rc[1] - bar_height();
+    }
+    *(uint32_t *)mbi = cb;
+    memcpy(mbi + 24, &hm, 8);
+    done_value(c, poke(c->q.pid, arg(c, 3), mbi, sizeof mbi) ? 0 : 1);
 }
 
 /* NtUserHiliteMenuItem(hwnd, hmenu, item, flags): MF_HILITE 0x80, MF_BYPOSITION 0x400 */

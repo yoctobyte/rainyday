@@ -51,6 +51,17 @@ int main(void)
         WideCharToMultiByte(CP_UTF8, 0, b, -1, sb, sizeof sb, 0, 0);
         printf("ntmenutext: item %d: \"%s\" (%d) / \"%s\"%s\n", i, sa, na, sb, good ? "" : "  WRONG");
     }
+    /* GetMenuBarInfo: the bar (its menu, a rectangle) and its first item, inside it */
+    HWND hw = CreateWindowW(L"STATIC", L"ntmenutext", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 500, 300, 0, bar, 0, 0);
+    MENUBARINFO bi = { sizeof bi }, ii = { sizeof ii };
+    BOOL b0 = GetMenuBarInfo(hw, OBJID_MENU, 0, &bi), b1 = GetMenuBarInfo(hw, OBJID_MENU, 1, &ii);
+    int mok = b0 && b1 && bi.hMenu == bar && bi.rcBar.right > bi.rcBar.left && bi.rcBar.bottom > bi.rcBar.top &&
+              ii.rcBar.left >= bi.rcBar.left && ii.rcBar.right <= bi.rcBar.right && ii.rcBar.right > ii.rcBar.left;
+    printf("ntmenutext: menu bar %d %ld,%ld,%ld,%ld, item 1 %d %ld,%ld,%ld,%ld%s\n", b0, bi.rcBar.left, bi.rcBar.top,
+           bi.rcBar.right, bi.rcBar.bottom, b1, ii.rcBar.left, ii.rcBar.top, ii.rcBar.right, ii.rcBar.bottom,
+           mok ? "" : "  WRONG");
+    ok &= mok;
+    DestroyWindow(hw);
     DestroyMenu(bar);
     printf("ntmenutext: %s\n", ok ? "ok" : "differs");
     return ok ? 0 : 1;
