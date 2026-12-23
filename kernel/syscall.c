@@ -3070,6 +3070,8 @@ static long sys_ipc(uint32_t call, uint64_t first, uint64_t second, uint64_t thi
     case 1:  return sys_semtimedop_u((int)first, ptr, second, 0);
     case 2:  return sys_semget((int32_t)first, (int)second, (int)third);
     case 3:                                             /* (semctl's fourth, by address) */
+        if (!ptr)
+            return -EINVAL;
         if (copy_from_user(w, ptr, 8))
             return -EFAULT;
         return sys_semctl_u((int)first, (int)second, (int)third, w[0]);
@@ -6142,7 +6144,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
     case __NR_utimes:
     case __NR_futimesat:          return 0;
-#ifdef __NR_ipc                         /* (powerpc's libcs: the size between) */
+#ifdef __NR_statfs64                    /* (powerpc's libcs: the size between) */
     case __NR_statfs64:
         if (a1 != 120)
             return -EINVAL;
@@ -6158,7 +6160,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             return r;
         return sys_statfs(p, a1);
     }
-#ifdef __NR_ipc                         /* (powerpc's libcs: the size between) */
+#ifdef __NR_fstatfs64                   /* (powerpc's libcs: the size between) */
     case __NR_fstatfs64:
         if (a1 != 120)
             return -EINVAL;
@@ -6237,16 +6239,29 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_shmat:              return sys_shmat((int)a0, a1, (int)a2);
     case __NR_shmctl:             return sys_shmctl_u((int)a0, (int)a1, a2);
     case __NR_shmdt:              return sys_shmdt(a0);
-#ifdef __NR_ipc                         /* (powerpc's own) */
+/* (powerpc's own, each where there is such a number) */
+#ifdef __NR_ipc
     case __NR_ipc:                return sys_ipc((uint32_t)a0, a1, a2, a3, a4, a5);
+#endif
+#ifdef __NR_send
     case __NR_send:               return sys_sendto((long)a0, a1, a2, (int)a3, 0, 0);
+#endif
+#ifdef __NR_recv
     case __NR_recv:               return sys_recvfrom((long)a0, a1, a2, (int)a3, 0, 0);
+#endif
+#ifdef __NR__llseek
     case __NR__llseek: {
         long at = sys_lseek((long)a0, (int64_t)(a1 << 32 | (uint32_t)a2), (int)a4);
         return at < 0 ? at : put_user(at, a3);
     }
+#endif
+#ifdef __NR_ugetrlimit
     case __NR_ugetrlimit:         return sys_getrlimit((int)a0, a1);
+#endif
+#ifdef __NR_umount
     case __NR_umount:             return sys_umount(a0, 0);
+#endif
+#ifdef __NR_sync_file_range2
     case __NR_sync_file_range2:   return sys_sync_file_range((long)a0, (int64_t)a2, (int64_t)a3, (unsigned)a1);
 #endif
     case __NR_semget:             return sys_semget((int32_t)a0, (int)a1, (int)a2);
