@@ -12,6 +12,9 @@
 #             for that long, while processes churn beside it; every build
 #             must equal the first ("STRESS: N builds, 0 bad"; the first bad
 #             one's log is printed (STRESSLOG:) and kept, with KEEP=1, as bad.tar)
+#   KPROF=1   /proc/kprof on around the first build (the big lock's waits and
+#             holders, kernel/kprof.c); its report taken off the disk to
+#             KPROF_OUT (default: kprof.txt in the work dir) (ticket 0192)
 # OUT.elf (default: in the work dir) is the kernel Rainyday built; boot it
 # next to see it run.
 set -euo pipefail
@@ -26,13 +29,17 @@ cp -a "${ALPINE_ROOT:-$HOME/gibix/alpine-mini/root}" "$tree"
 # pxx: the binary, and what it finds next to itself (its builtin units in
 # compiler/, the library in lib/), as tools/selfhost.sh lays them out
 mkdir -p "$tree/pxx/compiler"
-git -C "$PXX_TREE" ls-files compiler lib | (cd "$PXX_TREE" && cpio -pdm --quiet "$tree/pxx")
+if git -C "$PXX_TREE" rev-parse --git-dir > /dev/null 2>&1; then
+  git -C "$PXX_TREE" ls-files compiler lib | (cd "$PXX_TREE" && cpio -pdm --quiet "$tree/pxx")
+else                                    # a frozen build (no checkout): its compiler/ and lib/ as they are
+  cp -a "$PXX_TREE/compiler" "$PXX_TREE/lib" "$tree/pxx/"
+fi
 cp "$PXX_TREE/compiler/pascal26" "$tree/pxx/compiler/"
 # the kernel's sources, as committed
 mkdir -p "$tree/src"
-git -C "$here/.." archive HEAD kernel | tar -x -C "$tree/src"
+git -C "$here/.." archive HEAD kernel include | tar -x -C "$tree/src"
 # the host's build of the same sources with the same compiler
-git -C "$here/.." archive HEAD kernel | tar -x -C "$work"
+git -C "$here/.." archive HEAD kernel include | tar -x -C "$work"
 make -s -C "$work/kernel" -j"${JOBS:-4}" PXX="$PXX_TREE/compiler/pascal26" BUILD=build/k > /dev/null
 # the stress loop, run in the guest after the first build
 stress_cmds() {
@@ -45,11 +52,20 @@ stress_cmds() {
   printf '%s' 'rm -rf build/s; grep -E "MemFree|Slab|KmallocSmall" /proc/meminfo | tr -s " " | sed s/^/STRESSMEM-AFTER:/; '
   printf '%s' 'echo STRESS: $n builds, $bad bad; '
 }
+kp_on= kp_off=
+if [[ ${KPROF:-0} = 1 ]]; then
+  kp_on='echo 1 > /proc/kprof;'
+  kp_off='echo 0 > /proc/kprof; cat /proc/kprof > /root/kprof.txt;'
+fi
 KEEP=1 SPACE=600 WAIT=$(( ${WAIT:-900} + ${STRESS_MINUTES:-0} * 60 )) QEMU_EXTRA="-smp ${JOBS:-4} -m 2G ${QEMU_EXTRA:-}" \
-  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/rainyday.elf; $(stress_cmds) sync; echo ALP-DONE" \
+  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && $kp_on t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; $kp_off echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/rainyday.elf; $(stress_cmds) sync; echo ALP-DONE" \
   TMPDIR="$work" "$here/alpineboot.sh" "$kernel" "$tree" > "$work/console" 2>&1 || true
 grep -aE "MAKE-RC|STRESS:|STRESSLOG:|STRESSMEM|rainyday.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
 disk=$(ls -d "$work"/rainyday-alpine.*/disk.img | head -1)
+if [[ ${KPROF:-0} = 1 ]]; then
+  debugfs -R "dump /root/kprof.txt ${KPROF_OUT:-$work/kprof.txt}" "$disk" 2> /dev/null
+  echo "KPROF: ${KPROF_OUT:-$work/kprof.txt} ($(wc -l < "${KPROF_OUT:-$work/kprof.txt}" 2> /dev/null || echo 0) lines)"
+fi
 debugfs -R "dump /src/kernel/build/k/rainyday.elf $out" "$disk" 2> /dev/null
 debugfs -R "dump /root/bad.tar $work/bad.tar" "$disk" 2> /dev/null && [ -s "$work/bad.tar" ] && echo "STRESS: the first bad build is in $work/bad.tar" || true
 if cmp -s "$out" "$work/kernel/build/k/rainyday.elf"; then
