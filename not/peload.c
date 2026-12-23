@@ -62,6 +62,30 @@ static uint64_t u64(const uint8_t *p) { return u32(p) | (uint64_t)u32(p + 4) << 
 
 static int wow;                         /* a 32-bit program (WoW64, 0200): what peload maps is below 4 GiB */
 
+/* mmap, below 4 GiB for a WoW64 process (lo: always): MAP_32BIT first, else the first free place from 256 MiB up
+   (MAP_FIXED_NOREPLACE; a file's mapping may not take MAP_32BIT) */
+static void *map_low(size_t size, int prot, int flags, int fd, int lo)
+{
+    if (!wow && !lo)
+        return mmap(0, size, prot, flags, fd, 0);
+    void *p = mmap(0, size, prot, flags | MAP_32BIT, fd, 0);
+    if (p != MAP_FAILED && (uint64_t)p + size <= 1ull << 32)
+        return p;
+    if (p != MAP_FAILED)
+        munmap(p, size);
+    static uint64_t at = 0x10000000;
+    for (; at + size <= 1ull << 32; at += 0x100000) {
+        p = mmap((void *)at, size, prot, flags | MAP_FIXED_NOREPLACE, fd, 0);
+        if (p == (void *)at) {
+            at = (at + size + 0xFFFFF) & ~0xFFFFFull;
+            return p;
+        }
+        if (p != MAP_FAILED)
+            munmap(p, size);
+    }
+    return MAP_FAILED;
+}
+
 struct image {
     uint8_t *base;
     int is32;                           /* PE32 (i386) */
@@ -113,7 +137,7 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     uint8_t *base = relocate_anyway ? MAP_FAILED
         : mmap((void *)want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (base == MAP_FAILED)
-        base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (is32 ? MAP_32BIT : 0), -1, 0);
+        base = map_low(size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, is32);
     if (base == MAP_FAILED)
         die(path, "no room for the image");
     memcpy(base, hdr, hsize < (uint32_t)n ? hsize : (uint32_t)n);
@@ -304,7 +328,7 @@ extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry,
 
 static void *page(uint64_t size)
 {
-    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (wow ? MAP_32BIT : 0), -1, 0);
+    void *p = map_low(size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED)
         die("no memory", 0);
     return p;
@@ -316,7 +340,7 @@ static void *map_file(const char *path)
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0)
         die(path, strerror(errno));
-    void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | (wow ? MAP_32BIT : 0), fd, 0);
+    void *p = map_low((size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (p == MAP_FAILED)
         die(path, "mmap");
@@ -358,12 +382,16 @@ static void shared_user_data(void)
    jmp fs:[0xC0], TEB32's WOW32Reserved, wow64cpu's way out). All of it below 4 GiB. Returns fs's selector */
 #include <asm/ldt.h>
 
-static uint32_t lo32(const void *p)
+static uint32_t lo32_at(const void *p, int line)
 {
-    if ((uint64_t)p >> 32)
-        die("WoW64", "a mapping above 4 GiB");
+    if ((uint64_t)p >> 32) {
+        char m[96];
+        snprintf(m, sizeof m, "a mapping above 4 GiB: %p (peload.c:%d)", p, line);
+        die("WoW64", m);
+    }
     return (uint32_t)(uint64_t)p;
 }
+#define lo32(p) lo32_at((p), __LINE__)
 
 static void ustr32(uint8_t *to, const uint8_t *from)   /* UNICODE_STRING -> UNICODE_STRING32 */
 {
