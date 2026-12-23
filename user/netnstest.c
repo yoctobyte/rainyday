@@ -370,8 +370,8 @@ int main(void)
     check("ping A from B", ping("10.92.0.2"));
     in(home);
     check("TCP B to A over the bridge", talk(b, a, AF_INET, SOCK_STREAM, "10.92.0.2", 9200));
-    check("a name taken there: EEXIST", veth("eth0", "nv9", -1) == 0 && set_u32("eth0", IFLA_NET_NS_FD, (uint32_t)a) == -EEXIST);
-    check("ip link del eth0: both ends", del("eth0") == 0 && !if_nametoindex("nv9"));
+    check("a name taken there: EEXIST", veth("nv1", "nv9", -1) == 0 && set_u32("nv1", IFLA_NET_NS_FD, (uint32_t)a) == -EEXIST);
+    check("ip link del nv1: both ends", del("nv1") == 0 && !if_nametoindex("nv9"));
 
     /* a TUN of B's */
     in(b);
@@ -389,8 +389,10 @@ int main(void)
     check("A ended: nv0 gone", gone("nv0"));
     check("... and nba", gone("nba"));
     close(b);
-    check("B ended (its TUN still open): nbb gone", gone("nbb"));
+    usleep(300000);
+    check("B held by its TUN's descriptor", if_nametoindex("nbb") != 0);
     close(t);
+    check("... closed: nbb gone", gone("nbb"));
     check("ip link del nbr", del("nbr") == 0);
     for (int i = 0; i < 50 && !bad; i++) {
         int n = new_ns();

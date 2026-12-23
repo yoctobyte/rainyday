@@ -434,8 +434,8 @@ static void net_part(void)
         if (tf >= 0) {
             struct ifreq tr = { .ifr_name = "nstest%d" };
             tr.ifr_flags = 0x0002 | 0x1000;     /* IFF_TAP | IFF_NO_PI */
-            if (ioctl(tf, _IOW('T', 202, int), &tr) != -1 || errno != EPERM)
-                _exit(14);              /* (TUNSETIFF: no device from here) */
+            if (ioctl(tf, _IOW('T', 202, int), &tr) != 0 || !if_nametoindex(tr.ifr_name))
+                _exit(14);              /* (TUNSETIFF: a device of this namespace's, netnstest) */
             close(tf);
         }
         int s = socket(AF_INET, SOCK_DGRAM, 0);

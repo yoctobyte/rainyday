@@ -1115,7 +1115,9 @@ static int change_here(const struct nlmsghdr *h)
             if (h->type == RTM_DELADDR)
                 return ip6_addr_del((int)a->index, v6, a->prefixlen ? a->prefixlen : -1);
             const uint32_t *ci = find_attr(h, sizeof *a, 6, 16);     /* IFA_CACHEINFO: preferred, valid */
-            return ip6_addr_add((int)a->index, v6, a->prefixlen, 0x80, ci ? ci[1] : 0xFFFFFFFFu,
+            const uint32_t *fl = find_attr(h, sizeof *a, 8, 4);      /* IFA_FLAGS */
+            int nodad = (fl ? *fl : a->flags) & 0x02;                /* IFA_F_NODAD */
+            return ip6_addr_add((int)a->index, v6, a->prefixlen, 0x80 | nodad, ci ? ci[1] : 0xFFFFFFFFu,
                                 ci ? ci[0] : 0xFFFFFFFFu);
         }
         if (a->family != AF_INET)
@@ -1281,6 +1283,8 @@ static int change_here(const struct nlmsghdr *h)
             return fib_route_add(&f, (h->flags & 0x100) != 0, (h->flags & 0x200) != 0);
         }
         if (h->type == RTM_DELROUTE) {
+            if (!net_nif()->gw || (gw && ntohl(*gw) != net_nif()->gw))
+                return -ESRCH;
             net_nif()->gw = 0;
             net_nif()->gw_index = 0;
             return 0;
