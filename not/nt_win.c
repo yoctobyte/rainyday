@@ -34,6 +34,8 @@
 #define TYPE_WINDOW 1
 #define FNID_DESKTOP 0x029D
 #define FNID_SENDMESSAGE 0x02B1
+#define FNID_CALLWNDPROC 0x02AB
+#define FNID_CALLWNDPROCRET 0x02AC
 #define FNID_SENDMESSAGEWTOOPTION 0x02B3    /* (SendMessageTimeout: ResultInfo a DOSENDMESSAGE, its Result at 8) */
 #define FNID_SENDNOTIFYMESSAGE 0x02B7
 #define FNID_SENDMESSAGECALLBACK 0x02B8
@@ -4815,6 +4817,8 @@ static void send_done(struct call *c, void *state, const void *res, uint32_t len
     callback_finish(c, status ? 0 : 1);
 }
 
+static void next_wndproc_hook(struct call *c, int ret);
+
 void nt_user_message_call(struct call *c)
 {
     uint32_t type = (uint32_t)arg(c, 5);
@@ -4850,6 +4854,10 @@ void nt_user_message_call(struct call *c)
             poke(c->q.pid, arg(c, 4), &zero, 8);
         set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
         done_value(c, type == FNID_SENDMESSAGE || type == FNID_SENDMESSAGEWTOOPTION);
+        return;
+    }
+    if (type == FNID_CALLWNDPROC || type == FNID_CALLWNDPROCRET) {
+        next_wndproc_hook(c, type == FNID_CALLWNDPROCRET);
         return;
     }
     fprintf(stderr, "not: NtUserMessageCall: type %#x (message %#x) not implemented\n", type, (uint32_t)arg(c, 1));
@@ -9762,6 +9770,49 @@ void nt_user_call_next_hook_ex(struct call *c)
     } else if (nh->size && peek(c->q.pid, nh->lp, x, nh->size))
         nh->size = 0;
     hook_call(c, next, nh->code, arg(c, 1), nh->lp, nh->size != 0, x, nh->size, next_hook_done, nh);
+}
+
+/* CallNextHookEx in a WH_CALLWNDPROC(RET) hook, as user32 passes it: NtUserMessageCall(hwnd, msg, wParam, lParam,
+   &result, FNID_CALLWNDPROC(RET)); the hook after the one running with the CWPSTRUCT (CWPRETSTRUCT: lResult
+   ClientInfo's dwHookData) remade from them, its result to *result */
+static void next_wndproc_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    uint64_t *at = state, r = status ? 0 : hook_result(res, len);
+    if (*at)
+        poke(c->q.pid, *at, &r, 8);
+    free(at);
+    callback_finish(c, r);
+}
+
+static void next_wndproc_hook(struct call *c, int ret)
+{
+    uint64_t cur = 0, zero = 0;
+    int at = -1, id = ret ? WH_CALLWNDPROCRET : WH_CALLWNDPROC;
+    if (c->q.teb)
+        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+    for (int i = 0; i < NHOOK && cur; i++)
+        if (hooks[i].h && SP(hooks[i].obj) == cur && hooks[i].id == id)
+            at = i;
+    int ch[NHOOK], n = at < 0 ? 0 : hook_chain(c->q.pid, NT_ID(c->q.tid), id, ch), next = -1;
+    for (int i = 0; i + 1 < n; i++)
+        if (ch[i] == at)
+            next = ch[i + 1];
+    uint64_t *st = next >= 0 ? malloc(sizeof *st) : 0;
+    if (!st) {                          /* (the last hook: nothing more, 0) */
+        if (arg(c, 4))
+            poke(c->q.pid, arg(c, 4), &zero, 8);
+        done_value(c, 0);
+        return;
+    }
+    *st = arg(c, 4);
+    uint64_t lres = 0, v[5];
+    if (ret && c->q.teb)
+        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_dwHookData, &lres, 8);
+    int k = 0;
+    if (ret)
+        v[k++] = lres;
+    v[k++] = arg(c, 3), v[k++] = arg(c, 2), v[k++] = (uint32_t)arg(c, 1), v[k++] = arg(c, 0);
+    hook_call(c, next, 0 /* HC_ACTION */, 1, 0, 1, v, (uint32_t)(8 * k), next_wndproc_done, st);
 }
 
 /* NtUserCallMsgFilter(MSG *, code): WH_SYSMSGFILTER, then WH_MSGFILTER (TRUE: a hook took it) */
