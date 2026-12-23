@@ -1,0 +1,48 @@
+Rainyday (NOT, ticket 0169): user32 exports four of its Vista calls DXVK imports.
+
+ReactOS builds user32 for Server 2003 (DLL_EXPORT_VERSION 0x502): calls marked -version=0x600+ are left out of
+its exports though their code (user32_vista's, linked in) is there. DXVK's d3d9, d3d11 and dxgi import
+QueryDisplayConfig, GetDisplayConfigBufferSizes and DisplayConfigGetDeviceInfo (a monitor's name and HDR: they
+fail here, ERROR_NOT_SUPPORTED and the like, which DXVK takes), d3d9 also SetProcessDPIAware (FALSE): without
+them the DLLs do not load. Only exports are added.
+
+diff --git a/win32ss/user/user32/user32.spec b/win32ss/user/user32/user32.spec
+index d0c0c3d03cf..822ef484066 100644
+--- a/win32ss/user/user32/user32.spec
++++ b/win32ss/user/user32/user32.spec
+@@ -171,7 +171,7 @@
+ @ stdcall DisableProcessWindowsGhosting()
+ @ stdcall DispatchMessageA(ptr)
+ @ stdcall DispatchMessageW(ptr)
+-@ stdcall -version=0x600+ DisplayConfigGetDeviceInfo(ptr)
++@ stdcall DisplayConfigGetDeviceInfo(ptr)
+ @ stdcall -version=0x600+ DisplayConfigSetDeviceInfo(ptr)
+ @ stdcall DisplayExitWindowsWarnings(long)
+ @ stdcall DlgDirListA(long str long long long)
+@@ -290,7 +290,7 @@
+ @ stdcall GetDesktopWindow()
+ @ stdcall GetDialogBaseUnits()
+ @ stdcall -version=0x602+ GetDisplayAutoRotationPreferences(ptr)
+-@ stdcall -version=0x600+ GetDisplayConfigBufferSizes(long ptr ptr)
++@ stdcall GetDisplayConfigBufferSizes(long ptr ptr)
+ @ stdcall GetDlgCtrlID(long)
+ @ stdcall GetDlgItem(long long)
+ @ stdcall GetDlgItemInt(long long ptr long)
+@@ -586,7 +586,7 @@
+ # PrivateSetDbgTag
+ # PrivateSetRipFlags
+ @ stdcall PtInRect(ptr double)
+-@ stdcall -version=0x600+ QueryDisplayConfig(long ptr ptr ptr ptr ptr)
++@ stdcall QueryDisplayConfig(long ptr ptr ptr ptr ptr)
+ @ stdcall QuerySendMessage(ptr) NtUserQuerySendMessage
+ @ stdcall RealChildWindowFromPoint(long double) ; Direct call NtUserRealChildWindowFromPoint
+ @ stdcall RealGetWindowClass(long ptr long) RealGetWindowClassA
+@@ -690,7 +690,7 @@
+ @ stdcall SetMessageExtraInfo(long)
+ @ stdcall SetMessageQueue(long)
+ @ stdcall SetParent(long long) NtUserSetParent
+-@ stdcall -version=0x600+ SetProcessDPIAware()
++@ stdcall SetProcessDPIAware()
+ @ stdcall SetProcessDefaultLayout(long)
+ @ stdcall -version=0xA00+ SetProcessDpiAwarenessContext(long)
+ @ stdcall -version=0xA00+ SetProcessDpiAwarenessInternal(long)
