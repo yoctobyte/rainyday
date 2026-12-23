@@ -357,6 +357,8 @@ void handle_free(int pid, uint64_t h)
             file_locks_drop(pid, h);
             dirwatch_drop(pid, h);
         }
+        if (x->kind == H_PIPE)
+            dirwatch_drop(pid, h);      /* (its completion port's binding, kept there) */
         free(x->name);
         free(x->path);
         obj_put(x->o);
