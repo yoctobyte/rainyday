@@ -655,6 +655,19 @@ void nt_query_information_thread(struct call *c)
         done(c, out(c, info, len, &v, 4, retlen));
         return;
     }
+    case 1: {                           /* ThreadTimes: KERNEL_USER_TIMES (creation, exit, kernel, user), the host's
+                                           thread's own as /proc tells them */
+        char path[64];
+        struct pstat ts = { 0 };
+        snprintf(path, sizeof path, "/proc/%d/task/%d/stat", tpid, (int)tid);
+        if (pstat_read(path, &ts)) {
+            done(c, STATUS_INVALID_HANDLE);
+            return;
+        }
+        uint64_t b[4] = { boot_nt() + ts.start * TICK100NS, 0, ts.stime * TICK100NS, ts.utime * TICK100NS };
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
     case 12: {                          /* ThreadAmILastThread */
         uint32_t v = thread_count(c->q.pid) <= 1;
         done(c, out(c, info, len, &v, 4, retlen));
