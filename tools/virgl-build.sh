@@ -6,6 +6,8 @@
 # 1.3.0, not 1.2.0: 1.2.0's C11 threads emulation clashes with glibc 2.43's call_once (1.3.0 guards it).
 #   tools/virgl-build.sh [OUTDIR]   (default /scratch/rainyday/us/virgl/out: not-gpu, libvirglrenderer.so.1)
 #   VIRGL_WORK=DIR (tarball, source, build; default /scratch/rainyday/us/virgl)  MESA_PY=a venv with meson
+#   VIRGL_VENUS=1: with venus too (0169: Vulkan for DXVK; needs the Vulkan headers, and virgl_render_server, its
+#   process per context, goes beside not-gpu); its own build directory
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 ver=1.3.0
@@ -20,12 +22,15 @@ tar=$work/virglrenderer-$ver.tar.bz2
 echo "$sha  $tar" | sha256sum -c --quiet || { echo "virgl-build: $tar is not the tarball pinned here"; exit 1; }
 src=$work/virglrenderer-$ver
 [[ -d $src ]] || tar -C "$work" -xjf "$tar"
-b=$work/build-$ver
+venus=${VIRGL_VENUS:-0}
+b=$work/build-$ver; [[ $venus == 1 ]] && b=$b-venus
 export PATH=$py/bin:$PATH
-[[ -f $b/build.ninja ]] || meson setup "$b" "$src" -Dplatforms=egl -Dvenus=false -Dtests=false -Dvideo=false \
+[[ -f $b/build.ninja ]] || meson setup "$b" "$src" -Dplatforms=egl -Dvenus=$([[ $venus == 1 ]] && echo true || echo false) \
+  $([[ $venus == 1 ]] && echo -Drender-server-worker=process) -Dtests=false -Dvideo=false \
   -Dbuildtype=release > "$work/setup.log"
 ( ulimit -v 3000000; timeout 3600 nice -n 19 ninja -C "$b" -j2 > "$work/build.log" ) || { tail -20 "$work/build.log"; exit 1; }
 install -m 644 "$(readlink -f "$b/src/libvirglrenderer.so.1")" "$out/libvirglrenderer.so.1"
+[[ $venus == 1 ]] && install -m 755 "$b/server/virgl_render_server" "$out/virgl_render_server"
 nice -n 19 ${CC:-gcc} -O2 -Wall -std=gnu11 -imacros "$b/config.h" $(pkg-config --cflags libdrm) -I"$src/src/drm/drm-uapi" \
   -I"$src/src" -I"$src/src/mesa" -I"$src/src/mesa/util" -I"$src/src/mesa/compat" -I"$src/src/mesa/pipe" -I"$src/vtest" \
   -I"$b/src" -I"$src/src/gallium/include" -o "$out/not-gpu" "$here/../not/not-gpu.c" "$b/vtest/libvtest.a" \

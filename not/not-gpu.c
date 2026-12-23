@@ -8,6 +8,7 @@
    as file descriptors (SCM_RIGHTS), shared, never copied. It ends when the socket closes.
 
    NOTGPU_LOG=debug: all of virglrenderer's messages (else its warnings and errors) to stderr.
+   NOTGPU_VENUS=0: no Vulkan contexts in a venus build (0169; else they are on).
    NOTGPU_SOFT=1: EGL surfaceless (a software GL where there is no GPU, the test VM's); else EGL on the GPU's
    render node (NOTGPU_NODE=/dev/dri/renderD128 to pick one). NOTGPU_GLES=1: a GLES host context.
 
@@ -144,6 +145,25 @@ int main(void)
     int flags = VIRGL_RENDERER_USE_EGL | (soft ? VIRGL_RENDERER_USE_SURFACELESS : 0);
     if (getenv("NOTGPU_GLES") && *getenv("NOTGPU_GLES") == '1')
         flags |= VIRGL_RENDERER_USE_GLES;
+#ifdef ENABLE_VENUS
+    /* (0169: Vulkan contexts too, venus's capset, for Mesa's venus driver in the program: each context in a
+       render server process of its own, virgl_render_server beside not-gpu, RENDER_SERVER_EXEC_PATH) */
+    if (!getenv("NOTGPU_VENUS") || *getenv("NOTGPU_VENUS") != '0') {
+        flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER;
+        if (!getenv("RENDER_SERVER_EXEC_PATH")) {
+            static char rs[4096];
+            ssize_t n = readlink("/proc/self/exe", rs, sizeof rs - 32);
+            if (n > 0) {
+                rs[n] = 0;
+                char *sl = strrchr(rs, '/');
+                if (sl) {
+                    strcpy(sl + 1, "virgl_render_server");
+                    setenv("RENDER_SERVER_EXEC_PATH", rs, 0);
+                }
+            }
+        }
+    }
+#endif
     if (vtest_init_renderer(false, flags, getenv("NOTGPU_NODE"))) {
         fprintf(stderr, "not-gpu: no renderer (EGL%s)\n", soft ? " surfaceless" : "");
         return 1;
