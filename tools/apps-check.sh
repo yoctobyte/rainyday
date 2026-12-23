@@ -145,6 +145,13 @@ for name in "${names[@]}"; do
                 pre+=" timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'select sum(x) from t;' >> /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out; }"
                 app='sqlite3.exe -version' status=0 reg=0 secs=30 extra=80 mem=2G
                 out=('rulsw: bg-sq.out> wal' 'rulsw: bg-sq.out> 6' 'rulsw: bg-sq.out> sqlite status 0') ;;
+    java)       # (a JVM, 0193: Temurin 21's HotSpot runs user/apps/JHello (apps-fetch compiles it): a thread pool, an
+                #  implicit null check (a fault at 0 made NullPointerException), its stack guard pages
+                #  (StackOverflowError), a file, a loopback TCP socket)
+                pre+=" && { timeout -s KILL 300 ../../apps/java/bin/java.exe -Xmx256m -Xss1m -cp C:/apps/java/app JHello > /tmp/bg-java.out 2>&1; echo \"java status \$?\" >> /tmp/bg-java.out; }"
+                app='bin/java.exe -version' status=0 reg=0 secs=60 extra=320 mem=3G
+                out=('rulsw: bg-java.out> jhello: threads sum 500000500000' 'rulsw: bg-java.out> jhello: null pointer caught'
+                     'rulsw: bg-java.out> jhello: stack overflow caught$' 'rulsw: bg-java.out> jhello: ok' 'rulsw: bg-java.out> java status 0') ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)
