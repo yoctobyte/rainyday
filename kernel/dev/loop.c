@@ -411,3 +411,13 @@ const char *loop_backing(struct blkdev *d)
     struct loop *l = d->priv;
     return l->f ? l->name : 0;
 }
+
+/* the others beside it */
+int loop_value(struct blkdev *d, int what, uint64_t *v)
+{
+    struct loop *l = d->priv;
+    if (!l->f)
+        return -1;
+    *v = what == 0 ? (l->flags & LO_FLAGS_AUTOCLEAR) != 0 : what == 1 ? l->offset : what == 2 ? l->sizelimit : 0;
+    return 0;
+}

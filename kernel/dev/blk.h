@@ -102,6 +102,7 @@ long loop_ctl_ioctl(uint64_t req, uint64_t arg);                  /* /dev/loop-c
 void loop_open(struct blkdev *d, int delta);    /* a descriptor of it opened (1) or closed (-1) */
 void loop_released(struct blkdev *d);           /* unmounted: autoclear */
 const char *loop_backing(struct blkdev *d);     /* its file's name, or 0 */
+int loop_value(struct blkdev *d, int what, uint64_t *v);    /* 0 autoclear, 1 offset, 2 sizelimit, 3 dio; -1 unbound */
 #ifdef CONFIG_NBD
 void nbd_init(void);                            /* nbd0 .. nbd3, empty (dev/nbd.c) */
 long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);      /* -ENOTTY: not an nbd's */

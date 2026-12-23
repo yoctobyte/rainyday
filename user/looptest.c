@@ -22,6 +22,29 @@
 
 static int bad;
 
+/* /sys/block/loopN/loop/WHAT as a number; -1: not to be read, -2: no /sys here */
+static long sysval(const char *dev, const char *what)
+{
+    char p[96], b[32];
+    snprintf(p, sizeof p, "/sys/block/%s/loop", dev + 5);
+    if (access(p, F_OK) < 0)
+        return -2;
+    snprintf(p, sizeof p, "/sys/block/%s/loop/%s", dev + 5, what);
+    int f = open(p, O_RDONLY);
+    long n = f < 0 ? -1 : (long)read(f, b, sizeof b - 1);
+    if (f >= 0)
+        close(f);
+    if (n <= 0)
+        return -1;
+    b[n] = 0;
+    return strtol(b, 0, 10);
+}
+static int sysis(const char *dev, const char *what, long v)
+{
+    long g = sysval(dev, what);
+    return g == v || g == -2;
+}
+
 static void check(const char *what, int ok)
 {
     if (!ok) {
@@ -90,6 +113,8 @@ int main(int argc, char **argv)
                     info.lo_offset == 4096 && info.lo_sizelimit == 128 * 1024 &&
                     (info.lo_flags & LO_FLAGS_AUTOCLEAR) && info.lo_inode == st.st_ino &&
                     strcmp((char *)info.lo_file_name, file) == 0);
+    check("sysfs: autoclear, offset, sizelimit, dio", sysis(dev, "autoclear", 1) && sysis(dev, "offset", 4096) &&
+                    sysis(dev, "sizelimit", 128 * 1024) && sysis(dev, "dio", 0));
     int again = open(dev, O_RDONLY);
     close(lfd);
     check("held by another descriptor", ioctl(again, LOOP_GET_STATUS64, &info) == 0);
@@ -117,9 +142,11 @@ int main(int argc, char **argv)
     check("clear while held: ok", other >= 0 && ioctl(lfd, LOOP_CLR_FD, 0) == 0);
     check("still bound, autoclear", ioctl(lfd, LOOP_GET_STATUS64, &info) == 0 && (info.lo_flags & LO_FLAGS_AUTOCLEAR));
     close(lfd);
+    check("sysfs: autoclear", sysis(dev, "autoclear", 1));
     check("still bound while the other holds it", ioctl(other, LOOP_GET_STATUS64, &info) == 0);
     close(other);
     lfd = open(dev, O_RDONLY);
+    check("sysfs: nothing once unbound", sysis(dev, "autoclear", -1) && sysis(dev, "offset", -1));
     check("gone at the last close", lfd >= 0 && ioctl(lfd, LOOP_GET_STATUS64, &info) == -1 && errno == ENXIO);
     close(lfd);
     close(rfd);
