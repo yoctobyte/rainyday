@@ -254,9 +254,16 @@ void tsc_resume(uint64_t ns)
    several times in every system call and switch: ticket 0157) */
 static uint64_t div_hz(uint64_t x, uint64_t *rem)
 {
-    uint64_t q, lo;
+    uint64_t q;
+#ifdef __i386__                         /* (four products of halves) */
+    uint32_t xl = (uint32_t)x, xh = (uint32_t)(x >> 32), il = (uint32_t)tsc_inv, ih = (uint32_t)(tsc_inv >> 32);
+    uint64_t m = (uint64_t)xh * il + ((uint64_t)xl * il >> 32), n = (uint64_t)xl * ih + (uint32_t)m;
+    q = (uint64_t)xh * ih + (m >> 32) + (n >> 32);
+#else
+    uint64_t lo;
     __asm__ ("mulq %3" : "=d"(q), "=a"(lo) : "a"(x), "rm"(tsc_inv) : "cc");
     (void)lo;
+#endif
     uint64_t r = x - q * tsc_hz;
     while (r >= tsc_hz) {
         q++;

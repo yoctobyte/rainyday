@@ -3,6 +3,7 @@
 #ifndef RAINYDAY_FS_H
 #define RAINYDAY_FS_H
 
+#include "asm/layout.h"
 #include <stdint.h>
 #include <stddef.h>
 #include "config.h"
@@ -538,7 +539,15 @@ extern int poll_chan;
 int file_poll(struct file *f);                  /* POLL* bits (syscall.c) */
 
 /* event files: eventfd, timerfd, signalfd, epoll (event.c) */
-struct epoll_event_k;
+/* packed on x86-64 only (Linux's EPOLL_PACKED); elsewhere data is aligned as
+   it is there: to 8, but on i386 to 4 */
+struct epoll_event_k {
+    uint32_t events;
+#ifdef ARCH_EPOLL_PADDED
+    uint32_t pad;
+#endif
+    uint64_t data;
+} __attribute__((packed));
 int event_poll(struct file *f);
 long event_read(struct file *f, void *buf, uint64_t n);
 long event_write(struct file *f, const void *buf, uint64_t n);

@@ -1032,7 +1032,7 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
 }
 
 #ifdef ARCH_STAT64
-/* struct stat64 of ARM's 32-bit ABI (arch/arm/include/uapi/asm/stat.h) */
+/* struct stat64 of ARM's and i386's 32-bit ABIs (their uapi asm/stat.h) */
 struct stat64_k {
     uint64_t dev;
     uint32_t pad0, ino32, mode, nlink, uid, gid;
@@ -1044,7 +1044,7 @@ struct stat64_k {
     uint32_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
     uint64_t ino;
 };
-_Static_assert(sizeof(struct stat64_k) == 104, "stat64");
+_Static_assert(sizeof(struct stat64_k) == (_Alignof(struct { uint64_t v; }) == 4 ? 96 : 104), "stat64");       /* (i386 aligns to 4) */
 
 static long stat_out(unsigned long out, const struct linux_stat *s)
 {
@@ -3055,7 +3055,8 @@ static long sys_shmctl_u(int id, int cmd, unsigned long buf)
     return ipc_bounced(shmctl_k, id, cmd, buf, SHMID_SIZE, 0);
 }
 
-static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned long timeout)
+/* words32: the timeout is two 32-bit words (ipc's from a 32-bit program) */
+static long semtimedop_in(int id, unsigned long ops, uint64_t nops, unsigned long timeout, int words32)
 {
     if (nops > 64)
         return nops > 0x7FFFFFFF ? -EINVAL : -E2BIG;
@@ -3064,9 +3065,18 @@ static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned 
        another thread could change it between) */
     uint16_t k[64 * 3];
     int64_t t[2];
-    if (copy_from_user(k, ops, nops * 6) || (timeout && copy_from_user(t, timeout, sizeof t)))
+    int32_t w[2];
+    if (copy_from_user(k, ops, nops * 6) ||
+        (timeout && (words32 ? copy_from_user(w, timeout, sizeof w) : copy_from_user(t, timeout, sizeof t))))
         return -EFAULT;
+    if (timeout && words32)
+        t[0] = w[0], t[1] = w[1];
     return sys_semtimedop(id, (const struct sembuf_k *)k, (int)nops, timeout ? t : 0);
+}
+
+static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned long timeout)
+{
+    return semtimedop_in(id, ops, nops, timeout, 0);
 }
 
 static long sys_semctl_u(int id, int num, int cmd, uint64_t arg)
@@ -3131,37 +3141,69 @@ static long sys_msgctl_u(int id, int cmd, unsigned long buf)
     return ipc_bounced(msgctl_k, id, cmd, buf, MSQID_SIZE, 0);
 }
 
+#ifdef __NR_socketcall
+/* socketcall(which, args): the socket calls through one number, their
+   arguments words in memory (i386's libcs, older ones of powerpc) */
+static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5);
+
+static long sys_socketcall(struct trapframe *tf, unsigned which, uint64_t args)
+{
+    static const struct { uint16_t nr; uint8_t n; } calls[] = {
+        [1] = { __NR_socket, 3 }, [2] = { __NR_bind, 3 }, [3] = { __NR_connect, 3 }, [4] = { __NR_listen, 2 },
+        [5] = { __NR_accept4, 3 }, [6] = { __NR_getsockname, 3 }, [7] = { __NR_getpeername, 3 },
+        [8] = { __NR_socketpair, 4 }, [9] = { __NR_sendto, 4 }, [10] = { __NR_recvfrom, 4 },
+        [11] = { __NR_sendto, 6 }, [12] = { __NR_recvfrom, 6 }, [13] = { __NR_shutdown, 2 },
+        [14] = { __NR_setsockopt, 5 }, [15] = { __NR_getsockopt, 5 }, [16] = { __NR_sendmsg, 3 },
+        [17] = { __NR_recvmsg, 3 }, [18] = { __NR_accept4, 4 }, [20] = { __NR_sendmmsg, 4 },
+    };                                  /* (19, recvmmsg with 32-bit time: ENOSYS, the libcs' own number for it serves) */
+    uint8_t b[6 * UWORD];
+    uint64_t a[6] = { 0 };
+    if (which < 1 || which > 20)
+        return -EINVAL;
+    which = (unsigned)array_index_nospec(which, 21);
+    if (!calls[which].n)
+        return -ENOSYS;
+    if (copy_from_user(b, args, calls[which].n * UWORD))
+        return -EFAULT;
+    for (int i = 0; i < calls[which].n; i++)
+        a[i] = get_word(b + i * UWORD);
+    return dispatch_args(tf, calls[which].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+#endif
+
 #ifdef __NR_ipc
 /* ipc(call, first, second, third, ptr, fifth): the System V calls through one
-   number, as powerpc's libcs make them (the older half of the arches had it) */
+   number, as powerpc's and i386's libcs make them (the older half of the
+   arches had it) */
 static long sys_ipc(uint32_t call, uint64_t first, uint64_t second, uint64_t third, uint64_t ptr, uint64_t fifth)
 {
-    uint64_t w[2];
+    uint8_t b[2 * UWORD];               /* (words of the program's) */
     switch (call & 0xFFFF) {
     case 1:  return sys_semtimedop_u((int)first, ptr, second, 0);
     case 2:  return sys_semget((int32_t)first, (int)second, (int)third);
     case 3:                                             /* (semctl's fourth, by address) */
         if (!ptr)
             return -EINVAL;
-        if (copy_from_user(w, ptr, 8))
+        if (copy_from_user(b, ptr, UWORD))
             return -EFAULT;
-        return sys_semctl_u((int)first, (int)second, (int)third, w[0]);
-    case 4:  return sys_semtimedop_u((int)first, ptr, second, fifth);
+        return sys_semctl_u((int)first, (int)second, (int)third, get_word(b));
+    case 4:  return semtimedop_in((int)first, ptr, second, fifth, UWORD == 4);
     case 11: return sys_msgsnd_u((int)first, ptr, second, (int)third);
     case 12:
         if (call >> 16)
-            return sys_msgrcv_u((int)first, ptr, second, (int64_t)fifth, (int)third);
-        if (copy_from_user(w, ptr, 16))                 /* (the buffer and the type) */
+            return sys_msgrcv_u((int)first, ptr, second, arg_long(fifth), (int)third);
+        if (copy_from_user(b, ptr, sizeof b))           /* (the buffer and the type) */
             return -EFAULT;
-        return sys_msgrcv_u((int)first, w[0], second, (int64_t)w[1], (int)third);
+        return sys_msgrcv_u((int)first, get_word(b), second, arg_long(get_word(b + UWORD)), (int)third);
     case 13: return sys_msgget((int32_t)first, (int)second);
     case 14: return sys_msgctl_u((int)first, (int)second, ptr);
     case 21: {
         long at = sys_shmat((int)first, ptr, (int)second);
         if (at < 0 && at > -4096)
             return at;
-        w[0] = (uint64_t)at;
-        return copy_to_user(third, w, 8);
+        put_word(b, (uint64_t)at);
+        return copy_to_user(third, b, UWORD);
     }
     case 22: return sys_shmdt(ptr);
     case 23: return sys_shmget((int32_t)first, second, (int)third);
@@ -3886,7 +3928,7 @@ static long sys_memfd_create(unsigned long uname, unsigned flags)
 
 /* ---- the event files (fs/event.c) ---- */
 
-#define EPOLL_EVENT_SIZE (UWORD == 4 ? 16 : 12)   /* (fs/event.c: packed on x86-64 only) */
+#define EPOLL_EVENT_SIZE sizeof(struct epoll_event_k)     /* (12 or 16: fs.h) */
 
 static long sys_epoll_pwait(int epfd, unsigned long events, int max, int64_t timeout, uint64_t set,
                             uint64_t size)
@@ -6111,6 +6153,31 @@ static long dispatch(struct trapframe *tf)
        qemu-xtensa -strace, 2026-11-26). Each onto its 64-bit call; one
        this ABI has no number for (it is past SYS_NR_BOUND): its handler. */
 #define PAIR(lo, hi) ((uint32_t)(lo) | (uint64_t)(hi) << 32)
+#ifdef ARCH_PAIRS_PACKED                /* (i386: in the next two, even or odd) */
+    switch (nr) {
+    case __NR_pread64: case __NR_pwrite64:          /* fd, buf, count, pos */
+        a3 = PAIR(a3, a4);
+        break;
+    case __NR_truncate64:                           /* path, len */
+        nr = __NR_truncate, a1 = PAIR(a1, a2);
+        break;
+    case __NR_ftruncate64:
+        nr = __NR_ftruncate, a1 = PAIR(a1, a2);
+        break;
+    case __NR_fallocate:                            /* fd, mode, off, len */
+        a2 = PAIR(a2, a3), a3 = PAIR(a4, a5);
+        break;
+    case __NR_fadvise64_64:                         /* fd, off, len, advice */
+        return sys_advise((long)a0, (int64_t)PAIR(a1, a2), (int64_t)PAIR(a3, a4), (int)a5);
+    case __NR_fadvise64:                            /* fd, off, a 32-bit len, advice */
+        return sys_advise((long)a0, (int64_t)PAIR(a1, a2), arg_long(a3), (int)a4);
+    case __NR_readahead:                            /* fd, off, count */
+        a1 = PAIR(a1, a2), a2 = a3;
+        break;
+    case __NR_sync_file_range:                      /* fd, off, nbytes, flags */
+        return sys_sync_file_range((long)a0, (int64_t)PAIR(a1, a2), (int64_t)PAIR(a3, a4), (unsigned)a5);
+    }
+#else
     switch (nr) {
     case __NR_pread64: case __NR_pwrite64:          /* fd, buf, count, -, pos */
         a3 = PAIR(a4, a5);
@@ -6132,6 +6199,7 @@ static long dispatch(struct trapframe *tf)
     case __NR_sync_file_range2:                     /* fd, flags, off, nbytes */
         return sys_sync_file_range((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (unsigned)a1);
     }
+#endif
 #undef PAIR
 #endif
     return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
@@ -6548,6 +6616,18 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     }
     case __NR_brk:                return sys_brk(a0);
     case __NR_mmap:               return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
+#ifdef __NR_old_mmap                    /* (i386's first: its six arguments in memory, the offset in bytes) */
+    case __NR_old_mmap: {
+        uint32_t w[6];
+        if (copy_from_user(w, a0, sizeof w))
+            return -EFAULT;
+        return w[5] & 4095 ? -EINVAL : sys_mmap(w[0], w[1], (int)w[2], (int)w[3], (long)(int32_t)w[4], w[5]);
+    }
+    case __NR_waitpid:            return proc_wait4((int)a0, a1, (int)a2, 0);
+#endif
+#ifdef __NR_socketcall
+    case __NR_socketcall:         return sys_socketcall(tf, (unsigned)a0, a1);
+#endif
 #ifdef __NR_mmap2
     case __NR_mmap2:              return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5 * 4096);  /* (32-bit arches: the offset in 4 KiB units) */
 #endif

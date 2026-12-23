@@ -18,6 +18,7 @@
 #include "../cred.h"
 #include "../errno.h"
 #include "../uaccess.h"
+#include "../uabi.h"
 #include "../kmalloc.h"
 #include "../random.h"
 #include "../lib/string.h"
@@ -50,7 +51,7 @@
 struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF reads it */
     char name[16];
     uint16_t flags;
-    uint8_t pad[22];
+    uint8_t pad[UWORD == 4 ? 14 : 22];
 };
 
 #define NO_ID 0xFFFFFFFFu

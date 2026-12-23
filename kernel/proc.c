@@ -1686,9 +1686,12 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
 long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigned long ctid, uint64_t tls,
                unsigned long pidfd)
 {
+#ifndef ARCH_TLS_ERROR
+#define ARCH_TLS_ERROR EPERM            /* (as Linux's ARCH_SET_FS) */
+#endif
     struct proc *p = current, *l = proc_leader(current);
     if ((flags & CLONE_SETTLS) && !arch_tls_ok(tls))
-        return -EPERM;                  /* (as Linux's ARCH_SET_FS) */
+        return -ARCH_TLS_ERROR;
     int nr = ns_clone_check(flags);
     if (nr < 0)
         return nr;

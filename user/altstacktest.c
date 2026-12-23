@@ -112,6 +112,7 @@ static void install(int sig, void (*f)(int, siginfo_t *, void *), int flags)
     sigaction(sig, &sa, 0);
 }
 
+#ifdef __x86_64__
 static volatile unsigned long gs_in_handler;
 static void gs_handler(int s)
 {
@@ -120,6 +121,7 @@ static void gs_handler(int s)
     syscall(SYS_arch_prctl, ARCH_GET_GS, &g);
     gs_in_handler = g;
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -206,7 +208,7 @@ int main(int argc, char **argv)
     check("hwcap", (aux(AT_HWCAP) & 1) != 0);              /* fpu */
     check("auxv file", aux(AT_PAGESZ) == 4096 && aux(AT_UID) == getuid());
     const char *plat = (const char *)getauxval(AT_PLATFORM);
-    check("platform", plat && strcmp(plat, "x86_64") == 0);
+    check("platform", plat && strcmp(plat, sizeof(long) == 8 ? "x86_64" : "i686") == 0);
     check("clktck", getauxval(AT_CLKTCK) == 100);
     check("minsigstksz", getauxval(AT_MINSIGSTKSZ) >= 1024);
     if (getuid() == 0) {
@@ -247,6 +249,7 @@ int main(int argc, char **argv)
             printf("altstacktest: got \"%s\"\n", line);
     }
 
+#ifdef __x86_64__
     {   /* a thread's GS base (NT's TEB under NOT, set by arch_prctl) kept across a handler, as Linux keeps it */
         static char gsarea[64];
         unsigned long before = (unsigned long)gsarea, in = 0, after = 0;
@@ -263,6 +266,7 @@ int main(int argc, char **argv)
         if (in != before || after != before)
             printf("altstacktest: GS %#lx: in the handler %#lx, after %#lx\n", before, in, after);
     }
+#endif
 
     if (!bad)
         printf("altstacktest: ok\n");

@@ -16,15 +16,25 @@ void machine_halt(int code) __attribute__((noreturn));
 void machine_restart(void);     /* returns if it could not */
 void machine_stop_others(void); /* power off, restart, panic: the other CPUs halted */
 #include "config.h"
-#ifdef CONFIG_AML
+struct blkdev;
+#if defined CONFIG_AML && !defined __i386__
 int arch_can_suspend(void);     /* suspend to RAM (ACPI S3) is there */
 int arch_suspend(void);         /* 0: slept and woke; -errno (on CPU 0 only) */
 int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
-struct blkdev;
 int arch_can_hibernate(void);   /* hibernation (an image to disk, then off) is there */
 int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it did not go */
 void arch_hib_resume(struct blkdev *d); /* at boot: an image on d taken back (no return), else nothing */
 void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
+#else                                   /* (i686: suspend.c is 64-bit) */
+static inline int arch_can_suspend(void) { return 0; }
+static inline int arch_suspend(void) { return -19; }
+static inline int arch_suspend_cpu(void) { return 0; }
+static inline int arch_can_hibernate(void) { return 0; }
+static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
+static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
+static inline void arch_hib_mark(void) {}
+#endif
+#ifdef CONFIG_AML
 /* the firmware's ACPI tables as Linux's /sys/firmware/acpi/tables names
    them (a signature, numbered from 1 when there are several): the i-th; 1 none at i; -1 past the last */
 int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len);
@@ -36,14 +46,6 @@ static inline int arch_smbios(const void **ep, uint32_t *eplen, const void **tab
     (void)ep, (void)eplen, (void)table, (void)tlen;
     return -1;
 }
-static inline int arch_can_suspend(void) { return 0; }
-static inline int arch_suspend(void) { return -19; }
-static inline int arch_suspend_cpu(void) { return 0; }
-struct blkdev;
-static inline int arch_can_hibernate(void) { return 0; }
-static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
-static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
-static inline void arch_hib_mark(void) {}
 static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
 { (void)i; (void)name; (void)p; (void)len; return -1; }
 #endif

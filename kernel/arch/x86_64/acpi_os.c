@@ -36,7 +36,7 @@ void aml_os_log(const char *fmt, ...)
 
 /* memory: the direct map below 4 GiB; above it, pages mapped once and
    kept (a few, as the firmware's regions are few) */
-#define NMAPS 16
+#define NMAPS 64                        /* (i686: its regions lie past the direct map) */
 static struct { uint64_t page; uint8_t *va; } maps[NMAPS];
 
 static volatile uint8_t *mem_at(uint64_t addr, int bytes)
@@ -133,19 +133,9 @@ int aml_os_pci(int write, uint16_t seg, uint8_t bus, uint8_t dev, uint8_t fn,
     return -1;
 }
 
-struct sdt_hdr {
-    char sig[4];
-    uint32_t length;
-    uint8_t revision, checksum;
-    char oem[6], oem_table[8];
-};
-
 const void *aml_os_map_table(uint64_t addr)
 {
-    if (addr + sizeof(struct sdt_hdr) > DIRECT_MAP_SIZE)
-        return 0;
-    const struct sdt_hdr *h = P2V(addr);
-    return addr + h->length <= DIRECT_MAP_SIZE ? h : 0;
+    return acpi_table_at(addr);
 }
 
 static int id_is(const char *field, int n, const char *want)
@@ -161,6 +151,13 @@ static int id_is(const char *field, int n, const char *want)
     }
     return 1;
 }
+
+struct sdt_hdr {
+    char sig[4];
+    uint32_t length;
+    uint8_t revision, checksum;
+    char oem[6], oem_table[8];
+};
 
 const void *aml_os_find_table(const char sig[4], const char *oem_id, const char *oem_table_id)
 {

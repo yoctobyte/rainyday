@@ -13,6 +13,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 arch=${1:?usage: archtest.sh ARCH [IMAGE]}
 kernel=${2:-$here/../kernel/build/gcc-$arch/Image}
+[[ $arch == i686 && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
 payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-arch.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
@@ -87,7 +88,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   : > log
   [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
-    -qmp unix:qmp,server=on,wait=off -serial stdio -global virtio-mmio.force-legacy=false \
+    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 ]] || echo "-global virtio-mmio.force-legacy=false") \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
   rc=$?
@@ -106,7 +107,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   ) &
 }
 names=()
-qemu=${arch%le}; [[ $arch == armv7 ]] && qemu=arm
+qemu=${arch%le}; [[ $arch == armv7 ]] && qemu=arm; [[ $arch == i686 ]] && qemu=i386
 done=33                         # QEMU's status after a shutdown
 mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
 # PCI: each device on the root bus or behind a port of its own
@@ -168,6 +169,18 @@ armv7)
   run pci-msi 2 -machine virt -cpu cortex-a15 "${pci[@]}" -device e1000,netdev=n0
   msi=none
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
+i686)                           # (by KVM where there is one; the old CPUs emulated)
+  done=0 disks=1 msi=none
+  virtio=(-device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
+  host=(-cpu qemu32); [[ -w /dev/kvm ]] && host=(-enable-kvm -cpu host)
+  run pentium2 1 -machine pc -cpu pentium2 "${virtio[@]}"
+  run pentium3-smp2 2 -machine pc -cpu pentium3 -device e1000,netdev=n0 -device virtio-blk-pci,drive=d0
+  mem=3G                        # (more RAM than the kernel maps)
+  run host-3g-smp4 4 -machine pc "${host[@]}" "${virtio[@]}"
+  mem=512M
+  run max-smp2 2 -machine q35 -cpu max "${virtio[@]}"
+  disks=3 msi=vec
+  run pci-msi 2 -machine q35 "${host[@]}" "${pci[@]}" -device e1000,netdev=n0 ;;
 riscv64)
   disks=1 msi=none
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"

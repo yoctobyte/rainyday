@@ -14,6 +14,7 @@
 #include "../errno.h"
 #include "../uaccess.h"
 #include "../ns.h"
+#include "../uabi.h"
 #include "../kprintf.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
@@ -1702,13 +1703,13 @@ struct ifreq_k {
         struct { uint16_t family; uint8_t data[14]; } hw;
         int16_t flags;
         int32_t ivalue;
-        uint8_t raw[24];
+        uint8_t raw[UWORD == 4 ? 16 : 24];      /* (struct ifmap has two longs) */
     } u;
 };
 
 /* struct rtentry, the parts route uses */
 struct rtentry_k {
-    uint64_t pad1;
+    uint8_t pad1[UWORD];
     struct sockaddr_in_k dst, gateway, genmask;
     uint16_t flags;
 };
@@ -1731,9 +1732,12 @@ static void put_in(struct sockaddr_in_k *sa, uint32_t ip)
 long net_ioctl(uint64_t req, unsigned long arg)
 {
     if (req == SIOCGIFCONF) {
-        struct { int32_t len, pad; uint64_t buf; } c;
-        if (copy_from_user(&c, arg, sizeof c))
+        struct { int32_t len; uint64_t buf; } c;
+        uint8_t w[2 * UWORD];           /* (an int, aligned as the pointer after it) */
+        if (copy_from_user(w, arg, sizeof w))
             return -EFAULT;
+        memcpy(&c.len, w, 4);
+        c.buf = get_word(w + UWORD);
         int n = LO_ADDR ? 1 : 0;
         for (int i = 0; i < NETDEV_MAX; i++)
             n += nl_used(i) && netdevs[i].ip;

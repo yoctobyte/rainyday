@@ -307,13 +307,32 @@ NTSTATUS WINAPI notext_D3DKMTEscape(const void *e) { (void)e; return NOTEXT_STAT
 
 /* RtlFindExportedRoutineByName: a module's export by name, from its export table (no forwarders followed, as
    on Windows). Wine's DLLs look for their Unix side's entry in ntdll with it: not there, so they go without. */
+/* (Wine's wow64 writes the 32-bit ntdll's __wine_syscall_dispatcher and __wine_unix_call_dispatcher, and wow64cpu
+   reads the 64-bit one's __wine_unix_call_dispatcher: ReactOS's have none. Variables of ours instead, 0200: the
+   system calls go through TEB32's WOW32Reserved, which wow64 sets too (peload's stub at SharedUserData's
+   SystemCall); Unix calls fail) */
+static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args) { (void)h, (void)code, (void)args; return NOTEXT_STATUS_NOT_SUPPORTED; }
+static ULONG notext_wine_syscall_dispatcher32, notext_wine_unix_call_dispatcher32;
+static void *notext_wine_unix_call_dispatcher64 = (void *)notext_no_unix_call;
+static PVOID notext_wine_variable(PVOID base, PCSTR name, int is32)
+{
+    (void)base;
+    if (!strcmp(name, "__wine_syscall_dispatcher"))
+        return is32 ? &notext_wine_syscall_dispatcher32 : 0;
+    if (!strcmp(name, "__wine_unix_call_dispatcher"))
+        return is32 ? (PVOID)&notext_wine_unix_call_dispatcher32 : (PVOID)&notext_wine_unix_call_dispatcher64;
+    return 0;
+}
+
 PVOID NTAPI notext_RtlFindExportedRoutineByName(PVOID base, PCSTR name)
 {
     BYTE *b = base;
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-    IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    int is32 = nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC;   /* (a 32-bit module's: WoW64, 0200) */
+    IMAGE_DATA_DIRECTORY *dd = is32 ? &((IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT]
+                                    : &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
     if (!dd->Size)
-        return 0;
+        return notext_wine_variable(base, name, is32);
     IMAGE_EXPORT_DIRECTORY *ex = (IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
     DWORD *names = (DWORD *)(b + ex->AddressOfNames), *funcs = (DWORD *)(b + ex->AddressOfFunctions);
     WORD *ords = (WORD *)(b + ex->AddressOfNameOrdinals);
@@ -329,7 +348,7 @@ PVOID NTAPI notext_RtlFindExportedRoutineByName(PVOID base, PCSTR name)
         }
         if (c < 0) lo = mid + 1; else hi = mid;
     }
-    return 0;
+    return notext_wine_variable(base, name, is32);
 }
 
 /* gdi32's font-file calls behind DirectWrite's GDI interop (a DirectWrite font from a GDI one): Windows 10's,
@@ -845,6 +864,8 @@ NOTEXT_SYSCALL(NtGetNextProcess, 297)
 NOTEXT_SYSCALL(NtGetNextThread, 298)
 NOTEXT_SYSCALL(NtInitializeNlsFiles, 299)
 NOTEXT_SYSCALL(NtGetNlsSectionPtr, 300)
+NOTEXT_SYSCALL(NtWow64CsrCall, 301)   /* (NOT's own: a 32-bit program's CSR calls, nt_csr.c; no export) */
+NTSTATUS WINAPI notext_NtWow64CsrCall(ULONG kind, UINT *args);
 
 NTSTATUS WINAPI notext_NtNotImplemented(void) { return NOTEXT_STATUS_NOT_IMPLEMENTED; }
 
@@ -943,6 +964,38 @@ int __cdecl notext___wine_dbg_output(const char *s) { return s ? (int)strlen(s) 
 #include "wow64map.h"
 #define NOTEXT_STATUS_INVALID_SYSTEM_SERVICE ((NTSTATUS)0xC000001CL)
 typedef NTSTATUS (WINAPI *notext_svc_fn)(UINT, UINT *);
+/* (WoW64's file redirection, 0200: Wine's wow64 sends \??\C:\windows\system32\... to syswow64, the path
+   spelled so. NOT's system root is C:\ReactOS, which a 32-bit ntdll and kernel32 name their system32 by: such a
+   path is spelled as Wine's first, and Wine's rules (its exceptions: drivers\etc, spool, ...) then hold. The
+   new name: on the 32-bit stack, below the caller's arguments (nothing of the caller's lives there during the
+   call; an APC comes after it); the OBJECT_ATTRIBUTES32 copied there too, the arguments copied with it pointing
+   at the copy. A name with a root directory: as it is) */
+static NTSTATUS notext_wow64_redirect(notext_svc_fn real, UINT svc, UINT *args, int oa_arg, int nargs)
+{
+    static const WCHAR ros[] = L"\\??\\C:\\ReactOS\\system32", win[] = L"\\??\\C:\\windows\\system32";
+    const ULONG pl = sizeof ros / sizeof *ros - 1;
+    ULONG *oa = (ULONG *)(ULONG_PTR)args[oa_arg];       /* OBJECT_ATTRIBUTES32: Length, RootDirectory, ObjectName, ... */
+    USHORT *us = oa && !oa[1] ? (USHORT *)(ULONG_PTR)oa[2] : 0;
+    WCHAR *name = us ? (WCHAR *)(ULONG_PTR)*(ULONG *)(us + 2) : 0;
+    ULONG len = us ? us[0] / 2u : 0;
+    if (!name || len < pl || _wcsnicmp(name, ros, pl) || (len > pl && name[pl] != '\\') || len > 0x200)
+        return real(svc, args);
+    BYTE *at = (BYTE *)(((ULONG_PTR)args - 0x800) & ~(ULONG_PTR)7);
+    ULONG *oa2 = (ULONG *)at;
+    USHORT *us2 = (USHORT *)(at + 0x20);
+    WCHAR *n2 = (WCHAR *)(at + 0x30);
+    memcpy(oa2, oa, 0x18);
+    memcpy(n2, win, sizeof win - sizeof *win);
+    memcpy(n2 + pl, name + pl, (len - pl) * sizeof *name);
+    us2[0] = (USHORT)(len * 2), us2[1] = (USHORT)(len * 2);
+    *(ULONG *)(us2 + 2) = (ULONG)(ULONG_PTR)n2;
+    oa2[2] = (ULONG)(ULONG_PTR)us2;
+    UINT a[12];
+    memcpy(a, args, nargs * sizeof *a);
+    a[oa_arg] = (UINT)(ULONG_PTR)oa2;
+    return real(svc, a);
+}
+
 NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
 {
     static notext_svc_fn real;
@@ -953,7 +1006,20 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
             return NOTEXT_STATUS_NOT_IMPLEMENTED;
     }
     UINT table = num >> 12 & 3, id = num & 0xFFF;
+    if (table == 0)                     /* (LPC, which Wine's thunks leave out: NOT's CSR calls, in i386's layouts) */
+        switch (id) {
+        case 33: return notext_NtWow64CsrCall(1, args);     /* NtConnectPort */
+        case 218: return notext_NtWow64CsrCall(2, args);    /* NtSecureConnectPort */
+        case 208: return notext_NtWow64CsrCall(3, args);    /* NtRequestWaitReplyPort */
+        case 195: return notext_NtWow64CsrCall(4, args);    /* NtRegisterThreadTerminatePort */
+        }
     if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
         return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;
+    switch (id) {                       /* (the file calls that name a path: system32's redirected, above) */
+    case 39: return notext_wow64_redirect(real, wow64map[id], args, 2, 11);    /* NtCreateFile */
+    case 122: return notext_wow64_redirect(real, wow64map[id], args, 2, 6);    /* NtOpenFile */
+    case 145: case 156: return notext_wow64_redirect(real, wow64map[id], args, 0, 2);  /* NtQuery(Full)AttributesFile */
+    case 65: return notext_wow64_redirect(real, wow64map[id], args, 0, 1);     /* NtDeleteFile */
+    }
     return real(wow64map[id], args);
 }

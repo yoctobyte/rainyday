@@ -25,7 +25,7 @@
 #define PROTO           5
 #define SUBPROTO        2               /* (what Linux 6 says: protocol 5.2) */
 #define PTYPE_MISSING_DIRECT 5
-#define PKT_SIZE        304             /* struct autofs_v5_packet, padded */
+#define PKT_SIZE (_Alignof(struct { uint64_t v; }) == 4 ? 300 : 304)      /* struct autofs_v5_packet, padded (not on i386) */
 #define MAGIC           0x0187
 
 struct await {

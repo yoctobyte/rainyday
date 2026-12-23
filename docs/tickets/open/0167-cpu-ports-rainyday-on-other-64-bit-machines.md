@@ -219,3 +219,20 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Left:* no drivers for the board's SD card, USB (and so network), or the firmware's framebuffer (mailbox). Real
   hardware not seen, and two things QEMU does not show: a page table walk past the data cache (vm.c cleans each entry)
   and the VFP11's bounces (denormals and the like trap to the kernel, which here gives SIGILL: needs support code).
+- 2026-12-24: **i686 runs: a 32-bit PC (kernel/arch/i686, profile `i686`, gcc -m32)**, its CPU with PAE and FXSAVE: a
+  Pentium II or newer; an older one is told so on the screen and serial port and stops. Its own: boot.S (Multiboot 1, 2 and PVH),
+  entry.S (int 0x80; Linux's selectors), cpu.c, vm.c (PAE through arch/common/vm.c), thread.c (TLS segments), signal.c,
+  ptrace_regs.c, 64-bit division and atomics. The PC's devices, interrupts, clock, ACPI with its interpreter and the
+  other CPUs' start are arch/x86_64's files, compiled for 32 bits. 2 GiB for a program; RAM past 1.5 GiB is not used
+  (said at boot).
+  *Tests:* the unit list with 2 CPUs, 139 of 139 (new: i386test: the calls only i386 has, and the worst a program can
+  leave in its segment registers and flags); tools/archtest.sh i686: Pentium II, two Pentium IIIs, 4 CPUs with 3 GiB,
+  q35 with message interrupts and a disk put in and pulled out; tools/archalpine.sh i686: installed Alpine x86, off by
+  command and by the power button; from GRUB with its screen.
+  *Found on the way, on other arches too:* epoll_wait and epoll_ctl copied 12 bytes an event where the 64-bit ports
+  (aarch64, riscv64, loongarch64, ppc64le) have 16: half of a pointer given as data was lost, and a second event came
+  out wrong (evtest looks at that now). SIOCGIFCONF, the interface requests and the route request had 64-bit programs'
+  sizes for 32-bit ones (ARM's too: ifconfig crashed, and 8 bytes past the structure were written).
+  *Left:* **no KPTI: a CPU open to Meltdown (Intel's, 1995 to 2018) lets a program read the kernel's memory**, as on
+  x86-64 with it off; the vDSO; suspend and hibernation; KVM and the IOMMU; pxx's build; a Pentium M that has PAE but
+  does not say so (Linux's `forcepae`); adjtimex and the oldest stat calls; real hardware.

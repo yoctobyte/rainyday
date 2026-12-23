@@ -22,7 +22,6 @@
 #include <strings.h>
 
 #define STATUS_NO_SUCH_DEVICE   0xC000000Eu
-#define STATUS_NOT_SUPPORTED    0xC00000BBu
 #define REG_SZ 1
 #define REG_DWORD 4
 #define REG_MULTI_SZ 7

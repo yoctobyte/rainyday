@@ -22,6 +22,11 @@
 #define SYS_setgroups __NR_setgroups32
 #define SYS_fstat     __NR_fstat64
 #define SYS_sendfile  __NR_sendfile64
+#ifdef __i386__                         /* (it still has the first ones too) */
+#undef SYS_getrlimit
+#undef SYS_select
+#undef SYS_mmap
+#endif
 #ifndef SYS_getrlimit
 #define SYS_getrlimit __NR_ugetrlimit
 #endif

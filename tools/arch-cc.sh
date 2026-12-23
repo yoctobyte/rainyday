@@ -11,6 +11,7 @@ case $A in
   loongarch64) M=-Wl,--no-relax ;;              # (lld 21 leaves IRELATIVE's addresses behind: a crash before main)
   armv7) M='-march=armv7-a -mfpu=vfpv3-d16' ;;
   armv6) M='-march=armv6k -mfpu=vfpv2 -mfloat-abi=softfp -marm' ;;
+  i686) M=-march=i686 ;;
   *) M= ;;
 esac
 R=${RAINYDAY_ARCHES:-/scratch/rainyday}/$A/sysroot/usr

@@ -16,6 +16,7 @@
 #define STATUS_NO_MORE_ENTRIES      0x8000001Au
 #define STATUS_UNSUCCESSFUL         0xC0000001u
 #define STATUS_NOT_IMPLEMENTED      0xC0000002u
+#define STATUS_NOT_SUPPORTED            0xC00000BBu
 #define STATUS_INVALID_INFO_CLASS   0xC0000003u
 #define STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
 #define STATUS_ACCESS_VIOLATION     0xC0000005u
@@ -59,6 +60,8 @@ struct call {
     int inherit;                                /* its OBJECT_ATTRIBUTES ask OBJ_INHERIT: the handles it makes */
     int sa_n;                                   /* (arg's cache of the stack's arguments 4..: how many read, -1 none) */
     uint64_t sa[12];
+    int wow;                                    /* a 32-bit caller's (WoW64, 0200: nt_csr.c's NtWow64CsrCall): its
+                                                   arguments made 64-bit here, the structures they point at 32-bit */
 };
 
 extern int verbose;
@@ -302,7 +305,8 @@ handler nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_open_event, n
 void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2);   /* (an alertable waiter: woken) */
 int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
 int waits_gone(uint64_t tag);
-handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port;
+handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port,
+        nt_wow64_csr_call;
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;

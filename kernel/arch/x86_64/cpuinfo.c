@@ -190,17 +190,66 @@ int arch_random_word(uint64_t *v)
                 have = 2;
         }
     }
+    uint64_t got = 0;
+    unsigned bits = 0;                  /* (32 at a time on i686) */
     for (int tries = 0; tries < 10 && have; tries++) {
         unsigned char ok = 0;
-        uint64_t x = 0;
+        unsigned long x = 0;
         if (have == 2)
             __asm__ volatile("rdseed %0; setc %1" : "=r"(x), "=q"(ok) : : "cc");
         else
             __asm__ volatile("rdrand %0; setc %1" : "=r"(x), "=q"(ok) : : "cc");
         if (ok) {
-            *v = x;
-            return 1;
+            got |= (uint64_t)x << bits;
+            bits += 8 * sizeof x;
+            if (bits >= 64) {
+                *v = got;
+                return 1;
+            }
         }
     }
+    return 0;
+}
+
+/* the speculative-execution flaws this CPU has (sysfs's
+   devices/system/cpu/vulnerabilities): by its vendor and, on Intel, the
+   IA32_ARCH_CAPABILITIES bits that say a flaw is not there (RDCL_NO:
+   Meltdown and L1TF; SSB_NO; MDS_NO). What is mitigated says how, as
+   Linux's text; the rest is "Vulnerable", said at boot too (0163) */
+#define MSR_ARCH_CAPABILITIES 0x10A
+const char *cpu_vulnerability(const char *name)
+{
+    static int known;
+    static int intel, amd, other;
+    static uint64_t caps;
+    if (!known) {
+        uint32_t r[4];
+        known = 1;
+        cpuid(0, 0, r);
+        uint32_t maxleaf = r[0];
+        intel = r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E;    /* GenuineIntel */
+        amd = (r[1] == 0x68747541 && r[3] == 0x69746E65 && r[2] == 0x444D4163) ||   /* AuthenticAMD */
+              (r[1] == 0x6F677948 && r[3] == 0x6E65476E && r[2] == 0x656E6975);     /* HygonGenuine */
+        other = !intel && !amd;
+        if (intel && maxleaf >= 7) {
+            cpuid(7, 0, r);
+            if (r[3] & (1u << 29))      /* (the MSR is there) */
+                caps = rdmsr(MSR_ARCH_CAPABILITIES);
+        }
+    }
+    static const char vuln[] = "Vulnerable", none[] = "Not affected";
+    const char *done = cpu_mitigation(name);
+    if (other)
+        return 0;                       /* (another vendor, or an emulator's own: not known) */
+    if (!strcmp(name, "spectre_v1") || !strcmp(name, "spectre_v2"))
+        return vuln;
+    if (!strcmp(name, "spec_store_bypass"))
+        return intel && (caps & (1u << 4)) ? none : vuln;
+    if (!strcmp(name, "meltdown"))
+        return amd || (caps & 1) ? none : done ? done : vuln;
+    if (!strcmp(name, "l1tf"))
+        return amd || (caps & 1) ? none : vuln;
+    if (!strcmp(name, "mds"))
+        return amd || (caps & (1u << 5)) ? none : done ? done : vuln;
     return 0;
 }

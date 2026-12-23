@@ -66,10 +66,20 @@ void nt_query_information_process(struct call *c)
         return;
     }
     case 7:                             /* ProcessDebugPort: none */
-    case 0x1A:                          /* ProcessWow64Information: not WOW64 */
         v64 = 0;
         done(c, out(c, info, len, &v64, 8, retlen));
         return;
+    case 0x1A: {                        /* ProcessWow64Information: its PEB32 for a WoW64 process (0200), else 0. The
+                                           caller's TEB's WowTebOffset (0x180C) leads to its TEB32, whose
+                                           ProcessEnvironmentBlock (0x30) is the PEB32 peload made */
+        int32_t off = 0;
+        uint32_t peb32 = 0;
+        if (c->q.teb && !peek(c->q.pid, c->q.teb + 0x180C, &off, 4) && off)
+            peek(c->q.pid, c->q.teb + (int64_t)off + 0x30, &peb32, 4);
+        v64 = peb32;
+        done(c, out(c, info, len, &v64, 8, retlen));
+        return;
+    }
     case 0x0C:                          /* ProcessDefaultHardErrorMode */
     case 0x1F:                          /* ProcessDebugFlags: NoDebugInherit */
         v32 = 1;
@@ -549,6 +559,18 @@ void nt_query_system_information(struct call *c)
     case 0: {                           /* SystemBasicInformation */
         uint8_t b[0x40];
         sys_basic_info(b);
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 0x3E: {                        /* SystemEmulationBasicInformation: as a 32-bit process sees it (0200, Wine's
+                                           wow64 asks): user space up to 0x7FFEFFFF, 32 processors at most */
+        uint8_t b[0x40];
+        sys_basic_info(b);
+        uint64_t hi = 0x7FFEFFFF, aff;
+        memcpy(b + 0x28, &hi, 8);
+        memcpy(&aff, b + 0x30, 8);
+        aff &= 0xFFFFFFFFull;
+        memcpy(b + 0x30, &aff, 8);
         done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }

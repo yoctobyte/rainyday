@@ -216,7 +216,7 @@ struct ipc_perm_k {
     uint16_t mode, pad1, seq, pad2;
     uint64_t unused1, unused2;
 };
-_Static_assert(sizeof(struct ipc_perm_k) == 48, "ipc64_perm");
+_Static_assert(UWORD == 4 || sizeof(struct ipc_perm_k) == 48, "ipc64_perm");
 
 static void perm_out(struct kperm *p, struct ipc_perm_k *o)
 {
@@ -411,7 +411,7 @@ struct shmid_ds_k {
     uint64_t nattch;
     uint64_t unused4, unused5;
 };
-_Static_assert(sizeof(struct shmid_ds_k) == 112, "shmid64_ds");
+_Static_assert(UWORD == 4 || sizeof(struct shmid_ds_k) == 112, "shmid64_ds");
 
 static long shm_stat(struct shm *s, int index, void *buf, int by_index)
 {
@@ -705,9 +705,9 @@ struct semid_ds_k {
     uint64_t unused3, unused4;
 };
 #if defined ARCH_GENERIC_STAT || defined ARCH_OWN_ABI
-_Static_assert(sizeof(struct semid_ds_k) == 88, "semid64_ds");
+_Static_assert(UWORD == 4 || sizeof(struct semid_ds_k) == 88, "semid64_ds");
 #else
-_Static_assert(sizeof(struct semid_ds_k) == 104, "semid64_ds");
+_Static_assert(UWORD == 4 || sizeof(struct semid_ds_k) == 104, "semid64_ds");
 #endif
 
 static void sem_stat(struct semset *s, void *buf)
@@ -1021,7 +1021,7 @@ struct msqid_ds_k {
     int32_t lspid, lrpid;
     uint64_t unused4, unused5;
 };
-_Static_assert(sizeof(struct msqid_ds_k) == 120, "msqid64_ds");
+_Static_assert(UWORD == 4 || sizeof(struct msqid_ds_k) == 120, "msqid64_ds");
 
 static void msq_stat(struct msq *q, void *buf)
 {

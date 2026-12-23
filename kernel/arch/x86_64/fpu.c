@@ -40,7 +40,7 @@ void fpu_init(void)
     uint8_t *raw = kmalloc(fpu_size + 64);
     if (!raw)
         panic("fpu: out of memory");
-    fpu_clean = (uint8_t *)(((uint64_t)raw + 63) & ~63UL);
+    fpu_clean = (uint8_t *)(((uintptr_t)raw + 63) & ~63UL);
     memset(fpu_clean, 0, fpu_size);
     /* the MXCSR bits the CPU allows, from FXSAVE's image */
     fpu_reset();

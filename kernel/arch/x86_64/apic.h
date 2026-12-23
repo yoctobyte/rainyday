@@ -66,6 +66,8 @@ extern struct acpi_info acpi;
 int acpi_init(void);                    /* 0: a MADT was found */
 const void *acpi_find_table(const char sig[4], int nth);   /* the nth with that signature; 0: none */
 void acpi_poweroff(void);               /* returns if it could not */
+struct sdt;
+const struct sdt *acpi_table_at(uint64_t pa);    /* a table where the kernel can read it, or 0 */
 int acpi_suspend_s3(uint32_t vec, uint8_t typa, uint8_t typb);   /* -1: it did not sleep */
 void acpi_restart(void);                /* returns if it could not */
 int acpi_reboot_param(const char *v);   /* reboot=acpi|kbd|pci|triple: tried first */

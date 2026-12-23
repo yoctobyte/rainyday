@@ -668,3 +668,12 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
 }
 
 void vm_code_written(uint64_t pa, uint64_t n) { (void)pa; (void)n; }
+
+uint64_t vm_tramp_tables(void)
+{
+    extern uint64_t boot_pdpt_low[];    /* boot.S: the first GiB, identity mapped */
+    uint64_t pml4 = vm_create();
+    if (pml4)
+        ((uint64_t *)P2V(pml4))[0] = image_phys(boot_pdpt_low) | PTE_P | PTE_W;
+    return pml4;
+}

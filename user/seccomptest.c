@@ -37,6 +37,9 @@
 #elif defined __arm__
 #define ARCH_HERE AUDIT_ARCH_ARM
 #define TRAP_RET 0
+#elif defined __i386__
+#define ARCH_HERE AUDIT_ARCH_I386
+#define TRAP_RET SYS_getppid
 #else
 #define ARCH_HERE AUDIT_ARCH_X86_64
 #define TRAP_RET SYS_getppid

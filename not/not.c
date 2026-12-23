@@ -1040,6 +1040,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGetNextThread", nt_get_next_thread },
     { "NtInitializeNlsFiles", nt_initialize_nls_files },
     { "NtGetNlsSectionPtr", nt_get_nls_section_ptr },
+    { "NtWow64CsrCall", nt_wow64_csr_call },          /* (NOT's own, 301: a 32-bit program's CSR calls, 0200) */
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
     { "NtQueryInstallUILanguage", nt_query_install_ui_language },
     { "NtAllocateVirtualMemory", nt_allocate_virtual_memory },

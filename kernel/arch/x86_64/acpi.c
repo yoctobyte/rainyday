@@ -35,6 +35,23 @@ static int sum_ok(const void *p, uint32_t n)
     return s == 0;
 }
 
+/* the table at pa: in the direct map, or (past it: a 32-bit kernel's is
+   short) mapped, its header first for its length; 0: cannot */
+const struct sdt *acpi_table_at(uint64_t pa)
+{
+    if (pa <= DIRECT_MAP_SIZE - sizeof(struct sdt)) {
+        const struct sdt *t = P2V(pa);
+        if (pa + t->length <= DIRECT_MAP_SIZE)
+            return t;
+    }
+    if (pa >> 40)                       /* (AML may name any address) */
+        return 0;
+    const struct sdt *t = ioremap(pa, sizeof *t);
+    if (!t || t->length < sizeof *t || t->length > (4u << 20))
+        return 0;
+    return ioremap(pa, t->length);
+}
+
 static const uint8_t *find_rsdp_in(uint64_t from, uint64_t len)
 {
     for (uint64_t a = from; a + 20 <= from + len; a += 16) {
@@ -193,9 +210,9 @@ static void read_fadt(const struct sdt *t)
     uint64_t dsdt = *(const uint32_t *)(f + 40);
     if (t->length >= 148 && *(const uint64_t *)(f + 140))
         dsdt = *(const uint64_t *)(f + 140);
-    if (dsdt && dsdt < DIRECT_MAP_SIZE) {
-        const struct sdt *d = P2V(dsdt);
-        if (memcmp(d->sig, "DSDT", 4) == 0) {
+    if (dsdt) {
+        const struct sdt *d = acpi_table_at(dsdt);
+        if (d && memcmp(d->sig, "DSDT", 4) == 0) {
             acpi.dsdt = d;
             find_s5(d);
         }
@@ -398,16 +415,16 @@ int acpi_init(void)
         return -1;
     int x = rsdp[15] >= 2 && *(const uint64_t *)(rsdp + 24);
     uint64_t root = x ? *(const uint64_t *)(rsdp + 24) : *(const uint32_t *)(rsdp + 16);
-    const struct sdt *r = P2V(root);
-    if (r->length < sizeof *r || !sum_ok(r, r->length))
+    const struct sdt *r = acpi_table_at(root);
+    if (!r || r->length < sizeof *r || !sum_ok(r, r->length))
         return -1;                      /* (a length under the header's: the count would wrap, 0032) */
     uint32_t n = (r->length - sizeof *r) / (x ? 8 : 4);
     const uint8_t *entries = (const uint8_t *)r + sizeof *r;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = x ? *(const uint64_t *)(entries + 8 * i) : *(const uint32_t *)(entries + 4 * i);
-        if (a >= DIRECT_MAP_SIZE)
+        const struct sdt *t = acpi_table_at(a);
+        if (!t)
             continue;
-        const struct sdt *t = P2V(a);
         if (acpi.ntables < ACPI_MAX_TABLES)
             acpi.tables[acpi.ntables++] = t;
         if (memcmp(t->sig, "APIC", 4) == 0 && sum_ok(t, t->length))

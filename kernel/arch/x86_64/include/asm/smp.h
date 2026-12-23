@@ -44,6 +44,7 @@ static inline int cpu_index(void)
 void smp_start(void);                   /* the other CPUs (after the APICs are set up) */
 int tramp_setup(void (*entry)(void));   /* the start page at 0x7000 (real mode to 64-bit), going to entry */
 void tramp_stack(uint64_t top);         /* the stack it starts entry on */
+uint64_t vm_tramp_tables(void);         /* vm.c: tables for it: the kernel's, and the first GiB mapped 1:1 */
 void smp_ipi(int vector);               /* a message from another CPU (trap) */
 void smp_kick(void);                    /* work for a halted CPU: wake one */
 void smp_stop_others(void);             /* power off, restart, panic: the others halted (NMI) */

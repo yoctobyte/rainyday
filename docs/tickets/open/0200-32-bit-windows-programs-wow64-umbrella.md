@@ -135,3 +135,29 @@ So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening pl
 - 2026-12-23: How wow64cpu gets its 32-bit fs: it reads fs32_sel from RtlCaptureContext's SegFs in 64-bit mode (cpu.c:332), as on Windows, where a thread's fs already holds the TEB32 selector. cs32 and ss32 come from RtlWow64GetThreadContext. So each 32-bit thread must start with fs loaded with its set_thread_area selector, before the 64-bit ntdll runs. That reloads FS_BASE, so anything Linux-side in the process (peload after start, any libc TLS) must not need FS_BASE then; to check in child 3. wow64cpu also looks up __wine_unix_call_dispatcher in ntdll: one of the glue's exports (child 4).
 - 2026-12-23: M1 step 1 done: Wine 11's wow64.dll and wow64cpu.dll load in a 64-bit NOT process with every import resolved, and their entry points are there (Wow64LdrpInitialize, Wow64SystemServiceEx, BTCpuSimulate). user/ntwow64 is in the suite: PASS on seven (20261223-211106-d18b). Next: the ReactOS i386 userland (build running), then child 3 (32-bit process creation), which waits on 0201 for the switch into compat mode.
 - 2026-12-23: The 32-bit NT call path from the 64-bit side works: ReactOS i386 numbers go through notext's Wow64SystemServiceEx override, into Wine's thunk, then NOT. NtYieldExecution gives 0, NtClose of a bad handle gives STATUS_INVALID_HANDLE, a call with no Wine thunk gives STATUS_INVALID_SYSTEM_SERVICE. ntwow64 PASS in the suite (seven 20261223-213820-0898). ReactOS i386 build, round 3: kusd_clock.h without __int128, resources preprocessed as 32-bit.
+- 2026-12-23: 0201 landed (kernel c22878b3). The kernel gives compat-mode threads with CS 0x23 kept everywhere, per-thread selectors, set_thread_area slots 40-42 (selectors 0x143/0x14B/0x153, entry -1), and MAP_32BIT. Next, M1's start sequence, read from Wine 11's process_init and Wow64LdrpInitialize: what our 'kernel' (peload and NOT) must provide.
+(a) The PE32 exe mapped low (MAP_32BIT or its own base), and the i386 ntdll from C:\ReactOS\SysWOW64 under 4 GiB.
+(b) LdrSystemDllInitBlock: a 64-bit ntdll data export Wine reads through RtlFindExportedRoutineByName. ReactOS's has none: notext's lookup falls back to its own block, filled by peload with the i386 ntdll's handle and entry points.
+(c) PEB32 under 4 GiB, given by ProcessWow64Information; WOW64INFO right after it.
+(d) TEB32 for each thread within +-2 GiB of TEB64 (TEB64's WowTebOffset), not at TEB64+0x2000, where NOT keeps its scratch pages.
+(e) fs loaded with a set_thread_area slot whose base is TEB32, before the 64-bit ntdll runs.
+(f) SystemEmulationBasicInformation (62) in NOT.
+(g) wow64win.dll exporting sdwhwin32: ours, the win32k thunk table, empty at first.
+(h) The i386 ntdll's __wine_syscall_dispatcher and __wine_unix_call_dispatcher (ULONG variables wow64 fills) and KiRaiseUserExceptionDispatcher: a ReactOS i386 ntdll patch, its SystemCall stub jumping through __wine_syscall_dispatcher (SharedUserData->SystemCall pointed there).
+(i) The ReactOS amd64 ntdll patch: LdrpInitializeProcess hands an i386 image to wow64.dll's Wow64LdrpInitialize.
+
+2026-12-23 (late): M1's pieces written, not run yet (ae30706):
+- (a)-(e), (g): peload's wow64_setup (not/peload.c). Every mapping of a WoW64 process is below 4 GiB (MAP_32BIT),
+  so the 32-bit PEB, parameters and NLS pointers reuse the 64-bit ones' strings. TEB32 at TEB+0x4000 (NOT's scratch
+  pages are at +0x2000). Our own wow64win.dll with an empty sdwhwin32.
+- (h) done differently: notext's RtlFindExportedRoutineByName hands wow64 variables of its own for
+  __wine_syscall_dispatcher and __wine_unix_call_dispatcher when a module lacks them. ReactOS's i386 stubs call
+  SharedUserData->SystemCall: that is now 0x7FFD0000 (kusd.h), a page peload maps with `jmp dword ptr fs:[0xC0]`.
+  That jumps to TEB32's WOW32Reserved, which wow64 sets to wow64cpu's BopCode. No ReactOS i386 syscall patch.
+- (i) patch 0047. Patch 0048: the i386 LdrInitializeThunk takes Wine's convention (a CONTEXT pointer, no ntdll
+  base) and continues the context itself.
+- ros-clangcl's i386 import libraries now go through llvm-dlltool -k. lld-link's /LIB /DEF had dropped every @N,
+  so kernel32 found none of ntdll's stdcall imports: build 0154 failed 663 edges that way.
+- Test: rulswtest with ROS_SYSWOW64=<i386 system32> runs nthello32 (clang-cl, no CRT, kernel32 only). It must print
+  its line and exit 5. The image's C:\windows is a symlink to ReactOS, because Wine's wow64 hardcodes
+  C:\windows\system32.

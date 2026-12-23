@@ -162,7 +162,11 @@ void smp_stop_others(void)
     if (ncpu <= 1 || smp_stopping)
         return;
     smp_stopping = 1;
+#ifdef __i386__                         /* (MFENCE came with SSE2) */
+    __asm__ volatile ("lock addl $0, (%%esp)" ::: "memory", "cc");
+#else
     __asm__ volatile ("mfence" ::: "memory");
+#endif
     apic_send_nmi_others();
     for (uint64_t until = clock_ns() + 100000000ULL; nstopped < ncpu - 1 && clock_ns() < until; )
         __asm__ volatile ("pause");
@@ -224,7 +228,6 @@ void smp_kick(void)
 extern char ap_tramp_start[], ap_tramp_end[];
 extern uint32_t ap_tramp_cr3, ap_tramp_cr0, ap_tramp_cr4, ap_tramp_efer;
 extern uint64_t ap_tramp_stack, ap_tramp_entry;
-extern uint64_t boot_pdpt_low[];        /* boot.S: the first GiB, identity mapped */
 
 static volatile int ap_booting;
 static uint64_t bsp_cr4;
@@ -265,11 +268,9 @@ int tramp_setup(void (*entry)(void))
             kprintf("rainyday: page %#x is not free RAM: no trampoline (the other CPUs stay off, no S3)\n", TRAMP);
             return -1;
         }
-        uint64_t pml4 = vm_create();
-        if (!pml4)
+        tramp_pml4 = vm_tramp_tables();
+        if (!tramp_pml4)
             return -1;
-        ((uint64_t *)P2V(pml4))[0] = image_phys(boot_pdpt_low) | PTE_P | PTE_W;
-        tramp_pml4 = pml4;
     }
     memcpy(P2V(TRAMP), ap_tramp_start, (size_t)(ap_tramp_end - ap_tramp_start));
     bsp_cr4 = read_cr4();
@@ -277,7 +278,7 @@ int tramp_setup(void (*entry)(void))
     *(uint32_t *)tramp_var(&ap_tramp_cr0) = (uint32_t)read_cr0();
     *(uint32_t *)tramp_var(&ap_tramp_cr4) = (uint32_t)(bsp_cr4 & 0x6A0);   /* PAE, PGE, OSFXSR, OSXMMEXCPT */
     *(uint32_t *)tramp_var(&ap_tramp_efer) = (uint32_t)(rdmsr(MSR_EFER) & ~0x400UL);   /* (not LMA) */
-    *(uint64_t *)tramp_var(&ap_tramp_entry) = (uint64_t)entry;
+    *(uint64_t *)tramp_var(&ap_tramp_entry) = (uintptr_t)entry;
     return 0;
 }
 
@@ -303,7 +304,7 @@ void smp_start(void)
         uint8_t *stack = kmalloc(KSTACK_SIZE);
         if (!stack)
             break;
-        tramp_stack((uint64_t)(stack + KSTACK_SIZE));
+        tramp_stack((uintptr_t)(stack + KSTACK_SIZE));
         ap_booting = next;
         cpus[next].apic_id = id;
         apic_start_cpu(id, TRAMP);
