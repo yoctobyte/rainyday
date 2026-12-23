@@ -225,7 +225,7 @@ int br_add(const char *want, struct netdev **res)
         return -ENOMEM;
     memset(b, 0, sizeof *b);
     memcpy(b->attr, attr_default, sizeof b->attr);
-    struct netdev *d = netdev_new("br");
+    struct netdev *d = netdev_new_in(net_now(), "br");
     if (!d) {
         kfree(b);
         return -ENOSPC;

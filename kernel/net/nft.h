@@ -9,6 +9,8 @@
 #include "config.h"
 
 struct socket;
+struct netif;
+struct ns;
 
 /* the hooks, as Linux's NF_INET_* */
 #define NFT_PREROUTING  0
@@ -25,6 +27,7 @@ int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif);     /* (NAT m
 int nft_nat_on(void);
 long nft_send(struct socket *s, const char *buf, uint64_t n);  /* the netlink side */
 static inline int nft_on(void) { return 1; }
+void nft_ns_gone(struct netif *f, struct ns *n);      /* a network namespace ended (net.c) */
 /* an IPv6 packet at a hook: the same (ip6 and inet tables) */
 int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif);
 #else
@@ -40,6 +43,7 @@ static inline long nft_send(struct socket *s, const char *buf, uint64_t n)
     return (long)n;
 }
 static inline int nft_on(void) { return 0; }
+static inline void nft_ns_gone(struct netif *f, struct ns *n) { (void)f; (void)n; }
 static inline int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
     (void)hook; (void)ip; (void)len; (void)iif; (void)oif;

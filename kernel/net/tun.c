@@ -10,6 +10,7 @@
    TAP for the card it drives, as usbhid uses uinput for a keyboard. */
 #include <stdint.h>
 #include "net.h"
+#include "../ns.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -48,6 +49,7 @@ struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF rea
 
 struct tun {
     struct netdev *dev;                 /* 0 until TUNSETIFF */
+    struct ns *net;                     /* the opener's network namespace: the interface is made there */
     int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI, IFF_VNET_HDR */
     int vnet_sz;                        /* the virtio_net_hdr's size (TUNSETVNETHDRSZ; 10) */
     unsigned offload;                   /* TUNSETOFFLOAD's: TUN_F_CSUM, TUN_F_TSO4 (what may be written) */
@@ -65,6 +67,8 @@ int tun_open(struct file **out, int flags)
         return -ENOMEM;
     }
     t->vnet_sz = 10;
+    t->net = net_now();
+    net_hold(t->net);
     f->priv = t;
     *out = f;
     return 0;
@@ -84,7 +88,17 @@ void tun_close(struct file *f)
         netdev_free(t->dev);
     }
     drain(t);
+    net_put(t->net);
     kfree(t);
+}
+
+/* the namespace it was moved to ended: the interface with it, as Linux */
+static void tun_gone(struct netdev *d)
+{
+    struct tun *t = d->priv;
+    t->dev = 0;
+    wakeup(t);
+    wakeup(&poll_chan);
 }
 
 /* the stack's send: queued for the reader */
@@ -273,13 +287,12 @@ static int tap_set_mac(struct netdev *d, const uint8_t *mac)
 
 /* the interface: name from the request ("" or ending in %d: the lowest
    free number), IFF_TUN or IFF_TAP */
-static long set_iff(struct tun *t, struct ifreq_k *r)
+static long set_iff_in(struct tun *t, struct ifreq_k *r)
 {
     if (t->dev)
         return -EINVAL;                 /* (one interface per file) */
-    if (!capable(CAP_NET_ADMIN) || !net_in_first())
-        return -EPERM;                  /* (devices are the first namespace's: one made from
-                                           another was the host's, the second audit) */
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
     int kind = r->flags & (IFF_TUN | IFF_TAP);
     if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI | IFF_ONE_QUEUE | IFF_VNET_HDR)))
         return -EINVAL;
@@ -295,7 +308,7 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
         return -EINVAL;
     if (netdev_by_name(name))
         return -EBUSY;                  /* (Linux would attach to a persistent one; there are none) */
-    struct netdev *d = netdev_new("tun");
+    struct netdev *d = netdev_new_in(t->net, "tun");
     if (!d)
         return -ENOSPC;
     memcpy(d->name, name, sizeof d->name);
@@ -309,11 +322,21 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
     if (kind == IFF_TAP)
         d->set_mac = tap_set_mac;
     d->priv = t;
+    d->gone = tun_gone;
     t->dev = d;
     t->flags = r->flags & ~IFF_ONE_QUEUE;
     sysfs_net_add(d);
     memcpy(r->name, d->name, 16);
     return 0;
+}
+
+static long set_iff(struct tun *t, struct ifreq_k *r)
+{
+    struct ns *was = net_ctx;
+    net_ctx = t->net;                   /* (its names; nothing in there sleeps) */
+    long e = set_iff_in(t, r);
+    net_ctx = was;
+    return e;
 }
 
 long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)

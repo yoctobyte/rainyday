@@ -18,10 +18,13 @@ struct netif netif;
    namespace of the packet being received (a device's: the first; the
    loopback's: the one it was sent in) or of the socket sending; with
    none set, that of the socket the syscall is using (net_use), else the
-   calling process's. The first namespace has the devices;
-   another has only its loopback: nothing goes out of it, nothing from
-   outside comes in, and its sockets, ports and abstract names are its
-   own. */
+   calling process's. Each device is in one namespace (netdev.net), the
+   first or the one it was moved to or made in, and lookups by name, index
+   or address see only those of the namespace at hand; so are its sockets,
+   ports, abstract names, routes, rules, filter and settings its own
+   (struct netif; tables shared by all have the namespace in each entry).
+   A new one has its loopback alone. Every way in sets net_ctx: a frame's
+   to its device's namespace, a timer's to that of what it looks at. */
 struct ns *net_ctx;
 
 struct ns *net_now(void)
@@ -38,15 +41,30 @@ int net_in_first(void)
     return net_now() == net_first();
 }
 
+struct netif *net_nif_of(struct ns *n)
+{
+    return n == net_first() || !n->net.nif ? &netif : n->net.nif;
+}
+
+struct netif *net_nif(void)
+{
+    return net_nif_of(net_now());
+}
+
+int netdev_here(const struct netdev *d)
+{
+    return d->used && d->net == net_now();
+}
+
 /* the loopback's state, the namespace's at hand */
 int *lo_up_of(struct ns *n)
 {
-    return n == net_first() ? &netif.lo_up : &n->net.lo_up;
+    return &net_nif_of(n)->lo_up;
 }
 
 int *lo_addr_of(struct ns *n)
 {
-    return n == net_first() ? &netif.lo_addr : &n->net.lo_addr;
+    return &net_nif_of(n)->lo_addr;
 }
 struct netdev netdevs[NETDEV_MAX];
 
@@ -54,7 +72,7 @@ static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 /* ---- interfaces ---- */
 
-struct netdev *netdev_new(const char *prefix)
+struct netdev *netdev_new_in(struct ns *net, const char *prefix)
 {
     size_t pl = strlen(prefix);
     if (pl > 10)
@@ -68,7 +86,7 @@ struct netdev *netdev_new(const char *prefix)
             for (int k = 0; k < NETDEV_MAX; k++) {
                 char want[16];
                 ksnprintf(want, sizeof want, "%s%d", prefix, num);
-                if (netdevs[k].used && strcmp(netdevs[k].name, want) == 0) {
+                if (netdevs[k].used && netdevs[k].net == net && strcmp(netdevs[k].name, want) == 0) {
                     num++;
                     again = 1;
                 }
@@ -77,11 +95,17 @@ struct netdev *netdev_new(const char *prefix)
         struct netdev *d = &netdevs[i];
         memset(d, 0, sizeof *d);
         d->used = 1;
+        d->net = net;
         d->index = NETDEV_INDEX0 + i;
         ksnprintf(d->name, sizeof d->name, "%s%d", prefix, num);
         return d;
     }
     return 0;
+}
+
+struct netdev *netdev_new(const char *prefix)
+{
+    return netdev_new_in(net_first(), prefix);
 }
 
 int netdev_name(const char *want, char out[16])
@@ -112,28 +136,79 @@ int netdev_name(const char *want, char out[16])
 
 static void forget_dev(int index);
 
-void netdev_free(struct netdev *d)
+/* out of its namespace: its bridge, routes, addresses, neighbours and the
+   frames waiting for it let go */
+static void netdev_leave(struct netdev *d)
 {
+    struct ns *was = net_ctx;
+    net_ctx = d->net;
     br_dev_gone(d);                     /* (out of its bridge; a bridge's ports let go) */
     fib_dev_gone(d->index);             /* (its routes go with it) */
-    if (netif.gw_index == d->index) {
-        netif.gw = 0;
-        netif.gw_index = 0;
+    struct netif *f = net_nif();
+    if (f->gw_index == d->index) {
+        f->gw = 0;
+        f->gw_index = 0;
     }
     forget_dev(d->index);
+    d->ip = d->mask = 0;
+    net_ctx = was;
+}
+
+void netdev_free(struct netdev *d)
+{
+    netdev_leave(d);
     memset(d, 0, sizeof *d);
 }
 
-struct netdev *netdev_by_index(int index)
+int netdev_move(struct netdev *d, struct ns *to, const char *name, int any)
+{
+    char nm[16], want[16];
+    if (d->net == to)
+        return 0;
+    memcpy(want, name && *name ? name : d->name, 15);
+    want[15] = 0;
+    struct ns *was = net_ctx;
+    net_ctx = to;
+    int err = netdev_name(want, nm);
+    if (!err && (strcmp(nm, "lo") == 0 || (netdev_by_name(nm) && netdev_by_name(nm) != d)))
+        err = any ? netdev_name("dev%d", nm) : -EEXIST;
+    net_ctx = was;
+    if (err)
+        return err;
+    if (d->bridge)
+        return -EINVAL;                 /* (a bridge stays where it was made, as Linux's) */
+    netdev_set_up(d, 0);
+    sysfs_net_remove(d);                /* (/sys shows the first namespace's alone) */
+    netdev_leave(d);
+    d->net = to;
+    memcpy(d->name, nm, sizeof d->name);
+    sysfs_net_add(d);
+    return 0;
+}
+
+void netdev_set_up(struct netdev *d, int up)
+{
+    d->up = up != 0;
+    if (d->veth)
+        veth_link(d);
+}
+
+struct netdev *netdev_any(int index)
 {
     int i = index - NETDEV_INDEX0;
     return i >= 0 && i < NETDEV_MAX && netdevs[i].used ? &netdevs[i] : 0;
 }
 
+struct netdev *netdev_by_index(int index)
+{
+    struct netdev *d = netdev_any(index);
+    return d && netdev_here(d) ? d : 0;
+}
+
 struct netdev *netdev_by_name(const char *name)
 {
     for (int i = 0; i < NETDEV_MAX; i++)
-        if (netdevs[i].used && strcmp(netdevs[i].name, name) == 0)
+        if (netdev_here(&netdevs[i]) && strcmp(netdevs[i].name, name) == 0)
             return &netdevs[i];
     return 0;
 }
@@ -146,10 +221,11 @@ int netdev_count(void)
     return n;
 }
 
-static int any_up(void)
+/* an interface is up: in the namespace at hand, or (all) in any */
+static int any_up(int all)
 {
     for (int i = 0; i < NETDEV_MAX; i++)
-        if (netdevs[i].used && netdevs[i].up)
+        if (netdevs[i].used && netdevs[i].up && (all || netdevs[i].net == net_now()))
             return 1;
     return 0;
 }
@@ -164,22 +240,20 @@ struct netdev *net_addr_dev(uint32_t ip)
     if (!ip)
         return 0;
     for (int i = 0; i < NETDEV_MAX; i++)
-        if (netdevs[i].used && netdevs[i].ip == ip)
+        if (netdevs[i].ip == ip && netdev_here(&netdevs[i]))
             return &netdevs[i];
     return 0;
 }
 
 int net_is_ours(uint32_t ip)
 {
-    return ((ip >> 24) == 127 && *lo_addr_of(net_now())) || (net_in_first() && net_addr_dev(ip));
+    return ((ip >> 24) == 127 && *lo_addr_of(net_now())) || net_addr_dev(ip);
 }
 
 uint32_t net_src_for(uint32_t dst)
 {
     if ((dst >> 24) == 127)
         return IP4(127, 0, 0, 1);
-    if (!net_in_first())
-        return 0;                       /* (its loopback alone: no way out) */
     if (net_addr_dev(dst))
         return dst;
     uint32_t hop;
@@ -190,8 +264,6 @@ uint32_t net_src_for(uint32_t dst)
 /* a packet to dst stays here: 127/8, or an up interface's address */
 static int to_us(uint32_t dst)
 {
-    if (!net_in_first())
-        return (dst >> 24) == 127;
     struct netdev *d = net_addr_dev(dst);
     return (dst >> 24) == 127 || (d && d->up);
 }
@@ -201,7 +273,7 @@ static struct netdev *bcast_dev(uint32_t dst)
 {
     for (int i = 0; i < NETDEV_MAX; i++) {
         struct netdev *d = &netdevs[i];
-        if (d->used && d->up && (dst == 0xFFFFFFFF || (d->ip && dst == (d->ip | ~d->mask))))
+        if (d->up && netdev_here(d) && (dst == 0xFFFFFFFF || (d->ip && dst == (d->ip | ~d->mask))))
             return d;
     }
     return 0;
@@ -492,8 +564,9 @@ static uint16_t ip_ident(uint32_t src, uint32_t dst, uint8_t proto)
 static struct {
     size_t len;
     struct ns *net;                     /* the namespace it was sent in (held) */
-    uint8_t *big;                       /* past ETH_MTU: its own buffer (lo takes 64 KiB, as Linux's) */
-    uint8_t data[ETH_MTU];
+    uint8_t *big;                       /* past data's size: its own buffer (lo takes 64 KiB, as Linux's) */
+    struct netdev *dev;                 /* a frame for this one (net_dev_queue), or 0: a packet of ours, on lo */
+    uint8_t data[ETH_HLEN + ETH_MTU];
 } loopq[LOOP_SLOTS];
 static unsigned loop_head, loop_tail;
 static int loop_busy;
@@ -512,7 +585,7 @@ static void loop_run(void)
     loop_busy = 1;
     unsigned end = loop_tail;
     while (loop_head != end) {
-        static uint8_t copy[ETH_MTU];
+        static uint8_t copy[ETH_HLEN + ETH_MTU];
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
         struct ns *net = loopq[s].net, *was = net_ctx;
@@ -520,8 +593,12 @@ static void loop_run(void)
         loopq[s].big = 0;
         if (!big)
             memcpy(copy, loopq[s].data, n);
-        net_ctx = net;                  /* (received in the namespace it was sent in) */
-        if ((p[0] >> 4) == 6)
+        net_ctx = net;                  /* (received in the namespace it was sent in, or its device's) */
+        if (loopq[s].dev)
+            net_rx(loopq[s].dev, p, n);
+        else if (!n)
+            ;                           /* (its device went meanwhile) */
+        else if ((p[0] >> 4) == 6)
             ip6_rx_local(0, p, n, 1);
         else
             net_rx_ip_local(p, n, 1);   /* (in on lo) */
@@ -545,12 +622,12 @@ void net_loop_defer(int on)
         loop_run();
 }
 
-static int loop_send(const uint8_t *pkt, size_t len)
+static int loop_put(struct ns *net, struct netdev *dev, const uint8_t *pkt, size_t len)
 {
     if (loop_tail - loop_head >= LOOP_SLOTS)
         return -1;
     uint8_t *big = 0;
-    if (len > ETH_MTU && !(big = kmalloc(len)))
+    if (len > sizeof loopq[0].data && !(big = kmalloc(len)))
         return -1;
     unsigned slot = loop_tail++ % LOOP_SLOTS;
     loopq[slot].big = big;
@@ -559,10 +636,24 @@ static int loop_send(const uint8_t *pkt, size_t len)
     else
         memcpy(loopq[slot].data, pkt, len);
     loopq[slot].len = len;
-    loopq[slot].net = net_now();
-    net_hold(loopq[slot].net);
+    loopq[slot].net = net;
+    loopq[slot].dev = dev;
+    net_hold(net);
     loop_run();
     return 0;
+}
+
+static int loop_send(const uint8_t *pkt, size_t len)
+{
+    return loop_put(net_now(), 0, pkt, len);
+}
+
+/* handled as our own packets on lo are, by the outermost sender: a frame
+   answered at once, inside its sender, would nest through the stack once
+   for each answer (a veth pair's two ends talking to each other) */
+int net_dev_queue(struct netdev *d, const uint8_t *frame, size_t len)
+{
+    return loop_put(d->net, d, frame, len);
 }
 
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local);
@@ -616,9 +707,7 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
         return -EMSGSIZE;
     uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
-    if (!net_in_first() && (dst >> 24) != 127)
-        return -1;                      /* (another namespace: its loopback alone) */
-    if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > 65535)
+    if ((!local && !any_up(0)) || len + sizeof(struct ip_hdr) > 65535)
         return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
     struct netdev *od = local ? 0 : net_route(dst, &hop);
@@ -655,9 +744,7 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     else
         put32(h->dst, dst);
     int local = to_us(dst);
-    if (!net_in_first() && (dst >> 24) != 127)
-        return -1;
-    if ((!local && !any_up()) || ((dst >> 24) == 127 && !loopback_ok()))
+    if ((!local && !any_up(0)) || ((dst >> 24) == 127 && !loopback_ok()))
         return -1;
     if (!get32(h->src))
         put32(h->src, net_src_for(dst));
@@ -864,9 +951,9 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
     if (!to_us(d4) && !bcast_dev(d4)) {
         /* another's: forwarded as it is, unless NAT is at work (it needs
            the ports: put together first, as Linux's conntrack does) */
-        if (ip_forwarding && iif != 1 && !nft_nat_on())
+        if (net_nif()->ip_forwarding && iif != 1 && !nft_nat_on())
             ip_rx_whole(p, total, iif);
-        if (!ip_forwarding || iif == 1 || !nft_nat_on())
+        if (!net_nif()->ip_forwarding || iif == 1 || !nft_nat_on())
             return;
     }
     uint8_t s16[16] = { [10] = 0xFF, [11] = 0xFF }, d16[16] = { [10] = 0xFF, [11] = 0xFF };
@@ -886,8 +973,6 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
     kfree(w);
 }
 
-int ip_forwarding;                      /* /proc/sys/net/ipv4/ip_forward (the first namespace's interfaces) */
-
 /* a packet to another host, in on iif: routed on (RFC 1812's essentials):
    its TTL down by one (time exceeded at the end), no route: network
    unreachable, too big with DF: fragmentation needed with the next hop's
@@ -897,7 +982,7 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
 {
     struct ip_hdr *h = (struct ip_hdr *)p;
     uint32_t dst = get32(h->dst);
-    if (!net_in_first() || iif == 1 || dst == 0 || (dst >> 28) >= 14 || (get32(h->src) >> 28) >= 14)
+    if (iif == 1 || dst == 0 || (dst >> 28) >= 14 || (get32(h->src) >> 28) >= 14)
         return;                         /* (from lo, to a multicast or reserved group: not routed) */
     if (h->ttl <= 1) {
         icmp_error_from(p, total, 11, 0, 0, 1);
@@ -931,7 +1016,7 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
 static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
 {
     uint8_t *p = (uint8_t *)in, *big = 0;
-    if (ip_forwarding || nft_nat_on()) {    /* (the copy from the heap: this is deep in lo's nesting) */
+    if (net_nif()->ip_forwarding || nft_nat_on()) {    /* (the copy from the heap: this is deep in lo's nesting) */
         if (!(big = kmalloc(total)))
             return;
         p = big;
@@ -943,7 +1028,7 @@ static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
         goto out;
     uint32_t dst = get32(h->dst);       /* (after prerouting's NAT) */
     if (!to_us(dst) && !bcast_dev(dst)) {
-        if (ip_forwarding)
+        if (net_nif()->ip_forwarding)
             ip_forward(p, total, iif);
         goto out;
     }
@@ -995,13 +1080,12 @@ static int martian(const uint8_t *p, size_t len)
    came in on; 2 loose: out of any. Dropped otherwise (spoofed sources;
    RFC 3704). DHCP is not hurt: udhcpc listens on a packet socket until
    its address is set, and a source of 0 is not looked at. */
-int ip_rp_filter[2];                    /* all, default */
-
 static int rp_ok(const uint8_t *p, int iif)
 {
-    int mode = ip_rp_filter[0] > ip_rp_filter[1] ? ip_rp_filter[0] : ip_rp_filter[1];
+    const int *rp = net_nif()->ip_rp_filter;    /* all, default */
+    int mode = rp[0] > rp[1] ? rp[0] : rp[1];
     uint32_t src = get32(((const struct ip_hdr *)p)->src), hop;
-    if (!mode || !src || !net_in_first())
+    if (!mode || !src)
         return 1;
     struct netdev *d = net_route(src, &hop);
     return d && (mode == 2 || d->index == iif);
@@ -1022,6 +1106,11 @@ static void forget_dev(int index)
     for (int i = 0; i < ARP_PENDING; i++)
         if (pending_used[i] && pending[i].index == index)
             pending_used[i] = 0;
+    for (unsigned q = loop_head; q != loop_tail; q++)
+        if (loopq[q % LOOP_SLOTS].dev && loopq[q % LOOP_SLOTS].dev->index == index) {
+            loopq[q % LOOP_SLOTS].dev = 0;
+            loopq[q % LOOP_SLOTS].len = 0;
+        }
     ip6_dev_gone(index);
 }
 
@@ -1029,13 +1118,15 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
 {
     d->rx_packets++;
     d->rx_bytes += len;
-    struct ns *was = net_ctx;
-    net_ctx = net_first();              /* (the devices are the first namespace's) */
+    struct ns *was = net_ctx, *net = d->net;
+    net_hold(net);                      /* (its last socket may go with what this packet does) */
+    net_ctx = net;
     if (len && (pkt[0] >> 4) == 6)
         ip6_rx_wire(d, pkt, len);
     else
         ip_rx_wire(pkt, len, d->index);
     net_ctx = was;
+    net_put(net);
 }
 
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
@@ -1044,12 +1135,14 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
         return;
     d->rx_packets++;
     d->rx_bytes += len;
-    struct ns *was = net_ctx;
-    net_ctx = net_first();
+    struct ns *was = net_ctx, *net = d->net;
+    net_hold(net);
+    net_ctx = net;
     packet_rx(d, frame, len, 0);
     if (d->master) {                    /* a bridge's port: the bridge's to forward, or take */
         br_rx(d, frame, len);
         net_ctx = was;
+        net_put(net);
         return;
     }
     uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
@@ -1060,15 +1153,16 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     else if (type == ETH_P_IPV6)
         ip6_rx_wire(d, frame + ETH_HLEN, len - ETH_HLEN);
     net_ctx = was;
+    net_put(net);
 }
 
 /* a parked packet whose next hop never answered: its sender told host unreachable, as Linux's neighbour
    failure does (the offender: our own address; ticket 0093) */
-static void arp_failed(const uint8_t *pkt, size_t total)
+static void arp_failed(struct netdev *d, const uint8_t *pkt, size_t total)
 {
     const struct ip_hdr *h = (const struct ip_hdr *)pkt;
     size_t hl = (size_t)(h->vhl & 15) * 4;
-    if (total < hl + 8)
+    if (!d || total < hl + 8)
         return;
     size_t q = total < 576 - 20 - 8 ? total : 576 - 20 - 8;
     uint8_t msg[576];
@@ -1076,7 +1170,7 @@ static void arp_failed(const uint8_t *pkt, size_t total)
     msg[0] = 3, msg[1] = 1;
     memcpy(msg + 8, pkt, q);
     struct ns *was = net_ctx;
-    net_ctx = net_first();              /* (the devices are the first namespace's) */
+    net_ctx = d->net;
     icmp_err_rx(get32(h->src), msg, 8 + q);
     net_ctx = was;
 }
@@ -1084,17 +1178,96 @@ static void arp_failed(const uint8_t *pkt, size_t total)
 void net_timer(void)
 {
     loop_run();                         /* (what answers to ourselves left for later) */
-    if (!any_up())
+    if (!any_up(1))
         return;
     /* parked packets older than three seconds: give up */
     for (int i = 0; i < ARP_PENDING; i++)
         if (pending_used[i] && ticks - pending[i].when > 3 * HZ) {
             pending_used[i] = 0;
-            arp_failed(pending[i].data, pending[i].len);
+            arp_failed(netdev_any(pending[i].index), pending[i].data, pending[i].len);
         }
     tcp_timer();
     ip6_timer();
     br_timer();
+}
+
+/* ---- a namespace's making and end ---- */
+
+/* The end is a thread's work: the last hold may go deep in the stack,
+   with a packet of the namespace's in hand (as Linux's cleanup_net, a
+   workqueue's). The devices first: a veth with its other end, a TUN let go
+   by its file, a bridge; a card goes back to the first namespace. */
+static struct ns *dying;
+static int reaper;
+
+static void ns_end(struct ns *n)
+{
+    for (int i = 0; i < NETDEV_MAX; i++) {
+        struct netdev *d = &netdevs[i];
+        if (!d->used || d->net != n)
+            continue;
+        if (d->veth) {
+            veth_del(d);
+        } else if (d->bridge) {
+            br_del(d);
+        } else if (d->gone) {
+            d->gone(d);
+            netdev_free(d);
+        } else {
+            netdev_move(d, net_first(), 0, 1);
+        }
+    }
+    loop_run();                         /* (packets of its own still queued: they hold it) */
+}
+
+static void reap(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct ns **p = &dying;
+        while (*p) {
+            struct ns *n = *p;
+            if (n->net.dying == 1) {
+                n->net.dying = 2;
+                ns_end(n);
+                continue;               /* (from the start of this one again) */
+            }
+            if (n->net.holds) {
+                p = &n->net.next_dying;
+                continue;
+            }
+            *p = n->net.next_dying;
+            fib_ns_gone(n->net.nif, n);
+            ip6_ns_gone(n);
+            frag_ns_gone(n);
+            nft_ns_gone(n->net.nif, n);
+            kfree(n->net.nif);
+            kfree(n);
+        }
+        if (dying)
+            sleep_nointr_until(&dying, ticks + HZ / 10);
+        else
+            sleep_nointr(&dying);
+    }
+}
+
+void net_ns_dying(struct ns *n)
+{
+    if (n->net.dying)
+        return;
+    n->net.dying = 1;
+    n->net.next_dying = dying;
+    dying = n;
+    wakeup(&dying);
+}
+
+int net_ns_new(struct ns *n)
+{
+    if (!reaper && !kthread_create(reap, 0, "netns", 0))
+        return -ENOMEM;
+    reaper = 1;
+    n->net.nif = kzalloc(sizeof *n->net.nif);
+    return n->net.nif ? 0 : -ENOMEM;
 }
 
 void net_init(void)

@@ -169,8 +169,8 @@ long packet_bind(struct socket *s, unsigned long addr, uint64_t len)
         return -EFAULT;
     if (sa.family != AF_PACKET)
         return -EINVAL;
-    if (sa.ifindex && sa.ifindex != IFINDEX_LO && (!net_in_first() || !netdev_by_index(sa.ifindex)))
-        return -ENODEV;                 /* (the devices are the first namespace's: not seen from another) */
+    if (sa.ifindex && sa.ifindex != IFINDEX_LO && !netdev_by_index(sa.ifindex))
+        return -ENODEV;
     s->ifindex = sa.ifindex;
     if (sa.protocol)
         s->proto = ntohs(sa.protocol);
@@ -228,8 +228,8 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
                   memcmp(frame, d->mac, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
     struct bpf_ctx c = { type, (uint8_t)pkttype, d->index };
     for (struct socket *s = sock_first(); s; s = s->next) {
-        if (s->domain != AF_PACKET || !s->proto || s->net != net_first())
-            continue;                   /* (the devices are the first namespace's) */
+        if (s->domain != AF_PACKET || !s->proto || s->net != d->net)
+            continue;
         if (s->proto != ETH_P_ALL && (s->proto != type || outgoing))
             continue;
         if (s->ifindex && s->ifindex != d->index)
@@ -275,8 +275,7 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
         if (alen >= 12 + 6u)
             dst = sa.addr;
     }
-    struct netdev *d = net_in_first() ? netdev_by_index(ifindex) : 0;   /* (another namespace has none:
-                                                                       the second audit's network H2) */
+    struct netdev *d = netdev_by_index(ifindex);        /* (its own namespace's: the second audit's network H2) */
     if (!d)
         return ifindex ? -ENXIO : -EDESTADDRREQ;
     uint8_t frame[ETH_HLEN + ETH_MTU];

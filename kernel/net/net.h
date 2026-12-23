@@ -33,13 +33,18 @@ static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 #define IP4(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* an Ethernet interface; its ifindex is its place in netdevs + 2 (lo is 1) */
+#ifdef CONFIG_MMU
+#define NETDEV_MAX 32
+#else
 #define NETDEV_MAX 16
+#endif
 #define NETDEV_INDEX0 2
 
 struct netdev {
     int used;
     char name[16];
     int index;
+    struct ns *net;              /* the network namespace it is in */
     uint8_t mac[6];
     uint32_t ip, mask;           /* host byte order; ip 0: no address */
     int up;                      /* IFF_UP: what ip link set says, not the link */
@@ -53,6 +58,10 @@ struct netdev {
        cannot be changed */
     int (*set_mac)(struct netdev *d, const uint8_t *mac);
     void *priv;                  /* the driver's */
+    /* its namespace ended, and it with it (a TUN: its file let go); none:
+       the device goes back to the first namespace (a card) */
+    void (*gone)(struct netdev *d);
+    int veth;                    /* one end of a pair (net/veth.c); priv: the other */
     char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
     int bridge;                  /* a bridge (net/bridge.c) */
     int master;                  /* the bridge it is a port of (its index), or 0 */
@@ -61,21 +70,54 @@ struct netdev {
     int tfilters;                /* tc filters on it (u32 with csum actions alone) */
 };
 
-/* what is not an Ethernet interface's own */
+struct fib_rule;
+struct nft_net;
+/* what is a network namespace's, but no interface's own (the first's:
+   netif; another's made with it, net_ns_new) */
 struct netif {
     uint32_t gw, dns;            /* the default route's gateway, by interface gw_index (host order) */
     int gw_index;
     /* lo, as on Linux: down and without an address until init brings it
        up; up, it gets 127.0.0.1/8 unless it has an address */
     int lo_up, lo_addr;
+    int ip_forwarding;           /* /proc/sys/net/ipv4/ip_forward: IPv4 routed between its interfaces */
+    int ip_rp_filter[2];         /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
+    int hlim6;                   /* IPv6's hop limit (0: 64), as a router said */
+    struct fib_rule *rules[2];   /* its rules, IPv4's and IPv6's, once changed; 0: Linux's defaults (net/fib.c) */
+    struct nft_net *nft;         /* its packet filter, once it has one (net/nft.c) */
 };
 
+struct ns;
 extern struct netif netif;
 extern struct netdev netdevs[NETDEV_MAX];
 
-/* a new interface, named prefix and the lowest number free (eth0, eth1);
-   0 when there is no room */
+/* a new interface, named prefix and the lowest number free (eth0, eth1),
+   in namespace net (netdev_new: a card's driver's, the first); 0 when
+   there is no room */
+struct netdev *netdev_new_in(struct ns *net, const char *prefix);
 struct netdev *netdev_new(const char *prefix);
+/* the interface is there, and in the namespace at hand */
+int netdev_here(const struct netdev *d);
+/* into another namespace, down and without addresses, named name (or, that
+   taken there and any set, devN); 0 or a negative errno */
+int netdev_move(struct netdev *d, struct ns *to, const char *name, int any);
+/* its flags changed: a veth's other end hears of it */
+void netdev_set_up(struct netdev *d, int up);
+/* veth pairs (net/veth.c): one end in each namespace, by name ("": vethN) */
+int veth_add(struct ns *net, const char *name, struct ns *pnet, const char *pname, struct netdev **out);
+int veth_del(struct netdev *d);
+void veth_link(struct netdev *d);
+/* tell rtnetlink's listeners in d's namespace what d is now, or that it goes (netlink.c) */
+void nl_link_notice(struct netdev *d, int gone);
+/* a frame for d, received at the next chance (the loop queue, net.c) */
+int net_dev_queue(struct netdev *d, const uint8_t *frame, size_t len);
+/* a namespace's own: made with it, and what is left of it cleared away */
+struct netif *net_nif(void);     /* the namespace's at hand */
+int net_ns_new(struct ns *n);
+void net_ns_dying(struct ns *n);  /* nobody is in it any more: gone soon (ns.c) */
+void fib_ns_gone(struct netif *f, struct ns *n);
+void frag_ns_gone(struct ns *n);
+void ip6_ns_gone(struct ns *n);
 /* bridges (net/bridge.c): a new one named name; 0 or a negative errno */
 int br_add(const char *name, struct netdev **out);
 int br_del(struct netdev *br);
@@ -88,6 +130,8 @@ void br_timer(void);
 extern const char *const br_attr_names[BR_ATTRS];
 uint64_t *br_attr(int index, int which);
 void netdev_free(struct netdev *d);
+/* of the namespace at hand (netdev_any: of any) */
+struct netdev *netdev_any(int index);
 struct netdev *netdev_by_index(int index);
 struct netdev *netdev_by_name(const char *name);
 /* a name asked for (TUNSETIFF, a rename): checked as Linux does (not
@@ -108,6 +152,7 @@ struct fib_route {
     uint8_t used, plen, type, scope, protocol;
     uint32_t dst, gw, prefsrc, table, metric;
     int oif;
+    struct ns *net;                     /* the namespace whose route it is (fib_route_add fills it in) */
 };
 struct fib_rule {
     uint8_t used;
@@ -154,17 +199,16 @@ int net_is_broadcast(uint32_t dst);     /* 255.255.255.255 or an interface's bro
 extern struct ns *net_ctx;                              /* the work's namespace (net.c) */
 struct ns *net_now(void);                               /* ... or the caller's */
 int net_in_first(void);                                 /* the work is in the first namespace */
+struct netif *net_nif_of(struct ns *n);
 int *lo_up_of(struct ns *n), *lo_addr_of(struct ns *n); /* a namespace's loopback */
 int loopback_ok(void);                                   /* lo is up, with 127.0.0.1 */
 void lo_set_up(int up);
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len);    /* from the driver */
 void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len);   /* an l3 interface's IPv4 packet */
 #define IP_FILTERED (-1000)            /* ip_send's: the packet filter dropped it (net/nft.c) */
-extern int ip_rp_filter[2];             /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
 extern int tcp_rfc1337;                 /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
 extern uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
 int ping_group_ok(void);                /* the caller's groups in it: may open a ping socket */
-extern int ip_forwarding;               /* /proc/sys/net/ipv4/ip_forward: IPv4 routed between interfaces */
 void net_rx_ip_local(const uint8_t *pkt, size_t len, int iif);   /* an IPv4 packet for us, in on interface iif (lo: 1) */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);

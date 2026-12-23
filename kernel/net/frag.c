@@ -46,6 +46,14 @@ static void fq_free(struct fq *q)
     q->used = 0;
 }
 
+/* a namespace gone: what it was putting together */
+void frag_ns_gone(struct ns *n)
+{
+    for (int i = 0; i < FQ_MAX; i++)
+        if (fqs[i].used && fqs[i].net == n)
+            fq_free(&fqs[i]);
+}
+
 long frag_in(int v6, const uint8_t *src, const uint8_t *dst, uint32_t id, uint8_t proto, const uint8_t *head,
              size_t hlen, size_t off, int more, const uint8_t *data, size_t n, uint8_t **out)
 {

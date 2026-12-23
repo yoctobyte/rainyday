@@ -249,8 +249,6 @@ static long gen_net_if_inet6(struct inode *ip, char *buf, size_t n)
     long len = 0;
     if (loopback_ok())
         len += ksnprintf(buf + len, n - (size_t)len, "00000000000000000000000000000001 01 80 10 80       lo\n");
-    if (!net_in_first())
-        return len;
     struct ip6_addr_info x;
     for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0 && len < (long)n; i++) {
         struct netdev *d = r ? netdev_by_index(x.index) : 0;
@@ -1603,19 +1601,16 @@ static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64
 }
 
 /* /proc/sys/net/ipv4/ip_forward, conf/{all,default,lo}/forwarding: one
-   switch here (net.c's ip_forwarding: routing between the first
-   namespace's interfaces); another namespace has none to route between:
-   0 alone, anything else EOPNOTSUPP there */
+   switch here (netif's ip_forwarding: routing between the interfaces of
+   the network namespace of whoever reads or writes it) */
 static long sysctl_forwarding(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    int v = net_in_first() ? ip_forwarding : 0;
+    int v = net_nif()->ip_forwarding;
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
         return r;
-    if (!net_in_first())
-        return v ? -EOPNOTSUPP : r;
-    ip_forwarding = v != 0;
+    net_nif()->ip_forwarding = v != 0;
     return r;
 }
 
@@ -1632,8 +1627,8 @@ static const struct {
 } sc_ints[] = {
     { "sys/net/ipv4/tcp_syncookies", &sc_syncookies, 1u << 1 },
     { "sys/net/ipv4/tcp_rfc1337", &tcp_rfc1337, 3 },
-    { "sys/net/ipv4/conf/all/rp_filter", &ip_rp_filter[0], 7 },
-    { "sys/net/ipv4/conf/default/rp_filter", &ip_rp_filter[1], 7 },
+    { "sys/net/ipv4/conf/all/rp_filter", &netif.ip_rp_filter[0], 7 },
+    { "sys/net/ipv4/conf/default/rp_filter", &netif.ip_rp_filter[1], 7 },
     { "sys/net/ipv4/conf/all/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv4/conf/default/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv4/conf/all/secure_redirects", &sc_no, 1 },
@@ -1653,20 +1648,24 @@ static const struct {
 static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     unsigned i = (unsigned)ip->arg;
-    int v = *sc_ints[i].v;
+    int *at = sc_ints[i].v;
+    for (int k = 0; k < 2; k++)
+        if (at == &netif.ip_rp_filter[k])
+            at = &net_nif()->ip_rp_filter[k];   /* (a namespace's own) */
+    int v = *at;
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
         return r;
     uint32_t ok = sc_ints[i].ok;
     if (ok != ~0u && (v < 0 || v > 30 || !(ok >> v & 1)))
         return v < 0 || v > 30 ? -EINVAL : -EOPNOTSUPP;
-    if (sc_ints[i].v == &ip_rp_filter[0] || sc_ints[i].v == &ip_rp_filter[1] || sc_ints[i].v == &tcp_rfc1337) {
+    if (at == &tcp_rfc1337) {
         if (!net_in_first())
-            return v ? -EOPNOTSUPP : r;  /* (another namespace's: its own not kept; as forwarding) */
+            return v ? -EOPNOTSUPP : r;  /* (another namespace's: its own not kept) */
     }
     if (sc_ints[i].v == &sc_bpf_off)
         return r;                       /* (1 and 2 both true; read back as 2: no way to turn it on) */
-    *sc_ints[i].v = v;
+    *at = v;
     return r;
 }
 

@@ -38,6 +38,7 @@
 #include "../dev/input.h"
 #include "../multiboot.h"
 #include "../net/net.h"
+#include "../ns.h"
 #include "../net/socket.h"
 #include "asm/rtc.h"
 #include "../acpi/power.h"
@@ -272,7 +273,7 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
 {
     int index = (int)(ip->arg / 32), which = (int)(ip->arg % 32), k;
     int lo = index == LO_INDEX;
-    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    struct netdev *d = lo ? 0 : netdev_any(index);      /* (/sys has the first namespace's) */
     if (!lo && !d)
         return 0;                       /* (gone) */
     static const uint8_t zero[6];
@@ -544,7 +545,7 @@ static void net_if(const char *name, int index, const char *slot)
         ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
         gen_file(p, gen_net, index * 32 + k);
     }
-    struct netdev *nd = netdev_by_index(index);
+    struct netdev *nd = netdev_any(index);
     if (nd && nd->bridge) {             /* NAME/bridge/: its settings (net/bridge.c) */
         ksnprintf(p, sizeof p, "%s/bridge", d);
         mkdirs(p);
@@ -566,8 +567,9 @@ static void net_if(const char *name, int index, const char *slot)
 
 void sysfs_net_add(struct netdev *nd)
 {
-    if (!sysroot)
-        return;                         /* (sysfs_init makes the boot ones) */
+    if (!sysroot || nd->net != net_first())
+        return;                         /* (sysfs_init makes the boot ones; one tree, so the first
+                                           network namespace's interfaces alone) */
     cred_kernel(1);
     net_if(nd->name, nd->index, nd->slot);
     cred_kernel(0);
@@ -575,7 +577,7 @@ void sysfs_net_add(struct netdev *nd)
 
 void sysfs_net_remove(struct netdev *nd)
 {
-    if (!sysroot)
+    if (!sysroot || nd->net != net_first())
         return;
     char d[96], p[160];
     net_dir(d, sizeof d, nd->name, nd->slot);

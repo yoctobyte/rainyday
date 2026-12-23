@@ -11,11 +11,13 @@
    routes added to it, each up interface's subnet and the default route
    through netif.gw, as before. With no rule added, the rules are Linux's
    defaults (0 local, 32766 main, 32767 default), and a lookup is as it
-   was. There are no source or destination selectors in rules (an
+   was. A route is its network namespace's (net), and so are the rules, kept
+   by it once changed (netif.rules). There are no source or destination selectors in rules (an
    EOPNOTSUPP to add) and no multipath. */
 #include <stdint.h>
 #include "net.h"
 #include "../errno.h"
+#include "../kmalloc.h"
 #include "../lib/string.h"
 
 #define ROUTE_MAX 256
@@ -25,17 +27,41 @@
 #define T_DEFAULT 253
 
 static struct fib_route routes[ROUTE_MAX];
-static struct fib_rule rules[RULE_MAX] = {
+static const struct fib_rule rules4_default[RULE_MAX] = {
     { 1, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
     { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
     { 1, 32767, T_DEFAULT, FR_TO_TBL, 0, 0, 0, -1 },
 };
-static struct fib_rule rules6[RULE_MAX] = {     /* IPv6's (0165): Linux's two, local and main */
+static const struct fib_rule rules6_default[RULE_MAX] = {     /* IPv6's (0165): Linux's two, local and main */
     { 1, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
     { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
 };
 
-static struct fib_rule *rules_v4(void) { return rules; }
+/* the rules of the namespace at hand */
+static const struct fib_rule *rules_of(int six)
+{
+    const struct fib_rule *r = net_nif()->rules[six != 0];
+    return r ? r : six ? rules6_default : rules4_default;
+}
+
+/* ... to change: its own from then on; 0: no memory */
+static struct fib_rule *rules_own(int six)
+{
+    struct fib_rule **r = &net_nif()->rules[six != 0];
+    if (!*r && (*r = kmalloc(sizeof rules4_default)))
+        memcpy(*r, six ? rules6_default : rules4_default, sizeof rules4_default);
+    return *r;
+}
+
+/* a namespace gone: its routes and rules */
+void fib_ns_gone(struct netif *f, struct ns *n)
+{
+    for (int i = 0; i < ROUTE_MAX; i++)
+        if (routes[i].used && routes[i].net == n)
+            routes[i].used = 0;
+    kfree(f->rules[0]);
+    kfree(f->rules[1]);
+}
 
 uint32_t net_tx_mark;                   /* the sending socket's SO_MARK, around ip_send */
 
@@ -50,7 +76,7 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
     int best = -1, best_metric = 0;
     for (int i = 0; i < ROUTE_MAX; i++) {
         struct fib_route *r = &routes[i];
-        if (!r->used || r->table != t || (dst & plen_mask(r->plen)) != r->dst)
+        if (!r->used || r->table != t || r->net != net_now() || (dst & plen_mask(r->plen)) != r->dst)
             continue;
         if (r->type == RTN_UNICAST && r->oif) {
             struct netdev *d = netdev_by_index(r->oif);
@@ -70,7 +96,7 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
         int pl = 0;
         for (uint32_t m = d->mask; m & 0x80000000u; m <<= 1)
             pl++;
-        if (d->used && d->up && d->ip && (dst & d->mask) == (d->ip & d->mask) && pl > best) {
+        if (d->up && d->ip && netdev_here(d) && (dst & d->mask) == (d->ip & d->mask) && pl > best) {
             best = pl;
             memset(out, 0, sizeof *out);
             out->type = RTN_UNICAST;
@@ -78,23 +104,25 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
             out->plen = (uint8_t)pl;
         }
     }
-    struct netdev *g = netdev_by_index(netif.gw_index);
-    if (best < 0 && g && g->up && netif.gw) {
+    const struct netif *f = net_nif();
+    struct netdev *g = netdev_by_index(f->gw_index);
+    if (best < 0 && g && g->up && f->gw) {
         best = 0;
         memset(out, 0, sizeof *out);
         out->type = RTN_UNICAST;
         out->oif = g->index;
-        out->gw = netif.gw;
+        out->gw = f->gw;
     }
     return best;
 }
 
 struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop)
 {
+    const struct fib_rule *rules = rules_of(0);
     for (;;) {
         /* the rules by priority (an array kept sorted: fib_rule_add) */
         for (int i = 0; i < RULE_MAX; i++) {
-            struct fib_rule *u = &rules[i];
+            const struct fib_rule *u = &rules[i];
             if (!u->used)
                 continue;
             int m = !u->fwmask || (mark & u->fwmask) == u->fwmark;
@@ -136,11 +164,13 @@ int fib_route_add(const struct fib_route *n, int replace, int excl)
                 free = r;
             continue;
         }
-        if (r->table == n->table && r->plen == n->plen && r->dst == n->dst && r->metric == n->metric) {
+        if (r->net == net_now() && r->table == n->table && r->plen == n->plen && r->dst == n->dst &&
+            r->metric == n->metric) {
             if (excl || !replace)
                 return -EEXIST;
             *r = *n;
             r->used = 1;
+            r->net = net_now();
             return 0;
         }
     }
@@ -148,6 +178,7 @@ int fib_route_add(const struct fib_route *n, int replace, int excl)
         return -ENOSPC;
     *free = *n;
     free->used = 1;
+    free->net = net_now();
     return 0;
 }
 
@@ -155,7 +186,7 @@ int fib_route_del(const struct fib_route *n, int any_metric)
 {
     for (int i = 0; i < ROUTE_MAX; i++) {
         struct fib_route *r = &routes[i];
-        if (r->used && r->table == n->table && r->plen == n->plen && r->dst == n->dst &&
+        if (r->used && r->net == net_now() && r->table == n->table && r->plen == n->plen && r->dst == n->dst &&
             (any_metric || r->metric == n->metric) && (!n->oif || r->oif == n->oif)) {
             r->used = 0;
             return 0;
@@ -166,7 +197,7 @@ int fib_route_del(const struct fib_route *n, int any_metric)
 
 const struct fib_route *fib_route_at(int i)
 {
-    return i >= 0 && i < ROUTE_MAX && routes[i].used ? &routes[i] : 0;
+    return i >= 0 && i < ROUTE_MAX && routes[i].used && routes[i].net == net_now() ? &routes[i] : 0;
 }
 
 /* an interface gone: its routes too, as Linux's */
@@ -181,8 +212,10 @@ void fib_dev_gone(int index)
 
 int fib_rule_add(const struct fib_rule *n, int excl, int six)
 {
-    struct fib_rule *rules = six ? rules6 : rules_v4();
+    struct fib_rule *rules = rules_own(six);
     int at = -1;
+    if (!rules)
+        return -ENOMEM;
     for (int i = 0; i < RULE_MAX; i++) {
         struct fib_rule *u = &rules[i];
         if (!u->used) {
@@ -219,7 +252,9 @@ int fib_rule_add(const struct fib_rule *n, int excl, int six)
 /* the first rule that agrees with each field given (has: FRH_ bits) */
 int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
 {
-    struct fib_rule *rules = six ? rules6 : rules_v4();
+    struct fib_rule *rules = rules_own(six);
+    if (!rules)
+        return -ENOMEM;
     for (int i = 0; i < RULE_MAX; i++) {
         struct fib_rule *u = &rules[i];
         if (!u->used)
@@ -248,6 +283,6 @@ int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
 
 const struct fib_rule *fib_rule_at(int i, int six)
 {
-    struct fib_rule *rules = six ? rules6 : rules_v4();
+    const struct fib_rule *rules = rules_of(six);
     return i >= 0 && i < RULE_MAX && rules[i].used ? &rules[i] : 0;
 }

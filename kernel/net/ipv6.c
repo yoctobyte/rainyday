@@ -17,8 +17,9 @@
    and what is bigger than the path's MTU goes out in fragments (not TCP).
    The packet filter (nft_hook6) runs on every whole packet.
 
-   Runs under the big lock, as the rest of the stack. The interfaces are the
-   first network namespace's; another one has ::1 alone. */
+   Runs under the big lock, as the rest of the stack. An address, and a
+   neighbour, is its interface's network namespace's; a route and a path's
+   MTU have theirs in them. */
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
@@ -104,10 +105,12 @@ int ip6_addr_at(int i, struct ip6_addr_info *out)
     return 1;
 }
 
+/* on interface index, or (-1) any of the namespace at hand */
 static struct a6 *addr_find(int index, const uint8_t *a)
 {
     for (int i = 0; i < A6_MAX; i++)
-        if (addrs[i].used && (index < 0 || addrs[i].index == index) && in6_eq(addrs[i].a, a))
+        if (addrs[i].used && (index < 0 ? dev_of(addrs[i].index) != 0 : addrs[i].index == index) &&
+            in6_eq(addrs[i].a, a))
             return &addrs[i];
     return 0;
 }
@@ -158,8 +161,6 @@ int ip6_is_ours(const uint8_t *a)
 {
     if (in6_eq(a, in6_loopback))
         return loopback_ok();
-    if (!net_in_first())
-        return 0;
     struct a6 *x = addr_find(-1, a);
     struct netdev *d = x ? dev_of(x->index) : 0;
     return d && d->up && usable(x);
@@ -174,6 +175,7 @@ static struct r6 {
     uint8_t dst[16], gw[16];
     uint32_t metric, table;
     uint64_t until;                     /* 0: forever */
+    struct ns *net;
 } routes[R6_MAX];
 
 static int prefix_match(const uint8_t *a, const uint8_t *p, int plen)
@@ -208,7 +210,7 @@ static int table6_lookup(uint32_t table, const uint8_t *dst, int oif, struct r6 
         }
     for (int i = 0; i < R6_MAX; i++) {
         struct r6 *r = &routes[i];
-        if (!r->used || r->table != table || !prefix_match(dst, r->dst, r->plen))
+        if (!r->used || r->net != net_now() || r->table != table || !prefix_match(dst, r->dst, r->plen))
             continue;
         struct netdev *d = r->type == RTN_UNICAST ? dev_of(r->index) : 0;
         if (r->type == RTN_UNICAST && (!dev_ok(d) || (oif && d->index != oif)))
@@ -228,7 +230,7 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
         struct netdev *d = oif ? dev_of(oif) : 0;
         if (!d && !oif && in6_is_mc(dst))       /* (a link's group, no interface named: the first one up, as Linux's ff00::/8 routes) */
             for (int i = 0; i < NETDEV_MAX && !d; i++)
-                if (netdevs[i].used && dev_ok(&netdevs[i]))
+                if (netdev_here(&netdevs[i]) && dev_ok(&netdevs[i]))
                     d = &netdevs[i];
         if (!d) {
             *err = -EINVAL;             /* (a link's address needs its interface: Linux's EINVAL) */
@@ -285,7 +287,8 @@ int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
                 free_ = r;
             continue;
         }
-        if (r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) && r->metric == u->metric) {
+        if (r->net == net_now() && r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) &&
+            r->metric == u->metric) {
             if (excl || !replace)
                 return -EEXIST;
             free_ = r;
@@ -296,6 +299,7 @@ int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
         return -ENOSPC;
     memset(free_, 0, sizeof *free_);
     free_->used = 1;
+    free_->net = net_now();
     free_->plen = u->plen;
     free_->type = u->type;
     free_->protocol = u->protocol;
@@ -312,7 +316,7 @@ int ip6_route_del(const struct ip6_route_info *u)
 {
     for (int i = 0; i < R6_MAX; i++) {
         struct r6 *r = &routes[i];
-        if (r->used && r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) &&
+        if (r->used && r->net == net_now() && r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) &&
             (!u->metric || r->metric == u->metric) && (!u->index || r->index == u->index)) {
             r->used = 0;
             return 0;
@@ -326,7 +330,7 @@ int ip6_route_at(int i, struct ip6_route_info *out)
     if (i < 0 || i >= R6_MAX)
         return -1;
     struct r6 *r = &routes[i];
-    if (!r->used)
+    if (!r->used || r->net != net_now())
         return 0;
     memset(out, 0, sizeof *out);
     out->plen = r->plen;
@@ -348,8 +352,6 @@ int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
         memcpy(src, in6_eq(dst, in6_loopback) ? in6_loopback : dst, 16);
         return in6_eq(dst, in6_loopback) ? loopback_ok() : 1;
     }
-    if (!net_in_first())
-        return 0;
     uint8_t hop[16];
     int err;
     struct netdev *d = ip6_route(dst, oif, hop, &err);
@@ -387,13 +389,14 @@ static struct {
     uint8_t dst[16];
     uint32_t mtu;
     uint64_t until;
+    struct ns *net;
 } pmtus[PMTU_MAX];
 
 /* the MTU toward dst: a Packet Too Big's, or 0 (the interface's) */
 int ip6_pmtu(const uint8_t *dst)
 {
     for (int i = 0; i < PMTU_MAX; i++)
-        if (pmtus[i].used && in6_eq(pmtus[i].dst, dst)) {
+        if (pmtus[i].used && pmtus[i].net == net_now() && in6_eq(pmtus[i].dst, dst)) {
             if (ticks >= pmtus[i].until) {
                 pmtus[i].used = 0;
                 return 0;
@@ -409,7 +412,7 @@ void ip6_pmtu_set(const uint8_t *dst, uint32_t mtu)
         mtu = 1280;                     /* (IPv6's minimum: no less, RFC 8200) */
     int at = -1;
     for (int i = 0; i < PMTU_MAX; i++)
-        if (pmtus[i].used && in6_eq(pmtus[i].dst, dst))
+        if (pmtus[i].used && pmtus[i].net == net_now() && in6_eq(pmtus[i].dst, dst))
             at = i;
     for (int i = 0; i < PMTU_MAX && at < 0; i++)
         if (!pmtus[i].used || ticks >= pmtus[i].until)
@@ -421,6 +424,7 @@ void ip6_pmtu_set(const uint8_t *dst, uint32_t mtu)
                 at = i;
     }
     pmtus[at].used = 1;
+    pmtus[at].net = net_now();
     memcpy(pmtus[at].dst, dst, 16);
     pmtus[at].mtu = mtu;
     pmtus[at].until = ticks + 600 * HZ;
@@ -505,8 +509,6 @@ static void solicited(const uint8_t *a, uint8_t *out)
 }
 
 /* ---- sending ---- */
-
-static uint8_t hlim_default = 64;
 
 static int frame_out(struct netdev *d, const uint8_t *mac, const uint8_t *pkt, size_t len)
 {
@@ -635,7 +637,18 @@ static void loop6(const uint8_t *pkt, size_t len);
 
 /* a whole packet, its header filled in by the caller; to dst. oif: its
    interface if the caller knows it (a link's address), else 0 */
+static int output6(uint8_t *pkt, size_t len, int oif);
+
+/* (what it sends to ourselves handled once it is done with pkt, as ip_send) */
 int ip6_output(uint8_t *pkt, size_t len, int oif)
+{
+    net_loop_defer(1);
+    int r = output6(pkt, len, oif);
+    net_loop_defer(0);
+    return r;
+}
+
+static int output6(uint8_t *pkt, size_t len, int oif)
 {
     const uint8_t *dst = pkt + 24;
     if (len > 40 + 65535)
@@ -650,8 +663,6 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
         loop6(pkt, len);
         return 0;
     }
-    if (!net_in_first())
-        return -ENETUNREACH;
     uint8_t hop[16];
     int err;
     struct netdev *d = ip6_route(dst, oif, hop, &err);
@@ -680,7 +691,7 @@ int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hl
     pkt[0] = 0x60, pkt[1] = 0, pkt[2] = 0, pkt[3] = 0;
     pkt[4] = (uint8_t)(len >> 8), pkt[5] = (uint8_t)len;
     pkt[6] = nh;
-    pkt[7] = (uint8_t)(hlim > 0 ? hlim : hlim_default);
+    pkt[7] = (uint8_t)(hlim > 0 ? hlim : net_nif()->hlim6 ? net_nif()->hlim6 : 64);
     memcpy(pkt + 8, src, 16);
     memcpy(pkt + 24, dst, 16);
     memcpy(pkt + 40, payload, len);
@@ -768,7 +779,7 @@ static void ra_rx(struct netdev *d, const uint8_t *src, const uint8_t *m, size_t
         return;
     uint16_t life = (uint16_t)(m[6] << 8 | m[7]);
     if (m[4])
-        hlim_default = m[4];
+        net_nif()->hlim6 = m[4];
     const uint8_t *o = m + 16;
     size_t on = len - 16;
     const uint8_t *ll = nd_opt(o, on, 1, 6);
@@ -890,7 +901,7 @@ static int to_us6(struct netdev *d, const uint8_t *dst, int iif)
         return 1;                       /* (a group a socket joined) */
     if (in6_is_mc(dst) && dst[1] == 2 && dst[11] == 1 && dst[12] == 0xFF) {  /* solicited-node */
         for (int i = 0; i < A6_MAX; i++)
-            if (addrs[i].used && (!d || addrs[i].index == iif) && memcmp(addrs[i].a + 13, dst + 13, 3) == 0)
+            if (addrs[i].used && (d ? addrs[i].index == iif : dev_of(addrs[i].index) != 0) && memcmp(addrs[i].a + 13, dst + 13, 3) == 0)
                 return 1;
     }
     return 0;
@@ -1049,12 +1060,14 @@ void ip6_timer(void)
     if (ticks - last < HZ / 10)
         return;                         /* (ten times a second is enough; ticks may go on by many at once) */
     last = ticks;
+    struct ns *was = net_ctx;
     for (int i = 0; i < NETDEV_MAX; i++) {
         struct netdev *d = &netdevs[i];
         if (!d->used) {
             ll_done[i] = 0;
             continue;
         }
+        net_ctx = d->net;
         if (!ll_done[i] && d->up && !d->l3 && (d->mac[0] | d->mac[1] | d->mac[2] | d->mac[3] | d->mac[4] | d->mac[5]))
             ll_make(d, i);
         if (ll_done[i] && rs_left[i] && d->up && ticks >= rs_next[i]) {
@@ -1073,8 +1086,9 @@ void ip6_timer(void)
         struct nd *n = &nds[i];
         if (!n->used)
             continue;
+        struct netdev *d = netdev_any(n->index);
+        net_ctx = d ? d->net : was;
         if (n->state == 1 && ticks - n->when >= HZ) {       /* asked: again each second, three times */
-            struct netdev *d = dev_of(n->index);
             if (!d || n->tries >= 3) {
                 for (int k = 0; k < n->npend; k++)          /* gone: address unreachable to its senders */
                     icmp6_error(n->pend[k], n->plen[k], n->index, 1, 3, 0);
@@ -1088,6 +1102,18 @@ void ip6_timer(void)
             n->used = 0;                /* (stale: asked again when next needed) */
         }
     }
+    net_ctx = was;
+}
+
+/* a namespace gone: its routes (those of no interface) and paths */
+void ip6_ns_gone(struct ns *n)
+{
+    for (int i = 0; i < R6_MAX; i++)
+        if (routes[i].used && routes[i].net == n)
+            routes[i].used = 0;
+    for (int i = 0; i < PMTU_MAX; i++)
+        if (pmtus[i].used && pmtus[i].net == n)
+            pmtus[i].used = 0;
 }
 
 /* an interface going: its addresses, routes and neighbours with it */

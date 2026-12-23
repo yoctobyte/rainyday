@@ -16,7 +16,8 @@
    process's, as they were: none are gained.
    Network namespaces (CLONE_NEWNET) start with a loopback, down, and
    nothing else (net/net.c: a packet's namespace is the work's, net_ctx):
-   systemd's PrivateNetwork=. The other kinds have only their first
+   systemd's PrivateNetwork=; interfaces are moved into one, or made there
+   (veth pairs, bridges, TUNs; ticket 0191). The other kinds have only their first
    namespace so far: they have files and can be named, and joining that
    one again does nothing; making a new one is refused (EINVAL), as by a
    kernel built without them. */
@@ -32,6 +33,7 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "uaccess.h"
+#include "net/net.h"
 
 
 static const struct {
@@ -75,6 +77,10 @@ static void ns_free(struct ns *ns)
         drop_parent(ns);
     if (ns->kind == NS_CGROUP && ns->cgroup.root)
         cgroup_ns_drop(ns->cgroup.root);
+    if (ns->kind == NS_NET && ns->net.nif) {
+        net_ns_dying(ns);               /* (its interfaces first; then it is freed there) */
+        return;
+    }
     kfree(ns);
 }
 
@@ -355,6 +361,10 @@ static struct ns *copy(struct proc *p, int kind)
     }
     if (kind == NS_MNT && !(ns->mnt.root = mount_ns_copy(from, ns))) {
         ns_free(ns);
+        return 0;
+    }
+    if (kind == NS_NET && net_ns_new(ns) < 0) {
+        kfree(ns);
         return 0;
     }
     if (kind == NS_PID) {               /* below the one p's children go in, empty */

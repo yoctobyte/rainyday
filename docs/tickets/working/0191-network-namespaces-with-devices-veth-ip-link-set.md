@@ -5,7 +5,7 @@ area: net
 prio: 35
 parent: 0164
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-23
 summary: veth pairs and links moved into another network namespace: what podman, Docker and libvirt's per-guest networks need
 ---
@@ -106,3 +106,5 @@ with its default (bridge) network.
      the end of one), then podman's default bridge network in Alpine.
   Roughly 1-2 days for 1-6 with tests; step 1 alone is small.
 - 2026-12-23: decided (the owner let me decide this one, directly): go: build it in the seven steps above, after 0163's cheap mitigations and 0192's second measurement. Why: the one large gap 0164 lists, and the design keeps the existing locking.
+- 2026-12-23: taken by rainyday-2 (agreed with the kernel session): built tonight on a branch, step by step.
+- 2026-12-23: open -> working.

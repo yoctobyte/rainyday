@@ -13,26 +13,27 @@
 #include "../cred.h"
 #include "../errno.h"
 #include "../uaccess.h"
+#include "../ns.h"
 #include "../kprintf.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
 
-/* another network namespace has its loopback alone: the devices are the first's */
+/* the interfaces, addresses and routes are those of the network namespace at hand (the socket's) */
 #define LO_UP   (*lo_up_of(net_now()))
 #define LO_ADDR (*lo_addr_of(net_now()))
 static struct netdev *nl_dev(int index)
 {
-    return net_in_first() ? netdev_by_index(index) : 0;
+    return netdev_by_index(index);
 }
 
 static struct netdev *nl_dev_name(const char *name)
 {
-    return net_in_first() ? netdev_by_name(name) : 0;
+    return netdev_by_name(name);
 }
 
 static int nl_used(int i)
 {
-    return net_in_first() && netdevs[i].used;
+    return netdev_here(&netdevs[i]);
 }
 
 /* message types and flags */
@@ -268,11 +269,16 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     attr(o, IFLA_STATS, st32, sizeof st32);
     if (d && d->master)
         attr32(o, 10 /* IFLA_MASTER */, (uint32_t)d->master);
-    if (d && (d->bridge || d->master)) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
+    if (d && d->veth)
+        attr32(o, 5 /* IFLA_LINK */, (uint32_t)((struct netdev *)d->priv)->index);
+    if (d && (d->bridge || d->veth || d->master)) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
         struct rtattr *li = (struct rtattr *)(o->buf + o->len);
         li->type = 18 | 0x8000;         /* (NLA_F_NESTED) */
         o->len += sizeof *li;
-        attr(o, d->bridge ? 1 : 4, "bridge", 7);
+        if (d->veth)
+            attr(o, 1, "veth", 5);
+        if (d->bridge || d->master)
+            attr(o, d->bridge ? 1 : 4, "bridge", 7);
         li->len = (uint16_t)((o->buf + o->len) - (uint8_t *)li);
     }
     end(o);
@@ -389,8 +395,6 @@ static void dump6(struct out *o, uint16_t type)
     if (type == RTM_GETADDR) {
         if (loopback_ok())
             addr6_msg(o, 0, 1, NLM_F_MULTI);     /* (::1: x is not read) */
-        if (!net_in_first())
-            return;
         for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0; i++)
             if (r && nl_dev(x.index))
                 addr6_msg(o, &x, 0, NLM_F_MULTI);
@@ -402,8 +406,6 @@ static void dump6(struct out *o, uint16_t type)
             memcpy(f.dst, in6_loopback, 16);
             route6_msg(o, &f, NLM_F_MULTI);
         }
-        if (!net_in_first())
-            return;
         for (int i = 0, r; (r = ip6_addr_at(i, &x)) >= 0; i++) {    /* each address's prefix: on link */
             struct netdev *d = r ? nl_dev(x.index) : 0;
             if (!d || !d->up || x.plen == 128)
@@ -419,8 +421,6 @@ static void dump6(struct out *o, uint16_t type)
             if (r)
                 route6_msg(o, &f, NLM_F_MULTI);
     } else if (type == RTM_GETNEIGH) {
-        if (!net_in_first())
-            return;
         int index, state;
         uint8_t a[16], mac[6];
         for (int i = 0, r; (r = ip6_neigh_at(i, &index, a, mac, &state)) >= 0; i++) {
@@ -487,9 +487,9 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
     case RTM_GETROUTE: {
         if (family && family != AF_INET)
             break;
-        struct netdev *g = nl_dev(netif.gw_index);
-        if (g && g->up && netif.gw)
-            route_msg(o, g, 0, 0, netif.gw, NLM_F_MULTI);
+        struct netdev *g = nl_dev(net_nif()->gw_index);
+        if (g && g->up && net_nif()->gw)
+            route_msg(o, g, 0, 0, net_nif()->gw, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++) {
             struct netdev *d = &netdevs[i];
             if (!nl_used(i))
@@ -497,22 +497,21 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
             if (d->used && d->up && d->ip)
                 route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
         }
-        if (net_in_first())
-            for (int i = 0; i < 256; i++)
-                if (fib_route_at(i))
-                    fib_route_msg(o, fib_route_at(i), NLM_F_MULTI);
+        for (int i = 0; i < 256; i++)
+            if (fib_route_at(i))
+                fib_route_msg(o, fib_route_at(i), NLM_F_MULTI);
         break;
     }
     case RTM_GETRULE:
-        if ((family && family != AF_INET && family != AF_INET6_) || !net_in_first())
+        if (family && family != AF_INET && family != AF_INET6_)
             break;
         for (int six = 0; six < 2; six++)
             for (int i = 0; i < 64; i++)
                 if (fib_rule_at(i, six) && (!family || family == (six ? AF_INET6_ : AF_INET)))
                     fib_rule_msg(o, fib_rule_at(i, six), NLM_F_MULTI, six);
         break;
-    case RTM_GETNEIGH: {                /* the ARP cache (the devices: the first namespace's) */
-        if ((family && family != AF_INET) || !net_in_first())
+    case RTM_GETNEIGH: {                /* the ARP cache */
+        if (family && family != AF_INET)
             break;
         int index;
         uint32_t ip;
@@ -681,8 +680,8 @@ static int set_gateway(uint32_t gw, int index)
             d = &netdevs[i];
     if (!d)
         return -ENETUNREACH;
-    netif.gw = gw;
-    netif.gw_index = d->index;
+    net_nif()->gw = gw;
+    net_nif()->gw_index = d->index;
     return 0;
 }
 
@@ -864,8 +863,111 @@ static void qdisc_msg(struct out *o, int index)
     end(o);
 }
 
-/* a change; 0 or a negative errno */
+void nl_link_notice(struct netdev *d, int gone)
+{
+    struct ns *was = net_ctx;
+    net_ctx = d->net;
+    struct out *n = notice(GRP_LINK);
+    if (n)
+        link_msg(n, d->index, 0);
+    notice_send(n, gone ? RTM_DELLINK : RTM_NEWLINK);
+    net_ctx = was;
+}
+
+/* the network namespace a link message names, among the attributes at a's
+   offset off (IFLA_NET_NS_PID, IFLA_NET_NS_FD): 1 and *ns, 0 none named, or
+   a negative errno */
+static const struct rtattr *attr_at(const struct rtattr *a, uint32_t off, uint16_t type, uint32_t need)
+{
+    while (off + sizeof *a <= a->len) {
+        const struct rtattr *x = (const struct rtattr *)((const uint8_t *)a + off);
+        if (x->len < sizeof *x || off + x->len > a->len)
+            return 0;
+        if ((x->type & 0x3fff) == type)
+            return x->len >= sizeof *x + need ? x : 0;
+        off += ALIGN4(x->len);
+    }
+    return 0;
+}
+
+static int link_ns(const uint32_t *pid, const uint32_t *fd, struct ns **ns)
+{
+    if (pid) {
+        struct proc *p = proc_find_user((int)*pid);
+        if (!p)
+            return -ESRCH;
+        *ns = ns_of(p, NS_NET);
+        return 1;
+    }
+    if (fd) {
+        struct file *f = fd_get((int)*fd);
+        struct ns *n = f && f->kind == FILE_INODE ? ns_of_inode(f->inode) : 0;
+        if (!n || n->kind != NS_NET)
+            return f ? -EINVAL : -EBADF;
+        *ns = n;
+        return 1;
+    }
+    return 0;
+}
+
+/* ip link add A type veth peer name B: IFLA_LINKINFO's IFLA_INFO_DATA has
+   VETH_INFO_PEER, a link message of the other end's (its name, address,
+   MTU and namespace); none: a peer of any name, as Linux */
+static int veth_new(const struct nlmsghdr *h, struct ns *net, const char *name, struct netdev **out)
+{
+    const struct rtattr *li = find_attr(h, sizeof(struct ifinfomsg), 18 /* IFLA_LINKINFO */, 0);
+    const struct rtattr *data = li ? attr_at(li - 1, sizeof *li, 2 /* IFLA_INFO_DATA */, 0) : 0;
+    const struct rtattr *peer = data ? attr_at(data, sizeof *data, 1 /* VETH_INFO_PEER */, sizeof(struct ifinfomsg)) : 0;
+    struct ns *pnet = net_now();
+    char pname[16] = "";
+    const struct rtattr *mac = 0, *mtu = 0;
+    if (peer) {
+        uint32_t at = sizeof *peer + sizeof(struct ifinfomsg);
+        const struct rtattr *a = attr_at(peer, at, IFLA_IFNAME, 1);
+        if (a) {
+            uint32_t n = a->len - (uint32_t)sizeof *a, k = 0;
+            const char *s = (const char *)(a + 1);
+            while (k < n && s[k])
+                k++;
+            if (k == 0 || k > 15)
+                return -EINVAL;
+            memcpy(pname, s, k);
+            pname[k] = 0;
+        }
+        const struct rtattr *p = attr_at(peer, at, 19, 4), *f = attr_at(peer, at, 28, 4);
+        int r = link_ns(p ? (const uint32_t *)(p + 1) : 0, f ? (const uint32_t *)(f + 1) : 0, &pnet);
+        if (r < 0)
+            return r;
+        mac = attr_at(peer, at, IFLA_ADDRESS, 6);
+        mtu = attr_at(peer, at, IFLA_MTU, 4);
+        if (mtu && (*(const uint32_t *)(mtu + 1) < 68 || *(const uint32_t *)(mtu + 1) > ETH_MTU))
+            return -EINVAL;
+    }
+    int err = veth_add(net, name, pnet, pname, out);
+    if (err)
+        return err;
+    struct netdev *p = (*out)->priv;
+    if (mac && !(((const uint8_t *)(mac + 1))[0] & 1))
+        memcpy(p->mac, mac + 1, 6);
+    if (mtu)
+        p->mtu = (int)*(const uint32_t *)(mtu + 1);
+    nl_link_notice(p, 0);
+    return 0;
+}
+
+static int change_here(const struct nlmsghdr *h);
+
+/* a change; 0 or a negative errno (a link made in or moved to another
+   namespace: the rest of its message is done there, change_here sets net_ctx) */
 static int change(const struct nlmsghdr *h)
+{
+    struct ns *was = net_ctx;
+    int r = change_here(h);
+    net_ctx = was;
+    return r;
+}
+
+static int change_here(const struct nlmsghdr *h)
 {
     if (!capable(CAP_NET_ADMIN))
         return -EPERM;
@@ -881,11 +983,16 @@ static int change(const struct nlmsghdr *h)
         int got = ifname_attr(h, sizeof *i, want);
         if (got < 0)
             return got;
+        struct ns *to = 0;
+        int nsr = link_ns(find_attr(h, sizeof *i, 19 /* IFLA_NET_NS_PID */, 4),
+                          find_attr(h, sizeof *i, 28 /* IFLA_NET_NS_FD */, 4), &to);
+        if (nsr < 0)
+            return nsr;
         if (i->index == 0) {
             /* named, not numbered: that one (ip link set NAME ...). None
-               such: a new one, of a kind (IFLA_LINKINFO: dummy, veth,
-               bridge ..) of which there are none here, EOPNOTSUPP as Linux
-               without the kind's module; else ENODEV */
+               such: a new one, of a kind (IFLA_LINKINFO: veth and bridge;
+               dummy, vlan ..: EOPNOTSUPP, as Linux without the kind's
+               module); else ENODEV */
             struct netdev *d = got ? nl_dev_name(want) : 0;
             if (h->type == RTM_NEWLINK && (h->flags & 0x200 /* NLM_F_EXCL */) &&
                 (d || (got && strcmp(want, "lo") == 0)))
@@ -896,11 +1003,23 @@ static int change(const struct nlmsghdr *h)
                 i->index = d->index;
             else if (h->type != RTM_NEWLINK || !find_attr(h, sizeof *i, 18 /* IFLA_LINKINFO */, 0))
                 return -ENODEV;
-            else if (!link_kind_is(h, sizeof *i, "bridge"))
+            else if (link_kind_is(h, sizeof *i, "veth")) {
+                struct netdev *nv;
+                int err = veth_new(h, to ? to : net_now(), got ? want : 0, &nv);
+                if (err)
+                    return err;
+                i->index = nv->index;
+                if (to)
+                    net_ctx = to;
+                to = 0;
+            } else if (!link_kind_is(h, sizeof *i, "bridge"))
                 return -EOPNOTSUPP;
-            else if (!got || !net_in_first())
-                return -EOPNOTSUPP;     /* (unnamed, or another namespace: not here) */
+            else if (!got)
+                return -EOPNOTSUPP;     /* (unnamed: not here) */
             else {
+                if (to)
+                    net_ctx = to;       /* (made there) */
+                to = 0;
                 struct netdev *nb;
                 int err = br_add(want, &nb);
                 if (err)
@@ -908,6 +1027,23 @@ static int change(const struct nlmsghdr *h)
                 i->index = nb->index;
             }
             got = 0;                    /* (the name found it: no rename) */
+        }
+        if (to && to != net_now()) {    /* ip link set X netns N, a new name for there with it */
+            struct netdev *d = nl_dev(i->index);
+            if (!d)
+                return i->index == LO_INDEX ? -EINVAL : -ENODEV;
+            struct out *gone = notice(GRP_LINK);
+            if (gone)
+                link_msg(gone, d->index, 0);
+            int err = netdev_move(d, to, got ? want : 0, 0);
+            if (err) {
+                kfree(gone);
+                return err;
+            }
+            notice_send(gone, RTM_DELLINK);
+            net_ctx = to;
+            got = 0;
+            nl_link_notice(d, 0);
         }
         if (got) {                      /* the name first, then the flags (as Linux) */
             int err = rename_dev(i->index, want);
@@ -945,10 +1081,10 @@ static int change(const struct nlmsghdr *h)
                 return err;
         }
         if (i->change & IFF_UP || i->change == 0)
-            d->up = (i->flags & IFF_UP) != 0;
+            netdev_set_up(d, i->flags & IFF_UP);
         return 0;
     }
-    case RTM_DELLINK: {                 /* ip link del: a bridge's to go; the others' drivers keep them */
+    case RTM_DELLINK: {                 /* ip link del: a bridge, or a veth pair; the others' drivers keep them */
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
         const struct ifinfomsg *i = (const void *)(h + 1);
@@ -959,7 +1095,7 @@ static int change(const struct nlmsghdr *h)
         struct netdev *d = i->index ? nl_dev(i->index) : got ? nl_dev_name(want) : 0;
         if (!d)
             return i->index == LO_INDEX || (got && strcmp(want, "lo") == 0) ? -EOPNOTSUPP : -ENODEV;
-        return br_del(d);
+        return d->veth ? veth_del(d) : br_del(d);
     }
     case RTM_NEWADDR:
     case RTM_DELADDR: {
@@ -974,7 +1110,7 @@ static int change(const struct nlmsghdr *h)
                 return -EINVAL;
             if (a->index == LO_INDEX)       /* (lo: ::1 alone, there while lo is up) */
                 return in6_eq(v6, in6_loopback) ? (h->type == RTM_NEWADDR ? -EEXIST : -EOPNOTSUPP) : -EOPNOTSUPP;
-            if (!net_in_first() || !nl_dev((int)a->index))
+            if (!nl_dev((int)a->index))
                 return -ENODEV;
             if (h->type == RTM_DELADDR)
                 return ip6_addr_del((int)a->index, v6, a->prefixlen ? a->prefixlen : -1);
@@ -1020,8 +1156,6 @@ static int change(const struct nlmsghdr *h)
         if (fh[0] != AF_INET && fh[0] != AF_INET6_)
             return -EAFNOSUPPORT;
         int six = fh[0] == AF_INET6_;
-        if (!net_in_first())
-            return -EOPNOTSUPP;
         if (fh[1] || fh[2] || fh[3])
             return -EOPNOTSUPP;         /* (from/to/tos selectors: none here) */
         const uint32_t *prio = find_attr(h, 12, FRA_PRIORITY, 4);
@@ -1061,8 +1195,6 @@ static int change(const struct nlmsghdr *h)
             return -EINVAL;
         const struct rtmsg *r = (const void *)(h + 1);
         if (r->family == AF_INET6_) {
-            if (!net_in_first())
-                return -EOPNOTSUPP;
             struct ip6_route_info f;
             memset(&f, 0, sizeof f);
             const uint8_t *d6 = find_attr(h, sizeof *r, RTA_DST, 16), *g6 = find_attr(h, sizeof *r, RTA_GATEWAY, 16);
@@ -1118,8 +1250,6 @@ static int change(const struct nlmsghdr *h)
         int classic = table == 254 && r->dst_len == 0 && (h->type == RTM_DELROUTE || (gw && r->type <= 1)) &&
                       !(met && *met);
         if (!classic) {
-            if (!net_in_first())
-                return -EOPNOTSUPP;     /* (another namespace's: its loopback alone) */
             struct fib_route f;
             memset(&f, 0, sizeof f);
             f.plen = r->dst_len;
@@ -1151,10 +1281,8 @@ static int change(const struct nlmsghdr *h)
             return fib_route_add(&f, (h->flags & 0x100) != 0, (h->flags & 0x200) != 0);
         }
         if (h->type == RTM_DELROUTE) {
-            if (!net_in_first())
-                return -ESRCH;          /* (no default route here) */
-            netif.gw = 0;
-            netif.gw_index = 0;
+            net_nif()->gw = 0;
+            net_nif()->gw_index = 0;
             return 0;
         }
         if (!gw)
@@ -1275,8 +1403,7 @@ static void diag_request(struct out *o, const struct nlmsghdr *h)
 }
 
 /* ---- nftables (NETLINK_NETFILTER, subsystem NFNL_SUBSYS_NFTABLES) ----
-   Built without the unit NFTABLES (net/nft.c), or in a network namespace
-   but the first, there is no packet filter, so the ruleset is empty, and says so: dumps
+   Built without the unit NFTABLES (net/nft.c), there is no packet filter, so the ruleset is empty, and says so: dumps
    of tables, chains, rules, sets, objects and flowtables are empty, the
    generation is told. Every change is refused (EOPNOTSUPP; deleting what
    is not there ENOENT): a firewall taken and not enforced would be a lie
@@ -1397,7 +1524,7 @@ static void genl_request(struct out *o, const struct nlmsghdr *h)
 
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
-    if (s->proto == NETLINK_NETFILTER && nft_on() && net_in_first())
+    if (s->proto == NETLINK_NETFILTER && nft_on())
         return nft_send(s, buf, n);     /* (the unit NFTABLES; else, below: empty, refusing) */
     struct out *o = kmalloc(sizeof *o);
     if (!o)
@@ -1637,10 +1764,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
         if (rt.dst.addr != 0)
             return 0;                   /* only the default route is kept */
         if (req == SIOCDELRT) {
-            if (!net_in_first())
-                return -ESRCH;
-            netif.gw = 0;
-            netif.gw_index = 0;
+            net_nif()->gw = 0;
+            net_nif()->gw_index = 0;
             return 0;
         }
         return set_gateway(ntohl(rt.gateway.addr), 0);
@@ -1654,8 +1779,6 @@ long net_ioctl(uint64_t req, unsigned long arg)
             return -EINVAL;
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;
-        if (!net_in_first())
-            return req == 0x89a0 ? -EOPNOTSUPP : -ENXIO;
         if (req == 0x89a0)
             return br_add(name, 0);
         struct netdev *b = nl_dev_name(name);
@@ -1757,7 +1880,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
             return 0;
         }
         if (req == SIOCSIFFLAGS)
-            d->up = (r.u.flags & IFF_UP) != 0;
+            netdev_set_up(d, r.u.flags & IFF_UP);
         else if (req == SIOCSIFADDR)
             d->ip = ntohl(r.u.addr.addr);
         else if (req == SIOCSIFNETMASK)
@@ -1803,7 +1926,7 @@ long net_proc_arp(char *buf, size_t n)
     int index;
     uint32_t ip;
     uint8_t m[6];
-    for (int i = 0, r; net_in_first() && (r = arp_entry(i, &index, &ip, m)) >= 0 && len < (long)n; i++) {
+    for (int i = 0, r; (r = arp_entry(i, &index, &ip, m)) >= 0 && len < (long)n; i++) {
         struct netdev *d = r ? nl_dev(index) : 0;
         if (!d)
             continue;
@@ -1820,10 +1943,10 @@ long net_proc_route(char *buf, size_t n)
     long len = ksnprintf(buf, n, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\t"
                                  "Mask\t\tMTU\tWindow\tIRTT\n");
     /* addresses in network order, printed as the host's %08X of it */
-    struct netdev *g = nl_dev(netif.gw_index);
-    if (g && g->up && netif.gw && len < (long)n)
+    struct netdev *g = nl_dev(net_nif()->gw_index);
+    if (g && g->up && net_nif()->gw && len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len,
-                         "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", g->name, htonl(netif.gw));
+                         "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", g->name, htonl(net_nif()->gw));
     for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
         struct netdev *d = &netdevs[i];
         if (!nl_used(i))

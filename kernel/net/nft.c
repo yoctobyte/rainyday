@@ -33,6 +33,7 @@
 #include "net.h"
 #include "nft.h"
 #include "socket.h"
+#include "../ns.h"
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
@@ -252,19 +253,34 @@ struct table {
     char name[NAME_MAX_];
 };
 
-static struct table *tables;            /* the live ruleset */
-static uint32_t genid = 1;
-static uint64_t next_handle = 1;
 
 /* each hook's base chains, by priority (rebuilt at each commit) */
 #define HOOKS 5
 #define HOOK_CHAINS 64
-static struct chain *hooked[HOOKS][HOOK_CHAINS];     /* IPv4's: ip and inet tables */
-static int nhooked[HOOKS];
-static struct chain *natc[HOOKS][HOOK_CHAINS];       /* nat chains (ip tables'), run for new connections */
-static int nnat[HOOKS];
-static struct chain *hooked6[HOOKS][HOOK_CHAINS];    /* IPv6's: ip6 and inet tables */
-static int nhooked6[HOOKS];
+/* a network namespace's filter: its ruleset, and what the hooks run of it */
+struct nft_net {
+    struct table *tables;               /* the live ruleset */
+    uint32_t genid;
+    uint64_t next_handle;
+    struct chain *hooked[HOOKS][HOOK_CHAINS];   /* IPv4's: ip and inet tables */
+    int nhooked[HOOKS];
+    struct chain *natc[HOOKS][HOOK_CHAINS];     /* nat chains (ip tables'), run for new connections */
+    int nnat[HOOKS];
+    struct chain *hooked6[HOOKS][HOOK_CHAINS];  /* IPv6's: ip6 and inet tables */
+    int nhooked6[HOOKS];
+    int ct_used;                        /* a rule of the live ruleset asks for ct */
+    int nat_rules;                      /* the live ruleset has a nat expression (NAT, below) */
+};
+static struct nft_net first_net = { .genid = 1, .next_handle = 1 };
+static struct nft_net none = { .genid = 1, .next_handle = 1 };      /* (a namespace that never had a rule: never written) */
+
+/* the filter of the namespace at hand */
+static struct nft_net *nn(void)
+{
+    struct nft_net *x = net_nif()->nft;
+    return x ? x : net_in_first() ? &first_net : &none;
+}
+
 
 /* ---- attributes ---- */
 
@@ -563,57 +579,64 @@ struct flow {
     uint8_t src[16], dst[16];           /* the first packet's way (IPv4 as ::ffff:a.b.c.d) */
     uint16_t sport, dport;              /* (an echo: its identifier in both) */
     uint64_t expires;
+    struct ns *net;                     /* the network namespace that saw it */
 };
 
 static struct flow flows[CT_BUCKETS][CT_WAYS];
-static int ct_used;                     /* a rule of the live ruleset asks for ct */
-static int nat_rules;                   /* the live ruleset has a nat expression (NAT, below) */
-static void nat_flush(void);
+static void nat_flush(struct ns *net);
+
+static void flows_forget(struct ns *net)
+{
+    for (int b = 0; b < CT_BUCKETS; b++)
+        for (int w = 0; w < CT_WAYS; w++)
+            if (flows[b][w].net == net)
+                flows[b][w].used = 0;
+}
 
 /* the hooks' chains, by priority (base chains of tables not dormant) */
 static void rehook(void)
 {
-    int had = ct_used;
-    ct_used = nat_rules = 0;
-    for (struct table *t = tables; t; t = t->next)
+    int had = nn()->ct_used;
+    nn()->ct_used = nn()->nat_rules = 0;
+    for (struct table *t = nn()->tables; t; t = t->next)
         for (struct chain *c = t->chains; c; c = c->next)
             for (struct rule *r = c->rules; r; r = r->next)
                 for (int i = 0; i < r->nexpr; i++) {
-                    ct_used |= r->e[i].kind == E_CT || (r->e[i].kind == E_XT && r->e[i].op == XT_STATE);
-                    nat_rules |= r->e[i].kind == E_NAT;
+                    nn()->ct_used |= r->e[i].kind == E_CT || (r->e[i].kind == E_XT && r->e[i].op == XT_STATE);
+                    nn()->nat_rules |= r->e[i].kind == E_NAT;
                 }
-    ct_used |= nat_rules;               /* (NAT's bindings come with conntrack's flows) */
-    if (had && !ct_used) {
-        memset(flows, 0, sizeof flows); /* (tracking stops; what it knew goes) */
-        nat_flush();
+    nn()->ct_used |= nn()->nat_rules; /* (NAT's bindings come with conntrack's flows) */
+    if (had && !nn()->ct_used) {
+        flows_forget(net_now());        /* (tracking stops; what it knew goes) */
+        nat_flush(net_now());
     }
     for (int h = 0; h < HOOKS; h++)
-        nhooked[h] = nhooked6[h] = nnat[h] = 0;
-    for (struct table *t = tables; t; t = t->next) {
+        nn()->nhooked[h] = nn()->nhooked6[h] = nn()->nnat[h] = 0;
+    for (struct table *t = nn()->tables; t; t = t->next) {
         if ((t->flags & TABLE_DORMANT) || t->family != FAM_IPV4)
             continue;
         for (struct chain *c = t->chains; c; c = c->next) {
-            if (!c->base || !c->nat || c->hook >= HOOKS || nnat[c->hook] >= HOOK_CHAINS)
+            if (!c->base || !c->nat || c->hook >= HOOKS || nn()->nnat[c->hook] >= HOOK_CHAINS)
                 continue;
-            int i = nnat[c->hook]++;
-            while (i > 0 && natc[c->hook][i - 1]->prio > c->prio) {
-                natc[c->hook][i] = natc[c->hook][i - 1];
+            int i = nn()->nnat[c->hook]++;
+            while (i > 0 && nn()->natc[c->hook][i - 1]->prio > c->prio) {
+                nn()->natc[c->hook][i] = nn()->natc[c->hook][i - 1];
                 i--;
             }
-            natc[c->hook][i] = c;
+            nn()->natc[c->hook][i] = c;
         }
     }
-    for (struct table *t = tables; t; t = t->next) {
+    for (struct table *t = nn()->tables; t; t = t->next) {
         if (t->flags & TABLE_DORMANT)
             continue;
         for (int six = 0; six < 2; six++) {
             if (t->family == (six ? FAM_IPV4 : FAM_IPV6))
                 continue;               /* (ip: IPv4's alone; ip6: IPv6's; inet: both) */
             for (struct chain *c = t->chains; c; c = c->next) {
-                int *nh = six ? nhooked6 : nhooked;
+                int *nh = six ? nn()->nhooked6 : nn()->nhooked;
                 if (!c->base || c->nat || c->hook >= HOOKS || nh[c->hook] >= HOOK_CHAINS)
                     continue;
-                struct chain **v = six ? hooked6[c->hook] : hooked[c->hook];
+                struct chain **v = six ? nn()->hooked6[c->hook] : nn()->hooked[c->hook];
                 int i = nh[c->hook]++;
                 while (i > 0 && v[i - 1]->prio > c->prio) {
                     v[i] = v[i - 1];
@@ -790,7 +813,7 @@ static struct flow *ct_find(uint8_t proto, const uint8_t *src, const uint8_t *ds
     struct flow *b = flows[ct_bucket(proto, src, dst, sport, dport)];
     for (int i = 0; i < CT_WAYS; i++) {
         struct flow *f = &b[i];
-        if (!f->used || f->proto != proto)
+        if (!f->used || f->proto != proto || f->net != net_now())
             continue;
         if (ticks >= f->expires) {
             f->used = 0;
@@ -869,6 +892,7 @@ static void ct_look(const uint8_t *ip, size_t len, int v6)
     }
     memset(&cur.f, 0, sizeof cur.f);
     cur.f.used = 1;
+    cur.f.net = net_now();
     cur.f.proto = proto;
     memcpy(cur.f.src, src, 16);
     memcpy(cur.f.dst, dst, 16);
@@ -937,6 +961,7 @@ struct nat {
     uint16_t osp, odp, rsp, rdp;        /* ports (an echo: its identifier, in both) */
     uint64_t expires;
     int no, nr;                         /* the next in its original's, its reply's hash chain (index + 1) */
+    struct ns *net;
 };
 
 static struct nat nats[NAT_MAX];
@@ -946,7 +971,7 @@ static int nat_hand;                    /* where a free place is looked for next
 
 int nft_nat_on(void)
 {
-    return nat_rules || nat_count;
+    return nn()->nat_rules || nat_count;
 }
 
 /* a packet's tuple: ports 1: TCP's or UDP's (at l4 + 0 and 2), 2: an
@@ -1038,7 +1063,7 @@ static int nat_lookup(int r, uint8_t proto, uint32_t s, uint32_t d, uint16_t sp,
 {
     for (int i = (r ? nat_hr : nat_ho)[nat_hash(proto, s, d, sp, dp)]; i;) {
         const struct nat *n = &nats[i - 1];
-        if (n->used && ticks < n->expires && n->proto == proto &&
+        if (n->used && ticks < n->expires && n->proto == proto && n->net == net_now() &&
             (r ? n->rs == s && n->rd == d && n->rsp == sp && n->rdp == dp
                : n->os == s && n->od == d && n->osp == sp && n->odp == dp))
             return i;
@@ -1081,12 +1106,21 @@ static void nat_unlink(int i)
     nat_count--;
 }
 
-static void nat_flush(void)
+static void nat_flush(struct ns *net)
 {
-    memset(nats, 0, sizeof nats);
-    memset(nat_ho, 0, sizeof nat_ho);
-    memset(nat_hr, 0, sizeof nat_hr);
-    nat_count = 0;
+    for (int i = 0; i < NAT_MAX; i++)
+        if (nats[i].used && nats[i].net == net)
+            nat_unlink(i + 1);
+}
+
+/* a namespace gone: its ruleset, flows and bindings */
+void nft_ns_gone(struct netif *f, struct ns *n)
+{
+    flows_forget(n);
+    nat_flush(n);
+    if (f->nft)
+        all_free(f->nft->tables);
+    kfree(f->nft);
 }
 
 /* a new binding, in a free place or over an expired one (all live: none, the connection unchanged after its first packet) */
@@ -1101,6 +1135,7 @@ static int nat_insert(const struct nat *x)
             nat_unlink(j + 1);
         *n = *x;
         n->used = 1;
+        n->net = net_now();
         unsigned ho = nat_hash(n->proto, n->os, n->od, n->osp, n->odp);
         unsigned hr = nat_hash(n->proto, n->rs, n->rd, n->rsp, n->rdp);
         n->no = nat_ho[ho];
@@ -1954,11 +1989,11 @@ static int run_chain(struct chain *base, const struct pkt *p)
 static int nat_chains(int hook, uint8_t *ip, size_t len, int iif, int oif)
 {
     nc.ip = ip, nc.hook = hook, nc.iif = iif, nc.oif = oif, nc.bound = 0;
-    for (int i = 0; i < nnat[hook] && !nc.bound; i++) {
+    for (int i = 0; i < nn()->nnat[hook] && !nc.bound; i++) {
         struct pkt p;
         pkt_init(&p, ip, len, iif, oif, 0);
         p.ct = cur.state;
-        if (run_chain(natc[hook][i], &p) == V_DROP)
+        if (run_chain(nn()->natc[hook][i], &p) == V_DROP)
             return 0;
     }
     return 1;
@@ -1966,11 +2001,11 @@ static int nat_chains(int hook, uint8_t *ip, size_t len, int iif, int oif)
 
 int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
 {
-    if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 20)
+    if (hook < 0 || hook >= HOOKS || len < 20)
         return 1;
     int to_hook = hook == NFT_PREROUTING || hook == NFT_OUTPUT, from_hook = hook == NFT_INPUT || hook == NFT_POSTROUTING;
     int nat = nft_nat_on();
-    if (ct_used && to_hook)
+    if (nn()->ct_used && to_hook)
         ct_look(ip, len, 0);            /* (where Linux's conntrack looks: before the filter) */
     if (nat && to_hook) {               /* (the destination's NAT: before the filter, as Linux's at -100) */
         nat_dst_stage(ip, len);
@@ -1980,8 +2015,8 @@ int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
     struct pkt p;
     pkt_init(&p, ip, len, iif, oif, 0);
     p.ct = cur.state;
-    for (int i = 0; i < nhooked[hook]; i++)
-        if (run_chain(hooked[hook][i], &p) == V_DROP)
+    for (int i = 0; i < nn()->nhooked[hook]; i++)
+        if (run_chain(nn()->hooked[hook][i], &p) == V_DROP)
             goto drop;
     if (nat && from_hook) {             /* (the source's: after it, as Linux's at 100) */
         if (nc.fresh) {
@@ -1991,7 +2026,7 @@ int nft_hook(int hook, uint8_t *ip, size_t len, int iif, int oif)
             nat_src_stage(ip);
         }
     }
-    if (ct_used && from_hook) {
+    if (nn()->ct_used && from_hook) {
         ct_confirm();
         nat_confirm();
     }
@@ -2005,19 +2040,19 @@ drop:
 /* an IPv6 packet: ip6 and inet tables' chains (ticket 0165) */
 int nft_hook6(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
-    if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 40)
+    if (hook < 0 || hook >= HOOKS || len < 40)
         return 1;
-    if (ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
+    if (nn()->ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
         ct_look(ip, len, 1);
     struct pkt p;
     pkt_init(&p, ip, len, iif, oif, 1);
     p.ct = cur.state;
-    for (int i = 0; i < nhooked6[hook]; i++)
-        if (run_chain(hooked6[hook][i], &p) == V_DROP) {
+    for (int i = 0; i < nn()->nhooked6[hook]; i++)
+        if (run_chain(nn()->hooked6[hook][i], &p) == V_DROP) {
             cur.pending = 0;
             return 0;
         }
-    if (ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
+    if (nn()->ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
         ct_confirm();
     return 1;
 }
@@ -2072,8 +2107,8 @@ static void m_begin(struct msg *m, uint16_t type, uint16_t flags, uint32_t seq, 
     uint8_t *g = m->b + sizeof *h;
     g[0] = (uint8_t)family;
     g[1] = 0;                           /* NFNETLINK_V0 */
-    g[2] = (uint8_t)(genid >> 8);       /* res_id: the generation, big-endian */
-    g[3] = (uint8_t)genid;
+    g[2] = (uint8_t)(nn()->genid >> 8);       /* res_id: the generation, big-endian */
+    g[3] = (uint8_t)nn()->genid;
 }
 
 static void m_end(struct msg *m)
@@ -2394,7 +2429,7 @@ static int new_table(struct batch *b, const struct nla **tb)
     }
     t->family = b->family;
     t->flags = flags;
-    t->handle = next_handle++;
+    t->handle = nn()->next_handle++;
     memcpy(t->name, name, sizeof name);
     struct table **tp = &b->t;
     while (*tp)
@@ -2541,7 +2576,7 @@ static int new_chain(struct batch *b, const struct nla **tb)
         return err;
     }
     c->table = t;
-    c->handle = next_handle++;
+    c->handle = nn()->next_handle++;
     c->id = id;
     c->base = base;
     c->nat = nat;
@@ -3433,7 +3468,7 @@ static int new_rule(struct batch *b, const struct nla **tb)
             while (*at)
                 at = &(*at)->next;
         }
-        r->handle = next_handle++;
+        r->handle = nn()->next_handle++;
         r->next = *at;
         *at = r;
     }
@@ -3622,7 +3657,7 @@ static int new_set(struct batch *b, const struct nla **tb)
         return err;
     }
     s->table = t;
-    s->handle = next_handle++;
+    s->handle = nn()->next_handle++;
     s->flags = flags;
     s->ktype = ktype;
     s->klen = klen;
@@ -3837,7 +3872,7 @@ static void gen_msg(struct out *o, const struct nlh *h)
 {
     static struct msg m;
     m_begin(&m, SUBSYS << 8 | M_NEWGEN, 0, h->seq, o->s->lip, 0);
-    put32(&m, GA_ID, genid);
+    put32(&m, GA_ID, nn()->genid);
     put32(&m, GA_PROC_PID, (uint32_t)current->pid);
     putstr(&m, GA_PROC_NAME, current->name);
     m_end(&m);
@@ -3867,7 +3902,7 @@ static void get(struct out *o, const struct nlh *h)
         if (err)
             break;
         if (dump) {
-            for (struct table *t = tables; t; t = t->next)
+            for (struct table *t = nn()->tables; t; t = t->next)
                 if (!family || t->family == family) {
                     table_msg(&m, t, NLM_F_MULTI, h->seq, pid);
                     emit(o, &m);
@@ -3879,7 +3914,7 @@ static void get(struct out *o, const struct nlh *h)
             err = -EINVAL;
             break;
         }
-        for (struct table *t = tables; t; t = t->next)
+        for (struct table *t = nn()->tables; t; t = t->next)
             if (t->family == family && strcmp(t->name, tn) == 0) {
                 table_msg(&m, t, 0, h->seq, pid);
                 emit(o, &m);
@@ -3899,7 +3934,7 @@ static void get(struct out *o, const struct nlh *h)
             err = -EINVAL;
             break;
         }
-        for (struct table *t = tables; t; t = t->next) {
+        for (struct table *t = nn()->tables; t; t = t->next) {
             if ((family && t->family != family) || (tb[CA_TABLE] && strcmp(t->name, tn)))
                 continue;
             for (struct chain *c = t->chains; c; c = c->next) {
@@ -3930,7 +3965,7 @@ static void get(struct out *o, const struct nlh *h)
             err = -EINVAL;
             break;
         }
-        for (struct table *t = tables; t; t = t->next) {
+        for (struct table *t = nn()->tables; t; t = t->next) {
             if ((family && t->family != family) || (tb[RA_TABLE] && strcmp(t->name, tn)))
                 continue;
             for (struct chain *c = t->chains; c; c = c->next) {
@@ -3961,7 +3996,7 @@ static void get(struct out *o, const struct nlh *h)
             err = -EINVAL;
             break;
         }
-        for (struct table *t = tables; t; t = t->next) {
+        for (struct table *t = nn()->tables; t; t = t->next) {
             if ((family && t->family != family) || (tb[SA_TABLE] && strcmp(t->name, tn)))
                 continue;
             for (struct set *s = t->sets; s; s = s->next) {
@@ -3988,7 +4023,7 @@ static void get(struct out *o, const struct nlh *h)
             err = -EINVAL;              /* (a dump of one set's elements: what nft asks) */
             break;
         }
-        for (struct table *t = tables; t; t = t->next)
+        for (struct table *t = nn()->tables; t; t = t->next)
             if (t->family == family && strcmp(t->name, tn) == 0)
                 for (struct set *s = t->sets; s; s = s->next)
                     if (strcmp(s->name, cn) == 0) {
@@ -4032,7 +4067,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     const struct nla *gb[2];
     if (parse((const uint8_t *)(begin + 1) + 4, begin->len - (uint32_t)sizeof *begin - 4, gb, 1) == 0 && gb[BATCH_GENID]) {
         uint32_t g;
-        if (be32(gb[BATCH_GENID], &g) == 0 && g != genid) {
+        if (be32(gb[BATCH_GENID], &g) == 0 && g != nn()->genid) {
             ack(o, begin, -85);         /* ERESTART: the ruleset changed under it; nft tries again */
             return n;
         }
@@ -4040,7 +4075,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     int err = 0;
     struct batch b;
     memset(&b, 0, sizeof b);
-    b.t = copy_all(tables, &err);
+    b.t = copy_all(nn()->tables, &err);
     if (err) {
         ack(o, begin, err);
         return n;
@@ -4086,11 +4121,11 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
             res_[i].err = nerr;
     }
     if (!failed) {
-        struct table *old = tables;
-        tables = b.t;
-        genid++;
-        resolve(tables);
-        sets_gc(tables);
+        struct table *old = nn()->tables;
+        nn()->tables = b.t;
+        nn()->genid++;
+        resolve(nn()->tables);
+        sets_gc(nn()->tables);
         rehook();
         all_free(old);
         /* the echoes: what was made, as it now is */
@@ -4099,7 +4134,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
             const struct nlh *h = res_[i].h;
             if (!(h->flags & NLM_F_ECHO) || (h->type & 0xFF) != M_NEWRULE || !res_[i].made)
                 continue;
-            for (struct table *t = tables; t; t = t->next)
+            for (struct table *t = nn()->tables; t; t = t->next)
                 for (struct chain *c = t->chains; c; c = c->next)
                     for (struct rule *r = c->rules; r; r = r->next)
                         if (r->handle == res_[i].made) {
@@ -4120,6 +4155,14 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
 
 long nft_send(struct socket *s, const char *buf, uint64_t n)
 {
+    if (nn() == &none) {                /* (its first use here) */
+        struct nft_net *x = kzalloc(sizeof *x);
+        if (!x)
+            return -ENOMEM;
+        x->genid = 1;
+        x->next_handle = 1;
+        net_nif()->nft = x;
+    }
     static struct out o;
     o.s = s;
     o.len = 0;
