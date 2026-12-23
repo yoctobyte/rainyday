@@ -52,6 +52,7 @@ for l in 'rulsw: app> d3d11tri: device 00000000' 'rulsw: app> d3d11tri: feature 
          'rulsw: app status 0'; do
   grep -aqxF "$l" "$w/out" || { echo "dxvk-check: missing: $l"; ok=0; }
 done
+[[ -n ${SEVEN_OUT:-} && -f "$w/shot/NOT d3d11 triangle.ppm" ]] && cp "$w/shot/NOT d3d11 triangle.ppm" "$SEVEN_OUT/d3d11tri.ppm"
 [[ -f "$w/shot/NOT d3d11 triangle.ppm" ]] || { echo "dxvk-check: no window \"NOT d3d11 triangle\" ($(cd "$w/shot" && ls))"; ok=0; }
 grep -a 'd3d11tri:\|info:  \(DXVK\|Vulkan\|  \|Device\)\|err:\|warn:\|not implemented\|unhandled\|app status' "$w/out" | grep -av fixme | head -${DXVK_LINES:-40}
 if ((ok)); then echo "dxvk-check: PASS"; else echo "dxvk-check: FAILED"; exit 1; fi

@@ -167,6 +167,7 @@ int main(int argc, char **argv)
     UINT stride = 8, off = 0;
     static const float blue[4] = { 0, 0, 1, 1 };
     unsigned mid = 0, corner = 0;
+    DWORD t0 = GetTickCount();
     for (int f = 0; f < frames; f++) {
         MSG m;
         while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
@@ -186,6 +187,7 @@ int main(int argc, char **argv)
         }
         IDXGISwapChain_Present(sc, 0, 0);
     }
+    printf("d3d11tri: %d frames in %lu ms\n", frames, GetTickCount() - t0);
     printf("d3d11tri: middle %06x corner %06x\n", mid, corner);
     int ok = mid == 0xff0000 && corner == 0x0000ff;
     printf("d3d11tri: %s\n", ok ? "ok" : "wrong picture");
