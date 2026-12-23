@@ -266,6 +266,8 @@ struct proc {
     int policy;                 /* SCHED_OTHER 0, FIFO 1, RR 2, BATCH 3, IDLE 5 */
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
     void (*kfn)(void *);        /* a kernel thread's work (kthread_create); 0: a process */
+    int kuser;
+    int hotplug;                /* kernel.hotplug's helper (counted: at most HP_MAX at once) */                  /* kfn makes it a process: it execs, then leaves for user mode (hotplug) */
     void *karg;
     void *rtos_tsem;            /* rtos users' per-thread semaphore (wifi_osi.c), made on first use */
     uint32_t personality;       /* personality(2)'s value, kept */
@@ -657,6 +659,8 @@ int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one)
 uint64_t cpu_clock_ns(struct proc *who, int thread);
 struct proc *proc_find(int pid);
 struct proc *proc_find_user(int vpid);          /* as the caller's pid namespace numbers it */
+void hotplug_event(const char *ev, size_t len);     /* a kernel uevent: kernel.hotplug's helper run for it */
+extern char hotplug_path[256];          /* /proc/sys/kernel/hotplug: "" none */
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */

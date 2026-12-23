@@ -51,6 +51,14 @@ __attribute__((weak)) const char *cpu_vulnerability(const char *name)
     return 0;
 }
 
+/* a kernel uevent out: to netlink (udevd, mdev -d) and, when
+   kernel.hotplug names one, to its helper (proc.c; 0190) */
+static void uevent_out(const char *b, size_t len)
+{
+    nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, len, 0, 0, 0, 0);
+    hotplug_event(b, len);
+}
+
 /* fixed text, made at boot: ip->arg indexes it */
 #define NTEXT 320                      /* (full: a text silently not made; the CPU flaws added 6) */
 static char *texts[NTEXT];
@@ -444,7 +452,7 @@ static void block_uevent(const char *action, struct blkdev *d)
         uev_add(b, sizeof b, &k, "PARTN=%llu", 0, (unsigned long long)d->partno);
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 void sysfs_block_add(struct blkdev *d)
@@ -1252,7 +1260,7 @@ static void drm_uevent(const char *action, uint32_t minor, const char *dir, int 
         uev_add(b, sizeof b, &k, "HOTPLUG=1", 0, 0);
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 /* ---- sound cards and video devices served by a process (dev/dri.c), as
@@ -1333,7 +1341,7 @@ static void class_uevent(const char *action, const char *dir, const char *subsys
     }
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 /* one node's directory (dev, uevent, subsystem), its class and dev/char links */
@@ -1559,7 +1567,7 @@ void sysfs_power_changed(int i)
     k += (int)ps_uevent_text(i, b + k, 1536 - (size_t)k - 64, 0);
     k += ksnprintf(b + k, 1536 - (size_t)k, "SEQNUM=%llu", (unsigned long long)++uevent_seq) + 1;
     if (k <= 1536)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
     kfree(b);
 }
 
@@ -1626,7 +1634,7 @@ static void pci_uevent(const char *action, const struct pci_dev *d)
     uev_add(b, sizeof b, &k, "%s", v, 0);
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 /* a uevent file: read, what gen makes (the device's own KEY=value lines);
@@ -1728,7 +1736,7 @@ static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
     uev_add(b, 2048, &o, "SYNTH_UUID=0", 0, 0);
     uev_add(b, 2048, &o, "SEQNUM=%llu", 0, ++uevent_seq);
     if (o <= 2048)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)o, 0, 0, 0, 0);
+        uevent_out(b, (size_t)o);
     kfree(b);
     kfree(t);
     return (long)n;
@@ -1845,7 +1853,7 @@ static void input_uevent(const char *action, int num, int event)
     }
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 void sysfs_input_add(int num)
@@ -1968,7 +1976,7 @@ static void usb_uevent(const char *action, int idx, const char *name)
     }
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 void sysfs_usb_add(int idx, const char *name, uint32_t rdev)
@@ -2063,7 +2071,7 @@ static void usbif_uevent(const char *action, const struct sysfs_usbif *u, const 
     }
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
-        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+        uevent_out(b, (size_t)k);
 }
 
 /* (called under cred_kernel(1); d: room for the directory's path) */

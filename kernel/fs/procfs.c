@@ -1615,6 +1615,42 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     return r;
 }
 
+/* kernel.hotplug: the program the kernel runs at each of its uevents
+   (proc.c's hotplug_event): an absolute path, or empty (none) */
+static long sysctl_hotplug(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (!write) {
+        uint64_t len = strlen(hotplug_path);
+        char text[sizeof hotplug_path + 1];
+        memcpy(text, hotplug_path, len);
+        text[len++] = '\n';
+        if (off >= len)
+            return 0;
+        if (n > len - off)
+            n = len - off;
+        memcpy(buf, text + off, n);
+        return (long)n;
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (off || n >= sizeof hotplug_path)
+        return -EINVAL;
+    char p[sizeof hotplug_path];
+    memcpy(p, buf, n);
+    uint64_t k = n;
+    while (k && (p[k - 1] == '\n' || p[k - 1] == ' '))
+        k--;
+    p[k] = 0;
+    if (k && p[0] != '/')
+        return -EINVAL;                 /* (an absolute path: there is no cwd to take it from) */
+    for (uint64_t i = 0; i < k; i++)
+        if (!p[i])
+            return -EINVAL;
+    memcpy(hotplug_path, p, k + 1);
+    return (long)n;
+}
+
 /* net.ipv4.ping_group_range: "LO HI" (socket.c's ping_group_ok) */
 static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -1752,6 +1788,8 @@ void procfs_init(void)
     for (unsigned i = 0; i < sizeof sc_ints / sizeof sc_ints[0]; i++)
         if (fs_create(fs_ipath(mount_procroot()), sc_ints[i].path, S_IFREG | 0644, &ip) == 0)
             ip->rw = sysctl_choice, ip->arg = (int)i;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hotplug", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_hotplug;
     if (fs_create(fs_ipath(mount_procroot()), "sys/net/ipv4/ping_group_range", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_ping_group;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)

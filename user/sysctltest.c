@@ -6,6 +6,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/uinput.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,9 +90,73 @@ static int ping_as(gid_t gid)
     return WEXITSTATUS(st) == 0 ? 1 : WEXITSTATUS(st) == 1 ? 0 : -1;
 }
 
-int main(void)
+/* kernel.hotplug: this program named as the helper; a uinput device
+   made (an input "add" uevent); the helper's line looked for */
+#define HPLOG "/tmp/sysctltest.hotplug"
+static void hotplug_check(void)
+{
+    char self[256], back[300];
+    ssize_t k = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (k <= 0) {
+        fail("readlink /proc/self/exe");
+        return;
+    }
+    self[k] = 0;
+    unlink(HPLOG);
+    if (put("kernel/hotplug", "relative/path") != EINVAL)
+        fail("kernel.hotplug: a relative path EINVAL");
+    char line[300];
+    snprintf(line, sizeof line, "%s\n", self);
+    if (put("kernel/hotplug", line) != 0 || get("kernel/hotplug", back, sizeof back) < 0 || strcmp(back, line)) {
+        fail("kernel.hotplug set and read back");
+        return;
+    }
+    int u = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    struct uinput_setup us;
+    memset(&us, 0, sizeof us);
+    strcpy(us.name, "sysctltest");
+    us.id.bustype = BUS_VIRTUAL;
+    if (u < 0 || ioctl(u, UI_SET_EVBIT, EV_KEY) || ioctl(u, UI_SET_KEYBIT, KEY_A) || ioctl(u, UI_DEV_SETUP, &us) ||
+        ioctl(u, UI_DEV_CREATE)) {
+        fail("a uinput device made");
+        if (u >= 0)
+            close(u);
+        put("kernel/hotplug", "\n");
+        return;
+    }
+    char got[512] = "";
+    for (int i = 0; i < 50 && !strstr(got, "ACTION=add"); i++) {
+        usleep(100000);
+        int fd = open(HPLOG, O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = read(fd, got, sizeof got - 1);
+            got[n > 0 ? n : 0] = 0;
+            close(fd);
+        }
+    }
+    ioctl(u, UI_DEV_DESTROY);
+    close(u);
+    if (put("kernel/hotplug", "\n") != 0 || get("kernel/hotplug", back, sizeof back) < 0 || strcmp(back, "\n"))
+        fail("kernel.hotplug emptied");
+    errno = 0;
+    if (!strstr(got, "ACTION=add") || !strstr(got, "uid=0"))
+        fail("the hotplug helper ran for the uevent, as root");
+    else
+        printf("sysctltest: hotplug helper: %s", got);
+}
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (getenv("ACTION") && getenv("DEVPATH")) {        /* run as kernel.hotplug's helper */
+        int fd = open(HPLOG, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        char b[400];
+        int n = snprintf(b, sizeof b, "ACTION=%s SUBSYSTEM=%s argv1=%s uid=%d ppid=%d\n", getenv("ACTION"),
+                         getenv("SUBSYSTEM") ? getenv("SUBSYSTEM") : "-", argc > 1 ? argv[1] : "-", (int)getuid(), (int)getppid());
+        if (fd >= 0 && write(fd, b, (size_t)n) < 0)
+            return 1;
+        return 0;
+    }
     /* as Alpine 3.25's /etc/sysctl.conf */
     check("net/ipv4/tcp_syncookies", "1", 1);
     check("net/ipv4/tcp_syncookies", "0", 0);
@@ -122,6 +189,7 @@ int main(void)
         fail("ping_group_range back to everyone");
     if (put("net/ipv4/ping_group_range", "1 x") != EINVAL)
         fail("ping_group_range \"1 x\": EINVAL");
+    hotplug_check();
     put("net/ipv4/conf/all/rp_filter", "0");
     put("net/ipv4/conf/default/rp_filter", "0");
     put("net/ipv4/tcp_rfc1337", "0");

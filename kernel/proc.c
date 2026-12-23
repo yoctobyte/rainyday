@@ -985,8 +985,13 @@ static void kthread_main(struct proc *p) __attribute__((noreturn));
 void user_return(struct trapframe *tf)
 {
     struct proc *p = current;
-    if (p->kfn)
+    if (p->kfn && !p->kuser)
         kthread_main(p);                /* (a kernel thread's first run: its work, never user mode) */
+    if (p->kfn) {                       /* (a process the kernel starts: it execs here, its own) */
+        void (*fn)(void *) = p->kfn;
+        p->kfn = 0;
+        fn(p->karg);                    /* (its exec filled in tf; on failure it exits) */
+    }
     if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
         int32_t tid = pid_nr_ns(p->pid, pidns_active(p));
         put_user(tid, p->set_child_tid);        /* (a bad address: not written) */
@@ -2174,6 +2179,103 @@ struct proc *kthread_create(void (*fn)(void *), void *arg, const char *name, int
     }
     proc_runnable(p);
     return p;
+}
+
+/* ---- kernel.hotplug: a program run at each of the kernel's uevents
+   (Linux's uevent_helper; mdev's old way, Alpine's init.d/mdev; 0190) ----
+   A process of init's: its child, root's credentials, the first
+   namespaces, init's root, cwd /, the console for 0-2. Its argv the
+   helper and the event's SUBSYSTEM; its environment the event's KEY=VALUE
+   pairs (ACTION, DEVPATH, SUBSYSTEM, SEQNUM, ...), HOME and PATH. Made as
+   a kernel thread whose first run (user_return) execs the helper in its
+   own context, so the exec may sleep; then it leaves for user mode. Only
+   the kernel's own events (a user-space uevent never runs it: socket.c's
+   uevent_send goes to netlink alone). At most HP_MAX at once. */
+char hotplug_path[256];
+#define HP_MAX 64
+
+struct hp_ev {
+    size_t len;
+    char path[256];
+    char buf[];
+};
+
+static void hotplug_run(void *arg)
+{
+    struct proc *p = current;
+    struct hp_ev *e = arg;
+    char *argv[3] = { e->path, 0, 0 };
+    char *envp[40];
+    int ne = 0;
+    envp[ne++] = "HOME=/";
+    envp[ne++] = "PATH=/sbin:/bin:/usr/sbin:/usr/bin";
+    for (size_t i = 0; i < e->len && ne < 39;) {    /* "ACTION@DEVPATH\0KEY=VALUE\0..." */
+        char *s = e->buf + i;
+        size_t k = 0;
+        int eq = 0;
+        while (i + k < e->len && s[k]) {
+            eq |= s[k] == '=';
+            k++;
+        }
+        if (i && eq) {
+            envp[ne++] = s;
+            if (!strncmp(s, "SUBSYSTEM=", 10))
+                argv[1] = s + 10;
+        }
+        i += k + 1;
+    }
+    envp[ne] = 0;
+    p->fdt = fdt_copy(0);
+    p->sighand = sighand_copy(0);
+    long r = -ENOMEM;
+    if (p->fdt && p->sighand) {
+        p->fdt->files[0] = file_console();
+        p->fdt->files[1] = file_console();
+        p->fdt->files[2] = file_console();
+        p->cwd = fs_root_path();
+        r = do_exec(p, p->cwd, 0, e->path, argv, envp);
+    }
+    if (r < 0 && kprintf_ratelimit())
+        kprintf("rainyday: hotplug: %s: cannot execute (error %ld)\n", e->path, -r);
+    kfree(e);
+    if (r < 0)
+        proc_exit(127);
+}
+
+void hotplug_event(const char *ev, size_t len)
+{
+    if (!hotplug_path[0] || !initproc || len > 8192)
+        return;
+    int live = 0;
+    for (int i = 0; i < proc_hi; i++)
+        live += procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].hotplug;
+    if (live >= HP_MAX) {
+        if (kprintf_ratelimit())
+            kprintf("rainyday: hotplug: %d helpers still running: an event's not run\n", live);
+        return;
+    }
+    struct hp_ev *e = kmalloc(sizeof *e + len + 1);
+    struct proc *p = e ? proc_alloc() : 0;
+    if (!p) {
+        kfree(e);
+        return;
+    }
+    e->len = len;
+    memcpy(e->path, hotplug_path, sizeof e->path);
+    memcpy(e->buf, ev, len);
+    e->buf[len] = 0;
+    cred_init(p);
+    p->dumpable = 1;
+    p->timerslack = 50000;
+    p->parent = initproc;               /* (init reaps it: SIGCHLD at its exit) */
+    p->pgid = p->sid = p->pid;
+    p->hotplug = 1;
+    p->kfn = hotplug_run;
+    p->karg = e;
+    p->kuser = 1;
+    ksnprintf(p->name, sizeof p->name, "hotplug");
+    procfs_add(p);
+    proc_runnable(p);
 }
 
 static int kthread_gone;
