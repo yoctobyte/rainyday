@@ -351,7 +351,7 @@ static void fault_saved(struct call *c, int64_t r)
                     fprintf(stderr, " %llx", *(const unsigned long long *)(ctx + 0x78 + 8 * i));
                 fprintf(stderr, "\n");
                 modules_dump(c);
-                for (uint64_t o = 0; o < 0x2000; o += sizeof st) {
+                for (uint64_t o = 0; o < 0x8000; o += sizeof st) {   /* (32 KiB: an RPC call's frames reach past 8) */
                     if (peek(c->q.pid, sp + o, st, sizeof st))
                         break;
                     fprintf(stderr, "not:   stackdump+%#llx", (unsigned long long)o);
