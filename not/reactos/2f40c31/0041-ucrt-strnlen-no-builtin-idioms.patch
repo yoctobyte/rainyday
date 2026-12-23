@@ -1,0 +1,18 @@
+diff --git a/sdk/lib/ucrt/string/string.cmake b/sdk/lib/ucrt/string/string.cmake
+index cd401288a8c..133ca6da832 100644
+--- a/sdk/lib/ucrt/string/string.cmake
++++ b/sdk/lib/ucrt/string/string.cmake
+@@ -68,6 +68,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+     set_source_files_properties(string/strnlen-avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+ endif()
+ 
++# Rainyday (0149): clang takes strnlen's scalar loops for wcslen/strlen idioms and calls the very function they
++# implement (wcslen -> its SSE2 helper -> wcslen ...: a stack overflow); not as builtins there
++if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
++    set_property(SOURCE string/strnlen.cpp string/strnlen-sse2.cpp string/strnlen-avx2.cpp
++                 APPEND PROPERTY COMPILE_OPTIONS "-fno-builtin")
++endif()
++
+ if(${ARCH} STREQUAL "i386")
+     list(APPEND UCRT_STRING_ASM_SOURCES
+         string/i386/_memicmp.s
