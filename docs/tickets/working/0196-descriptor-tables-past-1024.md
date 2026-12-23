@@ -5,7 +5,7 @@ area: proc
 prio: 45
 parent: 
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-23
 summary: RLIMIT_NOFILE stops at 1024 (NFILE, a fixed array in each table); podman asks for 1048576 for every container
 ---
@@ -28,3 +28,4 @@ podman runs without --ulimit.
 ## Log
 
 - 2026-12-23: opened, from 0191's podman check.
+- 2026-12-23: open -> working. taken by rainyday-2, on branch night

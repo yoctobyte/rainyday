@@ -25,3 +25,5 @@ removes it.
 
 - 2026-12-23: opened, from 0191's check with a nested QEMU guest.
 - 2026-12-23: open -> working. taken by rainyday-2, on branch night
+- 2026-12-23: built: a persistent interface keeps its struct tun without a file; TUNSETPERSIST, TUNSETOWNER and TUNSETGROUP, attaching by name, IFF_TUN_EXCL, no link while no file has it, ip link del of a TUN or TAP, sysfs's tun_flags, owner and group, IFLA_INFO_KIND tun. user/tunpersisttest.c in the quick list. In Alpine: ip tuntap add, show, del; QEMU attaches to t0 by name and its guest answers across a bridge and a veth. IFLA_LINKINFO lost its nested flag, which Linux does not set (ip tuntap show skipped every link). Units 6/6 (tunpersisttest, tunvnettest, brtest, netnstest, rtnltest, ueventtest); OpenVPN itself not tried. No multiqueue.
+- 2026-12-23: working -> done.
