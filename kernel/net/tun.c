@@ -6,7 +6,9 @@
    read; what is written to the file is received by the interface. Unless
    IFF_NO_PI, each one is preceded by Linux's 4-byte struct tun_pi (flags,
    then the protocol in network order). The interface goes when its file
-   is closed (no persistent interfaces). A userland network driver uses a
+   is closed, unless TUNSETPERSIST kept it (ip tuntap add): then its struct
+   tun stays with it, without a file, until one attaches by its name (who:
+   CAP_NET_ADMIN, or its owner and group: TUNSETOWNER, TUNSETGROUP). A userland network driver uses a
    TAP for the card it drives, as usbhid uses uinput for a keyboard. */
 #include <stdint.h>
 #include "net.h"
@@ -25,11 +27,15 @@
 #define IFF_NO_PI  0x1000
 #define IFF_ONE_QUEUE 0x2000          /* (ignored, as on Linux: OpenVPN asks for it) */
 #define IFF_VNET_HDR  0x4000          /* a virtio_net_hdr before each one (wireguard-go, tailscale) */
+#define IFF_TUN_EXCL  0x8000          /* a new one, never one there already */
+#define IFF_PERSIST   0x0800          /* (told by TUNGETIFF and sysfs, not asked for) */
 #define TUN_PI     4
 #define TUN_QUEUE  64                   /* frames waiting to be read; more are dropped */
 
 #define TUNSETIFF      0x400454caUL     /* _IOW('T', 202, int) */
 #define TUNSETPERSIST  0x400454cbUL     /* _IOW('T', 203, int) */
+#define TUNSETOWNER    0x400454ccUL     /* _IOW('T', 204, int) */
+#define TUNSETGROUP    0x400454ceUL     /* _IOW('T', 206, int) */
 #define TUNGETFEATURES 0x800454cfUL     /* _IOR('T', 207, unsigned int) */
 #define TUNSETOFFLOAD  0x400454d0UL     /* _IOW('T', 208, unsigned int) */
 #define TUN_F_CSUM     0x01
@@ -47,9 +53,14 @@ struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF rea
     uint8_t pad[22];
 };
 
+#define NO_ID 0xFFFFFFFFu
+
 struct tun {
     struct netdev *dev;                 /* 0 until TUNSETIFF */
-    struct ns *net;                     /* the opener's network namespace: the interface is made there */
+    struct ns *net;                     /* the opener's network namespace: the interface is made there;
+                                           0: no file has it (a persistent interface's) */
+    int persist;
+    uint32_t owner, group;              /* who may attach; NO_ID: not set */
     int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI, IFF_VNET_HDR */
     int vnet_sz;                        /* the virtio_net_hdr's size (TUNSETVNETHDRSZ; 10) */
     unsigned offload;                   /* TUNSETOFFLOAD's: TUN_F_CSUM, TUN_F_TSO4 (what may be written) */
@@ -67,6 +78,7 @@ int tun_open(struct file **out, int flags)
         return -ENOMEM;
     }
     t->vnet_sz = 10;
+    t->owner = t->group = NO_ID;
     t->net = net_now();
     net_hold(t->net);
     f->priv = t;
@@ -80,16 +92,36 @@ static void drain(struct tun *t)
         kfree(t->frame[t->head++ % TUN_QUEUE]);
 }
 
+static void carrier(struct netdev *d, int on)
+{
+    if (d->nocarrier == !on)
+        return;
+    d->nocarrier = !on;
+    if (d->up)
+        nl_link_notice(d, 0);
+}
+
+static void dev_end(struct netdev *d)
+{
+    nl_link_notice(d, 1);
+    sysfs_net_remove(d);
+    netdev_free(d);
+}
+
 void tun_close(struct file *f)
 {
     struct tun *t = f->priv;
-    if (t->dev) {
-        sysfs_net_remove(t->dev);
-        netdev_free(t->dev);
-    }
+    struct ns *net = t->net;
     drain(t);
-    net_put(t->net);
-    kfree(t);
+    if (t->dev && t->persist) {         /* the interface stays, without its link */
+        t->net = 0;
+        carrier(t->dev, 0);
+    } else {
+        if (t->dev)
+            dev_end(t->dev);
+        kfree(t);
+    }
+    net_put(net);
 }
 
 /* the namespace it was moved to ended: the interface with it, as Linux */
@@ -97,6 +129,10 @@ static void tun_gone(struct netdev *d)
 {
     struct tun *t = d->priv;
     t->dev = 0;
+    if (!t->net) {                      /* (no file has it) */
+        kfree(t);
+        return;
+    }
     wakeup(t);
     wakeup(&poll_chan);
 }
@@ -105,7 +141,7 @@ static void tun_gone(struct netdev *d)
 static int tun_send(struct netdev *d, const void *frame, size_t len)
 {
     struct tun *t = d->priv;
-    if (t->tail - t->head >= TUN_QUEUE) {
+    if (!t->net || t->tail - t->head >= TUN_QUEUE) {
         d->tx_dropped++;
         return 0;                       /* (Linux drops too: the reader is behind) */
     }
@@ -285,20 +321,69 @@ static int tap_set_mac(struct netdev *d, const uint8_t *mac)
     return 0;
 }
 
+int tun_is(const struct netdev *d)
+{
+    return d->send == tun_send;
+}
+
+/* ip link del */
+int tun_del(struct netdev *d)
+{
+    tun_gone(d);
+    dev_end(d);
+    return 0;
+}
+
+/* sysfs's tun_flags (0), owner (1), group (2); an id not set: -1 */
+long long tun_attr(const struct netdev *d, int which)
+{
+    const struct tun *t = d->priv;
+    uint32_t id = which == 1 ? t->owner : t->group;
+    return which == 0 ? t->flags | (t->persist ? IFF_PERSIST : 0) : id == NO_ID ? -1 : (long long)id;
+}
+
+/* t's file takes a persistent interface that no file has: its state moves
+   to t (nobody else looks at the old one) */
+static long attach(struct tun *t, struct netdev *d, const struct ifreq_k *r, int kind)
+{
+    struct tun *old = d->priv;
+    if ((r->flags & IFF_TUN_EXCL) && tun_is(d))
+        return -EBUSY;
+    if (!tun_is(d) || (old->flags & (IFF_TUN | IFF_TAP)) != kind)
+        return -EINVAL;
+    if (((old->owner != NO_ID && old->owner != current->euid) || (old->group != NO_ID && !in_group(old->group))) &&
+        !capable(CAP_NET_ADMIN))
+        return -EPERM;
+    if (old->net)
+        return -EBUSY;                  /* (one file per interface: no multiqueue) */
+    t->persist = old->persist;
+    t->owner = old->owner;
+    t->group = old->group;
+    t->flags = r->flags & ~(IFF_ONE_QUEUE | IFF_TUN_EXCL);
+    t->dev = d;
+    d->priv = t;
+    kfree(old);
+    carrier(d, 1);
+    return 0;
+}
+
 /* the interface: name from the request ("" or ending in %d: the lowest
    free number), IFF_TUN or IFF_TAP */
 static long set_iff_in(struct tun *t, struct ifreq_k *r)
 {
     if (t->dev)
         return -EINVAL;                 /* (one interface per file) */
-    if (!capable(CAP_NET_ADMIN))
-        return -EPERM;
     int kind = r->flags & (IFF_TUN | IFF_TAP);
-    if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI | IFF_ONE_QUEUE | IFF_VNET_HDR)))
+    if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI | IFF_ONE_QUEUE | IFF_VNET_HDR | IFF_TUN_EXCL)))
         return -EINVAL;
     char want[16], name[16];
     memcpy(want, r->name, 15);
     want[15] = 0;
+    struct netdev *there = want[0] ? netdev_by_name(want) : 0;
+    if (there)
+        return attach(t, there, r, kind);
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
     if (!want[0])
         memcpy(want, kind == IFF_TAP ? "tap%d" : "tun%d", 6);
     long err = netdev_name(want, name);
@@ -307,7 +392,7 @@ static long set_iff_in(struct tun *t, struct ifreq_k *r)
     if (strcmp(name, "lo") == 0)
         return -EINVAL;
     if (netdev_by_name(name))
-        return -EBUSY;                  /* (Linux would attach to a persistent one; there are none) */
+        return -EBUSY;
     struct netdev *d = netdev_new_in(t->net, "tun");
     if (!d)
         return -ENOSPC;
@@ -324,7 +409,7 @@ static long set_iff_in(struct tun *t, struct ifreq_k *r)
     d->priv = t;
     d->gone = tun_gone;
     t->dev = d;
-    t->flags = r->flags & ~IFF_ONE_QUEUE;
+    t->flags = r->flags & ~(IFF_ONE_QUEUE | IFF_TUN_EXCL);
     sysfs_net_add(d);
     memcpy(r->name, d->name, 16);
     return 0;
@@ -356,7 +441,7 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
         struct ifreq_k r;
         memset(&r, 0, sizeof r);
         memcpy(r.name, t->dev->name, 16);
-        r.flags = (uint16_t)t->flags;
+        r.flags = (uint16_t)tun_attr(t->dev, 0);
         return copy_to_user(arg, &r, sizeof r);
     }
     case TUNGETFEATURES: {
@@ -376,8 +461,19 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
         t->vnet_sz = sz;
         return 0;
     }
-    case TUNSETPERSIST:                 /* off is what there is */
-        return arg ? -EINVAL : 0;
+    case TUNSETPERSIST:
+        if (!t->dev)
+            return -EBADFD;
+        t->persist = arg != 0;
+        return 0;
+    case TUNSETOWNER:
+    case TUNSETGROUP:
+        if (!t->dev)
+            return -EBADFD;
+        if ((uint32_t)arg == NO_ID)
+            return -EINVAL;
+        *(req == TUNSETOWNER ? &t->owner : &t->group) = (uint32_t)arg;
+        return 0;
     case TUNSETOFFLOAD:
         /* what the process may write: checksums left to do, TCP/IPv4 to
            cut (TSO6 taken too, for wireguard-go's set, though no IPv6
@@ -393,7 +489,9 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
         int32_t on;
         if (get_user(on, arg))
             return -EFAULT;
-        t->dev->nocarrier = on == 0;
+        if (!t->dev)
+            return -EBADFD;             /* (gone while the argument was read) */
+        carrier(t->dev, on != 0);
         return 0;
     }
     }

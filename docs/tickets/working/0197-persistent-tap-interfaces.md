@@ -5,7 +5,7 @@ area: net
 prio: 45
 parent: 
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-23
 summary: ip tuntap add (TUNSETPERSIST, attaching to an interface there already) is refused; libvirt and scripts make their taps so
 ---
@@ -24,3 +24,4 @@ removes it.
 ## Log
 
 - 2026-12-23: opened, from 0191's check with a nested QEMU guest.
+- 2026-12-23: open -> working. taken by rainyday-2, on branch night

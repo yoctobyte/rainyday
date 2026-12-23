@@ -251,6 +251,9 @@ long tun_read(struct file *f, void *buf, uint64_t n);
 long tun_write(struct file *f, const void *buf, uint64_t n);
 long tun_ioctl(struct file *f, uint64_t req, unsigned long arg);
 int tun_poll(struct file *f);
+int tun_is(const struct netdev *d);
+int tun_del(struct netdev *d);                           /* ip link del */
+long long tun_attr(const struct netdev *d, int which);   /* tun_flags, owner, group (0..2) */
 
 /* UDP and TCP (udp.c, tcp.c), called by the stack */
 int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);     /* 1: a socket took it */

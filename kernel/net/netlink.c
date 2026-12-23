@@ -271,12 +271,14 @@ static void link_msg(struct out *o, int index, uint16_t flags)
         attr32(o, 10 /* IFLA_MASTER */, (uint32_t)d->master);
     if (d && d->veth)
         attr32(o, 5 /* IFLA_LINK */, (uint32_t)((struct netdev *)d->priv)->index);
-    if (d && (d->bridge || d->veth || d->master)) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
+    if (d && (d->bridge || d->veth || d->master || tun_is(d))) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
         struct rtattr *li = (struct rtattr *)(o->buf + o->len);
         li->type = 18 | 0x8000;         /* (NLA_F_NESTED) */
         o->len += sizeof *li;
         if (d->veth)
             attr(o, 1, "veth", 5);
+        if (tun_is(d))
+            attr(o, 1, "tun", 4);
         if (d->bridge || d->master)
             attr(o, d->bridge ? 1 : 4, "bridge", 7);
         li->len = (uint16_t)((o->buf + o->len) - (uint8_t *)li);
@@ -1088,7 +1090,7 @@ static int change_here(const struct nlmsghdr *h)
             netdev_set_up(d, i->flags & IFF_UP);
         return 0;
     }
-    case RTM_DELLINK: {                 /* ip link del: a bridge, or a veth pair; the others' drivers keep them */
+    case RTM_DELLINK: {                 /* ip link del: a bridge, a veth pair, a TUN or TAP; the others' drivers keep them */
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
         const struct ifinfomsg *i = (const void *)(h + 1);
@@ -1099,7 +1101,7 @@ static int change_here(const struct nlmsghdr *h)
         struct netdev *d = i->index ? nl_dev(i->index) : got ? nl_dev_name(want) : 0;
         if (!d)
             return i->index == LO_INDEX || (got && strcmp(want, "lo") == 0) ? -EOPNOTSUPP : -ENODEV;
-        return d->veth ? veth_del(d) : br_del(d);
+        return d->veth ? veth_del(d) : tun_is(d) ? tun_del(d) : br_del(d);
     }
     case RTM_NEWADDR:
     case RTM_DELADDR: {

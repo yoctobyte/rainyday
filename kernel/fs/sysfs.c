@@ -229,12 +229,14 @@ static void platform_device(const char *name)
 /* an interface's files: arg = ifindex * 32 + which (lo is ifindex 1) */
 enum { NA_ADDRESS, NA_BROADCAST, NA_MTU, NA_IFINDEX, NA_IFLINK, NA_TYPE, NA_ADDR_LEN, NA_TXQLEN,
        NA_UEVENT, NA_OPERSTATE, NA_CARRIER, NA_FLAGS,
-       NA_RX_BYTES, NA_TX_BYTES, NA_RX_PACKETS, NA_TX_PACKETS, NA_RX_DROPPED, NA_TX_DROPPED, NA_FILES };
+       NA_RX_BYTES, NA_TX_BYTES, NA_RX_PACKETS, NA_TX_PACKETS, NA_RX_DROPPED, NA_TX_DROPPED,
+       NA_TUN /* a TUN or TAP alone: tun_flags, owner, group */, NA_FILES = NA_TUN + 3 };
 static const char *const net_files[NA_FILES] = {
     "address", "broadcast", "mtu", "ifindex", "iflink", "type", "addr_len", "tx_queue_len",
     "uevent", "operstate", "carrier", "flags",
     "statistics/rx_bytes", "statistics/tx_bytes", "statistics/rx_packets", "statistics/tx_packets",
     "statistics/rx_dropped", "statistics/tx_dropped",
+    "tun_flags", "owner", "group",
 };
 #define LO_INDEX 1
 
@@ -303,6 +305,11 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
         return up ? put(buf, n, "%llu\n", (uint64_t)carrier) : -EINVAL;
     case NA_FLAGS:
         return put(buf, n, "0x%llx\n", (lo ? 0x8 : d->l3 ? 0x1090 : 0x1002) | (uint64_t)(up ? 1 : 0));
+    case NA_TUN: case NA_TUN + 1: case NA_TUN + 2:
+        if (lo || !tun_is(d))
+            return 0;
+        k = ksnprintf(buf, n, which == NA_TUN ? "0x%llx\n" : "%lld\n", tun_attr(d, which - NA_TUN));
+        break;
     default: {
         uint64_t v = 0;
         if (d) {
@@ -541,11 +548,11 @@ static void net_if(const char *name, int index, const char *slot)
     }
     ksnprintf(p, sizeof p, "%s/statistics", d);
     mkdirs(p);
-    for (int k = 0; k < NA_FILES; k++) {
+    struct netdev *nd = netdev_any(index);
+    for (int k = 0; k < (nd && tun_is(nd) ? NA_FILES : NA_TUN); k++) {
         ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
         gen_file(p, gen_net, index * 32 + k);
     }
-    struct netdev *nd = netdev_any(index);
     if (nd && nd->bridge) {             /* NAME/bridge/: its settings (net/bridge.c) */
         ksnprintf(p, sizeof p, "%s/bridge", d);
         mkdirs(p);
