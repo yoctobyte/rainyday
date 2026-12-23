@@ -412,6 +412,19 @@ void exception(struct call *c)
         if (a < limit && limit - a <= (64u << 20) && (!bottom || a < bottom))   /* (a stack overflow: said) */
             fprintf(stderr, "not: %d/%d: stack overflow: a fault at %#llx, below its reserve (%#llx..%#llx)\n",
                     c->q.pid, c->q.tid, (unsigned long long)a, (unsigned long long)bottom, (unsigned long long)limit);
+        if (a < limit && limit - a <= (64u << 20) && (!bottom || a < bottom)) {
+            char m[160];                /* (what recursed: the return addresses at its stack's end) */
+            for (int i = 0, k = 0; i < 4096 && k < 24; i++) {
+                uint64_t v;
+                if (peek(c->q.pid, c->q.rsp + 8 * (uint64_t)i, &v, 8))
+                    break;
+                nt_where(c, v, m, sizeof m);
+                if (m[0]) {
+                    fprintf(stderr, "not:   overflow stack +%#x: %s\n", 8 * i, m);
+                    k++;
+                }
+            }
+        }
     }
     get_context(c, c->v[3], fault_saved);
 }
