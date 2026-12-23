@@ -71,6 +71,10 @@ int main(int argc, char **argv)
         PROCESS_INFORMATION pi;
         DWORD st = 1;
         SetEnvironmentVariableA("D3D11TRI_CHILD", "1");
+        si.dwFlags = STARTF_USESTDHANDLES;   /* (its output and DXVK's log where this one's go) */
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
         if (!strchr(argv[2], '='))
             SetEnvironmentVariableA("WINEDEBUG", argv[2]);
         else {
