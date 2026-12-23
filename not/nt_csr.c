@@ -298,8 +298,11 @@ void nt_request_wait_reply_port(struct call *c)
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
         st = poke(c->q.pid, reply + MSG_DATA + 8, &lang, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (CONSRV << 16 | 512) || api == (CONSRV << 16 | 520) || api == (CONSRV << 16 | 529) ||
-               api == (CONSRV << 16 | 542)) {
-        /* ConsolepOpenConsole, GetMode, SetMode, WriteConsole: declined while there is no console
+               api == (CONSRV << 16 | 542) || api == (CONSRV << 16 | 522) || api == (CONSRV << 16 | 523) ||
+               api == (CONSRV << 16 | 524)) {
+        /* ConsolepOpenConsole, GetMode, SetMode, WriteConsole; GetNumberOfInputEvents, GetScreenBufferInfo,
+           GetCursorInfo (the probes a program makes of a redirected handle: Windows' answer, ERROR_INVALID_HANDLE;
+           ripgrep, 0193): declined while there is no console
            object (the standard handles are Linux's fds): programs then take them as files and use
            ReadFile/WriteFile; claiming a console would send them to WriteConsole */
         if (verbose)
