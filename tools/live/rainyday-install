@@ -10,7 +10,8 @@
 # system's root password (none) instead of asking for one.
 #
 # A USB disk (nbdN: usbhid, a program, serves it) starts through a small
-# initramfs, /boot/initrd-usb: usbhid takes the controllers there first,
+# initramfs, /boot/initrd-usb: usbhid (or NetBSD's stack, rumpusb, with
+# usbhid as its client) takes the controllers there first,
 # then the root is mounted and init started from it (ticket 0180).
 set -e
 die() { echo "rainyday-install: $*" >&2; exit 1; }
@@ -139,8 +140,17 @@ if [ -n "$usb" ]; then
     for l in /lib/ld-musl-*; do [ -e "$l" ] && cp -L "$l" "$r/lib/"; done
     grep '^\(root\|drv-usb\):' /etc/passwd > "$r/etc/passwd"
     grep '^\(root\|drv-usb\):' /etc/group > "$r/etc/group"
-    for i in 1 2 3 4 5 6 7 8; do ln -s usbhid "$r/bin/usbhid.$i"; done
-    cp /usr/sbin/usbhid "$r/bin/usbhid"
+    if [ -x /usr/sbin/rumpusb ]; then
+        # (as the live system's inittab starts them; no socket, their logs lost)
+        cp /usr/sbin/rumpusb /usr/sbin/usbhid-bus "$r/bin/"
+        for i in 1 2; do ln -s rumpusb "$r/bin/rumpusb.$i"; done
+        start='for i in 1 2; do /bin/rumpusb.$i -S - > /dev/null 2>&1 & done
+/bin/usbhid-bus -b -w -c hid,storage > /dev/null 2>&1 &'
+    else
+        cp /usr/sbin/usbhid "$r/bin/usbhid"
+        for i in 1 2 3 4 5 6 7 8; do ln -s usbhid "$r/bin/usbhid.$i"; done
+        start='for i in 1 2 3 4 5 6 7 8; do /bin/usbhid.$i -w -u drv-usb & done'
+    fi
     cat > "$r/init" <<EOF
 #!/bin/busybox sh
 # the root is on a USB disk: its driver first, then the disk, then its init
@@ -148,7 +158,7 @@ exec < /dev/console > /dev/console 2>&1
 /bin/busybox --install -s /bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-for i in 1 2 3 4 5 6 7 8; do /bin/usbhid.\$i -w -u drv-usb & done
+$start
 n=0
 while [ \$n -lt 60 ]; do
     d=\$(findfs UUID=$uuid 2> /dev/null) && [ -b "\$d" ] && mount -t ext4 "\$d" /mnt 2> /dev/null && break
