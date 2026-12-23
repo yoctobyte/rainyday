@@ -40,6 +40,7 @@ cp /bin/busybox busybox; ./busybox echo "ft: run from it"; mv busybox prog
 mv big.bin 'Some directory/deeper/Big One.bin'; mv many/'A file with a long name 7.txt' LUCKY.TXT; mv 'Some directory/deeper' moved
 echo append >> LUCKY.TXT; cp prog second; mv -f second prog
 exec 3<> gone; echo "still here" >&3; rm gone; ls gone 2>/dev/null; dd if=/dev/zero bs=64k count=20 2>/dev/null >&3; exec 3>&-
+dirpostest /tmp/a | sed 's/^/ft: /'
 rm many/*1.txt; rmdir many 2>/dev/null; echo "ft: rmdir of a full one $?"
 ln -s x y 2>/dev/null; echo "ft: symlink $?"
 touch -d '2024-02-29 12:34:56' LUCKY.TXT; echo "ft: time $(date -u -r LUCKY.TXT '+%Y-%m-%d %H:%M:%S')"
@@ -55,7 +56,8 @@ fatfs -d /dev/null /tmp/b 2>&1 | sed 's/^/ft: nofat /'
 sed 's/^/ft: sum /' /tmp/after | grep -v many
 echo "ft: done"
 EOF
-"$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "bin/fatfs=$fatfs" > /dev/null || exit 1
+${CC:-gcc} -O2 -static -o "$work/dirpostest" "$here/../user/dirpostest.c" || exit 1    # (a listing whose files go meanwhile)
+"$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "bin/fatfs=$fatfs" "bin/dirpostest=$work/dirpostest" > /dev/null || exit 1
 timeout "${TIMEOUT:-200}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -smp 2 -m 1G \
   -serial file:"$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -drive "file=$work/a.img,format=raw,if=virtio" -drive "file=$work/b.img,format=raw,if=virtio" \
@@ -71,6 +73,7 @@ need "^ft: hostfile $sum"
 need "^ft: many 300 $(i=0; while ((i < 300)); do echo "A file with a long name $i.txt"; i=$((i + 1)); done | LC_ALL=C sort | sed 's/.*name \(.*\)\.txt/file \1/' | md5sum | cut -c1-32)"
 need '^ft: big 41943040'
 need '^ft: run from it'
+need '^ft: dirpostest: ok'
 need '^ft: rmdir of a full one 1'
 need '^ft: symlink 1'
 need '^ft: time 2024-02-29 12:34:56'
