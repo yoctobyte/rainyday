@@ -17,15 +17,22 @@ sha=$(pin MESA_SHA256)
 [[ -n $ver && -n $sha ]] || { echo "mesa-build: no MESA_VERSION/MESA_SHA256 in not/upstream.conf"; exit 1; }
 work=${MESA_WORK:-/scratch/rainyday/us/mesa}
 notgpu=${NOTGPU:-0}
+venus=${VENUS:-0}                       # (0169: with NOTGPU=1, Mesa's venus too: vulkan_virtio.dll, tools/mesa-venus.patch)
+((venus)) && notgpu=1
 here=$(cd "$(dirname "$0")" && pwd)
 osuf= dsuf= ssuf=
 if ((notgpu)); then
   phash=$(sha256sum < "$here/mesa-notgpu.patch" | cut -c1-12)
   osuf=-notgpu dsuf=,virgl ssuf=" notgpu-$phash"
 fi
+vk=
+if ((venus)); then
+  phash=$(cat "$here/mesa-notgpu.patch" "$here/mesa-venus.patch" | sha256sum | cut -c1-12)
+  osuf=-venus vk=virtio ssuf=" venus-$phash"
+fi
 out=${1:-$work/out$osuf}
 py=${MESA_PY:-/scratch/rainyday/us/venv}
-opts=(-Dplatforms=windows -Dgallium-drivers=softpipe$dsuf -Dvulkan-drivers= -Dllvm=disabled -Degl=disabled
+opts=(-Dplatforms=windows -Dgallium-drivers=softpipe$dsuf -Dvulkan-drivers=$vk -Dllvm=disabled -Degl=disabled
       -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Dosmesa=false -Dbuild-tests=false -Dzstd=disabled
       -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dmicrosoft-clc=disabled -Dshader-cache=disabled
       -Dbuildtype=release -Db_ndebug=true -Dzlib=disabled
@@ -46,7 +53,8 @@ if ((notgpu)); then                     # (the patched source: its own, made aga
   psrc=$work/mesa-$ver-notgpu-$phash
   if [[ ! -d $psrc ]]; then
     rm -rf "$psrc.tmp" && mkdir -p "$psrc.tmp" && tar -C "$psrc.tmp" --strip-components=1 -xf "$tar"
-    patch -s -d "$psrc.tmp" -p1 < "$here/mesa-notgpu.patch" && mv "$psrc.tmp" "$psrc"
+    patch -s -d "$psrc.tmp" -p1 < "$here/mesa-notgpu.patch" &&
+      { ((!venus)) || patch -s -d "$psrc.tmp" -p1 < "$here/mesa-venus.patch"; } && mv "$psrc.tmp" "$psrc"
   fi
   src=$psrc
 fi
@@ -111,5 +119,11 @@ for n in opengl32 libgallium_wgl; do
   [[ -n $dll ]] || { echo "mesa-build: no $n.dll built"; exit 1; }
   x86_64-w64-mingw32-strip -o "$out/$n.dll" "$dll"
 done
+if ((venus)); then
+  dll=$(find "$b" -name vulkan_virtio.dll | head -1)
+  [[ -n $dll ]] || { echo "mesa-build: no vulkan_virtio.dll built"; exit 1; }
+  x86_64-w64-mingw32-strip -o "$out/vulkan_virtio.dll" "$dll"
+  j=$(find "$b" -name 'virtio_icd*.json' | head -1); [[ -n $j ]] && cp "$j" "$out/virtio_icd.json"
+fi
 echo "$stamp" > "$out/stamp"
 echo "mesa-build: $out/opengl32.dll, libgallium_wgl.dll"

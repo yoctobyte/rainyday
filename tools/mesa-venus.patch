@@ -1,0 +1,244 @@
+# rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
+# with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
+# with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, win32 WSI.
+--- a/src/virtio/vulkan/meson.build	2026-12-23 04:10:19.783442000 +0100
++++ b/src/virtio/vulkan/meson.build	2026-12-23 04:11:01.230706532 +0100
+@@ -70,12 +70,13 @@
+   'vn_ring.c',
+   'vn_renderer_internal.c',
+   'vn_renderer_util.c',
+-  'vn_renderer_virtgpu.c',
+   'vn_renderer_vtest.c',
+ )
++if not with_platform_windows   # rainyday 0169: virtio-gpu's DRM side not on Windows (vtest over NotGpu there)
++  libvn_files += files('vn_renderer_virtgpu.c')
++endif
+ 
+ vn_deps = [
+-  dep_libdrm,
+   dep_thread,
+   idep_mesautil,
+   idep_vulkan_util,
+@@ -91,6 +92,13 @@
+ ])
+ 
+ vn_libs = []
++if not with_platform_windows
++  vn_deps += dep_libdrm
++endif
++if with_platform_windows       # rainyday 0169: Mesa's win32 WSI, as lavapipe's
++  libvn_files += files('vn_wsi.c')
++  vn_flags += '-DVN_USE_WSI_PLATFORM'
++endif
+ 
+ if with_platform_wayland or with_platform_x11
+   libvn_files += files('vn_wsi.c')
+--- a/src/virtio/vulkan/vn_renderer.h	2026-12-23 04:10:51.401788466 +0100
++++ b/src/virtio/vulkan/vn_renderer.h	2026-12-23 04:11:01.230140451 +0100
+@@ -233,6 +233,10 @@
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
++#ifdef _WIN32
++   /* rainyday 0169: on Windows only vtest, over NOT's \\.\NotGpu */
++   return vn_renderer_create_vtest(instance, alloc, renderer);
++#else
+    if (VN_DEBUG(VTEST)) {
+       VkResult result = vn_renderer_create_vtest(instance, alloc, renderer);
+       if (result == VK_SUCCESS)
+@@ -240,6 +244,7 @@
+    }
+ 
+    return vn_renderer_create_virtgpu(instance, alloc, renderer);
++#endif
+ }
+ 
+ static inline void
+--- a/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 04:10:19.769151975 +0100
++++ b/src/virtio/vulkan/vn_renderer_vtest.c	2026-12-23 04:10:44.479584421 +0100
+@@ -7,6 +7,23 @@
+  */
+ 
+ #include <errno.h>
++#ifdef _WIN32
++/* rainyday 0169 (tools/mesa-venus.patch): on Windows the stream is NOT's \\.\NotGpu, to its 3D helper
++   not-gpu (virglrenderer with venus on the host's Vulkan), as 0120's virgl winsys: fds are HANDLEs, a blob's
++   memory a section (IOCTL_NOTGPU_RECV_FD, rainyday's not/notgpu.h), mapped with MapViewOfFile; syncs waited on
++   by polling their values (SYNC_WAIT's eventfd is not passed to Windows). */
++#include <windows.h>
++#define IOCTL_NOTGPU_RECV_FD 0x00222040u
++struct notgpu_fd { uint64_t section, size; };
++#define NOTGPU(fd) ((HANDLE)(intptr_t)(fd))
++#define close(fd) CloseHandle(NOTGPU(fd))
++#define MAP_FAILED NULL
++static void *notgpu_mmap(size_t size, int fd)
++{
++   return MapViewOfFile(NOTGPU(fd), FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
++}
++#define munmap(p, size) UnmapViewOfFile(p)
++#else
+ #include <netinet/in.h>
+ #include <poll.h>
+ #include <sys/mman.h>
+@@ -14,6 +31,8 @@
+ #include <sys/types.h>
+ #include <sys/un.h>
+ #include <unistd.h>
++#define notgpu_mmap(size, fd) mmap(NULL, (size), PROT_READ | PROT_WRITE, MAP_SHARED, (fd), 0)
++#endif
+ 
+ #include "util/os_file.h"
+ #include "util/os_misc.h"
+@@ -74,6 +93,15 @@
+ static int
+ vtest_connect_socket(struct vn_instance *instance, const char *path)
+ {
++#ifdef _WIN32
++   (void)path;
++   HANDLE g = CreateFileW(L"\\\\.\\NotGpu", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++   if (g == INVALID_HANDLE_VALUE) {
++      vn_log(instance, "no \\\\.\\NotGpu (%lu)", GetLastError());
++      return -1;
++   }
++   return (int)(intptr_t)g;
++#else
+    struct sockaddr_un un;
+    int sock;
+ 
+@@ -94,13 +122,19 @@
+    }
+ 
+    return sock;
++#endif
+ }
+ 
+ static void
+ vtest_read(struct vtest *vtest, void *buf, size_t size)
+ {
+    do {
++#ifdef _WIN32
++      DWORD got = 0;
++      const ssize_t ret = ReadFile(NOTGPU(vtest->sock_fd), buf, size, &got, NULL) && got ? (ssize_t)got : -1;
++#else
+       const ssize_t ret = read(vtest->sock_fd, buf, size);
++#endif
+       if (unlikely(ret < 0)) {
+          vn_log(vtest->instance,
+                 "lost connection to rendering server on %zu read %zi %d",
+@@ -116,6 +150,16 @@
+ static int
+ vtest_receive_fd(struct vtest *vtest)
+ {
++#ifdef _WIN32
++   struct notgpu_fd o = { 0, 0 };
++   DWORD got = 0;
++   if (!DeviceIoControl(NOTGPU(vtest->sock_fd), IOCTL_NOTGPU_RECV_FD, NULL, 0, &o, sizeof o, &got, NULL) ||
++       got < sizeof o || !o.section) {
++      vn_log(vtest->instance, "no section from NotGpu (%lu)", GetLastError());
++      abort();
++   }
++   return (int)(intptr_t)o.section;
++#else
+    char cmsg_buf[CMSG_SPACE(sizeof(int))];
+    char dummy;
+    struct msghdr msg = {
+@@ -142,13 +186,19 @@
+    }
+ 
+    return *((int *)CMSG_DATA(cmsg));
++#endif
+ }
+ 
+ static void
+ vtest_write(struct vtest *vtest, const void *buf, size_t size)
+ {
+    do {
++#ifdef _WIN32
++      DWORD put = 0;
++      const ssize_t ret = WriteFile(NOTGPU(vtest->sock_fd), buf, size, &put, NULL) ? (ssize_t)put : -1;
++#else
+       const ssize_t ret = write(vtest->sock_fd, buf, size);
++#endif
+       if (unlikely(ret < 0)) {
+          vn_log(vtest->instance,
+                 "lost connection to rendering server on %zu write %zi %d",
+@@ -681,8 +731,7 @@
+        * check for VCMD_PARAM_HOST_COHERENT_DMABUF_BLOB, we know vtest can
+        * lie.
+        */
+-      void *ptr = mmap(NULL, bo->base.mmap_size, PROT_READ | PROT_WRITE,
+-                       MAP_SHARED, bo->res_fd, 0);
++      void *ptr = notgpu_mmap(bo->base.mmap_size, bo->res_fd);
+       if (ptr == MAP_FAILED) {
+          vn_log(vtest->instance, "failed to mmap %d of size %zu rw: %s",
+                 bo->res_fd, bo->base.mmap_size, strerror(errno));
+@@ -705,7 +754,12 @@
+ {
+    const struct vtest_bo *bo = (struct vtest_bo *)_bo;
+    const bool shareable = bo->blob_flags & VCMD_BLOB_FLAG_SHAREABLE;
++#ifdef _WIN32
++   (void)shareable;
++   return -1;                          /* (no dma-bufs to hand out on Windows) */
++#else
+    return shareable ? os_dupfd_cloexec(bo->res_fd) : -1;
++#endif
+ }
+ 
+ static bool
+@@ -823,7 +877,7 @@
+    mtx_unlock(&vtest->sock_mutex);
+ 
+    void *ptr =
+-      mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, res_fd, 0);
++      notgpu_mmap(size, res_fd);
+    close(res_fd);
+    if (ptr == MAP_FAILED) {
+       mtx_lock(&vtest->sock_mutex);
+@@ -846,6 +900,7 @@
+    return &shmem->base;
+ }
+ 
++#ifndef _WIN32
+ static VkResult
+ sync_wait_poll(int fd, int poll_timeout)
+ {
+@@ -865,6 +920,7 @@
+ 
+    return ret ? VK_SUCCESS : VK_TIMEOUT;
+ }
++#endif
+ 
+ static int
+ timeout_to_poll_timeout(uint64_t timeout)
+@@ -895,6 +951,23 @@
+     * is set to non-zero by GPU after the syncs signal.  That would allow us
+     * to do a quick check (or spin a bit) before waiting.
+     */
++#ifdef _WIN32
++   /* (the syncs' values read until they are reached: SYNC_READ, a millisecond apart) */
++   (void)flags;
++   const uint64_t start = GetTickCount64();
++   for (;;) {
++      uint32_t reached = 0;
++      mtx_lock(&vtest->sock_mutex);
++      for (uint32_t i = 0; i < wait->sync_count; i++)
++         reached += vtest_vcmd_sync_read(vtest, wait->syncs[i]->sync_id) >= wait->sync_values[i];
++      mtx_unlock(&vtest->sock_mutex);
++      if (wait->wait_any ? reached > 0 || !wait->sync_count : reached == wait->sync_count)
++         return VK_SUCCESS;
++      if (poll_timeout >= 0 && GetTickCount64() - start >= (uint64_t)poll_timeout)
++         return VK_TIMEOUT;
++      Sleep(poll_timeout == 0 ? 0 : 1);
++   }
++#else
+    mtx_lock(&vtest->sock_mutex);
+    const int fd =
+       vtest_vcmd_sync_wait(vtest, flags, poll_timeout, wait->syncs,
+@@ -905,6 +978,7 @@
+    close(fd);
+ 
+    return result;
++#endif
+ }
+ 
+ static VkResult
