@@ -321,8 +321,10 @@ int kvm_gva_to_gpa(struct kvm_vcpu *v, uint64_t la, int write, uint64_t *gpa);
 struct kvm_mmio_op {
     int is_write, len, reg, sext, dlen;
     uint64_t data;
+    int str, rep, asz;          /* STOS, MOVS: one element a time (str 1 STOS, 2 MOVS) */
 };
 int kvm_decode_mmio(struct kvm_vcpu *v, struct kvm_mmio_op *op);
+uint64_t kvm_mmio_after(struct kvm_vcpu *v, const struct kvm_mmio_op *op, int n);  /* the rip after a write (a string's registers moved) */
 /* kvm_irqchip.c */
 void irqchip_create(struct kvm_vm *vm);
 int kvm_set_gsi(struct kvm_vm *vm, uint32_t gsi, int level);   /* >0 delivered, 0 not (masked, coalesced) */

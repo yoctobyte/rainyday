@@ -2271,7 +2271,7 @@ static int slow(struct kvm_vcpu *v)
         uint32_t off = (uint32_t)(gpa & 0xFFF);
         if (op.is_write) {
             int e = lapic_write(v, off & ~3u, (uint32_t)op.data);
-            past_emulated(v, v->rip + (uint64_t)n);
+            past_emulated(v, kvm_mmio_after(v, &op, n));
             if (e > 0 && v->vm->full) {
                 ioapic_eoi(v->vm, e - 1);       /* (the IOAPIC is here: its remote IRR) */
             } else if (e > 0) {         /* a level vector's EOI: the VMM's IOAPIC to know */
@@ -2299,7 +2299,7 @@ static int slow(struct kvm_vcpu *v)
         uint32_t val = (uint32_t)op.data;
         ioapic_mmio(v->vm, gpa & ~3ull, op.is_write, &val);
         if (op.is_write) {
-            past_emulated(v, v->rip + (uint64_t)n);
+            past_emulated(v, kvm_mmio_after(v, &op, n));
             return GO;
         }
         v->mmio_reg = op.reg;
@@ -2327,7 +2327,7 @@ static int slow(struct kvm_vcpu *v)
     memset(run->mmio.data, 0, 8);
     if (op.is_write) {
         memcpy(run->mmio.data, &op.data, (uint64_t)op.len);
-        past_emulated(v, v->rip + (uint64_t)n);
+        past_emulated(v, kvm_mmio_after(v, &op, n));
         if (ioev_hit(v->vm, 0, gpa, op.len, op.data))
             return GO;
         return OUT_USER;
