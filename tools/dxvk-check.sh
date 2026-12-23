@@ -61,12 +61,12 @@ flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=3G APPEXTRA=300 APPWINRT=1 APPS
   APPDLLS='advapi32.dll gdi32.dll user32.dll cfgmgr32.dll opengl32.dll' APP="../../dxvk/$app.exe $args" \
   APPFILES="alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh $files vulkan-1.dll=$vkl/vulkan-1.dll vulkan_virtio.dll=$mesa/vulkan_virtio.dll virtio_icd.json=$mesa/virtio_icd.json" \
   APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
-[[ -n ${SEVEN_OUT:-} ]] && cp "$w/log" "$SEVEN_OUT/dxvk.log" 2>/dev/null; [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/dxvk.out"   # (a seven job: kept)
+[[ -n ${SEVEN_OUT:-} ]] && cp "$w/log" "$SEVEN_OUT/dxvk-$app.log" 2>/dev/null; [[ -n ${SEVEN_OUT:-} ]] && cp "$w/out" "$SEVEN_OUT/dxvk-$app.out"   # (a seven job: kept)
 ok=1
 for l in "${want[@]/#/rulsw: app> }" 'rulsw: app status 0'; do
   grep -aqxF "$l" "$w/out" || { echo "dxvk-check: missing: $l"; ok=0; }
 done
 [[ -n ${SEVEN_OUT:-} && -f "$w/shot/$win.ppm" ]] && cp "$w/shot/$win.ppm" "$SEVEN_OUT/$app.ppm"
 [[ -f "$w/shot/$win.ppm" ]] || { echo "dxvk-check: no window \"$win\" ($(cd "$w/shot" && ls))"; ok=0; }
-grep -a "$app:"'\|info:  \(DXVK\|Vulkan\|  \|Device\)\|err:\|warn:\|not implemented\|unhandled\|app status' "$w/out" | grep -av fixme | head -${DXVK_LINES:-40}
+grep -a "$app:"'\|info:  \(DXVK\|Vulkan\|Device\)\|err:\|warn:\|not implemented\|unhandled\|app status' "$w/out" | grep -av fixme | head -${DXVK_LINES:-40}
 if ((ok)); then echo "dxvk-check: PASS"; else echo "dxvk-check: FAILED"; exit 1; fi
