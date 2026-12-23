@@ -125,6 +125,10 @@ program: it starts usbhid, waits for the root by its UUID, mounts it and
 starts its init (ticket 0180). Checked in QEMU by BIOS and UEFI; on no real
 machine yet.
 
+`tools/installtest.py ISO` goes through all of it in QEMU: the live image from
+a CD drive or a USB stick, onto a SATA, NVMe or USB disk, which must then start
+by BIOS and by UEFI and keep what was written just before a power-off.
+
 Unattended: `RAINYDAY_INSTALL_YES=yes RAINYDAY_INSTALL_PASSWORD=keep rainyday-install
 sda` (the second keeps the live system's empty root password; tests only).
 

@@ -32,3 +32,4 @@ by UEFI, a write before power-off is on the stick; the same on a real machine.
 
 - 2026-12-23: opened.
 - 2026-12-23: done in QEMU: live stick (BIOS) to a second stick, started by BIOS (7 s) and UEFI (10 s); 60 MB written just before poweroff, without sync, right on the host, e2fsck clean. The disk list leaves out nbd nodes nothing is on (with them there was never only one disk).
+- 2026-12-23: tools/installtest.py: live image to installed disk to both firmwares, each disk read on the host after power-off: usb-bios-usb and cd-uefi-nvme ok.
