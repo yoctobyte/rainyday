@@ -26,7 +26,8 @@ else
 # the stack protector as gcc's (pxx latest-4fb6638f1f and later; canary.c)
 SSPFLAGS := -fstack-protector-strong -mstack-protector-guard=global
 $(BUILD)/arch/x86_64/canary.o: SSPFLAGS := -fno-stack-protector
-COMPILE  = $(PXX) --emit-obj --freestanding $(SSPFLAGS) $(INCLUDES) $< $@
+PXXOPT  ?=
+COMPILE  = $(PXX) --emit-obj --freestanding $(PXXOPT) $(SSPFLAGS) $(INCLUDES) $< $@
 LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 --load-offset=0xFFFFFFFF80000000 \
            -e start32 -o $@ $(OBJS)
 endif

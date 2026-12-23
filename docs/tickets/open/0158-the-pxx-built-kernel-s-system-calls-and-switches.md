@@ -31,3 +31,4 @@ Done when: a pxx build comes within 20% of gcc's on rulswbench's baselines.
 
 - 2026-12-17: opened.
 - 2026-12-17: pxx session (12-17): noted, not picked up now (C++ frontend work); general codegen speed is what pxx's off-by-default register allocator work is for; the rulswbench recipe passed on to whoever takes perf.
+- 2026-12-23: pxx's flags tried from the kernel's side (arch.mk's new PXXOPT, empty by default: the build unchanged): -O3 against the default -O2, same tree, seven, rulswbench's pipe round trip: gcc 6.67 us, pxx -O2 14.35, pxx -O3 13.92 (3%; misctest, closetest, tcptest, pipesztest, kvmtest pass on -O3; image 1.93 MB against -O2's 1.95). No flag closes it: the gap is pxx's code generation (its register allocator, the pxx session's), as said. PXXOPT stays for measuring pxx versions.
