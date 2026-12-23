@@ -1,6 +1,17 @@
 # rainyday ticket 0169: Mesa's venus (the virtio Vulkan driver) on Windows over NOT's \\.\NotGpu to not-gpu (virglrenderer
 # with venus on the host's Vulkan). A marked patch, as tools/mesa-notgpu.patch (applied after it by tools/mesa-build.sh
 # with VENUS=1, -p1, to Mesa 24.2.8): vn_renderer_vtest's transport on Windows, virtgpu left out there, win32 WSI.
+--- a/meson.build	2026-12-23 04:29:46.026155471 +0100
++++ b/meson.build	2026-12-23 04:29:46.083113468 +0100
+@@ -579,7 +579,7 @@
+ endif
+ 
+ dep_dxheaders = null_dep
+-if with_gallium_d3d12 or with_microsoft_clc or with_microsoft_vk
++if with_gallium_d3d12 or with_microsoft_clc or with_microsoft_vk or (with_platform_windows and with_any_vk)   # (rainyday 0169: the win32 WSI includes them)
+   dep_dxheaders = dependency('directx-headers', required : false)
+   if not dep_dxheaders.found()
+     dep_dxheaders = dependency('DirectX-Headers',
 --- a/src/virtio/vulkan/meson.build	2026-12-23 04:10:19.783442000 +0100
 +++ b/src/virtio/vulkan/meson.build	2026-12-23 04:11:01.230706532 +0100
 @@ -70,12 +70,13 @@
