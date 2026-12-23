@@ -353,6 +353,9 @@ static void *map_file(const char *path)
 /* NOT's shared page (kept current by it), read-only; else a private copy */
 static void shared_user_data(void)
 {
+    static int mapped;                  /* (a WoW64 process's: early, before its low mappings fill 1..2 GiB) */
+    if (mapped++)
+        return;
     const char *path = getenv("NOT_KUSER") ? getenv("NOT_KUSER") : KUSD_PATH;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
@@ -512,7 +515,12 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W32(c, 0xCC + 24, 0x1F80);
     W64(teb, 0x1488, cpu);                      /* TlsSlots[WOW64_TLS_CPURESERVED] */
 
-    /* SharedUserData's SystemCall (kusd.h): jmp dword ptr fs:[0xC0] */
+    return fs;
+}
+
+/* SharedUserData's SystemCall (kusd.h): jmp dword ptr fs:[0xC0] */
+static void wow64_syscall_page(void)
+{
     uint8_t *sc = mmap((void *)(uint64_t)KUSD_WOW64_SYSCALL, 0x1000, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (sc != (uint8_t *)(uint64_t)KUSD_WOW64_SYSCALL)
@@ -520,7 +528,6 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     static const uint8_t jmp[] = { 0x64, 0xFF, 0x25, 0xC0, 0x00, 0x00, 0x00 };
     memcpy(sc, jmp, sizeof jmp);
     mprotect(sc, 0x1000, PROT_READ | PROT_EXEC);
-    return fs;
 }
 
 int main(int argc, char **argv)
@@ -555,6 +562,8 @@ int main(int argc, char **argv)
     struct image exe;
     map_image(argv[1], &exe, getenv("PELOAD_RELOCATE") != 0);   /* (the tests: the relocations' path) */
     wow = exe.is32;
+    if (wow)                            /* (its fixed pages first: MAP_32BIT fills 1..2 GiB from the top) */
+        shared_user_data(), wow64_syscall_page();
     int full = has_imports(&exe) || wow;
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
