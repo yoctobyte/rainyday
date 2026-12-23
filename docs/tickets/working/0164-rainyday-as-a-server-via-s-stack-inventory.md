@@ -5,7 +5,7 @@ area: net
 prio: 30
 parent: 
 blocked-by:
-owner:
+owner: rainyday-2
 created: 2026-12-19
 summary: a server's stack (nginx, Python apps, VPNs, firewall) on Rainyday in QEMU: what works, what was fixed, what is missing
 ---
@@ -99,3 +99,4 @@ QEMU's.
 - 2026-12-21: iptables-nft and ufw (nft.c, nfttest). Left: a real
   Tailscale login (owner's key), the NUC run, libvirt later.
 - 2026-12-23: the Missing list brought up to date: IPv6 and fragments done (0165), ip6 rules run, bridges and KVM there (0166); veth and namespaces moving links the one big gap left.
+- 2026-12-24: open -> working. taken by rainyday-2 (branch night): Docker, now that veth (0191) and overlayfs (0198) are there

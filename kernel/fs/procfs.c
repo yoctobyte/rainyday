@@ -853,8 +853,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 
 /* what a pipe's or socket's link is, followed (ticket 0121): an inode of
    the fd directory's, one per descriptor, with no name a path can reach
-   ("fd/N"), as Linux's pipefs and sockfs inodes are: S_IFIFO 0600 or
-   S_IFSOCK 0777, the pipe's or socket's number. Opened, a pipe's joins
+   ("fd/N"), as Linux's pipefs and sockfs inodes are: its owner and
+   mode (S_IFIFO 0600, S_IFSOCK 0777 at first) and number. Opened, a pipe's joins
    the pipe (fifo_open: ip->fifo, set here as it is followed), as Linux's
    does; a socket's is ENXIO. */
 static struct inode *fd_target(struct inode *link, struct file *f)
@@ -892,11 +892,11 @@ static struct inode *fd_target(struct inode *link, struct file *f)
         dir->children = d;
     }
     int pipe = f->kind == FILE_PIPE;
-    ip->mode = pipe ? S_IFIFO | 0600 : S_IFSOCK | 0777;
+    struct anon_own *own = pipe ? pipe_own(f->pipe) : &f->sock->own;
+    ip->mode = (pipe ? S_IFIFO : S_IFSOCK) | own->mode;
     ip->ino = pipe ? pipe_id(f->pipe) : f->sock->id;
-    struct proc *p = proc_find(link->arg);
-    ip->uid = p ? p->euid : link->uid;  /* (the process's: Linux's pipefs inode is its maker's) */
-    ip->gid = p ? p->egid : link->gid;
+    ip->uid = own->uid;
+    ip->gid = own->gid;
     ip->fifo = pipe ? f->pipe : 0;
     return ip;
 }

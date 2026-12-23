@@ -508,6 +508,11 @@ int fd_install_in(struct proc *p, struct file *f, int cloexec);   /* another pro
 
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);
+/* whose a pipe or socket with no name is, and its mode (fchown, fchmod, fstat, /proc/PID/fd/N followed) */
+struct anon_own { uint32_t uid, gid, mode; };
+void anon_own_init(struct anon_own *o, uint32_t mode);     /* the current process's */
+struct anon_own *pipe_own(struct pipe *pp);
+struct anon_own *file_own(struct file *f);      /* 0: it has an inode, or is neither */
 uint64_t pipe_id(struct pipe *pp);              /* its number (pipe:[id]) */
 uint64_t anon_ino_next(void);
 struct blkdev;

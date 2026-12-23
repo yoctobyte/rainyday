@@ -22,6 +22,7 @@ struct pipe {
     int readers, writers;
     struct inode *ip;           /* a named pipe's inode */
     uint64_t ropens, wopens;    /* opens so far, for a FIFO open waiting on the other side */
+    struct anon_own own;        /* one with no name: whose it is */
     uint64_t id;                /* its name in /proc (pipe:[id]) and fstat's st_ino */
     int polled;                 /* pipe_poll looked at it since the last poll wakeup */
     uint64_t cap;               /* what it holds at most: PIPE_SIZE, or less (F_SETPIPE_SZ) */
@@ -49,6 +50,18 @@ uint64_t anon_ino_next(void)
 {
     static uint64_t next = 1000;
     return ++next;
+}
+
+void anon_own_init(struct anon_own *o, uint32_t mode)
+{
+    o->uid = current ? current->fsuid : 0;
+    o->gid = current ? current->fsgid : 0;
+    o->mode = mode;
+}
+
+struct anon_own *pipe_own(struct pipe *pp)
+{
+    return &pp->own;
 }
 
 uint64_t pipe_id(struct pipe *pp)
@@ -98,6 +111,7 @@ int pipe_create(struct file **rd, struct file **wr)
     }
     pp->readers = pp->writers = 1;
     pp->id = anon_ino_next();
+    anon_own_init(&pp->own, 0600);
     a->kind = b->kind = FILE_PIPE;
     a->refs = b->refs = 1;
     a->pipe = b->pipe = pp;

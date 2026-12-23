@@ -1076,6 +1076,11 @@ static struct inode pipe_inode = { .ino = 0, .mode = 0010600, .nlink = 1 };   /*
 static struct inode sock_inode = { .ino = 0, .mode = 0140777, .nlink = 1 };   /* S_IFSOCK */
 static struct inode anon_inode = { .ino = 0, .mode = 0600, .nlink = 1 };      /* no type, as Linux */
 
+struct anon_own *file_own(struct file *f)
+{
+    return f->inode ? 0 : f->kind == FILE_PIPE ? pipe_own(f->pipe) : f->kind == FILE_SOCKET ? &f->sock->own : 0;
+}
+
 static long sys_fstat(long fd, unsigned long out)
 {
     struct file *f = fd_get_raw(fd);
@@ -1094,9 +1099,11 @@ static long sys_fstat(long fd, unsigned long out)
     } else if (f->kind == FILE_SOCKET) {
         fill_stat(&sock_inode, &st);
         st.ino = f->sock->id;
-        st.mode &= ~(uint32_t)f->sock->nomode;
     } else
         fill_stat(&anon_inode, &st);
+    struct anon_own *own = file_own(f);
+    if (own)
+        st.uid = own->uid, st.gid = own->gid, st.mode = (st.mode & S_IFMT) | own->mode;
     return stat_out(out, &st);
 }
 
@@ -1272,6 +1279,7 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     struct inode *ip = 0;
     struct path at = { 0, 0 };          /* where it is, for its mount */
     uint64_t anon_ino = 0;              /* a pipe's or socket's number, as fstat gives */
+    struct anon_own *own = 0;
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH) && (int)dirfd == AT_FDCWD) {
         at = current->cwd;              /* "" from AT_FDCWD: the working directory, as Linux (systemd's path_pick) */
         ip = at.ip;
@@ -1285,6 +1293,7 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
             anon_ino = pipe_id(f->pipe);
         else if (!f->inode && f->kind == FILE_SOCKET)
             anon_ino = f->sock->id;
+        own = file_own(f);
         if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
             console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
         ip = f->inode ? f->inode :
@@ -1306,6 +1315,8 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     int mnt_root = 0, mnt_id = at.ip ? mount_id_of(at, &mnt_root) : 0;
     if (anon_ino)
         st.ino = anon_ino;
+    if (own)
+        st.uid = own->uid, st.gid = own->gid, st.mode = (st.mode & S_IFMT) | own->mode;
     uint8_t b[256];
     memset(b, 0, 256);
     *(uint32_t *)(b + 0) = 0x7FF | (mnt_id ? 0x1000 : 0);  /* STATX_BASIC_STATS, STATX_MNT_ID */
@@ -1590,6 +1601,8 @@ static long do_chmod(struct path p, uint32_t mode)
     if (!capable(CAP_FSETID) && !in_group(ip->gid))
         mode &= ~(uint32_t)S_ISGID;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
+    if (ip->hidden && ip->fifo)         /* (/proc/self/fd/N, /dev/stdout: the pipe itself) */
+        pipe_own(ip->fifo)->mode = mode & 07777;
     acl_chmod(ip);
     fs_changed(ip);
     return 0;
@@ -1611,15 +1624,31 @@ static long sys_fchmod(long fd, uint32_t mode)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind == FILE_SOCKET) {       /* (conmon: before the bind, for the name it makes) */
-        if (current->euid != f->sock->made_uid && !capable(CAP_FOWNER))
+    struct anon_own *own = file_own(f);
+    if (own) {                          /* (conmon: a socket's before the bind, for the name it makes) */
+        if (current->fsuid != own->uid && !capable(CAP_FOWNER))
             return -EPERM;
-        f->sock->nomode = (uint16_t)(~mode & 0777);
+        own->mode = mode & (!capable(CAP_FSETID) && !in_group(own->gid) ? 05777 : 07777);
         return 0;
     }
     if (!f->inode)
         return -EPERM;
     return do_chmod((struct path){ f->mnt, f->inode }, mode);
+}
+
+/* a pipe or socket with no name given to another (runc and containerd do so
+   with a container's output): by chown's rules */
+static long own_chown(struct anon_own *o, uint32_t uid, uint32_t gid)
+{
+    if (!capable(CAP_CHOWN) &&
+        ((uid != 0xFFFFFFFFu && uid != o->uid) || (gid != 0xFFFFFFFFu && current->fsuid != o->uid) ||
+         (gid != 0xFFFFFFFFu && gid != o->gid && !in_group(gid))))
+        return -EPERM;
+    if (uid != 0xFFFFFFFFu)
+        o->uid = uid;
+    if (gid != 0xFFFFFFFFu)
+        o->gid = gid;
+    return 0;
 }
 
 /* chown: changing the owner takes root; the owner may change the group
@@ -1631,6 +1660,8 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
+        if (file_own(f))
+            return own_chown(file_own(f), uid, gid);
         if (!f->inode)
             return -EPERM;
         p = (struct path){ f->mnt, f->inode };
@@ -1644,6 +1675,8 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
             struct file *f = fd_get_raw(dirfd);
             if (!f)
                 return -EBADF;
+            if (file_own(f))
+                return own_chown(file_own(f), uid, gid);
             if (!f->inode)
                 return -EPERM;
             dir = (struct path){ f->mnt, f->inode };
@@ -1683,6 +1716,8 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
         ip->mode &= ~(uint32_t)(S_ISUID | ((ip->mode & 010) ? S_ISGID : 0));
         file_kill_privs(ip, 1);         /* (and its file capabilities) */
     }
+    if (ip->hidden && ip->fifo)
+        pipe_own(ip->fifo)->uid = ip->uid, pipe_own(ip->fifo)->gid = ip->gid;
     fs_changed(ip);
     return 0;
 }

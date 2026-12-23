@@ -204,8 +204,42 @@ static void mds_test(void)
         printf("misctest: FAIL mds=force, yet mds says %s", v), bad = 1;
 }
 
+/* whose a pipe or socket with no name is (containerd hands a container its output so) */
+static int reopened(int fd)     /* by user 1000: 0, or errno */
+{
+    char n[32];
+    int st = 0;
+    snprintf(n, sizeof n, "/proc/self/fd/%d", fd);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (setgid(1000) || setuid(1000))
+            _exit(255);
+        _exit(open(n, O_WRONLY) >= 0 ? 0 : errno);
+    }
+    waitpid(pid, &st, 0);
+    return WEXITSTATUS(st);
+}
+
+static void owners(void)
+{
+    int p[2], sv[2];
+    struct stat st;
+    check("pipe", pipe(p) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    check("a pipe is its maker's", fstat(p[1], &st) == 0 && st.st_uid == getuid() && (st.st_mode & 07777) == 0600);
+    if (getuid() == 0) {
+        check("another user cannot open it", reopened(p[1]) == EACCES);
+        check("fchown a pipe", fchown(p[1], 1000, 1001) == 0 && fstat(p[0], &st) == 0 && st.st_uid == 1000 &&
+                               st.st_gid == 1001);
+        check("then that user can", reopened(p[1]) == 0);
+        check("fchown a socket", fchown(sv[0], 1000, -1) == 0 && fstat(sv[0], &st) == 0 && st.st_uid == 1000);
+    }
+    check("fchmod a pipe", fchmod(p[0], 0640) == 0 && fstat(p[1], &st) == 0 && (st.st_mode & 07777) == 0640);
+    close(p[0]), close(p[1]), close(sv[0]), close(sv[1]);
+}
+
 int main(int argc, char **argv)
 {
+    owners();
     if (argc > 1 && !strcmp(argv[1], "--environ"))
         return environ_child();
     environ_test();
