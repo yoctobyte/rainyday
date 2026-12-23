@@ -6,10 +6,13 @@
    changes kept is answered at once with them (FILE_NOTIFY_INFORMATION records); one without waits for the next:
    a synchronous handle's call is held (FILE_SYNCHRONOUS_IO_*, no event or APC), any other answered STATUS_PENDING
    and its IOSB, event (none given: the handle's own, which waits then see) and APC done when they come. More than the caller's buffer holds: STATUS_NOTIFY_ENUM_DIR, nothing (the
-   program reads the directory again), as NT's. Not done: the subtree (only the directory's own entries: inotify
-   watches one directory), a completion port's packet. The handle closed or NtCancelIoFile: STATUS_CANCELLED. */
+   program reads the directory again), as NT's. The subtree (WatchTree): every directory under it watched too (inotify
+   watches one directory), new ones as they come, names relative ("sub\\name"); up to 256 directories a handle,
+   past that its changes not seen. Not done: a completion port's packet. The handle closed or NtCancelIoFile: STATUS_CANCELLED. */
 
+#include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +27,9 @@
 
 static struct dwatch {
     struct dwatch *next;
-    int pid, tid, wd, overflow;
+    int pid, tid, overflow, tree, nwd;
+    struct wdir { int wd; char *rel; } *wds;    /* (the directory's own first: rel ""; '/' between names) */
+    char *root;
     uint64_t h;
     uint32_t filter;
     uint8_t *kept;                      /* FILE_NOTIFY_INFORMATION records, each NextEntryOffset 0 for now */
@@ -37,6 +42,47 @@ static struct dwatch {
 } *watches;
 
 static int ifd = -1;
+
+#define WMASK (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | \
+               IN_DELETE_SELF | IN_ONLYDIR)
+
+/* a directory under the watch's (rel "": its own) watched, and with the subtree those under it: 0, or -1 */
+static int wd_add(struct dwatch *w, const char *rel)
+{
+    char p[PATH_MAX];
+    if (w->nwd >= 256 || (size_t)snprintf(p, sizeof p, *rel ? "%s/%s" : "%s", w->root, rel) >= sizeof p)
+        return -1;
+    int wd = inotify_add_watch(ifd, p, WMASK);
+    if (wd < 0)
+        return -1;
+    for (int i = 0; i < w->nwd; i++)
+        if (w->wds[i].wd == wd)
+            return 0;
+    struct wdir *n = realloc(w->wds, (size_t)(w->nwd + 1) * sizeof *n);
+    char *r = strdup(rel);
+    if (!n || !r) {
+        free(r);
+        if (n)
+            w->wds = n;
+        return -1;
+    }
+    w->wds = n;
+    w->wds[w->nwd++] = (struct wdir){ wd, r };
+    if (!w->tree)
+        return 0;
+    DIR *d = opendir(p);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_type != DT_DIR || !strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        char sub[PATH_MAX];
+        if ((size_t)snprintf(sub, sizeof sub, *rel ? "%s/%s" : "%s%s", rel, e->d_name) < sizeof sub)
+            wd_add(w, sub);
+    }
+    if (d)
+        closedir(d);
+    return 0;
+}
 
 static void iosb_poke(int pid, uint64_t addr, uint32_t st, uint64_t info)
 {
@@ -130,11 +176,17 @@ static void watch_free(struct dwatch **pp)
 {
     struct dwatch *w = *pp;
     *pp = w->next;
-    int shared = 0;
-    for (struct dwatch *o = watches; o; o = o->next)
-        shared |= o->wd == w->wd;
-    if (!shared && ifd >= 0)
-        inotify_rm_watch(ifd, w->wd);
+    for (int i = 0; i < w->nwd; i++) {
+        int shared = 0;
+        for (struct dwatch *o = watches; o; o = o->next)
+            for (int j = 0; j < o->nwd; j++)
+                shared |= o->wds[j].wd == w->wds[i].wd;
+        if (!shared && ifd >= 0)
+            inotify_rm_watch(ifd, w->wds[i].wd);
+        free(w->wds[i].rel);
+    }
+    free(w->wds);
+    free(w->root);
     free(w->kept);
     free(w);
 }
@@ -167,15 +219,23 @@ void nt_notify_change_directory_file(struct call *c)
             done(c, STATUS_INSUFFICIENT_RESOURCES);
             return;
         }
-        int wd = inotify_add_watch(ifd, h->path, IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY |
-                                                 IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_ONLYDIR);
-        if (wd < 0 || !(w = calloc(1, sizeof *w))) {
-            if (verbose)
-                fprintf(stderr, "not: NtNotifyChangeDirectoryFile %s: %s\n", h->path, strerror(errno));
+        if (!(w = calloc(1, sizeof *w)) || !(w->root = strdup(h->path))) {
+            free(w);
             done(c, STATUS_INSUFFICIENT_RESOURCES);
             return;
         }
-        w->pid = c->q.pid, w->h = arg(c, 0), w->wd = wd;
+        w->pid = c->q.pid, w->h = arg(c, 0), w->tree = (uint8_t)arg(c, 8) != 0;
+        if (wd_add(w, "")) {
+            if (verbose)
+                fprintf(stderr, "not: NtNotifyChangeDirectoryFile %s: %s\n", h->path, strerror(errno));
+            for (int i = 0; i < w->nwd; i++)
+                free(w->wds[i].rel);
+            free(w->wds);
+            free(w->root);
+            free(w);
+            done(c, STATUS_INSUFFICIENT_RESOURCES);
+            return;
+        }
         w->next = watches, watches = w;
     }
     w->filter = filter;
@@ -223,14 +283,35 @@ void dirwatch_polled(const struct pollfd *pf)
             struct inotify_event *e = (struct inotify_event *)p;
             p += sizeof *e + e->len;
             for (struct dwatch *w = watches; w; w = w->next) {
-                if (w->wd != e->wd && !(e->mask & IN_Q_OVERFLOW))
-                    continue;
-                if (e->mask & (IN_Q_OVERFLOW | IN_DELETE_SELF)) {
+                if (e->mask & IN_Q_OVERFLOW) {
                     w->overflow = 1;
+                    continue;
+                }
+                int i = 0;
+                while (i < w->nwd && w->wds[i].wd != e->wd)
+                    i++;
+                if (i == w->nwd || e->mask & IN_IGNORED)
+                    continue;
+                if (e->mask & IN_DELETE_SELF) {
+                    if (!i) {
+                        w->overflow = 1;        /* (the directory itself gone) */
+                    } else {                    /* (one under it: its parent tells of it) */
+                        free(w->wds[i].rel);
+                        w->wds[i] = w->wds[--w->nwd];
+                    }
                     continue;
                 }
                 if (!e->len)
                     continue;
+                char name[PATH_MAX];
+                const char *rel = w->wds[i].rel;
+                if ((size_t)snprintf(name, sizeof name, *rel ? "%s/%s" : "%s%s", rel, e->name) >= sizeof name)
+                    continue;
+                if (w->tree && e->mask & IN_ISDIR && e->mask & (IN_CREATE | IN_MOVED_TO))
+                    wd_add(w, name);            /* (a new directory under it: watched too) */
+                for (char *q = name; *q; q++)
+                    if (*q == '/')
+                        *q = '\\';
                 uint32_t names = e->mask & IN_ISDIR ? 2 : 1;    /* FILE_NOTIFY_CHANGE_DIR_NAME, _FILE_NAME */
                 uint32_t action = 0;
                 if (e->mask & IN_CREATE)
@@ -246,7 +327,7 @@ void dirwatch_polled(const struct pollfd *pf)
                 else if (e->mask & IN_ATTRIB)
                     action = w->filter & 0x164 ? 3 : 0;         /* (ATTRIBUTES, LAST_ACCESS, CREATION, SECURITY) */
                 if (action)
-                    keep(w, action, e->name);
+                    keep(w, action, name);
             }
         }
     for (struct dwatch *w = watches; w; w = w->next)

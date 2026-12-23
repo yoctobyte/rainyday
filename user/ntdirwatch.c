@@ -2,7 +2,8 @@
    (1) FindFirstChangeNotification: a file made in it signals the handle; (2) ReadDirectoryChangesW on a
    synchronous handle: a file made by another thread comes back as FILE_ACTION_ADDED with its name; (3) overlapped
    with an event: a rename comes back as RENAMED_OLD_NAME then RENAMED_NEW_NAME; (4) CancelIo ends a waiting one
-   with ERROR_OPERATION_ABORTED. Prints "ntdirwatch: ok" when all four are right. */
+   with ERROR_OPERATION_ABORTED; (5) the subtree: a file made in a directory under it comes back as "sub\\d.txt".
+   Prints "ntdirwatch: ok" when all five are right. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -110,8 +111,29 @@ int main(void)
     DWORD err = GetLastError();
     printf("ntdirwatch: cancelled: %d, wait %lu, result %d, error %lu\n", rc, r, res, err);
     ok &= rc && r == WAIT_OBJECT_0 && !res && err == ERROR_OPERATION_ABORTED;
+    CloseHandle(d);
+
+    /* (5) */
+    char sub[220];
+    snprintf(sub, sizeof sub, "%s\\sub", dir);
+    CreateDirectoryA(sub, 0);
+    d = CreateFileA(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, 0);
+    ResetEvent(ov.hEvent);
+    rc = ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME, 0, &ov, 0);
+    Sleep(100);
+    touch("sub\\d.txt");
+    r = WaitForSingleObject(ov.hEvent, 3000);
+    got = 0;
+    res = r == WAIT_OBJECT_0 && GetOverlappedResult(d, &ov, &got, FALSE);
+    show(buf, res ? got : 0, s, sizeof s);
+    printf("ntdirwatch: subtree: %d, wait %lu, %lu bytes: %s\n", rc, r, got, s);
+    ok &= rc && res && !strncmp(s, "1:sub\\d.txt", 11);
     CloseHandle(ov.hEvent);
     CloseHandle(d);
+    snprintf(from, sizeof from, "%s\\d.txt", sub);
+    DeleteFileA(from);
+    RemoveDirectoryA(sub);
 
     DeleteFileA(to);
     snprintf(from, sizeof from, "%s\\a.txt", dir);
