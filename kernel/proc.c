@@ -987,6 +987,14 @@ static void kthread_main(struct proc *p) __attribute__((noreturn));
 void user_return(struct trapframe *tf)
 {
     struct proc *p = current;
+    if (p->nolock) {                    /* (a call that ran without the lock: 0192) */
+        p->nolock = 0;
+        if (!this_cpu->need_resched && !signal_pending(p) && !p->set_child_tid && !p->kfn) {
+            acct_kernel(p);             /* (its own and this CPU's counters; interrupts are off) */
+            return;
+        }
+        bkl_lock();                     /* work to do: the usual way out */
+    }
     if (p->kfn && !p->kuser)
         kthread_main(p);                /* (a kernel thread's first run: its work, never user mode) */
     if (p->kfn) {                       /* (a process the kernel starts: it execs here, its own) */

@@ -5728,10 +5728,51 @@ long syscall_dispatch(struct trapframe *tf)
     return r;
 }
 
+/* 0192, step 2: calls that read only the caller's own state, run without
+   the big lock (with one CPU it costs its xchg and user_return's walk;
+   with eight, getpid waited three quarters of its time for the lock).
+   Not when anything looks at calls (ptrace, seccomp, tracing, zerowatch;
+   kprof still counts their time, with no lock wait), nor for NT processes or a 32-bit ABI's translated numbers.
+   user_return takes the lock after all if it has work (a signal, a
+   reschedule, ...). */
+static int nolock_call(struct proc *me, uint64_t nr)
+{
+#ifdef USER_ILP32
+    (void)me, (void)nr;
+    return 0;
+#else
+    if (zero_watch_on || trace_name || me->pt_flags || me->seccomp_mode || rulsw_on(me))
+        return 0;
+    return nr == __NR_getpid || nr == __NR_gettid || nr == __NR_getuid || nr == __NR_geteuid ||
+           nr == __NR_getgid || nr == __NR_getegid;
+#endif
+}
+
+static long nolock_dispatch(struct proc *me, uint64_t nr)
+{
+    switch (nr) {
+    case __NR_getpid:  return pid_vnr(me->tgid);
+    case __NR_gettid:  return pid_vnr(me->pid);
+    case __NR_getuid:  return userns_show(0, me->uid);
+    case __NR_getgid:  return userns_show(1, me->gid);
+    case __NR_geteuid: return userns_show(0, me->euid);
+    case __NR_getegid: return userns_show(1, me->egid);
+    }
+    return -ENOSYS;
+}
+
 static long syscall_dispatch1(struct trapframe *tf)
 {
     struct proc *me = current;
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
+    if (nolock_call(me, tf_nr(tf))) {
+        me->orig_nr = tf_nr(tf);
+        me->hr_tick = 0;
+        long r = nolock_dispatch(me, tf_nr(tf));
+        tf_set_ret(tf, (uint64_t)r);
+        me->nolock = 1;
+        return r;
+    }
     uint64_t lock0 = kprof_on ? clock_ns() : 0;
     bkl_lock();                         /* released on the way out, in user_return */
     if (lock0) {

@@ -272,6 +272,7 @@ struct proc {
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
     void (*kfn)(void *);        /* a kernel thread's work (kthread_create); 0: a process */
     int kuser;
+    int nolock;                 /* this syscall ran without the big lock (0192): user_return takes it only if needed */
     int hotplug;                /* kernel.hotplug's helper (counted: at most HP_MAX at once) */                  /* kfn makes it a process: it execs, then leaves for user mode (hotplug) */
     void *karg;
     void *rtos_tsem;            /* rtos users' per-thread semaphore (wifi_osi.c), made on first use */
