@@ -127,6 +127,24 @@ for name in "${names[@]}"; do
                 out=('rulsw: bg-cc.out> make status 0'
                      'rulsw: bg-cc.out> cchello: sum to 1000 is 500500; built by gcc 16\.'
                      'rulsw: bg-cc.out> cchello status 0') ;;
+    ripgrep)    # (Rust, 0178: ripgrep searches a small tree: Rust's std (NtCreateFile, GetFinalPathNameByHandle,
+                #  WaitOnAddress from api-ms-win-core-synch-l1-2-0, ProcessPrng from bcryptprimitives: not-winrt's),
+                #  its directory walk on threads of its own)
+                pre+=" && mkdir -p ../../apps/rgt/a/b && echo 'one needle here' > ../../apps/rgt/a/x.txt && echo 'no hay' > ../../apps/rgt/a/y.txt && echo 'needle again' > ../../apps/rgt/a/b/z.txt"
+                pre+=" && { timeout -s KILL 60 ../../apps/ripgrep/rg.exe -c --sort path needle C:/apps/rgt > /tmp/bg-rg.out 2>&1; echo \"rg status \$?\" >> /tmp/bg-rg.out; }"
+                app='rg.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
+                out=('rulsw: bg-rg.out> C:/apps/rgt[/\\]a[/\\]b[/\\]z\.txt:1' 'rulsw: bg-rg.out> C:/apps/rgt[/\\]a[/\\]x\.txt:1'
+                     'rulsw: bg-rg.out> rg status 0') ;;
+    fzf)        # (Go, 0178: fzf filters stdin non-interactively: Go's runtime (its own threads, timers, its I/O)
+                pre+=" && { printf 'apple\\nbanana\\ncherry\\n' | timeout -s KILL 60 ../../apps/fzf/fzf.exe --filter=nan > /tmp/bg-fzf.out 2>&1; echo \"fzf status \$?\" >> /tmp/bg-fzf.out; }"
+                app='fzf.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
+                out=('rulsw: bg-fzf.out> banana' 'rulsw: bg-fzf.out> fzf status 0') ;;
+    sqlite)     # (0178: sqlite3 makes a database in WAL mode (its -shm mapped, byte-range locks), then a second
+                #  process reads it)
+                pre+=" && { timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'pragma journal_mode=wal; create table t(x); insert into t values(1),(2),(3);' > /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out;"
+                pre+=" timeout -s KILL 60 ../../apps/sqlite/sqlite3.exe C:/apps/t.db 'select \"sum \" || sum(x) from t;' >> /tmp/bg-sq.out 2>&1; echo \"sqlite status \$?\" >> /tmp/bg-sq.out; }"
+                app='sqlite3.exe -version' status=0 reg=0 secs=30 extra=80 mem=2G
+                out=('rulsw: bg-sq.out> wal' 'rulsw: bg-sq.out> sum 6' 'rulsw: bg-sq.out> sqlite status 0') ;;
     *) echo "apps-check: $name: no run for it"; failed+=("$name"); continue ;;
   esac
   secs=${APPS_SECS:-$secs}   # (APPS_SECS=N: each program kept N seconds, a slow one's: 0153)

@@ -53,4 +53,41 @@ if [[ -f $wsrc/dlls/kernelbase/path.c ]]; then
 else
   echo "not-winrt: no Wine source at $wsrc: no api-ms-win-core-path-l1-1-0.dll" >&2
 fi
+# api-ms-win-core-synch-l1-2-0.dll (Windows 8's synchronisation API set: Rust's std imports WaitOnAddress and
+# WakeByAddress* from it; ReactOS has none, 0178): each of its names Rainyday's kernel32 exports, forwarded there
+k32=$s32/$(ls "$s32" | grep -ix kernel32.dll | head -1)
+$pt exports "$k32" | awk '{print $1}' | sort -u > "$b/k32.exp"
+syn="AcquireSRWLockExclusive AcquireSRWLockShared CancelWaitableTimer CreateEventA CreateEventExA CreateEventExW CreateEventW
+ CreateMutexA CreateMutexExA CreateMutexExW CreateMutexW CreateSemaphoreExW CreateWaitableTimerExW DeleteCriticalSection
+ DeleteSynchronizationBarrier EnterCriticalSection EnterSynchronizationBarrier InitOnceBeginInitialize InitOnceComplete
+ InitOnceExecuteOnce InitOnceInitialize InitializeConditionVariable InitializeCriticalSection
+ InitializeCriticalSectionAndSpinCount InitializeCriticalSectionEx InitializeSRWLock InitializeSynchronizationBarrier
+ LeaveCriticalSection OpenEventA OpenEventW OpenMutexW OpenSemaphoreW OpenWaitableTimerW ReleaseMutex ReleaseSRWLockExclusive
+ ReleaseSRWLockShared ReleaseSemaphore ResetEvent SetCriticalSectionSpinCount SetEvent SetWaitableTimer SetWaitableTimerEx
+ SignalObjectAndWait Sleep SleepConditionVariableCS SleepConditionVariableSRW SleepEx TryAcquireSRWLockExclusive
+ TryAcquireSRWLockShared TryEnterCriticalSection WaitForMultipleObjectsEx WaitForSingleObject WaitForSingleObjectEx
+ WaitOnAddress WakeAllConditionVariable WakeByAddressAll WakeByAddressSingle WakeConditionVariable"
+n=api-ms-win-core-synch-l1-2-0
+{ echo "LIBRARY $n.dll"; echo EXPORTS
+  for f in $syn; do grep -qx "$f" "$b/k32.exp" && echo "$f=kernel32.$f"; done; } > "$b/$n.def"
+$CC -shared -nostdlib -Wl,--entry,DllMain -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
+# bcryptprimitives.dll (Windows 8's ProcessPrng: Rust's std takes its random numbers there; 0178): over bcrypt's system
+# RNG (BCryptGenRandom, as CPython's os.urandom here), RtlGenRandom (advapi32's SystemFunction036) if that fails
+cat > "$b/bcp.c" <<'C'
+#include <windows.h>
+#include <bcrypt.h>
+BOOLEAN WINAPI SystemFunction036(PVOID, ULONG);
+BOOL WINAPI ProcessPrng(PBYTE p, SIZE_T n)
+{
+    while (n) {
+        ULONG k = n > 0x40000000 ? 0x40000000 : (ULONG)n;
+        if (BCryptGenRandom(0, p, k, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 && !SystemFunction036(p, k))
+            return FALSE;
+        p += k, n -= k;
+    }
+    return TRUE;
+}
+C
+printf 'LIBRARY bcryptprimitives.dll\nEXPORTS\nProcessPrng\n' > "$b/bcp.def"
+$CC -O2 -shared -o "$out/bcryptprimitives.dll" "$b/bcp.c" "$b/bcp.def" -lbcrypt -ladvapi32
 echo "not-winrt: $out: $(ls "$out" | wc -l) DLLs"
