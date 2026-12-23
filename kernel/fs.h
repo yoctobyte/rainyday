@@ -326,11 +326,6 @@ int fs_ll_unlink(struct inode *dir, const char *name, size_t len, int isdir);
 int fs_ll_link(struct inode *dir, const char *name, size_t len, struct inode *ip);
 int fs_ll_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir, const char *nname, size_t nlen);
 int fs_ll_next(struct inode *dir, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
-int ovl_mount(const char *opts, int *ro, struct inode **root);      /* fs/overlay.c */
-void ovl_umount(struct inode *root, int gone);
-int ovl_uses(const void *sb);
-const char *ovl_opts(const struct inode *root);
-struct inode *ovl_top(const struct inode *root);
 int mount_keeps_xattrs(struct inode *ip);    /* a RAM filesystem that keeps them (tmpfs) */
 int xattr_store(struct inode *ip, const char *name, const void *val, size_t size);  /* unchecked; val 0 removes */
 

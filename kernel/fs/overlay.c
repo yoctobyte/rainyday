@@ -21,7 +21,7 @@
    One lock per overlay (it sleeps: the layers' disks do) for all that
    changes names or layers; reads and writes of data go without. */
 #include <stdint.h>
-#include "../fs.h"
+#include "overlay.h"
 #include "../mm.h"
 #include "../proc.h"
 #include "../kmalloc.h"

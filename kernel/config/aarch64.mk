@@ -12,6 +12,7 @@ CONFIG_MMU      := y
 CONFIG_VDSO     := y
 CONFIG_SYSFS    := y
 CONFIG_FUSE     := y
+CONFIG_OVERLAY  := y    # overlayfs: containers\' layers (podman, Docker; fs/overlay.c)
 CONFIG_KEYS     := y
 CONFIG_INPUT    := y
 CONFIG_SCREEN   := y    # the console on the loader's framebuffer (or a display driver's), and keyboards

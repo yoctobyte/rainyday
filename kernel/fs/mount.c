@@ -14,6 +14,7 @@
 #include "../cgroup.h"
 #include <stdint.h>
 #include "../fs.h"
+#include "overlay.h"
 #include "../fuse.h"
 #include "autofs.h"
 #include "../proc.h"
