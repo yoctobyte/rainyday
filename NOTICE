@@ -44,6 +44,11 @@ tools/rump-notices.py). Among them, as their advertising clauses ask:
   This product includes software developed for the NetBSD Project. See
   http://www.NetBSD.org/ for information about NetBSD.
 
+The same holds for rumpusb (drivers/rumpusb: NetBSD's USB stack) and for
+drivers/rumpfs (NetBSD's file systems): their NetBSD sources are fetched
+and built separately, and drivers/rumpusb/NOTICE.netbsd and
+drivers/rumpfs/NOTICE.netbsd list the notices of what they add.
+
 ESP-IDF. On the ESP32-S3, the octal PSRAM set-up (octal_init in
 kernel/arch/xtensa/psram.c) is transcribed from ESP-IDF v6.0.1's
 components/esp_psram/esp32s3/esp_psram_impl_octal.c,
