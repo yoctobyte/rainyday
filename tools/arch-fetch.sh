@@ -4,13 +4,14 @@
 # one), sysroot/ (glibc, Linux's headers and libgcc: Debian's or Ubuntu's cross
 # packages; riscv64's from Debian stable whatever the host is, as Ubuntu's need
 # an RVA23 CPU, with vectors).
-#   tools/arch-fetch.sh aarch64|riscv64|...    (Alpine's name for it: uname -m's but for armv7)
+#   tools/arch-fetch.sh aarch64|riscv64|...    (Alpine's name for it: uname -m's but for armv7; armv6: its armhf)
 set -euo pipefail
 arch=${1:?usage: arch-fetch.sh ARCH}
 case $arch in
-  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; armv7) deb=armhf ;; *) deb=$arch ;;
+  aarch64) deb=arm64 ;; ppc64le) deb=ppc64el ;; loongarch64) deb=loong64 ;; armv7) deb=armhf ;; armv6) deb=armel ;; *) deb=$arch ;;
 esac
 d=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
+[[ $arch == armv6 ]] && arch=armhf             # (Alpine's name; Debian's armhf is ARMv7, its armel has no VFP registers in calls)
 site=https://dl-cdn.alpinelinux.org/alpine/latest-stable
 mkdir -p "$d"; dl=$(mktemp -d "$d/dl.XXXXXX"); cd "$dl"
 get() { curl -fsS --max-time 300 -o "$1" "$2"; }
@@ -23,6 +24,12 @@ get APKINDEX.tar.gz "$site/main/$arch/APKINDEX.tar.gz"
 tar -xzOf APKINDEX.tar.gz APKINDEX > index 2>/dev/null
 v=$(awk '/^P:/{n=substr($0,3)} /^V:/{if(n=="busybox-static"){print substr($0,3); exit}}' index)
 get bb.apk "$site/main/$arch/busybox-static-$v.apk"
+if [[ $arch == armhf ]]; then            # (a Raspberry Pi's device trees: QEMU has none of its own)
+  v=$(awk '/^P:/{n=substr($0,3)} /^V:/{if(n=="linux-rpi"){print substr($0,3); exit}}' index)
+  get rpi.apk "$site/main/$arch/linux-rpi-$v.apk"
+  mkdir rpi && tar -C rpi -xzf rpi.apk --wildcards '*bcm2708-rpi-*.dtb' 2>/dev/null || true
+  mkdir -p "$d/dtb" && find rpi -name '*.dtb' -exec cp {} "$d/dtb/" \;
+fi
 mkdir root bb sysroot
 tar -C root --no-same-owner -xzf "$f"
 tar -C bb -xzf bb.apk 2>/dev/null

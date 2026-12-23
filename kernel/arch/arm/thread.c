@@ -75,6 +75,19 @@ uint64_t arch_initial_ctx(struct trapframe *tf)
     return (uint32_t)(unsigned long)sp;
 }
 
+/* the helpers of kuser.S at their addresses, for every program: the
+   kernel's half, its one page a program may read and run */
+void kuser_init(void)
+{
+    extern const char kuser_code[], kuser_code_end[];
+    uint64_t pa = frame_alloc(), n = (uint64_t)(kuser_code_end - kuser_code);
+    if (!pa)
+        return;
+    memcpy((uint8_t *)P2V(pa) + 4096 - n, kuser_code, n);
+    sync_code(pa, 4096);
+    vm_map(vm_kernel_pml4(), 0xFFFF0000, pa, PTE_U);
+}
+
 /* cacheflush(start, end, 0): a program wrote code there. The pages it has
    mapped (one not there yet is made ready when it comes: vm_map) */
 static long cacheflush(uint32_t start, uint32_t end, uint32_t flags)

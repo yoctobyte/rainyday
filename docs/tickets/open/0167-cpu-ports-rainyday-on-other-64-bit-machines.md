@@ -203,3 +203,19 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   does too there, and a device's server is told the client's own number.
   *Full unit lists, 2 CPUs:* loongarch64 and ppc64le pass; riscv64 found a panic: a CPU without vectors, a process the
   kernel starts itself (the hotplug helper), a frame of uncleared memory that said it had vector state. Mended.
+- 2026-12-23: **ARMv6 runs: a Raspberry Pi 1 or Zero (kernel/arch/armv6, profile `armv6`), on QEMU's `raspi0`** with the
+  device tree Alpine ships for the board. Its own: boot.S, vm.c (short descriptors: 32-bit entries, 1 MiB sections and
+  4 KiB pages, ASIDs, no huge pages), bcm2835.c (interrupt controller, 1 MHz system timer, the watchdog that restarts
+  and turns it off, random numbers), a 32-bit division; the rest is arch/arm's, whose assembler files take what differs
+  from asm/insn.h. *Isolation:* the CPU has no PAN or PXN, but domains: programs' pages are in domain 1, which the
+  kernel's DACR does not allow outside uaccess.S; so more is stopped here than on ARMv7. smaptest shows it (made
+  portable: it now runs on every port).
+  *For ARMv7 too:* the page of helpers at 0xFFFF0000 (kuser.S: cmpxchg, cmpxchg64, barrier, thread pointer), which
+  programs built for ARMv5 and v6 call; AT_PLATFORM is `v7l`, `v6l` as Linux's (musl picks its atomics by it: with
+  `armv6l` it took ARMv7's and died). A screen, /dev/dri and USBFS on both.
+  *Tests:* units.sh armv6 with Debian armel's glibc (ARMv5 code, so through the helpers); Alpine armhf's busybox; both
+  serial ports, restart, power off. Left out: nxtest (QEMU 10.2.1 ignores the no-execute bit before ARMv7; our entries
+  have it), thptest, inet6test (no network there), vdsotest (no counter a program could read).
+  *Left:* no drivers for the board's SD card, USB (and so network), or the firmware's framebuffer (mailbox). Real
+  hardware not seen, and two things QEMU does not show: a page table walk past the data cache (vm.c cleans each entry)
+  and the VFP11's bounces (denormals and the like trap to the kernel, which here gives SIGILL: needs support code).

@@ -32,6 +32,7 @@ enum { PL011, UART8250 };
 static const struct { const char *name; int kind; } known[] = {
     { "arm,pl011", PL011 }, { "ns16550a", UART8250 }, { "ns16550", UART8250 },
     { "snps,dw-apb-uart", UART8250 }, { "ns8250", UART8250 },
+    { "brcm,bcm2835-aux-uart", UART8250 },
 };
 #define NKNOWN ((int)(sizeof known / sizeof known[0]))
 
@@ -101,8 +102,9 @@ static void add(int node)
     ports[k].r = r;
     ports[k].node = node;
     ports[k].kind = kind;
-    ports[k].shift = (int)fdt_u32(node, "reg-shift", 0);
-    ports[k].width = (int)fdt_u32(node, "reg-io-width", 1);
+    int words = fdt_is(node, "brcm,bcm2835-aux-uart");  /* (a Raspberry Pi's small one: its node does not say) */
+    ports[k].shift = (int)fdt_u32(node, "reg-shift", words ? 2 : 0);
+    ports[k].width = (int)fdt_u32(node, "reg-io-width", words ? 4 : 1);
     if (kind == PL011) {
         writel(0, r + IMSC);
         writel(3 << 5 | 1 << 4, r + LCRH);      /* 8 bits, FIFOs */

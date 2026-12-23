@@ -1,7 +1,6 @@
 /* Rainyday arm: the VFP and NEON registers to and from a struct fpstate
    (asm/fpu.h); D16-D31 only where the CPU has them (fpu_d32). */
         .syntax unified
-        .arch   armv7-a
         .fpu    neon
         .arm
         .text

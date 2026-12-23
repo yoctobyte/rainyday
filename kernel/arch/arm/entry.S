@@ -8,11 +8,9 @@
  */
 
 #include "asm/trap.h"
+#include "asm/insn.h"
 
         .syntax unified
-        .arch   armv7-a
-        .arch_extension virt
-        .arch_extension sec
         .arm
         .text
 
@@ -74,6 +72,7 @@ common:                                 /* r1 the vector, r2 FSR, r3 FAR (or any
         str     r2, [sp, #TF_FSR]
         str     r3, [sp, #TF_FAR]
         str     r0, [sp, #TF_ORIG_R0]
+        USER_MEMORY_SHUT
         ldr     r4, [sp, #TF_CPSR]
         tst     r4, #0xF
         bne     from_kernel
@@ -95,6 +94,7 @@ from_kernel:
         bl      trap
         mov     sp, r5
         ldr     lr, [sp, #TF_LR]
+        USER_MEMORY_AS_IT_WAS
         b       restore
 
 v_svc:                                  /* (programs' only; its mode is the kernel's own) */
@@ -106,6 +106,7 @@ v_svc:                                  /* (programs' only; its mode is the kern
         mov     r1, #SYSCALL_VECTOR
         str     r1, [sp, #TF_VECTOR]
         str     r0, [sp, #TF_ORIG_R0]
+        USER_MEMORY_SHUT
         add     r0, sp, #TF_SP
         stm     r0, {sp, lr}^
         nop
@@ -117,6 +118,7 @@ v_svc:                                  /* (programs' only; its mode is the kern
         bl      user_return             /* preemption, signals */
 
 trap_exit:                              /* to user mode */
+        USER_MEMORY_OPEN r0
         add     r0, sp, #TF_SP
         ldm     r0, {sp, lr}^
         nop
@@ -163,13 +165,4 @@ semihost_hlt:
         .inst   0xE10F0070              /* hlt #0xF000 */
         add     sp, sp, #8
         pop     {r4, pc}
-
-/* PSCI: long psci_hvc(fn, a, b, c), psci_smc */
-        .globl  psci_hvc, psci_smc
-psci_hvc:
-        hvc     #0
-        bx      lr
-psci_smc:
-        smc     #0
-        bx      lr
         .ltorg

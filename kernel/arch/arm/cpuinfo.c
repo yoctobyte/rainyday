@@ -9,13 +9,13 @@
 /* AT_HWCAP's bits (arch/arm/include/uapi/asm/hwcap.h) and AT_HWCAP2's (from
    64): each from the value of an ID register's 4-bit field on; ALWAYS: every
    CPU this runs on */
-enum { MVFR0, MVFR1, ISAR0, ISAR5, ALWAYS };
+enum { MVFR0, MVFR1, ISAR0, ISAR5, MMFR0, ALWAYS };
 static const struct { uint8_t bit, reg, shift, min; const char *name; } caps[] = {
     { 1, ALWAYS, 0, 0, "half" },     { 2, ALWAYS, 0, 0, "thumb" },    { 4, ALWAYS, 0, 0, "fastmult" },
     { 6, MVFR0, 4, 1, "vfp" },       { 7, ALWAYS, 0, 0, "edsp" },     { 12, MVFR1, 8, 1, "neon" },
     { 13, MVFR0, 4, 2, "vfpv3" },    { 15, ALWAYS, 0, 0, "tls" },     { 16, MVFR1, 28, 1, "vfpv4" },
     { 17, ISAR0, 24, 2, "idiva" },   { 18, ISAR0, 24, 1, "idivt" },   { 19, MVFR0, 0, 2, "vfpd32" },
-    { 20, ALWAYS, 0, 0, "lpae" },
+    { 20, MMFR0, 0, 5, "lpae" },
     { 64, ISAR5, 4, 1, "aes" },      { 65, ISAR5, 4, 2, "pmull" },    { 66, ISAR5, 8, 1, "sha1" },
     { 67, ISAR5, 12, 1, "sha2" },    { 68, ISAR5, 16, 1, "crc32" },
 };
@@ -28,6 +28,7 @@ static int has(unsigned i)
     case MVFR1: __asm__ volatile (".fpu neon\n\tvmrs %0, mvfr1" : "=r"(r)); break;
     case ISAR0: r = read_cp(0, c0, c2, 0); break;
     case ISAR5: r = read_cp(0, c0, c2, 5); break;
+    case MMFR0: r = read_cp(0, c0, c1, 4); break;
     }
     return (r >> caps[i].shift & 0xF) >= caps[i].min;
 }
@@ -68,10 +69,4 @@ long arch_cpuinfo(char *buf, size_t n)
                (unsigned)(id >> 20 & 0xF), (unsigned)(id >> 4 & 0xFFF), (unsigned)(id & 0xF));
     }
     return len < (long)n ? len : (long)n;
-}
-
-int arch_random_word(uint64_t *v)       /* (none in the CPU) */
-{
-    (void)v;
-    return 0;
 }
