@@ -638,7 +638,10 @@ static int set_mac(int index, const uint8_t *mac)
     int err = d->set_mac(d, mac);
     if (err)
         return err;
+    int same = memcmp(d->mac, mac, 6) == 0;
     memcpy(d->mac, mac, 6);
+    if (!same)
+        net_arp_notify(d);
     return 0;
 }
 

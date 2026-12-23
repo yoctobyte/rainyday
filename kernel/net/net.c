@@ -72,6 +72,13 @@ static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 /* ---- interfaces ---- */
 
+static void conf_init(struct netdev *d)
+{
+    memset(d->conf, 0, sizeof d->conf);
+    d->conf[NC_RP_FILTER] = 0xFF;
+    d->conf[NC_ACCEPT_RA] = d->conf[NC_AUTOCONF] = d->conf[NC_ACCEPT_DAD] = 1;
+}
+
 struct netdev *netdev_new_in(struct ns *net, const char *prefix)
 {
     size_t pl = strlen(prefix);
@@ -96,6 +103,7 @@ struct netdev *netdev_new_in(struct ns *net, const char *prefix)
         memset(d, 0, sizeof *d);
         d->used = 1;
         d->net = net;
+        conf_init(d);
         d->index = NETDEV_INDEX0 + i;
         ksnprintf(d->name, sizeof d->name, "%s%d", prefix, num);
         return d;
@@ -180,6 +188,7 @@ int netdev_move(struct netdev *d, struct ns *to, const char *name, int any)
     netdev_set_up(d, 0);
     sysfs_net_remove(d);                /* (/sys shows the first namespace's alone) */
     netdev_leave(d);
+    conf_init(d);                       /* (its settings anew, as Linux) */
     d->net = to;
     memcpy(d->name, nm, sizeof d->name);
     sysfs_net_add(d);
@@ -188,9 +197,12 @@ int netdev_move(struct netdev *d, struct ns *to, const char *name, int any)
 
 void netdev_set_up(struct netdev *d, int up)
 {
+    int was = d->up;
     d->up = up != 0;
     if (d->veth)
         veth_link(d);
+    if (up && !was)
+        net_arp_notify(d);
 }
 
 struct netdev *netdev_any(int index)
@@ -511,6 +523,14 @@ static void arp_send(struct netdev *d, uint16_t op, const uint8_t *tha, uint32_t
     memcpy(a.tha, tha, 6);
     put32(a.tpa, tpa);
     eth_send(d, dst_mac, ETH_P_ARP, &a, sizeof a);
+}
+
+/* arp_notify: here it is, for those who knew its address elsewhere */
+void net_arp_notify(struct netdev *d)
+{
+    static const uint8_t all[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    if (d->conf[NC_ARP_NOTIFY] && d->up && d->ip && !d->l3)
+        arp_send(d, 1, all, d->ip, all);
 }
 
 static void arp_rx(struct netdev *d, const uint8_t *p, size_t len)
@@ -1058,13 +1078,14 @@ out:
    from 127/8 or to it (127/8 is lo's alone), from one of our own
    addresses, from a multicast or broadcast address, or from 0.0.0.0 to
    anything but a broadcast (a host with no address yet: DHCP). */
-static int martian(const uint8_t *p, size_t len)
+static int martian(const uint8_t *p, size_t len, int iif)
 {
     if (len < sizeof(struct ip_hdr))
         return 1;
     const struct ip_hdr *h = (const struct ip_hdr *)p;
     uint32_t src = get32(h->src), dst = get32(h->dst);
-    if ((src >> 24) == 127 || (dst >> 24) == 127)
+    const struct netdev *in = netdev_by_index(iif);
+    if (((src >> 24) == 127 || (dst >> 24) == 127) && !(in && in->conf[NC_ROUTE_LOCALNET]))
         return 1;
     if ((src >> 28) == 14 || src == 0xFFFFFFFF || bcast_dev(src))
         return 1;
@@ -1074,16 +1095,17 @@ static int martian(const uint8_t *p, size_t len)
 }
 
 /* an IP packet from an interface (not from ourselves: loop_run) */
-/* net.ipv4.conf.{all,default}.rp_filter: the higher counts, as Linux's
-   max(all, the device's); a device's own is default's (no per-device
-   files). 1 strict: the source must route back out of the interface it
+/* net.ipv4.conf.{all,default,NAME}.rp_filter: the higher of all's and the
+   device's, as Linux; a device's own is default's until it is set. 1 strict: the source must route back out of the interface it
    came in on; 2 loose: out of any. Dropped otherwise (spoofed sources;
    RFC 3704). DHCP is not hurt: udhcpc listens on a packet socket until
    its address is set, and a source of 0 is not looked at. */
 static int rp_ok(const uint8_t *p, int iif)
 {
     const int *rp = net_nif()->ip_rp_filter;    /* all, default */
-    int mode = rp[0] > rp[1] ? rp[0] : rp[1];
+    const struct netdev *in = netdev_by_index(iif);
+    int own = in && in->conf[NC_RP_FILTER] != 0xFF ? in->conf[NC_RP_FILTER] : rp[1];
+    int mode = rp[0] > own ? rp[0] : own;
     uint32_t src = get32(((const struct ip_hdr *)p)->src), hop;
     if (!mode || !src)
         return 1;
@@ -1093,7 +1115,7 @@ static int rp_ok(const uint8_t *p, int iif)
 
 static void ip_rx_wire(const uint8_t *p, size_t len, int iif)
 {
-    if (!martian(p, len) && rp_ok(p, iif))
+    if (!martian(p, len, iif) && rp_ok(p, iif))
         net_rx_ip_local(p, len, iif);
 }
 

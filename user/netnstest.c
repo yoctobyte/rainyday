@@ -352,6 +352,19 @@ int main(void)
     check("B: ip_forward 1", proc_int("/proc/sys/net/ipv4/ip_forward", -1) == 1);
     in(home);
     check("... home's as it was", proc_int("/proc/sys/net/ipv4/ip_forward", -1) == was);
+    /* an interface's own settings, in its namespace alone */
+    in(a);
+    check("A: conf/nv1/rp_filter 2", proc_int("/proc/sys/net/ipv4/conf/nv1/rp_filter", 2) == 2 &&
+          proc_int("/proc/sys/net/ipv4/conf/nv1/rp_filter", -1) == 2);
+    check("A: conf/nv1/route_localnet, arp_notify", proc_int("/proc/sys/net/ipv4/conf/nv1/route_localnet", 1) == 1 &&
+          proc_int("/proc/sys/net/ipv4/conf/nv1/arp_notify", 1) == 1);
+    check("A: ipv6/conf/nv1/accept_ra 1, then 0", proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", -1) == 1 &&
+          proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", 0) == 0 && proc_int("/proc/sys/net/ipv6/conf/nv1/accept_ra", -1) == 0);
+    check("A: accept_redirects 1 refused", proc_int("/proc/sys/net/ipv4/conf/nv1/accept_redirects", 1) == '?' - '0');
+    in(b);
+    check("B: ip_forward 1, IPv6 not disabled", proc_int("/proc/sys/net/ipv6/conf/all/disable_ipv6", -1) == 0);
+    in(home);
+    check("home: no conf/nv1", access("/proc/sys/net/ipv4/conf/nv1", F_OK) == -1 && access("/proc/sys/net/ipv4/conf/nv0/rp_filter", F_OK) == 0);
     int tables = nft(0);
     if (tables >= 0) {
         in(a);

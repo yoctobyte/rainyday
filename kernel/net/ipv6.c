@@ -138,7 +138,7 @@ int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t vali
     x->flags = (uint8_t)flags;
     x->scope = (uint8_t)scope_of(a);
     struct netdev *dd = dev_of(index);
-    if (fresh && dd && !dd->l3 && !(flags & 0x02)) {    /* new on an Ethernet link: DAD (IFA_F_NODAD: none) */
+    if (fresh && dd && !dd->l3 && !(flags & 0x02) && dd->conf[NC_ACCEPT_DAD]) {    /* new on an Ethernet link: DAD (IFA_F_NODAD: none) */
         x->tentative = ticks + HZ;      /* (one solicitation, a second's wait: Linux's defaults) */
         dad_send(dd, a);
     }
@@ -775,7 +775,7 @@ static void eui64(const uint8_t *mac, uint8_t *iid)
 
 static void ra_rx(struct netdev *d, const uint8_t *src, const uint8_t *m, size_t len)
 {
-    if (len < 16 || !in6_is_ll(src) || d->l3)
+    if (len < 16 || !in6_is_ll(src) || d->l3 || !d->conf[NC_ACCEPT_RA])
         return;
     uint16_t life = (uint16_t)(m[6] << 8 | m[7]);
     if (m[4])
@@ -797,7 +797,7 @@ static void ra_rx(struct netdev *d, const uint8_t *src, const uint8_t *m, size_t
         size_t l = (size_t)o[1] * 8;
         if (!l || l > on)
             break;
-        if (o[0] == 3 && l == 32 && o[2] == 64 && (o[3] & 0x40) && !in6_is_ll(o + 16)) {
+        if (o[0] == 3 && l == 32 && o[2] == 64 && d->conf[NC_AUTOCONF] && (o[3] & 0x40) && !in6_is_ll(o + 16)) {
             uint32_t valid = (uint32_t)o[4] << 24 | (uint32_t)o[5] << 16 | (uint32_t)o[6] << 8 | o[7];
             uint32_t pref = (uint32_t)o[8] << 24 | (uint32_t)o[9] << 16 | (uint32_t)o[10] << 8 | o[11];
             uint8_t a[16];
@@ -1070,7 +1070,7 @@ void ip6_timer(void)
         net_ctx = d->net;
         if (!ll_done[i] && d->up && !d->l3 && (d->mac[0] | d->mac[1] | d->mac[2] | d->mac[3] | d->mac[4] | d->mac[5]))
             ll_make(d, i);
-        if (ll_done[i] && rs_left[i] && d->up && ticks >= rs_next[i]) {
+        if (ll_done[i] && rs_left[i] && d->up && d->conf[NC_ACCEPT_RA] && ticks >= rs_next[i]) {
             rs_send(d);
             rs_left[i]--;
             rs_next[i] = ticks + 4 * HZ;

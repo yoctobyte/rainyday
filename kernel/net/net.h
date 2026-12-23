@@ -40,6 +40,17 @@ static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 #endif
 #define NETDEV_INDEX0 2
 
+/* an interface's own settings, each done as set (fs/procfs.c takes no other values) */
+enum {
+    NC_RP_FILTER,               /* 0..2; 0xFF: never set, conf/default's */
+    NC_ROUTE_LOCALNET,          /* 1: 127/8 is not a martian on it */
+    NC_ARP_NOTIFY,              /* 1: a gratuitous ARP when it comes up or its MAC changes */
+    NC_ACCEPT_RA,               /* 0: router advertisements not listened to */
+    NC_AUTOCONF,                /* 0: no addresses from their prefixes */
+    NC_ACCEPT_DAD,              /* 0: a new address is usable at once */
+    NC_N
+};
+
 struct netdev {
     int used;
     char name[16];
@@ -61,6 +72,7 @@ struct netdev {
     /* its namespace ended, and it with it (a TUN: its file let go); none:
        the device goes back to the first namespace (a card) */
     void (*gone)(struct netdev *d);
+    uint8_t conf[NC_N];          /* its /proc/sys/net/ipv{4,6}/conf/NAME (NC_*) */
     int veth;                    /* one end of a pair (net/veth.c); priv: the other */
     char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
     int bridge;                  /* a bridge (net/bridge.c) */
@@ -101,6 +113,7 @@ struct netdev *netdev_new_in(struct ns *net, const char *prefix);
 struct netdev *netdev_new(const char *prefix);
 /* the interface is there, and in the namespace at hand */
 int netdev_here(const struct netdev *d);
+void net_arp_notify(struct netdev *d);
 /* into another namespace, down and without addresses, named name (or, that
    taken there and any set, devN); 0 or a negative errno */
 int netdev_move(struct netdev *d, struct ns *to, const char *name, int any);

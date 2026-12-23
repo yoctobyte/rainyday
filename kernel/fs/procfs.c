@@ -1657,6 +1657,12 @@ static const struct {
     { "sys/net/ipv4/conf/default/secure_redirects", &sc_no, 1 },
     { "sys/net/ipv4/conf/all/accept_source_route", &sc_no, 1 },
     { "sys/net/ipv4/conf/default/accept_source_route", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/forwarding", &sc_no, 1 },
+    { "sys/net/ipv6/conf/default/forwarding", &sc_no, 1 },
+    { "sys/net/ipv6/conf/lo/forwarding", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/disable_ipv6", &sc_no, 1 },
+    { "sys/net/ipv6/conf/default/disable_ipv6", &sc_no, 1 },
+    { "sys/net/ipv6/conf/lo/disable_ipv6", &sc_no, 1 },
     { "sys/net/ipv6/conf/all/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv6/conf/default/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv6/conf/all/accept_source_route", &sc_no, 1 },
@@ -1723,6 +1729,105 @@ static long sysctl_hotplug(struct inode *ip, uint64_t off, void *buf, uint64_t n
             return -EINVAL;
     memcpy(hotplug_path, p, k + 1);
     return (long)n;
+}
+
+/* ---- /proc/sys/net/ipv{4,6}/conf/NAME (ticket 0191): an interface's own
+   settings, seen in its network namespace. Beside all, default and lo,
+   which are files made at boot. ---- */
+static const struct {
+    const char *name;
+    int conf;                           /* NC_*; -1: 0 and nothing else; -2: the namespace's forwarding */
+    int max;
+} dev_conf[2][8] = {
+    { { "forwarding", -2, 1 }, { "rp_filter", NC_RP_FILTER, 2 }, { "route_localnet", NC_ROUTE_LOCALNET, 1 },
+      { "arp_notify", NC_ARP_NOTIFY, 1 }, { "accept_redirects", -1, 0 }, { "secure_redirects", -1, 0 },
+      { "accept_source_route", -1, 0 } },
+    { { "forwarding", -1, 0 }, { "disable_ipv6", -1, 0 }, { "accept_ra", NC_ACCEPT_RA, 1 },
+      { "autoconf", NC_AUTOCONF, 1 }, { "accept_dad", NC_ACCEPT_DAD, 1 }, { "accept_redirects", -1, 0 },
+      { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 } },
+};
+
+static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    int six = (int)(ip->arg >> 3 & 1), k = (int)(ip->arg & 7), c = dev_conf[six][k].conf;
+    if (c == -2)
+        return sysctl_forwarding(ip, off, buf, n, write);
+    struct netdev *d = netdev_by_index((int)(ip->arg >> 4));
+    if (!d)
+        return -ENODEV;
+    int v = c < 0 ? 0 : d->conf[c];
+    if (c == NC_RP_FILTER && v == 0xFF)
+        v = net_nif()->ip_rp_filter[1];
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0 || v > dev_conf[six][k].max)
+        return -EOPNOTSUPP;             /* (what is taken is done) */
+    if (c >= 0)
+        d->conf[c] = (uint8_t)v;
+    return r;
+}
+
+static const char *const conf_fixed[] = { "all", "default", "lo" };
+
+static int conf_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    char nm[16];
+    if (len == 0 || len > 15)
+        return -ENOENT;
+    memcpy(nm, name, len);
+    nm[len] = 0;
+    for (int i = 0; i < 3; i++)
+        if (strcmp(nm, conf_fixed[i]) == 0) {
+            for (struct dentry *e = dir->children; e; e = e->next)
+                if (e->inode->arg == 0 && strcmp(e->name, nm) == 0) {
+                    *out = e->inode;
+                    return 0;
+                }
+            return -ENOENT;
+        }
+    struct netdev *d = netdev_by_name(nm);
+    if (!d)
+        return -ENOENT;
+    int six = dir->arg != 0;
+    /* one directory an index, whatever it is called now */
+    struct inode *ip = dynlink(dir, "dev", 3, 0x28000000 + ((uint64_t)six << 12) + (uint64_t)d->index);
+    if (!ip)
+        return -ENOMEM;
+    if (!ip->arg) {
+        ip->mode = S_IFDIR | 0555;
+        ip->parent = dir;
+        ip->arg = d->index;
+        for (int k = 0; k < 8 && dev_conf[six][k].name; k++) {
+            struct inode *f = dynlink(ip, dev_conf[six][k].name, strlen(dev_conf[six][k].name),
+                                      ip->ino + ((uint64_t)(k + 1) << 16));
+            if (f) {
+                f->mode = S_IFREG | 0644;
+                f->rw = dev_conf_rw;
+                f->arg = d->index << 4 | six << 3 | k;
+            }
+        }
+    }
+    *out = ip;
+    return 0;
+}
+
+static int conf_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino, uint32_t *mode)
+{
+    *mode = S_IFDIR;
+    if (index < 3) {
+        ksnprintf(name, n, "%s", conf_fixed[index]);
+        *ino = dir->ino + 1 + index;
+        return 0;
+    }
+    index -= 3;
+    for (int i = 0; i < NETDEV_MAX; i++)
+        if (netdev_here(&netdevs[i]) && index-- == 0) {
+            ksnprintf(name, n, "%s", netdevs[i].name);
+            *ino = 0x28000000 + ((uint64_t)(dir->arg != 0) << 12) + (uint64_t)netdevs[i].index;
+            return 0;
+        }
+    return -1;
 }
 
 /* net.ipv4.ping_group_range: "LO HI" (socket.c's ping_group_ok) */
@@ -1844,19 +1949,15 @@ void procfs_init(void)
         for (unsigned i = 0; i < sizeof ff / sizeof ff[0]; i++)
             if (fs_create(fs_ipath(mount_procroot()), ff[i], S_IFREG | 0644, &ip) == 0)
                 ip->rw = sysctl_forwarding;
-        /* IPv6 (0165): forwarding 0 as IPv4's; disable_ipv6 0, IPv6 on (1: EOPNOTSUPP, not told off when on) */
+        if (fs_lookup(fs_ipath(mount_procroot()), "sys/net/ipv4/conf", &d) == 0)
+            d->dyn_lookup = conf_lookup, d->dyn_list = conf_list, d->arg = 0;
+        /* IPv6 (0165): no forwarding, and always on: both 0, and nothing else taken (sc_ints) */
         static const char *const f6[] = { "sys/net/ipv6", "sys/net/ipv6/conf", "sys/net/ipv6/conf/all",
                                           "sys/net/ipv6/conf/default", "sys/net/ipv6/conf/lo" };
         for (unsigned i = 0; i < sizeof f6 / sizeof f6[0]; i++)
             fs_create(fs_ipath(mount_procroot()), f6[i], S_IFDIR | 0555, &d);
-        static const char *const c6[] = { "all", "default", "lo" };
-        for (unsigned i = 0; i < 3; i++)
-            for (int k = 0; k < 2; k++) {
-                char path[64];
-                ksnprintf(path, sizeof path, "sys/net/ipv6/conf/%s/%s", c6[i], k ? "disable_ipv6" : "forwarding");
-                if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0)
-                    ip->rw = sysctl_forwarding;
-            }
+        if (fs_lookup(fs_ipath(mount_procroot()), "sys/net/ipv6/conf", &d) == 0)
+            d->dyn_lookup = conf_lookup, d->dyn_list = conf_list, d->arg = 1;
     }
     for (unsigned i = 0; i < sizeof sc_ints / sizeof sc_ints[0]; i++)
         if (fs_create(fs_ipath(mount_procroot()), sc_ints[i].path, S_IFREG | 0644, &ip) == 0)
