@@ -759,6 +759,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserCreateLocalMemHandle", nt_user_create_local_mem_handle },
     { "NtUserGetClipboardFormatName", nt_user_get_clipboard_format_name },
     { "NtUserEnumDisplaySettings", nt_user_enum_display_settings },
+    { "NtUserChangeDisplaySettings", nt_user_change_display_settings },
     { "NtUserQueryWindow", nt_user_query_window },
     { "NtUserFindWindowEx", nt_user_find_window_ex },
     { "NtUserPostThreadMessage", nt_user_post_thread_message },

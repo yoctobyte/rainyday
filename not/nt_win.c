@@ -2855,6 +2855,35 @@ void nt_user_enum_display_settings(struct call *c)
     done(c, poke(c->q.pid, arg(c, 2), dm, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
+/* NtUserChangeDisplaySettings(device, DEVMODEW *, flags, lParam): NOT's one mode, the screen as it is (a host
+   window system's: NOT does not change the host's mode). No DEVMODE (back to the registry's) or a mode that is the
+   current one in every field it names: DISP_CHANGE_SUCCESSFUL, CDS_TEST too; another mode: DISP_CHANGE_BADMODE, so
+   a game falls back to a window or the desktop's size */
+void nt_user_change_display_settings(struct call *c)
+{
+    uint64_t pdm = arg(c, 1);
+    if (!pdm) {
+        done_value(c, 0);
+        return;
+    }
+    uint8_t dm[188];
+    uint16_t size = 0;
+    if (peek(c->q.pid, pdm + 68, &size, 2) || size < sizeof dm || peek(c->q.pid, pdm, dm, sizeof dm)) {
+        done_value(c, (uint64_t)(int64_t)-5);   /* DISP_CHANGE_BADPARAM */
+        return;
+    }
+    uint32_t fields = *(uint32_t *)(dm + 72);
+    uint32_t bpp = *(uint32_t *)(dm + 168), w = *(uint32_t *)(dm + 172), h = *(uint32_t *)(dm + 176),
+             hz = *(uint32_t *)(dm + 184);
+    int same = (!(fields & 0x40000) || bpp == 32) &&
+               (!(fields & 0x80000) || w == A32(OFF_SI + W32K_SERVERINFO_aiSysMet)) &&
+               (!(fields & 0x100000) || h == A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4)) &&
+               (!(fields & 0x400000) || hz <= 1 || hz == 60);
+    if (!same && verbose)
+        fprintf(stderr, "not: ChangeDisplaySettings %ux%u %u bits %u Hz: not the screen's mode\n", w, h, bpp, hz);
+    done_value(c, same ? 0 : (uint64_t)(int64_t)-2);    /* DISP_CHANGE_BADMODE */
+}
+
 /* NtUserGetGuiResources(process, what): its GDI objects (0, and the peak 2: the same) or its windows (1: the
    user objects NOT counts); only the caller's own process (-1) */
 void nt_user_get_gui_resources(struct call *c)
