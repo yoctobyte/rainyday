@@ -96,21 +96,99 @@ void *ioremap(uint64_t pa, uint64_t size)
     return r;
 }
 
+/* ---- KPTI (0163) ----
+   With pti=on each process has two top tables in a row, 8 KiB aligned:
+   the kernel's (its user half and the whole kernel) and, 4 KiB above, the
+   one user mode runs on: the same user half (its PML4 entries copied as
+   they are made: walk, walk_pd) and of the kernel only kpti_upper, the
+   pages entry.S needs before it switches (cpu.c's list). entry.S switches
+   by CR3's bit 12. The kernel maps nothing global, so a switch flushes the
+   TLB: no PCID yet. */
+extern uint8_t kpti_area[MAXCPU][4096];
+extern uint8_t ist_stack[];
+extern uint8_t kpti_tables[];
+extern char entry_text_start[], entry_text_end[];
+int cpu_pti_wanted(void);
+extern int nx_supported;
+#define KPTI_ON_BYTE 40
+#define kpti_on (kpti_area[0][KPTI_ON_BYTE])
+static uint64_t kpti_upper[256];        /* the user tables' PML4 entries 256..511 */
+
+static uint64_t *kpti_table(uint64_t *e)
+{
+    if (!(*e & PTE_P)) {
+        uint64_t t = frame_alloc();
+        if (!t)
+            panic("kpti: no memory for its tables");
+        page_tables++;
+        *e = t | PTE_P | PTE_W;
+    }
+    return P2V(PTE_ADDR(*e));
+}
+
+static void kpti_map(uint64_t *pml4, uint64_t va, uint64_t len, uint64_t flags)
+{
+    for (uint64_t v = va & ~0xFFFUL; v < va + len; v += 4096) {
+        uint64_t pa = vm_lookup(vm_kernel_pml4(), v);
+        if (!pa)
+            panic("kpti: a page it needs is not mapped");
+        uint64_t *pdpt = kpti_table(&pml4[(v >> 39) & 511]);
+        uint64_t *pd = kpti_table(&pdpt[(v >> 30) & 511]);
+        uint64_t *pt = kpti_table(&pd[(v >> 21) & 511]);
+        pt[(v >> 12) & 511] = (pa & ~0xFFFUL) | PTE_P | flags;
+    }
+}
+
+static void kpti_build(void)
+{
+    uint64_t root = frame_alloc();
+    if (!root)
+        panic("kpti: no memory for its tables");
+    uint64_t *t = P2V(root);
+    uint64_t nx = nx_supported ? PTE_NX : 0;
+    kpti_map(t, (uint64_t)entry_text_start, (uint64_t)(entry_text_end - entry_text_start), 0);
+    kpti_map(t, (uint64_t)kpti_area, sizeof kpti_area, PTE_W | nx);
+    kpti_map(t, (uint64_t)kpti_tables, 8192, PTE_W | nx);      /* IDT, GDT (cpu.c) */
+    kpti_map(t, (uint64_t)ist_stack, (uint64_t)MAXCPU * 3 * 4096, PTE_W | nx);
+    for (int i = 256; i < 512; i++)
+        kpti_upper[i - 256] = t[i];
+    frame_free(root);                   /* (the top table only: its lower levels stay, shared) */
+    page_tables--;
+}
+
+/* the user tables' copy of a user-half PML4 entry made in pml4 */
+static void kpti_mirror(uint64_t pml4, int i)
+{
+    if (kpti_on && pml4 != vm_kernel_pml4() && i < 256)
+        ((uint64_t *)P2V(pml4 + 4096))[i] = ((uint64_t *)P2V(pml4))[i];
+}
+
 void vm_switch(uint64_t pml4)
 {
     write_cr3(pml4);
     this_cpu->cr3 = pml4;
+    ((uint64_t *)kpti_area[cpu_index()])[2] = pml4;    /* (entry.S's KPTI_KCR3) */
 }
 
 uint64_t vm_create(void)
 {
-    uint64_t pml4 = frame_alloc();
+    if (!kpti_on && cpu_pti_wanted()) {
+        kpti_build();
+        kpti_on = 1;
+        kprintf("rainyday: KPTI on (pti=on): user mode runs on tables with only the entry pages of the kernel\n");
+    }
+    uint64_t pml4 = kpti_on ? frames_alloc_contig(2, 8192) : frame_alloc();
     if (!pml4)
         return 0;
-    page_tables++;
+    page_tables += kpti_on ? 2 : 1;
     uint64_t *dst = P2V(pml4);
     for (int i = 256; i < 512; i++)
         dst[i] = boot_pml4[i];
+    if (kpti_on) {
+        uint64_t *u = P2V(pml4 + 4096);
+        for (int i = 256; i < 512; i++)
+            u[i] = kpti_upper[i - 256];
+    }
     return pml4;
 }
 
@@ -180,6 +258,8 @@ static uint64_t *walk_pd(uint64_t pml4, uint64_t va, int create)
                 return 0;
             page_tables++;
             *e = t | PTE_P | PTE_W | PTE_U;
+            if (shift == 39)
+                kpti_mirror(pml4, (int)((va >> 39) & 511));
         }
         table = P2V(PTE_ADDR(*e));
     }
@@ -273,6 +353,8 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create, int splitting)
             page_tables++;
             /* intermediate levels allow everything; the leaf decides */
             *e = t | PTE_P | PTE_W | PTE_U;
+            if (shift == 39)
+                kpti_mirror(pml4, (int)((va >> 39) & 511));
         }
         table = P2V(PTE_ADDR(*e));
     }
@@ -532,6 +614,10 @@ void vm_destroy(uint64_t pml4)
             free_table(PTE_ADDR(t[i]), 3);
     frame_free(pml4);
     page_tables--;
+    if (kpti_on) {                      /* (its user tables: the shared entries only) */
+        frame_free(pml4 + 4096);
+        page_tables--;
+    }
 }
 
 uint64_t vm_lookup(uint64_t pml4, uint64_t va)

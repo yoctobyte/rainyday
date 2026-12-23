@@ -10,6 +10,21 @@
 
 #define SYSCALL_VECTOR 0x100
 
+/* KPTI (0163). kpti_area: a page per CPU, mapped in every process's user
+   page tables too (with the entry code below, the GDT, IDT and IST
+   stacks): its first words are the CPU's syscall slots, then its kernel
+   CR3, the TSS, and at its end the stack the CPU arrives on from user
+   mode (TSS.rsp0). Two flags in CPU 0's page: KPTI on, MDS clearing on.
+   A process's page tables are a pair, 8 KiB aligned: the kernel's at X,
+   the user's at X + 4096 (bit 12 of CR3 says which is loaded). */
+#define KPTI_URSP   0                   /* the user's rsp at SYSCALL */
+#define KPTI_KSTACK 8                   /* the current process's kernel stack top */
+#define KPTI_KCR3   16                  /* its kernel page tables */
+#define KPTI_ON     40                  /* (CPU 0's page) */
+#define KPTI_MDS    41                  /* (CPU 0's page) */
+#define VERW_RSP    .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */
+#define STR_EAX     .byte 0x0f, 0x00, 0xc8          /* str %eax: TSS_SEL + 16 * cpu */
+
         /* MDS/TAA (0163, cpu.c's cpu_mds_clear): VERW with a memory operand
    clears the CPU's buffers; the last thing before going back to user
    mode, the registers already the user's. Its operand is a data selector
@@ -17,7 +32,7 @@
    bytes: 0f 00 /5, verw (%rsp), as pxx's assembler has no mnemonic.) The
    flags it changes are the kernel's: SYSRET takes r11, IRETQ the frame. */
 .macro MDS_CLEAR
-        cmpb $0, cpu_mds_clear(%rip)
+        cmpb $0, kpti_area+KPTI_MDS(%rip)
         je 9f
         movq $KERNEL_DS, (%rsp)
         .byte 0x0f, 0x00, 0x2c, 0x24    /* verw (%rsp) */
@@ -78,6 +93,8 @@ isr\n:
         .endm
 
         .text
+        .globl entry_text_start
+entry_text_start:                       /* (KPTI: mapped for user mode, to entry_text_end) */
         ISR_NOERR 0
         ISR_NOERR 1
         ISR_NOERR 2
@@ -235,6 +252,66 @@ isr_table:
         .text
 trap_common:
         cld
+        cmpb $0, kpti_area+KPTI_ON(%rip)
+        je 3f
+        testb $3, 3*8(%rsp)             /* from user mode (cs) */
+        jz 2f
+        cmpq $2, (%rsp)                 /* NMI, #DF, #MC: on an IST stack, not the entry stack */
+        je 2f
+        cmpq $8, (%rsp)
+        je 2f
+        cmpq $18, (%rsp)
+        je 2f
+        /* from user mode: on this CPU's entry stack, the user's page tables.
+           The kernel's, then the frame (rbx rax vector error rip cs rflags
+           rsp ss) onto the process's kernel stack */
+        pushq %rax
+        pushq %rbx
+        movq %rsp, %rbx
+        andq $-4096, %rbx               /* this CPU's kpti_area page */
+        movq KPTI_KCR3(%rbx), %rax
+        movq %rax, %cr3
+        movq KPTI_KSTACK(%rbx), %rax
+        subq $72, %rax
+        movq 0(%rsp), %rbx
+        movq %rbx, 0(%rax)
+        movq 8(%rsp), %rbx
+        movq %rbx, 8(%rax)
+        movq 16(%rsp), %rbx
+        movq %rbx, 16(%rax)
+        movq 24(%rsp), %rbx
+        movq %rbx, 24(%rax)
+        movq 32(%rsp), %rbx
+        movq %rbx, 32(%rax)
+        movq 40(%rsp), %rbx
+        movq %rbx, 40(%rax)
+        movq 48(%rsp), %rbx
+        movq %rbx, 48(%rax)
+        movq 56(%rsp), %rbx
+        movq %rbx, 56(%rax)
+        movq 64(%rsp), %rbx
+        movq %rbx, 64(%rax)
+        movq %rax, %rsp
+        popq %rbx
+        popq %rax
+        jmp 3f
+2:      /* kernel mode, or an IST vector: the user's tables are loaded only
+           between the exit's switch and its iretq/sysret, where just an
+           NMI, #DF or #MC can come. The kernel's again; an NMI that goes
+           back (S3's parking) puts the user's back: kept in its error slot */
+        pushq %rax
+        movq %cr3, %rax
+        testq $0x1000, %rax
+        jz 1f
+        cmpq $2, 8(%rsp)
+        jne 4f
+        movq %rax, 16(%rsp)             /* (NMI's error slot: 0 otherwise) */
+4:
+        andq $-4097, %rax
+        movq %rax, %cr3
+1:
+        popq %rax
+3:
         /* AC off (SMAP on again): an interrupt or exception does not clear
            it, and a program may set it. The iretq back puts back whatever
            was interrupted, a copy in uaccess.S with AC on included. */
@@ -257,10 +334,15 @@ trap_common:
         .macro SYSCALL_ENTRY n
         .globl syscall_entry\n
 syscall_entry\n:
-        movq %rsp, syscall_slots+16*\n(%rip)
-        movq syscall_slots+16*\n+8(%rip), %rsp
+        movq %rsp, kpti_area+4096*\n+KPTI_URSP(%rip)
+        cmpb $0, kpti_area+KPTI_ON(%rip)
+        je 1f
+        movq kpti_area+4096*\n+KPTI_KCR3(%rip), %rsp
+        movq %rsp, %cr3                 /* KPTI: the kernel's tables (rsp as scratch) */
+1:
+        movq kpti_area+4096*\n+KPTI_KSTACK(%rip), %rsp
         pushq $USER_DS                  /* ss */
-        pushq syscall_slots+16*\n(%rip)        /* rsp */
+        pushq kpti_area+4096*\n+KPTI_URSP(%rip)        /* rsp */
         jmp syscall_common
         .endm
 
@@ -314,9 +396,80 @@ syscall_common:
         shrq $47, %rcx
         jnz trap_exit
         POP_REGS                        /* (rcx the rip, r11 the flags again) */
+        cmpb $0, kpti_area+KPTI_ON(%rip)
+        jne kpti_sysret
         MDS_CLEAR                       /* (the frame's vector slot its operand) */
         movq 5*8(%rsp), %rsp            /* past vector, error, rip, cs, rflags: the user's rsp */
         sysretq
+
+/* KPTI's ways out: rax and rbx kept, the rest of the way on this CPU's
+   entry stack (the TR selector says which CPU), then the user's tables,
+   the buffers cleared (MDS), the registers back. Stack here: rbx rax
+   vector error rip cs rflags rsp ss. */
+kpti_sysret:
+        pushq %rax
+        pushq %rbx
+        STR_EAX
+        subl $TSS_SEL, %eax
+        shll $8, %eax                   /* 4096 * cpu */
+        leaq kpti_area+4096-32(%rip), %rbx
+        addq %rbx, %rax                 /* there: VERW's selector, rbx, rax, the user's rsp */
+        movq $KERNEL_DS, 0(%rax)
+        movq 0(%rsp), %rbx
+        movq %rbx, 8(%rax)
+        movq 8(%rsp), %rbx
+        movq %rbx, 16(%rax)
+        movq 56(%rsp), %rbx
+        movq %rbx, 24(%rax)
+        movq %rax, %rsp
+        movq %cr3, %rax
+        orq $0x1000, %rax
+        movq %rax, %cr3
+        cmpb $0, kpti_area+KPTI_MDS(%rip)
+        je 1f
+        VERW_RSP
+1:
+        addq $8, %rsp
+        popq %rbx
+        popq %rax
+        popq %rsp
+        sysretq
+
+kpti_iret:
+        pushq %rax
+        pushq %rbx
+        STR_EAX
+        subl $TSS_SEL, %eax
+        shll $8, %eax
+        leaq kpti_area+4096-64(%rip), %rbx
+        addq %rbx, %rax                 /* there: the selector, rbx, rax, rip cs rflags rsp ss */
+        movq $KERNEL_DS, 0(%rax)
+        movq 0(%rsp), %rbx
+        movq %rbx, 8(%rax)
+        movq 8(%rsp), %rbx
+        movq %rbx, 16(%rax)
+        movq 32(%rsp), %rbx
+        movq %rbx, 24(%rax)
+        movq 40(%rsp), %rbx
+        movq %rbx, 32(%rax)
+        movq 48(%rsp), %rbx
+        movq %rbx, 40(%rax)
+        movq 56(%rsp), %rbx
+        movq %rbx, 48(%rax)
+        movq 64(%rsp), %rbx
+        movq %rbx, 56(%rax)
+        movq %rax, %rsp
+        movq %cr3, %rax
+        orq $0x1000, %rax
+        movq %rax, %cr3
+        cmpb $0, kpti_area+KPTI_MDS(%rip)
+        je 1f
+        VERW_RSP
+1:
+        addq $8, %rsp
+        popq %rbx
+        popq %rax
+        iretq
 
         .globl trap_return
 trap_return:                            /* (struct trapframe *tf) */
@@ -325,8 +478,20 @@ trap_exit:
         POP_REGS
         testb $3, 3*8(%rsp)             /* to user mode (the frame's cs) */
         jz 1f
+        cmpb $0, kpti_area+KPTI_ON(%rip)
+        jne kpti_iret
         MDS_CLEAR
-1:
+        jmp 2f
+1:      /* to kernel mode: an NMI that found the user's tables puts them back */
+        cmpq $2, (%rsp)
+        jne 2f
+        cmpq $0, 8(%rsp)
+        je 2f
+        pushq %rax
+        movq 16(%rsp), %rax
+        movq %rax, %cr3
+        popq %rax
+2:
         addq $16, %rsp                  /* vector, error */
         iretq
 
@@ -371,6 +536,9 @@ syscall32_ignore:
         movl $-38, %eax                 /* -ENOSYS */
         .byte 0x0f, 0x07                /* sysretl: to RCX, flags from R11, 32-bit */
 
+        .globl entry_text_end
+entry_text_end:
+
         .section .rodata
         .balign 8
         .globl syscall_entries
@@ -380,7 +548,7 @@ syscall_entries:
         .quad syscall_entry8, syscall_entry9, syscall_entry10, syscall_entry11
         .quad syscall_entry12, syscall_entry13, syscall_entry14, syscall_entry15
 
-        .data
-        .balign 16
-        .globl syscall_slots
-syscall_slots:          .skip 16 * 16
+        .bss
+        .balign 4096
+        .globl kpti_area
+kpti_area:              .skip 4096 * 16         /* MAXCPU pages (cpu.c, vm.c) */
