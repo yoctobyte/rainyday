@@ -1083,6 +1083,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtWaitForSingleObject", nt_wait_for_single_object },
     { "NtWaitForMultipleObjects", nt_wait_for_multiple_objects },
     { "NtDelayExecution", nt_delay_execution },
+    { "NtYieldExecution", nt_yield_execution },
     { "NtCreateKeyedEvent", nt_create_keyed_event },
     { "NtOpenKeyedEvent", nt_create_keyed_event },
     { "NtWaitForKeyedEvent", nt_wait_for_keyed_event },

@@ -697,6 +697,14 @@ void nt_delay_execution(struct call *c)
     waiter_add(w);
 }
 
+/* NtYieldExecution(): the caller gives up its time slice (0169: Mesa's venus spins on its ring with it). The
+   thread is held in this call while NOT answers it: that round trip is the yield; STATUS_SUCCESS, as when another
+   thread ran (Windows' STATUS_NO_YIELD_PERFORMED tells only that none did) */
+void nt_yield_execution(struct call *c)
+{
+    done(c, STATUS_SUCCESS);
+}
+
 /* a wait nothing ends (not an APC either): only the thread's end */
 void wait_forever(struct call *c)
 {
