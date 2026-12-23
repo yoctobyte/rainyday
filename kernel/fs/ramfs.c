@@ -190,7 +190,7 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
    as an entry is put at the head (from 3: getdents has 0 to 2 for ".",
    ".." and the first child). A listing goes on below the last one it gave,
    whatever went or came meanwhile */
-static unsigned long dentry_cookie(void)
+unsigned long dentry_cookie(void)
 {
     static unsigned long last = 2;
     return ++last;

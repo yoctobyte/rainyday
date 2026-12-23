@@ -151,6 +151,7 @@ struct dentry {
     struct dentry *next;
     unsigned long cookie;       /* its place for getdents (dentry_cookie): lists are newest first */
 };
+unsigned long dentry_cookie(void);      /* for an entry put at the head of a directory's children (fs/ramfs.c) */
 
 #define FILE_INODE   1             /* a ramfs regular file or directory */
 #define FILE_CONSOLE 2             /* the terminal (tty.c) */

@@ -1045,8 +1045,10 @@ static void rs_send(struct netdev *d)
 
 void ip6_timer(void)
 {
-    if (ticks % (HZ / 10))
-        return;                         /* (ten times a second is enough) */
+    static uint64_t last;
+    if (ticks - last < HZ / 10)
+        return;                         /* (ten times a second is enough; ticks may go on by many at once) */
+    last = ticks;
     for (int i = 0; i < NETDEV_MAX; i++) {
         struct netdev *d = &netdevs[i];
         if (!d->used) {

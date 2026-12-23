@@ -37,3 +37,4 @@ Rainyday's binaries.
 ## Log
 
 - 2026-12-22: opened.
+- 2026-12-23: Nodisx's full disc (its session, BIOS, CD, c8659f3): installs unattended and the disk starts by itself to a login; Rainyday's binaries: the kernel, usbhid, isofs, fatfs. The same disc written to a USB stick starts by BIOS and by UEFI and isofs reads it from there (afe935e). UEFI from a CD is slow in QEMU, 13 to 60 s and more: the loader reads the kernel and initramfs 2 KiB at a time (18244 reads); not Rainyday's, which has not started then. Still: the install from a stick, by UEFI, and onto a USB disk.
