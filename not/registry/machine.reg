@@ -3331,6 +3331,13 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Clients\\StartMenuInternet\\IEXPLORE.EXE\\shell\\open\\command] 0
 @=str(2):"%programfiles%\\Internet Explorer\\iexplore.exe"
 
+[SOFTWARE\\Khronos] 0
+
+[SOFTWARE\\Khronos\\Vulkan] 0
+
+[SOFTWARE\\Khronos\\Vulkan\\Drivers] 0
+"C:\\ReactOS\\System32\\virtio_icd.json"=dword:00000000
+
 [SOFTWARE\\Microsoft] 0
 
 [SOFTWARE\\Microsoft\\Active Setup] 0
