@@ -541,6 +541,15 @@ diff --git a/sdk/include/wine/asm.h b/sdk/include/wine/asm.h
 index f3e434a6615..42069fab471 100644
 --- a/sdk/include/wine/asm.h
 +++ b/sdk/include/wine/asm.h
+@@ -39,7 +39,7 @@
+ # define __ASM_CFI(str)
+ #endif
+ 
+-#ifdef __SEH__
++#if defined(__SEH__) || (defined(__clang__) && defined(WINE_ASM_GNU) && defined(_WIN64))   /* (clang-cl's GNU asm: its functions' unwind data, else NT walks past them wrongly: services.exe's RPC exceptions, 0149) */
+ # define __ASM_SEH(str) str
+ #else
+ # define __ASM_SEH(str)
 @@ -64,12 +64,16 @@
  #endif
  
