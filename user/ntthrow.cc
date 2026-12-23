@@ -1,7 +1,8 @@
 /* A C++ exception thrown and caught through a few frames (ticket 0169): MinGW's g++ unwinds with SEH, its
    personality calling RtlUnwindEx to the catch, which must not return (DXVK 2.5.3's dxgi.dll ended with a
    ud2 after an RtlUnwindEx that did). Built as DXVK is: -static-libgcc -static-libstdc++.
-   Lines: "ntthrow: caught 42", "ntthrow: caught deep 7", "ntthrow: caught big 9", "ntthrow: caught fp 11", "ntthrow: ok". */
+   Lines: "ntthrow: caught 42", "ntthrow: caught deep 7", "ntthrow: caught big 9", "ntthrow: caught fp 11", "ntthrow: cleanup 13",
+   "ntthrow: caught cleanup 13", "ntthrow: ok". */
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -49,6 +50,20 @@ __attribute__((noinline)) static int catcher_fp(int n)
     return 0;
 }
 
+/* a destructor on the way to the catch: libgcc runs it by unwinding to its frame from the handler, a collided
+   unwind (ReactOS 0044: it went round until RtlUnwindEx returned, as in DXVK) */
+struct Noisy {
+    int v;
+    ~Noisy() { std::printf("ntthrow: cleanup %d\n", v); }
+};
+
+__attribute__((noinline)) static int cleanup(int v)
+{
+    Noisy n{v};
+    thrower(v);
+    return n.v;
+}
+
 int main()
 {
     try {
@@ -67,6 +82,11 @@ int main()
         std::printf("ntthrow: caught big %s\n", e.what());
     }
     catcher_fp(200);
+    try {
+        cleanup(13);
+    } catch (const std::exception &e) {
+        std::printf("ntthrow: caught cleanup %s\n", e.what());
+    }
     std::printf("ntthrow: ok\n");
     std::fflush(stdout);
     return 0;

@@ -1,0 +1,29 @@
+Rainyday (NOT, ticket 0169): RtlUnwindEx's collided unwind tells the handler when it is back at the target frame.
+
+MinGW's libgcc (gcc's SEH unwinder) runs a C++ cleanup, a destructor on the way to a catch, by calling
+RtlUnwindEx from the frame's handler with that frame as the target. The nested unwind collides with the outer
+one at RtlpExecuteHandlerForUnwind and goes back to the frame, then calls its handler again; but
+EXCEPTION_TARGET_UNWIND was set only on the first call. Without it the handler started the same unwind again,
+each one deeper, until the stack check made RtlUnwindEx return, and libgcc's abort-after-it (ud2) ended
+the process: DXVK 2.5.3's dxgi.dll right after its Vulkan instance. Wine ends the unwind there; this sets the
+flag, and libgcc's handler then lets the context be installed at the landing pad.
+
+diff --git a/sdk/lib/rtl/amd64/unwind.c b/sdk/lib/rtl/amd64/unwind.c
+index cc9263fc133..44ec8cce7fb 100644
+--- a/sdk/lib/rtl/amd64/unwind.c
++++ b/sdk/lib/rtl/amd64/unwind.c
+@@ -895,6 +895,14 @@ RtlpUnwindInternal(
+                     DispatcherContext.ContextRecord = &UnwindContext;
+                     EstablisherFrame = DispatcherContext.EstablisherFrame;
+ 
++                    /* Rainyday (NOT, 0169): the frame gone back to may be the target, as for a C++ cleanup that MinGW's
++                       libgcc runs by unwinding to its own frame from the handler: tell its handler so (as the first
++                       call checks), or it starts the same unwind again, and again, until RtlUnwindEx returns */
++                    if (EstablisherFrame == (ULONG64)TargetFrame)
++                    {
++                        ExceptionRecord->ExceptionFlags |= EXCEPTION_TARGET_UNWIND;
++                    }
++
+                     /* Set the exception flags to indicate that we collided
+                        with an unwind and continue the handler loop, which
+                        will run any additional handlers from the previous
