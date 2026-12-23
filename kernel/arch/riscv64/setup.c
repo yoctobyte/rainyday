@@ -51,6 +51,7 @@ void arch_init_early(void)
     kprintf("rainyday: %s; device tree: %u bytes\n", model ? model : "an unnamed machine", fdt_size());
     isa_init();
     cpu_init();
+    boot_screen();
     uint64_t a, n;
     int t = fdt_find(0, "sifive,test1");
     if (t >= 0 && fdt_reg(t, 0, &a, &n) == 0)

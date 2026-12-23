@@ -180,19 +180,22 @@ int vm_table_fill(uint64_t *table, int from, int n)
 static uint64_t iomap_next = IOMAP_BASE;      /* (under the big kernel lock, like the rest) */
 
 /* never in the direct map: that is write-back memory, RAM only */
-void *ioremap(uint64_t pa, uint64_t size)
+static void *io_map(uint64_t pa, uint64_t size, uint64_t how)
 {
     uint64_t first = PAGE_ROUND_DOWN(pa), end = PAGE_ROUND_UP(pa + size);
     uint64_t va = iomap_next;
     if (va + (end - first) > IOMAP_BASE + IOMAP_SIZE)
         return 0;
     for (uint64_t a = first; a < end; a += PAGE_SIZE, va += PAGE_SIZE)
-        if (vm_map(vm_kernel_pml4(), va, a, PTE_W | PTE_PWT | PTE_PCD | PTE_NX) < 0)
+        if (vm_map(vm_kernel_pml4(), va, a, PTE_W | how | PTE_NX) < 0)
             return 0;
     void *r = (void *)(iomap_next + (pa - first));
     iomap_next = va;
     return r;
 }
+
+void *ioremap(uint64_t pa, uint64_t size) { return io_map(pa, size, PTE_PWT | PTE_PCD); }
+void *ioremap_wc(uint64_t pa, uint64_t size) { return io_map(pa, size, pte_device(1)); }
 
 /* ---- address spaces ---- */
 

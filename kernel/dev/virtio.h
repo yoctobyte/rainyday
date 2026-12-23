@@ -84,6 +84,13 @@ void vio_kick(struct vio *v, struct vq *q);
 uint8_t vio_isr(struct vio *v);         /* (reading acknowledges) */
 uint8_t vio_cfg8(struct vio *v, int off);   /* the device's own configuration */
 uint32_t vio_cfg32(struct vio *v, int off);
+void vio_cfg8_set(struct vio *v, int off, uint8_t x);
+
+#if defined CONFIG_VIRTIO && defined CONFIG_INPUT
+void virtio_input_init(void);           /* keyboards, mice, tablets (virtio_input.c) */
+#else
+static inline void virtio_input_init(void) {}
+#endif
 
 #define VIO_F_VERSION_1 (1ULL << 32)
 

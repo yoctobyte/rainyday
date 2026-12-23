@@ -30,7 +30,7 @@ numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest f
 fcaptest acltest nstest mnttest looptest blkcachetest partscantest fiemaptest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest dotnametest epollnesttest epolledgetest cgrouptest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest inet6test unixgonetest fibtest brtest kvmtest asidtest lfsofftest srtest sysctltest dirpostest"
 arch=${ARCH:-x86_64}
 # (speedtest: minutes under emulation; name it to run it)
-x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest smaptest syscall32test dritest dribuftest devhosttest vfiotest fbtest speedtest "
+x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest smaptest syscall32test vfiotest speedtest "
 if [[ $arch != x86_64 ]]; then
   payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
   quick=$(for t in $quick; do [[ $x86only == *" $t "* ]] || echo "$t"; done)

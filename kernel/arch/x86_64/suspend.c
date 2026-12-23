@@ -23,7 +23,7 @@
 #include "irq.h"
 #include "tsc.h"
 #include "x86.h"
-#include "screen.h"
+#include "../../dev/screen.h"
 #include "asm/smp.h"
 #include "asm/fpu.h"
 #include "asm/cpu.h"

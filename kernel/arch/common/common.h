@@ -21,6 +21,13 @@ extern struct boot_beside {
 int dtb_init(void);                     /* read its header (again is fine); 0, -1 none */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node, as irq_register_* takes it, or -1 */
 void virtio_mmio_scan(void);            /* the tree's virtio devices, to dev/virtio.c */
+/* the loader's screen into boot.fb_* (bootfb.c); its size in bytes, 0: none */
+#ifdef CONFIG_SCREEN
+uint64_t boot_fb_find(void);
+#else
+static inline uint64_t boot_fb_find(void) { return 0; }
+#endif
+void boot_screen(void);                 /* the console on it, and the keyboards that type there */
 /* the arch's: an interrupt specifier of its controller's, n cells; -1: none */
 int irq_spec(const uint32_t *c, int n, int *level);
 

@@ -12,7 +12,7 @@
 #include "irq.h"
 #include "x86.h"
 #include "tsc.h"
-#include "screen.h"
+#include "../../dev/screen.h"
 #include "apic.h"
 #include "efi.h"
 

@@ -307,7 +307,8 @@ void dri_close(struct file *f)
 #define IOC_DIR(r)  ((uint32_t)(r) >> 30)
 #define IOC_SIZE(r) (((uint32_t)(r) >> 16) & 0x3FFF)
 
-long dri_ioctl(struct file *f, uint64_t req, unsigned long arg)
+/* req: as the kernel numbers it (its direction and size); cmd: as the program did */
+long dri_ioctl(struct file *f, uint64_t req, uint32_t cmd, unsigned long arg)
 {
     struct dri_client *c = client_of(f);
     uint32_t dir = IOC_DIR(req), size = IOC_SIZE(req);
@@ -316,7 +317,7 @@ long dri_ioctl(struct file *f, uint64_t req, unsigned long arg)
     struct dri_req *q = req_new(c, DRIHOST_IOCTL, (dir & 1) ? size : 0);
     if (!q)
         return -ENOMEM;
-    q->r.cmd = (uint32_t)req;
+    q->r.cmd = cmd;
     q->r.arg = arg;
     q->r.flags = (uint32_t)f->flags;    /* (O_NONBLOCK now: fcntl may have changed it since open) */
     if ((dir & 1) && size && copy_from_user(q->in, arg, size)) {

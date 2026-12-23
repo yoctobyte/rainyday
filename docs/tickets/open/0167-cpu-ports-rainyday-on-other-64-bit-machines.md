@@ -193,3 +193,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   nanosecond exactly); vdso.c builds a 32-bit ELF too.
   The kernel divides 64 bits by 32 the same way now (div64.h), not bit by bit.
   Left: the kuser helpers page (with ARMv6, whose programs use it), adjtimex and the oldest stat calls; no hardware seen.
+- 2026-12-23: **a screen, a keyboard, and devices served by a process on the 64-bit ports** (SCREEN, FB, DRI, USBFS on for
+  aarch64, riscv64, loongarch64, ppc64le). arch/common/bootfb.c finds the framebuffer: UEFI's (GOP, asked by our stub), a
+  `simple-framebuffer` node (no machine here has one: not run), QEMU's `ramfb`. The console's drawing and key tables moved
+  out of arch/x86_64 (dev/screen.c, dev/keys.c; PS/2 stays there). New: dev/virtio_input.c, virtual machines' keyboards,
+  mice and tablets, on x86-64 as well. tools/archscreen.sh types into a shell on the screen and looks at the picture:
+  aarch64 (ramfb, UEFI), riscv64, loongarch64. POWER has no screen in QEMU without a display driver of ours. units.sh runs
+  dritest, dribuftest, devhosttest and fbtest on the ports; POWER's programs encode ioctls in their own way, so drihost.h
+  does too there, and a device's server is told the client's own number.
+  *Full unit lists, 2 CPUs:* loongarch64 and ppc64le pass; riscv64 found a panic: a CPU without vectors, a process the
+  kernel starts itself (the hotplug helper), a frame of uncleared memory that said it had vector state. Mended.

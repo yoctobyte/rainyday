@@ -88,6 +88,7 @@ struct boot_facts {
     const char *args;                   /* 0: the tree's own */
     uint64_t initrd, initrd_size;
     int64_t epoch;                      /* the firmware's clock; 0: none */
+    uint32_t fb[7];                     /* its screen, as bootfb.c takes it (big-endian); [2] 0: none */
 };
 
 /* old (a flattened tree) into out, which has room; 0, or -1: not one this can read */
@@ -128,8 +129,8 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
     *r++ = 0;
 
     /* the names added, behind its own */
-    static const char added[] = "bootargs\0linux,initrd-start\0linux,initrd-end\0device_type\0reg\0rainyday,epoch";
-    uint32_t n_args = nstr, n_start = nstr + 9, n_end = nstr + 28, n_type = nstr + 45, n_reg = nstr + 57, n_epoch = nstr + 61;
+    static const char added[] = "bootargs\0linux,initrd-start\0linux,initrd-end\0device_type\0reg\0rainyday,epoch\0rainyday,framebuffer";
+    uint32_t n_args = nstr, n_start = nstr + 9, n_end = nstr + 28, n_type = nstr + 45, n_reg = nstr + 57, n_epoch = nstr + 61, n_fb = nstr + 76;
     const char *names = (const char *)(base + be(old[3]));
     struct out o = { (uint32_t *)r };
     uint32_t *first = o.p, acells = 2, scells = 1;
@@ -162,6 +163,8 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
                 }
                 if (b->epoch)
                     prop64(&o, n_epoch, (uint64_t)b->epoch);
+                if (b->fb[2])
+                    prop(&o, n_fb, b->fb, sizeof b->fb);
                 if (b->initrd_size) {
                     prop64(&o, n_start, b->initrd);
                     prop64(&o, n_end, b->initrd + b->initrd_size);
@@ -261,6 +264,47 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
 
 /* ---- in ---- */
 
+struct gop_info { uint32_t version, width, height, format, mask[4], stride; };
+struct gop {
+    void *query, *set, *blt;
+    struct { uint32_t max, mode; const struct gop_info *info; uint64_t info_size, base, size; } *mode;
+};
+
+/* the screen as the firmware left it, if it is plain memory of 32 bits a pixel */
+static void screen(struct boot_services *bs, uint32_t *fb)
+{
+    static const struct guid g_gop = { 0x9042A9DE, 0x23DC, 0x4A38, { 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A } };
+    struct gop *g;
+    if (bs->locate_protocol(&g_gop, 0, (void **)&g) || !g->mode || !g->mode->base || !g->mode->info)
+        return;
+    const struct gop_info *in = g->mode->info;
+    uint32_t mask[3] = { 0xFF, 0xFF00, 0xFF0000 };      /* format 0: red first; 1: blue first; 2: the masks say */
+    if (in->format == 1)
+        mask[0] = 0xFF0000, mask[2] = 0xFF;
+    else if (in->format == 2)
+        for (int i = 0; i < 3; i++)
+            mask[i] = in->mask[i];
+    if (in->format > 2 || !mask[0] || !mask[1] || !mask[2])
+        return;                         /* (no memory a kernel could draw in) */
+    uint8_t *c = (uint8_t *)&fb[5];
+    for (int i = 0; i < 3; i++) {
+        int at = 0, n = 0;
+        while (!(mask[i] >> at & 1))
+            at++;
+        while (at + n < 32 && mask[i] >> (at + n) & 1)
+            n++;
+        if (n > 8)
+            return;
+        c[2 * i] = (uint8_t)at;
+        c[2 * i + 1] = (uint8_t)n;
+    }
+    fb[0] = be((uint32_t)(g->mode->base >> 32));
+    fb[1] = be((uint32_t)g->mode->base);
+    fb[2] = be(in->width);
+    fb[3] = be(in->height);
+    fb[4] = be(in->stride * 4);
+}
+
 void *efi_pages(struct boot_services *bs, uint64_t bytes)
 {
     uint64_t at = 0;
@@ -324,6 +368,8 @@ status efi_entry(void *image, struct system_table *st)
     if (st->runtime->get_time(&t, 0) == 0 && t.year >= 1970)
         b.epoch = days_from_civil_k(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second +
                   (t.zone >= -1440 && t.zone <= 1440 ? t.zone * 60 : 0);
+
+    screen(bs, b.fb);
 
     uint64_t hart = 0;
 #ifdef EFI_BOOT_HART                    /* (asm/layout.h: RISC-V's own protocol tells which one this is) */

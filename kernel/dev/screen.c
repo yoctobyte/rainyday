@@ -1,21 +1,20 @@
-/* Rainyday x86-64: the console on the screen. The loader leaves either a
-   linear framebuffer (UEFI's GOP, through GRUB's Multiboot2 tag) or the
-   EGA text screen (BIOS); characters are kept in a grid, and a cell is
+/* Rainyday: the console on the screen. The loader leaves either a linear
+   framebuffer (UEFI's GOP; a device tree's simple-framebuffer) or, on a PC,
+   the EGA text screen (BIOS); characters are kept in a grid, and a cell is
    drawn again only when it changes. Output goes here as well as to the
    serial line, and is read as a Linux console would read it: UTF-8, and
    the VT100/ECMA-48 controls that shells and editors use (cursor moves,
    erasing, a scrolling region, inserting and deleting, colours). */
 #include <stdint.h>
-#include "asm/io.h"
 #include "screen.h"
-#include "../../mm.h"
-#include "../../multiboot.h"
-#include "../../tty.h"
-#include "../../kprintf.h"
-#include "../../dev/font.h"
-#include "../../lib/string.h"
-#include "../../kmalloc.h"
-#include "../../console.h"
+#include "font.h"
+#include "../mm.h"
+#include "../multiboot.h"
+#include "../tty.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../kmalloc.h"
+#include "../console.h"
 
 #define MAXCOLS 256
 #define MAXROWS 128
@@ -62,6 +61,15 @@ static int shown = 1;                   /* the console on the screen */
 static int on_screen(void)
 {
     return vt == vts[shown] && !vt->graphics;
+}
+
+/* the loader's screen, mapped (once: ioremap's space is never given back) */
+static uint8_t *screen_map(uint64_t pa, uint64_t len)
+{
+    static uint8_t *va;
+    if (!va)
+        va = ioremap_wc(pa, len);
+    return va;
 }
 
 enum { S_TEXT, S_ESC, S_CSI, S_OSC };
@@ -147,11 +155,7 @@ static void cursor(int on)
     if (!on_screen())
         return;
     if (mode == TEXT) {
-        uint16_t pos = (uint16_t)(vt->cy * cols + vt->cx);
-        outb(0x3D4, 0x0F);
-        outb(0x3D5, (uint8_t)pos);
-        outb(0x3D4, 0x0E);
-        outb(0x3D5, (uint8_t)(pos >> 8));
+        screen_text_cursor((uint16_t)(vt->cy * cols + vt->cx));
     } else if (vt->show_cursor || !on) {
         draw(vt->cx, vt->cy, on);
     }
@@ -621,7 +625,7 @@ void screen_init(void)
     else
         kprintf("rainyday: screen: %ux%u, %u bits a pixel\n",
                 boot.fb_width, boot.fb_height, (unsigned)boot.fb_bpp);
-    if (!boot.fb_addr || boot.fb_addr >= DIRECT_MAP_SIZE)
+    if (!boot.fb_addr || !(fb = screen_map(boot.fb_addr, (uint64_t)boot.fb_pitch * boot.fb_height)))
         return;
     pitch = boot.fb_pitch;
     if (boot.fb_type == 2) {            /* EGA text: a cell per character */
@@ -629,15 +633,12 @@ void screen_init(void)
         cols = (int)boot.fb_width;
         rows = (int)boot.fb_height;
     } else if (boot.fb_type == 1 && (boot.fb_bpp == 32 || boot.fb_bpp == 24 || boot.fb_bpp == 16)) {
-        if (boot.fb_addr + (uint64_t)pitch * boot.fb_height > DIRECT_MAP_SIZE)
-            return;
         rpos = boot.fb_rpos, gpos = boot.fb_gpos, bpos = boot.fb_bpos;
         rsize = boot.fb_rsize, gsize = boot.fb_gsize, bsize = boot.fb_bsize;
         pixels(boot.fb_width, boot.fb_height, boot.fb_pitch, boot.fb_bpp);
     } else {
         return;
     }
-    fb = P2V(boot.fb_addr);
     if (cols > MAXCOLS)
         cols = MAXCOLS;
     if (rows > MAXROWS)
@@ -680,7 +681,10 @@ void screen_gated(uint64_t pa, uint64_t len)
 void screen_ungated(uint64_t pa, uint64_t len)
 {
     if (mode != OFF || attached || !boot.fb_addr || boot.fb_addr < pa || boot.fb_addr >= pa + len ||
-        boot.fb_type != 1 || boot.fb_addr + (uint64_t)boot.fb_pitch * boot.fb_height > DIRECT_MAP_SIZE)
+        boot.fb_type != 1)
+        return;
+    uint8_t *m = screen_map(boot.fb_addr, (uint64_t)boot.fb_pitch * boot.fb_height);
+    if (!m)
         return;
     int oc = cols, orows = rows;
     rpos = boot.fb_rpos, gpos = boot.fb_gpos, bpos = boot.fb_bpos;
@@ -696,7 +700,7 @@ void screen_ungated(uint64_t pa, uint64_t len)
     }
     if (oc > 0 && orows > 0 && (oc != cols || orows != rows))
         reflow(oc, orows);
-    fb = P2V(boot.fb_addr);
+    fb = m;
     clear();
     if (vts[shown] && !vts[shown]->graphics) {
         vt = vts[shown];
@@ -727,7 +731,7 @@ int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
     if (map_va && pa >= map_pa && pa - map_pa <= map_len && len <= map_len - (pa - map_pa)) {
         va = map_va + (pa - map_pa);
     } else {
-        if (!(va = ioremap(pa, len)))
+        if (!(va = ioremap_wc(pa, len)))
             return -1;
         map_pa = pa;
         map_len = len;

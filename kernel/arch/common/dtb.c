@@ -7,6 +7,8 @@
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
 #include "../../dev/virtio.h"
+#include "../../dev/screen.h"
+#include "../../kprintf.h"
 #include "common.h"
 
 extern char _start[], _end[];
@@ -131,7 +133,20 @@ int boot_read(uint32_t magic, uint64_t info)
         boot.mods[0].end = boot_beside.initrd + boot_beside.initrd_size;
         boot.nmods = 1;
     }
+    a = boot_fb_find();
+    if (a)
+        take_out(boot.fb_addr, boot.fb_addr + a);
     return 0;
+}
+
+void boot_screen(void)
+{
+    console_keys();                     /* (a display driver may bring a screen later) */
+    if (!boot.fb_addr)
+        return;
+    screen_init();
+    if (screen_active())
+        kprintf("Hello from the Rainyday Kernel.\n");
 }
 
 int boot_ram(uint64_t pa, uint64_t len)

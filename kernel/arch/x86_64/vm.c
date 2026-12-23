@@ -98,6 +98,8 @@ void *ioremap(uint64_t pa, uint64_t size)
     return r;
 }
 
+/* (the direct map past RAM is not cached; combining is a program's mapping's alone) */
+void *ioremap_wc(uint64_t pa, uint64_t size) { return ioremap(pa, size); }
 /* ---- KPTI (0163) ----
    With pti=on each process has two top tables in a row, 8 KiB aligned:
    the kernel's (its user half and the whole kernel) and, 4 KiB above, the

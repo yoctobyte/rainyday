@@ -1937,6 +1937,7 @@ static long file_fiemap(struct inode *ip, uint64_t req, unsigned long arg)
 
 static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
 {
+    uint32_t cmd = (uint32_t)req;       /* (the program's own number: what a device's server is told) */
 #ifdef ARCH_OWN_ABI
     req = arch_ioctl(req);
 #endif
@@ -1982,7 +1983,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
     if (f->kind == FILE_UINPUT)
         return uinput_ioctl(f, req, arg);
     if (f->kind == FILE_DRI)
-        return dri_ioctl(f, req, arg);
+        return dri_ioctl(f, req, cmd, arg);
     if (f->kind == FILE_DRIHOST)
         return drihost_ioctl(f, req, arg);
     if (f->kind == FILE_USBFS)
