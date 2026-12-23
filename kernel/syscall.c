@@ -3708,7 +3708,7 @@ int file_poll(struct file *f)
     switch (f->kind) {
     case FILE_CONSOLE: return tty_poll(f->tty);
     case FILE_PTM:     return pty_master_poll(f->tty);
-    case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write);
+    case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write, f->fifo_waited);
     case FILE_SOCKET:  return sock_poll(f->sock);
     case FILE_EVDEV:   return evdev_poll(f);
     case FILE_MOUSEDEV: return mousedev_poll(f);

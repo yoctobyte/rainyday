@@ -10,7 +10,7 @@ mount -t sysfs sysfs /sys 2>/dev/null
 mkdir -p /sys/fs/cgroup /dev/shm; mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
 mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 shm /dev/shm
 printf 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > /etc/apk/repositories
-r apk-add timeout 100 apk add -q iproute2 nftables podman
+r apk-add timeout 100 apk add -q iproute2 nftables iptables podman
 # --- by hand: iproute2's own namespaces, a bridge, NAT out
 r netns-add ip netns add c1
 r veth-add ip link add v0 type veth peer name v1

@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <fcntl.h>
@@ -41,6 +42,31 @@ static void later_read(int fd)
 }
 
 static void reap(void) { while (wait(0) > 0) {} }
+
+/* a FIFO's reader opened O_NONBLOCK before any writer: no hang-up until one
+   has come and gone (Linux's fifo(7); crun) */
+static int fifo_waits(void)
+{
+    const char *p = "/tmp/pollwake.fifo";
+    unlink(p);
+    if (mkfifo(p, 0600))
+        return 0;
+    int r = open(p, O_RDONLY | O_NONBLOCK);
+    struct pollfd f = { r, POLLIN, 0 };
+    int none = poll(&f, 1, 50);
+    int w = open(p, O_WRONLY);
+    int opened = poll(&f, 1, 50);
+    int in = write(w, "x", 1) == 1 && poll(&f, 1, 1000) == 1 && f.revents == POLLIN;
+    char c;
+    in &= read(r, &c, 1) == 1;
+    close(w);
+    int hup = poll(&f, 1, 1000) == 1 && f.revents == POLLHUP;
+    int again = open(p, O_RDONLY | O_NONBLOCK);
+    f.fd = again;
+    int late = poll(&f, 1, 50);
+    close(r), close(again), unlink(p);
+    return none == 0 && opened == 0 && in && hup && late == 0;
+}
 
 int main(void)
 {
@@ -140,6 +166,7 @@ int main(void)
         CHECK(l && cnt < 30, "the pipe's poller resumed %llu times by 600 eventfd changes and 600 on another pipe", cnt);
         printf("pollwaketest: the pipe's poller ran %llu times\n", cnt);
     }
+    CHECK(fifo_waits(), "a FIFO without a writer yet: no hang-up");
     if (fails)
         return 1;
     printf("pollwaketest: ok\n");

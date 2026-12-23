@@ -299,6 +299,8 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
         pp->writers++;
         pp->wopens++;
     }
+    if (acc == 0 && pp->writers == 0)
+        f->fifo_waited = pp->wopens + 1;
     wakeup(pp);
     wakeup(&poll_chan);
     if (acc == 2 || nonblock)
@@ -322,7 +324,10 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
     return f;
 }
 
-int pipe_poll(struct pipe *pp, int write_end)
+/* waited: a FIFO's reader opened (O_NONBLOCK) while it had no writer, the
+   opens to write then + 1: no hang-up until one has come, as Linux (crun's
+   container waits so for "start"; told of a hang-up at once, it span) */
+int pipe_poll(struct pipe *pp, int write_end, uint64_t waited)
 {
     int ev = 0;
     pp->polled = 1;
@@ -342,7 +347,7 @@ int pipe_poll(struct pipe *pp, int write_end)
     } else {
         if (pp->w != pp->r)
             ev |= POLLIN;
-        if (pp->writers == 0)
+        if (pp->writers == 0 && waited != pp->wopens + 1)
             ev |= POLLHUP;
     }
     return ev;

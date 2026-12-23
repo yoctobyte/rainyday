@@ -221,6 +221,7 @@ struct file {
     struct mount *mnt;          /* the mount it was opened through (0: not by a path) */
     struct pipe *pipe;
     int pipe_write;             /* which end */
+    uint64_t fifo_waited;       /* a FIFO opened to read before any writer: see pipe_poll */
     struct socket *sock;
     struct tty *tty;            /* FILE_CONSOLE, FILE_PTM */
     void *priv;                 /* the event files' state */
@@ -506,7 +507,7 @@ extern uint64_t ext2_cached;                    /* pages in ext2's page cache */
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);
-int pipe_poll(struct pipe *pp, int write_end);  /* POLL* bits */
+int pipe_poll(struct pipe *pp, int write_end, uint64_t waited);  /* POLL* bits */
 long pipe_wait_data(struct pipe *pp, int nonblock);
 long pipe_wait_room(struct pipe *pp, int nonblock);
 long pipe_size(struct pipe *pp, int set, uint64_t want);  /* F_GETPIPE_SZ, F_SETPIPE_SZ */
