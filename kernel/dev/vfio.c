@@ -1846,16 +1846,28 @@ static void rmrr_unmap_all(struct vcont *c)
     iommu_flush();
 }
 
+/* unmapped, the IOTLB flushed, and only then unpinned: a page unpinned
+   first could be freed (its process had unmapped it: the pin was its last
+   hold) and given out again while the device's IOTLB still reached it (the
+   0163 audit's DMA class; Linux's order too). In batches, so a big range
+   needs no list of its own; the caller's flush after finds nothing left. */
+#define UNMAP_BATCH 64
 static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t *done)
 {
+    uint64_t batch[UNMAP_BATCH];
+    int n = 0;
     for (uint64_t o = 0; o < size; o += PAGE_SIZE) {
-        if (in_idmap(c, iova + o))
-            continue;                   /* (an RMRR: stays while the container does) */
-        uint64_t pa = iommu_unmap(c->dom, iova + o);
+        uint64_t pa = in_idmap(c, iova + o) ? 0 : iommu_unmap(c->dom, iova + o);  /* (an RMRR: stays) */
         if (pa) {
-            frame_unpin(pa);            /* (the pin MAP_DMA took) */
+            batch[n++] = pa;
             if (done)
                 *done += PAGE_SIZE;
+        }
+        if (n == UNMAP_BATCH || (n && o + PAGE_SIZE >= size)) {
+            iommu_flush();
+            for (int i = 0; i < n; i++)
+                frame_unpin(batch[i]);  /* (the pins MAP_DMA took) */
+            n = 0;
         }
     }
 }
