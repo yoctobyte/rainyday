@@ -44,7 +44,7 @@ for name in "${names[@]}"; do
                 #  compiles user/apps/nethello.cs; that WinForms program runs: its window, red, and what it wrote)
                 pre+=" && mkdir -p ../mono && mv ../../apps/winforms ../mono/mono-2.0 && mkdir ../../apps/winforms && cp /tmp/nethello.cs ../../apps/"
                 pre+=" && { timeout 240 ../mono/mono-2.0/lib/mono/4.5/mcs.exe -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll -out:'C:\\apps\\nethello.exe' 'C:\\apps\\nethello.cs' 2>&1; echo \"mcs status \$?\"; } > /tmp/bg-mcs.out"
-                pre+=" && { (sleep 115; cat ../../apps/nethello.out > /tmp/bg-net.out 2>&1) & }"
+                pre+=" && { (i=0; while [ \$i -lt 200 ] && ! grep -q 'nethello: ok' ../../apps/nethello.out 2>/dev/null; do sleep 1; i=\$((i+1)); done; cat ../../apps/nethello.out > /tmp/bg-net.out 2>&1) & }"   # (up to 200 s: the one-commit tree's mcs is slower; was a fixed 115)
                 dlls+=" mscoree.dll fusion.dll gdiplus.dll"
                 app='../nethello.exe' title='NOT .NET hello' colours=red secs=120 mem=2G reg=0 extra=300   # (no COM registered: not needed; mcs's time)
                 out=('rulsw: bg-mcs.out> mcs status 0' 'rulsw: bg-net.out> nethello: ok') ;;
