@@ -9,14 +9,14 @@
 #include "../mm.h"
 
 /* page-table entry bits */
-#define PTE_P   (1UL << 0)
-#define PTE_W   (1UL << 1)
-#define PTE_U   (1UL << 2)
-#define PTE_PWT (1UL << 3)
-#define PTE_PCD (1UL << 4)
-#define PTE_PS  (1UL << 7)
-#define PTE_NX  (1UL << 63)
-#define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000UL)
+#define PTE_P   (1ULL << 0)
+#define PTE_W   (1ULL << 1)
+#define PTE_U   (1ULL << 2)
+#define PTE_PWT (1ULL << 3)
+#define PTE_PCD (1ULL << 4)
+#define PTE_PS  (1ULL << 7)
+#define PTE_NX  (1ULL << 63)
+#define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000ULL)
 /* the PAT (arch/x86_64/cpu.c, as Linux sets it): PWT alone is entry 1,
    write-combining; PCD|PWT is entry 3, uncached. Without a PAT, entry 1 is
    write-through, so write-combining falls back to uncached. */

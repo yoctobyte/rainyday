@@ -49,6 +49,9 @@ riscv32 before the MIPS ones (arch/mips stays as begun), and real hardware for t
 m68k (Amiga, old Macs) is an idea only: doable perhaps, but the owner sees mostly upkeep in it.
 MIPS needs a test router of its own (docs/hardware-wishlist.md); the older Atheros ones are 32 bits, big-endian.
 
+**The order now (owner, 2026-12-23, last word; over both lists above):** the common older machines first: ARMv7, ARMv6,
+i686; then MIPS, big-endian, as it tries our byte order; then riscv32, s390x. Hardware: docs/hardware-wishlist.md.
+
 **pxx beside this** (its docs, 2026-12-23): it makes code for x86-64, i386, aarch64, arm32, riscv32, xtensa and wasm32;
 not for riscv64, loongarch64, ppc64 or MIPS. So this kernel has more machines than pxx, and they meet in the 32-bit
 ones. To use from it: arm32 and i386 rebuild pxx itself byte for byte, so its static programs are a second compiler's tests for
@@ -148,3 +151,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   line as 32-bit pointers in a1 (the initramfs in it: rd_start, rd_size). clang has no -msym32. The big part left is the
   ABI: MIPS numbers system calls, errors, signals, ioctls and socket constants its own way. Debian 12 has glibc and
   busybox for mips64el and mipsel (in /scratch/rainyday/{mips64el,mipsel}); Alpine has neither today.
+- 2026-12-23: 32 bits, step 1 begun: mm/vm.h's PTE_ flags are 64-bit constants on every arch. The 11 shift warnings of
+  clang --target=armv7a are gone; the aarch64 and x86-64 (gcc) images are byte for byte what they were. Still to read
+  for this step: masks like `~0xFFFUL` and PAGE_SIZE on physical addresses (on 32 bits they cut off what is above 4 GiB),
+  elf.c's Elf64 types, the 64-bit division helpers.
