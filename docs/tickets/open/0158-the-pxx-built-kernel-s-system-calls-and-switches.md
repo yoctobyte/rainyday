@@ -41,3 +41,4 @@ Done when: a pxx build comes within 20% of gcc's on rulswbench's baselines.
   6. Small static functions not inlined (this_cpu's index: a call per use).
   7. Every function realigns the stack (`and $-16,%rsp`: 3171 in the kernel, gcc 2), and a void function ends by loading an uninitialised stack slot into %rax (acct_kernel: `movslq -0x14(%rbp),%rax`).
   Sent to the pxx session; they file and fix in their repo.
+- 2026-12-23: rainyday-2 found the biggest single cause: pxx compiles a switch to a chain of comparisons, so syscall dispatch runs up to 970 instructions before the call (getppid 2519 instructions on pxx, 571 on gcc); a reproduction sent to pxx. Left to pxx (jump tables), the kernel's dispatcher unchanged.
