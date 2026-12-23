@@ -280,6 +280,11 @@ int main(int argc, char **argv)
     int root = open("/", O_RDONLY | O_DIRECTORY);
     check("no xdev", openat2_(root, "proc/self/status", O_RDONLY, 0, RESOLVE_NO_XDEV) == -1 &&
                      errno == EXDEV);
+    fd = openat2_(root, "proc", O_PATH | O_NOFOLLOW, 0, RESOLVE_NO_XDEV);
+    check("no xdev onto a mount, O_PATH|O_NOFOLLOW", fd == -1 && errno == EXDEV);
+    fd = openat2_(root, "proc", O_PATH | O_NOFOLLOW, 0, 0);
+    check("onto a mount without it", fd >= 0);
+    close(fd);
     check("no magic links", openat2_(root, "proc/self/fd/0", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS) == -1 &&
                             errno == ELOOP);
     /* through an ordinary symlink: where it leads counts (the second audit) */

@@ -1082,6 +1082,8 @@ int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out)
     if (!dir.mnt)
         dir.mnt = mount_find(dir.ip);
     *out = mount_down((struct path){ dir.mnt, ip });
+    if (current && (current->walk_resolve & WALK_NO_XDEV) && out->mnt != dir.mnt)
+        return -EXDEV;                  /* (openat2, O_PATH|O_NOFOLLOW: how podman asks whether it is a mount) */
     return 0;
 }
 
