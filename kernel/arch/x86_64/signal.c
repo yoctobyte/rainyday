@@ -83,8 +83,8 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     mc->rdi = tf->rdi; mc->rsi = tf->rsi; mc->rbp = tf->rbp; mc->rbx = tf->rbx;
     mc->rdx = tf->rdx; mc->rax = tf->rax; mc->rcx = tf->rcx; mc->rsp = tf->rsp;
     mc->rip = tf->rip; mc->eflags = tf->rflags;
-    mc->cs = USER_CS;
-    mc->ss = USER_DS;
+    mc->cs = (uint16_t)tf->cs;          /* (USER32_CS for a thread in compat mode: 0201) */
+    mc->ss = (uint16_t)tf->ss;
     mc->trapno = tf->vector < 32 ? tf->vector : 0;
     mc->err = tf->vector < 32 ? tf->error : 0;
     mc->oldmask = back;
@@ -147,6 +147,12 @@ long sys_rt_sigreturn(struct trapframe *tf)
     struct sigcontext_k *mc = &uc.mc;
     if (mc->rip >= USER_TOP)
         proc_kill_self(SIGSEGV);
+    /* back into 64-bit or compat mode (0201), nothing else: an iretq the
+       CPU refuses would fault in the kernel; in compat mode the rip is
+       within CS's 4 GiB limit */
+    uint16_t cs = mc->cs == USER32_CS ? USER32_CS : USER_CS;
+    if (cs == USER32_CS && mc->rip > 0xFFFFFFFFUL)
+        proc_kill_self(SIGSEGV);
     /* the frame's FPU state, copied in whole before anything changes: an
        XSAVE image when the magic numbers say so, else FXSAVE's (and the
        rest starts clean). Into a buffer of its own, not the process's
@@ -191,7 +197,7 @@ long sys_rt_sigreturn(struct trapframe *tf)
     tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
     tf->rip = mc->rip;
     tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
-    tf->cs = USER_CS;
+    tf->cs = cs;
     tf->ss = USER_DS;
     signal_set_blocked(p, uc.sigmask);
     signal_set_altstack(p, uc.ss_sp, uc.ss_size, (uint32_t)uc.ss_flags, tf->rsp);   /* errors ignored */

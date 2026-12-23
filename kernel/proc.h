@@ -393,6 +393,7 @@ void uvm_index(struct mm *m);                       /* the list built by hand: i
 const char *vma_audit(struct mm *m, struct vma **bad, int settled);  /* 0, or what is wrong with m's regions */
 extern int vma_check;                               /* vma.check=1: list and tree checked at each change */
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
+uint64_t uvm_unmapped_in(struct proc *p, uint64_t len, uint64_t hint, uint64_t floor, uint64_t top);
 /* bytes of [lo, hi) in regions (data: only private writable ones) */
 uint64_t uvm_mapped(struct proc *p, uint64_t lo, uint64_t hi, int data);
 /* RLIMIT_AS, and RLIMIT_DATA for private writable memory (data): may the

@@ -2288,7 +2288,14 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
     uint64_t over = fixed ? uvm_mapped(p, addr, addr + len, 0) : 0;
     if (!uvm_may_grow(p, len - over, 0) || (data && !uvm_may_grow(p, len - (fixed ? uvm_mapped(p, addr, addr + len, 1) : 0), 1)))
         return -ENOMEM;
-    long placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
+    long placed;
+#ifdef MAP_32BIT
+    if ((flags & MAP_32BIT) && !(flags & (MAP_FIXED | MAP_FIXED_NOREPLACE))) {
+        uint64_t va32 = uvm_unmapped_in(p, len, addr, 0x40000000UL, 0x80000000UL);
+        placed = va32 ? (long)va32 : -ENOMEM;
+    } else
+#endif
+    placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
     if (placed < 0)
         return placed;
     uint64_t va = (uint64_t)placed;

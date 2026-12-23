@@ -8,6 +8,8 @@
 struct thread_arch {
     uint8_t *fx;                /* the FPU area (fpu_size, 64-aligned), in the kstack block */
     uint64_t fs_base, gs_base;
+    uint64_t tls[3];            /* set_thread_area's GDT descriptors (0201) */
+    uint16_t ds, es, fs, gs;    /* the data selectors, kept across a switch (a compat-mode thread needs them) */
 };
 
 struct proc;
@@ -19,6 +21,7 @@ void arch_switch_out(struct proc *p);           /* p stops running: keep its sta
 void arch_thread_fork(struct proc *c, struct proc *p, int settls, uint64_t tls);
 void arch_thread_exec(struct proc *p);          /* a new program starts clean */
 void arch_thread_sync(struct proc *p);          /* the CPU's state into p (a tracer reads it) */
+int arch_user_sel_ok(const struct proc *p, uint16_t sel);     /* may p's ds/es/fs/gs hold sel? */
 struct trapframe;
 uint64_t arch_initial_ctx(struct trapframe *tf); /* a new thread's first swtch: to fork_trampoline */
 /* may clone(CLONE_SETTLS) take tls? (the FS base: canonical, the user

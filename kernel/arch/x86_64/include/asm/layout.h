@@ -26,6 +26,10 @@
 #define USER32_CS       0x23                /* 0x20 | RPL 3: 32-bit code */
 #define USER_DS         0x2B                /* 0x28 | RPL 3 */
 #define USER_CS         0x33                /* 0x30 | RPL 3: 64-bit code */
+/* the TLS slots (set_thread_area, 0201): after the TSS descriptors, not at
+   Linux's 12..14 (those are TSS descriptors here) */
+#define GDT_TLS         (8 + 2 * MAXCPU)
+#define TLS_SEL(k)      ((uint16_t)(((GDT_TLS + (k)) << 3) | 3))
 #define TSS_SEL         0x40
 
 #define USER_TOP        0x0000800000000000  /* end of the lower half */

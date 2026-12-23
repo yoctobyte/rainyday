@@ -57,9 +57,9 @@ static void regs_out(struct proc *q, uint64_t *r)
     r[4] = tf->rbp; r[5] = tf->rbx; r[6] = tf->r11; r[7] = tf->r10;
     r[8] = tf->r9;  r[9] = tf->r8;  r[10] = tf->rax; r[11] = tf->rcx;
     r[12] = tf->rdx; r[13] = tf->rsi; r[14] = tf->rdi; r[15] = q->orig_nr;
-    r[16] = tf->rip; r[17] = USER_CS; r[18] = tf->rflags; r[19] = tf->rsp;
-    r[20] = USER_DS; r[21] = q->arch.fs_base; r[22] = q->arch.gs_base;
-    r[23] = r[24] = r[25] = r[26] = 0;  /* ds es fs gs */
+    r[16] = tf->rip; r[17] = tf->cs; r[18] = tf->rflags; r[19] = tf->rsp;
+    r[20] = tf->ss; r[21] = q->arch.fs_base; r[22] = q->arch.gs_base;
+    r[23] = q->arch.ds; r[24] = q->arch.es; r[25] = q->arch.fs; r[26] = q->arch.gs;  /* (as switched out) */
 }
 
 static int canonical(uint64_t a)
@@ -80,7 +80,7 @@ static long reg_in(struct proc *q, int i, uint64_t v)
     case 12: tf->rdx = v; break;  case 13: tf->rsi = v; break;
     case 14: tf->rdi = v; break;  case 15: q->orig_nr = v; break;
     case 16:
-        if (!canonical(v) || v >= USER_TOP)
+        if (!canonical(v) || v >= USER_TOP || (tf->cs == USER32_CS && v > 0xFFFFFFFFUL))
             return -EIO;
         tf->rip = v;
         break;
@@ -96,22 +96,36 @@ static long reg_in(struct proc *q, int i, uint64_t v)
             return -EIO;
         q->arch.gs_base = v;
         break;
-    case 17: case 20:                   /* cs, ss: only what they are */
-        if (v != (i == 17 ? USER_CS : USER_DS))
+    case 17:                            /* cs: 64-bit or compat mode (0201) */
+        if (v != USER_CS && (v != USER32_CS || tf->rip > 0xFFFFFFFFUL))
+            return -EIO;
+        tf->cs = v;
+        break;
+    case 20:                            /* ss: only what it is */
+        if (v != USER_DS)
             return -EIO;
         break;
-    default:                            /* ds es fs gs: zero */
-        if (v)
+    default: {                          /* ds es fs gs: null, USER_DS or its own TLS slots */
+        if (v > 0xFFFF || !arch_user_sel_ok(q, (uint16_t)v))
             return -EIO;
+        uint16_t *sel[4] = { &q->arch.ds, &q->arch.es, &q->arch.fs, &q->arch.gs };
+        *sel[i - 23] = (uint16_t)v;     /* (the tracee is stopped, switched out: loaded as it runs) */
+    }
     }
     return 0;
+}
+
+static uint64_t regs_sel(struct proc *q, int i)
+{
+    const uint16_t s[4] = { q->arch.ds, q->arch.es, q->arch.fs, q->arch.gs };
+    return s[i - 23];
 }
 
 static long regs_in(struct proc *q, const uint64_t *r)
 {
     for (int i = 0; i < NREGS; i++) {
-        if (i == 17 || i == 20 || i >= 23)
-            continue;                   /* selectors as they are */
+        if (i == 20 || (i == 17 && r[i] == q->tf->cs) || (i >= 23 && r[i] == regs_sel(q, i)))
+            continue;                   /* selectors as they are (a set of them as read back) */
         long e = reg_in(q, i, r[i]);
         if (e < 0)
             return e;

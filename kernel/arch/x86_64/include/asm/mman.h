@@ -9,5 +9,6 @@
 #define MAP_ANONYMOUS       0x20
 #define MAP_HUGETLB         0x40000
 #define MAP_FIXED_NOREPLACE 0x100000
+#define MAP_32BIT           0x40        /* x86-64 only: in the first 2 GiB (1..2 GiB, as Linux) */
 
 #endif
