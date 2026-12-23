@@ -9,7 +9,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
-mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-venus}
+mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out-venus}   # (MESA_DIR: seven-run.sh's)
 vkl=${VULKAN_OUT:-/scratch/rainyday/us/vulkan/out}
 ov=${NOTGPU_VK_OVERLAY:-/scratch/rainyday/us/notgpu-overlay-vk}
 hdr=${VULKAN_HEADERS:-/scratch/rainyday/us/vulkan/build-headers-1.3.289/inst/include}
