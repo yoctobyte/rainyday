@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0200: ReactOS's i386 NT call numbers (not/sysfuncs.lst's first 296, ReactOS 2f40c31's own order) mapped onto the
+"""0200: ReactOS's i386 NT call numbers (not/sysfuncs.lst's first 301, ReactOS 2f40c31's own order) mapped onto the
 32-bit table of Wine's wow64.dll (dlls/ntdll/ntsyscalls.h's ALL_SYSCALLS32), by name: not/drv/wow64map.h, for
 notext.dll's Wow64SystemServiceEx override. 0xFFFF: no thunk in Wine's table.
   tools/mkwow64map.py WINE_SRC   (the Wine tree of not/upstream.conf's WINE_TAG)"""
@@ -7,7 +7,7 @@ import os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 wine = sys.argv[1]
-ros = [l.split()[0] for l in open(os.path.join(here, '../not/sysfuncs.lst')) if l.strip() and not l.startswith('#')][:296]
+ros = [l.split()[0] for l in open(os.path.join(here, '../not/sysfuncs.lst')) if l.strip() and not l.startswith('#')][:301]   # (296-300: 2f40c31's NT6 calls, its i386 ntdll's too)
 h = open(os.path.join(wine, 'dlls/ntdll/ntsyscalls.h')).read()
 a = h.index('#define ALL_SYSCALLS32')
 b = h.index('#define ALL_SYSCALLS', a + 10)
