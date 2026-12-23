@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <net/if.h>
 #include <linux/rtnetlink.h>
 #include <linux/netlink.h>
 #include <poll.h>
@@ -248,6 +249,15 @@ static void route_asked(void)
     q.r.rtm_family = AF_INET, q.r.rtm_dst_len = 32;
     q.a.rta_len = 8, q.a.rta_type = RTA_DST;
     q.ip[0] = 127, q.ip[3] = 1;
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq lo;
+    memset(&lo, 0, sizeof lo);
+    strcpy(lo.ifr_name, "lo");
+    if (ioctl(u, SIOCGIFFLAGS, &lo) == 0 && !(lo.ifr_flags & IFF_UP)) {
+        lo.ifr_flags |= IFF_UP;
+        ioctl(u, SIOCSIFFLAGS, &lo);    /* (down in a bare guest: no route then) */
+    }
+    close(u);
     int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
     check("ask", send(fd, &q, sizeof q, 0) == sizeof q && recv(fd, b, sizeof b, 0) > 0);
     struct nlmsghdr *h = (void *)b;
