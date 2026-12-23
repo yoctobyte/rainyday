@@ -44,6 +44,11 @@ riscv64 is done (0167's log); the ESP32-S3 port is Xtensa.
 Later or never, unless asked: sparc64 (big-endian, register windows), 32-bit PowerPC. Not planned: alpha, hppa, sh4, m68k.
 Defaults taken with the go: ARMv7 before ARMv6; RAM past about 768 MiB unused on 32 bits; QEMU only until there is hardware.
 
+**Modern first (owner, 2026-12-23, later the same day):** look forward before back. So of the list above: ARMv7 and
+riscv32 before the MIPS ones (arch/mips stays as begun), and real hardware for the four 64-bit ports whenever there is any.
+m68k (Amiga, old Macs) is an idea only: doable perhaps, but the owner sees mostly upkeep in it.
+MIPS needs a test router of its own (docs/hardware-wishlist.md); the older Atheros ones are 32 bits, big-endian.
+
 **pxx beside this** (its docs, 2026-12-23): it makes code for x86-64, i386, aarch64, arm32, riscv32, xtensa and wasm32;
 not for riscv64, loongarch64, ppc64 or MIPS. So this kernel has more machines than pxx, and they meet in the 32-bit
 ones. To use from it: arm32 and i386 rebuild pxx itself byte for byte, so its static programs are a second compiler's tests for
