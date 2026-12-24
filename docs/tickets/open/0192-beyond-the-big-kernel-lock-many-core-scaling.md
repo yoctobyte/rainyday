@@ -177,6 +177,13 @@ Questions to answer, each with the code that settles it:
    What can wake every poller, or that one, once per eventfd change or
    another pipe's write?
 
+7. Since b4cf904d (rainyday-2's night branch on main): ext2 and the block
+   cache have locks of their own, struct file and socket paths changed,
+   and close(2) can sleep (SO_LINGER with a time). Do those new locks nest
+   correctly with the big lock and sched_lock when n lets the big lock go
+   in a sleep or a spin? Does anything there still rely on the big lock
+   (buf->io, buf->seq and ext2's elock did, before)?
+
 Write findings here; fix only with a test that fails first where possible.
 
 ## Log
