@@ -1,0 +1,16 @@
+diff --git a/sdk/tools/spec2def/spec2def.c b/sdk/tools/spec2def/spec2def.c
+index 2ab25d9f96d..8752c6252f1 100644
+--- a/sdk/tools/spec2def/spec2def.c
++++ b/sdk/tools/spec2def/spec2def.c
+@@ -754,6 +754,11 @@ OutputLine_def(FILE *fileDest, EXPORT *pexp)
+         return 1;
+     }
+ 
++    /* (Rainyday 0203) Nor plain stubs on x86: undecorated, lld-link matched a caller's _Name@N to them fuzzily,
++       before the real export (shcore's stub PathBuildRootW for shell32's and shlwapi's own) */
++    if (gbImportLib && giArch == ARCH_X86 && pexp->nCallingConvention == CC_STUB)
++        return 1;
++
+     /* Handle import symbols */
+     if (pexp->uFlags & FL_IMPSYM)
+     {
