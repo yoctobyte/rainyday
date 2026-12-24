@@ -33,6 +33,7 @@
 #include "panic.h"
 #include "lib/string.h"
 #include "cgroup.h"
+#include "asm/clock.h"
 #include "bpfdev.h"
 #include "memcg.h"
 #include "ns.h"
@@ -47,17 +48,23 @@ struct cgroup {
     int children;                       /* child cgroups */
     int refs;                           /* the directory and each control file */
     int dead;                           /* removed: its files say nothing more */
-    int pids_on;                        /* pids in its cgroup.subtree_control */
-    int pids_files;                     /* its own pids.* files there (the parent's pids_on) */
+    int on;                             /* the controllers in its cgroup.subtree_control (C_...) */
+    int pids_files;                     /* its own pids.* files there (pids on in the parent) */
     int pids_max;                       /* -1: max */
     int pids_peak;
     int pids_hit;                       /* forks refused at its limit (pids.events) */
     struct inode *pids_events;
-    int mem_on;                         /* memory in its cgroup.subtree_control */
-    struct memcg *mem;                  /* its own memory controller (the parent's mem_on; memcg.c) */
+    struct memcg *mem;                  /* its own memory controller (memory on in the parent; memcg.c) */
+    int cpu_files;                      /* cpu.max there (cpu on in the parent) */
+    uint64_t quota, period;             /* cpu.max, ns: so much CPU time in each period; quota 0: max */
+    uint64_t period_at, used;           /* the period that runs, and what it and below used of its quota */
+    uint64_t throttled_at, throttled_in;    /* since when it waits (0: it does not); the period last counted for it */
+    uint64_t nr_periods, nr_throttled, throttled_ns;    /* cpu.stat */
     struct cgdev *devs;                 /* its device programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
+
+enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4 };       /* controllers */
 
 static struct cgroup root_cg;
 
@@ -119,6 +126,122 @@ static void count(struct cgroup *cg, int n)
     }
 }
 
+/* ---- cpu.max: CPU time in each period ---- */
+
+/* A thread's time is counted on its way back to user mode (each tick is
+   one), at its exit and when it changes cgroups, in its cgroup and those
+   above that have a quota. One with a quota used up holds its threads
+   there, where they hold nothing else, until a period brings new quota;
+   what they used too much comes off the next period's. Real-time threads
+   are neither counted nor held, as Linux's. */
+int cgroup_cpu_quotas;                  /* cgroups that have one: none, nothing to count */
+
+static uint64_t cpu_total(struct proc *p)
+{
+    uint64_t u, k;
+    thread_times(p, &u, &k);
+    return u + k;
+}
+
+/* the periods gone by since the last look */
+static void cpu_roll(struct cgroup *c, uint64_t now)
+{
+    if (now - c->period_at < c->period)
+        return;
+    uint64_t n = (now - c->period_at) / c->period;
+    c->period_at += n * c->period;
+    if (c->used)
+        c->nr_periods++;
+    c->used = n > c->used / c->quota ? 0 : c->used - n * c->quota;
+    if (c->throttled_at && c->used < c->quota) {
+        if (c->period_at > c->throttled_at)
+            c->throttled_ns += c->period_at - c->throttled_at;
+        c->throttled_at = 0;
+    }
+}
+
+static void cpu_charge(struct proc *p)
+{
+    uint64_t total = cpu_total(p), d = total > p->cpu_charged ? total - p->cpu_charged : 0, now = clock_ns();
+    p->cpu_charged = total;
+    if (p->rt_prio)
+        return;
+    for (struct cgroup *c = cg_of(p); c; c = c->parent)
+        if (c->quota) {
+            cpu_roll(c, now);
+            c->used += d;
+        }
+}
+
+/* user_return's, with a quota somewhere: current counted, and held while
+   its cgroup or one above has none left (SIGKILL ends that) */
+void cgroup_cpu_wait(void)
+{
+    struct proc *p = current;
+    cpu_charge(p);
+    while (!p->rt_prio) {
+        uint64_t now = clock_ns(), until = 0;
+        for (struct cgroup *c = cg_of(p); c; c = c->parent) {
+            if (!c->quota)
+                continue;
+            cpu_roll(c, now);
+            if (c->used < c->quota)
+                continue;
+            if (!c->throttled_at)
+                c->throttled_at = now;
+            if (c->throttled_in != c->period_at) {
+                c->throttled_in = c->period_at;
+                c->nr_throttled++;
+            }
+            uint64_t t = c->period_at + c->used / c->quota * c->period;
+            if (t > until)
+                until = t;
+        }
+        if (!until || sleep_killable_ns(&cgroup_cpu_quotas, until) < 0)
+            break;
+    }
+}
+
+static void cpu_set(struct cgroup *cg, uint64_t quota, uint64_t period)
+{
+    if (quota && !cg->quota && !cgroup_cpu_quotas++)
+        for (int i = 0; i < proc_hi; i++)       /* (nobody was counted until now) */
+            procs[i].cpu_charged = cpu_total(&procs[i]);
+    if (!quota && cg->quota)
+        cgroup_cpu_quotas--;
+    if (cg->throttled_at)
+        cg->throttled_ns += clock_ns() - cg->throttled_at;
+    cg->quota = quota;
+    cg->period = period;
+    cg->period_at = clock_ns();
+    cg->used = cg->throttled_at = cg->throttled_in = 0;
+    wakeup(&cgroup_cpu_quotas);
+}
+
+/* "50000 100000", "max", "max 100000", "50000" (the period as it was): microseconds */
+static int cpu_max(struct cgroup *cg, const char *w)
+{
+    uint64_t v[2] = { 0, cg->period / 1000 };
+    for (int i = 0; i < 2 && *w; i++) {
+        if (i == 0 && memcmp(w, "max", 3) == 0 && (!w[3] || w[3] == ' ')) {
+            w += 3;
+        } else {
+            const char *b = w;
+            for (v[i] = 0; *w >= '0' && *w <= '9'; w++)
+                if ((v[i] = v[i] * 10 + (uint64_t)(*w - '0')) > 1000000000000ULL)
+                    return -EINVAL;
+            if (w == b || (i == 0 && v[0] < 1000))
+                return -EINVAL;         /* (1 ms at least, as Linux) */
+        }
+        while (*w == ' ')
+            w++;
+    }
+    if (*w || v[1] < 1000 || v[1] > 1000000)
+        return -EINVAL;
+    cpu_set(cg, v[0] * 1000, v[1] * 1000);
+    return 0;
+}
+
 /* ---- the processes ---- */
 
 /* p into cg (out of the one it was counted in, if any: the kernel's own
@@ -129,6 +252,8 @@ static void attach(struct proc *p, struct cgroup *cg)
         struct cgroup *old = cg_of(p);
         if (old == cg)
             return;
+        if (cgroup_cpu_quotas)
+            cpu_charge(p);
         count(old, -1);
         put(old);
     }
@@ -136,6 +261,9 @@ static void attach(struct proc *p, struct cgroup *cg)
     cg->refs++;
     count(cg, 1);
     p->cg_in = 1;
+    p->cpu_charged = cpu_total(p);
+    if (cgroup_cpu_quotas)
+        wakeup(&cgroup_cpu_quotas);     /* (it may wait in the old one's name) */
 }
 
 /* a new thread or process: where its parent is, or (CLONE_INTO_CGROUP)
@@ -166,6 +294,8 @@ int cgroup_can_fork(struct proc *parent)
 void cgroup_exit(struct proc *p)
 {
     memcg_forget(p);
+    if (cgroup_cpu_quotas)
+        cpu_charge(p);
     uint64_t u, k;                      /* (its time stays with the cgroup: cpu.stat) */
     thread_times(p, &u, &k);
     for (struct cgroup *c = cg_of(p); c; c = c->parent) {
@@ -230,7 +360,7 @@ int cgroup_clone_into(struct inode *dir)
     struct cgroup *cg = dir ? dir->cg : 0;
     if (!cg || cg->dead)
         return -EBADF;
-    if ((cg->pids_on || cg->mem_on) && cg != &root_cg)
+    if (cg->on && cg != &root_cg)
         return -EBUSY;                  /* (no processes where controllers are on for children, as Linux) */
     int r = may_move(cg_of(current), cg);
     if (r)
@@ -376,38 +506,39 @@ static int number(const char *w, int *out)
 }
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
-       F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS,
+       F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
 static int mem_files(struct cgroup *cg, int on);
 
-static int pids_available(struct cgroup *cg)
-{
-    return cg == &root_cg || (cg->parent && cg->parent->pids_on);
-}
+static int cpu_files(struct cgroup *cg, int on);
 
-static int mem_available(struct cgroup *cg)
-{
+static const struct { const char *name; int bit; int (*files)(struct cgroup *, int); } ctls[] = {
+    { "cpu", C_CPU, cpu_files },
 #ifdef CONFIG_MEMCG
-    return cg == &root_cg || (cg->parent && cg->parent->mem_on);
-#else
-    (void)cg;
-    return 0;
+    { "memory", C_MEM, mem_files },
 #endif
+    { "pids", C_PIDS, pids_files },
+};
+enum { NCTLS = sizeof ctls / sizeof ctls[0] };
+
+/* the controllers cg may turn on for its children */
+static int available(struct cgroup *cg)
+{
+    return cg == &root_cg ? C_CPU | C_MEM | C_PIDS : cg->parent ? cg->parent->on : 0;
 }
 
 /* a controller turned on or off for cg's children: may it be? */
-static int may_turn(struct cgroup *cg, int on, int available, int pids)
+static int may_turn(struct cgroup *cg, int bit, int on)
 {
     if (on) {
-        if (!available)
+        if (!(available(cg) & bit))
             return -ENOENT;
         return cg != &root_cg && cg->tasks ? -EBUSY : 0;        /* (no internal processes) */
     }
     for (struct dentry *d = cg->dir->children; d; d = d->next)
-        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg &&
-            (pids ? d->inode->cg->pids_on : d->inode->cg->mem_on))
+        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && (d->inode->cg->on & bit))
             return -EBUSY;              /* (a child still has it) */
     return 0;
 }
@@ -427,7 +558,7 @@ static int turn(struct cgroup *cg, int on, int (*files)(struct cgroup *, int))
 /* "+pids -memory" (several words, as Linux takes them): all or none */
 static int subtree_control(struct cgroup *cg, const char *w)
 {
-    int pids = cg->pids_on, mem = cg->mem_on, r;
+    int want = cg->on, r;
     while (*w) {
         while (*w == ' ')
             w++;
@@ -438,29 +569,23 @@ static int subtree_control(struct cgroup *cg, const char *w)
             e++;
         if (*w != '+' && *w != '-')
             return -ENOENT;
-        if (e - w == 5 && memcmp(w + 1, "pids", 4) == 0)
-            pids = *w == '+';
-#ifdef CONFIG_MEMCG
-        else if (e - w == 7 && memcmp(w + 1, "memory", 6) == 0)
-            mem = *w == '+';
-#endif
-        else
+        int i = 0;
+        while (i < NCTLS && (strlen(ctls[i].name) != (size_t)(e - w - 1) || memcmp(w + 1, ctls[i].name, (size_t)(e - w - 1))))
+            i++;
+        if (i == NCTLS)
             return -ENOENT;             /* (a controller this kernel has not got) */
+        want = *w == '+' ? want | ctls[i].bit : want & ~ctls[i].bit;
         w = e;
     }
-    if ((pids != cg->pids_on && (r = may_turn(cg, pids, pids_available(cg), 1)) < 0) ||
-        (mem != cg->mem_on && (r = may_turn(cg, mem, mem_available(cg), 0)) < 0))
-        return r;
-    if (pids != cg->pids_on) {
-        if ((r = turn(cg, pids, pids_files)) < 0)
+    for (int i = 0; i < NCTLS; i++)
+        if (((want ^ cg->on) & ctls[i].bit) && (r = may_turn(cg, ctls[i].bit, (want & ctls[i].bit) != 0)) < 0)
             return r;
-        cg->pids_on = pids;
-    }
-    if (mem != cg->mem_on) {
-        if ((r = turn(cg, mem, mem_files)) < 0)
-            return r;
-        cg->mem_on = mem;
-    }
+    for (int i = 0; i < NCTLS; i++)
+        if ((want ^ cg->on) & ctls[i].bit) {
+            if ((r = turn(cg, (want & ctls[i].bit) != 0, ctls[i].files)) < 0)
+                return r;
+            cg->on ^= ctls[i].bit;
+        }
     return 0;
 }
 
@@ -489,9 +614,13 @@ static int descendants(struct inode *dir)
     return n;
 }
 
-static long controllers(char *s, size_t size, int mem, int pids)
+static long controllers(char *s, size_t size, int bits)
 {
-    return ksnprintf(s, size, "%s%s%s\n", mem ? "memory" : "", mem && pids ? " " : "", pids ? "pids" : "");
+    long len = 0;
+    for (int i = 0; i < NCTLS; i++)
+        if (bits & ctls[i].bit)
+            len += ksnprintf(s + len, size - (size_t)len, "%s%s", len ? " " : "", ctls[i].name);
+    return len + ksnprintf(s + len, size - (size_t)len, "\n");
 }
 
 static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
@@ -525,7 +654,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                on for the children (subtree_control), as Linux's
                cgroup_migrate_vet_dst; a cgroup with children and none on
                may hold processes (systemd's test-cgroup-setup) */
-            if ((cg->pids_on || cg->mem_on) && cg != &root_cg)
+            if (cg->on && cg != &root_cg)
                 return -EBUSY;
             struct proc *p = v ? proc_find_user(v) : current;   /* (as the writer's pid namespace numbers it) */
             if (!p || !live(p))
@@ -544,6 +673,9 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return r;
             cg->pids_max = v;
             return (long)n;
+        case F_CPU_MAX:
+            r = cg->cpu_files ? cpu_max(cg, w) : -ENODEV;
+            return r < 0 ? r : (long)n;
         case F_KILL:
             if (strcmp(w, "1") != 0)
                 return -ERANGE;
@@ -562,13 +694,17 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     switch (ip->arg) {
     case F_PROCS:       len = list(cg, 0, s, sizeof s); break;
     case F_THREADS:     len = list(cg, 1, s, sizeof s); break;
-    case F_CONTROLLERS: len = controllers(s, sizeof s, mem_available(cg), pids_available(cg)); break;
-    case F_SUBTREE:     len = controllers(s, sizeof s, cg->mem_on, cg->pids_on); break;
+    case F_CONTROLLERS: len = controllers(s, sizeof s, available(cg)); break;
+    case F_SUBTREE:     len = controllers(s, sizeof s, cg->on); break;
     case F_PIDS_MAX:    len = cg->pids_max < 0 ? ksnprintf(s, sizeof s, "max\n") :
                               ksnprintf(s, sizeof s, "%d\n", cg->pids_max); break;
     case F_PIDS_CURRENT: len = ksnprintf(s, sizeof s, "%d\n", cg->subtree); break;
     case F_PIDS_PEAK:   len = ksnprintf(s, sizeof s, "%d\n", cg->pids_peak); break;
     case F_PIDS_EVENTS: len = ksnprintf(s, sizeof s, "max %d\n", cg->pids_hit); break;
+    case F_CPU_MAX:     len = cg->quota ? ksnprintf(s, sizeof s, "%llu ", (unsigned long long)(cg->quota / 1000)) :
+                              ksnprintf(s, sizeof s, "max ");
+                        len += ksnprintf(s + len, sizeof s - (size_t)len, "%llu\n",
+                                         (unsigned long long)(cg->period / 1000)); break;
     case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
@@ -594,6 +730,14 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         len = ksnprintf(s, sizeof s, "usage_usec %llu\nuser_usec %llu\nsystem_usec %llu\n",
                         (unsigned long long)((us + sy) / 1000), (unsigned long long)(us / 1000),
                         (unsigned long long)(sy / 1000));
+        if (cg->cpu_files) {
+            uint64_t now = clock_ns();
+            if (cg->quota)
+                cpu_roll(cg, now);
+            len += ksnprintf(s + len, sizeof s - (size_t)len, "nr_periods %llu\nnr_throttled %llu\nthrottled_usec %llu\n",
+                             (unsigned long long)cg->nr_periods, (unsigned long long)cg->nr_throttled,
+                             (unsigned long long)((cg->throttled_ns + (cg->throttled_at ? now - cg->throttled_at : 0)) / 1000));
+        }
         break;
     }
     default:            return -EINVAL;
@@ -698,6 +842,27 @@ static int pids_files(struct cgroup *cg, int on)
     return 0;
 }
 
+/* the cpu controller's: cpu.max (its statistics are in cpu.stat). No
+   cpu.weight: the scheduler does not share by cgroup */
+static int cpu_files(struct cgroup *cg, int on)
+{
+    if (on == cg->cpu_files)
+        return 0;
+    if (on) {
+        cg->nr_periods = cg->nr_throttled = cg->throttled_ns = 0;
+        cg->period = 100000000;
+        if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644))
+            return -ENOMEM;
+    } else {
+        cpu_set(cg, 0, cg->period);
+        cred_kernel(1);
+        fs_unlink(fs_ipath(cg->dir), "cpu.max");
+        cred_kernel(0);
+    }
+    cg->cpu_files = on;
+    return 0;
+}
+
 /* the memory controller's, the same way */
 static int mem_files(struct cgroup *cg, int on)
 {
@@ -748,6 +913,7 @@ static void drop_files(struct cgroup *cg)
         fs_unlink(fs_ipath(cg->dir), files[i].name);
     cred_kernel(0);
     cg->events = 0;
+    cpu_files(cg, 0);
     pids_files(cg, 0);
     mem_files(cg, 0);
 }
@@ -766,8 +932,8 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     cg->dir = ip;
     cg->refs = 1;
     cg->pids_max = -1;
-    if (add_files(cg, 0) < 0 || (parent->pids_on && pids_files(cg, 1) < 0) ||
-        (parent->mem_on && mem_files(cg, 1) < 0)) {
+    if (add_files(cg, 0) < 0 || ((parent->on & C_PIDS) && pids_files(cg, 1) < 0) ||
+        ((parent->on & C_MEM) && mem_files(cg, 1) < 0) || ((parent->on & C_CPU) && cpu_files(cg, 1) < 0)) {
         cg->dead = 1;
         drop_files(cg);
         put(cg);

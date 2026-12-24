@@ -328,6 +328,7 @@ struct proc {
     struct memcg *mem_over;     /* the memory limit its last page did not fit under: the OOM killer's next (memcg.c) */
     uint8_t oom_killed;         /* chosen by the OOM killer */
     struct cgroup *clone_cg;    /* clone3 CLONE_INTO_CGROUP: where its next child starts */
+    uint64_t cpu_charged;       /* of its CPU time, what cpu.max has counted (cgroup.c) */
     uint8_t cg_in;              /* counted in its cgroup */
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
@@ -540,6 +541,7 @@ int sleep_until(void *chan, uint64_t tick);
 /* until a wakeup; of signals only SIGKILL ends it (-EINTR): Linux's
    TASK_KILLABLE, for work that must not be given up and asked again */
 int sleep_killable(void *chan);
+int sleep_killable_ns(void *chan, uint64_t until);      /* the same, or until clock_ns says so */
 void wakeup(void *chan);
 void wakeup_one(void *chan);            /* one sleeper (the longest asleep): each takes one piece of work */
 /* Keyed wakeups of pollers (ticket 0082). Every poller sleeps on poll_chan

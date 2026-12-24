@@ -832,18 +832,27 @@ void sleep_nointr_until(void *chan, uint64_t tick)
     p->wake_tick = 0;
 }
 
-int sleep_killable(void *chan)
+int sleep_killable(void *chan) { return sleep_killable_ns(chan, 0); }
+
+int sleep_killable_ns(void *chan, uint64_t until)
 {
     struct proc *p = current;
     if (p->sig_pending & SIGBIT(SIGKILL))
         return -EINTR;
     p->killable = 1;
+    if (until) {
+        p->wake_tick = until / (1000000000 / HZ) + 1;
+        p->wake_ns = until;
+        proc_deadline(p);
+    }
     spin_lock(&sched_lock);
     wait_link(p, chan);
     p->state = P_SLEEPING;
     spin_unlock(&sched_lock);
     sched();
     p->killable = 0;
+    if (until)
+        p->wake_tick = p->wake_ns = 0;
     spin_lock(&sched_lock);
     wait_unlink(p);
     spin_unlock(&sched_lock);
@@ -1130,6 +1139,8 @@ void user_return(struct trapframe *tf)
         this_cpu->need_resched = 0;
         yield();
     }
+    if (cgroup_cpu_quotas)
+        cgroup_cpu_wait();              /* (cpu.max: held here once its cgroup's time is used up) */
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     rulsw_user_return(tf);              /* (NOT stopping an NT thread: nothing without CONFIG_RULSW) */
