@@ -386,7 +386,9 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntwow64.exe > /tmp/wow64.out; echo "rulsw: ntwow64 status $?"; sed "s/^/rulsw: /" /tmp/wow64.out
   if [ -f /bin/nthello32.exe ]; then   # (0200 M1: wow64 opens C:\windows\system32: the image's windows is ReactOS)
     ln -s ReactOS /usr/lib/not/c/windows
+    [ -n "@WOWTRACE@" ] && kill -USR1 $notpid && sleep 1   # (WOWTRACE=1: NOT's calls logged while it runs)
     timeout 30 nthello32.exe > /tmp/h32.out 2>&1; echo "rulsw: nthello32 status $?"; sed "s/^/rulsw: /" /tmp/h32.out
+    [ -n "@WOWTRACE@" ] && sleep 1 && kill -USR1 $notpid
   fi
   timeout 30 nttoolbar.exe 0 > /tmp/tb.out; echo "rulsw: nttoolbar status $?"; sed "s/^/rulsw: /" /tmp/tb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
@@ -621,6 +623,7 @@ fi
 [[ -n ${NOT_PROF:-} ]] && sed -i "s| not > /tmp/not.log| NOT_PROF=$NOT_PROF not > /tmp/not.log|" "$work/run.sh"   # (NOT_PROF=1: per-call times, dumped at the program's "not-prof-dump", 0155)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
+sed -i "s|@WOWTRACE@|${WOWTRACE:-}|g" "$work/run.sh"   # (WOWTRACE=1: NOT verbose around nthello32, 0200)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900 + ${APPEXTRA:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
