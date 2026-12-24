@@ -1,0 +1,86 @@
+diff --git a/dll/ntdll/rtl/libsupp.c b/dll/ntdll/rtl/libsupp.c
+index 2da5166..3d41a01 100644
+--- a/dll/ntdll/rtl/libsupp.c
++++ b/dll/ntdll/rtl/libsupp.c
+@@ -721,6 +721,65 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
+     return STATUS_SUCCESS;
+ }
+ 
++/* a DLL redirection with its own path: a manifest's <file loadFrom=...> (Inno Setup's
++   comctl32.dll from %SystemRoot%\system32\), as Wine's loader builds it */
++static NTSTATUS build_dlldata_path( PUNICODE_STRING pnameW, ACTCTX_SECTION_KEYED_DATA *data, LPWSTR *fullname,
++                                    PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer )
++{
++    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *dlldata = data->lpData;
++    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *path;
++    char *base = data->lpSectionBase;
++    SIZE_T total = dlldata->TotalPathLength + pnameW->Length + sizeof(WCHAR);
++    WCHAR *p, *buffer;
++    NTSTATUS status;
++    ULONG i;
++    UNICODE_STRING src, dst;
++
++    if (!(p = buffer = RtlAllocateHeap( RtlGetProcessHeap(), 0, total ))) return STATUS_NO_MEMORY;
++    path = (ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *)(dlldata + 1);
++    for (i = 0; i < dlldata->PathSegmentCount; i++)
++    {
++        memcpy( p, base + path[i].Offset, path[i].Length );
++        p += path[i].Length / sizeof(WCHAR);
++    }
++    if (p == buffer || p[-1] == '\\')
++    {
++        memcpy( p, pnameW->Buffer, pnameW->Length );
++        p += pnameW->Length / sizeof(WCHAR);
++    }
++    *p = 0;
++
++    if (dlldata->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
++    {
++        ULONG needed = 0;
++        RtlInitUnicodeString( &src, buffer );
++        dst.Buffer = NULL;
++        dst.Length = dst.MaximumLength = 0;
++        RtlExpandEnvironmentStrings_U( NULL, &src, &dst, &needed );
++        status = get_buffer( fullname, needed + sizeof(WCHAR), CallerBuffer, bAllocateBuffer );
++        if (NT_SUCCESS(status))
++        {
++            dst.Buffer = *fullname;
++            dst.Length = 0;
++            dst.MaximumLength = (USHORT)(needed + sizeof(WCHAR));
++            status = RtlExpandEnvironmentStrings_U( NULL, &src, &dst, NULL );
++            if (NT_SUCCESS(status))
++            {
++                (*fullname)[dst.Length / sizeof(WCHAR)] = 0;
++                if (CallerBuffer && CallerBuffer->Buffer == *fullname) CallerBuffer->Length = dst.Length;
++            }
++        }
++    }
++    else
++    {
++        SIZE_T len = (p - buffer + 1) * sizeof(WCHAR);
++        status = get_buffer( fullname, len, CallerBuffer, bAllocateBuffer );
++        if (NT_SUCCESS(status)) memcpy( *fullname, buffer, len );
++    }
++    RtlFreeHeap( RtlGetProcessHeap(), 0, buffer );
++    return status;
++}
++
+ /* NOTE: Remove this one once our actctx support becomes better */
+ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer)
+ {
+@@ -743,6 +802,15 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
+         return status;
+     }
+ 
++    if (data.ulLength >= sizeof(ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION) &&
++        !(((ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->Flags &
++          ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_OMITS_ASSEMBLY_ROOT))
++    {
++        info = NULL;
++        status = build_dlldata_path( pnameW, &data, fullname, CallerBuffer, bAllocateBuffer );
++        goto done;
++    }
++
+     for (;;)
+     {
+         if (!(info = RtlAllocateHeap( RtlGetProcessHeap(), 0, size )))
