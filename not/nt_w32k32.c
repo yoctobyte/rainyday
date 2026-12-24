@@ -911,9 +911,13 @@ static void conv_out(struct ov *o, const struct ovout *u)
         poke(o->pid, u->to, h, 4 * (n < 512 ? n : 512));
         break;
     }
-    case K_US:                          /* (its Length and MaximumLength: what the call made of it) */
-        poke(o->pid, u->to, b, 4);
+    case K_US: {                        /* (its Length and MaximumLength: what the call made of it; its Buffer too, as
+                                           NtUserGetIconInfo leaves a resource's ID or NULL there: 32-bit as it is) */
+        uint64_t buf = *(const uint64_t *)(b + 8);
+        uint32_t us[2] = { *(const uint32_t *)b, (uint32_t)buf };
+        poke(o->pid, u->to, us, buf >> 32 ? 4 : 8);
         break;
+    }
     case K_PAINT:
         w[0] = h32(*(const uint64_t *)b);
         memcpy(&w[1], b + 8, 60);
