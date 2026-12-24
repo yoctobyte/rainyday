@@ -1775,7 +1775,7 @@ static long sys_chdir(unsigned long path)
         return -ENOTDIR;
     if ((r = may(p.ip, 1)) < 0)         /* search permission */
         return r;
-    current->cwd = p;
+    fs_set_cwd(p);
     return 0;
 }
 
@@ -1789,8 +1789,10 @@ static long sys_fchdir(long fd)
     int r = may(f->inode, 1);           /* search permission */
     if (r < 0)
         return r;
-    current->cwd.mnt = f->mnt ? f->mnt : mount_find(f->inode);
-    current->cwd.ip = f->inode;
+    struct path p = current->cwd;
+    p.mnt = f->mnt ? f->mnt : mount_find(f->inode);
+    p.ip = f->inode;
+    fs_set_cwd(p);
     return 0;
 }
 
@@ -4947,13 +4949,15 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
             c = *e ? e + 1 : e;
         }
     }
-    struct path saved = current->root;
+    current->real_root = current->root;     /* (a thread's chroot meanwhile changes that one) */
+    current->root_lent = 1;
     if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
         current->root = dir;
     current->walk_resolve = (uint32_t)resolve;  /* (kept by the walk itself: fs/ramfs.c) */
     long fd = open_at(dirfd, path, (int)flags, (uint32_t)mode);
     current->walk_resolve = 0;
-    current->root = saved;
+    current->root = current->real_root;
+    current->root_lent = 0;
     return fd;
 }
 
@@ -6579,7 +6583,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_ioctl:              return sys_ioctl((long)a0, (uint32_t)a1, a2);   /* an unsigned int */
     case __NR_umask:              {
         uint32_t old = current->umask;
-        current->umask = (uint32_t)a0 & 0777;
+        fs_set_umask((uint32_t)a0 & 0777);
         return old;
     }
     case __NR_brk:                return sys_brk(a0);

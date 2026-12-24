@@ -325,6 +325,10 @@ struct proc {
     int ngroups;
     uint32_t groups[32];
     uint32_t umask;
+    uint64_t fs_group;          /* those sharing cwd, root and umask (CLONE_FS: threads) have the same number;
+                                   each keeps its copy, a change goes to all (fs_set_*) */
+    struct path real_root;      /* its root while openat2's RESOLVE_IN_ROOT has another in root (root_lent) */
+    uint8_t root_lent;
     struct tty *ctty;           /* the controlling terminal */
 
     /* signals */
@@ -694,6 +698,10 @@ long proc_execve(const char *path, char *const argv[], char *const envp[]);
 long proc_execveat(struct path dir, struct inode *ip, const char *path, char *const argv[],
                    char *const envp[]);
 long proc_unshare(uint64_t flags);
+void fs_set_cwd(struct path p);         /* the working directory, root, umask of current and those it shares them with */
+void fs_set_root(struct path p);
+void fs_set_umask(uint32_t m);
+int fs_is_shared(struct proc *p);       /* another process or thread shares them */
 long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rusage_va);
 long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigned long rusage_va);
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ns */

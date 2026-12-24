@@ -1271,7 +1271,7 @@ long sys_chroot(unsigned long path)
         return r;
     if ((p.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    current->root = p;
+    fs_set_root(p);
     return 0;
 }
 

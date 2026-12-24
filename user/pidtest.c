@@ -5,6 +5,7 @@
    from a directory. Prints "pidtest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <linux/sched.h>
 #include <poll.h>
@@ -86,6 +87,16 @@ static int fdinfo_pid(int fd)
             break;
     fclose(f);
     return pid;
+}
+
+static int fs_own;
+static int fs_thread(void *a)
+{
+    (void)a;
+    if (fs_own && syscall(SYS_unshare, CLONE_FS) < 0)
+        return 1;
+    syscall(SYS_umask, 027);
+    return syscall(SYS_chdir, "/proc") < 0;
 }
 
 int main(int argc, char **argv)
@@ -242,6 +253,29 @@ int main(int argc, char **argv)
     check("execveat empty", syscall(SYS_execveat, self, "", args, env, 0) == -1 && errno == ENOENT);
     close(self);
     close(root);
+
+    /* threads share the working directory, root and umask, until one unshares them */
+    {
+        static char st2[65536] __attribute__((aligned(16)));
+        char w[256] = "", was[256];
+        int s2, r1;
+        check("getcwd", getcwd(was, sizeof was) != 0);
+        umask(022);
+        for (int own = 0; own < 2; own++) {
+            chdir("/");
+            fs_own = own;
+            r1 = clone(fs_thread, st2 + sizeof st2, CLONE_VM | CLONE_FS | SIGCHLD, 0);
+            check("clone with CLONE_FS", r1 > 0 && waitpid(r1, &s2, 0) == r1 && s2 == 0);
+            check(own ? "unshared: its chdir not ours" : "shared: its chdir ours",
+                  getcwd(w, sizeof w) && strcmp(w, own ? "/" : "/proc") == 0);
+            check(own ? "unshared: its umask not ours" : "shared: its umask ours", umask(022) == (own ? 022 : 027));
+        }
+        chdir("/");
+        r1 = clone(fs_thread, st2 + sizeof st2, CLONE_VM | SIGCHLD, 0);
+        check("without CLONE_FS: not ours", r1 > 0 && waitpid(r1, &s2, 0) == r1 && getcwd(w, sizeof w) &&
+              strcmp(w, "/") == 0);
+        chdir(was);
+    }
 
     /* unshare */
     check("unshare files", unshare(CLONE_FILES | CLONE_FS) == 0);

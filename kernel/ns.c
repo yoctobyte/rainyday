@@ -594,6 +594,8 @@ long sys_setns(long fd, uint64_t nstype)
             return -EPERM;
         if ((nstype & kinds[NS_MNT].flag) && !capable(CAP_SYS_CHROOT))
             return -EPERM;
+        if ((nstype & kinds[NS_MNT].flag) && fs_is_shared(p))
+            return -EINVAL;             /* (its root would change for a thread not in the namespace: Linux's rule) */
         if ((nstype & kinds[NS_PID].flag) && !pidns_contains(pidns_active(p), ns_of(t, NS_PID)))
             return -EINVAL;
         for (int k = 0; k < NS_KINDS; k++)
@@ -619,6 +621,8 @@ long sys_setns(long fd, uint64_t nstype)
                       ns_of(p, NS_USER) == &first[NS_USER];
     if ((!owner_joins && !capable(CAP_SYS_ADMIN)) || (ns->kind == NS_MNT && !capable(CAP_SYS_CHROOT)))
         return -EPERM;
+    if (ns->kind == NS_MNT && fs_is_shared(p))
+        return -EINVAL;
     if (ns->kind == NS_PID)
         return enter_pid(p, ns);
     if (ns->kind == NS_TIME) {

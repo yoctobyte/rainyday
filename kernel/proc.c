@@ -96,6 +96,8 @@ static void pid_hash_remove(struct proc *p)
 }
 
 static struct proc *rq_head, *rq_tail;
+static uint64_t fs_groups;              /* the last fs_group given out */
+
 /* (CONFIG_BIGLOCK=n) the run queue, the sleepers' lists and the moves
    between sleeping and runnable: what a wake without the big lock
    touches (spin.h) */
@@ -301,6 +303,7 @@ static struct proc *proc_alloc(void)
     p->pid_next = pid_hash[(unsigned)p->pid % PID_HASH];
     pid_hash[(unsigned)p->pid % PID_HASH] = p;
     p->umask = 022;
+    p->fs_group = ++fs_groups;
     /* Linux's defaults: what fork does not copy over, init starts with */
     for (int r = 0; r < NRLIMIT; r++)
         p->rlim[r].cur = p->rlim[r].max = ~0ULL;     /* RLIM_INFINITY */
@@ -1783,12 +1786,14 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         procfs_add(c);
     }
     c->cwd = p->cwd;
-    c->root = p->root;
+    c->root = p->root_lent ? p->real_root : p->root;
     if (flags & ns_flag(NS_MNT)) {      /* in the copy of the mounts */
         mount_ns_translate(&c->cwd);
         mount_ns_translate(&c->root);
     }
     c->umask = p->umask;
+    if (flags & CLONE_FS)
+        c->fs_group = p->fs_group;      /* (else its own, from its making) */
     c->uid = p->uid, c->euid = p->euid, c->suid = p->suid, c->fsuid = p->fsuid;
     c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
     c->ngroups = p->ngroups;
@@ -1884,13 +1889,44 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     return vpid;
 }
 
+/* the working directory, root and umask: shared by those with one fs_group */
+void fs_set_cwd(struct path d)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (live(&procs[i]) && procs[i].fs_group == current->fs_group)
+            procs[i].cwd = d;
+}
+
+void fs_set_root(struct path d)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (live(&procs[i]) && procs[i].fs_group == current->fs_group)
+            *(procs[i].root_lent ? &procs[i].real_root : &procs[i].root) = d;
+}
+
+void fs_set_umask(uint32_t m)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (live(&procs[i]) && procs[i].fs_group == current->fs_group)
+            procs[i].umask = m;
+}
+
+int fs_is_shared(struct proc *p)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (&procs[i] != p && live(&procs[i]) && procs[i].fs_group == p->fs_group)
+            return 1;
+    return 0;
+}
+
 /* unshare: what is shared with other processes or threads becomes this
-   one's own. Descriptors are copied; the rest is never shared here, or is
+   one's own. Descriptors are copied, the working directory, root and
+   umask change alone from here on; the rest is never shared here, or is
    shared only by threads (and then cannot be unshared). */
 long proc_unshare(uint64_t flags)
 {
     struct proc *p = current;
-    int nr = ns_clone_check(flags);
+    int nr = ns_clone_check(flags & ~(uint64_t)CLONE_FS);   /* (with CLONE_NEWNS: not shared here, so no conflict) */
     if (nr < 0)
         return nr;
     if (flags & ~(uint64_t)(CLONE_FILES | CLONE_FS | CLONE_SYSVSEM | CLONE_VM | CLONE_SIGHAND |
@@ -1907,6 +1943,8 @@ long proc_unshare(uint64_t flags)
     }
     if ((nr = ns_unshare(flags)) < 0)
         return nr;
+    if (flags & (CLONE_FS | ns_flag(NS_MNT) | ns_flag(NS_USER)))
+        p->fs_group = ++fs_groups;      /* (a new mount or user namespace: implied, as Linux) */
     if ((flags & CLONE_FILES) && p->fdt->refs > 1) {
         struct fdtable *t = fdt_copy(p->fdt);
         if (!t)
