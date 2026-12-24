@@ -441,6 +441,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     virtio_input_init();
     ahci_init();
     nvme_init();
+    sdhci_init();
     iommu_init();                       /* the drivers' devices pass through, gated ones are confined */
     vfio_init();                        /* what the drivers above were kept from */
     vfio_make_nodes();

@@ -4,6 +4,7 @@
    - a "simple-framebuffer" node (U-Boot, a Raspberry Pi's firmware, m1n1);
    - QEMU's ramfb (-device ramfb): a piece of RAM the machine shows, told
      to it through its fw_cfg device. No firmware is needed for this one.
+   - a Raspberry Pi's firmware, asked through its mailbox (armv6).
    Its memory, where it is RAM, is kept from the allocator. */
 #include <stdint.h>
 #include "asm/io.h"
@@ -144,8 +145,23 @@ static int from_ramfb(void)
     return 1;
 }
 
+#ifdef ARCH_BOOT_FB
+static int from_firmware(void)
+{
+    uint32_t w, h, pitch;
+    uint64_t a = arch_boot_fb(&w, &h, &pitch);
+    if (!a)
+        return 0;
+    found(a, w, h, pitch, 32);
+    rgb(16, 8, 8, 8, 0, 8);
+    return 1;
+}
+#else
+static int from_firmware(void) { return 0; }
+#endif
+
 /* the first there is; its bytes, for the caller to keep from the allocator */
 uint64_t boot_fb_find(void)
 {
-    return from_efi() || from_tree() || from_ramfb() ? (uint64_t)boot.fb_pitch * boot.fb_height : 0;
+    return from_efi() || from_tree() || from_ramfb() || from_firmware() ? (uint64_t)boot.fb_pitch * boot.fb_height : 0;
 }

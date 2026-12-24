@@ -1,8 +1,9 @@
 # Profile armv6: a Raspberry Pi 1 or Zero (BCM2835, ARM1176) with its device
-# tree: QEMU's raspi0. A serial console and an initramfs; no disk, network
-# or USB driver yet (0167).
+# tree: QEMU's raspi0. A serial console, the firmware's screen, an SD card;
+# no USB, so no network yet (0167).
 ARCH            := armv6
 CONFIG_MMU      := y
+CONFIG_SDHCI    := y    # the SD card (dev/sdhci.c)
 CONFIG_SYSFS    := y
 CONFIG_FUSE     := y
 CONFIG_OVERLAY  := y    # overlayfs: containers\' layers (podman, Docker; fs/overlay.c)

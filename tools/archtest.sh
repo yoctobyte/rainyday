@@ -23,7 +23,7 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mount -t tmpfs tmp /tmp; cd /tmp
 t() { if [ "$2" = "$3" ]; then echo "arch: ok $1"; else echo "arch: FAIL $1: got '$2', not '$3'"; fi; }
-m=$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline); [ "$m" = armv7 ] && m=armv7l
+m=$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline); case $m in armv7|armv6) m=${m}l ;; esac
 t machine "$(uname -m)" "$m"
 t release "$(. /etc/os-release; echo $ID)" "$(case $m in mips) echo openwrt ;; riscv32) echo busybox ;; *) echo alpine ;; esac)"
 t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
@@ -38,10 +38,10 @@ t "a fault" "$(sh -c 'kill -SEGV $$'; echo $?)" 139
 for i in 1 2 3 4 5 6 7 8; do seq 1 20000 | sha256sum > p$i & done; wait
 t "eight at once" "$(cat p? | sort -u | wc -l)" 1
 s=$(date +%s); sleep 2; e=$(($(date +%s) - s)); t "two seconds" "$([ $e -ge 2 ] && [ $e -le 4 ] && echo yes || echo $e)" yes
-t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
+[ $m = armv6l ] || t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
 ip link set eth0 up 2>/dev/null
-t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
-for d in vda nvme0n1 sda; do
+[ $m = armv6l ] || t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
+for d in vda nvme0n1 sda mmcblk0; do
   [ -e /sys/block/$d ] || continue
   echo "cold: $(sha256sum < /dev/$d)"        # (the host compares these with its images)
   echo "on $d" > /dev/$d; sync; t "the disk $d" "$(dd if=/dev/$d bs=512 count=1 2>/dev/null | head -1)" "on $d"
@@ -50,7 +50,7 @@ for d in vda nvme0n1 sda; do
   echo "written: $(sha256sum < /dev/$d)"
   t "$d's size" "$(cat /sys/block/$d/size)" 2048
 done
-t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
+t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda|mmcblk0)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
 cat /proc/interrupts
 # messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
 want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
@@ -78,7 +78,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   [[ -z ${ONLY:-} || $ONLY == "$name" ]] || return 0
   mkdir "$w"; cd "$w" || exit 1
   names+=("$name")
-  [[ $arch == aarch64 || $arch == armv7 ]] && more=(-semihosting-config enable=on,target=native)
+  [[ $arch == aarch64 || $arch == armv[67] ]] && more=(-semihosting-config enable=on,target=native)
   while (( $(jobs -rp | wc -l) >= ${JOBS:-3} )); do wait -n; done
   (
   for i in 0 1 2; do head -c 1048576 /dev/urandom > "disk$i"; done
@@ -88,8 +88,8 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   : > log
   [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
-    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") \
-    -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
+    -qmp unix:qmp,server=on,wait=off ${serial:-} -serial stdio $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") \
+    -netdev user,id=n0 -drive file=disk0,format=raw,${disk0:-if=none,id=d0} -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot ${kargs:-}" < /dev/null >> log 2>&1
   rc=$?
   # what the guest read before it wrote is what was there; what it wrote is there now
@@ -107,7 +107,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   ) &
 }
 names=()
-qemu=${arch%le}; [[ $arch == armv7 ]] && qemu=arm; [[ $arch == i686 ]] && qemu=i386
+qemu=${arch%le}; [[ $arch == armv[67] ]] && qemu=arm; [[ $arch == i686 ]] && qemu=i386
 done=33                         # QEMU's status after a shutdown
 mmio=(-device virtio-net-device,netdev=n0 -device virtio-blk-device,drive=d0)
 # PCI: each device on the root bus or behind a port of its own
@@ -116,6 +116,13 @@ pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis
      -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1,bus=p2
      -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
 case $arch in
+armv6)                          # (a Raspberry Pi: its SD card, the firmware's screen; no network, no clock chip)
+  disks=1 msi=none disk0=if=sd
+  for b in zero zero-w; do      # (the second's console is its other, small port)
+    serial=; [[ $b == zero-w ]] && serial="-serial null"
+    run "raspi0-$b" 1 -machine raspi0 -dtb "$payload/dtb/bcm2708-rpi-$b.dtb"
+  done
+  ;;
 loongarch64)                    # (no devices but on PCI; no way to give QEMU a status)
   done=0 disks=1 msi=none
   virtio=(-device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)

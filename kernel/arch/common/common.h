@@ -25,6 +25,7 @@ void virtio_mmio_scan(void);            /* the tree's virtio devices, to dev/vir
 /* the loader's screen into boot.fb_* (bootfb.c); its size in bytes, 0: none */
 #ifdef CONFIG_SCREEN
 uint64_t boot_fb_find(void);
+uint64_t arch_boot_fb(uint32_t *w, uint32_t *h, uint32_t *pitch);       /* (ARCH_BOOT_FB) its address, 32 bits a pixel, blue first; 0: none */
 #else
 static inline uint64_t boot_fb_find(void) { return 0; }
 #endif

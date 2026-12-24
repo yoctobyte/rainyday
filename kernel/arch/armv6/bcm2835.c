@@ -1,7 +1,7 @@
 /* Rainyday armv6: the BCM2835 of a Raspberry Pi 1 or Zero ("BCM2835 ARM
    Peripherals"; its device tree bindings): the interrupt controller, the
    system timer, the watchdog that restarts it and turns it off, the random
-   numbers. An interrupt's number here: 32 times its bank (0 the ARM's own,
+   numbers, the mailbox to its firmware, the SD card's controller. An interrupt's number here: 32 times its bank (0 the ARM's own,
    1 and 2 the chip's) and its place there. */
 #include <stdint.h>
 #include "asm/clock.h"
@@ -12,6 +12,9 @@
 #include "../../mm.h"
 #include "../../random.h"
 #include "../../lib/fdt.h"
+#include "asm/layout.h"
+#include "asm/sdhci.h"
+#include "../common/common.h"
 #include "../arm/arm.h"
 #include "bcm2835.h"
 
@@ -257,4 +260,118 @@ int arch_random_word(uint64_t *v)
     }
     *v = w[0] | (uint64_t)w[1] << 32;
     return 1;
+}
+
+/* ---- the firmware's mailbox: "properties", asked for in memory both see
+   ("Mailbox property interface" in the Raspberry Pi's firmware wiki) ---- */
+
+#define MB_READ    0x00
+#define MB_STATE   0x18
+#define MB_WRITE   0x20
+#define MB_STATE_W 0x38
+#define MB_FULL    (1u << 31)
+#define MB_EMPTY   (1u << 30)
+#define MB_PROPS   8
+
+static uint32_t props[36] __attribute__((aligned(64)));  /* (lines of their own: nothing else is in them) */
+
+static void props_to_memory(void)       /* written back and forgotten, what of it the cache has */
+{
+    for (uint32_t a = (uint32_t)(unsigned long)props, end = a + sizeof props; a < end; a += 32)
+        write_cp(a, 0, c7, c14, 1);
+    dsb_sy();
+}
+
+/* n words of tags at props[2]; 0: answered */
+static int mailbox(int n)
+{
+    static volatile uint8_t *mb;
+    int l;
+    if (!mb && !(mb = regs_of("brcm,bcm2835-mbox")))
+        return -1;
+    /* where the firmware sees our RAM: the tree's dma-ranges begin with it */
+    const void *r = fdt_prop(fdt_path("/soc"), "dma-ranges", &l);
+    uint32_t bus = r && l >= 12 ? (uint32_t)fdt_cells(r, 1) : 0x40000000;
+    uint32_t at = (uint32_t)image_phys(props) + bus;
+    props[0] = (uint32_t)(n + 3) * 4;
+    props[1] = 0;
+    props[2 + n] = 0;
+    props_to_memory();
+    int k = 0;
+    while ((readl(mb + MB_STATE_W) & MB_FULL) && k++ < 1000000)
+        ;
+    writel(at | MB_PROPS, mb + MB_WRITE);
+    for (k = 0; k < 10000000; k++)      /* (no clock runs yet when the screen is asked for: some seconds) */
+        if (!(readl(mb + MB_STATE) & MB_EMPTY) && readl(mb + MB_READ) == (at | MB_PROPS)) {
+            props_to_memory();
+            return props[1] == 0x80000000u ? 0 : -1;
+        }
+    return -1;
+}
+
+static int tag(int n, uint32_t id, uint32_t words, uint32_t a, uint32_t b)     /* its value: at props[2 + n + 3] */
+{
+    props[2 + n] = id;
+    props[2 + n + 1] = words * 4;
+    props[2 + n + 2] = 0;
+    props[2 + n + 3] = a;
+    if (words > 1)
+        props[2 + n + 4] = b;
+    return n + 3 + (int)words;
+}
+
+/* a screen of the size the display is driven at, or 1024x768 */
+uint64_t arch_boot_fb(uint32_t *w, uint32_t *h, uint32_t *pitch)
+{
+    *w = 1024, *h = 768;
+    if (mailbox(tag(0, 0x40003, 2, 0, 0)) == 0 && props[5] >= 640 && props[6] >= 400 && props[5] <= 1920 && props[6] <= 1200)
+        *w = props[5], *h = props[6];
+    int n = tag(0, 0x48003, 2, *w, *h); /* the display's, the buffer's */
+    n = tag(n, 0x48004, 2, *w, *h);
+    int depth = n;
+    n = tag(n, 0x48005, 1, 32, 0);
+    n = tag(n, 0x48006, 1, 0, 0);       /* blue in the lowest byte */
+    int at = n;
+    n = tag(n, 0x40001, 2, 4096, 0);    /* the buffer: aligned so; its address and size come back */
+    int row = n;
+    n = tag(n, 0x40008, 1, 0, 0);
+    if (mailbox(n) < 0 || props[2 + depth + 3] != 32 || !props[2 + at + 3])
+        return 0;
+    *pitch = props[2 + row + 3];
+    if (*pitch < *w * 4 || (uint64_t)*pitch * *h > props[2 + at + 4])
+        return 0;
+    return props[2 + at + 3] & 0x3FFFFFFF;      /* (a bus address: which of the four windows, dropped) */
+}
+
+/* ---- the SD card's controller: the Arasan one, which any Raspberry Pi of
+   the time has, and whose third function reaches the card's pins. (The tree
+   gives the card to the other controller and this one to the Wi-Fi.) ---- */
+
+static void pin(volatile uint8_t *gpio, int n, uint32_t fn)
+{
+    volatile uint8_t *r = gpio + n / 10 * 4;
+    writel((readl(r) & ~(7u << n % 10 * 3)) | fn << n % 10 * 3, r);
+}
+
+int arch_sdhci(volatile uint8_t **regs, int *irq, uint32_t *hz)
+{
+    int node = fdt_find(0, "brcm,bcm2835-sdhci"), level;
+    volatile uint8_t *gpio = regs_of("brcm,bcm2835-gpio");
+    uint64_t a, size;
+    if (node < 0)                       /* (disabled, on a board without Wi-Fi: found by its place) */
+        node = fdt_path("/soc/mmc@7e300000");
+    if (node < 0 || !gpio || fdt_reg(node, 0, &a, &size) < 0 || !(*regs = ioremap(a, size)))
+        return -1;
+    for (int n = 34; n < 40; n++)       /* the Wi-Fi's pins, if they are this controller's now: let go */
+        if ((readl(gpio + 12) >> n % 10 * 3 & 7) == 7)
+            pin(gpio, n, 0);
+    for (int n = 48; n < 54; n++)
+        pin(gpio, n, 7);
+    *irq = fdt_irq(node, 0, &level);
+    if (*irq < 0)
+        *irq = 0;
+    *hz = mailbox(tag(0, 0x30002, 2, 1, 0)) == 0 ? props[6] : 0;       /* (its clock is number 1) */
+    if (!*hz)
+        *hz = 250000000;                /* (the fastest it is run at: slower than thought does no harm) */
+    return 0;
 }

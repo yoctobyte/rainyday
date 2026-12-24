@@ -393,4 +393,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   4856; i686 10272, 4200; riscv32 11256, 4808; MIPS 13768, 5336; pxx aarch64 15184, 8176; its -O3 over, 10240. Measured with a stack
   filled at the fork and looked at when it is freed (not in the tree). TCP's speed was not measured again.
 - 2026-12-24: pxx a0fbc6a04f, aarch64: the Image 4.0 MB (7.8 before; clang 1.2), nfttest about twice clang's time (three times before).
-  Twelve machines; units 157 of 159 (conntest misses its 5 ms, mapsbigtest had just too much time go by). -O3: 8% larger, no faster to speak of.
+  Twelve machines; units 157 of 159 (conntest misses its 5 ms, mapsbigtest read 23,010 lines but took too long). -O3: 8% larger, no faster to speak of.
+- 2026-12-24: **ARMv6: the SD card and a screen** (QEMU's raspi0 with the Zero's and the Zero W's device tree; no board yet). dev/sdhci.c, a
+  standard SD host controller (`CONFIG_SDHCI`, asm/sdhci.h's arch_sdhci says where): mmcblk0, partitions, version 1 and 2 cards; the CPU moves
+  the data, 4 bits at 25 MHz; errors tried three times. On a Raspberry Pi the Arasan controller is used, with the card's pins turned to it: the
+  Wi-Fi, which the tree gives that one, will need the other. The screen: the firmware's mailbox is asked for a buffer of the display's
+  size (arch_boot_fb), then the usual console and /dev/fb0. archtest.sh armv6 (new): the card read and written, compared from both sides.
+  ext4 on a partition: 9 MB files, e2fsck. The path that sleeps for an interrupt never runs on QEMU by itself (its card answers
+  at once): run once by force, 115,000 interrupts. *Not there:* 50 MHz, DMA, a card pulled out or put in; USB (dwc2), so no network.
