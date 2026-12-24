@@ -266,7 +266,9 @@ if [[ -n $ros ]]; then
   done
   m2+=("usr/lib/not/c/ReactOS/system32/wow64win.dll=$work/wow64win.dll")
   if [[ $wow32 == 1 ]]; then   # (the 32-bit side: ReactOS i386's, in syswow64)
-    for f in ntdll.dll ntdll_vista.dll kernel32.dll kernel32_vista.dll; do
+    for f in ntdll.dll ntdll_vista.dll kernel32.dll kernel32_vista.dll \
+             cmd.exe msvcrt.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll user32.dll gdi32.dll; do   # (and cmd.exe's
+      # closure: M2's 32-bit cmd /c, information for now)
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe")
@@ -394,6 +396,12 @@ if [ -e /bin/nthello.exe ]; then
     [ -n "@WOWTRACE@" ] && kill -USR1 $notpid && sleep 1   # (WOWTRACE=1: NOT's calls logged while it runs)
     timeout 30 nthello32.exe > /tmp/h32.out 2>&1; echo "rulsw: nthello32 status $?"; sed "s/^/rulsw: /" /tmp/h32.out
     [ -n "@WOWTRACE@" ] && sleep 1 && kill -USR1 $notpid
+    if [ -f /usr/lib/not/c/ReactOS/syswow64/cmd.exe ]; then   # (0200 M2: ReactOS's 32-bit cmd; not required yet)
+      [ -n "@WOWCMDTRACE@" ] && kill -USR1 $notpid && sleep 1
+      timeout 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c echo cmd from 32-bit > /tmp/c32.out 2>&1
+      echo "rulsw: cmd32 status $?"; sed "s/^/rulsw: cmd32: /" /tmp/c32.out | head -20
+      [ -n "@WOWCMDTRACE@" ] && sleep 1 && kill -USR1 $notpid
+    fi
   fi
   timeout 30 nttoolbar.exe 0 > /tmp/tb.out; echo "rulsw: nttoolbar status $?"; sed "s/^/rulsw: /" /tmp/tb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
@@ -628,6 +636,7 @@ fi
 [[ -n ${NOT_PROF:-} ]] && sed -i "s| not > /tmp/not.log| NOT_PROF=$NOT_PROF not > /tmp/not.log|" "$work/run.sh"   # (NOT_PROF=1: per-call times, dumped at the program's "not-prof-dump", 0155)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
+sed -i "s|@WOWCMDTRACE@|${WOWCMDTRACE:-}|g" "$work/run.sh"   # (WOWCMDTRACE=1: around the 32-bit cmd)
 sed -i "s|@WOWTRACE@|${WOWTRACE:-}|g" "$work/run.sh"   # (WOWTRACE=1: NOT verbose around nthello32, 0200)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
