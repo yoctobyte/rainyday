@@ -40,6 +40,12 @@ __declspec(dllimport) DWORD __stdcall GetTextColor(HANDLE);
 __declspec(dllimport) int __stdcall DeleteObject(HANDLE);
 __declspec(dllimport) int __stdcall DeleteDC(HANDLE);
 __declspec(dllimport) int __stdcall MessageBoxW(HANDLE, const WCHAR *, const WCHAR *, unsigned);
+typedef struct { HANDLE hdc; int erase; RECT paint; int restore, inc; unsigned char reserved[32]; } PAINTSTRUCT;
+__declspec(dllimport) HANDLE __stdcall BeginPaint(HANDLE, PAINTSTRUCT *);
+__declspec(dllimport) int __stdcall EndPaint(HANDLE, const PAINTSTRUCT *);
+__declspec(dllimport) int __stdcall ShowWindow(HANDLE, int);
+__declspec(dllimport) int __stdcall UpdateWindow(HANDLE);
+__declspec(dllimport) int __stdcall GetClientRect(HANDLE, RECT *);
 __declspec(dllimport) HANDLE __stdcall FindWindowW(const WCHAR *, const WCHAR *);
 __declspec(dllimport) void __stdcall Sleep(DWORD);
 __declspec(dllimport) HANDLE __stdcall CreateThread(void *, DWORD, DWORD (__stdcall *)(void *), void *, DWORD, DWORD *);
@@ -64,7 +70,7 @@ static void hex(const char *what, DWORD v)    /* (a diagnosis line: what=0x...) 
     say_n(b, (DWORD)n);
 }
 
-static int nccreate, create, posted;
+static int nccreate, create, posted, painted;
 
 static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
 {
@@ -74,6 +80,17 @@ static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
         create = (((DWORD *)lp)[8] & 0x00CF0000) == 0x00CF0000;
     if (msg == 0x8001)
         return 42;
+    if (msg == 0x000F) {                /* WM_PAINT: the client area red (the test reads it in the host's picture) */
+        PAINTSTRUCT ps;
+        RECT r;
+        HANDLE dc = BeginPaint(w, &ps), br = CreateSolidBrush(0x000000FF);
+        GetClientRect(w, &r);
+        if (dc && r.r > 0 && FillRect(dc, &r, br))
+            painted = 1;
+        DeleteObject(br);
+        EndPaint(w, &ps);
+        return 0;
+    }
     if (msg == 0x8002 && wp == 5 && lp == -3)
         posted++;
     return DefWindowProcW(w, msg, wp, lp);
@@ -142,6 +159,10 @@ void __stdcall start(void)
         DeleteObject(bm);
         DeleteObject(br);
     }
+    ShowWindow(w, 1);
+    UpdateWindow(w);
+    if (painted)
+        say("ntwin32: painted\n");
     {
         static const WCHAR text[] = { 'h', 'i', 0 };
         say("ntwin32: asking\n");     /* (NOT's MessageBox is the host desktop's: the test presses its OK) */
