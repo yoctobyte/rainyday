@@ -167,14 +167,14 @@ static int pton6(const char *s, unsigned char *d)
 INT WSAAPI notext_inet_pton(INT af, PCSTR src, PVOID dst)
 {
     if (!src || !dst) {
-        WSASetLastError(WSAEFAULT);
+        SetLastError(WSAEFAULT);       /* (WSASetLastError is SetLastError: no ws2_32 import, which brings user32 into every process, a WoW64 one's 64-bit side too) */
         return -1;
     }
     if (af == AF_INET)
         return pton4(src, dst);
     if (af == AF_INET6)
         return pton6(src, dst);
-    WSASetLastError(WSAEAFNOSUPPORT);
+    SetLastError(WSAEAFNOSUPPORT);
     return -1;
 }
 

@@ -116,7 +116,7 @@ else
   echo "rulswtest: no clang for x86_64-w64-windows-gnu: nttls (0128) not run"
 fi
 "$here/not-audio-build.sh" "$work" || exit 1    # (NOT's winmm driver, notaud.drv, and its helper, not-audio)
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lntdll || exit 1   # (0119: Windows functions ReactOS lacks)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/vulkan-1.dll" "$here/../not/drv/notvk.c" "$here/../not/drv/notvk.def" || exit 1   # (Vulkan's loader, no driver: round 3)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nthttps.exe" "$here/../user/nthttps.c" -lwininet -lwinhttp || exit 1   # (0102: HTTPS)
 https=1                                   # (its server: static OpenSSL; certificates made new for each run)

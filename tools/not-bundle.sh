@@ -55,7 +55,7 @@ todo+=($("$here/not-service-files.sh"))   # (ReactOS's services: their programs 
 install -D -m 755 "$here/../not/not-start" "$root/usr/lib/not/not-start"
 install -D -m 755 "$here/../not/not-print" "$root/usr/lib/not/not-print"   # (the host's printers' jobs to CUPS: 0137)
 NOTCC="$CC" "$here/not-audio-build.sh" "$b"     # (sound: winmm's driver and its helper, 0101)
-x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lws2_32 -lntdll   # (0119)
+x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/notext.dll" "$here/../not/drv/notext.c" "$here/../not/drv/notext.def" -lntdll   # (0119)
 x86_64-w64-mingw32-gcc -O2 -Wall -shared -o "$b/vulkan-1.dll" "$here/../not/drv/notvk.c" "$here/../not/drv/notvk.def"   # (Vulkan's loader with no driver)
 install -D -m 755 "$b/not-audio" "$root/usr/lib/not/not-audio"
 todo+=(winmm.dll msacm32.dll msacm32.drv)

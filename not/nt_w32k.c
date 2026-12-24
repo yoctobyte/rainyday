@@ -295,7 +295,7 @@ static void attach(struct call *c, then_fn *then)
         return;
     }
     c->v[9] = (uint64_t)(uintptr_t)then;
-    c->v[8] = (uint64_t)wow_process(c);   /* (a WoW64 process maps the i386 area: nt_w32k32.c) */
+    c->v[8] = (uint64_t)c->wow;          /* (a 32-bit user32's call maps the i386 area: nt_w32k32.c. A 64-bit user32 in a WoW64 process would get the x64 one: none loads there) */
     if (c->v[8] && !w32k32_init(area_path)) {
         then(c, 0);
         return;
@@ -390,7 +390,7 @@ static void connect_attached(struct call *c, uint64_t base)
 
 void nt_user_process_connect(struct call *c)
 {
-    if ((uint32_t)arg(c, 2) != (wow_process(c) ? W32K32_USERCONNECT_SIZE : W32K_USERCONNECT_SIZE)) {
+    if ((uint32_t)arg(c, 2) != (c->wow ? W32K32_USERCONNECT_SIZE : W32K_USERCONNECT_SIZE)) {
         done(c, STATUS_INFO_LENGTH_MISMATCH);
         return;
     }
@@ -405,7 +405,7 @@ uint64_t user32_hmod;
 void nt_user_initialize_client_pfn_arrays(struct call *c)
 {
     static int set;
-    if (wow_process(c)) {               /* (a 32-bit user32's: the i386 SERVERINFO's, nt_w32k32.c) */
+    if (c->wow) {                       /* (a 32-bit user32's: the i386 SERVERINFO's, nt_w32k32.c) */
         uint8_t a[92], w[92], k[44];
         if (peek(c->q.pid, arg(c, 0), a, sizeof a) || peek(c->q.pid, arg(c, 1), w, sizeof w) ||
             peek(c->q.pid, arg(c, 2), k, sizeof k)) {
