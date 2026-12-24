@@ -415,7 +415,7 @@ reads.
 Files: `net/net.h`, `net/net.c`, `net/tcp.c`, `net/socket.c`,
 `net/unix.c`, `net/netlink.c`, `net/packet.c`, `net/tun.c`, the drivers.
 
-**Interfaces.** A `struct netdev` (up to 8) has a name, MAC, address,
+**Interfaces.** A `struct netdev` (up to 32) has a name, MAC, addresses (`net/addr4.c`),
 carrier and counters, and two driver hooks: send a frame, and optionally
 change the MAC. Received frames are handled in the interrupt. Loopback is
 a queue in `net.c`. In-kernel drivers: virtio-net, and Intel's e1000

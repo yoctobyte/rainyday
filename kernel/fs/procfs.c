@@ -1724,6 +1724,8 @@ static const struct {
     { "sys/net/ipv4/tcp_rfc1337", &netif.tcp_rfc1337, 3 },
     { "sys/net/ipv4/conf/all/rp_filter", &netif.ip_rp_filter[0], 7 },
     { "sys/net/ipv4/conf/default/rp_filter", &netif.ip_rp_filter[1], 7 },
+    { "sys/net/ipv4/conf/all/promote_secondaries", &netif.ip_promote[0], 3 },
+    { "sys/net/ipv4/conf/default/promote_secondaries", &netif.ip_promote[1], 3 },
     { "sys/net/ipv4/conf/all/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv4/conf/default/accept_redirects", &sc_no, 1 },
     { "sys/net/ipv4/conf/all/secure_redirects", &sc_no, 1 },
@@ -1750,9 +1752,12 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
 {
     unsigned i = (unsigned)ip->arg;
     int *at = sc_ints[i].v;
-    for (int k = 0; k < 2; k++)
+    for (int k = 0; k < 2; k++) {       /* (a namespace's own) */
         if (at == &netif.ip_rp_filter[k])
-            at = &net_nif()->ip_rp_filter[k];   /* (a namespace's own) */
+            at = &net_nif()->ip_rp_filter[k];
+        else if (at == &netif.ip_promote[k])
+            at = &net_nif()->ip_promote[k];
+    }
     if (at == &netif.tcp_rfc1337)
         at = &net_nif()->tcp_rfc1337;
     int v = *at;
@@ -1814,7 +1819,7 @@ static const struct {
 } dev_conf[2][8] = {
     { { "forwarding", -2, 1 }, { "rp_filter", NC_RP_FILTER, 2 }, { "route_localnet", NC_ROUTE_LOCALNET, 1 },
       { "arp_notify", NC_ARP_NOTIFY, 1 }, { "accept_redirects", -1, 0 }, { "secure_redirects", -1, 0 },
-      { "accept_source_route", -1, 0 } },
+      { "accept_source_route", -1, 0 }, { "promote_secondaries", NC_PROMOTE, 1 } },
     { { "forwarding", -1, 0 }, { "disable_ipv6", NC_DISABLE6, 1 }, { "accept_ra", NC_ACCEPT_RA, 1 },
       { "autoconf", NC_AUTOCONF, 1 }, { "accept_dad", NC_ACCEPT_DAD, 1 }, { "accept_redirects", -1, 0 },
       { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 } },
@@ -1831,6 +1836,8 @@ static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     int v = c < 0 ? 0 : d->conf[c];
     if (c == NC_RP_FILTER && v == 0xFF)
         v = net_nif()->ip_rp_filter[1];
+    if (c == NC_PROMOTE && v == 0xFF)
+        v = net_nif()->ip_promote[1];
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
         return r;

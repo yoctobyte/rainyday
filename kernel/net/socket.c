@@ -1638,6 +1638,14 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return r;
     if (s->type == SOCK_STREAM)
         return tcp_connect(s, ip, port, nonblocking(fd));
+    if ((ip >> 28) != 14 && !net_is_broadcast(ip) && !net_is_ours(ip)) {    /* no way there: said now, as Linux */
+        uint32_t hop;
+        sock_tx_begin(s, ip);
+        struct netdev *d = net_route(ip, &hop);
+        sock_tx_end();
+        if (!d)
+            return -ENETUNREACH;
+    }
     if (s->proto == IPPROTO_UDP && autoport(s) < 0)
         return -EAGAIN;
     s->rip = ip;

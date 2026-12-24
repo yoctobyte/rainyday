@@ -78,6 +78,10 @@ static int nl_used(int i)
 #define IFA_LOCAL 2
 #define IFA_LABEL 3
 #define IFA_BROADCAST 4
+#define IFA_CACHEINFO 6
+#define IFA_FLAGS 8
+#define IFA_RT_PRIORITY 9
+#define IFA_PROTO 11
 #define RTA_DST 1
 #define RTA_OIF 4
 #define RTA_GATEWAY 5
@@ -89,6 +93,8 @@ static int nl_used(int i)
 #define FRA_SUPPRESS_PREFIXLEN 14
 #define FRA_TABLE 15
 #define FRA_FWMASK 16
+#define FRA_PAD 18
+#define FRA_PROTOCOL 21
 
 /* interface flags */
 #define IFF_UP 0x1
@@ -282,14 +288,6 @@ static void done(struct out *o)
 
 /* ---- what there is ---- */
 
-static int prefix_len(uint32_t mask)
-{
-    int n = 0;
-    while (n < 32 && (mask & (0x80000000u >> n)))
-        n++;
-    return n;
-}
-
 /* interface index: lo, or d */
 static const char *qdisc_of(const struct netdev *d);
 
@@ -357,30 +355,43 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     end(o);
 }
 
-static void addr_msg(struct out *o, int index, uint16_t flags)
+/* ticks from now to t, in seconds; 0: forever */
+static uint32_t life_left(uint64_t t)
 {
-    int lo = index == LO_INDEX;
-    struct netdev *d = lo ? 0 : nl_dev(index);
-    const char *name = lo ? "lo" : d->name;
-    uint32_t ip = lo ? IP4(127, 0, 0, 1) : d->ip, mask = lo ? IP4(255, 0, 0, 0) : d->mask;
+    return !t ? 0xFFFFFFFFu : t > ticks ? (uint32_t)((t - ticks) / HZ) : 0;
+}
+
+/* lo's 127.0.0.1/8, a flag and not on a list */
+static const struct ip4a lo_a4 = { .ip = IP4(127, 0, 0, 1), .peer = IP4(127, 0, 0, 1), .mask = IP4(255, 0, 0, 0), .scope = 254 };
+
+static void addr_msg(struct out *o, int index, const struct ip4a *a4, uint16_t flags)
+{
+    struct netdev *d = index == LO_INDEX ? 0 : nl_dev(index);
+    const char *name = a4->label[0] ? a4->label : d ? d->name : "lo";
     struct ifaddrmsg *a = begin(o, RTM_NEWADDR, flags, sizeof *a);
     a->family = AF_INET;
-    a->prefixlen = (uint8_t)prefix_len(mask);
-    a->flags = 0x80;                    /* IFA_F_PERMANENT */
-    a->scope = lo ? 254 /* host */ : 0 /* universe */;
+    a->prefixlen = (uint8_t)ip4_plen(a4->mask);
+    uint32_t fl = (a4->valid ? 0 : 0x80) | (a4->secondary ? 0x01 : 0) | (a4->noprefix ? 0x200 : 0) |
+                  (a4->pref && a4->pref <= ticks ? 0x20 : 0);   /* IFA_F_PERMANENT, SECONDARY, NOPREFIXROUTE, DEPRECATED */
+    a->flags = (uint8_t)fl;
+    a->scope = a4->scope;
     a->index = (uint32_t)index;
-    attr_ip(o, IFA_ADDRESS, ip);
-    attr_ip(o, IFA_LOCAL, ip);
-    if (!lo)
-        attr_ip(o, IFA_BROADCAST, ip | ~mask);
+    attr_ip(o, IFA_ADDRESS, a4->peer);
+    attr_ip(o, IFA_LOCAL, a4->ip);
+    if (a4->bcast)
+        attr_ip(o, IFA_BROADCAST, a4->bcast);
     attr(o, IFA_LABEL, name, (uint32_t)strlen(name) + 1);
-    attr32(o, 8, 0x80);                 /* IFA_FLAGS: as Linux, always (resolved needs it) */
-    uint32_t ci[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0, 0 };    /* IFA_CACHEINFO: forever */
-    attr(o, 6, ci, sizeof ci);
+    if (a4->proto)
+        attr(o, IFA_PROTO, &a4->proto, 1);
+    attr32(o, IFA_FLAGS, fl);           /* as Linux, always (resolved needs it) */
+    if (a4->metric)
+        attr32(o, IFA_RT_PRIORITY, a4->metric);
+    uint32_t ci[4] = { life_left(a4->pref), life_left(a4->valid), 0, 0 };
+    attr(o, IFA_CACHEINFO, ci, sizeof ci);
     end(o);
 }
 
-static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len, uint32_t gw, uint16_t flags)
+static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len, uint32_t gw, const struct ip4a *a, uint16_t flags)
 {
     struct rtmsg *r = begin(o, RTM_NEWROUTE, flags, sizeof *r);
     r->family = AF_INET;
@@ -395,7 +406,9 @@ static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len
     if (gw)
         attr_ip(o, RTA_GATEWAY, gw);
     else
-        attr_ip(o, RTA_PREFSRC, d->ip);
+        attr_ip(o, RTA_PREFSRC, a->ip);
+    if (!gw && a->metric)
+        attr32(o, RTA_PRIORITY, a->metric);
     attr32(o, RTA_OIF, (uint32_t)d->index);
     end(o);
 }
@@ -530,6 +543,7 @@ static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags
     }
     if (u->suppress_plen >= 0)
         attr32(o, FRA_SUPPRESS_PREFIXLEN, (uint32_t)u->suppress_plen);
+    attr(o, FRA_PROTOCOL, &u->protocol, 1);
     end(o);
 }
 
@@ -552,23 +566,26 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
         if (family && family != AF_INET)
             break;
         if (LO_ADDR)
-            addr_msg(o, LO_INDEX, NLM_F_MULTI);
+            addr_msg(o, LO_INDEX, &lo_a4, NLM_F_MULTI);
+        for (const struct ip4a *a = net_nif()->lo4; a; a = a->next)
+            addr_msg(o, LO_INDEX, a, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++)
-            if (nl_used(i) && netdevs[i].ip)
-                addr_msg(o, netdevs[i].index, NLM_F_MULTI);
+            for (const struct ip4a *a = nl_used(i) ? netdevs[i].a4 : 0; a; a = a->next)
+                addr_msg(o, netdevs[i].index, a, NLM_F_MULTI);
         break;
     case RTM_GETROUTE: {
         if (family && family != AF_INET)
             break;
         struct netdev *g = nl_dev(net_nif()->gw_index);
         if (g && g->up && net_nif()->gw)
-            route_msg(o, g, 0, 0, net_nif()->gw, NLM_F_MULTI);
+            route_msg(o, g, 0, 0, net_nif()->gw, 0, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++) {
             struct netdev *d = &netdevs[i];
             if (!nl_used(i))
                 continue;
-            if (d->used && d->up && d->ip)
-                route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
+            for (const struct ip4a *a = d->up ? d->a4 : 0; a; a = a->next)
+                if (ip4_routed(a))
+                    route_msg(o, d, a->peer & a->mask, ip4_plen(a->mask), 0, a, NLM_F_MULTI);
         }
         for (int i = 0; i < 256; i++)
             if (fib_route_at(i))
@@ -737,13 +754,9 @@ static int rename_dev(int index, const char *want)
         return -EBUSY;
     sysfs_net_remove(d);
     memcpy(d->name, name, sizeof d->name);
+    ip4_renamed(d);
     sysfs_net_add(d);
     return 0;
-}
-
-static uint32_t mask_of(int len)
-{
-    return len <= 0 ? 0 : len >= 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> len);
 }
 
 /* the default route: through gw, on interface index (0: the one whose
@@ -752,7 +765,7 @@ static int set_gateway(uint32_t gw, int index)
 {
     struct netdev *d = index ? nl_dev(index) : 0;
     for (int i = 0; !d && i < NETDEV_MAX; i++)
-        if (nl_used(i) && netdevs[i].ip && (gw & netdevs[i].mask) == (netdevs[i].ip & netdevs[i].mask))
+        if (nl_used(i) && ip4_subnet(&netdevs[i], gw))
             d = &netdevs[i];
     if (!d)
         return -ENETUNREACH;
@@ -788,6 +801,14 @@ static void notice_send(struct out *o, uint16_t type)
         ((struct nlmsghdr *)(o->buf + o->msg))->type = type;
     flush(o);
     kfree(o);
+}
+
+void nl_addr4_notice(int index, const struct ip4a *a, int gone)
+{
+    struct out *n = notice(GRP_IFADDR);
+    if (n)
+        addr_msg(n, index, a, 0);
+    notice_send(n, gone ? RTM_DELADDR : RTM_NEWADDR);
 }
 
 /* a route asked for, told back as it was asked (the kernel keeps only the
@@ -1034,6 +1055,125 @@ static int veth_new(const struct nlmsghdr *h, struct ns *net, const char *name, 
 
 static int change_here(const struct nlmsghdr *h);
 
+/* IFA_LABEL, into out ("": none, or the interface's own name); -EINVAL:
+   too long */
+static int addr_label(const struct nlmsghdr *h, const struct netdev *d, char out[16])
+{
+    memset(out, 0, 16);
+    const char *l = find_attr(h, sizeof(struct ifaddrmsg), IFA_LABEL, 1);
+    if (!l)
+        return 0;
+    uint32_t n = ((const struct rtattr *)l)[-1].len - (uint32_t)sizeof(struct rtattr), k = 0;
+    while (k < n && l[k])
+        k++;
+    if (k > 15)
+        return -EINVAL;
+    memcpy(out, l, k);
+    if (strcmp(out, d ? d->name : "lo") == 0)
+        memset(out, 0, 16);
+    return 0;
+}
+
+/* the route an address gives its subnet, deleted by itself (a DHCP client
+   puts its own, with a metric, in its place) */
+static int subnet_route_del(const struct fib_route *f)
+{
+    for (int i = 0; i < NETDEV_MAX; i++)
+        for (struct ip4a *a = nl_used(i) && netdevs[i].up && (!f->oif || f->oif == netdevs[i].index) ? netdevs[i].a4 : 0; a;
+             a = a->next)
+            if (ip4_routed(a) && ip4_plen(a->mask) == f->plen && (a->peer & a->mask) == f->dst &&
+                (!f->protocol || f->protocol == 2 /* RTPROT_KERNEL */) && (!f->metric || f->metric == a->metric) && (!f->prefsrc || f->prefsrc == a->ip)) {
+                a->noroute = 1;
+                return 0;
+            }
+    return -ESRCH;
+}
+
+/* RTM_NEWADDR, IPv4 */
+static int addr4_new(const struct nlmsghdr *h, const struct ifaddrmsg *m)
+{
+    const uint32_t *local = find_attr(h, sizeof *m, IFA_LOCAL, 4), *peer = find_attr(h, sizeof *m, IFA_ADDRESS, 4);
+    const uint32_t *bc = find_attr(h, sizeof *m, IFA_BROADCAST, 4), *ci = find_attr(h, sizeof *m, IFA_CACHEINFO, 16);
+    const uint32_t *fl = find_attr(h, sizeof *m, IFA_FLAGS, 4), *met = find_attr(h, sizeof *m, IFA_RT_PRIORITY, 4);
+    const uint8_t *proto = find_attr(h, sizeof *m, IFA_PROTO, 1);
+    int index = (int)m->index, excl = (h->flags & 0x200) != 0, replace = (h->flags & 0x100) != 0;
+    struct netdev *d = index == LO_INDEX ? 0 : nl_dev(index);
+    if (index != LO_INDEX && !d)
+        return -ENODEV;
+    if (!local)
+        local = peer;
+    if (!local || m->prefixlen > 32)
+        return -EINVAL;
+    struct ip4a a;
+    memset(&a, 0, sizeof a);
+    a.ip = ntohl(*local);
+    a.peer = peer ? ntohl(*peer) : a.ip;
+    a.mask = ip4_mask(m->prefixlen);
+    a.bcast = bc ? ntohl(*bc) : 0;
+    a.scope = m->scope;
+    a.metric = met ? *met : 0;
+    a.proto = proto ? *proto : 0;
+    uint32_t f = fl ? *fl : m->flags;
+    if (f & 0x400)
+        return -EOPNOTSUPP;             /* (IFA_F_MCAUTOJOIN: a group joined with the address) */
+    a.noprefix = (f & 0x200) != 0;
+    if (!a.ip)
+        return 0;                       /* (as Linux: nothing is added) */
+    if (ci && (ci[0] != 0xFFFFFFFFu || ci[1] != 0xFFFFFFFFu)) {
+        if (!ci[1] || ci[0] > ci[1])
+            return -EINVAL;
+        if (!d)
+            return -EOPNOTSUPP;         /* (lo's stay) */
+        a.valid = ci[1] == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)ci[1] * HZ;
+        a.pref = ci[0] == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)ci[0] * HZ;
+    }
+    int e = addr_label(h, d, a.label);
+    if (e)
+        return e;
+    if (!d && a.ip == lo_a4.ip) {
+        if (a.mask != lo_a4.mask)
+            return -EOPNOTSUPP;
+        if (LO_ADDR)
+            return excl || !replace ? -EEXIST : 0;
+        LO_ADDR = 1;
+        nl_addr4_notice(LO_INDEX, &lo_a4, 0);
+        return 0;
+    }
+    return ip4_add(index, &a, excl, replace);
+}
+
+/* RTM_DELADDR, IPv4: the first that agrees with all that is said of it */
+static int addr4_del(const struct nlmsghdr *h, const struct ifaddrmsg *m)
+{
+    const uint32_t *local = find_attr(h, sizeof *m, IFA_LOCAL, 4), *peer = find_attr(h, sizeof *m, IFA_ADDRESS, 4);
+    int index = (int)m->index;
+    struct netdev *d = index == LO_INDEX ? 0 : nl_dev(index);
+    struct ip4a **list = ip4_list(index);
+    if (!list)
+        return -ENODEV;
+    char label[16];
+    int e = addr_label(h, d, label), labelled = find_attr(h, sizeof *m, IFA_LABEL, 1) != 0;
+    if (e)
+        return e;
+    if (!d && LO_ADDR && (!local || ntohl(*local) == lo_a4.ip) &&
+        (!peer || (m->prefixlen == 8 && ntohl(*peer) >> 24 == 127) || (!local && ntohl(*peer) == lo_a4.ip)) && !label[0]) {
+        LO_ADDR = 0;
+        nl_addr4_notice(LO_INDEX, &lo_a4, 1);
+        return 0;
+    }
+    for (struct ip4a *a = *list; a; a = a->next) {
+        if (local && ntohl(*local) != a->ip)
+            continue;
+        if (labelled && strcmp(label, a->label) != 0)
+            continue;
+        if (peer && (ip4_mask(m->prefixlen) != a->mask || !ip4_in(a, ntohl(*peer))))
+            continue;
+        ip4_del(index, a);
+        return 0;
+    }
+    return -EADDRNOTAVAIL;
+}
+
 /* a change; 0 or a negative errno (a link made in or moved to another
    namespace: the rest of its message is done there, change_here sets net_ctx) */
 static int change(const struct nlmsghdr *h)
@@ -1200,33 +1340,7 @@ static int change_here(const struct nlmsghdr *h)
         }
         if (a->family != AF_INET)
             return -EAFNOSUPPORT;
-        const uint32_t *v = find_attr(h, sizeof *a, IFA_LOCAL, 4);
-        if (!v)
-            v = find_attr(h, sizeof *a, IFA_ADDRESS, 4);
-        if (a->index == LO_INDEX) {
-            if (v && ntohl(*v) != IP4(127, 0, 0, 1))
-                return h->type == RTM_NEWADDR ? -EOPNOTSUPP : -EADDRNOTAVAIL;
-            if (h->type == RTM_NEWADDR && LO_ADDR)
-                return -EEXIST;
-            if (h->type == RTM_DELADDR && !LO_ADDR)
-                return -EADDRNOTAVAIL;
-            LO_ADDR = h->type == RTM_NEWADDR;
-            return 0;
-        }
-        struct netdev *d = nl_dev((int)a->index);
-        if (!d)
-            return -ENODEV;
-        if (h->type == RTM_DELADDR) {
-            if (v && ntohl(*v) != d->ip)
-                return -EADDRNOTAVAIL;
-            d->ip = 0;
-            return 0;
-        }
-        if (!v)
-            return -EINVAL;
-        d->ip = ntohl(*v);
-        d->mask = mask_of(a->prefixlen);
-        return 0;
+        return h->type == RTM_NEWADDR ? addr4_new(h, a) : addr4_del(h, a);
     }
     case RTM_NEWRULE:
     case RTM_DELRULE: {
@@ -1243,11 +1357,24 @@ static int change_here(const struct nlmsghdr *h)
         const uint32_t *mark = find_attr(h, 12, FRA_FWMARK, 4);
         const uint32_t *mask = find_attr(h, 12, FRA_FWMASK, 4);
         const uint32_t *sup = find_attr(h, 12, FRA_SUPPRESS_PREFIXLEN, 4);
-        if (find_attr(h, 12, 3, 0))
-            return -EOPNOTSUPP;         /* (FRA_IIFNAME; FRA_DST/FRA_SRC: "all" alone, length 0 above) */
+        const uint8_t *proto = find_attr(h, 12, FRA_PROTOCOL, 1);
+        /* a selector not known here (an interface, a uid, a port...) would
+           make the rule match what it was not to: refused. FRA_DST, FRA_SRC:
+           "all" alone, length 0 above */
+        for (uint32_t at = (uint32_t)sizeof *h + 12; at + sizeof(struct rtattr) <= h->len;) {
+            const struct rtattr *x = (const struct rtattr *)((const uint8_t *)h + at);
+            if (x->len < sizeof *x || at + x->len > h->len)
+                return -EINVAL;
+            int t = x->type & 0x3fff;
+            if (t > 2 && t != FRA_PRIORITY && t != FRA_FWMARK && t != FRA_SUPPRESS_PREFIXLEN && t != FRA_TABLE &&
+                t != FRA_FWMASK && t != FRA_PAD && t != FRA_PROTOCOL)
+                return -EOPNOTSUPP;
+            at += ALIGN4(x->len);
+        }
         struct fib_rule u;
         memset(&u, 0, sizeof u);
         u.action = fh[7];
+        u.protocol = proto ? *proto : 0;
         u.table = tab ? *tab : fh[4];
         u.invert = (fh[8] & 2) != 0;
         u.fwmark = mark ? *mark : 0;
@@ -1327,8 +1454,13 @@ static int change_here(const struct nlmsghdr *h)
             return -EINVAL;
         /* main's default route by a gateway, unmetered: netif's, as before
            (DHCP's); anything else: the tables (net/fib.c) */
-        int classic = table == 254 && r->dst_len == 0 && (h->type == RTM_DELROUTE || (gw && r->type <= 1)) &&
-                      !(met && *met);
+        struct fib_route plain;             /* ("default" in the table: with a source or no gateway) */
+        memset(&plain, 0, sizeof plain);
+        plain.table = 254;
+        int bare = table == 254 && r->dst_len == 0 && !(met && *met);
+        int classic = bare && (h->type == RTM_DELROUTE ? net_nif()->gw && (!gw || ntohl(*gw) == net_nif()->gw) &&
+                                                             (!oif || (int)*oif == net_nif()->gw_index)
+                                                       : gw && r->type <= 1 && !src);
         if (!classic) {
             struct fib_route f;
             memset(&f, 0, sizeof f);
@@ -1342,8 +1474,12 @@ static int change_here(const struct nlmsghdr *h)
             f.type = r->type ? r->type : RTN_UNICAST;
             f.scope = r->scope;
             f.protocol = r->protocol;
-            if (h->type == RTM_DELROUTE)
-                return fib_route_del(&f, !met);
+            if (h->type == RTM_DELROUTE) {
+                int e = fib_route_del(&f, !met);
+                return e == -ESRCH && table == 254 && !f.gw ? subnet_route_del(&f) : e;
+            }
+            if (f.prefsrc && !net_is_ours(f.prefsrc))
+                return -EINVAL;
             if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE &&
                 f.type != RTN_PROHIBIT && f.type != RTN_THROW)
                 return -EINVAL;
@@ -1358,18 +1494,23 @@ static int change_here(const struct nlmsghdr *h)
                 if (!f.oif || !nl_dev(f.oif))
                     return -ENODEV;
             }
+            if (bare && net_nif()->gw) {    /* (the one without a source: in its place) */
+                if (!(h->flags & 0x100))
+                    return -EEXIST;
+                net_nif()->gw = 0;
+                net_nif()->gw_index = 0;
+            }
             return fib_route_add(&f, (h->flags & 0x100) != 0, (h->flags & 0x200) != 0);
         }
         if (h->type == RTM_DELROUTE) {
-            if (!net_nif()->gw || (gw && ntohl(*gw) != net_nif()->gw))
-                return -ESRCH;
             net_nif()->gw = 0;
             net_nif()->gw_index = 0;
             return 0;
         }
-        if (!gw)
-            return -EINVAL;
-        return set_gateway(ntohl(*gw), oif ? (int)*oif : 0);
+        int e = set_gateway(ntohl(*gw), oif ? (int)*oif : 0);
+        if (!e)
+            fib_route_del(&plain, 0);
+        return e;
     }
     }
     return -EOPNOTSUPP;
@@ -1633,7 +1774,7 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
         if (!d || (oif && *oif && *oif != (uint32_t)d->index))
             return err;
         dev = d->index;
-        from = d->ip;
+        from = six ? 0 : net_route_src ? net_route_src : ip4_src(d, gw);
         if (gw == ip)
             gw = 0;
     } else {
@@ -1816,16 +1957,8 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                 /* what goes is told as it was, before; what comes, after */
                 int index = 0;
                 struct out *gone = 0;
-                if ((h->type == RTM_DELADDR || h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
-                    h->len >= sizeof *h + 8)
-                    index = h->type == RTM_DELADDR ? (int)((const struct ifaddrmsg *)(h + 1))->index
-                                                   : ((const struct ifinfomsg *)(h + 1))->index;
-                if (h->type == RTM_DELADDR && (index == LO_INDEX ? LO_ADDR :
-                                               nl_dev(index) && nl_dev(index)->ip)) {
-                    gone = notice(GRP_IFADDR);
-                    if (gone)
-                        addr_msg(gone, index, 0);
-                }
+                if ((h->type == RTM_NEWLINK || h->type == RTM_SETLINK) && h->len >= sizeof *h + 8)
+                    index = ((const struct ifinfomsg *)(h + 1))->index;
                 if (h->type == RTM_DELLINK && h->len >= sizeof *h + 8 &&
                     nl_dev(((const struct ifinfomsg *)(h + 1))->index) &&
                     nl_dev(((const struct ifinfomsg *)(h + 1))->index)->bridge) {
@@ -1838,14 +1971,8 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     reply_error(o, h, err);
                 if (err) {
                     kfree(gone);
-                } else if (h->type == RTM_DELADDR || h->type == RTM_DELLINK) {
+                } else if (h->type == RTM_DELLINK) {
                     notice_send(gone, h->type);
-                } else if (h->type == RTM_NEWADDR && h->len >= sizeof *h + 8) {
-                    index = (int)((const struct ifaddrmsg *)(h + 1))->index;
-                    struct out *n = notice(GRP_IFADDR);
-                    if (n)
-                        addr_msg(n, index, 0);
-                    notice_send(n, RTM_NEWADDR);
                 } else if (h->type == RTM_NEWROUTE || h->type == RTM_DELROUTE) {
                     notice_route(h, h->type);
                 } else if ((h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
@@ -1922,6 +2049,48 @@ static void put_in(struct sockaddr_in_k *sa, uint32_t ip)
     sa->addr = htonl(ip);
 }
 
+/* SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFBRDADDR with v on interface idx's
+   address old (0: it has none of that label), as Linux: a new address has
+   its class's mask, and takes the old one's place; 0.0.0.0 leaves none */
+static int ioctl_addr4(int idx, struct ip4a *old, uint64_t req, uint32_t v, const char *label)
+{
+    struct netdev *d = nl_dev(idx);
+    struct ip4a a;
+    memset(&a, 0, sizeof a);
+    if (req != SIOCSIFADDR) {
+        if (!old)
+            return -EADDRNOTAVAIL;
+        if (req == SIOCSIFBRDADDR) {
+            old->bcast = v;
+            return 0;
+        }
+        if (~v & (~v + 1))
+            return -EINVAL;             /* (a mask with holes) */
+        if (old->mask == v)
+            return 0;
+        a = *old;
+        a.mask = v;
+        if (a.bcast == (old->ip | ~old->mask))
+            a.bcast = v < 0xFFFFFFFEu ? a.ip | ~v : 0;
+    } else {
+        if (v >> 28 == 14 || v >> 28 == 15)
+            return -EINVAL;
+        if (old && old->ip == v)
+            return 0;
+        a.ip = a.peer = v;
+        a.mask = d && d->l3 ? 0xFFFFFFFFu : v >> 31 == 0 ? 0xFF000000u : v >> 30 == 2 ? 0xFFFF0000u : 0xFFFFFF00u;
+        if (d && !d->l3)
+            a.bcast = v | ~a.mask;
+        if (!d)
+            a.scope = 254;
+        memcpy(a.label, label, strlen(label) + 1);
+    }
+    if (old)
+        ip4_del(idx, old);
+    a.boot = 0;
+    return a.ip ? ip4_add(idx, &a, 1, 0) : 0;
+}
+
 long net_ioctl(uint64_t req, unsigned long arg)
 {
     if (req == SIOCGIFCONF) {
@@ -1933,7 +2102,10 @@ long net_ioctl(uint64_t req, unsigned long arg)
         c.buf = get_word(w + UWORD);
         int n = LO_ADDR ? 1 : 0;
         for (int i = 0; i < NETDEV_MAX; i++)
-            n += nl_used(i) && netdevs[i].ip;
+            for (const struct ip4a *a = nl_used(i) ? netdevs[i].a4 : 0; a; a = a->next)
+                n++;
+        for (const struct ip4a *a = net_nif()->lo4; a; a = a->next)
+            n++;
         if (!c.buf) {
             c.len = n * (int32_t)sizeof(struct ifreq_k);
             return put_user(c.len, arg);
@@ -1943,21 +2115,26 @@ long net_ioctl(uint64_t req, unsigned long arg)
             fit = n;
         if (fit < 0)
             return -EFAULT;             /* (as the range check of a negative length was) */
-        struct ifreq_k r[NETDEV_MAX + 1];   /* (made here, copied out whole) */
-        memset(r, 0, sizeof r);
+        struct ifreq_k *r = kzalloc(((uint64_t)fit + 1) * sizeof *r);   /* (made here, copied out whole) */
+        if (!r)
+            return -ENOMEM;
         int k = 0;                      /* the interfaces with an address */
         if (LO_ADDR && k < fit) {
             memcpy(r[k].name, "lo", 3);
             put_in(&r[k].u.addr, IP4(127, 0, 0, 1));
             k++;
         }
-        for (int i = 0; i < NETDEV_MAX && k < fit; i++)
-            if (nl_used(i) && netdevs[i].ip) {
-                memcpy(r[k].name, netdevs[i].name, strlen(netdevs[i].name) + 1);
-                put_in(&r[k].u.addr, netdevs[i].ip);
+        for (int i = -1; i < NETDEV_MAX; i++) {
+            const char *name = i < 0 ? "lo" : netdevs[i].name;
+            for (const struct ip4a *a = i < 0 ? net_nif()->lo4 : nl_used(i) ? netdevs[i].a4 : 0; a && k < fit; a = a->next) {
+                memcpy(r[k].name, a->label[0] ? a->label : name, strlen(a->label[0] ? a->label : name) + 1);
+                put_in(&r[k].u.addr, a->ip);
                 k++;
             }
-        if (copy_to_user(c.buf, r, (uint64_t)fit * sizeof r[0]))
+        }
+        int bad = copy_to_user(c.buf, r, (uint64_t)fit * sizeof r[0]) != 0;
+        kfree(r);
+        if (bad)
             return -EFAULT;
         c.len = fit * (int32_t)sizeof(struct ifreq_k);
         return put_user(c.len, arg);
@@ -2010,14 +2187,24 @@ long net_ioctl(uint64_t req, unsigned long arg)
         memcpy(r.name, nm, strlen(nm) + 1);
         return copy_to_user(arg, &r, sizeof r);
     }
+    /* NAME:x is the address of that label (ifconfig eth0:1); the rest is
+       asked of the interface */
     r.name[15] = 0;
-    int idx = if_index(r.name);
+    char base[16];
+    memcpy(base, r.name, sizeof base);
+    int alias = 0;
+    for (int i = 0; base[i]; i++)
+        if (base[i] == ':')
+            alias = 1, base[i] = 0;
+    int idx = if_index(base);
     if (!idx)
         return -ENODEV;
     int lo = idx == LO_INDEX;
     struct netdev *d = lo ? 0 : nl_dev(idx);
-    uint32_t ip = lo ? (LO_ADDR ? IP4(127, 0, 0, 1) : 0) : d->ip;
-    uint32_t mask = lo ? IP4(255, 0, 0, 0) : d->mask;
+    struct ip4a *a4 = *ip4_list(idx);
+    while (a4 && strcmp(a4->label, alias ? r.name : "") != 0)
+        a4 = a4->next;
+    const struct ip4a *q = lo && !alias ? (LO_ADDR ? &lo_a4 : a4) : a4;
     switch (req) {
     case 0x89a2:                        /* SIOCBRADDIF, SIOCBRDELIF: brctl addif/delif BR PORT (ifr_ifindex) */
     case 0x89a3: {
@@ -2046,12 +2233,12 @@ long net_ioctl(uint64_t req, unsigned long arg)
                                    (d->up && !d->nocarrier ? IFF_RUNNING : 0));
         break;
     case SIOCGIFADDR:
-        if (!ip)
+    case SIOCGIFNETMASK:
+    case SIOCGIFBRDADDR:
+        if (!q)
             return -EADDRNOTAVAIL;
-        put_in(&r.u.addr, ip);
+        put_in(&r.u.addr, req == SIOCGIFADDR ? q->ip : req == SIOCGIFNETMASK ? q->mask : q->bcast);
         break;
-    case SIOCGIFNETMASK: put_in(&r.u.addr, mask); break;
-    case SIOCGIFBRDADDR: put_in(&r.u.addr, lo ? 0 : ip | ~mask); break;
     case SIOCGIFMTU:     r.u.ivalue = lo ? 65536 : NETDEV_MTU(d); break;
     case SIOCSIFMTU:
         if (!capable(CAP_NET_ADMIN))
@@ -2079,7 +2266,14 @@ long net_ioctl(uint64_t req, unsigned long arg)
     case SIOCSIFBRDADDR:
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;
-        if (lo) {
+        if (req == SIOCSIFFLAGS && alias) {     /* down: that address goes */
+            if (!a4)
+                return -EADDRNOTAVAIL;
+            if (!(r.u.flags & IFF_UP))
+                ip4_del(idx, a4);
+            return 0;
+        }
+        if (lo && !alias) {
             if (req == SIOCSIFFLAGS)
                 lo_set_up(r.u.flags & IFF_UP);
             else if (req == SIOCSIFADDR)
@@ -2088,10 +2282,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
         }
         if (req == SIOCSIFFLAGS)
             netdev_set_up(d, r.u.flags & IFF_UP);
-        else if (req == SIOCSIFADDR)
-            d->ip = ntohl(r.u.addr.addr);
-        else if (req == SIOCSIFNETMASK)
-            d->mask = ntohl(r.u.addr.addr);
+        else
+            return ioctl_addr4(idx, a4, req, ntohl(r.u.addr.addr), alias ? r.name : "");
         return 0;
     default:
         return req == 0x8946 ? -EOPNOTSUPP : -ENOTTY;   /* (SIOCETHTOOL: no ethtool operations; tcpdump goes on after that) */
@@ -2158,10 +2350,11 @@ long net_proc_route(char *buf, size_t n)
         struct netdev *d = &netdevs[i];
         if (!nl_used(i))
             continue;
-        if (d->used && d->up && d->ip)
-            len += ksnprintf(buf + len, n - (size_t)len,
-                             "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",
-                             d->name, htonl(d->ip & d->mask), htonl(d->mask));
+        for (const struct ip4a *a = d->up ? d->a4 : 0; a && len < (long)n; a = a->next)
+            if (ip4_routed(a))
+                len += ksnprintf(buf + len, n - (size_t)len,
+                                 "%s\t%08X\t00000000\t0001\t0\t0\t%u\t%08X\t0\t0\t0\n",
+                                 d->name, htonl(a->peer & a->mask), a->metric, htonl(a->mask));
     }
     return len < (long)n ? len : (long)n;
 }

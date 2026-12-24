@@ -42,6 +42,7 @@ static inline uint32_t ntohl(uint32_t v) { return to_be32(v); }
 enum {
     NC_RP_FILTER,               /* 0..2; 0xFF: never set, conf/default's */
     NC_ROUTE_LOCALNET,          /* 1: 127/8 is not a martian on it */
+    NC_PROMOTE,                 /* 1: a secondary address takes its primary's place; 0xFF: never set, conf/default's */
     NC_ARP_NOTIFY,              /* 1: a gratuitous ARP when it comes up or its MAC changes */
     NC_ACCEPT_RA,               /* 0: router advertisements not listened to */
     NC_AUTOCONF,                /* 0: no addresses from their prefixes */
@@ -50,13 +51,28 @@ enum {
     NC_N
 };
 
+/* an IPv4 address of an interface (net/addr4.c), host byte order */
+struct ip4a {
+    struct ip4a *next;
+    uint32_t ip, peer, mask;            /* peer: the other end's, or ip again; the subnet is peer's */
+    uint32_t bcast;                     /* the broadcast address given with it; 0: none was */
+    uint32_t metric;                    /* its subnet's route's */
+    uint64_t valid, pref;               /* its lifetimes' ends, in ticks; 0: forever */
+    uint8_t scope, proto;               /* RT_SCOPE_*, IFAPROT_* */
+    uint8_t secondary;                  /* its subnet has a primary before it */
+    uint8_t noprefix, noroute;          /* no route to its subnet: so asked, or the route deleted since */
+    uint8_t boot;                       /* net_init's own, until one is given */
+    char label[16];                     /* "eth0:1"; "": the interface's name */
+};
+
 struct netdev {
     int used;
     char name[16];
     int index;
     struct ns *net;              /* the network namespace it is in */
     uint8_t mac[6];
-    uint32_t ip, mask;           /* host byte order; ip 0: no address */
+    uint32_t ip;                 /* the first of its addresses (host byte order); 0: none */
+    struct ip4a *a4;             /* all of them (net/addr4.c) */
     int up;                      /* IFF_UP: what ip link set says, not the link */
     int nocarrier;               /* its driver says the link is down (Linux's carrier off) */
     int l3;                      /* no link layer: bare IPv4 packets (a TUN), no ARP */
@@ -93,6 +109,8 @@ struct netif {
     int lo_up, lo_addr;
     int ip_forwarding;           /* /proc/sys/net/ipv4/ip_forward: IPv4 routed between its interfaces */
     int ip_rp_filter[2];         /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
+    int ip_promote[2];           /* net.ipv4.conf.{all,default}.promote_secondaries */
+    struct ip4a *lo4;            /* lo's addresses beside 127.0.0.1 (net/addr4.c) */
     int tcp_rfc1337;             /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
     uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
     int port_lo, port_hi;        /* net.ipv4.ip_local_port_range: what a socket without a port gets (ephemeral_port) */
@@ -178,7 +196,7 @@ struct fib_route {
     struct ns *net;                     /* the namespace whose route it is (fib_route_add fills it in) */
 };
 struct fib_rule {
-    uint8_t used;
+    uint8_t used, protocol;
     uint32_t prio, table;
     uint8_t action, invert;
     uint32_t fwmark, fwmask;
@@ -209,6 +227,28 @@ int fib_rule_add(const struct fib_rule *u, int excl, int six);   /* six: IPv6's 
 int fib_rule_del(const struct fib_rule *u, unsigned has, int six);
 const struct fib_rule *fib_rule_at(int i, int six);
 #define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
+/* the source address the last net_route's route names (its own, or its
+   subnet's address), or 0 */
+extern uint32_t net_route_src;
+void fib_addr_gone(uint32_t ip);        /* no more ours: the routes that send from it go */
+/* an interface's IPv4 addresses (net/addr4.c); index 1: lo's others */
+struct ip4a **ip4_list(int index);
+int ip4_add(int index, const struct ip4a *n, int excl, int replace);
+void ip4_del(int index, struct ip4a *a);
+void ip4_flush(int index);
+void ip4_renamed(struct netdev *d);
+void ip4_timer(void);
+int ip4_plen(uint32_t mask);
+uint32_t ip4_mask(int plen);
+int ip4_in(const struct ip4a *a, uint32_t dst);
+int ip4_routed(const struct ip4a *a);
+const struct ip4a *ip4_subnet(const struct netdev *d, uint32_t dst);
+int ip4_has(const struct netdev *d, uint32_t ip);
+uint32_t ip4_primary(const struct netdev *d, uint32_t ip);
+int ip4_bcast(const struct netdev *d, uint32_t dst);
+int ip4_lo_has(uint32_t ip);
+uint32_t ip4_src(const struct netdev *d, uint32_t hop);
+void nl_addr4_notice(int index, const struct ip4a *a, int gone);     /* told to rtnetlink's listeners (netlink.c) */
 /* the interface with address ip (up or not), or 0 */
 struct netdev *net_addr_dev(uint32_t ip);
 /* ip is this host's: an interface's address, or 127/8 when lo has one */

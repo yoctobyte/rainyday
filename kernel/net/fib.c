@@ -26,15 +26,17 @@
 #define T_LOCAL   255
 #define T_DEFAULT 253
 
+uint32_t net_route_src;
+
 static struct fib_route routes[ROUTE_MAX];
 static const struct fib_rule rules4_default[RULE_MAX] = {
-    { 1, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 32767, T_DEFAULT, FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 2, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 2, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 2, 32767, T_DEFAULT, FR_TO_TBL, 0, 0, 0, -1 },
 };
 static const struct fib_rule rules6_default[RULE_MAX] = {     /* IPv6's (0165): Linux's two, local and main */
-    { 1, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 2, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
+    { 1, 2, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
 };
 
 /* the rules of the namespace at hand */
@@ -95,17 +97,21 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
         return best;
     for (int i = 0; i < NETDEV_MAX; i++) {     /* main: the subnets, then the default */
         struct netdev *d = &netdevs[i];
-        int pl = 0;
-        for (uint32_t m = d->mask; m & 0x80000000u; m <<= 1)
-            pl++;
         if (net_tx_opt.oif && d->index != net_tx_opt.oif)
             continue;
-        if (d->up && d->ip && netdev_here(d) && (dst & d->mask) == (d->ip & d->mask) && pl > best) {
+        if (!d->up || !d->ip || !netdev_here(d))
+            continue;
+        for (const struct ip4a *a = d->a4; a; a = a->next) {
+            int pl = ip4_plen(a->mask);
+            if (!ip4_in(a, dst) || !ip4_routed(a) || (pl == best ? (int)a->metric >= best_metric : pl < best))
+                continue;
             best = pl;
+            best_metric = (int)a->metric;
             memset(out, 0, sizeof *out);
             out->type = RTN_UNICAST;
             out->oif = d->index;
             out->plen = (uint8_t)pl;
+            out->prefsrc = a->ip;
         }
     }
     const struct netif *f = net_nif();
@@ -123,6 +129,7 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
 struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop)
 {
     const struct fib_rule *rules = rules_of(0);
+    net_route_src = 0;
     for (;;) {
         /* the rules by priority (an array kept sorted: fib_rule_add) */
         for (int i = 0; i < RULE_MAX; i++) {
@@ -150,6 +157,7 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop)
             if (!d || !d->up)
                 continue;
             *hop = r.gw ? r.gw : dst;
+            net_route_src = r.prefsrc;
             return d;
         }
         /* bound to an interface no route goes by: as if dst were on its
@@ -195,7 +203,8 @@ int fib_route_del(const struct fib_route *n, int any_metric)
     for (int i = 0; i < ROUTE_MAX; i++) {
         struct fib_route *r = &routes[i];
         if (r->used && r->net == net_now() && r->table == n->table && r->plen == n->plen && r->dst == n->dst &&
-            (any_metric || r->metric == n->metric) && (!n->oif || r->oif == n->oif)) {
+            (any_metric || r->metric == n->metric) && (!n->oif || r->oif == n->oif) && (!n->gw || r->gw == n->gw) &&
+            (!n->prefsrc || r->prefsrc == n->prefsrc) && (!n->protocol || r->protocol == n->protocol)) {
             r->used = 0;
             return 0;
         }
@@ -206,6 +215,13 @@ int fib_route_del(const struct fib_route *n, int any_metric)
 const struct fib_route *fib_route_at(int i)
 {
     return i >= 0 && i < ROUTE_MAX && routes[i].used && routes[i].net == net_now() ? &routes[i] : 0;
+}
+
+void fib_addr_gone(uint32_t ip)
+{
+    for (int i = 0; i < ROUTE_MAX; i++)
+        if (routes[i].used && routes[i].net == net_now() && routes[i].prefsrc == ip)
+            routes[i].used = 0;
 }
 
 /* an interface gone: its routes too, as Linux's */
@@ -233,7 +249,7 @@ int fib_rule_add(const struct fib_rule *n, int excl, int six)
         }
         if (excl && u->prio == n->prio && u->table == n->table && u->action == n->action &&
             u->fwmark == n->fwmark && u->fwmask == n->fwmask && u->invert == n->invert &&
-            u->suppress_plen == n->suppress_plen)
+            u->suppress_plen == n->suppress_plen && u->protocol == n->protocol)
             return -EEXIST;
     }
     if (at < 0)
@@ -277,7 +293,7 @@ int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
             continue;
         if ((has & FRH_SUPPRESS) && u->suppress_plen != n->suppress_plen)
             continue;
-        if (u->invert != n->invert)
+        if (u->invert != n->invert || (n->protocol && u->protocol != n->protocol))
             continue;
         u->used = 0;
         for (int j = i; j + 1 < RULE_MAX; j++) {

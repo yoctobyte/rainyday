@@ -76,7 +76,7 @@ static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 static void conf_init(struct netdev *d)
 {
     memset(d->conf, 0, sizeof d->conf);
-    d->conf[NC_RP_FILTER] = 0xFF;
+    d->conf[NC_RP_FILTER] = d->conf[NC_PROMOTE] = 0xFF;
     d->conf[NC_ACCEPT_RA] = d->conf[NC_AUTOCONF] = d->conf[NC_ACCEPT_DAD] = 1;
 }
 
@@ -159,7 +159,7 @@ static void netdev_leave(struct netdev *d)
         f->gw_index = 0;
     }
     forget_dev(d->index);
-    d->ip = d->mask = 0;
+    ip4_flush(d->index);
     net_ctx = was;
 }
 
@@ -202,8 +202,11 @@ void netdev_set_up(struct netdev *d, int up)
     d->up = up != 0;
     if (d->veth)
         veth_link(d);
-    if (up && !was)
+    if (up && !was) {
+        for (struct ip4a *a = d->a4; a; a = a->next)
+            a->noroute = 0;             /* (the subnets' routes are there again, as Linux) */
         net_arp_notify(d);
+    }
 }
 
 struct netdev *netdev_any(int index)
@@ -253,32 +256,35 @@ struct netdev *net_addr_dev(uint32_t ip)
     if (!ip)
         return 0;
     for (int i = 0; i < NETDEV_MAX; i++)
-        if (netdevs[i].ip == ip && netdev_here(&netdevs[i]))
+        if (netdevs[i].ip && netdev_here(&netdevs[i]) && ip4_has(&netdevs[i], ip))
             return &netdevs[i];
     return 0;
 }
 
 int net_is_ours(uint32_t ip)
 {
-    return ((ip >> 24) == 127 && *lo_addr_of(net_now())) || net_addr_dev(ip);
+    return ((ip >> 24) == 127 && *lo_addr_of(net_now())) || net_addr_dev(ip) || ip4_lo_has(ip);
 }
 
 uint32_t net_src_for(uint32_t dst)
 {
     if ((dst >> 24) == 127)
         return IP4(127, 0, 0, 1);
-    if (net_addr_dev(dst))
+    struct netdev *own = net_addr_dev(dst);
+    if (own)
+        return ip4_primary(own, dst);
+    if (ip4_lo_has(dst))
         return dst;
     uint32_t hop;
     struct netdev *d = net_route(dst, &hop);
-    return d ? d->ip : 0;
+    return !d ? 0 : net_route_src ? net_route_src : ip4_src(d, hop);
 }
 
 /* a packet to dst stays here: 127/8, or an up interface's address */
 static int to_us(uint32_t dst)
 {
     struct netdev *d = net_addr_dev(dst);
-    return (dst >> 24) == 127 || (d && d->up);
+    return (dst >> 24) == 127 || (d && d->up) || (ip4_lo_has(dst) && *lo_up_of(net_now()));
 }
 
 /* dst is a broadcast this host takes: all ones, or an up interface's subnet's */
@@ -286,7 +292,7 @@ static struct netdev *bcast_dev(uint32_t dst)
 {
     for (int i = 0; i < NETDEV_MAX; i++) {
         struct netdev *d = &netdevs[i];
-        if (d->up && netdev_here(d) && (dst == 0xFFFFFFFF || (d->ip && dst == (d->ip | ~d->mask))))
+        if (d->up && netdev_here(d) && (dst == 0xFFFFFFFF || ip4_bcast(d, dst)))
             return d;
     }
     return 0;
@@ -511,7 +517,7 @@ static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int cre
         }
 }
 
-static void arp_send(struct netdev *d, uint16_t op, const uint8_t *tha, uint32_t tpa, const uint8_t *dst_mac)
+static void arp_send(struct netdev *d, uint16_t op, uint32_t spa, const uint8_t *tha, uint32_t tpa, const uint8_t *dst_mac)
 {
     struct arp_pkt a;
     a.htype = htons(1);
@@ -520,7 +526,7 @@ static void arp_send(struct netdev *d, uint16_t op, const uint8_t *tha, uint32_t
     a.plen = 4;
     a.op = htons(op);
     memcpy(a.sha, d->mac, 6);
-    put32(a.spa, d->ip);
+    put32(a.spa, spa);
     memcpy(a.tha, tha, 6);
     put32(a.tpa, tpa);
     eth_send(d, dst_mac, ETH_P_ARP, &a, sizeof a);
@@ -530,8 +536,18 @@ static void arp_send(struct netdev *d, uint16_t op, const uint8_t *tha, uint32_t
 void net_arp_notify(struct netdev *d)
 {
     static const uint8_t all[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-    if (d->conf[NC_ARP_NOTIFY] && d->up && d->ip && !d->l3)
-        arp_send(d, 1, all, d->ip, all);
+    if (d->conf[NC_ARP_NOTIFY] && d->up && !d->l3)
+        for (const struct ip4a *a = d->a4; a; a = a->next)
+            arp_send(d, 1, a->ip, all, a->ip, all);
+}
+
+/* a packet waits for ip's MAC on d: we asked */
+static int arp_asked(const struct netdev *d, uint32_t ip)
+{
+    for (int i = 0; i < ARP_PENDING; i++)
+        if (pending_used[i] && pending[i].next_hop == ip && pending[i].index == d->index)
+            return 1;
+    return 0;
 }
 
 static void arp_rx(struct netdev *d, const uint8_t *p, size_t len)
@@ -542,18 +558,20 @@ static void arp_rx(struct netdev *d, const uint8_t *p, size_t len)
     if (ntohs(a->htype) != 1 || ntohs(a->ptype) != ETH_P_IP)
         return;
     uint32_t spa = get32(a->spa), tpa = get32(a->tpa);
-    /* learnt only from a neighbour on the interface's subnet, with a
+    /* learnt only from a neighbour on a subnet of the interface's (or one
+       we asked for: a gateway by a route of its own), with a
        unicast address that is not ours; a new entry only from a packet
        to us (a request for our address, or the reply to ours), as Linux:
        anything else updates what is there, and no one fills the cache
        with gratuitous ARPs or poisons it from off the subnet (the
        audit's low list, ticket 0031) */
-    int neighbour = d->ip && spa && spa != d->ip && (spa & d->mask) == (d->ip & d->mask) &&
-                    spa != (d->ip | ~d->mask) && !(a->sha[0] & 1);
+    int us = tpa && ip4_has(d, tpa);
+    int neighbour = spa && (ip4_subnet(d, spa) || arp_asked(d, spa)) && !ip4_has(d, spa) && !ip4_bcast(d, spa) &&
+                    !(a->sha[0] & 1);
     if (neighbour)
-        arp_learn(d, spa, a->sha, tpa == d->ip);
-    if (ntohs(a->op) == 1 && d->ip && tpa == d->ip)     /* a request for us */
-        arp_send(d, 2, a->sha, spa, a->sha);
+        arp_learn(d, spa, a->sha, us);
+    if (ntohs(a->op) == 1 && us)        /* a request for us */
+        arp_send(d, 2, tpa, a->sha, spa, a->sha);
 }
 
 /* ---- IPv4 ---- */
@@ -909,7 +927,8 @@ static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, 
     pending[slot].len = total;
     memcpy(pending[slot].data, pkt, total);
     static const uint8_t zero[6];
-    arp_send(d, 1, zero, hop, broadcast);
+    uint32_t from = get32(((const struct ip_hdr *)pkt)->src);
+    arp_send(d, 1, ip4_has(d, from) ? from : ip4_src(d, hop), zero, hop, broadcast);
     return 0;
 }
 
@@ -1134,7 +1153,7 @@ static int martian(const uint8_t *p, size_t len, int iif)
         return 1;
     if (src == 0)
         return dst != 0xFFFFFFFF && !bcast_dev(dst);
-    return net_addr_dev(src) != 0;
+    return net_addr_dev(src) != 0 || ip4_lo_has(src);
 }
 
 /* an IP packet from an interface (not from ourselves: loop_run) */
@@ -1243,6 +1262,7 @@ static void arp_failed(struct netdev *d, const uint8_t *pkt, size_t total)
 void net_timer(void)
 {
     loop_run();                         /* (what answers to ourselves left for later) */
+    ip4_timer();
     if (!any_up(1))
         return;
     /* parked packets older than three seconds: give up */
@@ -1303,6 +1323,10 @@ static void reap(void *arg)
             }
             *p = n->net.next_dying;
             fib_ns_gone(n->net.nif, n);
+            for (struct ip4a *a = n->net.nif->lo4, *nx; a; a = nx) {
+                nx = a->next;
+                kfree(a);
+            }
             ip6_ns_gone(n);
             frag_ns_gone(n);
             nft_ns_gone(n->net.nif, n);
@@ -1348,8 +1372,8 @@ void net_init(void)
         return;
     /* eth0 on QEMU's user-mode network: we are 10.0.2.15, the host is
        10.0.2.2 (the others: no address until one is given) */
-    d->ip = IP4(10, 0, 2, 15);
-    d->mask = IP4(255, 255, 255, 0);
+    struct ip4a a = { .ip = IP4(10, 0, 2, 15), .peer = IP4(10, 0, 2, 15), .mask = IP4(255, 255, 255, 0), .boot = 1 };
+    ip4_add(d->index, &a, 1, 0);
     d->up = 1;
     netif.gw = IP4(10, 0, 2, 2);
     netif.gw_index = d->index;

@@ -1486,7 +1486,12 @@ static int nat_expr(const struct expr *e, const uint32_t *regs)
     if (e->op == NAT_SNAT || e->op == NAT_MASQ) {
         if (e->op == NAT_MASQ) {
             struct netdev *d = nc.oif > 1 ? netdev_by_index(nc.oif) : 0;
-            a = nc.oif == 1 ? 0x7F000001 : d ? d->ip : 0;
+            a = nc.oif == 1 ? 0x7F000001 : 0;
+            if (d) {                    /* (as Linux: by the next hop, not the route's own source) */
+                uint32_t hop = t->d;
+                struct netdev *rd = net_route(t->d, &hop);
+                a = ip4_src(d, rd == d ? hop : t->d);
+            }
         } else {
             a = ha ? amin + (amax > amin ? (uint32_t)(net_hash(f->os, 0, 0) % ((uint64_t)amax - amin + 1)) : 0) : f->os;
         }
