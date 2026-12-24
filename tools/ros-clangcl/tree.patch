@@ -12,22 +12,9 @@ index 4f346d029bd..1b3b8e1e15b 100644
              -DCMAKE_C_COMPILER=cl
              -DCMAKE_CXX_COMPILER=cl)
 diff --git a/sdk/cmake/msvc.cmake b/sdk/cmake/msvc.cmake
-index 6293885..425dd7b 100644
 --- a/sdk/cmake/msvc.cmake
 +++ b/sdk/cmake/msvc.cmake
-@@ -1,6 +1,11 @@
- 
- if(CMAKE_BUILD_TYPE STREQUAL "Release")
-     add_compile_options(/Ox /Ob2 /Ot /Oy)
-+    # (i386: frame pointers kept, /Oy- after /Oy: rtl's RtlpCaptureContext reads its caller's frame by EBP; as
-+    #  ReactOS's GCC build's -fno-omit-frame-pointer)
-+    if(ARCH STREQUAL "i386")
-+        add_compile_options(/Oy-)
-+    endif()
-     # Avoid spam in clang-cl as it doesn't support /GT
-     if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-         add_compile_options(/GT)
-@@ -83,8 +88,8 @@ add_compile_options(/Zc:threadSafeInit-)
+@@ -83,8 +83,8 @@
  if(ARCH STREQUAL "amd64" AND MSVC_VERSION GREATER 1922)
      if (NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
          add_compile_options(/d2FH4-)
@@ -37,6 +24,22 @@ index 6293885..425dd7b 100644
  endif()
  
  # Workaround: Newer ARM64 builds do not inline interlocked functions by default.
+diff --git a/sdk/lib/rtl/CMakeLists.txt b/sdk/lib/rtl/CMakeLists.txt
+--- a/sdk/lib/rtl/CMakeLists.txt
++++ b/sdk/lib/rtl/CMakeLists.txt
+@@ -142,6 +142,12 @@
+ target_link_libraries(rtl PRIVATE pseh)
+ add_pch(rtl rtl.h SOURCE)
+ add_dependencies(rtl psdk asm)
++if(MSVC AND ARCH STREQUAL "i386")
++    # (frame pointers kept, /Oy- after Release's /Oy: RtlpCaptureContext reads its caller's frame by EBP, RtlUnwind's
++    #  ZwContinue context; as ReactOS's GCC build's -fno-omit-frame-pointer. rtl alone: all of ReactOS with /Oy-
++    #  left 32-bit Notepad++ and Inno Setup hanging)
++    target_compile_options(rtl PRIVATE /Oy-)
++endif()
+ 
+ add_asm_files(rtl_vista_asm ntuserdisp.s)
+ list(APPEND SOURCE_VISTA
 diff --git a/sdk/include/vcruntime/emmintrin.h b/sdk/include/vcruntime/emmintrin.h
 index dbdd3e41809..c9751656965 100644
 --- a/sdk/include/vcruntime/emmintrin.h
