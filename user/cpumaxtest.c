@@ -194,6 +194,22 @@ int main(void)
     waitpid(p, 0, 0);
     nap(0.1);
 
+    /* cpu.max.burst: what idle periods left, up to the burst, spent past the quota */
+    CHECK(!strcmp(get(CG "/a/b/cpu.max.burst"), "0\n"), "no burst at first: %s", get(CG "/a/b/cpu.max.burst"));
+    CHECK(put(CG "/a/b/cpu.max", "20000 100000") == 0, "20%%");
+    CHECK(put(CG "/a/b/cpu.max.burst", "30000") == -1 && errno == EINVAL, "a burst past the quota refused");
+    CHECK(put(CG "/a/b/cpu.max.burst", "20000") == 0 && !strcmp(get(CG "/a/b/cpu.max.burst"), "20000\n"), "burst 20000");
+    CHECK(put(CG "/a/b/cpu.max", "10000 100000") == -1 && errno == EINVAL, "a quota under the burst refused");
+    long b0 = stat_of(CG "/a/b/cpu.stat", "nr_bursts ");
+    nap(0.5);                           /* (idle: the bank fills) */
+    p = busy(CG "/a/b", 0);
+    s = share(CG "/a/b", 1);
+    long nb = stat_of(CG "/a/b/cpu.stat", "nr_bursts ") - b0, bu = stat_of(CG "/a/b/cpu.stat", "burst_usec ");
+    printf("cpumaxtest: 20%% with a burst of 20 ms: %.2f, %ld bursts, %ld us\n", s, nb, bu);
+    CHECK(nb >= 1 && bu >= 5000 && bu <= 25000, "the bank drawn on once idle: %ld bursts, %ld us", nb, bu);
+    CHECK(s > 0.15 && s < 0.32, "no more than quota and bank: %.2f", s);
+    end(p);
+
     CHECK(put(CG "/a/cgroup.subtree_control", "-cpu") == 0, "-cpu");
     CHECK(access(CG "/a/b/cpu.max", F_OK) == -1, "cpu.max gone");
     CHECK(rmdir(CG "/a/b") == 0 && rmdir(CG "/a") == 0, "rmdir");
