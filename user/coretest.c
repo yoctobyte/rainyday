@@ -1,8 +1,10 @@
 /* Rainyday: core dumps (kernel/coredump.c). A child that crashes with two
    threads leaves a core: its headers, notes (both threads, the signal's
    facts, the auxiliary vector, the files mapped) and memory looked at; what
-   gets none (no limit, not dumpable, SIGTERM); a symlink or a file
-   with other names in its place never written through; core_pattern's names; a program given the core by a pipe. Root.
+   gets none (no limit, not dumpable, SIGTERM, a program its user may run
+   and not read: ptrace does not see it either); a symlink or a file with
+   other names in its place never written through; core_pattern's names; a
+   program given the core by a pipe. Root.
    "coretest: ok". The same on Linux. */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -19,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/procfs.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -222,8 +225,72 @@ static int take(char **v)
     return 0;
 }
 
+/* a program the user (1000) may run: may its memory be seen? By a core, by
+   PR_GET_DUMPABLE and by the user's ptrace: bits 1, 2, 4 */
+static int seen(const char *prog)
+{
+    int st;
+    unlink("core");
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct rlimit r = { RLIM_INFINITY, RLIM_INFINITY };
+        setrlimit(RLIMIT_CORE, &r);
+        if (setgid(1000) < 0 || setuid(1000) < 0)
+            _exit(99);
+        int got = 0;
+        if (fork() == 0) {
+            execl(prog, prog, "-crash", (char *)0);
+            _exit(98);
+        }
+        wait(&st);
+        got |= WIFSIGNALED(st) && WCOREDUMP(st) ? 1 : 0;
+        if (fork() == 0) {
+            execl(prog, prog, "-dumpable", (char *)0);
+            _exit(98);
+        }
+        wait(&st);
+        got |= WIFEXITED(st) && WEXITSTATUS(st) == 1 ? 2 : 0;
+        pid_t t = fork();
+        if (t == 0) {
+            ptrace(PTRACE_TRACEME, 0, 0, 0);
+            execl(prog, prog, "-dumpable", (char *)0);
+            _exit(98);
+        }
+        waitpid(t, &st, 0);
+        errno = 0;
+        ptrace(PTRACE_PEEKDATA, t, (void *)marker, 0);
+        got |= errno == 0 ? 4 : 0;
+        kill(t, SIGKILL);
+        waitpid(t, &st, 0);
+        _exit(got);
+    }
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void unreadable(void)
+{
+    size_t n = 0;
+    char *b = load(self, &n);
+    int fd = open("prog", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    CHECK(b && write(fd, b, n) == (ssize_t)n, "a copy of the program");
+    close(fd);
+    free(b);
+    int r = seen("./prog");
+    CHECK(r == 7, "a program one may read: %d", r);
+    CHECK(chmod("prog", 0711) == 0, "chmod");
+    r = seen("./prog");
+    CHECK(r == 0, "a program one may run, not read, is seen: %d", r);
+    unlink("prog");
+    unlink("core");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "-dumpable"))
+        return prctl(PR_GET_DUMPABLE);
+    if (argc > 1 && !strcmp(argv[1], "-crash"))
+        abort();
     char was[256] = "", pidwas[16] = "", limwas[16] = "", path[256], text[512], want[512];
     struct stat st;
     pid_t pid;
@@ -286,7 +353,18 @@ int main(int argc, char **argv)
     CHECK(WTERMSIG(s) == SIGSEGV && !WCOREDUMP(s), "over a directory: %#x", s);
     rmdir("core");
 
+    unreadable();
+
     /* names */
+    put("/proc/sys/kernel/core_pattern", "in/%e/core");
+    CHECK(mkdir("in", 0777) == 0, "mkdir");
+    char old[32];
+    prctl(PR_GET_NAME, old);
+    prctl(PR_SET_NAME, "..");           /* (the child's too) */
+    s = crash(SEGV, &pid);
+    prctl(PR_SET_NAME, old);
+    CHECK(!WCOREDUMP(s) && none(), "a program named \"..\" chose the directory: %#x", s);
+    rmdir("in");
     put("/proc/sys/kernel/core_pattern", "c-%e-%p-%s-%u%%");
     s = crash(SEGV, &pid);
     snprintf(path, sizeof path, "c-%s-%d-11-0%%", me, pid);

@@ -495,6 +495,18 @@ static void add(struct text *t, const char *s, char slash)
     t->b[t->n] = 0;
 }
 
+/* a name a program chose (its own, the host's): no path of its own, neither
+   by a slash nor as "." or ".." nor by being empty */
+static void add_name(struct text *t, const char *s)
+{
+    size_t from = t->n;
+    add(t, s, '!');
+    if (t->n == from)
+        add(t, "!", '!');
+    else if (!strcmp(t->b + from, ".") || !strcmp(t->b + from, ".."))
+        t->b[from] = '!';
+}
+
 static void add_num(struct text *t, uint64_t v)
 {
     char d[24];
@@ -523,15 +535,15 @@ static int expand(struct text *t, const char **fp, struct proc *p, int sig)
     case 'd': add_num(t, 1); break;     /* (the mode it is dumped in: only dumpable ones are) */
     case 's': add_num(t, (uint64_t)sig); break;
     case 't': realtime_now(&sec, &ns); add_num(t, (uint64_t)sec); break;
-    case 'h': add(t, ns_of(p, NS_UTS)->uts.host, '!'); break;
-    case 'e': add(t, l->name, '!'); break;
+    case 'h': add_name(t, ns_of(p, NS_UTS)->uts.host); break;
+    case 'e': add_name(t, l->name); break;
     case 'f':
         for (const char *s = l->exe; *s; s++)
             if (*s == '/')
                 base = s + 1;
-        add(t, base, '!');
+        add_name(t, base);
         break;
-    case 'E': add(t, l->exe, '!'); break;
+    case 'E': add_name(t, l->exe); break;
     case 'c': add_num(t, p->rlim[4].cur); break;
     case 'F': add_num(t, 3); break;     /* (the program's descriptor for the process: to_program) */
     case 'C': add_num(t, (uint64_t)cpu_index()); break;
@@ -668,11 +680,20 @@ static int to_file(struct core *c, struct proc *p, int sig)
     return c->f != 0;
 }
 
+/* (any thread may have said no) */
+static int dumpable(struct proc *p)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (procs[i].state != P_UNUSED && procs[i].tgid == p->tgid && (procs[i].dumpable != 1 || procs[i].exec_gains))
+            return 0;
+    return 1;
+}
+
 int coredump(int sig)
 {
     struct proc *p = current, *l = proc_leader(p);
     int pipe = pattern[0] == '|', wrote = 0, counted = 0;
-    if (!core_signal(sig) || !p->mm || p->tgid == 1 || p->dumpable != 1 || p->exec_gains || l->group_exit || !pattern[0] ||
+    if (!core_signal(sig) || !p->mm || p->tgid == 1 || !dumpable(p) || l->group_exit || !pattern[0] ||
         (pipe ? p->rlim[4].cur == 1 : p->rlim[4].cur < PAGE_SIZE))
         return 0;
     if (pipe && core_pipe_limit && piping >= core_pipe_limit) {

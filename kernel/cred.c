@@ -569,7 +569,8 @@ int cred_exec(struct proc *p, struct inode *ip, int nosuid)
     if (setid || gained)
         p->pdeathsig = 0, p->dumpable = 0;
     else
-        p->dumpable = 1;
+        p->dumpable = may(ip, 4) == 0;  /* (a program its user may run and not read: nor by ptrace, /proc/PID/mem
+                                           or a core; Linux's would_dump) */
     p->suid = p->euid;
     p->sgid = p->egid;
     fs_follow(p);

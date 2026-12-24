@@ -445,6 +445,12 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         return err;
     }
 
+    /* its memory: not of one that became undumpable while traced (it exec'd
+       a program the tracer may not read), without the capability */
+    if ((req == PTRACE_PEEKTEXT || req == PTRACE_PEEKDATA || req == PTRACE_POKETEXT || req == PTRACE_POKEDATA) &&
+        !q->dumpable && !capable(CAP_SYS_PTRACE))
+        return -EIO;
+
     switch (req) {
     case PTRACE_PEEKTEXT:
     case PTRACE_PEEKDATA: {
