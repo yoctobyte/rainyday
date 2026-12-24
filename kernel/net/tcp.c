@@ -426,6 +426,23 @@ static void half_open_gone(struct tcb *t)
     t->listener = 0;
 }
 
+/* A connection its program closed: nothing is read from it any more (data
+   that comes is answered with a RST, or only acknowledged), and with all
+   it sent acknowledged nothing is sent again either: its buffers go. In
+   TIME_WAIT they held 2 buffers a connection for its two seconds: some
+   2000 closes filled 1 GiB and SYNs went unanswered. */
+static void orphan_slim(struct tcb *t)
+{
+    if (t->sock || t->listener)
+        return;
+    kfree(t->rbuf);
+    t->rbuf = 0;
+    if (!t->slen) {
+        kfree(t->sbuf);
+        t->sbuf = 0;
+    }
+}
+
 static void tcb_free(struct tcb *t)
 {
     for (struct tcb **pp = &tcbs; *pp; pp = &(*pp)->next)
@@ -985,6 +1002,8 @@ synchronized:
 
     take_ack(t, ack, swnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)));
     int fin_acked = t->fin_sent && t->snd_una == t->snd_nxt;
+    if (fin_acked)
+        orphan_slim(t);
     switch (t->state) {
     case FIN_WAIT_1:
         if (fin_acked) {
@@ -1572,12 +1591,15 @@ static void tcp_close_held(struct socket *s)
         }
         t->fin_wanted = 1;
         t->orphan_until = ticks + ORPHAN_TIME;
+        orphan_slim(t);
         output(t);
         return;
     case FIN_WAIT_2:
         t->dead_at = ticks + 60 * HZ;
+        orphan_slim(t);
         return;
     default:
+        orphan_slim(t);
         return;                         /* finishing on its own */
     }
 }
