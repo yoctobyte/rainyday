@@ -1,5 +1,5 @@
 ---
-id: 0206
+id: 0209
 type: feature
 area: security
 prio: 45
@@ -10,7 +10,7 @@ created: 2026-12-24
 summary: Firefox's and Chromium's sandboxes on Rainyday without real user namespaces (0070's decision): seccomp and Landlock as complete as they need; if not enough, a sandbox-only namespace that only takes away
 ---
 
-# 0206 Browser sandboxes without user namespaces: seccomp and Landlock as they need, maybe a sandbox-only namespace
+# 0209 Browser sandboxes without user namespaces: seccomp and Landlock as they need, maybe a sandbox-only namespace
 
 What and why.
 
