@@ -428,6 +428,7 @@ if [ -e /bin/nthello.exe ]; then
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
+        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *) rm -f "$p";; esac; done   # (a window's last picture comes at its destruction: the one before's too)
         /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
         i=0; while [ $i -lt 300 ] && [ -z "$(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32')" ]; do usleep 100000; i=$((i+1)); done
         usleep 1000000
