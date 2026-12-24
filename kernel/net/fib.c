@@ -78,6 +78,8 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
         struct fib_route *r = &routes[i];
         if (!r->used || r->table != t || r->net != net_now() || (dst & plen_mask(r->plen)) != r->dst)
             continue;
+        if (net_tx_opt.oif && r->type == RTN_UNICAST && r->oif != net_tx_opt.oif)
+            continue;                   /* (a socket bound to another interface) */
         if (r->type == RTN_UNICAST && r->oif) {
             struct netdev *d = netdev_by_index(r->oif);
             if (!d || !d->up)
@@ -96,6 +98,8 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
         int pl = 0;
         for (uint32_t m = d->mask; m & 0x80000000u; m <<= 1)
             pl++;
+        if (net_tx_opt.oif && d->index != net_tx_opt.oif)
+            continue;
         if (d->up && d->ip && netdev_here(d) && (dst & d->mask) == (d->ip & d->mask) && pl > best) {
             best = pl;
             memset(out, 0, sizeof *out);
@@ -106,7 +110,7 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
     }
     const struct netif *f = net_nif();
     struct netdev *g = netdev_by_index(f->gw_index);
-    if (best < 0 && g && g->up && f->gw) {
+    if (best < 0 && g && g->up && f->gw && (!net_tx_opt.oif || g->index == net_tx_opt.oif)) {
         best = 0;
         memset(out, 0, sizeof *out);
         out->type = RTN_UNICAST;
@@ -148,7 +152,11 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop)
             *hop = r.gw ? r.gw : dst;
             return d;
         }
-        return 0;
+        /* bound to an interface no route goes by: as if dst were on its
+           link (Linux's too) */
+        struct netdev *own = net_tx_opt.oif ? netdev_by_index(net_tx_opt.oif) : 0;
+        *hop = dst;
+        return own && own->up ? own : 0;
     }
 }
 

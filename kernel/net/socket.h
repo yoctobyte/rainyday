@@ -49,6 +49,16 @@ struct credmark {                /* a stream's bytes from offset at on: written 
 
 #define RQ_MAX 64                /* datagrams a socket keeps waiting */
 
+/* the options that are one number each (sockopt.c's table: what 0 stands for, and who heeds them) */
+struct sockopts {
+    int32_t debug, keepalive, oobinline, no_check, priority, reuseport, rcvlowat, passsec, busy_poll, incoming_cpu;
+    int32_t linger, linger_s, bindif, stamp;    /* SO_LINGER; the interface it is bound to; which SO_TIMESTAMP* */
+    int32_t tos, ttl, pktinfo, recvttl, recvtos, freebind, late_port;
+    int32_t pktinfo6, recvhlim6, recvtclass6, tclass6, autoflow, addrpref;
+    int32_t mcttl, mcnoloop, mcnotall, mcnoloop6;   /* (the last three: 1 where the option is 0) */
+    int32_t nodelay, cork, maxseg, keepidle, keepintvl, keepcnt, syncnt, defer, user_timeout;
+};
+
 struct dgram {
     struct dgram *next;
     struct urights *rights;     /* AF_UNIX: what came with it (else unused) */
@@ -65,12 +75,28 @@ struct dgram {
     uint32_t nl_port, nl_groups;   /* AF_NETLINK: the sender (0: the kernel), the group it went to */
     int32_t cr_pid;             /* and its credentials (SCM_CREDENTIALS) */
     uint32_t cr_uid, cr_gid;
+    int rx_if;                  /* IP: the interface it came in on, its TTL, TOS and destination (recvmsg's) */
+    uint8_t rx_ttl, rx_tos, rx_dst[16];
+    int64_t at_sec, at_ns;      /* when (SO_TIMESTAMP) */
     uint8_t data[];
 };
 
 struct tcb;
 
 struct inode;
+
+/* sockopt.c */
+long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t len);
+long sockopt_get(struct socket *s, int level, int opt, uint64_t val, uint32_t len, uint64_t lenp);
+int sockopt_num(struct socket *s, int level, int opt);  /* what it is set to, or its default */
+void tcp_opts_changed(struct socket *s);
+void mc4_leave_all(struct socket *s);   /* (at its close) */
+int tcp_mss_now(struct socket *s, int otherwise);
+/* around a send of s's: its mark, cgroup, TTL, TOS and interface */
+uint32_t sock_tx_begin(struct socket *s, uint32_t dst);     /* (the source address) */
+void sock_tx_end(void);
+/* two sockets may have one port: SO_REUSEPORT on both, one user's */
+int sock_shares(const struct socket *a, const struct socket *b);
 
 /* a sleep on chan of a call that receives (accepts) or sends (connects)
    on s: 0 (look again), -EINTR, or -EAGAIN: SO_RCVTIMEO's or SO_SNDTIMEO's
@@ -154,6 +180,12 @@ struct socket {
     int tp_ignore_out;          /* PACKET_IGNORE_OUTGOING */
     uint32_t tp_packets, tp_drops;      /* PACKET_STATISTICS, since last read */
     /* ICMP errors (ticket 0093): IP_RECVERR's queue, read by recvmsg(MSG_ERRQUEUE) */
+    struct sockopts o;
+    struct { uint32_t g; int index; } mc4[8];   /* IP_ADD_MEMBERSHIP's groups (g 0: free) */
+    int mcif4;                  /* IP_MULTICAST_IF */
+    uint32_t icmp_filter;       /* ICMP_FILTER: a set bit blocks that type (raw ICMP) */
+    int bound4;                 /* bind gave it an IPv4 address (a connect keeps it) */
+    int64_t last_at[2];         /* AF_UNIX: when the message last read was sent (SO_TIMESTAMP) */
     uint64_t rcvtimeo, sndtimeo;    /* SO_RCVTIMEO, SO_SNDTIMEO: ticks (0: for ever) */
     int recverr, recverr6;      /* (IPV6_RECVERR's: ICMPv6's errors) */
     struct errq *eq_head, *eq_tail;

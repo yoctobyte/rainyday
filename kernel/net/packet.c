@@ -584,10 +584,13 @@ int raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint3
     for (struct socket *s = sock_first(); s; s = s->next) {
         if (s->domain != AF_INET || s->v6 || s->type != SOCK_RAW || s->proto != proto || s->net != net_now())
             continue;
-        if (s->lip && s->lip != dst)
+        if ((s->lip && s->lip != dst) || (s->o.bindif && s->o.bindif != net_rx_pkt.iif))
             continue;
         if (s->connected && s->rip != src)
             continue;
+        size_t ihl = (size_t)(pkt[0] & 15) * 4;
+        if (s->icmp_filter && proto == IPPROTO_ICMP && len > ihl && pkt[ihl] < 32 && (s->icmp_filter >> pkt[ihl] & 1))
+            continue;                   /* (ICMP_FILTER) */
         uint32_t keep = filter_keep(s, pkt, len, &c);
         if (!keep || !cg_in(s->cg))
             continue;
@@ -607,18 +610,18 @@ long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n)
             return n < 20 ? -EINVAL : -EMSGSIZE;
         uint8_t pkt[ETH_MTU];
         memcpy(pkt, buf, n);
-        net_tx_mark = s->mark, net_tx_cg = s->cg;
+        sock_tx_begin(s, dst);
         int r = ip_send_packet(pkt, n, dst);
-        net_tx_mark = 0, net_tx_cg = 0;
+        sock_tx_end();
         if (r < 0)
             return r == IP_FILTERED ? -EPERM : -ENETUNREACH;
         return (long)n;
     }
     if (n > ETH_MTU - 20)
         return -EMSGSIZE;
-    net_tx_mark = s->mark, net_tx_cg = s->cg;
-    int r = ip_send(s->lip, dst, (uint8_t)s->proto, buf, n);
-    net_tx_mark = 0, net_tx_cg = 0;
+    uint32_t src = sock_tx_begin(s, dst);
+    int r = ip_send(src, dst, (uint8_t)s->proto, buf, n);
+    sock_tx_end();
     if (r < 0)
         return r == IP_FILTERED ? -EPERM : -ENETUNREACH;
     return (long)n;

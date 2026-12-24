@@ -708,6 +708,8 @@ void lo_set_up(int up)
         *lo_addr_of(n) = 1;             /* Linux's inetdev gives lo 127.0.0.1/8 */
 }
 
+struct net_tx_opt net_tx_opt;
+
 int ip_dontfrag;                        /* the sender's IP_MTU_DISCOVER DO/PROBE: too big is EMSGSIZE */
 
 static int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
@@ -718,6 +720,7 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
 {
     net_loop_defer(1);
     int r = ip_send_now(src, dst, proto, payload, len);
+    net_tx_mark = 0, net_mc_noloop = 0, net_tx_opt = (struct net_tx_opt){ 0 };     /* (answers made below are not the sender's) */
     net_loop_defer(0);
     return r;
 }
@@ -731,7 +734,7 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
         return -EMSGSIZE;
     uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
-    if ((!local && !any_up(0)) || len + sizeof(struct ip_hdr) > 65535)
+    if ((!local && net_tx_opt.oif != 1 && !any_up(0)) || len + sizeof(struct ip_hdr) > 65535)
         return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
     struct netdev *od = local ? 0 : net_route(dst, &hop);
@@ -743,11 +746,12 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
         src = net_src_for(dst);
     struct ip_hdr *h = (struct ip_hdr *)pkt;
     h->vhl = 0x45;
-    h->tos = 0;
+    h->tos = net_tx_opt.tos;
     h->len = htons((uint16_t)(sizeof *h + len));
     h->id = htons(ip_ident(src, dst, proto));
     h->frag = htons(0x4000);            /* don't fragment */
-    h->ttl = 64;
+    h->ttl = net_tx_opt.ttl ? net_tx_opt.ttl : 64;
+    net_tx_opt.ttl = net_tx_opt.tos = 0;
     h->proto = proto;
     h->sum = 0;
     put32(h->src, src);
@@ -812,11 +816,16 @@ static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, siz
 static int route4(uint32_t src, uint32_t dst, int local, struct netdev **d, uint32_t *hop)
 {
     *hop = 0;
-    if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
-        *d = net_addr_dev(src);
+    if (dst == 0xFFFFFFFF) {            /* out of the socket's interface, or the source address's, else the first up */
+        *d = net_tx_opt.oif ? netdev_by_index(net_tx_opt.oif) : net_addr_dev(src);
         if (!*d || !(*d)->up)
             *d = bcast_dev(dst);
         return *d ? 2 : 0;
+    }
+    if ((dst >> 28) == 14) {            /* a group: by the socket's interface, or as routed; not by a gateway */
+        *d = net_route(dst, hop);
+        *hop = dst;
+        return net_tx_opt.oif == 1 ? 1 : *d ? 4 : 0;
     }
     if ((*d = bcast_dev(dst)))
         return 2;
@@ -860,13 +869,19 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
         return IP_FILTERED;
     if (k == 1)
         return loop_send(pkt, total);
-    return dev_out4(d, hop, k == 2, pkt, total);
+    if (k == 4 && pkt[9] != 2 && !net_mc_noloop && mc4_joined(nd, d->index))
+        loop_send(pkt, total);          /* (joined here too: a copy, IP_MULTICAST_LOOP's default) */
+    return dev_out4(d, hop, k == 2 || k == 4, pkt, total);
 }
 
 /* one frame's worth out of d: to everyone (bcast), or the next hop's MAC
    (asked for by ARP, the packet parked meanwhile) */
 static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, size_t total)
 {
+    if (bcast && (hop >> 28) == 14) {   /* (RFC 1112: the group's low 23 bits) */
+        uint8_t mac[6] = { 1, 0, 0x5E, (uint8_t)(hop >> 16 & 0x7F), (uint8_t)(hop >> 8), (uint8_t)hop };
+        return eth_send(d, mac, ETH_P_IP, pkt, total);
+    }
     if (bcast)
         return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     if (d->l3)
@@ -1069,7 +1084,8 @@ static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
     if (!nft_hook(NFT_PREROUTING, p, total, iif, 0))
         goto out;
     uint32_t dst = get32(h->dst);       /* (after prerouting's NAT) */
-    if (!to_us(dst) && !bcast_dev(dst)) {
+    int mc = (dst >> 28) == 14;
+    if (mc ? !mc4_joined(dst, iif) : !to_us(dst) && !bcast_dev(dst)) {
         if (net_nif()->ip_forwarding)
             ip_forward(p, total, iif);
         goto out;
@@ -1087,7 +1103,11 @@ static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
         if (!udp_rx(src, dst, payload, plen))
             icmp_error(p, total, 3, 3); /* (no socket: port unreachable, as Linux) */
         break;
-    case IPPROTO_TCP:  tcp_rx(src, dst, payload, plen); break;
+    case IPPROTO_TCP:
+        if (!mc)
+            tcp_rx(src, dst, payload, plen);
+        break;
+    case 2: igmp_rx(dst, payload, plen, iif); break;
     default:
         if (!raw)
             icmp_error(p, total, 3, 2); /* (a protocol nobody takes: protocol unreachable, as Linux) */

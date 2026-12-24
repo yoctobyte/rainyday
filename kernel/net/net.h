@@ -178,6 +178,16 @@ struct fib_rule {
 };
 extern uint32_t net_tx_mark;
 struct cgroup;
+/* the sender's wishes for the packet ip_send or ip6_send makes next: TTL (0:
+   the default) and TOS, taken once; the interface it must leave by (0: the
+   routes say), until ip_send ends */
+extern struct net_tx_opt { uint8_t ttl, tos; int oif; } net_tx_opt;
+/* IPv4 multicast (net/igmp.c): a socket here joined g on interface iif
+   (lo's 1: on any); a report or a leave sent; a query answered */
+int mc4_joined(uint32_t g, int iif);
+void igmp_tell(uint32_t g, int index, int leave);
+void igmp_rx(uint32_t dst, const uint8_t *m, size_t len, int iif);
+extern int net_mc_noloop;               /* the sender's IP_MULTICAST_LOOP (or IPv6's) is off */
 extern struct cgroup *net_tx_cg;        /* the sending socket's cgroup, around ip_send: for its one packet */
 extern struct rx_pkt { const uint8_t *p; size_t len; int iif; } net_rx_pkt;     /* the packet being given to sockets */
 int cg_out(const uint8_t *pkt, size_t len, int ifindex);   /* the cgroups' packet programs: may it go? */

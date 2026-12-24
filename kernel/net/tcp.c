@@ -149,6 +149,13 @@ struct tcb {
     struct socket *listener;            /* for a connection from a listen socket */
     struct tcb *qnext;                  /* the listener's accept queue */
     struct tcb *next;
+    /* its socket's options (tcp_opts_changed; a listener's connections get its): kept past the socket's close */
+    uint8_t ttl, tos;                   /* (0: the default) */
+    int oif, maxseg, syncnt;            /* SO_BINDTODEVICE, TCP_MAXSEG, TCP_SYNCNT */
+    uint32_t user_timeout;              /* TCP_USER_TIMEOUT, in ticks */
+    uint64_t stuck_since;               /* the oldest byte not acknowledged waits since then, or since the last progress */
+    uint64_t heard_at, probed_at;       /* SO_KEEPALIVE: the peer last heard, the last probe */
+    int probes;
     struct ns *net;                     /* its network namespace (held) */
     struct cgroup *cg;                  /* its socket's or listener's cgroup (held; 0206) */
 };
@@ -242,10 +249,13 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     h->wnd = htons((uint16_t)(w >> shift));
     h->sum = 0;
     h->urg = 0;
+    net_tx_opt = (struct net_tx_opt){ t->ttl, t->tos, t->oif };
     if (flags & F_SYN) {                /* MSS option */
         seg[sizeof *h] = 2;
         seg[sizeof *h + 1] = 4;
         uint16_t ours = t->v6 ? mss_to6(t->rip6, t->scope) : mss_to(t->rip);
+        if (t->maxseg && ours > t->maxseg)
+            ours = (uint16_t)t->maxseg;
         seg[sizeof *h + 2] = (uint8_t)(ours >> 8);
         seg[sizeof *h + 3] = (uint8_t)ours;
         if (ws) {                       /* NOP, window scale */
@@ -261,12 +271,15 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
         uint8_t src6[16];
         if (!in6_is_any(t->lip6))
             memcpy(src6, t->lip6, 16);
-        else if (!ip6_src_for(t->rip6, t->scope, src6))
+        else if (!ip6_src_for(t->rip6, t->scope, src6)) {
+            net_tx_opt = (struct net_tx_opt){ 0 };
             return -ENETUNREACH;
+        }
         h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
         net_tx_mark = t->sock ? t->sock->mark : 0;
         net_tx_cg = t->cg;
-        int r6 = ip6_send(src6, t->rip6, t->scope, IPPROTO_TCP, 0, seg, hl + len);
+        int r6 = ip6_send(src6, t->rip6, t->scope ? t->scope : t->oif, IPPROTO_TCP, 0, seg, hl + len);
+        net_tx_opt = (struct net_tx_opt){ 0 };
         net_tx_mark = 0;
         net_tx_cg = 0;
         return r6 == IP_FILTERED ? -1 : r6;
@@ -276,6 +289,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     net_tx_mark = t->sock ? t->sock->mark : 0;
     net_tx_cg = t->cg;
     int r = ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
+    net_tx_opt = (struct net_tx_opt){ 0 };
     net_tx_mark = 0;
     net_tx_cg = 0;
     return r;
@@ -321,6 +335,32 @@ static void arm(struct tcb *t)
 {
     if (!t->rto_at)
         t->rto_at = ticks + t->rto;
+    if (t->user_timeout && t->rto_at > t->stuck_since + t->user_timeout && ticks < t->stuck_since + t->user_timeout)
+        t->rto_at = t->stuck_since + t->user_timeout;   /* (TCP_USER_TIMEOUT: looked at in time) */
+}
+
+/* the options of its socket's a connection heeds, from the socket */
+static void opts_from(struct tcb *t, const struct socket *s)
+{
+    t->ttl = (uint8_t)(t->v6 ? s->hlim6 : s->o.ttl);
+    t->tos = (uint8_t)(t->v6 ? s->o.tclass6 : s->o.tos);
+    t->oif = s->o.bindif == 1 /* lo */ ? 0 : s->o.bindif;
+    t->maxseg = s->o.maxseg;
+    if (t->maxseg && t->mss > t->maxseg)
+        t->mss = (uint16_t)t->maxseg;
+    t->syncnt = s->o.syncnt;
+    t->user_timeout = s->o.user_timeout ? (uint32_t)(((uint64_t)s->o.user_timeout * HZ + 999) / 1000) : 0;
+}
+
+void tcp_opts_changed(struct socket *s)
+{
+    if (s->tcb)
+        opts_from(s->tcb, s);
+}
+
+int tcp_mss_now(struct socket *s, int otherwise)
+{
+    return s->tcb && s->tcb->state != LISTEN && s->tcb->state != CLOSED ? s->tcb->mss : otherwise;
 }
 
 /* the ACK RFC 793 sends for a segment out of the window, at most one each
@@ -537,6 +577,8 @@ static void output(struct tcb *t)
     }
     if (t->fin_wanted && !t->fin_sent && t->snd_nxt - t->snd_una == t->slen) {
         uint32_t seq = t->snd_nxt;
+        if (!t->slen && seq == t->snd_max)
+            t->stuck_since = ticks;
         t->snd_nxt++;
         if (seq_lt(t->snd_max, t->snd_nxt))
             t->snd_max = t->snd_nxt;
@@ -601,38 +643,58 @@ void tcp_icmp_err6(const uint8_t *lip6, uint16_t lport, const uint8_t *rip6, uin
     }
 }
 
+/* listener t against the best so far: bound to the address, to the
+   interface, before others; of SO_REUSEPORT's equals one by the peer
+   (always the same: the cookies' last ACK finds it again) */
+struct pick { struct tcb *best; int score; uint32_t same, hash; };
+
+static void pick_listener(struct pick *p, struct tcb *t, int exact)
+{
+    int score = exact * 2 + (t->sock && t->sock->o.bindif);
+    if (!p->best || score > p->score) {
+        p->best = t, p->score = score, p->same = 1;
+    } else if (score == p->score && t->sock && p->best->sock && sock_shares(t->sock, p->best->sock)) {
+        p->same++;
+        if ((p->hash * (p->same * 2 + 1) >> 8) % p->same == 0)
+            p->best = t;
+    }
+}
+
 static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport)
 {
-    struct tcb *listen = 0;
+    struct pick p = { 0, 0, 0, (src ^ (uint32_t)sport << 16 ^ sport) * 0x9E3779B1u };
+    p.hash ^= p.hash >> 15;
+    int in = net_rx_pkt.iif;
+#define IF_OK(t) (!(t)->sock || !(t)->sock->o.bindif || (t)->sock->o.bindif == in)
     if (rx6.on) {                       /* IPv6: by the whole addresses */
         for (struct tcb *t = tcbs; t; t = t->next) {
-            if (t->lport != dport || t->net != net_now())
+            if (t->lport != dport || t->net != net_now() || !IF_OK(t))
                 continue;
             if (t->state == LISTEN) {
                 if (!(t->acc & ACC6))
                     continue;
-                if (in6_eq(t->lip6, rx6.dst) || (in6_is_any(t->lip6) && !listen))
-                    listen = t;
+                if (in6_eq(t->lip6, rx6.dst) || in6_is_any(t->lip6))
+                    pick_listener(&p, t, !in6_is_any(t->lip6));
                 continue;
             }
             if (t->v6 && in6_eq(t->rip6, rx6.src) && t->rport == sport &&
                 (in6_is_any(t->lip6) || in6_eq(t->lip6, rx6.dst)))
                 return t;
         }
-        return listen;
+        return p.best;
     }
     for (struct tcb *t = tcbs; t; t = t->next) {
-        if (t->lport != dport || t->net != net_now() || t->v6 || (t->state == LISTEN && !(t->acc & ACC4)))
+        if (t->lport != dport || t->net != net_now() || t->v6 || !IF_OK(t) || (t->state == LISTEN && !(t->acc & ACC4)))
             continue;
         if (t->state == LISTEN) {
-            if (t->lip == dst || (!t->lip && !listen))    /* the one bound to dst first */
-                listen = t;
+            if (t->lip == dst || !t->lip)
+                pick_listener(&p, t, t->lip != 0);
             continue;
         }
         if (t->rip == src && t->rport == sport && (!t->lip || t->lip == dst))
             return t;
     }
-    return listen;
+    return p.best;
 }
 
 /* a SYN's options: the MSS into t; the window scale it offers, or -1 */
@@ -655,6 +717,8 @@ static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
             /* (0 stalled the connection: output sent nothing, for ever) */
             uint16_t most = mss_to(t->rip);
             t->mss = m < MSS_MIN ? MSS_MIN : m < most ? m : most;
+            if (t->maxseg && t->mss > t->maxseg)
+                t->mss = (uint16_t)t->maxseg;
         }
         if (kind == 3 && opt[i + 1] == 3 && i + 2 < len)
             ws = opt[i + 2] > 14 ? 14 : opt[i + 2];     /* (RFC 7323: 14 at most) */
@@ -740,6 +804,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
                 t->cwnd = 4u * SBUF;
         }
         t->snd_una = ack;
+        t->stuck_since = ticks;
         t->retries = 0, t->soft_err = 0;
         t->dupacks = 0;
         if (t->rtt_on && seq_le(t->rtt_seq, ack)) {
@@ -857,6 +922,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             c->rcv_nxt = seq;
             c->snd_wnd = wnd;
             c->mss = cookie_mss[mi];
+            opts_from(c, l);
             c->state = ESTABLISHED;
             c->listener = l;
             enqueue_accept(c);
@@ -885,6 +951,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         c->rcv_nxt = seq + 1;
         c->snd_wnd = wnd;
         c->listener = l;
+        opts_from(c, l);
+        c->stuck_since = ticks;
         t->nsyn++;
         int pws = parse_mss(c, seg + sizeof *h, hl - sizeof *h);
         c->ws_offer = pws >= 0;         /* (our SYN-ACK offers one only if the SYN did) */
@@ -981,6 +1049,8 @@ synchronized:
         oow_ack(t);
         return;
     }
+    t->heard_at = ticks;
+    t->probes = 0;
     if (t->state == SYN_RCVD) {
         /* not the ACK of our SYN, or no listener left to take it (it was
            closed: the audit's H4, a fault on a null listener): the
@@ -1111,6 +1181,29 @@ void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
     net_loop_defer(0);
 }
 
+/* SO_KEEPALIVE: nothing heard for TCP_KEEPIDLE seconds: a segment from
+   before the window every TCP_KEEPINTVL, which a living peer answers with
+   an ACK; after TCP_KEEPCNT without one (or TCP_USER_TIMEOUT) ETIMEDOUT */
+static void keepalive(struct tcb *t)
+{
+    struct socket *s = t->sock;
+    if (!t->heard_at)
+        t->heard_at = ticks;
+    uint64_t idle = (uint64_t)sockopt_num(s, IPPROTO_TCP, 4) * HZ, every = (uint64_t)sockopt_num(s, IPPROTO_TCP, 5) * HZ;
+    if (ticks < t->heard_at + idle || (t->probes && ticks < t->probed_at + every))
+        return;
+    if (t->user_timeout ? t->probes && ticks >= t->heard_at + t->user_timeout
+                        : t->probes >= sockopt_num(s, IPPROTO_TCP, 6)) {
+        send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+        t->err = t->soft_err ? t->soft_err : ETIMEDOUT;
+        to_closed(t);
+        return;
+    }
+    t->probes++;
+    t->probed_at = ticks;
+    send_seg(t, t->snd_una - 1, F_ACK, 0, 0);
+}
+
 static void tcp_timer_held(void)
 {
     struct tcb *t = tcbs;
@@ -1127,7 +1220,8 @@ static void tcp_timer_held(void)
             to_closed(t);
         } else if (t->rto_at && ticks >= t->rto_at) {
             t->rto_at = 0;
-            if (++t->retries > MAX_RETRIES) {
+            if (++t->retries > (t->state == SYN_SENT && t->syncnt ? t->syncnt : MAX_RETRIES) ||
+                (t->user_timeout && ticks >= t->stuck_since + t->user_timeout)) {
                 t->err = t->soft_err ? t->soft_err : ETIMEDOUT;
                 if (t->state == SYN_RCVD)
                     half_open_gone(t);
@@ -1170,6 +1264,9 @@ static void tcp_timer_held(void)
         } else if (!t->rto_at && t->slen > t->snd_nxt - t->snd_una && t->snd_wnd == 0 &&
                    (t->state == ESTABLISHED || t->state == CLOSE_WAIT)) {
             t->rto_at = ticks + t->rto;         /* probe the closed window later */
+        } else if (t->sock && t->sock->o.keepalive && !t->slen && t->snd_una == t->snd_nxt &&
+                   (t->state == ESTABLISHED || t->state == CLOSE_WAIT || t->state == FIN_WAIT_2)) {
+            keepalive(t);
         }
         t = next;
     }
@@ -1232,8 +1329,13 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
         s->tcb = 0;
         tcb_free(o);
     }
-    if ((ip >> 24) == 127 ? !loopback_ok() : !net_src_for(ip))
+    net_tx_opt.oif = s->o.bindif == 1 /* lo */ ? 0 : s->o.bindif;
+    uint32_t src = net_src_for(ip);
+    net_tx_opt.oif = 0;
+    if ((ip >> 28) == 14 || ((ip >> 24) == 127 ? !loopback_ok() : !src))
         return -ENETUNREACH;
+    if (s->bound4)
+        src = s->lip;                   /* (bind's address: it was the route's, whatever bind had said) */
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
     if (!s->lport)
@@ -1242,11 +1344,13 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     if (!t)
         return -ENOMEM;
     t->lport = s->lport;
-    t->lip = net_src_for(ip);
+    t->lip = src;
     t->rip = ip;
     t->rport = port;
     t->sock = s;
     t->state = SYN_SENT;
+    opts_from(t, s);
+    t->stuck_since = ticks;
     t->ws_offer = 1;                    /* (scaled only if the SYN-ACK has one too) */
     s->tcb = t;
     s->lip = t->lip;
@@ -1293,7 +1397,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     uint8_t src6[16];
     if (!in6_is_any(s->lip6))
         memcpy(src6, s->lip6, 16);
-    else if (!ip6_src_for(a6, (int)scope, src6))
+    else if (!ip6_src_for(a6, scope ? (int)scope : s->o.bindif, src6))
         return in6_is_ll(a6) && !scope ? -EINVAL : -ENETUNREACH;
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
@@ -1312,6 +1416,8 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     t->rport = port;
     t->sock = s;
     t->state = SYN_SENT;
+    opts_from(t, s);
+    t->stuck_since = ticks;
     t->ws_offer = 1;
     s->tcb = t;
     s->in6 = 1;
@@ -1367,6 +1473,8 @@ int tcp_listen(struct socket *s, int backlog)
     int acc = acc_of(s);
     for (struct tcb *o = tcbs; o; o = o->next)
         if (o->state == LISTEN && o->lport == s->lport && o->net == s->net &&
+            !(o->sock && (sock_shares(o->sock, s) ||
+                          (o->sock->o.bindif && s->o.bindif && o->sock->o.bindif != s->o.bindif))) &&
             (((o->acc & acc & ACC4) && (o->lip == s->lip || !o->lip || !s->lip)) ||
              ((o->acc & acc & ACC6) && (in6_eq(o->lip6, s->lip6) || in6_is_any(o->lip6) || in6_is_any(s->lip6)))))
             return -EADDRINUSE;
@@ -1374,6 +1482,7 @@ int tcp_listen(struct socket *s, int backlog)
     if (!t)
         return -ENOMEM;
     t->state = LISTEN;
+    opts_from(t, s);
     t->acc = (uint8_t)acc;
     memcpy(t->lip6, s->lip6, 16);
     t->lip = acc == ACC6 ? 0 : s->lip;
@@ -1504,6 +1613,8 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
         uint32_t at = (t->shead + t->slen) % SBUF, k1 = SBUF - at < k ? SBUF - at : k;
         memcpy(t->sbuf + at, tmp, k1);
         memcpy(t->sbuf, tmp + k1, k - k1);
+        if (!t->slen)
+            t->stuck_since = ticks;
         t->slen += k;
         done += k;
     }
@@ -1517,7 +1628,12 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
     if (!t || t->state == LISTEN)
         return -ENOTCONN;
     uint64_t until = 0;
-    while (!t->rlen) {
+    uint32_t want = n < 1 ? 1 : n < RBUF / 2 ? (uint32_t)n : RBUF / 2;      /* SO_RCVLOWAT: as much, or what the call asks */
+    if (want > (uint32_t)(s->o.rcvlowat ? s->o.rcvlowat : 1))
+        want = s->o.rcvlowat ? (uint32_t)s->o.rcvlowat : 1;
+    while (t->rlen < want) {
+        if (t->rlen && (nonblock || t->err || t->fin_rcvd || t->state == CLOSED || s->shut_rd))
+            break;
         if (t->err) {
             int e = t->err;
             t->err = 0;
@@ -1530,6 +1646,8 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
         if (nonblock)
             return -EAGAIN;
         int w = sock_wait(s, t, &until, 0);
+        if (w < 0 && t->rlen)
+            break;
         if (w < 0)
             return w;
     }
@@ -1593,6 +1711,12 @@ static void tcp_close_held(struct socket *s)
     if (!t)
         return;
     t->sock = 0;
+    if (s->o.linger && !s->o.linger_s && t->state != LISTEN && t->state != SYN_SENT && t->state != CLOSED) {
+        if (t->state != TIME_WAIT)      /* SO_LINGER of 0 seconds: a reset, nothing kept */
+            send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+        to_closed(t);
+        return;
+    }
     switch (t->state) {
     case LISTEN:
     case SYN_SENT:
@@ -1650,7 +1774,8 @@ int tcp_poll(struct socket *s)
         return s->acceptq ? POLLIN : 0;
     if (!t)
         return POLLOUT | POLLHUP;
-    if (t->rlen || t->fin_rcvd || s->shut_rd)
+    uint32_t low = !s->o.rcvlowat ? 1 : s->o.rcvlowat < RBUF / 2 ? (uint32_t)s->o.rcvlowat : RBUF / 2;
+    if (t->rlen >= low || t->fin_rcvd || s->shut_rd)
         ev |= POLLIN;
     if (t->fin_rcvd)
         ev |= 0x2000;                   /* POLLRDHUP */

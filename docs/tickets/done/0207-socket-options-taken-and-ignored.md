@@ -33,6 +33,24 @@ To do (each: do it, or refuse it with ENOPROTOOPT as a kernel without it):
 Done when: a unit sets each option above and sees its effect or
 ENOPROTOOPT, on Linux the same but for the refused ones.
 
+## Done 2026-12-24
+
+kernel/net/sockopt.c is a table of the options that are one number each;
+what is not in it, or in socket.c, is ENOPROTOOPT, set or read. Doing what
+they say: keepalive, user timeout, SYN count, linger of 0, RCVLOWAT,
+MAXSEG, TTL, TOS, hop limit and traffic class (TCP's too), PKTINFO and the
+others told by recvmsg and taken from sendmsg, timestamps, BINDTODEVICE,
+REUSEPORT, FREEBIND, BIND_ADDRESS_NO_PORT, ICMP_FILTER, IPv4 multicast
+(groups, IGMP version 2 reports: igmp.c), MSG_WAITALL. An accepted socket
+has its listener's options. A connect keeps the address bind gave (it took
+the route's). sockopttest; the same on Linux.
+
+Left: SO_LINGER with a time is kept, but close does not wait (the data is
+sent all the same); source filters of multicast (IP_ADD_SOURCE_MEMBERSHIP,
+MCAST_*) are refused; recvmsg reads 64 KiB at most, MSG_WAITALL too;
+TCP_INFO, UDP_SEGMENT, TCP_FASTOPEN, SO_ZEROCOPY are refused.
+
 ## Log
 
 - 2026-12-24: opened.
+- 2026-12-24: open -> done. sockopttest

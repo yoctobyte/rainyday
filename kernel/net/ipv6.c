@@ -647,6 +647,7 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
 {
     net_loop_defer(1);
     int r = output6(pkt, len, oif);
+    net_mc_noloop = 0;
     net_loop_defer(0);
     return r;
 }
@@ -675,7 +676,7 @@ static int output6(uint8_t *pkt, size_t len, int oif)
         loop6(pkt, len);                /* (interface-local: stays here) */
         return 0;
     }
-    if (in6_is_mc(dst) && sock6_mc_joined(dst, d->index))
+    if (in6_is_mc(dst) && !net_mc_noloop && sock6_mc_joined(dst, d->index))
         loop6(pkt, len);                /* (a group joined here too: a copy to ourselves, IPV6_MULTICAST_LOOP's default) */
     return out_dev(d, hop, pkt, len);
 }
@@ -691,9 +692,11 @@ int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hl
             return -ENETUNREACH;
         src = s;
     }
-    pkt[0] = 0x60, pkt[1] = 0, pkt[2] = 0, pkt[3] = 0;
+    pkt[0] = (uint8_t)(0x60 | net_tx_opt.tos >> 4), pkt[1] = (uint8_t)(net_tx_opt.tos << 4), pkt[2] = 0, pkt[3] = 0;
     pkt[4] = (uint8_t)(len >> 8), pkt[5] = (uint8_t)len;
     pkt[6] = nh;
+    hlim = net_tx_opt.ttl ? net_tx_opt.ttl : hlim;
+    net_tx_opt = (struct net_tx_opt){ 0 };
     pkt[7] = (uint8_t)(hlim > 0 ? hlim : net_nif()->hlim6 ? net_nif()->hlim6 : 64);
     memcpy(pkt + 8, src, 16);
     memcpy(pkt + 24, dst, 16);

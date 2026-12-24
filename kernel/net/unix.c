@@ -890,6 +890,7 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     d->from = s;
     d->cr_pid = current->tgid;          /* (SCM_CREDENTIALS, for a reader with SO_PASSCRED) */
     d->cr_uid = current->uid;
+    realtime_now(&d->at_sec, &d->at_ns);
     d->cr_gid = current->gid;
     uint64_t serial0 = to ? to->serial : 0;
     int connected0 = to && to == s->peer;
@@ -999,6 +1000,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         s->last_pid = d->cr_pid;        /* (a peek's credentials are its message's, not the last read's) */
         s->last_uid = d->cr_uid;
         s->last_gid = d->cr_gid;
+        s->last_at[0] = d->at_sec, s->last_at[1] = d->at_ns;
         return full;
     }
     s->rq_head = d->next;
@@ -1010,6 +1012,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     s->last_pid = d->cr_pid;
     s->last_uid = d->cr_uid;
     s->last_gid = d->cr_gid;
+    s->last_at[0] = d->at_sec, s->last_at[1] = d->at_ns;
     if (rp)
         *rp = d->rights;
     else
