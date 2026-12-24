@@ -798,13 +798,14 @@ void sock_poll_wake(struct socket *s)
     }
     if (s && s->polled) {
         s->polled = 0;
-        wakeup(&poll_chan);
+        poll_wake_key(s);               /* (its own pollers: every idle daemon woke at each packet, looked and slept) */
     }
 }
 
 int sock_poll(struct socket *s)
 {
     s->polled = 1;
+    poll_key(s);
     if (s->domain == AF_UNIX)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)

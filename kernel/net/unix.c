@@ -1094,8 +1094,10 @@ long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int pee
 int unix_poll(struct socket *s)
 {
     int ev = 0;
-    if (s->peer)
+    if (s->peer) {
         s->peer->polled = 1;            /* (its ring is this one's room) */
+        poll_key(s->peer);
+    }
     if (s->listening)
         return s->acc_head ? POLLIN : 0;
     if (is_stream(s)) {
