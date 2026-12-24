@@ -641,6 +641,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   for ab in ${APPBIN:-}; do m2+=("bin/${ab%%=*}=${ab#*=}"); done   # (APPBIN="NAME=HOSTFILE ...": commands in /bin, stand-ins: lp, lpstat)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
+[ -d /usr/lib/not/c/ReactOS/syswow64 ] && [ ! -e /usr/lib/not/c/windows ] && ln -s ReactOS /usr/lib/not/c/windows   # (wow64 opens C:\\windows\\system32: 0203)
 NOT_AUDIO=${APPAUDIO:-file:/tmp/audio} /usr/lib/not/not-audio > /tmp/na.out 2>&1 &   # (the program's sound kept: APPAUDIO= another backend)
 if [ -x /usr/lib/not/not-register ]; then /usr/lib/not/not-register | sed 's/^/rulsw: app> registered: /'; fi
 ${APPPRE:-}
