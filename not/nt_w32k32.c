@@ -749,7 +749,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -853,6 +853,13 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint64_t *)b = w[0];
         n = 8;
         break;
+    case K_CBINFO:                      /* CALL_BACK_INFO: CallBack, Context */
+        if (peek(c->q.pid, p, w, 8))
+            return (uint64_t)-1;
+        *(uint64_t *)b = w[0];
+        *(uint64_t *)(b + 8) = w[1];
+        n = 16;
+        break;
     }
     uint32_t at = ov_take(o, n);
     if (at == (uint32_t)-1)
@@ -955,6 +962,12 @@ int w32k32_args_in(struct call *c)
                 (unsigned long long)w32k32_prof_calls, (unsigned long long)(w32k32_prof_mirror / 1000000),
                 (unsigned long long)(w32k32_prof_gdi / 1000000));
     const char *name = nt_call_name(c->q.nr);
+    if (!strcmp(name, "NtUserMessageCall") && a_get(c, 5) == 0x02B8 /* FNID_SENDMESSAGECALLBACK */ && a_get(c, 4)) {
+        uint64_t q = conv_in(c, o, K_CBINFO, a_get(c, 4));
+        if (q != (uint64_t)-1)
+            a_set(c, 4, q);
+        return 0;
+    }
     for (size_t i = 0; i < sizeof ovcalls / sizeof ovcalls[0]; i++) {
         if (strcmp(ovcalls[i].name, name))
             continue;
