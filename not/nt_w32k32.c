@@ -767,7 +767,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -887,6 +887,14 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint32_t *)b = 24;
         n = 24;
         break;
+    case K_WINPOS:                      /* WINDOWPOS: hwnd, hwndInsertAfter, x, y, cx, cy, flags (28 bytes to 40) */
+        if (peek(c->q.pid, p, w, 28))
+            return (uint64_t)-1;
+        *(uint64_t *)b = h64(w[0]);
+        *(uint64_t *)(b + 8) = h64(w[1]);
+        memcpy(b + 16, &w[2], 20);
+        n = 40;
+        break;
     case K_CBINFO:                      /* CALL_BACK_INFO: CallBack, Context */
         if (peek(c->q.pid, p, w, 8))
             return (uint64_t)-1;
@@ -940,6 +948,12 @@ static void conv_out(struct ov *o, const struct ovout *u)
         w[0] = h32(*(const uint64_t *)b);
         memcpy(&w[1], b + 8, 60);
         poke(o->pid, u->to, w, 64);
+        break;
+    case K_WINPOS:                      /* (what DefWindowProc made of it: WM_WINDOWPOSCHANGING's) */
+        w[0] = h32(*(const uint64_t *)b);
+        w[1] = h32(*(const uint64_t *)(b + 8));
+        memcpy(&w[2], b + 16, 20);
+        poke(o->pid, u->to, w, 28);
         break;
     case K_WCEX:
         w[0] = 48;
@@ -1035,6 +1049,16 @@ int w32k32_args_in(struct call *c)
             o->out[o->nout++] = (struct ovout){ a_get(c, hc + 1), at, (uint32_t)K_HWNDS | n << 8 };
             a_set(c, hc, n);
             a_set(c, hc + 1, ov_addr(o, at));
+        }
+        return 0;
+    }
+    if (!strcmp(name, "NtUserMessageCall") && (a_get(c, 1) == 0x46 || a_get(c, 1) == 0x47) && a_get(c, 3) &&
+        o->nout < 4) {                  /* (WM_WINDOWPOSCHANGING/CHANGED's lParam, a WINDOWPOS: a window procedure's
+                                           DefWindowProc, or a SendMessage; back after it, CHANGING's changes) */
+        uint64_t p = a_get(c, 3), q = conv_in(c, o, K_WINPOS, p);
+        if (q != (uint64_t)-1) {
+            a_set(c, 3, q);
+            o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)K_WINPOS };
         }
         return 0;
     }
