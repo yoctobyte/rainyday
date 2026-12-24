@@ -23,7 +23,11 @@ static int bad;
 #define CHECK(c, what) do { if (!(c)) { int e_ = errno; printf("bpfdevtest: FAIL %s (errno %d)\n", what, e_); bad = 1; } } while (0)
 
 struct insn { uint8_t code, regs; int16_t off; int32_t imm; };
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__      /* (bit-fields: the first is the high half there) */
+#define I(c, d, s, o, i) { c, (d) << 4 | (s), o, i }
+#else
 #define I(c, d, s, o, i) { c, (d) | (s) << 4, o, i }
+#endif
 static long bpf(int cmd, void *a, unsigned n) { return syscall(SYS_bpf, cmd, a, n); }
 
 static int load(const struct insn *p, int n)
