@@ -1,17 +1,28 @@
-From 4d4466b778d0eee61580bdd8e5a9abc43c4ccbab Mon Sep 17 00:00:00 2001
+From 2a261a923527e44818912d1c8276ed6223392a5d Mon Sep 17 00:00:00 2001
 From: yoctobyte <rene.tegel@gmail.com>
 Date: Thu, 24 Dec 2026 02:17:39 +0100
-Subject: [PATCH] rtl: a DOS name starting with \??\ taken as an NT path, as \\?\ (0200)
+Subject: [PATCH] rtl: a name starting with \??\ is an NT path: kept whole, as \\?\ (0200)
 
 ---
- sdk/lib/rtl/path.c | 3 ++-
- 1 file changed, 2 insertions(+), 1 deletion(-)
+ sdk/lib/rtl/path.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/sdk/lib/rtl/path.c b/sdk/lib/rtl/path.c
-index 7aae8a8..3d9b540 100644
+index 7aae8a8..eff534d 100644
 --- a/sdk/lib/rtl/path.c
 +++ b/sdk/lib/rtl/path.c
-@@ -1183,7 +1183,8 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
+@@ -845,6 +845,10 @@ RtlGetFullPathName_Ustr(
+ 
+     /* Get the path type */
+     *PathType = RtlDetermineDosPathNameType_U(FileNameBuffer);
++    /* (Rainyday NOT, 0200: an NT name, \??\x, kept as it is, as \\?\x: wow64.dll loads \??\C:\windows\system32\...) */
++    if (*PathType == RtlPathTypeRooted && FileNameChars >= 4 && FileNameBuffer[1] == L'?' &&
++        FileNameBuffer[2] == L'?' && IS_PATH_SEPARATOR(FileNameBuffer[3]))
++        *PathType = RtlPathTypeLocalDevice;
+ 
+ 
+ 
+@@ -1183,7 +1187,8 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
      // if (!RtlPrefixUnicodeString(&RtlpWin32NtRootSlash, &CapturedDosName, FALSE))
      if ((CapturedDosName.Length <= RtlpWin32NtRootSlash.Length) ||
          (CapturedDosName.Buffer[0] != RtlpWin32NtRootSlash.Buffer[0]) ||
