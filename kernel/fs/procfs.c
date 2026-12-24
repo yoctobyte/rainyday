@@ -999,6 +999,8 @@ static long gen_fdinfo(struct inode *ip, char *buf, size_t n)
     long len = ksnprintf(buf, n, "pos:\t%llu\nflags:\t%s\nmnt_id:\t%d\nino:\t%llu\n",
                          (unsigned long long)f->off, oct + k, mnt,
                          (unsigned long long)(f->inode ? f->inode->ino : 0));
+    if (f->kind == FILE_INOTIFY && len < (long)n)
+        len += inotify_fdinfo(f, buf + len, n - (size_t)len);
     if (f->kind == FILE_PIDFD && len < (long)n)
         len += pidfd_fdinfo(f, buf + len, n - (size_t)len);
     return len;
@@ -1374,14 +1376,6 @@ static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d\n", NGROUPS);
 }
 
-/* /proc/sys/fs/inotify/max_user_watches, max_queued_events: inotify's
-   limits (fs/inotify.c; the watches counted for all users together),
-   read only (Chromium reads the first) */
-static long gen_inotify_max(struct inode *ip, char *buf, size_t n)
-{
-    return ksnprintf(buf, n, "%d\n", ip->arg ? INOTIFY_MAX_QUEUED : INOTIFY_MAX_WATCHES);
-}
-
 /* /proc/sys/kernel/randomize_va_space: 0 off, 1, 2 (or more: as 2); root
    may change it. Any integer is taken, as Linux takes it. */
 /* /proc/sys/kernel/hostname, domainname (arg 1): the reader's UTS
@@ -1444,6 +1438,22 @@ static long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write)
     uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
     memcpy(buf, text + off, k);
     return (long)k;
+}
+
+/* /proc/sys/fs/inotify: max_user_watches, max_user_instances,
+   max_queued_events (arg: which; fs/inotify.c) */
+static const char *const inotify_names[] = { "max_user_watches", "max_user_instances", "max_queued_events" };
+
+static long sysctl_inotify(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    int v = inotify_max[ip->arg];
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0)
+        return -EINVAL;
+    inotify_max[ip->arg] = v;
+    return r;
 }
 
 /* /proc/sys/kernel/sysrq: the mask for the keyboard's and serial's SysRq */
@@ -2112,8 +2122,13 @@ void procfs_init(void)
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/inotify", S_IFDIR | 0555, &ip);
-    mkgen("sys/fs/inotify/max_user_watches", S_IFREG | 0444, gen_inotify_max, 0);
-    mkgen("sys/fs/inotify/max_queued_events", S_IFREG | 0444, gen_inotify_max, 1);
+    inotify_defaults();
+    for (int i = 0; i < 3; i++) {
+        char path[64];
+        ksnprintf(path, sizeof path, "sys/fs/inotify/%s", inotify_names[i]);
+        if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_inotify, ip->arg = i;
+    }
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/nr_open", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_fsnum, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/file-max", S_IFREG | 0644, &ip) == 0)

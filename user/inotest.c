@@ -1,7 +1,8 @@
 /* Rainyday: inotify. Watches on a directory and on a file: create, open,
    modify, access, close, attrib, moves (with one cookie), delete, the
    watched file's own deletion, oneshot, the mask flags, rm_watch, merged
-   events, FIONREAD, nonblocking reads, a buffer too small, poll.
+   events, FIONREAD, nonblocking reads, a buffer too small, poll, fdinfo;
+   as root the limits a user has (proc/sys/fs/inotify).
    Prints "inotest: ok".   inotest [DIR] (default /tmp) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -13,6 +14,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int bad;
@@ -58,6 +60,150 @@ static int has(const char *s)
         return 0;
     }
     return 1;
+}
+
+static int sysctl(const char *name, int set, int v)
+{
+    char path[100], t[32];
+    snprintf(path, sizeof path, "/proc/sys/fs/inotify/%s", name);
+    int fd = open(path, set ? O_WRONLY : O_RDONLY), n;
+    if (fd < 0)
+        return -1;
+    if (set) {
+        n = snprintf(t, sizeof t, "%d\n", v);
+        n = write(fd, t, (size_t)n) == n ? 0 : -1;
+    } else {
+        n = (int)read(fd, t, sizeof t - 1);
+        t[n > 0 ? n : 0] = 0;
+        n = n > 0 ? atoi(t) : -1;
+    }
+    close(fd);
+    return n;
+}
+
+/* a line a watch in /proc/self/fdinfo, with the inode's number */
+static void fdinfo(int in, const char *dir)
+{
+    char path[64], text[4096], want[64];
+    struct stat st;
+    int wd = inotify_add_watch(in, dir, IN_CREATE);
+    snprintf(path, sizeof path, "/proc/self/fdinfo/%d", in);
+    int fd = open(path, O_RDONLY);
+    long n = read(fd, text, sizeof text - 1);
+    text[n > 0 ? n : 0] = 0;
+    close(fd);
+    stat(dir, &st);
+    snprintf(want, sizeof want, "inotify wd:%x ino:%lx sdev:", wd, (unsigned long)st.st_ino);
+    if (!strstr(text, want)) {
+        printf("inotest: wanted %s in: %s\n", want, text);
+        bad = 1;
+    }
+}
+
+/* /proc/sys/fs/inotify's numbers, each a user's own: one user at the limit
+   does not keep another from theirs. Root's to set. */
+#define MANY 600
+static void limits(const char *base)
+{
+    int watches = sysctl("max_user_watches", 0, 0), instances = sysctl("max_user_instances", 0, 0),
+        queued = sysctl("max_queued_events", 0, 0);
+    check("the limits read", watches >= 8192 && instances >= 128 && queued == 16384);
+    check("negative refused", sysctl("max_user_watches", 1, -1) == -1 && errno == EINVAL);
+    char dir[256], f[300];
+    snprintf(dir, sizeof dir, "%s/inolim.%d", base, getpid());
+    check("mkdir", mkdir(dir, 0755) == 0);
+    for (int i = 0; i < 2 * MANY; i++) {        /* (each user's own: no events from the other) */
+        snprintf(f, sizeof f, "%s/%d", dir, i);
+        close(open(f, O_WRONLY | O_CREAT, 0644));
+    }
+    check("set", sysctl("max_user_watches", 1, MANY) == 0 && sysctl("max_user_instances", 1, 3) == 0 &&
+                 sysctl("max_queued_events", 1, 4) == 0);
+    fflush(stdout);
+    int go[2], full[2], st;
+    check("pipes", pipe(go) == 0 && pipe(full) == 0);
+    for (int u = 0; u < 2; u++) {       /* two users, both at their limits at once */
+        pid_t p = fork();
+        if (p)
+            continue;
+        bad = 0;
+        close(go[1]);
+        check("setuid", setuid((uid_t)(4001 + u)) == 0);
+        int in[3];
+        for (int i = 0; i < 3; i++)
+            check("an instance", (in[i] = inotify_init1(IN_NONBLOCK)) >= 0);
+        check("one too many: EMFILE", inotify_init1(0) == -1 && errno == EMFILE);
+        close(in[2]);
+        check("room again", (in[2] = inotify_init1(IN_NONBLOCK)) >= 0);
+        int wds[MANY];
+        for (int i = 0; i < MANY; i++) {    /* over two instances: counted together */
+            snprintf(f, sizeof f, "%s/%d", dir, u * MANY + i);
+            if ((wds[i] = inotify_add_watch(in[i & 1], f, IN_ACCESS | IN_OPEN)) < 0) {
+                check("a watch", 0);
+                break;
+            }
+        }
+        check("one too many: ENOSPC", inotify_add_watch(in[2], dir, IN_CREATE) == -1 && errno == ENOSPC);
+        check("changing one is not one more", inotify_add_watch(in[0], dir, IN_OPEN) == -1 &&
+              inotify_add_watch(in[1], f, IN_OPEN) == wds[MANY - 1]);
+        /* every one is still found: after the hash grew, after others went */
+        for (int i = 0; i < MANY; i += 3)
+            if (inotify_rm_watch(in[i & 1], wds[i]) != 0) {
+                check("rm_watch", 0);
+                break;
+            }
+        drain(in[0]);
+        drain(in[1]);
+        for (int i = 0; i < MANY; i++) {
+            char w[32];
+            snprintf(f, sizeof f, "%s/%d", dir, u * MANY + i);
+            drain(in[i & 1]);
+            close(open(f, O_RDONLY));
+            drain(in[i & 1]);
+            snprintf(w, sizeof w, "%d:20: ", wds[i]);
+            if (!strstr(got, w) != (i % 3 == 0)) {
+                printf("inotest: file %d, wanted%s %s in: %s\n", i, i % 3 ? "" : " no", w, got);
+                bad = 1;
+                break;
+            }
+        }
+        /* the queue's limit: four events, then the overflow, once */
+        drain(in[1]);
+        for (int i = 1; i < 20; i += 2) {
+            snprintf(f, sizeof f, "%s/%d", dir, u * MANY + i);
+            close(open(f, O_RDONLY));
+        }
+        drain(in[1]);
+        int events = 0;
+        for (char *c = got; (c = strchr(c, ' ')); c++)
+            events++;
+        check("overflow", has("-1:4000: ") && events == 5);
+        char b = 0;
+        check("full", write(full[1], &b, 1) == 1);
+        check("go", read(go[0], &b, 1) == 0);
+        _exit(bad);
+    }
+    char b[2];
+    check("both full", read(full[0], b, 1) == 1 && read(full[0], b + 1, 1) == 1);
+    close(go[1]);
+    for (int u = 0; u < 2; u++)
+        check("a user", wait(&st) > 0 && st == 0);
+    /* all given back at exit: the same user starts at none */
+    fflush(stdout);
+    if (fork() == 0) {
+        bad = 0;
+        check("setuid", setuid(4001) == 0);
+        for (int i = 0; i < 3; i++)
+            check("an instance after exit", inotify_init1(0) >= 0);
+        _exit(bad);
+    }
+    check("given back", wait(&st) > 0 && st == 0);
+    check("reset", sysctl("max_user_watches", 1, watches) == 0 && sysctl("max_user_instances", 1, instances) == 0 &&
+                   sysctl("max_queued_events", 1, queued) == 0);
+    for (int i = 0; i < 2 * MANY; i++) {
+        snprintf(f, sizeof f, "%s/%d", dir, i);
+        unlink(f);
+    }
+    rmdir(dir);
 }
 
 int main(int argc, char **argv)
@@ -185,8 +331,11 @@ int main(int argc, char **argv)
 
     unlink(f1);
     unlink(f2);
+    fdinfo(in, dir);
     rmdir(dir);
     close(in);
+    if (getuid() == 0)
+        limits(base);
     if (!bad)
         printf("inotest: ok\n");
     return bad;

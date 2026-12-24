@@ -192,6 +192,8 @@ long event_install(int kind, void *priv, int flags)
 {
     struct file *f = new_file(kind, priv, flags);
     if (!f) {
+        if (kind == FILE_INOTIFY)
+            inotify_drop(priv);         /* (its user's count) */
         kfree(priv);
         return -ENOMEM;
     }
@@ -570,7 +572,7 @@ long event_write(struct file *f, const void *buf, uint64_t n)
 void event_close(struct file *f)
 {
     if (f->kind == FILE_INOTIFY)
-        inotify_close(f);
+        inotify_drop(f->priv);
     if (f->kind == FILE_TIMERFD) {
         unlink_timer(f->priv);
         rearm();

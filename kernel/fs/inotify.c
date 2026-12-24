@@ -5,6 +5,11 @@
    (identical ones in a row merge; past a limit, one IN_Q_OVERFLOW), and are
    read as struct inotify_event records whose names pad to 16 bytes.
 
+   Instances and watches are counted by user, the one that made the
+   instance, as Linux: /proc/sys/fs/inotify says how many of each. Watches
+   are found by inode through a hash that grows with them, so an event costs
+   the watches on its own inode and not everyone's.
+
    A watch holds its inode by pointer: inodes are not freed while named, and
    a deleted one ends its watches (IN_DELETE_SELF, IN_IGNORED) before its
    number can be reused. */
@@ -13,6 +18,8 @@
 #include "../proc.h"
 #include "../errno.h"
 #include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../mm.h"
 #include "../lib/string.h"
 
 #define IN_ACCESS        0x00000001
@@ -41,8 +48,17 @@
 #define O_NONBLOCK 04000
 #define O_CLOEXEC  02000000
 
-#define MAX_QUEUED   INOTIFY_MAX_QUEUED
-#define MAX_WATCHES  INOTIFY_MAX_WATCHES
+/* the limits, set in /proc/sys/fs/inotify (fs/procfs.c): Linux's defaults,
+   the watches one to 16 KiB of memory (inotify_defaults) */
+int inotify_max[3] = { [INOTIFY_WATCHES] = 8192, [INOTIFY_INSTANCES] = 128, [INOTIFY_QUEUED] = 16384 };
+
+/* what a user has; made with their first instance, freed with the last */
+struct iuser {
+    struct iuser *next;
+    uint32_t uid;
+    int instances, watches;
+};
+static struct iuser *iusers;
 
 struct ievent {
     struct ievent *next;
@@ -53,22 +69,69 @@ struct ievent {
 
 struct inotify {
     struct ievent *head, *tail;
-    int queued;
+    int queued, max_queued;             /* (the limit when it was made) */
     uint64_t bytes;                     /* for FIONREAD */
     int next_wd;
+    struct iuser *user;
+    struct iwatch *mine;                /* its watches, by inext */
 };
 
 struct iwatch {
-    struct iwatch *next;                /* all watches, of every instance */
+    struct iwatch *next, **pprev;       /* in the hash, by inode */
+    struct iwatch *inext, **ipprev;     /* the instance's */
     struct inotify *in;
     struct inode *ip;
     int32_t wd;
     uint32_t mask;
 };
 
-static struct iwatch *watches;
+static struct iwatch **hash;            /* nhash chains, a power of two; made with the first watch */
+static uint32_t nhash;
 static int nwatches;
 static uint32_t cookies;
+
+static uint32_t slot(const struct inode *ip, uint32_t n)
+{
+    uint32_t h = (uint32_t)((uintptr_t)ip >> 4) * 0x9E3779B1u;
+    return (h ^ h >> 16) & (n - 1);
+}
+
+/* the watches that may be on ip (others share the chain); 0: none */
+static struct iwatch *chain(const struct inode *ip)
+{
+    return nhash ? hash[slot(ip, nhash)] : 0;
+}
+
+static void link_watch(struct iwatch *w)
+{
+    struct iwatch **h = &hash[slot(w->ip, nhash)];
+    w->next = *h;
+    w->pprev = h;
+    if (w->next)
+        w->next->pprev = &w->next;
+    *h = w;
+}
+
+/* a hash twice as large when the chains hold more than one watch each on
+   average; without the memory for it the old one goes on. -1: none at all */
+static int hash_room(void)
+{
+    if ((uint32_t)nwatches < nhash)
+        return 0;
+    uint32_t n = nhash ? nhash * 2 : 32, old = nhash;
+    struct iwatch **t = kzalloc(n * sizeof *t), **was = hash;
+    if (!t)
+        return nhash ? 0 : -1;
+    hash = t;
+    nhash = n;
+    for (uint32_t i = 0; i < old; i++)
+        for (struct iwatch *w = was[i], *nx; w; w = nx) {
+            nx = w->next;
+            link_watch(w);
+        }
+    kfree(was);
+    return 0;
+}
 
 static void queue(struct inotify *in, int32_t wd, uint32_t mask, uint32_t cookie,
                   const char *name, size_t nlen)
@@ -78,8 +141,8 @@ static void queue(struct inotify *in, int32_t wd, uint32_t mask, uint32_t cookie
     if (t && t->wd == wd && t->mask == mask && t->cookie == cookie &&
         (t->len ? nlen && strlen(t->name) == nlen && memcmp(t->name, name, nlen) == 0 : !nlen))
         return;                         /* the same as the last: merged */
-    if (in->queued >= MAX_QUEUED) {
-        if (in->queued > MAX_QUEUED)
+    if (in->queued >= in->max_queued) {
+        if (in->queued > in->max_queued)
             return;                     /* the overflow is queued already */
         wd = -1;
         mask = IN_Q_OVERFLOW;
@@ -108,19 +171,21 @@ static void queue(struct inotify *in, int32_t wd, uint32_t mask, uint32_t cookie
 
 static void unwatch(struct iwatch *w)
 {
-    for (struct iwatch **pp = &watches; *pp; pp = &(*pp)->next)
-        if (*pp == w) {
-            *pp = w->next;
-            nwatches--;
-            break;
-        }
+    *w->pprev = w->next;
+    if (w->next)
+        w->next->pprev = w->pprev;
+    *w->ipprev = w->inext;
+    if (w->inext)
+        w->inext->ipprev = w->ipprev;
+    nwatches--;
+    w->in->user->watches--;
     kfree(w);
 }
 
 /* an event for the watches on ip; name: the child it is about */
 static void report(struct inode *ip, uint32_t mask, uint32_t cookie, const char *name, size_t nlen)
 {
-    for (struct iwatch *w = watches, *nx; w; w = nx) {
+    for (struct iwatch *w = chain(ip), *nx; w; w = nx) {
         nx = w->next;
         if (w->ip != ip || !(w->mask & mask & IN_ALL_EVENTS))
             continue;
@@ -198,7 +263,7 @@ void fsn_self(struct inode *ip, uint32_t mask)
     report(ip, mask, 0, 0, 0);
     if (mask != IN_DELETE_SELF)
         return;
-    for (struct iwatch *w = watches, *nx; w; w = nx) {
+    for (struct iwatch *w = chain(ip), *nx; w; w = nx) {
         nx = w->next;
         if (w->ip == ip) {
             queue(w->in, w->wd, IN_IGNORED, 0, 0, 0);
@@ -225,9 +290,28 @@ long sys_inotify_init1(int flags)
 {
     if (flags & ~(O_NONBLOCK | O_CLOEXEC))
         return -EINVAL;
+    uint32_t uid = current->euid;
+    struct iuser *u = iusers;
+    while (u && u->uid != uid)
+        u = u->next;
+    if ((u ? u->instances : 0) >= inotify_max[INOTIFY_INSTANCES])
+        return -EMFILE;
     struct inotify *in = kzalloc(sizeof *in);
     if (!in)
         return -ENOMEM;
+    if (!u) {
+        u = kzalloc(sizeof *u);
+        if (!u) {
+            kfree(in);
+            return -ENOMEM;
+        }
+        u->uid = uid;
+        u->next = iusers;
+        iusers = u;
+    }
+    u->instances++;
+    in->user = u;
+    in->max_queued = inotify_max[INOTIFY_QUEUED];
     in->next_wd = 1;
     return event_install(FILE_INOTIFY, in, flags);
 }
@@ -251,25 +335,30 @@ long inotify_add(int fd, struct inode *ip, uint32_t mask)
     if ((mask & IN_ONLYDIR) && (ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
     uint32_t keep = mask & (IN_ALL_EVENTS | IN_ONESHOT | IN_EXCL_UNLINK);
-    for (struct iwatch *w = watches; w; w = w->next)
+    for (struct iwatch *w = chain(ip); w; w = w->next)
         if (w->in == in && w->ip == ip) {
             if (mask & IN_MASK_CREATE)
                 return -EEXIST;
             w->mask = (mask & IN_MASK_ADD) ? w->mask | keep : keep;
             return w->wd;
         }
-    if (nwatches >= MAX_WATCHES)
+    if (in->user->watches >= inotify_max[INOTIFY_WATCHES])
         return -ENOSPC;
-    struct iwatch *w = kzalloc(sizeof *w);
+    struct iwatch *w = hash_room() == 0 ? kzalloc(sizeof *w) : 0;
     if (!w)
         return -ENOMEM;
     w->in = in;
     w->ip = ip;
     w->wd = in->next_wd++;
     w->mask = keep;
-    w->next = watches;
-    watches = w;
+    link_watch(w);
+    w->inext = in->mine;
+    w->ipprev = &in->mine;
+    if (w->inext)
+        w->inext->ipprev = &w->inext;
+    in->mine = w;
     nwatches++;
+    in->user->watches++;
     return w->wd;
 }
 
@@ -279,8 +368,8 @@ long sys_inotify_rm_watch(int fd, int wd)
     struct inotify *in = instance(fd, &err);
     if (!in)
         return err;
-    for (struct iwatch *w = watches; w; w = w->next)
-        if (w->in == in && w->wd == wd) {
+    for (struct iwatch *w = in->mine; w; w = w->inext)
+        if (w->wd == wd) {
             queue(in, wd, IN_IGNORED, 0, 0, 0);
             unwatch(w);
             return 0;
@@ -330,16 +419,49 @@ long inotify_read(struct file *f, void *buf, uint64_t n)
     return (long)got;
 }
 
-void inotify_close(struct file *f)
+/* a device number as Linux keeps it inside: major << 20 | minor */
+static uint32_t sdev(uint32_t dev)
+{
+    dev = dev ? dev : 1;                /* (as stat's) */
+    return (dev >> 8 & 0xFFF) << 20 | (dev & 0xFF) | (dev >> 12 & 0xFFF00);
+}
+
+/* /proc/PID/fdinfo: a line a watch, as Linux's (its file handle, which
+   Linux adds where the filesystem has one, is left out) */
+long inotify_fdinfo(struct file *f, char *buf, size_t n)
 {
     struct inotify *in = f->priv;
-    for (struct iwatch *w = watches, *nx; w; w = nx) {
-        nx = w->next;
-        if (w->in == in)
-            unwatch(w);
-    }
+    size_t len = 0;
+    for (struct iwatch *w = in->mine; w && n - len > 96; w = w->inext)
+        len += (size_t)ksnprintf(buf + len, n - len, "inotify wd:%x ino:%llx sdev:%x mask:%x ignored_mask:0 \n",
+                                 (unsigned)w->wd, (unsigned long long)w->ip->ino, sdev(w->ip->dev), w->mask);
+    return (long)len;
+}
+
+/* what an instance holds, and its place in its user's count */
+void inotify_drop(void *priv)
+{
+    struct inotify *in = priv;
+    while (in->mine)
+        unwatch(in->mine);
     for (struct ievent *e = in->head, *nx; e; e = nx) {
         nx = e->next;
         kfree(e);
     }
+    struct iuser *u = in->user;
+    if (--u->instances > 0)
+        return;
+    for (struct iuser **pp = &iusers; *pp; pp = &(*pp)->next)
+        if (*pp == u) {
+            *pp = u->next;
+            break;
+        }
+    kfree(u);
+}
+
+/* at boot: a watch for each 16 KiB of memory, 8192 to 1048576 */
+void inotify_defaults(void)
+{
+    uint64_t n = frames_total() / 4;
+    inotify_max[INOTIFY_WATCHES] = n < 8192 ? 8192 : n > 1048576 ? 1048576 : (int)n;
 }

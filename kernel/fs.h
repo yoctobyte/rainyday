@@ -575,8 +575,11 @@ long sys_eventfd2(uint64_t initval, int flags);
 long event_install(int kind, void *priv, int flags);   /* a new descriptor for it */
 
 /* inotify.c: what happens in the filesystem, for inotify's watches */
-#define INOTIFY_MAX_QUEUED  16384      /* events queued on one descriptor */
-#define INOTIFY_MAX_WATCHES 8192       /* watches, all users together */
+#define INOTIFY_WATCHES   0             /* inotify_max[]: watches a user may have, */
+#define INOTIFY_INSTANCES 1             /* instances a user may have, */
+#define INOTIFY_QUEUED    2             /* events queued on one instance made from now on */
+extern int inotify_max[3];
+void inotify_defaults(void);
 /* an inode's times set to now (fs/ramfs.c): FS_ATIME, FS_MTIME, FS_CTIME */
 #define FS_ATIME 1
 #define FS_MTIME 2
@@ -606,7 +609,8 @@ long sys_inotify_rm_watch(int fd, int wd);
 int inotify_poll(struct file *f);
 long inotify_read(struct file *f, void *buf, uint64_t n);
 long inotify_bytes(struct file *f);
-void inotify_close(struct file *f);
+void inotify_drop(void *priv);          /* the instance goes: its watches, its events */
+long inotify_fdinfo(struct file *f, char *buf, size_t n);
 /* pidfd.c */
 struct proc;
 int pidfd_poll(struct file *f);
