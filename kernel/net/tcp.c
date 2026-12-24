@@ -152,6 +152,7 @@ struct tcb {
     /* its socket's options (tcp_opts_changed; a listener's connections get its): kept past the socket's close */
     uint8_t ttl, tos;                   /* (0: the default) */
     int oif, maxseg, syncnt;            /* SO_BINDTODEVICE, TCP_MAXSEG, TCP_SYNCNT */
+    uint32_t uid;                       /* its socket's maker (ip rule uidrange) */
     uint32_t user_timeout;              /* TCP_USER_TIMEOUT, in ticks */
     uint64_t stuck_since;               /* the oldest byte not acknowledged waits since then, or since the last progress */
     uint64_t heard_at, probed_at;       /* SO_KEEPALIVE: the peer last heard, the last probe */
@@ -269,6 +270,10 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     h->sum = 0;
     h->urg = 0;
     net_tx_opt = (struct net_tx_opt){ t->ttl, t->tos, t->oif };
+    net_tx_mark = t->sock ? t->sock->mark : 0;
+    net_fl = (struct net_flow){ .uid = t->uid };
+    uint8_t lip4[4] = { (uint8_t)(t->lip >> 24), (uint8_t)(t->lip >> 16), (uint8_t)(t->lip >> 8), (uint8_t)t->lip };
+    net_flow_of(t->v6 ? t->lip6 : lip4, t->v6, IPPROTO_TCP, t->tos, seg, sizeof *h);
     if (flags & F_SYN) {                /* MSS option */
         seg[sizeof *h] = 2;
         seg[sizeof *h + 1] = 4;
@@ -292,10 +297,11 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
             memcpy(src6, t->lip6, 16);
         else if (!ip6_src_for(t->rip6, t->scope, src6)) {
             net_tx_opt = (struct net_tx_opt){ 0 };
+            net_tx_mark = 0;
+            net_fl = (struct net_flow){ 0 };
             return -ENETUNREACH;
         }
         h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
-        net_tx_mark = t->sock ? t->sock->mark : 0;
         net_tx_cg = t->cg;
         int r6 = ip6_send(src6, t->rip6, t->scope ? t->scope : t->oif, IPPROTO_TCP, 0, seg, hl + len);
         net_tx_opt = (struct net_tx_opt){ 0 };
@@ -305,7 +311,6 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     }
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
-    net_tx_mark = t->sock ? t->sock->mark : 0;
     net_tx_cg = t->cg;
     int r = ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
     net_tx_opt = (struct net_tx_opt){ 0 };
@@ -365,6 +370,7 @@ static void opts_from(struct tcb *t, const struct socket *s)
     t->tos = (uint8_t)(t->v6 ? s->o.tclass6 : s->o.tos);
     t->oif = s->o.bindif == 1 /* lo */ ? 0 : s->o.bindif;
     t->maxseg = s->o.maxseg;
+    t->uid = s->uid;
     if (t->maxseg && t->mss > t->maxseg)
         t->mss = (uint16_t)t->maxseg;
     t->syncnt = s->o.syncnt;
@@ -1398,8 +1404,15 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
         tcb_free(o);
     }
     net_tx_opt.oif = s->o.bindif == 1 /* lo */ ? 0 : s->o.bindif;
+    net_tx_mark = s->mark;
+    net_fl = (struct net_flow){ .uid = s->uid, .proto = IPPROTO_TCP, .sport = s->lport, .dport = port, .tos = s->o.tos };
+    if (s->bound4)
+        net_fl.src[0] = (uint8_t)(s->lip >> 24), net_fl.src[1] = (uint8_t)(s->lip >> 16), net_fl.src[2] = (uint8_t)(s->lip >> 8),
+        net_fl.src[3] = (uint8_t)s->lip;
     uint32_t src = net_src_for(ip);
     net_tx_opt.oif = 0;
+    net_tx_mark = 0;
+    net_fl = (struct net_flow){ 0 };
     if ((ip >> 28) == 14 || ((ip >> 24) == 127 ? !loopback_ok() : !src))
         return -ENETUNREACH;
     if (s->bound4)
@@ -1465,8 +1478,15 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     uint8_t src6[16];
     if (!in6_is_any(s->lip6))
         memcpy(src6, s->lip6, 16);
-    else if (!ip6_src_for(a6, scope ? (int)scope : s->o.bindif, src6))
-        return in6_is_ll(a6) && !scope ? -EINVAL : -ENETUNREACH;
+    else {
+        net_tx_mark = s->mark;
+        net_fl = (struct net_flow){ .uid = s->uid, .proto = IPPROTO_TCP, .sport = s->lport, .dport = port, .tos = s->o.tclass6 };
+        int ok = ip6_src_for(a6, scope ? (int)scope : s->o.bindif, src6);
+        net_tx_mark = 0;
+        net_fl = (struct net_flow){ 0 };
+        if (!ok)
+            return in6_is_ll(a6) && !scope ? -EINVAL : -ENETUNREACH;
+    }
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
     if (!s->lport)

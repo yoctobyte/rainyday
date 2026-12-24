@@ -88,13 +88,22 @@ static int nl_used(int i)
 #define RTA_PREFSRC 7
 #define RTA_TABLE 15
 #define RTA_PRIORITY 6
+#define FRA_DST 1
+#define FRA_SRC 2
+#define FRA_IIFNAME 3
 #define FRA_PRIORITY 6
 #define FRA_FWMARK 10
 #define FRA_SUPPRESS_PREFIXLEN 14
 #define FRA_TABLE 15
 #define FRA_FWMASK 16
+#define FRA_OIFNAME 17
 #define FRA_PAD 18
+#define FRA_UID_RANGE 20
 #define FRA_PROTOCOL 21
+#define FRA_IP_PROTO 22
+#define FRA_SPORT_RANGE 23
+#define FRA_DPORT_RANGE 24
+#define FRA_KNOWN 0x1F7C44Fu            /* bit n: FRA_n */
 
 /* interface flags */
 #define IFF_UP 0x1
@@ -532,8 +541,26 @@ static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags
     f[0] = six ? AF_INET6_ : AF_INET;
     f[4] = u->table < 256 ? (uint8_t)u->table : 252;
     f[7] = u->action;
-    if (u->invert)
-        f[8] = 2;                       /* FIB_RULE_INVERT */
+    f[1] = u->dst_len, f[2] = u->src_len, f[3] = u->tos;
+    f[8] = (uint8_t)((u->invert ? 2 : 0) |      /* FIB_RULE_INVERT, _IIF_DETACHED, _OIF_DETACHED: no such interface now */
+                     (u->iif[0] && strcmp(u->iif, "lo") != 0 && !nl_dev_name(u->iif) ? 8 : 0) |
+                     (u->oif[0] && strcmp(u->oif, "lo") != 0 && !nl_dev_name(u->oif) ? 16 : 0));
+    if (u->dst_len)
+        attr(o, FRA_DST, u->dst, six ? 16 : 4);
+    if (u->src_len)
+        attr(o, FRA_SRC, u->src, six ? 16 : 4);
+    if (u->iif[0])
+        attr(o, FRA_IIFNAME, u->iif, (uint32_t)strlen(u->iif) + 1);
+    if (u->oif[0])
+        attr(o, FRA_OIFNAME, u->oif, (uint32_t)strlen(u->oif) + 1);
+    if (u->has_uid)
+        attr(o, FRA_UID_RANGE, u->uid, 8);
+    if (u->proto)
+        attr(o, FRA_IP_PROTO, &u->proto, 1);
+    if (u->sport[0])
+        attr(o, FRA_SPORT_RANGE, u->sport, 4);
+    if (u->dport[0])
+        attr(o, FRA_DPORT_RANGE, u->dport, 4);
     attr32(o, FRA_PRIORITY, u->prio);
     if (u->action == FR_TO_TBL)
         attr32(o, FRA_TABLE, u->table);
@@ -1074,6 +1101,45 @@ static int addr_label(const struct nlmsghdr *h, const struct netdev *d, char out
     return 0;
 }
 
+/* what a rule asks of a packet beside its mark (struct fib_rule), from a
+   rule message; fh: its header */
+static int rule_selectors(const struct nlmsghdr *h, const uint8_t *fh, int six, struct fib_rule *u)
+{
+    uint32_t len = six ? 16 : 4;
+    const uint8_t *dst = find_attr(h, 12, FRA_DST, len), *src = find_attr(h, 12, FRA_SRC, len);
+    if (fh[1] > len * 8 || fh[2] > len * 8 || (fh[1] && !dst) || (fh[2] && !src) || (fh[3] & 3))
+        return -EINVAL;
+    u->dst_len = fh[1], u->src_len = fh[2], u->tos = fh[3];
+    for (int b = 0; b < fh[1]; b++)
+        u->dst[b / 8] |= dst[b / 8] & (0x80 >> (b % 8));
+    for (int b = 0; b < fh[2]; b++)
+        u->src[b / 8] |= src[b / 8] & (0x80 >> (b % 8));
+    for (int k = 0; k < 2; k++) {
+        const char *n = find_attr(h, 12, k ? FRA_OIFNAME : FRA_IIFNAME, 1);
+        uint32_t l = n ? ((const struct rtattr *)n)[-1].len - (uint32_t)sizeof(struct rtattr) : 0;
+        while (l && !n[l - 1])
+            l--;
+        if (l > 15 || (n && !l))
+            return -EINVAL;
+        memcpy(k ? u->oif : u->iif, n, l);
+    }
+    const uint8_t *proto = find_attr(h, 12, FRA_IP_PROTO, 1);
+    u->proto = proto ? *proto : 0;
+    for (int k = 0; k < 2; k++) {
+        const uint16_t *p = find_attr(h, 12, k ? FRA_DPORT_RANGE : FRA_SPORT_RANGE, 4);
+        if (p && (!p[0] || p[1] == 0xFFFF || p[0] > p[1]))
+            return -EINVAL;
+        if (p)
+            memcpy(k ? u->dport : u->sport, p, 4);
+    }
+    const uint32_t *uid = find_attr(h, 12, FRA_UID_RANGE, 8);
+    if (uid && (uid[0] == 0xFFFFFFFFu || uid[1] == 0xFFFFFFFFu || uid[0] > uid[1]))
+        return -EINVAL;
+    if (uid)
+        u->has_uid = 1, u->uid[0] = uid[0], u->uid[1] = uid[1];
+    return 0;
+}
+
 /* the route an address gives its subnet, deleted by itself (a DHCP client
    puts its own, with a metric, in its place) */
 static int subnet_route_del(const struct fib_route *f)
@@ -1350,24 +1416,20 @@ static int change_here(const struct nlmsghdr *h)
         if (fh[0] != AF_INET && fh[0] != AF_INET6_)
             return -EAFNOSUPPORT;
         int six = fh[0] == AF_INET6_;
-        if (fh[1] || fh[2] || fh[3])
-            return -EOPNOTSUPP;         /* (from/to/tos selectors: none here) */
         const uint32_t *prio = find_attr(h, 12, FRA_PRIORITY, 4);
         const uint32_t *tab = find_attr(h, 12, FRA_TABLE, 4);
         const uint32_t *mark = find_attr(h, 12, FRA_FWMARK, 4);
         const uint32_t *mask = find_attr(h, 12, FRA_FWMASK, 4);
         const uint32_t *sup = find_attr(h, 12, FRA_SUPPRESS_PREFIXLEN, 4);
         const uint8_t *proto = find_attr(h, 12, FRA_PROTOCOL, 1);
-        /* a selector not known here (an interface, a uid, a port...) would
-           make the rule match what it was not to: refused. FRA_DST, FRA_SRC:
-           "all" alone, length 0 above */
+        /* what is not known here (goto, l3mdev, a tunnel's id...) would make
+           the rule match what it was not to: refused */
         for (uint32_t at = (uint32_t)sizeof *h + 12; at + sizeof(struct rtattr) <= h->len;) {
             const struct rtattr *x = (const struct rtattr *)((const uint8_t *)h + at);
             if (x->len < sizeof *x || at + x->len > h->len)
                 return -EINVAL;
             int t = x->type & 0x3fff;
-            if (t > 2 && t != FRA_PRIORITY && t != FRA_FWMARK && t != FRA_SUPPRESS_PREFIXLEN && t != FRA_TABLE &&
-                t != FRA_FWMASK && t != FRA_PAD && t != FRA_PROTOCOL)
+            if (t > 24 || !(FRA_KNOWN >> t & 1))
                 return -EOPNOTSUPP;
             at += ALIGN4(x->len);
         }
@@ -1381,6 +1443,9 @@ static int change_here(const struct nlmsghdr *h)
         u.fwmask = mask ? *mask : mark ? 0xFFFFFFFFu : 0;
         u.suppress_plen = sup ? (int)*sup : -1;
         u.prio = prio ? *prio : 0;
+        int e = rule_selectors(h, fh, six, &u);
+        if (e)
+            return e;
         if (h->type == RTM_DELRULE)
             return fib_rule_del(&u, (prio ? FRH_PRIO : 0) | (u.table ? FRH_TABLE : 0) | (mark ? FRH_MARK : 0) |
                                     (u.action ? FRH_ACTION : 0) | (sup ? FRH_SUPPRESS : 0), six);
@@ -1486,7 +1551,7 @@ static int change_here(const struct nlmsghdr *h)
             if (f.type == RTN_UNICAST) {
                 if (f.gw && !f.oif) {   /* the gateway's interface: the one on its subnet */
                     uint32_t hop;
-                    struct netdev *gd = fib_lookup(f.gw, 0, &hop);
+                    struct netdev *gd = net_route(f.gw, &hop);
                     if (!gd || hop != f.gw)
                         return -ENETUNREACH;
                     f.oif = gd->index;
@@ -1768,9 +1833,18 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
     }
     local = six ? ip6_is_ours(dst) : net_is_ours(ip);
     if (!local) {
+        const uint8_t *from_ = find_attr(h, sizeof *q, 2 /* RTA_SRC */, (uint32_t)len);
+        const uint32_t *iif = find_attr(h, sizeof *q, 3 /* RTA_IIF */, 4), *uid = find_attr(h, sizeof *q, 25 /* RTA_UID */, 4);
+        const uint8_t *proto = find_attr(h, sizeof *q, 27 /* RTA_IP_PROTO */, 1);
+        const uint16_t *sp = find_attr(h, sizeof *q, 28 /* RTA_SPORT */, 2), *dp = find_attr(h, sizeof *q, 29 /* RTA_DPORT */, 2);
+        net_fl = (struct net_flow){ .iif = iif ? (int)*iif : 0, .uid = uid ? *uid : current->fsuid, .proto = proto ? *proto : 0,
+                                    .tos = q->tos, .sport = sp ? ntohs(*sp) : 0, .dport = dp ? ntohs(*dp) : 0 };
+        if (from_)
+            memcpy(net_fl.src, from_, (size_t)len);
         net_tx_mark = mark ? *mark : 0;
         struct netdev *d = six ? ip6_route(dst, oif ? (int)*oif : 0, hop, &err) : net_route(ip, &gw);
         net_tx_mark = was;
+        net_fl = (struct net_flow){ 0 };
         if (!d || (oif && *oif && *oif != (uint32_t)d->index))
             return err;
         dev = d->index;

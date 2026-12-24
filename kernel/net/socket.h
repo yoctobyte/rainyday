@@ -106,6 +106,7 @@ int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends);
 
 struct socket {
     int polled;                 /* sock_poll looked at it since the last poll wakeup (sock_poll_wake) */
+    uint32_t uid;               /* who made it (ip rule uidrange) */
     uint32_t mark;              /* SO_MARK: policy routing's fwmark */
     uint8_t v6, v6only, ghost;  /* AF_INET6; IPV6_V6ONLY; bound to :: so: IPv6 alone, no IPv4 port */
     uint8_t in6;                /* AF_INET6 with IPv6 endpoints (lip6, rip6), not IPv4's (lip, rip) */

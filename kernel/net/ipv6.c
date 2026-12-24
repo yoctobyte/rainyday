@@ -246,11 +246,8 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
     for (int i = 0; i < 64; i++) {      /* the rules by priority (net/fib.c's IPv6 list), as IPv4's */
         const struct fib_rule *u = fib_rule_at(i, 1);
         if (!u)
-            continue;
-        int m = !u->fwmask || (net_tx_mark & u->fwmask) == u->fwmark;
-        if (u->invert)
-            m = !m;
-        if (!m)
+            break;
+        if (!fib_rule_match(u, dst, 1, oif))
             continue;
         if (u->action == FR_UNREACHABLE || u->action == FR_BLACKHOLE || u->action == FR_PROHIBIT) {
             *err = u->action == FR_PROHIBIT ? -EACCES : u->action == FR_BLACKHOLE ? -EINVAL : -ENETUNREACH;
@@ -648,6 +645,7 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
     net_loop_defer(1);
     int r = output6(pkt, len, oif);
     net_mc_noloop = 0;
+    net_fl = (struct net_flow){ 0 };
     net_loop_defer(0);
     return r;
 }
@@ -669,6 +667,7 @@ static int output6(uint8_t *pkt, size_t len, int oif)
     }
     uint8_t hop[16];
     int err;
+    net_flow_of(pkt + 8, 1, pkt[6], (uint8_t)(pkt[0] << 4 | pkt[1] >> 4), pkt + 40, len - 40);
     struct netdev *d = ip6_route(dst, oif, hop, &err);
     if (!d)
         return err;

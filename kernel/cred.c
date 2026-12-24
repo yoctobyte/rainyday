@@ -144,6 +144,8 @@ int may(struct inode *ip, int mask)
         bits = (ip->mode >> 3) & 7;
     else
         bits = ip->mode & 7;
+    if (procfs_net_sysctl(ip) && has_cap(p, CAP_NET_ADMIN))
+        bits = (ip->mode >> 6) & 7;
     if ((bits & (uint32_t)mask) == (uint32_t)mask)
         return 0;
     return procfs_own_fd_dir(ip) ? 0 : -EACCES;

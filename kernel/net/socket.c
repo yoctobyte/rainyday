@@ -47,6 +47,7 @@ struct socket *sock_new(int type, int proto)
     anon_own_init(&s->own, 0777);
     net_hold(s->net);
     s->cg = cgroup_hold(cgroup_current());
+    s->uid = current ? current->fsuid : 0;
     s->next = sockets;
     sockets = s;
     return s;
@@ -758,6 +759,15 @@ static void tx_begin(struct socket *s, int six)
     net_tx_opt.oif = tx_if(s);
     net_tx_mark = s->mark;
     net_tx_cg = s->cg;
+    net_fl = (struct net_flow){ .uid = s->uid, .proto = (uint8_t)s->proto, .tos = net_tx_opt.tos,
+                                .sport = s->proto == IPPROTO_UDP ? s->lport : 0, .dport = s->proto == IPPROTO_UDP ? s->rport : 0 };
+    uint32_t own = cm_tx.src ? cm_tx.src : s->lip;
+    if (six)
+        memcpy(net_fl.src, cm_tx.on && !in6_is_any(cm_tx.src6) ? cm_tx.src6 : s->lip6, 16);
+    else
+        net_fl.src[0] = (uint8_t)(own >> 24), net_fl.src[1] = (uint8_t)(own >> 16), net_fl.src[2] = (uint8_t)(own >> 8),
+        net_fl.src[3] = (uint8_t)own;
+    net_fl.nosrc = in6_is_any(net_fl.src);
     ip_dontfrag = s->pmtudisc4 == 2 || s->pmtudisc4 == 3;
     ip6_dontfrag = s->dontfrag6 || s->pmtudisc6 == 2 || s->pmtudisc6 == 3;
 }
@@ -766,6 +776,7 @@ static void tx_end(void)
 {
     net_tx_opt = (struct net_tx_opt){ 0 };
     net_mc_noloop = 0;
+    net_fl = (struct net_flow){ 0 };
     net_tx_mark = 0;
     net_tx_cg = 0;
     ip_dontfrag = ip6_dontfrag = 0;
@@ -817,6 +828,7 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     h->sum = 0;
     memcpy(seg + sizeof *h, buf, n);
     tx_begin(s, 0);
+    net_fl.dport = dport;
     uint32_t src = tx_to(s, dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;

@@ -31,4 +31,3 @@ Done when: a test shows two busy cgroups share by weight, and one under
 - 2026-12-24: open -> done. done: cpu.max and cpu.weight both shown by tests
 - 2026-12-24: cpu.idle: an idle cgroup is weighed as Linux's (3 of 1024), its cpu.weight aside (systemd's CPUWeight=idle): against weight 100 on one CPU 0.97 to 0.00, alone the whole CPU. cpuweighttest: gcc at 2 and 4 CPUs, pxx. Left: cpu.max.burst.
 - 2026-12-24: docker run --cpu-shares 512 works (cpu.weight set, below 100): tools/dockercheck-guest.sh's new cpu-shares line; the whole check, 47 lines, ok on seven.
-- 2026-12-24: cpu.max.burst: unused quota carried over, up to the burst (Linux's refill: what a period left plus a quota per idle period, at most the burst); a burst past the quota, or a quota under the burst, refused (EINVAL); cpu.stat's nr_bursts and burst_usec. cpumaxtest: at 20% with a burst of 20 ms after an idle half second, one burst of 20000 us, 0.22 of a CPU; gcc at 2 and 4 CPUs, pxx.

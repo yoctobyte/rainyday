@@ -12,8 +12,9 @@
    through netif.gw, as before. With no rule added, the rules are Linux's
    defaults (0 local, 32766 main, 32767 default), and a lookup is as it
    was. A route is its network namespace's (net), and so are the rules, kept
-   by it once changed (netif.rules). There are no source or destination selectors in rules (an
-   EOPNOTSUPP to add) and no multipath. */
+   by it once changed (netif.rules). A rule may also ask for a source, a
+   destination, interfaces, a TOS, a protocol, ports or the socket's uids
+   (net_fl: who sends says). No multipath. */
 #include <stdint.h>
 #include "net.h"
 #include "../errno.h"
@@ -29,28 +30,68 @@
 uint32_t net_route_src;
 
 static struct fib_route routes[ROUTE_MAX];
-static const struct fib_rule rules4_default[RULE_MAX] = {
-    { 1, 2, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 2, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 2, 32767, T_DEFAULT, FR_TO_TBL, 0, 0, 0, -1 },
+#define DEFAULTS 3                      /* (IPv6's third is not used) */
+static const struct fib_rule rules4_default[DEFAULTS] = {
+    { .used = 1, .protocol = 2, .prio = 0, .table = T_LOCAL, .action = FR_TO_TBL, .suppress_plen = -1 },
+    { .used = 1, .protocol = 2, .prio = 32766, .table = T_MAIN, .action = FR_TO_TBL, .suppress_plen = -1 },
+    { .used = 1, .protocol = 2, .prio = 32767, .table = T_DEFAULT, .action = FR_TO_TBL, .suppress_plen = -1 },
 };
-static const struct fib_rule rules6_default[RULE_MAX] = {     /* IPv6's (0165): Linux's two, local and main */
-    { 1, 2, 0,     T_LOCAL,   FR_TO_TBL, 0, 0, 0, -1 },
-    { 1, 2, 32766, T_MAIN,    FR_TO_TBL, 0, 0, 0, -1 },
+static const struct fib_rule rules6_default[DEFAULTS] = {     /* IPv6's (0165): Linux's two, local and main */
+    { .used = 1, .protocol = 2, .prio = 0, .table = T_LOCAL, .action = FR_TO_TBL, .suppress_plen = -1 },
+    { .used = 1, .protocol = 2, .prio = 32766, .table = T_MAIN, .action = FR_TO_TBL, .suppress_plen = -1 },
 };
 
-/* the rules of the namespace at hand */
-static const struct fib_rule *rules_of(int six)
+struct net_flow net_fl;
+
+/* net_fl from a packet about to be routed: its source (unless the socket
+   left it open), protocol and ports */
+void net_flow_of(const uint8_t *src, int six, uint8_t proto, uint8_t tos, const uint8_t *l4, size_t len)
 {
-    const struct fib_rule *r = net_nif()->rules[six != 0];
-    return r ? r : six ? rules6_default : rules4_default;
+    if (!net_fl.nosrc) {
+        memset(net_fl.src, 0, 16);
+        memcpy(net_fl.src, src, six ? 16 : 4);
+    }
+    net_fl.proto = proto;
+    net_fl.tos = tos;
+    net_fl.sport = net_fl.dport = 0;
+    if ((proto == IPPROTO_TCP || proto == IPPROTO_UDP) && len >= 4) {
+        net_fl.sport = (uint16_t)(l4[0] << 8 | l4[1]);
+        net_fl.dport = (uint16_t)(l4[2] << 8 | l4[3]);
+    }
+}
+
+static int in_prefix(const uint8_t *a, const uint8_t *p, int len)
+{
+    int n = len / 8;
+    return memcmp(a, p, (size_t)n) == 0 && (!(len & 7) || ((a[n] ^ p[n]) >> (8 - (len & 7))) == 0);
+}
+
+static int dev_is(int index, const char *name)
+{
+    struct netdev *d = index == 1 ? 0 : netdev_by_index(index);
+    return strcmp(index == 1 ? "lo" : d ? d->name : "", name) == 0;
+}
+
+/* the packet of net_fl and net_tx_mark, to dst (oif: the interface its
+   sender is bound to), is one u is for */
+int fib_rule_match(const struct fib_rule *u, const uint8_t *dst, int six, int oif)
+{
+    (void)six;
+    int m = (!u->fwmask || (net_tx_mark & u->fwmask) == u->fwmark) && in_prefix(net_fl.src, u->src, u->src_len) &&
+            in_prefix(dst, u->dst, u->dst_len) && (!u->tos || u->tos == (net_fl.tos & 0xFC)) &&
+            (!u->proto || u->proto == net_fl.proto) && (!u->iif[0] || dev_is(net_fl.iif ? net_fl.iif : 1, u->iif)) &&
+            (!u->oif[0] || (oif && dev_is(oif, u->oif))) &&
+            (!u->sport[0] || (net_fl.sport >= u->sport[0] && net_fl.sport <= u->sport[1])) &&
+            (!u->dport[0] || (net_fl.dport >= u->dport[0] && net_fl.dport <= u->dport[1])) &&
+            (!u->has_uid || (net_fl.uid >= u->uid[0] && net_fl.uid <= u->uid[1]));
+    return u->invert ? !m : m;
 }
 
 /* ... to change: its own from then on; 0: no memory */
 static struct fib_rule *rules_own(int six)
 {
     struct fib_rule **r = &net_nif()->rules[six != 0];
-    if (!*r && (*r = kmalloc(sizeof rules4_default)))
+    if (!*r && (*r = kzalloc(RULE_MAX * sizeof **r)))
         memcpy(*r, six ? rules6_default : rules4_default, sizeof rules4_default);
     return *r;
 }
@@ -126,20 +167,17 @@ static int table_lookup(uint32_t t, uint32_t dst, struct fib_route *out)
     return best;
 }
 
-struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop)
+struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
 {
-    const struct fib_rule *rules = rules_of(0);
+    uint8_t to[16] = { (uint8_t)(dst >> 24), (uint8_t)(dst >> 16), (uint8_t)(dst >> 8), (uint8_t)dst };
     net_route_src = 0;
     for (;;) {
         /* the rules by priority (an array kept sorted: fib_rule_add) */
         for (int i = 0; i < RULE_MAX; i++) {
-            const struct fib_rule *u = &rules[i];
-            if (!u->used)
-                continue;
-            int m = !u->fwmask || (mark & u->fwmask) == u->fwmark;
-            if (u->invert)
-                m = !m;
-            if (!m)
+            const struct fib_rule *u = fib_rule_at(i, 0);
+            if (!u)
+                break;
+            if (!fib_rule_match(u, to, 0, net_tx_opt.oif))
                 continue;
             if (u->action == FR_UNREACHABLE || u->action == FR_BLACKHOLE || u->action == FR_PROHIBIT)
                 return 0;
@@ -234,6 +272,18 @@ void fib_dev_gone(int index)
 
 /* ---- rules ---- */
 
+/* the rest of what two rules ask of a packet is the same; given: only what
+   n names is looked at (ip rule del) */
+static int same_selectors(const struct fib_rule *u, const struct fib_rule *n, int given)
+{
+#define SAME(f, set) ((given && !(set)) || memcmp(&u->f, &n->f, sizeof u->f) == 0)
+    return (given && !n->src_len ? 1 : u->src_len == n->src_len && memcmp(u->src, n->src, 16) == 0) &&
+           (given && !n->dst_len ? 1 : u->dst_len == n->dst_len && memcmp(u->dst, n->dst, 16) == 0) &&
+           SAME(tos, n->tos) && SAME(proto, n->proto) && SAME(iif, n->iif[0]) && SAME(oif, n->oif[0]) &&
+           SAME(sport, n->sport[0]) && SAME(dport, n->dport[0]) && SAME(has_uid, n->has_uid) && SAME(uid, n->has_uid);
+#undef SAME
+}
+
 int fib_rule_add(const struct fib_rule *n, int excl, int six)
 {
     struct fib_rule *rules = rules_own(six);
@@ -249,7 +299,8 @@ int fib_rule_add(const struct fib_rule *n, int excl, int six)
         }
         if (excl && u->prio == n->prio && u->table == n->table && u->action == n->action &&
             u->fwmark == n->fwmark && u->fwmask == n->fwmask && u->invert == n->invert &&
-            u->suppress_plen == n->suppress_plen && u->protocol == n->protocol)
+            u->suppress_plen == n->suppress_plen && u->protocol == n->protocol && u->src_len == n->src_len &&
+            u->dst_len == n->dst_len && same_selectors(u, n, 0))
             return -EEXIST;
     }
     if (at < 0)
@@ -293,7 +344,7 @@ int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
             continue;
         if ((has & FRH_SUPPRESS) && u->suppress_plen != n->suppress_plen)
             continue;
-        if (u->invert != n->invert || (n->protocol && u->protocol != n->protocol))
+        if (u->invert != n->invert || (n->protocol && u->protocol != n->protocol) || !same_selectors(u, n, 1))
             continue;
         u->used = 0;
         for (int j = i; j + 1 < RULE_MAX; j++) {
@@ -307,6 +358,9 @@ int fib_rule_del(const struct fib_rule *n, unsigned has, int six)
 
 const struct fib_rule *fib_rule_at(int i, int six)
 {
-    const struct fib_rule *rules = rules_of(six);
-    return i >= 0 && i < RULE_MAX && rules[i].used ? &rules[i] : 0;
+    const struct fib_rule *r = net_nif()->rules[six != 0];
+    int n = r ? RULE_MAX : DEFAULTS;
+    if (!r)
+        r = six ? rules6_default : rules4_default;
+    return i >= 0 && i < n && r[i].used ? &r[i] : 0;
 }

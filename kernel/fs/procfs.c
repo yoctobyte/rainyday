@@ -2600,6 +2600,14 @@ static void remove_entries(int pid)
     fs_rmdir(fs_ipath(mount_procroot()), path);
 }
 
+/* net's sysctls: CAP_NET_ADMIN has the owner's rights, whoever it runs as
+   (Linux's net_ctl_permissions; systemd-networkd is not root) */
+int procfs_net_sysctl(struct inode *ip)
+{
+    return ip->rw && (ip->rw == sysctl_forwarding || ip->rw == dev_conf_rw || ip->rw == sysctl_ranges || ip->rw == sysctl_net_int ||
+                      (ip->rw == sysctl_choice && strncmp(sc_ints[ip->arg].path, "sys/net/", 8) == 0));
+}
+
 /* /proc/<pid>/fd of the caller's own process: its to search though the
    directory is root's while the process is not dumpable (Linux's
    proc_fd_permission); and a comm file of one of its threads, its to

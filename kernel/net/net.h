@@ -201,7 +201,26 @@ struct fib_rule {
     uint8_t action, invert;
     uint32_t fwmark, fwmask;
     int suppress_plen;                  /* -1: none */
+    /* what else a packet must have; 0 or "": anything */
+    uint8_t src[16], dst[16];           /* IPv4's in the first four bytes */
+    uint8_t src_len, dst_len, tos, proto;
+    char iif[16], oif[16];              /* by name: the interface may come later */
+    uint16_t sport[2], dport[2];        /* first and last */
+    uint8_t has_uid;
+    uint32_t uid[2];
 };
+/* the packet a route is asked for, for the rules beside its destination:
+   set around a send or a lookup, 0 else (net/fib.c: net_flow_of) */
+extern struct net_flow {
+    uint8_t src[16];                    /* 0: not chosen yet */
+    int iif;                            /* 0: from this host */
+    uint32_t uid;                       /* the socket's */
+    uint8_t proto, tos;
+    uint8_t nosrc;                      /* the socket has none of its own: src stays 0 (as Linux's lookup) */
+    uint16_t sport, dport;
+} net_fl;
+void net_flow_of(const uint8_t *src, int six, uint8_t proto, uint8_t tos, const uint8_t *l4, size_t len);
+int fib_rule_match(const struct fib_rule *u, const uint8_t *dst, int six, int oif);
 extern uint32_t net_tx_mark;
 struct cgroup;
 /* the sender's wishes for the packet ip_send or ip6_send makes next: TTL (0:
@@ -218,7 +237,7 @@ extern struct cgroup *net_tx_cg;        /* the sending socket's cgroup, around i
 extern struct rx_pkt { const uint8_t *p; size_t len; int iif; } net_rx_pkt;     /* the packet being given to sockets */
 int cg_out(const uint8_t *pkt, size_t len, int ifindex);   /* the cgroups' packet programs: may it go? */
 int cg_in(struct cgroup *cg);           /* may a socket of cg's have net_rx_pkt? */
-struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop);
+struct netdev *fib_lookup(uint32_t dst, uint32_t *hop);
 int fib_route_add(const struct fib_route *r, int replace, int excl);
 int fib_route_del(const struct fib_route *r, int any_metric);
 const struct fib_route *fib_route_at(int i);

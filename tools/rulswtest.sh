@@ -84,7 +84,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/wow64win.dll" "$here
 wow32=0   # (0200 M1: a 32-bit program, nthello32, with ROS_SYSWOW64=ReactOS's i386 system32 (tools/ros-system32.sh, ROS_ARCH=i386))
 if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   llb=$(ls -d /usr/lib/llvm-2[0-9]/bin 2>/dev/null | sort -V | tail -1)
-  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n RtlUnwind@16\n' > "$work/k32.def"
+  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n' > "$work/k32.def"
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /safeseh:no /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&

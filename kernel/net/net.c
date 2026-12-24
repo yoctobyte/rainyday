@@ -248,7 +248,7 @@ static int any_up(int all)
 
 struct netdev *net_route(uint32_t dst, uint32_t *hop)
 {
-    return fib_lookup(dst, net_tx_mark, hop);   /* (net/fib.c: tables and rules) */
+    return fib_lookup(dst, hop);   /* (net/fib.c: tables and rules) */
 }
 
 struct netdev *net_addr_dev(uint32_t ip)
@@ -738,7 +738,7 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
 {
     net_loop_defer(1);
     int r = ip_send_now(src, dst, proto, payload, len);
-    net_tx_mark = 0, net_mc_noloop = 0, net_tx_opt = (struct net_tx_opt){ 0 };     /* (answers made below are not the sender's) */
+    net_tx_mark = 0, net_mc_noloop = 0, net_tx_opt = (struct net_tx_opt){ 0 }, net_fl = (struct net_flow){ 0 };     /* (answers made below are not the sender's) */
     net_loop_defer(0);
     return r;
 }
@@ -752,6 +752,9 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
         return -EMSGSIZE;
     uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
+    uint8_t s4[4];
+    put32(s4, src);
+    net_flow_of(s4, 0, proto, net_tx_opt.tos, payload, len);
     if ((!local && net_tx_opt.oif != 1 && !any_up(0)) || len + sizeof(struct ip_hdr) > 65535)
         return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
@@ -779,7 +782,16 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
     return ip_route(pkt, sizeof *h + len, src, dst, local);
 }
 
+static int send_packet(uint8_t *pkt, size_t len, uint32_t dst);
+
 int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
+{
+    int r = send_packet(pkt, len, dst);
+    net_fl = (struct net_flow){ 0 };
+    return r;
+}
+
+static int send_packet(uint8_t *pkt, size_t len, uint32_t dst)
 {
     struct ip_hdr *h = (struct ip_hdr *)pkt;
     size_t hl = (size_t)(h->vhl & 15) * 4;
@@ -789,6 +801,8 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
         dst = get32(h->dst);
     else
         put32(h->dst, dst);
+    net_fl.nosrc = 0;
+    net_flow_of(h->src, 0, h->proto, h->tos, pkt + hl, len - hl);
     int local = to_us(dst);
     if ((!local && !any_up(0)) || ((dst >> 24) == 127 && !loopback_ok()))
         return -1;
@@ -1064,8 +1078,13 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
     uint32_t hop;
     uint32_t mark_was = net_tx_mark;
     net_tx_mark = nft_mark();           /* (prerouting's: ip rule fwmark) */
+    struct net_flow fl_was = net_fl;
+    size_t hl = (size_t)(h->vhl & 15) * 4;
+    net_fl = (struct net_flow){ .iif = iif };
+    net_flow_of(h->src, 0, h->proto, h->tos, p + hl, ntohs(h->frag) & 0x1FFF ? 0 : total - hl);
     struct netdev *d = net_route(dst, &hop);
     net_tx_mark = mark_was;
+    net_fl = fl_was;
     if (!d || !d->up || d->master) {
         icmp_error_from(p, total, 3, 0, 0, 1);
         return;
@@ -1171,7 +1190,12 @@ static int rp_ok(const uint8_t *p, int iif)
     uint32_t src = get32(((const struct ip_hdr *)p)->src), hop;
     if (!mode || !src)
         return 1;
+    /* (the way back: from its destination to its source) */
+    struct net_flow fl_was = net_fl;
+    net_fl = (struct net_flow){ 0 };
+    memcpy(net_fl.src, ((const struct ip_hdr *)p)->dst, 4);
     struct netdev *d = net_route(src, &hop);
+    net_fl = fl_was;
     return d && (mode == 2 || d->index == iif);
 }
 

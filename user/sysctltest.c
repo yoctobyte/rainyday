@@ -18,7 +18,10 @@
 #include <sched.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -299,6 +302,18 @@ int main(int argc, char **argv)
         fail("ping_group_range \"1 x\": EINVAL");
     hotplug_check();
     fflush(stdout);
+    /* net's are CAP_NET_ADMIN's too, whoever has it (systemd-networkd) */
+    pid_t na = fork();
+    if (na == 0) {
+        struct { uint32_t v; int pid; } h = { 0x20080522, 0 };
+        uint32_t d[6] = { 1u << 12, 1u << 12, 0, 0, 0, 0 };
+        prctl(PR_SET_KEEPCAPS, 1);
+        _exit(!(setresuid(99, 99, 99) == 0 && put("net/ipv4/tcp_rfc1337", "1") == EACCES && syscall(SYS_capset, &h, d) == 0 &&
+                put("net/ipv4/tcp_rfc1337", "1") == 0 && put("kernel/panic", "0") == EACCES));
+    }
+    int nst;
+    if (waitpid(na, &nst, 0) != na || nst)
+        fail("CAP_NET_ADMIN alone writes net's sysctls, and no other");
     pid_t p = fork();
     if (p == 0) {
         fails = 0;
