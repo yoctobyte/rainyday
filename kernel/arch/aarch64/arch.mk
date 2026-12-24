@@ -45,4 +45,4 @@ endif
 all: $(BUILD)/Image
 $(BUILD)/Image: $(BUILD)/rainyday.elf
 	$(OBJCOPY) -O binary $< $@
-	@truncate -s %4096 $@   # (the PE header tells whole pages: firmware refuses a file that ends before; pxx's .data does)
+	@truncate -s %8192 $@   # (as kernel.ld ends the .data; the PE header tells it so: firmware refuses a file that ends before; pxx's .data does)

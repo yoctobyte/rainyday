@@ -407,3 +407,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   every later brk then ran into the heap's own second half. A static glibc program does this by itself when its first malloc block comes
   out at 2 MiB or more (MADV_HUGEPAGE, for the heap's random start: about one start in fifteen); malloc then fell back on mmap, so it was seen only as a rare failure of
   rangetest. brk now goes by the break; /proc's maps name every part [heap]. rangetest splits the heap both ways.
+- 2026-12-24: pxx 8a5c0edc30, aarch64, default level: the Image 3.4 MB (4.0 at a0fbc6a04f; clang 1.2), nfttest 140 s (142; clang 77; one run each, side by side). Units: 160 of
+  162, conntest (its 5 ms) and rangetest (the heap, above: clang's kernel too, passes now). Six UEFI machines did not start: the PE header
+  said 4 KiB more than the file had, whenever the .data ended on an odd page, as the .bss is aligned to 8 KiB and the file was padded
+  to 4 (chance until now; the compiler is not at fault). Both 8 KiB now; twelve machines of twelve.

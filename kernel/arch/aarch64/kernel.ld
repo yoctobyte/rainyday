@@ -11,7 +11,9 @@ SECTIONS
     .rodata : { *(.rodata .rodata.*) } :text
     . = ALIGN(4096);
     __data_start = .;
-    .data : { *(.data .data.*) *(.got .got.*) . = ALIGN(4096); } :data
+    .data : { *(.data .data.*) *(.got .got.*) . = ALIGN(8192); } :data
+    /* (8 KiB: what the .bss is aligned to (boot.S), so that __bss_start, the PE header's end
+       of the file, is where arch.mk's truncate ends it) */
     __bss_start = .;
     .bss : { *(.bss.pages) *(.bss .bss.*) *(COMMON) . = ALIGN(4096); } :data
     _end = .;
