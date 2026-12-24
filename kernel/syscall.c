@@ -2228,20 +2228,27 @@ static long sys_brk(uint64_t addr)
     struct vma *h = p->mm->heap;
     if (addr < h->start || addr > USER_TOP)
         return (long)p->mm->brk;        /* (past the user half: the end rounded to 0) */
-    uint64_t end = PAGE_ROUND_UP(addr);
-    if (end > h->end) {
+    /* (up to the old break, not the heap region's end: mprotect or madvise on
+       part of the heap leaves it several regions, h the first of them) */
+    uint64_t end = PAGE_ROUND_UP(addr), old = PAGE_ROUND_UP(p->mm->brk);
+    if (end > old) {
         /* the new part must not run into another region */
-        if (uvm_overlap(p, h->end, end))
+        if (uvm_overlap(p, old, end))
             return (long)p->mm->brk;
-        if (uvm_grow(p, h->end, end) < 0)
-            return (long)p->mm->brk;
-    } else {
-        if (end < h->end && uvm_sealed(p, end, h->end))
-            return (long)p->mm->brk;
-        uvm_discard(p, end, h->end);
+        if (h->end == old && h->prot == (PROT_READ | PROT_WRITE)) {
+            if (uvm_grow(p, old, end) < 0)
+                return (long)p->mm->brk;
+            h->end = end;
+            uvm_resized(p, h);          /* (empty or not: in the tree or out) */
+        } else {
+            struct vma *v = uvm_may_grow(p, end - old, 1) ? uvm_new(p, old, end, PROT_READ | PROT_WRITE) : 0;
+            if (!v)
+                return (long)p->mm->brk;
+            uvm_merge(p, v);
+        }
+    } else if (end < old && (uvm_sealed(p, end, old) || uvm_remove(p, end, old) < 0)) {
+        return (long)p->mm->brk;        /* (h itself stays, empty if need be) */
     }
-    h->end = end;
-    uvm_resized(p, h);                  /* (empty or not: in the tree or out) */
     p->mm->brk = addr;
     return (long)addr;
 }

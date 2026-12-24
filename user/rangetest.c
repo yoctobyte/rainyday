@@ -71,6 +71,24 @@ int main(void)
     uint64_t b1 = (uint64_t)syscall(SYS_brk, b0 + 4 * PG);
     if (b1 != b0 + 4 * PG)
         fail("brk grow", (long)b1);
+    /* part of the heap marked otherwise (glibc's malloc: MADV_HUGEPAGE), then
+       protected: it still grows, shrinks and holds its data */
+    uint64_t top = b0 + 4 * PG;
+    for (int i = 0; i < 2; i++) {
+        memset((void *)b0, 'x', 4 * PG);
+        if (i ? mprotect((void *)(b0 + 2 * PG), 2 * PG, PROT_READ) : madvise((void *)(b0 + PG), 3 * PG, 14))
+            fail("marking part of the heap", i);
+        if ((uint64_t)syscall(SYS_brk, top + 4 * PG) != top + 4 * PG)
+            fail("brk growing a heap in parts", i);
+        else
+            memset((void *)top, 'y', 4 * PG);
+        if (!intact((char *)b0, 4 * PG, 'x'))
+            fail("the heap's data after growing", i);
+        if ((uint64_t)syscall(SYS_brk, b0) != b0 || (uint64_t)syscall(SYS_brk, top) != top)
+            fail("brk back to its start and up", i);
+        else if (!intact((char *)b0, 4 * PG, 0))
+            fail("the heap taken again is not zeroed", i);
+    }
     memset((void *)b0, 'h', 4 * PG);
     uint64_t asks[] = { ~0UL, ~0UL - PG + 2, USER_TOP + PG, KERNEL };
     for (int i = 0; i < 4; i++) {

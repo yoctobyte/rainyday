@@ -403,3 +403,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   size (arch_boot_fb), then the usual console and /dev/fb0. archtest.sh armv6 (new): the card read and written, compared from both sides.
   ext4 on a partition: 9 MB files, e2fsck. The path that sleeps for an interrupt never runs on QEMU by itself (its card answers
   at once): run once by force, 115,000 interrupts. *Not there:* 50 MHz, DMA, a card pulled out or put in; USB (dwc2), so no network.
+- 2026-12-24: **a heap that could not grow**, every arch: brk took the heap for one region, but mprotect or madvise on part of it splits it, and
+  every later brk then ran into the heap's own second half. A static glibc program does this by itself when its first malloc block comes
+  out at 2 MiB or more (MADV_HUGEPAGE, for the heap's random start: about one start in fifteen); malloc then fell back on mmap, so it was seen only as a rare failure of
+  rangetest. brk now goes by the break; /proc's maps name every part [heap]. rangetest splits the heap both ways.

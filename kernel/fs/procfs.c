@@ -716,7 +716,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             ksnprintf(name, sizeof name, "%s", vn);
         else if (v->ip && fs_name(0, v->ip, name, sizeof name) < 0)
             ksnprintf(name, sizeof name, "(deleted)");
-        else if (v == p->mm->heap)
+        else if (!v->ip && !v->shared && p->mm->heap && v->start < p->mm->brk && v->end > p->mm->heap->start)   /* (all its parts) */
             ksnprintf(name, sizeof name, "[heap]");
         else if (v->end == p->mm->stack_top)
             ksnprintf(name, sizeof name, "[stack]");
