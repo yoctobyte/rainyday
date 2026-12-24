@@ -386,3 +386,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   kernel whose ramfs forgets the colour. The memory tests on x86-64 and aarch64 too. *Not on a real CPU yet. Left there:* DMA: the drivers count on a cache that sees what devices do, as
   Malta's under QEMU; most MIPS boards' does not.
 - 2026-12-24: riscv32's vDSO stays without a clock: neither its glibc nor its busybox looks for one.
+- 2026-12-24: **kernel stacks on the way out of the network**, every arch: a segment, its IP packet and its frame lay on the stack at once,
+  four buffers of 1.5 KiB with the segment's data. Found by pxx's -O3 kernel (aarch64), which ran over in netnstest; the default pxx one
+  was 1.7 KiB from it. They are kmalloc'd now (net.c's eth_send, ip_send and ping's answer; tcp.c). The deepest use seen in 11 to 15
+  network, mount and cgroup tests, of 16 KiB (MIPS: 24), before and after: clang aarch64 12160, 4800; x86-64 11080, 4344; armv7 11328,
+  4856; i686 10272, 4200; riscv32 11256, 4808; MIPS 13768, 5336; pxx aarch64 15184, 8176; its -O3 over, 10240. Measured with a stack
+  filled at the fork and looked at when it is freed (not in the tree). TCP's speed was not measured again.
+- 2026-12-24: pxx a0fbc6a04f, aarch64: the Image 4.0 MB (7.8 before; clang 1.2), nfttest about twice clang's time (three times before).
+  Twelve machines; units 157 of 159 (conntest misses its 5 ms, mapsbigtest had just too much time go by). -O3: 8% larger, no faster to speak of.

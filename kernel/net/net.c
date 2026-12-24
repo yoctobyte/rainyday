@@ -416,11 +416,13 @@ int eth_output(struct netdev *d, const uint8_t *frame, size_t len)
 
 static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, const void *payload, size_t len)
 {
-    uint8_t frame[ETH_HLEN + ETH_MTU];
     if (len > ETH_MTU)
         return -1;
     if (d->l3)                          /* the packet alone; IPv4 or IPv6 */
         return type == ETH_P_IP || type == ETH_P_IPV6 ? eth_output(d, payload, len) : -1;
+    uint8_t *frame = kmalloc(ETH_HLEN + (len < 60 ? 60 : len));
+    if (!frame)
+        return -1;
     memcpy(frame, dst_mac, 6);
     memcpy(frame + 6, d->mac, 6);
     frame[12] = (uint8_t)(type >> 8);
@@ -431,7 +433,9 @@ static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, con
         memset(frame + total, 0, 60 - total);
         total = 60;
     }
-    return eth_output(d, frame, total);
+    int r = eth_output(d, frame, total);
+    kfree(frame);
+    return r;
 }
 
 /* ---- ARP ---- */
@@ -786,27 +790,27 @@ struct net_tx_opt net_tx_opt;
 
 int ip_dontfrag;                        /* the sender's IP_MTU_DISCOVER DO/PROBE: too big is EMSGSIZE */
 
-static int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
+static int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len, uint8_t *pkt);
 
 /* what it sends to ourselves handled once its copy's frame is gone (a
    reply sent from inside nests that much less deep: send_seg's note) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
+    static uint8_t large[NET_DGRAM];    /* (past a frame: fragmented on the way out, ip_route) */
+    size_t total = len + sizeof(struct ip_hdr);
+    uint8_t *pkt = total <= ETH_MTU ? kmalloc(total) : large;
     net_loop_defer(1);
-    int r = ip_send_now(src, dst, proto, payload, len);
+    int r = !pkt ? -ENOMEM : total > sizeof large ? -EMSGSIZE : ip_send_now(src, dst, proto, payload, len, pkt);
     net_tx_mark = 0, net_mc_noloop = 0, net_tx_opt = (struct net_tx_opt){ 0 }, net_fl = (struct net_flow){ 0 };     /* (answers made below are not the sender's) */
+    if (pkt != large)
+        kfree(pkt);
     net_loop_defer(0);
     return r;
 }
 
 static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload,
-                                                 size_t len)
+                                                 size_t len, uint8_t *pkt)
 {
-    uint8_t small[ETH_MTU];
-    static uint8_t large[NET_DGRAM];    /* (past a frame: fragmented on the way out, ip_route) */
-    if (len + sizeof(struct ip_hdr) > sizeof large)
-        return -EMSGSIZE;
-    uint8_t *pkt = len + sizeof(struct ip_hdr) <= ETH_MTU ? small : large;
     int local = to_us(dst);
     uint8_t s4[4];
     put32(s4, src);
@@ -1014,8 +1018,7 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
     if (len < 8 || inet_checksum(msg, len, 0) != 0)
         return;
     if (msg[0] == 8) {                  /* echo request: answer it */
-        uint8_t reply[ETH_MTU];
-        if (len > sizeof reply)
+        if (len > ETH_MTU)
             return;
         /* not one to a broadcast or multicast address: one packet would
            bring an answer from every host (a smurf amplifier; the audit's
@@ -1024,12 +1027,16 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
             return;
         if (!net_is_ours(src) && !net_rate_ok(&icmp_rate, 1000, 50))
             return;
+        uint8_t *reply = kmalloc(len);
+        if (!reply)
+            return;
         memcpy(reply, msg, len);
         reply[0] = 0;
         reply[2] = reply[3] = 0;
         uint16_t sum = inet_checksum(reply, len, 0);
         memcpy(reply + 2, &sum, 2);
         ip_send(0, src, IPPROTO_ICMP, reply, len);
+        kfree(reply);
     } else if (msg[0] == 0) {
         icmp_rx_reply(src, msg, len);
     } else if (msg[0] == 3 || msg[0] == 11 || msg[0] == 12) {

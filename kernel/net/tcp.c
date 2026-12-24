@@ -223,7 +223,7 @@ static void cwnd_loss(struct tcb *t, int timeout)
     t->cwnd = timeout ? t->mss : t->ssthresh;
 }
 
-static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len);
+static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len, uint8_t *seg);
 
 /* a segment out; what it sends to ourselves is handled after its frame
    (and ip_send's, each with a packet's copy) is gone: a reply to it,
@@ -231,8 +231,14 @@ static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_
    over lo came near 16 KiB on ppc64le) */
 static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
 {
+    /* (off the stack, as every packet on the way out: a segment, its IP
+       packet and its frame at once were most of a kernel stack) */
+    uint8_t *seg = kmalloc(sizeof(struct tcp_hdr) + 8 + len);
+    if (!seg)
+        return -ENOMEM;
     net_loop_defer(1);
-    int r = send_seg_now(t, seq, flags, data, len);
+    int r = send_seg_now(t, seq, flags, data, len, seg);
+    kfree(seg);
     net_loop_defer(0);
     return r;
 }
@@ -248,9 +254,8 @@ static void sent(struct tcb *t, size_t n, int again)
 }
 
 static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data,
-                                                  size_t len)
+                                                  size_t len, uint8_t *seg)
 {
-    uint8_t seg[sizeof(struct tcp_hdr) + 8 + MSS_OURS];
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
     int ws = (flags & F_SYN) && t->ws_offer;
     size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (ws ? 4 : 0);
@@ -599,9 +604,11 @@ static void output(struct tcb *t)
             t->rtt_at = ticks;
             t->rtt_ns = clock_ns();
         }
-        uint8_t d[MSS_OURS];
-        sbuf_get(t, inflight, d, n);
-        int r = send_seg(t, seq, F_ACK | F_PSH, d, n);
+        uint8_t *d = kmalloc(n);
+        if (d)
+            sbuf_get(t, inflight, d, n);
+        int r = d ? send_seg(t, seq, F_ACK | F_PSH, d, n) : -ENOMEM;
+        kfree(d);
         if (r < 0 && r != IP_FILTERED) {        /* (the card's ring full): not sent; again next tick */
             if (timed)
                 t->rtt_on = 0;
@@ -824,10 +831,13 @@ static void fast_retransmit(struct tcb *t)
         return;
     t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
     cwnd_loss(t, 0);
-    uint8_t d[MSS_OURS];
-    sbuf_get(t, 0, d, n);
-    if (send_seg(t, t->snd_una, F_ACK | F_PSH, d, n) >= 0)
-        sent(t, n, 1);
+    uint8_t *d = kmalloc(n);
+    if (d) {
+        sbuf_get(t, 0, d, n);
+        if (send_seg(t, t->snd_una, F_ACK | F_PSH, d, n) >= 0)
+            sent(t, n, 1);
+        kfree(d);
+    }
     t->rto_at = ticks + t->rto;
 }
 
