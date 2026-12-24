@@ -458,15 +458,18 @@ static uint64_t h64(uint32_t v)                 /* (back: handles sign-extended,
 }
 
 /* a message's lParam structure by its fields (d a DWORD, h a handle, p a pointer or ULONG_PTR: 8 bytes, aligned,
-   in x64's), with whether the call's answer comes back in it */
+   in x64's): always in callbacks to a 32-bit window procedure (their lParam buffer), and back; out 1: in
+   NtUserMessageCall too, where win32k reads it itself (DefWindowProc's WINDOWPOS), and the answer back, 2: in
+   only. (Not the others: a same-process window procedure gets NtUserMessageCall's lParam as it is, not a copy:
+   Notepad++'s WM_DRAWITEM got the overlay's. A 32-bit sender's to another process: x64's read of i386's, still) */
 static const struct { uint32_t msg; const char *f; int out; } msg_layouts[] = {
     { 0x0046, "hhddddd", 1 },           /* WM_WINDOWPOSCHANGING: WINDOWPOS (DefWindowProc's changes back) */
-    { 0x0047, "hhddddd", 0 },           /* WM_WINDOWPOSCHANGED */
+    { 0x0047, "hhddddd", 2 },           /* WM_WINDOWPOSCHANGED */
     { 0x002B, "dddddhhddddp", 0 },      /* WM_DRAWITEM: DRAWITEMSTRUCT */
-    { 0x002C, "dddddp", 1 },            /* WM_MEASUREITEM: MEASUREITEMSTRUCT */
+    { 0x002C, "dddddp", 0 },            /* WM_MEASUREITEM: MEASUREITEMSTRUCT */
     { 0x002D, "dddhp", 0 },             /* WM_DELETEITEM: DELETEITEMSTRUCT */
     { 0x0039, "ddhdpdpd", 0 },          /* WM_COMPAREITEM: COMPAREITEMSTRUCT */
-    { 0x004A, "pdp", 0 },               /* WM_COPYDATA: COPYDATASTRUCT (its data where the program has it) */
+    { 0x004A, "pdp", 0 },               /* WM_COPYDATA: COPYDATASTRUCT (its data after it) */
 };
 
 static uint32_t lay_size32(const char *f)
@@ -1125,12 +1128,12 @@ int w32k32_args_in(struct call *c)
         /* (a message's lParam structure with pointer-sized fields: a window procedure's DefWindowProc, or a
            SendMessage to another thread's window; back after it where the answer is in it) */
         for (uint32_t i = 0; i < sizeof msg_layouts / sizeof msg_layouts[0]; i++) {
-            if (msg_layouts[i].msg != (uint32_t)a_get(c, 1))
+            if (msg_layouts[i].msg != (uint32_t)a_get(c, 1) || !msg_layouts[i].out)
                 continue;
             uint64_t p = a_get(c, 3), q = conv_in(c, o, K_LAYOUT | (int)i << 8, p);
             if (q != (uint64_t)-1) {
                 a_set(c, 3, q);
-                if (msg_layouts[i].out)
+                if (msg_layouts[i].out == 1)
                     o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)(K_LAYOUT | i << 8) };
             }
             return 0;
