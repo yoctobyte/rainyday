@@ -16,8 +16,8 @@
 #include "riscv.h"
 
 struct sigcontext_k {
-    uint64_t regs[32];                  /* the pc, x1..x31 */
-    uint64_t f[32];                     /* the D state; the union has room for Q */
+    reg_t regs[32];                     /* the pc, x1..x31 */
+    uint64_t f[32] __attribute__((aligned(16)));                   /* the D state; the union has room for Q */
     uint32_t fcsr;
     uint8_t room[516 - 260];
     uint32_t reserved;                  /* 0 */
@@ -28,21 +28,20 @@ struct sigcontext_k {
    then the next header, zeros: the end */
 #define V_MAGIC 0x53465457
 struct vrecord {
-    uint64_t vstart, vl, vtype, vcsr, vlenb;
-    uint64_t data;                      /* where v0..v31 are: right after this */
-};
+    reg_t vstart, vl, vtype, vcsr, vlenb;
+    reg_t data;                         /* where v0..v31 are: right after this */
+} __attribute__((aligned(16)));
 #define V_REGS   (32UL * vlenb)
 #define V_RECORD (8 + sizeof(struct vrecord) + V_REGS)
 #define V_ROOM   (sizeof(struct vrecord) + V_REGS + 16)         /* past the frame, with the end and its padding */
 
 struct ucontext_k {
-    uint64_t uc_flags, uc_link;
-    uint64_t ss_sp;
-    int32_t ss_flags, pad;
-    uint64_t ss_size;
-    uint64_t sigmask;
+    reg_t uc_flags, uc_link;
+    reg_t ss_sp;
+    int32_t ss_flags;
+    reg_t ss_size;
+    reg_t sigmask[8 / REGBYTES];
     uint8_t unused[120];                /* (room for 1024 signals) */
-    uint64_t align;
     struct sigcontext_k mc;
 };
 
@@ -51,9 +50,9 @@ struct frame {
     struct ucontext_k uc;
 };
 
-_Static_assert(sizeof(struct sigcontext_k) == 784, "sigcontext");
-_Static_assert(__builtin_offsetof(struct ucontext_k, sigmask) == 40, "ucontext");
-_Static_assert(__builtin_offsetof(struct ucontext_k, mc) == 176, "ucontext");
+_Static_assert(sizeof(struct sigcontext_k) == 32 * REGBYTES + 528, "sigcontext");
+_Static_assert(__builtin_offsetof(struct ucontext_k, sigmask) == 5 * REGBYTES, "ucontext");
+_Static_assert(__builtin_offsetof(struct ucontext_k, mc) == (REGBYTES == 8 ? 176 : 160), "ucontext");
 _Static_assert(sizeof(struct frame) % 16 == 0, "the stack's alignment");
 
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
@@ -71,10 +70,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     struct frame f;
     memset(&f, 0, sizeof f);
     siginfo_out(sig, &p->siginfo[sig], f.info);
-    f.uc.ss_sp = uss->sp;
-    f.uc.ss_size = uss->size;
+    f.uc.ss_sp = (reg_t)uss->sp;
+    f.uc.ss_size = (reg_t)uss->size;
     f.uc.ss_flags = uss->flags;
-    f.uc.sigmask = back;
+    memcpy(f.uc.sigmask, &back, 8);
     memcpy(f.uc.mc.regs, tf->x, sizeof f.uc.mc.regs);
     arch_thread_sync(p);
     memcpy(f.uc.mc.f, p->arch.fp->f, sizeof f.uc.mc.f);
@@ -83,7 +82,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     uint64_t vsp = fsp + sizeof f, end[2] = { 0, 0 };
     if (vectors) {
         memcpy(&v, p->arch.v, sizeof(struct vstate));
-        v.data = vsp + sizeof v;
+        v.data = (reg_t)(vsp + sizeof v);
         f.uc.mc.magic = V_MAGIC;
         f.uc.mc.size = (uint32_t)V_RECORD;
     }
@@ -94,12 +93,12 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
             kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
         proc_kill_self(SIGSEGV);
     }
-    tf->x[0] = handler;
-    tf->x[1] = restorer;
-    tf->x[2] = fsp;
-    tf->x[10] = (uint64_t)sig;
-    tf->x[11] = fsp;                    /* its siginfo, its ucontext */
-    tf->x[12] = fsp + sizeof f.info;
+    tf->x[0] = (reg_t)handler;
+    tf->x[1] = (reg_t)restorer;
+    tf->x[2] = (reg_t)fsp;
+    tf->x[10] = (reg_t)sig;
+    tf->x[11] = (reg_t)fsp;                  /* its siginfo, its ucontext */
+    tf->x[12] = (reg_t)(fsp + sizeof f.info);
     tf->vector = VEC_IRQ;               /* not a system call's return any more */
 }
 
@@ -114,6 +113,7 @@ long sys_rt_sigreturn(struct trapframe *tf)
     struct proc *p = current;
     uint64_t fsp = tf_sp(tf);
     struct ucontext_k uc;
+    uint64_t mask;
     if ((fsp & 15) || copy_from_user(&uc, fsp + 128, sizeof uc))
         proc_kill_self(SIGSEGV);        /* (as Linux: a bad frame) */
     if (uc.mc.reserved)
@@ -131,7 +131,8 @@ long sys_rt_sigreturn(struct trapframe *tf)
         vector_load(p);
     }
     memcpy(tf->x, uc.mc.regs, sizeof tf->x);
-    signal_set_blocked(p, uc.sigmask);
+    memcpy(&mask, uc.sigmask, 8);
+    signal_set_blocked(p, mask);
     signal_set_altstack(p, uc.ss_sp, uc.ss_size, (uint32_t)uc.ss_flags, tf_sp(tf));     /* errors ignored */
     memcpy(p->arch.fp->f, uc.mc.f, sizeof uc.mc.f);
     p->arch.fp->fcsr = uc.mc.fcsr;

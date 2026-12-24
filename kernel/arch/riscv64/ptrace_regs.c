@@ -21,7 +21,7 @@ void arch_ptrace_syscall(struct trapframe *tf) { tf_set_ret(tf, (uint64_t)-ENOSY
 
 long arch_regset_size(uint64_t type)
 {
-    return type == NT_PRSTATUS ? 32 * 8 : type == NT_PRFPREG ? FP_SIZE :
+    return type == NT_PRSTATUS ? 32 * REGBYTES : type == NT_PRFPREG ? FP_SIZE :
            type == NT_RISCV_VECTOR && vlenb ? (long)VSTATE_SIZE : -EINVAL;
 }
 
@@ -34,7 +34,7 @@ int arch_ptrace_old(long req, uint64_t *type, int *set)
 void arch_regset_get(struct proc *q, uint64_t type, uint8_t *x)
 {
     if (type == NT_PRSTATUS)
-        memcpy(x, q->tf->x, 32 * 8);
+        memcpy(x, q->tf->x, 32 * REGBYTES);
     else if (type == NT_PRFPREG)
         memcpy(x, q->arch.fp, FP_SIZE);
     else if (type == NT_RISCV_VECTOR && (q->tf->status & SR_VS))
@@ -57,7 +57,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
             memset(q->arch.v, 0, VSTATE_SIZE);
         memcpy(q->arch.v, x, n);
         q->arch.v->vlenb = vlenb;
-        q->tf->status = (q->tf->status & ~(uint64_t)SR_VS) | SR_VS_CLEAN;       /* (loaded when it runs) */
+        q->tf->status = (q->tf->status & ~(reg_t)SR_VS) | SR_VS_CLEAN;       /* (loaded when it runs) */
     }
     return 0;
 }

@@ -21,12 +21,12 @@
 
 #ifdef __aarch64__
 #define PAST_END 0xfff000000000UL       /* 64 GiB below the end of the user half */
-#elif defined __riscv
+#elif defined __riscv && __riscv_xlen == 64
 #define PAST_END 0x3ff0000000UL         /* (Sv39: 256 GiB for a program) */
 #define BIG      (1UL << 36)
 #define PLACE    0x2000000000UL
 #define NEAR     0x1000000000UL
-#elif defined __arm__ || defined __i386__ || defined __mips__
+#elif defined __arm__ || defined __i386__ || defined __mips__ || defined __riscv
 #define PAST_END 0x70000000UL
 #define BIG      (1UL << 29)
 #define PLACE    0x40000000UL

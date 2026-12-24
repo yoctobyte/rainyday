@@ -73,9 +73,9 @@ int main(void)
     check("no drift", first && last == first);
 
     /* hints */
-#ifdef __riscv
+#if defined __riscv && __riscv_xlen == 64
     char *want = (char *)0x1000000000UL;    /* (Sv39: 256 GiB for a program) */
-#elif defined __arm__ || defined __i386__ || defined __mips__
+#elif defined __arm__ || defined __i386__ || defined __mips__ || defined __riscv
     char *want = (char *)0x40000000UL;
 #else
     char *want = (char *)0x200000000000UL;

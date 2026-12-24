@@ -1,4 +1,4 @@
-/* Rainyday: page tables of 512 entries a level over 4 KiB pages, for the
+/* Rainyday: page tables of 512 entries a level (or 1024 of 32 bits) over 4 KiB pages, for the
    arches of arch/common/common.h; how many levels, and what an entry looks
    like, says the arch's pt.h.
 
@@ -18,6 +18,12 @@
 #include "asm/smp.h"
 #include "common.h"
 #include "pt.h"
+
+#ifndef PT_BITS
+#define PT_BITS 9                       /* of an address, a level */
+#define PT_PD_SHIFT 21                  /* the level above the last; only with these two there are huge pages */
+#endif
+#define PT_N (1 << PT_BITS)
 
 #ifndef PT_KERNEL_LOW
 #define PT_KERNEL_LOW DIRECT_MAP        /* where the kernel's addresses begin */
@@ -91,14 +97,14 @@ static uint64_t ram_bits(uint64_t pa)
     return pt_leaf(pa, PTE_W | PTE_NX | PTE_PS, 0);
 }
 
-static void map_ram(uint64_t *pud, uint64_t lo, uint64_t hi)
+static void map_ram(pte_t *pud, uint64_t lo, uint64_t hi)
 {
     const uint64_t GB = 1UL << 30, MB2 = 2UL << 20;
     lo &= ~(MB2 - 1);
     hi = (hi + MB2 - 1) & ~(MB2 - 1);
     while (lo < hi) {
         uint64_t gb = lo & ~(GB - 1), end = gb + GB < hi ? gb + GB : hi;
-        uint64_t *e = &pud[(gb >> 30) & 511];
+        pte_t *e = &pud[(gb >> 30) & 511];
         if (lo == gb && end == gb + GB) {
             *e = ram_bits(gb);
         } else {
@@ -114,7 +120,7 @@ static void map_ram(uint64_t *pud, uint64_t lo, uint64_t hi)
                 *e = pt_table(t);
             }
             tlb_made(vm_kernel_pml4(), DIRECT_MAP + gb);
-            uint64_t *pmd = (uint64_t *)(KERNEL_VMA + (t - kernel_delta));  /* (an early table: in the image) */
+            pte_t *pmd = (pte_t *)(KERNEL_VMA + (t - kernel_delta));  /* (an early table: in the image) */
             if (vm_up || t < kernel_delta || t >= kernel_delta + (64UL << 20))
                 pmd = P2V(t);
             for (uint64_t a = lo; a < end; a += MB2)
@@ -150,7 +156,7 @@ uint64_t arch_direct_map(uint64_t top)
             hi = top;
         while (lo < hi) {
             uint64_t end = (lo & ~(DIRECT_MAP_SIZE - 1)) + DIRECT_MAP_SIZE;
-            uint64_t *slot = &pt_kernel[((DIRECT_MAP + lo) >> 39) & 511];
+            pte_t *slot = &pt_kernel[((DIRECT_MAP + lo) >> 39) & 511];
             if (!pt_there(*slot)) {
                 *slot = pt_table(V2P(pmm_early_alloc(PAGE_SIZE)));
                 tlb_made(vm_kernel_pml4(), DIRECT_MAP + lo);
@@ -165,7 +171,7 @@ uint64_t arch_direct_map(uint64_t top)
 #endif
 #endif
 
-int vm_table_fill(uint64_t *table, int from, int n)
+int vm_table_fill(pte_t *table, int from, int n)
 {
     for (int i = from; i < from + n; i++) {
         uint64_t t = pt_there(table[i]) ? 0 : table_alloc();
@@ -234,13 +240,13 @@ static int reserve_fill(void)
 /* a block made a table of 512 pages (the same frames and rights); -1: no
    frame for it. A program on another CPU that touches it in the moment it
    is out faults, waits for the lock and finds it back */
-static int split(uint64_t pml4, uint64_t *pde, uint64_t va)
+static int split(uint64_t pml4, pte_t *pde, uint64_t va)
 {
     uint64_t t = nreserve ? split_reserve[--nreserve] : frame_alloc();
     if (!t)
         return -1;
     page_tables++;
-    uint64_t e = *pde, *pt = P2V(t);
+    pte_t e = *pde, *pt = P2V(t);
     for (int i = 0; i < 512; i++)
         pt[i] = pt_of_block(e, i);
     *pde = 0;
@@ -259,13 +265,13 @@ static int is_user(uint64_t pml4, uint64_t va)
 }
 
 /* the level-2 entry for va (tables above made if create); 0: none */
-static uint64_t *walk_pd(uint64_t pml4, uint64_t va, int create)
+static pte_t *walk_pd(uint64_t pml4, uint64_t va, int create)
 {
     if (pml4 == vm_kernel_pml4() ? va < PT_KERNEL_LOW : va >= USER_TOP)
         return 0;                       /* (a program's space: only its half) */
-    uint64_t *table = pml4 == vm_kernel_pml4() ? pt_kernel : P2V(pml4);
-    for (int shift = PT_TOP_SHIFT; shift > 21; shift -= 9) {
-        uint64_t *e = &table[(va >> shift) & 511];
+    pte_t *table = pml4 == vm_kernel_pml4() ? pt_kernel : P2V(pml4);
+    for (int shift = PT_TOP_SHIFT; shift > PT_PD_SHIFT; shift -= PT_BITS) {
+        pte_t *e = &table[(va >> shift) & (PT_N - 1)];
         if (pt_is_block(*e))
             return 0;
         if (!pt_there(*e)) {
@@ -279,20 +285,21 @@ static uint64_t *walk_pd(uint64_t pml4, uint64_t va, int create)
         }
         table = P2V(pt_pa(*e));
     }
-    return &table[(va >> 21) & 511];
+    return &table[(va >> PT_PD_SHIFT) & (PT_N - 1)];
 }
 
 int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
-    if (((va | pa) & (HUGE - 1)) || !is_user(pml4, va))
+    if (PT_PD_SHIFT != 21 || ((va | pa) & (HUGE - 1)) || !is_user(pml4, va))
         return -1;
     if (reserve_fill() < SPLIT_RESERVE / 2)
         return -1;
-    uint64_t *pde = walk_pd(pml4, va, 1);
+    pte_t *pde = walk_pd(pml4, va, 1);
     if (!pde || pt_is_block(*pde))
         return -1;
     if (pt_there(*pde)) {
-        uint64_t t = pt_pa(*pde), *pt = P2V(t);        /* a table left empty (after munmap): freed */
+        uint64_t t = pt_pa(*pde);
+        pte_t *pt = P2V(t);       /* a table left empty (after munmap): freed */
         for (int i = 0; i < 512; i++)
             if (pt[i])
                 return -1;
@@ -312,7 +319,7 @@ int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 
 int vm_is_huge(uint64_t pml4, uint64_t va)
 {
-    uint64_t *pde = is_user(pml4, va) ? walk_pd(pml4, va, 0) : 0;
+    pte_t *pde = is_user(pml4, va) ? walk_pd(pml4, va, 0) : 0;
     return pde && pt_is_block(*pde);
 }
 
@@ -320,7 +327,7 @@ uint64_t vm_unmap_huge(uint64_t pml4, uint64_t va)
 {
     if ((va & (HUGE - 1)) || !vm_is_huge(pml4, va))
         return 0;
-    uint64_t *pde = walk_pd(pml4, va, 0);
+    pte_t *pde = walk_pd(pml4, va, 0);
     uint64_t base = pt_pa(*pde);
     *pde = 0;
     huge_pages--;
@@ -331,9 +338,9 @@ uint64_t vm_unmap_huge(uint64_t pml4, uint64_t va)
 /* The entry for va at the last level, creating tables on the way if asked.
    A program's huge page is split when splitting (a change to one of its
    pages), else it has no entry (vm_entry reads it itself). */
-static uint64_t *walk(uint64_t pml4, uint64_t va, int create, int splitting)
+static pte_t *walk(uint64_t pml4, uint64_t va, int create, int splitting)
 {
-    uint64_t *pde = walk_pd(pml4, va, create);
+    pte_t *pde = walk_pd(pml4, va, create);
     if (!pde)
         return 0;
     if (pt_is_block(*pde)) {
@@ -355,7 +362,7 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create, int splitting)
         pt_order();
         *pde = pt_table(t);
     }
-    return (uint64_t *)P2V(pt_pa(*pde)) + ((va >> 12) & 511);
+    return (pte_t *)P2V(pt_pa(*pde)) + ((va >> 12) & (PT_N - 1));
 }
 
 /* the zero page is never writable through a user's map (ticket 0109) */
@@ -374,7 +381,7 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
     int user = is_user(pml4, va);
     flags = kept_ro(pa, flags, "vm_map", __builtin_return_address(0));
-    uint64_t *e = walk(pml4, va, 1, 1);
+    pte_t *e = walk(pml4, va, 1, 1);
     if (!e)
         return -1;
     if (pt_there(*e)) {
@@ -453,7 +460,7 @@ void frame_free_flushed(uint64_t pa)
 
 uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 {
-    uint64_t *e = walk(pml4, va, 0, 1);
+    pte_t *e = walk(pml4, va, 0, 1);
     if (!e || !pt_there(*e))
         return 0;
     uint64_t pa = pt_pa(*e);
@@ -469,17 +476,17 @@ uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
     va = va & ~0xFFFUL;
     uint64_t stop = end < USER_TOP ? end : USER_TOP;
     while (va < stop) {
-        uint64_t *table = P2V(pml4);
+        pte_t *table = P2V(pml4);
         int shift = PT_TOP_SHIFT;
-        for (; shift > 12; shift -= 9) {
-            uint64_t e = table[(va >> shift) & 511];
+        for (; shift > 12; shift -= PT_BITS) {
+            pte_t e = table[(va >> shift) & (PT_N - 1)];
             if (pt_is_block(e))
                 return va;              /* (a huge page: each of its pages is mapped) */
             if (!pt_is_table(e))
                 break;
             table = P2V(pt_pa(e));
         }
-        if (shift == 12 && pt_there(table[(va >> 12) & 511]))
+        if (shift == 12 && pt_there(table[(va >> 12) & (PT_N - 1)]))
             return va;
         uint64_t step = 1UL << shift;
         uint64_t next = (va & ~(step - 1)) + step;
@@ -498,7 +505,7 @@ uint64_t vm_entry(uint64_t pml4, uint64_t va)
         uint64_t d = *walk_pd(pml4, va, 0);
         return (pt_flags(d, 1) & ~PTE_PS) + (va & (HUGE - 1) & ~0xFFFUL);
     }
-    uint64_t *e = walk(pml4, va, 0, 0);
+    pte_t *e = walk(pml4, va, 0, 0);
     return e ? pt_flags(*e, is_user(pml4, va)) : 0;
 }
 
@@ -512,11 +519,11 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
 int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
 {
     int user = is_user(pml4, va);
-    uint64_t *e = walk(pml4, va, 0, 1);
+    pte_t *e = walk(pml4, va, 0, 1);
     if (!e && vm_is_huge(pml4, va)) {
         /* no memory to split it: the whole 2 MiB made no more than both
            allow; a fault after gives the rest back, page by page */
-        uint64_t *pde = walk_pd(pml4, va, 0);
+        pte_t *pde = walk_pd(pml4, va, 0);
         uint64_t f = pt_flags(*pde, 1), keep = f & flags & (PTE_W | PTE_U);
         *pde = pt_leaf(PTE_ADDR(f), (f & ~(PTE_W | PTE_U) & ~PTE_ADDR(~0ULL)) | keep | (flags & PTE_NX) | PTE_PS, 1);
         tlb_va(pml4, va);
@@ -540,7 +547,7 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
 /* Free every page and table of a program's space. */
 static void free_table(uint64_t table, int shift, int n)
 {
-    uint64_t *t = P2V(table);
+    pte_t *t = P2V(table);
     for (int i = 0; i < n; i++) {
         if (!pt_there(t[i]))
             continue;
@@ -550,7 +557,7 @@ static void free_table(uint64_t table, int shift, int n)
             frames_free_huge(pt_pa(t[i]));
             huge_pages--;
         } else
-            free_table(pt_pa(t[i]), shift - 9, 512);
+            free_table(pt_pa(t[i]), shift - PT_BITS, PT_N);
     }
 #ifdef PT_OWN_ROOT
     if (shift == PT_TOP_SHIFT) {

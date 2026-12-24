@@ -13,7 +13,8 @@ int arch_random_word(uint64_t *v);      /* cpuinfo.c */
 
 void stack_canary_init(void)
 {
-    uint64_t t, r = 0;
+    unsigned long t;
+    uint64_t r = 0;
     __asm__ volatile ("rdtime %0" : "=r"(t));
     uint64_t g = (t ^ boot_dtb << 32) * 0x9E3779B97F4A7C15ull;
     g ^= g >> 29;

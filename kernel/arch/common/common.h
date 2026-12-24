@@ -33,7 +33,12 @@ int irq_spec(const uint32_t *c, int n, int *level);
 
 /* ---- vm.c ---- */
 void vm_map_ram(void);                  /* boot.mmap's RAM into the direct map (before pmm_init) */
-int vm_table_fill(uint64_t *table, int from, int n);    /* empty tables under n slots; -1: no memory */
+#ifdef ARCH_PTE32
+typedef uint32_t pte_t;                 /* a page table entry, as the CPU has it */
+#else
+typedef uint64_t pte_t;
+#endif
+int vm_table_fill(pte_t *table, int from, int n);       /* empty tables under n slots; -1: no memory */
 extern int vm_up;                       /* the frame allocator runs */
 /* the arch's: one program's (or the kernel's: vm_kernel_pml4()) translation
    of va out of every CPU's TLB; done for sure only after tlb_wait */
@@ -51,7 +56,7 @@ void code_here(void);                   /* this CPU's fetches see what was writt
 void tlb_maps_changed(void);            /* kernel memory was mapped: the others empty theirs before they use it */
 void tlb_code_changed(void);
 void vm_space_gone(uint64_t pml4);      /* no CPU is on these tables any more; about to be freed */
-void vm_space_new(uint64_t *root);      /* a new space's top table */
+void vm_space_new(pte_t *root);         /* a new space's top table */
 
 /* ---- smp.c ---- */
 enum { IPI_RESCHED, IPI_FLUSH, IPI_STOP };

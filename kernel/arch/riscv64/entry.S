@@ -9,7 +9,7 @@
 #include "asm/trap.h"
 
 #define CPU_KSP 0
-#define CPU_USP 8
+#define CPU_USP REGBYTES
 
         .text
         .balign 4
@@ -19,39 +19,39 @@ trap_entry:
         bnez    tp, 1f
         csrr    tp, sscratch            /* from the kernel: its tp again */
         csrw    sscratch, zero
-        sd      sp, (TF_X(2) - TF_SIZE)(sp)
+        REG_S   sp, (TF_X(2) - TF_SIZE)(sp)
         addi    sp, sp, -TF_SIZE
-        sd      t0, TF_X(5)(sp)
-        sd      tp, TF_X(4)(sp)
+        REG_S   t0, TF_X(5)(sp)
+        REG_S   tp, TF_X(4)(sp)
         j       2f
-1:      sd      sp, CPU_USP(tp)
-        ld      sp, CPU_KSP(tp)
+1:      REG_S   sp, CPU_USP(tp)
+        REG_L   sp, CPU_KSP(tp)
         addi    sp, sp, -TF_SIZE
-        sd      t0, TF_X(5)(sp)
-        ld      t0, CPU_USP(tp)
-        sd      t0, TF_X(2)(sp)
+        REG_S   t0, TF_X(5)(sp)
+        REG_L   t0, CPU_USP(tp)
+        REG_S   t0, TF_X(2)(sp)
         csrrw   t0, sscratch, zero
-        sd      t0, TF_X(4)(sp)
-2:      sd      x1, TF_X(1)(sp)
-        sd      x3, TF_X(3)(sp)
+        REG_S   t0, TF_X(4)(sp)
+2:      REG_S   x1, TF_X(1)(sp)
+        REG_S   x3, TF_X(3)(sp)
         .irp    n, 6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-        sd      x\n, TF_X(\n)(sp)
+        REG_S   x\n, TF_X(\n)(sp)
         .endr
         li      t0, SR_SUM              /* (a fault in uaccess.S: off until it goes on) */
         csrrc   s1, sstatus, t0
         csrr    s2, sepc
         csrr    s3, scause
         csrr    s4, stval
-        sd      s1, TF_STATUS(sp)
-        sd      s2, TF_PC(sp)
-        sd      a0, TF_ORIG_A0(sp)
-        sd      s4, TF_ADDR(sp)
+        REG_S   s1, TF_STATUS(sp)
+        REG_S   s2, TF_PC(sp)
+        REG_S   a0, TF_ORIG_A0(sp)
+        REG_S   s4, TF_ADDR(sp)
         li      t0, EXC_ECALL
         beq     s3, t0, 4f
         bgez    s3, 3f
         andi    s3, s3, 0x3F
         ori     s3, s3, VEC_IRQ
-3:      sd      s3, TF_VECTOR(sp)
+3:      REG_S   s3, TF_VECTOR(sp)
         andi    t0, s1, SR_SPP
         bnez    t0, 5f
         li      s0, 0                   /* (a program's frames are not the kernel's) */
@@ -59,35 +59,35 @@ trap_entry:
         call    trap
         j       trap_exit
 4:      addi    s2, s2, 4               /* past the ECALL */
-        sd      s2, TF_PC(sp)
+        REG_S   s2, TF_PC(sp)
         li      t0, SYSCALL_VECTOR
-        sd      t0, TF_VECTOR(sp)
+        REG_S   t0, TF_VECTOR(sp)
         li      s0, 0
         mv      a0, sp
         call    syscall_dispatch
-        sd      a0, TF_X(10)(sp)        /* the result */
+        REG_S   a0, TF_X(10)(sp)        /* the result */
         mv      a0, sp
         call    user_return             /* preemption, signals */
 
 trap_exit:
-        ld      s1, TF_STATUS(sp)
-        ld      s2, TF_PC(sp)
+        REG_L   s1, TF_STATUS(sp)
+        REG_L   s2, TF_PC(sp)
         csrw    sstatus, s1
         csrw    sepc, s2
-        sc.d    zero, s2, (sp)          /* (an LR/SC a trap cut in two must not succeed: any
+        REG_SC  zero, s2, (sp)          /* (an LR/SC a trap cut in two must not succeed: any
                                            reservation gone; the pc's own place, its own value) */
         andi    t0, s1, SR_SPP
         bnez    t0, 1f                  /* to the kernel: tp is this CPU's, not the frame's */
         addi    t0, sp, TF_SIZE
-        sd      t0, CPU_KSP(tp)
+        REG_S   t0, CPU_KSP(tp)
         csrw    sscratch, tp
-        ld      tp, TF_X(4)(sp)
-1:      ld      x1, TF_X(1)(sp)
-        ld      x3, TF_X(3)(sp)
+        REG_L   tp, TF_X(4)(sp)
+1:      REG_L   x1, TF_X(1)(sp)
+        REG_L   x3, TF_X(3)(sp)
         .irp    n, 5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-        ld      x\n, TF_X(\n)(sp)
+        REG_L   x\n, TF_X(\n)(sp)
         .endr
-        ld      sp, TF_X(2)(sp)
+        REG_L   sp, TF_X(2)(sp)
         sret
 
 /*
@@ -99,22 +99,22 @@ trap_exit:
  */
         .globl swtch
 swtch:
-        addi    sp, sp, -112
-        sd      ra, 0(sp)
-        sd      s0, 8(sp)
-        sd      s1, 16(sp)
+        addi    sp, sp, -14 * REGBYTES
+        REG_S   ra, 0(sp)
+        REG_S   s0, REGBYTES(sp)
+        REG_S   s1, (2 * REGBYTES)(sp)
         .irp    n, 2,3,4,5,6,7,8,9,10,11
-        sd      s\n, (8 + 8 * \n)(sp)
+        REG_S   s\n, ((\n + 1) * REGBYTES)(sp)
         .endr
-        sd      sp, 0(a0)
+        REG_S   sp, 0(a0)               /* (little-endian; on riscv32 its upper half stays 0) */
         mv      sp, a1
-        ld      ra, 0(sp)
-        ld      s0, 8(sp)
-        ld      s1, 16(sp)
+        REG_L   ra, 0(sp)
+        REG_L   s0, REGBYTES(sp)
+        REG_L   s1, (2 * REGBYTES)(sp)
         .irp    n, 2,3,4,5,6,7,8,9,10,11
-        ld      s\n, (8 + 8 * \n)(sp)
+        REG_L   s\n, ((\n + 1) * REGBYTES)(sp)
         .endr
-        addi    sp, sp, 112
+        addi    sp, sp, 14 * REGBYTES
         ret
 
         .globl fork_trampoline

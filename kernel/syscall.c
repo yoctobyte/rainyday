@@ -6151,6 +6151,10 @@ static long dispatch(struct trapframe *tf)
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
 #ifdef USER_ILP32
+#ifdef ARCH_NR_INNER                    /* (asm/unistd.h: numbers for what only the kernel names) */
+    if (nr >= ARCH_NR_INNER)
+        return -ENOSYS;
+#endif
     long t = ilp32_time(tf, nr, 0);
     if (t != -ENOSYS)
         return t;

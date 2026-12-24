@@ -1,6 +1,11 @@
 /* Rainyday riscv64: the F and D registers to and from a struct fpstate, the
    vector ones to and from a struct vstate (asm/fpu.h). */
+#if __riscv_xlen == 64
         .option arch, rv64gc
+#else
+        .option arch, rv32gc
+#endif
+#include "asm/trap.h"
         .text
         .globl fpu_save, fpu_restore
 fpu_save:
@@ -18,7 +23,11 @@ fpu_restore:
         fscsr   t0
         ret
 
+#if __riscv_xlen == 64
         .option arch, rv64gcv
+#else
+        .option arch, rv32gcv
+#endif
         .globl vector_save, vector_restore, vector_length
 vector_save:
         csrr    t0, vstart
@@ -26,13 +35,13 @@ vector_save:
         csrr    t2, vtype
         csrr    t3, vcsr
         csrr    t4, vlenb
-        sd      t0, 0(a0)
-        sd      t1, 8(a0)
-        sd      t2, 16(a0)
-        sd      t3, 24(a0)
-        sd      t4, 32(a0)
+        REG_S   t0, (0 * REGBYTES)(a0)
+        REG_S   t1, (1 * REGBYTES)(a0)
+        REG_S   t2, (2 * REGBYTES)(a0)
+        REG_S   t3, (3 * REGBYTES)(a0)
+        REG_S   t4, (4 * REGBYTES)(a0)
         csrw    vstart, zero
-        addi    a0, a0, 40
+        addi    a0, a0, 5 * REGBYTES
         slli    t4, t4, 3               /* eight registers */
         vs8r.v  v0, (a0)
         add     a0, a0, t4
@@ -46,7 +55,7 @@ vector_restore:
         csrw    vstart, zero
         csrr    t4, vlenb
         slli    t4, t4, 3
-        addi    a1, a0, 40
+        addi    a1, a0, 5 * REGBYTES
         vl8re8.v v0, (a1)
         add     a1, a1, t4
         vl8re8.v v8, (a1)
@@ -54,12 +63,12 @@ vector_restore:
         vl8re8.v v16, (a1)
         add     a1, a1, t4
         vl8re8.v v24, (a1)
-        ld      t1, 8(a0)
-        ld      t2, 16(a0)
+        REG_L   t1, (1 * REGBYTES)(a0)
+        REG_L   t2, (2 * REGBYTES)(a0)
         vsetvl  zero, t1, t2            /* (a vtype no CPU has: vill, vl 0) */
-        ld      t3, 24(a0)
+        REG_L   t3, (3 * REGBYTES)(a0)
         csrw    vcsr, t3
-        ld      t0, 0(a0)
+        REG_L   t0, (0 * REGBYTES)(a0)
         csrw    vstart, t0
         ret
 vector_length:

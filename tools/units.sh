@@ -17,7 +17,7 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    (or armv7, armv6, i686, mips, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+# ARCH=aarch64    (or armv7, armv6, i686, mips, riscv64, riscv32, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
 #                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
@@ -40,7 +40,8 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == loongarch64 ]] && quick="$(grep -vx nxtest <<< "$quick") lasxtest"
   # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
-  # (no vDSO on i686)
+  # (no vDSO on i686; riscv32's has no clock; its huge pages would be of 4 MiB: none)
+  [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
   # (nor on mips, nor a no-execute bit)
   [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
   [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
@@ -72,7 +73,7 @@ work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 [[ $arch == armv6 ]] && echo "date -s @$(date +%s) >/dev/null" >> "$work/run.sh"      # (a Raspberry Pi has no clock)
-small=; [[ $arch == armv[67] || $arch == i686 || $arch == mips ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
+small=; [[ $arch == armv[67] || $arch == i686 || $arch == mips || $arch == riscv32 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
     "${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}" --threadsafe -I"$here/../include/uapi" "$here/../user/$t.c" "$work/$t" >"$work/$t.cc" 2>&1 ||

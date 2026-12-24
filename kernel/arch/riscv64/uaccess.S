@@ -20,9 +20,9 @@ copy_to_user_raw:
         li      t6, SR_SUM
         csrs    sstatus, t6
         xor     t0, a0, a1
-        andi    t0, t0, 7
+        andi    t0, t0, REGBYTES - 1
         bnez    t0, 4f
-1:      andi    t0, a0, 7               /* to a word's start */
+1:      andi    t0, a0, REGBYTES - 1               /* to a word's start */
         beqz    t0, 2f
         beqz    a2, 5f
         lbu     t1, 0(a1)
@@ -31,27 +31,27 @@ copy_to_user_raw:
         addi    a0, a0, 1
         addi    a2, a2, -1
         j       1b
-2:      li      t0, 32
+2:      li      t0, 4 * REGBYTES
         bltu    a2, t0, 3f
-        ld      t1, 0(a1)
-        ld      t2, 8(a1)
-        ld      t3, 16(a1)
-        ld      t4, 24(a1)
-        sd      t1, 0(a0)
-        sd      t2, 8(a0)
-        sd      t3, 16(a0)
-        sd      t4, 24(a0)
-        addi    a1, a1, 32
-        addi    a0, a0, 32
-        addi    a2, a2, -32
+        REG_L   t1, 0(a1)
+        REG_L   t2, REGBYTES(a1)
+        REG_L   t3, (2 * REGBYTES)(a1)
+        REG_L   t4, (3 * REGBYTES)(a1)
+        REG_S   t1, 0(a0)
+        REG_S   t2, REGBYTES(a0)
+        REG_S   t3, (2 * REGBYTES)(a0)
+        REG_S   t4, (3 * REGBYTES)(a0)
+        addi    a1, a1, 4 * REGBYTES
+        addi    a0, a0, 4 * REGBYTES
+        addi    a2, a2, -4 * REGBYTES
         j       2b
-3:      li      t0, 8
+3:      li      t0, REGBYTES
         bltu    a2, t0, 4f
-        ld      t1, 0(a1)
-        sd      t1, 0(a0)
-        addi    a1, a1, 8
-        addi    a0, a0, 8
-        addi    a2, a2, -8
+        REG_L   t1, 0(a1)
+        REG_S   t1, 0(a0)
+        addi    a1, a1, REGBYTES
+        addi    a0, a0, REGBYTES
+        addi    a2, a2, -REGBYTES
         j       3b
 4:      beqz    a2, 5f
         lbu     t1, 0(a1)
@@ -99,7 +99,9 @@ get_user_u32_raw:
 cmpxchg_user_u32_raw:
         li      t6, SR_SUM
         csrs    sstatus, t6
+#if __riscv_xlen == 64
         sext.w  a1, a1
+#endif
 1:      lr.w    t0, (a0)
         bne     t0, a1, 2f
         sc.w.rl t1, a2, (a0)

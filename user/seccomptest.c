@@ -22,7 +22,9 @@
 #include <unistd.h>
 
 #if defined __aarch64__ || defined __riscv || defined __loongarch__
-#ifdef __riscv
+#if defined __riscv && __riscv_xlen == 32
+#define ARCH_HERE AUDIT_ARCH_RISCV32
+#elif defined __riscv
 #define ARCH_HERE AUDIT_ARCH_RISCV64
 #elif defined __loongarch__
 #define ARCH_HERE AUDIT_ARCH_LOONGARCH64

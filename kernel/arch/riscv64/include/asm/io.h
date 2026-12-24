@@ -11,7 +11,7 @@
 #define RAINYDAY_MMIO_RW(sfx, type, load, store)                                 \
     static inline type read##sfx(const volatile void *addr)                   \
     {                                                                          \
-        uint64_t v;                                                            \
+        unsigned long v;                                                         \
         __asm__ volatile (load " %0, 0(%1)\n\tfence i, ir"                     \
                           : "=r"(v) : "r"(addr) : "memory");                   \
         return (type)v;                                                        \
@@ -19,12 +19,27 @@
     static inline void write##sfx(type v, volatile void *addr)                \
     {                                                                          \
         __asm__ volatile ("fence w, o\n\t" store " %0, 0(%1)"                  \
-                          : : "r"((uint64_t)v), "r"(addr) : "memory");         \
+                          : : "r"((unsigned long)v), "r"(addr) : "memory");         \
     }
 RAINYDAY_MMIO_RW(b, uint8_t, "lbu", "sb")
 RAINYDAY_MMIO_RW(w, uint16_t, "lhu", "sh")
+#if __riscv_xlen == 64
 RAINYDAY_MMIO_RW(l, uint32_t, "lwu", "sw")
 RAINYDAY_MMIO_RW(q, uint64_t, "ld", "sd")
+#else
+RAINYDAY_MMIO_RW(l, uint32_t, "lw", "sw")
+/* (two halves, the lower first: the CPU has no 64-bit access) */
+static inline uint64_t readq(const volatile void *addr)
+{
+    uint32_t lo = readl(addr);
+    return lo | (uint64_t)readl((const volatile uint8_t *)addr + 4) << 32;
+}
+static inline void writeq(uint64_t v, volatile void *addr)
+{
+    writel((uint32_t)v, addr);
+    writel((uint32_t)(v >> 32), (volatile uint8_t *)addr + 4);
+}
+#endif
 #undef RAINYDAY_MMIO_RW
 
 extern volatile uint8_t *pci_io;        /* setup.c */

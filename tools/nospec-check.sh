@@ -5,6 +5,7 @@
 # showed. Looks at x86-64's code: one arithmetic shift by 63 a copy function.
 #   tools/nospec-check.sh DIR-OF-CONFIG.H     (make -C kernel check-units runs it)
 set -uo pipefail
+[[ -f ${1:-}/config.h ]] || { echo "usage: tools/nospec-check.sh DIR-OF-CONFIG.H (kernel/build/gcc/include)"; exit 2; }
 cd "$(dirname "$0")/../kernel" || exit 1
 want=5
 n=$("${CC:-gcc}" -std=gnu11 -O2 -ffreestanding -w -I"$1" -Iinclude -Iarch/x86_64/include -Iarch/x86_64 \
