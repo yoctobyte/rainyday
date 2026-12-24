@@ -434,7 +434,9 @@ if [ -e /bin/nthello.exe ]; then
         echo "rulsw: ${app}32 pid $ap alive $(kill -0 $ap 2>/dev/null && echo yes || echo no)"
         echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
         kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null; usleep 500000
-        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"; rm -f "$p";; esac; done
+        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"
+                [ -n "@APPSHOTS@" ] && { echo "rulsw: shot-begin ${p#/tmp/disp/}"; gzip -c "$p" | base64 | sed 's/^/rulsw: shot /'; echo "rulsw: shot-end"; }
+                rm -f "$p";; esac; done
         sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
       done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
@@ -672,6 +674,7 @@ fi
 [[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ -n ${NOT_PROF:-} ]] && sed -i "s| not > /tmp/not.log| NOT_PROF=$NOT_PROF not > /tmp/not.log|" "$work/run.sh"   # (NOT_PROF=1: per-call times, dumped at the program's "not-prof-dump", 0155)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
+sed -i "s|@APPSHOTS@|${APPSHOTS-}|" "$work/run.sh"   # (APPSHOTS=1: the 32-bit apps' pictures in the log, gzip+base64)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 sed -i "s|@WOWCMDTRACE@|${WOWCMDTRACE:-}|g" "$work/run.sh"   # (WOWCMDTRACE=1: around the 32-bit cmd)
 sed -i "s|@WOWTRACE@|${WOWTRACE:-}|g; s|@WOWWINTRACE@|${WOWWINTRACE:-}|g" "$work/run.sh"   # (WOWTRACE=1: NOT verbose around nthello32, 0200)
@@ -756,7 +759,8 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
-  [[ $wow32 == 1 && -f $ROS_SYSWOW64/notepad.exe ]] && need '^rulsw: notepad32 picture Untitled - Notepad\.ppm: [0-9][0-9]* [0-9][0-9]*$'   # (0203: ReactOS's 32-bit notepad, its window)
+  [[ $wow32 == 1 && -f $ROS_SYSWOW64/notepad.exe ]] && need '^rulsw: notepad32 picture Untitled - Notepad\.ppm: [0-9][0-9]* [0-9][0-9]*$' &&
+    need '^rulsw: calc32 picture Calculator\.ppm: [0-9][0-9]* [0-9][0-9]*$'   # (0203: ReactOS's 32-bit notepad and calc, their windows)
   if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; if [[ -f $ROS_SYSWOW64/cmd.exe ]]; then need '^rulsw: cmd32 status 0$'; need '^rulsw: cmd32: cmd from 32-bit'; for k in ' status 7' ': class ok' ': window ok' ': create messages ok' ': message ok' ': extra bytes ok' ': text ok' ': message loop ok' ': dc attributes ok' ': paint ok' ': asking' ': cbt hook ok' ': getmessage hook ok' ': send callback ok' ': painted' ': messagebox ok' ': destroyed' ' ppm 200 100 red ff0000'; do need "^rulsw: ntwin32$k$"; done; fi; fi
 fi
   need '^rulsw: nttoolbar status 0$'; need '^rulsw: nttoolbar: ok$'   # (0154: toolbar labels, comctl32's system32 one)
