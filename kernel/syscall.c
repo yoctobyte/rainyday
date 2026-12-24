@@ -410,6 +410,7 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
             return r;
     }
     if (flags & O_CREAT) {
+create:
         ip = 0;                         /* (not set for "." or "..") */
         r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
         created = r == 0;
@@ -423,8 +424,17 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
             ip = at.ip;
         /* made: found again for its mount (a file has no parent to find
            it by: move_mount onto the descriptor, statx's mount id) */
-        if (created && fs_lookup_path_nofollow(dir, (const char *)path, &at) == 0 && at.ip != ip)
-            at.mnt = 0;
+        if (created) {
+            ip->pins++;
+            if (fs_lookup_path_nofollow(dir, (const char *)path, &at) == 0 && at.ip != ip)
+                at.mnt = 0;
+            ip->pins--;
+            if (ip->nlink == 0 && ip->ops) {    /* (removed again meanwhile: made anew) */
+                inode_reclaim(ip);
+                at.mnt = 0;
+                goto create;
+            }
+        }
     } else if (flags & O_NOFOLLOW) {
         if ((r = fs_lookup_path_nofollow(dir, (const char *)path, &at)) == 0)
             ip = at.ip;
