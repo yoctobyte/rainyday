@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <linux/audit.h>                /* (include/uapi: shared with user space) */
 #include <linux/seccomp.h>
+#include "ownabi.h"
 #include "uabi.h"
 #include "proc.h"
 #include "cred.h"
@@ -149,7 +150,7 @@ static void fill(struct seccomp_data *d, struct trapframe *tf, uint64_t nr)
     d->arch = ARCH_AUDIT;
     d->instruction_pointer = tf_pc(tf);
     for (int i = 0; i < 6; i++)
-        d->args[i] = tf_arg(tf, i);
+        d->args[i] = tf_arg_raw(tf, i);
 }
 
 /* ---- user notification ---- */
@@ -365,7 +366,7 @@ long seccomp_listener_ioctl(struct file *file, uint64_t req, unsigned long arg)
         if (n->state != N_SENT)
             return -EINPROGRESS;
         n->val = r.val;
-        n->error = r.error;
+        n->error = -errno_in(-r.error);
         n->flags = r.flags;
         n->state = N_REPLIED;
         unlink_notif(l, n);
@@ -409,7 +410,7 @@ int seccomp_enter(struct trapframe *tf)
     case RET_LOG:
         return 0;
     case RET_ERRNO:
-        tf_set_ret(tf, (uint64_t)-(long)(data > 4095 ? 4095 : data));
+        tf_set_ret(tf, (uint64_t)-(long)errno_in(data > 4095 ? 4095 : (int)data));
         return 1;
     case RET_TRAP: {
         struct ksiginfo k = { SYS_SECCOMP, 0, 0, (int32_t)nr, 0, tf_pc(tf), (int32_t)data,
@@ -440,7 +441,7 @@ int seccomp_enter(struct trapframe *tf)
             return 0;
         if ((ret & RET_ACTION_FULL) == RET_ERRNO) {
             data = ret & RET_DATA;
-            tf_set_ret(tf, (uint64_t)-(long)(data > 4095 ? 4095 : data));
+            tf_set_ret(tf, (uint64_t)-(long)errno_in(data > 4095 ? 4095 : (int)data));
             return 1;
         }
         break;                          /* to the kills below */

@@ -37,6 +37,9 @@
 #elif defined __arm__
 #define ARCH_HERE AUDIT_ARCH_ARM
 #define TRAP_RET 0
+#elif defined __mips__
+#define ARCH_HERE AUDIT_ARCH_MIPS
+#define TRAP_RET SYS_getppid
 #elif defined __i386__
 #define ARCH_HERE AUDIT_ARCH_I386
 #define TRAP_RET SYS_getppid
@@ -60,7 +63,7 @@ static void check(const char *what, int ok)
 
 #define NR offsetof(struct seccomp_data, nr)
 #define ARCH offsetof(struct seccomp_data, arch)
-#define ARG0 offsetof(struct seccomp_data, args[0])
+#define ARG0 (offsetof(struct seccomp_data, args[0]) + (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0))    /* (its low word) */
 
 /* a filter: if the call is nr, answer ret; otherwise allow */
 static int install(int nr, unsigned ret, unsigned flags)

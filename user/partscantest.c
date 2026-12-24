@@ -10,6 +10,7 @@
    EINVAL); LOOP_CLR_FD takes them away. Prints "partscantest: ok".
        partscantest [DIR] (default /tmp) */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/blkpg.h>
@@ -77,6 +78,7 @@ static void mbr_entry(uint8_t *mbr, int i, uint32_t lba, uint32_t count)
 {
     uint8_t *e = mbr + 446 + 16 * i;
     e[4] = 0x83;
+    lba = htole32(lba), count = htole32(count);
     memcpy(e + 8, &lba, 4);
     memcpy(e + 12, &count, 4);
 }

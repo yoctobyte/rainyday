@@ -5,6 +5,7 @@
 #include "asm/thread.h"
 #include "asm/trap.h"
 #include "asm/unistd.h"
+#include "../../nospec.h"
 #include "../../proc.h"
 #include "../../errno.h"
 #include "../../lib/string.h"
@@ -112,7 +113,7 @@ long tls_set(struct proc *q, int idx, uint64_t uaddr, int any)
     }
     if (idx < GDT_TLS || idx >= GDT_TLS + 3)
         return -EINVAL;
-    q->arch.tls[idx - GDT_TLS] = d;
+    q->arch.tls[array_index_nospec(idx - GDT_TLS, 3)] = d;     /* (0163: Spectre v1) */
     if (q == current)
         cpu_load_tls(q->arch.tls);
     return 0;
@@ -126,7 +127,7 @@ long tls_get(struct proc *q, int idx, uint64_t uaddr)
     if (idx < GDT_TLS || idx >= GDT_TLS + 3)
         return -EINVAL;
     u[0] = (uint32_t)idx;
-    desc_read(q->arch.tls[idx - GDT_TLS], u);
+    desc_read(q->arch.tls[array_index_nospec(idx - GDT_TLS, 3)], u);
     return copy_to_user(uaddr, u, sizeof u) ? -EFAULT : 0;
 }
 

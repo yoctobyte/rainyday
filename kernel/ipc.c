@@ -213,7 +213,8 @@ static void perm_init(struct kperm *p, int32_t key, int flag)
 struct ipc_perm_k {
     int32_t key;
     uint32_t uid, gid, cuid, cgid;
-    uint16_t mode, pad1, seq, pad2;
+    uint32_t mode;                      /* (16 bits and padding on some: alike, little-endian) */
+    uint16_t seq, pad2;
     uint64_t unused1, unused2;
 };
 _Static_assert(UWORD == 4 || sizeof(struct ipc_perm_k) == 48, "ipc64_perm");
@@ -226,7 +227,7 @@ static void perm_out(struct kperm *p, struct ipc_perm_k *o)
     o->gid = p->gid;
     o->cuid = p->cuid;
     o->cgid = p->cgid;
-    o->mode = (uint16_t)p->mode;
+    o->mode = p->mode & 0xFFFF;
     o->seq = p->seq;
 }
 
@@ -243,8 +244,8 @@ static __attribute__((unused)) uint32_t *perm32(uint32_t *w, struct kperm *p)
 
 static __attribute__((unused)) uint32_t *time32(uint32_t *w, int64_t t)
 {
-    w[0] = (uint32_t)t;
-    w[1] = (uint32_t)((uint64_t)t >> 32);
+    w[CPU_BIG_ENDIAN] = (uint32_t)t;
+    w[!CPU_BIG_ENDIAN] = (uint32_t)((uint64_t)t >> 32);
     return w + 2;
 }
 
@@ -400,7 +401,7 @@ long sys_shmdt(uint64_t addr)
 
 struct shmid_ds_k {
     struct ipc_perm_k perm;
-#ifdef ARCH_OWN_ABI                     /* (powerpc's order) */
+#ifdef ARCH_PPC_ABI                     /* (powerpc's order) */
     int64_t atime, dtime, ctime;
     uint64_t segsz;
 #else
@@ -428,9 +429,17 @@ static long shm_stat(struct shm *s, int index, void *buf, int by_index)
 #ifdef USER_ILP32
     uint32_t *w = perm32(buf, &s->p);
     *w++ = (uint32_t)o.segsz;
+#ifdef ARCH_IPC_HIGH_LAST               /* (MIPS: the times' upper parts at the end, here 16 bits each) */
+    w[0] = (uint32_t)o.atime, w[1] = (uint32_t)o.dtime, w[2] = (uint32_t)o.ctime;
+    w[3] = (uint32_t)o.cpid, w[4] = (uint32_t)o.lpid, w[5] = (uint32_t)o.nattch;
+    uint16_t high[4] = { (uint16_t)(o.atime >> 32), (uint16_t)(o.dtime >> 32), (uint16_t)(o.ctime >> 32), 0 };
+    memcpy(w + 6, high, 8);
+    _Static_assert(SHMID_SIZE == (9 + 1 + 8) * 4, "shmid64_ds");
+#else
     w = time32(time32(time32(w, o.atime), o.dtime), o.ctime);
     w[0] = (uint32_t)o.cpid, w[1] = (uint32_t)o.lpid, w[2] = (uint32_t)o.nattch, w[3] = w[4] = 0;
     _Static_assert(SHMID_SIZE == (9 + 1 + 6 + 5) * 4, "shmid64_ds");
+#endif
 #else
     memcpy(buf, &o, sizeof o);
 #endif
@@ -694,17 +703,17 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
 struct semid_ds_k {
     struct ipc_perm_k perm;
     int64_t otime;
-#if !defined ARCH_GENERIC_STAT && !defined ARCH_OWN_ABI
+#if !defined ARCH_GENERIC_STAT && !defined ARCH_PPC_ABI
     uint64_t unused1;                   /* (x86's alone) */
 #endif
     int64_t ctime;
-#if !defined ARCH_GENERIC_STAT && !defined ARCH_OWN_ABI
+#if !defined ARCH_GENERIC_STAT && !defined ARCH_PPC_ABI
     uint64_t unused2;
 #endif
     uint64_t nsems;
     uint64_t unused3, unused4;
 };
-#if defined ARCH_GENERIC_STAT || defined ARCH_OWN_ABI
+#if defined ARCH_GENERIC_STAT || defined ARCH_PPC_ABI
 _Static_assert(UWORD == 4 || sizeof(struct semid_ds_k) == 88, "semid64_ds");
 #else
 _Static_assert(UWORD == 4 || sizeof(struct semid_ds_k) == 104, "semid64_ds");
@@ -718,7 +727,11 @@ static void sem_stat(struct semset *s, void *buf)
     o.otime = s->otime;
     o.ctime = s->ctime;
     o.nsems = (uint64_t)s->nsems;
-#ifdef USER_ILP32
+#ifdef ARCH_IPC_HIGH_LAST
+    uint32_t *w = perm32(buf, &s->p);
+    w[0] = (uint32_t)o.otime, w[1] = (uint32_t)o.ctime, w[2] = (uint32_t)o.nsems;
+    w[3] = (uint32_t)(o.otime >> 32), w[4] = (uint32_t)(o.ctime >> 32);
+#elif defined USER_ILP32
     uint32_t *w = time32(time32(perm32(buf, &s->p), o.otime), o.ctime);
     w[0] = (uint32_t)o.nsems, w[1] = w[2] = 0;
 #else
@@ -732,6 +745,9 @@ long semctl_argsize(int id, int cmd)
     cmd &= ~IPC_64;
     switch (cmd) {
     case IPC_STAT: case SEM_STAT: case SEM_STAT_ANY: case IPC_SET:
+#ifdef ARCH_IPC_HIGH_LAST
+        return 56;
+#endif
         return UWORD == 4 ? 64 : sizeof(struct semid_ds_k);
     case IPC_INFO: case SEM_INFO:
         return 40;

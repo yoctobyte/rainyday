@@ -4,6 +4,7 @@
    Kernel work that touches files for its own purposes (procfs, ptys, the
    boot) is not checked: no process, or cred_kernel(). */
 #include <stdint.h>
+#include "endian.h"
 #include "cred.h"
 #include "proc.h"
 #include "ns.h"
@@ -456,6 +457,8 @@ static int file_caps(struct inode *ip, uint64_t *fp, uint64_t *fi, int *fe)
 {
     uint32_t v[6];
     long n = xattr_get_kernel(ip, "security.capability", v, sizeof v);
+    for (long i = 0; i < n / 4; i++)
+        v[i] = to_le32(v[i]);
     uint32_t rev = n >= 4 ? v[0] & 0xFF000000u : 0;
     if (rev == 0x01000000u && n == 12) {
         *fp = v[1];

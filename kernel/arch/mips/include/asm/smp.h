@@ -1,26 +1,22 @@
-/* Rainyday mips: more than one CPU. In the kernel $gp (which code built without
-   abicalls and small data leaves alone) points at the CPU's struct
-   cpu_entry. One lock, the big kernel lock, is held by whichever CPU runs
-   kernel code. TLB maintenance on the other CPUs is by message (tlb.c). */
+/* Rainyday mips: one CPU (the 24K has no coherent caches between several), with
+   the interface the portable code expects of more. */
 #ifndef RAINYDAY_ASM_SMP_H
 #define RAINYDAY_ASM_SMP_H
 
 #define CE_KSP      0
-#define CE_INDEX    8
-#define CE_T0       16
-#define CE_T1       24
-#define CE_SP       32
-#define CE_EPC      40
-#define CE_ADDR     48
-#define CE_CAUSE    56
-#define CE_STATUS   64
-#define CPU_ENTRY_SHIFT 7
+#define CE_T0       4
+#define CE_T1       8
+#define CE_SP       12
+#define CE_EPC      16
+#define CE_ADDR     20
+#define CE_CAUSE    24
+#define CE_STATUS   28
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 #include "asm/layout.h"
 
-#define MAXCPU 16
+#define MAXCPU 1
 
 struct proc;
 
@@ -42,24 +38,13 @@ struct cpu {
 extern struct cpu cpus[MAXCPU];
 extern int ncpu;                        /* online */
 
-/* what entry.S finds a CPU's kernel stack by, and keeps an exception's
-   registers in before it has the stack */
-struct cpu_entry {
-    uint64_t ksp;                       /* the top of the kernel stack to enter on */
-    uint64_t index;
-    uint64_t t0, t1, sp, epc, addr, cause, status;
-    uint64_t pad[7];
-};
-_Static_assert(sizeof(struct cpu_entry) == 1 << CPU_ENTRY_SHIFT, "entry.S");
+/* where entry.S finds the kernel stack, and keeps an exception's registers
+   before it has it */
+struct cpu_entry { uint32_t ksp, t0, t1, sp, epc, addr, cause, status; };
 _Static_assert(__builtin_offsetof(struct cpu_entry, status) == CE_STATUS, "entry.S");
-extern struct cpu_entry cpu_entries[MAXCPU];
+extern struct cpu_entry cpu_entry;
 
-static inline int cpu_index(void)
-{
-    uint64_t i;
-    __asm__ volatile ("ld %0, 8($28)" : "=r"(i));       /* (struct cpu_entry's index) */
-    return (int)i;
-}
+static inline int cpu_index(void) { return 0; }
 
 #define this_cpu (&cpus[cpu_index()])
 

@@ -29,7 +29,9 @@
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { printf("inputtest: FAIL " __VA_ARGS__); printf("\n"); fails++; } } while (0)
-#define TEST_BIT(b, n) ((b)[(n) / 8] >> ((n) % 8) & 1)
+/* (a bitmap is an array of longs: on a big-endian CPU a long's first bits are in its last byte) */
+#define BYTE_OF(n) ((n) / 8 ^ (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? sizeof(long) - 1 : 0))
+#define TEST_BIT(b, n) ((b)[BYTE_OF(n)] >> ((n) % 8) & 1)
 
 static void emit(int fd, int type, int code, int value)
 {

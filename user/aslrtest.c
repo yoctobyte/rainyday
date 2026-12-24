@@ -111,8 +111,12 @@ int main(int argc, char **argv)
     check("ran", a.stack && a.map && a.heap && a.code);
     check("stack moves", !(a.stack == b.stack && b.stack == c.stack));
     check("mmap moves", !(a.map == b.map && b.map == c.map));
-    if (cur[0] == '2')
+    if (cur[0] == '2') {
         check("heap moves", !(a.heap == b.heap && b.heap == c.heap));
+        if (a.heap == b.heap && b.heap == c.heap)
+            printf("aslrtest: heap %#lx three times; maps %#lx %#lx %#lx, code %#lx %#lx %#lx\n", a.heap, a.map, b.map, c.map,
+                   a.code, b.code, c.code);
+    }
     if (a.code >= 0x40000000)           /* a position-independent build */
         check("code moves", !(a.code == b.code && b.code == c.code));
     else

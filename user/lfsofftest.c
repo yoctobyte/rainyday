@@ -27,6 +27,8 @@ static int fails;
 
 #ifdef __arm__                          /* (a pair of registers, from an even one) */
 #define OFF(o) 0L, (long)(o), (long)((long long)(o) >> 32)
+#elif defined __mips__                   /* (as ARM; the high word first) */
+#define OFF(o) 0L, (long)((long long)(o) >> 32), (long)(o)
 #elif defined __i386__                   /* (the next two) */
 #define OFF(o) (long)(o), (long)((long long)(o) >> 32)
 #else
@@ -80,7 +82,7 @@ int main(void)
         close(fd2);
     }
 
-#if !defined __arm__ && !defined __i386__                         /* (mmap2 counts pages: no range of its can wrap) */
+#if !defined __arm__ && !defined __i386__ && !defined __mips__                         /* (mmap2 counts pages: no range of its can wrap) */
     errno = 0;
     void *m = (void *)syscall(SYS_mmap, 0L, 8192L, (long)PROT_READ, (long)MAP_SHARED, (long)fd, -4096L);
     CHECK(m == MAP_FAILED && errno == EOVERFLOW, "mmap of a range that wraps: %p %s", m, strerror(errno));

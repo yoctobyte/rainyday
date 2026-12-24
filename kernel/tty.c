@@ -10,6 +10,9 @@
 #ifdef ARCH_OWN_ABI
 #include "asm/abi.h"
 #endif
+#ifndef ARCH_TERMIOS_PAD
+#define ARCH_TERMIOS_PAD 0               /* struct termios's characters past the 19 there are */
+#endif
 #include "tty.h"
 #include "fs.h"
 #include "proc.h"
@@ -29,10 +32,17 @@
 #define TIOCMSET  0x5418
 #define TIOCM_DTR 0x002
 #define TIOCM_RTS 0x004
+#ifdef ARCH_TIOCM_OWN                   /* (MIPS's) */
+#define TIOCM_CTS 0x040
+#define TIOCM_CAR 0x100
+#define TIOCM_RNG 0x200
+#define TIOCM_DSR 0x400
+#else
 #define TIOCM_CTS 0x020
 #define TIOCM_CAR 0x040
 #define TIOCM_RNG 0x080
 #define TIOCM_DSR 0x100
+#endif
 #define TIOCPKT_IOCTL 64
 #define TTYHOST_ALIAS 0x54E0            /* (Rainyday's: the name for a tty-host's tty, in /dev) */
 #ifndef POLLPRI
@@ -993,8 +1003,8 @@ static uint32_t baud(uint32_t code)
 /* TCSETS and TCSETS2 (with the speeds when the code is BOTHER) */
 static long set_termios(struct tty *t, uint64_t req, unsigned long arg, int two)
 {
-    struct { struct ktermios tio; uint32_t ispeed, ospeed; } in;    /* (termios2: the speeds after) */
-    if (copy_from_user(&in, arg, sizeof in.tio + (two ? 8 : 0)))
+    struct { struct ktermios tio; uint8_t pad[ARCH_TERMIOS_PAD]; uint32_t ispeed, ospeed; } in;    /* (termios2: the speeds after) */
+    if (copy_from_user(&in, arg, two ? sizeof in : sizeof in.tio + ARCH_TERMIOS_PAD))
         return -EFAULT;
 #ifdef ARCH_OWN_ABI
     arch_termios_in(&in.tio);
@@ -1146,8 +1156,6 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         break;
     }
     switch (req) {
-    case TCGETS:
-        return copy_to_user(arg, &t->tio, sizeof t->tio);
     case TCSETS:
     case TCSETSW:
     case TCSETSF:
@@ -1184,8 +1192,9 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (!master)
             return -ENOTTY;
         return host_alias(t, arg);
-    case TCGETS2: {
-        struct { struct ktermios tio; uint32_t ispeed, ospeed; } out;
+    case TCGETS: case TCGETS2: {
+        struct { struct ktermios tio; uint8_t pad[ARCH_TERMIOS_PAD]; uint32_t ispeed, ospeed; } out;
+        memset(&out, 0, sizeof out);
         out.tio = t->tio;
         uint32_t code = t->tio.c_cflag & CBAUD;
         uint32_t icode = (t->tio.c_cflag & CIBAUD) >> 16;
@@ -1194,7 +1203,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 #ifdef ARCH_OWN_ABI
         arch_termios_out(&out.tio);
 #endif
-        return copy_to_user(arg, &out, sizeof out.tio + 8);
+        return copy_to_user(arg, &out, req == TCGETS ? sizeof out.tio + ARCH_TERMIOS_PAD : sizeof out);
     }
     case TCFLSH:
         if (arg == 0 || arg == 2) {

@@ -167,7 +167,12 @@ struct flock_k {
 
 struct flock32_k {                      /* a 32-bit program's old one */
     int16_t type, whence;
-    int32_t start, len, pid;
+    int32_t start, len;
+#ifdef ARCH_FLOCK_SYSID                 /* (MIPS) */
+    int32_t sysid, pid, pad[4];
+#else
+    int32_t pid;
+#endif
 };
 
 /* fcntl F_GETLK/F_SETLK/F_SETLKW and the F_OFD_ forms */
@@ -229,7 +234,8 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
         if (small) {
             if (fl->start > 0x7FFFFFFF || fl->len > 0x7FFFFFFF)
                 return -EOVERFLOW;
-            struct flock32_k s = { fl->type, fl->whence, (int32_t)fl->start, (int32_t)fl->len, fl->pid };
+            struct flock32_k s = { .type = fl->type, .whence = fl->whence, .start = (int32_t)fl->start,
+                                   .len = (int32_t)fl->len, .pid = fl->pid };
             return copy_to_user(arg, &s, sizeof s);
         }
         return copy_to_user(arg, &fl0, sizeof fl0);

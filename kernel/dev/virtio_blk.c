@@ -58,7 +58,7 @@ static int nvd;
 
 static uint16_t used_idx(struct vd *v)
 {
-    return *(volatile uint16_t *)(v->q.used + 2);
+    return vq_used_idx(&v->q);
 }
 
 /* one line may be shared: every disk on it looks (one by MSI-X has no
@@ -82,33 +82,17 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
     if (v->gone)
         return -EIO;                    /* (let go while it waited) */
     v->busy = 1;
-    v->req.type = type;
+    v->req.type = to_le32(type);
     v->req.reserved = 0;
-    v->req.sector = sector;
+    v->req.sector = to_le64(sector);
     v->status = 0xFF;
     if (write)
         memcpy(v->bounce, buf, nsect * 512);
-    struct vq_desc *desc = v->q.desc;
-    desc[0].addr = dma_addr(&v->req);
-    desc[0].len = sizeof v->req;
-    desc[0].flags = DESC_NEXT;
-    desc[0].next = 1;
-    int k = 1;
-    if (nsect) {
-        desc[1].addr = dma_addr(v->bounce);
-        desc[1].len = nsect * 512;
-        desc[1].flags = DESC_NEXT | (write ? 0 : DESC_WRITE);
-        desc[1].next = 2;
-        k = 2;
-    }
-    desc[k].addr = dma_addr((const void *)&v->status);
-    desc[k].len = 1;
-    desc[k].flags = DESC_WRITE;
-    desc[k].next = 0;
-    uint16_t idx = v->q.avail[1];
-    v->q.avail[2 + idx % v->q.size] = 0;
-    dma_wmb();
-    v->q.avail[1] = (uint16_t)(idx + 1);
+    vq_set(&v->q, 0, dma_addr(&v->req), sizeof v->req, DESC_NEXT, 1);
+    if (nsect)
+        vq_set(&v->q, 1, dma_addr(v->bounce), nsect * 512, (uint16_t)(DESC_NEXT | (write ? 0 : DESC_WRITE)), 2);
+    vq_set(&v->q, nsect ? 2 : 1, dma_addr((const void *)&v->status), 1, DESC_WRITE, 0);
+    vq_give(&v->q, 0);
     vio_kick(&v->vio, &v->q);
     while (used_idx(v) == v->q.last_used && !v->gone) {
         if (current && current->state == P_RUNNING)

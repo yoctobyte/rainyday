@@ -30,6 +30,7 @@
 
    Everything runs under the big lock: a batch, a dump, a packet. */
 #include <stdint.h>
+#include "../ownabi.h"
 #include "net.h"
 #include "nft.h"
 #include "socket.h"
@@ -1612,8 +1613,8 @@ static void reject_send(const struct pkt *p, uint32_t type, uint32_t code)
    status, addrtype by interface), refuses the rule; the revision probe
    (NFNL_SUBSYS_NFT_COMPAT) says the same, so iptables reports it. */
 
-static uint16_t le16(const uint8_t *b) { return (uint16_t)(b[0] | b[1] << 8); }
-static uint32_t le32(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
+static uint16_t he16(const uint8_t *b) { uint16_t v; memcpy(&v, b, 2); return v; }     /* (the CPU's own order) */
+static uint32_t he32(const uint8_t *b) { uint32_t v; memcpy(&v, b, 4); return v; }
 
 /* the transport header (not in a fragment), or 0 */
 static const uint8_t *l4_of(const struct pkt *p, size_t need)
@@ -1646,8 +1647,8 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
             return V_BREAK;
         uint16_t sp = (uint16_t)(l4[0] << 8 | l4[1]), dp = (uint16_t)(l4[2] << 8 | l4[3]);
         const uint8_t *d = e->d1;       /* spts[2], dpts[2] (host order), flg_mask, flg_cmp, invflags */
-        int ok = (sp >= le16(d) && sp <= le16(d + 2)) != ((e->b & 1) != 0);
-        ok = ok && (dp >= le16(d + 4) && dp <= le16(d + 6)) != ((e->b & 2) != 0);
+        int ok = (sp >= he16(d) && sp <= he16(d + 2)) != ((e->b & 1) != 0);
+        ok = ok && (dp >= he16(d + 4) && dp <= he16(d + 6)) != ((e->b & 2) != 0);
         if (ok && e->op == XT_TCP)
             ok = ((l4[13] & d[8]) == d[9]) != ((e->b & 4) != 0);
         return ok ? V_CONTINUE : V_BREAK;
@@ -1673,9 +1674,9 @@ static int xt_eval(struct expr *e, const struct pkt *p, int *verdict, struct cha
         unsigned flags = e->b & 0xFF, count = (e->b >> 8) & 0xFF, inv = (e->b >> 16) & 1;
         int hit = 0;
         for (unsigned i = 0; i < count && !hit; i++) {
-            uint16_t lo = le16(e->d1 + 2 * i), hi = lo;
+            uint16_t lo = he16(e->d1 + 2 * i), hi = lo;
             if ((e->a >> i) & 1 && i + 1 < count)
-                hi = le16(e->d1 + 2 * ++i);
+                hi = he16(e->d1 + 2 * ++i);
             int s = sp >= lo && sp <= hi, d = dp >= lo && dp <= hi;
             hit = flags == 0 ? s : flags == 1 ? d : (s || d);
         }
@@ -2137,7 +2138,7 @@ static void ack(struct out *o, const struct nlh *req, int err)
     h->flags = 0x100;                   /* NLM_F_CAPPED: the request's header alone */
     h->seq = req->seq;
     h->pid = o->s->lip;
-    int32_t e = err;
+    int32_t e = -errno_out(-err);
     memcpy(m.b + m.len, &e, 4);
     memcpy(m.b + m.len + 4, req, sizeof *req);
     m.len += 4 + sizeof *req;
@@ -2669,7 +2670,7 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
     if (target && !strcmp(n, "REJECT") && family == FAM_IPV6) {    /* ip6t_reject_info: with */
         NEED(4);
         static const uint8_t code6[9] = { 0, 1, 2, 3, 4, 0xFF, 0xFE, 5, 6 };
-        uint32_t w = le32(in);
+        uint32_t w = he32(in);
         if (w > 8 || code6[w] == 0xFF)
             return -EINVAL;
         e->op = XT_REJECT;
@@ -2698,7 +2699,7 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
         if (in[16] & ~1u)
             return -EOPNOTSUPP;         /* (segments left, length, addresses) */
         e->op = XT_RT;
-        e->a = le32(in);
+        e->a = he32(in);
         e->b = in[16];
         e->size = in[17] & 1;
         return 0;
@@ -2706,7 +2707,7 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
     if (target && !strcmp(n, "REJECT")) {       /* ipt_reject_info: with */
         NEED(4);
         static const uint8_t code[9] = { 0, 1, 2, 3, 0xFF, 9, 10, 0xFE, 13 };
-        uint32_t w = le32(in);
+        uint32_t w = he32(in);
         if (w > 8 || code[w] == 0xFF)
             return -EINVAL;             /* (echo-reply: gone from Linux too) */
         e->op = XT_REJECT;
@@ -2724,14 +2725,14 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
         e->size = 1;                    /* (given here, not in registers) */
         if (rev == 0) {
             NEED(20);
-            if (le32(in) != 1)
+            if (he32(in) != 1)
                 return -EINVAL;         /* (one range, as Linux) */
-            flags = le32(in + 4);
+            flags = he32(in + 4);
             memcpy(e->d1, in + 8, 8);   /* min_ip, max_ip (network order) */
             memcpy(e->d1 + 8, in + 16, 4);      /* the ports (network order) */
         } else {
             NEED(40);
-            flags = le32(in);
+            flags = he32(in);
             memcpy(e->d1, in + 4, 4);
             memcpy(e->d1 + 4, in + 20, 4);
             memcpy(e->d1 + 8, in + 36, 4);
@@ -2783,16 +2784,16 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
     if (!strcmp(n, "state")) {          /* statemask */
         NEED(4);
         e->op = XT_STATE;
-        e->a = le32(in);
+        e->a = he32(in);
         return 0;
     }
     if (!strcmp(n, "conntrack")) {
         /* 8 addresses and masks (128), expires (8), l4proto, 4 ports (10):
            then match_flags, invert_flags, state_mask (u8 in rev 1, u16 after) */
         NEED(rev == 1 ? 149 : 152);
-        unsigned mf = rev == 1 ? in[146] : le16(in + 146);
-        unsigned inv = rev == 1 ? in[147] : le16(in + 148);
-        unsigned st = rev == 1 ? in[148] : le16(in + 150);
+        unsigned mf = rev == 1 ? in[146] : he16(in + 146);
+        unsigned inv = rev == 1 ? in[147] : he16(in + 148);
+        unsigned st = rev == 1 ? in[148] : he16(in + 150);
         if (mf & ~(1u | 0x2000u))
             return -EOPNOTSUPP;         /* (anything but --ctstate, or -m state: its alias flag) */
         e->op = XT_STATE;
@@ -2814,19 +2815,19 @@ static int xt_parse(int family, int target, const struct nla *data, struct expr 
     }
     if (!strcmp(n, "addrtype")) {       /* v1: source, dest, flags */
         NEED(8);
-        uint32_t fl = le32(in + 4);
+        uint32_t fl = he32(in + 4);
         if (fl & ~3u)
             return -EOPNOTSUPP;         /* (--limit-iface-in/out) */
         e->op = XT_ADDRTYPE;
-        e->a = le16(in) | (uint32_t)le16(in + 2) << 16;
+        e->a = he16(in) | (uint32_t)he16(in + 2) << 16;
         e->b = fl;
         return 0;
     }
     if (!strcmp(n, "limit")) {          /* avg, burst */
         NEED(8);
         e->op = XT_LIMIT;
-        e->a = le32(in);
-        e->b = le32(in + 4);
+        e->a = he32(in);
+        e->b = he32(in + 4);
         if (!e->a || !e->b)
             return -EINVAL;
         e->packets = (uint64_t)e->a * e->b;     /* a full bucket */

@@ -1,0 +1,21 @@
+# Profile mips: a 32-bit big-endian MIPS machine: QEMU's Malta with a 24Kc
+# or 24Kf. PCI and virtio, a serial console; no display driver, and of the disk and
+# network drivers only virtio's: the others read their structures as a
+# little-endian CPU does (0167).
+ARCH            := mips
+CONFIG_VIRTIO   := y
+CONFIG_PCI      := y
+CONFIG_MMU      := y
+CONFIG_SYSFS    := y
+CONFIG_FUSE     := y
+CONFIG_KEYS     := y
+CONFIG_INPUT    := y
+CONFIG_SCREEN   := y
+CONFIG_FB       := y
+CONFIG_DRI      := y
+CONFIG_USBFS    := y
+CONFIG_SECCOMP  := y
+CONFIG_NBD      := y
+CONFIG_NFTABLES := y
+CONFIG_PTRACE   := y
+CONFIG_INVARIANTS := y

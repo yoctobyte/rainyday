@@ -94,6 +94,9 @@ struct k_sigaction {
 #define SIG_DFL 0
 #define SIG_IGN 1
 
+#ifdef ARCH_OWN_SIGNALS
+#include "asm/signum.h"
+#else
 #define SIGHUP   1
 #define SIGINT   2
 #define SIGQUIT  3
@@ -127,6 +130,7 @@ struct k_sigaction {
 #define SA_NOCLDSTOP 0x00000001
 #define SA_SIGINFO   0x00000004
 #define SA_RESTORER  0x04000000
+#endif
 #define SA_ONSTACK   0x08000000
 #define SA_RESTART   0x10000000
 #define SA_NODEFER   0x40000000
@@ -189,7 +193,9 @@ struct ksiginfo {
 #define SI_USER   0
 #define SI_KERNEL 0x80
 #define SI_QUEUE  (-1)
+#ifndef SI_TIMER
 #define SI_TIMER  (-2)
+#endif
 #define SI_TKILL  (-6)
 
 struct proc {
@@ -698,6 +704,8 @@ int signal_send(struct proc *p, int sig);         /* from the kernel: SI_KERNEL 
 int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info);
 int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *info);
 void siginfo_user(struct ksiginfo *k, int code);   /* code, and the caller's pid and uid */
+long sigset_in(uint64_t *m, unsigned long va, uint64_t size);   /* a program's signal set: 0, -EINVAL (its size), -EFAULT */
+long sigset_out(uint64_t m, unsigned long va);
 void siginfo_out(int sig, const struct ksiginfo *k, void *out);  /* a 128-byte siginfo_t */
 int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info);  /* the lowest; 0: none */
 void signal_drop_queued(struct proc *p, uint64_t set);    /* queued real-time ones of set: gone */

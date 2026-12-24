@@ -49,7 +49,8 @@ int main(void)
     pthread_t t[NTHREAD];
     pthread_attr_t a;
     pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, 64 * 1024);
+    if (pthread_attr_setstacksize(&a, 64 * 1024) != 0)
+        pthread_attr_setstacksize(&a, 128 * 1024);      /* (MIPS's least: not the default 8 MB, 300 of them are 2.4 GB) */
     for (int i = 0; i < NTHREAD; i++) {
         int r = pthread_create(&t[i], &a, waiter, 0);
         if (r)

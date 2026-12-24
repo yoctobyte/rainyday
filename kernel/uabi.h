@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include "asm/layout.h"
+#include "endian.h"
 #include "lib/string.h"
 
 #ifdef USER_ILP32
@@ -37,6 +38,14 @@ static inline uint64_t get_word(const void *b)
     uint64_t v;
     memcpy(&v, b, 8);
     return v;
+}
+
+/* A set of bits in the program's longs (signals, CPUs, select's descriptors),
+   64 of them, read or written as one number: a big-endian CPU has two
+   32-bit longs the other way round. Either way the same. */
+static inline uint64_t ubits(uint64_t v)
+{
+    return CPU_BIG_ENDIAN && UWORD == 4 ? v << 32 | v >> 32 : v;
 }
 
 /* a system call's argument of a signed word type (long, off_t): a 32-bit
@@ -76,7 +85,15 @@ static inline void cmsg_head(uint8_t *c, uint64_t len, int32_t level, int32_t ty
                 (iov)[i_] = get_word((const uint8_t *)(iov) + i_ * UWORD);          \
     } while (0)
 
-/* siginfo_t: signo, errno, code, then a union at a word's boundary */
+/* siginfo_t: signo, errno, code (MIPS: code, errno), then a union at a word's
+   boundary; the places, in ints */
+#ifdef ARCH_SIGINFO_SWAPPED
+#define SI_CODE_AT  1
+#define SI_ERRNO_AT 2
+#else
+#define SI_CODE_AT  2
+#define SI_ERRNO_AT 1
+#endif
 #define SI_FIELDS (UWORD == 4 ? 12 : 16)
 
 /* struct input_event: its time two longs, then type, code, value */
@@ -84,7 +101,11 @@ static inline void cmsg_head(uint8_t *c, uint64_t len, int32_t level, int32_t ty
 
 /* System V IPC's structures (ipc.c) */
 #ifdef USER_ILP32
+#ifdef ARCH_IPC_HIGH_LAST
+#define SHMID_SIZE   72
+#else
 #define SHMID_SIZE   84
+#endif
 #define SHMINFO_SIZE 36
 #define MSQID_SIZE   88
 #else

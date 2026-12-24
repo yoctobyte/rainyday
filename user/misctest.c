@@ -532,7 +532,7 @@ int main(int argc, char **argv)
             check("PR_SET_MM: only EPERM unprivileged", errno == EPERM && geteuid() != 0);
     }
     /* I/O ports to a process: refused (EPERM, as Linux in lockdown), not "unsupported" */
-#if defined SYS_ioperm && !defined __powerpc64__        /* (x86's) */
+#if defined SYS_ioperm && !defined __powerpc64__ && !defined __mips__        /* (x86's) */
     errno = 0;
     check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);
     errno = 0;
