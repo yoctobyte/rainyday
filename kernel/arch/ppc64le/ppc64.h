@@ -33,6 +33,15 @@
 #define H_SET_MODE      0x31C
 #define H_REGISTER_PROC_TBL 0x37C
 
+/* struct cpu_entry's (asm/smp.h), for the .S files */
+#define CPU_FLUSH       72
+#define CPU_FLUSH_ENTRY 80
+#define CPU_FLUSH_COPY  88
+
+/* a load does not go ahead on what an earlier store left (eieio with its hint
+   bit, POWER9 on): between a program and the kernel, both ways (0163) */
+#define STORE_BARRIER .long 0x7E0006AC
+
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 #include "asm/trap.h"

@@ -316,6 +316,7 @@ int w32k32_args_in(struct call *c);
 int w32k32_args_out(struct call *c);
 int callback_depth(int pid, int tid);
 const char *nt_call_name(uint64_t nr);
+void wow_call_end(struct call *c);      /* (not.c: a 32-bit program's win32k call ends) */
 void w32k32_mirror(void);
 int w32k_wow(int pid);                          /* (nt_w32k.c: the process's user32 is i386's: 0203) */
 int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, uint32_t *olen, uint64_t *tag);

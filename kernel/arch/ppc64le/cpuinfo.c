@@ -42,14 +42,23 @@ void cpuinfo_init(void)
 #define DO_BOUNDS         (1ULL << 61)
 #define CAN_BCCTR_ASSIST  (1ULL << 54)
 #define DO_FLUSH_COUNT    (1ULL << 58)
+#define NO_FLUSH_ENTRY    (1ULL << 56)
+#define NO_FLUSH_COPY     (1ULL << 55)
 static uint64_t cpu_can, cpu_should = DO_SECURITY | DO_FLUSH_PR | DO_BOUNDS;     /* (not told: the worst) */
-static int no_flush, flush_ori, l1d_flush, no_v2;
+static int no_flush, no_entry_flush, no_copy_flush, flush_ori, l1d_flush, no_v2;
 int branch_flush;
+
+_Static_assert(offsetof(struct cpu_entry, l1d_flush) == CPU_FLUSH && offsetof(struct cpu_entry, entry_flush) == CPU_FLUSH_ENTRY &&
+               offsetof(struct cpu_entry, copy_flush) == CPU_FLUSH_COPY && sizeof(struct cpu_entry) == 128, "ppc64.h");
 
 int cpu_flaws_param(const char *w)
 {
     if (strcmp(w, "no_rfi_flush") == 0 || strcmp(w, "mitigations=off") == 0)
-        no_flush = 1, no_v2 |= w[0] == 'm';
+        no_flush = 1, no_v2 |= w[0] == 'm', no_entry_flush |= w[0] == 'm', no_copy_flush |= w[0] == 'm';
+    else if (strcmp(w, "no_entry_flush") == 0)
+        no_entry_flush = 1;
+    else if (strcmp(w, "no_uaccess_flush") == 0)
+        no_copy_flush = 1;
     else if (strcmp(w, "nospectre_v2") == 0)
         no_v2 = 1;
     else if (strcmp(w, "rfi_flush=ori") == 0)
@@ -68,11 +77,20 @@ void cpu_flaws_init(void)
         cpu_can = r[0];
         cpu_should = r[1];
     }
+    int how = (cpu_can & CAN_FLUSH_TRIG2) && !(flush_ori && (cpu_can & CAN_FLUSH_ORI30)) ? 2 :
+              cpu_can & CAN_FLUSH_ORI30 ? 1 : 0;
+    int entry = (cpu_should & DO_SECURITY) && !(cpu_should & NO_FLUSH_ENTRY) && !no_entry_flush ? how : 0;
+    int copy = (cpu_should & DO_SECURITY) && !(cpu_should & NO_FLUSH_COPY) && !no_copy_flush ? how : 0;
     if (needs_flush() && !no_flush)
-        l1d_flush = (cpu_can & CAN_FLUSH_TRIG2) && !(flush_ori && (cpu_can & CAN_FLUSH_ORI30)) ? 2 :
-                    cpu_can & CAN_FLUSH_ORI30 ? 1 : 0;
-    for (int c = 0; c < MAXCPU; c++)
+        l1d_flush = how;
+    for (int c = 0; c < MAXCPU; c++) {
         cpu_entries[c].l1d_flush = (uint64_t)l1d_flush;
+        cpu_entries[c].entry_flush = (uint64_t)entry;
+        cpu_entries[c].copy_flush = (uint64_t)copy;
+    }
+    if (entry || copy)
+        kprintf("rainyday: the L1 data cache is flushed%s%s%s\n", entry ? " on each entry from a program" : "", entry && copy ? "," : "",
+                copy ? " after each copy from or to one" : "");
     if ((cpu_should & DO_FLUSH_COUNT) && !no_v2)
         branch_flush = cpu_can & CAN_BCCTR_ASSIST ? 1 : 2;
     if (branch_flush)
@@ -94,8 +112,8 @@ const char *cpu_vulnerability(const char *name)
                cpu_can & CAN_BCCTR_SERIAL ? "Mitigation: Indirect branch serialisation (kernel only)" :
                branch_flush == 1 ? "Mitigation: Software count cache flush (hardware accelerated), Software link stack flush" :
                branch_flush ? "Mitigation: Software count cache flush, Software link stack flush" : "Vulnerable";
-    if (!strcmp(name, "spec_store_bypass"))
-        return "Vulnerable";
+    if (!strcmp(name, "spec_store_bypass"))     /* (always: entry.S) */
+        return "Mitigation: Kernel entry/exit barrier (eieio)";
     if (!strcmp(name, "mds"))
         return "Not affected";
     return 0;

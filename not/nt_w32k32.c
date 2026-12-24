@@ -426,6 +426,80 @@ static void lparam64(uint32_t msg, const uint8_t *in, int32_t n32, uint8_t *out,
     memcpy(out, in, (size_t)(n32 < n64 ? n32 : n64));
 }
 
+/* a hook's lParam contents (HOOKPROC_CALLBACK_ARGUMENTS's extra, user32's hook.c): x64's -> i386's, the size;
+   id/code say which (MSG, CWPSTRUCT, CWPRETSTRUCT, CBT_CREATEWND, CBTACTIVATESTRUCT, MOUSEHOOKSTRUCTEX) */
+static uint32_t hookx32(int id, int code, const uint8_t *in, uint32_t n, uint8_t *out)
+{
+    uint32_t w[16];
+    if ((id == 3 || id == -1 || id == 6) && n >= 48) {                 /* WH_GETMESSAGE, WH_(SYS)MSGFILTER: MSG */
+        w[0] = h32(*(const uint64_t *)in);
+        w[1] = *(const uint32_t *)(in + 8);
+        w[2] = h32(*(const uint64_t *)(in + 16));
+        w[3] = h32(*(const uint64_t *)(in + 24));
+        memcpy(&w[4], in + 32, 16);                                    /* (time, pt, lPrivate) */
+        memcpy(out, w, 28);
+        return 28;
+    }
+    if (id == 4 && n >= 32) {                                          /* WH_CALLWNDPROC: CWPSTRUCT, lParam's */
+        uint32_t m = *(const uint32_t *)(in + 16);
+        w[0] = h32(*(const uint64_t *)in);
+        w[1] = h32(*(const uint64_t *)(in + 8));
+        w[2] = m;
+        w[3] = h32(*(const uint64_t *)(in + 24));
+        memcpy(out, w, 16);
+        return 16 + (n > 32 ? (uint32_t)lparam32(m, in + 32, (int32_t)(n - 32), out + 16) : 0);
+    }
+    if (id == 12 && n >= 40) {                                         /* WH_CALLWNDPROCRET: CWPRETSTRUCT */
+        uint32_t m = *(const uint32_t *)(in + 24);
+        w[0] = h32(*(const uint64_t *)in);
+        w[1] = h32(*(const uint64_t *)(in + 8));
+        w[2] = h32(*(const uint64_t *)(in + 16));
+        w[3] = m;
+        w[4] = h32(*(const uint64_t *)(in + 32));
+        memcpy(out, w, 20);
+        return 20 + (n > 40 ? (uint32_t)lparam32(m, in + 40, (int32_t)(n - 40), out + 20) : 0);
+    }
+    if (id == 5 && code == 3 && n >= CS64 + 8) {                       /* HCBT_CREATEWND: CREATESTRUCTW, hwndInsertAfter */
+        lparam32(0x0001, in, CS64, out);
+        *(uint32_t *)(out + CS32) = h32(*(const uint64_t *)(in + CS64));
+        return CS32 + 4;
+    }
+    if (id == 5 && code == 5 && n >= 16) {                             /* HCBT_ACTIVATE: CBTACTIVATESTRUCT */
+        w[0] = *(const uint32_t *)in;
+        w[1] = h32(*(const uint64_t *)(in + 8));
+        memcpy(out, w, 8);
+        return 8;
+    }
+    if ((id == 7 || (id == 5 && code == 6)) && n >= 40) {             /* WH_MOUSE, HCBT_CLICKSKIPPED: MOUSEHOOKSTRUCTEX */
+        memcpy(w, in, 8);
+        w[2] = h32(*(const uint64_t *)(in + 8));
+        w[3] = *(const uint32_t *)(in + 16);
+        w[4] = h32(*(const uint64_t *)(in + 24));
+        w[5] = *(const uint32_t *)(in + 32);
+        memcpy(out, w, 24);
+        return 24;
+    }
+    memcpy(out, in, n);                                                /* (RECT, KBDLLHOOKSTRUCT's first 16, ...) */
+    return n;
+}
+
+/* and back: what the hook left (a MSG, CREATESTRUCT's place and size, hwndInsertAfter) */
+static void hookx64(int id, int code, const uint8_t *in, uint32_t n32, uint8_t *out, uint32_t n64)
+{
+    uint32_t w[16];
+    if ((id == 3 || id == -1 || id == 6) && n32 >= 28 && n64 >= 48) {
+        memcpy(w, in, 28);
+        *(uint64_t *)out = h64(w[0]);
+        *(uint32_t *)(out + 8) = w[1];
+        *(uint64_t *)(out + 16) = h64(w[2]);
+        *(uint64_t *)(out + 24) = (uint64_t)(int64_t)(int32_t)w[3];
+        memcpy(out + 32, &w[4], 16);
+    } else if (id == 5 && code == 3 && n32 >= CS32 + 4 && n64 >= CS64 + 8) {
+        memcpy(out + 32, in + 16, 16);                                 /* (cy, cx, y, x) */
+        *(uint64_t *)(out + CS64) = h64(*(const uint32_t *)(in + CS32));
+    }
+}
+
 /* a callback's arguments for a 32-bit user32: *out malloc'd (the caller frees it), its size; *tag what the
    result's conversion needs (a window procedure's message and lParam size); 0, else -1 (as they are) */
 int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, uint32_t *olen, uint64_t *tag)
@@ -454,6 +528,34 @@ int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, 
         *tag = (uint64_t)msg | (uint64_t)(uint32_t)ls << 32;
         return 0;
     }
+    if (api == 4 && len >= W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE) {    /* a hook procedure: HOOKPROC_CALLBACK_ARGUMENTS */
+        const uint32_t H = W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE, H32 = W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE;
+        uint32_t n = len - H;
+        int id = *(const int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_HookId);
+        int code = *(const int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Code);
+        uint64_t lp = *(const uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParam);
+        uint8_t *b = calloc(1, H32 + 2 * (size_t)n + 64);
+        if (!b)
+            return -1;
+        *(int32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_HookId) = id;
+        *(int32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Code) = code;
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_wParam) = h32(*(const uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_wParam));
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_lParam) = n && lp == H ? H32 : h32(lp);
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Proc) = h32(*(const uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Proc));
+        *(int32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Mod) = *(const int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Mod);
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_offPfn) = h32(*(const uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_offPfn));
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Ansi) = *(const uint8_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Ansi);
+        memcpy(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_ModuleName, a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_ModuleName,
+               1024);
+        uint32_t n32 = n ? hookx32(id, code, a + H, n, b + H32) : 0;
+        uint32_t ls = *(const uint32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParamSize);
+        *(uint32_t *)(b + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_lParamSize) =
+            ls ? (id == 4 ? n32 - 16 : id == 12 ? n32 - 20 : ls) : 0;
+        *out = b;
+        *olen = H32 + n32;
+        *tag = (uint64_t)(uint8_t)id | (uint64_t)(uint8_t)code << 8 | (uint64_t)n << 32 | 1ull << 16;
+        return 0;
+    }
     static uint32_t told;
     if (api < 32 && !(told & 1u << api)) {
         told |= 1u << api;
@@ -466,6 +568,26 @@ int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, 
 void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len, uint8_t **out, uint32_t *olen)
 {
     *out = 0;
+    if (api == 4 && len >= W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE) {
+        const uint32_t H = W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE, H32 = W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE;
+        int id = (int8_t)(tag & 0xFF), code = (int8_t)(tag >> 8 & 0xFF);
+        uint32_t n = (uint32_t)(tag >> 32);
+        uint8_t *b = calloc(1, H + (size_t)n);
+        if (!b)
+            return;
+        *(int32_t *)(b + W32K_HOOKPROC_CALLBACK_ARGUMENTS_HookId) = id;
+        *(int32_t *)(b + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Code) = code;
+        *(uint64_t *)(b + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Result) =
+            (uint64_t)(int64_t)*(const int32_t *)(r + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Result);
+        if (n && len > H32)
+            hookx64(id, code, r + H32, len - H32, b + H, n);
+        if (verbose)
+            fprintf(stderr, "not:   32-bit hook %d code %d: result %lld, %u bytes back (%u)\n", id, code,
+                    (long long)*(const int32_t *)(r + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Result), len, n);
+        *out = b;
+        *olen = H + n;
+        return;
+    }
     if (api != 0 || len < W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE)
         return;
     uint32_t msg = (uint32_t)tag;
@@ -722,6 +844,7 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserCallMsgFilter", { { 0, K_MSG, 1 } } },
     { "NtUserTranslateAccelerator", { { 2, K_MSG, 0 } } },
     { "NtUserFindWindowEx", { { 2, K_US, 0 }, { 3, K_US, 0 } } },
+    { "NtUserSetWindowsHookEx", { { 1, K_US, 0 } } },
     { "NtUserGetClassInfo", { { 1, K_US, 0 }, { 2, K_WCEX, 1 }, { 3, K_PTR, 1 } } },
     { "NtUserGetClassName", { { 2, K_US, 1 } } },
     { "NtUserBeginPaint", { { 1, K_PAINT, 1 } } },
@@ -767,19 +890,23 @@ int w32k32_args_in(struct call *c)
 
 int w32k32_args_out(struct call *c)
 {
-    int d = callback_depth(c->q.pid, c->q.tid);
-    for (int i = 0; i < NOV; i++) {
-        struct ov *o = &ovs[i];
-        if (!o->used || o->pid != c->q.pid || o->tid != c->q.tid || o->depth != d)
-            continue;
-        for (int j = 0; j < o->nout; j++)
-            conv_out(o, &o->out[j]);
-        gdi_wow_out(c->q.pid);
-        o->used = 0;
-        w32k32_novs--;
-        return 1;
-    }
-    return 0;
+    int d = callback_depth(c->q.pid, c->q.tid), best = -1;
+    for (int i = 0; i < NOV; i++)       /* (the thread's deepest at or below this depth: a call ended from a callback's
+                                           continuation, a hook's, still counts that callback) */
+        if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth <= d &&
+            (best < 0 || ovs[i].depth > ovs[best].depth))
+            best = i;
+    if (verbose)
+        fprintf(stderr, "not:   32-bit call's end: depth %d, overlay %d (depth %d)\n", d, best, best >= 0 ? ovs[best].depth : -1);
+    if (best < 0)
+        return 0;
+    struct ov *o = &ovs[best];
+    for (int j = 0; j < o->nout; j++)
+        conv_out(o, &o->out[j]);
+    gdi_wow_out(c->q.pid);
+    o->used = 0;
+    w32k32_novs--;
+    return 1;
 }
 
 /* a 32-bit gdi32's batch (its TEB32's GdiTebBatch): each command as x64's into out (its size there, the header's

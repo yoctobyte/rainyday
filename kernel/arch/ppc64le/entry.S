@@ -14,7 +14,6 @@
 #define CPU_TOC   8
 #define CPU_ENTER 24
 #define CPU_SAVE  32
-#define CPU_FLUSH 72
 #define F(x) (TF_HEAD + (x))
 
         .text
@@ -23,6 +22,7 @@
 vectors:
         .irp    v, 0x100,0x200,0x300,0x380,0x400,0x480,0x500,0x600,0x700,0x800,0x900,0x980,0xA00,0xB00,0xC00,0xD00,0xE00,0xE20,0xE40,0xE60,0xE80,0xEA0,0xF00,0xF20,0xF40,0xF60,0xF80,0x1000,0x1100,0x1200,0x1300,0x1400,0x1500,0x1600,0x1700,0x1800
         .org    vectors + \v - 0x100
+        STORE_BARRIER
         mtsprg  1, %r13
         mfsprg  %r13, 0
         std     %r9, CPU_SAVE(%r13)
@@ -98,7 +98,17 @@ trap_entry:
         std     %r0, F(TF_RESULT)(%r1)
         std     %r12, 0(%r1)            /* the frames, for a dump */
         BLOCK_USER %r12
-        ld      %r2, CPU_TOC(%r13)
+        andi.   %r0, %r11, MSR_PR
+        beq     5f
+        ld      %r0, CPU_FLUSH_ENTRY(%r13)      /* (what the program left in the L1 cache: CVE-2020-4788) */
+        cmpldi  %r0, 1
+        blt     5f
+        beq     4f
+        mtspr   SPR_TRIG2, %r0
+        b       5f
+4:      ori     %r31, %r31, 0
+        ori     %r30, %r30, 0
+5:      ld      %r2, CPU_TOC(%r13)
         addi    %r3, %r1, TF_HEAD
         cmpdi   %r9, SYSCALL_VECTOR
         beq     3f
@@ -127,6 +137,7 @@ call_done:
         ld      %r\n, F(TF_X(\n))(%r1)
         .endr
         ld      %r1, F(TF_X(1))(%r1)
+        STORE_BARRIER
         .if     \how == 1
         ori     %r31, %r31, 0           /* (no speculation past here) */
         ori     %r30, %r30, 0           /* the flush */

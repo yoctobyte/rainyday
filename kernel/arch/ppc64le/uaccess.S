@@ -21,6 +21,15 @@
         isync
         mtspr   SPR_AMR, %r12
         isync
+        ld      %r12, CPU_FLUSH_COPY(%r13)      /* (the L1 cache: no program's data for a later speculation: CVE-2020-4788) */
+        cmpldi  %r12, 1
+        blt     9f
+        beq     8f
+        mtspr   SPR_TRIG2, %r12
+        b       9f
+8:      ori     %r31, %r31, 0
+        ori     %r30, %r30, 0
+9:
 .endm
 
 uaccess_start:

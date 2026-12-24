@@ -21,6 +21,8 @@
 #include "mm.h"
 #include "uaccess.h"
 #include "uabi.h"
+#include "asm/clock.h"
+#include "asm/smp.h"
 #include "asm/layout.h"
 #include "asm/atomic.h"
 
@@ -262,6 +264,7 @@ long futex_wake_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
    no timeout, without the big lock: the key is the process's own memory,
    the lists are fw_lock's, the sleep sched_lock's (a word whose page is
    not there faults into the trap handler, which takes the lock itself) */
+#define FUTEX_SPIN_NS 10000
 long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
 {
     int cmd = op & ~FUTEX_PRIVATE_FLAG;
@@ -282,6 +285,18 @@ long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
     long r = get(uaddr, &v) < 0 ? -EFAULT : v != val ? -EAGAIN : 0;
     if (r < 0)
         return wait_leave() ? 0 : r;
+    /* a moment awake first, on the list already: a wake meanwhile only
+       sets the flag, and the call returns without a sleep and two switches
+       (a ping-pong, a lock handed straight back). With the big lock a
+       waiter spun for the lock instead, which did the same by chance */
+    if (ncpu > 1)
+        for (uint64_t until = clock_ns() + FUTEX_SPIN_NS;
+             !__atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE) && !signal_pending(p) && clock_ns() < until; )
+            cpu_relax();
+    if (__atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE)) {
+        wait_leave();                   /* (woken: 0, as a sleep ended by the wake) */
+        return 0;
+    }
     long w = wait_sleep(0);
     return w >= 0 ? 0 : w;
 }

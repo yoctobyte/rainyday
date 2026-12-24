@@ -1601,7 +1601,6 @@ static const struct { short nr; unsigned char nargs; } w32k32_calls[] = {
     { 23, 4 }, /* NtUserSetTimer */
     { 150, 2 }, /* NtUserSetWindowFNID */
     { 91, 4 }, /* NtUserSetWindowLong */
-    { 664, 4 }, /* NtUserSetWindowLongPtr */
     { 230, 2 }, /* NtUserSetWindowPlacement */
     { 35, 7 }, /* NtUserSetWindowPos */
     { 206, 3 }, /* NtUserSetWindowRgn */
@@ -1724,11 +1723,6 @@ static const struct { short nr; unsigned char nargs; } w32k32_calls[] = {
     { 304, 2 }, /* NtGdiBRUSHOBJ_DeleteRbrush */
     { 538, 1 }, /* NtGdiUMPDEngFreeUserMem */
     { 97, 3 }, /* NtGdiDrawStream */
-    { 675, 2 }, /* NtUserDbgWin32HeapFail */
-    { 676, 2 }, /* NtUserDbgWin32HeapStat */
-    { 681, 2 }, /* NtUserSetDbgTag */
-    { 682, 1 }, /* NtUserSetDbgTagCount */
-    { 683, 1 }, /* NtUserSetRipFlags */
     { 485, 2 }, /* NtGdiMakeObjectXferable */
     { 667, 1 }, /* NtDxEngGetRedirectionBitmap */
     { 673, 4 }, /* NtGdiSetViewportOrgEx */
@@ -1802,4 +1796,4 @@ static const struct { short nr; unsigned char nargs; } w32k32_calls[] = {
     { 741, 5 }, /* NtGdiGetFontFileInfo */
     { 742, 2 }, /* NtGdiGetFontRealizationInfo */
 };
-#define W32K32_NCALLS 741
+#define W32K32_NCALLS 735
