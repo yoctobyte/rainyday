@@ -366,14 +366,20 @@ static void fault_saved(struct call *c, int64_t r)
     }
     {                                   /* (a fault in 32-bit code: its SegSs the flat 0x2B, as wow64 knows it from the
                                            start; else Wine's wow64 takes the 32-bit stack from TEB32's SystemReserved1) */
-        uint16_t seg[2] = { 0, 0 };
-        if (!peek(c->q.pid, f + CTX_SEGCS, &seg[0], 2) && !peek(c->q.pid, f + CTX_SEGSS, &seg[1], 2) && seg[0] == 0x23) {
+        uint16_t cs = 0, sg[5] = { 0 };   /* (SegDs, SegEs, SegFs, SegGs, SegSs: 0x3A..0x42) */
+        uint64_t cpu = 0;
+        uint32_t fs = 0;
+        if (!peek(c->q.pid, f + CTX_SEGCS, &cs, 2) && cs == 0x23 && !peek(c->q.pid, f + 0x3A, sg, sizeof sg)) {
             if (verbose)
-                fprintf(stderr, "not:   32-bit fault: SegSs %#x\n", seg[1]);
-            if (seg[1] != 0x2B) {
-                seg[1] = 0x2B;
-                poke(c->q.pid, f + CTX_SEGSS, &seg[1], 2);
-            }
+                fprintf(stderr, "not:   32-bit fault: ds %#x es %#x fs %#x gs %#x ss %#x\n", sg[0], sg[1], sg[2], sg[3], sg[4]);
+            /* (the 32-bit side's selectors, as wow64cpu restores them from this CONTEXT: its fs the TEB32's, the
+               CPU area's (TlsSlots[WOW64_TLS_CPURESERVED] + 4, SegFs at 0x90)) */
+            if (!peek(c->q.pid, c->q.teb + 0x1488, &cpu, 8) && cpu && !peek(c->q.pid, cpu + 4 + 0x90, &fs, 4) && fs)
+                sg[2] = (uint16_t)fs;
+            sg[0] = sg[1] = sg[4] = 0x2B;
+            if (!sg[3])
+                sg[3] = 0x2B;
+            poke(c->q.pid, f + 0x3A, sg, sizeof sg);
         }
     }
     if (poke(c->q.pid, f + CTX_SIZE, rec, sizeof rec)) {
