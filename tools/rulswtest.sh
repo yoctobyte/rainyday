@@ -431,6 +431,7 @@ if [ -e /bin/nthello.exe ]; then
         /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
         i=0; while [ $i -lt 150 ] && ! ls /tmp/disp | grep -qi "$app"; do usleep 100000; i=$((i+1)); done
         usleep 1000000
+        echo "rulsw: ${app}32 pid $ap alive $(kill -0 $ap 2>/dev/null && echo yes || echo no)"
         echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
         kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null
         sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
