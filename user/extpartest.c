@@ -254,14 +254,16 @@ static int run(const char *type, const char *mkfs)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
     setvbuf(stdout, 0, _IOLBF, 0);
     pthread_barrier_init(&gate, 0, T);
     run("ext2", "mke2fs -F " IMG " >/dev/null 2>&1");
     if (access("/sbin/mkfs.ext4", X_OK) == 0 && !bad)
         run("ext4", "/sbin/mkfs.ext4 -q -F " IMG " >/dev/null 2>&1");
-    unlink(IMG);
+    if (argc < 2)                       /* (an argument: kept, for e2fsck) */
+        unlink(IMG);
     if (!bad)
         printf("extpartest: ok\n");
     return bad != 0;
