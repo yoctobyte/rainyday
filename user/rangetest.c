@@ -22,6 +22,8 @@
 #define PG 4096UL
 #ifdef __aarch64__
 #define USER_TOP 0x0001000000000000UL
+#elif defined __s390x__
+#define USER_TOP 0x0000040000000000UL
 #elif defined __riscv && __riscv_xlen == 64
 #define USER_TOP 0x0000004000000000UL
 #elif defined __arm__ || defined __i386__ || defined __mips__ || defined __riscv

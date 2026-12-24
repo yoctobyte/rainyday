@@ -129,6 +129,17 @@ void proc_runnable(struct proc *p)
     spin_unlock(&sched_lock);
 }
 
+/* p woken if it sleeps: the look and the wake under sched_lock, so that a
+   sleeper without the big lock (0192: a futex wait) either sees what the
+   caller set before (a pending signal) or is seen asleep and woken */
+void proc_wake_sleeper(struct proc *p)
+{
+    spin_lock(&sched_lock);
+    if (p->state == P_SLEEPING)
+        proc_runnable_locked(p);
+    spin_unlock(&sched_lock);
+}
+
 void proc_runnable_locked(struct proc *p)
 {
     p->state = P_RUNNABLE;
@@ -816,13 +827,17 @@ int sleep_until_flag(void *chan, uint64_t tick, volatile int *flag)
         return -EINTR;
     p->wake_tick = tick;
     p->wake_ns = tick && tick == p->hr_tick ? p->hr_ns : 0;   /* (this call's own timeout: its exact end) */
-    proc_deadline(p);
+    if (!FINE_LOCKS || bkl_mine())
+        proc_deadline(p);               /* (without the lock: no timeout, 0192; the list is the lock's) */
     spin_lock(&sched_lock);
-    if (flag && *flag) {
+    if ((flag && *flag) || signal_pending(p)) {
+        /* (again under the lock: a signal sent since the look above
+           finds this one not yet asleep, and wakes nobody) */
+        int sig = !(flag && *flag);
         spin_unlock(&sched_lock);
         p->wake_tick = 0;
         p->wake_ns = 0;
-        return 0;
+        return sig ? -EINTR : 0;
     }
     wait_link(p, chan);
     p->state = P_SLEEPING;

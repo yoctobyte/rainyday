@@ -29,6 +29,13 @@
 
 #define NS_GET_PARENT_ 0xb702
 
+/* (s390x: the stack comes first) */
+#ifdef __s390x__
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, 0, flags, ptid, 0, 0)
+#else
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, flags, 0, ptid, 0, 0)
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -182,13 +189,13 @@ int main(void)
     }
     setvbuf(stdout, 0, _IONBF, 0);
     /* clone(CLONE_NEWPID) */
-    pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0);
+    pid_t c = (pid_t)CLONE_RAW(CLONE_NEWPID | SIGCHLD, 0);
     if (c == 0)
         _exit(as_init());
     check("clone", c > 0);
     int st;
     check("init ok", waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    c = (pid_t)syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0);
+    c = (pid_t)CLONE_RAW(CLONE_NEWPID | SIGCHLD, 0);
     if (c == 0)
         _exit(pidfd_in_ns());
     check("a pidfd opened inside, waited for", c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);

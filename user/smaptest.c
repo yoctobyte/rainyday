@@ -103,6 +103,8 @@ int main(void)
     static const unsigned int ret[] = { 0x4C000020 };
 #elif defined __powerpc__
     static const unsigned int ret[] = { 0x4E800020 };
+#elif defined __s390x__
+    static const unsigned short ret[] = { 0x07FE };
 #elif defined __mips__
     static const unsigned int ret[] = { 0x03E00008, 0 };
 #endif

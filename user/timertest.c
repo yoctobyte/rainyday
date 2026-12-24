@@ -250,7 +250,7 @@ int main(void)
     check("kill SI_USER", hits == 1 && last_code == SI_USER);
     union sigval sv = { .sival_int = 77 };
     sigqueue(getpid(), SIGRTMIN, sv);
-    check("sigqueue SI_QUEUE", hits == 2 && last_code == SI_QUEUE && (long)last_ptr == 77);
+    check("sigqueue SI_QUEUE", hits == 2 && last_code == SI_QUEUE && ((union sigval){ .sival_ptr = (void *)last_ptr }).sival_int == 77);
     sigset_t u1;
     sigemptyset(&u1);
     sigaddset(&u1, SIGUSR1);
@@ -312,10 +312,15 @@ int main(void)
     sv2.sa_sigaction = on_segv;
     sv2.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sv2, 0);
+#ifdef __s390x__                        /* (the CPU tells the page only) */
+#define FAULT_AT 0x1000
+#else
+#define FAULT_AT 0x1238
+#endif
     volatile int *nowhere = (int *)0x1238;
     if (!sigsetjmp(fault_jmp, 1))
         *nowhere = 1;
-    check("fault address", fault_addr == (void *)0x1238);
+    check("fault address", fault_addr == (void *)FAULT_AT);
     check("SEGV_MAPERR", fault_code == SEGV_MAPERR);
 
     if (!bad)

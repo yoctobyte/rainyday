@@ -2,6 +2,14 @@
  * Rainyday i686: kernel entry and exit. As x86-64's: every way into the kernel
  * builds a struct trapframe (trap.h) on the kernel stack, and every way out
  * is trap_exit, which pops it and does iret.
+ *
+ * KPTI (0163; pti=on, vm.c): a program runs on tables without the kernel but
+ * for this file's code and what the CPU reads on its way in (cpu.c's cpu_tables and
+ * entry_area). They are the 4 entries after the kernel's own 4, in the same
+ * page: so CR3 with bit 5 set is a program's, without it the kernel's,
+ * and nothing in memory has to be read to know. The CPU arrives on a small stack of
+ * its own (entry_area); the frame is moved to the process's kernel stack once
+ * the tables are the kernel's, and back to it on the way out.
  */
 
 #include "asm/layout.h"
@@ -10,8 +18,13 @@
 #define TF_EAX  24                      /* struct trapframe */
 #define TF_CS   56
 #define TF_SS   68
+#define TF_SIZE 72
+#define CR3_USER 32
 
         .text
+        .balign 4096
+        .globl entry_text_start, entry_text_end        /* (KPTI: mapped for a program too) */
+entry_text_start:
 /* the exceptions, interrupts and messages (0..127): the CPU pushes an error
    code for some only; the others push 0 so the frame is the same shape */
         .set vec, 0
@@ -48,6 +61,21 @@
         movl $KERNEL_DS, %eax
         movw %ax, %ds
         movw %ax, %es
+        movl %cr3, %ebx                 /* (kept: a trap in the way out itself needs it, below) */
+        testb $CR3_USER, %bl
+        jz 8f
+        movl %ebx, %eax
+        andl $~CR3_USER, %eax
+        movl %eax, %cr3
+        testb $3, TF_CS(%esp)
+        jz 8f                           /* (on the way out: it stays on this stack) */
+        movl %esp, %esi
+        movl TF_SIZE(%esp), %esp        /* the process's stack: the word above the frame (entry_area) */
+        subl $TF_SIZE, %esp
+        movl %esp, %edi
+        movl $TF_SIZE / 4, %ecx
+        rep movsl
+8:
         cmpb $0, uaccess_smap           /* AC off: an interrupt does not clear it, and a program may set it */
         je 9f
         clac
@@ -59,7 +87,12 @@ trap_common:
         pushl %esp
         call trap
         addl $4, %esp
-        jmp trap_exit
+        testb $3, TF_CS(%esp)
+        jnz trap_exit
+        testb $CR3_USER, %bl
+        jz 1f
+        movl %ebx, %cr3                 /* back into the way out, on a program's tables */
+        jmp 1f
 
         .globl syscall_int              /* int $0x80 */
 syscall_int:
@@ -79,6 +112,17 @@ trap_exit:
         jz 1f
         movl $USER_CS, TF_CS(%esp)      /* (iret must not fault here: no segment of a program's making) */
         movl $USER_DS, TF_SS(%esp)
+        call kpti_stack                 /* this CPU's entry stack; 0: no KPTI */
+        testl %eax, %eax
+        jz 1f
+        movl %esp, %esi
+        leal -TF_SIZE(%eax), %edi
+        movl %edi, %esp
+        movl $TF_SIZE / 4, %ecx
+        rep movsl
+        movl %cr3, %eax
+        orl $CR3_USER, %eax
+        movl %eax, %cr3
 1:      popl %ebx
         popl %ecx
         popl %edx
@@ -98,6 +142,8 @@ seg_pop_gs:
 seg_pops_end:
         addl $8, %esp                   /* vector, error */
         iret
+        .balign 4096
+entry_text_end:
 
 /*
  * swtch(uint64_t *save, uint64_t load): save the callee-saved registers on

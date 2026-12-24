@@ -307,7 +307,19 @@ int waits_expire(void);                         /* answers expired waits; ms to 
 int waits_gone(uint64_t tag);
 handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port,
         nt_wow64_call;
-int wow_process(struct call *c);                /* (not.c: a WoW64 process's call) */
+int wow_process(struct call *c);
+void wow64_w32k(struct call *c, uint32_t nr32, const uint32_t *a32, int n);
+extern int w32k32_novs;                         /* (nt_w32k32.c: argument overlays live) */
+int w32k32_ov_peek(int pid, uint64_t addr, void *buf, size_t n);
+int w32k32_ov_poke(int pid, uint64_t addr, const void *buf, size_t n);
+int w32k32_args_in(struct call *c);
+int w32k32_args_out(struct call *c);
+int callback_depth(int pid, int tid);
+const char *nt_call_name(uint64_t nr);
+void w32k32_mirror(void);
+int w32k_wow(int pid);                          /* (nt_w32k.c: the process's user32 is i386's: 0203) */
+int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, uint32_t *olen, uint64_t *tag);
+void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len, uint8_t **out, uint32_t *olen);   /* (not.c: NtWow64Call 6) */                /* (not.c: a WoW64 process's call) */
 void nt_wow64_create_thread(struct call *c);    /* (nt_thread.c: NtWow64Call's NtCreateThread) */
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */

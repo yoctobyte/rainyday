@@ -15,6 +15,7 @@ case $A in
   armv7) M='-march=armv7-a -mfpu=vfpv3-d16' ;;
   armv6) M='-march=armv6k -mfpu=vfpv2 -mfloat-abi=softfp -marm' ;;
   i686) M=-march=i686 ;;
+  s390x) M=-march=z13 ;;
   mips) M='-march=mips32r2 -mabi=32 -Wl,-z,execstack' ;;     # (its glibc asks for one)
   *) M= ;;
 esac

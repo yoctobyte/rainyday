@@ -17,14 +17,14 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    (or armv7, armv6, i686, mips, riscv64, riscv32, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+# ARCH=aarch64    (or armv7, armv6, i686, mips, riscv64, riscv32, loongarch64, ppc64le, s390x) KERNEL is that arch's Image: the tests built by clang with glibc, run on
 #                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1"); shift
-quick="timextest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest devnumtest usersocktest ipctest
+quick="timextest oldcalltest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest devnumtest usersocktest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
 fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest extpartest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest conntest socktimeotest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest bpfskbtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest cpumaxtest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest dirpostest wow64test"
@@ -42,6 +42,8 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
   # (no vDSO on i686; riscv32's has no clock; its huge pages would be of 4 MiB: none)
   [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
+  # (its emulated CPUs have no large pages)
+  [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest' <<< "$quick")
   # (nor on mips, nor a no-execute bit)
   [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
   [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
@@ -63,6 +65,7 @@ if [[ $arch != x86_64 ]]; then
       if [[ -x $payload/qemu/usr/bin/qemu-system-mips ]]; then
         export QEMU_MODULE_DIR=$payload/qemu/usr/lib/x86_64-linux-gnu/qemu; PATH=$payload/qemu/usr/bin:$PATH; QEMU_EXTRA="-L /usr/share/qemu ${QEMU_EXTRA:-}"
       fi ;;
+    s390x) QEMU_CPU=${QEMU_CPU:-} MACHINE=${MACHINE:-s390-ccw-virtio} ;;
     *) QEMU_CPU=${QEMU_CPU:-} ;;
   esac
 fi
@@ -105,7 +108,7 @@ if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
   timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
     ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
-    $([[ $arch == i686 || $arch == mips ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
+    $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || { [[ $arch == s390x ]] && echo ccw || echo device; }),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \

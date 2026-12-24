@@ -14,7 +14,7 @@ Always useful: a USB serial adapter for 3.3 V (never 5 V on these boards), and a
 | 2 | MIPS, big-endian | a TP-Link WR1043ND | an Atheros router that OpenWrt knows well | 32 or 64 MB of RAM, by revision; needs a serial header soldered |
 | 3 | MIPS, little-endian | a router with MediaTek MT7621 (e.g. Ubiquiti EdgeRouter X) | the common newer MIPS router | flash and Ethernet drivers |
 | 3 | riscv32 | none known with an MMU | QEMU only; the ESP32-C3 has no MMU | |
-| 4 | loongarch64, ppc64le | none: dear | a cloud machine or an account on somebody's would do | |
+| 4 | loongarch64, ppc64le, s390x | none: dear | a cloud machine or an account on somebody's would do (s390x: its large pages have never run, QEMU emulates none) | |
 
 Nothing to buy: **i686** (any 64-bit PC starts a 32-bit kernel: the NUC and ford, on their usual terms; an old
 Pentium-class machine would later test what those cannot, such as a CPU without PAE or NX).

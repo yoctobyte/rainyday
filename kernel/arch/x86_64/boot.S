@@ -49,7 +49,6 @@
 
 #define V2P(x)      ((x) - KERNEL_VMA)
 #define MB2_BOOT_MAGIC 0x36D76289
-#define KIMAGE_PTS  32                  /* the kernel window: 32 x 2 MiB = 64 MiB of image */
 #define KIMAGE_MAX_END 0x3FF00000       /* (all of it under 1 GiB: the identity map's) */
 
         .section .multiboot, "a"        /* placed first: within the first 8 KiB */
@@ -439,6 +438,7 @@ boot_pml4:          .skip 4096
 boot_pdpt_low:      .skip 4096
 boot_pdpt_direct:   .skip 4096
 boot_pdpt_high:     .skip 4096
+        .globl boot_pd, boot_pt_kernel  /* (vm.c's vm_protect_image: 0194) */
 boot_pd:            .skip 4 * 4096
 boot_pd_kernel:     .skip 4096          /* the kernel window: KIMAGE_PTS entries used */
 boot_pt_kernel:     .skip KIMAGE_PTS * 4096

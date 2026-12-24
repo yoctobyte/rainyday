@@ -21,6 +21,11 @@
 
 #ifdef __aarch64__
 #define PAST_END 0xfff000000000UL       /* 64 GiB below the end of the user half */
+#elif defined __s390x__
+#define PAST_END 0x3fff0000000UL        /* (4 TiB for a program) */
+#define BIG      (1UL << 36)
+#define PLACE    0x2000000000UL
+#define NEAR     0x1000000000UL
 #elif defined __riscv && __riscv_xlen == 64
 #define PAST_END 0x3ff0000000UL         /* (Sv39: 256 GiB for a program) */
 #define BIG      (1UL << 36)

@@ -30,6 +30,13 @@
 #define PIDFD_THREAD O_EXCL
 #endif
 
+/* (s390x: the stack comes first) */
+#ifdef __s390x__
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, 0, flags, ptid, 0, 0)
+#else
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, flags, 0, ptid, 0, 0)
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -217,15 +224,14 @@ int main(int argc, char **argv)
 
     /* clone with CLONE_PIDFD: the descriptor where the parent tid would go */
     int cfd2 = -1;
-    r = syscall(SYS_clone, CLONE_PIDFD | SIGCHLD, 0, &cfd2, 0, 0);
+    r = CLONE_RAW(CLONE_PIDFD | SIGCHLD, &cfd2);
     if (r == 0)
         _exit(6);
     check("clone pidfd", r > 0 && cfd2 >= 0);
     memset(&si, 0, sizeof si);
     check("clone child", waitid(P_PIDFD, cfd2, &si, WEXITED) == 0 && si.si_status == 6);
     close(cfd2);
-    check("clone pidfd+settid", syscall(SYS_clone, CLONE_PIDFD | CLONE_PARENT_SETTID | SIGCHLD, 0,
-                                        &cfd2, 0, 0) == -1 && errno == EINVAL);
+    check("clone pidfd+settid", CLONE_RAW(CLONE_PIDFD | CLONE_PARENT_SETTID | SIGCHLD, &cfd2) == -1 && errno == EINVAL);
 
     /* execveat: the file by descriptor, and a path from a directory */
     int self = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);

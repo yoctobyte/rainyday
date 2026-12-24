@@ -243,9 +243,9 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
         p->siginfo[sig].uid++;          /* the same timer again: an overrun */
     p->sig_pending |= SIGBIT(sig);
     wakeup(&poll_chan);                 /* a signalfd becomes readable */
-    if (p->state == P_SLEEPING && (!p->killable || sig == SIGKILL) &&
+    if ((!p->killable || sig == SIGKILL) &&
         (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE | p->sig_waiting)))
-        proc_runnable(p);               /* interrupted: the sleep returns -EINTR */
+        proc_wake_sleeper(p);           /* interrupted: the sleep returns -EINTR */
     return 0;
 }
 

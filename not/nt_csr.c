@@ -429,6 +429,15 @@ void nt_register_thread_terminate_port(struct call *c)
 void nt_wow64_call(struct call *c)
 {
     uint32_t kind = (uint32_t)arg(c, 0), a32[16];
+    if ((kind & 0xFF) == 6) {           /* (win32k's: kind 6 | its i386 number << 8, its arguments at arg 1) */
+        uint64_t at6 = arg(c, 1);
+        if (!at6 || peek(c->q.pid, at6, a32, sizeof a32)) {
+            done_value(c, 0);
+            return;
+        }
+        wow64_w32k(c, kind >> 8, a32, 16);
+        return;
+    }
     uint64_t at = arg(c, 1);
     if (!at || peek(c->q.pid, at, a32, sizeof a32)) {
         done(c, STATUS_ACCESS_VIOLATION);

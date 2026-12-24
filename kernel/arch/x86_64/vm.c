@@ -669,11 +669,100 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
 
 void vm_code_written(uint64_t pa, uint64_t n) { (void)pa; (void)n; }
 
+/* The kernel image W^X (0194). Its code and read-only data, from
+   __executable_start to the page of boot.S's .data (kernel_delta, the
+   writable segment's first page: arch/x86_64/image-check.sh holds every
+   link to that), are not writable; all else in the kernel window (its
+   data, bss, the rest of the 64 MiB) runs nothing. The direct map runs
+   nothing at all, and its alias of the code is not writable either: the
+   2 MiB pages over it made 4 KiB ones. Once, on the boot CPU, before the
+   others start (they share these tables). Without the CPU's no-execute bit
+   only the read-only half. */
+extern uint64_t boot_pt_kernel[], boot_pd[];
+extern char __executable_start[];
+extern uint64_t kernel_delta;
+
+static uint64_t ro_start(void) { return (uint64_t)__executable_start; }
+static uint64_t ro_end(void) { return (uint64_t)&kernel_delta & ~(PAGE_SIZE - 1); }
+
+void vm_protect_image(void)
+{
+    uint64_t nx = nx_supported ? PTE_NX : 0;
+    uint64_t t0 = ro_start(), t1 = ro_end();
+    for (uint64_t i = 0; i < (uint64_t)KIMAGE_PTS * 512; i++) {
+        uint64_t va = KERNEL_VMA + i * PAGE_SIZE;
+        if (va >= t0 && va < t1)
+            boot_pt_kernel[i] &= ~PTE_W;
+        else
+            boot_pt_kernel[i] |= nx;
+    }
+    uint64_t p0 = image_phys((void *)t0), p1 = image_phys((void *)t1);
+    for (uint64_t i = 0; i < 2048; i++) {              /* boot.S's 0..4 GiB, 2 MiB pages */
+        uint64_t base = i << 21;
+        if (base + HUGE <= p0 || base >= p1 || !(boot_pd[i] & PTE_PS)) {
+            if (boot_pd[i] & PTE_PS)
+                boot_pd[i] |= nx;
+            continue;
+        }
+        uint64_t t = frame_alloc();
+        if (!t)
+            panic("vm_protect_image: out of memory");
+        uint64_t *pt = P2V(t), fl = boot_pd[i] & (PTE_P | PTE_W | PTE_PWT | PTE_PCD);
+        for (uint64_t j = 0; j < 512; j++) {
+            uint64_t pa = base + j * PAGE_SIZE;
+            pt[j] = pa | fl | nx;
+            if (pa >= p0 && pa < p1)
+                pt[j] &= ~PTE_W;
+        }
+        boot_pd[i] = t | PTE_P | PTE_W;
+    }
+    write_cr3(read_cr3());
+}
+
+/* ktest=imagewx: what vm_protect_image set, as the CPU walks it */
+static uint64_t kernel_pte(uint64_t va)
+{
+    uint64_t *t = P2V(vm_kernel_pml4()), e = 0, fl = PTE_W;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        e = t[(va >> shift) & 511];
+        if (!(e & PTE_P))
+            return 0;
+        fl &= e;                                        /* (writable only if every level is) */
+        if (shift == 12 || (shift <= 30 && (e & PTE_PS)))
+            break;
+        t = P2V(PTE_ADDR(e));
+    }
+    return (e & ~PTE_W) | fl;
+}
+
+int vm_image_wx_ok(void)
+{
+    extern char _end[];
+    uint64_t code = (uint64_t)vm_image_wx_ok & ~(PAGE_SIZE - 1);
+    uint64_t data = (uint64_t)&kernel_delta, bss = (uint64_t)_end - 8;
+    uint64_t c = kernel_pte(code), d = kernel_pte(data), b = kernel_pte(bss);
+    uint64_t cd = kernel_pte((uint64_t)P2V(image_phys((void *)code)));
+    uint64_t dd = kernel_pte((uint64_t)P2V(image_phys((void *)data)));
+    int nx = nx_supported != 0;
+    return c && !(c & PTE_W) && !(c & PTE_NX) &&
+           (d & PTE_W) && (!nx || (d & PTE_NX)) && (b & PTE_W) && (!nx || (b & PTE_NX)) &&
+           cd && !(cd & PTE_W) && (!nx || (cd & PTE_NX)) && (dd & PTE_W) && (!nx || (dd & PTE_NX));
+}
+
+/* the trampoline's tables: the kernel's, and the first GiB identity mapped
+   (2 MiB pages) for its real and protected mode steps. Its own PD, not
+   boot.S's (that is the direct map's, which runs nothing: 0194); only the
+   first 2 MiB, where the trampoline is (TRAMP), runs code */
 uint64_t vm_tramp_tables(void)
 {
-    extern uint64_t boot_pdpt_low[];    /* boot.S: the first GiB, identity mapped */
-    uint64_t pml4 = vm_create();
-    if (pml4)
-        ((uint64_t *)P2V(pml4))[0] = image_phys(boot_pdpt_low) | PTE_P | PTE_W;
+    uint64_t pml4 = vm_create(), pdpt = frame_alloc(), pd = frame_alloc();
+    if (!pml4 || !pdpt || !pd)
+        return 0;                       /* (no trampoline: smp.c says so; a few frames lost) */
+    uint64_t *d = P2V(pd), *p = P2V(pdpt), nx = nx_supported ? PTE_NX : 0;
+    memset(p, 0, PAGE_SIZE);
+    for (uint64_t i = 0; i < 512; i++)
+        d[i] = (i << 21) | PTE_P | PTE_W | PTE_PS | (i ? nx : 0);
+    p[0] = pd | PTE_P | PTE_W;
+    ((uint64_t *)P2V(pml4))[0] = pdpt | PTE_P | PTE_W;
     return pml4;
 }

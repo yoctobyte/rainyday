@@ -13,7 +13,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 arch=${1:?usage: archtest.sh ARCH [IMAGE]}
 kernel=${2:-$here/../kernel/build/gcc-$arch/Image}
-[[ ( $arch == i686 || $arch == mips ) && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
+[[ ( $arch == i686 || $arch == mips || $arch == s390x ) && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
 payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-arch.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
@@ -88,9 +88,9 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   : > log
   [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
-    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 || $arch == mips ]] || echo "-global virtio-mmio.force-legacy=false") \
+    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
-    -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
+    -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot ${kargs:-}" < /dev/null >> log 2>&1
   rc=$?
   # what the guest read before it wrote is what was there; what it wrote is there now
   cold=$(tr -d '\r' < log | sed -n 's/^cold: //p' | sort)
@@ -177,8 +177,10 @@ i686)                           # (by KVM where there is one; the old CPUs emula
   run pentium3-smp2 2 -machine pc -cpu pentium3 -device e1000,netdev=n0 -device virtio-blk-pci,drive=d0
   mem=3G                        # (more RAM than the kernel maps)
   run host-3g-smp4 4 -machine pc "${host[@]}" "${virtio[@]}"
-  mem=512M
+  mem=512M kargs=pti=on         # (KPTI: 0163)
   run max-smp2 2 -machine q35 -cpu max "${virtio[@]}"
+  run pentium2-pti 1 -machine pc -cpu pentium2 "${virtio[@]}"
+  kargs=
   disks=3 msi=vec
   run pci-msi 2 -machine q35 "${host[@]}" "${pci[@]}" -device e1000,netdev=n0 ;;
 mips)                           # (one CPU, no messages; the CPUs without and with an FPU)
@@ -187,6 +189,13 @@ mips)                           # (one CPU, no messages; the CPUs without and wi
   run 24kc 1 -machine malta -cpu 24Kc "${virtio[@]}"
   run 24kf 1 -machine malta -cpu 24Kf "${virtio[@]}"
   run 74kf 1 -machine malta -cpu 74Kf "${virtio[@]}" ;;
+s390x)                          # (no PCI: channel devices)
+  done=0 disks=1 msi=none
+  virtio=(-device virtio-net-ccw,netdev=n0 -device virtio-blk-ccw,drive=d0)
+  run qemu-1 1 -machine s390-ccw-virtio -cpu qemu "${virtio[@]}"
+  run max-smp4 4 -machine s390-ccw-virtio -cpu max "${virtio[@]}"
+  mem=5G                        # (more RAM than is mapped without large pages)
+  run z13-5g-smp2 2 -machine s390-ccw-virtio -cpu max,vxeh=off,vxeh2=off "${virtio[@]}" ;;
 riscv64)
   disks=1 msi=none
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"

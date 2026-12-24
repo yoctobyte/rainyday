@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "ktest.h"
 #include "proc.h"
+#include "mm.h"
 #include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
@@ -188,6 +189,10 @@ void ktest_start(void)
             kprintf("ktest: hang not done: no hardware watchdog running (nothing would reset the machine)\n");
         else if (!kthread_create(hang, 0, "ktest-hang", 90))
             kprintf("ktest: hang FAILED (not made)\n");
+        return;
+    }
+    if (strcmp(which, "heapnx") == 0) {
+        kprintf("ktest: heapnx %s\n", kpages_nx() ? "ok" : "FAILED (the kernel's large blocks could be run as code, or the CPU has no bit for it)");
         return;
     }
     if (strcmp(which, "kthread") == 0) {

@@ -1,0 +1,619 @@
+/* NOT's win32k for 32-bit programs (ticket 0203, under 0200): the i386 mirror of the shared area.
+
+   ReactOS's i386 user32 and gdi32 read win32k's shared area themselves, in i386 layouts; NOT keeps x64's
+   (nt_w32k.c and on). So a second area, i386, one per NOT as the first: each WoW64 process maps it (below
+   4 GiB: delegate's mmap gives it MAP_32BIT) in place of the first, and NOT converts into it what the first holds.
+   Every i386 structure here is no bigger than its x64 one, so an object is mirrored at the same offset and a
+   server pointer is translated by its base alone; arrays with their own stride (USER's and GDI's handle
+   entries) get their i386 stride from the same base offset.
+
+   The fields: not/w32k_mirror.h (tools/mkw32kmirror.py, from not/w32k_layout.h and not/w32k_layout32.h), and one
+   rule: the same size: copied; 8 -> 4 (or an array of them): a value inside the x64 area's server range -> the
+   i386 one's, else truncated (handles, a 32-bit program's own pointers, -1); the three structures with mixed
+   fields (MSG, LARGE_UNICODE_STRING, DPISERVERINFO) by hand.
+
+   Per-bitness parts are kept apart, as Windows': SERVERINFO's apfnClient* are user32's procedures, the i386
+   one's the first WoW64 process's (NtUserInitializeClientPfnArrays).
+
+   When: w32k32_mirror(), at a WoW64 process's win32k calls (their start and their answer). So far: SERVERINFO,
+   USER's handle table, GDI's, DESKTOPINFO, the GUI threads' CLIENTTHREADINFO; windows, classes, menus next. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <stddef.h>
+#include <unistd.h>
+
+#include "w32k.h"
+#include "w32k_layout32.h"
+#include "w32k_mirror.h"
+
+uint8_t *w32k_area32;                           /* NOT's view of the i386 area; 0: none (yet) */
+char w32k_area32_path[300];
+
+static uint8_t apfn32[W32K32_SERVERINFO_apfnClientWorker + 44 - W32K32_SERVERINFO_apfnClientA];
+static int apfn32_set;
+
+/* the i386 area made (once, at the first WoW64 process's first win32k call); 0 if it cannot be */
+int w32k32_init(const char *path64)
+{
+    if (w32k_area32)
+        return 1;
+    if (!w32k_area)
+        return 0;
+    char tmp[320];
+    snprintf(w32k_area32_path, sizeof w32k_area32_path, "%s32", path64);
+    snprintf(tmp, sizeof tmp, "%s.%d", w32k_area32_path, (int)getpid());
+    int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, W32K_SIZE) < 0) {
+        fprintf(stderr, "not: win32k's i386 area %s: %s\n", tmp, strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    void *m = mmap(0, W32K_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED || rename(tmp, w32k_area32_path) < 0) {
+        fprintf(stderr, "not: win32k's i386 area %s: %s\n", w32k_area32_path, strerror(errno));
+        if (m != MAP_FAILED)
+            munmap(m, W32K_SIZE);
+        unlink(tmp);
+        return 0;
+    }
+    w32k_area32 = m;
+    w32k32_mirror();
+    return 1;
+}
+
+static uint32_t ptr32(uint64_t v)               /* (one pointer-sized value, by the rule) */
+{
+    if (v >= W32K_SERVER && v <= W32K_SERVER + W32K_SIZE)  /* (its end too: DESKTOPINFO's pvDesktopLimit) */
+        return W32K_SERVER32 + (uint32_t)(v - W32K_SERVER);
+    return (uint32_t)v;
+}
+
+static void bits(const uint8_t *s, uint32_t from, uint8_t *d, uint32_t to, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t a = from + i, b = to + i;
+        if (s[a >> 3] >> (a & 7) & 1)
+            d[b >> 3] |= (uint8_t)(1u << (b & 7));
+        else
+            d[b >> 3] &= (uint8_t)~(1u << (b & 7));
+    }
+}
+
+/* a window procedure, x64's at s, as the i386 mirror's at d: one of user32's (SERVERINFO's apfnClientA/W, a
+   system class's) is the 32-bit user32's same one; else truncated (a 32-bit program's own; a 64-bit one's is
+   no use to it either way) */
+static void proc32(const uint8_t *s, uint8_t *d)
+{
+    uint64_t v = *(const uint64_t *)s;
+    if (apfn32_set && v)
+        for (int i = 0; i < 2 * 23; i++)
+            if (*(const uint64_t *)(w32k_area + OFF_SI + W32K_SERVERINFO_apfnClientA + 8 * i) == v) {
+                memcpy(d, apfn32 + 4 * i, 4);
+                return;
+            }
+    uint32_t w = (uint32_t)v;
+    memcpy(d, &w, 4);
+}
+
+/* one structure, x64 at s to i386 at d */
+void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d)
+{
+    for (; mf->z64; mf++) {
+        const uint8_t *a = s + mf->o64;
+        uint8_t *b = d + mf->o32;
+        if (mf->bit) {
+            bits(s, mf->o64, d, mf->o32, mf->z64);
+            continue;
+        }
+        if (mf->z64 == mf->z32) {
+            memcpy(b, a, mf->z64);
+            continue;
+        }
+        if (mf->z64 == 2 * mf->z32 && mf->z64 % 8 == 0) {   /* (pointer-sized values, or an array of them) */
+            for (unsigned i = 0; i < mf->z64 / 8u; i++) {
+                uint64_t v;
+                memcpy(&v, a + 8 * i, 8);
+                uint32_t w = ptr32(v);
+                memcpy(b + 4 * i, &w, 4);
+            }
+            continue;
+        }
+        uint32_t w[7];
+        uint64_t q;
+        switch (mf->z64) {
+        case 16:                        /* LARGE_UNICODE_STRING: Length, MaximumLength:31 + bAnsi:1, Buffer */
+            memcpy(b, a, 8);
+            memcpy(&q, a + 8, 8);
+            w[0] = ptr32(q);
+            memcpy(b + 8, w, 4);
+            break;
+        case 40:                        /* DPISERVERINFO: gclBorder, hCaptionFont, hMsgFont, cx/cyMsgFontChar, wMaxBtnSize */
+            memcpy(&w[0], a, 4);
+            memcpy(&q, a + 8, 8), w[1] = ptr32(q);
+            memcpy(&q, a + 16, 8), w[2] = ptr32(q);
+            memcpy(&w[3], a + 24, 12);
+            memcpy(b, w, 24);
+            break;
+        case 48:                        /* MSG: hwnd, message, wParam, lParam, time, pt */
+            memcpy(&q, a, 8), w[0] = ptr32(q);
+            memcpy(&w[1], a + 8, 4);
+            memcpy(&q, a + 16, 8), w[2] = (uint32_t)q;
+            memcpy(&q, a + 24, 8), w[3] = (uint32_t)q;
+            memcpy(&w[4], a + 32, 12);
+            memcpy(b, w, 28);
+            break;
+        default:
+            memset(b, 0, mf->z32);
+        }
+    }
+}
+
+/* the i386 area brought up to the x64 one's state */
+void w32k32_mirror(void)
+{
+    uint8_t *x = w32k_area, *y = w32k_area32;
+    if (!x || !y)
+        return;
+    w32k32_conv(mf_SERVERINFO, x + OFF_SI, y + OFF_SI);
+    if (apfn32_set)
+        memcpy(y + OFF_SI + W32K32_SERVERINFO_apfnClientA, apfn32, sizeof apfn32);
+    else
+        memset(y + OFF_SI + W32K32_SERVERINFO_apfnClientA, 0, sizeof apfn32);
+    *(uint32_t *)(y + OFF_SI + W32K32_SERVERINFO_cbHandleTable) = N_HE * W32K32_USER_HANDLE_ENTRY_SIZE;
+    w32k32_conv(mf_USER_HANDLE_TABLE, x + OFF_HT, y + OFF_HT);
+    for (uint32_t i = 0; i < N_HE; i++)
+        w32k32_conv(mf_USER_HANDLE_ENTRY, x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE,
+                    y + OFF_HE + i * W32K32_USER_HANDLE_ENTRY_SIZE);
+    {   /* GDI's: the entries (UserData: the owner's own address of its attribute file, below 4 GiB in a WoW64
+           process), then the table's tail */
+        const uint32_t n = W32K_GDI_SHARED_HANDLE_TABLE_DevCaps / W32K_GDI_TABLE_ENTRY_SIZE;
+        for (uint32_t i = 0; i < n; i++)
+            w32k32_conv(mf_GDI_TABLE_ENTRY, x + OFF_GDI + i * W32K_GDI_TABLE_ENTRY_SIZE,
+                        y + OFF_GDI + i * W32K32_GDI_TABLE_ENTRY_SIZE);
+        memcpy(y + OFF_GDI + W32K32_GDI_SHARED_HANDLE_TABLE_DevCaps, x + OFF_GDI + W32K_GDI_SHARED_HANDLE_TABLE_DevCaps,
+               W32K_GDI_SHARED_HANDLE_TABLE_flDeviceUniq - W32K_GDI_SHARED_HANDLE_TABLE_DevCaps);
+    }
+    {   /* windows (by the handle table): each WND, its extra bytes (after the i386 WND), its name, its class */
+        for (uint32_t i = 0; i < N_HE; i++) {
+            const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
+            uint64_t p = *(const uint64_t *)e;
+            if (e[W32K_USER_HANDLE_ENTRY_type] != 1 /* TYPE_WINDOW */ || p < W32K_SERVER || p >= W32K_SERVER + W32K_SIZE)
+                continue;
+            uint32_t w = (uint32_t)(p - W32K_SERVER);
+            if (w < OFF_DESK || w + W32K_WND_SIZE > W32K_SIZE)
+                continue;
+            w32k32_conv(mf_WND, x + w, y + w);
+            proc32(x + w + W32K_WND_lpfnWndProc, y + w + W32K32_WND_lpfnWndProc);
+            uint32_t extra = *(const uint32_t *)(x + w + W32K_WND_cbwndExtra);
+            if (extra && extra < 0x10000 && w + W32K_WND_SIZE + extra <= W32K_SIZE)
+                memcpy(y + w + W32K32_WND_SIZE, x + w + W32K_WND_SIZE, extra);   /* (as the program stored them) */
+            uint64_t nb = *(const uint64_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Buffer);
+            uint32_t nl = *(const uint32_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Length);
+            if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE)
+                memcpy(y + (nb - W32K_SERVER), x + (nb - W32K_SERVER), nl + 2);
+            uint64_t k = *(const uint64_t *)(x + w + W32K_WND_pcls);
+            if (k >= W32K_SERVER + OFF_DESK && k + W32K_CLS_SIZE <= W32K_SERVER + W32K_SIZE) {
+                uint32_t ko = (uint32_t)(k - W32K_SERVER);
+                w32k32_conv(mf_CLS, x + ko, y + ko);
+                proc32(x + ko + W32K_CLS_lpfnWndProc, y + ko + W32K32_CLS_lpfnWndProc);
+            }
+        }
+    }
+    uint32_t di = w32k_desk_info();
+    if (di)
+        w32k32_conv(mf_DESKTOPINFO, x + di, y + di);
+    for (int i = 0; ; i++) {
+        uint32_t cti = win_cti(i);
+        if (cti == (uint32_t)-1)
+            break;
+        if (cti)
+            w32k32_conv(mf_CLIENTTHREADINFO, x + cti, y + cti);
+    }
+}
+
+/* NtUserInitializeClientPfnArrays from a WoW64 process: the i386 SERVERINFO's (its own: the first one's) */
+void w32k32_client_pfns(const uint8_t *a, const uint8_t *w, const uint8_t *k)
+{
+    if (apfn32_set)
+        return;
+    memcpy(apfn32, a, 92);
+    memcpy(apfn32 + (W32K32_SERVERINFO_apfnClientW - W32K32_SERVERINFO_apfnClientA), w, 92);
+    memcpy(apfn32 + (W32K32_SERVERINFO_apfnClientWorker - W32K32_SERVERINFO_apfnClientA), k, 44);
+    apfn32_set = 1;
+    w32k32_mirror();
+}
+
+/* a CLIENTINFO field of a WoW64 thread's TEB32, by its x64 offset (its i386 one from the mirror's table): the
+   value n bytes as x64's, narrowed by the rule */
+int w32k32_ci_poke(int pid, uint64_t teb, uint32_t o64, const void *v, uint32_t n)
+{
+    for (const struct mfield *f = mf_CLIENTINFO; f->z64; f++)
+        if (f->o64 == o64 && !f->bit) {
+            uint8_t b[256];
+            memset(b, 0, sizeof b);
+            uint32_t m = n < f->z64 ? n : f->z64, m32;
+            if (f->z64 == f->z32) {
+                memcpy(b, v, m);
+                m32 = m;
+            } else if (f->z64 == 2 * f->z32 && m % 8 == 0) {    /* (pointer-sized values: as many as given) */
+                w32k32_conv(&(const struct mfield[]){ { 0, (unsigned short)m, 0, (unsigned short)(m / 2), 0 },
+                                                      { 0, 0, 0, 0, 0 } }[0], v, b);
+                m32 = m / 2;
+            } else {
+                w32k32_conv(&(const struct mfield[]){ { 0, f->z64, 0, f->z32, 0 }, { 0, 0, 0, 0, 0 } }[0], v, b);
+                m32 = f->z32;
+            }
+            return poke(pid, teb + W32K_TEB32_OFFSET + W32K32_TEB_Win32ClientInfo + f->o32, b, m32);
+        }
+    return -1;
+}
+
+int w32k32_ci_peek(int pid, uint64_t teb, uint32_t o64, void *v, uint32_t n)
+{
+    for (const struct mfield *f = mf_CLIENTINFO; f->z64; f++)
+        if (f->o64 == o64 && !f->bit) {
+            memset(v, 0, n);
+            if (f->z32 == 4 && n == 8) {        /* (a pointer-sized one: widened, -1s sign-extended) */
+                int32_t w;
+                if (peek(pid, teb + W32K_TEB32_OFFSET + W32K32_TEB_Win32ClientInfo + f->o32, &w, 4))
+                    return -1;
+                int64_t q = w;
+                uint32_t u = (uint32_t)w;
+                if (u >= W32K_SERVER32 && u <= W32K_SERVER32 + W32K_SIZE)
+                    q = (int64_t)(W32K_SERVER + (u - W32K_SERVER32));
+                else if (w >= -256)
+                    q = w;
+                else
+                    q = (int64_t)u;
+                memcpy(v, &q, 8);
+                return 0;
+            }
+            return peek(pid, teb + W32K_TEB32_OFFSET + W32K32_TEB_Win32ClientInfo + f->o32, v, n < f->z32 ? n : f->z32);
+        }
+    return -1;
+}
+
+/* ---- callbacks into a 32-bit user32 (0203): their arguments i386's, their results x64's again ----
+   nt_thread.c's cb_run and nt_callback_return call these for a WoW64 process; notext.dll's KernelCallbackTable
+   there hands each to wow64.dll's Wow64KiUserCallbackDispatcher as it is. So far: window procedures (0), their
+   lParam structures CREATESTRUCTW and WINDOWPOS; the others' as they are (logged) */
+#define CS64 80
+#define CS32 48
+
+static uint32_t h32(uint64_t v)                 /* (a handle or a program's pointer) */
+{
+    return (uint32_t)v;
+}
+
+static uint64_t h64(uint32_t v)                 /* (back: handles sign-extended, as Windows' WoW64) */
+{
+    return (uint64_t)(int64_t)(int32_t)v;
+}
+
+static int32_t lparam32(uint32_t msg, const uint8_t *in, int32_t n, uint8_t *out)
+{
+    if ((msg == 0x0001 || msg == 0x0081) && n >= CS64) {      /* WM_CREATE, WM_NCCREATE: CREATESTRUCTW + its strings */
+        uint32_t w[12];
+        for (int i = 0; i < 4; i++)
+            w[i] = h32(*(const uint64_t *)(in + 8 * i));
+        memcpy(&w[4], in + 32, 20);                            /* (cy, cx, y, x, style) */
+        uint64_t nm = *(const uint64_t *)(in + 56), cl = *(const uint64_t *)(in + 64);
+        w[9] = nm >= CS64 && nm < (uint64_t)n ? (uint32_t)(nm - (CS64 - CS32)) : h32(nm);   /* (offsets in it, packed) */
+        w[10] = cl >= CS64 && cl < (uint64_t)n ? (uint32_t)(cl - (CS64 - CS32)) : h32(cl);
+        memcpy(&w[11], in + 72, 4);
+        memcpy(out, w, CS32);
+        memcpy(out + CS32, in + CS64, (size_t)(n - CS64));
+        return n - (CS64 - CS32);
+    }
+    if ((msg == 0x0046 || msg == 0x0047) && n >= 40) {        /* WM_WINDOWPOSCHANGING/CHANGED: WINDOWPOS */
+        uint32_t w[7] = { h32(*(const uint64_t *)in), h32(*(const uint64_t *)(in + 8)) };
+        memcpy(&w[2], in + 16, 20);
+        memcpy(out, w, 28);
+        return 28;
+    }
+    memcpy(out, in, (size_t)n);
+    return n;
+}
+
+static void lparam64(uint32_t msg, const uint8_t *in, int32_t n32, uint8_t *out, int32_t n64)
+{
+    if ((msg == 0x0046 || msg == 0x0047) && n64 >= 40 && n32 >= 28) {
+        uint32_t w[7];
+        memcpy(w, in, 28);
+        *(uint64_t *)out = h64(w[0]);
+        *(uint64_t *)(out + 8) = h64(w[1]);
+        memcpy(out + 16, &w[2], 20);
+        return;
+    }
+    if (msg == 0x0001 || msg == 0x0081)                       /* (CREATESTRUCT: nothing comes back) */
+        return;
+    memcpy(out, in, (size_t)(n32 < n64 ? n32 : n64));
+}
+
+/* a callback's arguments for a 32-bit user32: *out malloc'd (the caller frees it), its size; *tag what the
+   result's conversion needs (a window procedure's message and lParam size); 0, else -1 (as they are) */
+int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, uint32_t *olen, uint64_t *tag)
+{
+    *out = 0;
+    if (api == 0 && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE) {
+        int32_t ls = *(const int32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize);
+        uint32_t msg = *(const uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Msg);
+        if (ls < 0 || (uint32_t)ls > len - W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE)
+            ls = ls < 0 ? ls : 0;
+        uint8_t *b = calloc(1, W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (ls > 0 ? (size_t)ls : 0));
+        if (!b)
+            return -1;
+        proc32(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Proc, b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_Proc);
+        *(uint32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_IsAnsiProc) =
+            *(const uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_IsAnsiProc);
+        *(uint32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd) = h32(*(const uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd));
+        *(uint32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_Msg) = msg;
+        *(uint32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_wParam) = h32(*(const uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_wParam));
+        *(uint32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_lParam) = h32(*(const uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParam));
+        int32_t l32 = ls > 0 ? lparam32(msg, a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, ls,
+                                        b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE) : ls;
+        *(int32_t *)(b + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize) = l32;
+        *out = b;
+        *olen = W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (l32 > 0 ? (uint32_t)l32 : 0);
+        *tag = (uint64_t)msg | (uint64_t)(uint32_t)ls << 32;
+        return 0;
+    }
+    static uint32_t told;
+    if (api < 32 && !(told & 1u << api)) {
+        told |= 1u << api;
+        fprintf(stderr, "not: a 32-bit user32's callback %u: its arguments as x64's (not converted yet)\n", api);
+    }
+    return -1;
+}
+
+/* its result as x64's: *out malloc'd (0: the result as it is), its size */
+void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len, uint8_t **out, uint32_t *olen)
+{
+    *out = 0;
+    if (api != 0 || len < W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE)
+        return;
+    uint32_t msg = (uint32_t)tag;
+    int32_t ls = (int32_t)(tag >> 32), l32 = *(const int32_t *)(r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize);
+    uint8_t *b = calloc(1, W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (ls > 0 ? (size_t)ls : 0));
+    if (!b)
+        return;
+    *(uint32_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Msg) = msg;
+    *(int32_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize) = ls;
+    *(uint64_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Result) =
+        h64(*(const uint32_t *)(r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_Result));
+    *(uint64_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_wParam) = h64(*(const uint32_t *)(r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_wParam));
+    *(uint64_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParam) = h64(*(const uint32_t *)(r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_lParam));
+    *(uint64_t *)(b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd) = h64(*(const uint32_t *)(r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd));
+    if (ls > 0 && l32 > 0 && (uint32_t)l32 <= len - W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE)
+        lparam64(msg, r + W32K32_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, l32, b + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, ls);
+    *out = b;
+    *olen = W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (ls > 0 ? (uint32_t)ls : 0);
+}
+
+/* ---- a 32-bit program's win32k calls' structures (0203) ----
+   NOT's handlers read their arguments' structures with peek, in x64's layouts. For a 32-bit caller the calls that
+   pass structures get x64 copies of them, in an overlay: a range of the program's own address space that it
+   cannot have (WoW64's reserved top page range, peload's 0x7FFF0000..), served by peek and poke from NOT's memory;
+   the argument then points there. At the call's end (its answer: maybe a callback's stand-in's, so by the thread
+   and its callback depth) what it wrote back is converted to the program's own structures, and the overlay goes.
+   Every WoW64 win32k call takes an entry (none of its own structures: an empty one), its end found so. */
+#define OV_BASE 0x7FFF0000u
+#define OV_SLOT 0x1000u
+#define NOV 16
+
+struct ovout { uint64_t to; uint32_t from, kind; };    /* (an output: the program's own structure, the copy's offset) */
+static struct ov {
+    int pid, tid, depth, used;
+    uint32_t len;
+    int nout;
+    struct ovout out[4];
+    uint8_t buf[OV_SLOT];
+} ovs[NOV];
+int w32k32_novs;
+
+static struct ov *ov_at(int pid, uint64_t addr, size_t n)
+{
+    if (addr < OV_BASE || addr + n > OV_BASE + NOV * OV_SLOT)
+        return 0;
+    struct ov *o = &ovs[(addr - OV_BASE) / OV_SLOT];
+    return o->used && o->pid == pid && (addr - OV_BASE) % OV_SLOT + n <= OV_SLOT ? o : 0;
+}
+
+int w32k32_ov_peek(int pid, uint64_t addr, void *buf, size_t n)
+{
+    struct ov *o = ov_at(pid, addr, n);
+    if (!o)
+        return -1;
+    memcpy(buf, o->buf + (addr - OV_BASE) % OV_SLOT, n);
+    return 0;
+}
+
+int w32k32_ov_poke(int pid, uint64_t addr, const void *buf, size_t n)
+{
+    struct ov *o = ov_at(pid, addr, n);
+    if (!o)
+        return -1;
+    memcpy(o->buf + (addr - OV_BASE) % OV_SLOT, buf, n);
+    return 0;
+}
+
+static uint64_t ov_addr(struct ov *o, uint32_t off)
+{
+    return OV_BASE + (uint64_t)(o - ovs) * OV_SLOT + off;
+}
+
+static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-aligned; -1: full) */
+{
+    uint32_t at = (o->len + 15) & ~15u;
+    if (at + n > OV_SLOT)
+        return (uint32_t)-1;
+    o->len = at + n;
+    return at;
+}
+
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG };
+
+static void a_set(struct call *c, int i, uint64_t v)
+{
+    if (i < 4)
+        c->q.arg[i] = v;
+    else if (i - 4 < c->sa_n)
+        c->sa[i - 4] = v;
+}
+
+static uint64_t a_get(struct call *c, int i)
+{
+    return i < 4 ? c->q.arg[i] : i - 4 < c->sa_n ? c->sa[i - 4] : 0;
+}
+
+/* one structure at the program's p (i386), as x64's into the overlay: its address there (0: p is 0; -1: not read) */
+static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
+{
+    if (!p)
+        return 0;
+    uint32_t w[16];
+    uint8_t b[96];
+    uint32_t n = 0;
+    memset(b, 0, sizeof b);
+    switch (kind) {
+    case K_US:                          /* UNICODE_STRING: Length, MaximumLength, Buffer */
+        if (peek(c->q.pid, p, w, 8))
+            return (uint64_t)-1;
+        memcpy(b, w, 4);
+        *(uint64_t *)(b + 8) = w[1];
+        n = 16;
+        break;
+    case K_LS:                          /* LARGE_STRING: Length, MaximumLength:31 + bAnsi:1, Buffer */
+        if (peek(c->q.pid, p, w, 12))
+            return (uint64_t)-1;
+        memcpy(b, w, 8);
+        *(uint64_t *)(b + 8) = w[2];
+        n = 16;
+        break;
+    case K_WCEX:                        /* WNDCLASSEXW: cbSize, style, lpfnWndProc, cbClsExtra, cbWndExtra, hInstance,
+                                           hIcon, hCursor, hbrBackground, lpszMenuName, lpszClassName, hIconSm */
+        if (peek(c->q.pid, p, w, 48))
+            return (uint64_t)-1;
+        *(uint32_t *)(b + 0) = 80;
+        *(uint32_t *)(b + 4) = w[1];
+        *(uint64_t *)(b + 8) = w[2];
+        *(uint32_t *)(b + 16) = w[3];
+        *(uint32_t *)(b + 20) = w[4];
+        for (int i = 0; i < 6; i++)
+            *(uint64_t *)(b + 24 + 8 * i) = w[5 + i] >= 0xFFFFFF00u ? h64(w[5 + i]) : w[5 + i];
+        *(uint64_t *)(b + 72) = w[11];
+        n = 80;
+        break;
+    case K_CLSMENU: {                   /* CLSMENUNAME: pszClientAnsiMenuName, pwszClientUnicodeMenuName, pusMenuName */
+        if (peek(c->q.pid, p, w, 12))
+            return (uint64_t)-1;
+        uint64_t us = conv_in(c, o, K_US, w[2]);
+        if (us == (uint64_t)-1)
+            return us;
+        *(uint64_t *)(b + 0) = w[0];
+        *(uint64_t *)(b + 8) = w[1];
+        *(uint64_t *)(b + 16) = us;
+        n = 24;
+        break;
+    }
+    case K_MSG:                         /* MSG: hwnd, message, wParam, lParam, time, pt (in and out) */
+        if (peek(c->q.pid, p, w, 28))
+            return (uint64_t)-1;
+        *(uint64_t *)b = h64(w[0]);
+        *(uint32_t *)(b + 8) = w[1];
+        *(uint64_t *)(b + 16) = w[2];
+        *(uint64_t *)(b + 24) = w[3];
+        memcpy(b + 32, &w[4], 12);
+        n = 48;
+        break;
+    }
+    uint32_t at = ov_take(o, n);
+    if (at == (uint32_t)-1)
+        return (uint64_t)-1;
+    memcpy(o->buf + at, b, n);
+    return ov_addr(o, at);
+}
+
+static void conv_out(struct ov *o, const struct ovout *u)
+{
+    const uint8_t *b = o->buf + u->from;
+    uint32_t w[7];
+    switch (u->kind) {
+    case K_MSG:
+        w[0] = h32(*(const uint64_t *)b);
+        w[1] = *(const uint32_t *)(b + 8);
+        w[2] = h32(*(const uint64_t *)(b + 16));
+        w[3] = h32(*(const uint64_t *)(b + 24));
+        memcpy(&w[4], b + 32, 12);
+        poke(o->pid, u->to, w, 28);
+        break;
+    }
+}
+
+/* the calls with structures: by their x64 name, which argument is which, in (1) or out too (2) */
+static const struct { const char *name; struct { signed char arg, kind, out; } a[4]; } ovcalls[] = {
+    { "NtUserRegisterClassExWOW", { { 0, K_WCEX, 0 }, { 1, K_US, 0 }, { 2, K_US, 0 }, { 3, K_CLSMENU, 0 } } },
+    { "NtUserCreateWindowEx", { { 1, K_LS, 0 }, { 2, K_LS, 0 }, { 3, K_LS, 0 } } },
+    { "NtUserDefSetText", { { 1, K_LS, 0 } } },
+    { "NtUserGetMessage", { { 0, K_MSG, 1 } } },
+    { "NtUserPeekMessage", { { 0, K_MSG, 1 } } },
+    { "NtUserTranslateMessage", { { 0, K_MSG, 0 } } },
+    { "NtUserDispatchMessage", { { 0, K_MSG, 0 } } },
+};
+
+int w32k32_args_in(struct call *c)
+{
+    struct ov *o = 0;
+    for (int i = 0; i < NOV && !o; i++)
+        if (!ovs[i].used)
+            o = &ovs[i];
+    if (!o) {
+        fprintf(stderr, "not: 32-bit win32k calls: more than %d at once\n", NOV);
+        return -1;
+    }
+    memset(o, 0, offsetof(struct ov, buf));
+    o->used = 1, o->pid = c->q.pid, o->tid = c->q.tid, o->depth = callback_depth(c->q.pid, c->q.tid);
+    w32k32_novs++;
+    const char *name = nt_call_name(c->q.nr);
+    for (size_t i = 0; i < sizeof ovcalls / sizeof ovcalls[0]; i++) {
+        if (strcmp(ovcalls[i].name, name))
+            continue;
+        for (int j = 0; j < 4 && ovcalls[i].a[j].kind; j++) {
+            int ai = ovcalls[i].a[j].arg;
+            uint64_t p = a_get(c, ai), q = conv_in(c, o, ovcalls[i].a[j].kind, p);
+            if (q == (uint64_t)-1) {
+                fprintf(stderr, "not: %s's argument %d (i386) at %#llx: not read\n", name, ai, (unsigned long long)p);
+                continue;               /* (left as it is: the handler finds it unreadable, or its own) */
+            }
+            a_set(c, ai, q);
+            if (ovcalls[i].a[j].out && q && o->nout < 4)
+                o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)ovcalls[i].a[j].kind };
+        }
+        break;
+    }
+    return 0;
+}
+
+int w32k32_args_out(struct call *c)
+{
+    int d = callback_depth(c->q.pid, c->q.tid);
+    for (int i = 0; i < NOV; i++) {
+        struct ov *o = &ovs[i];
+        if (!o->used || o->pid != c->q.pid || o->tid != c->q.tid || o->depth != d)
+            continue;
+        for (int j = 0; j < o->nout; j++)
+            conv_out(o, &o->out[j]);
+        o->used = 0;
+        w32k32_novs--;
+        return 1;
+    }
+    return 0;
+}

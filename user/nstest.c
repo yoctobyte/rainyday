@@ -46,6 +46,13 @@
 
 #define NS_GET_NSTYPE 0xb703
 
+/* (s390x: the stack comes first) */
+#ifdef __s390x__
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, 0, flags, ptid, 0, 0)
+#else
+#define CLONE_RAW(flags, ptid) syscall(SYS_clone, flags, 0, ptid, 0, 0)
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -230,7 +237,7 @@ static void ipc_part(void)
     struct mq_attr a0;
     check("mqueue untouched", mq_getattr(mq, &a0) == 0 && a0.mq_curmsgs == 0);
 
-    pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWIPC | SIGCHLD, 0, 0, 0, 0);
+    pid_t c = (pid_t)CLONE_RAW(CLONE_NEWIPC | SIGCHLD, 0);
     if (c == 0)
         _exit(ipc_cloned(0));
     int st;
@@ -333,7 +340,7 @@ static void mnt_part(void)
     check("setns mnt", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     if (kept >= 0)
         close(kept);
-    check("not with CLONE_FS", syscall(SYS_clone, CLONE_NEWNS | CLONE_FS | SIGCHLD, 0, 0, 0, 0) == -1 &&
+    check("not with CLONE_FS", CLONE_RAW(CLONE_NEWNS | CLONE_FS | SIGCHLD, 0) == -1 &&
                                errno == EINVAL);
     check("mnt dir goes", rmdir(mdir) == 0);
     close(up[0]), close(up[1]), close(down[0]), close(down[1]);
@@ -718,7 +725,7 @@ int main(void)
     /* clone with CLONE_NEWUTS; its namespace kept by a descriptor */
     int pfd[2];
     check("pipe", pipe(pfd) == 0);
-    pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWUTS | SIGCHLD, 0, 0, 0, 0);
+    pid_t c = (pid_t)CLONE_RAW(CLONE_NEWUTS | SIGCHLD, 0);
     if (c == 0) {
         close(pfd[1]);
         if (own_name("cloned") == 0) {

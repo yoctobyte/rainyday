@@ -1,0 +1,67 @@
+---
+id: 0203
+type: feature
+area: gate
+prio: 2
+parent: 0200
+blocked-by:
+owner:
+created: 2026-12-24
+summary: ReactOS i386 user32/gdi32 in a WoW64 process read win32k's shared area in i386 layouts; NOT keeps x64's
+---
+
+# 0203 win32k for 32-bit programs: an i386 mirror of the shared area, 32-bit callbacks, argument structures
+
+Every 32-bit GUI program, and every 32-bit console one too (ws2_32 and gdi32 import user32), runs ReactOS's i386
+user32 and gdi32 (0200: ReactOS's own DLLs, Wine's wow64.dll under them). user32 does not only call win32k: it reads
+its shared area itself (SERVERINFO, the handle table, the desktop heap's WND, CLS, MENU, ..., CLIENTINFO in the TEB,
+gdi32 the GDI handle table and DC_ATTR), and its i386 build reads them in i386 layouts. NOT (nt_w32k.c, nt_win.c,
+nt_gdi.c, nt_menu.c: 316 fields, about 600 uses) writes x64's. Windows has no such problem: its 32-bit user32 is
+built to read the 64-bit area (KPTR/KHANDLE fields); ReactOS's is not, and we keep ReactOS's DLLs.
+
+State at the start: the 32-bit win32k calls reach NOT (notext table 1 -> NtWow64Call 6 | number << 8,
+not/w32ksvc32.lst maps all 741 i386 numbers to x64's by name, scalar arguments widened). The first one,
+NtUserProcessConnect, gives the i386 USERCONNECT (0x124 bytes) and is refused. not/w32k_layout32.h
+(tools/w32k-layout32.sh, from clang-cl's record layouts of ReactOS's i386 build) has every structure
+tools/w32k-layout.sh has, the same names; only TEB's differ, as they should.
+
+Design:
+
+1. A second area, i386: one per NOT, as the x64 one (all WoW64 processes see the same), mapped below 2 GiB in each
+   WoW64 process. Its server pointers are a 32-bit base (W32K_SERVER32: above 2 GiB, never a 32-bit program's
+   address) plus the same offsets.
+2. A mirror, not a second win32k: NOT keeps writing x64's area only. Every i386 structure here is no bigger than
+   its x64 one, so each object is mirrored at the same offset, and a server pointer is translated by its base
+   alone (SP32(OFF(p))). Arrays with their own stride (the handle table's entries) get their i386 stride at the
+   same base offset; strings and window extra bytes are copied as bytes (the extra bytes after the i386 WND).
+   Fields are converted by one runtime rule, generated from both headers: size equal -> copied; 8 -> 4: a value
+   in the x64 area -> its i386 server pointer, else truncated (handles, a 32-bit program's own pointers, -1).
+   When: at the end of each win32k call while a WoW64 process lives, the live objects (by the handle table:
+   hundreds) converted again; cheap, and CPU barely matters (owner 12-06). Dirty marks later if it shows.
+3. Per-bitness parts kept apart, as Windows: SERVERINFO's apfnClientA/W/Worker are user32's procedures, so the
+   i386 SERVERINFO gets the first WoW64 process's (NtUserInitializeClientPfnArrays from a WoW64 process writes
+   the i386 one only), and a class's or window's procedure from the other bitness is a server-side thunk to
+   CallWindowProc (later: 64<->32 messages between processes are only values, as across processes now).
+4. Callbacks (NOT calling user32: window procedures, hooks, loading menus and cursors): the 64-bit ntdll's
+   KiUserCallbackDispatcher takes PEB64's KernelCallbackTable. For a WoW64 process notext gives it its own
+   table: each entry converts ReactOS's x64 arguments (WINDOWPROC_CALLBACK_ARGUMENTS, HOOKPROC_..., both
+   layouts in the two headers) to i386 and calls wow64.dll's Wow64KiUserCallbackDispatcher, which runs the
+   32-bit user32's (PEB32 KernelCallbackTable) and converts the result back.
+5. Argument structures: the calls with only values work now. Those that pass structures (MSG, CREATESTRUCT,
+   LARGE_STRING, WNDCLASSEX, PAINTSTRUCT, RECT is the same, ...) get their i386 reads in NOT's handlers when
+   c->wow, one at a time, as programs need them; a table of which calls take which structure, from
+   win32k's headers, so a call never silently reads an i386 structure as x64's.
+
+Order: 1+2+3 for SERVERINFO, the handle table, DESKTOPINFO and CLIENTINFO (user32's DllMain, the 32-bit
+cmd.exe's first goal), then WND/CLS (a window), 4 (a window procedure), 5 as found; then gdi32's handle table
+and DC_ATTR (drawing). The tests: rulswtest's cmd32 step (32-bit cmd.exe /c), then a 32-bit nthello with a
+window (MessageBox), on the suite as information until each passes.
+
+Done when: a 32-bit cmd.exe runs /c echo and a 32-bit window program shows a MessageBox and paints, in
+rulswtest, both as checks.
+
+## Log
+
+- 2026-12-24: opened.
+- 2026-12-24: 12-24 05:40: ReactOS's 32-bit cmd.exe runs /c echo (rulswtest: a check now). The first part of the mirror (SERVERINFO, USER's and GDI's handle tables, DESKTOPINFO, CLIENTTHREADINFO, the TEB32's CLIENTINFO) is enough for user32's and gdi32's DllMains; notext.dll stopped importing ws2_32 (it brought the 64-bit user32 into WoW64 processes). Next: WND/CLS for a 32-bit window, then callbacks
+- 2026-12-24: 12-24 05:50: a 32-bit window program runs (user/ntwin32.c, rulswtest checks): class, window, WM_NCCREATE/WM_CREATE with i386 CREATESTRUCTs, a sent message's answer, extra bytes and the title read by user32 from the mirror, DestroyWindow. Steps 1-4 of the design in their first form: WND/CLS mirrored, window procedures in i386 layouts, notext's KernelCallbackTable -> Wow64KiUserCallbackDispatcher, an argument overlay for structures (WNDCLASSEXW, UNICODE/LARGE_STRING, CLSMENUNAME, MSG). Next: a message loop (GetMessage/DispatchMessage), painting (gdi32: DC_ATTR, the GDI handle table in use), MessageBox (dialogs: hooks, LOADMENU callbacks)

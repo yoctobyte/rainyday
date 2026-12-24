@@ -28,6 +28,7 @@
 #include "nt_font.h"
 #include "w32k.h"
 #include "w32k_backend.h"
+#include "w32k_layout32.h"
 
 #define W32K_PATH "/run/not-win32k"
 _Static_assert(OFF_HE + N_HE * W32K_USER_HANDLE_ENTRY_SIZE <= OFF_GDI, "USER's handles overlap GDI's");
@@ -194,7 +195,7 @@ void w32k_init(void)
 /* ---- each GUI process's view ---- */
 
 #define NPROC 64
-static struct { int pid; uint64_t base; } procs[NPROC];
+static struct { int pid, wow; uint64_t base; } procs[NPROC];
 
 uint64_t w32k_view(int pid)
 {
@@ -202,6 +203,19 @@ uint64_t w32k_view(int pid)
         if (procs[i].pid == pid)
             return procs[i].base;
     return 0;
+}
+
+int w32k_wow(int pid)
+{
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].pid == pid)
+            return procs[i].wow;
+    return 0;
+}
+
+uint64_t w32k_server(int pid)
+{
+    return w32k_wow(pid) ? W32K_SERVER32 : W32K_SERVER;
 }
 
 int w32k_procs(void)                    /* (the processes with the area mapped: NOT_STATS says) */
@@ -240,13 +254,19 @@ static void attach_mapped(struct call *c, int64_t r)
             if (!procs[i].pid) {
                 procs[i].pid = c->q.pid;
                 procs[i].base = (uint64_t)r;
+                procs[i].wow = (int)c->v[8];
                 break;
             }
         /* the PEB's GdiSharedHandleTable (the client's view) and the batch limit gdi32 takes from
            GdiDCAttributeList: there from the start, as Windows has them (user32 sets gdi32 up,
            GdiProcessSetup, before gdi32's own NtGdiInit) */
         uint64_t peb = peb_of(c), t = (uint64_t)r + OFF_GDI;
-        uint32_t batch = 20;
+        uint32_t batch = 20, peb32 = 0, t32 = (uint32_t)t;
+        if (c->v[8] && c->q.teb && !peek(c->q.pid, c->q.teb + W32K_TEB32_OFFSET + W32K32_TEB_ProcessEnvironmentBlock,
+                                          &peb32, 4) && peb32) {    /* (a WoW64 process: its PEB32's, gdi32's) */
+            poke(c->q.pid, peb32 + W32K32_PEB_GdiSharedHandleTable, &t32, 4);
+            poke(c->q.pid, peb32 + W32K32_PEB_GdiDCAttributeList, &batch, 4);
+        }
         if (peb) {
             poke(c->q.pid, peb + W32K_PEB_GdiSharedHandleTable, &t, 8);
             poke(c->q.pid, peb + W32K_PEB_GdiDCAttributeList, &batch, 4);
@@ -275,7 +295,13 @@ static void attach(struct call *c, then_fn *then)
         return;
     }
     c->v[9] = (uint64_t)(uintptr_t)then;
-    uint64_t p = scratch(c, 0, area_path, strlen(area_path) + 1);
+    c->v[8] = (uint64_t)c->wow;          /* (a 32-bit user32's call maps the i386 area: nt_w32k32.c. A 64-bit user32 in a WoW64 process would get the x64 one: none loads there) */
+    if (c->v[8] && !w32k32_init(area_path)) {
+        then(c, 0);
+        return;
+    }
+    const char *path = c->v[8] ? w32k_area32_path : area_path;
+    uint64_t p = scratch(c, 0, path, strlen(path) + 1);
     delegate(c, attach_opened, L_openat, (uint64_t)-100 /* AT_FDCWD */, p, O_RDONLY | O_CLOEXEC, 0, 0, 0);
 }
 
@@ -338,6 +364,19 @@ static void connect_attached(struct call *c, uint64_t base)
         done(c, STATUS_UNSUCCESSFUL);
         return;
     }
+    if (w32k_wow(c->q.pid)) {           /* (i386's USERCONNECT, its pointers 32-bit) */
+        uint8_t b[W32K32_USERCONNECT_SIZE];
+        memset(b, 0, sizeof b);
+        uint8_t *si = b + W32K32_USERCONNECT_siClient;
+        *(uint32_t *)(b + W32K32_USERCONNECT_ulVersion) = USER_VERSION;
+        *(uint32_t *)(b + W32K32_USERCONNECT_ulCurrentVersion) = USER_VERSION;
+        *(uint32_t *)(si + W32K32_SHAREDINFO_psi) = (uint32_t)(base + OFF_SI);
+        *(uint32_t *)(si + W32K32_SHAREDINFO_aheList) = (uint32_t)(base + OFF_HT);
+        *(uint32_t *)(si + W32K32_SHAREDINFO_ulSharedDelta) = W32K_SERVER32 - (uint32_t)base;
+        w32k32_mirror();
+        done(c, poke(c->q.pid, uc, b, sizeof b) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return;
+    }
     uint8_t b[W32K_USERCONNECT_SIZE];
     memset(b, 0, sizeof b);
     uint8_t *si = b + W32K_USERCONNECT_siClient;
@@ -351,7 +390,7 @@ static void connect_attached(struct call *c, uint64_t base)
 
 void nt_user_process_connect(struct call *c)
 {
-    if ((uint32_t)arg(c, 2) != W32K_USERCONNECT_SIZE) {
+    if ((uint32_t)arg(c, 2) != (c->wow ? W32K32_USERCONNECT_SIZE : W32K_USERCONNECT_SIZE)) {
         done(c, STATUS_INFO_LENGTH_MISMATCH);
         return;
     }
@@ -366,6 +405,17 @@ uint64_t user32_hmod;
 void nt_user_initialize_client_pfn_arrays(struct call *c)
 {
     static int set;
+    if (c->wow) {                       /* (a 32-bit user32's: the i386 SERVERINFO's, nt_w32k32.c) */
+        uint8_t a[92], w[92], k[44];
+        if (peek(c->q.pid, arg(c, 0), a, sizeof a) || peek(c->q.pid, arg(c, 1), w, sizeof w) ||
+            peek(c->q.pid, arg(c, 2), k, sizeof k)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        w32k32_client_pfns(a, w, k);
+        done(c, STATUS_SUCCESS);
+        return;
+    }
     if (area && !set) {
         uint8_t a[184], w[184], k[88];
         if (peek(c->q.pid, arg(c, 0), a, sizeof a) || peek(c->q.pid, arg(c, 1), w, sizeof w) ||

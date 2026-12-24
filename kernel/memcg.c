@@ -1,4 +1,4 @@
-/* Rainyday: the cgroup v2 memory controller (ticket 0203), CONFIG_MEMCG.
+/* Rainyday: the cgroup v2 memory controller (ticket 0208), CONFIG_MEMCG.
 
    What is counted: the pages of programs' own memory (anon), of the page
    cache (file: ext2's) and of RAM filesystems and shared memory (shmem),

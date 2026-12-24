@@ -25,6 +25,8 @@ static const unsigned int code[] = { 0x02A00513, 0x00008067 };          /* li a0
 static const unsigned int code[] = { 0x0280A804, 0x4C000020 };          /* li.w a0, 42; ret */
 #elif defined __powerpc64__
 static const unsigned int code[] = { 0x3860002A, 0x4E800020 };          /* li r3, 42; blr */
+#elif defined __s390x__
+static const unsigned short code[] = { 0xA729, 0x002A, 0x07FE };         /* lghi %r2, 42; br %r14 */
 #elif defined __arm__
 static const unsigned int code[] = { 0xE3A0002A, 0xE12FFF1E };          /* mov r0, #42; bx lr */
 #else

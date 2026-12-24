@@ -43,6 +43,11 @@
 #define VERSION "LINUX_4.15"
 #define HAVE_TIME 0
 #define SYS_time SYS_gettimeofday
+#elif defined __s390x__
+#define V "__kernel_"
+#define VERSION "LINUX_2.6.29"
+#define HAVE_TIME 0
+#define SYS_time SYS_gettimeofday
 #elif defined __powerpc64__
 #define V "__kernel_"
 #define VERSION "LINUX_2.6.15"
@@ -88,6 +93,12 @@ typedef int (*gtod_t)(struct tv_k *, void *);
 typedef time_t (*time_t_t)(time_t *);
 
 /* a symbol of the vDSO, as musl's __vdsosym finds it: by name, and by version LINUX_2.6 */
+#ifdef __s390x__
+typedef Elf64_Xword hash_word;         /* (its hash table is of 64-bit words) */
+#else
+typedef Elf32_Word hash_word;
+#endif
+
 static void *vsym(const char *name)
 {
     ElfW(Ehdr) *eh = (ElfW(Ehdr) *)getauxval(AT_SYSINFO_EHDR);
@@ -106,7 +117,7 @@ static void *vsym(const char *name)
         return 0;
     char *str = 0;
     ElfW(Sym) *sym = 0;
-    Elf32_Word *hash = 0;
+    hash_word *hash = 0;
     ElfW(Half) *versym = 0;
     ElfW(Verdef) *verdef = 0;
     for (; dyn->d_tag; dyn++) {
@@ -121,7 +132,7 @@ static void *vsym(const char *name)
     }
     if (!str || !sym || !hash)
         return 0;
-    for (Elf32_Word i = 0; i < hash[1]; i++) {
+    for (hash_word i = 0; i < hash[1]; i++) {
         if (ELF64_ST_TYPE(sym[i].st_info) != STT_FUNC || !sym[i].st_shndx)
             continue;
         if (strcmp(name, str + sym[i].st_name))
@@ -253,10 +264,12 @@ int main(void)
     check("CPU clocks through the system call", vcgt(CLOCK_PROCESS_CPUTIME_ID, &t) == 0 &&
           vcgt(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
 #ifdef __powerpc64__                    /* (the number positive, and a flag, which the C library looks at) */
-    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == EINVAL && vcgt(-100, &t) == EINVAL &&
+    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == EINVAL && vcgt(-1, &t) == EINVAL &&
           clock_gettime(10, &t) == -1 && errno == EINVAL && clock_gettime(CLOCK_MONOTONIC, &t) == 0);
 #else
-    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-100, &t) == -EINVAL);
+    /* (-1: a dynamic clock, which none is, for any pid; -100 was pid 12's
+       thread clock, valid when this test happened to be pid 12) */
+    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-1, &t) == -EINVAL);
 #endif
 
     struct tv_k a, b;

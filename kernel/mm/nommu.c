@@ -245,6 +245,8 @@ void *kpages_alloc(uint64_t pages)
     return pa ? P2V(pa) : 0;
 }
 
+int kpages_nx(void) { return 0; }        /* (no MMU) */
+
 void kpages_free(void *p, uint64_t pages)
 {
     if (arch_bulk_free((uint32_t)(unsigned long)p, (uint32_t)(pages * PAGE_SIZE)))

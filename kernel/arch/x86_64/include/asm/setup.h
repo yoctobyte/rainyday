@@ -50,6 +50,9 @@ static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t 
 { (void)i; (void)name; (void)p; (void)len; return -1; }
 #endif
 
-static inline int arch_ktest(const char *name) { (void)name; return 0; }   /* (none of its own) */
+void vm_protect_image(void);            /* vm.c: the kernel image W^X (0194) */
+int vm_image_wx_ok(void);
+int x86_ktest(const char *name);
+static inline int arch_ktest(const char *name) { return x86_ktest(name); }
 int arch_watchdog_running(void);           /* a hardware watchdog started (sp5100_tco.c) */
 #endif

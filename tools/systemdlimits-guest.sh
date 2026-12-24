@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rainyday: what systemd enforces with cgroups (tickets 0070, 0203, 0204,
+# Rainyday: what systemd enforces with cgroups (tickets 0070, 0208, 0204,
 # 0206), run by root in a systemd distribution on Rainyday:
 #   tools/sdrun.sh KERNEL.elf "echo $(gzip -9c tools/systemdlimits-guest.sh | base64 -w0) | base64 -d | gunzip > /tmp/s; bash /tmp/s"
 # Each line "SL ok" or "SL FAIL", then SL-DONE. The network: QEMU's user one.

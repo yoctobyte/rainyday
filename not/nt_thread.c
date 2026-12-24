@@ -482,6 +482,9 @@ struct cb {
     uint8_t ctx[CTX_SIZE];
     callback_k *k;
     void *state;
+    int wow;                            /* (a 32-bit user32's: its result converted, nt_w32k32.c; wow_api, wow_tag for it) */
+    uint32_t wow_api;
+    uint64_t wow_tag;
 };
 enum { OP_GET, OP_SET, OP_TERM, OP_RUN, OP_SHOW };   /* (OP_SHOW: where it is, logged: SIGUSR2's dump) */
 
@@ -1687,7 +1690,21 @@ void nt_set_context_thread(struct call *c)
 #define UCALLOUT_SIZE 0x58
 #define CB_MAGIC 0xCA11BAC4ull          /* (c->v[11]: c is an NtCallbackReturn, c->p its callback) */
 
+static void cb_run2(struct call *c, struct cb *b, uint32_t api, const void *buf, uint32_t len);
 static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, uint32_t len)
+{
+    uint8_t *b32 = 0;
+    uint32_t l32 = 0;
+    b->wow = 0;
+    if (w32k_wow(c->q.pid) && !w32k32_cb_args(api, buf, len, &b32, &l32, &b->wow_tag)) {
+        b->wow = 1, b->wow_api = api;
+        buf = b32, len = l32;
+    }
+    cb_run2(c, b, api, buf, len);
+    free(b32);
+}
+
+static void cb_run2(struct call *c, struct cb *b, uint32_t api, const void *buf, uint32_t len)
 {
     uint64_t disp = ntdll_sym(c, "KiUserCallbackDispatcher");
     uint64_t rip = *(uint64_t *)(b->ctx + CTX_RIP), rsp = *(uint64_t *)(b->ctx + CTX_RSP);
@@ -1831,6 +1848,15 @@ void callback_state_drop(struct call *c)
 }
 
 /* c an NtCallbackReturn standing in for the call a callback came from */
+int callback_depth(int pid, int tid)    /* (the thread's callbacks running: nt_w32k32.c's overlays) */
+{
+    struct thr *t = thread(pid, tid, 0);
+    int n = 0;
+    for (struct cb *b = t ? t->cbs : 0; b; b = b->next)
+        n++;
+    return n;
+}
+
 int callback_running(struct call *c)
 {
     return c->v[11] == CB_MAGIC && c->p;
@@ -1872,6 +1898,15 @@ void nt_callback_return(struct call *c)
         res = 0;
         len = 0;
         st = STATUS_ACCESS_VIOLATION;
+    }
+    if (b->wow && res) {                /* (a 32-bit user32's: back to x64's layout) */
+        uint8_t *r64 = 0;
+        uint32_t l64 = 0;
+        w32k32_cb_result(b->wow_api, b->wow_tag, res, len, &r64, &l64);
+        if (r64) {
+            free(res);
+            res = r64, len = l64;
+        }
     }
     t->cbs = b->next;
     c->p = b;

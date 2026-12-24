@@ -60,3 +60,4 @@ effect, as on any kernel without them; systemd does not say so.
 - 2026-12-24: bpf(2) for device programs (kernel/bpfdev.c, bpfdevtest); Docker 29.9.3 in Alpine: all 35 checks of tools/dockercheck-guest.sh pass
 - 2026-12-24: working -> done. Docker runs
 - 2026-12-24: 0202 -> 0206 (main took the number); open again: systemd's device rules had no effect, for want of packet programs. Those are in, with maps; bpfskbtest, and under systemd 262 DevicePolicy=, DeviceAllow=, IPAddressAllow=/Deny= and IPAccounting= do what they say
+- 2026-12-24: working -> done. with systemd 262 as it says: tools/systemdlimits-guest.sh passes

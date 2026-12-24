@@ -1,5 +1,5 @@
 ---
-id: 0203
+id: 0208
 type: feature
 area: proc
 prio: 55
@@ -10,7 +10,7 @@ created: 2026-12-24
 summary: Docker --memory and systemd MemoryMax= do nothing: pids is the only cgroup controller
 ---
 
-# 0203 cgroup memory controller: memory.max enforced, memory.current, memory.events
+# 0208 cgroup memory controller: memory.max enforced, memory.current, memory.events
 
 Our cgroups have one controller, pids. Docker drops `--memory` with a
 warning, containerd logs an error for each container (it watches

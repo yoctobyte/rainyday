@@ -31,15 +31,16 @@ if [[ ${1:-} == tree ]]; then
   exit 0
 fi
 arch=$1; kernel=${2:-$here/../kernel/build/gcc-$arch/Image}
-[[ $arch == i686 && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
+[[ ( $arch == i686 || $arch == s390x ) && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
 qemu=${arch%le}; [[ $arch == armv7 ]] && qemu=arm; [[ $arch == i686 ]] && qemu=i386
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-archalpine.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
-tty=ttyS0 more=() cpu=() machine=virt
+tty=ttyS0 more=() cpu=() machine=virt bus=pci
 case $arch in
   aarch64) tty=ttyAMA0; cpu=(-cpu cortex-a57); more=(-semihosting-config enable=on,target=native) ;;
   armv7) tty=ttyAMA0; cpu=(-cpu cortex-a15); more=(-semihosting-config enable=on,target=native) ;;
   i686) machine=pc; [[ -w /dev/kvm ]] && cpu=(-enable-kvm -cpu host) ;;
+  s390x) machine=s390-ccw-virtio; bus=ccw ;;
   ppc64le) tty=hvc0; cpu=(-cpu power9); machine=pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off; more=(-nodefaults) ;;
 esac
 # shellcheck disable=SC2206
@@ -63,7 +64,7 @@ link shutdown killprocs mount-ro savecache
 size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
 fakeroot sh -c 'chown -R 0:0 "$1"; chown 0:42 "$1/etc/shadow"; mke2fs -q -t ext4 -d "$1" "$2" "$3"' - "$tree" "$work/disk.img" "${size}M" || exit 1
 case ${DISK:-virtio} in
-  virtio) root=/dev/vda; dev=(-device virtio-blk-pci,drive=d0) ;;
+  virtio) root=/dev/vda; dev=(-device "virtio-blk-$bus,drive=d0") ;;
   nvme) root=/dev/nvme0n1; dev=(-device nvme,serial=r1,drive=d0) ;;
   ahci) root=/dev/sda; dev=(-device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0) ;;
 esac
@@ -88,7 +89,7 @@ mkfifo "$work/in"
 # shellcheck disable=SC2086
 timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$qemu" -machine "${MACHINE:-$machine}" "${cpu[@]}" -m 1G "${more[@]}" ${QEMU_EXTRA:-} \
   "${boot[@]}" -drive "file=$work/disk.img,format=raw,if=none,id=d0" "${dev[@]}" \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -monitor "unix:$work/mon,server=on,wait=off" -display none -no-reboot \
+  -netdev user,id=n0 -device "virtio-net-$bus,netdev=n0" -serial stdio -monitor "unix:$work/mon,server=on,wait=off" -display none -no-reboot \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!
 exec 3> "$work/in"

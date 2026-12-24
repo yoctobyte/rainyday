@@ -3,6 +3,7 @@
 #ifndef RAINYDAY_ASM_LAYOUT_H
 #define RAINYDAY_ASM_LAYOUT_H
 
+#define KIMAGE_PTS      32                  /* the kernel window (boot.S): 32 x 2 MiB = 64 MiB of image, 4 KiB pages */
 #define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys kernel_delta maps here */
 #define ARCH_IMAGE_OFFSET 0x100000          /* the image starts this far past it (linked for 1 MiB) */
 #define ARCH_KERNEL_DELTA                   /* (a loader may put the image elsewhere: boot.S's kernel_delta) */

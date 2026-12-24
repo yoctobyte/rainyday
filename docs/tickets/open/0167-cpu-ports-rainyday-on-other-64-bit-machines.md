@@ -276,3 +276,26 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   no EFI stub; no pxx build; a whole distribution not tried. A CPU with both Smstateen and an IMSIC (QEMU's `-cpu max`) panics at boot:
   the first write to `siselect` is an illegal instruction. Machine mode has to allow it; for riscv64 it does, for riscv32 it did not with
   QEMU 10.2.1 and its OpenSBI 1.8 (which of the two is at fault was not looked into). archtest.sh leaves the extension off.
+- 2026-12-24: **s390x begun; the design.** 64 bits, big-endian, QEMU's `s390-ccw-virtio`, z13 or newer. *Address spaces:* page tables have no
+  "user" bit, so programs get a space of their own: the kernel runs in the home space (CR13), a program in the primary one (CR1),
+  user copies by MVCOS. A kernel address is then nothing to a program at all, and a stray user pointer nothing to the kernel.
+  *Boot:* an ELF file entered at 0x10000, where QEMU puts the command line and the initrd's place in the parameter area (0x10400).
+  *Of its own, no device tree:* the console by SCLP, memory's size from it, virtio over channel I/O (virtio-ccw), no PCI; prefix
+  pages (lowcore) for traps; SIGP for other CPUs; the TOD clock and its comparator. arch/common/smp.c and timer.c serve; vm.c and dtb.c do not.
+- 2026-12-24: **s390x runs** (emulated only: QEMU 10.2.1's TCG; no IBM machine and no KVM tried): Alpine's shell, the unit tests, a disk and
+  the network over channel devices, up to four CPUs. Built by clang and lld only.
+  *Found by it, in the shared kernel:* (1) a write to a zero page takes the zero pages away and wants a huge page; where none could be mapped the
+  access had to fault again, and an instruction that reads the page before it writes it (MVC, how memset is done there) went round for ever:
+  now the page is mapped at once (mm/uvm.c; any port, when huge pages have run out). (2) 64-bit big-endian: semctl's SETVAL and signalfd's
+  ssi_int are the first half of the word. *Its own mistake on the way:* QEMU's emulated CPUs have no large pages (EDAT) at all, and take such
+  an entry for a table's: programs' data became page tables. Facility bit 8 is looked at now, and without it RAM is mapped by 4 KiB
+  pages (up to 4 GiB of it).
+  *Not there:* large pages have never run (nothing here has them), so that code is unproven; PCI, a screen, disks other than virtio's (DASD),
+  crash dumps, 31-bit programs, vector-packed and transaction state, the stops' CPU registers beyond Linux's usual sets, pxx's build;
+  Spectre v1's masks are the shared ones, v2 is not looked at.
+  Checked: the 137 unit tests with one CPU and with two (thptest left out: no large pages), archtest's three machines, a stock Alpine from an
+  ext4 disk with OpenRC (tools/archalpine.sh s390x), one and three CPUs. The touched tests again on the nine other ports and x86-64 (gcc, pxx).
+- 2026-12-24: i686 has KPTI now (pti=on; off by default, 0163's log). The kernel's large heap blocks (mm/vmalloc.c) could be run as code, on every arch: no more (ktest=heapnx).
+  **Seen, not done: the kernel's own code is mapped writable** on i686 and x86-64 (2 MiB pages over the whole image) and s390x; ARM has it read-only.
+- 2026-12-24: **i686: the kernel's code is read-only** (vm.c's protect_image): the image in 4 KiB pages, code and constants not writable, all but the code not for running; the same pages of the direct map as read-only, and there only the page CPUs start in runs. `info mem` and `info tlb` in QEMU's monitor say so; without a no-execute bit (Pentium III) the read-only half holds. Left as it was: x86-64 (the kernel session told) and s390x.
+- 2026-12-24: **the calls only older 32-bit programs make**: adjtimex and clock_adjtime with 32-bit time (timex.c), stat, lstat and fstat with the first struct stat (ARMv7, ARMv6, i686, MIPS), utime. And on every arch, x86-64 too: utimes and futimesat returned 0 and did nothing; they set the times now. user/oldcalltest.c (passes on Linux too), on the nine ports and x86-64.
