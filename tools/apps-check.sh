@@ -30,6 +30,10 @@ for name in "${names[@]}"; do
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
+  if [[ -n ${APPS_GFLAGS:-} ]]; then     # (APPS_GFLAGS="IMAGE.exe 0xF0": ntdll's heap checks for that program, its GlobalFlag)
+    pre+=" && ./reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\${APPS_GFLAGS%% *}' /v GlobalFlag /t REG_DWORD /d ${APPS_GFLAGS#* } /f > /dev/null"
+    dlls+=" reg.exe"
+  fi
   status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
