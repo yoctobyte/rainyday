@@ -34,6 +34,7 @@
 #include "lib/string.h"
 #include "cgroup.h"
 #include "asm/clock.h"
+#include "asm/trap.h"
 #include "psi.h"
 #include "dev/blk.h"
 #include "bpfdev.h"
@@ -72,6 +73,8 @@ struct cgroup {
     struct psi psi;                     /* cpu, memory and io.pressure (psi.c) */
     int io_files;                       /* io.max and io.stat there (io on in the parent) */
     int cpuset_files;                   /* cpuset.* there (cpuset on in the parent) */
+    int freeze;                         /* cgroup.freeze */
+    int frozen_told;                    /* cgroup.events' frozen, as last told */
     uint64_t cpus;                      /* cpuset.cpus (bit i: CPU i); 0: none named, the parent's */
     int mems;                           /* cpuset.mems named (node 0: the only one there is) */
     struct iodev *io;                   /* its disks' limits and counts, IO_DEVS of them; 0: none yet */
@@ -396,6 +399,11 @@ static int cpu_max(struct cgroup *cg, const char *w)
 
 /* p into cg (out of the one it was counted in, if any: the kernel's own
    first processes were never counted, being made, not forked) */
+int cgroup_freezing;
+static int freeze_chan;
+static int frozen_eff(struct cgroup *c);
+static void freeze_kick(struct proc *p);
+
 static void attach(struct proc *p, struct cgroup *cg)
 {
     if (p->cg_in) {
@@ -413,6 +421,12 @@ static void attach(struct proc *p, struct cgroup *cg)
     p->cg_in = 1;
     p->cpu_charged = cpu_total(p);
     cgroup_cpus_apply(p);               /* (its cpuset's CPUs) */
+    if (cgroup_freezing) {
+        if (frozen_eff(cg))
+            freeze_kick(p);             /* (into a frozen cgroup: it stops too) */
+        else if (p->frozen)
+            wakeup(&freeze_chan);       /* (out of one: it goes on) */
+    }
     if (cgroup_cpu_quotas)
         wakeup(&cgroup_cpu_quotas);     /* (it may wait in the old one's name) */
 }
@@ -667,7 +681,7 @@ static int number(const char *w, int *out)
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
        F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST, F_PRES_CPU, F_PRES_MEM, F_PRES_IO, F_IO_MAX, F_IO_STAT,
-       F_CPUS, F_CPUS_EFF, F_MEMS, F_MEMS_EFF, F_CPUS_PART,
+       F_CPUS, F_CPUS_EFF, F_MEMS, F_MEMS_EFF, F_CPUS_PART, F_FREEZE,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -677,6 +691,9 @@ static int cpu_files(struct cgroup *cg, int on);
 static int io_files(struct cgroup *cg, int on);
 static int cpuset_files(struct cgroup *cg, int on);
 static int cpuset_write(struct cgroup *cg, int what, const char *w);
+static int all_frozen(struct cgroup *cg);
+static void freeze_set(struct cgroup *cg, int on);
+static void frozen_tell(struct cgroup *c);
 static long cpu_list(char *s, size_t size, uint64_t m);
 static uint64_t cpus_eff(struct cgroup *c);
 static int io_max(struct cgroup *cg, const char *w);
@@ -900,6 +917,11 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_IO_MAX:
             r = cg->io_files ? io_max(cg, w) : -ENODEV;
             return r < 0 ? r : (long)n;
+        case F_FREEZE:
+            if (strcmp(w, "0") && strcmp(w, "1"))
+                return -EINVAL;
+            freeze_set(cg, w[0] == '1');
+            return (long)n;
         case F_CPUS:
         case F_MEMS:
         case F_CPUS_PART:
@@ -938,7 +960,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     case F_CPU_NICE:    len = ksnprintf(s, sizeof s, "%d\n", weight_nice(cg->weight)); break;
     case F_CPU_IDLE:    len = ksnprintf(s, sizeof s, "%d\n", cg->idle); break;
     case F_CPU_BURST:   len = ksnprintf(s, sizeof s, "%llu\n", (unsigned long long)(cg->burst / 1000)); break;
-    case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
+    case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen %d\n", cg->subtree != 0, all_frozen(cg)); break;
+    case F_FREEZE:      len = ksnprintf(s, sizeof s, "%d\n", cg->freeze); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
     case F_DESC:        len = ksnprintf(s, sizeof s, "max\n"); break;
@@ -1008,6 +1031,7 @@ static const struct { const char *name; int what; int mode; int root; } files[] 
     { "cgroup.events", F_EVENTS, 0444, 0 },
     { "cgroup.type", F_TYPE, 0644, 0 },
     { "cgroup.kill", F_KILL, 0200, 0 },
+    { "cgroup.freeze", F_FREEZE, 0644, 0 },
     { "cpu.pressure", F_PRES_CPU, 0644, 1 },    /* (the root's: the machine's, as /proc/pressure) */
     { "memory.pressure", F_PRES_MEM, 0644, 1 },
     { "io.pressure", F_PRES_IO, 0644, 1 },
@@ -1077,6 +1101,91 @@ static int add_files(struct cgroup *cg, int is_root)
    set before goes with them (as Linux's: the controller's state is new
    each time it is turned on) */
 static struct inode *add_file(struct cgroup *cg, const char *name, int what, int mode);
+
+/* ---- the freezer: cgroup.freeze ----
+
+   As Linux's cgroup v2 freezer: each thread of a frozen cgroup (or one
+   under it) stops on its way to user mode, a sleep it was in ended and
+   its call to run again once it thaws, as a job-control stop does but
+   told to no one (no SIGCHLD, no wait status); only SIGKILL gets through.
+   cgroup.events' frozen is 1 once every thread there has stopped. */
+
+static int frozen_eff(struct cgroup *c)
+{
+    for (; c; c = c->parent)
+        if (c->freeze)
+            return 1;
+    return 0;
+}
+
+static int all_frozen(struct cgroup *cg)
+{
+    if (!frozen_eff(cg))
+        return 0;
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *p = &procs[i];
+        if (live(p) && p->mm && in_subtree(cg_of(p), cg) && !p->frozen)
+            return 0;
+    }
+    return 1;
+}
+
+/* cgroup.events told where frozen changed: c and those above it */
+static void frozen_tell(struct cgroup *c)
+{
+    for (; c && c != &root_cg; c = c->parent) {
+        int f = all_frozen(c);
+        if (f != c->frozen_told) {
+            c->frozen_told = f;
+            if (c->events)
+                fsn_inode(c->events, FSN_MODIFY);
+        }
+    }
+}
+
+static void freeze_kick(struct proc *p)
+{
+    if (!p->mm || p->frozen)
+        return;
+    p->freeze_kick = 1;
+    if (p->state == P_SLEEPING && !p->killable)
+        proc_wake_sleeper(p);           /* (its sleep ends: EINTR, the call runs again) */
+    for (int i = 0; i < ncpu && i < 64; i++)
+        if (cpus[i].cur == p)
+            cpus[i].need_resched = 1;   /* (in user mode: it stops at that CPU's next tick) */
+}
+
+static void freeze_set(struct cgroup *cg, int on)
+{
+    if (on == cg->freeze)
+        return;
+    cg->freeze = on;
+    cgroup_freezing += on ? 1 : -1;
+    if (on) {
+        for (int i = 0; i < proc_hi; i++)
+            if (live(&procs[i]) && in_subtree(cg_of(&procs[i]), cg))
+                freeze_kick(&procs[i]);
+    } else {
+        wakeup(&freeze_chan);
+    }
+    frozen_tell(cg);                    /* (an empty one is frozen at once) */
+}
+
+void cgroup_freeze_wait(struct trapframe *tf)
+{
+    struct proc *p = current;
+    p->freeze_kick = 0;
+    if (!p->mm || !frozen_eff(cg_of(p)))
+        return;
+    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && !signal_pending(p))
+        tf_syscall_again(tf, p->sys_nr);        /* (the freeze broke it: it runs again after) */
+    p->frozen = 1;
+    frozen_tell(cg_of(p));
+    while (frozen_eff(cg_of(p)) && !(p->sig_pending & SIGBIT(SIGKILL)))
+        sleep_killable(&freeze_chan);
+    p->frozen = 0;
+    frozen_tell(cg_of(p));
+}
 
 /* ---- cpuset: cpuset.cpus (and .mems, of the one node there is) ----
 

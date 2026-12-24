@@ -285,6 +285,8 @@ struct proc {
     int nice;                   /* -20 (favoured) .. 19 */
     uint64_t cpus_allowed;      /* the CPUs it may run on (bit i: CPU i); 0: any */
     uint64_t cpus_user;         /* what sched_setaffinity asked (0: any): cpus_allowed is it within its cpuset's */
+    uint8_t freeze_kick;        /* its cgroup is being frozen: its sleep ends, it stops on its way out (cgroup.c) */
+    uint8_t frozen;             /* stopped there, in cgroup_freeze_wait */
     int ioprio;                 /* ioprio_set's value, kept and reported */
     int sched_skip;             /* turns given up so far (a positive nice) */
     int slice_left;             /* ticks left in this turn (a negative nice) */

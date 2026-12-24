@@ -1206,6 +1206,8 @@ void user_return(struct trapframe *tf)
         memcg_high_wait();              /* (memory.high: cache given back, or a sleep) */
     if (cgroup_cpu_quotas)
         cgroup_cpu_wait();              /* (cpu.max, cpu.weight: held here once its cgroup's time is used up, or it is ahead) */
+    if (p->freeze_kick || cgroup_freezing)
+        cgroup_freeze_wait(tf);         /* (cgroup.freeze: stopped here until thawed or killed) */
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     rulsw_user_return(tf);              /* (NOT stopping an NT thread: nothing without CONFIG_RULSW) */

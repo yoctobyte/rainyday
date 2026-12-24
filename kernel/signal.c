@@ -338,7 +338,7 @@ long signal_kill_group(int pgid, int sig, const struct ksiginfo *info)
    blocking call (the interrupt's stop then runs the call again) */
 int signal_pending(struct proc *p)
 {
-    return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0 || (p->pt_flags & PT_INTERRUPT);
+    return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0 || (p->pt_flags & PT_INTERRUPT) || p->freeze_kick;
 }
 
 /* an init (the first one, or a pid namespace's) takes from user space
