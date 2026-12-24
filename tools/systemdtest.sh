@@ -11,6 +11,7 @@
 #   TARGET=unit   another target (default multi-user.target)
 #   WAIT=secs     how long to give it (default 240)
 #   KEEP=1        keep the work directory (the console)
+#   CMDLINE=...   more for the kernel's line (e.g. systemd.wants=systemd-oomd.service: oomctl in the report)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1")
@@ -36,7 +37,7 @@ After=multi-user.target
 Type=oneshot
 StandardOutput=tty
 TTYPath=/dev/console
-ExecStart=/bin/sh -c 'echo "sd: running: $(systemctl is-system-running)"; systemctl --no-pager --failed --plain --no-legend | sed "s/^/sd: failed: /"; systemctl --no-pager list-jobs --plain --no-legend | grep -v sdreport | sed "s/^/sd: job: /"; echo SD-DONE'
+ExecStart=/bin/sh -c 'echo "sd: running: $(systemctl is-system-running)"; systemctl --no-pager --failed --plain --no-legend | sed "s/^/sd: failed: /"; systemctl --no-pager list-jobs --plain --no-legend | grep -v sdreport | sed "s/^/sd: job: /"; if systemctl -q is-active systemd-oomd; then oomctl 2>&1 | head -8 | sed "s/^/sd: oomctl: /"; fi; echo SD-DONE'
 ExecStartPost=/usr/bin/systemctl poweroff --no-block
 [Install]
 WantedBy=multi-user.target
