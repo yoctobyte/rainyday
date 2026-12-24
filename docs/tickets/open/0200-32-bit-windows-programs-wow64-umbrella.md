@@ -176,3 +176,4 @@ So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening pl
 - Still open for M2: 32-bit threads (Wine's NtCreateThread thunk is a stub, and ReactOS i386 kernel32 uses it), a
   32-bit parent's BasepCreateProcess message, 32-bit LPC other than CSR, the win32k table (wow64win), the console
   through con_call.
+- 2026-12-24: 12-24 night: nthello32 prints 'hello from 32-bit' (first 32-bit Windows output). Its thread runs, but on the first thread's TEB32: the delegated set_thread_area gets ENOSYS (kernel 0202). Fixes on the way: patches 0052-0055 (TLS list, RtlWow64GetProcessMachines, \\??\\ paths, the ntdll entry); notext's Wow64 context calls; peload's TLS slots, ds/es, low mappings under 0x7FFE0000; NOT's MAP_32BIT mmaps for WoW64, PE32 image sections, NtInitializeNlsFiles' fourth argument. Left: 'Failed to create the implicit act ctx' (0xc0150002) from the 32-bit ntdll
