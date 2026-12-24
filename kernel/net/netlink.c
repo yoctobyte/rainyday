@@ -57,6 +57,7 @@ static int nl_used(int i)
 #define RTM_DELROUTE 25
 #define RTM_GETROUTE 26
 #define RTM_NEWNEIGH 28
+#define RTM_DELNEIGH 29
 #define RTM_GETNEIGH 30
 #define RTM_NEWRULE 32
 #define RTM_DELRULE 33
@@ -124,7 +125,7 @@ static int nl_used(int i)
 #define IFF_POINTOPOINT 0x10
 #define IFF_NOARP 0x80
 /* an Ethernet interface's flags, or an l3 one's (a TUN, as Linux's) */
-#define DEV_IFF(d) ((d)->l3 ? IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST : IFF_BROADCAST | IFF_MULTICAST)
+#define DEV_IFF(d) ((d)->l3 ? IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST : IFF_BROADCAST | IFF_MULTICAST | ((d)->noarp ? IFF_NOARP : 0))
 #define LO_INDEX 1
 
 struct nlmsghdr {
@@ -354,7 +355,9 @@ static void link_msg(struct out *o, int index, uint16_t flags)
         attr32(o, 10 /* IFLA_MASTER */, (uint32_t)d->master);
     if (d && d->veth)
         attr32(o, 5 /* IFLA_LINK */, (uint32_t)((struct netdev *)d->priv)->index);
-    if (d && (d->bridge || d->veth || d->master || tun_is(d))) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
+    if (d && d->vlan_proto)
+        attr32(o, 5 /* IFLA_LINK */, (uint32_t)d->lower);
+    if (d && (d->bridge || d->veth || d->master || d->dummy || d->vlan_proto || tun_is(d))) {   /* IFLA_LINKINFO: IFLA_INFO_KIND, or a port's IFLA_INFO_SLAVE_KIND */
         struct rtattr *li = (struct rtattr *)(o->buf + o->len);
         li->type = 18;                  /* (without NLA_F_NESTED, as Linux: ip tuntap show skips it with that) */
         o->len += sizeof *li;
@@ -362,6 +365,20 @@ static void link_msg(struct out *o, int index, uint16_t flags)
             attr(o, 1, "veth", 5);
         if (tun_is(d))
             attr(o, 1, "tun", 4);
+        if (d->dummy)
+            attr(o, 1, "dummy", 6);
+        if (d->vlan_proto) {
+            attr(o, 1, "vlan", 5);
+            struct rtattr *data = (struct rtattr *)(o->buf + o->len);
+            data->type = 2;             /* IFLA_INFO_DATA */
+            o->len += sizeof *data;
+            uint16_t proto = htons((uint16_t)d->vlan_proto), id = (uint16_t)d->vlan;
+            uint32_t fl[2] = { 1 /* VLAN_FLAG_REORDER_HDR */, 0xFFFFFFFFu };
+            attr(o, 5, &proto, 2);      /* IFLA_VLAN_PROTOCOL */
+            attr(o, 1, &id, 2);
+            attr(o, 2, fl, 8);
+            data->len = (uint16_t)((o->buf + o->len) - (uint8_t *)data);
+        }
         if (d->bridge || d->master)
             attr(o, d->bridge ? 1 : 4, "bridge", 7);
         li->len = (uint16_t)((o->buf + o->len) - (uint8_t *)li);
@@ -538,7 +555,7 @@ static void dump6(struct out *o, uint16_t type)
             uint8_t *m = begin(o, RTM_NEWNEIGH, NLM_F_MULTI, 12);
             m[0] = AF_INET6_;
             memcpy(m + 4, &index, 4);
-            uint16_t st = state == 2 ? 0x02 : 0x01;         /* NUD_REACHABLE, NUD_INCOMPLETE */
+            uint16_t st = state == 3 ? 0x80 : state == 2 ? 0x02 : 0x01;         /* NUD_REACHABLE, NUD_INCOMPLETE */
             memcpy(m + 8, &st, 2);
             m[11] = 1;
             attr(o, 1, a, 16);
@@ -644,16 +661,16 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
     case RTM_GETNEIGH: {                /* the ARP cache */
         if (family && family != AF_INET)
             break;
-        int index;
+        int index, known;
         uint32_t ip;
         uint8_t mac[6];
-        for (int i = 0, r; (r = arp_entry(i, &index, &ip, mac)) >= 0; i++) {
+        for (int i = 0, r; (r = arp_entry(i, &index, &ip, mac, &known)) >= 0; i++) {
             if (!r || !nl_dev(index))
                 continue;
             uint8_t *m = begin(o, RTM_NEWNEIGH, NLM_F_MULTI, 12);   /* struct ndmsg */
             m[0] = AF_INET;
             memcpy(m + 4, &index, 4);
-            uint16_t state = 0x02;      /* NUD_REACHABLE */
+            uint16_t state = known == 3 ? 0x80 : 0x02;      /* NUD_PERMANENT, NUD_REACHABLE */
             memcpy(m + 8, &state, 2);
             m[11] = 1;                  /* RTN_UNICAST */
             attr_ip(o, 1, ip);          /* NDA_DST */
@@ -753,6 +770,8 @@ static int set_mtu(int index, int mtu)
         return -ENODEV;
     if (mtu < 68 || mtu > ETH_MTU)
         return -EINVAL;
+    if (d->vlan_proto && netdev_any(d->lower) && mtu > NETDEV_MTU(netdev_any(d->lower)))
+        return -ERANGE;                 /* (as Linux: not more than the interface below) */
     d->mtu = mtu;
     return 0;
 }
@@ -770,10 +789,20 @@ static int set_mac(int index, const uint8_t *mac)
     if (err)
         return err;
     int same = memcmp(d->mac, mac, 6) == 0;
+    uint8_t was[6];
+    memcpy(was, d->mac, 6);
     memcpy(d->mac, mac, 6);
+    vlan_mac(d, was);
     if (!same)
         net_arp_notify(d);
     return 0;
+}
+
+/* a VLAN whose interface below is down: it cannot go up */
+static int lower_down(const struct netdev *d)
+{
+    struct netdev *l = d->vlan_proto ? netdev_any(d->lower) : 0;
+    return l && !l->up;
 }
 
 /* a rename (ip link set X name Y, SIOCSIFNAME): only while down, as
@@ -1021,7 +1050,7 @@ struct tcmsg_k {
 
 static const char *qdisc_of(const struct netdev *d)
 {
-    return !d ? "noqueue" : d->qdisc[0] ? d->qdisc : d->bridge || d->l3 ? "noqueue" : "pfifo_fast";
+    return !d ? "noqueue" : d->qdisc[0] ? d->qdisc : d->bridge || d->l3 || d->dummy || d->vlan_proto ? "noqueue" : "pfifo_fast";
 }
 
 /* the attributes nested in a (an rtattr's payload): the first of type, or 0 */
@@ -1230,6 +1259,38 @@ static int veth_new(const struct nlmsghdr *h, struct ns *net, const char *name, 
     return 0;
 }
 
+/* ip link add link D name X type vlan id N */
+static int vlan_new(const struct nlmsghdr *h, const char *name, struct netdev **out)
+{
+    const struct rtattr *li = find_attr(h, sizeof(struct ifinfomsg), 18 /* IFLA_LINKINFO */, 0);
+    const struct rtattr *data = li ? attr_at(li - 1, sizeof *li, 2 /* IFLA_INFO_DATA */, 0) : 0;
+    const uint32_t *link = find_attr(h, sizeof(struct ifinfomsg), 5 /* IFLA_LINK */, 4);
+    if (!data)
+        return -EINVAL;
+    const struct rtattr *id = attr_at(data, sizeof *data, 1, 2), *fl = attr_at(data, sizeof *data, 2, 8);
+    const struct rtattr *proto = attr_at(data, sizeof *data, 5, 2);
+    int p = proto ? ntohs(*(const uint16_t *)(proto + 1)) : 0x8100;
+    if (p != 0x8100 && p != 0x88A8)
+        return -EPROTONOSUPPORT;
+    if (!id)
+        return -EINVAL;
+    if (*(const uint16_t *)(id + 1) >= 4095)
+        return -ERANGE;
+    if (fl && (((const uint32_t *)(fl + 1))[0] & ((const uint32_t *)(fl + 1))[1] & ~1u))
+        return -EOPNOTSUPP;             /* (GVRP, MVRP, loose or bridge binding) */
+    if (attr_at(data, sizeof *data, 3, 0) || attr_at(data, sizeof *data, 4, 0))
+        return -EOPNOTSUPP;             /* (priority maps) */
+    if (!link)
+        return -EINVAL;
+    struct netdev *d = nl_dev((int)*link);
+    if (!d)
+        return *link == LO_INDEX ? -EOPNOTSUPP : -ENODEV;
+    const uint32_t *mtu = find_attr(h, sizeof(struct ifinfomsg), IFLA_MTU, 4);
+    if (mtu && *mtu > (uint32_t)NETDEV_MTU(d))
+        return -EINVAL;
+    return vdev_add(name, d, p, *(const uint16_t *)(id + 1), out);
+}
+
 static int change_here(const struct nlmsghdr *h);
 
 /* IFA_LABEL, into out ("": none, or the interface's own name); -EINVAL:
@@ -1288,6 +1349,57 @@ static int rule_selectors(const struct nlmsghdr *h, const uint8_t *fh, int six, 
     if (uid)
         u->has_uid = 1, u->uid[0] = uid[0], u->uid[1] = uid[1];
     return 0;
+}
+
+/* ip neigh add, change, replace, del: IPv4's and IPv6's. Those set stay as
+   set: permanent until deleted or the interface goes down */
+static int neigh_change(const struct nlmsghdr *h)
+{
+    if (h->len < sizeof *h + 12)
+        return -EINVAL;
+    const uint8_t *m = (const uint8_t *)(h + 1);    /* struct ndmsg */
+    int index, six = m[0] == AF_INET6_;
+    uint16_t state;
+    memcpy(&index, m + 4, 4);
+    memcpy(&state, m + 8, 2);
+    if (!six && m[0] != AF_INET)
+        return -EOPNOTSUPP;             /* (a bridge's fdb) */
+    if (m[10] & ~0x80)
+        return -EOPNOTSUPP;             /* (NTF_PROXY: no proxy ARP; NTF_USE ..) */
+    const uint8_t *dst = find_attr(h, 12, 1 /* NDA_DST */, six ? 16 : 4), *mac = find_attr(h, 12, 2 /* NDA_LLADDR */, 6);
+    if (!dst)
+        return -EINVAL;
+    struct netdev *d = nl_dev(index);
+    if (!d)
+        return index == LO_INDEX ? -EOPNOTSUPP : index ? -ENODEV : -EINVAL;
+    uint32_t ip = 0;
+    if (!six) {
+        memcpy(&ip, dst, 4);
+        ip = ntohl(ip);
+    }
+    if (h->type == RTM_DELNEIGH)
+        return six ? ip6_neigh_drop(d, dst) : arp_drop(d, ip);
+    if (d->l3 || d->noarp)
+        return -EOPNOTSUPP;
+    if (!d->up)
+        return -ENETDOWN;
+    int there = 0;
+    for (int i = 0, r, ix, st; !there; i++) {
+        uint8_t a[16], hw[6];
+        uint32_t a4 = 0;
+        if ((r = six ? ip6_neigh_at(i, &ix, a, hw, &st) : arp_entry(i, &ix, &a4, hw, &st)) < 0)
+            break;
+        there = r && ix == index && (six ? memcmp(a, dst, 16) == 0 : a4 == ip);
+    }
+    if (there && (h->flags & 0x200))
+        return -EEXIST;
+    if (!there && !(h->flags & 0x400))
+        return -ENOENT;
+    if (!mac || (mac[0] & 1))
+        return -EINVAL;
+    if (state != 0x80 && state != 0x02 && state != 0x04 && state != 0x08 && state != 0x10)
+        return -EOPNOTSUPP;             /* (NUD_PERMANENT; REACHABLE, STALE, DELAY, PROBE: known, may change) */
+    return six ? ip6_neigh_set(d, dst, mac, state == 0x80) : arp_set(d, ip, mac, state == 0x80);
 }
 
 /* the route an address gives its subnet, deleted by itself (a DHCP client
@@ -1423,9 +1535,9 @@ static int change_here(const struct nlmsghdr *h)
             return nsr;
         if (i->index == 0) {
             /* named, not numbered: that one (ip link set NAME ...). None
-               such: a new one, of a kind (IFLA_LINKINFO: veth and bridge;
-               dummy, vlan ..: EOPNOTSUPP, as Linux without the kind's
-               module); else ENODEV */
+               such: a new one, of a kind (IFLA_LINKINFO: veth, bridge,
+               dummy, vlan; others: EOPNOTSUPP, as Linux without the
+               kind's module); else ENODEV */
             struct netdev *d = got ? nl_dev_name(want) : 0;
             if (h->type == RTM_NEWLINK && (h->flags & 0x200 /* NLM_F_EXCL */) &&
                 (d || (got && strcmp(want, "lo") == 0)))
@@ -1445,6 +1557,18 @@ static int change_here(const struct nlmsghdr *h)
                 if (to)
                     net_ctx = to;
                 to = 0;
+            } else if (link_kind_is(h, sizeof *i, "dummy") || link_kind_is(h, sizeof *i, "vlan")) {
+                struct netdev *nv;
+                int vl = link_kind_is(h, sizeof *i, "vlan");
+                if (to && vl)
+                    return -EOPNOTSUPP; /* (made here, then moved) */
+                if (to)
+                    net_ctx = to;
+                to = 0;
+                int err = vl ? vlan_new(h, got ? want : 0, &nv) : vdev_add(got ? want : 0, 0, 0, 0, &nv);
+                if (err)
+                    return err;
+                i->index = nv->index;
             } else if (!link_kind_is(h, sizeof *i, "bridge"))
                 return -EOPNOTSUPP;
             else if (!got)
@@ -1514,8 +1638,11 @@ static int change_here(const struct nlmsghdr *h)
                 return err;
         }
         /* a mask of 0 is all of them, but flags and mask both 0: leave them (as Linux) */
-        if (i->change & IFF_UP || (i->change == 0 && i->flags))
+        if (i->change & IFF_UP || (i->change == 0 && i->flags)) {
+            if ((i->flags & IFF_UP) && lower_down(d))
+                return -ENETDOWN;
             netdev_set_up(d, i->flags & IFF_UP);
+        }
         return 0;
     }
     case RTM_DELLINK: {                 /* ip link del: a bridge, a veth pair, a TUN or TAP; the others' drivers keep them */
@@ -1529,7 +1656,7 @@ static int change_here(const struct nlmsghdr *h)
         struct netdev *d = i->index ? nl_dev(i->index) : got ? nl_dev_name(want) : 0;
         if (!d)
             return i->index == LO_INDEX || (got && strcmp(want, "lo") == 0) ? -EOPNOTSUPP : -ENODEV;
-        return d->veth ? veth_del(d) : tun_is(d) ? tun_del(d) : br_del(d);
+        return d->veth ? veth_del(d) : d->dummy || d->vlan_proto ? vdev_del(d) : tun_is(d) ? tun_del(d) : br_del(d);
     }
     case RTM_NEWADDR:
     case RTM_DELADDR: {
@@ -1611,6 +1738,9 @@ static int change_here(const struct nlmsghdr *h)
         }
         return fib_rule_add(&u, (h->flags & 0x200) != 0, six);
     }
+    case RTM_NEWNEIGH:
+    case RTM_DELNEIGH:
+        return neigh_change(h);
     case RTM_NEWNEXTHOP:
     case RTM_DELNEXTHOP: {
         if (h->len < sizeof *h + 8)
@@ -2553,10 +2683,13 @@ long net_ioctl(uint64_t req, unsigned long arg)
                 LO_ADDR = ntohl(r.u.addr.addr) == IP4(127, 0, 0, 1);
             return 0;
         }
-        if (req == SIOCSIFFLAGS)
+        if (req == SIOCSIFFLAGS) {
+            if ((r.u.flags & IFF_UP) && lower_down(d))
+                return -ENETDOWN;
             netdev_set_up(d, r.u.flags & IFF_UP);
-        else
+        } else {
             return ioctl_addr4(idx, a4, req, ntohl(r.u.addr.addr), alias ? r.name : "");
+        }
         return 0;
     default:
         return req == 0x8946 ? -EOPNOTSUPP : -ENOTTY;   /* (SIOCETHTOOL: no ethtool operations; tcpdump goes on after that) */
@@ -2595,17 +2728,17 @@ long net_proc_dev(char *buf, size_t n)
 long net_proc_arp(char *buf, size_t n)
 {
     long len = ksnprintf(buf, n, "IP address       HW type     Flags       HW address            Mask     Device\n");
-    int index;
+    int index, known;
     uint32_t ip;
     uint8_t m[6];
-    for (int i = 0, r; (r = arp_entry(i, &index, &ip, m)) >= 0 && len < (long)n; i++) {
+    for (int i = 0, r; (r = arp_entry(i, &index, &ip, m, &known)) >= 0 && len < (long)n; i++) {
         struct netdev *d = r ? nl_dev(index) : 0;
         if (!d)
             continue;
         char a[16];
         ksnprintf(a, sizeof a, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
-        len += ksnprintf(buf + len, n - (size_t)len, "%-16s 0x1         0x2         %02x:%02x:%02x:%02x:%02x:%02x     *        %s\n",
-                         a, m[0], m[1], m[2], m[3], m[4], m[5], d->name);
+        len += ksnprintf(buf + len, n - (size_t)len, "%-16s 0x1         0x%x         %02x:%02x:%02x:%02x:%02x:%02x     *        %s\n",
+                         a, known == 3 ? 6 : 2, m[0], m[1], m[2], m[3], m[4], m[5], d->name);
     }
     return len < (long)n ? len : (long)n;
 }

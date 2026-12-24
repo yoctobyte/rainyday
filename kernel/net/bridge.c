@@ -125,7 +125,7 @@ static int port_ok(const struct netdev *p)
 /* out by port p, if it can */
 static void out(struct netdev *p, const uint8_t *frame, size_t len)
 {
-    if (port_ok(p) && len <= ETH_HLEN + (size_t)NETDEV_MTU(p))
+    if (port_ok(p) && len <= eth_max(frame, NETDEV_MTU(p)))
         eth_output(p, frame, len);
     else if (p)
         p->tx_dropped++;
@@ -247,7 +247,7 @@ int br_enslave(struct netdev *br, struct netdev *p)
 {
     if (!br->bridge)
         return -EOPNOTSUPP;
-    if (p == br || p->bridge)
+    if (p == br || p->bridge || (p->vlan_proto && p->lower == br->index))
         return -ELOOP;
     if (p->l3)
         return -EINVAL;                 /* (no link layer: a TUN) */

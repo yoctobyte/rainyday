@@ -98,6 +98,7 @@ static void carrier(struct netdev *d, int on)
     if (d->nocarrier == !on)
         return;
     d->nocarrier = !on;
+    vlan_link(d, 0);
     if (d->up)
         nl_link_notice(d, 0);
 }
@@ -290,9 +291,9 @@ long tun_write(struct file *f, const void *buf, uint64_t n)
         long e = offloaded(d, hv, p, len, t->offload);
         return e < 0 ? e : (long)n;
     }
-    if (len > (t->flags & IFF_TAP ? ETH_HLEN : 0) + ETH_MTU)
+    if (len > (!(t->flags & IFF_TAP) ? ETH_MTU : len < ETH_HLEN ? 0 : eth_max(p, ETH_MTU)))
         return -EINVAL;
-    static uint8_t copy[ETH_HLEN + ETH_MTU];    /* (the stack keeps no pointer into it) */
+    static uint8_t copy[ETH_HLEN + VLAN_HLEN + ETH_MTU];    /* (the stack keeps no pointer into it) */
     memcpy(copy, p, len);
     if (!d->up) {
         d->rx_dropped++;

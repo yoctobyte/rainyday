@@ -146,7 +146,7 @@ int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t vali
     x->flags = (uint8_t)flags;
     x->scope = (uint8_t)scope_of(a);
     struct netdev *dd = dev_of(index);
-    if (fresh && dd && !dd->l3 && !(flags & 0x02) && dd->conf[NC_ACCEPT_DAD]) {    /* new on an Ethernet link: DAD (IFA_F_NODAD: none) */
+    if (fresh && dd && !dd->l3 && !dd->noarp && !(flags & 0x02) && dd->conf[NC_ACCEPT_DAD]) {    /* new on an Ethernet link: DAD (IFA_F_NODAD: none) */
         x->tentative = ticks + HZ;      /* (one solicitation, a second's wait: Linux's defaults) */
         dad_send(dd, a);
     }
@@ -491,7 +491,7 @@ uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_
 #define ND_MAX CONFIG_ND_MAX            /* the profile's (Makefile default 32) */
 #define ND_PENDING CONFIG_ND_PENDING    /* packets waiting for one neighbour (default 4) */
 static struct nd {
-    uint8_t used, state, tries;         /* state: 1 asking, 2 known */
+    uint8_t used, state, tries, perm;   /* state: 1 asking, 2 known; perm: ip neigh's, kept as set */
     int index;
     uint8_t a[16], mac[6];
     uint64_t when;                      /* asked or learned */
@@ -517,8 +517,8 @@ static struct nd *nd_new(int index, const uint8_t *a)
     if (!n) {                           /* the oldest goes */
         n = &nds[0];
         for (int i = 1; i < ND_MAX; i++)
-            if (nds[i].when < n->when)
-                n = &nds[i];
+            if (!nds[i].perm && (n->perm || nds[i].when < n->when))
+                n = &nds[i];            /* (all permanent: the first) */
     }
     memset(n, 0, offsetof(struct nd, pend));
     n->used = 1;
@@ -537,7 +537,7 @@ int ip6_neigh_at(int i, int *index, uint8_t *a, uint8_t *mac, int *state)
     *index = nds[i].index;
     memcpy(a, nds[i].a, 16);
     memcpy(mac, nds[i].mac, 6);
-    *state = nds[i].state;
+    *state = nds[i].perm ? 3 : nds[i].state;
     return 1;
 }
 
@@ -661,6 +661,8 @@ static int xmit6(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_
         mc_mac(hop, mac);
         return frame_out(d, mac, pkt, len);
     }
+    if (d->noarp)
+        return frame_out(d, d->mac, pkt, len);
     struct nd *n = nd_find(d->index, hop);
     if (n && n->state == 2)
         return frame_out(d, n->mac, pkt, len);
@@ -791,7 +793,7 @@ void icmp6_error(const uint8_t *pkt, size_t len, int iif, uint8_t type, uint8_t 
 static void nd_learn(struct netdev *d, const uint8_t *a, const uint8_t *mac, int create)
 {
     struct nd *n = nd_find(d->index, a);
-    if (!n && !create)
+    if ((!n && !create) || (n && n->perm))
         return;
     if (!n)
         n = nd_new(d->index, a);
@@ -802,6 +804,39 @@ static void nd_learn(struct netdev *d, const uint8_t *a, const uint8_t *mac, int
     for (int i = 0; i < n->npend; i++)
         frame_out(d, mac, n->pend[i], n->plen[i]);
     n->npend = 0;
+}
+
+int ip6_neigh_drop(struct netdev *d, const uint8_t *a)
+{
+    struct nd *n = nd_find(d->index, a);
+    if (!n)
+        return -ENOENT;
+    n->used = 0;
+    return 0;
+}
+
+int ip6_neigh_set(struct netdev *d, const uint8_t *a, const uint8_t *mac, int perm)
+{
+    struct nd *n = nd_find(d->index, a);
+    if (n)
+        n->perm = 0;
+    int left = 0;
+    for (int i = 0; i < ND_MAX; i++)
+        left += !nds[i].used || !nds[i].perm;
+    if (!n && !left)
+        return -ENOSPC;
+    nd_learn(d, a, mac, 1);
+    n = nd_find(d->index, a);
+    if (n)
+        n->perm = (uint8_t)perm;
+    return 0;
+}
+
+void ip6_neigh_flush(int index)
+{
+    for (int i = 0; i < ND_MAX; i++)
+        if (nds[i].used && nds[i].index == index)
+            nds[i].used = 0;
 }
 
 /* an ND option of type t in opts, its body (len bytes at least), or 0 */
@@ -1090,7 +1125,7 @@ static void ll_make(struct netdev *d, int slot)
     eui64(d->mac, a + 8);
     ip6_addr_add(d->index, a, 64, 0x80 /* permanent */, 0xFFFFFFFFu, 0xFFFFFFFFu);
     ll_done[slot] = 1;
-    rs_left[slot] = 3;                  /* router solicitations: three, 4 s apart (RFC 4861) */
+    rs_left[slot] = d->noarp ? 0 : 3;                  /* router solicitations: three, 4 s apart (RFC 4861) */
     rs_next[slot] = ticks;
 }
 
@@ -1166,7 +1201,7 @@ void ip6_timer(void)
             n->tries++;
             n->when = ticks;
             nd_solicit(d, n->a);
-        } else if (n->state == 2 && ticks - n->when > 300 * HZ) {
+        } else if (n->state == 2 && !n->perm && ticks - n->when > 300 * HZ) {
             n->used = 0;                /* (stale: asked again when next needed) */
         }
     }

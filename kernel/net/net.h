@@ -13,6 +13,7 @@
 #define ETH_MTU   1500
 #define NET_DGRAM CONFIG_NET_DGRAM      /* the largest datagram built whole (the profile's; Makefile default 65536) */
 #define ETH_HLEN  14
+#define VLAN_HLEN 4                      /* an 802.1Q tag, beside the MTU */
 #define ETH_P_IP  0x0800
 #define ETH_P_ARP 0x0806
 #define ETH_P_IPV6 0x86DD
@@ -91,6 +92,8 @@ struct netdev {
     int veth;                    /* one end of a pair (net/veth.c); priv: the other */
     char slot[16];               /* its PCI function (0000:BB:DD.F: sysfs's device link), or "" */
     int bridge;                  /* a bridge (net/bridge.c) */
+    int dummy, noarp;            /* net/vlan.c: a dummy; no addresses asked for (all go to one MAC) */
+    int vlan_proto, vlan, lower; /* a VLAN: its tag's type (0: none) and number, and the interface below (its index) */
     int master;                  /* the bridge it is a port of (its index), or 0 */
     char qdisc[12];              /* its root qdisc set by tc (one that shapes nothing), or "": the default */
     uint32_t qhandle;
@@ -147,6 +150,19 @@ void netdev_set_up(struct netdev *d, int up);
 /* veth pairs (net/veth.c): one end in each namespace, by name ("": vethN) */
 int veth_add(struct ns *net, const char *name, struct ns *pnet, const char *pname, struct netdev **out);
 int veth_del(struct netdev *d);
+int vdev_add(const char *want, struct netdev *lower, int proto, int id, struct netdev **out);     /* a VLAN, or (lower 0) a dummy */
+int vdev_del(struct netdev *d);
+int vlan_rx(struct netdev *d, const uint8_t *frame, size_t len);
+void vlan_link(struct netdev *d, int updown);
+void vlan_mac(struct netdev *d, const uint8_t *was);
+void vlan_lower_gone(struct netdev *d);
+void net_rx_frame(struct netdev *d, const uint8_t *frame, size_t len);     /* net_rx, its counting done */
+/* ip neigh: entry i's state for arp_entry and ip6_neigh_at's 1: asking 1, known 2, permanent 3 */
+int arp_set(struct netdev *d, uint32_t ip, const uint8_t *mac, int perm);  /* -ENOSPC: all permanent */
+int arp_drop(struct netdev *d, uint32_t ip);
+int ip6_neigh_set(struct netdev *d, const uint8_t *a, const uint8_t *mac, int perm);
+int ip6_neigh_drop(struct netdev *d, const uint8_t *a);
+void ip6_neigh_flush(int index);
 void veth_link(struct netdev *d);
 /* tell rtnetlink's listeners in d's namespace what d is now, or that it goes (netlink.c) */
 void nl_link_notice(struct netdev *d, int gone);
@@ -265,6 +281,12 @@ void fib_dev_gone(int index);
 int fib_rule_add(const struct fib_rule *u, int excl, int six);   /* six: IPv6's rules */
 int fib_rule_del(const struct fib_rule *u, unsigned has, int six);
 const struct fib_rule *fib_rule_at(int i, int six);
+/* the longest frame an MTU allows: a tag is beside it */
+static inline size_t eth_max(const uint8_t *frame, int mtu)
+{
+    int t = frame[12] << 8 | frame[13];
+    return ETH_HLEN + (size_t)mtu + (t == 0x8100 || t == 0x88A8 ? VLAN_HLEN : 0);
+}
 #define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
 /* the source address the last net_route's route names (its own, or its
    subnet's address), or 0 */
@@ -361,7 +383,7 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);     /* 1
 /* an ICMP error (unreachable, time exceeded, parameter problem) about a datagram of ours: to its socket;
    from: its sender (host order), msg: the ICMP message (its header, then the quoted IP packet) */
 void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len);
-int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac);  /* host order ip; -1: past the end, 0: unused */
+int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac, int *state);  /* host order ip; -1: past the end, 0: unused */
 void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, int err, int fatal);
 void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
 void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len);

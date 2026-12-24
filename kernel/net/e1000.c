@@ -319,6 +319,7 @@ static void card_irq(struct card *c)
         uint32_t cause = rd(c, ICR);    /* (reading acknowledges) */
         if (cause & INT_LSC) {          /* the link, not whether it is up (that is ip link's) */
             c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
+            vlan_link(c->dev, 0);
             i218_k1_workaround(c);
         }
         rx_frames(c);

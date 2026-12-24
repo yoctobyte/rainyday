@@ -144,6 +144,7 @@ int netdev_name(const char *want, char out[16])
 }
 
 static void forget_dev(int index);
+static void arp_flush(int index);
 
 /* out of its namespace: its bridge, routes, addresses, neighbours and the
    frames waiting for it let go */
@@ -166,6 +167,7 @@ static void netdev_leave(struct netdev *d)
 
 void netdev_free(struct netdev *d)
 {
+    vlan_lower_gone(d);
     netdev_leave(d);
     memset(d, 0, sizeof *d);
 }
@@ -207,8 +209,12 @@ void netdev_set_up(struct netdev *d, int up)
         struct ns *ctx = net_ctx;
         net_ctx = d->net;
         nh_dev_gone(d->index);          /* (and the routes by them) */
+        arp_flush(d->index);
+        ip6_neigh_flush(d->index);
         net_ctx = ctx;
     }
+    if (d->up != was)
+        vlan_link(d, 1);
     if (up && !was) {
         for (struct ip4a *a = d->a4; a; a = a->next)
             a->noroute = 0;             /* (the subnets' routes are there again, as Linux) */
@@ -437,6 +443,7 @@ static struct {
     int index;                          /* the interface it was learnt on */
     uint32_t ip;
     uint8_t mac[6];
+    uint8_t perm;                       /* ip neigh's: neither replaced nor pushed out */
     uint64_t when;
 } arp_cache[ARP_ENTRIES];
 
@@ -482,7 +489,7 @@ static const uint8_t *arp_lookup(struct netdev *d, uint32_t ip)
 }
 
 /* the ARP cache's entry i, for netlink's neighbours and /proc/net/arp: -1 past the end, 0 unused */
-int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac)
+int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac, int *state)
 {
     if (i < 0 || i >= ARP_ENTRIES)
         return -1;
@@ -491,6 +498,7 @@ int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac)
     *index = arp_cache[i].index;
     *ip = arp_cache[i].ip;
     memcpy(mac, arp_cache[i].mac, 6);
+    *state = arp_cache[i].perm ? 3 : 2;
     return 1;
 }
 
@@ -505,13 +513,17 @@ static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int cre
             found = 1;
             break;
         }
-        if (arp_cache[i].when < oldest) {
+        if (!arp_cache[i].perm && arp_cache[i].when < oldest) {
             oldest = arp_cache[i].when;
             slot = i;
         }
     }
-    if (!found && !create)
+    if ((!found && !create) || slot < 0)
         return;
+    if (!found)
+        arp_cache[slot].perm = 0;
+    if (arp_cache[slot].perm)
+        return;                         /* (as it was set) */
     arp_cache[slot].index = d->index;
     arp_cache[slot].ip = ip;
     memcpy(arp_cache[slot].mac, mac, 6);
@@ -522,6 +534,43 @@ static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int cre
             pending_used[i] = 0;
             eth_send(d, mac, ETH_P_IP, pending[i].data, pending[i].len);
         }
+}
+
+static int arp_slot(const struct netdev *d, uint32_t ip)
+{
+    for (int i = 0; i < ARP_ENTRIES; i++)
+        if (arp_cache[i].ip == ip && arp_cache[i].index == d->index && arp_cache[i].when)
+            return i;
+    return -1;
+}
+
+int arp_drop(struct netdev *d, uint32_t ip)
+{
+    int i = arp_slot(d, ip);
+    if (i < 0)
+        return -ENOENT;
+    memset(&arp_cache[i], 0, sizeof arp_cache[i]);
+    return 0;
+}
+
+int arp_set(struct netdev *d, uint32_t ip, const uint8_t *mac, int perm)
+{
+    int i = arp_slot(d, ip);
+    if (i >= 0)
+        arp_cache[i].perm = 0;
+    arp_learn(d, ip, mac, 1);
+    i = arp_slot(d, ip);
+    if (i < 0)
+        return -ENOSPC;
+    arp_cache[i].perm = (uint8_t)perm;
+    return 0;
+}
+
+static void arp_flush(int index)
+{
+    for (int i = 0; i < ARP_ENTRIES; i++)
+        if (arp_cache[i].index == index)
+            memset(&arp_cache[i], 0, sizeof arp_cache[i]);
 }
 
 static void arp_send(struct netdev *d, uint16_t op, uint32_t spa, const uint8_t *tha, uint32_t tpa, const uint8_t *dst_mac)
@@ -612,7 +661,7 @@ static struct {
     struct ns *net;                     /* the namespace it was sent in (held) */
     uint8_t *big;                       /* past data's size: its own buffer (lo takes 64 KiB, as Linux's) */
     struct netdev *dev;                 /* a frame for this one (net_dev_queue), or 0: a packet of ours, on lo */
-    uint8_t data[ETH_HLEN + ETH_MTU];
+    uint8_t data[ETH_HLEN + VLAN_HLEN + ETH_MTU];
 } loopq[LOOP_SLOTS];
 static unsigned loop_head, loop_tail;
 static int loop_busy;
@@ -633,7 +682,7 @@ static void loop_run(void)
         return;
     loop_busy = 1;
     for (int left = LOOP_BUDGET; left && loop_head != loop_tail; left--) {
-        static uint8_t copy[ETH_HLEN + ETH_MTU];
+        static uint8_t copy[ETH_HLEN + VLAN_HLEN + ETH_MTU];
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
         struct ns *net = loopq[s].net, *was = net_ctx;
@@ -925,7 +974,7 @@ static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, 
         return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     if (d->l3)
         return eth_send(d, broadcast, ETH_P_IP, pkt, total);
-    const uint8_t *mac = arp_lookup(d, hop);
+    const uint8_t *mac = d->noarp ? d->mac : arp_lookup(d, hop);
     if (mac)
         return eth_send(d, mac, ETH_P_IP, pkt, total);
     /* park it and ask */
@@ -1215,9 +1264,7 @@ static void ip_rx_wire(const uint8_t *p, size_t len, int iif)
 /* an interface's ARP entries and waiting packets, when it goes */
 static void forget_dev(int index)
 {
-    for (int i = 0; i < ARP_ENTRIES; i++)
-        if (arp_cache[i].index == index)
-            memset(&arp_cache[i], 0, sizeof arp_cache[i]);
+    arp_flush(index);
     for (int i = 0; i < ARP_PENDING; i++)
         if (pending_used[i] && pending[i].index == index)
             pending_used[i] = 0;
@@ -1254,21 +1301,26 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     net_hold(net);
     net_ctx = net;
     packet_rx(d, frame, len, 0);
+    net_rx_frame(d, frame, len);
+    net_ctx = was;
+    net_put(net);
+}
+
+void net_rx_frame(struct netdev *d, const uint8_t *frame, size_t len)
+{
+    uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
+    if ((type == 0x8100 || type == 0x88A8) && vlan_rx(d, frame, len))
+        return;                         /* (before a bridge has it, as Linux) */
     if (d->master) {                    /* a bridge's port: the bridge's to forward, or take */
         br_rx(d, frame, len);
-        net_ctx = was;
-        net_put(net);
         return;
     }
-    uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
     if (type == ETH_P_ARP)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
         ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN, d->index);
     else if (type == ETH_P_IPV6)
         ip6_rx_wire(d, frame + ETH_HLEN, len - ETH_HLEN);
-    net_ctx = was;
-    net_put(net);
 }
 
 /* a parked packet whose next hop never answered: its sender told host unreachable, as Linux's neighbour
@@ -1326,6 +1378,8 @@ static void ns_end(struct ns *n)
             veth_del(d);
         } else if (d->bridge) {
             br_del(d);
+        } else if (d->dummy || d->vlan_proto) {
+            vdev_del(d);
         } else if (d->gone) {
             d->gone(d);
             netdev_free(d);

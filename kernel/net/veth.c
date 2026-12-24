@@ -19,7 +19,7 @@
 static int veth_send(struct netdev *d, const void *frame, size_t len)
 {
     struct netdev *p = d->priv;
-    if (!p || !p->up || len > ETH_HLEN + (size_t)NETDEV_MTU(p) || net_dev_queue(p, frame, len) < 0) {
+    if (!p || !p->up || len > eth_max(frame, NETDEV_MTU(p)) || net_dev_queue(p, frame, len) < 0) {
         d->tx_dropped++;
         return 0;                       /* (dropped, as Linux's: the sender is not told) */
     }

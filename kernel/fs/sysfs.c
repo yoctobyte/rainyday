@@ -289,9 +289,9 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
     case NA_BROADCAST:
         k = ksnprintf(buf, n, "%s\n", lo || d->l3 ? "00:00:00:00:00:00" : "ff:ff:ff:ff:ff:ff");
         break;
-    case NA_MTU:      return put(buf, n, "%llu\n", lo ? 65536 : ETH_MTU);
-    case NA_IFINDEX:
-    case NA_IFLINK:   return put(buf, n, "%llu\n", (uint64_t)index);
+    case NA_MTU:      return put(buf, n, "%llu\n", lo ? 65536 : NETDEV_MTU(d));
+    case NA_IFINDEX:  return put(buf, n, "%llu\n", (uint64_t)index);
+    case NA_IFLINK:   return put(buf, n, "%llu\n", (uint64_t)(lo ? index : d->veth ? ((struct netdev *)d->priv)->index : d->lower ? d->lower : index));
     case NA_TYPE:     return put(buf, n, "%llu\n", lo ? 772 : d->l3 ? 65534 : 1);
     case NA_ADDR_LEN: return put(buf, n, "%llu\n", lo || !d->l3 ? 6 : 0);
     case NA_TXQLEN:   return put(buf, n, "%llu\n", 1000);
