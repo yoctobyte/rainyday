@@ -89,8 +89,8 @@ if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
   wow32=1 || { echo "rulswtest: nthello32 did not build"; exit 1; }
-  printf 'LIBRARY user32.dll\nEXPORTS\n RegisterClassW@4\n CreateWindowExW@48\n SendMessageW@16\n DefWindowProcW@16\n SetWindowLongW@12\n GetWindowLongW@8\n GetWindowTextW@12\n DestroyWindow@4\n PostMessageW@16\n GetMessageW@16\n DispatchMessageW@4\n TranslateMessage@4\n FillRect@12\n MessageBoxW@16\n FindWindowW@8\n BeginPaint@8\n EndPaint@8\n ShowWindow@8\n UpdateWindow@4\n GetClientRect@8\n GetWindowRect@8\n SetWindowsHookExW@16\n UnhookWindowsHookEx@4\n CallNextHookEx@16\n' > "$work/u32.def"
-  printf ' GetModuleHandleW@4\n Sleep@4\n GetCurrentThreadId@0\n' >> "$work/k32.def"   # (0203: ntwin32, a 32-bit window program)
+  printf 'LIBRARY user32.dll\nEXPORTS\n RegisterClassW@4\n CreateWindowExW@48\n SendMessageW@16\n DefWindowProcW@16\n SetWindowLongW@12\n GetWindowLongW@8\n GetWindowTextW@12\n DestroyWindow@4\n PostMessageW@16\n GetMessageW@16\n DispatchMessageW@4\n TranslateMessage@4\n FillRect@12\n MessageBoxW@16\n FindWindowW@8\n BeginPaint@8\n EndPaint@8\n ShowWindow@8\n UpdateWindow@4\n GetClientRect@8\n GetWindowRect@8\n SetWindowsHookExW@16\n UnhookWindowsHookEx@4\n CallNextHookEx@16\n PeekMessageW@20\n' > "$work/u32.def"
+  printf ' GetModuleHandleW@4\n Sleep@4\n GetCurrentThreadId@0\n GetTickCount@0\n' >> "$work/k32.def"   # (0203: ntwin32, a 32-bit window program)
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/llvm-dlltool" -m i386 -k -d "$work/u32.def" -l "$work/u32.lib" &&
   printf 'LIBRARY gdi32.dll\nEXPORTS\n CreateCompatibleDC@4\n CreateBitmap@20\n SelectObject@8\n CreateSolidBrush@4\n GetPixel@12\n SetTextColor@8\n GetTextColor@4\n DeleteObject@4\n DeleteDC@4\n' > "$work/g32.def" &&

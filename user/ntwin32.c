@@ -53,6 +53,8 @@ __declspec(dllimport) HANDLE __stdcall SetWindowsHookExW(int, HOOKPROC, HANDLE, 
 __declspec(dllimport) int __stdcall UnhookWindowsHookEx(HANDLE);
 __declspec(dllimport) LRESULT __stdcall CallNextHookEx(HANDLE, int, unsigned, long);
 __declspec(dllimport) DWORD __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) DWORD __stdcall GetTickCount(void);
+__declspec(dllimport) int __stdcall PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
 __declspec(dllimport) int __stdcall GetClientRect(HANDLE, RECT *);
 __declspec(dllimport) int __stdcall GetWindowRect(HANDLE, RECT *);
 __declspec(dllimport) HANDLE __stdcall FindWindowW(const WCHAR *, const WCHAR *);
@@ -212,6 +214,15 @@ void __stdcall start(void)
         UnhookWindowsHookEx(h1);
         UnhookWindowsHookEx(h2);
         DestroyWindow(w2);
+    }
+    {   /* (a measure, not a check: 1000 posted and peeked messages, the win32k call path's cost) */
+        MSG m;
+        DWORD t0 = GetTickCount();
+        for (int i = 0; i < 1000; i++) {
+            PostMessageW(w, 0x8004, i, 0);
+            PeekMessageW(&m, 0, 0, 0, 1);
+        }
+        hex("ntwin32: 1000 post+peek ms", GetTickCount() - t0);
     }
     ShowWindow(w, 1);
     UpdateWindow(w);
