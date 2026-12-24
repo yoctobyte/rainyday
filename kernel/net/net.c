@@ -591,11 +591,14 @@ static struct {
 static unsigned loop_head, loop_tail;
 static int loop_busy;
 
-/* What is queued when it starts, and no more: packets that answer those
-   wait for the next call or the next tick (net_timer). Draining until
-   empty never ended when each packet made another (two ends answering
+/* What is queued and what answers that, LOOP_BUDGET packets at most; the
+   rest waits for the next call or the next tick (net_timer). Without an
+   end it never ended when each packet made another (two ends answering
    each other, as a connection to itself does), with the big lock held:
-   the machine stopped (ticket 0022, the audit's C6). */
+   the machine stopped (ticket 0022, the audit's C6). (Once it stopped at
+   what was queued at its start: each handshake over lo or a veth pair then
+   waited for the tick, 10 ms.) */
+#define LOOP_BUDGET 128
 static int loop_defer;
 
 static void loop_run(void)
@@ -603,8 +606,7 @@ static void loop_run(void)
     if (loop_busy || loop_defer)
         return;
     loop_busy = 1;
-    unsigned end = loop_tail;
-    while (loop_head != end) {
+    for (int left = LOOP_BUDGET; left && loop_head != loop_tail; left--) {
         static uint8_t copy[ETH_HLEN + ETH_MTU];
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
