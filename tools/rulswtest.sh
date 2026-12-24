@@ -281,6 +281,16 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe")
+    if [[ -f $ROS_SYSWOW64/notepad.exe ]]; then   # (0203: ReactOS's 32-bit notepad and calc, their DLLs by their imports)
+      todo="notepad.exe calc.exe lpk.dll" seen=" "   # (lpk: user32 loads it itself)
+      while [[ -n $todo ]]; do
+        set -- $todo; f=${1,,}; shift; todo="$*"
+        [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
+        seen+="$f "
+        todo+=" $("$llb/llvm-readobj" --coff-imports "$ROS_SYSWOW64/$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[A-Za-z]*\)$/\1/p' | tr '\n' ' ')"
+      done
+      for f in $seen; do [[ " ${m2[*]} " == *"/syswow64/$f="* ]] || m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f"); done
+    fi
     for f in "$ROS_SYSWOW64"/../winsxs/manifests/x86_*.manifest "$ROS_SYSWOW64"/../winsxs/x86_*/*; do   # (its side-by-side
       [[ -f $f ]] || continue   # assemblies: the x86_ ones, in the one winsxs)
       r=${f#"$ROS_SYSWOW64"/../winsxs/}
@@ -419,10 +429,12 @@ if [ -e /bin/nthello.exe ]; then
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
         /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
-        i=0; while [ $i -lt 150 ] && ! ls /tmp/disp | grep -qi "$app"; do usleep 100000; i=$((i+1)); done
+        i=0; while [ $i -lt 300 ] && [ -z "$(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32')" ]; do usleep 100000; i=$((i+1)); done
         usleep 1000000
+        echo "rulsw: ${app}32 pid $ap alive $(kill -0 $ap 2>/dev/null && echo yes || echo no)"
         echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
-        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null
+        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null; usleep 500000
+        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"; rm -f "$p";; esac; done
         sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
       done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
@@ -744,6 +756,7 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
+  [[ $wow32 == 1 && -f $ROS_SYSWOW64/notepad.exe ]] && need '^rulsw: notepad32 picture Untitled - Notepad\.ppm: [0-9][0-9]* [0-9][0-9]*$'   # (0203: ReactOS's 32-bit notepad, its window)
   if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; if [[ -f $ROS_SYSWOW64/cmd.exe ]]; then need '^rulsw: cmd32 status 0$'; need '^rulsw: cmd32: cmd from 32-bit'; for k in ' status 7' ': class ok' ': window ok' ': create messages ok' ': message ok' ': extra bytes ok' ': text ok' ': message loop ok' ': dc attributes ok' ': paint ok' ': asking' ': cbt hook ok' ': getmessage hook ok' ': send callback ok' ': painted' ': messagebox ok' ': destroyed' ' ppm 200 100 red ff0000'; do need "^rulsw: ntwin32$k$"; done; fi; fi
 fi
   need '^rulsw: nttoolbar status 0$'; need '^rulsw: nttoolbar: ok$'   # (0154: toolbar labels, comctl32's system32 one)
