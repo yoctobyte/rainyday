@@ -457,6 +457,73 @@ static uint64_t h64(uint32_t v)                 /* (back: handles sign-extended,
     return (uint64_t)(int64_t)(int32_t)v;
 }
 
+/* a message's lParam structure by its fields (d a DWORD, h a handle, p a pointer or ULONG_PTR: 8 bytes, aligned,
+   in x64's), with whether the call's answer comes back in it */
+static const struct { uint32_t msg; const char *f; int out; } msg_layouts[] = {
+    { 0x0046, "hhddddd", 1 },           /* WM_WINDOWPOSCHANGING: WINDOWPOS (DefWindowProc's changes back) */
+    { 0x0047, "hhddddd", 0 },           /* WM_WINDOWPOSCHANGED */
+    { 0x002B, "dddddhhddddp", 0 },      /* WM_DRAWITEM: DRAWITEMSTRUCT */
+    { 0x002C, "dddddp", 1 },            /* WM_MEASUREITEM: MEASUREITEMSTRUCT */
+    { 0x002D, "dddhp", 0 },             /* WM_DELETEITEM: DELETEITEMSTRUCT */
+    { 0x0039, "ddhdpdpd", 0 },          /* WM_COMPAREITEM: COMPAREITEMSTRUCT */
+    { 0x004A, "pdp", 0 },               /* WM_COPYDATA: COPYDATASTRUCT (its data where the program has it) */
+};
+
+static uint32_t lay_size32(const char *f)
+{
+    return 4 * (uint32_t)strlen(f);
+}
+
+static uint32_t lay_size64(const char *f)
+{
+    uint32_t at = 0, al = 4;
+    for (; *f; f++)
+        if (*f == 'd')
+            at += 4;
+        else
+            at = ((at + 7) & ~7u) + 8, al = 8;
+    return (at + al - 1) & ~(al - 1);
+}
+
+static int lay_find(uint32_t msg)
+{
+    for (uint32_t i = 0; i < sizeof msg_layouts / sizeof msg_layouts[0]; i++)
+        if (msg_layouts[i].msg == msg)
+            return (int)i;
+    return -1;
+}
+
+/* i386's at s as x64's at d: x64's size */
+static uint32_t lay_in(const char *f, const uint32_t *s, uint8_t *d)
+{
+    uint32_t at = 0, al = 4;
+    for (; *f; f++, s++) {
+        if (*f == 'd') {
+            memcpy(d + at, s, 4), at += 4;
+            continue;
+        }
+        at = (at + 7) & ~7u, al = 8;
+        uint64_t v = *f == 'h' ? h64(*s) : (uint64_t)*s;
+        memcpy(d + at, &v, 8), at += 8;
+    }
+    return (at + al - 1) & ~(al - 1);
+}
+
+static void lay_out(const char *f, const uint8_t *s, uint32_t *d)
+{
+    uint32_t at = 0;
+    for (; *f; f++, d++) {
+        if (*f == 'd') {
+            memcpy(d, s + at, 4), at += 4;
+            continue;
+        }
+        at = (at + 7) & ~7u;
+        uint64_t v;
+        memcpy(&v, s + at, 8), at += 8;
+        *d = h32(v);
+    }
+}
+
 static int32_t lparam32(uint32_t msg, const uint8_t *in, int32_t n, uint8_t *out)
 {
     if ((msg == 0x0001 || msg == 0x0081) && n >= CS64) {      /* WM_CREATE, WM_NCCREATE: CREATESTRUCTW + its strings */
@@ -472,11 +539,14 @@ static int32_t lparam32(uint32_t msg, const uint8_t *in, int32_t n, uint8_t *out
         memcpy(out + CS32, in + CS64, (size_t)(n - CS64));
         return n - (CS64 - CS32);
     }
-    if ((msg == 0x0046 || msg == 0x0047) && n >= 40) {        /* WM_WINDOWPOSCHANGING/CHANGED: WINDOWPOS */
-        uint32_t w[7] = { h32(*(const uint64_t *)in), h32(*(const uint64_t *)(in + 8)) };
-        memcpy(&w[2], in + 16, 20);
-        memcpy(out, w, 28);
-        return 28;
+    int li = lay_find(msg);
+    if (li >= 0 && n >= (int32_t)lay_size64(msg_layouts[li].f)) {     /* (msg_layouts': WINDOWPOS, DRAWITEMSTRUCT...) */
+        const char *f = msg_layouts[li].f;
+        uint32_t s64 = lay_size64(f), s32 = lay_size32(f), w[16];
+        lay_out(f, in, w);
+        memcpy(out, w, s32);
+        memcpy(out + s32, in + s64, (size_t)n - s64);     /* (WM_COPYDATA's data after it: user32 points lpData there) */
+        return n - (int32_t)(s64 - s32);
     }
     memcpy(out, in, (size_t)n);
     return n;
@@ -484,12 +554,14 @@ static int32_t lparam32(uint32_t msg, const uint8_t *in, int32_t n, uint8_t *out
 
 static void lparam64(uint32_t msg, const uint8_t *in, int32_t n32, uint8_t *out, int32_t n64)
 {
-    if ((msg == 0x0046 || msg == 0x0047) && n64 >= 40 && n32 >= 28) {
-        uint32_t w[7];
-        memcpy(w, in, 28);
-        *(uint64_t *)out = h64(w[0]);
-        *(uint64_t *)(out + 8) = h64(w[1]);
-        memcpy(out + 16, &w[2], 20);
+    int li = lay_find(msg);
+    if (li >= 0) {                      /* (msg_layouts': back as x64's; WM_COPYDATA's data is not an answer) */
+        const char *f = msg_layouts[li].f;
+        uint32_t w[16];
+        if (n32 >= (int32_t)lay_size32(f) && n64 >= (int32_t)lay_size64(f)) {
+            memcpy(w, in, lay_size32(f));
+            lay_in(f, w, out);
+        }
         return;
     }
     if (msg == 0x0001 || msg == 0x0081)                       /* (CREATESTRUCT: nothing comes back) */
@@ -783,54 +855,6 @@ static uint64_t a_get(struct call *c, int i)
 }
 
 /* one structure at the program's p (i386), as x64's into the overlay: its address there (0: p is 0; -1: not read) */
-/* a message's lParam structure by its fields (d a DWORD, h a handle, p a pointer or ULONG_PTR: 8 bytes, aligned,
-   in x64's), with whether the call's answer comes back in it */
-static const struct { uint32_t msg; const char *f; int out; } msg_layouts[] = {
-    { 0x0046, "hhddddd", 1 },           /* WM_WINDOWPOSCHANGING: WINDOWPOS (DefWindowProc's changes back) */
-    { 0x0047, "hhddddd", 0 },           /* WM_WINDOWPOSCHANGED */
-    { 0x002B, "dddddhhddddp", 0 },      /* WM_DRAWITEM: DRAWITEMSTRUCT */
-    { 0x002C, "dddddp", 1 },            /* WM_MEASUREITEM: MEASUREITEMSTRUCT */
-    { 0x002D, "dddhp", 0 },             /* WM_DELETEITEM: DELETEITEMSTRUCT */
-    { 0x0039, "ddhdpdpd", 0 },          /* WM_COMPAREITEM: COMPAREITEMSTRUCT */
-    { 0x004A, "pdp", 0 },               /* WM_COPYDATA: COPYDATASTRUCT (its data where the program has it) */
-};
-
-static uint32_t lay_size32(const char *f)
-{
-    return 4 * (uint32_t)strlen(f);
-}
-
-/* i386's at s as x64's at d: x64's size */
-static uint32_t lay_in(const char *f, const uint32_t *s, uint8_t *d)
-{
-    uint32_t at = 0, al = 4;
-    for (; *f; f++, s++) {
-        if (*f == 'd') {
-            memcpy(d + at, s, 4), at += 4;
-            continue;
-        }
-        at = (at + 7) & ~7u, al = 8;
-        uint64_t v = *f == 'h' ? h64(*s) : (uint64_t)*s;
-        memcpy(d + at, &v, 8), at += 8;
-    }
-    return (at + al - 1) & ~(al - 1);
-}
-
-static void lay_out(const char *f, const uint8_t *s, uint32_t *d)
-{
-    uint32_t at = 0;
-    for (; *f; f++, d++) {
-        if (*f == 'd') {
-            memcpy(d, s + at, 4), at += 4;
-            continue;
-        }
-        at = (at + 7) & ~7u;
-        uint64_t v;
-        memcpy(&v, s + at, 8), at += 8;
-        *d = h32(v);
-    }
-}
-
 static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
 {
     if (!p)
