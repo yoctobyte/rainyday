@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
+#include "../bpfdev.h"
 #include "../proc.h"
 #include "../kprintf.h"
 #include "../errno.h"
@@ -825,6 +826,21 @@ static int route4(uint32_t src, uint32_t dst, int local, struct netdev **d, uint
     return *d ? 3 : 0;
 }
 
+struct cgroup *net_tx_cg;
+struct rx_pkt net_rx_pkt;
+
+int cg_out(const uint8_t *pkt, size_t len, int ifindex)
+{
+    struct cgroup *cg = net_tx_cg;
+    net_tx_cg = 0;                      /* (what it makes us send, a neighbour asked for: not the socket's) */
+    return !cgskb_on || cgskb_allowed(cg, 1, pkt, len, ifindex);
+}
+
+int cg_in(struct cgroup *cg)
+{
+    return !cgskb_on || cgskb_allowed(cg, 0, net_rx_pkt.p, net_rx_pkt.len, net_rx_pkt.iif);
+}
+
 /* a whole packet of ours out: the filter's output and postrouting hooks
    (IP_FILTERED: dropped), routed again if output's NAT changed its
    destination (a dnat or redirect, as Linux's ip_route_me_harder) */
@@ -840,7 +856,7 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
     uint32_t nd = get32(pkt + 16);
     if (nd != dst && !(k = route4(src, nd, to_us(nd), &d, &hop)))
         return -1;
-    if (!nft_hook(NFT_POSTROUTING, pkt, total, 0, k == 1 ? 1 : d->index))
+    if (!nft_hook(NFT_POSTROUTING, pkt, total, 0, k == 1 ? 1 : d->index) || !cg_out(pkt, total, k == 1 ? 1 : d->index))
         return IP_FILTERED;
     if (k == 1)
         return loop_send(pkt, total);
@@ -1061,6 +1077,7 @@ static void ip_rx_whole(const uint8_t *in, size_t total, int iif)
     if (!nft_hook(NFT_INPUT, p, total, iif, 0))
         goto out;
     uint32_t src = get32(h->src);       /* (after input's NAT) */
+    net_rx_pkt = (struct rx_pkt){ p, total, iif };
     int raw = raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
     size_t plen = total - hl;

@@ -1,4 +1,4 @@
-/* Rainyday: device programs on cgroups (ticket 0202): bpf(2)'s PROG_LOAD,
+/* Rainyday: device programs on cgroups (ticket 0206): bpf(2)'s PROG_LOAD,
    ATTACH, QUERY, DETACH, GET_FD_BY_ID, OBJ_GET_INFO_BY_FD as runc uses them.
    A child in a cgroup whose program lets only /dev/null be used (and
    /dev/zero read): opens, mknod; a program on a cgroup above counts too

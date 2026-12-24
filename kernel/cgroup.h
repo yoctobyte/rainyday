@@ -22,6 +22,9 @@ struct cgroup *cgroup_current(void);            /* the current process's */
 struct cgroup *cgroup_parent(struct cgroup *cg);
 struct cgroup *cgroup_of_fd(long fd);           /* a cgroup's directory, open: 0 if it is none */
 struct cgdev;
-struct cgdev **cgroup_devs(struct cgroup *cg);  /* its device programs (bpfdev.c) */
+enum { SLOT_DEVICE, SLOT_INGRESS, SLOT_EGRESS, CGROUP_SLOTS };
+struct cgdev **cgroup_progs(struct cgroup *cg); /* its programs, one list a slot (bpfdev.c) */
+struct cgroup *cgroup_hold(struct cgroup *cg);  /* (a socket's: the cgroup it was made in) */
+void cgroup_put(struct cgroup *cg);
 struct inode *cgroup_mount_root(void);          /* what a cgroup2 mount shows: the caller's namespace's root */
 #endif

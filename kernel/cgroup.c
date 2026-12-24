@@ -60,7 +60,7 @@ struct cgroup {
     uint64_t period_at, used;           /* the period that runs, and what it and below used of its quota */
     uint64_t throttled_at, throttled_in;    /* since when it waits (0: it does not); the period last counted for it */
     uint64_t nr_periods, nr_throttled, throttled_ns;    /* cpu.stat */
-    struct cgdev *devs;                 /* its device programs (bpfdev.c) */
+    struct cgdev *progs[CGROUP_SLOTS];  /* its device and packet programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
 
@@ -75,9 +75,11 @@ static struct cgroup *cg_of(struct proc *p)
 
 static void put(struct cgroup *cg)
 {
-    if (--cg->refs == 0 && cg != &root_cg) {
-        cgdev_drop(cg->devs);
+    while (--cg->refs == 0 && cg != &root_cg) {     /* (each holds its parent: a socket's cgroup may be long removed) */
+        struct cgroup *up = cg->parent;
+        cgdev_drop(cg->progs);
         kfree(cg);
+        cg = up;
     }
 }
 
@@ -101,7 +103,9 @@ int cgroup_holds(struct cgroup *cg, struct proc *p)
     return 0;
 }
 #endif
-struct cgdev **cgroup_devs(struct cgroup *cg) { return &cg->devs; }
+struct cgdev **cgroup_progs(struct cgroup *cg) { return cg->progs; }
+struct cgroup *cgroup_hold(struct cgroup *cg) { cg->refs++; return cg; }
+void cgroup_put(struct cgroup *cg) { if (cg) put(cg); }
 
 struct cgroup *cgroup_of_fd(long fd)
 {
@@ -928,7 +932,7 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     struct cgroup *cg = kzalloc(sizeof *cg);
     if (!cg)
         return -ENOMEM;
-    cg->parent = parent;
+    cg->parent = cgroup_hold(parent);
     cg->dir = ip;
     cg->refs = 1;
     cg->pids_max = -1;

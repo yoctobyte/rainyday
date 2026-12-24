@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rainyday: Docker (tickets 0164, 0202), run in an Alpine guest on Rainyday, e.g.
+# Rainyday: Docker (tickets 0164, 0206), run in an Alpine guest on Rainyday, e.g.
 #   (this file copied to ROOT/root/docker.sh)
 #   SPACE=2500 WAIT=200 QEMU_EXTRA="-m 2048 -smp 4" CMDS="sh /root/docker.sh" tools/alpineboot.sh KERNEL.elf ROOT
 # One "DK ok|FAIL name" line per check; needs the network (apk, and one

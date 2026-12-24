@@ -6,6 +6,7 @@
 #ifdef ARCH_OWN_ABI
 #include "asm/abi.h"
 #endif
+#include "../cgroup.h"
 #include "../ownabi.h"
 #include "net.h"
 #include "socket.h"
@@ -45,6 +46,7 @@ struct socket *sock_new(int type, int proto)
     s->net = net_now();
     anon_own_init(&s->own, 0777);
     net_hold(s->net);
+    s->cg = cgroup_hold(cgroup_current());
     s->next = sockets;
     sockets = s;
     return s;
@@ -83,6 +85,7 @@ void sock_close(struct socket *s)
             break;
         }
     net_put(s->net);
+    cgroup_put(s->cg);
     kfree(s);
 }
 
@@ -246,7 +249,7 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
             best_score = score;
         }
     }
-    if (best)
+    if (best && cg_in(best->cg))
         udp_deliver(best, src, sport, seg + sizeof *h, ulen - sizeof *h);
     return best != 0;
 }
@@ -262,6 +265,8 @@ static int takes6(struct socket *s)
 
 static void deliver6(struct socket *s, const uint8_t *src, uint16_t sport, int iif, const uint8_t *data, size_t len)
 {
+    if (!cg_in(s->cg))
+        return;
     struct dgram meta;
     memset(&meta, 0, sizeof meta);
     meta.is6 = 1;
@@ -603,6 +608,7 @@ void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
 static void tx_begin(struct socket *s)
 {
     net_tx_mark = s->mark;
+    net_tx_cg = s->cg;
     ip_dontfrag = s->pmtudisc4 == 2 || s->pmtudisc4 == 3;
     ip6_dontfrag = s->dontfrag6 || s->pmtudisc6 == 2 || s->pmtudisc6 == 3;
 }
@@ -610,6 +616,7 @@ static void tx_begin(struct socket *s)
 static void tx_end(void)
 {
     net_tx_mark = 0;
+    net_tx_cg = 0;
     ip_dontfrag = ip6_dontfrag = 0;
 }
 
@@ -653,7 +660,8 @@ void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len)
         if (s->domain != AF_INET || s->proto != IPPROTO_ICMP || s->type != SOCK_DGRAM ||
             s->lport != id || s->net != net_now())
             continue;
-        udp_deliver(s, src, 0, msg, len);
+        if (cg_in(s->cg))
+            udp_deliver(s, src, 0, msg, len);
     }
 }
 

@@ -177,6 +177,11 @@ struct fib_rule {
     int suppress_plen;                  /* -1: none */
 };
 extern uint32_t net_tx_mark;
+struct cgroup;
+extern struct cgroup *net_tx_cg;        /* the sending socket's cgroup, around ip_send: for its one packet */
+extern struct rx_pkt { const uint8_t *p; size_t len; int iif; } net_rx_pkt;     /* the packet being given to sockets */
+int cg_out(const uint8_t *pkt, size_t len, int ifindex);   /* the cgroups' packet programs: may it go? */
+int cg_in(struct cgroup *cg);           /* may a socket of cg's have net_rx_pkt? */
 struct netdev *fib_lookup(uint32_t dst, uint32_t mark, uint32_t *hop);
 int fib_route_add(const struct fib_route *r, int replace, int excl);
 int fib_route_del(const struct fib_route *r, int any_metric);

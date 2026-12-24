@@ -589,7 +589,7 @@ int raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint3
         if (s->connected && s->rip != src)
             continue;
         uint32_t keep = filter_keep(s, pkt, len, &c);
-        if (!keep)
+        if (!keep || !cg_in(s->cg))
             continue;
         struct dgram meta;
         memset(&meta, 0, sizeof meta);
@@ -607,13 +607,19 @@ long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n)
             return n < 20 ? -EINVAL : -EMSGSIZE;
         uint8_t pkt[ETH_MTU];
         memcpy(pkt, buf, n);
-        if (ip_send_packet(pkt, n, dst) < 0)
-            return -ENETUNREACH;
+        net_tx_mark = s->mark, net_tx_cg = s->cg;
+        int r = ip_send_packet(pkt, n, dst);
+        net_tx_mark = 0, net_tx_cg = 0;
+        if (r < 0)
+            return r == IP_FILTERED ? -EPERM : -ENETUNREACH;
         return (long)n;
     }
     if (n > ETH_MTU - 20)
         return -EMSGSIZE;
-    if (ip_send(s->lip, dst, (uint8_t)s->proto, buf, n) < 0)
-        return -ENETUNREACH;
+    net_tx_mark = s->mark, net_tx_cg = s->cg;
+    int r = ip_send(s->lip, dst, (uint8_t)s->proto, buf, n);
+    net_tx_mark = 0, net_tx_cg = 0;
+    if (r < 0)
+        return r == IP_FILTERED ? -EPERM : -ENETUNREACH;
     return (long)n;
 }

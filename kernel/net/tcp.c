@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
+#include "../cgroup.h"
 #include "../proc.h"
 #include "../fs.h"
 #include "../errno.h"
@@ -149,6 +150,7 @@ struct tcb {
     struct tcb *qnext;                  /* the listener's accept queue */
     struct tcb *next;
     struct ns *net;                     /* its network namespace (held) */
+    struct cgroup *cg;                  /* its socket's or listener's cgroup (held; 0206) */
 };
 
 static struct tcb *tcbs;
@@ -263,15 +265,19 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
             return -ENETUNREACH;
         h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
         net_tx_mark = t->sock ? t->sock->mark : 0;
+        net_tx_cg = t->cg;
         int r6 = ip6_send(src6, t->rip6, t->scope, IPPROTO_TCP, 0, seg, hl + len);
         net_tx_mark = 0;
+        net_tx_cg = 0;
         return r6 == IP_FILTERED ? -1 : r6;
     }
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
     net_tx_mark = t->sock ? t->sock->mark : 0;
+    net_tx_cg = t->cg;
     int r = ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
     net_tx_mark = 0;
+    net_tx_cg = 0;
     return r;
 }
 
@@ -340,7 +346,7 @@ static int tcb_bufs(struct tcb *t)
 }
 
 /* bufs: with its buffers (a half-open one has none) */
-static struct tcb *tcb_new(int bufs)
+static struct tcb *tcb_new(int bufs, struct cgroup *cg)
 {
     struct tcb *t = kzalloc(sizeof *t);
     if (!t)
@@ -355,6 +361,7 @@ static struct tcb *tcb_new(int bufs)
     t->mss = MSS_DEFAULT;
     t->net = net_now();
     net_hold(t->net);
+    t->cg = cgroup_hold(cg);
     t->next = tcbs;
     tcbs = t;
     return t;
@@ -453,6 +460,7 @@ static void tcb_free(struct tcb *t)
     kfree(t->sbuf);
     kfree(t->rbuf);
     net_put(t->net);
+    cgroup_put(t->cg);
     kfree(t);
 }
 
@@ -803,6 +811,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
 
     uint32_t swnd;                      /* the peer's window, scaled (synchronized states) */
     struct tcb *t = find(src, sport, dst, dport);
+    if (t && !cg_in(t->cg))
+        return;                         /* (its cgroup's packet programs) */
     if (t && t->state == TIME_WAIT && !t->sock && !t->listener &&
         (flags & (F_SYN | F_ACK | F_RST)) == F_SYN && seq_lt(t->rcv_nxt, seq)) {
         /* a new connection from the same port, past all the old one sent
@@ -833,7 +843,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             }
             if (l->nq >= l->backlog)
                 return;                 /* the accept queue full: dropped, as Linux */
-            struct tcb *c = tcb_new(1);
+            struct tcb *c = tcb_new(1, t->cg);
             if (!c)
                 return;
             c->lip = dst;
@@ -862,7 +872,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             send_cookie(src, dst, sport, dport, seq, seg + sizeof *h, hl - sizeof *h);
             return;
         }
-        struct tcb *c = tcb_new(0);
+        struct tcb *c = tcb_new(0, t->cg);
         if (!c)
             return;
         c->state = SYN_RCVD;
@@ -1228,7 +1238,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
         s->lport = ephemeral_port(SOCK_STREAM);
     if (!s->lport)
         return -EADDRNOTAVAIL;          /* (none free, as Linux) */
-    struct tcb *t = tcb_new(1);
+    struct tcb *t = tcb_new(1, s->cg);
     if (!t)
         return -ENOMEM;
     t->lport = s->lport;
@@ -1286,7 +1296,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
         s->lport = ephemeral_port(SOCK_STREAM);
     if (!s->lport)
         return -EADDRNOTAVAIL;
-    struct tcb *t = tcb_new(1);
+    struct tcb *t = tcb_new(1, s->cg);
     if (!t)
         return -ENOMEM;
     t->v6 = 1;
@@ -1354,7 +1364,7 @@ int tcp_listen(struct socket *s, int backlog)
             (((o->acc & acc & ACC4) && (o->lip == s->lip || !o->lip || !s->lip)) ||
              ((o->acc & acc & ACC6) && (in6_eq(o->lip6, s->lip6) || in6_is_any(o->lip6) || in6_is_any(s->lip6)))))
             return -EADDRINUSE;
-    struct tcb *t = tcb_new(0);
+    struct tcb *t = tcb_new(0, s->cg);
     if (!t)
         return -ENOMEM;
     t->state = LISTEN;

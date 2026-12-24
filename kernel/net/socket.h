@@ -89,6 +89,7 @@ struct socket {
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
     struct ns *net;             /* its network namespace (held): where it was made */
+    struct cgroup *cg;          /* the cgroup it was made in (held): whose packet programs are asked (0206) */
     uint32_t nl_groups;         /* AF_NETLINK: the multicast groups it listens to (bind) */
     int reuseaddr;              /* SO_REUSEADDR: a stream bind shares the port with others' not listening */
     int broadcast;              /* SO_BROADCAST: a UDP socket may send to a broadcast address */

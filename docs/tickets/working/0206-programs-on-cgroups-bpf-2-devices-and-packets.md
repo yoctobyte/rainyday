@@ -1,5 +1,5 @@
 ---
-id: 0202
+id: 0206
 type: feature
 area: proc
 prio: 50
@@ -10,7 +10,7 @@ created: 2026-12-24
 summary: runc (Docker), crun and systemd give a cgroup its device rules as an eBPF program; without bpf(2) no container of theirs starts
 ---
 
-# 0202 Device programs on cgroups: bpf(2) for BPF_CGROUP_DEVICE
+# 0206 Programs on cgroups: bpf(2) for devices and packets
 
 On cgroup v2 there is no devices controller: runc, crun and systemd
 (DeviceAllow=) load a small eBPF program and attach it to the cgroup, and

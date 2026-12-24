@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "../bpfdev.h"
 #include "../cgroup.h"
 #include "config.h"
 #include "../sysrq.h"
@@ -845,7 +846,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     if (f->kind == FILE_SECCOMP)
         return ksnprintf(buf, n, "anon_inode:seccomp notify");
     if (f->kind == FILE_BPF)
-        return ksnprintf(buf, n, "anon_inode:bpf-prog");
+        return ksnprintf(buf, n, bpf_is_map(f->priv) ? "anon_inode:bpf-map" : "anon_inode:bpf-prog");
     if (f->kind == FILE_LANDLOCK)
         return ksnprintf(buf, n, "anon_inode:[landlock-ruleset]");
     if (f->inode && fs_name(f->mnt, f->inode, buf, n) == 0)

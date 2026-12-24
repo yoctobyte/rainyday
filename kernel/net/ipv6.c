@@ -600,7 +600,8 @@ static int out_dev(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, siz
         mtu = (size_t)pm;
     if (len > mtu && (pkt[6] == IPPROTO_TCP || ip6_dontfrag || mtu < 56))
         return -EMSGSIZE;
-    if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, d->index) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, d->index))
+    if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, d->index) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, d->index) ||
+        !cg_out(pkt, len, d->index))
         return IP_FILTERED;
     if (len > mtu)
         return frag_out6(d, hop, pkt, len, mtu);
@@ -660,7 +661,7 @@ static int output6(uint8_t *pkt, size_t len, int oif)
             return -ENETUNREACH;
         if (len > 65536)
             return -EMSGSIZE;
-        if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, 1) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, 1))
+        if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, 1) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, 1) || !cg_out(pkt, len, 1))
             return IP_FILTERED;
         loop6(pkt, len);
         return 0;
@@ -986,6 +987,7 @@ static void rx6(struct netdev *d, const uint8_t *pkt, size_t len, int iif)
         return;
     const uint8_t *l4 = pkt + at;
     size_t l4len = len - at;
+    net_rx_pkt = (struct rx_pkt){ pkt, len, iif };
     int raw = raw6_rx(pkt, len, nh, l4, l4len);
     switch (nh) {
     case IPPROTO_ICMPV6:
