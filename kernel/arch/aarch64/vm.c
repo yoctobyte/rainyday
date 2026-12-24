@@ -250,7 +250,7 @@ static int asid_get(uint64_t pml4)
 void vm_switch(uint64_t pml4)
 {
     int none = pml4 == vm_kernel_pml4();
-    if (!none && cpu_v2 == 1 && this_cpu->cr3 != pml4)
+    if (!none && (cpu_flaws & FLAW_V2_CALL) && this_cpu->cr3 != pml4)
         psci(SMCCC_WORKAROUND_1, 0, 0, 0);
     if (kpti_on) {                      /* (the ASID is TTBR1's: no program's tables while it changes) */
         write_sysreg(image_phys(empty_pgd), ttbr0_el1);

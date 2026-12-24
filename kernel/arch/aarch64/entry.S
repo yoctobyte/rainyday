@@ -132,10 +132,37 @@ from_kernel:
         bl      trap
         b       trap_exit
 
+/* Spectre v2 by the branch history (cpu.c): w6 says how. x0 and x4 are kept */
+clear_history:
+        ands    w7, w6, #0x3F
+        b.eq    2f
+1:      b       . + 4
+        subs    w7, w7, #1
+        b.ne    1b
+2:      hint    #22                             /* CLRBHB; nothing on a CPU without it */
+        tst     w6, #0x180
+        b.eq    4f
+        mov     x20, x0                         /* (the call may change x0 to x3) */
+        mov     w0, #0x3FFF
+        movk    w0, #0x8000, lsl #16            /* SMCCC_WORKAROUND_3 */
+        tbnz    w6, #8, 3f
+        smc     #0
+        mov     x0, x20
+        b       4f
+3:      hvc     #0
+        mov     x0, x20
+4:      dsb     nsh
+        isb
+        b       history_clear
+
 from_user:
         mrs     x1, sp_el0
         SAVE_REST
         mov     x29, xzr
+        adrp    x6, bhb_clear                   /* (cpu.c; no indirect branch before this is done) */
+        ldr     w6, [x6, #:lo12:bhb_clear]
+        cbnz    w6, clear_history
+history_clear:
         cbnz    x0, 1f
         lsr     x4, x4, #26
         cmp     x4, #0x15                       /* SVC from AArch64 */

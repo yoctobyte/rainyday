@@ -40,6 +40,7 @@ void cpu_init(void)
     __asm__ volatile ("msr oslar_el1, xzr");
     write_sysreg(0, tpidrro_el0);
     isb();
+    cpu_flaws_here();
 }
 
 static __attribute__((noinline)) void smash(volatile uint64_t n)
@@ -316,22 +317,97 @@ static int cmdline_has(const char *w)
     return 0;
 }
 
-/* Spectre v2 (0163): the indirect branch predictions one program trained must
-   not steer another. The CPUs open to it that Arm made before CSV2 have an
-   instruction of their own for that, which only the firmware may use: it
-   is asked each time another address space is loaded (vm.c), as Linux does.
-   (The CPUs taken as alike.) nospectre_v2: not. */
-int cpu_v2;
-
-void cpu_v2_init(void)
+/* Arm's names for its own CPUs (MIDR_EL1's part number) */
+static int part_in(const uint16_t *list)
 {
-    if (ID_FIELD(id_aa64pfr0_el1, 56) || cmdline_has("nospectre_v2") || cmdline_has("mitigations=off") ||
-        psci(PSCI_FEATURES, SMCCC_VERSION, 0, 0) < 0 || psci(SMCCC_VERSION, 0, 0, 0) < 0x10001)
+    uint64_t id = read_sysreg(midr_el1);
+    for (; *list; list++)
+        if ((id >> 24 & 0xFF) == 0x41 && (id >> 4 & 0xFFF) == *list)
+            return 1;
+    return 0;
+}
+
+/* Which of the flaws this CPU has, and what is done, added to what the others
+   said (one CPU at a time: they start in turn). By what the CPU says of itself
+   (ID_AA64PFR0_EL1: CSV3, CSV2) and, of those made before it did, by Arm's list.
+   - Spectre v2: the indirect branch predictions one program trained must not
+     steer another. The CPUs open to it that were made before CSV2 have an
+     instruction of their own for that, which only the firmware may use: it is
+     asked each time another address space is loaded (vm.c), as Linux does.
+   - its branch history kind: a program's last branches choose among the
+     predictions the kernel itself trained. The history is overwritten or
+     cleared on each entry from a program, before the first indirect branch.
+     The counts are Linux's (Arm's advice). Where v2 is open, not worth doing.
+   nospectre_v2, nospectre_bhb, mitigations=off: not. */
+int cpu_flaws;
+uint32_t bhb_clear;
+
+static int firmware_has(uint32_t call)  /* 1 yes, 2 not needed on this CPU, 0 no */
+{
+    if (psci(PSCI_FEATURES, SMCCC_VERSION, 0, 0) < 0 || psci(SMCCC_VERSION, 0, 0, 0) < 0x10001)
+        return 0;
+    long r = psci(SMCCC_FEATURES, call, 0, 0);
+    return r == 0 ? 1 : r == 1 ? 2 : 0;
+}
+
+void cpu_flaws_here(void)
+{
+    static const uint16_t simple[] = { 0xD04, 0xD03, 0xD05, 0 };         /* Cortex-A35, A53, A55 */
+    static const uint16_t older[] = { 0xD07, 0xD08, 0xD09, 0 };          /* A57, A72, A73: no Meltdown */
+    static const uint16_t k8[] = { 0xD07, 0xD08, 0 };
+    static const uint16_t k24[] = { 0xD0B, 0xD0D, 0xD0C, 0 };            /* A76, A77, Neoverse N1 */
+    static const uint16_t k32[] = { 0xD41, 0xD42, 0xD4B, 0xD44, 0xD47, 0xD48, 0xD49, 0xD40, 0 };
+                                        /* A78, A78AE, A78C, X1, A710, X2, Neoverse N2, V1 */
+    static const uint16_t by_firmware[] = { 0xD09, 0xD0A, 0 };           /* A73, A75 */
+    int off = cmdline_has("mitigations=off"), f = 0;
+    uint64_t csv2 = ID_FIELD(id_aa64pfr0_el1, 56);
+
+    if (part_in(simple))
         return;
-    long r = psci(SMCCC_FEATURES, SMCCC_WORKAROUND_1, 0, 0);
-    cpu_v2 = r == 0 ? 1 : r == 1 ? 2 : 0;
-    if (cpu_v2 == 1)
+    f |= FLAW_SSB;
+    if (!part_in(older) && !ID_FIELD(id_aa64pfr0_el1, 60))
+        f |= FLAW_MELTDOWN;
+    if (!csv2) {
+        int fw = firmware_has(SMCCC_WORKAROUND_1);
+        if (fw != 2)
+            f |= fw && !off && !cmdline_has("nospectre_v2") ? FLAW_V2_CALL : FLAW_V2_OPEN;
+    }
+    if (csv2 < 3) {
+        uint32_t how = 0;
+        int affected = 1, own = 0;      /* own: the CPU does it itself */
+        if (ID_FIELD(id_aa64mmfr1_el1, 60))
+            own = 1;                    /* (ECBHB: an exception clears it) */
+        else if (ID_FIELD(s3_0_c0_c6_2, 28))    /* ID_AA64ISAR2_EL1 */
+            how = BHB_INSN;
+        else if (part_in(k32))
+            how = 32;
+        else if (part_in(k24))
+            how = 24;
+        else if (part_in(k8))
+            how = 8;
+        else {
+            int fw = firmware_has(SMCCC_WORKAROUND_3);
+            affected = fw == 1 || (part_in(by_firmware) && fw != 2);
+            how = fw == 1 ? psci_is_hvc() ? BHB_HVC : BHB_SMC : 0;
+        }
+        if (affected && ((!own && !how) || off || (f & FLAW_V2_OPEN) || cmdline_has("nospectre_bhb"))) {
+            f |= FLAW_BHB_OPEN;
+        } else if (affected) {
+            f |= FLAW_BHB_DONE;
+            uint32_t n = bhb_clear & 0x3F, m = how & 0x3F;
+            bhb_clear = ((bhb_clear | how) & ~0x3Fu) | (n > m ? n : m);
+        }
+    }
+    cpu_flaws |= f;
+}
+
+void cpu_flaws_say(void)
+{
+    if (cpu_flaws & FLAW_V2_CALL)
         kprintf("rainyday: the firmware clears the branch predictions at each change of program\n");
+    if (bhb_clear)
+        kprintf("rainyday: the branch history is cleared on each entry from a program (%u branches%s%s)\n", bhb_clear & 0x3F,
+                bhb_clear & BHB_INSN ? ", CLRBHB" : "", bhb_clear & (BHB_SMC | BHB_HVC) ? ", the firmware" : "");
 }
 
 /* pti=on: KPTI (off by default as on x86-64: 0163; vm.c asks once) */
@@ -347,7 +423,7 @@ int cpu_param(const char *w)
     if (strcmp(w, "nopan") == 0)
         no_pan = 1;
     else if (strcmp(w, "pti=on") != 0 && strcmp(w, "pti=off") != 0 && strcmp(w, "nopti") != 0 &&
-             strcmp(w, "nospectre_v2") != 0 && strcmp(w, "mitigations=off") != 0)
+             strcmp(w, "nospectre_v2") != 0 && strcmp(w, "nospectre_bhb") != 0 && strcmp(w, "mitigations=off") != 0)
         return 0;
     return 1;
 }

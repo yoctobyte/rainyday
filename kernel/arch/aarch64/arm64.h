@@ -37,8 +37,27 @@ long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c);    /* -1 (not suppor
 #define SMCCC_FEATURES  0x80000001u
 #define SMCCC_WORKAROUND_1 0x80008000u  /* forget the branch predictions */
 
-void cpu_v2_init(void);                 /* cpu.c: Spectre v2 */
-extern int cpu_v2;                      /* what is done: 0 nothing, 1 the firmware's call, 2 not needed, says the firmware */
+#define SMCCC_WORKAROUND_3 0x80003FFFu  /* and the branch history */
+
+/* The CPUs' flaws (0163): each says its own (cpuinfo.c), as a chip may have
+   two kinds. What any of them has: */
+#define FLAW_MELTDOWN   1
+#define FLAW_V2_OPEN    2               /* Spectre v2, nothing done */
+#define FLAW_V2_CALL    4               /* the firmware's call at each change of program */
+#define FLAW_BHB_OPEN   8               /* its branch history kind: nothing done */
+#define FLAW_BHB_DONE   16              /* cleared on each entry from a program (entry.S) */
+#define FLAW_SSB        32
+extern int cpu_flaws;
+void cpu_flaws_here(void);              /* on each CPU (cpu_init) */
+void cpu_flaws_say(void);               /* once all have */
+
+/* bhb_clear, how entry.S clears the history: that many branches in the low
+   bits, and these */
+#define BHB_INSN        0x40            /* CLRBHB */
+#define BHB_SMC         0x80            /* SMCCC_WORKAROUND_3, by SMC or HVC */
+#define BHB_HVC         0x100
+extern uint32_t bhb_clear;
+int psci_is_hvc(void);                  /* setup.c */
 
 /* vm.c */
 int cpu_pti_wanted(void);               /* cpu.c */
