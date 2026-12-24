@@ -40,7 +40,9 @@ struct cpu_entry {
     uint64_t handler;                   /* trap_entry */
     uint64_t save[5];                   /* on the way in: r9..r12, CR */
     uint64_t l1d_flush;                 /* on the way out to a program (entry.S): 0 no, 1 ORI, 2 TRIG2 (cpuinfo.c) */
-    uint64_t pad[6];
+    uint64_t entry_flush;               /* on the way in from one, the same way */
+    uint64_t copy_flush;                /* after each copy from or to one (uaccess.S) */
+    uint64_t pad[4];
 };
 extern struct cpu_entry cpu_entries[MAXCPU];
 
