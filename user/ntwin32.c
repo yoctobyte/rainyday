@@ -36,9 +36,9 @@ static int nccreate, create;
 static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
 {
     if (msg == 0x0081)                  /* WM_NCCREATE: its CREATESTRUCT's style, as given */
-        nccreate = ((DWORD *)lp)[8] == 0x00CF0000;
+        nccreate = (((DWORD *)lp)[8] & 0x00CF0000) == 0x00CF0000;   /* (win32k adds WS_CLIPSIBLINGS) */
     if (msg == 0x0001)
-        create = ((DWORD *)lp)[8] == 0x00CF0000;
+        create = (((DWORD *)lp)[8] & 0x00CF0000) == 0x00CF0000;
     if (msg == 0x8001)
         return 42;
     return DefWindowProcW(w, msg, wp, lp);

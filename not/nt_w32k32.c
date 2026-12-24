@@ -71,7 +71,7 @@ int w32k32_init(const char *path64)
 
 static uint32_t ptr32(uint64_t v)               /* (one pointer-sized value, by the rule) */
 {
-    if (v >= W32K_SERVER && v < W32K_SERVER + W32K_SIZE)
+    if (v >= W32K_SERVER && v <= W32K_SERVER + W32K_SIZE)  /* (its end too: DESKTOPINFO's pvDesktopLimit) */
         return W32K_SERVER32 + (uint32_t)(v - W32K_SERVER);
     return (uint32_t)v;
 }
@@ -267,7 +267,7 @@ int w32k32_ci_peek(int pid, uint64_t teb, uint32_t o64, void *v, uint32_t n)
                     return -1;
                 int64_t q = w;
                 uint32_t u = (uint32_t)w;
-                if (u >= W32K_SERVER32 && u < W32K_SERVER32 + W32K_SIZE)
+                if (u >= W32K_SERVER32 && u <= W32K_SERVER32 + W32K_SIZE)
                     q = (int64_t)(W32K_SERVER + (u - W32K_SERVER32));
                 else if (w >= -256)
                     q = w;
