@@ -767,7 +767,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -783,6 +783,54 @@ static uint64_t a_get(struct call *c, int i)
 }
 
 /* one structure at the program's p (i386), as x64's into the overlay: its address there (0: p is 0; -1: not read) */
+/* a message's lParam structure by its fields (d a DWORD, h a handle, p a pointer or ULONG_PTR: 8 bytes, aligned,
+   in x64's), with whether the call's answer comes back in it */
+static const struct { uint32_t msg; const char *f; int out; } msg_layouts[] = {
+    { 0x0046, "hhddddd", 1 },           /* WM_WINDOWPOSCHANGING: WINDOWPOS (DefWindowProc's changes back) */
+    { 0x0047, "hhddddd", 0 },           /* WM_WINDOWPOSCHANGED */
+    { 0x002B, "dddddhhddddp", 0 },      /* WM_DRAWITEM: DRAWITEMSTRUCT */
+    { 0x002C, "dddddp", 1 },            /* WM_MEASUREITEM: MEASUREITEMSTRUCT */
+    { 0x002D, "dddhp", 0 },             /* WM_DELETEITEM: DELETEITEMSTRUCT */
+    { 0x0039, "ddhdpdpd", 0 },          /* WM_COMPAREITEM: COMPAREITEMSTRUCT */
+    { 0x004A, "pdp", 0 },               /* WM_COPYDATA: COPYDATASTRUCT (its data where the program has it) */
+};
+
+static uint32_t lay_size32(const char *f)
+{
+    return 4 * (uint32_t)strlen(f);
+}
+
+/* i386's at s as x64's at d: x64's size */
+static uint32_t lay_in(const char *f, const uint32_t *s, uint8_t *d)
+{
+    uint32_t at = 0, al = 4;
+    for (; *f; f++, s++) {
+        if (*f == 'd') {
+            memcpy(d + at, s, 4), at += 4;
+            continue;
+        }
+        at = (at + 7) & ~7u, al = 8;
+        uint64_t v = *f == 'h' ? h64(*s) : (uint64_t)*s;
+        memcpy(d + at, &v, 8), at += 8;
+    }
+    return (at + al - 1) & ~(al - 1);
+}
+
+static void lay_out(const char *f, const uint8_t *s, uint32_t *d)
+{
+    uint32_t at = 0;
+    for (; *f; f++, d++) {
+        if (*f == 'd') {
+            memcpy(d, s + at, 4), at += 4;
+            continue;
+        }
+        at = (at + 7) & ~7u;
+        uint64_t v;
+        memcpy(&v, s + at, 8), at += 8;
+        *d = h32(v);
+    }
+}
+
 static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
 {
     if (!p)
@@ -887,13 +935,12 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint32_t *)b = 24;
         n = 24;
         break;
-    case K_WINPOS:                      /* WINDOWPOS: hwnd, hwndInsertAfter, x, y, cx, cy, flags (28 bytes to 40) */
-        if (peek(c->q.pid, p, w, 28))
+    default:                            /* K_LAYOUT, msg_layouts' entry in the upper bits */
+        if ((kind & 0xFF) != K_LAYOUT || (uint32_t)kind >> 8 >= sizeof msg_layouts / sizeof msg_layouts[0])
             return (uint64_t)-1;
-        *(uint64_t *)b = h64(w[0]);
-        *(uint64_t *)(b + 8) = h64(w[1]);
-        memcpy(b + 16, &w[2], 20);
-        n = 40;
+        if (peek(c->q.pid, p, w, lay_size32(msg_layouts[kind >> 8].f)))
+            return (uint64_t)-1;
+        n = lay_in(msg_layouts[kind >> 8].f, w, b);
         break;
     case K_CBINFO:                      /* CALL_BACK_INFO: CallBack, Context */
         if (peek(c->q.pid, p, w, 8))
@@ -949,11 +996,9 @@ static void conv_out(struct ov *o, const struct ovout *u)
         memcpy(&w[1], b + 8, 60);
         poke(o->pid, u->to, w, 64);
         break;
-    case K_WINPOS:                      /* (what DefWindowProc made of it: WM_WINDOWPOSCHANGING's) */
-        w[0] = h32(*(const uint64_t *)b);
-        w[1] = h32(*(const uint64_t *)(b + 8));
-        memcpy(&w[2], b + 16, 20);
-        poke(o->pid, u->to, w, 28);
+    case K_LAYOUT:                      /* (what the call made of it: WM_WINDOWPOSCHANGING's, WM_MEASUREITEM's) */
+        lay_out(msg_layouts[u->kind >> 8].f, b, w);
+        poke(o->pid, u->to, w, lay_size32(msg_layouts[u->kind >> 8].f));
         break;
     case K_WCEX:
         w[0] = 48;
@@ -1052,15 +1097,20 @@ int w32k32_args_in(struct call *c)
         }
         return 0;
     }
-    if (!strcmp(name, "NtUserMessageCall") && (a_get(c, 1) == 0x46 || a_get(c, 1) == 0x47) && a_get(c, 3) &&
-        o->nout < 4) {                  /* (WM_WINDOWPOSCHANGING/CHANGED's lParam, a WINDOWPOS: a window procedure's
-                                           DefWindowProc, or a SendMessage; back after it, CHANGING's changes) */
-        uint64_t p = a_get(c, 3), q = conv_in(c, o, K_WINPOS, p);
-        if (q != (uint64_t)-1) {
-            a_set(c, 3, q);
-            o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)K_WINPOS };
+    if (!strcmp(name, "NtUserMessageCall") && a_get(c, 3) && o->nout < 4) {
+        /* (a message's lParam structure with pointer-sized fields: a window procedure's DefWindowProc, or a
+           SendMessage to another thread's window; back after it where the answer is in it) */
+        for (uint32_t i = 0; i < sizeof msg_layouts / sizeof msg_layouts[0]; i++) {
+            if (msg_layouts[i].msg != (uint32_t)a_get(c, 1))
+                continue;
+            uint64_t p = a_get(c, 3), q = conv_in(c, o, K_LAYOUT | (int)i << 8, p);
+            if (q != (uint64_t)-1) {
+                a_set(c, 3, q);
+                if (msg_layouts[i].out)
+                    o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)(K_LAYOUT | i << 8) };
+            }
+            return 0;
         }
-        return 0;
     }
     if (!strcmp(name, "NtUserMessageCall") && a_get(c, 5) == 0x02B8 /* FNID_SENDMESSAGECALLBACK */ && a_get(c, 4)) {
         uint64_t q = conv_in(c, o, K_CBINFO, a_get(c, 4));
