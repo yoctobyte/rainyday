@@ -581,6 +581,25 @@ int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, 
         *tag = (uint64_t)msg | (uint64_t)(uint32_t)ls << 32;
         return 0;
     }
+    if (api == 1 && len >= 40) {        /* SENDASYNCPROC_CALLBACK_ARGUMENTS: Callback, hwnd, Msg, Context, Result */
+        uint32_t *b = calloc(1, 20);
+        if (!b)
+            return -1;
+        for (int i = 0; i < 5; i++)
+            b[i] = h32(*(const uint64_t *)(a + 8 * i));
+        *out = (uint8_t *)b, *olen = 20, *tag = 0;
+        return 0;
+    }
+    if (api == 6 && len >= 16) {        /* LOADMENU_CALLBACK_ARGUMENTS: hModule, InterSource, MenuName[] */
+        uint8_t *b = calloc(1, len - 8);
+        if (!b)
+            return -1;
+        *(uint32_t *)b = h32(*(const uint64_t *)a);
+        *(uint32_t *)(b + 4) = h32(*(const uint64_t *)(a + 8));
+        memcpy(b + 8, a + 16, len - 16);
+        *out = b, *olen = len - 8, *tag = 0;
+        return 0;
+    }
     if (api == 4 && len >= W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE) {    /* a hook procedure: HOOKPROC_CALLBACK_ARGUMENTS */
         const uint32_t H = W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE, H32 = W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE;
         uint32_t n = len - H;
@@ -621,6 +640,14 @@ int w32k32_cb_args(uint32_t api, const uint8_t *a, uint32_t len, uint8_t **out, 
 void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len, uint8_t **out, uint32_t *olen)
 {
     *out = 0;
+    if (api == 6 && len >= 4) {         /* (a menu's handle: an LRESULT) */
+        uint64_t *b = calloc(1, 8);
+        if (!b)
+            return;
+        *b = h64(*(const uint32_t *)r);
+        *out = (uint8_t *)b, *olen = 8;
+        return;
+    }
     if (api == 4 && len >= W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE) {
         const uint32_t H = W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE, H32 = W32K32_HOOKPROC_CALLBACK_ARGUMENTS_SIZE;
         int id = (int8_t)(tag & 0xFF), code = (int8_t)(tag >> 8 & 0xFF);

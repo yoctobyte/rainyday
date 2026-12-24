@@ -54,6 +54,8 @@ __declspec(dllimport) int __stdcall UnhookWindowsHookEx(HANDLE);
 __declspec(dllimport) LRESULT __stdcall CallNextHookEx(HANDLE, int, unsigned, long);
 __declspec(dllimport) DWORD __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) DWORD __stdcall GetTickCount(void);
+typedef void (__stdcall *SENDASYNCPROC)(HANDLE, unsigned, DWORD, LRESULT);
+__declspec(dllimport) int __stdcall SendMessageCallbackW(HANDLE, unsigned, unsigned, long, SENDASYNCPROC, DWORD);
 __declspec(dllimport) int __stdcall PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
 __declspec(dllimport) int __stdcall GetClientRect(HANDLE, RECT *);
 __declspec(dllimport) int __stdcall GetWindowRect(HANDLE, RECT *);
@@ -81,7 +83,15 @@ static void hex(const char *what, DWORD v)    /* (a diagnosis line: what=0x...) 
     say_n(b, (DWORD)n);
 }
 
-static int nccreate, create, posted, painted, cbt_seen, getmsg_seen;
+static int nccreate, create, posted, painted, cbt_seen, getmsg_seen, async_seen;
+static HANDLE main_w;
+
+/* SendMessageCallback's: the window, the message, the context, the procedure's result */
+static void __stdcall async_cb(HANDLE w, unsigned msg, DWORD ctx, LRESULT r)
+{
+    if (w == main_w && msg == 0x8001 && ctx == 0x1234 && r == 42)
+        async_seen = 1;
+}
 
 /* WH_CBT: HCBT_CREATEWND's CBT_CREATEWNDW (its CREATESTRUCTW: the size, the name), a window made smaller */
 static LRESULT __stdcall cbt(int code, unsigned wp, long lp)
@@ -214,6 +224,18 @@ void __stdcall start(void)
         UnhookWindowsHookEx(h1);
         UnhookWindowsHookEx(h2);
         DestroyWindow(w2);
+    }
+    {   /* SendMessageCallback: its procedure called from the message loop (USER32_CALLBACK_SENDASYNCPROC) */
+        MSG m;
+        main_w = w;
+        SendMessageCallbackW(w, 0x8001, 0, 0, async_cb, 0x1234);
+        PostMessageW(w, 0x8006, 0, 0);
+        while (!async_seen && GetMessageW(&m, 0, 0, 0) > 0 && m.msg != 0x8006)
+            ;
+        if (!async_seen)                /* (it may come after the posted one) */
+            PeekMessageW(&m, 0, 0, 0, 1);
+        if (async_seen)
+            say("ntwin32: send callback ok\n");
     }
     {   /* (a measure, not a check: 1000 posted and peeked messages, the win32k call path's cost) */
         MSG m;
