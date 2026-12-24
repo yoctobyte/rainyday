@@ -79,6 +79,7 @@ EXPORTS
     RtlCreateProcessParametersEx = notext_RtlCreateProcessParametersEx
     RtlWow64GetProcessMachines = notext_RtlWow64GetProcessMachines
     RtlWow64GetThreadContext = notext_RtlWow64GetThreadContext
+    RtlWow64SetThreadContext = notext_RtlWow64SetThreadContext
     RtlWow64PopAllCrossProcessWorkFromWorkList = notext_RtlWow64PopAllCrossProcessWorkFromWorkList
     RtlWow64PopCrossProcessWorkFromFreeList = notext_RtlWow64PopCrossProcessWorkFromFreeList
     RtlWow64PushCrossProcessWorkOntoFreeList = notext_RtlWow64PushCrossProcessWorkOntoFreeList

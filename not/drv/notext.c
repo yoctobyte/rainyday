@@ -909,13 +909,45 @@ NTSTATUS WINAPI notext_RtlWow64GetProcessMachines(HANDLE process, USHORT *curren
     return 0;
 }
 
-NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
+/* a WoW64 thread's 32-bit registers: its CPU area (TEB TlsSlots[1]: USHORT Flags, Machine; the I386_CONTEXT at +4,
+   as peload and nt_thread.c fill it, Wine's RtlWow64GetCpuAreaInfo's layout); this thread's only for now (0200).
+   The parts by WOW64_CONTEXT's flags: control 0xB4..0xCC, integer 0x9C..0xB4, segments 0x8C..0x9C,
+   floating point 0x1C..0x8C, debug 0x04..0x1C, extended 0xCC..0x2CC */
+static const struct { ULONG flag, at, end; } wow_ctx_parts[] = {
+    { 0x01, 0xB4, 0xCC }, { 0x02, 0x9C, 0xB4 }, { 0x04, 0x8C, 0x9C }, { 0x08, 0x1C, 0x8C }, { 0x10, 0x04, 0x1C },
+    { 0x20, 0xCC, 0x2CC },
+};
+
+static BYTE *wow_cpu_context(HANDLE thread)
 {
     if (thread != GetCurrentThread() && GetThreadId(thread) != GetCurrentThreadId())
+        return 0;
+    BYTE *cpu = ((void **)((BYTE *)NtCurrentTeb() + 0x1480))[1];   /* (TlsSlots[WOW64_TLS_CPURESERVED]) */
+    return cpu && *(USHORT *)(cpu + 2) == IMAGE_FILE_MACHINE_I386 ? cpu + 4 : 0;
+}
+
+static NTSTATUS wow_ctx_copy(HANDLE thread, BYTE *c, int set)
+{
+    BYTE *cpu = wow_cpu_context(thread);
+    if (!cpu)
         return NOTEXT_STATUS_NOT_IMPLEMENTED;
-    if (c->ContextFlags & WOW64_CONTEXT_CONTROL)
-        c->SegCs = 0x23, c->SegSs = 0x2B;
-    return c->ContextFlags & ~(WOW64_CONTEXT_i386 | WOW64_CONTEXT_CONTROL) ? NOTEXT_STATUS_NOT_IMPLEMENTED : 0;
+    ULONG fl = *(ULONG *)c;
+    for (unsigned i = 0; i < sizeof wow_ctx_parts / sizeof *wow_ctx_parts; i++)
+        if (fl & wow_ctx_parts[i].flag) {
+            ULONG at = wow_ctx_parts[i].at, n = wow_ctx_parts[i].end - at;
+            memcpy(set ? cpu + at : c + at, set ? c + at : cpu + at, n);
+        }
+    return 0;
+}
+
+NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
+{
+    return wow_ctx_copy(thread, (BYTE *)c, 0);
+}
+
+NTSTATUS WINAPI notext_RtlWow64SetThreadContext(HANDLE thread, const WOW64_CONTEXT *c)
+{
+    return wow_ctx_copy(thread, (BYTE *)c, 1);
 }
 
 /* the cross-process work lists (an emulator's, ARM64EC): none here */
