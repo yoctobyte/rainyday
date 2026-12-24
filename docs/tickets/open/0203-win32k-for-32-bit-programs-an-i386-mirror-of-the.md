@@ -63,3 +63,4 @@ rulswtest, both as checks.
 ## Log
 
 - 2026-12-24: opened.
+- 2026-12-24: 12-24 05:40: ReactOS's 32-bit cmd.exe runs /c echo (rulswtest: a check now). The first part of the mirror (SERVERINFO, USER's and GDI's handle tables, DESKTOPINFO, CLIENTTHREADINFO, the TEB32's CLIENTINFO) is enough for user32's and gdi32's DllMains; notext.dll stopped importing ws2_32 (it brought the 64-bit user32 into WoW64 processes). Next: WND/CLS for a 32-bit window, then callbacks
