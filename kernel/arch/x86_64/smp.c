@@ -13,6 +13,7 @@
 #include "../../kmalloc.h"
 #include "../../kprintf.h"
 #include "../../proc.h"
+#include "../../spin.h"
 #include "../../lib/string.h"
 #include "../../multiboot.h"
 
@@ -117,6 +118,8 @@ static void shoot(uint64_t pml4, int how)
 {
     int me = cpu_index(), all = pml4 == vm_kernel_pml4();
     int asked[MAXCPU];
+    if (FINE_LOCKS)                     /* (the entries changed before each CPU's cr3 is read: vm_switch's pair) */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (int i = 0; i < MAXCPU; i++) {
         asked[i] = 0;
         if (i == me || !cpus[i].online || !(all || cpus[i].cr3 == pml4))
@@ -214,17 +217,15 @@ void smp_kick(void)
 {
     if (ncpu < 2)
         return;
-    int idle = -1;
-    for (int i = 0; i < MAXCPU && idle < 0; i++)
-        if (cpus[i].online && cpus[i].idle)
-            idle = i;
-    if (idle < 0)
-        return;
-    if (proc_any_runnable(1ULL << idle)) {
-        __atomic_store_n(&cpus[idle].idle, 0, __ATOMIC_SEQ_CST);   /* (one message is enough) */
-        if (!__atomic_load_n(&cpus[idle].polling, __ATOMIC_SEQ_CST))
-            apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);       /* (awake: it sees idle cleared) */
-    }
+    /* the first idle CPU that may run something queued (a thread's
+       affinity may leave out the first idle one) */
+    for (int i = 0; i < MAXCPU; i++)
+        if (cpus[i].online && cpus[i].idle && proc_any_runnable(1ULL << i)) {
+            __atomic_store_n(&cpus[i].idle, 0, __ATOMIC_SEQ_CST);  /* (one message is enough) */
+            if (!__atomic_load_n(&cpus[i].polling, __ATOMIC_SEQ_CST))
+                apic_send_ipi(cpus[i].apic_id, VEC_RESCHED);      /* (awake: it sees idle cleared) */
+            return;
+        }
 }
 
 /* ---- starting the others ---- */

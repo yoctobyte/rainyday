@@ -68,6 +68,58 @@ static int fifo_waits(void)
     return none == 0 && opened == 0 && in && hup && late == 0;
 }
 
+#ifdef SYS_poll
+#define POLL_NR SYS_poll
+#else
+#define POLL_NR SYS_ppoll
+#endif
+
+/* the times a pipe's poller ran while an eventfd and another pipe changed
+   300 times each (kprof's count; -1: not found) */
+static long long poller_runs(int kp, int *ok)
+{
+    uint64_t v;
+    int pp[2];
+    (void)!pipe(pp);
+    (void)!write(kp, "1", 1);
+    pid_t c = fork();
+    if (c == 0) {
+        struct pollfd q = { pp[0], POLLIN, 0 };
+        _exit(poll(&q, 1, 60000) == 1 ? 0 : 1);
+    }
+    usleep(100000);
+    int e2 = eventfd(0, 0), p2[2];
+    (void)!pipe(p2);
+    struct pollfd q2 = { p2[0], POLLIN, 0 };
+    for (int i = 0; i < 300; i++) {     /* (paced: each wakeup has time to be run) */
+        v = 1;
+        (void)!write(e2, &v, 8);
+        (void)!read(e2, &v, 8);
+        (void)!poll(&q2, 1, 0);         /* (another pipe, looked at: its writes wake its pollers) */
+        (void)!write(p2[1], "y", 1);
+        (void)!read(p2[0], &v, 1);
+        usleep(200);
+    }
+    (void)!write(pp[1], "x", 1);
+    int st;
+    waitpid(c, &st, 0);
+    (void)!write(kp, "0", 1);
+    *ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    static char rep[65536];
+    long n = 0, k;
+    lseek(kp, 0, SEEK_SET);
+    while ((k = read(kp, rep + n, sizeof rep - 1 - n)) > 0) n += k;
+    rep[n] = 0;
+    char key[64];
+    unsigned long long cnt = 0, ns;
+    snprintf(key, sizeof key, " %d hold%d ", c, POLL_NR);
+    char *l = strstr(rep, key);
+    if (l)
+        sscanf(l + strlen(key), "%llu %llu", &cnt, &ns);
+    close(pp[0]); close(pp[1]); close(e2); close(p2[0]); close(p2[1]);
+    return l ? (long long)cnt : -1;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -118,53 +170,19 @@ int main(void)
     struct pollfd po = { e, POLLOUT, 0 };
     CHECK(poll(&po, 1, 5000) == 1 && (po.revents & POLLOUT), "poll for room woken");
     reap();
-#ifdef SYS_poll
-#define POLL_NR SYS_poll
-#else
-#define POLL_NR SYS_ppoll
-#endif
-    /* a poller on a pipe sleeps through an eventfd's changes */
+    /* a poller on a pipe sleeps through an eventfd's changes; once more
+       with new objects if it did not: the kernel's poll keys are a 64-bit
+       filter, and the eventfd or the other pipe may share the poller's
+       bit (one run in about 30; 0192's review) */
     int kp = open("/proc/kprof", O_RDWR);
     if (kp >= 0) {
-        int pp[2];
-        (void)!pipe(pp);
-        (void)!write(kp, "1", 1);
-        pid_t c = fork();
-        if (c == 0) {
-            struct pollfd q = { pp[0], POLLIN, 0 };
-            _exit(poll(&q, 1, 60000) == 1 ? 0 : 1);
-        }
-        usleep(100000);
-        int e2 = eventfd(0, 0), p2[2];
-        (void)!pipe(p2);
-        struct pollfd q2 = { p2[0], POLLIN, 0 };
-        for (int i = 0; i < 300; i++) {     /* (paced: each wakeup has time to be run) */
-            v = 1;
-            (void)!write(e2, &v, 8);
-            (void)!read(e2, &v, 8);
-            (void)!poll(&q2, 1, 0);         /* (another pipe, looked at: its writes wake its pollers) */
-            (void)!write(p2[1], "y", 1);
-            (void)!read(p2[0], &v, 1);
-            usleep(200);
-        }
-        (void)!write(pp[1], "x", 1);
-        int st;
-        waitpid(c, &st, 0);
-        (void)!write(kp, "0", 1);
-        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "the pipe's poller woken by the pipe");
-        static char rep[65536];
-        long n = 0, k;
-        lseek(kp, 0, SEEK_SET);
-        while ((k = read(kp, rep + n, sizeof rep - 1 - n)) > 0) n += k;
-        rep[n] = 0;
-        char key[64];
-        unsigned long long cnt = 0, ns;
-        snprintf(key, sizeof key, " %d hold%d ", c, POLL_NR);
-        char *l = strstr(rep, key);
-        if (l)
-            sscanf(l + strlen(key), "%llu %llu", &cnt, &ns);
-        CHECK(l && cnt < 30, "the pipe's poller resumed %llu times by 600 eventfd changes and 600 on another pipe", cnt);
-        printf("pollwaketest: the pipe's poller ran %llu times\n", cnt);
+        int ok = 0;
+        long long cnt = -1;
+        for (int round = 0; round < 2 && (cnt < 0 || cnt >= 30); round++)
+            cnt = poller_runs(kp, &ok);
+        CHECK(ok, "the pipe's poller woken by the pipe");
+        CHECK(cnt >= 0 && cnt < 30, "the pipe's poller resumed %lld times by 600 eventfd changes and 600 on another pipe, twice", cnt);
+        printf("pollwaketest: the pipe's poller ran %lld times\n", cnt);
     }
     CHECK(fifo_waits(), "a FIFO without a writer yet: no hang-up");
     if (fails)

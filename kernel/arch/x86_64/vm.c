@@ -4,6 +4,7 @@
 #include "../../lib/string.h"
 #include "x86.h"
 #include "../../panic.h"
+#include "../../spin.h"
 #include "../../kprintf.h"
 #include "asm/smp.h"
 
@@ -197,8 +198,11 @@ void vm_switch(uint64_t pml4)
         kpti_area[c][KPTI_CPU_PCIDE] = 1;
     }
     uint64_t k = kpti_pcid ? pml4 | 1 : pml4;
+    this_cpu->cr3 = pml4;               /* (before the load, fenced: a shooter that changed pml4's entries
+                                           then saw the old value would skip this CPU, 0192 n) */
+    if (FINE_LOCKS)
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
     write_cr3(k);                       /* (no no-flush bit: the last process's PCID 1 entries go) */
-    this_cpu->cr3 = pml4;
     slot[2] = kpti_pcid ? k | CR3_NOFLUSH : k;          /* KPTI_KCR3: entering keeps them */
     slot[3] = (pml4 + 4096) | (kpti_pcid ? 2 : 0);      /* KPTI_UCR3: the first way out flushes PCID 2 */
 }

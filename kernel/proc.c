@@ -160,8 +160,8 @@ int proc_any_runnable(uint64_t mask)
     int any = 0;
     spin_lock(&sched_lock);
     for (struct proc *q = rq_head; q && !any; q = q->rq_next)
-        if (q->state == P_RUNNABLE && (!q->cpus_allowed || (q->cpus_allowed & mask)))
-            any = 1;
+        if (q->state == P_RUNNABLE && !q->on_cpu && (!q->cpus_allowed || (q->cpus_allowed & mask)))
+            any = 1;                    /* (one still switching away: its own CPU looks again) */
     spin_unlock(&sched_lock);
     return any;
 }
@@ -202,7 +202,7 @@ static void hr_expire(void)
         if (!p->wake_ns)
             continue;
         if (p->state == P_SLEEPING && now >= p->wake_ns)
-            proc_runnable(p);
+            proc_wake_sleeper(p);       /* (looked at again under sched_lock: with n a lock-free waker may have woken it, and it runs) */
         else if (p->state == P_SLEEPING && p->wake_ns < next_ns)
             next_ns = p->wake_ns;
     }
@@ -649,8 +649,9 @@ void scheduler(void)
                 rq_remove(q);
                 continue;
             }
-            if (q->on_cpu)
-                continue;               /* (still switching away elsewhere: its CPU picks it next) */
+            if (__atomic_load_n(&q->on_cpu, __ATOMIC_ACQUIRE))
+                continue;               /* (still switching away elsewhere: its CPU picks it next; acquire:
+                                           a 0 seen means its saved context is seen too, on weak ports) */
             if (q->rt_prio > best && (!q->cpus_allowed || (q->cpus_allowed & me))) {
                 best = q->rt_prio;
                 p = q;
@@ -660,7 +661,7 @@ void scheduler(void)
            nice passes up to nice / 5 turns (nice 19: it runs one turn in
            five) while another can run */
         for (struct proc *q = rq_head; !p && q; q = q->rq_next) {
-            if ((q->cpus_allowed && !(q->cpus_allowed & me)) || q->on_cpu)
+            if ((q->cpus_allowed && !(q->cpus_allowed & me)) || __atomic_load_n(&q->on_cpu, __ATOMIC_ACQUIRE))
                 continue;
             if (!first)
                 first = q;
@@ -828,7 +829,9 @@ int sleep_until_flag(void *chan, uint64_t tick, volatile int *flag)
     p->wake_tick = tick;
     p->wake_ns = tick && tick == p->hr_tick ? p->hr_ns : 0;   /* (this call's own timeout: its exact end) */
     if (!FINE_LOCKS || bkl_mine())
-        proc_deadline(p);               /* (without the lock: no timeout, 0192; the list is the lock's) */
+        proc_deadline(p);               /* (the timer list is the big lock's) */
+    else if (tick)
+        panic("sleep_until_flag: a timeout without the big lock");  /* (it would be dropped: 0192 n) */
     spin_lock(&sched_lock);
     if ((flag && *flag) || signal_pending(p)) {
         /* (again under the lock: a signal sent since the look above
@@ -1140,7 +1143,7 @@ static void ticks_work(uint64_t n)
         for (struct proc *p = tl_head; p; p = nx) {
             nx = p->tl_next;
             if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
-                proc_runnable(p);
+                proc_wake_sleeper(p);   /* (the same) */
             if (p->alarm_tick && ticks >= p->alarm_tick) {
                 p->alarm_tick = p->alarm_interval ? ticks + p->alarm_interval : 0;
                 if (live(p))
