@@ -58,6 +58,8 @@ struct cgroup {
     int cpu_files;                      /* cpu.max there (cpu on in the parent) */
     uint64_t quota, period;             /* cpu.max, ns: so much CPU time in each period; quota 0: max */
     uint64_t period_at, used;           /* the period that runs, and what it and below used of its quota */
+    uint64_t burst, bank;               /* cpu.max.burst, ns; what earlier periods left unused, at most burst */
+    uint64_t nr_bursts, burst_ns;       /* cpu.stat: periods that drew on the bank, and how much */
     uint64_t throttled_at, throttled_in;    /* since when it waits (0: it does not); the period last counted for it */
     uint64_t nr_periods, nr_throttled, throttled_ns;    /* cpu.stat */
     uint32_t weight;                    /* cpu.weight, 1 to 10000 (100) */
@@ -168,8 +170,32 @@ static void cpu_roll(struct cgroup *c, uint64_t now)
     c->period_at += n * c->period;
     if (c->used)
         c->nr_periods++;
-    c->used = n > c->used / c->quota ? 0 : c->used - n * c->quota;
-    if (c->throttled_at && c->used < c->quota) {
+    if (c->used > c->quota) {           /* (a burst: what went past the quota, out of the bank) */
+        uint64_t b = c->used - c->quota < c->bank ? c->used - c->quota : c->bank;
+        if (b) {
+            c->nr_bursts++;
+            c->burst_ns += b;
+        }
+    }
+    /* as Linux's refill: what is left at the period's end, plus a quota
+       for each idle period after it, kept up to the burst; an overrun
+       past quota and bank comes off the periods that follow */
+    if (c->used <= c->quota + c->bank) {
+        uint64_t left = c->quota + c->bank - c->used, more = (n - 1) * c->quota;
+        left = more > c->burst ? c->burst : left + more;
+        c->bank = left > c->burst ? c->burst : left;
+        c->used = 0;
+    } else {
+        uint64_t debt = c->used - c->quota - c->bank, more = (n - 1) * c->quota;
+        c->bank = 0;
+        if (debt <= more) {
+            c->bank = more - debt > c->burst ? c->burst : more - debt;
+            c->used = 0;
+        } else {
+            c->used = debt - more;
+        }
+    }
+    if (c->throttled_at && c->used < c->quota + c->bank) {
         if (c->period_at > c->throttled_at)
             c->throttled_ns += c->period_at - c->throttled_at;
         c->throttled_at = 0;
@@ -282,7 +308,7 @@ void cgroup_cpu_wait(void)
             if (!c->quota)
                 continue;
             cpu_roll(c, now);
-            if (c->used < c->quota)
+            if (c->used < c->quota + c->bank)
                 continue;
             if (!c->throttled_at)
                 c->throttled_at = now;
@@ -290,7 +316,7 @@ void cgroup_cpu_wait(void)
                 c->throttled_in = c->period_at;
                 c->nr_throttled++;
             }
-            uint64_t t = c->period_at + c->used / c->quota * c->period;
+            uint64_t t = c->period_at + (c->used - c->bank) / c->quota * c->period;
             if (t > until)
                 until = t;
         }
@@ -317,6 +343,7 @@ static void cpu_set(struct cgroup *cg, uint64_t quota, uint64_t period)
         cg->throttled_ns += clock_ns() - cg->throttled_at;
     cg->quota = quota;
     cg->period = period;
+    cg->bank = 0;
     cg->period_at = clock_ns();
     cg->used = cg->throttled_at = cg->throttled_in = 0;
     wakeup(&cgroup_cpu_quotas);
@@ -351,6 +378,8 @@ static int cpu_max(struct cgroup *cg, const char *w)
     }
     if (*w || v[1] < 1000 || v[1] > 1000000)
         return -EINVAL;
+    if (v[0] && cg->burst > v[0] * 1000)
+        return -EINVAL;                 /* (a burst larger than the quota: no, as Linux) */
     cpu_set(cg, v[0] * 1000, v[1] * 1000);
     return 0;
 }
@@ -620,7 +649,7 @@ static int number(const char *w, int *out)
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
-       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE,
+       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -795,6 +824,17 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return -ENODEV;
             weight_set(cg, (uint32_t)v, cg->idle);
             return (long)n;
+        case F_CPU_BURST:               /* microseconds, at most the quota */
+            if ((r = number(w, &v)) < 0)
+                return r;
+            if (!cg->cpu_files)
+                return -ENODEV;
+            if (cg->quota && (uint64_t)v * 1000 > cg->quota)
+                return -EINVAL;
+            cg->burst = (uint64_t)v * 1000;
+            if (cg->bank > cg->burst)
+                cg->bank = cg->burst;
+            return (long)n;
         case F_CPU_IDLE:                /* 0 or 1 */
             if ((r = number(w, &v)) < 0)
                 return r;
@@ -848,6 +888,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
     case F_CPU_NICE:    len = ksnprintf(s, sizeof s, "%d\n", weight_nice(cg->weight)); break;
     case F_CPU_IDLE:    len = ksnprintf(s, sizeof s, "%d\n", cg->idle); break;
+    case F_CPU_BURST:   len = ksnprintf(s, sizeof s, "%llu\n", (unsigned long long)(cg->burst / 1000)); break;
     case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
@@ -880,6 +921,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
             len += ksnprintf(s + len, sizeof s - (size_t)len, "nr_periods %llu\nnr_throttled %llu\nthrottled_usec %llu\n",
                              (unsigned long long)cg->nr_periods, (unsigned long long)cg->nr_throttled,
                              (unsigned long long)((cg->throttled_ns + (cg->throttled_at ? now - cg->throttled_at : 0)) / 1000));
+            len += ksnprintf(s + len, sizeof s - (size_t)len, "nr_bursts %llu\nburst_usec %llu\n",
+                             (unsigned long long)cg->nr_bursts, (unsigned long long)(cg->burst_ns / 1000));
         }
         break;
     }
@@ -990,6 +1033,7 @@ static void cpu_unlink(struct cgroup *cg)
     fs_unlink(fs_ipath(cg->dir), "cpu.weight");
     fs_unlink(fs_ipath(cg->dir), "cpu.weight.nice");
     fs_unlink(fs_ipath(cg->dir), "cpu.idle");
+    fs_unlink(fs_ipath(cg->dir), "cpu.max.burst");
     cred_kernel(0);
 }
 
@@ -1001,13 +1045,15 @@ static int cpu_files(struct cgroup *cg, int on)
         return 0;
     if (on) {
         cg->nr_periods = cg->nr_throttled = cg->throttled_ns = 0;
+        cg->nr_bursts = cg->burst_ns = cg->burst = cg->bank = 0;
         cg->period = 100000000;
         cg->weight = 100;
         cg->idle = 0;
         cg->wused = 0;
         cg->w_at = clock_ns();
         if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644) || !add_file(cg, "cpu.weight", F_CPU_WEIGHT, 0644) ||
-            !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644) || !add_file(cg, "cpu.idle", F_CPU_IDLE, 0644)) {
+            !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644) || !add_file(cg, "cpu.idle", F_CPU_IDLE, 0644) ||
+            !add_file(cg, "cpu.max.burst", F_CPU_BURST, 0644)) {
             cpu_unlink(cg);
             return -ENOMEM;
         }
