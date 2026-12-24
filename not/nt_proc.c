@@ -727,11 +727,20 @@ void nt_query_system_information(struct call *c)
 }
 
 /* NtQueryInformationThread(handle, class, info, length, retlen) */
+static int wow_ctx(struct call *c, int set);
+
 void nt_query_information_thread(struct call *c)
 {
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
     uint64_t tid = (uint64_t)c->q.tid, teb = c->q.teb;
     int tpid = c->q.pid;
+    if (arg(c, 1) == 0x1D) {            /* ThreadWow64Context: the caller's own */
+        uint32_t st = wow_ctx(c, 0);
+        if (!st && retlen)
+            poke(c->q.pid, retlen, &(uint32_t){ 0x2CC }, 4);
+        done(c, st);
+        return;
+    }
     if (proc_query_thread(c))           /* (another process's main thread) */
         return;
     if (arg(c, 0) != (uint64_t)-2) {
@@ -778,8 +787,42 @@ void nt_query_information_thread(struct call *c)
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
+/* ThreadWow64Context (0x1D): the thread's i386 CONTEXT, in its CPU area (TlsSlots[WOW64_TLS_CPURESERVED] + 4) as
+   wow64cpu keeps it; the parts ContextFlags names. The calling thread's only (Wine's wow64: NtContinue, the
+   32-bit NtSetContextThread / NtGetContextThread on itself) */
+static int wow_ctx(struct call *c, int set)
+{
+    static const struct { uint32_t flag, at, end; } parts[] = {
+        { 0x01, 0xB4, 0xCC }, { 0x02, 0x9C, 0xB4 }, { 0x04, 0x8C, 0x9C }, { 0x08, 0x1C, 0x8C }, { 0x10, 0x04, 0x1C },
+        { 0x20, 0xCC, 0x2CC },
+    };
+    uint64_t h = arg(c, 0), info = arg(c, 2), cpu = 0;
+    uint32_t len = (uint32_t)arg(c, 3), fl = 0;
+    uint16_t machine = 0;
+    uint8_t mine[0x2CC], theirs[0x2CC];
+    if (h != (uint64_t)-2 || len < 0x2CC)
+        return STATUS_INVALID_PARAMETER;
+    if (peek(c->q.pid, c->q.teb + 0x1488, &cpu, 8) || !cpu || peek(c->q.pid, cpu + 2, &machine, 2) || machine != 0x14C)
+        return STATUS_INVALID_PARAMETER;
+    if (peek(c->q.pid, cpu + 4, mine, sizeof mine) || peek(c->q.pid, info, theirs, sizeof theirs))
+        return STATUS_ACCESS_VIOLATION;
+    fl = *(uint32_t *)theirs;
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; i++)
+        if (fl & parts[i].flag) {
+            uint32_t at = parts[i].at, n = parts[i].end - at;
+            memcpy(set ? mine + at : theirs + at, set ? theirs + at : mine + at, n);
+        }
+    if (set ? poke(c->q.pid, cpu + 4, mine, sizeof mine) : poke(c->q.pid, info, theirs, sizeof theirs))
+        return STATUS_ACCESS_VIOLATION;
+    return STATUS_SUCCESS;
+}
+
 void nt_set_information_thread(struct call *c)
 {
+    if (arg(c, 1) == 0x1D) {            /* ThreadWow64Context */
+        done(c, wow_ctx(c, 1));
+        return;
+    }
     if (verbose)
         fprintf(stderr, "not: NtSetInformationThread: class %#llx accepted\n", (unsigned long long)arg(c, 1));
     done(c, STATUS_SUCCESS);
