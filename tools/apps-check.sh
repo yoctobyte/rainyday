@@ -46,6 +46,10 @@ for name in "${names[@]}"; do
                 pre+=" && ../../apps/7z32/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 dlls+=" oleaut32.dll ole32.dll shell32.dll comctl32.dll"
                 app='../7z32/7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> installer status 0' 'rulsw: app> installed: 7z.exe' 'rulsw: app> .*hello.txt') ;;
+    nppinst32)  # (an NSIS installer, 32-bit, silent: /S /D= (last, unquoted); the installed 32-bit Notepad++ opens hello.txt)
+                pre+=" && ../../apps/nppinst32/npp.8.7.5.Installer.exe /S '/D=C:\\apps\\npp32' > /tmp/bg-inst.out 2>&1; echo \"rulsw: app> installer status \$?\"; ls ../../apps/npp32 | sed 's/^/rulsw: app> installed: /'"
+                dlls+=" comctl32.dll shell32.dll ole32.dll oleaut32.dll uxtheme.dll comdlg32.dll msimg32.dll version.dll dbghelp.dll wininet.dll shlwapi.dll imm32.dll"
+                app='../npp32/notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' out=('rulsw: app> installer status 0' 'rulsw: app> installed: notepad++.exe') extra=60 ;;
     winforms)   # (.NET: wine-mono where ReactOS's mscoree looks, C:\ReactOS\mono\mono-2.0; its mcs, a .NET program,
                 #  compiles user/apps/nethello.cs; that WinForms program runs: its window, red, and what it wrote)
                 pre+=" && mkdir -p ../mono && mv ../../apps/winforms ../mono/mono-2.0 && mkdir ../../apps/winforms && cp /tmp/nethello.cs ../../apps/"
