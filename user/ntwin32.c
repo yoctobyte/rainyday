@@ -45,7 +45,16 @@ __declspec(dllimport) HANDLE __stdcall BeginPaint(HANDLE, PAINTSTRUCT *);
 __declspec(dllimport) int __stdcall EndPaint(HANDLE, const PAINTSTRUCT *);
 __declspec(dllimport) int __stdcall ShowWindow(HANDLE, int);
 __declspec(dllimport) int __stdcall UpdateWindow(HANDLE);
+typedef LRESULT (__stdcall *HOOKPROC)(int, unsigned, long);
+typedef struct { void *params; HANDLE menu, parent, inst; int cy, cx, y, x; long style; const WCHAR *name, *cls;
+                 DWORD exstyle; } CREATESTRUCTW;
+typedef struct { CREATESTRUCTW *cs; HANDLE after; } CBT_CREATEWNDW;
+__declspec(dllimport) HANDLE __stdcall SetWindowsHookExW(int, HOOKPROC, HANDLE, DWORD);
+__declspec(dllimport) int __stdcall UnhookWindowsHookEx(HANDLE);
+__declspec(dllimport) LRESULT __stdcall CallNextHookEx(HANDLE, int, unsigned, long);
+__declspec(dllimport) DWORD __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) int __stdcall GetClientRect(HANDLE, RECT *);
+__declspec(dllimport) int __stdcall GetWindowRect(HANDLE, RECT *);
 __declspec(dllimport) HANDLE __stdcall FindWindowW(const WCHAR *, const WCHAR *);
 __declspec(dllimport) void __stdcall Sleep(DWORD);
 __declspec(dllimport) HANDLE __stdcall CreateThread(void *, DWORD, DWORD (__stdcall *)(void *), void *, DWORD, DWORD *);
@@ -70,7 +79,27 @@ static void hex(const char *what, DWORD v)    /* (a diagnosis line: what=0x...) 
     say_n(b, (DWORD)n);
 }
 
-static int nccreate, create, posted, painted;
+static int nccreate, create, posted, painted, cbt_seen, getmsg_seen;
+
+/* WH_CBT: HCBT_CREATEWND's CBT_CREATEWNDW (its CREATESTRUCTW: the size, the name), a window made smaller */
+static LRESULT __stdcall cbt(int code, unsigned wp, long lp)
+{
+    if (code == 3) {
+        CBT_CREATEWNDW *c = (CBT_CREATEWNDW *)lp;
+        if (wp && c->cs->cx == 77 && c->cs->cy == 55 && c->cs->name && c->cs->name[0] == 'h' && c->cs->name[1] == 'k')
+            cbt_seen = 1, c->cs->cx = 66;
+    }
+    return CallNextHookEx(0, code, wp, lp);
+}
+
+/* WH_GETMESSAGE: the MSG, its lParam changed for the program */
+static LRESULT __stdcall getmsg(int code, unsigned wp, long lp)
+{
+    MSG *m = (MSG *)lp;
+    if (code == 0 && m->msg == 0x8003 && m->wp == 9 && m->lp == -4)
+        getmsg_seen = 1, m->lp = 12;
+    return CallNextHookEx(0, code, wp, lp);
+}
 
 static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
 {
@@ -157,6 +186,32 @@ void __stdcall start(void)
         DeleteDC(dc);
         DeleteObject(bm);
         DeleteObject(br);
+    }
+    {   /* hooks: WH_CBT on a window's creation, WH_GETMESSAGE on a posted message */
+        static const WCHAR hk[] = { 'h', 'k', 0 };
+        HANDLE h1 = SetWindowsHookExW(5 /* WH_CBT */, cbt, 0, GetCurrentThreadId());
+        HANDLE h2 = SetWindowsHookExW(3 /* WH_GETMESSAGE */, getmsg, 0, GetCurrentThreadId());
+        HANDLE w2 = CreateWindowExW(0, cls, hk, 0x00CF0000, 5, 5, 77, 55, 0, 0, wc.inst, 0);
+        RECT r2 = { 0 };
+        if (w2)
+            GetWindowRect(w2, &r2);
+        MSG m;
+        int got = 0;
+        PostMessageW(w, 0x8003, 9, -4);
+        while (GetMessageW(&m, 0, 0, 0) > 0)
+            if (m.msg == 0x8003) {
+                got = m.lp == 12;
+                break;
+            }
+        if (h1 && h2 && cbt_seen && r2.r - r2.l == 66)
+            say("ntwin32: cbt hook ok\n");
+        else
+            hex("ntwin32: cbt hook", (DWORD)(h1 ? 1 : 0) | (h2 ? 2 : 0) | (cbt_seen ? 4 : 0) | (DWORD)(r2.r - r2.l) << 8);
+        if (getmsg_seen && got)
+            say("ntwin32: getmessage hook ok\n");
+        UnhookWindowsHookEx(h1);
+        UnhookWindowsHookEx(h2);
+        DestroyWindow(w2);
     }
     ShowWindow(w, 1);
     UpdateWindow(w);
