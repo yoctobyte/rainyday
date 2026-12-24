@@ -203,7 +203,7 @@ Files: `proc.h`, `proc.c`, `arch/x86_64/smp.c`, `ns.c`.
 sets (4096 on the PC, 8 on the ESP32-S3); a pid hash and a run queue keep
 common paths off the table (ticket 0043). A thread is a
 `struct proc` that shares its parts: the address space (`struct mm`), the
-descriptor table (`struct fdtable`, 1024 slots) and the signal actions
+descriptor table (`struct fdtable`, grown as needed) and the signal actions
 (`struct sighand`) are separate, reference-counted objects, so `clone`'s
 flags just decide which are shared and which copied, as on Linux. pid is
 the thread id, tgid the process id. Each has a 16 KiB kernel stack.
@@ -213,8 +213,15 @@ global; at the system call boundary it is translated to and from the
 caller's namespace (`pid_vnr`, `ns.c`). When a namespace's init dies, the
 rest of it is killed. Mount, UTS, IPC, user, network and cgroup
 namespaces exist too (`ns.c`); user namespaces are made by the privileged
-only and map ids one to one. cgroup v2 (`cgroup.c`, the hierarchy and the
-pids controller) is what systemd needs to track and stop its units.
+only and map ids one to one. cgroup v2 (`cgroup.c`) is what systemd needs
+to track and stop its units: the hierarchy, the pids controller, the memory
+controller (`memcg.c`: each page counted in its cgroup, a limit enforced by
+giving back that cgroup's cache and then killing in it alone), and device
+rules as the small eBPF programs container runtimes load (`bpfdev.c`).
+
+**Containers**: podman and Docker run, with their layers on overlayfs
+(`fs/overlay.c`) and their networks on veth pairs, bridges and NAT
+(`tools/netnscheck-guest.sh`, `tools/dockercheck-guest.sh`).
 
 **The scheduler** (`scheduler()` in `proc.c`) is one loop per CPU over a
 queue of runnable threads: real-time (`SCHED_FIFO`/`SCHED_RR`) ones first
@@ -415,13 +422,14 @@ a queue in `net.c`. In-kernel drivers: virtio-net, and Intel's e1000
 family (`net/e1000.c`: 8254x, 82574L, the 82579/I217-I219 built into
 chipsets, and the igb parts 82576, I210, I211, I350).
 
-**The stack** is IPv4: Ethernet, ARP, IP, ICMP echo, UDP, and TCP
-(`net/tcp.c`, RFC 793 with a retransmission timer from the measured round
-trip, fast retransmit, zero-window probes and MSS-sized segments; no
-congestion control, window scaling or SACK). Routing picks the interface
-by address and default route. Network namespaces each have their own
-interfaces. nftables (`net/nft.c`, the unit `CONFIG_NFTABLES`) is an
-IPv4 packet filter with a small connection tracker.
+**The stack**: Ethernet, ARP, IPv4 and IPv6 (`net/ipv6.c`), ICMP, UDP, and
+TCP (`net/tcp.c`, RFC 793 with a retransmission timer from the measured
+round trip, fast retransmit, zero-window probes, window scaling and Reno's
+congestion control; no SACK). Routing goes by tables and rules
+(`net/fib.c`). Network namespaces each have their own interfaces, joined by
+veth pairs and bridges. nftables (`net/nft.c`, the unit `CONFIG_NFTABLES`)
+is a packet filter for both, with a small connection tracker, and NAT for
+IPv4; iptables' nft variant works on it.
 
 **Sockets:** AF_INET (stream, datagram, raw, and ping sockets), AF_UNIX
 (stream, datagram, seqpacket; descriptor passing with `SCM_RIGHTS`;
@@ -653,25 +661,25 @@ Honest notes for whoever reads further:
 - **One big kernel lock**, and the kernel is not preemptible: correct, but
   kernel work does not run in parallel.
 - **ACPI tables above 4 GiB are skipped** (the boot direct map is 4 GiB).
-- **IPv4 only**; TCP without congestion control.
+- **TCP without SACK**; NAT for IPv4 only.
 - **ext3/ext4 journals are not used**: a crash can leave an ext4
   filesystem needing `fsck`, as ext2 would.
 - **Disk drivers do one request at a time** (AHCI: plus one write or
   read ahead left in flight).
-- **Fixed tables**: processes as the profile says (4096 on the PC), 1024
-  descriptors per process, 8 network interfaces, 64 block devices.
-- **No OOM killer**: when memory runs out, the allocation that finds none
-  fails (a page fault: SIGSEGV for whoever faulted, root's processes too).
-  Resource limits (RLIMIT_AS, NPROC, ...) are what keeps one user from
-  getting there.
+- **Fixed tables**: processes as the profile says (4096 on the PC) and 32
+  network interfaces.
+- **No swap**: when memory runs out, clean page cache is given back, then
+  the OOM killer picks a process (`mm/oom.c`), of the whole machine or of
+  the cgroup whose limit was reached.
 - **A system call runs with interrupts off** (under the big lock): a long
   one delays them; the loops that can run long do the timer's work, yield
   and stop at a signal themselves.
 - **`vfork` is a full fork** with an MMU (correct, slower); the exit
   signal of `clone` is always SIGCHLD.
-- **cgroup v2 has one controller** (pids); **user namespaces** map ids only
-  one to one and are made by the privileged only.
-- **No io_uring, no eBPF.**
+- **cgroup v2 has two controllers** (memory and pids: no cpu or io);
+  **user namespaces** map ids only one to one and are made by the
+  privileged only.
+- **No io_uring; eBPF for cgroup device rules only.**
 - **Driver round trips cost**: a forwarded DRM ioctl is about 21 µs on an
   Intel NUC (Linux: 1-2 µs), which is most of the gap in vkmark (about 82%
   of Alpine's on the same machine; ticket 0087).
