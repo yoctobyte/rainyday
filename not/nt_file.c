@@ -899,14 +899,16 @@ void nt_create_section(struct call *c)
         uint8_t hdr[4096];
         int fd = open(f->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
-        int il = n > 0 ? pe_il64(hdr, (size_t)n, fd, 0, 0) : 0;   /* (a .NET image: seen as PE32+) */
+        int wow = wow_process(c);      /* (a WoW64 process's: PE32 images as they are, 0200) */
+        int il = n > 0 && !wow ? pe_il64(hdr, (size_t)n, fd, 0, 0) : 0;   /* (a .NET image: seen as PE32+) */
         if (fd >= 0)
             close(fd);
         if (il < 0)
             n = -1;
         uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
         if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
-            memcmp(hdr + pe, "PE\0\0", 4) || *(uint16_t *)(hdr + pe + 0x18) != 0x20B) {
+            memcmp(hdr + pe, "PE\0\0", 4) ||
+            (*(uint16_t *)(hdr + pe + 0x18) != 0x20B && !(wow && *(uint16_t *)(hdr + pe + 0x18) == 0x10B))) {
             /* (no MZ at all: kernel32 then runs a .bat or .cmd through cmd.exe, as make's recipes, 0161) */
             done(c, n >= 0 && (n < 2 || hdr[0] != 'M' || hdr[1] != 'Z') ? STATUS_INVALID_IMAGE_NOT_MZ
                                                                    : STATUS_INVALID_IMAGE_FORMAT);
@@ -998,16 +1000,18 @@ struct img {
     struct impfix fix;
 };
 
-static int img_parse(const char *path, struct img *im)
+static int img_parse(const char *path, struct img *im, int wow)
 {
     uint8_t hdr[4096];
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
     im->ilrva = 0;
-    im->il = n >= 0x200 ? pe_il64(hdr, (size_t)n, fd, im->page, &im->ilrva) : 0;
+    im->il = n >= 0x200 && !wow ? pe_il64(hdr, (size_t)n, fd, im->page, &im->ilrva) : 0;
     im->fixed = 0;
+    uint32_t pe0 = n >= 0x200 ? *(uint32_t *)(hdr + 0x3C) : 0;
+    int pe32 = pe0 && pe0 < (uint32_t)n - 0x1A && *(uint16_t *)(hdr + pe0 + 0x18) == 0x10B;   /* (WoW64's, 0200) */
     const char *bn = strrchr(path, '/');
-    if (n >= 0x200 && im->il == 0 && strcasecmp(bn ? bn + 1 : path, "notext.dll")) {   /* (imports ReactOS's DLL
+    if (n >= 0x200 && im->il == 0 && !pe32 && strcasecmp(bn ? bn + 1 : path, "notext.dll")) {   /* (imports ReactOS's DLL
                                            lacks: from its _vista sibling or notext.dll; its overrides) */
         char sys32[PATH_MAX];
         snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root());
@@ -1029,7 +1033,7 @@ static int img_parse(const char *path, struct img *im)
     if (nsec > 96 || s + 40 * nsec > hdr + n)
         return -1;
     snprintf(im->path, sizeof im->path, "%s", path);
-    im->want = *(uint64_t *)(oh + 24);
+    im->want = pe32 ? *(uint32_t *)(oh + 28) : *(uint64_t *)(oh + 24);
     im->size = (*(uint32_t *)(oh + 56) + 0xFFFull) & ~0xFFFull;
     im->hsize = *(uint32_t *)(oh + 60);
     im->nsec = nsec;
@@ -1213,7 +1217,7 @@ void nt_map_view_of_section(struct call *c)
         c->v[5] = (uint64_t)st.st_dev, c->v[6] = (uint64_t)st.st_ino;
     if (s->x[0]) {
         struct img *im = malloc(sizeof *im);
-        if (!im || img_parse(s->path, im) < 0) {
+        if (!im || img_parse(s->path, im, wow_process(c)) < 0) {
             fprintf(stderr, "not: %d: image %s: not mapped (its headers)\n", c->q.pid, s->path ? s->path : "?");
             free(im);
             done(c, STATUS_INVALID_IMAGE_FORMAT);
@@ -1273,7 +1277,7 @@ void nt_query_section(struct call *c)
         uint32_t prva;
         int fd = open(s->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
-        if (n >= 0x200)
+        if (n >= 0x200 && !wow_process(c))
             pe_il64(hdr, (size_t)n, fd, page, &prva);
         if (fd >= 0)
             close(fd);
@@ -1282,10 +1286,12 @@ void nt_query_section(struct call *c)
             return;
         }
         const uint8_t *fh = hdr + *(uint32_t *)(hdr + 0x3C) + 4, *oh = fh + 20;
-        *(uint64_t *)(b + 0x00) = *(uint64_t *)(oh + 24) + *(uint32_t *)(oh + 16);  /* TransferAddress */
+        int pe32 = *(uint16_t *)oh == 0x10B;   /* (a PE32 image, WoW64's: its 32-bit fields, 0200) */
+        *(uint64_t *)(b + 0x00) = (pe32 ? *(uint32_t *)(oh + 28) : *(uint64_t *)(oh + 24)) +
+                                  *(uint32_t *)(oh + 16);                           /* TransferAddress */
         *(uint32_t *)(b + 0x08) = 0;                                                /* ZeroBits */
-        *(uint64_t *)(b + 0x10) = *(uint64_t *)(oh + 72);                           /* MaximumStackSize */
-        *(uint64_t *)(b + 0x18) = *(uint64_t *)(oh + 80);                           /* CommittedStackSize */
+        *(uint64_t *)(b + 0x10) = pe32 ? *(uint32_t *)(oh + 72) : *(uint64_t *)(oh + 72);   /* MaximumStackSize */
+        *(uint64_t *)(b + 0x18) = pe32 ? *(uint32_t *)(oh + 76) : *(uint64_t *)(oh + 80);   /* CommittedStackSize */
         *(uint32_t *)(b + 0x20) = *(uint16_t *)(oh + 68);                           /* SubSystemType */
         *(uint16_t *)(b + 0x24) = *(uint16_t *)(oh + 50);                           /* SubSystemMinorVersion */
         *(uint16_t *)(b + 0x26) = *(uint16_t *)(oh + 48);                           /* SubSystemMajorVersion */
@@ -1294,7 +1300,7 @@ void nt_query_section(struct call *c)
         *(uint16_t *)(b + 0x2E) = *(uint16_t *)(oh + 70);                           /* DllCharacteristics */
         *(uint16_t *)(b + 0x30) = *(uint16_t *)fh;                                  /* Machine */
         b[0x32] = 1;                                                                /* ImageContainsCode */
-        *(uint32_t *)(b + 0x34) = *(uint32_t *)(oh + 104);                          /* LoaderFlags */
+        *(uint32_t *)(b + 0x34) = *(uint32_t *)(oh + (pe32 ? 88 : 104));            /* LoaderFlags */
         *(uint32_t *)(b + 0x38) = *(uint32_t *)(oh + 56);                           /* ImageFileSize (approx.) */
         *(uint32_t *)(b + 0x3C) = *(uint32_t *)(oh + 64);                           /* CheckSum */
         done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
