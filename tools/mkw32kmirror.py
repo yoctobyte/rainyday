@@ -41,6 +41,8 @@ for s in want:
         if z2 > z and not f.endswith('_BIT') and not (s == 'DC_ATTR' and (f.startswith('ef') or f.startswith('mx'))):
             # (DC_ATTR's FLOATOBJs: x64's FLOAT, i386's EFLOAT_S, twice its size: kept)
             z2 = z                      # (layout32's sizes are to the next field: padding)
+        if z2 < z and z % 8 and not f.endswith('_BIT'):
+            z2 = z                      # (and a union's: its first member's size up to its next one's offset, GDI's Type)
         fs.append((o, z, o2, z2, f.endswith('_BIT'), f))
     plain = sorted((f for f in fs if not f[4]), key=lambda f: (f[0], -f[1]))
     kept, end = [], -1

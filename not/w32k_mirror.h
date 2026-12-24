@@ -90,7 +90,7 @@ static const struct mfield mf_USER_HANDLE_ENTRY[] = {
 static const struct mfield mf_GDI_TABLE_ENTRY[] = {
     { 0, 8, 0, 4, 0 }, /* KernelData */
     { 8, 4, 4, 4, 0 }, /* ProcessId */
-    { 12, 4, 8, 2, 0 }, /* Type */
+    { 12, 4, 8, 4, 0 }, /* Type */
     { 16, 8, 12, 4, 0 }, /* UserData */
     { 0, 0, 0, 0, 0 }
 };
