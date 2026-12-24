@@ -30,6 +30,10 @@ if [ -z "$jobs" ]; then              # (a compile takes up to 350 MB: no more at
 fi
 # (gpud adds the cards one by one, some seconds each: the list is whole once it says so)
 w=0
+# (started with it at boot, this one may be first: a moment for gpud to say it runs. Safe graphics: it never does)
+if [ -x "${GPUD:-/usr/sbin/rainyday-gpud}" ] && ! grep -q 'rainyday\.graphics=safe' /proc/cmdline; then
+  while [ ! -e "$run/looked" ] && [ ! -e "$run/gpud.pid" ] && [ "$w" -lt 10 ]; do sleep 1; w=$((w + 1)); done
+fi
 while [ ! -e "$run/looked" ] && p=$(cat "$run/gpud.pid" 2>/dev/null) && [ -d "/proc/$p" ] && [ "$w" -lt 120 ]; do
   [ "$w" != 3 ] || echo "(waiting for rainyday-gpud to look at each card)"
   sleep 1; w=$((w + 1))
