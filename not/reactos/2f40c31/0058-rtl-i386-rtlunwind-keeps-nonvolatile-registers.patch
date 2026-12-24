@@ -1,0 +1,60 @@
+diff --git a/sdk/lib/rtl/i386/except.c b/sdk/lib/rtl/i386/except.c
+index 530d5c7..993ecb8 100644
+--- a/sdk/lib/rtl/i386/except.c
++++ b/sdk/lib/rtl/i386/except.c
+@@ -224,10 +224,12 @@ RtlDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
+ 
+ /*
+  * @implemented
++ * (RtlUnwind itself is except_asm.s's: it keeps the caller's EBX, ESI and EDI, which the context captured here
++ *  has as 0; ZwContinue goes back into it, after its call of this one)
+  */
+ VOID
+ NTAPI
+-RtlUnwind(IN PVOID TargetFrame OPTIONAL,
++RtlpUnwind(IN PVOID TargetFrame OPTIONAL,
+           IN PVOID TargetIp OPTIONAL,
+           IN PEXCEPTION_RECORD ExceptionRecord OPTIONAL,
+           IN PVOID ReturnValue)
+diff --git a/sdk/lib/rtl/i386/except_asm.s b/sdk/lib/rtl/i386/except_asm.s
+index bd8d2ec..cea07a6 100644
+--- a/sdk/lib/rtl/i386/except_asm.s
++++ b/sdk/lib/rtl/i386/except_asm.s
+@@ -16,6 +16,7 @@ EXTERN _RtlpCheckForActiveDebugger@0:PROC
+ EXTERN _RtlDispatchException@8:PROC
+ EXTERN _ZwContinue@8:PROC
+ EXTERN _ZwRaiseException@12:PROC
++EXTERN _RtlpUnwind@16:PROC
+ 
+ #define ExceptionContinueSearch     1
+ #define ExceptionNestedException    2
+@@ -25,6 +26,29 @@ EXTERN _ZwRaiseException@12:PROC
+ 
+ .code
+ 
++/* RtlUnwind: the caller's nonvolatile registers kept, as Windows' (Delphi's except blocks and clang's code keep
++   values in EBX, ESI and EDI across it). RtlpUnwind's captured context, with them 0, comes back here: after the
++   call, ESP at the saved registers */
++PUBLIC _RtlUnwind@16
++_RtlUnwind@16:
++
++    push ebp
++    mov ebp, esp
++    push ebx
++    push esi
++    push edi
++    push dword ptr [ebp+20]
++    push dword ptr [ebp+16]
++    push dword ptr [ebp+12]
++    push dword ptr [ebp+8]
++    call _RtlpUnwind@16
++    pop edi
++    pop esi
++    pop ebx
++    pop ebp
++    ret 16
++
++
+ PUBLIC _RtlpGetExceptionList@0
+ _RtlpGetExceptionList@0:
+ 
