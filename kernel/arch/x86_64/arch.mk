@@ -43,3 +43,9 @@ COMPILE  = $(PXX) --emit-obj --freestanding $(PXXOPT) $(SSPFLAGS) $(INCLUDES) $<
 LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 --load-offset=0xFFFFFFFF80000000 \
            -e start32 -o $@ $(OBJS)
 endif
+# the read-only part's end, as vm_protect_image takes it (0194)
+ifeq ($(LINK_CHECK),)
+LINK_CHECK = @sh arch/x86_64/image-check.sh $@ || { rm -f $@; exit 1; }
+else
+LINK_CHECK += && sh arch/x86_64/image-check.sh $@ || { rm -f $@; exit 1; }
+endif

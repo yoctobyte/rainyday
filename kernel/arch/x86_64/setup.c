@@ -102,8 +102,20 @@ int arch_param(const char *w)
 void arch_init_devices(void)
 {
     cpu_protect();                      /* SMEP, SMAP (the other CPUs: as they come up) */
+    vm_protect_image();                 /* the kernel's code not writable, its data not run (0194) */
     irq_init();
     kbd_init();                         /* PS/2: input devices; typing into the screen's console */
     fpu_init();                         /* (the other CPUs copy its settings) */
     smp_start();                        /* the other CPUs: idle until there is work */
+}
+
+/* ktest=NAME, x86-64's own */
+int x86_ktest(const char *name)
+{
+    if (strcmp(name, "imagewx") == 0) {
+        kprintf("ktest: imagewx %s\n", vm_image_wx_ok() ? "ok"
+                : "FAILED (the kernel's code is writable, or its data or the direct map could be run)");
+        return 1;
+    }
+    return 0;
 }

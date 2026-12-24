@@ -264,10 +264,12 @@ int main(void)
     check("CPU clocks through the system call", vcgt(CLOCK_PROCESS_CPUTIME_ID, &t) == 0 &&
           vcgt(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
 #ifdef __powerpc64__                    /* (the number positive, and a flag, which the C library looks at) */
-    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == EINVAL && vcgt(-100, &t) == EINVAL &&
+    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == EINVAL && vcgt(-1, &t) == EINVAL &&
           clock_gettime(10, &t) == -1 && errno == EINVAL && clock_gettime(CLOCK_MONOTONIC, &t) == 0);
 #else
-    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-100, &t) == -EINVAL);
+    /* (-1: a dynamic clock, which none is, for any pid; -100 was pid 12's
+       thread clock, valid when this test happened to be pid 12) */
+    check("a bad clock: EINVAL from the system call", vcgt(10, &t) == -EINVAL && vcgt(-1, &t) == -EINVAL);
 #endif
 
     struct tv_k a, b;
