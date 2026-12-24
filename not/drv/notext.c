@@ -1004,12 +1004,43 @@ void WINAPI notext_RtlOpenCrossProcessEmulatorWorkConnection(HANDLE process, HAN
     *addr = 0;
 }
 
-/* the extended (XSTATE) context: not offered; callers fall back to the plain CONTEXT */
-NTSTATUS WINAPI notext_RtlGetExtendedContextLength(ULONG flags, ULONG *len) { (void)flags, (void)len; return NOTEXT_STATUS_NOT_SUPPORTED; }
+/* the extended context: a CONTEXT (i386's or x64's) and a CONTEXT_EX after it, as Wine's ntdll makes them; XSTATE
+   not offered (callers fall back to the plain CONTEXT). Wine's wow64 sizes a 32-bit exception's frame with the
+   length and takes it as given: unset, the frame went over the program's own stack (its SEH registration) */
+static int ctx_params(ULONG flags, ULONG *size, ULONG *align, ULONG *flags_at)
+{
+    if ((flags & 0x10000) && !(flags & 0x100000))       /* CONTEXT_i386 */
+        *size = 0x2CC, *align = 3, *flags_at = 0;
+    else if ((flags & 0x100000) && !(flags & 0x10000))  /* CONTEXT_AMD64 */
+        *size = 0x4D0, *align = 15, *flags_at = 0x30;
+    else
+        return 0;
+    return !(flags & 0x40);             /* (CONTEXT_XSTATE: not offered) */
+}
+
+NTSTATUS WINAPI notext_RtlGetExtendedContextLength(ULONG flags, ULONG *len)
+{
+    ULONG size, align, at;
+    if (!ctx_params(flags, &size, &align, &at))
+        return NOTEXT_STATUS_NOT_SUPPORTED;
+    *len = size + 0x18 + align;         /* (CONTEXT_EX: three CONTEXT_CHUNKs) */
+    return 0;
+}
+
 NTSTATUS WINAPI notext_RtlInitializeExtendedContext(PVOID c, ULONG flags, PVOID *cex)
 {
-    (void)c, (void)flags, (void)cex;
-    return NOTEXT_STATUS_NOT_SUPPORTED;
+    ULONG size, align, at;
+    if (!ctx_params(flags, &size, &align, &at))
+        return NOTEXT_STATUS_NOT_SUPPORTED;
+    BYTE *ctx = (BYTE *)(((ULONG_PTR)c + align) & ~(ULONG_PTR)align);
+    *(ULONG *)(ctx + at) = flags;
+    LONG *ex = (LONG *)(ctx + size);    /* All, Legacy, XState: Offset, Length each */
+    ex[0] = ex[2] = -(LONG)size;
+    ex[1] = (LONG)(size + 0x18), ex[3] = (LONG)size;
+    ex[4] = 25, ex[5] = 0;              /* (XState: none, Wine's 25 as Windows') */
+    if (cex)
+        *cex = ex;
+    return 0;
 }
 ULONG WINAPI notext_RtlCopyExtendedContext(PVOID dst, ULONG flags, PVOID src) { (void)dst, (void)flags, (void)src; return NOTEXT_STATUS_NOT_SUPPORTED; }
 
