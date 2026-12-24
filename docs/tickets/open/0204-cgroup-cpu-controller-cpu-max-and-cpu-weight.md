@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-24
-summary: docker --cpus is refused and systemd CPUQuota= does nothing: no cpu controller
+summary: cpu.max is done; left: cpu.weight, sharing the CPU between cgroups by weight (docker --cpu-shares, systemd CPUWeight=)
 ---
 
 # 0204 cgroup cpu controller: cpu.max and cpu.weight
@@ -26,3 +26,4 @@ Done when: a test shows two busy cgroups share by weight, and one under
 ## Log
 
 - 2026-12-24: opened.
+- 2026-12-24: cpu.max done, without touching the scheduler's pick: a thread's time is counted on its way back to user mode, at its exit and when it moves; one whose cgroup (or one above) has used up its quota sleeps there, where it holds nothing, until a period brings new quota; an overrun comes off the next period. cpu.stat: nr_periods, nr_throttled, throttled_usec. Real-time threads are neither counted nor held, as Linux's. cpumaxtest (one busy, two together, a parent's limit, short processes, kill, move): gcc, pxx, clang, 4 CPUs, mips; not run on Linux. docker run --cpus 0.5 works. Left: cpu.weight (docker --cpu-shares and CPUWeight= fail: there is no such file), which needs the pick, so after 0192's scheduler work lands; cpu.max.burst

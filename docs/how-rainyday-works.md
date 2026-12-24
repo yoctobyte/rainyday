@@ -214,7 +214,7 @@ caller's namespace (`pid_vnr`, `ns.c`). When a namespace's init dies, the
 rest of it is killed. Mount, UTS, IPC, user, network and cgroup
 namespaces exist too (`ns.c`); user namespaces are made by the privileged
 only and map ids one to one. cgroup v2 (`cgroup.c`) is what systemd needs
-to track and stop its units: the hierarchy, the pids controller, the memory
+to track and stop its units: the hierarchy, the pids controller, a limit on CPU time (`cpu.max`), the memory
 controller (`memcg.c`: each page counted in its cgroup, a limit enforced by
 giving back that cgroup's cache and then killing in it alone), and device
 rules as the small eBPF programs container runtimes load (`bpfdev.c`).
@@ -676,7 +676,7 @@ Honest notes for whoever reads further:
   and stop at a signal themselves.
 - **`vfork` is a full fork** with an MMU (correct, slower); the exit
   signal of `clone` is always SIGCHLD.
-- **cgroup v2 has two controllers** (memory and pids: no cpu or io);
+- **cgroup v2 has three controllers** (cpu, with `cpu.max` but no `cpu.weight`; memory; pids; no io);
   **user namespaces** map ids only one to one and are made by the
   privileged only.
 - **No io_uring; eBPF for cgroup device rules only.**
