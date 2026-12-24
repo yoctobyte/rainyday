@@ -357,3 +357,12 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   instruction in the four roundings, the same on QEMU's 24Kf (its FPU), a 24Kc and nofpu, but for which quiet NaN comes out of two
   (the operand's here, a new one in QEMU: both allowed). *Not seen run:* the "unimplemented" exception (QEMU's FPU never raises it).
   *Not done:* DSP instructions behind a floating-point branch, FCSR.FS's rounding to the smallest normal number, 32 registers of 64 bits.
+- 2026-12-24: **aarch64's kernel built and linked by pxx** (master a939a71553 on; `make PROFILE=aarch64 PXX=...`), with the stack
+  protector: archtest's five machines booted without UEFI pass (one to four CPUs, pti, EL2, PCI by MSI and by ITS), as do
+  simdkeeptest, sigtest, threads, smptest, futexstress, vmatest. The whole unit list ran with the pxx before it (1e062f6305): 151 of 155,
+  the rest its FP bug (below), two time limits on a busy host (conntest, mapsbigtest: 8 s for 23010 lines, right ones; the code is not
+  optimised, the Image 7.9 MB for clang's 1.2) and one part out of time (asidtest, addr4test: pass alone).
+  Found: 1e062f6305 cleared the upper halves of a program's v0..v3 at each 16-byte structure returned in the kernel (fixed in pxx the same
+  day): user/simdkeeptest looks at all 32 registers over system calls, and arch/aarch64/fp-check.sh refuses to link C code that
+  loads one. *Not yet:* UEFI: the stub runs before any relocation, and pxx's string literals and calls to other files go by absolute
+  addresses (asked for there). The kernel's pinned pxx is older than all this: aarch64 is not in the usual runs with pxx.
