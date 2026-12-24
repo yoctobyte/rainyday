@@ -189,6 +189,31 @@ int main(void)
     uint8_t b[2000];
     check("frames by read again", recv(s, b, sizeof b, 0) == 286 && b[0] == 61);
     close(s), close(t);
+
+    /* lo: sent and received; the protocol as the filter's ancillary load has it (tcpdump -i any) */
+    struct sock_filter ip[] = { BPF_STMT(BPF_LD | BPF_H | BPF_ABS, SKF_AD_OFF + SKF_AD_PROTOCOL),
+                                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0800, 0, 1),
+                                BPF_STMT(BPF_RET | BPF_K, 65535), BPF_STMT(BPF_RET | BPF_K, 0) };
+    fp.len = 4, fp.filter = ip;
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    strcpy(r.ifr_name, "lo");
+    r.ifr_flags = IFF_UP;
+    ioctl(u, SIOCSIFFLAGS, &r);
+    s = socket(AF_PACKET, SOCK_DGRAM, 0);
+    struct sockaddr_ll a = { .sll_family = AF_PACKET, .sll_protocol = htons(3 /* ETH_P_ALL */), .sll_ifindex = 1 }, from;
+    check("a filter on the protocol", setsockopt(s, SOL_SOCKET, SO_ATTACH_FILTER, &fp, sizeof fp) == 0 &&
+                                      bind(s, (void *)&a, sizeof a) == 0);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9), .sin_addr = { htonl(INADDR_LOOPBACK) } };
+    sendto(u, "lo!", 3, 0, (void *)&to, sizeof to);
+    for (int k = 0; k < 2; k++) {
+        socklen_t fl = sizeof from;
+        ssize_t got = recvfrom(s, b, sizeof b, MSG_DONTWAIT, (void *)&from, &fl);
+        check(k ? "received on lo" : "sent on lo", got == 31 && !memcmp(b + 28, "lo!", 3) && from.sll_ifindex == 1 &&
+              from.sll_hatype == 772 && from.sll_pkttype == (k ? PACKET_HOST : PACKET_OUTGOING));
+    }
+    close(s), close(u);
     if (!bad)
         printf("packettest: ok\n");
     return bad;

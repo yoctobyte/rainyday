@@ -86,7 +86,7 @@ static int pkt_load(const void *ctx, uint32_t k, int size, uint32_t *out)
     if ((int32_t)k < 0 && (int32_t)k >= SKF_AD_OFF) {
         int32_t ad = (int32_t)k - SKF_AD_OFF;
         if (ad == SKF_AD_PROTOCOL)
-            *out = htons(c->proto);     /* as Linux: in network order */
+            *out = c->proto;            /* (host order, as Linux: compared with 0x800 for IPv4) */
         else if (ad == SKF_AD_PKTTYPE)
             *out = c->pkttype;
         else if (ad == SKF_AD_IFINDEX)
@@ -151,7 +151,7 @@ static void put_ll(struct sockaddr_ll_k *sa, uint16_t proto, int ifindex, int pk
     sa->family = AF_PACKET;
     sa->protocol = htons(proto);
     sa->ifindex = ifindex;
-    sa->hatype = ARPHRD_ETHER;
+    sa->hatype = ifindex == IFINDEX_LO ? 772 /* ARPHRD_LOOPBACK */ : ARPHRD_ETHER;
     sa->pkttype = (uint8_t)pkttype;
     sa->halen = 6;
     memcpy(sa->addr, mac, 6);
@@ -381,6 +381,8 @@ long packet_getsockopt(struct socket *s, int opt, unsigned long val, unsigned lo
 
 /* ---- packet sockets ---- */
 
+static int packet_socks;                /* how many there are: none, nothing to copy for them */
+
 struct socket *packet_socket(int type, int proto, int *err)
 {
     *err = 0;
@@ -399,6 +401,7 @@ struct socket *packet_socket(int type, int proto, int *err)
     }
     s->domain = AF_PACKET;
     s->ifindex = 0;
+    packet_socks++;
     return s;
 }
 
@@ -445,8 +448,8 @@ long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp)
     return put_user(len, lenp);
 }
 
-/* a frame on interface d, received or (outgoing) sent */
-void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
+/* a frame on the interface of this number, address and namespace, received or (outgoing) sent */
+static void tap(int index, const uint8_t *own, struct ns *net, const uint8_t *frame, size_t len, int outgoing)
 {
     if (len < ETH_HLEN)
         return;
@@ -455,14 +458,14 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
     int pkttype = outgoing ? PACKET_OUTGOING :
                   memcmp(frame, bcast, 6) == 0 ? PACKET_BROADCAST :
                   (frame[0] & 1) ? PACKET_MULTICAST :
-                  memcmp(frame, d->mac, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
-    struct bpf_ctx c = { type, (uint8_t)pkttype, d->index };
+                  memcmp(frame, own, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
+    struct bpf_ctx c = { type, (uint8_t)pkttype, index };
     for (struct socket *s = sock_first(); s; s = s->next) {
-        if (s->domain != AF_PACKET || !s->proto || s->net != d->net)
+        if (s->domain != AF_PACKET || !s->proto || s->net != net)
             continue;
         if (s->proto != ETH_P_ALL && (s->proto != type || outgoing))
             continue;
-        if ((s->ifindex && s->ifindex != d->index) || (outgoing && s->tp_ignore_out))
+        if ((s->ifindex && s->ifindex != index) || (outgoing && s->tp_ignore_out))
             continue;
         const uint8_t *p = frame;
         size_t n = len;
@@ -476,7 +479,7 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
         s->tp_packets++;
         if (s->pring) {
             struct sockaddr_ll_k from;
-            put_ll(&from, type, d->index, pkttype, frame + 6);
+            put_ll(&from, type, index, pkttype, frame + 6);
             ring_rx(s, &from, p, keep, (uint32_t)n);
             continue;
         }
@@ -486,11 +489,36 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
         memset(&meta, 0, sizeof meta);
         memcpy(meta.mac, frame + 6, 6);
         meta.pkttype = (uint8_t)pkttype;
-        meta.ifindex = d->index;
+        meta.ifindex = (uint8_t)index;
         meta.eproto = type;
-        dgram_deliver(s, &meta, p, keep);
+        dgram_deliver(s, &meta, p, keep < 65535 ? keep : 65535);
     }
 }
+
+void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
+{
+    if (packet_socks)
+        tap(d->index, d->mac, d->net, frame, len, outgoing);
+}
+
+/* a packet through lo: sent and received there, behind an Ethernet header of zeros, as Linux's */
+void packet_lo(const uint8_t *pkt, size_t len, uint16_t type)
+{
+    if (!packet_socks)
+        return;
+    uint8_t *f = kmalloc(ETH_HLEN + len);
+    if (!f)
+        return;
+    memset(f, 0, ETH_HLEN);
+    f[12] = (uint8_t)(type >> 8), f[13] = (uint8_t)type;
+    memcpy(f + ETH_HLEN, pkt, len);
+    static const uint8_t none[6];
+    tap(IFINDEX_LO, none, net_now(), f, ETH_HLEN + len, 1);
+    tap(IFINDEX_LO, none, net_now(), f, ETH_HLEN + len, 0);
+    kfree(f);
+}
+
+void packet_gone(void) { packet_socks--; }
 
 /* addr: a user struct sockaddr_ll, or 0 */
 long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long addr, uint64_t alen)

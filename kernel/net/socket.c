@@ -23,8 +23,6 @@
 static void tx_begin(struct socket *s);
 static void tx_end(void);
 
-
-
 static struct socket *sockets;
 
 struct socket *sock_first(void)
@@ -72,7 +70,10 @@ void sock_close(struct socket *s)
         kfree(e);
     }
     kfree(s->filter);
-    packet_ring_free(s);
+    if (s->domain == AF_PACKET) {
+        packet_ring_free(s);
+        packet_gone();
+    }
     for (struct socket **pp = &sockets; *pp; pp = &(*pp)->next)
         if (*pp == s) {
             *pp = s->next;
