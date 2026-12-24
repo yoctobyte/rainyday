@@ -43,6 +43,8 @@ int peek(int pid, uint64_t addr, void *buf, size_t n)
 {
     if (!n)
         return 0;
+    if (w32k32_novs && w32k32_ov_peek(pid, addr, buf, n) >= 0)
+        return 0;                       /* (a 32-bit program's call's structures as x64's: nt_w32k32.c) */
     struct iovec l = { buf, n }, r = { (void *)addr, n };
     ssize_t k = process_vm_readv(pid, &l, 1, &r, 1, 0);
     int t;
@@ -54,6 +56,8 @@ int peek(int pid, uint64_t addr, void *buf, size_t n)
 int poke(int pid, uint64_t addr, const void *buf, size_t n)
 {
     if (!n)
+        return 0;
+    if (w32k32_novs && w32k32_ov_poke(pid, addr, buf, n) >= 0)
         return 0;
     struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
     ssize_t k = process_vm_writev(pid, &l, 1, &r, 1, 0);
@@ -533,6 +537,11 @@ static const char *call_name(uint64_t nr)
     return nr < NT_NCALLS ? nt_calls[nr].name : "(beyond the table)";
 }
 
+const char *nt_call_name(uint64_t nr)  /* (not.h's: by number, win32k's from 0x1000) */
+{
+    return call_name(nr);
+}
+
 /* NOT_PROF=1: each call's time in NOT by number: finding its handler, running it, the display flush after; and
    the replies' (gdi_dibs_push and the write). The program dumps it with OutputDebugString("not-prof-dump") and
    starts again with "not-prof-reset" (0: off, one test per call) */
@@ -591,8 +600,9 @@ void done(struct call *c, uint32_t status)
 void done_value(struct call *c, uint64_t value)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
-    if (c->wow && c->q.nr >= 0x1000)
-        w32k32_mirror();                /* (a 32-bit program's win32k call: what it changed, in its i386 area: 0203) */
+    if (w32k32_novs && w32k32_args_out(c))   /* (a 32-bit program's win32k call ends, maybe by a callback's stand-in:
+                                           its structures' x64 copies back to its own, what it changed in its i386 area) */
+        w32k32_mirror();
     if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
         free(c);
         return;
@@ -1298,6 +1308,10 @@ void wow64_w32k(struct call *c, uint32_t nr32, const uint32_t *a32, int n)
         c->sa[i] = a32[4 + i] >= 0xFFFFFF00u ? (uint64_t)(int64_t)(int32_t)a32[4 + i] : a32[4 + i];
     c->wow = 1;
     w32k32_mirror();                    /* (what 64-bit processes changed: there for it) */
+    if (w32k32_args_in(c) < 0) {
+        done_value(c, 0);
+        return;
+    }
     call(c);
 }
 

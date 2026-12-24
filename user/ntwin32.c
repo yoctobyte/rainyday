@@ -1,0 +1,76 @@
+/* A 32-bit Windows window program (i386 PE32), 0203's first: through WoW64 and ReactOS's i386 user32 it registers a
+   class (8 extra bytes), makes a window (its procedure sees WM_NCCREATE and WM_CREATE, i386 CREATESTRUCTs), sends
+   it a message (its procedure answers 42), keeps a value in its extra bytes and reads it back (user32 reads them
+   from win32k's area: the i386 mirror), reads the window's text back (the same), destroys it, ends with 7.
+   No C runtime: kernel32 and user32 only. Built by clang-cl and lld-link (tools/rulswtest.sh) */
+typedef void *HANDLE;
+typedef unsigned long DWORD;
+typedef unsigned short WCHAR;
+typedef long LRESULT;
+typedef LRESULT (__stdcall *WNDPROC)(HANDLE, unsigned, unsigned, long);
+typedef struct { unsigned style; WNDPROC proc; int cls_extra, wnd_extra; HANDLE inst, icon, cursor, brush;
+                 const WCHAR *menu, *name; } WNDCLASSW;
+__declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD);
+__declspec(dllimport) int __stdcall WriteFile(HANDLE, const void *, DWORD, DWORD *, void *);
+__declspec(dllimport) void __stdcall ExitProcess(unsigned);
+__declspec(dllimport) HANDLE __stdcall GetModuleHandleW(const WCHAR *);
+__declspec(dllimport) unsigned short __stdcall RegisterClassW(const WNDCLASSW *);
+__declspec(dllimport) HANDLE __stdcall CreateWindowExW(DWORD, const WCHAR *, const WCHAR *, DWORD, int, int, int, int,
+                                                        HANDLE, HANDLE, HANDLE, void *);
+__declspec(dllimport) LRESULT __stdcall SendMessageW(HANDLE, unsigned, unsigned, long);
+__declspec(dllimport) LRESULT __stdcall DefWindowProcW(HANDLE, unsigned, unsigned, long);
+__declspec(dllimport) long __stdcall SetWindowLongW(HANDLE, int, long);
+__declspec(dllimport) long __stdcall GetWindowLongW(HANDLE, int);
+__declspec(dllimport) int __stdcall GetWindowTextW(HANDLE, WCHAR *, int);
+__declspec(dllimport) int __stdcall DestroyWindow(HANDLE);
+
+static void say_n(const char *m, DWORD l)
+{
+    DWORD n = 0;
+    WriteFile(GetStdHandle((DWORD)-11), m, l, &n, 0);
+}
+#define say(m) say_n(m, sizeof m - 1)
+
+static int nccreate, create;
+
+static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
+{
+    if (msg == 0x0081)                  /* WM_NCCREATE: its CREATESTRUCT's style, as given */
+        nccreate = ((DWORD *)lp)[8] == 0x00CF0000;
+    if (msg == 0x0001)
+        create = ((DWORD *)lp)[8] == 0x00CF0000;
+    if (msg == 0x8001)
+        return 42;
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+void __stdcall start(void)
+{
+    static const WCHAR cls[] = { 'n', 't', 'w', 'i', 'n', '3', '2', 0 }, title[] = { 'h', 'e', 'l', 'l', 'o', '3', '2', 0 };
+    WNDCLASSW wc = { 0, proc, 0, 8, GetModuleHandleW(0), 0, 0, 0, 0, cls };
+    if (!RegisterClassW(&wc)) {
+        say("ntwin32: RegisterClassW failed\n");
+        ExitProcess(1);
+    }
+    say("ntwin32: class ok\n");
+    HANDLE w = CreateWindowExW(0, cls, title, 0x00CF0000, 10, 10, 200, 100, 0, 0, wc.inst, 0);
+    if (!w) {
+        say("ntwin32: CreateWindowExW failed\n");
+        ExitProcess(2);
+    }
+    say("ntwin32: window ok\n");
+    if (nccreate && create)
+        say("ntwin32: create messages ok\n");
+    if (SendMessageW(w, 0x8001, 0, 0) == 42)
+        say("ntwin32: message ok\n");
+    SetWindowLongW(w, 4, 0x12345678);
+    if (GetWindowLongW(w, 4) == 0x12345678)
+        say("ntwin32: extra bytes ok\n");
+    WCHAR t[32];
+    int n = GetWindowTextW(w, t, 32);
+    if (n == 7 && t[0] == 'h' && t[6] == '2')
+        say("ntwin32: text ok\n");
+    if (DestroyWindow(w))
+        say("ntwin32: destroyed\n");
+    ExitProcess(7);
+}

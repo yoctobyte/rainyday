@@ -843,11 +843,43 @@ LONG WINAPI notext_BCryptDeriveKeyPBKDF2(void *alg, PUCHAR pw, ULONG npw, PUCHAR
     return (LONG)0xC00000BB;   /* STATUS_NOT_SUPPORTED */
 }
 
+/* a WoW64 process's KernelCallbackTable (0203): NOT's callbacks into user32 come to the 64-bit ntdll's
+   KiUserCallbackDispatcher, which calls the PEB's table; there is no 64-bit user32 there, so each entry hands its
+   callback, as it is (NOT made its arguments i386's), to wow64.dll's Wow64KiUserCallbackDispatcher: the 32-bit
+   user32's own entry runs; its NtCallbackReturn comes back here, and goes on to NOT */
+typedef LONG (WINAPI *notext_wowcb_fn)(ULONG id, void *args, ULONG len, void **ret, ULONG *ret_len);
+NTSYSAPI LONG NTAPI NtCallbackReturn(void *result, ULONG len, LONG status);
+
+static LONG notext_wow_callback(ULONG id, void *args, ULONG len)
+{
+    static notext_wowcb_fn f;
+    if (!f) {
+        HMODULE w = GetModuleHandleA("wow64.dll");
+        f = w ? (notext_wowcb_fn)(void *)GetProcAddress(w, "Wow64KiUserCallbackDispatcher") : 0;
+    }
+    void *ret = 0;
+    ULONG rl = 0;
+    LONG st = f ? f(id, args, len, &ret, &rl) : (LONG)0xC0000002L;
+    return NtCallbackReturn(ret, rl, st);
+}
+#define NOTEXT_CB(n) static LONG WINAPI notext_cb##n(void *a, ULONG l) { return notext_wow_callback(n, a, l); }
+#define NOTEXT_CB8(n) NOTEXT_CB(n##0) NOTEXT_CB(n##1) NOTEXT_CB(n##2) NOTEXT_CB(n##3) NOTEXT_CB(n##4) NOTEXT_CB(n##5) \
+    NOTEXT_CB(n##6) NOTEXT_CB(n##7)
+NOTEXT_CB8(0) NOTEXT_CB8(1) NOTEXT_CB8(2) NOTEXT_CB8(3) NOTEXT_CB8(4) NOTEXT_CB8(5) NOTEXT_CB8(6) NOTEXT_CB8(7)
+#define NOTEXT_CBP8(n) notext_cb##n##0, notext_cb##n##1, notext_cb##n##2, notext_cb##n##3, notext_cb##n##4, \
+    notext_cb##n##5, notext_cb##n##6, notext_cb##n##7
+static void *const notext_wow_cbs[64] = { NOTEXT_CBP8(0), NOTEXT_CBP8(1), NOTEXT_CBP8(2), NOTEXT_CBP8(3), NOTEXT_CBP8(4),
+                                          NOTEXT_CBP8(5), NOTEXT_CBP8(6), NOTEXT_CBP8(7) };
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
     (void)r;
-    if (why == DLL_PROCESS_ATTACH)
+    if (why == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
+        unsigned char *teb = (unsigned char *)NtCurrentTeb();
+        if (*(ULONG *)(teb + 0x180C))   /* (WowTebOffset: a WoW64 process) */
+            *(void *const **)(*(unsigned char **)(teb + 0x60) + 0x58) = notext_wow_cbs;   /* PEB's KernelCallbackTable */
+    }
     return TRUE;
 }
 
