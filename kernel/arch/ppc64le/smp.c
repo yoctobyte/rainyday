@@ -13,7 +13,7 @@
 /* (not in the .bss: boot.S writes the first before it clears that) */
 struct cpu_entry cpu_entries[MAXCPU] __attribute__((aligned(128), section(".data")));
 _Static_assert(sizeof(struct cpu_entry) == 128 && __builtin_offsetof(struct cpu_entry, index) == 16 &&
-               __builtin_offsetof(struct cpu_entry, handler) == 24, "boot.S, entry.S");
+               __builtin_offsetof(struct cpu_entry, handler) == 24 && __builtin_offsetof(struct cpu_entry, l1d_flush) == 72, "boot.S, entry.S");
 
 extern char secondary_start[];          /* boot.S */
 uint64_t secondary_stack;

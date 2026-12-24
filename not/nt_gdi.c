@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "w32k.h"
+#include "w32k_mirror.h"
 #include "w32k_backend.h"
 #include "nt_font.h"
 #include "nt_rgn.h"
@@ -246,6 +247,8 @@ static struct gp {
     uint8_t *view;                      /* NOT's */
     uint64_t client;                    /* the client's (0: not yet) */
     uint8_t used[GDI_FILE_SIZE / 64];   /* 64-byte slots */
+    uint8_t kind[GDI_FILE_SIZE / 64];   /* (a block's first slot: 1 DC_ATTR, 2 BRUSH_ATTR, 3 RGN_ATTR: a WoW64 process's) */
+    uint8_t *file;                      /* (a WoW64 process's: the file itself, i386's layouts; view: NOT's x64 copy, 0203) */
     char path[300];
 } gprocs[NGPROC];
 
@@ -261,6 +264,9 @@ static struct gp *gp_of(int pid)
 static uint32_t attr_alloc(int pid, uint32_t n)
 {
     struct gp *g = gp_of(pid);
+    uint8_t kind = n == W32K_DC_ATTR_SIZE ? 1 : n == W32K_BRUSH_ATTR_SIZE ? 2 : n == W32K_RGN_ATTR_SIZE ? 3 : 0;
+    if (g && g->file && kind == 1 && W32K32_DC_ATTR_SIZE > n)
+        n = W32K32_DC_ATTR_SIZE;        /* (i386's is bigger: its FLOATOBJs) */
     uint32_t k = (n + 63) / 64;
     if (!g || !g->client)
         return 0;
@@ -272,6 +278,10 @@ static uint32_t attr_alloc(int pid, uint32_t n)
             memset(g->used + i, 1, k);
             g->used[i] = (uint8_t)(k < 255 ? k : 255);
             memset(g->view + i * 64, 0, k * 64);
+            if (g->file) {
+                memset(g->file + i * 64, 0, k * 64);
+                g->kind[i] = kind;
+            }
             return i * 64;
         }
         i += j;
@@ -286,6 +296,7 @@ static void attr_free(int pid, uint32_t off)
         return;
     uint32_t i = off / 64, k = g->used[i];
     memset(g->used + i, 0, k ? k : 1);
+    g->kind[i] = 0;
 }
 
 static uint8_t *attr_ptr(int pid, uint32_t off)
@@ -363,7 +374,39 @@ const char *gdi_file_open(int pid)
     }
     g->view = m;
     g->pid = pid;
+    if (w32k_wow(pid)) {                /* (a 32-bit gdi32's: NOT keeps an x64 copy, converted at each call: 0203) */
+        uint8_t *v = calloc(1, GDI_FILE_SIZE);
+        if (v)
+            g->file = m, g->view = v;
+    }
     return g->path;
+}
+
+/* a WoW64 process's attributes: what its gdi32 wrote (i386) into NOT's copy, before its call; after it back */
+void gdi_wow_in(int pid)
+{
+    struct gp *g = gp_of(pid);
+    if (!g || !g->file)
+        return;
+    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++)
+        switch (g->kind[i]) {
+        case 1: w32k32_conv_back(mf_DC_ATTR, g->file + i * 64, g->view + i * 64); break;
+        case 2: w32k32_conv_back(mf_BRUSH_ATTR, g->file + i * 64, g->view + i * 64); break;
+        case 3: w32k32_conv_back(mf_RGN_ATTR, g->file + i * 64, g->view + i * 64); break;
+        }
+}
+
+void gdi_wow_out(int pid)
+{
+    struct gp *g = gp_of(pid);
+    if (!g || !g->file)
+        return;
+    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++)
+        switch (g->kind[i]) {
+        case 1: w32k32_conv(mf_DC_ATTR, g->view + i * 64, g->file + i * 64); break;
+        case 2: w32k32_conv(mf_BRUSH_ATTR, g->view + i * 64, g->file + i * 64); break;
+        case 3: w32k32_conv(mf_RGN_ATTR, g->view + i * 64, g->file + i * 64); break;
+        }
 }
 
 /* the client mapped it at base (0: it failed): the file's name goes, the mappings stay */
@@ -2177,16 +2220,25 @@ void nt_gdi_get_random_rgn(struct call *c)
 
 void gdi_batch_flush(struct call *c)
 {
-    uint32_t count = 0;
+    uint32_t count = 0, n;
     uint64_t teb = c->q.teb;
-    if (!teb || !w32k_area || peek(c->q.pid, teb + W32K_TEB_GdiBatchCount, &count, 4) || !count)
+    struct { uint32_t offset, pad; uint64_t hdc; uint8_t buf[2 * BATCH_BUF]; } b;
+    if (!teb || !w32k_area)
         return;
-    struct { uint32_t offset, pad; uint64_t hdc; uint8_t buf[BATCH_BUF]; } b;
-    if (peek(c->q.pid, teb + W32K_TEB_GdiTebBatch, &b, 16))
-        return;
-    uint32_t n = b.offset < BATCH_BUF ? b.offset : BATCH_BUF;
-    if (n && peek(c->q.pid, teb + W32K_TEB_GdiTebBatch + 16, b.buf, n))
-        n = 0;
+    if (w32k_wow(c->q.pid)) {           /* (a 32-bit gdi32's, in its TEB32: its commands as x64's, 0203) */
+        int r = w32k32_batch(c->q.pid, teb, &b.hdc, b.buf, sizeof b.buf);
+        if (r <= 0)
+            return;
+        n = (uint32_t)r;
+    } else {
+        if (peek(c->q.pid, teb + W32K_TEB_GdiBatchCount, &count, 4) || !count)
+            return;
+        if (peek(c->q.pid, teb + W32K_TEB_GdiTebBatch, &b, 16))
+            return;
+        n = b.offset < BATCH_BUF ? b.offset : BATCH_BUF;
+        if (n && peek(c->q.pid, teb + W32K_TEB_GdiTebBatch + 16, b.buf, n))
+            n = 0;
+    }
     struct gobj *dc = gobj_get(b.hdc, LO_DC);
     for (uint32_t at = 0; at + 4 <= n;) {
         uint16_t size = *(uint16_t *)(b.buf + at), cmd = *(uint16_t *)(b.buf + at + 2);
@@ -2695,7 +2747,11 @@ void gdi_gone(int pid)
         }
     struct gp *g = gp_of(pid);
     if (g) {
-        munmap(g->view, GDI_FILE_SIZE);
+        if (g->file) {
+            munmap(g->file, GDI_FILE_SIZE);
+            free(g->view);
+        } else
+            munmap(g->view, GDI_FILE_SIZE);
         if (!g->client)
             unlink(g->path);
         memset(g, 0, sizeof *g);

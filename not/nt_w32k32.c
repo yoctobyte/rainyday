@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <math.h>
 #include <stddef.h>
 #include <unistd.h>
 
@@ -103,6 +104,85 @@ static void proc32(const uint8_t *s, uint8_t *d)
     memcpy(d, &w, 4);
 }
 
+/* FLOATOBJ: x64's an IEEE float, i386's ReactOS's EFLOAT_S { lMant, lExp }: lMant * 2^(lExp - 32), lMant normalized
+   to [2^30, 2^31) (win32ss/gdi/eng/i386/floatobj.S) */
+static void eflt32(const uint8_t *s, uint8_t *d)
+{
+    float f;
+    memcpy(&f, s, 4);
+    int32_t m = 0, e = 0;
+    if (f != 0 && isfinite(f)) {
+        int x;
+        double fr = frexp((double)f, &x);       /* (fr in [0.5, 1)) */
+        int64_t mm = (int64_t)llround(fr * 2147483648.0);
+        if (mm >= 2147483648LL || mm <= -2147483648LL)
+            mm /= 2, x++;
+        m = (int32_t)mm, e = x + 1;
+    }
+    memcpy(d, &m, 4);
+    memcpy(d + 4, &e, 4);
+}
+
+static void eflt64(const uint8_t *s, uint8_t *d)
+{
+    int32_t m, e;
+    memcpy(&m, s, 4);
+    memcpy(&e, s + 4, 4);
+    float f = m ? (float)ldexp((double)m, e - 32) : 0.0f;
+    memcpy(d, &f, 4);
+}
+
+/* MATRIX: efM11, efM12, efM21, efM22, efDx, efDy (FLOATOBJs), fxDx, fxDy, flAccel */
+static void matrix32(const uint8_t *s, uint8_t *d)
+{
+    for (int i = 0; i < 6; i++)
+        eflt32(s + 4 * i, d + 8 * i);
+    memcpy(d + 48, s + 24, 12);
+}
+
+static void matrix64(const uint8_t *s, uint8_t *d)
+{
+    for (int i = 0; i < 6; i++)
+        eflt64(s + 8 * i, d + 4 * i);
+    memcpy(d + 24, s + 48, 12);
+}
+
+/* one structure back, i386 at s to x64 at d (what a 32-bit program writes that NOT reads: GDI's attributes):
+   pointer-sized values widened (from 0xFFFFFF00 up sign-extended: -1 handles) */
+void w32k32_conv_back(const struct mfield *mf, const uint8_t *s, uint8_t *d)
+{
+    for (; mf->z64; mf++) {
+        const uint8_t *a = s + mf->o32;
+        uint8_t *b = d + mf->o64;
+        if (mf->bit) {
+            bits(s, mf->o32, d, mf->o64, mf->z64);
+            continue;
+        }
+        if (mf->z64 == mf->z32) {
+            memcpy(b, a, mf->z64);
+            continue;
+        }
+        if (mf->z64 == 4 && mf->z32 == 8) {
+            eflt64(a, b);
+            continue;
+        }
+        if (mf->z64 == 36 && mf->z32 == 60) {
+            matrix64(a, b);
+            continue;
+        }
+        if (mf->z64 == 2 * mf->z32 && mf->z64 % 8 == 0) {
+            for (unsigned i = 0; i < mf->z64 / 8u; i++) {
+                uint32_t w;
+                memcpy(&w, a + 4 * i, 4);
+                uint64_t v = w >= 0xFFFFFF00u ? (uint64_t)(int64_t)(int32_t)w : w;
+                memcpy(b + 8 * i, &v, 8);
+            }
+            continue;
+        }
+        memset(b, 0, mf->z64);
+    }
+}
+
 /* one structure, x64 at s to i386 at d */
 void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d)
 {
@@ -115,6 +195,14 @@ void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d)
         }
         if (mf->z64 == mf->z32) {
             memcpy(b, a, mf->z64);
+            continue;
+        }
+        if (mf->z64 == 4 && mf->z32 == 8) {
+            eflt32(a, b);
+            continue;
+        }
+        if (mf->z64 == 36 && mf->z32 == 60) {
+            matrix32(a, b);
             continue;
         }
         if (mf->z64 == 2 * mf->z32 && mf->z64 % 8 == 0) {   /* (pointer-sized values, or an array of them) */
@@ -582,6 +670,7 @@ int w32k32_args_in(struct call *c)
     memset(o, 0, offsetof(struct ov, buf));
     o->used = 1, o->pid = c->q.pid, o->tid = c->q.tid, o->depth = callback_depth(c->q.pid, c->q.tid);
     w32k32_novs++;
+    gdi_wow_in(c->q.pid);               /* (what its gdi32 changed in its attributes: NOT's copy) */
     const char *name = nt_call_name(c->q.nr);
     for (size_t i = 0; i < sizeof ovcalls / sizeof ovcalls[0]; i++) {
         if (strcmp(ovcalls[i].name, name))
@@ -611,9 +700,66 @@ int w32k32_args_out(struct call *c)
             continue;
         for (int j = 0; j < o->nout; j++)
             conv_out(o, &o->out[j]);
+        gdi_wow_out(c->q.pid);
         o->used = 0;
         w32k32_novs--;
         return 1;
     }
     return 0;
+}
+
+/* a 32-bit gdi32's batch (its TEB32's GdiTebBatch): each command as x64's into out (its size there, the header's
+   Size rewritten), the batch taken (its offset and count 0); 0: none. Commands: GdiBatchCmd's, gdi32's own
+   (win32ss/include/ntgdibad.h): their fixed parts by the mirror's tables, a text's string and widths after */
+int w32k32_batch(int pid, uint64_t teb, uint64_t *hdc, uint8_t *out, uint32_t cap)
+{
+    uint64_t t32 = teb + W32K_TEB32_OFFSET;
+    uint32_t count = 0, hd[2];
+    uint8_t in[W32K32_GDI_TEB_BATCH_SIZE];
+    if (peek(pid, t32 + W32K32_TEB_GdiBatchCount, &count, 4) || !count || peek(pid, t32 + W32K32_TEB_GdiTebBatch, hd, 8))
+        return 0;
+    uint32_t n = hd[0] < sizeof in - 8 ? hd[0] : sizeof in - 8, o = 0;
+    if (n && peek(pid, t32 + W32K32_TEB_GdiTebBatch + W32K32_GDI_TEB_BATCH_Buffer, in, n))
+        n = 0;
+    *hdc = h64(hd[1]);
+    static const struct { uint16_t cmd; const struct mfield *mf; uint16_t z64, z32, tail64, tail32; } k[] = {
+        { 0, mf_GDIBSPATBLT, W32K_MIRROR_GDIBSPATBLT_SIZE64, W32K_MIRROR_GDIBSPATBLT_SIZE32, 0, 0 },
+        { 2, mf_GDIBSTEXTOUT, W32K_GDIBSTEXTOUT_String, W32K32_GDIBSTEXTOUT_String, W32K_GDIBSTEXTOUT_String,
+          W32K32_GDIBSTEXTOUT_String },
+        { 3, mf_GDIBSEXTTEXTOUT, W32K_MIRROR_GDIBSEXTTEXTOUT_SIZE64, W32K_MIRROR_GDIBSEXTTEXTOUT_SIZE32, 0, 0 },
+        { 4, mf_GDIBSSETBRHORG, W32K_MIRROR_GDIBSSETBRHORG_SIZE64, W32K_MIRROR_GDIBSSETBRHORG_SIZE32, 0, 0 },
+        { 5, mf_GDIBSEXTSELCLPRGN, W32K_MIRROR_GDIBSEXTSELCLPRGN_SIZE64, W32K_MIRROR_GDIBSEXTSELCLPRGN_SIZE32, 0, 0 },
+        { 6, mf_GDIBSOBJECT, W32K_MIRROR_GDIBSOBJECT_SIZE64, W32K_MIRROR_GDIBSOBJECT_SIZE32, 0, 0 },
+        { 7, mf_GDIBSOBJECT, W32K_MIRROR_GDIBSOBJECT_SIZE64, W32K_MIRROR_GDIBSOBJECT_SIZE32, 0, 0 },
+        { 8, mf_GDIBSOBJECT, W32K_MIRROR_GDIBSOBJECT_SIZE64, W32K_MIRROR_GDIBSOBJECT_SIZE32, 0, 0 },
+    };
+    for (uint32_t at = 0; at + 4 <= n;) {
+        uint16_t size = *(uint16_t *)(in + at), cmd = *(uint16_t *)(in + at + 2);
+        if (size < 4 || at + size > n)
+            break;
+        size_t i = 0;
+        while (i < sizeof k / sizeof k[0] && k[i].cmd != cmd)
+            i++;
+        if (i == sizeof k / sizeof k[0] || size < k[i].z32) {
+            fprintf(stderr, "not: a 32-bit gdi32's batch command %u (%u bytes): not converted\n", cmd, size);
+            at += size;
+            continue;
+        }
+        uint32_t tail = k[i].tail32 ? size - k[i].tail32 : 0, z = k[i].z64 + tail;
+        z = (z + 3) & ~3u;
+        if (o + z > cap)
+            break;
+        memset(out + o, 0, z);
+        w32k32_conv_back(k[i].mf, in + at, out + o);
+        if (tail)
+            memcpy(out + o + k[i].tail64, in + at + k[i].tail32, tail);
+        *(uint16_t *)(out + o) = (uint16_t)z;
+        *(uint16_t *)(out + o + 2) = cmd;
+        o += z;
+        at += size;
+    }
+    uint32_t zero[2] = { 0, 0 };
+    poke(pid, t32 + W32K32_TEB_GdiTebBatch, zero, 8);
+    poke(pid, t32 + W32K32_TEB_GdiBatchCount, zero, 4);
+    return (int)o;
 }
