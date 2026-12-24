@@ -39,6 +39,7 @@ char w32k_area32_path[300];
 
 static uint8_t apfn32[W32K32_SERVERINFO_apfnClientWorker + 44 - W32K32_SERVERINFO_apfnClientA];
 static int apfn32_set;
+uint32_t w32k_gdi_hw, w32k_user_hw;
 static int sh_all = 1;                  /* (the mirror converts everything this time, changed or not: w32k32_mirror) */
 
 /* the i386 area made (once, at the first WoW64 process's first win32k call); 0 if it cannot be */
@@ -293,14 +294,17 @@ static void w32k32_mirror2(void)
         memset(y + OFF_SI + W32K32_SERVERINFO_apfnClientA, 0, sizeof apfn32);
     *(uint32_t *)(y + OFF_SI + W32K32_SERVERINFO_cbHandleTable) = N_HE * W32K32_USER_HANDLE_ENTRY_SIZE;
     w32k32_conv(mf_USER_HANDLE_TABLE, x + OFF_HT, y + OFF_HT);
-    for (uint32_t c = 0; c < N_HE; c += 128)     /* (by 128 entries: those of a chunk that changed) */
+    const uint32_t nhe = w32k_user_hw < N_HE ? w32k_user_hw : N_HE;
+    for (uint32_t c = 0; c < nhe; c += 128)     /* (by 128 entries: those of a chunk that changed) */
         if (changed(x, OFF_HE + c * W32K_USER_HANDLE_ENTRY_SIZE, 128 * W32K_USER_HANDLE_ENTRY_SIZE))
             for (uint32_t i = c; i < c + 128 && i < N_HE; i++)
                 w32k32_conv(mf_USER_HANDLE_ENTRY, x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE,
                             y + OFF_HE + i * W32K32_USER_HANDLE_ENTRY_SIZE);
     {   /* GDI's: the entries (UserData: the owner's own address of its attribute file, below 4 GiB in a WoW64
            process), then the table's tail */
-        const uint32_t n = W32K_GDI_SHARED_HANDLE_TABLE_DevCaps / W32K_GDI_TABLE_ENTRY_SIZE;
+        uint32_t n = W32K_GDI_SHARED_HANDLE_TABLE_DevCaps / W32K_GDI_TABLE_ENTRY_SIZE;
+        if (w32k_gdi_hw < n)
+            n = w32k_gdi_hw;
         for (uint32_t c = 0; c < n; c += 256)
             if (changed(x, OFF_GDI + c * W32K_GDI_TABLE_ENTRY_SIZE,
                         (c + 256 <= n ? 256 : n - c) * W32K_GDI_TABLE_ENTRY_SIZE))
@@ -311,7 +315,7 @@ static void w32k32_mirror2(void)
                W32K_GDI_SHARED_HANDLE_TABLE_flDeviceUniq - W32K_GDI_SHARED_HANDLE_TABLE_DevCaps);
     }
     {   /* windows (by the handle table): each WND, its extra bytes (after the i386 WND), its name, its class */
-        for (uint32_t i = 0; i < N_HE; i++) {
+        for (uint32_t i = 0; i < nhe; i++) {
             const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
             uint64_t p = *(const uint64_t *)e;
             if (e[W32K_USER_HANDLE_ENTRY_type] != 1 /* TYPE_WINDOW */ || p < W32K_SERVER || p >= W32K_SERVER + W32K_SIZE)

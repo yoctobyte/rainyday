@@ -214,6 +214,8 @@ static uint64_t gobj_new(uint32_t type, int pid, int stock, struct gobj **out)
         reuse[i]++;
         uint32_t upper = (type | (stock ? GDI_HANDLE_STOCK : 0)) >> 16 | (uint32_t)(reuse[i] & 0xFF) << 8;
         uint32_t e = GE(i);
+        if ((uint32_t)i >= w32k_gdi_hw)
+            w32k_gdi_hw = (uint32_t)i + 1;  /* (the i386 mirror's: entries above never used) */
         A64(e + W32K_GDI_TABLE_ENTRY_KernelData) = SP(e);     /* (anything not 0) */
         A32(e + W32K_GDI_TABLE_ENTRY_ProcessId) = (uint32_t)NT_ID(pid);   /* (0: the system's) */
         *(uint16_t *)AREA(e + W32K_GDI_TABLE_ENTRY_FullUnique) = (uint16_t)upper;

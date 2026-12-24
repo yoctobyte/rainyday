@@ -15,6 +15,7 @@
 #define OFF_HT 0x2000u                          /* USER_HANDLE_TABLE */
 #define OFF_HE 0x3000u                          /* its entries */
 #define N_HE 8192u
+extern uint32_t w32k_gdi_hw, w32k_user_hw;  /* (nt_w32k32.c: the GDI and USER handle tables' entries ever used, from 0) */
 #define OFF_GDI 0x40000u                        /* GDI_SHARED_HANDLE_TABLE */
 #define OFF_DESK 0x200000u                      /* the desktop's heap: windows, classes, ... to the end */
 
