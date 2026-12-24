@@ -35,11 +35,17 @@ static DWORD __stdcall worker(void *p)
 struct reg { struct reg *next; void *handler; unsigned seen; };
 typedef struct { DWORD code, flags; void *rec, *addr; DWORD n; unsigned info[15]; } EXREC;
 
+static unsigned good = 0x5150;
+
 static int __cdecl handler(EXREC *r, struct reg *frame, void *ctx, void *dc)
 {
-    (void)ctx, (void)dc;
+    (void)dc;
     if (r->code == 0xE0000032u && r->n == 1 && r->info[0] == 0x1234 && !(r->flags & 6))
         frame->seen = 1;
+    if (r->code == 0xC0000005u && r->n == 2 && r->info[0] == 0 && r->info[1] == 0) {
+        *(unsigned *)((char *)ctx + 0xA0) = (unsigned)&good;   /* (CONTEXT's Esi: the read retried there) */
+        frame->seen = 2;
+    }
     return 0;                           /* ExceptionContinueExecution */
 }
 
@@ -63,6 +69,15 @@ void start(void)
         __asm__ volatile("mov (%0), %%eax; mov %%eax, %%fs:0" :: "r"(&rg) : "eax", "memory");
         if (rg.seen)
             say("nthello32: seh ok\n");
+    }
+    {                                   /* (a fault in 32-bit code: a read of 0, the handler points Esi elsewhere) */
+        struct reg rg = { 0, (void *)handler, 0 };
+        unsigned v = 0;
+        __asm__ volatile("mov %%fs:0, %%eax; mov %%eax, (%0); mov %0, %%fs:0" :: "r"(&rg) : "eax", "memory");
+        __asm__ volatile("xor %%esi, %%esi; mov (%%esi), %0" : "=r"(v) :: "esi", "memory");
+        __asm__ volatile("mov (%0), %%eax; mov %%eax, %%fs:0" :: "r"(&rg) : "eax", "memory");
+        if (rg.seen == 2 && v == 0x5150)
+            say("nthello32: fault seh ok\n");
     }
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }

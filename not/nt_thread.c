@@ -364,6 +364,18 @@ static void fault_saved(struct call *c, int64_t r)
             }
         }
     }
+    {                                   /* (a fault in 32-bit code: its SegSs the flat 0x2B, as wow64 knows it from the
+                                           start; else Wine's wow64 takes the 32-bit stack from TEB32's SystemReserved1) */
+        uint16_t seg[2] = { 0, 0 };
+        if (!peek(c->q.pid, f + CTX_SEGCS, &seg[0], 2) && !peek(c->q.pid, f + CTX_SEGSS, &seg[1], 2) && seg[0] == 0x23) {
+            if (verbose)
+                fprintf(stderr, "not:   32-bit fault: SegSs %#x\n", seg[1]);
+            if (seg[1] != 0x2B) {
+                seg[1] = 0x2B;
+                poke(c->q.pid, f + CTX_SEGSS, &seg[1], 2);
+            }
+        }
+    }
     if (poke(c->q.pid, f + CTX_SIZE, rec, sizeof rec)) {
         done(c, STATUS_UNSUCCESSFUL);
         return;
