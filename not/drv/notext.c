@@ -979,7 +979,11 @@ NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
 
 NTSTATUS WINAPI notext_RtlWow64SetThreadContext(HANDLE thread, const WOW64_CONTEXT *c)
 {
-    return wow_ctx_copy(thread, (BYTE *)c, 1);
+    NTSTATUS st = wow_ctx_copy(thread, (BYTE *)c, 1);
+    if (!st)                            /* (WOW64_CPURESERVED_FLAG_RESET_STATE: wow64cpu's way back to 32-bit code
+                                           then restores every register, as Wine's ntdll has it; else only some) */
+        *(USHORT *)(wow_cpu_context(thread) - 4) |= 1;
+    return st;
 }
 
 /* the cross-process work lists (an emulator's, ARM64EC): none here */

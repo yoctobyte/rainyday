@@ -814,6 +814,13 @@ static int wow_ctx(struct call *c, int set)
         }
     if (set ? poke(c->q.pid, cpu + 4, mine, sizeof mine) : poke(c->q.pid, info, theirs, sizeof theirs))
         return STATUS_ACCESS_VIOLATION;
+    if (set) {                          /* (WOW64_CPURESERVED_FLAG_RESET_STATE: all registers restored on the way back) */
+        uint16_t f = 0;
+        if (!peek(c->q.pid, cpu, &f, 2)) {
+            f |= 1;
+            poke(c->q.pid, cpu, &f, 2);
+        }
+    }
     return STATUS_SUCCESS;
 }
 
