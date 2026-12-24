@@ -1,12 +1,3 @@
-From 2a261a923527e44818912d1c8276ed6223392a5d Mon Sep 17 00:00:00 2001
-From: yoctobyte <rene.tegel@gmail.com>
-Date: Thu, 24 Dec 2026 02:17:39 +0100
-Subject: [PATCH] rtl: a name starting with \??\ is an NT path: kept whole, as \\?\ (0200)
-
----
- sdk/lib/rtl/path.c | 7 ++++++-
- 1 file changed, 6 insertions(+), 1 deletion(-)
-
 diff --git a/sdk/lib/rtl/path.c b/sdk/lib/rtl/path.c
 index 7aae8a8..eff534d 100644
 --- a/sdk/lib/rtl/path.c
@@ -32,6 +23,3 @@ index 7aae8a8..eff534d 100644
          (CapturedDosName.Buffer[2] != RtlpWin32NtRootSlash.Buffer[2]) ||
          (CapturedDosName.Buffer[3] != RtlpWin32NtRootSlash.Buffer[3]))
      {
--- 
-2.53.0
-

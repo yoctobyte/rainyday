@@ -1,12 +1,3 @@
-From 247a78e0eafde1d387eb808dc02a80ff529d181b Mon Sep 17 00:00:00 2001
-From: yoctobyte <rene.tegel@gmail.com>
-Date: Thu, 24 Dec 2026 01:05:18 +0100
-Subject: [PATCH] ntdll: WoW64 hand-off: the TLS list set up before wow64.dll loads (0200)
-
----
- dll/ntdll/ldr/ldrinit.c | 1 +
- 1 file changed, 1 insertion(+)
-
 diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
 index 04269db..7144265 100644
 --- a/dll/ntdll/ldr/ldrinit.c
@@ -19,6 +10,3 @@ index 04269db..7144265 100644
          Status = LdrLoadDll(NULL, NULL, &Wow64String, &Wow64Base);
          if (NT_SUCCESS(Status))
              Status = LdrGetProcedureAddress(Wow64Base, &Wow64InitName, 0, &Wow64Init);
--- 
-2.53.0
-

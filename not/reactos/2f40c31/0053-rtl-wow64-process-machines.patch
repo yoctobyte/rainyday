@@ -1,12 +1,3 @@
-From fb41c7370f78ffb05696026749a3302e09f34e55 Mon Sep 17 00:00:00 2001
-From: yoctobyte <rene.tegel@gmail.com>
-Date: Thu, 24 Dec 2026 02:02:45 +0100
-Subject: [PATCH] rtl: RtlWow64GetProcessMachines on amd64 asks for the current process too (0200)
-
----
- sdk/lib/rtl/wow64.c | 6 ++++++
- 1 file changed, 6 insertions(+)
-
 diff --git a/sdk/lib/rtl/wow64.c b/sdk/lib/rtl/wow64.c
 index be50527..925f093 100644
 --- a/sdk/lib/rtl/wow64.c
@@ -25,6 +16,3 @@ index be50527..925f093 100644
      {
          /* Easy: process machine is current architecture */
          *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;
--- 
-2.53.0
-
