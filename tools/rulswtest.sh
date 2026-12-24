@@ -416,7 +416,7 @@ if [ -e /bin/nthello.exe ]; then
       usleep 300000; echo 'choose 1' >> /tmp/disp/input
       wait $w32; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
-      echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
+      ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
     fi
   fi
