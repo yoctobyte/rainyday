@@ -23,8 +23,6 @@
 #define NT_WIDE    0x10000              /* (GETREGS's form: no regset's number) */
 #define GREGS      45                   /* 6 words unused, r0.., lo, hi, pc, address, status, cause, one unused */
 
-uint32_t fpu_id(void);                  /* entry.S */
-
 void arch_ptrace_step(struct proc *q, int on) { (void)q; (void)on; }
 void arch_ptrace_syscall(struct trapframe *tf) { (void)tf; }    /* (v0 is the call's number there) */
 
@@ -70,7 +68,7 @@ void arch_regset_get(struct proc *q, uint64_t type, uint8_t *x)
     uint32_t r[38];
     memset(x, 0, (size_t)arch_regset_size(type));
     if (type == NT_PRFPREG) {
-        uint32_t c[2] = { q->arch.fp->fcsr, fpu_there ? fpu_id() : 0 };
+        uint32_t c[2] = { q->arch.fp->fcsr, fpu_fir() };
         for (int i = 0; i < 16; i++)
             memcpy(x + 16 * i, &q->arch.fp->d[i], 8);
         memcpy(x + 256, c, 8);
@@ -134,7 +132,7 @@ long arch_peekuser(struct proc *q, uint64_t n, uint64_t *v)
     else if (n == 69)
         *v = q->arch.fp->fcsr;
     else if (n == 70)
-        *v = fpu_there ? fpu_id() : 0;
+        *v = fpu_fir();
     else
         return -EIO;
     return 0;

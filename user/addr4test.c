@@ -440,7 +440,9 @@ int main(void)
     /* the subnet's route: not wanted, or deleted by itself */
     CHECK(ADD("10.1.0.1", 24, (&(struct opt){ .flags = IFA_F_NOPREFIXROUTE })) == 0, "noprefixroute");
     is("no route", ROUTES, "");
-    is("no route to it", from("10.1.0.9"), "errno 101");
+    char none[16];                      /* (MIPS has numbers of its own) */
+    snprintf(none, sizeof none, "errno %d", ENETUNREACH);
+    is("no route to it", from("10.1.0.9"), none);
     CHECK(ADD("10.2.0.1", 24, (&(struct opt){ .metric = 77 })) == 0 && *ROUTES, "with a metric");
     delproto = RTPROT_STATIC;
     CHECK(route(RTM_DELROUTE, 0, "10.2.0.0", 24, 0, 0, ix) == -ESRCH, "not of another protocol");

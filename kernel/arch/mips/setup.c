@@ -115,8 +115,7 @@ void arch_init_early(void)
 
 int arch_param(const char *w)
 {
-    (void)w;
-    return 0;
+    return !strcmp(w, "nofpu");         /* (cpu.c) */
 }
 
 void arch_init_devices(void)

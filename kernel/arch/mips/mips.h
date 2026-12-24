@@ -68,5 +68,8 @@ void gic_cpu_setup(void);
 void ipi_handle(void);
 void cycles_from(uint64_t v);           /* timer.c: a new CPU: what the counter is with its upper half */
 int insn_emulate(struct trapframe *tf); /* insn.c: 1 done, 0 not one of them; -1: its address is bad */
+int insn_next(struct trapframe *tf, int slot, uint32_t w);      /* past an instruction; w: the branch it is behind, with slot */
+int fp_emulate(struct trapframe *tf);   /* fpemu.c */
+uint32_t fpu_fir(void);
 #endif
 #endif

@@ -59,13 +59,12 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         f.mc.regs[i] = (uint64_t)(int64_t)(int32_t)tf->x[i];
     f.mc.mdlo = (uint64_t)(int64_t)(int32_t)tf->lo;
     f.mc.mdhi = (uint64_t)(int64_t)(int32_t)tf->hi;
-    if (fpu_there) {
-        fpu_save(p->arch.fp);
-        for (int i = 0; i < 16; i++)
-            f.mc.fpregs[2 * i] = p->arch.fp->d[i];
-        f.mc.fpc_csr = p->arch.fp->fcsr;
-        f.mc.used_math = 1;
-    }
+    arch_thread_sync(p);
+    for (int i = 0; i < 16; i++)
+        f.mc.fpregs[2 * i] = p->arch.fp->d[i];
+    f.mc.fpc_csr = p->arch.fp->fcsr;
+    f.mc.fpc_eir = fpu_fir();
+    f.mc.used_math = 1;
     if (copy_to_user(fsp, &f, sizeof f)) {
         if (kprintf_ratelimit())
             kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
@@ -77,9 +76,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         code = (uint32_t)there;
     if (pa)
         sync_code(pa + (code & 4095), 8);       /* (8-aligned: in one page) */
-    if (fpu_there && (p->arch.fp->fcsr & 0x3F000)) {    /* (an exception's cause would come again at the restore) */
+    if (p->arch.fp->fcsr & 0x3F000) {    /* (an exception's cause would come again at the restore) */
         p->arch.fp->fcsr &= ~0x3F000u;
-        fpu_restore(p->arch.fp);
+        if (fpu_there)
+            fpu_restore(p->arch.fp);
     }
     tf->x[4] = (uint32_t)sig;
     tf->x[5] = a->flags & SA_SIGINFO ? fsp + (uint32_t)__builtin_offsetof(struct frame_k, info) : 0;
@@ -111,11 +111,12 @@ long sys_rt_sigreturn(struct trapframe *tf)
     tf->hi = (uint32_t)f.mc.mdhi;
     signal_set_blocked(p, f.sigmask[0] | (uint64_t)f.sigmask[1] << 32);
     signal_set_altstack(p, f.ss_sp, f.ss_size, f.ss_flags, tf->x[29]);  /* errors ignored */
-    if (fpu_there && f.mc.used_math) {
+    if (f.mc.used_math) {
         for (int i = 0; i < 16; i++)
             p->arch.fp->d[i] = f.mc.fpregs[2 * i];
         p->arch.fp->fcsr = f.mc.fpc_csr & ~0x3F000u;
-        fpu_restore(p->arch.fp);
+        if (fpu_there)
+            fpu_restore(p->arch.fp);
     }
     tf->vector = EXC_INT;               /* (its v0 and a3 are the frame's: no result) */
     return 0;

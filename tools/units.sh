@@ -48,6 +48,7 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == mips && ${QEMU_CPU:-} != *P5600* ]] && quick=$(grep -vxE 'nxtest' <<< "$quick")
   # (and there no shell: see unitinit.c)
   [[ $arch == mips && ${QEMU_CPU:-} == *P5600* ]] && quick=$(grep -vxE 'extpartest|fsperm|memcgtest|overlaytest' <<< "$quick")
+  [[ $arch == mips ]] && quick+=" mipsfptest"
   [[ $arch == i686 ]] && quick+=" altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}

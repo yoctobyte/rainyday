@@ -348,3 +348,12 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   archtest: uefi-acpi-mmio, uefi-acpi-aplic, uefi-acpi-imsic, beside the eight before and riscv32's six. *Not there:* several interrupt
   controllers (one per socket), the IOMMU (RIMT), harts that differ. The files in vulnerabilities/ stay away on riscv, loongarch64 and
   MIPS on purpose: no maker's list to go by, and Linux's "Not affected" for any CPU there says more than is known.
+- 2026-12-24: **MIPS without an FPU runs hard-float programs** (the 24Kc and its like, most routers'): arch/mips/fpemu.c does each
+  floating-point instruction, up to 64 in a row in one trap, with the instruction in a taken branch's delay slot done in the kernel too (no
+  code written into the program's memory). It also takes what a real FPU leaves to the system ("unimplemented": denormals), and its
+  loads and stores at odd addresses. `nofpu` on the command line: on a CPU that has one. The arithmetic is arch/common/softfp.c (whole
+  numbers only; an ARM1176's VFP11 could use it for its denormals).
+  Checked: softfp.c against an x86-64 CPU's SSE, 20 million random cases, results and flags the same; user/mipsfptest: 74 digests of every
+  instruction in the four roundings, the same on QEMU's 24Kf (its FPU), a 24Kc and nofpu, but for which quiet NaN comes out of two
+  (the operand's here, a new one in QEMU: both allowed). *Not seen run:* the "unimplemented" exception (QEMU's FPU never raises it).
+  *Not done:* DSP instructions behind a floating-point branch, FCSR.FS's rounding to the smallest normal number, 32 registers of 64 bits.

@@ -73,7 +73,7 @@ void tf_start_user(struct trapframe *tf, uint64_t entry, uint64_t sp)
     tf->pc = (uint32_t)entry;
     tf->x[25] = (uint32_t)entry;        /* t9: a function's own address, position-independent code's way */
     tf->x[29] = (uint32_t)sp;
-    tf->status = ST_CU1 | ST_UM | ST_IE | (read_c0(12, 0) & ST_IM);
+    tf->status = (fpu_there ? ST_CU1 : 0) | ST_UM | ST_IE | (read_c0(12, 0) & ST_IM);
 }
 
 /* cacheflush(address, bytes, which): a program wrote code there. The pages it
