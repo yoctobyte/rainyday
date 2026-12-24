@@ -270,6 +270,11 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe")
+    for f in "$ROS_SYSWOW64"/../winsxs/manifests/x86_*.manifest "$ROS_SYSWOW64"/../winsxs/x86_*/*; do   # (its side-by-side
+      [[ -f $f ]] || continue   # assemblies: the x86_ ones, in the one winsxs)
+      r=${f#"$ROS_SYSWOW64"/../winsxs/}
+      m2+=("usr/lib/not/c/ReactOS/winsxs/$r=$f")
+    done
   fi
   m2+=("usr/lib/not/c/ReactOS/system32/vulkan-1.dll=$work/vulkan-1.dll")   # (not/drv/notvk.c: a program importing Vulkan loads; no driver)
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntmenutext.exe=$work/ntmenutext.exe" "bin/ntclip.exe=$work/ntclip.exe" "bin/ntdirwatch.exe=$work/ntdirwatch.exe" "bin/ntjob.exe=$work/ntjob.exe" "bin/ntwow64.exe=$work/ntwow64.exe" "bin/nttoolbar.exe=$work/nttoolbar.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
