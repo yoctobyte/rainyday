@@ -34,3 +34,4 @@ ROS_SYSWOW64) prints "nthello32: thread ok".
 
 - 2026-12-24: opened.
 - 2026-12-24: 12-24: fixed. dispatch_args' fallback is now arch_dispatch_args(tf, nr, a[6]): the call's own number and arguments, not the trapframe's. x86-64 has its own (arch_prctl, set_thread_area, get_thread_area, iopl/ioperm by nr and a[]), and its arch_dispatch(tf) wraps it. The other ports keep theirs through a weak default (arch_dispatch(tf) when nr is tf's), so none of their files changed. 8 units on gcc and pxx, aarch64 builds, check-units ok. nthello32's 'thread ok' still to be seen in rulswtest (rainyday-userspace's setup: ROS_SYSWOW64, clang-cl).
+- 2026-12-24: open -> done. checked by rainyday-userspace on d12f1673's kernel: rulswtest PASS, nthello32 prints 'thread ok' and exits 5
