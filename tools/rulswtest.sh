@@ -64,7 +64,7 @@ else
   if [[ -n ${NOTBIN:-} ]]; then cp "$NOTBIN" "$work/not"; else   # (NOTBIN=a NOT built elsewhere: one version against another)
     $CC -I"$here/../include/uapi" -o "$work/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
   fi
-  $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../not/peload.c" || exit 1
+  ${CC/-static/-static-pie} -I"$here/../include/uapi" -o "$work/peload" "$here/../not/peload.c" || exit 1
   $CC -o "$work/not-ppm" "$here/../not/not-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
 fi
 $CC -I"$here/../include/uapi" -o "$work/rulswtest" "$here/../user/rulswtest.c" || exit 1

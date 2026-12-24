@@ -21,7 +21,7 @@ trap '[[ ${KEEP:-} == 1 ]] && echo "notxtest: kept $work" || { chmod -R u+rwX "$
 CC="gcc -O2 -Wall -static"
 b=$work/b; mkdir -p "$b"
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
-$CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
+${CC/-static/-static-pie} -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
 # (static here: the root has no musl libxcb build; the helper itself is any X client)
 $CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb-xfixes -lxcb -lXau -lXdmcp || exit 1
 $CC -o "$b/xclipmini" "$here/xclipmini.c" -lxcb -lXau -lXdmcp || exit 1

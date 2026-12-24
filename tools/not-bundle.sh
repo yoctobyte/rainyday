@@ -27,7 +27,7 @@ CC=${NOTCC:-gcc -O2 -Wall -static}
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-notb.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm
-$CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c"
+${CC/-static/-static-pie} -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c"
 $CC -I"$here/../include/uapi" -I"$here/../not" -o "$b/not-ppm" "$here/../not/not-ppm.c"
 [[ ${X11:-1} == 0 ]] || $CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb-xfixes -lxcb -lXau -lXdmcp
 $CC -I"$here/../not" -o "$b/not-portal" "$here/../not/not-portal.c"     # (the desktop portal's file chooser: 0122)

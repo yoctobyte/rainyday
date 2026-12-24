@@ -23,7 +23,7 @@ trap '[[ ${KEEP:-} == 1 ]] && echo "notwltest: kept $work" || { chmod -R u+rwX "
 CC="gcc -O2 -Wall -static"
 b=$work/b; mkdir -p "$b"
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
-$CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
+${CC/-static/-static-pie} -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
 $CC -I"$here/../not" -o "$b/not-wl" "$here/../not/not-wl.c" || exit 1
 $CC -I"$here/../not" -o "$b/not-wl-test" "$here/not-wl-test.c" || exit 1
 x86_64-w64-mingw32-gcc -O2 -Wall -o "$b/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
