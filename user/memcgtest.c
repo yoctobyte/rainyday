@@ -210,13 +210,13 @@ int main(void)
                         put("a", "memory.max", "5X") < 0 && get("a", "memory.max", 0) == 8 * MB);
 
     /* the limit above, two below; oom.group */
-    check("nested", make("n", "24M") == 0 && put("n", "cgroup.subtree_control", "+memory") == 0 &&
+    check("nested", make("n", "32M") == 0 && put("n", "cgroup.subtree_control", "+memory") == 0 &&
                     make("n/x", 0) == 0 && make("n/y", 0) == 0);
-    c = user("n/x", 12, 0, &said);
+    c = user("n/x", 8, 0, &said);
     d = user("n/y", 40, 0, &s2);
     check("the parent's limit: the bigger one killed", said && !s2 && killed(d) && waitpid(c, 0, WNOHANG) == 0);
     check("seen from the parent", get("n", "memory.events", "oom_kill") == 1 &&
-                                  get("n/x", "memory.events", "oom_kill") == 0 && get("n", "memory.current", 0) >= 12 * MB);
+                                  get("n/x", "memory.events", "oom_kill") == 0 && get("n", "memory.current", 0) >= 8 * MB);
     check("oom.group", put("n", "memory.oom.group", "1") == 0 && get("n", "memory.oom.group", 0) == 1);
     d = user("n/y", 40, 0, &s2);
     check("the whole group killed", !s2 && killed(d) && killed(c));

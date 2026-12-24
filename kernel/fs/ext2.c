@@ -3413,7 +3413,8 @@ static void zones_sort(struct ext2_fs *f)
 static struct ext2_fs *mounted[EXT2_MOUNTS];
 
 /* out of memory (ticket 0110, mm/oom.c): cached pages nothing maps, of
-   files nobody is in (their lock free), given back, up to want; how many.
+   files nobody else is in (their lock free, or the caller's: a page being
+   added to the file, memcg.c), given back, up to want; how many.
    They are clean: writes go to the disk and the page together, and a
    shared writable mapping's changes are written back when it goes (vma.c);
    a later fault reads them again. */
@@ -3436,7 +3437,7 @@ uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
             continue;
         for (uint32_t i = 0; i < fs->icap && n < want; i++) {
             struct inode *ip = fs->icache[i];
-            if (!ip || !ip->pages || info(ip)->holder)
+            if (!ip || !ip->pages || (info(ip)->holder && info(ip)->holder != current))
                 continue;
             for (uint64_t k = 0; k < ip->npages && n < want; k++)
                 if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!of || memcg_owns(of, ip->pages[k]))) {

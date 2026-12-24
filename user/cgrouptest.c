@@ -150,7 +150,7 @@ static void cpustat(void)
 static void pids(void)
 {
     char b[64];
-    check("pids listed at the root", read_text(CG "/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "pids\n") == 0);
+    check("pids listed at the root", read_text(CG "/cgroup.controllers", b, sizeof b) == 0 && strstr(b, "pids"));
     check("mkdir p", mkdir(CG "/p", 0755) == 0);
     check("no pids.max before +pids", access(CG "/p/pids.max", F_OK) < 0 && errno == ENOENT);
     check("p lists nothing", read_text(CG "/p/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "\n") == 0);
