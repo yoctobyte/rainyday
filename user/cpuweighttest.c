@@ -3,7 +3,7 @@
    against 300: a quarter and three quarters), the same at equal weights;
    one alone gets the whole CPU whatever its weight; on two CPUs, one busy
    process in each cgroup gets a CPU of its own (weights share only what
-   is short). As root; the same on Linux. Prints "cpuweighttest: ok". */
+   is short); a cgroup with cpu.idle gets only what is left. As root; the same on Linux. Prints "cpuweighttest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -164,7 +164,16 @@ int main(void)
     shares(3, &a, &b);
     printf("cpuweighttest: 900/300 on one CPU: %.2f %.2f\n", a, b);
     CHECK(a + b > 0.9 && a / (b + 0.001) > 2.2 && a / (b + 0.001) < 4.2, "turned round, 3 to 1: %.2f %.2f", a, b);
+    CHECK(!strcmp(get(CG "/b/cpu.idle"), "0\n"), "cpu.idle 0 at first: %s", get(CG "/b/cpu.idle"));
+    CHECK(put(CG "/b/cpu.idle", "2") == -1 && errno == EINVAL, "cpu.idle 2 refused");
+    CHECK(put(CG "/a/cpu.weight", "100") == 0 && put(CG "/b/cpu.idle", "1") == 0, "b idle");
+    shares(3, &a, &b);
+    printf("cpuweighttest: 100 against idle (weight 300) on one CPU: %.2f %.2f\n", a, b);
+    CHECK(a > 0.9 && b < 0.06, "an idle cgroup gets what is left: %.2f %.2f", a, b);
     end(pa);
+    shares(1, &a, &b);
+    CHECK(b > 0.9, "idle and alone, the whole CPU: %.2f", b);
+    put(CG "/b/cpu.idle", "0");
     put(CG "/a/cpu.weight", "1");
     pa = busy(CG "/a", 0);
     end(pb);

@@ -61,6 +61,7 @@ struct cgroup {
     uint64_t throttled_at, throttled_in;    /* since when it waits (0: it does not); the period last counted for it */
     uint64_t nr_periods, nr_throttled, throttled_ns;    /* cpu.stat */
     uint32_t weight;                    /* cpu.weight, 1 to 10000 (100) */
+    uint8_t idle;                       /* cpu.idle: weighed as Linux's idle groups (3 of 1024), its weight aside */
     uint64_t wused, w_at;               /* its and below's CPU time, halved every W_HALF ns: the last, w_at */
     struct cgdev *progs[CGROUP_SLOTS];  /* its device and packet programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
@@ -228,7 +229,7 @@ static int weight_nice(uint32_t w)      /* the nearest one back */
 
 static uint64_t w_norm(struct cgroup *c)        /* its time as at weight 100 */
 {
-    return c->wused * 100 / c->weight;
+    return c->wused * 10000 / (c->idle ? 29 : c->weight * 100);
 }
 
 /* is one of p's cgroups ahead of a sibling that wants the CPU? */
@@ -321,11 +322,12 @@ static void cpu_set(struct cgroup *cg, uint64_t quota, uint64_t period)
     wakeup(&cgroup_cpu_quotas);
 }
 
-static void weight_set(struct cgroup *cg, uint32_t w)
+static void weight_set(struct cgroup *cg, uint32_t w, int idle)
 {
-    if ((w != 100) != (cg->weight != 100))
-        counting(w != 100 ? 1 : -1);
+    if ((w != 100 || idle) != (cg->weight != 100 || cg->idle))
+        counting(w != 100 || idle ? 1 : -1);
     cg->weight = w;
+    cg->idle = (uint8_t)idle;
     wakeup(&cgroup_cpu_quotas);
 }
 
@@ -618,7 +620,7 @@ static int number(const char *w, int *out)
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
-       F_CPU_WEIGHT, F_CPU_NICE,
+       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -791,7 +793,16 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return -ERANGE;
             if (!cg->cpu_files)
                 return -ENODEV;
-            weight_set(cg, (uint32_t)v);
+            weight_set(cg, (uint32_t)v, cg->idle);
+            return (long)n;
+        case F_CPU_IDLE:                /* 0 or 1 */
+            if ((r = number(w, &v)) < 0)
+                return r;
+            if (v > 1)
+                return -EINVAL;
+            if (!cg->cpu_files)
+                return -ENODEV;
+            weight_set(cg, cg->weight, v);
             return (long)n;
         case F_CPU_NICE: {              /* -20 to 19, as Linux's sched_prio_to_weight over 1024 */
             int neg = w[0] == '-';
@@ -802,7 +813,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return -ERANGE;
             if (!cg->cpu_files)
                 return -ENODEV;
-            weight_set(cg, nice_weight(v));
+            weight_set(cg, nice_weight(v), cg->idle);
             return (long)n;
         }
         case F_KILL:
@@ -836,6 +847,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                                          (unsigned long long)(cg->period / 1000)); break;
     case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
     case F_CPU_NICE:    len = ksnprintf(s, sizeof s, "%d\n", weight_nice(cg->weight)); break;
+    case F_CPU_IDLE:    len = ksnprintf(s, sizeof s, "%d\n", cg->idle); break;
     case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
@@ -977,10 +989,11 @@ static void cpu_unlink(struct cgroup *cg)
     fs_unlink(fs_ipath(cg->dir), "cpu.max");
     fs_unlink(fs_ipath(cg->dir), "cpu.weight");
     fs_unlink(fs_ipath(cg->dir), "cpu.weight.nice");
+    fs_unlink(fs_ipath(cg->dir), "cpu.idle");
     cred_kernel(0);
 }
 
-/* the cpu controller's: cpu.max, cpu.weight and cpu.weight.nice (its
+/* the cpu controller's: cpu.max, cpu.weight, cpu.weight.nice and cpu.idle (its
    statistics are in cpu.stat) */
 static int cpu_files(struct cgroup *cg, int on)
 {
@@ -990,16 +1003,17 @@ static int cpu_files(struct cgroup *cg, int on)
         cg->nr_periods = cg->nr_throttled = cg->throttled_ns = 0;
         cg->period = 100000000;
         cg->weight = 100;
+        cg->idle = 0;
         cg->wused = 0;
         cg->w_at = clock_ns();
         if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644) || !add_file(cg, "cpu.weight", F_CPU_WEIGHT, 0644) ||
-            !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644)) {
+            !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644) || !add_file(cg, "cpu.idle", F_CPU_IDLE, 0644)) {
             cpu_unlink(cg);
             return -ENOMEM;
         }
     } else {
         cpu_set(cg, 0, cg->period);
-        weight_set(cg, 100);
+        weight_set(cg, 100, 0);
         cpu_unlink(cg);
     }
     cg->cpu_files = on;
