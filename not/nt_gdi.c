@@ -3869,13 +3869,22 @@ void nt_gdi_get_dibits_internal(struct call *c)
     *(uint32_t *)(hd + 20) = (uint32_t)(g.stride * (size_t)H);
     if (*(uint32_t *)hd >= 40)
         poke(c->q.pid, info, hd, 40);
-    uint32_t hs = *(uint32_t *)hd;
+    uint32_t hs = *(uint32_t *)hd, maxinfo = (uint32_t)arg(c, 8);
+    if (verbose)
+        fprintf(stderr, "not:   GetDIBits: bitmap %dx%d, asked %d bpp, header %u, max bits %u, max info %u, scans %u\n",
+                W, H, bpp, hs, maxbits, maxinfo, scans);
+    /* (the table, its masks: only as far as max info lets, the caller's BITMAPINFO's own size, gdi32's count) */
     if (bpp <= 8 && (uint32_t)arg(c, 6) == 0) {    /* DIB_RGB_COLORS: the table after the header */
-        uint32_t q[256];
-        for (uint32_t i = 0; i < g.ncolors; i++)
+        uint32_t q[256], n = g.ncolors;
+        if (maxinfo && maxinfo > hs && (maxinfo - hs) / 4 < n)
+            n = (maxinfo - hs) / 4;
+        else if (maxinfo && maxinfo <= hs)
+            n = 0;
+        for (uint32_t i = 0; i < n; i++)
             q[i] = g.pal[i];
-        poke(c->q.pid, info + hs, q, g.ncolors * 4);
-    } else if (g.bitfields && hs == 40)
+        if (n)
+            poke(c->q.pid, info + hs, q, n * 4);
+    } else if (g.bitfields && hs == 40 && (!maxinfo || maxinfo >= 52))
         poke(c->q.pid, info + 40, g.masks, 12);
     if (!bits) {
         done_value(c, (uint64_t)H);
