@@ -1,6 +1,6 @@
 /* A 32-bit Windows window program (i386 PE32), 0203's first: through WoW64 and ReactOS's i386 user32 it registers a
    class (8 extra bytes), makes a window (its procedure sees WM_NCCREATE and WM_CREATE, i386 CREATESTRUCTs), sends
-   it a message (its procedure answers 42), keeps a value in its extra bytes and reads it back (user32 reads them
+   it a message (its procedure answers 42), posts one and gets it in a message loop (an i386 MSG), keeps a value in its extra bytes and reads it back (user32 reads them
    from win32k's area: the i386 mirror), reads the window's text back (the same), destroys it, ends with 7.
    No C runtime: kernel32 and user32 only. Built by clang-cl and lld-link (tools/rulswtest.sh) */
 typedef void *HANDLE;
@@ -23,6 +23,11 @@ __declspec(dllimport) long __stdcall SetWindowLongW(HANDLE, int, long);
 __declspec(dllimport) long __stdcall GetWindowLongW(HANDLE, int);
 __declspec(dllimport) int __stdcall GetWindowTextW(HANDLE, WCHAR *, int);
 __declspec(dllimport) int __stdcall DestroyWindow(HANDLE);
+typedef struct { HANDLE hwnd; unsigned msg; unsigned wp; long lp; DWORD time; long x, y; } MSG;
+__declspec(dllimport) int __stdcall PostMessageW(HANDLE, unsigned, unsigned, long);
+__declspec(dllimport) int __stdcall GetMessageW(MSG *, HANDLE, unsigned, unsigned);
+__declspec(dllimport) LRESULT __stdcall DispatchMessageW(const MSG *);
+__declspec(dllimport) int __stdcall TranslateMessage(const MSG *);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -31,7 +36,7 @@ static void say_n(const char *m, DWORD l)
 }
 #define say(m) say_n(m, sizeof m - 1)
 
-static int nccreate, create;
+static int nccreate, create, posted;
 
 static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
 {
@@ -41,6 +46,8 @@ static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
         create = (((DWORD *)lp)[8] & 0x00CF0000) == 0x00CF0000;
     if (msg == 0x8001)
         return 42;
+    if (msg == 0x8002 && wp == 5 && lp == -3)
+        posted++;
     return DefWindowProcW(w, msg, wp, lp);
 }
 
@@ -70,6 +77,14 @@ void __stdcall start(void)
     int n = GetWindowTextW(w, t, 32);
     if (n == 7 && t[0] == 'h' && t[6] == '2')
         say("ntwin32: text ok\n");
+    PostMessageW(w, 0x8002, 5, -3);
+    MSG m;
+    for (int i = 0; i < 10 && !posted && GetMessageW(&m, 0, 0, 0) > 0; i++) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+        if (m.hwnd == w && m.msg == 0x8002 && m.lp == -3 && posted)
+            say("ntwin32: message loop ok\n");
+    }
     if (DestroyWindow(w))
         say("ntwin32: destroyed\n");
     ExitProcess(7);
