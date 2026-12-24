@@ -251,6 +251,7 @@ static struct gp {
     uint8_t used[GDI_FILE_SIZE / 64];   /* 64-byte slots */
     uint8_t kind[GDI_FILE_SIZE / 64];   /* (a block's first slot: 1 DC_ATTR, 2 BRUSH_ATTR, 3 RGN_ATTR: a WoW64 process's) */
     uint8_t *file;                      /* (a WoW64 process's: the file itself, i386's layouts; view: NOT's x64 copy, 0203) */
+    uint8_t *fsh, *vsh;                 /* (and what each slot held when last converted: only changed ones again) */
     char path[300];
 } gprocs[NGPROC];
 
@@ -377,9 +378,11 @@ const char *gdi_file_open(int pid)
     g->view = m;
     g->pid = pid;
     if (w32k_wow(pid)) {                /* (a 32-bit gdi32's: NOT keeps an x64 copy, converted at each call: 0203) */
-        uint8_t *v = calloc(1, GDI_FILE_SIZE);
-        if (v)
-            g->file = m, g->view = v;
+        uint8_t *v = calloc(1, GDI_FILE_SIZE), *fs = calloc(1, GDI_FILE_SIZE), *vs = calloc(1, GDI_FILE_SIZE);
+        if (v && fs && vs)
+            g->file = m, g->view = v, g->fsh = fs, g->vsh = vs;
+        else
+            free(v), free(fs), free(vs);
     }
     return g->path;
 }
@@ -390,12 +393,18 @@ void gdi_wow_in(int pid)
     struct gp *g = gp_of(pid);
     if (!g || !g->file)
         return;
-    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++)
-        switch (g->kind[i]) {
-        case 1: w32k32_conv_back(mf_DC_ATTR, g->file + i * 64, g->view + i * 64); break;
-        case 2: w32k32_conv_back(mf_BRUSH_ATTR, g->file + i * 64, g->view + i * 64); break;
-        case 3: w32k32_conv_back(mf_RGN_ATTR, g->file + i * 64, g->view + i * 64); break;
-        }
+    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++) {
+        const struct mfield *mf = g->kind[i] == 1 ? mf_DC_ATTR : g->kind[i] == 2 ? mf_BRUSH_ATTR : g->kind[i] == 3 ? mf_RGN_ATTR : 0;
+        if (!mf)
+            continue;
+        uint32_t z32 = g->kind[i] == 1 ? W32K32_DC_ATTR_SIZE : g->kind[i] == 2 ? W32K32_BRUSH_ATTR_SIZE : W32K32_RGN_ATTR_SIZE;
+        uint32_t z64 = g->kind[i] == 1 ? W32K_DC_ATTR_SIZE : g->kind[i] == 2 ? W32K_BRUSH_ATTR_SIZE : W32K_RGN_ATTR_SIZE;
+        if (!memcmp(g->fsh + i * 64, g->file + i * 64, z32))
+            continue;                   /* (gdi32 left it: NOT's copy stays, its own changes with it) */
+        w32k32_conv_back(mf, g->file + i * 64, g->view + i * 64);
+        memcpy(g->fsh + i * 64, g->file + i * 64, z32);
+        memcpy(g->vsh + i * 64, g->view + i * 64, z64);
+    }
 }
 
 void gdi_wow_out(int pid)
@@ -403,12 +412,18 @@ void gdi_wow_out(int pid)
     struct gp *g = gp_of(pid);
     if (!g || !g->file)
         return;
-    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++)
-        switch (g->kind[i]) {
-        case 1: w32k32_conv(mf_DC_ATTR, g->view + i * 64, g->file + i * 64); break;
-        case 2: w32k32_conv(mf_BRUSH_ATTR, g->view + i * 64, g->file + i * 64); break;
-        case 3: w32k32_conv(mf_RGN_ATTR, g->view + i * 64, g->file + i * 64); break;
-        }
+    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++) {
+        const struct mfield *mf = g->kind[i] == 1 ? mf_DC_ATTR : g->kind[i] == 2 ? mf_BRUSH_ATTR : g->kind[i] == 3 ? mf_RGN_ATTR : 0;
+        if (!mf)
+            continue;
+        uint32_t z32 = g->kind[i] == 1 ? W32K32_DC_ATTR_SIZE : g->kind[i] == 2 ? W32K32_BRUSH_ATTR_SIZE : W32K32_RGN_ATTR_SIZE;
+        uint32_t z64 = g->kind[i] == 1 ? W32K_DC_ATTR_SIZE : g->kind[i] == 2 ? W32K_BRUSH_ATTR_SIZE : W32K_RGN_ATTR_SIZE;
+        if (!memcmp(g->vsh + i * 64, g->view + i * 64, z64))
+            continue;
+        w32k32_conv(mf, g->view + i * 64, g->file + i * 64);
+        memcpy(g->vsh + i * 64, g->view + i * 64, z64);
+        memcpy(g->fsh + i * 64, g->file + i * 64, z32);
+    }
 }
 
 /* the client mapped it at base (0: it failed): the file's name goes, the mappings stay */
@@ -2751,7 +2766,8 @@ void gdi_gone(int pid)
     if (g) {
         if (g->file) {
             munmap(g->file, GDI_FILE_SIZE);
-            free(g->view);
+            free(g->view), free(g->fsh), free(g->vsh);
+            g->fsh = g->vsh = 0;
         } else
             munmap(g->view, GDI_FILE_SIZE);
         if (!g->client)
