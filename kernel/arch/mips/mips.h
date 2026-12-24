@@ -63,6 +63,7 @@ extern int fpu_there, tls_there;        /* cpu.c: the CPU has an FPU; a register
 uint64_t boot_noise(void);
 void irq_handle(uint32_t pending, int user);    /* malta.c */
 int malta_irq_init(void);
+void cache_colours(void);               /* vm.c */
 void cps_init(void);                    /* smp.c */
 void gic_cpu_setup(void);
 void ipi_handle(void);

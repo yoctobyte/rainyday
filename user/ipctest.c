@@ -137,8 +137,9 @@ static void test_shm(void)
     check("occupied", shmat(id, want, 0) == (void *)-1 && errno == EINVAL);
     check("unaligned", shmat(id, want + 4097, 0) == (void *)-1 && errno == EINVAL);
     shmdt(at);
-    check("SHM_RND", shmat(id, want + 4097, SHM_RND) == want + 4096);
-    shmdt(want + 4096);
+    at = shmat(id, want + 4097, SHM_RND);       /* (down to a page, or on MIPS to what its cache asks for) */
+    check("SHM_RND", at == want + 4096 || at == want);
+    shmdt(at);
     shmctl(id, IPC_RMID, 0);
 
     /* a big segment at a given address: one look at what is there, not one

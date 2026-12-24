@@ -66,8 +66,11 @@ void zero_watch(const char *where, long nr)
 
 static uint64_t zero_page(void)
 {
-    if (!zero_pa)
+    if (!zero_pa) {
         frame_kept = zero_pa = frame_alloc();   /* (kept for good: its one reference is the kernel's) */
+        if (colour_mask && zero_pa)
+            vm_code_written(zero_pa, PAGE_SIZE);    /* (out of the cache: mapped at any colour, as nobody writes it) */
+    }
     return zero_pa;
 }
 
@@ -79,11 +82,11 @@ static int shared_frame(uint64_t pa)
     return frame_refs(pa) - frame_pins(pa) > 1;
 }
 
-/* a zeroed page for p's own memory, counted in its cgroup; 0: none left, or
+/* a zeroed page for p's own memory at va, counted in its cgroup; 0: none left, or
    the cgroup at its limit (the oom_kill() to follow knows which) */
-static uint64_t user_frame(struct proc *p)
+static uint64_t user_frame(struct proc *p, uint64_t va)
 {
-    uint64_t pa = frame_alloc();
+    uint64_t pa = frame_alloc_at(va);
     if (!pa) {
         if (current)
             memcg_forget(current);
@@ -170,7 +173,7 @@ static void huge_or_page(struct proc *p, struct vma *v, uint64_t va)
 {
     if (huge_fault(p, v, va) == 0)
         return;
-    uint64_t pa = frame_alloc();        /* (none: the access faults again, and is told) */
+    uint64_t pa = frame_alloc_at(va);   /* (none: the access faults again, and is told) */
     if (pa && vm_map(p->mm->pml4, va, pa, PTE_U | PTE_W | nx(v)) < 0)
         frame_free(pa);
 }
@@ -297,7 +300,7 @@ again:;
             }
             /* (split already: this page copied as any shared one) */
         }
-        uint64_t npa = user_frame(p);
+        uint64_t npa = user_frame(p, va);
         if (!npa)
             return -ENOMEM;
         if (old != zero_pa)
@@ -354,14 +357,15 @@ again:;
             if (r < 0)
                 return r == -ENOMEM ? -ENOMEM : -1;
         }
-        if (fpa && (v->shared || !write)) {
+        /* (a private page of another colour than its address: a copy, as if written) */
+        if (fpa && (v->shared || (!write && same_colour(va, fpa)))) {
             if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : user) < 0)
                 return -ENOMEM;
             frame_ref(fpa);
             return 0;
         }
         if (fpa) {
-            uint64_t npa = user_frame(p);
+            uint64_t npa = user_frame(p, va);
             if (!npa)
                 return -ENOMEM;
             memcpy(P2V(npa), P2V(fpa), PAGE_SIZE);
@@ -386,7 +390,7 @@ again:;
     }
     if (!v->ip && !force && huge_fault(p, v, va) == 0)
         return 0;
-    uint64_t pa = user_frame(p);
+    uint64_t pa = user_frame(p, va);
     if (!pa)
         return -ENOMEM;
     if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
@@ -429,7 +433,7 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
         }
         uint64_t pa = PTE_ADDR(e);
         if (write && !may_write && (shared_frame(pa) || v->ip)) {
-            uint64_t npa = user_frame(t);   /* the debugger's own copy of the page */
+            uint64_t npa = user_frame(t, page);   /* the debugger's own copy of the page */
             if (!npa)
                 break;
             memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
@@ -477,7 +481,7 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
         struct vma *v = uvm_find(p, va);
         if (pa && (prot & PROT_WRITE) && shared_frame(pa) && !v->shared) {
             /* shared (a file's page, or the other side of a fork): copy it first */
-            uint64_t npa = user_frame(p);
+            uint64_t npa = user_frame(p, va);
             if (!npa)
                 return -2;
             vm_unmap(p->mm->pml4, va);
@@ -541,7 +545,7 @@ static int copy_regions(struct proc *dst, struct proc *src)
             if (!v->shared && frame_pins(pa)) {
                 /* a device's page (DMA): the parent keeps it, writable
                    still, and the child has a copy (Linux: the same) */
-                uint64_t npa = user_frame(dst);
+                uint64_t npa = user_frame(dst, va);
                 if (!npa)
                     return -1;
                 memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
@@ -681,6 +685,17 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
         if (!(e & PTE_P))
             continue;
         uint64_t pa = vm_unmap(p->mm->pml4, from + off);
+        if (!same_colour(pa, to + off) && pa != frame_kept && !(e & (PTE_PCD | PTE_PWT))) {
+            uint64_t npa = user_frame(p, to + off);     /* (private: sys_mremap moves no shared page so) */
+            if (npa) {
+                tlb_defer_now();        /* (no write through an old translation after the copy) */
+                memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
+            }
+            frame_free_flushed(pa);
+            if (!npa)
+                return -ENOMEM;
+            pa = npa;
+        }
         if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX | PTE_PCD | PTE_PWT)) < 0) {
             /* (with its cache type: a device's page moved stays uncached) */
             frame_free_flushed(pa);
@@ -735,6 +750,18 @@ long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
         uvm_remove(p, addr, addr + len);
     }
     return (long)addr;
+}
+
+/* anywhere (addr a hint), at an address of the colour of like: a file's
+   mapping, of its offset (mm.h) */
+long uvm_place_like(struct proc *p, uint64_t addr, uint64_t len, uint64_t like)
+{
+    uint64_t va = uvm_unmapped(p, len, addr), more = (uint64_t)colour_mask * PAGE_SIZE;
+    if (va && !same_colour(va, like)) {
+        va = uvm_unmapped(p, len + more, 0);
+        va += va ? (like - va) & more : 0;
+    }
+    return va ? (long)va : -ENOMEM;
 }
 
 int uvm_populate(struct proc *p, struct vma *v)

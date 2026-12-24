@@ -194,6 +194,12 @@ long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
     return (long)va;
 }
 
+long uvm_place_like(struct proc *p, uint64_t addr, uint64_t len, uint64_t like)
+{
+    (void)like;
+    return uvm_place(p, addr, len, 0);
+}
+
 /* a file mapping: its bytes copied in now (private; a shared writable
    one cannot be had without an MMU) */
 int uvm_populate(struct proc *p, struct vma *v)

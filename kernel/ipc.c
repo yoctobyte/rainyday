@@ -356,7 +356,7 @@ long sys_shmat(int id, uint64_t addr, int flag)
     if (addr & (PAGE_SIZE - 1)) {
         if (!(flag & SHM_RND))
             return -EINVAL;
-        addr &= ~(uint64_t)(PAGE_SIZE - 1);
+        addr &= ~((colour_mask + 1ULL) * PAGE_SIZE - 1);       /* (where a file's first page may be: mm.h) */
     }
     int prot = PROT_READ | ((flag & SHM_RDONLY) ? 0 : PROT_WRITE) | ((flag & SHM_EXEC) ? PROT_EXEC : 0);
     int mflags = MAP_SHARED;

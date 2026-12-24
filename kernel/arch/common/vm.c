@@ -381,6 +381,12 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
     int user = is_user(pml4, va);
     flags = kept_ro(pa, flags, "vm_map", __builtin_return_address(0));
+    if (!same_colour(va, pa) && pa != frame_kept && !(flags & (PTE_PCD | PTE_PWT)) && frame_is_ram(pa)) {
+        static int said;                /* (a hole in mm.h's rule: the cache may hold the page twice) */
+        if (said++ < 8)
+            kprintf("vm: frame %#llx mapped at %#llx, of another colour (from %p)\n", (unsigned long long)pa,
+                    (unsigned long long)va, __builtin_return_address(0));
+    }
     pte_t *e = walk(pml4, va, 1, 1);
     if (!e)
         return -1;

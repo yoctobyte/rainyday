@@ -216,6 +216,13 @@ static int fence_status(int f, uint32_t *num)
     return in.status;
 }
 
+/* two pages at a multiple of 32 KiB: a MIPS whose data cache asks for it takes no other as a userptr */
+static char *at_32k(int prot)
+{
+    char *m = mmap(0, 65536, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return m == MAP_FAILED ? m : (char *)(((uintptr_t)m + 32767) & ~(uintptr_t)32767);
+}
+
 int main(void)
 {
     int p[2];
@@ -253,7 +260,7 @@ int main(void)
     a.a = buf;
     CHECK(ioctl(fd, TAKE, &a) == 1, "the buffer taken back: not the server's own");
 
-    char *u = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *u = at_32k(PROT_READ | PROT_WRITE);
     strcpy(u, "userdata");
     a.a = (int64_t)(uintptr_t)u;
     CHECK(ioctl(fd, USERPTR, &a) == 0, "userptr");
@@ -275,7 +282,7 @@ int main(void)
     if (bin >= 0 && write(bin, page, sizeof page) == sizeof page)
         bin = (close(bin), open("/tmp/dribuf-ro", O_RDONLY));
     char *rof = bin >= 0 ? mmap(0, 4096, PROT_READ, MAP_SHARED, bin, 0) : MAP_FAILED;
-    char *zro = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *zro = at_32k(PROT_READ);
     CHECK(rof != MAP_FAILED && zro != MAP_FAILED && !strcmp(rof, "readonly") && !zro[0], "read-only mappings: %s", strerror(errno));
     a.a = (int64_t)(uintptr_t)rof;
     CHECK(ioctl(fd, USERRO, &a) == EFAULT, "a userptr of a read-only file's page");

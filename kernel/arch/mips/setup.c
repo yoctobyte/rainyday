@@ -115,7 +115,7 @@ void arch_init_early(void)
 
 int arch_param(const char *w)
 {
-    return !strcmp(w, "nofpu");         /* (cpu.c) */
+    return !strcmp(w, "nofpu") || !strncmp(w, "cachecolours=", 13);     /* (cpu.c, vm.c) */
 }
 
 void arch_init_devices(void)

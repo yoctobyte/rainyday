@@ -22,7 +22,11 @@ struct free_frame {
     struct free_frame *next, *prev;
 };
 
-static struct free_frame list_head = { &list_head, &list_head };     /* the single frames */
+static struct free_frame lists[ARCH_PAGE_COLOURS];     /* the single frames, by colour (mm.h; most arches: one) */
+static uint64_t nlist[ARCH_PAGE_COLOURS];       /* how many (where there are colours) */
+#ifndef colour_mask
+uint32_t colour_mask;
+#endif
 static uint64_t free_count;             /* all free frames: the list's and the pool's */
 
 #define BLOCK_FRAMES 512                /* 2 MiB */
@@ -102,13 +106,28 @@ static uint16_t *bulk_refs(uint64_t pa)
 
 /* ---- the free list and the pool ---- */
 
+static unsigned colour(uint64_t a)
+{
+    return (unsigned)(a / PAGE_SIZE) & colour_mask;
+}
+
+static void lists_init(void)
+{
+    for (unsigned c = 0; c < ARCH_PAGE_COLOURS; c++) {
+        lists[c].next = lists[c].prev = &lists[c];
+        nlist[c] = 0;
+    }
+}
+
 static void list_add(uint64_t pa)       /* at the head: the next frame_alloc's */
 {
-    struct free_frame *f = P2V(pa);
-    f->next = list_head.next;
-    f->prev = &list_head;
-    list_head.next->prev = f;
-    list_head.next = f;
+    struct free_frame *f = P2V(pa), *h = &lists[colour(pa)];
+    f->next = h->next;
+    f->prev = h;
+    h->next->prev = f;
+    h->next = f;
+    if (ARCH_PAGE_COLOURS > 1)
+        nlist[colour(pa)]++;
 }
 
 static void list_del(uint64_t pa)
@@ -116,6 +135,8 @@ static void list_del(uint64_t pa)
     struct free_frame *f = P2V(pa);
     f->prev->next = f->next;
     f->next->prev = f->prev;
+    if (ARCH_PAGE_COLOURS > 1)
+        nlist[colour(pa)]--;
 }
 
 /* a whole free block's frames off the list, into the pool */
@@ -335,7 +356,7 @@ void frame_free(uint64_t pa)
     put_free(pa);
 }
 
-uint64_t frame_alloc(void)
+static uint64_t alloc(unsigned c)       /* of colour c */
 {
 #ifdef ARCH_BULK_MEMORY
     if (free_count <= BULK_SRAM_RESERVE) {
@@ -346,20 +367,34 @@ uint64_t frame_alloc(void)
         }
     }
 #endif
-    if (list_head.next == &list_head && !unpool())
+    if (lists[c].next == &lists[c] && !unpool())
         return 0;
-    struct free_frame *f = list_head.next;
+    struct free_frame *f = lists[c].next;
     take_free(V2P(f));
     if (refs[fi(V2P(f))]) {
         /* on the free list yet someone's: given out twice (ticket 0109) */
         static int said;
         if (!said++)
             kprintf("pmm: frame %p on the free list with %u users\n", (void *)(uintptr_t)V2P(f), refs[fi(V2P(f))]);
-        return frame_alloc();
+        return alloc(c);
     }
     memset(f, 0, PAGE_SIZE);
     refs[fi(V2P(f))] = 1;
     return V2P(f);
+}
+
+uint64_t frame_alloc(void)
+{
+    unsigned c = 0;                     /* (the colour with the most: they stay about even) */
+    for (unsigned i = 1; i <= colour_mask; i++)
+        if (nlist[i] > nlist[c])
+            c = i;
+    return alloc(c);
+}
+
+uint64_t frame_alloc_at(uint64_t va)
+{
+    return alloc(colour(va));
 }
 
 /* n frames in a row, the first aligned to align bytes (a power of two),
@@ -369,6 +404,8 @@ uint64_t frame_alloc(void)
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
 {
     uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1;
+    if (step <= colour_mask)
+        step = colour_mask + 1;         /* (the i-th of the colour of a file's i-th) */
     for (uint64_t first = step; first + n <= nframes; first += step) {
         uint64_t i = 0;
         while (i < n && is_ram(RAM_BASE + (first + i) * PAGE_SIZE) && refs[first + i] == 0)
@@ -405,7 +442,7 @@ int frame_in_image(uint64_t pa)
    but those skip names (0: none), lowest first */
 void pmm_rebuild(int (*skip)(uint64_t pa))
 {
-    list_head.next = list_head.prev = &list_head;
+    lists_init();
     free_count = 0;
     npool = 0;
     for (uint64_t b = 0; b < nblocks; b++)
@@ -424,12 +461,15 @@ const char *pmm_audit(int walk)
     /* the list itself (a miss per frame: ~0.1 s for a GiB, so only when
        asked); the count below catches a double free on its own (the frame
        pushed again: one more on the list, none more without users) */
-    for (struct free_frame *f = walk ? list_head.next : &list_head; f != &list_head; f = f->next) {
+    for (unsigned c = 0; walk && c <= colour_mask; c++)
+    for (struct free_frame *f = lists[c].next; f != &lists[c]; f = f->next) {
         uint64_t pa = V2P(f);
         if (!is_ram(pa))
             return "pmm: a frame on the free list is not RAM";
         if (refs[fi(pa)])
             return "pmm: a frame on the free list has users";
+        if (colour(pa) != c)
+            return "pmm: a frame on another colour's free list";
         if (f->next->prev != f)
             return "pmm: the free list's links disagree";
         if (pooled[fi(pa) / BLOCK_FRAMES])
@@ -606,6 +646,7 @@ void *pmm_early_alloc(uint64_t bytes)
 
 void pmm_init(uint64_t first_free)
 {
+    lists_init();
     first_free = PAGE_ROUND_UP(first_free);
     uint64_t top = RAM_BASE;            /* the end of RAM */
     for (int i = 0; i < boot.nmmap; i++) {

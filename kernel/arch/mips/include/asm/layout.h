@@ -23,6 +23,7 @@
 #define USER_TOP        0x7FFF8000          /* (as Linux: no address + a 16-bit offset is the kernel's) */
 #define USER_STACK_TOP  0x7FFF8000
 #define USER_STACK_SIZE (8UL << 20)
+#define ARCH_PAGE_COLOURS 8                  /* at most: a way of the data cache up to 32 KiB (mm.h, vm.c) */
 #define ARCH_PIE_BASE   0x00400000
 #define ARCH_ASLR_BITS  12                  /* 16 MiB (pages) */
 #define ARCH_STACK_BITS 11                  /* 8 MiB */

@@ -477,7 +477,7 @@ void dribuf_close(struct file *f)
    unless write and t may write them */
 long dribuf_userptr(struct proc *t, struct mm *m, uint64_t addr, uint64_t len, int write, int cloexec)
 {
-    if (!len || ((addr | len) & (PAGE_SIZE - 1)) || len > MAXUSERPTR || addr + len < addr || addr + len > USER_TOP)
+    if (!len || ((addr | len) & (PAGE_SIZE - 1)) || !same_colour(addr, 0) || len > MAXUSERPTR || addr + len < addr || addr + len > USER_TOP)
         return -EINVAL;
     struct inode *ip = fs_anon_file(0600, "dri-userptr");
     if (!ip)

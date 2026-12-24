@@ -1908,7 +1908,7 @@ static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
     }
     if (fs_ensure_pages(ip, index + 1) < 0)
         return -ENOMEM;
-    uint64_t frame = frame_alloc();     /* zeroed: the tail past the end stays 0 */
+    uint64_t frame = frame_alloc_at(index * PAGE_SIZE);     /* zeroed: the tail past the end stays 0 */
     if (!frame) {
         if (current)
             memcg_forget(current);

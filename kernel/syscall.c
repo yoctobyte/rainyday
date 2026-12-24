@@ -2442,6 +2442,8 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
     uint64_t over = fixed ? uvm_mapped(p, addr, addr + len, 0) : 0;
     if (!uvm_may_grow(p, len - over, 0) || (data && !uvm_may_grow(p, len - (fixed ? uvm_mapped(p, addr, addr + len, 1) : 0), 1)))
         return -ENOMEM;
+    if ((flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) && (flags & MAP_SHARED) && ip && !same_colour(addr, off) && uvm_low_ok(addr))
+        return -EINVAL;                 /* (the cache would hold its pages twice: mm.h; Linux: the same) */
     long placed;
 #ifdef MAP_32BIT
     if ((flags & MAP_32BIT) && !(flags & (MAP_FIXED | MAP_FIXED_NOREPLACE))) {
@@ -2449,7 +2451,10 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         placed = va32 ? (long)va32 : -ENOMEM;
     } else
 #endif
-    placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
+    if (ip && !(flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)))
+        placed = uvm_place_like(p, addr, len, off);
+    else
+        placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
     if (placed < 0)
         return placed;
     uint64_t va = (uint64_t)placed;
@@ -2459,12 +2464,12 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         ip = fs_anon_file(0600, "dev/zero");
         if (!ip)
             return -ENOMEM;
-        if (fs_truncate(ip, len) < 0) {
+        off = va & ((uint64_t)colour_mask * PAGE_SIZE);     /* (its pages of their addresses' colours) */
+        if (fs_truncate(ip, off + len) < 0) {
             inode_hold(ip);
             inode_drop(ip);
             return -ENOMEM;
         }
-        off = 0;
     }
     struct vma *v = uvm_new(p, va, va + len, prot & 7);
     if (!v) {
@@ -2618,10 +2623,13 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
         if ((to & (PAGE_SIZE - 1)) || to >= USER_TOP || new_size > USER_TOP - to ||
             (to < old + old_size && to + new_size > old))
             return -EINVAL;
+        if (v->shared && !same_colour(to, old))
+            return -EINVAL;             /* (mm.h; a private one's pages are copied) */
     }
     if (new_size > old_size && !uvm_may_grow(p, new_size - old_size, !v->shared && (v->prot & PROT_WRITE)))
         return -ENOMEM;                 /* (RLIMIT_AS, RLIMIT_DATA: the old one goes, so the difference) */
-    long placed = uvm_place(p, to_hint(flags, new_addr), new_size, (flags & MREMAP_FIXED) ? 1 : 0);
+    long placed = (flags & MREMAP_FIXED) ? uvm_place(p, to_hint(flags, new_addr), new_size, 1) :
+                  uvm_place_like(p, to_hint(flags, new_addr), new_size, old);
     if (placed < 0)
         return placed;
     to = (uint64_t)placed;

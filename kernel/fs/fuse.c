@@ -841,7 +841,7 @@ static long fuse_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
             r = done ? 0 : -ENOMEM;
             break;
         }
-        while (pg + k < endpg && k < (most ? most : 1) && !ip->pages[pg + k] && (frames[k] = frame_alloc()))
+        while (pg + k < endpg && k < (most ? most : 1) && !ip->pages[pg + k] && (frames[k] = frame_alloc_at((pg + k) * PAGE_SIZE)))
             k++;                        /* (zeroed: a tail past the end stays 0) */
         if (!k) {
             r = done ? 0 : -ENOMEM;
@@ -1204,7 +1204,7 @@ static int fuse_getpage(struct inode *ip, uint64_t index, uint64_t *pa)
     } else if (fs_ensure_pages(ip, index + 1) < 0) {
         r = -ENOMEM;
     } else {
-        uint64_t frame = frame_alloc(); /* zeroed: the tail past the end stays 0 */
+        uint64_t frame = frame_alloc_at(index * PAGE_SIZE); /* zeroed: the tail past the end stays 0 */
         if (!frame)
             r = -ENOMEM;
         else if ((r = ensure_open(ip, 0)) < 0 || server_read(ip, index * PAGE_SIZE, P2V(frame), PAGE_SIZE) < 0) {

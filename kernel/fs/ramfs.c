@@ -757,7 +757,7 @@ static int unrom(struct inode *ip)
         uint64_t old = ip->pages[i];
         if (!old || frame_is_ram(old))
             continue;
-        uint64_t f = frame_alloc();
+        uint64_t f = frame_alloc_at(i * PAGE_SIZE);
         if (!f)
             return -ENOMEM;
         uint64_t end = (i + 1) * PAGE_SIZE <= ip->size ? PAGE_SIZE :
@@ -792,7 +792,7 @@ int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size)
 int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size)
 {
     uint64_t pa = V2P((void *)data), whole = size / PAGE_SIZE, n = PAGE_ROUND_UP(size) / PAGE_SIZE;
-    if ((pa & (PAGE_SIZE - 1)) || !whole || ip->ops || ip->npages || ip->rom || fs_ensure_pages(ip, n) < 0)
+    if ((pa & (PAGE_SIZE - 1)) || !same_colour(pa, 0) || !whole || ip->ops || ip->npages || ip->rom || fs_ensure_pages(ip, n) < 0)
         return -1;
     uint64_t i = 0;
     for (; i < whole; i++) {
@@ -801,7 +801,7 @@ int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size)
         ip->pages[i] = pa + i * PAGE_SIZE;
     }
     for (; i < n; i++) {                /* (the tail; or the rest, if a page was not the module's) */
-        uint64_t f = frame_alloc();
+        uint64_t f = frame_alloc_at(i * PAGE_SIZE);
         if (!f)
             return -ENOMEM;             /* (the pages had so far stay the file's, freed with it) */
         uint64_t k = size - i * PAGE_SIZE < PAGE_SIZE ? size - i * PAGE_SIZE : PAGE_SIZE;
@@ -842,7 +842,7 @@ int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
     if (current)
         memcg_forget(current);
     uint64_t f;
-    if (fs_ensure_pages(ip, index + 1) < 0 || !(f = frame_alloc()))
+    if (fs_ensure_pages(ip, index + 1) < 0 || !(f = frame_alloc_at(index * PAGE_SIZE)))
         return -ENOMEM;
     if (memcg_charge(current, f, 1, MEMCG_SHMEM, MEMCG_WAIT) < 0) {
         frame_free(f);
@@ -897,7 +897,7 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         if (chunk > n - done)
             chunk = n - done;
         if (!ip->pages[page]) {
-            ip->pages[page] = frame_alloc();
+            ip->pages[page] = frame_alloc_at(page * PAGE_SIZE);
             if (!ip->pages[page])
                 return done ? (long)done : -ENOMEM;
             memcg_charge(current, ip->pages[page], 1, MEMCG_SHMEM, MEMCG_FORCE);

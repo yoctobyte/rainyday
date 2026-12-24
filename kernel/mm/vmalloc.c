@@ -72,7 +72,7 @@ void *kpages_alloc(uint64_t pages)
     if (!va)
         return 0;
     for (uint64_t i = 0; i < pages; i++) {
-        uint64_t pa = frame_alloc();
+        uint64_t pa = frame_alloc_at(va + i * PAGE_SIZE);
         if (!pa || vm_map(vm_kernel_pml4(), va + i * PAGE_SIZE, pa, PTE_W | PTE_NX) < 0) {
             for (uint64_t j = 0; j < i; j++)
                 frame_free(vm_unmap(vm_kernel_pml4(), va + j * PAGE_SIZE));
@@ -103,9 +103,20 @@ int kpages_nx(void)
    reference taken on each; kpages_free unmaps them and drops it */
 void *kpages_map(const uint64_t *pa, uint64_t pages)
 {
-    uint64_t va = va_take(pages + 1);
+    for (uint64_t i = 1; i < pages; i++)
+        if (!same_colour(pa[i], pa[0] + i * PAGE_SIZE))
+            return 0;                   /* (no address would do for all) */
+    uint64_t va = va_take(pages + 1 + colour_mask);
     if (!va)
         return 0;
+    if (colour_mask) {                  /* at the first frame's colour; what is too much given back */
+        uint64_t skip = ((pa[0] - va) / PAGE_SIZE) & colour_mask, rest = colour_mask - skip;
+        if (skip)
+            va_give(va, skip);
+        va += skip * PAGE_SIZE;
+        if (rest)
+            va_give(va + (pages + 1) * PAGE_SIZE, rest);
+    }
     for (uint64_t i = 0; i < pages; i++) {
         if (vm_map(vm_kernel_pml4(), va + i * PAGE_SIZE, pa[i], PTE_W | PTE_NX) < 0) {
             for (uint64_t j = 0; j < i; j++)

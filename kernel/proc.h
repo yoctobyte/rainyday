@@ -487,6 +487,7 @@ int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);   
    room (addr a hint); its address or -errno. Without an MMU the memory is
    taken here: the address is the memory's */
 long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed);
+long uvm_place_like(struct proc *p, uint64_t addr, uint64_t len, uint64_t like);   /* where there is room, of the colour of like (mm.h) */
 int uvm_populate(struct proc *p, struct vma *v);       /* a new file mapping's pages, if needed now */
 int uvm_grow(struct proc *p, uint64_t from, uint64_t to);  /* may a region grow over [from, to)? 0 or -ENOMEM */
 long sys_madvise(uint64_t start, uint64_t len, int advice);

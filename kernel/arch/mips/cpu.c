@@ -21,6 +21,7 @@ int fpu_there, tls_there;
 void cpu_init(void)
 {
     fpu_there = (read_c0(16, 1) & 1) && !cmdline_has("nofpu");  /* Config1.FP; without: fpemu.c */
+    cache_colours();
     write_c0(0xF, 7, 0);                /* HWREna: the CPU's number, SYNCI's step, the counter and its step */
     int more = (read_c0(16, 1) >> 31) && (read_c0(16, 2) >> 31);        /* (there is a Config3) */
     if (more && (read_c0(16, 3) >> 13 & 1)) {   /* ULRI: UserLocal, which rdhwr $29 reads */

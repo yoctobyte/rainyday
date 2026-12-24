@@ -1,11 +1,11 @@
 /* Rainyday: the vDSO (ticket 0096; vdso.h). Built once at boot, in a file of
    its own (an anonymous one, as memfd's) of three pages:
      0  the vvar page: the clock's base, kept current by the kernel
-     1  a vvar page whose mode is 0: always the system call (a process in a
-        time namespace other than the first, as its offsets are not here)
-     2  the vDSO: an ELF shared object (the header, the dynamic section,
+     1  the vDSO: an ELF shared object (the header, the dynamic section,
         the symbols and their versions), then the arch's code (vdso.S)
-   exec maps page 0 or 1 read-only as [vvar] and page 2 below it as
+     2  a vvar page whose mode is 0: always the system call (a process in a
+        time namespace other than the first, as its offsets are not here)
+   exec maps page 0 or 2 read-only as [vvar] and page 1 below it as
    [vdso], both private: they are the file's pages until a debugger
    writes one, which gets a copy. The code finds the vvar page as the page
    before its own. The symbols are Linux's (asm/vdso.h: on x86-64
@@ -32,8 +32,8 @@ extern const char vdso_code_start[], vdso_code_end[];
 void realtime_base(uint64_t *sec, uint64_t *ns);       /* syscall.c */
 
 #define VVAR_OFF     0
-#define VVAR_NS_OFF  PAGE_SIZE
-#define VDSO_OFF     (2 * PAGE_SIZE)
+#define VDSO_OFF     PAGE_SIZE           /* (as mapped: the code after its data, each of its page's colour, mm.h) */
+#define VVAR_NS_OFF  (2 * PAGE_SIZE)
 
 static struct inode *vdso_ip;           /* the file (held for good); 0: no vDSO */
 static struct vvar *vv;                 /* its page 0, as the kernel writes it */
@@ -244,7 +244,7 @@ void vdso_init(void)
     }
     memset(img, 0, PAGE_SIZE);
     uint64_t pa = 0;
-    if (!build(img) || fs_write(ip, VDSO_OFF, img, PAGE_SIZE) != (long)PAGE_SIZE ||
+    if (!build(img) || fs_truncate(ip, 3 * PAGE_SIZE) < 0 || fs_write(ip, VDSO_OFF, img, PAGE_SIZE) != (long)PAGE_SIZE ||
         fs_page(ip, VVAR_OFF / PAGE_SIZE, &pa, 1) < 0 || !pa) {
         kprintf("rainyday: no vDSO (its image)\n");
         kpages_free(img, 1);
@@ -253,7 +253,7 @@ void vdso_init(void)
     kpages_free(img, 1);
     uint64_t pa1 = 0;
     if (fs_page(ip, VVAR_NS_OFF / PAGE_SIZE, &pa1, 1) < 0 || !pa1)
-        return;                         /* (page 1 stays zero: mode 0) */
+        return;                         /* (page 2 stays zero: mode 0) */
     vv = P2V(pa);
     vdso_ip = ip;
     vdso_update();
@@ -283,7 +283,7 @@ uint64_t vdso_map(struct proc *p)
 {
     if (!vdso_ip || vdso_off)
         return 0;
-    long at = uvm_place(p, 0, 2 * PAGE_SIZE, 0);
+    long at = uvm_place_like(p, 0, 2 * PAGE_SIZE, VVAR_OFF);
     if (at < 0)
         return 0;
     uint64_t a = (uint64_t)at;
@@ -306,7 +306,7 @@ void vdso_timens(struct proc *p)
     if (want == VVAR_OFF && p->mm->refs > 1)
         return;
     for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (v->ip == vdso_ip && v->off < VDSO_OFF && v->off != want && v->end - v->start == PAGE_SIZE) {
+        if (v->ip == vdso_ip && v->off != VDSO_OFF && v->off != want && v->end - v->start == PAGE_SIZE) {
             v->off = want;
             uvm_discard(p, v->start, v->end);
         }

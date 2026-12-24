@@ -199,7 +199,7 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
     inode_hold(ip);
     if (ph->p_memsz > ph->p_filesz && (end & (PAGE_SIZE - 1))) {
         uint64_t page = PAGE_ROUND_DOWN(end);
-        uint64_t pa = frame_alloc();            /* zeroed */
+        uint64_t pa = frame_alloc_at(page);     /* zeroed */
         if (!pa)
             return -ENOMEM;
         uint64_t n = end - page;

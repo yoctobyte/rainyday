@@ -4,11 +4,14 @@
 
    The caches are looked up by virtual address. Where one way of the data
    cache is larger than a page (many 24K's: 8 KiB), two mappings of a page
-   can each have a copy of a line; nothing here keeps those alike yet
-   (0167): QEMU has no caches to differ. */
+   could each have a copy of a line: a frame is only mapped at addresses that
+   have it in the same place as KSEG0 has (mm.h's colours). QEMU has no
+   caches to differ, but cachecolours=2, 4 or 8 on the command line has the
+   rule kept all the same, and vm_map says where it is not. */
 #include "../../mm.h"
 #include "../../mm/vm.h"
 #include "../../kprintf.h"
+#include "../../panic.h"
 #include "asm/smp.h"
 #include "../common/common.h"
 #include "mips.h"
@@ -43,6 +46,24 @@ static uint32_t cache_size(int shift, uint32_t *line)
     uint32_t c = read_c0(16, 1) >> shift, l = c >> 3 & 7, s = c >> 6 & 7;
     *line = l ? 2u << l : 0;
     return *line * (s == 7 ? 32 : 64u << s) * ((c & 7) + 1);
+}
+
+/* how many places a page can have in the data cache (cpu_init: before any
+   frame is given out). Config7.AR, on MIPS's own cores: the cache sorts it
+   out itself */
+void cache_colours(void)
+{
+    uint32_t line, size = cache_size(7, &line), way = size / ((read_c0(16, 1) >> 7 & 7) + 1);
+    int more = (read_c0(16, 1) >> 31) && (read_c0(16, 2) >> 31);
+    if (more && (read_c0(15, 0) >> 16 & 0xFF) == 1 && (read_c0(16, 7) >> 16 & 1))
+        way = 0;
+    uint32_t n = cmdline_has("cachecolours=8") ? 8 : cmdline_has("cachecolours=4") ? 4 :
+                 cmdline_has("cachecolours=2") ? 2 : way / PAGE_SIZE;
+    if (n > ARCH_PAGE_COLOURS)
+        panic("a way of the data cache is larger than 32 KiB");
+    colour_mask = n > 1 ? n - 1 : 0;
+    if (colour_mask)
+        kprintf("rainyday: a page has %u places in the data cache: frames are given by colour\n", n);
 }
 
 void code_here(void)
