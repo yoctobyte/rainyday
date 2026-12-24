@@ -23,3 +23,5 @@ Done when:
 - 2026-12-24: open -> done.
 - 2026-12-24: done -> open.
 - 2026-12-24: 12-24: the direct map above 4 GiB (arch_direct_map, 1 GiB or 2 MiB pages) no longer runs code either (nx_supported is known by then: cpu_init in arch_init_early, before pmm_init); ktest=imagewx also looks at the first address past 4 GiB when it is mapped. ktest=imagewx ok with -m 6G on gcc and pxx; 8 units (oomtest, kvmtest, thptest, mmaptest ...) with -m 6G; i686 and x86-64 build. Left: the trampoline's own identity map keeps its first 2 MiB writable and executable (only the AP and S3 start run on it).
+- 2026-12-24: 12-24: the start-up map (vm_tramp_tables) runs code from one 4 KiB page now, the trampoline's at 0x7000, not the first 2 MiB: the rest of the first GiB is writable data. That page stays writable as well: the far jump to 64-bit code loads CS with paging on, and the CPU then sets the accessed bit in the trampoline's GDT (type 0x9A), on that page, with no fault handler yet. 8 CPUs online with ktest=imagewx ok (gcc). Nothing left of the ticket's findings.
+- 2026-12-24: open -> done.
