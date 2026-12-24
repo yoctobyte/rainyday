@@ -12,6 +12,7 @@
 #include "../errno.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../endian.h"
 #include "pci.h"
 #include "asm/layout.h"
 #include "../mm.h"
@@ -75,6 +76,7 @@
 #define ATA_FLUSH_EXT    0xEA           /* FLUSH CACHE EXT */
 #define ATA_PACKET       0xA0           /* an ATAPI drive's SCSI command (MMC), its CDB in the table's acmd */
 
+/* (what follows is little-endian, as the controller reads and writes it) */
 struct cmd_header {                     /* one of the 32 in the command list */
     uint16_t flags;                     /* 4:0 the FIS's length in dwords, 6 write */
     uint16_t prdtl;                     /* entries in the table's region list */
@@ -246,16 +248,16 @@ static int slot_go(struct sd *s, uint32_t bytes, int write, uint8_t *dbuf, int a
     struct cmd_table *t = &s->table;
     uint64_t pa = dma_addr(dbuf);
     if (bytes) {
-        t->prd[0].dba = (uint32_t)pa;
-        t->prd[0].dbau = (uint32_t)(pa >> 32);
-        t->prd[0].dbc = (bytes - 1) | (1u << 31);
+        t->prd[0].dba = to_le32((uint32_t)pa);
+        t->prd[0].dbau = to_le32((uint32_t)(pa >> 32));
+        t->prd[0].dbc = to_le32((bytes - 1) | (1u << 31));
     }
     uint64_t ta = dma_addr(t);
-    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0) | (atapi ? 1u << 5 : 0));     /* a 20-byte FIS; A: a CDB */
-    h->prdtl = bytes ? 1 : 0;
+    h->flags = to_le16((uint16_t)(5 | (write ? 1u << 6 : 0) | (atapi ? 1u << 5 : 0)));     /* a 20-byte FIS; A: a CDB */
+    h->prdtl = to_le16(bytes ? 1 : 0);
     h->prdbc = 0;
-    h->ctba = (uint32_t)ta;
-    h->ctbau = (uint32_t)(ta >> 32);
+    h->ctba = to_le32((uint32_t)ta);
+    h->ctbau = to_le32((uint32_t)(ta >> 32));
     dma_wmb();
     if (wait_reg(s->port, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
         return -EIO;
@@ -365,8 +367,9 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
             s->st_copy = s->st_gap = 0;
         }
     }
-    if (bytes && !write && h->prdbc != bytes && cmd != ATA_PACKET) {     /* (a CDB's: its caller looks) */
-        kprintf("rainyday: ahci: command %#x at %llu: %u of %u bytes\n", cmd, lba, h->prdbc, bytes);
+    uint32_t moved = to_le32(h->prdbc);
+    if (bytes && !write && moved != bytes && cmd != ATA_PACKET) {     /* (a CDB's: its caller looks) */
+        kprintf("rainyday: ahci: command %#x at %llu: %u of %u bytes\n", cmd, lba, moved, bytes);
         return -EIO;                    /* (short: the bounce buffer's old bytes would be passed on) */
     }
     return 0;
@@ -540,7 +543,7 @@ static int sr_probe(struct sd *s, int wait)
         return -EIO;
     }
     uint8_t rc[12] = { 0x25 };          /* READ CAPACITY (10): the last block, the block's length */
-    if (atapi_cmd(s, rc, 8) < 0 || s->list[0].prdbc < 8) {
+    if (atapi_cmd(s, rc, 8) < 0 || to_le32(s->list[0].prdbc) < 8) {
         s->media = 0;
         s->changed = 1;
         return -EIO;
@@ -620,7 +623,7 @@ static int sr_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
         cdb[7] = (uint8_t)(cnt >> 8);
         cdb[8] = (uint8_t)cnt;
         r = atapi_cmd(s, cdb, cnt * 2048);
-        if (r == 0 && s->list[0].prdbc != cnt * 2048)
+        if (r == 0 && to_le32(s->list[0].prdbc) != cnt * 2048)
             r = -EIO;
         if (r < 0) {
             if (s->sk == 6)
@@ -744,7 +747,9 @@ static int identify(struct sd *s)
 {
     if (command(s, ATA_IDENTIFY, 0, 0, 512, 0) < 0)
         return -1;
-    const uint16_t *w = (const uint16_t *)s->buf;
+    uint16_t w[104];                    /* (the first words: all that is asked below) */
+    for (int i = 0; i < 104; i++)
+        w[i] = to_le16(((const uint16_t *)s->buf)[i]);
     if (!(w[83] & (1u << 10)))          /* (no LBA48: not a disk of this century) */
         return -1;
     s->sectors = (uint64_t)w[100] | (uint64_t)w[101] << 16 | (uint64_t)w[102] << 32 |

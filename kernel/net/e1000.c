@@ -23,6 +23,7 @@
 #include "net.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../endian.h"
 #include "../dev/pci.h"
 #include "asm/clock.h"
 #include "../mm.h"
@@ -143,6 +144,7 @@ static int is_igb(uint16_t id)
 #define NTX   256
 #define BUFSZ 2048
 
+/* (little-endian, as the card reads and writes them) */
 struct rx_desc {
     uint64_t addr;
     uint16_t length, checksum;
@@ -274,13 +276,13 @@ static void rx_frames_adv(struct card *c)
 {
     for (int budget = NRX; budget > 0; budget--) {
         struct rx_adv *a = (struct rx_adv *)&c->rx[c->rx_next];
-        uint32_t se = a->status_error;
+        uint32_t se = to_le32(a->status_error);
         if (!(se & DD))
             break;
-        uint16_t len = a->length;
+        uint16_t len = to_le16(a->length);
         if ((se & 0x02) && !(se >> 20) && len && len <= BUFSZ)     /* (the card's length: bounded) */
             net_rx(c->dev, rxb(c, c->rx_next), len);
-        uint64_t pa = dma_addr(rxb(c, c->rx_next));
+        uint64_t pa = to_le64(dma_addr(rxb(c, c->rx_next)));
         memcpy(a, &pa, sizeof pa);      /* the buffer; the header address 0, DD clear */
         a->status_error = 0;
         a->length = a->vlan = 0;
@@ -298,7 +300,7 @@ static void rx_frames(struct card *c)
     }
     for (int budget = NRX; budget > 0 && (c->rx[c->rx_next].status & DD); budget--) {
         struct rx_desc *d = &c->rx[c->rx_next];   /* (a ring's worth at most, as igb's) */
-        uint16_t len = d->length;
+        uint16_t len = to_le16(d->length);
         if ((d->status & 0x02) && !d->errors && len && len <= BUFSZ)   /* (EOP: a whole frame) */
             net_rx(c->dev, rxb(c, c->rx_next), len);
         d->status = 0;
@@ -371,8 +373,8 @@ static int e1000_send(struct netdev *dev, const void *frame, size_t len)
     }
     c->tx_stuck_since = 0;
     memcpy(txb(c, c->tx_tail), frame, len);
-    d->addr = dma_addr(txb(c, c->tx_tail));
-    d->length = (uint16_t)len;
+    d->addr = to_le64(dma_addr(txb(c, c->tx_tail)));
+    d->length = to_le16((uint16_t)len);
     d->cso = d->css = 0;
     d->special = 0;
     d->status = 0;
@@ -531,7 +533,7 @@ static int hw_setup(struct card *c, int first)
 
     memset(c->rx, 0, sizeof c->rx);
     for (int i = 0; i < NRX; i++)
-        c->rx[i].addr = dma_addr(rxb(c, (unsigned)i));
+        c->rx[i].addr = to_le64(dma_addr(rxb(c, (unsigned)i)));
     uint64_t pa = dma_addr(c->rx);
     wr(c, RDBAL, (uint32_t)pa);
     wr(c, RDBAH, (uint32_t)(pa >> 32));

@@ -13,6 +13,7 @@
 #include "../errno.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../endian.h"
 #include "pci.h"
 #include "asm/layout.h"
 #include "../mm.h"
@@ -60,7 +61,7 @@
 #define N_WRITE     0x01
 #define N_READ      0x02
 
-struct sqe {                            /* a submission queue entry */
+struct sqe {                            /* a submission queue entry (in a queue: little-endian) */
     uint32_t cdw0;                      /* opcode 7:0, command id 31:16 */
     uint32_t nsid;
     uint32_t rsvd[2];
@@ -164,14 +165,25 @@ static void nvme_irq(void)
 
 static int cq_ready(struct queue *q)
 {
-    return (*(volatile uint16_t *)&q->cq[q->cq_head].status & 1) == q->phase;
+    return (to_le16(*(volatile uint16_t *)&q->cq[q->cq_head].status) & 1) == q->phase;
 }
+
+/* e as the controller reads it */
+static void sqe_put(struct sqe *q, const struct sqe *e)
+{
+    *q = (struct sqe){ to_le32(e->cdw0), to_le32(e->nsid), { 0, 0 }, to_le64(e->mptr), to_le64(e->prp1), to_le64(e->prp2),
+                       to_le32(e->cdw10), to_le32(e->cdw11), to_le32(e->cdw12), to_le32(e->cdw13),
+                       to_le32(e->cdw14), to_le32(e->cdw15) };
+}
+
+/* what Identify put at an offset of the bounce buffer */
+static uint32_t said32(const struct ctrl *c, int off) { return to_le32(*(const uint32_t *)(c->bounce + off)); }
 
 /* submit e on q and wait for its completion: 0, or -EIO */
 static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
 {
     e->cdw0 = (e->cdw0 & 0xFFFF) | (uint32_t)++q->cid << 16;
-    q->sq[q->sq_tail] = *e;
+    sqe_put(&q->sq[q->sq_tail], e);
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % QSIZE);
     dma_wmb();
     wr(c, DOORBELLS + (2 * q->qid) * (int)c->dstrd, q->sq_tail);
@@ -197,7 +209,7 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     if (q->cq_head == 0)
         q->phase ^= 1;
     wr(c, DOORBELLS + (2 * q->qid + 1) * (int)c->dstrd, q->cq_head);
-    uint16_t status = done.status >> 1;
+    uint16_t status = to_le16(done.status) >> 1;
     if (status) {
         kprintf("rainyday: nvme at %d:%d.%d: command %#x failed (status %#x)\n", c->bus, c->dev, c->fn,
                 e->cdw0 & 0xFF, status);
@@ -216,7 +228,7 @@ static void prps(struct ctrl *c, struct sqe *e, uint32_t bytes)
         e->prp2 = pa + 4096;
     else if (pages > 2) {
         for (uint32_t i = 1; i < pages; i++)
-            c->prp_list[i - 1] = pa + 4096ULL * i;
+            c->prp_list[i - 1] = to_le64(pa + 4096ULL * i);
         e->prp2 = dma_addr(c->prp_list);
     }
 }
@@ -298,10 +310,10 @@ static void namespaces(struct ctrl *c, int ci)
 {
     if (identify(c, 1, 0) < 0)          /* the controller */
         return;
-    uint32_t nn = *(const uint32_t *)(c->bounce + 516);
+    uint32_t nn = said32(c, 516);
     uint8_t mdts = c->bounce[77];
     c->vwc = c->bounce[525] & 1;
-    uint32_t rtd3e = *(const uint32_t *)(c->bounce + 88);  /* (microseconds; 0: not said) */
+    uint32_t rtd3e = said32(c, 88);  /* (microseconds; 0: not said) */
     c->shutdown_ms = rtd3e ? rtd3e / 1000 + 1 : 5000;
     if (c->shutdown_ms < 1000)
         c->shutdown_ms = 1000;
@@ -313,8 +325,8 @@ static void namespaces(struct ctrl *c, int ci)
     uint32_t ids[64];
     int nid = 0;
     if (identify(c, 2, 0) == 0)         /* the active namespaces' ids (NVMe 1.1) */
-        for (int i = 0; i < 64 && ((const uint32_t *)c->bounce)[i]; i++)
-            ids[nid++] = ((const uint32_t *)c->bounce)[i];
+        for (int i = 0; i < 64 && said32(c, 4 * i); i++)
+            ids[nid++] = said32(c, 4 * i);
     else
         for (uint32_t i = 1; i <= nn && nid < 64; i++)
             ids[nid++] = i;
@@ -326,9 +338,9 @@ static void namespaces(struct ctrl *c, int ci)
             break;
         if (identify(c, 0, ids[i]) < 0)
             continue;
-        uint64_t nsze = *(const uint64_t *)c->bounce;
+        uint64_t nsze = to_le64(*(const uint64_t *)c->bounce);
         uint8_t flbas = c->bounce[26] & 0xF;
-        uint32_t lbaf = *(const uint32_t *)(c->bounce + 128 + 4 * flbas);
+        uint32_t lbaf = said32(c, 128 + 4 * flbas);
         uint32_t lbads = (lbaf >> 16) & 0xFF, ms = lbaf & 0xFFFF;
         if (!nsze)
             continue;
