@@ -417,6 +417,14 @@ if [ -e /bin/nthello.exe ]; then
       wait $w32; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
+      for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
+        /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
+        i=0; while [ $i -lt 150 ] && ! ls /tmp/disp | grep -qi "$app"; do usleep 100000; i=$((i+1)); done
+        usleep 1000000
+        echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
+        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null
+        sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
+      done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
     fi
   fi
