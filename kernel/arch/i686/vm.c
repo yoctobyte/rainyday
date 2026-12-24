@@ -80,9 +80,38 @@ void vm_detect_nx(void)
         wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 << 11);
 }
 
+/* The image in 4 KiB pages: its code read-only, its constants that and not
+   for running, the rest not for running. The same RAM in the direct map is as
+   read-only, and nothing there runs but the first 2 MiB's
+   page for starting CPUs (smp.c's TRAMP). */
+#define IMAGE_PTS 4                     /* 8 MiB: past that it is all data */
+static uint64_t image_pt[2][IMAGE_PTS][512] __attribute__((aligned(4096)));
+
+static void protect_image(void)
+{
+    extern char __executable_start[], _etext[], _data[];
+    uint32_t text = (uint32_t)(uintptr_t)__executable_start - KERNEL_VMA;
+    uint32_t etext = (uint32_t)(uintptr_t)_etext - KERNEL_VMA, data = (uint32_t)(uintptr_t)_data - KERNEL_VMA;
+    if (data > (uint32_t)IMAGE_PTS << 21)
+        panic("vm: the kernel's code is larger than IMAGE_PTS");
+    uint64_t *direct = &boot_pds[2][0], *image = &boot_pds[3][(KERNEL_VMA >> 21) & 511];
+    for (uint32_t pa = 0; pa < (uint32_t)IMAGE_PTS << 21; pa += 4096) {
+        uint64_t w = pa >= text && pa < data ? 0 : PTE_W;
+        image_pt[0][pa >> 21][pa >> 12 & 511] = pt_leaf(pa, w | (pa >= text && pa < etext ? 0 : PTE_NX), 0);
+        image_pt[1][pa >> 21][pa >> 12 & 511] = pt_leaf(pa, w | (pa == 0x7000 ? 0 : PTE_NX), 0);
+    }
+    for (uint32_t i = 0; i < DIRECT_MAP_SIZE >> 21; i++)
+        direct[i] = i < IMAGE_PTS ? pt_table((uint32_t)(uintptr_t)image_pt[1][i] - KERNEL_VMA)
+                                  : pt_leaf((uint64_t)i << 21, PTE_W | PTE_PS | PTE_NX, 0);
+    for (uint32_t i = 0; i < IMAGE_MAX >> 21; i++)
+        image[i] = i < IMAGE_PTS ? pt_table((uint32_t)(uintptr_t)image_pt[0][i] - KERNEL_VMA)
+                                 : pt_leaf((uint64_t)i << 21, PTE_W | PTE_PS | PTE_NX, 0);
+}
+
 void vm_init(void)
 {
     vm_up = 1;
+    protect_image();
     boot_pgd[0] = 0;                    /* boot.S's identity map */
     write_cr3(vm_kernel_pml4());
 }
