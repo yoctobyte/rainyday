@@ -769,6 +769,8 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
 {
     if (!p)
         return 0;
+    if (p < 0x10000 && (kind == K_US || kind == K_LS))
+        return p;                       /* (an atom, MAKEINTATOM: a class's, as it is) */
     uint32_t w[32];
     uint8_t b[W32K_MIRROR_CURSORDATA_SIZE64 + 16];
     uint32_t n = 0;

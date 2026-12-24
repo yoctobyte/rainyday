@@ -433,8 +433,8 @@ if [ -e /bin/nthello.exe ]; then
         usleep 1000000
         echo "rulsw: ${app}32 pid $ap alive $(kill -0 $ap 2>/dev/null && echo yes || echo no)"
         echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
-        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"; rm -f "$p";; esac; done
-        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null
+        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null; usleep 500000
+        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"; rm -f "$p";; esac; done
         sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
       done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
