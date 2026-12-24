@@ -22,8 +22,4 @@ if [[ " $* " == *" /EP "* && " $* " == *" /D_USE_ML "* ]]; then
   echo "# rainyday-gnu-asm"
   exec clang --target=$tg -E -P -x assembler-with-cpp "${m[@]}" -I"$g" "${a[@]}" "$src"
 fi
-# (i386: frame pointers kept, /Oy- after the build's /Oy: RtlpCaptureContext takes its caller's caller from
-#  [ebp+4], RtlUnwind's ZwContinue went to 0 without them: Delphi's except blocks, Inno Setup; ReactOS's GCC build
-#  has -fno-omit-frame-pointer too)
-[[ ${ROS_ARCH:-amd64} == i386 ]] && exec /usr/bin/clang-cl "$@" /Oy-
 exec /usr/bin/clang-cl "$@"

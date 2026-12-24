@@ -12,10 +12,22 @@ index 4f346d029bd..1b3b8e1e15b 100644
              -DCMAKE_C_COMPILER=cl
              -DCMAKE_CXX_COMPILER=cl)
 diff --git a/sdk/cmake/msvc.cmake b/sdk/cmake/msvc.cmake
-index 6fec570869c..278255f07cd 100644
+index 6293885..425dd7b 100644
 --- a/sdk/cmake/msvc.cmake
 +++ b/sdk/cmake/msvc.cmake
-@@ -77,8 +77,8 @@ add_compile_options(/Zc:threadSafeInit-)
+@@ -1,6 +1,11 @@
+ 
+ if(CMAKE_BUILD_TYPE STREQUAL "Release")
+     add_compile_options(/Ox /Ob2 /Ot /Oy)
++    # (i386: frame pointers kept, /Oy- after /Oy: rtl's RtlpCaptureContext reads its caller's frame by EBP; as
++    #  ReactOS's GCC build's -fno-omit-frame-pointer)
++    if(ARCH STREQUAL "i386")
++        add_compile_options(/Oy-)
++    endif()
+     # Avoid spam in clang-cl as it doesn't support /GT
+     if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+         add_compile_options(/GT)
+@@ -83,8 +88,8 @@ add_compile_options(/Zc:threadSafeInit-)
  if(ARCH STREQUAL "amd64" AND MSVC_VERSION GREATER 1922)
      if (NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
          add_compile_options(/d2FH4-)
