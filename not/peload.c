@@ -768,6 +768,11 @@ params_done:
         die(errno == ENXIO ? "no NOT running (/dev/rulsw)" : "PR_RULSW_ENTER", strerror(errno));
     if (fs32)       /* (the TEB32's selector: what 32-bit code finds its TEB by, and wow64cpu its selector. Last: glibc's
                        thread pointer is fs's base, and peload's C is done) */
+    {
         __asm__ volatile("mov %0, %%fs" :: "r"(fs32));
+        /* ds and es as ss (0x2B): 32-bit code addresses through them, and a null one faults there (64-bit
+           code leaves them 0) */
+        __asm__ volatile("mov %%ss, %%ax; mov %%ax, %%ds; mov %%ax, %%es" ::: "ax");
+    }
     pe_start(thunk, ctxa - 0x28, ctxa, (uint64_t)exe.base + exe.entry, (uint64_t)ntdll.base);
 }
