@@ -1696,6 +1696,8 @@ static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, 
     uint8_t *b32 = 0;
     uint32_t l32 = 0;
     b->wow = 0;
+    if (w32k_wow(c->q.pid))
+        w32k32_mirror();                /* (what the call has changed so far, there for the 32-bit code it runs) */
     if (w32k_wow(c->q.pid) && !w32k32_cb_args(api, buf, len, &b32, &l32, &b->wow_tag)) {
         b->wow = 1, b->wow_api = api;
         buf = b32, len = l32;

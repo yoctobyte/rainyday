@@ -600,8 +600,10 @@ void done(struct call *c, uint32_t status)
 void done_value(struct call *c, uint64_t value)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
-    if (w32k32_novs && w32k32_args_out(c))   /* (a 32-bit program's win32k call ends, maybe by a callback's stand-in:
-                                           its structures' x64 copies back to its own, what it changed in its i386 area) */
+    if ((w32k32_novs && w32k32_args_out(c)) || c->wow)   /* (a 32-bit program's win32k call ends, maybe by a
+                                           callback's stand-in: its structures' x64 copies back to its own, what it
+                                           changed in its i386 area: user32 reads it without asking, UpdateWindow's
+                                           hrgnUpdate one) */
         w32k32_mirror();
     if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
         free(c);
