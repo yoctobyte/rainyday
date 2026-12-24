@@ -85,8 +85,7 @@ static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
         RECT r;
         HANDLE dc = BeginPaint(w, &ps), br = CreateSolidBrush(0x000000FF);
         GetClientRect(w, &r);
-        if (dc && r.r > 0 && FillRect(dc, &r, br))
-            painted = 1;
+        painted = !dc ? 2 : r.r <= 0 ? 3 : !FillRect(dc, &r, br) ? 4 : 1;
         DeleteObject(br);
         EndPaint(w, &ps);
         return 0;
@@ -161,8 +160,10 @@ void __stdcall start(void)
     }
     ShowWindow(w, 1);
     UpdateWindow(w);
-    if (painted)
+    if (painted == 1)
         say("ntwin32: painted\n");
+    else
+        hex("ntwin32: paint step", painted);
     {
         static const WCHAR text[] = { 'h', 'i', 0 };
         say("ntwin32: asking\n");     /* (NOT's MessageBox is the host desktop's: the test presses its OK) */
