@@ -564,8 +564,15 @@ int main(int argc, char **argv)
     struct image exe;
     map_image(argv[1], &exe, getenv("PELOAD_RELOCATE") != 0);   /* (the tests: the relocations' path) */
     wow = exe.is32;
-    if (wow)                            /* (its fixed pages first: MAP_32BIT fills 1..2 GiB from the top) */
+    if (wow) {                          /* (its fixed pages first: MAP_32BIT fills 1..2 GiB from the top) */
         shared_user_data(), wow64_syscall_page();
+        /* and nothing above 32-bit Windows' highest user address, 0x7FFEFFFF: its loader's RtlImageNtHeader refuses
+           an image there (the exe had landed at 0x7FFFC000) */
+        void *top = mmap((void *)0x7FFF0000, 0x10000, PROT_NONE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        if (top != (void *)0x7FFF0000)
+            die("WoW64: 0x7FFF0000..0x80000000", "taken");
+    }
     int full = has_imports(&exe) || wow;
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
