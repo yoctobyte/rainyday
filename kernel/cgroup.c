@@ -35,6 +35,7 @@
 #include "cgroup.h"
 #include "asm/clock.h"
 #include "psi.h"
+#include "dev/blk.h"
 #include "bpfdev.h"
 #include "memcg.h"
 #include "ns.h"
@@ -69,9 +70,11 @@ struct cgroup {
     struct cgdev *progs[CGROUP_SLOTS];  /* its device and packet programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
     struct psi psi;                     /* cpu, memory and io.pressure (psi.c) */
+    int io_files;                       /* io.max and io.stat there (io on in the parent) */
+    struct iodev *io;                   /* its disks' limits and counts, IO_DEVS of them; 0: none yet */
 };
 
-enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4 };       /* controllers */
+enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4, C_IO = 8 };     /* controllers */
 
 static struct cgroup root_cg;
 static int live(struct proc *p);
@@ -659,16 +662,20 @@ static int number(const char *w, int *out)
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
-       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST, F_PRES_CPU, F_PRES_MEM, F_PRES_IO,
+       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST, F_PRES_CPU, F_PRES_MEM, F_PRES_IO, F_IO_MAX, F_IO_STAT,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
 static int mem_files(struct cgroup *cg, int on);
 
 static int cpu_files(struct cgroup *cg, int on);
+static int io_files(struct cgroup *cg, int on);
+static int io_max(struct cgroup *cg, const char *w);
+static long io_show(struct cgroup *cg, int stat, char *s, size_t size);
 
 static const struct { const char *name; int bit; int (*files)(struct cgroup *, int); } ctls[] = {
     { "cpu", C_CPU, cpu_files },
+    { "io", C_IO, io_files },
     { "pids", C_PIDS, pids_files },
     { "memory", C_MEM, mem_files },     /* (the last: left out where it is not built) */
 };
@@ -677,7 +684,7 @@ enum { NCTLS = sizeof ctls / sizeof ctls[0] - !MEMCG };
 /* the controllers cg may turn on for its children */
 static int available(struct cgroup *cg)
 {
-    return cg == &root_cg ? C_CPU | (MEMCG ? C_MEM : 0) | C_PIDS : cg->parent ? cg->parent->on : 0;
+    return cg == &root_cg ? C_CPU | C_IO | (MEMCG ? C_MEM : 0) | C_PIDS : cg->parent ? cg->parent->on : 0;
 }
 
 /* a controller turned on or off for cg's children: may it be? */
@@ -779,7 +786,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     struct cgroup *cg = ip->priv;
     if (!cg || cg->dead)
         return -ENODEV;
-    char w[64];
+    char w[160];                       /* (io.max: "MAJ:MIN" and four rates) */
     if (MEMCG && ip->arg >= F_MEM) {
         char t[512];
         if (!cg->mem)
@@ -880,6 +887,9 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_PRES_MEM:
         case F_PRES_IO:
             return -EOPNOTSUPP;         /* (no triggers: a reader polls) */
+        case F_IO_MAX:
+            r = cg->io_files ? io_max(cg, w) : -ENODEV;
+            return r < 0 ? r : (long)n;
         }
         return -EOPNOTSUPP;             /* (threads: no threaded cgroups; type: domain only) */
     }
@@ -900,6 +910,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                         len += ksnprintf(s + len, sizeof s - (size_t)len, "%llu\n",
                                          (unsigned long long)(cg->period / 1000)); break;
     case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
+    case F_IO_MAX:      len = io_show(cg, 0, s, sizeof s); break;
+    case F_IO_STAT:     len = io_show(cg, 1, s, sizeof s); break;
     case F_PRES_CPU:
     case F_PRES_MEM:
     case F_PRES_IO:     len = psi_show(cg == &root_cg ? 0 : &cg->psi, (int)ip->arg - F_PRES_CPU, s, sizeof s); break;
@@ -1022,6 +1034,200 @@ static int add_files(struct cgroup *cg, int is_root)
 /* the pids controller's files in cg, made (on) or taken away; a limit
    set before goes with them (as Linux's: the controller's state is new
    each time it is turned on) */
+static struct inode *add_file(struct cgroup *cg, const char *name, int what, int mode);
+
+/* ---- io: io.max (bytes and operations a second, by disk) and io.stat ----
+
+   Each whole disk's I/O is counted in the cgroup of the process that
+   asks for it and those above it that have the controller (blk_io); one
+   with a limit on that disk holds the asker there, before the transfer,
+   until its budget allows it: each transfer moves the time the budget is
+   spent up to by its bytes (or by one operation) at that rate, from no
+   earlier than a tenth of a second ago (so much may come at once). The
+   block cache's reads ahead and writes are counted where they are made,
+   as on Linux without writeback cgroups. No io.weight: the disk is not
+   shared by weight (an absent file, not a promise). */
+#define IO_DEVS 8
+#define IO_BURST 100000000ULL           /* ns */
+enum { IO_RBPS, IO_WBPS, IO_RIOPS, IO_WIOPS, IO_LIMITS };
+
+struct iodev {
+    uint32_t rdev;                      /* 0: a free slot */
+    uint64_t lim[IO_LIMITS];            /* 0: max */
+    uint64_t next[IO_LIMITS];           /* ns: what was let through spends the budget up to then */
+    uint64_t bytes[2], ios[2];          /* io.stat: read, written */
+};
+
+int cgroup_io_on;                       /* cgroups with io.max/io.stat: none, nothing to count */
+
+static struct iodev *io_dev(struct cgroup *c, uint32_t rdev, int make)
+{
+    if (!c->io) {
+        if (!make || !(c->io = kzalloc(IO_DEVS * sizeof *c->io)))
+            return 0;
+    }
+    struct iodev *free = 0;
+    for (int i = 0; i < IO_DEVS; i++) {
+        if (c->io[i].rdev == rdev)
+            return &c->io[i];
+        if (!c->io[i].rdev && !free)
+            free = &c->io[i];
+    }
+    if (!make || !free)
+        return 0;                       /* (more disks than slots: the rest not counted) */
+    memset(free, 0, sizeof *free);
+    free->rdev = rdev;
+    return free;
+}
+
+/* blk_io's, before a transfer of bytes to or from the whole disk rdev:
+   counted, and held while a limit says so (asleep, uninterruptibly: the
+   transfer is under way, as Linux's throttled bio) */
+void cgroup_io(uint32_t rdev, uint64_t bytes, int write)
+{
+    struct proc *p = current;
+    if (!p || !p->cg)
+        return;
+    uint64_t now = clock_ns(), until = now;
+    for (struct cgroup *c = p->cg; c; c = c->parent) {
+        if (!c->io_files)
+            continue;
+        struct iodev *d = io_dev(c, rdev, 1);
+        if (!d)
+            continue;
+        d->bytes[write] += bytes;
+        d->ios[write]++;
+        for (int k = write ? IO_WBPS : IO_RBPS; k < IO_LIMITS; k += 2) {
+            if (!d->lim[k])
+                continue;
+            uint64_t amount = k < IO_RIOPS ? bytes : 1;
+            if (d->next[k] + IO_BURST < now)
+                d->next[k] = now - IO_BURST;
+            d->next[k] += amount * 1000000000ULL / d->lim[k];
+            if (d->next[k] > until)
+                until = d->next[k];
+        }
+    }
+    while (until > clock_ns() + 1000000) {      /* (a millisecond or less: let through) */
+        uint64_t left = until - clock_ns();
+        sleep_nointr_until(&cgroup_io_on, ticks + (left + 1000000000ULL / HZ - 1) / (1000000000ULL / HZ));
+    }
+}
+
+static const char *const io_keys[IO_LIMITS] = { "rbps", "wbps", "riops", "wiops" };
+
+/* "MAJ:MIN rbps=N wbps=max riops=N wiops=N" (any of them; what is not named stays) */
+static int io_max(struct cgroup *cg, const char *w)
+{
+    uint64_t maj = 0, min = 0;
+    const char *b = w;
+    for (; *w >= '0' && *w <= '9'; w++)
+        maj = maj * 10 + (uint64_t)(*w - '0');
+    if (w == b || *w++ != ':')
+        return -EINVAL;
+    b = w;
+    for (; *w >= '0' && *w <= '9'; w++)
+        min = min * 10 + (uint64_t)(*w - '0');
+    if (w == b || maj > 4095 || min > 255)
+        return -EINVAL;
+    uint32_t rdev = (uint32_t)(maj << 8 | min);
+    struct blkdev *disk = blk_find(rdev);
+    if (!disk || disk->disk != disk)
+        return -ENODEV;                 /* (whole disks only, as Linux) */
+    uint64_t v[IO_LIMITS];
+    int set[IO_LIMITS] = { 0 };
+    while (*w) {
+        if (*w == ' ') {
+            w++;
+            continue;
+        }
+        int k;
+        for (k = 0; k < IO_LIMITS; k++) {
+            size_t n = strlen(io_keys[k]);
+            if (!memcmp(w, io_keys[k], n) && w[n] == '=') {
+                w += n + 1;
+                break;
+            }
+        }
+        if (k == IO_LIMITS)
+            return -EINVAL;
+        if (!memcmp(w, "max", 3) && (!w[3] || w[3] == ' ')) {
+            v[k] = 0;
+            w += 3;
+        } else {
+            b = w;
+            for (v[k] = 0; *w >= '0' && *w <= '9'; w++)
+                if ((v[k] = v[k] * 10 + (uint64_t)(*w - '0')) > (1ULL << 50))
+                    return -EINVAL;
+            if (w == b || !v[k] || (*w && *w != ' '))
+                return -EINVAL;
+        }
+        set[k] = 1;
+    }
+    struct iodev *d = io_dev(cg, rdev, 1);
+    if (!d)
+        return -ENOSPC;
+    for (int k = 0; k < IO_LIMITS; k++)
+        if (set[k]) {
+            d->lim[k] = v[k];
+            d->next[k] = 0;
+        }
+    wakeup(&cgroup_io_on);
+    return 0;
+}
+
+static long io_show(struct cgroup *cg, int stat, char *s, size_t size)
+{
+    long len = 0;
+    for (int i = 0; cg->io && i < IO_DEVS && (size_t)len < size; i++) {
+        struct iodev *d = &cg->io[i];
+        if (!d->rdev)
+            continue;
+        if (stat) {
+            if (d->ios[0] || d->ios[1])
+                len += ksnprintf(s + len, size - (size_t)len, "%u:%u rbytes=%llu wbytes=%llu rios=%llu wios=%llu dbytes=0 dios=0\n",
+                                 d->rdev >> 8, d->rdev & 255, (unsigned long long)d->bytes[0], (unsigned long long)d->bytes[1],
+                                 (unsigned long long)d->ios[0], (unsigned long long)d->ios[1]);
+            continue;
+        }
+        if (!(d->lim[0] | d->lim[1] | d->lim[2] | d->lim[3]))
+            continue;
+        len += ksnprintf(s + len, size - (size_t)len, "%u:%u", d->rdev >> 8, d->rdev & 255);
+        for (int k = 0; k < IO_LIMITS && (size_t)len < size; k++)
+            len += d->lim[k] ? ksnprintf(s + len, size - (size_t)len, " %s=%llu", io_keys[k], (unsigned long long)d->lim[k])
+                             : ksnprintf(s + len, size - (size_t)len, " %s=max", io_keys[k]);
+        if ((size_t)len < size)
+            len += ksnprintf(s + len, size - (size_t)len, "\n");
+    }
+    return (size_t)len < size ? len : (long)size;
+}
+
+static int io_files(struct cgroup *cg, int on)
+{
+    if (on == cg->io_files)
+        return 0;
+    if (on) {
+        if (!add_file(cg, "io.max", F_IO_MAX, 0644) || !add_file(cg, "io.stat", F_IO_STAT, 0444)) {
+            cred_kernel(1);
+            fs_unlink(fs_ipath(cg->dir), "io.max");
+            cred_kernel(0);
+            return -ENOMEM;
+        }
+        cgroup_io_on++;
+    } else {
+        cred_kernel(1);
+        fs_unlink(fs_ipath(cg->dir), "io.max");
+        fs_unlink(fs_ipath(cg->dir), "io.stat");
+        cred_kernel(0);
+        kfree(cg->io);
+        cg->io = 0;
+        cgroup_io_on--;
+        wakeup(&cgroup_io_on);
+    }
+    cg->io_files = on;
+    return 0;
+}
+
 static int pids_files(struct cgroup *cg, int on)
 {
     if (on == cg->pids_files)
@@ -1137,6 +1343,7 @@ static void drop_files(struct cgroup *cg)
     cpu_files(cg, 0);
     pids_files(cg, 0);
     mem_files(cg, 0);
+    io_files(cg, 0);
 }
 
 /* mkdir in the hierarchy: dir is its parent cgroup's directory, ip the new
@@ -1154,7 +1361,8 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     cg->refs = 1;
     cg->pids_max = -1;
     if (add_files(cg, 0) < 0 || ((parent->on & C_PIDS) && pids_files(cg, 1) < 0) ||
-        ((parent->on & C_MEM) && mem_files(cg, 1) < 0) || ((parent->on & C_CPU) && cpu_files(cg, 1) < 0)) {
+        ((parent->on & C_MEM) && mem_files(cg, 1) < 0) || ((parent->on & C_CPU) && cpu_files(cg, 1) < 0) ||
+        ((parent->on & C_IO) && io_files(cg, 1) < 0)) {
         cg->dead = 1;
         drop_files(cg);
         put(cg);

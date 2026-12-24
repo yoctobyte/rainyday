@@ -6,6 +6,7 @@
 #include "../endian.h"
 #include "blk.h"
 #include "../proc.h"
+#include "../cgroup.h"
 #include "../uabi.h"
 #include "../fs.h"
 #include "../errno.h"
@@ -108,6 +109,8 @@ int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int wri
         return -EROFS;
     if (write)
         d->disk->unflushed = 1;
+    if (cgroup_io_on)
+        cgroup_io(d->disk->rdev, (uint64_t)nsect * 512, write);     /* (io.max may hold it here) */
     if (current)
         current->iostall++;             /* (psi.c: waiting for a disk) */
     int r = d->disk->rw(d->disk, d->start + sector, buf, nsect, write);
