@@ -49,7 +49,7 @@ for name in "${names[@]}"; do
                 app='../7z32/7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> installer status 0' 'rulsw: app> installed: 7z.exe' 'rulsw: app> .*hello.txt') ;;
     innoinst32) # (an Inno Setup installer, 32-bit, silent: it runs its own setup .tmp, a second 32-bit process; the
                 #  installed ISCC.exe, a 32-bit console program, then compiles a small setup of its own)
-                pre+=" && ../../apps/innoinst32/innosetup-6.4.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS '/DIR=C:\\apps\\inno32' > /tmp/bg-inst.out 2>&1; echo \"rulsw: app> installer status \$?\"; ls ../../apps/inno32 | sed 's/^/rulsw: app> installed: /'"
+                pre+=" && ../../apps/innoinst32/innosetup-6.4.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS '/DIR=C:\\apps\\inno32' > /tmp/bg-inst.out 2>&1; echo \"rulsw: app> installer status \$?\"; head -20 /tmp/bg-inst.out | sed 's/^/rulsw: app> inst: /'; ls ../../apps/inno32 | sed 's/^/rulsw: app> installed: /'"
                 pre+=" && printf '[Setup]\\r\\nAppName=t\\r\\nAppVersion=1\\r\\nDefaultDirName=C:\\\\t\\r\\nOutputDir=C:\\\\apps\\r\\nOutputBaseFilename=tsetup\\r\\n[Files]\\r\\nSource: \"C:\\\\apps\\\\hello.txt\"; DestDir: \"{app}\"\\r\\n' > ../../apps/t.iss"
                 dlls+=" comctl32.dll shell32.dll ole32.dll oleaut32.dll version.dll shlwapi.dll imm32.dll comdlg32.dll mpr.dll uxtheme.dll msimg32.dll winspool.drv netapi32.dll winmm.dll shfolder.dll userenv.dll crypt32.dll wintrust.dll"
                 app='../inno32/ISCC.exe C:/apps/t.iss' status=0 out=('rulsw: app> installer status 0' 'rulsw: app> installed: ISCC.exe' 'rulsw: app> .*Successful compile') extra=60 ;;
