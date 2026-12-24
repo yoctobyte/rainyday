@@ -154,7 +154,7 @@ static void pids(void)
     check("mkdir p", mkdir(CG "/p", 0755) == 0);
     check("no pids.max before +pids", access(CG "/p/pids.max", F_OK) < 0 && errno == ENOENT);
     check("p lists nothing", read_text(CG "/p/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "\n") == 0);
-    check("an unknown controller", put_text(CG "/cgroup.subtree_control", "+cpu") < 0 && errno == ENOENT);
+    check("an unknown controller", put_text(CG "/cgroup.subtree_control", "+nosuch") < 0 && errno == ENOENT);
     check("+pids at the root", put_text(CG "/cgroup.subtree_control", "+pids") == 0);
     check("root's subtree_control", read_text(CG "/cgroup.subtree_control", b, sizeof b) == 0 && strcmp(b, "pids\n") == 0);
     check("p's pids.max", read_text(CG "/p/pids.max", b, sizeof b) == 0 && strcmp(b, "max\n") == 0);
