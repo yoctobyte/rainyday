@@ -1,0 +1,25 @@
+From 98ea7961b7e82d0dd05686e9b30666ce1e3dc081 Mon Sep 17 00:00:00 2001
+From: yoctobyte <rene.tegel@gmail.com>
+Date: Thu, 24 Dec 2026 04:01:05 +0100
+Subject: [PATCH] ntdll: the ntdll entry from NtDllBase, as checked (WoW64 start: no SystemArgument1, 0200)
+
+---
+ dll/ntdll/ldr/ldrinit.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index 7144265..d45b852 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2469,7 +2469,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+     LdrpImageEntry->Flags |= LDRP_ENTRY_PROCESSED;
+ 
+     /* Now add an entry for NTDLL */
+-    NtLdrEntry = LdrpAllocateDataTableEntry(SystemArgument1);
++    NtLdrEntry = LdrpAllocateDataTableEntry(NtDllBase);   /* (NtDllBase: SystemArgument1, or its own: 0200) */
+     NtLdrEntry->Flags = LDRP_IMAGE_DLL;
+     NtLdrEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(NtLdrEntry->DllBase);
+     NtLdrEntry->LoadCount = -1;
+-- 
+2.53.0
+
