@@ -42,6 +42,7 @@ services:
     volumes: [ "./site.conf:/etc/nginx/conf.d/default.conf:ro" ]
     ports: [ "8080:80" ]
     depends_on: { app: { condition: service_healthy } }
+    healthcheck: { test: [ "CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/health" ], interval: 2s, retries: 15 }   # (--wait: until it listens)
     restart: unless-stopped
 volumes: { data: {}, cache: {} }
 Y
