@@ -92,6 +92,10 @@ static int nl_used(int i)
 #define RTA_PREFSRC 7
 #define RTA_TABLE 15
 #define RTA_PRIORITY 6
+#define RTA_METRICS 8
+#define RTAX_MTU 2
+#define RTAX_ADVMSS 8
+#define RTAX_HOPLIMIT 10
 #define RTA_EXPIRES 23
 #define RTA_NH_ID 30
 #define FRA_DST 1
@@ -444,6 +448,22 @@ static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len
     end(o);
 }
 
+static void metrics_attr(struct out *o, int mtu, int advmss, int hops)
+{
+    if (!mtu && !advmss && !hops)
+        return;
+    struct rtattr *m = (struct rtattr *)(o->buf + o->len);
+    m->type = RTA_METRICS;
+    o->len += sizeof *m;
+    if (mtu)
+        attr32(o, RTAX_MTU, (uint32_t)mtu);
+    if (advmss)
+        attr32(o, RTAX_ADVMSS, (uint32_t)advmss);
+    if (hops)
+        attr32(o, RTAX_HOPLIMIT, (uint32_t)hops);
+    m->len = (uint16_t)((o->buf + o->len) - (uint8_t *)m);
+}
+
 /* a route of the tables (net/fib.c) */
 static void fib_route_msg(struct out *o, const struct fib_route *f, uint16_t flags)
 {
@@ -467,6 +487,7 @@ static void fib_route_msg(struct out *o, const struct fib_route *f, uint16_t fla
         attr32(o, RTA_OIF, (uint32_t)f->oif);
     if (f->nh_id)
         attr32(o, RTA_NH_ID, f->nh_id);
+    metrics_attr(o, f->mtu, f->advmss, f->hops);
     end(o);
 }
 
@@ -509,6 +530,7 @@ static void route6_msg(struct out *o, const struct ip6_route_info *f, uint16_t f
         attr(o, RTA_PREFSRC, f->src, 16);
     if (f->nh_id)
         attr32(o, RTA_NH_ID, f->nh_id);
+    metrics_attr(o, f->mtu, f->advmss, f->hops);
     uint32_t ci[8] = { [2] = f->expires * 100 };        /* RTA_CACHEINFO's rta_expires, in USER_HZ */
     if (f->expires)
         attr(o, 12, ci, sizeof ci);
@@ -1417,6 +1439,43 @@ static int subnet_route_del(const struct fib_route *f)
     return -ESRCH;
 }
 
+/* what a new route asks for that nothing here does: refused, not dropped
+   (several gateways, tunnels, a TOS or source of its own, metrics but mtu,
+   advmss and hoplimit); those three out */
+static int route_extras(const struct nlmsghdr *h, uint16_t *mtu, uint16_t *advmss, uint8_t *hops)
+{
+    const struct rtmsg *r = (const void *)(h + 1);
+    static const uint8_t no[] = { 9 /* MULTIPATH */, 11 /* FLOW */, 18 /* VIA */, 22 /* ENCAP */ };
+    for (unsigned i = 0; i < sizeof no; i++)
+        if (find_attr(h, sizeof *r, no[i], 0))
+            return -EOPNOTSUPP;
+    if (r->tos || r->src_len)
+        return -EOPNOTSUPP;
+    const struct rtattr *m = find_attr(h, sizeof *r, RTA_METRICS, 0);
+    if (!m)
+        return 0;
+    m--;
+    for (uint32_t at = sizeof *m; at + sizeof *m <= m->len;) {
+        const struct rtattr *a = (const struct rtattr *)((const uint8_t *)m + at);
+        if (a->len < sizeof *a || at + a->len > m->len)
+            return -EINVAL;
+        if (a->len != sizeof *a + 4)
+            return -EINVAL;
+        uint32_t v = *(const uint32_t *)(a + 1);
+        int t = a->type & 0x3FFF;
+        if (t == RTAX_MTU)
+            *mtu = (uint16_t)(v > 65535 - 15 ? 65535 - 15 : v);     /* (Linux's most) */
+        else if (t == RTAX_ADVMSS)
+            *advmss = (uint16_t)(v > 65535 - 40 ? 65535 - 40 : v);
+        else if (t == RTAX_HOPLIMIT)
+            *hops = (uint8_t)(v > 255 ? 255 : v);
+        else if (v)
+            return -EOPNOTSUPP;
+        at += ALIGN4(a->len);
+    }
+    return *mtu && *mtu < 68 ? -EINVAL : 0;     /* (less than IPv4's least: nothing would go) */
+}
+
 /* RTM_NEWADDR, IPv4 */
 static int addr4_new(const struct nlmsghdr *h, const struct ifaddrmsg *m)
 {
@@ -1767,9 +1826,15 @@ static int change_here(const struct nlmsghdr *h)
         if (nhid && h->type == RTM_NEWROUTE &&
             (!nh || nh->family != r->family || find_attr(h, sizeof *r, RTA_OIF, 0) || find_attr(h, sizeof *r, RTA_GATEWAY, 0)))
             return -EINVAL;
+        uint16_t rmtu = 0, advmss = 0;
+        uint8_t hops = 0;
+        int xe = h->type == RTM_NEWROUTE ? route_extras(h, &rmtu, &advmss, &hops) : 0;
+        if (xe)
+            return xe;
         if (r->family == AF_INET6_) {
             struct ip6_route_info f;
             memset(&f, 0, sizeof f);
+            f.mtu = rmtu, f.advmss = advmss, f.hops = hops;
             const uint8_t *d6 = find_attr(h, sizeof *r, RTA_DST, 16), *g6 = find_attr(h, sizeof *r, RTA_GATEWAY, 16);
             const uint32_t *o6 = find_attr(h, sizeof *r, RTA_OIF, 4), *t6 = find_attr(h, sizeof *r, RTA_TABLE, 4);
             const uint32_t *m6 = find_attr(h, sizeof *r, RTA_PRIORITY, 4);
@@ -1842,7 +1907,7 @@ static int change_here(const struct nlmsghdr *h)
         int classic = bare && (h->type == RTM_DELROUTE ? net_nif()->gw && (!gw || ntohl(*gw) == net_nif()->gw) &&
                                                              (!oif || (int)*oif == net_nif()->gw_index)
                                                        : gw && r->type <= 1 && !src);
-        if (nhid)
+        if (nhid || rmtu || advmss || hops)
             classic = 0;
         if (!classic) {
             struct fib_route f;
@@ -1857,6 +1922,7 @@ static int change_here(const struct nlmsghdr *h)
             f.type = r->type ? r->type : RTN_UNICAST;
             f.scope = r->scope;
             f.protocol = r->protocol;
+            f.mtu = rmtu, f.advmss = advmss, f.hops = hops;
             f.nh_id = nhid ? *nhid : 0;
             if (nh) {
                 f.gw = (uint32_t)nh->gw[0] << 24 | (uint32_t)nh->gw[1] << 16 | (uint32_t)nh->gw[2] << 8 | nh->gw[3];
@@ -2148,7 +2214,7 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
     const uint32_t *oif = find_attr(h, sizeof *q, RTA_OIF, 4), *mark = find_attr(h, sizeof *q, 16 /* RTA_MARK */, 4);
     if (!dst)
         return -EINVAL;
-    int local, dev = LO_INDEX, err = -ENETUNREACH;
+    int local, dev = LO_INDEX, err = -ENETUNREACH, mtu = 0, advmss = 0, hops_ = 0;
     uint8_t hop[16], src[16];
     uint32_t ip = 0, gw = 0, from = 0, was = net_tx_mark;
     if (!six) {
@@ -2172,6 +2238,7 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
         if (!d || (oif && *oif && *oif != (uint32_t)d->index))
             return err;
         dev = d->index;
+        mtu = net_route_mtu, advmss = net_route_advmss, hops_ = net_route_hops;
         from = six ? 0 : net_route_src ? net_route_src : ip4_src(d, gw);
         if (gw == ip)
             gw = 0;
@@ -2195,6 +2262,7 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
         attr(o, RTA_PREFSRC, src, 16);
     else if (!six && from)
         attr_ip(o, RTA_PREFSRC, from);
+    metrics_attr(o, mtu, advmss, hops_);
     end(o);
     return 0;
 }

@@ -2880,7 +2880,13 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
            resolved sizes its EDNS0 packets by it */
         if (!s->rip)
             return -ENOTCONN;
-        v = (s->rip >> 24) == 127 ? 65536 : 1500;
+        uint32_t hop;
+        net_tx_mark = s->mark;
+        net_tx_opt.oif = s->o.bindif;
+        struct netdev *d = net_is_ours(s->rip) ? 0 : net_route(s->rip, &hop);
+        net_tx_mark = 0;
+        net_tx_opt.oif = 0;
+        v = d ? route_mtu(d) : 65536;
     } else if (level == IPPROTO_IP && opt == IP_HDRINCL) {
         v = s->hdrincl || (s->type == SOCK_RAW && s->proto == 255);
     } else if (level == IPPROTO_IP && opt == 11 && s->domain == AF_INET) {
@@ -2889,6 +2895,14 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = s->pmtudisc4;
     } else if (level == 41 && s->v6 && opt == 25) {
         v = s->recverr6;
+    } else if (level == 41 && s->v6 && opt == 24) {     /* IPV6_MTU: the path's */
+        if (in6_is_any(s->rip6))
+            return -ENOTCONN;
+        uint8_t hop[16];
+        int e6, pm = ip6_pmtu(s->rip6);
+        struct netdev *d = ip6_is_ours(s->rip6) || in6_eq(s->rip6, in6_loopback) ? 0 : ip6_route(s->rip6, s->o.bindif, hop, &e6);
+        v = d ? route_mtu(d) : 65536;
+        v = pm && pm < v ? pm : v;
     } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {
         v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
     } else if (level == 41 && s->v6 && opt >= 16 && opt <= 18) {   /* IPV6_UNICAST_HOPS, _MULTICAST_IF, _MULTICAST_HOPS */

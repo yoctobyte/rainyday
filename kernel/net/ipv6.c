@@ -184,6 +184,8 @@ static struct r6 {
     int index;
     uint8_t dst[16], gw[16];
     uint32_t metric, table, nh_id;
+    uint8_t hops;
+    uint16_t mtu, advmss;
     uint8_t src[16];
     uint64_t until;                     /* 0: forever */
     struct ns *net;
@@ -239,6 +241,7 @@ static uint8_t route_src[16];           /* the source the last ip6_route's route
 struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
 {
     memset(route_src, 0, 16);
+    net_route_mtu = net_route_advmss = net_route_hops = 0;
     *err = -ENETUNREACH;
     if (in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2)) {
         struct netdev *d = oif ? dev_of(oif) : 0;
@@ -281,8 +284,10 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
         if (!d)
             continue;
         memcpy(hop, r && !in6_is_any(r->gw) ? r->gw : dst, 16);
-        if (r)
+        if (r) {
             memcpy(route_src, r->src, 16);
+            net_route_mtu = r->mtu, net_route_advmss = r->advmss, net_route_hops = r->hops;
+        }
         return d;
     }
     return 0;
@@ -322,6 +327,7 @@ int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
     free_->metric = u->metric;
     free_->table = u->table;
     free_->nh_id = u->nh_id;
+    free_->mtu = u->mtu, free_->advmss = u->advmss, free_->hops = u->hops;
     memcpy(free_->src, u->src, 16);
     free_->until = u->expires ? ticks + (uint64_t)u->expires * HZ : 0;
     return 0;
@@ -382,6 +388,7 @@ int ip6_route_at(int i, struct ip6_route_info *out)
     out->metric = r->metric;
     out->table = r->table;
     out->nh_id = r->nh_id;
+    out->mtu = r->mtu, out->advmss = r->advmss, out->hops = r->hops;
     memcpy(out->src, r->src, 16);
     out->expires = r->until ? (uint32_t)((r->until - ticks) / HZ) : 0;
     return 1;
@@ -638,7 +645,7 @@ int ip6_dontfrag;                       /* the sender's IPV6_DONTFRAG: too big i
    bigger than the path's MTU (TCP's never: its MSS keeps it under) */
 static int out_dev(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_t len)
 {
-    size_t mtu = (size_t)NETDEV_MTU(d);
+    size_t mtu = (size_t)route_mtu(d);
     int pm = ip6_pmtu(pkt + 24);
     if (pm && (size_t)pm < mtu)
         mtu = (size_t)pm;
@@ -699,8 +706,12 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
     return r;
 }
 
+static int hops_free;                   /* ip6_send's sender named no hop limit: a route's, if it has one */
+
 static int output6(uint8_t *pkt, size_t len, int oif)
 {
+    int any_hops = hops_free;
+    hops_free = 0;
     const uint8_t *dst = pkt + 24;
     if (len > 40 + 65535)
         return -EMSGSIZE;
@@ -720,6 +731,8 @@ static int output6(uint8_t *pkt, size_t len, int oif)
     struct netdev *d = ip6_route(dst, oif, hop, &err);
     if (!d)
         return err;
+    if (any_hops && net_route_hops)
+        pkt[7] = (uint8_t)net_route_hops;
     if (in6_is_mc(dst) && mc_scope(dst) == 1) {
         loop6(pkt, len);                /* (interface-local: stays here) */
         return 0;
@@ -749,6 +762,7 @@ int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hl
     memcpy(pkt + 8, src, 16);
     memcpy(pkt + 24, dst, 16);
     memcpy(pkt + 40, payload, len);
+    hops_free = hlim <= 0;
     return ip6_output(pkt, 40 + len, oif);
 }
 

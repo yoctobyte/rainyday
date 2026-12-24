@@ -28,6 +28,13 @@
 #define T_DEFAULT 253
 
 uint32_t net_route_src;
+int net_route_mtu, net_route_advmss, net_route_hops;
+
+int route_mtu(const struct netdev *d)
+{
+    int m = NETDEV_MTU(d);
+    return net_route_mtu && net_route_mtu < m ? net_route_mtu : m;
+}
 
 static struct fib_route routes[ROUTE_MAX];
 #define DEFAULTS 3                      /* (IPv6's third is not used) */
@@ -171,6 +178,7 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
 {
     uint8_t to[16] = { (uint8_t)(dst >> 24), (uint8_t)(dst >> 16), (uint8_t)(dst >> 8), (uint8_t)dst };
     net_route_src = 0;
+    net_route_mtu = net_route_advmss = net_route_hops = 0;
     for (;;) {
         /* the rules by priority (an array kept sorted: fib_rule_add) */
         for (int i = 0; i < RULE_MAX; i++) {
@@ -196,6 +204,7 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
                 continue;
             *hop = r.gw ? r.gw : dst;
             net_route_src = r.prefsrc;
+            net_route_mtu = r.mtu, net_route_advmss = r.advmss, net_route_hops = r.hops;
             return d;
         }
         /* bound to an interface no route goes by: as if dst were on its

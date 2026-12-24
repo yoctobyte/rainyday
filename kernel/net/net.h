@@ -209,6 +209,8 @@ struct fib_route {
     uint8_t used, plen, type, scope, protocol;
     uint32_t dst, gw, prefsrc, table, metric;
     uint32_t nh_id;                     /* the nexthop object it names, or 0 */
+    uint8_t hops;                       /* its TTL for what names none */
+    uint16_t mtu, advmss;               /* its metrics; 0: the interface's */
     int oif;
     struct ns *net;                     /* the namespace whose route it is (fib_route_add fills it in) */
 };
@@ -291,6 +293,8 @@ static inline size_t eth_max(const uint8_t *frame, int mtu)
 /* the source address the last net_route's route names (its own, or its
    subnet's address), or 0 */
 extern uint32_t net_route_src;
+extern int net_route_mtu, net_route_advmss, net_route_hops;     /* the last route looked up (IPv4 or IPv6): its metrics, or 0 */
+int route_mtu(const struct netdev *d);  /* d's MTU, or that route's if less */
 void fib_addr_gone(uint32_t ip);        /* no more ours: the routes that send from it go */
 /* an interface's IPv4 addresses (net/addr4.c); index 1: lo's others */
 struct ip4a **ip4_list(int index);
@@ -409,6 +413,8 @@ struct ip6_route_info {
     uint32_t metric, table, expires;    /* expires: seconds; 0 never */
     uint8_t src[16];                    /* the source for what goes by it; 0: chosen */
     uint32_t nh_id;
+    uint8_t hops;
+    uint16_t mtu, advmss;
 };
 void nl_addr6_notice(const struct ip6_addr_info *x, int gone);      /* told to rtnetlink's listeners */
 void nl_route6_notice(const struct ip6_route_info *r, int gone);

@@ -815,7 +815,7 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
         return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
     struct netdev *od = local ? 0 : net_route(dst, &hop);
-    if (od && len + sizeof(struct ip_hdr) > (size_t)NETDEV_MTU(od) && (proto == IPPROTO_TCP || ip_dontfrag))
+    if (od && len + sizeof(struct ip_hdr) > (size_t)route_mtu(od) && (proto == IPPROTO_TCP || ip_dontfrag))
         return -EMSGSIZE;               /* (more than its device's MTU, and DF meant: as Linux, EMSGSIZE) */
     if ((dst >> 24) == 127 && !loopback_ok())
         return -1;
@@ -827,7 +827,7 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
     h->len = htons((uint16_t)(sizeof *h + len));
     h->id = htons(ip_ident(src, dst, proto));
     h->frag = htons(0x4000);            /* don't fragment */
-    h->ttl = net_tx_opt.ttl ? net_tx_opt.ttl : 64;
+    h->ttl = net_tx_opt.ttl ? net_tx_opt.ttl : od && net_route_hops ? (uint8_t)net_route_hops : 64;
     net_tx_opt.ttl = net_tx_opt.tos = 0;
     h->proto = proto;
     h->sum = 0;
@@ -876,7 +876,7 @@ static int send_packet(uint8_t *pkt, size_t len, uint32_t dst)
    multiple of 8 bytes, DF clear, the options copied); TCP never is */
 static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, size_t total)
 {
-    size_t mtu = (size_t)NETDEV_MTU(d), hl = (size_t)(pkt[0] & 15) * 4;
+    size_t mtu = (size_t)route_mtu(d), hl = (size_t)(pkt[0] & 15) * 4;
     if (total <= mtu)
         return xmit4(d, hop, bcast, pkt, total);
     if (pkt[9] == IPPROTO_TCP || ip_dontfrag || hl + 8 > mtu)
@@ -904,6 +904,7 @@ static int dev_out4(struct netdev *d, uint32_t hop, int bcast, uint8_t *pkt, siz
 static int route4(uint32_t src, uint32_t dst, int local, struct netdev **d, uint32_t *hop)
 {
     *hop = 0;
+    net_route_mtu = 0;
     if (dst == 0xFFFFFFFF) {            /* out of the socket's interface, or the source address's, else the first up */
         *d = net_tx_opt.oif ? netdev_by_index(net_tx_opt.oif) : net_addr_dev(src);
         if (!*d || !(*d)->up)
@@ -1145,7 +1146,7 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
         icmp_error_from(p, total, 3, 0, 0, 1);
         return;
     }
-    size_t mtu = (size_t)NETDEV_MTU(d);
+    size_t mtu = (size_t)route_mtu(d);
     if (total > mtu && (ntohs(h->frag) & 0x4000)) {
         icmp_error_from(p, total, 3, 4, (uint32_t)mtu, 1);
         return;

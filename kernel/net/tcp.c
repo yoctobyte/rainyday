@@ -70,7 +70,7 @@ static uint16_t mss_to6(const uint8_t *rip6, int scope)
 {
     uint8_t hop[16];
     int err;
-    int m = NETDEV_MTU(ip6_route(rip6, scope, hop, &err)) - 60;
+    int m = route_mtu(ip6_route(rip6, scope, hop, &err)) - 60;
     if (in6_eq(rip6, in6_loopback) || ip6_is_ours(rip6))
         m = ETH_MTU - 60;
     int pm = ip6_pmtu(rip6);
@@ -99,7 +99,7 @@ static struct {
 static uint16_t mss_to(uint32_t rip)
 {
     uint32_t hop;
-    int m = NETDEV_MTU(net_route(rip, &hop)) - 40;
+    int m = route_mtu(net_route(rip, &hop)) - 40;
     return (uint16_t)(m < MSS_OURS ? m : MSS_OURS);
 }
 #define MAX_WINDOW 65535                /* the largest window field */
@@ -278,6 +278,8 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
         seg[sizeof *h] = 2;
         seg[sizeof *h + 1] = 4;
         uint16_t ours = t->v6 ? mss_to6(t->rip6, t->scope) : mss_to(t->rip);
+        if (net_route_advmss && ours > net_route_advmss)
+            ours = (uint16_t)net_route_advmss;
         if (t->maxseg && ours > t->maxseg)
             ours = (uint16_t)t->maxseg;
         seg[sizeof *h + 2] = (uint8_t)(ours >> 8);
