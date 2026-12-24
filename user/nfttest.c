@@ -10,6 +10,7 @@
    EPERM. NAT and forwarding between two TUN interfaces (0166):
    ip_forward, TTL, masquerade (ports kept, a clash moved), its answers,
    a related ICMP error, an echo, dnat, a libvirt-like forward filter;
+   10000 short connections over lo to a port with a dnat for outsiders;
    NAT where it cannot run refused. Runs on Linux the same (as root,
    nf_tables loaded).
    Prints "nfttest: ok". */
@@ -602,6 +603,30 @@ static int sysctl_w(const char *path, const char *v)
 #define OUT_GW 0x0A4E0001u              /* 10.78.0.1 */
 #define REMOTE 0x0A4E0002u              /* 10.78.0.2 */
 
+static void many_over_lo(int count)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7070), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int l = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    check("a listener on 7070", bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 16) == 0);
+    for (int i = 0; i < count; i++) {
+        int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        int r = connect(c, (struct sockaddr *)&a, sizeof a);
+        struct pollfd pf = { l, POLLIN, 0 };
+        int up = (r == 0 || errno == EINPROGRESS) && poll(&pf, 1, 700) == 1;
+        int s = up ? accept(l, 0, 0) : -1;
+        close(c);
+        if (s >= 0)
+            close(s);
+        else {
+            printf("nfttest: connection %d over lo not there\n", i);
+            check("many short connections over lo to a dnat's port", 0);
+            break;
+        }
+    }
+    close(l);
+}
+
 static void nat_part(void)
 {
     int ti = tun_open("natin", IN_GW), to = tun_open("natout", OUT_GW);
@@ -798,6 +823,31 @@ static void nat_part(void)
     rule_end();
     batch_end();
     check("dnat at postrouting: EOPNOTSUPP", talk() == -EOPNOTSUPP);
+    /* a published port, as Docker's: dnat of 7070 for who comes from outside;
+       over lo the connection is known by then and reaches the listener here,
+       however many closed ones are still remembered */
+    batch_begin();
+    rule_begin("nat4", "pre");
+    uint8_t tcp = IPPROTO_TCP;
+    uint16_t pub = htons(7070);
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&tcp, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    e_cmp(&pub, 2);
+    e_imm(NFT_REG_1, &to_a, 4);
+    e_imm(NFT_REG_2, &to_p, 2);
+    el = expr("nat"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_NAT_TYPE, NFT_NAT_DNAT);
+    a32(NFTA_NAT_FAMILY, NFPROTO_IPV4);
+    a32(NFTA_NAT_REG_ADDR_MIN, NFT_REG_1);
+    a32(NFTA_NAT_REG_PROTO_MIN, NFT_REG_2);
+    nest_end(d);
+    nest_end(el);
+    rule_end();
+    batch_end();
+    check("a dnat of tcp 7070 taken", talk() == 0);
+    many_over_lo(10000);
+
     batch_begin();
     m_table(NFT_MSG_DELTABLE, "nat4");
     batch_end();
