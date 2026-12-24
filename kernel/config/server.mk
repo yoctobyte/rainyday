@@ -33,6 +33,7 @@ CONFIG_BPFDEV   := y    # bpf(2) for cgroups' device programs (runc, crun, syste
 CONFIG_MEMCG    := y    # the cgroup memory controller (docker --memory, MemoryMax=; memcg.c)
 CONFIG_SYSFS    := y    # /sys (off: a sysfs mount is empty; it costs a microcontroller ~80 KB)
 CONFIG_PTRACE   := y    # ptrace(2): debuggers, strace
+CONFIG_COREDUMP := y    # core dumps: core_pattern, a file or a program (coredump.c; needs MMU and PTRACE)
 CONFIG_KEYS     := y    # keyrings: add_key, request_key, keyctl (systemd's session keyrings, cryptsetup; keys.c)
 CONFIG_NFTABLES := y    # nftables: an IPv4 packet filter (nft, firewalls; net/nft.c)
 CONFIG_INVARIANTS := y  # invariants=N: the core's invariants checked as it runs (mm/invariants.c; needs MMU)

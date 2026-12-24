@@ -23,5 +23,6 @@ CONFIG_SECCOMP  := y
 CONFIG_NBD      := y
 CONFIG_NFTABLES := y
 CONFIG_PTRACE   := y
+CONFIG_COREDUMP := y    # core dumps: core_pattern, a file or a program (coredump.c; needs MMU and PTRACE)
 CONFIG_VDSO     := y
 CONFIG_INVARIANTS := y

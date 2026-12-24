@@ -431,8 +431,12 @@ create:
             may_create_in_sticky(pdir, ip) < 0)
             return -EACCES;             /* (a symlink there: protected_symlinks') */
         if (r == -EEXIST && !(flags & O_EXCL) &&
-            (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
+            (r = flags & O_NOFOLLOW ? fs_lookup_path_nofollow(dir, (const char *)path, &at)
+                                    : fs_lookup_path(dir, (const char *)path, &at)) == 0) { /* follows a symlink */
             ip = at.ip;
+            if ((flags & O_NOFOLLOW) && (ip->mode & S_IFMT) == S_IFLNK)
+                return -ELOOP;
+        }
         /* made: found again for its mount (a file has no parent to find
            it by: move_mount onto the descriptor, statx's mount id) */
         if (created) {
@@ -672,6 +676,42 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         fsn_inode(f->inode, FSN_MODIFY);
     }
     return r;
+}
+
+long file_kwrite(struct file *f, const void *buf, uint64_t n, uint64_t *off)
+{
+    return file_write(f, buf, n, off);
+}
+
+/* the caller's core file, as Linux makes one: by its own rights, through no
+   symlink at the end, a regular file of its own with one name, emptied */
+struct file *file_create_core(const char *path)
+{
+    struct proc *p = current;
+    uint64_t had = p->rlim[7].cur;
+    struct path dir;
+    if (at_dir(AT_FDCWD, (unsigned long)path, &dir) < 0)
+        return 0;
+    if (landlock_parent(dir, path, LL_REMOVE_FILE) == 0)
+        fs_unlink(dir, path);           /* (what has the name goes first: a core before, a link) */
+    p->rlim[7].cur = NFILE_HARD;        /* (it may die of having no descriptor left) */
+    long fd = open_at(AT_FDCWD, (unsigned long)path, O_CREAT | O_NOFOLLOW | O_LARGEFILE | O_RDWR | O_NONBLOCK, 0600);
+    p->rlim[7].cur = had;
+    if (fd < 0)
+        return 0;
+    struct file *f = fd_get(fd);
+    if (f)
+        f->refs++;
+    sys_close(fd);
+    if (!f)
+        return 0;
+    struct inode *ip = f->inode;
+    if (f->kind != FILE_INODE || !ip || (ip->mode & S_IFMT) != S_IFREG || ip->nlink != 1 || ip->uid != p->fsuid ||
+        fs_truncate(ip, 0) < 0) {
+        file_close(f);
+        return 0;
+    }
+    return f;
 }
 
 /* a file with positions: pread, pwrite and lseek work on it */

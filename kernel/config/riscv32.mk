@@ -20,6 +20,7 @@ CONFIG_FB       := y    # /dev/fb0
 CONFIG_DRI      := y    # /dev/dri, served by a process
 CONFIG_USBFS    := y    # /dev/bus/usb, served by a process
 CONFIG_PTRACE   := y
+CONFIG_COREDUMP := y    # core dumps: core_pattern, a file or a program (coredump.c; needs MMU and PTRACE)
 CONFIG_SECCOMP  := y
 CONFIG_NBD      := y
 CONFIG_NFTABLES := y

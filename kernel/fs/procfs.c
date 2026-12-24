@@ -12,6 +12,7 @@
 #include "../fs.h"
 #include "../random.h"
 #include "../proc.h"
+#include "../coredump.h"
 #include "../vdso.h"
 #include "../cred.h"
 #include "../mm.h"
@@ -1419,7 +1420,7 @@ static long sysctl_utsname(struct inode *ip, uint64_t off, void *buf, uint64_t n
 
 /* an integer sysctl's text: read it, or (a write from the start) set *v
    from one integer, blanks around it; any other: EINVAL */
-static long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write)
+long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write)
 {
     char text[24];
     if (write) {
@@ -2114,6 +2115,10 @@ void procfs_init(void)
     for (unsigned i = 0; i < sizeof sc_ints / sizeof sc_ints[0]; i++)
         if (fs_create(fs_ipath(mount_procroot()), sc_ints[i].path, S_IFREG | 0644, &ip) == 0)
             ip->rw = sysctl_choice, ip->arg = (int)i;
+    static const char *const core[] = { "sys/kernel/core_pattern", "sys/kernel/core_uses_pid", "sys/kernel/core_pipe_limit" };
+    for (int i = 0; COREDUMP && i < 3; i++)
+        if (fs_create(fs_ipath(mount_procroot()), core[i], S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_core, ip->arg = i;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hotplug", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_hotplug;
     if (fs_create(fs_ipath(mount_procroot()), "sys/net/ipv4/ping_group_range", S_IFREG | 0644, &ip) == 0)
@@ -2182,7 +2187,7 @@ void procfs_init(void)
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
                                          "pagemap", "environ", "cgroup", "oom_score_adj",
-                                         "uid_map", "gid_map", "setgroups", "root", "timens_offsets" };
+                                         "uid_map", "gid_map", "setgroups", "root", "timens_offsets", "coredump_filter" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
@@ -2193,6 +2198,7 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
 #define UID_MAP_FILE 17                 /* uid_map, gid_map, setgroups */
 #define ROOT_FILE 20
 #define TIMENS_FILE 21
+#define CORE_FILTER_FILE 22
 
 /* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
 static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
@@ -2282,6 +2288,47 @@ long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int writ
 /* /proc/<pid>/oom_score_adj: -1000 (never chosen) to 1000; lower than it
    was set by a privileged writer only with CAP_SYS_RESOURCE, as Linux.
    Kept and inherited; Rainyday has no OOM killer to weigh it yet. */
+/* /proc/PID/coredump_filter: which kinds of memory its core has (coredump.c),
+   hexadecimal; written in any base C has */
+static long pid_core_filter(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return -ESRCH;
+    if (!write) {
+        char t[16];
+        if (!p->mm)
+            return 0;
+        uint64_t len = (uint64_t)ksnprintf(t, sizeof t, "%08x\n", CORE_FILTER ^ p->mm->core_filter);
+        if (off >= len)
+            return 0;
+        n = n < len - off ? n : len - off;
+        memcpy(buf, t + off, n);
+        return (long)n;
+    }
+    const char *s = buf;
+    uint64_t i = 0, v = 0;
+    unsigned base = 10, digits = 0;
+    if (n > 1 && s[0] == '0')
+        base = (s[1] | 32) == 'x' ? 16 : 8, i = base == 16 ? 2 : 0;
+    for (; i < n; i++, digits++) {
+        unsigned d = s[i] >= '0' && s[i] <= '9' ? (unsigned)(s[i] - '0') : (s[i] | 32) >= 'a' && (s[i] | 32) <= 'f' ? (unsigned)((s[i] | 32) - 'a') + 10 : 99;
+        if (d >= base)
+            break;
+        v = v * base + d;
+        if (v > 0xFFFFFFFFu)
+            return -ERANGE;
+    }
+    if (i < n && s[i] == '\n')
+        i++;
+    if (!digits || i != n)
+        return -EINVAL;
+    if (!p->mm)
+        return -ESRCH;
+    p->mm->core_filter = CORE_FILTER ^ ((unsigned)v & 0x1FF);
+    return (long)n;
+}
+
 static long pid_oom_adj(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     struct proc *p = proc_find(ip->arg);
@@ -2467,6 +2514,13 @@ static void add_entries(struct proc *p)
         }
         if (i == ENVIRON_FILE) {
             mkgen(path, S_IFREG | 0400, gen_pid_environ, p->pid);
+            continue;
+        }
+        if (i == CORE_FILTER_FILE) {
+            if (COREDUMP && fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+                ip->rw = pid_core_filter;
+                ip->arg = p->pid;
+            }
             continue;
         }
         if (i == OOM_ADJ_FILE) {

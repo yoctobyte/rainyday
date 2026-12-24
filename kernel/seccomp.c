@@ -454,6 +454,8 @@ int seccomp_enter(struct trapframe *tf)
     }
     if ((ret & RET_ACTION_FULL) == RET_KILL_THREAD)
         proc_kill_thread(SIGSYS);
+    p->siginfo[SIGSYS] = (struct ksiginfo){ SYS_SECCOMP, 0, 0, (int32_t)nr, 0, tf_pc(tf), (int32_t)(ret & RET_DATA),
+                                            ARCH_AUDIT, 0 };
     proc_kill_self(SIGSYS);             /* KILL_PROCESS, and what is not known */
 }
 

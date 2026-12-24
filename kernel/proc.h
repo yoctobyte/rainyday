@@ -160,6 +160,7 @@ struct mm {
     uint64_t mmap_base;         /* mappings are placed in gaps below this (top-down) */
     struct inode *exe;          /* the program it runs (held; ETXTBSY while it does) */
     struct mount *exe_mnt;      /* ... and the mount it was found on (/proc/PID/exe) */
+    unsigned core_filter;       /* /proc/PID/coredump_filter, XORed with its default (coredump.h) */
     uint64_t stack_top;         /* the end of the main stack (randomized) */
     struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
     uint64_t stack_guard;       /* no MMU: the main stack's lowest words, a pattern checked (0: none) */
@@ -368,6 +369,9 @@ struct proc {
     struct sighand *sighand;    /* signal actions, shared by threads */
 
     int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */
+    struct proc *core_by;       /* the first thread: the thread writing the core, the others wait */
+    int core_parked;            /* one that waits, its registers saved */
+    uint64_t core_blocked;      /* sig_blocked as the core has it */
     int group_exit, group_status;   /* the first thread: exit_group or a fatal signal ran */
     int reap_self;              /* a zombie nobody waits for (a thread): freed at once */
     int on_cpu;                 /* switched in, its context not yet saved back (0192: CONFIG_BIGLOCK=n's
@@ -713,6 +717,9 @@ int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one)
 uint64_t cpu_clock_ns(struct proc *who, int thread);
 struct proc *proc_find(int pid);
 struct proc *proc_find_user(int vpid);          /* as the caller's pid namespace numbers it */
+#define HELPER_ARGS 32
+int user_helper(char *const argv[], struct file *in, int pidfd);    /* a program run by the kernel, in its standard input
+                                           (then its own), a pidfd for process pidfd its descriptor 3; 0 or an error */
 void hotplug_event(const char *ev, size_t len);     /* a kernel uevent: kernel.hotplug's helper run for it */
 extern char hotplug_path[256];          /* /proc/sys/kernel/hotplug: "" none */
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */

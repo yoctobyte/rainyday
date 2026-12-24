@@ -11,6 +11,7 @@
 #include "memcg.h"
 #include "psi.h"
 #include "proc.h"
+#include "coredump.h"
 #include "vdso.h"
 #include "landlock.h"
 #include "keys.h"
@@ -1293,6 +1294,7 @@ static void do_exit(int wstatus, int group)
 {
     struct proc *p = current;
     struct proc *l = proc_leader(p);
+    coredump_park(p);                   /* (another thread writes the core: this one's registers go in) */
     if (group) {
         /* the whole process goes: the other threads get SIGKILL */
         if (!l->group_exit) {
@@ -1455,7 +1457,8 @@ void proc_exit_group(int status)
 
 void proc_kill_self(int sig)
 {
-    do_exit(sig & 0x7F, 1);
+    int dumped = coredump(sig) ? 0x80 : 0;      /* (WCOREDUMP) */
+    do_exit((sig & 0x7F) | dumped, 1);
 }
 
 void proc_kill_thread(int sig)
@@ -1824,6 +1827,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
             return -ENOMEM;
         }
         c->mm->brk = p->mm->brk;
+        c->mm->core_filter = p->mm->core_filter;
         memcpy(c->mm->auxv, p->mm->auxv, sizeof c->mm->auxv);
         c->mm->auxv_words = p->mm->auxv_words;
         c->mm->env_start = p->mm->env_start;
@@ -2265,6 +2269,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         goto out;
     }
     mm_set_exe(p->mm, ip, xm);
+    p->mm->core_filter = old ? old->core_filter : 0;
     if (old) {                          /* the old image's robust futexes and joiners, as at exit */
         struct mm *nm = p->mm;
         p->mm = old;
@@ -2534,6 +2539,87 @@ void kthread_exit(void)
 {
     for (;;)
         sleep_nointr(&kthread_gone);    /* (never woken: the slot stays, a leak of one per ended thread) */
+}
+
+/* ---- a program the kernel runs with a file as its standard input
+   (core_pattern's: coredump.c), as the hotplug helper is: root's
+   credentials, the first namespaces, init's child. As Linux's: no other
+   descriptor, an empty environment ---- */
+struct helper {
+    struct file *in;
+    int pidfd;                          /* a process's id: descriptor 3 names it; 0: none */
+    char *argv[HELPER_ARGS + 1];
+    char text[];
+};
+
+static void helper_run(void *arg)
+{
+    struct proc *p = current;
+    struct helper *h = arg;
+    char *envp[1] = { 0 };
+    long r = -ENOMEM;
+    p->fdt = fdt_copy(0);
+    p->sighand = sighand_copy(0);
+    if (p->fdt)
+        p->fdt->files[0] = h->in;
+    else
+        file_close(h->in);
+    if (p->fdt && h->pidfd && fdtab_grow(p->fdt, 3) == 0) {
+        long fd = pidfd_create(h->pidfd, 0);
+        if (fd >= 0) {
+            struct file *f = p->fdt->files[fd];
+            fdtab_clear(p->fdt, (int)fd);
+            p->fdt->files[3] = f;       /* (kept through the exec) */
+        }
+    }
+    if (p->fdt && p->sighand) {
+        p->cwd = fs_root_path();
+        r = do_exec(p, p->cwd, 0, h->argv[0], h->argv, envp);
+    }
+    if (r < 0 && kprintf_ratelimit())
+        kprintf("rainyday: %s: cannot execute (error %ld)\n", h->argv[0], -r);
+    kfree(h);
+    if (r < 0)
+        proc_exit(127);
+}
+
+/* argv is copied; in is taken if it returns 0 */
+int user_helper(char *const argv[], struct file *in, int pidfd)
+{
+    size_t len = 0;
+    int n = 0;
+    for (; argv[n]; n++)
+        len += strlen(argv[n]) + 1;
+    if (!n || n > HELPER_ARGS || !initproc)
+        return -EINVAL;
+    struct helper *h = kzalloc(sizeof *h + len);
+    struct proc *p = h ? proc_alloc() : 0;
+    if (!p) {
+        kfree(h);
+        return -ENOMEM;
+    }
+    char *t = h->text;
+    for (int i = 0; i < n; i++) {
+        size_t k = strlen(argv[i]) + 1;
+        memcpy(t, argv[i], k);
+        h->argv[i] = t;
+        t += k;
+    }
+    h->in = in;
+    h->pidfd = pidfd;
+    cred_init(p);
+    p->dumpable = 1;
+    p->timerslack = 50000;
+    p->parent = initproc;
+    p->pgid = p->sid = p->pid;
+    p->rlim[4].cur = 1;                 /* (it leaves no core of its own to a program: Linux's mark) */
+    p->kfn = helper_run;
+    p->karg = h;
+    p->kuser = 1;
+    ksnprintf(p->name, sizeof p->name, "helper");
+    procfs_add(p);
+    proc_runnable(p);
+    return 0;
 }
 
 static void kthread_main(struct proc *p)

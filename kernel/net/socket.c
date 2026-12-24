@@ -2266,8 +2266,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
     struct msghdr_k mh, *m = &mh;
     if (msghdr_in(m, msg))
         return -EFAULT;
-    if (m->iovlen > 64)
-        return -EFAULT;
+    if (m->iovlen > 1024)               /* UIO_MAXIOV */
+        return -EMSGSIZE;
     uint64_t *iov = kmalloc(m->iovlen ? m->iovlen * 16 : 1);
     if (!iov)
         return -ENOMEM;
@@ -2279,6 +2279,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
     uint64_t total = 0;
     for (uint64_t i = 0; i < m->iovlen; i++)
         total += iov[i * 2 + 1];
+    uint64_t asked = total;
     if (total > 65536)
         total = 65536;
     char *tmp = kmalloc(total ? total : 1);
@@ -2435,6 +2436,10 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         struct socket *s = fd_sock(fd, &err);
         if (!s) {
             r = err;
+            goto out;
+        }
+        if (asked > total && s->type != SOCK_STREAM) {
+            r = -EMSGSIZE;              /* (a datagram goes whole or not at all) */
             goto out;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);

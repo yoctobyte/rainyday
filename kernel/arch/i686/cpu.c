@@ -421,6 +421,7 @@ void trap(struct trapframe *tf)
         if (vec == 14 && pf == -EFAULT)
             sig = SIGBUS;               /* a file's page past its end (uvm.c), as Linux */
         struct k_sigaction *a = &current->sighand->act[sig];
+        int dies = 0;
         if (user && current->tracer) {
             /* the tracer sees the fault; the signal must not be blocked or
                ignored, or the instruction would fault again unseen */
@@ -436,7 +437,7 @@ void trap(struct trapframe *tf)
                     kprintf(", address %#x", va);
                 kprintf("\n");
             }
-            proc_kill_self(sig);
+            dies = 1;
         }
         struct ksiginfo k = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         k.code = sig == SIGSEGV ? 1 : sig == SIGFPE ? 1 : sig == SIGILL ? 2 : SI_KERNEL;
@@ -447,6 +448,10 @@ void trap(struct trapframe *tf)
             k.addr = va;
         } else {
             k.addr = tf->eip;
+        }
+        if (dies) {
+            current->siginfo[sig] = k;  /* (its core has them) */
+            proc_kill_self(sig);
         }
         signal_send_info(current, sig, &k);     /* its handler runs on the way out */
     } else {

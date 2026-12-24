@@ -521,6 +521,10 @@ int fd_install_in(struct proc *p, struct file *f, int cloexec);   /* another pro
 
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);
+void pipe_finish(struct pipe *pp, int (*stop)(void));   /* a writer done: until its readers are gone, or stop() */
+long file_kwrite(struct file *f, const void *buf, uint64_t n, uint64_t *off);   /* from kernel memory */
+struct file *file_create_core(const char *path);        /* a core file, made or emptied; 0: none (syscall.c) */
+long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write);        /* a sysctl that is a number (procfs.c) */
 /* whose a pipe or socket with no name is, and its mode (fchown, fchmod, fstat, /proc/PID/fd/N followed) */
 struct anon_own { uint32_t uid, gid, mode; };
 void anon_own_init(struct anon_own *o, uint32_t mode);     /* the current process's */

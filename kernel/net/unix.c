@@ -377,6 +377,21 @@ void unix_close(struct socket *s)
         unix_gc();                      /* (as Linux: a release may leave a cycle behind) */
 }
 
+/* p's peer s goes: its name stays p's peer's (getpeername, as Linux; none
+   when there is no memory for it) */
+static void peer_left(struct socket *p, struct socket *s)
+{
+    p->peer = 0;
+    p->peer_gone = 1;
+    kfree(p->gone_name);
+    p->gone_len = 0;
+    p->gone_name = s->unamelen ? kmalloc(s->unamelen) : 0;
+    if (p->gone_name) {
+        memcpy(p->gone_name, s->uname, s->unamelen);
+        p->gone_len = s->unamelen;
+    }
+}
+
 static void unix_release(struct socket *s)
 {
     /* connections nobody accepted */
@@ -384,8 +399,7 @@ static void unix_release(struct socket *s)
         struct socket *c = s->acc_head;
         s->acc_head = c->acc_next;
         if (c->peer) {
-            c->peer->peer = 0;
-            c->peer->peer_gone = 1;
+            peer_left(c->peer, c);
             poke(c->peer);
         }
         c->peer = 0;
@@ -393,17 +407,14 @@ static void unix_release(struct socket *s)
     }
     if (s->peer) {
         struct socket *p = s->peer;
-        if (p->peer == s) {
-            p->peer = 0;
-            p->peer_gone = 1;
-        }
+        if (p->peer == s)
+            peer_left(p, s);
         poke(p);
     }
     /* datagram sockets connected to this one forget it */
     for (struct socket *o = unix_socks; o; o = o->unext)
         if (o->peer == s) {
-            o->peer = 0;
-            o->peer_gone = 1;
+            peer_left(o, s);
             poke(o);
         }
     for (struct socket **pp = &unix_socks; *pp; pp = &(*pp)->unext)
@@ -416,6 +427,7 @@ static void unix_release(struct socket *s)
     if (s->uinode)
         inode_drop(s->uinode);
     kfree(s->ring);
+    kfree(s->gone_name);
     net_put(s->net);
     landlock_put(s->ll_domain);
     kfree(s);
@@ -737,10 +749,11 @@ uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room)
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
 {
     if (peer) {
-        /* (accept's, 2: a client gone already is still named, unnamed if it
-           was, as Linux keeps it; Go's accept fails on a family not filled) */
-        if (!s->peer && peer == 2)
-            return put_name(addr, lenp, "", 0);
+        /* a peer gone already is still named, unnamed if it was, as Linux
+           keeps it (Go's accept fails on a family not filled; systemd drops
+           a connection whose getpeername fails: systemd-coredump's) */
+        if (!s->peer && (peer == 2 || (s->peer_gone && s->type != SOCK_DGRAM)))
+            return put_name(addr, lenp, s->gone_len ? s->gone_name : "", s->gone_len);
         if (!s->peer)
             return -ENOTCONN;
         return put_name(addr, lenp, s->peer->uname, s->peer->unamelen);

@@ -480,6 +480,40 @@ static void peergroups(void)
     check("SO_PEERGROUPS", WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+/* a datagram gathered from many buffers (systemd-coredump's record), up to
+   1024 of them; one of 100000 bytes whole or not at all */
+static void many_buffers(void)
+{
+    static char big[100000], in[100001];
+    struct iovec v[1025];
+    struct msghdr m = { .msg_iov = v };
+    int p[2];
+    for (int i = 0; i < 1025; i++)
+        v[i] = (struct iovec){ &"0123456789"[i % 10], 1 };
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, p) < 0) {
+        printf("scmtest: FAIL socketpair\n");
+        bad = 1;
+        return;
+    }
+    m.msg_iovlen = 200;
+    long r = sendmsg(p[0], &m, 0), g = recv(p[1], in, sizeof in, MSG_DONTWAIT);
+    if (r != 200 || g != 200 || in[199] != '9')
+        printf("scmtest: FAIL 200 buffers: %ld sent, %ld got (errno %d)\n", r, g, errno), bad = 1;
+    m.msg_iovlen = 1025;
+    r = sendmsg(p[0], &m, 0);
+    if (r != -1 || errno != EMSGSIZE)
+        printf("scmtest: FAIL 1025 buffers: %ld (errno %d)\n", r, errno), bad = 1;
+    v[0] = (struct iovec){ big, sizeof big };
+    m.msg_iovlen = 1;
+    r = sendmsg(p[0], &m, MSG_DONTWAIT);
+    int e = errno;
+    g = recv(p[1], in, sizeof in, MSG_DONTWAIT);
+    if (!(r == (long)sizeof big && g == r) && !(r == -1 && e == EMSGSIZE && g == -1))
+        printf("scmtest: FAIL 100000 bytes: %ld sent (errno %d), %ld got\n", r, e, g), bad = 1;
+    close(p[0]);
+    close(p[1]);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -599,6 +633,7 @@ int main(void)
     stream_fd_ends();
     autobind();
     peergroups();
+    many_buffers();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

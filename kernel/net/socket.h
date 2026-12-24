@@ -161,6 +161,8 @@ struct socket {
     int ncmarks;
     struct socket *acc_head, *acc_tail, *acc_next;  /* connections to accept */
     struct inode *uinode;       /* bound to this socket file */
+    char *gone_name;            /* a peer that closed: its name (gone_len of it; 0: none) */
+    uint32_t gone_len;
     char uname[109];            /* the bound name (abstract: starts with NUL) */
     uint32_t unamelen;
     struct lldomain *ll_domain; /* a unix socket's creator's Landlock domain (scopes, ABI 6) */

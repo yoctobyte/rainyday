@@ -23,6 +23,7 @@ struct pipe {
     char buf[PIPE_SIZE];
     uint64_t r, w;              /* total bytes read and written; w - r is the fill */
     int readers, writers;
+    int finishing;              /* pipe_finish waits: not freed by the last reader */
     struct inode *ip;           /* a named pipe's inode */
     uint64_t ropens, wopens;    /* opens so far, for a FIFO open waiting on the other side */
     struct anon_own own;        /* one with no name: whose it is */
@@ -271,6 +272,20 @@ long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock)
     }
 }
 
+/* the writer has no more to say and waits until nobody reads it any longer
+   (coredump.c), or until stop() says so; it closes its end afterwards */
+void pipe_finish(struct pipe *pp, int (*stop)(void))
+{
+    pp->finishing = 1;
+    pp->writers--;
+    wakeup(pp);
+    poll_wake(pp);
+    while (pp->readers > 0 && !stop())
+        sleep_nointr_until(pp, ticks + HZ / 10);
+    pp->writers++;
+    pp->finishing = 0;
+}
+
 /* write_end: 0 the read end, 1 the write end, 2 both (a FIFO opened O_RDWR) */
 void pipe_close(struct pipe *pp, int write_end)
 {
@@ -280,7 +295,7 @@ void pipe_close(struct pipe *pp, int write_end)
         pp->readers--;
     wakeup(pp);
     wakeup(&poll_chan);
-    if (pp->readers == 0 && pp->writers == 0) {
+    if (pp->readers == 0 && pp->writers == 0 && !pp->finishing) {
         if (pp->ip)
             pp->ip->fifo = 0;           /* unread data goes with the last close */
         kfree(pp);
