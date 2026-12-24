@@ -33,6 +33,7 @@ for name in "${names[@]}"; do
   status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
+    putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
     7zipmsi)    # (an installer: ReactOS's msiexec installs the MSI unattended, then the installed 7z.exe works)
@@ -178,9 +179,14 @@ for name in "${names[@]}"; do
     pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ."
   fi
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
+  app32=
+  if [[ $name == *32 ]]; then           # (a 32-bit program: its DLLs ReactOS i386's, in syswow64 (ROS_SYSWOW64), 0203)
+    [[ -n ${ROS_SYSWOW64:-} ]] || { echo "apps-check: $name: 32-bit, needs ROS_SYSWOW64"; failed+=("$name"); continue; }
+    app32=$dlls dlls=
+  fi
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-    APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APPLOG="$shot/not.log" \
+    APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APP32DLLS="$app32" APPLOG="$shot/not.log" \
     APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()

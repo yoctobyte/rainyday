@@ -281,8 +281,8 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe")
-    if [[ -f $ROS_SYSWOW64/notepad.exe ]]; then   # (0203: ReactOS's 32-bit notepad and calc, their DLLs by their imports)
-      todo="notepad.exe calc.exe lpk.dll" seen=" "   # (lpk: user32 loads it itself)
+    if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll ${APP32DLLS:-}" seen=" "   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"
         [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
