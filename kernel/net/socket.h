@@ -47,6 +47,8 @@ struct credmark {                /* a stream's bytes from offset at on: written 
     uint32_t uid, gid;
 };
 
+#define RQ_MAX 64                /* datagrams a socket keeps waiting */
+
 struct dgram {
     struct dgram *next;
     struct urights *rights;     /* AF_UNIX: what came with it (else unused) */
@@ -140,6 +142,10 @@ struct socket {
     int auxdata;                /* PACKET_AUXDATA: a control message with each frame */
     struct sock_filter_k *filter;   /* SO_ATTACH_FILTER: classic BPF */
     int filter_len;
+    struct pring *pring;        /* PACKET_RX_RING: frames go into memory the program maps */
+    int tp_reserve;             /* PACKET_RESERVE: bytes left free before each frame in it */
+    int tp_ignore_out;          /* PACKET_IGNORE_OUTGOING */
+    uint32_t tp_packets, tp_drops;      /* PACKET_STATISTICS, since last read */
     /* ICMP errors (ticket 0093): IP_RECVERR's queue, read by recvmsg(MSG_ERRQUEUE) */
     int recverr;
     struct errq *eq_head, *eq_tail;
@@ -173,6 +179,11 @@ struct socket *sock_first(void);    /* every AF_INET, AF_NETLINK and AF_PACKET s
 /* AF_PACKET, raw IP and socket filters (packet.c) */
 struct socket *packet_socket(int type, int proto, int *err);
 long packet_bind(struct socket *s, unsigned long addr, uint64_t len);
+long packet_setsockopt(struct socket *s, int opt, unsigned long val, uint64_t len);
+long packet_getsockopt(struct socket *s, int opt, unsigned long val, unsigned long lenp);
+int packet_ring_poll(struct socket *s);         /* a frame waits in the ring */
+struct inode *packet_ring_pages(struct socket *s, uint64_t off, uint64_t len);  /* mmap's; 0: none, or not its size */
+void packet_ring_free(struct socket *s);
 long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp);
 uint32_t packet_name(const struct dgram *d, void *out, uint32_t room);
 long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long addr, uint64_t alen);

@@ -2241,6 +2241,17 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
             return va;
         }
+        if (f->kind == FILE_SOCKET) {   /* a packet socket's ring (net/packet.c) */
+            struct inode *rip = packet_ring_pages(f->sock, off, len);
+            if (!rip)
+                return f->sock->domain == AF_PACKET ? -EINVAL : -ENODEV;
+            if (!(flags & MAP_SHARED))
+                return -EINVAL;
+            long va = map_region(addr, len, prot & ~PROT_EXEC, flags, rip, 0);
+            if (va >= 0)
+                uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
+            return va;
+        }
         if (f->kind == FILE_ZERO)
             flags |= MAP_ANONYMOUS;
         else if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG)

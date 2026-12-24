@@ -15,6 +15,12 @@
    whole packet, the kernel filling in the length, checksum and, when 0,
    the identification and source.
 
+   PACKET_RX_RING (ticket 0205; libpcap, so tcpdump, takes nothing else):
+   frames go into a ring of slots the program maps, each with a header
+   (TPACKET_V2's; libpcap tries V3 first and takes V2 when that is
+   refused) whose status word says whose the slot is. A frame that finds
+   no free slot is dropped and counted (PACKET_STATISTICS).
+
    Both need root (CAP_NET_RAW). */
 #include <stdint.h>
 #include "../uabi.h"
@@ -29,6 +35,8 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../ns.h"
+#include "../mm.h"
+#include "asm/barrier.h"
 
 #define ETH_P_ALL 0x0003
 
@@ -136,6 +144,241 @@ static uint32_t filter_keep(struct socket *s, const uint8_t *p, size_t len, cons
     return keep < len ? keep : (uint32_t)len;
 }
 
+static void put_ll(struct sockaddr_ll_k *sa, uint16_t proto, int ifindex, int pkttype,
+                   const uint8_t *mac)
+{
+    memset(sa, 0, sizeof *sa);
+    sa->family = AF_PACKET;
+    sa->protocol = htons(proto);
+    sa->ifindex = ifindex;
+    sa->hatype = ARPHRD_ETHER;
+    sa->pkttype = (uint8_t)pkttype;
+    sa->halen = 6;
+    memcpy(sa->addr, mac, 6);
+}
+
+/* ---- the receive ring ---- */
+
+#define TP2_HDR   32                    /* struct tpacket2_hdr */
+#define TP_ALIGN(n) (((n) + 15) & ~15u)
+#define TP2_LL    (TP_ALIGN(TP2_HDR) + 20)      /* TPACKET2_HDRLEN: with the sockaddr_ll behind it */
+#define TP_USER   1u                    /* tp_status: the program's; */
+#define TP_LOSING 4u                    /* and frames were dropped before it */
+#define RING_MOST (256ull << 20)
+
+struct pring {
+    struct inode *ip;                   /* its memory: the mappings hold it too */
+    uint32_t frame, frames, block, per_block;   /* bytes a slot, slots, bytes a block, slots a block */
+    uint32_t head;                      /* the next slot to fill */
+    uint32_t last;                      /* the one filled last */
+};
+
+void packet_ring_free(struct socket *s)
+{
+    if (s->pring) {
+        inode_drop(s->pring->ip);
+        kfree(s->pring);
+        s->pring = 0;
+    }
+}
+
+/* struct tpacket_req: block size, blocks, frame size, frames; all 0: the ring gone */
+static long ring_make(struct socket *s, unsigned long val, uint64_t len)
+{
+    uint32_t q[4];
+    if (len < sizeof q)
+        return -EINVAL;
+    if (copy_from_user(q, val, sizeof q))
+        return -EFAULT;
+    if (!q[1]) {
+        if (q[3])
+            return -EINVAL;
+        packet_ring_free(s);
+        return 0;
+    }
+    if (s->pring)
+        return -EBUSY;
+    if (!q[0] || (q[0] & (PAGE_SIZE - 1)) || (q[2] & 15) || q[2] < TP2_LL + (uint32_t)s->tp_reserve || q[2] > q[0] ||
+        (uint64_t)(q[0] / q[2]) * q[1] != q[3])
+        return -EINVAL;
+    uint64_t size = (uint64_t)q[0] * q[1];
+    if (size > RING_MOST)
+        return -ENOMEM;
+    struct pring *r = kzalloc(sizeof *r);
+    if (!r || !(r->ip = fs_anon_file(0600, "packet-ring"))) {
+        kfree(r);
+        return -ENOMEM;
+    }
+    inode_hold(r->ip);
+    r->ip->size = size;
+    for (uint64_t i = 0; i < size / PAGE_SIZE; i++) {
+        uint64_t pa = 0;
+        if (fs_page(r->ip, i, &pa, 1) < 0 || !pa) {
+            inode_drop(r->ip);
+            kfree(r);
+            return -ENOMEM;
+        }
+    }
+    r->ip->seals = F_SEAL_SEAL | F_SEAL_GROW | F_SEAL_SHRINK;
+    r->frame = q[2], r->frames = q[3], r->block = q[0], r->per_block = q[0] / q[2];
+    s->pring = r;
+    return 0;
+}
+
+struct inode *packet_ring_pages(struct socket *s, uint64_t off, uint64_t len)
+{
+    return s->domain == AF_PACKET && s->pring && !off && PAGE_ROUND_UP(len) == s->pring->ip->size ? s->pring->ip : 0;
+}
+
+/* slot k's byte at in the ring's memory; 0: its page gone (a hole punched in it) */
+static uint8_t *slot_at(const struct pring *r, uint32_t k, uint32_t at)
+{
+    uint64_t o = (uint64_t)(k / r->per_block) * r->block + (uint64_t)(k % r->per_block) * r->frame + at;
+    uint64_t pa = o / PAGE_SIZE < r->ip->npages ? r->ip->pages[o / PAGE_SIZE] : 0;
+    return pa ? (uint8_t *)P2V(pa) + o % PAGE_SIZE : 0;
+}
+
+static void slot_put(const struct pring *r, uint32_t k, uint32_t at, const void *data, uint32_t n)
+{
+    const uint8_t *src = data;
+    while (n) {
+        uint8_t *p = slot_at(r, k, at);
+        uint32_t c = PAGE_SIZE - (uint32_t)((unsigned long)p & (PAGE_SIZE - 1));
+        if (!p)
+            return;
+        if (c > n)
+            c = n;
+        memcpy(p, src, c);
+        src += c, at += c, n -= c;
+    }
+}
+
+static uint32_t slot_status(const struct pring *r, uint32_t k)
+{
+    const uint8_t *p = slot_at(r, k, 0);        /* (16-aligned: a word never crosses a page) */
+    return p ? *(const volatile uint32_t *)(const void *)p : TP_USER;
+}
+
+int packet_ring_poll(struct socket *s)
+{
+    return s->pring && slot_status(s->pring, s->pring->last) != 0;
+}
+
+/* a frame (n bytes, full before the filter cut it) into the next slot */
+static void ring_rx(struct socket *s, const struct sockaddr_ll_k *from, const uint8_t *p, uint32_t n, uint32_t full)
+{
+    struct pring *r = s->pring;
+    if (slot_status(r, r->head)) {
+        s->tp_drops++;
+        return;
+    }
+    dma_rmb();                          /* (the program is done with the slot) */
+    uint32_t mac, net;
+    if (s->type == SOCK_DGRAM) {
+        mac = net = TP_ALIGN(TP2_LL) + 16 + (uint32_t)s->tp_reserve;
+    } else {
+        net = TP_ALIGN(TP2_LL + 16) + (uint32_t)s->tp_reserve;
+        mac = net - ETH_HLEN;
+    }
+    uint32_t room = mac < r->frame ? r->frame - mac : 0;
+    if (n > room)
+        n = room;
+    int64_t sec, ns;
+    realtime_now(&sec, &ns);
+    struct {
+        uint32_t status, len, snaplen;
+        uint16_t mac, net;
+        uint32_t sec, nsec;
+        uint16_t vlan_tci, vlan_tpid;
+        uint8_t pad[4];
+    } h = { 0, full, n, (uint16_t)mac, (uint16_t)net, (uint32_t)sec, (uint32_t)ns, 0, 0, { 0 } };
+    slot_put(r, r->head, mac, p, n);
+    slot_put(r, r->head, TP_ALIGN(TP2_HDR), from, sizeof *from);
+    slot_put(r, r->head, 4, &h.len, sizeof h - 4);
+    dma_wmb();                          /* all of it before the word that gives it away */
+    uint8_t *st = slot_at(r, r->head, 0);
+    if (st)
+        *(volatile uint32_t *)(void *)st = TP_USER | (s->tp_drops ? TP_LOSING : 0);
+    r->last = r->head;
+    r->head = r->head + 1 == r->frames ? 0 : r->head + 1;
+    wakeup(s);
+    sock_poll_wake(s);
+}
+
+/* ---- options (SOL_PACKET) ---- */
+
+enum { P_ADD_MEMBERSHIP = 1, P_DROP_MEMBERSHIP, P_RX_RING = 5, P_STATISTICS, P_AUXDATA = 8, P_VERSION = 10, P_HDRLEN,
+       P_RESERVE, P_QDISC_BYPASS = 20, P_IGNORE_OUTGOING = 23 };
+
+long packet_setsockopt(struct socket *s, int opt, unsigned long val, uint64_t len)
+{
+    if (opt == P_RX_RING)
+        return ring_make(s, val, len);
+    if (opt == P_ADD_MEMBERSHIP || opt == P_DROP_MEMBERSHIP)
+        return len < 16 ? -EINVAL : 0;  /* (the drivers let everything through that the card does) */
+    int32_t v;
+    if (len < 4)
+        return -EINVAL;
+    if (copy_from_user(&v, val, 4))
+        return -EFAULT;
+    switch (opt) {
+    case P_AUXDATA:
+        s->auxdata = v != 0;
+        return 0;
+    case P_VERSION:                     /* TPACKET_V2 alone (1; V1 is 0, V3 2) */
+        return s->pring ? -EBUSY : v == 1 ? 0 : -EINVAL;
+    case P_RESERVE:
+        if (s->pring)
+            return -EBUSY;
+        if (v < 0 || v > 4096)
+            return -EINVAL;
+        s->tp_reserve = v;
+        return 0;
+    case P_QDISC_BYPASS:                /* (no queueing here to go round) */
+        return 0;
+    case P_IGNORE_OUTGOING:
+        if (v < 0 || v > 1)
+            return -EINVAL;
+        s->tp_ignore_out = v;
+        return 0;
+    }
+    return -ENOPROTOOPT;
+}
+
+long packet_getsockopt(struct socket *s, int opt, unsigned long val, unsigned long lenp)
+{
+    uint32_t len, v[2] = { 0, 0 }, n = 4;
+    if (get_user(len, lenp))
+        return -EFAULT;
+    switch (opt) {
+    case P_STATISTICS:                  /* struct tpacket_stats: packets (the dropped with them), drops; from 0 again */
+        v[0] = s->tp_packets, v[1] = s->tp_drops;
+        s->tp_packets = s->tp_drops = 0;
+        n = 8;
+        break;
+    case P_AUXDATA:         v[0] = (uint32_t)s->auxdata; break;
+    case P_VERSION:         v[0] = 1; break;
+    case P_RESERVE:         v[0] = (uint32_t)s->tp_reserve; break;
+    case P_IGNORE_OUTGOING: v[0] = (uint32_t)s->tp_ignore_out; break;
+    case P_HDRLEN:                      /* in: a version; out: its header's size */
+        if (len < 4)
+            return -EINVAL;
+        if (copy_from_user(v, val, 4))
+            return -EFAULT;
+        if (v[0] != 1)
+            return -EINVAL;
+        v[0] = TP2_HDR;
+        break;
+    default:
+        return -ENOPROTOOPT;
+    }
+    if (len > n)
+        len = n;
+    if (copy_to_user(val, v, len))
+        return -EFAULT;
+    return put_user(len, lenp);
+}
+
 /* ---- packet sockets ---- */
 
 struct socket *packet_socket(int type, int proto, int *err)
@@ -175,19 +418,6 @@ long packet_bind(struct socket *s, unsigned long addr, uint64_t len)
     if (sa.protocol)
         s->proto = ntohs(sa.protocol);
     return 0;
-}
-
-static void put_ll(struct sockaddr_ll_k *sa, uint16_t proto, int ifindex, int pkttype,
-                   const uint8_t *mac)
-{
-    memset(sa, 0, sizeof *sa);
-    sa->family = AF_PACKET;
-    sa->protocol = htons(proto);
-    sa->ifindex = ifindex;
-    sa->hatype = ARPHRD_ETHER;
-    sa->pkttype = (uint8_t)pkttype;
-    sa->halen = 6;
-    memcpy(sa->addr, mac, 6);
 }
 
 /* the sender's sockaddr_ll, for recvfrom and recvmsg; its length is 18 */
@@ -232,7 +462,7 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
             continue;
         if (s->proto != ETH_P_ALL && (s->proto != type || outgoing))
             continue;
-        if (s->ifindex && s->ifindex != d->index)
+        if ((s->ifindex && s->ifindex != d->index) || (outgoing && s->tp_ignore_out))
             continue;
         const uint8_t *p = frame;
         size_t n = len;
@@ -243,6 +473,15 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
         uint32_t keep = filter_keep(s, p, n, &c);
         if (!keep)
             continue;
+        s->tp_packets++;
+        if (s->pring) {
+            struct sockaddr_ll_k from;
+            put_ll(&from, type, d->index, pkttype, frame + 6);
+            ring_rx(s, &from, p, keep, (uint32_t)n);
+            continue;
+        }
+        if (s->rq_count >= RQ_MAX)
+            s->tp_drops++;
         struct dgram meta;
         memset(&meta, 0, sizeof meta);
         memcpy(meta.mac, frame + 6, 6);

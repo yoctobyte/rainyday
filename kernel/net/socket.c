@@ -23,7 +23,7 @@
 static void tx_begin(struct socket *s);
 static void tx_end(void);
 
-#define RQ_MAX 64
+
 
 static struct socket *sockets;
 
@@ -72,6 +72,7 @@ void sock_close(struct socket *s)
         kfree(e);
     }
     kfree(s->filter);
+    packet_ring_free(s);
     for (struct socket **pp = &sockets; *pp; pp = &(*pp)->next)
         if (*pp == s) {
             *pp = s->next;
@@ -804,7 +805,7 @@ int sock_poll(struct socket *s)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
         return tcp_poll(s);
-    return (s->rq_head ? POLLIN : 0) | POLLOUT | (s->err || s->eq_head ? POLLERR : 0);
+    return (s->rq_head || (s->domain == AF_PACKET && packet_ring_poll(s)) ? POLLIN : 0) | POLLOUT | (s->err || s->eq_head ? POLLERR : 0);
 }
 
 /* ---- /proc/net/tcp and /proc/net/udp ---- */
@@ -2315,16 +2316,8 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->passcred = v != 0;
         return 0;
     }
-    if (level == SOL_PACKET) {
-        if (s->domain != AF_PACKET)
-            return -ENOPROTOOPT;
-        if (opt == PACKET_AUXDATA) {
-            if (len < 4)
-                return -EINVAL;
-            s->auxdata = v != 0;
-        }
-        return 0;
-    }
+    if (level == SOL_PACKET)
+        return s->domain == AF_PACKET ? packet_setsockopt(s, opt, val, len) : -ENOPROTOOPT;
     return 0;
 }
 
@@ -2454,8 +2447,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = s->pmtudisc4;
     } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {
         v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
-    } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {
-        v = s->auxdata;
+    } else if (level == SOL_PACKET) {
+        return s->domain == AF_PACKET ? packet_getsockopt(s, opt, val, lenp) : -ENOPROTOOPT;
     }
     if (put_user(v, val))
         return -EFAULT;
