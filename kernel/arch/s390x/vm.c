@@ -529,6 +529,24 @@ void vm_map_ram(void)
     boot.nmmap = k;
 }
 
+/* ktest=imagewx: the image as bootmap.c mapped it (it is in the direct map,
+   and nowhere else): every page of it */
+int vm_image_wx_ok(void)
+{
+    extern char _start[], _etext[], __data_start[], _end[];
+    uint64_t nx = nx_supported ? PG_NOEXEC : 0;
+    for (uint64_t pa = image_phys(_start); pa < image_phys(_end); pa += PAGE_SIZE) {
+        uint64_t seg = direct_seg[pa >> 20];
+        if (!is_table(seg))
+            return 0;
+        uint64_t e = ((uint64_t *)at(seg & ~0x7FFUL))[pa >> 12 & 255];
+        uint64_t want = pa < image_phys(_etext) ? PG_PROTECT : pa < image_phys(__data_start) ? PG_PROTECT | nx : nx;
+        if (e != (pa | want))
+            return 0;
+    }
+    return 1;
+}
+
 uint64_t arch_direct_map(uint64_t top) { return top < DIRECT_MAP_SIZE ? DIRECT_MAP_SIZE : top; }
 
 static uint64_t iomap_next = IOMAP_BASE;

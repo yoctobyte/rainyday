@@ -80,10 +80,12 @@ void arch_init_early(void)
     cpu_init();
 }
 
-int arch_param(const char *w)
+int arch_ktest(const char *name)
 {
-    (void)w;
-    return 0;
+    if (strcmp(name, "imagewx") != 0)
+        return 0;
+    kprintf("ktest: imagewx %s\n", vm_image_wx_ok() ? "ok" : "FAILED (the kernel's code is writable, or its data could be run)");
+    return 1;
 }
 
 void arch_init_devices(void)

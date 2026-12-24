@@ -205,6 +205,9 @@ s390x)                          # (no PCI: channel devices)
   virtio=(-device virtio-net-ccw,netdev=n0 -device virtio-blk-ccw,drive=d0)
   run qemu-1 1 -machine s390-ccw-virtio -cpu qemu "${virtio[@]}"
   run max-smp4 4 -machine s390-ccw-virtio -cpu max "${virtio[@]}"
+  kargs=nobp=1                  # (branch prediction limited in the kernel, or at least asked for: 0163)
+  run max-nobp-smp2 2 -machine s390-ccw-virtio -cpu max "${virtio[@]}"
+  kargs=
   mem=5G                        # (more RAM than is mapped without large pages)
   run z13-5g-smp2 2 -machine s390-ccw-virtio -cpu max,vxeh=off,vxeh2=off "${virtio[@]}" ;;
 riscv64)

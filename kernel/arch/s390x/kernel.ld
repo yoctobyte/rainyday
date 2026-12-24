@@ -8,8 +8,11 @@ SECTIONS
     entry_physical = 0x10000;
     . = 0x0010000000010000;
     .text : AT(ADDR(.text) - 0x0010000000000000) { *(.head.text) *(.text .text.*) } :text
+    . = ALIGN(4096);
+    _etext = .;
     .rodata : AT(ADDR(.rodata) - 0x0010000000000000) { *(.rodata .rodata.*) } :text
     . = ALIGN(4096);
+    __data_start = .;
     .data : AT(ADDR(.data) - 0x0010000000000000) { *(.data .data.*) *(.got .got.*) . = ALIGN(4096); } :data
     __bss_start = .;
     .bss : AT(ADDR(.bss) - 0x0010000000000000) { *(.bss.pages) *(.bss .bss.*) *(COMMON) . = ALIGN(4096); } :data
