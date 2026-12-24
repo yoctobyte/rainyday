@@ -604,7 +604,11 @@ void done_value(struct call *c, uint64_t value)
                                            callback's stand-in: its structures' x64 copies back to its own, what it
                                            changed in its i386 area: user32 reads it without asking, UpdateWindow's
                                            hrgnUpdate one) */
+    {
+        if (c->wow)
+            gdi_wow_out(c->q.pid);      /* (its GDI attributes too: CreateSolidBrush's, a window DC's) */
         w32k32_mirror();
+    }
     if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
         free(c);
         return;

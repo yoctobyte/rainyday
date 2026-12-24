@@ -30,6 +30,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "not.h"
+#include "w32k.h"
 #include <signal.h>
 
 #define CTX_SIZE   0x4D0
@@ -1696,8 +1697,10 @@ static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, 
     uint8_t *b32 = 0;
     uint32_t l32 = 0;
     b->wow = 0;
-    if (w32k_wow(c->q.pid))
-        w32k32_mirror();                /* (what the call has changed so far, there for the 32-bit code it runs) */
+    if (w32k_wow(c->q.pid)) {           /* (what the call has changed so far, there for the 32-bit code it runs) */
+        gdi_wow_out(c->q.pid);
+        w32k32_mirror();
+    }
     if (w32k_wow(c->q.pid) && !w32k32_cb_args(api, buf, len, &b32, &l32, &b->wow_tag)) {
         b->wow = 1, b->wow_api = api;
         buf = b32, len = l32;
@@ -1901,6 +1904,8 @@ void nt_callback_return(struct call *c)
         len = 0;
         st = STATUS_ACCESS_VIOLATION;
     }
+    if (w32k_wow(c->q.pid))
+        gdi_wow_in(c->q.pid);           /* (what its gdi32 changed in the callback: NOT's copy, before the call goes on) */
     if (b->wow && res) {                /* (a 32-bit user32's: back to x64's layout) */
         uint8_t *r64 = 0;
         uint32_t l64 = 0;
