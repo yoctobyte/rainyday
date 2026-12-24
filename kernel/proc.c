@@ -1197,7 +1197,7 @@ void user_return(struct trapframe *tf)
         yield();
     }
     if (cgroup_cpu_quotas)
-        cgroup_cpu_wait();              /* (cpu.max: held here once its cgroup's time is used up) */
+        cgroup_cpu_wait();              /* (cpu.max, cpu.weight: held here once its cgroup's time is used up, or it is ahead) */
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     rulsw_user_return(tf);              /* (NOT stopping an NT thread: nothing without CONFIG_RULSW) */

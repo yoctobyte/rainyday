@@ -60,6 +60,8 @@ struct cgroup {
     uint64_t period_at, used;           /* the period that runs, and what it and below used of its quota */
     uint64_t throttled_at, throttled_in;    /* since when it waits (0: it does not); the period last counted for it */
     uint64_t nr_periods, nr_throttled, throttled_ns;    /* cpu.stat */
+    uint32_t weight;                    /* cpu.weight, 1 to 10000 (100) */
+    uint64_t wused, w_at;               /* its and below's CPU time, halved every W_HALF ns: the last, w_at */
     struct cgdev *progs[CGROUP_SLOTS];  /* its device and packet programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
@@ -67,6 +69,7 @@ struct cgroup {
 enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4 };       /* controllers */
 
 static struct cgroup root_cg;
+static int live(struct proc *p);
 
 static struct cgroup *cg_of(struct proc *p)
 {
@@ -136,7 +139,17 @@ static void count(struct cgroup *cg, int n)
    there, where they hold nothing else, until a period brings new quota;
    what they used too much comes off the next period's. Real-time threads
    are neither counted nor held, as Linux's. */
-int cgroup_cpu_quotas;                  /* cgroups that have one: none, nothing to count */
+int cgroup_cpu_quotas;                  /* cgroups with a cpu.max, or a cpu.weight not 100: none, nothing to count */
+
+static uint64_t cpu_total(struct proc *p);
+static void counting(int d)             /* one more (or less) of those */
+{
+    if (d > 0 && !cgroup_cpu_quotas++)
+        for (int i = 0; i < proc_hi; i++)       /* (nobody was counted until now) */
+            procs[i].cpu_charged = cpu_total(&procs[i]);
+    if (d < 0)
+        cgroup_cpu_quotas--;
+}
 
 static uint64_t cpu_total(struct proc *p)
 {
@@ -162,17 +175,98 @@ static void cpu_roll(struct cgroup *c, uint64_t now)
     }
 }
 
+/* ---- cpu.weight: sharing by weight, where threads wait for a CPU ----
+
+   Not in the scheduler's pick, but where cpu.max holds: each cgroup under
+   one with cpu on counts its (and below's) CPU time, halved every W_HALF
+   so that an idle one saves up no more than that. On its way back to user
+   mode (at most once in W_LOOK) a thread looks up its cgroups: where one
+   is ahead of a sibling (more time for its weight, by W_SLACK) whose
+   threads wait for a CPU (or are held so), it is held for W_HOLD and
+   looks again. Nothing waits where nobody else wants the CPU: as Linux's
+   weights, which share only what is short. */
+#define W_HALF  100000000ULL            /* ns */
+#define W_LOOK  1000000ULL
+#define W_SLACK 2000000ULL              /* (of time at weight 100) */
+#define W_HOLD  1000000ULL
+
+static void w_decay(struct cgroup *c, uint64_t now)
+{
+    if (now - c->w_at < W_HALF)
+        return;
+    uint64_t n = (now - c->w_at) / W_HALF;
+    c->wused = n >= 64 ? 0 : c->wused >> n;
+    c->w_at += n * W_HALF;
+}
+
+/* Linux's sched_prio_to_weight, nice -20 to 19 (1024 at 0) */
+static const uint32_t prio_weight[40] = {
+    88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916,
+    9548, 7620, 6100, 4904, 3906, 3121, 2501, 1991, 1586, 1277,
+    1024, 820, 655, 526, 423, 335, 272, 215, 172, 137,
+    110, 87, 70, 56, 45, 36, 29, 23, 18, 15,
+};
+
+static uint32_t nice_weight(int nice)   /* cpu.weight.nice's: as cpu.weight (100 at 0), 1 at least */
+{
+    uint32_t w = (prio_weight[nice + 20] * 100 + 512) / 1024;
+    return w < 1 ? 1 : w > 10000 ? 10000 : w;
+}
+
+static int weight_nice(uint32_t w)      /* the nearest one back */
+{
+    uint64_t shares = (uint64_t)w * 1024 / 100;
+    int best = 0;
+    for (int i = 1; i < 40; i++) {
+        uint64_t d = shares > prio_weight[i] ? shares - prio_weight[i] : prio_weight[i] - shares;
+        uint64_t b = shares > prio_weight[best] ? shares - prio_weight[best] : prio_weight[best] - shares;
+        if (d < b)
+            best = i;
+    }
+    return best - 20;
+}
+
+static uint64_t w_norm(struct cgroup *c)        /* its time as at weight 100 */
+{
+    return c->wused * 100 / c->weight;
+}
+
+/* is one of p's cgroups ahead of a sibling that wants the CPU? */
+static int w_ahead(struct proc *p, uint64_t now)
+{
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *q = &procs[i];
+        if (q == p || !live(q) || q->rt_prio || !(q->state == P_RUNNABLE || q->cpu_wheld))
+            continue;
+        /* q's cgroups that are siblings of one of p's */
+        for (struct cgroup *x = cg_of(q); x && x->cpu_files; x = x->parent)
+            for (struct cgroup *a = cg_of(p); a && a->cpu_files; a = a->parent)
+                if (a->parent == x->parent && a != x) {
+                    w_decay(a, now);
+                    w_decay(x, now);
+                    if (w_norm(a) > w_norm(x) + W_SLACK)
+                        return 1;
+                }
+    }
+    return 0;
+}
+
 static void cpu_charge(struct proc *p)
 {
     uint64_t total = cpu_total(p), d = total > p->cpu_charged ? total - p->cpu_charged : 0, now = clock_ns();
     p->cpu_charged = total;
     if (p->rt_prio)
         return;
-    for (struct cgroup *c = cg_of(p); c; c = c->parent)
+    for (struct cgroup *c = cg_of(p); c; c = c->parent) {
         if (c->quota) {
             cpu_roll(c, now);
             c->used += d;
         }
+        if (c->cpu_files) {
+            w_decay(c, now);
+            c->wused += d;
+        }
+    }
 }
 
 /* user_return's, with a quota somewhere: current counted, and held while
@@ -199,24 +293,39 @@ void cgroup_cpu_wait(void)
             if (t > until)
                 until = t;
         }
+        if (!until && (p->cpu_wheld || now - p->cpu_wlook >= W_LOOK)) {
+            p->cpu_wlook = now;
+            if (w_ahead(p, now))
+                until = now + W_HOLD;
+        }
+        p->cpu_wheld = until != 0;
         if (!until || sleep_killable_ns(&cgroup_cpu_quotas, until) < 0)
             break;
+        cpu_charge(p);
     }
+    p->cpu_wheld = 0;
 }
 
 static void cpu_set(struct cgroup *cg, uint64_t quota, uint64_t period)
 {
-    if (quota && !cg->quota && !cgroup_cpu_quotas++)
-        for (int i = 0; i < proc_hi; i++)       /* (nobody was counted until now) */
-            procs[i].cpu_charged = cpu_total(&procs[i]);
+    if (quota && !cg->quota)
+        counting(1);
     if (!quota && cg->quota)
-        cgroup_cpu_quotas--;
+        counting(-1);
     if (cg->throttled_at)
         cg->throttled_ns += clock_ns() - cg->throttled_at;
     cg->quota = quota;
     cg->period = period;
     cg->period_at = clock_ns();
     cg->used = cg->throttled_at = cg->throttled_in = 0;
+    wakeup(&cgroup_cpu_quotas);
+}
+
+static void weight_set(struct cgroup *cg, uint32_t w)
+{
+    if ((w != 100) != (cg->weight != 100))
+        counting(w != 100 ? 1 : -1);
+    cg->weight = w;
     wakeup(&cgroup_cpu_quotas);
 }
 
@@ -509,6 +618,7 @@ static int number(const char *w, int *out)
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
+       F_CPU_WEIGHT, F_CPU_NICE,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -674,6 +784,27 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_CPU_MAX:
             r = cg->cpu_files ? cpu_max(cg, w) : -ENODEV;
             return r < 0 ? r : (long)n;
+        case F_CPU_WEIGHT:              /* 1 to 10000 */
+            if ((r = number(w, &v)) < 0)
+                return r;
+            if (v < 1 || v > 10000)
+                return -ERANGE;
+            if (!cg->cpu_files)
+                return -ENODEV;
+            weight_set(cg, (uint32_t)v);
+            return (long)n;
+        case F_CPU_NICE: {              /* -20 to 19, as Linux's sched_prio_to_weight over 1024 */
+            int neg = w[0] == '-';
+            if ((r = number(w + neg, &v)) < 0)
+                return r;
+            v = neg ? -v : v;
+            if (v < -20 || v > 19)
+                return -ERANGE;
+            if (!cg->cpu_files)
+                return -ENODEV;
+            weight_set(cg, nice_weight(v));
+            return (long)n;
+        }
         case F_KILL:
             if (strcmp(w, "1") != 0)
                 return -ERANGE;
@@ -703,6 +834,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                               ksnprintf(s, sizeof s, "max ");
                         len += ksnprintf(s + len, sizeof s - (size_t)len, "%llu\n",
                                          (unsigned long long)(cg->period / 1000)); break;
+    case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
+    case F_CPU_NICE:    len = ksnprintf(s, sizeof s, "%d\n", weight_nice(cg->weight)); break;
     case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
@@ -838,8 +971,17 @@ static int pids_files(struct cgroup *cg, int on)
     return 0;
 }
 
-/* the cpu controller's: cpu.max (its statistics are in cpu.stat). No
-   cpu.weight: the scheduler does not share by cgroup */
+static void cpu_unlink(struct cgroup *cg)
+{
+    cred_kernel(1);
+    fs_unlink(fs_ipath(cg->dir), "cpu.max");
+    fs_unlink(fs_ipath(cg->dir), "cpu.weight");
+    fs_unlink(fs_ipath(cg->dir), "cpu.weight.nice");
+    cred_kernel(0);
+}
+
+/* the cpu controller's: cpu.max, cpu.weight and cpu.weight.nice (its
+   statistics are in cpu.stat) */
 static int cpu_files(struct cgroup *cg, int on)
 {
     if (on == cg->cpu_files)
@@ -847,13 +989,18 @@ static int cpu_files(struct cgroup *cg, int on)
     if (on) {
         cg->nr_periods = cg->nr_throttled = cg->throttled_ns = 0;
         cg->period = 100000000;
-        if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644))
+        cg->weight = 100;
+        cg->wused = 0;
+        cg->w_at = clock_ns();
+        if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644) || !add_file(cg, "cpu.weight", F_CPU_WEIGHT, 0644) ||
+            !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644)) {
+            cpu_unlink(cg);
             return -ENOMEM;
+        }
     } else {
         cpu_set(cg, 0, cg->period);
-        cred_kernel(1);
-        fs_unlink(fs_ipath(cg->dir), "cpu.max");
-        cred_kernel(0);
+        weight_set(cg, 100);
+        cpu_unlink(cg);
     }
     cg->cpu_files = on;
     return 0;

@@ -330,7 +330,9 @@ struct proc {
     struct memcg *mem_over;     /* the memory limit its last page did not fit under: the OOM killer's next (memcg.c) */
     uint8_t oom_killed;         /* chosen by the OOM killer */
     struct cgroup *clone_cg;    /* clone3 CLONE_INTO_CGROUP: where its next child starts */
-    uint64_t cpu_charged;       /* of its CPU time, what cpu.max has counted (cgroup.c) */
+    uint64_t cpu_charged;       /* of its CPU time, what cpu.max and cpu.weight have counted (cgroup.c) */
+    uint64_t cpu_wlook;         /* when cpu.weight last looked whether it is ahead */
+    uint8_t cpu_wheld;          /* held by cpu.weight: it waits for a CPU */
     uint8_t cg_in;              /* counted in its cgroup */
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
