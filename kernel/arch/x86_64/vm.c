@@ -755,18 +755,25 @@ int vm_image_wx_ok(void)
 }
 
 /* the trampoline's tables: the kernel's, and the first GiB identity mapped
-   (2 MiB pages) for its real and protected mode steps. Its own PD, not
-   boot.S's (that is the direct map's, which runs nothing: 0194); only the
-   first 2 MiB, where the trampoline is (TRAMP), runs code */
+   for its real and protected mode steps. Its own tables, not boot.S's
+   (those are the direct map's, which runs nothing: 0194). Code runs from
+   one page only, the trampoline's (smp.c's TRAMP); that page stays
+   writable too, as the CPU sets the accessed bit in the trampoline's GDT
+   when its far jump to 64-bit code loads CS, paging already on (a fault
+   there has no handler yet: the CPU would reset). The rest is data */
+#define TRAMP_PAGE 0x7000
 uint64_t vm_tramp_tables(void)
 {
-    uint64_t pml4 = vm_create(), pdpt = frame_alloc(), pd = frame_alloc();
-    if (!pml4 || !pdpt || !pd)
+    uint64_t pml4 = vm_create(), pdpt = frame_alloc(), pd = frame_alloc(), pt = frame_alloc();
+    if (!pml4 || !pdpt || !pd || !pt)
         return 0;                       /* (no trampoline: smp.c says so; a few frames lost) */
-    uint64_t *d = P2V(pd), *p = P2V(pdpt), nx = nx_supported ? PTE_NX : 0;
+    uint64_t *d = P2V(pd), *p = P2V(pdpt), *t = P2V(pt), nx = nx_supported ? PTE_NX : 0;
     memset(p, 0, PAGE_SIZE);
-    for (uint64_t i = 0; i < 512; i++)
-        d[i] = (i << 21) | PTE_P | PTE_W | PTE_PS | (i ? nx : 0);
+    for (uint64_t i = 0; i < 512; i++) {
+        d[i] = (i << 21) | PTE_P | PTE_W | PTE_PS | nx;
+        t[i] = (i << 12) | PTE_P | PTE_W | (i << 12 == TRAMP_PAGE ? 0 : nx);
+    }
+    d[0] = pt | PTE_P | PTE_W;
     p[0] = pd | PTE_P | PTE_W;
     ((uint64_t *)P2V(pml4))[0] = pdpt | PTE_P | PTE_W;
     return pml4;
