@@ -3287,7 +3287,10 @@ static long sys_socketcall(struct trapframe *tf, unsigned which, uint64_t args)
         return -EFAULT;
     for (int i = 0; i < calls[which].n; i++)
         a[i] = get_word(b + i * UWORD);
-    return dispatch_args(tf, calls[which].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    long r = dispatch_args(tf, calls[which].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (which == 3)
+        current->no_restart = 1;        /* (connect: never made twice; signal.c) */
+    return r;
 }
 #endif
 

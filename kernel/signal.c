@@ -417,12 +417,22 @@ static int restartable(const struct proc *p)
 {
     if (p->no_restart)
         return 0;
-    switch (p->sys_nr) {
+    switch ((uint64_t)p->sys_nr) {
     case __NR_read: case __NR_write: case __NR_pread64: case __NR_pwrite64:
     case __NR_readv: case __NR_writev: case __NR_wait4: case __NR_waitid:
-    case __NR_accept: case __NR_accept4: case __NR_recvfrom: case __NR_recvmsg:
+    case __NR_accept4: case __NR_recvfrom: case __NR_recvmsg:
     case __NR_sendto: case __NR_sendmsg: case __NR_flock:
+#ifdef __NR_accept
+    case __NR_accept:
+#endif
+#ifdef __NR_recv
+    case __NR_recv: case __NR_send:
+#endif
         return 1;
+#ifdef __NR_socketcall
+    case __NR_socketcall:               /* (connect through it: no_restart) */
+        return 1;
+#endif
     }
     return 0;
 }
