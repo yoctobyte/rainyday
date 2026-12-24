@@ -138,6 +138,7 @@ check-units: $(CONFIG_H)
 	   grep -q '^#include "config.h"' $$f || { echo "$$f: a CONFIG_ #if without its own #include \"config.h\""; exit 1; }; done; \
 	 $(CC) -std=gnu11 -ffreestanding -fsyntax-only -w -DDISK_CHECK -I$(BUILD)/include -Iinclude -Iarch/x86_64/include -Iarch/x86_64 -I../include/uapi fs/ext2.c || \
 	   { echo 'fs/ext2.c: a disk field used without ld16/ld32/dsk16/dsk32'; exit 1; }; \
+	 CC="$(CC)" ../tools/nospec-check.sh $(CURDIR)/$(BUILD)/include || exit 1; \
 	 echo 'check-units: ok'
 
 clean:

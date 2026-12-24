@@ -3,6 +3,7 @@
    state as FSAVE has it, FXSAVE's and XSAVE's areas, the TLS segments,
    struct user. */
 #include <stdint.h>
+#include "../../nospec.h"
 #include "asm/fpu.h"
 #include "asm/trap.h"
 #include "../../proc.h"
@@ -152,7 +153,7 @@ long arch_peekuser(struct proc *q, uint64_t off, uint64_t *v)
     if ((off & 3) || off >= USER_SIZE)
         return -EIO;
     regs_get(q, r);
-    *v = off < sizeof r ? r[off / 4] : 0;
+    *v = off < sizeof r ? r[array_index_nospec(off / 4, REGS)] : 0;      /* (0163: Spectre v1) */
     return 0;
 }
 
