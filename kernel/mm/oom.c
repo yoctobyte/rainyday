@@ -55,10 +55,8 @@ struct proc *oom_choose(struct cgroup *in, uint64_t total)
         if (p->state == P_UNUSED || p->state == P_ZOMBIE || p->state == P_EMBRYO || !p->mm ||
             proc_leader(p) != p || p->tgid == 1 || p->oom_score_adj <= -1000 || p->group_exit)
             continue;
-#ifdef CONFIG_MEMCG
         if (in && !cgroup_holds(in, p))
             continue;
-#endif
         int64_t score = (int64_t)resident(p) + (int64_t)p->oom_score_adj * (int64_t)total / 1000;
         if (score <= 0)
             score = 1;                  /* (still a candidate, the least) */
@@ -67,7 +65,6 @@ struct proc *oom_choose(struct cgroup *in, uint64_t total)
             best_score = score;
         }
     }
-    (void)in;
     return best;
 }
 

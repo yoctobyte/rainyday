@@ -14,29 +14,43 @@ enum { MEMCG_TRY,       /* no room: -ENOMEM, nothing else */
                            oom_kill() that follows kills in that cgroup */
        MEMCG_FORCE };   /* counted, past the limit too (memcg_room asked before) */
 enum { MEMCG_F_CURRENT, MEMCG_F_PEAK, MEMCG_F_MAX, MEMCG_F_EVENTS, MEMCG_F_STAT, MEMCG_F_GROUP };
+/* cgroup.c's */
+struct cgroup;
+struct memcg *cgroup_memcg(struct proc *p);         /* the one p's pages are counted in; 0: none */
+int cgroup_holds(struct cgroup *cg, struct proc *p);    /* p is in cg or below */
+/* MEMCG: 1, or 0 where it is not built: what follows are then stubs, and
+   an if (MEMCG) leaves out the rest (docs/design.md: no #if in a .c file) */
 #ifdef CONFIG_MEMCG
+#define MEMCG 1
 int memcg_charge(struct proc *p, uint64_t pa, uint64_t n, int kind, int how);  /* the n frames from pa on */
 int memcg_room(uint64_t pages);         /* room for so many more of current's: waits, killing if need be; -ENOMEM */
 void memcg_uncharge(uint16_t owner, uint64_t n);    /* (pmm.c: n frames of this owner freed) */
 int memcg_oom(int *done);               /* oom_kill's: current's last charge failed at a limit: *done as oom_kill's; 0: it did not */
 void memcg_forget(struct proc *p);      /* that note dropped (the machine is out of memory, not the cgroup; an exit) */
 int memcg_owns(struct memcg *m, uint64_t pa);       /* the frame is counted in m or below it */
-/* cgroup.c's */
-struct cgroup;
 struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent);
 void memcg_offline(struct memcg *m);    /* its controller off, or the cgroup removed: its pages the parent's */
 void memcg_events(struct memcg *m, struct inode *events);
 long memcg_show(struct memcg *m, int what, char *s, size_t size);
 int memcg_set(struct memcg *m, int what, const char *w);
-struct memcg *cgroup_memcg(struct proc *p);         /* the one p's pages are counted in; 0: none */
-int cgroup_holds(struct cgroup *cg, struct proc *p);    /* p is in cg or below */
 #else
+#define MEMCG 0
 static inline int memcg_charge(struct proc *p, uint64_t pa, uint64_t n, int kind, int how)
 {
     (void)p, (void)pa, (void)n, (void)kind, (void)how;
     return 0;
 }
 static inline int memcg_room(uint64_t pages) { (void)pages; return 0; }
+static inline void memcg_uncharge(uint16_t owner, uint64_t n) { (void)owner, (void)n; }
+static inline struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent) { (void)cg, (void)parent; return 0; }
+static inline void memcg_offline(struct memcg *m) { (void)m; }
+static inline void memcg_events(struct memcg *m, struct inode *events) { (void)m, (void)events; }
+static inline long memcg_show(struct memcg *m, int what, char *s, size_t size)
+{
+    (void)m, (void)what, (void)s, (void)size;
+    return 0;
+}
+static inline int memcg_set(struct memcg *m, int what, const char *w) { (void)m, (void)what, (void)w; return 0; }
 static inline int memcg_oom(int *done) { (void)done; return 0; }
 static inline void memcg_forget(struct proc *p) { (void)p; }
 static inline int memcg_owns(struct memcg *m, uint64_t pa) { (void)m, (void)pa; return 0; }

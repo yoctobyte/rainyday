@@ -86,7 +86,6 @@ static void put(struct cgroup *cg)
 struct cgroup *cgroup_current(void) { return cg_of(current); }
 struct cgroup *cgroup_parent(struct cgroup *cg) { return cg->parent; }
 
-#ifdef CONFIG_MEMCG
 struct memcg *cgroup_memcg(struct proc *p)
 {
     for (struct cgroup *c = p->cg; c; c = c->parent)
@@ -102,7 +101,6 @@ int cgroup_holds(struct cgroup *cg, struct proc *p)
             return 1;
     return 0;
 }
-#endif
 struct cgdev **cgroup_progs(struct cgroup *cg) { return cg->progs; }
 struct cgroup *cgroup_hold(struct cgroup *cg) { cg->refs++; return cg; }
 void cgroup_put(struct cgroup *cg) { if (cg) put(cg); }
@@ -520,17 +518,15 @@ static int cpu_files(struct cgroup *cg, int on);
 
 static const struct { const char *name; int bit; int (*files)(struct cgroup *, int); } ctls[] = {
     { "cpu", C_CPU, cpu_files },
-#ifdef CONFIG_MEMCG
-    { "memory", C_MEM, mem_files },
-#endif
     { "pids", C_PIDS, pids_files },
+    { "memory", C_MEM, mem_files },     /* (the last: left out where it is not built) */
 };
-enum { NCTLS = sizeof ctls / sizeof ctls[0] };
+enum { NCTLS = sizeof ctls / sizeof ctls[0] - !MEMCG };
 
 /* the controllers cg may turn on for its children */
 static int available(struct cgroup *cg)
 {
-    return cg == &root_cg ? C_CPU | C_MEM | C_PIDS : cg->parent ? cg->parent->on : 0;
+    return cg == &root_cg ? C_CPU | (MEMCG ? C_MEM : 0) | C_PIDS : cg->parent ? cg->parent->on : 0;
 }
 
 /* a controller turned on or off for cg's children: may it be? */
@@ -633,8 +629,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     if (!cg || cg->dead)
         return -ENODEV;
     char w[64];
-#ifdef CONFIG_MEMCG
-    if (ip->arg >= F_MEM) {
+    if (MEMCG && ip->arg >= F_MEM) {
         char t[512];
         if (!cg->mem)
             return -ENODEV;
@@ -645,7 +640,6 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
             r = memcg_set(cg->mem, (int)ip->arg - F_MEM, w);
         return r < 0 ? r : (long)n;
     }
-#endif
     if (write) {
         int r = word(buf, n, w, sizeof w), v;
         if (r < 0)
@@ -759,10 +753,8 @@ static void file_gone(struct inode *ip)
         cg->events = 0;
     if (cg && cg->pids_events == ip)
         cg->pids_events = 0;
-#ifdef CONFIG_MEMCG
     if (cg && cg->mem && ip->arg == F_MEM + MEMCG_F_EVENTS)
         memcg_events(cg->mem, 0);
-#endif
     if (cg)
         put(cg);
 }
@@ -870,13 +862,12 @@ static int cpu_files(struct cgroup *cg, int on)
 /* the memory controller's, the same way */
 static int mem_files(struct cgroup *cg, int on)
 {
-#ifdef CONFIG_MEMCG
     static const struct { const char *name; int what; int mode; } mfiles[] = {
         { "memory.current", MEMCG_F_CURRENT, 0444 }, { "memory.peak", MEMCG_F_PEAK, 0444 },
         { "memory.max", MEMCG_F_MAX, 0644 },         { "memory.events", MEMCG_F_EVENTS, 0444 },
         { "memory.stat", MEMCG_F_STAT, 0444 },       { "memory.oom.group", MEMCG_F_GROUP, 0644 },
     };
-    if (on == (cg->mem != 0))
+    if (!MEMCG || on == (cg->mem != 0))
         return 0;
     if (on) {
         struct memcg *up = 0;
@@ -902,9 +893,6 @@ static int mem_files(struct cgroup *cg, int on)
     cred_kernel(0);
     cg->mem = 0;
     memcg_offline(m);
-#else
-    (void)cg, (void)on;
-#endif
     return 0;
 }
 
