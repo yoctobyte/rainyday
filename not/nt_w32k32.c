@@ -887,19 +887,21 @@ int w32k32_args_in(struct call *c)
 
 int w32k32_args_out(struct call *c)
 {
-    int d = callback_depth(c->q.pid, c->q.tid);
-    for (int i = 0; i < NOV; i++) {
-        struct ov *o = &ovs[i];
-        if (!o->used || o->pid != c->q.pid || o->tid != c->q.tid || o->depth != d)
-            continue;
-        for (int j = 0; j < o->nout; j++)
-            conv_out(o, &o->out[j]);
-        gdi_wow_out(c->q.pid);
-        o->used = 0;
-        w32k32_novs--;
-        return 1;
-    }
-    return 0;
+    int d = callback_depth(c->q.pid, c->q.tid), best = -1;
+    for (int i = 0; i < NOV; i++)       /* (the thread's deepest at or below this depth: a call ended from a callback's
+                                           continuation, a hook's, still counts that callback) */
+        if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth <= d &&
+            (best < 0 || ovs[i].depth > ovs[best].depth))
+            best = i;
+    if (best < 0)
+        return 0;
+    struct ov *o = &ovs[best];
+    for (int j = 0; j < o->nout; j++)
+        conv_out(o, &o->out[j]);
+    gdi_wow_out(c->q.pid);
+    o->used = 0;
+    w32k32_novs--;
+    return 1;
 }
 
 /* a 32-bit gdi32's batch (its TEB32's GdiTebBatch): each command as x64's into out (its size there, the header's
