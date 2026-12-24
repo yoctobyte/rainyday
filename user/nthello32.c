@@ -11,6 +11,7 @@ __declspec(dllimport) HANDLE __stdcall CreateThread(void *, DWORD, DWORD (__stdc
 __declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE, DWORD);
 __declspec(dllimport) int __stdcall GetExitCodeThread(HANDLE, DWORD *);
 __declspec(dllimport) void __stdcall RaiseException(DWORD, DWORD, DWORD, const unsigned *);
+__declspec(dllimport) void __stdcall RtlUnwind(void *, void *, void *, void *);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -49,6 +50,23 @@ static int __cdecl handler(EXREC *r, struct reg *frame, void *ctx, void *dc)
     return 0;                           /* ExceptionContinueExecution */
 }
 
+/* an unwind, as Delphi's except blocks do: the handler unwinds to its own frame (RtlUnwind: the frames above it told,
+   ZwContinue back), then leaves for the except block (here a longjmp) */
+static void *jb[5];
+
+static int __cdecl uhandler(EXREC *r, struct reg *frame, void *ctx, void *dc)
+{
+    (void)ctx, (void)dc;
+    if (r->flags & 6)
+        return 1;                       /* (unwinding: ExceptionContinueSearch) */
+    if (r->code != 0xE0000033u)
+        return 1;
+    frame->seen = 3;
+    RtlUnwind(frame, 0, r, 0);
+    frame->seen = 4;
+    __builtin_longjmp(jb, 1);
+}
+
 void start(void)
 {
     unsigned esp, self;
@@ -78,6 +96,21 @@ void start(void)
         __asm__ volatile("mov (%0), %%eax; mov %%eax, %%fs:0" :: "r"(&rg) : "eax", "memory");
         if (rg.seen == 2 && v == 0x5150)
             say("nthello32: fault seh ok\n");
+    }
+    {
+        static struct reg *volatile urg;
+        struct reg rg = { 0, (void *)uhandler, 0 };
+        urg = &rg;
+        if (!__builtin_setjmp(jb)) {
+            __asm__ volatile("mov %%fs:0, %%eax; mov %%eax, (%0); mov %0, %%fs:0" :: "r"(&rg) : "eax", "memory");
+            RaiseException(0xE0000033u, 1 /* EXCEPTION_NONCONTINUABLE */, 0, 0);
+            say("nthello32: RaiseException returned\n");
+        }
+        __asm__ volatile("mov (%0), %%eax; mov %%eax, %%fs:0" :: "r"(urg) : "eax", "memory");
+        if (urg->seen == 4)
+            say("nthello32: unwind seh ok\n");
+        else
+            say("nthello32: unwind seh failed\n");
     }
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }
