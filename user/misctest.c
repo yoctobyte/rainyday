@@ -314,6 +314,13 @@ static void spectre_v1_test(void)
         if (!strncmp(v, "Vulnerable", 10))
             printf("misctest: FAIL spectre_v1 says %s", v), bad = 1;
     }
+    fd = open("/sys/devices/system/cpu/vulnerabilities/spectre_v2", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, v, sizeof v - 1);
+        v[n > 0 ? n : 0] = 0;
+        close(fd);
+        printf("misctest: spectre_v2: %s", v);
+    }
     errno = 0;
     if (write(1, (const void *)0xffff800000000000ul, 1) != -1 || errno != EFAULT)
         printf("misctest: FAIL a kernel address written out: errno %d\n", errno), bad = 1;
@@ -655,7 +662,7 @@ int main(int argc, char **argv)
             check("PR_SET_MM: only EPERM unprivileged", errno == EPERM && geteuid() != 0);
     }
     /* I/O ports to a process: refused (EPERM, as Linux in lockdown), not "unsupported" */
-#if defined SYS_ioperm && !defined __powerpc64__        /* (x86's) */
+#if defined SYS_ioperm && !defined __powerpc64__ && !defined __mips__        /* (x86's) */
     errno = 0;
     check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);
     errno = 0;

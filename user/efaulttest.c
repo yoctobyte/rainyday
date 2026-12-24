@@ -35,6 +35,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __mips__
+#define NSIG8 16                        /* (128 signals) */
+#else
+#define NSIG8 8
+#endif
+
 static int bad;
 static void *ro, *none, *unmapped;
 static void *const kernel = (void *)0xffffffff80100000UL;
@@ -205,7 +211,7 @@ int main(void)
     OUT("getrandom", syscall(SYS_getrandom, b, 16, 0));
     OUT("pipe2", syscall(SYS_pipe2, b, 0));
     OUT("sched_getaffinity", syscall(SYS_sched_getaffinity, 0, 8, b));
-    OUT("rt_sigpending", syscall(SYS_rt_sigpending, b, 8));
+    OUT("rt_sigpending", syscall(SYS_rt_sigpending, b, NSIG8));
     IN("nanosleep", syscall(SYS_nanosleep, b, 0));
 #ifdef SYS_setrlimit
     IN("setrlimit", syscall(SYS_setrlimit, 7, b));
@@ -249,10 +255,10 @@ int main(void)
     (void)efd;
 
     /* signals, processes */
-    IN("rt_sigaction", syscall(SYS_rt_sigaction, SIGUSR1, b, 0, 8));
-    OUT("rt_sigaction old", syscall(SYS_rt_sigaction, SIGUSR1, 0, b, 8));
-    IN("rt_sigprocmask", syscall(SYS_rt_sigprocmask, SIG_BLOCK, b, 0, 8));
-    OUT("rt_sigprocmask old", syscall(SYS_rt_sigprocmask, SIG_BLOCK, 0, b, 8));
+    IN("rt_sigaction", syscall(SYS_rt_sigaction, SIGUSR1, b, 0, NSIG8));
+    OUT("rt_sigaction old", syscall(SYS_rt_sigaction, SIGUSR1, 0, b, NSIG8));
+    IN("rt_sigprocmask", syscall(SYS_rt_sigprocmask, SIG_BLOCK, b, 0, NSIG8));
+    OUT("rt_sigprocmask old", syscall(SYS_rt_sigprocmask, SIG_BLOCK, 0, b, NSIG8));
     IN("sigaltstack", syscall(SYS_sigaltstack, b, 0));
     OUT("sigaltstack old", syscall(SYS_sigaltstack, 0, b));
     IN("execve argv", syscall(SYS_execve, "/bin/true", b, 0));

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rainyday on a port's QEMU machine (tickets 0167, 0168, 0171): Alpine's
-# minirootfs, unmodified, as the initramfs; a script as /init goes through
+# minirootfs (mips: OpenWrt's), unmodified, as the initramfs; a script as /init goes through
 # what a shell needs, on each of the port's machines (the end of this file):
 # one CPU and several, devices over virtio-mmio and over PCI (virtio, NVMe,
 # AHCI, e1000), by messages and by interrupt lines, and a disk hot-added and
@@ -13,7 +13,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 arch=${1:?usage: archtest.sh ARCH [IMAGE]}
 kernel=${2:-$here/../kernel/build/gcc-$arch/Image}
-[[ $arch == i686 && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
+[[ ( $arch == i686 || $arch == mips ) && -z ${2:-} ]] && kernel=${kernel%/Image}/rainyday.elf
 payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-arch.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
@@ -25,7 +25,7 @@ mount -t tmpfs tmp /tmp; cd /tmp
 t() { if [ "$2" = "$3" ]; then echo "arch: ok $1"; else echo "arch: FAIL $1: got '$2', not '$3'"; fi; }
 m=$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline); [ "$m" = armv7 ] && m=armv7l
 t machine "$(uname -m)" "$m"
-t release "$(. /etc/os-release; echo $ID)" alpine
+t release "$(. /etc/os-release; echo $ID)" "$([ "$m" = mips ] && echo openwrt || echo alpine)"
 t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
 t arithmetic "$(awk 'BEGIN { printf "%.6f", exp(1) * 3 }')" 8.154845
 i=0; while [ $i -lt 100 ]; do (exit 3); [ $? = 3 ] || break; i=$((i + 1)); done
@@ -88,7 +88,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   : > log
   [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
-    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 ]] || echo "-global virtio-mmio.force-legacy=false") \
+    -qmp unix:qmp,server=on,wait=off -serial stdio $([[ $arch == i686 || $arch == mips ]] || echo "-global virtio-mmio.force-legacy=false") \
     -netdev user,id=n0 -drive file=disk0,format=raw,if=none,id=d0 -kernel "$kernel" -initrd "$work/r.cpio" \
     -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot" < /dev/null >> log 2>&1
   rc=$?
@@ -181,6 +181,12 @@ i686)                           # (by KVM where there is one; the old CPUs emula
   run max-smp2 2 -machine q35 -cpu max "${virtio[@]}"
   disks=3 msi=vec
   run pci-msi 2 -machine q35 "${host[@]}" "${pci[@]}" -device e1000,netdev=n0 ;;
+mips)                           # (one CPU, no messages; the CPUs without and with an FPU)
+  done=0 disks=1 msi=none mem=256M
+  virtio=(-device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
+  run 24kc 1 -machine malta -cpu 24Kc "${virtio[@]}"
+  run 24kf 1 -machine malta -cpu 24Kf "${virtio[@]}"
+  run 74kf 1 -machine malta -cpu 74Kf "${virtio[@]}" ;;
 riscv64)
   disks=1 msi=none
   run sv39-1 1 -machine virt -cpu rv64,sv48=off,sv57=off,sstc=off "${mmio[@]}"

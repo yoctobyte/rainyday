@@ -8,6 +8,7 @@
    Given a directory, it leaves acl.dir there: a default ACL, and a file
    and a directory in it that took theirs from it. Prints "acltest: ok". */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -46,11 +47,11 @@ struct acl { uint32_t version; struct ent e[16]; };
 /* entries as tag,perm,id triples, n of them */
 static int set_acl(const char *path, const char *which, int n, const uint32_t *t)
 {
-    struct acl a = { 2, { { 0, 0, 0 } } };
+    struct acl a = { htole32(2), { { 0, 0, 0 } } };
     for (int i = 0; i < n; i++) {
-        a.e[i].tag = (uint16_t)t[3 * i];
-        a.e[i].perm = (uint16_t)t[3 * i + 1];
-        a.e[i].id = t[3 * i + 2];
+        a.e[i].tag = htole16((uint16_t)t[3 * i]);
+        a.e[i].perm = htole16((uint16_t)t[3 * i + 1]);
+        a.e[i].id = htole32(t[3 * i + 2]);
     }
     return setxattr(path, which, &a, 4 + 8 * (size_t)n, 0);
 }
@@ -60,12 +61,12 @@ static int acl_is(const char *path, const char *which, int n, const uint32_t *t)
 {
     struct acl a;
     ssize_t k = getxattr(path, which, &a, sizeof a);
-    if (k != 4 + 8 * n || a.version != 2) {
+    if (k != 4 + 8 * n || le32toh(a.version) != 2) {
         printf("acltest: %s %s is %zd bytes\n", path, which, k);
         return 0;
     }
     for (int i = 0; i < n; i++)
-        if (a.e[i].tag != t[3 * i] || a.e[i].perm != t[3 * i + 1] || a.e[i].id != t[3 * i + 2]) {
+        if (le16toh(a.e[i].tag) != t[3 * i] || le16toh(a.e[i].perm) != t[3 * i + 1] || le32toh(a.e[i].id) != t[3 * i + 2]) {
             printf("acltest: entry %d is %x %x %x\n", i, a.e[i].tag, a.e[i].perm, a.e[i].id);
             return 0;
         }
@@ -183,9 +184,9 @@ int main(int argc, char **argv)
     check("bad perm", set_acl(f, ACC, 3, perm8) == -1 && errno == EINVAL);
     const uint32_t tag[] = { USER_OBJ, 6, NOID, 0x40, 4, NOID, GROUP_OBJ, 4, NOID, OTHER, 0, NOID };
     check("bad tag", set_acl(f, ACC, 4, tag) == -1 && errno == EINVAL);
-    uint32_t v1[3] = { 1, 0x60001, NOID };
+    uint32_t v1[3] = { htole32(1), htole32(0x60001), NOID };
     check("version", setxattr(f, ACC, v1, 12, 0) == -1 && errno == EOPNOTSUPP);
-    uint32_t v2[3] = { 2, 0x60001, NOID };
+    uint32_t v2[3] = { htole32(2), htole32(0x60001), NOID };
     check("odd size", setxattr(f, ACC, v2, 6, 0) == -1 && errno == EINVAL);
     check("short", setxattr(f, ACC, v2, 3, 0) == -1 && errno == EINVAL);
     check("other system name", setxattr(f, "system.other", "x", 1, 0) == -1 && errno == EOPNOTSUPP);

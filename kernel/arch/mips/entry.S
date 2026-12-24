@@ -1,12 +1,12 @@
 /*
- * Rainyday mips: kernel entry and exit. Every way in (exception, interrupt, system
- * call; not the TLB's refill, boot.S) builds a struct trapframe (asm/trap.h)
- * on the kernel stack, and every way out is trap_exit. In the kernel $gp has
- * the CPU's struct cpu_entry. Interrupts stay masked throughout.
+ * Rainyday mips: kernel entry and exit. Every way in (exception, interrupt,
+ * system call; not the TLB's refill, boot.S) builds a struct trapframe
+ * (asm/trap.h) on the kernel stack, and every way out is trap_exit.
+ * Interrupts stay masked throughout.
  *
  * Kernel stacks are mapped memory. While EXL is set a TLB miss would come
  * here instead of to the refill, and lose the first exception's registers; so
- * those are read into the cpu_entry (in the image: never a miss) and EXL
+ * those are read into cpu_entry (in the image: never a miss) and EXL
  * cleared before the stack is touched; and on the way out EXL is set, and
  * the last of the frame fetched, only after everything that could miss.
  */
@@ -21,72 +21,60 @@
         .text
         .globl  trap_entry
 trap_entry:
-        dmfc0   $k1, C0_CONTEXT
-        dsrl    $k1, $k1, 26
-        dsll    $k1, $k1, CPU_ENTRY_SHIFT
-        lui     $k0, %hi(cpu_entries)
-        daddiu  $k0, $k0, %lo(cpu_entries)
-        daddu   $k1, $k1, $k0           /* k1: the cpu_entry, until the frame has all */
-        sd      $t0, CE_T0($k1)
-        sd      $t1, CE_T1($k1)
-        dmfc0   $t0, C0_EPC
-        sd      $t0, CE_EPC($k1)
-        dmfc0   $t0, C0_BADVADDR
-        sd      $t0, CE_ADDR($k1)
+        lui     $k1, %hi(cpu_entry)
+        addiu   $k1, $k1, %lo(cpu_entry)
+        sw      $t0, CE_T0($k1)
+        sw      $t1, CE_T1($k1)
+        mfc0    $t0, C0_EPC
+        sw      $t0, CE_EPC($k1)
+        mfc0    $t0, C0_BADVADDR
+        sw      $t0, CE_ADDR($k1)
         mfc0    $t0, C0_CAUSE
-        sd      $t0, CE_CAUSE($k1)
+        sw      $t0, CE_CAUSE($k1)
         mfc0    $t0, C0_STATUS
-        sd      $t0, CE_STATUS($k1)
+        sw      $t0, CE_STATUS($k1)
         andi    $t1, $t0, ST_UM
         beqz    $t1, 1f
          move   $t1, $sp
-        ld      $sp, CE_KSP($k1)
-1:      sd      $t1, CE_SP($k1)
-        lui     $t0, %hi(ST_KERNEL)     /* EXL, IE and UM off */
-        addiu   $t0, $t0, %lo(ST_KERNEL)
-        mfc0    $t1, C0_STATUS
-        andi    $t1, $t1, ST_IM
+        lw      $sp, CE_KSP($k1)
+1:      sw      $t1, CE_SP($k1)
+        lui     $t1, %hi(ST_KERNEL)     /* EXL, IE and UM off */
+        andi    $t0, $t0, ST_IM
         or      $t0, $t0, $t1
         mtc0    $t0, C0_STATUS
         ehb
-        /* k0 and k1 are a refill's from here on: the frame's first store may
-           miss. $t1 has the cpu_entry over it */
-        dmfc0   $t1, C0_CONTEXT
-        dsrl    $t1, $t1, 26
-        dsll    $t1, $t1, CPU_ENTRY_SHIFT
-        lui     $t0, %hi(cpu_entries)
-        daddiu  $t0, $t0, %lo(cpu_entries)
-        daddu   $t1, $t1, $t0
-        daddiu  $sp, $sp, -TF_SIZE
-        sd      $zero, TF_X(0)($sp)
-        .irp    n, 1,2,3,4,5,6,7,8,9,10,11,14,15,16,17,18,19,20,21,22,23,24,25,28,30,31
-        sd      $\n, TF_X(\n)($sp)
+        /* k0 and k1 are a refill's from here on: the frame's first store may miss */
+        addiu   $sp, $sp, -TF_SIZE
+        sw      $zero, TF_X(0)($sp)
+        .irp    n, 1,2,3,4,5,6,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,28,30,31
+        sw      $\n, TF_X(\n)($sp)
         .endr
-        sd      $zero, TF_X(26)($sp)
-        sd      $zero, TF_X(27)($sp)
-        move    $gp, $t1
-        ld      $t0, CE_T0($gp)
-        sd      $t0, TF_X(12)($sp)
-        ld      $t0, CE_T1($gp)
-        sd      $t0, TF_X(13)($sp)
-        ld      $t0, CE_SP($gp)
-        sd      $t0, TF_X(29)($sp)
+        sw      $zero, TF_X(26)($sp)
+        sw      $zero, TF_X(27)($sp)
+        lui     $t2, %hi(cpu_entry)
+        addiu   $t2, $t2, %lo(cpu_entry)
+        lw      $t0, CE_T0($t2)
+        sw      $t0, TF_X(8)($sp)
+        lw      $t0, CE_T1($t2)
+        sw      $t0, TF_X(9)($sp)
+        lw      $t0, CE_SP($t2)
+        sw      $t0, TF_X(29)($sp)
         mflo    $t0
-        sd      $t0, TF_LO($sp)
+        sw      $t0, TF_LO($sp)
         mfhi    $t0
-        sd      $t0, TF_HI($sp)
-        ld      $t0, CE_ADDR($gp)
-        sd      $t0, TF_ADDR($sp)
-        ld      $s1, CE_EPC($gp)
-        sd      $s1, TF_PC($sp)
-        ld      $s0, CE_STATUS($gp)
-        sd      $s0, TF_STATUS($sp)
-        ld      $s2, CE_CAUSE($gp)
-        sd      $s2, TF_CAUSE($sp)
-        sd      $v0, TF_ORIG_V0($sp)
-        sd      $a3, TF_ORIG_A3($sp)
+        sw      $t0, TF_HI($sp)
+        lw      $t0, CE_ADDR($t2)
+        sw      $t0, TF_ADDR($sp)
+        lw      $s1, CE_EPC($t2)
+        sw      $s1, TF_PC($sp)
+        lw      $s0, CE_STATUS($t2)
+        sw      $s0, TF_STATUS($sp)
+        lw      $s2, CE_CAUSE($t2)
+        sw      $s2, TF_CAUSE($sp)
+        sw      $v0, TF_ORIG_V0($sp)
+        sw      $a3, TF_ORIG_A3($sp)
         ext     $s3, $s2, 2, 5          /* the code */
-        sd      $s3, TF_VECTOR($sp)
+        sw      $s3, TF_VECTOR($sp)
         andi    $t0, $s0, ST_UM
         beqz    $t0, 2f
          li     $t1, EXC_SYSCALL
@@ -96,10 +84,12 @@ trap_entry:
          move   $a0, $sp
         b       trap_exit
          nop
-3:      daddiu  $s1, $s1, 4             /* past the SYSCALL */
-        sd      $s1, TF_PC($sp)
+3:      addiu   $s1, $s1, 4             /* past the SYSCALL */
+        sw      $s1, TF_PC($sp)
         li      $t0, SYSCALL_VECTOR
-        sd      $t0, TF_VECTOR($sp)
+        sw      $t0, TF_VECTOR($sp)
+        jal     args_in                 /* (abi.c) */
+         move   $a0, $sp
         jal     syscall_dispatch
          move   $a0, $sp
         move    $a0, $sp
@@ -109,68 +99,66 @@ trap_entry:
          move   $a0, $sp
 
 trap_exit:
-        ld      $s0, TF_STATUS($sp)
-        ld      $t0, TF_LO($sp)
+        lw      $s0, TF_STATUS($sp)
+        lw      $t0, TF_LO($sp)
         mtlo    $t0
-        ld      $t0, TF_HI($sp)
+        lw      $t0, TF_HI($sp)
         mthi    $t0
+        lui     $t2, %hi(cpu_entry)
+        addiu   $t2, $t2, %lo(cpu_entry)
         andi    $t1, $s0, ST_UM
         beqz    $t1, 1f
-         daddiu $t0, $sp, TF_SIZE
-        sd      $t0, CE_KSP($gp)
-1:      sd      $s0, CE_STATUS($gp)
-        ld      $t0, TF_PC($sp)
-        sd      $t0, CE_EPC($gp)
-        ld      $t0, TF_X(29)($sp)
-        sd      $t0, CE_SP($gp)
-        ld      $t0, TF_X(28)($sp)
-        sd      $t0, CE_T0($gp)
-        .irp    n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,30,31
-        ld      $\n, TF_X(\n)($sp)
+         addiu  $t0, $sp, TF_SIZE
+        sw      $t0, CE_KSP($t2)
+1:      sw      $s0, CE_STATUS($t2)
+        lw      $t0, TF_PC($sp)
+        sw      $t0, CE_EPC($t2)
+        lw      $t0, TF_X(29)($sp)
+        sw      $t0, CE_SP($t2)
+        .irp    n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,28,30,31
+        lw      $\n, TF_X(\n)($sp)
         .endr
         /* the frame is done with: nothing misses from here on */
         mfc0    $k0, C0_STATUS
         ori     $k0, $k0, ST_EXL
         mtc0    $k0, C0_STATUS
         ehb
-        move    $k1, $gp
-        ld      $k0, CE_EPC($k1)
-        dmtc0   $k0, C0_EPC
-        ld      $k0, CE_STATUS($k1)
+        lui     $k1, %hi(cpu_entry)
+        addiu   $k1, $k1, %lo(cpu_entry)
+        lw      $k0, CE_EPC($k1)
+        mtc0    $k0, C0_EPC
+        lw      $k0, CE_STATUS($k1)
         ori     $k0, $k0, ST_EXL
         mtc0    $k0, C0_STATUS
         ehb
-        ld      $sp, CE_SP($k1)
-        andi    $k0, $k0, ST_UM
-        beqz    $k0, 2f                 /* (to the kernel: this CPU's $gp, not the frame's) */
-         nop
-        ld      $gp, CE_T0($k1)
-2:      sync
+        lw      $sp, CE_SP($k1)
         eret                            /* (an LL's reservation ends with it) */
 
 /*
  * swtch(uint64_t *save, uint64_t load): save the callee-saved registers on
  * this kernel stack, store its sp in *save, continue on the stack whose sp
- * is load. A new thread's stack is made to "return" into fork_trampoline,
- * with its trapframe right above (thread.c, arch_initial_ctx).
+ * is load (64 bits: a2 and a3, the low word last). A new thread's stack is
+ * made to "return" into fork_trampoline, with its trapframe right above
+ * (thread.c, arch_initial_ctx).
  */
         .globl  swtch
 swtch:
-        daddiu  $sp, $sp, -80
-        sd      $ra, 0($sp)
+        addiu   $sp, $sp, -40
+        sw      $ra, 0($sp)
         .irp    n, 16,17,18,19,20,21,22,23
-        sd      $\n, ((\n - 15) * 8)($sp)
+        sw      $\n, ((\n - 15) * 4)($sp)
         .endr
-        sd      $fp, 72($sp)
-        sd      $sp, 0($a0)
-        move    $sp, $a1
-        ld      $ra, 0($sp)
+        sw      $fp, 36($sp)
+        sw      $zero, 0($a0)
+        sw      $sp, 4($a0)
+        move    $sp, $a3
+        lw      $ra, 0($sp)
         .irp    n, 16,17,18,19,20,21,22,23
-        ld      $\n, ((\n - 15) * 8)($sp)
+        lw      $\n, ((\n - 15) * 4)($sp)
         .endr
-        ld      $fp, 72($sp)
+        lw      $fp, 36($sp)
         jr      $ra
-         daddiu $sp, $sp, 80
+         addiu  $sp, $sp, 40
 
         .globl  fork_trampoline
 fork_trampoline:                        /* a new thread's first way out */
@@ -186,10 +174,33 @@ fork_trampoline:                        /* a new thread's first way out */
 irq_enable_and_halt:
         sync
         ei
-        ehb
 halt_wait:
+        ehb
         wait
 halt_end:
         di
         jr      $ra
          ehb
+
+/* void fpu_save(struct fpstate *), fpu_restore(const struct fpstate *) */
+        .set    hardfloat
+        .globl  fpu_save, fpu_restore
+fpu_save:
+        .irp    n, 0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30
+        sdc1    $f\n, (\n * 4)($a0)
+        .endr
+        cfc1    $t0, $31
+        jr      $ra
+         sw     $t0, 128($a0)
+fpu_restore:
+        .irp    n, 0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30
+        ldc1    $f\n, (\n * 4)($a0)
+        .endr
+        lw      $t0, 128($a0)
+        jr      $ra
+         ctc1   $t0, $31
+/* uint32_t fpu_id(void): FIR */
+        .globl  fpu_id
+fpu_id:
+        jr      $ra
+         cfc1   $v0, $0

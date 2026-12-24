@@ -17,6 +17,7 @@
    are refused, so a debugger falls back to software watchpoints), SYSEMU,
    PEEKSIGINFO, seccomp events. */
 #include <stdint.h>
+#include "ownabi.h"
 #include "proc.h"
 #include "ptrace.h"
 #include "ns.h"
@@ -183,7 +184,7 @@ int ptrace_syscall_enter(struct trapframe *tf)
     int good = (p->pt_opts & PTRACE_O_TRACESYSGOOD) ? 0x80 : 0;
     ptrace_stop(PTS_SYSCALL_ENTRY, ((SIGTRAP | good) << 8) | 0x7F);
     if ((int64_t)p->orig_nr == -1) {
-#ifdef ARCH_OWN_ABI                     /* (powerpc: the first argument was there, for the tracer to see) */
+#ifdef ARCH_SKIP_ENOSYS                 /* (the first argument or the number was there, for the tracer to see) */
         tf_set_ret(tf, (uint64_t)-ENOSYS);
 #endif
         return 1;
@@ -323,12 +324,12 @@ static long syscall_info(struct proc *q, uint64_t out, uint64_t size)
         info[0] = 1;
         *(uint64_t *)(info + 24) = q->orig_nr;
         for (int i = 0; i < 6; i++)
-            ((uint64_t *)(info + 32))[i] = tf_arg(tf, i);
+            ((uint64_t *)(info + 32))[i] = tf_arg_raw(tf, i);
         len = 80;
     } else if (q->pt_kind == PTS_SYSCALL_EXIT) {
         info[0] = 2;
         int64_t r = (int64_t)tf_ret(tf);
-        *(int64_t *)(info + 24) = r;
+        *(int64_t *)(info + 24) = r < 0 && r > -4096 ? -errno_out((int)-r) : r;
         info[32] = r < 0 && r > -4096;
         len = 33;
     }
@@ -391,6 +392,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
        registers are in its kernel stack, freed with it): no user access
        comes between the lookup and the last use of q (ticket 0023). */
     uint64_t in[16];                        /* a siginfo, a mask */
+    long e;
     uint64_t iov[2] = { 0, 0 }, n = 0;
     uint8_t w[IOVEC_SIZE];
     uint8_t *x = 0;                          /* a register set's bytes, in or out */
@@ -406,10 +408,8 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
             return -EFAULT;
         break;
     case PTRACE_SETSIGMASK:
-        if (addr != 8)
-            return -EINVAL;
-        if (get_user(in[0], data))
-            return -EFAULT;
+        if ((e = sigset_in(&in[0], data, addr)))
+            return e;
         break;
     case PTRACE_GETREGSET:
     case PTRACE_SETREGSET: {
@@ -548,7 +548,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
             return q->pt_kind == PTS_GROUP ? -EINVAL : 0;
         const int32_t *u = (const int32_t *)in;
         memset(&q->pt_si, 0, sizeof q->pt_si);
-        q->pt_si.code = u[2];
+        q->pt_si.code = u[SI_CODE_AT];
         u += SI_FIELDS / 4;
         q->pt_si.pid = u[0];
         q->pt_si.uid = u[1];
@@ -559,12 +559,9 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         return 0;
     }
     case PTRACE_GETSIGMASK:
-        if (addr != 8)
-            return -EINVAL;
-    {
-        uint64_t v = q->sig_blocked;
-        return put_user(v, data);
-    }
+        if ((e = sigset_in(&in[0], data, addr)))        /* (its size) */
+            return e;
+        return sigset_out(q->sig_blocked, data);
     case PTRACE_SETSIGMASK:
         q->sig_blocked = in[0] & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
         return 0;

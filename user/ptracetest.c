@@ -128,6 +128,25 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     r->gpr[0] = nr;
     setregs(pid, r);
 }
+#elif defined __mips__
+struct user_regs { unsigned long long r[32], lo, hi, pc, addr, status, cause; };
+#define user_regs_struct user_regs
+#define PC(x)     (x).pc
+#define SP(x)     (x).r[29]
+#define RET(x)    (x).r[2]
+#define BRK       0x0000000DUL            /* break */
+#define BRK_MASK  0xFFFFFFFFUL
+#define BRK_ASM   "break"
+#define BRK_PAST  0
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long getregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_GETREGS, pid, 0, r); }
+static long setregs(pid_t pid, struct user_regs_struct *r) { return ptrace(PTRACE_SETREGS, pid, 0, r); }
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->r[2]; }
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    r->r[2] = (unsigned long long)(long long)nr;
+    setregs(pid, r);
+}
 #elif defined __arm__
 #define user_regs_struct user_regs
 #define PC(r)     (r).uregs[15]
@@ -330,6 +349,18 @@ int main(int argc, char **argv)
     check("getvfpregs", ptrace(27, pid, 0, vfp) == 0);
     unsigned long tls = 0;
     check("tls", ptrace(22, pid, 0, &tls) == 0 && tls == (unsigned long)__builtin_thread_pointer());
+#elif defined __mips__
+    errno = 0;
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)64, 0);
+    check("peekuser pc", errno == 0 && (unsigned long)v == (unsigned long)regs.pc);
+    unsigned long long fp[33];
+    check("getfpregs", ptrace(14, pid, 0, fp) == 0 && ptrace(15, pid, 0, fp) == 0);
+    unsigned long greg[45];
+    struct iovec gio = { greg, sizeof greg };
+    check("prstatus", ptrace(PTRACE_GETREGSET, pid, (void *)1, &gio) == 0 && gio.iov_len == sizeof greg &&
+                      greg[40] == (unsigned long)regs.pc && greg[6 + 29] == (unsigned long)regs.r[29]);
+    unsigned long tls = 0;
+    check("tls", ptrace(25, pid, 0, &tls) == 0 && tls == (unsigned long)__builtin_thread_pointer());
 #elif !defined __aarch64__              /* (none of the older requests on arm64) */
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs) + offsetof(struct user_regs_struct, PCREG), 0);
@@ -346,9 +377,14 @@ int main(int argc, char **argv)
     check("tls regset", ptrace(PTRACE_GETREGSET, pid, (void *)0x401, &tio) == 0 &&
                         tls == (unsigned long)__builtin_thread_pointer());
 #endif
+#ifdef __mips__
+#define SET_SIZE  (45 * 4)                /* (a core file's set: not GETREGS's) */
+#else
+#define SET_SIZE  sizeof regs
+#endif
     check("setregs", setregs(pid, &regs) == 0);
     struct iovec io = { &regs, sizeof regs };
-    check("getregset", ptrace(PTRACE_GETREGSET, pid, (void *)1, &io) == 0 && io.iov_len == sizeof regs);
+    check("getregset", ptrace(PTRACE_GETREGSET, pid, (void *)1, &io) == 0 && io.iov_len == SET_SIZE);
     check("not stopped: esrch", ptrace(PTRACE_CONT, getpid(), 0, 0) == -1 && errno == ESRCH);
 
     /* TracerPid */
@@ -464,6 +500,9 @@ int main(int argc, char **argv)
         } else if (skipped && !set) {
             info_ok = info_ok && n > 0 && si.op == PTRACE_SYSCALL_INFO_EXIT && SKIPPED_RET(si.exit.rval);
             RET(regs) = 4242;
+#ifdef __mips__
+            regs.r[7] = 0;              /* (no error) */
+#endif
 #ifdef __powerpc64__
             regs.ccr &= ~0x10000000UL;  /* (no error) */
 #endif
@@ -486,7 +525,7 @@ int main(int argc, char **argv)
     }
     check("step: stop", stopped_with(pid, SIGSTOP));
     siginfo_t sinfo;
-#if defined __riscv || defined __loongarch__ || defined __arm__   /* (none in the architecture; not done yet) */
+#if defined __riscv || defined __loongarch__ || defined __arm__ || defined __mips__   /* (none in the architecture; not done yet) */
     check("no single step: eio", ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == -1 && errno == EIO);
     ptrace(PTRACE_CONT, pid, 0, 0);
 #else

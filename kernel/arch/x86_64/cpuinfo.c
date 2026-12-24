@@ -244,7 +244,7 @@ const char *cpu_vulnerability(const char *name)
     if (!strcmp(name, "spectre_v1"))
         return done ? done : vuln;
     if (!strcmp(name, "spectre_v2"))
-        return vuln;
+        return done ? done : vuln;
     if (!strcmp(name, "spec_store_bypass"))
         return intel && (caps & (1u << 4)) ? none : vuln;
     if (!strcmp(name, "meltdown"))

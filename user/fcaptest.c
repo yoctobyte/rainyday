@@ -9,6 +9,7 @@
    capabilities away, and a write by someone else its set-user-id bit.
    Prints "fcaptest: ok". */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -48,8 +49,8 @@ static void caps(uint64_t *perm, uint64_t *eff, uint64_t *inh)
 
 static int set_caps(const char *path, uint32_t perm, uint32_t inh, int effective)
 {
-    struct vfs_cap_data v = { VFS_CAP_REVISION_2 | (effective ? VFS_CAP_FLAGS_EFFECTIVE : 0),
-                              { { perm, inh }, { 0, 0 } } };
+    struct vfs_cap_data v = { htole32(VFS_CAP_REVISION_2 | (effective ? VFS_CAP_FLAGS_EFFECTIVE : 0)),
+                              { { htole32(perm), htole32(inh) }, { 0, 0 } } };
     return setxattr(path, "security.capability", &v, XATTR_CAPS_SZ_2, 0);
 }
 
@@ -100,7 +101,7 @@ static struct seen run_as_user(const char *path, int user, uint64_t inh, int dro
     waitpid(pid, &st, 0);
     s.status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     if (sscanf(buf, "exec %d", &s.err) != 1)
-        sscanf(buf, "%lx %lx %lu %lu", (unsigned long *)&s.perm, (unsigned long *)&s.eff, &s.secure, &s.euid);
+        sscanf(buf, "%llx %llx %lu %lu", (unsigned long long *)&s.perm, (unsigned long long *)&s.eff, &s.secure, &s.euid);
     return s;
 }
 

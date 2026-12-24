@@ -200,7 +200,7 @@ static int heap_gone(int how)
 {
     pid_t c = fork();
     if (c == 0) {
-        uint64_t lo = 0, hi = 0;
+        unsigned long lo = 0, hi = 0;
         char line[256];
         FILE *f = fopen("/proc/self/maps", "r");
         uint64_t b0 = syscall(SYS_brk, 0);
@@ -243,7 +243,7 @@ int main(void)
        nothing of libc's lands in the arena's holes */
 #ifdef __riscv
     arena = (char *)0x1000000000UL;         /* (Sv39: 256 GiB for a program) */
-#elif defined __arm__ || defined __i386__
+#elif defined __arm__ || defined __i386__ || defined __mips__
     arena = (char *)0x40000000UL;
 #else
     arena = (char *)0x100000000000UL;

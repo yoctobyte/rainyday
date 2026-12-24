@@ -261,7 +261,7 @@ struct loaded {
 static int read_headers(struct inode *ip, Elf64_Ehdr *eh, Elf64_Phdr *ph)
 {
     if (ehdr_in(ip, eh) < 0 ||
-        memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != FILE_CLASS ||
+        memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != FILE_CLASS || eh->e_ident[5] != (CPU_BIG_ENDIAN ? 2 : 1) ||
         eh->e_machine != ELF_MACHINE)
         return -ENOEXEC;
     if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_phnum > MAX_PHDRS ||

@@ -62,7 +62,7 @@ static int read_mask(unsigned long umask, uint64_t maxnode, int *has0, int *empt
             if (copy_from_user(m, umask + i * 8, k * 8))
                 return -EFAULT;
         }
-        uint64_t w = m[i % 32];
+        uint64_t w = ubits(m[i % 32]);
         uint64_t first = i * 64;
         if (maxnode - first < 64)
             w &= (1ULL << (maxnode - first)) - 1;
@@ -148,8 +148,8 @@ static int write_mask(unsigned long umask, uint64_t maxnode, uint64_t nodes)
         nodes &= (1ULL << bits) - 1;
     uint8_t b[256];                     /* the first word, then zeros */
     memset(b, 0, sizeof b);
-    for (uint64_t i = 0; i < 8; i++)
-        b[i] = (uint8_t)(nodes >> (8 * i));
+    nodes = ubits(nodes);
+    memcpy(b, &nodes, 8);
     for (uint64_t done = 0; done < bytes;) {
         uint64_t k = bytes - done < sizeof b ? bytes - done : sizeof b;
         if (copy_to_user(umask + done, b, k))

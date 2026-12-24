@@ -34,13 +34,8 @@ static unsigned hdrlen;
 
 static void rx_post(uint16_t id)
 {
-    rxq.desc[id].addr = dma_addr(rxbuf[id]);
-    rxq.desc[id].len = BUFSZ;
-    rxq.desc[id].flags = VQ_WRITE;
-    uint16_t idx = rxq.avail[1];
-    rxq.avail[2 + idx % rxq.size] = id;
-    dma_wmb();
-    rxq.avail[1] = (uint16_t)(idx + 1);
+    vq_set(&rxq, id, dma_addr(rxbuf[id]), BUFSZ, VQ_WRITE, 0);
+    vq_give(&rxq, id);
 }
 
 /* sent frames: their descriptors are free again (no more than there are:
@@ -48,7 +43,7 @@ static void rx_post(uint16_t id)
 static void tx_reclaim(void)
 {
     while (tx_nfree < nbuf) {
-        uint16_t used_idx = *(volatile uint16_t *)(txq.used + 2);
+        uint16_t used_idx = vq_used_idx(&txq);
         if (txq.last_used == used_idx)
             break;
         txq.last_used++;
@@ -79,11 +74,10 @@ static void net_irq_body(void)
        keeps moving its used index would keep the handler here forever) */
     int posted = 0;
     for (uint32_t budget = rxq.size; budget > 0; budget--) {
-        uint16_t used_idx = *(volatile uint16_t *)(rxq.used + 2);
+        uint16_t used_idx = vq_used_idx(&rxq);
         if (rxq.last_used == used_idx)
             break;
-        volatile uint32_t *e = (volatile uint32_t *)(rxq.used + 4 + 8 * (rxq.last_used % rxq.size));
-        uint32_t id = e[0], len = e[1];
+        uint32_t len, id = vq_used_id(&rxq, rxq.last_used, &len);
         rxq.last_used++;
         if (id >= nbuf)                 /* (the device's word: not one of ours) */
             continue;
@@ -110,13 +104,8 @@ static int virtio_send(struct netdev *dev, const void *frame, size_t len)
     tx_nfree--;
     memset(txbuf[id], 0, hdrlen);
     memcpy(txbuf[id] + hdrlen, frame, len);
-    txq.desc[id].addr = dma_addr(txbuf[id]);
-    txq.desc[id].len = (uint32_t)(len + hdrlen);
-    txq.desc[id].flags = 0;
-    uint16_t idx = txq.avail[1];
-    txq.avail[2 + idx % txq.size] = id;
-    dma_wmb();
-    txq.avail[1] = (uint16_t)(idx + 1);
+    vq_set(&txq, id, dma_addr(txbuf[id]), (uint32_t)(len + hdrlen), 0, 0);
+    vq_give(&txq, id);
     vio_kick(&vio, &txq);
     dev->tx_packets++;
     dev->tx_bytes += len;

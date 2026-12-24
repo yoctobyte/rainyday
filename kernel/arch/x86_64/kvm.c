@@ -736,6 +736,11 @@ static uint32_t entry_controls(const struct kvm_vcpu *v)
 static void vmcs_load(struct kvm_vcpu *v)
 {
     int c = cpu_index();
+    static uint64_t last_vmcs[MAXCPU];
+    if (last_vmcs[c] != v->vmcs) {      /* (0163: another vCPU here, maybe another VM's: Linux's IBPB) */
+        cpu_ibpb();
+        last_vmcs[c] = v->vmcs;
+    }
     vmptrld(v->vmcs);
     v->cpu = c;
     if (v->fresh) {

@@ -1651,7 +1651,7 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
         memset(si, 0, sizeof si);
         if (w.pid) {
             si[0] = SIGCHLD;
-            si[2] = w.code;
+            si[SI_CODE_AT] = w.code;
             int u = SI_FIELDS / 4;
             si[u] = w.pid;
             si[u + 1] = (int32_t)w.uid;

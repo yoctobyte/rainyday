@@ -194,7 +194,8 @@ int main(void)
             cl[0] = 0;
         fclose(cf);
     }
-    int bench = !strstr(cl, "invariants=1");    /* (each fault checked: far too slow for 256 MiB) */
+    int bench = !strstr(cl, "invariants=1") &&  /* (each fault checked: far too slow for 256 MiB) */
+                (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE) >= 400 * M;     /* (it has to fit) */
     for (int off = 1; bench && off >= 0; off--) {
     prctl(PR_SET_THP_DISABLE, off, 0, 0, 0);
     char *b = aligned(len);

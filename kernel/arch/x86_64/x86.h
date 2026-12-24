@@ -139,5 +139,11 @@ static inline uint64_t xgetbv(uint32_t which)  /* only with CR4.OSXSAVE */
 
 const char *cpu_vulnerability(const char *name);        /* cpuinfo.c */
 const char *cpu_mitigation(const char *name);   /* cpu.c, for cpuinfo.c's cpu_vulnerability */
+extern int cpu_ibpb_on;                         /* cpu.c: IBPB used (0163: Spectre v2) */
+void cpu_ibpb(void);                            /* the branch predictors emptied (when cpu_ibpb_on) */
+struct proc;
+void cpu_ibpb_switch(const struct proc *p);     /* at a switch to p: IBPB if another user's process ran here */
+extern const int kernel_retpolines;             /* retpoline.S (gcc's build: 1) or noretpoline.c (pxx's: 0) */
+void cpu_rsb_fill(void);                        /* the return stack buffer refilled (retpoline.S) */
 
 #endif

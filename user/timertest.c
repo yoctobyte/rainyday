@@ -221,11 +221,17 @@ int main(void)
     struct timespec dl;
     clock_gettime(CLOCK_REALTIME, &dl);
     dl.tv_sec += 2;
+    int waited = 0;
+    long w0 = now_ms(CLOCK_MONOTONIC);
     while (!thread_runs)
-        if (pthread_cond_timedwait(&cv, &mu, &dl) != 0)
+        if ((waited = pthread_cond_timedwait(&cv, &mu, &dl)) != 0)
             break;
+    w0 = now_ms(CLOCK_MONOTONIC) - w0;
+    int runs = thread_runs;
     pthread_mutex_unlock(&mu);
-    check("thread ran", thread_runs == 1 && thread_value == &cookie);
+    if (runs != 1)
+        printf("timertest: %d runs; waited %ld ms: %d\n", runs, w0, waited);
+    check("thread ran", runs == 1 && thread_value == &cookie);
     timer_delete(t6);
 
     /* the kernel refuses what it does not know */

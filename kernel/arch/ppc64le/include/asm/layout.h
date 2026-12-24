@@ -29,6 +29,8 @@
 #define ARCH_KSTACK_SIZE (24 * 1024)         /* (each call takes 32 bytes more than elsewhere at least, the registers 1.5 KiB:
                                                 TCP to itself over lo went past 16) */
 #define ARCH_TTY_NAME "hvc0"                   /* another node for ttyS0 */
+#define ARCH_PPC_ABI                         /* mlockall's flags, the order in shmid64_ds */
+#define ARCH_SKIP_ENOSYS                     /* (a call a tracer takes away: ptrace.c) */
 #define ARCH_OWN_ABI                         /* asm/abi.h: ioctl numbers, termios, socket options */
 
 

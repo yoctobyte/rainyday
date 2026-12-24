@@ -26,6 +26,10 @@ static uint32_t altstack_flags(struct proc *p, uint64_t sp);
 #define SS_AUTODISARM (1u << 31)
 #define MINSIGSTKSZ   2048
 
+#ifndef ARCH_SIGSET_SIZE
+#define ARCH_SIGSET_SIZE 8
+#endif
+
 #define STOPSIGS (SIGBIT(SIGSTOP) | SIGBIT(SIGTSTP) | SIGBIT(SIGTTIN) | SIGBIT(SIGTTOU))
 
 static int default_ignored(int sig)
@@ -62,9 +66,9 @@ void siginfo_out(int sig, const struct ksiginfo *k, void *out)
     uint8_t *b = out, *u = b + SI_FIELDS;
     memset(b, 0, 128);
     *(int32_t *)b = sig;
-    *(int32_t *)(b + 8) = k->code;
+    ((int32_t *)out)[SI_CODE_AT] = k->code;
     if (sig == SIGSYS && k->code == 1) {        /* SYS_SECCOMP */
-        *(int32_t *)(b + 4) = k->err;
+        ((int32_t *)out)[SI_ERRNO_AT] = k->err;
         put_word(u, k->addr);                   /* si_call_addr */
         *(int32_t *)(u + UWORD) = k->status;    /* si_syscall */
         *(uint32_t *)(u + UWORD + 4) = k->arch; /* si_arch */
@@ -564,20 +568,27 @@ struct stack_k {
     uint64_t size;
 };
 #define STACK_T_SIZE (UWORD == 4 ? 12 : 24)
+#ifdef ARCH_STACK_T_SIZE_FIRST
+#define STACK_T_LEN   UWORD
+#define STACK_T_FLAGS (2 * UWORD)
+#else
+#define STACK_T_FLAGS UWORD
+#define STACK_T_LEN   (2 * UWORD)
+#endif
 
 static void stack_in(struct stack_k *s, const uint8_t *b)
 {
     s->sp = get_word(b);
-    memcpy(&s->flags, b + UWORD, 4);
-    s->size = get_word(b + 2 * UWORD);
+    memcpy(&s->flags, b + STACK_T_FLAGS, 4);
+    s->size = get_word(b + STACK_T_LEN);
 }
 
 void stack_out(uint8_t *b, uint64_t sp, int32_t flags, uint64_t size)
 {
     memset(b, 0, STACK_T_SIZE);
     put_word(b, sp);
-    memcpy(b + UWORD, &flags, 4);
-    put_word(b + 2 * UWORD, size);
+    memcpy(b + STACK_T_FLAGS, &flags, 4);
+    put_word(b + STACK_T_LEN, size);
 }
 
 long sys_sigaltstack(unsigned long uss, unsigned long uoss)
@@ -610,12 +621,37 @@ long sys_sigaltstack(unsigned long uss, unsigned long uoss)
 #else
 #define SIGACTION_WORDS 3
 #endif
-#define SIGACTION_SIZE (SIGACTION_WORDS * UWORD + 8)
+#define SIGACTION_SIZE (SIGACTION_WORDS * UWORD + ARCH_SIGSET_SIZE)
+#ifdef ARCH_SIGACTION_FLAGS_FIRST       /* (flags, handler: MIPS) */
+#define SIGACTION_HANDLER UWORD
+#define SIGACTION_FLAGS   0
+#else
+#define SIGACTION_HANDLER 0
+#define SIGACTION_FLAGS   UWORD
+#endif
+
+/* a program's sigset_t: 64 signals, and on MIPS as many again that are not there */
+long sigset_in(uint64_t *m, unsigned long va, uint64_t size)
+{
+    uint64_t v;
+    if (size != ARCH_SIGSET_SIZE)
+        return -EINVAL;
+    if (get_user(v, va))
+        return -EFAULT;
+    *m = ubits(v);
+    return 0;
+}
+
+long sigset_out(uint64_t m, unsigned long va)
+{
+    uint64_t v[ARCH_SIGSET_SIZE / 8] = { ubits(m) };
+    return copy_to_user(va, v, sizeof v) ? -EFAULT : 0;
+}
 
 long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size)
 {
     struct proc *p = current;
-    if (sig < 1 || sig > NSIG || size != 8)
+    if (sig < 1 || sig > NSIG || size != ARCH_SIGSET_SIZE)
         return -EINVAL;
     sig = (int)array_index_nospec(sig, NSIG + 1);  /* (0163) */
     if (act && (sig == SIGKILL || sig == SIGSTOP))
@@ -625,11 +661,11 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
     if (act) {      /* copied in before anything changes */
         if (copy_from_user(b, act, SIGACTION_SIZE))
             return -EFAULT;
-        n.handler = get_word(b);
-        n.flags = get_word(b + UWORD);
+        n.handler = get_word(b + SIGACTION_HANDLER);
+        n.flags = get_word(b + SIGACTION_FLAGS);
         n.restorer = SIGACTION_WORDS > 2 ? get_word(b + 2 * UWORD) : 0;
         memcpy(&n.mask, b + SIGACTION_WORDS * UWORD, 8);
-        n.mask &= ~UNBLOCKABLE;
+        n.mask = ubits(n.mask) & ~UNBLOCKABLE;
     }
     struct k_sigaction old = p->sighand->act[sig];
     if (act) {
@@ -641,8 +677,10 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
         }
     }
     if (oact) {
-        put_word(b, old.handler);
-        put_word(b + UWORD, old.flags);
+        old.mask = ubits(old.mask);
+        memset(b, 0, sizeof b);
+        put_word(b + SIGACTION_HANDLER, old.handler);
+        put_word(b + SIGACTION_FLAGS, old.flags);
         if (SIGACTION_WORDS > 2)
             put_word(b + 2 * UWORD, old.restorer);
         memcpy(b + SIGACTION_WORDS * UWORD, &old.mask, 8);
@@ -655,12 +693,12 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
 long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t size)
 {
     struct proc *p = current;
-    if (size != 8)
+    if (size != ARCH_SIGSET_SIZE)
         return -EINVAL;
     uint64_t old = p->sig_blocked;
     if (set) {
         uint64_t s;
-        if (get_user(s, set))
+        if (sigset_in(&s, set, size))
             return -EFAULT;
         switch (how) {
         case 0: p->sig_blocked |= s; break;     /* SIG_BLOCK */
@@ -670,7 +708,7 @@ long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t
         }
         p->sig_blocked &= ~UNBLOCKABLE;
     }
-    if (oset && put_user(old, oset))
+    if (oset && sigset_out(old, oset))
         return -EFAULT;
     return 0;
 }

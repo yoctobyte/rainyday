@@ -7,7 +7,7 @@
 #                        output and QEMU exit status 33 (exit 0)
 #   make selfhost        boot pxx's source tree and have pxx compile itself
 #   make PROFILE=microvm another set of units (config/<profile>.mk; default pc)
-#   make check-units     no #if on a CONFIG_ in .c files
+#   make check-units     no #if on a CONFIG_ in .c files; ext2's disk fields always converted
 
 TOOLCHAIN ?= pxx
 PXX       ?= pascal26
@@ -131,11 +131,13 @@ selfhost: $(BUILD)/rainyday.elf
 # "unit-ifdef-ok" and a reason on the same line, and its file includes
 # "config.h" itself: else the #ifdef sees nothing defined and quietly takes
 # the "off" side (mm/kmalloc.c's large-block cache was off so, ticket 0060).
-check-units:
+check-units: $(CONFIG_H)
 	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)\b.*CONFIG_' $$(find . -name '*.c' -not -path './build/*') | grep -v unit-ifdef-ok); \
 	 if [ -n "$$bad" ]; then echo "$$bad"; echo 'check-units: #if on CONFIG_ in .c files (see docs/design.md)'; exit 1; fi; \
 	 for f in $$(grep -lE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)\b.*CONFIG_' $$(find . -name '*.c' -not -path './build/*')); do \
 	   grep -q '^#include "config.h"' $$f || { echo "$$f: a CONFIG_ #if without its own #include \"config.h\""; exit 1; }; done; \
+	 $(CC) -std=gnu11 -ffreestanding -fsyntax-only -w -DDISK_CHECK -I$(BUILD)/include -Iinclude -Iarch/x86_64/include -Iarch/x86_64 -I../include/uapi fs/ext2.c || \
+	   { echo 'fs/ext2.c: a disk field used without ld16/ld32/dsk16/dsk32'; exit 1; }; \
 	 echo 'check-units: ok'
 
 clean:

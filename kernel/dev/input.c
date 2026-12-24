@@ -456,6 +456,17 @@ static long out(unsigned long arg, const void *src, uint32_t have, uint32_t room
     return n;
 }
 
+/* a bitmap: an array of the program's longs */
+static long out_bits(unsigned long arg, const uint64_t *b, uint32_t have, uint32_t room)
+{
+    uint64_t v[(KEY_CNT + 63) / 64];
+    if (have > sizeof v)
+        have = sizeof v;
+    for (uint32_t i = 0; i < have / 8; i++)
+        v[i] = ubits(b[i]);
+    return out(arg, v, have, room);
+}
+
 static long out_str(unsigned long arg, const char *s, uint32_t room)
 {
     if (!s)
@@ -487,15 +498,15 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         case 0x07: return out_str(arg, d->id.bustype == BUS_I8042 ?
                                   (d->num ? "isa0060/serio1/input0" : "isa0060/serio0/input0") : 0, size);
         case 0x08: return out_str(arg, 0, size);
-        case 0x09: return out(arg, d->propbit, 8, size);
-        case 0x18: flush_type(c, EV_KEY); return out(arg, d->key, sizeof d->key, size);
-        case 0x19: flush_type(c, EV_LED); return out(arg, d->led, 8, size);
+        case 0x09: return out_bits(arg, d->propbit, 8, size);
+        case 0x18: flush_type(c, EV_KEY); return out_bits(arg, d->key, sizeof d->key, size);
+        case 0x19: flush_type(c, EV_LED); return out_bits(arg, d->led, 8, size);
         case 0x1a: {
             flush_type(c, EV_SND);
             uint64_t z = 0;
             return out(arg, &z, 8, size);
         }
-        case 0x1b: flush_type(c, EV_SW); return out(arg, d->sw, 8, size);   /* EVIOCGSW */
+        case 0x1b: flush_type(c, EV_SW); return out_bits(arg, d->sw, 8, size);   /* EVIOCGSW */
         case 0x84: { int ff = 0; return out(arg, &ff, 4, size) < 0 ? -EFAULT : 0; }
         }
         if (nr >= 0x20 && nr < 0x40) {          /* EVIOCGBIT(type, len) */
@@ -507,7 +518,7 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
                 unsigned k = (unsigned)array_index_nospec(nr - 0x20, 0x20);     /* (0163) */
                 return out(arg, zero, len[k] ? len[k] : 8, size);
             }
-            return out(arg, b, (uint32_t)(max + 63) / 64 * 8, size);   /* (whole longs, as Linux) */
+            return out_bits(arg, b, (uint32_t)(max + 63) / 64 * 8, size);   /* (whole longs, as Linux) */
         }
         if (nr >= 0x40 && nr < 0x80 && size >= sizeof(struct input_absinfo))  /* EVIOCGABS */
             return out(arg, &d->abs[array_index_nospec(nr - 0x40, 0x40)], sizeof(struct input_absinfo), size) < 0 ? -EFAULT : 0;

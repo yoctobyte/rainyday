@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 #include <linux/fuse.h>
+#include "../ownabi.h"
 #include "../fuse.h"
 #include "../fs.h"
 #include "../proc.h"
@@ -375,7 +376,7 @@ long fuse_dev_write(struct file *f, const void *buf, uint64_t n)
         return -ENOENT;
     unlink_req(&c->sent, 0, r);
     if (h.error) {
-        r->error = h.error < 0 && h.error > -4096 ? h.error : -EIO;
+        r->error = h.error < 0 && h.error > -4096 ? -errno_in(-h.error) : -EIO;
     } else {
         uint64_t len = n - sizeof h;
         if (len > r->outcap)

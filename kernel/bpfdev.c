@@ -12,6 +12,7 @@
    two when it is made, and jumps go forward only, so it ends. What goes
    wrong says no. */
 #include <stdint.h>
+#include "endian.h"
 #include "bpfdev.h"
 #include "cgroup.h"
 #include "cred.h"
@@ -152,6 +153,14 @@ static int taken(uint8_t op, int wide, uint64_t a, uint64_t b)
 
 static const uint8_t sizes[4] = { 4, 2, 1, 8 };
 
+/* an instruction's two registers: 4-bit fields, the destination first,
+   which is the low half of the byte or (big-endian) the high one */
+static int dst_reg(const struct insn *i) { return CPU_BIG_ENDIAN ? i->regs >> 4 : i->regs & 15; }
+static int src_reg(const struct insn *i) { return CPU_BIG_ENDIAN ? i->regs & 15 : i->regs >> 4; }
+
+/* the low size bytes of a register, where they lie in it */
+static uint8_t *low(uint64_t *r, uint32_t size) { return (uint8_t *)r + (CPU_BIG_ENDIAN ? 8 - size : 0); }
+
 static int run(const struct prog *p, const uint32_t *context)
 {
     uint64_t r[11];
@@ -164,7 +173,7 @@ static int run(const struct prog *p, const uint32_t *context)
     for (int pc = 0; pc < p->n; pc++) {
         const struct insn *i = &p->insns[pc];
         uint8_t cls = i->code & 7, op = i->code & 0xF0;
-        uint64_t *d = &r[i->regs & 15], s = r[i->regs >> 4], imm = (uint64_t)(int64_t)i->imm;
+        uint64_t *d = &r[dst_reg(i)], s = r[src_reg(i)], imm = (uint64_t)(int64_t)i->imm;
         uint32_t size = sizes[(i->code >> 3) & 3];
         switch (cls) {
         case 0:                         /* a 64-bit number, in two */
@@ -175,18 +184,18 @@ static int run(const struct prog *p, const uint32_t *context)
             if (!(m = at(s + (uint64_t)(int64_t)i->off, size, ctx, stack, 0)))
                 return 0;
             *d = 0;
-            memcpy(d, m, size);         /* (every machine here is little-endian) */
+            memcpy(low(d, size), m, size);
             break;
         case 2:
         case 3:
             if (!(m = at(*d + (uint64_t)(int64_t)i->off, size, ctx, stack, 1)))
                 return 0;
-            memcpy(m, cls == 2 ? &imm : &s, size);
+            memcpy(m, low(cls == 2 ? &imm : &s, size), size);
             break;
         case 4:
         case 7:
             if (op == 0xD0)
-                *d = (i->code & 8) ? swab(*d, i->imm) : i->imm == 64 ? *d : *d & ((1ull << i->imm) - 1);
+                *d = ((i->code & 8) != 0) != CPU_BIG_ENDIAN ? swab(*d, i->imm) : i->imm == 64 ? *d : *d & ((1ull << i->imm) - 1);
             else if (!alu(op, cls == 7, d, (i->code & 8) ? s : imm))
                 return 0;
             break;
@@ -206,7 +215,7 @@ static int check(const struct prog *p)
     int n = p->n;
     for (int pc = 0; pc < n; pc++) {
         const struct insn *i = &p->insns[pc];
-        uint8_t cls = i->code & 7, op = i->code & 0xF0, dst = i->regs & 15, src = i->regs >> 4;
+        uint8_t cls = i->code & 7, op = i->code & 0xF0, dst = (uint8_t)dst_reg(i), src = (uint8_t)src_reg(i);
         if (dst > 10 || src > 10)
             return -EINVAL;
         if (dst == 10 && (cls == 0 || cls == 1 || cls == 4 || cls == 7))

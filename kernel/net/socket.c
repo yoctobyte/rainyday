@@ -6,12 +6,15 @@
 #ifdef ARCH_OWN_ABI
 #include "asm/abi.h"
 #endif
+#include "../ownabi.h"
 #include "net.h"
 #include "socket.h"
 #include "../landlock.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../ns.h"
+
+#define NL_FAMILY (CPU_BIG_ENDIAN ? AF_NETLINK << 16 : AF_NETLINK)      /* struct sockaddr_nl's first word: the family, 16 bits, and padding */
 #include "../cred.h"
 #include "../errno.h"
 #include "../uaccess.h"
@@ -988,7 +991,7 @@ static uint32_t nl_port(void)
 /* struct sockaddr_nl: family, pad, port id, groups */
 static int put_nl_addr(unsigned long addr, unsigned long lenp, uint32_t port)
 {
-    uint32_t sa[3] = { AF_NETLINK, port, 0 };
+    uint32_t sa[3] = { NL_FAMILY, port, 0 };
     uint32_t len;
     if (get_user(len, lenp))
         return -EFAULT;
@@ -1141,7 +1144,7 @@ static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t
         uint8_t a6[28];                 /* family, port, flowinfo, address, scope id */
         if (len < 2 || copy_from_user(a6, addr, 2))
             return len < 2 ? -EINVAL : -EFAULT;
-        if ((a6[0] | a6[1] << 8) == 10) {
+        if (a6[CPU_BIG_ENDIAN] == 10 && !a6[!CPU_BIG_ENDIAN]) {
             if (len < 24)
                 return -EINVAL;
             memset(a6 + 24, 0, 4);      /* (24 bytes: no scope id, as Linux's old form) */
@@ -1184,7 +1187,7 @@ static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t
 static uint32_t name6(uint8_t *a6, uint32_t ip, uint16_t port)
 {
     memset(a6, 0, 28);
-    a6[0] = 10;
+    a6[CPU_BIG_ENDIAN] = 10;
     a6[2] = (uint8_t)(port >> 8);
     a6[3] = (uint8_t)port;
     if (ip) {
@@ -1204,7 +1207,7 @@ static int put_addr6(unsigned long addr, unsigned long lenp, const uint8_t *a, u
         return -EFAULT;
     uint8_t a6[28];
     memset(a6, 0, sizeof a6);
-    a6[0] = 10;
+    a6[CPU_BIG_ENDIAN] = 10;
     a6[2] = (uint8_t)(port >> 8);
     a6[3] = (uint8_t)port;
     memcpy(a6 + 8, a, 16);
@@ -1623,7 +1626,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     } else if (s->type == SOCK_STREAM) {
         put_addr(s, addr, lenp, s->rip, s->rport);
     } else if (s->domain == AF_NETLINK) {
-        uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
+        uint32_t sa[3] = { NL_FAMILY, from.nl_port, from.nl_groups };
         uint32_t len;
         if (get_user(len, lenp) == 0 && copy_to_user(addr, sa, len < 12 ? len : 12) == 0) {
             len = 12;
@@ -1658,7 +1661,11 @@ struct msghdr_k {
     int32_t flags, pad2;
 };
 
+#ifdef ARCH_SOL_SOCKET                  /* (as programs number it) */
+#define SOL_SOCKET_K ARCH_SOL_SOCKET
+#else
 #define SOL_SOCKET_K 1
+#endif
 #define SCM_RIGHTS_K 1
 #define SCM_MAX_FD   253                /* (Linux's limit per message) */
 #define MSG_CTRUNC_K 0x08
@@ -1877,7 +1884,8 @@ static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, c
     }
     uint8_t c[32];                      /* sock_extended_err 16, sockaddr_in 16 */
     memset(c, 0, sizeof c);
-    memcpy(c, &e->ee_errno, 4);
+    uint32_t no = (uint32_t)errno_out((int)e->ee_errno);
+    memcpy(c, &no, 4);
     c[4] = e->origin, c[5] = e->type, c[6] = e->code;
     memcpy(c + 8, &e->info, 4);
     struct sockaddr_in_k off_sa;
@@ -1962,7 +1970,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (named && s->domain == AF_UNIX) {
             m->namelen = unix_sender(s, m->name, m->namelen);
         } else if (named && s->domain == AF_NETLINK) {
-            uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
+            uint32_t sa[3] = { NL_FAMILY, from.nl_port, from.nl_groups };
             copy_to_user(m->name, sa, m->namelen < 12 ? m->namelen : 12);
             m->namelen = 12;
         } else if (named && s->domain == AF_PACKET) {
@@ -1974,7 +1982,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         } else if (named && (from.is6 || s->in6)) {
             uint8_t a6[28];
             memset(a6, 0, sizeof a6);
-            a6[0] = 10;
+            a6[CPU_BIG_ENDIAN] = 10;
             a6[2] = (uint8_t)(sport >> 8), a6[3] = (uint8_t)sport;
             memcpy(a6 + 8, from.is6 ? from.src6 : s->rip6, 16);
             uint32_t sc = from.is6 ? from.scope6 : s->scope6;
@@ -2420,7 +2428,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     int32_t v = 0;
     if (level == SOL_SOCKET) {
         switch (opt) {
-        case SO_TYPE:  v = s->type; break;
+        case SO_TYPE:  v = socktype_out(s->type); break;
         case SO_DOMAIN: v = s->v6 ? 10 : s->domain; break;
         case SO_PROTOCOL: v = s->domain == AF_UNIX ? 0 : s->proto; break;
         case SO_ACCEPTCONN: v = s->listening; break;
@@ -2428,7 +2436,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         case 6: v = s->broadcast; break;            /* SO_BROADCAST */
         case 2: v = s->reuseaddr; break;            /* SO_REUSEADDR */
         case SO_ERROR:
-            v = s->err ? s->err : (s->type == SOCK_STREAM ? tcp_error(s) : 0);
+            v = errno_out(s->err ? s->err : (s->type == SOCK_STREAM ? tcp_error(s) : 0));
             s->err = 0;
             break;
         case SO_RCVBUF:

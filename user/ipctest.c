@@ -26,7 +26,7 @@
 #define BIG      (1UL << 36)
 #define PLACE    0x2000000000UL
 #define NEAR     0x1000000000UL
-#elif defined __arm__ || defined __i386__
+#elif defined __arm__ || defined __i386__ || defined __mips__
 #define PAST_END 0x70000000UL
 #define BIG      (1UL << 29)
 #define PLACE    0x40000000UL

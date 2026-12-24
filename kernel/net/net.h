@@ -6,6 +6,7 @@
 #define RAINYDAY_NET_H
 
 #include <stdint.h>
+#include "../endian.h"
 #include "config.h"
 #include <stddef.h>
 
@@ -22,13 +23,10 @@
 #define IPPROTO_ICMPV6 58
 
 /* byte order */
-static inline uint16_t htons(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
-static inline uint16_t ntohs(uint16_t v) { return htons(v); }
-static inline uint32_t htonl(uint32_t v)
-{
-    return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
-}
-static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
+static inline uint16_t htons(uint16_t v) { return to_be16(v); }
+static inline uint16_t ntohs(uint16_t v) { return to_be16(v); }
+static inline uint32_t htonl(uint32_t v) { return to_be32(v); }
+static inline uint32_t ntohl(uint32_t v) { return to_be32(v); }
 
 #define IP4(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 

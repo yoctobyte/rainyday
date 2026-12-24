@@ -3,6 +3,7 @@
    partition from 5 on, or a GPT's); a partition's I/O is its disk's,
    moved by where the partition starts. Each has its node in devtmpfs. */
 #include <stdint.h>
+#include "../endian.h"
 #include "blk.h"
 #include "../uabi.h"
 #include "../fs.h"
@@ -185,11 +186,12 @@ static void scan_logical(struct blkdev *disk, uint8_t *sec, uint64_t ext, uint64
             return;
         struct mbr_entry e[2];
         memcpy(e, sec + 446, sizeof e);
+        uint32_t next = to_le32(e[1].lba);
         if (e[0].type && e[0].count)
-            add_lba(disk, n, here + e[0].lba, e[0].count);
-        if (!is_extended(e[1].type) || !e[1].lba || e[1].lba >= ext_count)
+            add_lba(disk, n, here + to_le32(e[0].lba), to_le32(e[0].count));
+        if (!is_extended(e[1].type) || !next || next >= ext_count)
             return;
-        here = ext + e[1].lba;          /* the next: relative to the extended one */
+        here = ext + next;          /* the next: relative to the extended one */
     }
 }
 
@@ -203,6 +205,7 @@ static int scan_gpt(struct blkdev *disk, uint8_t *sec)
     memcpy(&lba, sec + 72, 8);
     memcpy(&count, sec + 80, 4);
     memcpy(&esize, sec + 84, 4);
+    lba = to_le64(lba), count = to_le32(count), esize = to_le32(esize);
     if (esize < 128 || esize > 512 || (512 % esize) != 0 || lba > disk->sectors / k)
         return 0;
     uint32_t per = 512 / esize;
@@ -216,6 +219,7 @@ static int scan_gpt(struct blkdev *disk, uint8_t *sec)
         uint64_t first, last;
         memcpy(&first, e + 32, 8);
         memcpy(&last, e + 40, 8);
+        first = to_le64(first), last = to_le64(last);
         if (last >= first)
             add_lba(disk, (int)(i + 1), first, last - first + 1);   /* named by its entry */
     }
@@ -239,9 +243,9 @@ static void scan(struct blkdev *disk)
                 if (!e[i].type || !e[i].count)
                     continue;
                 if (is_extended(e[i].type))
-                    scan_logical(disk, sec, e[i].lba, e[i].count);
+                    scan_logical(disk, sec, to_le32(e[i].lba), to_le32(e[i].count));
                 else
-                    add_lba(disk, i + 1, e[i].lba, e[i].count);
+                    add_lba(disk, i + 1, to_le32(e[i].lba), to_le32(e[i].count));
             }
         }
     }

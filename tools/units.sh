@@ -17,7 +17,7 @@
 #                 real PCs take and -kernel never does (ticket 0109: CR0.WP was left off there)
 # UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
 #                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
-# ARCH=aarch64    (or armv7, armv6, i686, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
+# ARCH=aarch64    (or armv7, armv6, i686, mips, riscv64, loongarch64, ppc64le) KERNEL is that arch's Image: the tests built by clang with glibc, run on
 #                 QEMU's virt (MACHINE=..., QEMU_CPU="-cpu max"); tools/arch-fetch.sh ARCH first.
 #                 No list: the quick one, less what is x86's alone
 # Prints "units: N/M ok" last; exits 1 unless all passed.
@@ -29,6 +29,7 @@ inotest timertest sigtest evtest systest memtest locktest credtest limtest threa
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
 fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest dirpostest wow64test"
 arch=${ARCH:-x86_64}
+extra=()
 # (speedtest: minutes under emulation; name it to run it)
 x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest syscall32test vfiotest speedtest wow64test "
 if [[ $arch != x86_64 ]]; then
@@ -40,6 +41,8 @@ if [[ $arch != x86_64 ]]; then
   # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
   # (no vDSO on i686)
+  # (nor on mips, nor a no-execute bit)
+  [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
   [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
@@ -52,6 +55,13 @@ if [[ $arch != x86_64 ]]; then
       QEMU_EXTRA="-dtb $payload/dtb/bcm2708-rpi-zero.dtb ${QEMU_EXTRA:-}" ;;
     i686) QEMU_CPU=${QEMU_CPU:--enable-kvm -cpu host} MACHINE=${MACHINE:-pc} BUSYBOX_RUN=env
       QEMU_EXTRA="-device isa-debug-exit,iobase=0xf4,iosize=0x04 ${QEMU_EXTRA:-}" ;;
+    # (the busybox is OpenWrt's, with its libc; no huge pages of a program's own checked yet)
+    mips) QEMU_CPU=${QEMU_CPU:--cpu 24Kf} MACHINE=${MACHINE:-malta} BUSYBOX=$payload/root/bin/busybox mem=256M
+      export BUSYBOX_LIST=$payload/applets; extra=("lib/ld-musl-mips-sf.so.1=$payload/root/lib/libc.so" "lib/libgcc_s.so.1=$payload/root/lib/libgcc_s.so.1")
+      # (QEMU for it unpacked there, if it is not installed)
+      if [[ -x $payload/qemu/usr/bin/qemu-system-mips ]]; then
+        export QEMU_MODULE_DIR=$payload/qemu/usr/lib/x86_64-linux-gnu/qemu; PATH=$payload/qemu/usr/bin:$PATH; QEMU_EXTRA="-L /usr/share/qemu ${QEMU_EXTRA:-}"
+      fi ;;
     *) QEMU_CPU=${QEMU_CPU:-} ;;
   esac
 fi
@@ -62,8 +72,7 @@ work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 [[ $arch == armv6 ]] && echo "date -s @$(date +%s) >/dev/null" >> "$work/run.sh"      # (a Raspberry Pi has no clock)
-small=; [[ $arch == armv[67] || $arch == i686 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
-extra=()
+small=; [[ $arch == armv[67] || $arch == i686 || $arch == mips ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 for t in "${tests[@]}"; do
   if [[ ${UNITCC:-gcc} == pxx ]]; then
     "${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}" --threadsafe -I"$here/../include/uapi" "$here/../user/$t.c" "$work/$t" >"$work/$t.cc" 2>&1 ||
@@ -95,7 +104,7 @@ if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
   timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
     ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
-    $([[ $arch == i686 ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
+    $([[ $arch == i686 || $arch == mips ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \

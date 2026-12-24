@@ -103,6 +103,8 @@ int main(void)
     static const unsigned int ret[] = { 0x4C000020 };
 #elif defined __powerpc__
     static const unsigned int ret[] = { 0x4E800020 };
+#elif defined __mips__
+    static const unsigned int ret[] = { 0x03E00008, 0 };
 #endif
     unsigned char *code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (code == MAP_FAILED) {

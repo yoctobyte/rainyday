@@ -24,9 +24,14 @@
 #define USER_TOP 0x0001000000000000UL
 #elif defined __riscv
 #define USER_TOP 0x0000004000000000UL
-#elif defined __arm__ || defined __i386__
+#elif defined __arm__ || defined __i386__ || defined __mips__
+#ifdef __mips__
+#define USER_TOP 0x7FFF8000UL
+#define KERNEL   0x80000000UL
+#else
 #define USER_TOP 0x80000000UL
 #define KERNEL   0xC0000000UL
+#endif
 #else
 #define USER_TOP 0x0000800000000000UL
 #endif

@@ -26,6 +26,9 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
 /* (the system call itself, not the C library's choice) */
 #ifdef SYS_mkdir
 #define NR_MKDIR SYS_mkdir
@@ -225,7 +228,7 @@ int main(void)
     p.events = POLLIN;
     CHECK(poll(&p, 1, 0) >= 0, "poll");
     close(keep);                         /* (the last: the listener goes) */
-    expect_line(in, "closed -1 38 busy -1 16");
+    expect_line(in, "closed -1 " STR(ENOSYS) " busy -1 16");
     int ws;
     waitpid(pid, &ws, 0);
     CHECK(WIFEXITED(ws) && WEXITSTATUS(ws) == 0, "the child: status %#x", ws);

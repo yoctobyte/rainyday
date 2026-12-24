@@ -8,6 +8,7 @@
    (and changes) user.host on xattr.host if the host made one. Prints
    "xattrtest: ok". */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <grp.h>
 #include <fcntl.h>
@@ -170,12 +171,12 @@ int main(int argc, char **argv)
     if (geteuid() == 0) {
         check("trusted", setxattr(f, "trusted.t", "root", 4, 0) == 0 && has(f, "trusted.t"));
         check("security", setxattr(f, "security.s", "sec", 3, 0) == 0);
-        struct vfs_cap_data caps = { VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE, { { 1u << 10, 0 }, { 0, 0 } } };
+        struct vfs_cap_data caps = { htole32(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE), { { htole32(1u << 10), 0 }, { 0, 0 } } };
         check("caps", setxattr(f, "security.capability", &caps, XATTR_CAPS_SZ_2, 0) == 0 &&
                       getxattr(f, "security.capability", v, sizeof v) == XATTR_CAPS_SZ_2);
         check("caps form", setxattr(f, "security.capability", "nonsense", 8, 0) == -1 && errno == EINVAL);
         struct { unsigned magic; struct { unsigned p, i; } d[2]; unsigned rootid; } v3 =
-            { VFS_CAP_REVISION_3, { { 1u << 12, 0 }, { 0, 0 } }, 0 };
+            { htole32(VFS_CAP_REVISION_3), { { htole32(1u << 12), 0 }, { 0, 0 } }, 0 };
         check("caps v3", setxattr(f, "security.capability", &v3, sizeof v3, 0) == 0 &&
                          getxattr(f, "security.capability", v, sizeof v) == XATTR_CAPS_SZ_2);
         removexattr(f, "security.capability");      /* (it would drop the s-bits' meaning) */

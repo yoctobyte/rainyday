@@ -56,11 +56,8 @@ static uint32_t answer(struct vi *v, int off, int bytes)
 
 static void give(struct vi *v, uint16_t slot)
 {
-    v->q.desc[slot] = (struct vq_desc){ dma_addr(&v->ev[slot]), sizeof v->ev[slot], VQ_WRITE, 0 };
-    uint16_t idx = v->q.avail[1];
-    v->q.avail[2 + idx % v->q.size] = slot;
-    dma_wmb();
-    v->q.avail[1] = (uint16_t)(idx + 1);
+    vq_set(&v->q, slot, dma_addr(&v->ev[slot]), sizeof v->ev[slot], VQ_WRITE, 0);
+    vq_give(&v->q, slot);
 }
 
 static void vi_irq(void)                /* any of them (a line may be shared) */
@@ -70,16 +67,16 @@ static void vi_irq(void)                /* any of them (a line may be shared) */
         if (!v->vio.msix)
             vio_isr(&v->vio);
         int got = 0;
-        while (v->q.last_used != *(volatile uint16_t *)(v->q.used + 2)) {
+        while (v->q.last_used != vq_used_idx(&v->q)) {
             dma_rmb();
-            uint32_t slot = *(volatile uint32_t *)(v->q.used + 4 + 8 * (v->q.last_used % v->q.size));
+            uint32_t n, slot = vq_used_id(&v->q, v->q.last_used, &n);
             v->q.last_used++;
             if (slot >= NEV || slot >= v->q.size)
                 continue;
             struct event e = v->ev[slot];
             give(v, (uint16_t)slot);
             got = 1;
-            input_event(v->in, e.type, e.code, (int)e.value);
+            input_event(v->in, to_le16(e.type), to_le16(e.code), (int)to_le32(e.value));
         }
         if (got)
             vio_kick(&v->vio, &v->q);

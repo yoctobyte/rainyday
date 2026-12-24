@@ -5,6 +5,7 @@
    the default route -- for root. Also the older interface ioctls
    (ifconfig, route) and /proc/net/dev and /proc/net/route. */
 #include <stdint.h>
+#include "../ownabi.h"
 #include "net.h"
 #include "socket.h"
 #include "nft.h"
@@ -198,7 +199,7 @@ static void reply_error(struct out *o, const struct nlmsghdr *req, int err)
 {
     /* NLM_F_CAPPED: only the request's header comes back */
     int32_t *e = begin(o, NLMSG_ERROR, 0x100, 4 + sizeof(struct nlmsghdr));
-    e[0] = err;
+    e[0] = -errno_out(-err);
     memcpy(e + 1, req, sizeof *req);
     end(o);
 }

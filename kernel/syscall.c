@@ -6,6 +6,7 @@
    a bad pointer -EFAULT. Not yet: the data of read, write and kin, which
    goes down to the files and drivers as a user pointer checked against
    the process's regions (user_ok) and then used directly. */
+#include "endian.h"
 #include "cgroup.h"
 #include "bpfdev.h"
 #define CLONE_INTO_CGROUP 0x200000000ULL
@@ -54,6 +55,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "asm/clock.h"
 #include "ns.h"
 #include "uabi.h"
+#include "ownabi.h"
 #include "kprof.h"
 #include "nospec.h"
 
@@ -1037,6 +1039,9 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
 }
 
 #ifdef ARCH_STAT64
+#ifdef ARCH_OWN_STAT64
+#include "asm/stat64.h"
+#else
 /* struct stat64 of ARM's and i386's 32-bit ABIs (their uapi asm/stat.h) */
 struct stat64_k {
     uint64_t dev;
@@ -1050,19 +1055,22 @@ struct stat64_k {
     uint64_t ino;
 };
 _Static_assert(sizeof(struct stat64_k) == (_Alignof(struct { uint64_t v; }) == 4 ? 96 : 104), "stat64");       /* (i386 aligns to 4) */
+#endif
 
 static long stat_out(unsigned long out, const struct linux_stat *s)
 {
     struct stat64_k k;
     memset(&k, 0, sizeof k);
-    k.dev = s->dev;
+    k.dev = (__typeof__(k.dev))s->dev;
     k.ino = s->ino;
+#ifndef ARCH_OWN_STAT64
     k.ino32 = (uint32_t)s->ino;
+#endif
     k.mode = s->mode;
     k.nlink = (uint32_t)s->nlink;
     k.uid = s->uid;
     k.gid = s->gid;
-    k.rdev = s->rdev;
+    k.rdev = (__typeof__(k.rdev))s->rdev;
     k.size = s->size;
     k.blksize = (uint32_t)s->blksize;
     k.blocks = (uint64_t)s->blocks;
@@ -2091,6 +2099,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         /* TTYHOST_NEW (Rainyday's): another tty-host master, made through
            one (whose opener had CAP_SYS_ADMIN): a confined driver makes one
            per device as they come (arg: O_NONBLOCK, O_CLOEXEC) */
+        arg = oflags_in((uint32_t)arg);
         if (!f->tty->host)
             return -ENOTTY;
         struct tty *t = tty_host_new();
@@ -3335,11 +3344,11 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
     if (uinfo) {
         if (u[0] != sig)
             return -EINVAL;
-        if ((u[2] >= 0 || u[2] == SI_TKILL) && (t->tgid != current->tgid || (flags & 4)))
+        if ((u[SI_CODE_AT] >= 0 || u[SI_CODE_AT] == SI_TKILL) && (t->tgid != current->tgid || (flags & 4)))
             return -EPERM;              /* (a sender's forged siginfo: to itself only; a group's
                                            others had it, as Linux refuses, the second audit) */
         memset(&k, 0, sizeof k);
-        k.code = u[2];
+        k.code = u[SI_CODE_AT];
         k.pid = u[SI_FIELDS / 4];
         k.uid = u[SI_FIELDS / 4 + 1];
         k.value = get_word(u + SI_FIELDS / 4 + 2);
@@ -3484,7 +3493,7 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, unsigned long uinfo)
     struct proc *t = proc_find_user(tid > 0 ? tid : tgid);
     if (!t || t->state == P_ZOMBIE || (tid > 0 && pid_vnr(t->tgid) != tgid))
         return -ESRCH;
-    if ((u[2] >= 0 || u[2] == SI_TKILL) && t->tgid != current->tgid)
+    if ((u[SI_CODE_AT] >= 0 || u[SI_CODE_AT] == SI_TKILL) && t->tgid != current->tgid)
         return -EPERM;
     if (!may_signal(t, sig))
         return -EPERM;
@@ -3492,7 +3501,7 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, unsigned long uinfo)
         return 0;
     struct ksiginfo k;
     memset(&k, 0, sizeof k);
-    k.code = u[2];
+    k.code = u[SI_CODE_AT];
     const int32_t *v = u + SI_FIELDS / 4;
     k.pid = v[0] > 0 && pid_global(v[0]) ? pid_global(v[0]) : v[0];  /* (shown again as given) */
     k.uid = v[1];
@@ -3703,11 +3712,10 @@ static long sys_pause(void)
 static long sys_rt_sigsuspend(unsigned long set, uint64_t size)
 {
     struct proc *p = current;
-    if (size != 8)
-        return -EINVAL;
     uint64_t m;
-    if (get_user(m, set))
-        return -EFAULT;
+    long e = sigset_in(&m, set, size);
+    if (e)
+        return e;
     p->saved_mask = p->sig_blocked;
     p->has_saved_mask = 1;
     p->sig_blocked = m & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
@@ -3722,11 +3730,12 @@ static int64_t timespec_ticks(const int64_t *ts);
 static long sys_rt_sigtimedwait(unsigned long set, unsigned long info, uint64_t tsp, uint64_t size)
 {
     struct proc *p = current;
-    if (size != 8)
-        return -EINVAL;
     uint64_t want;
     int64_t ts[2];
-    if (get_user(want, set) || (tsp && copy_from_user(ts, tsp, sizeof ts)))
+    long e = sigset_in(&want, set, size);
+    if (e)
+        return e;
+    if ((tsp && copy_from_user(ts, tsp, sizeof ts)))
         return -EFAULT;
     /* info is checked first too: a signal taken is not put back */
     if (info && !user_ok(info, 128))
@@ -3758,10 +3767,10 @@ static long sys_rt_sigtimedwait(unsigned long set, unsigned long info, uint64_t 
 
 static long sys_rt_sigpending(unsigned long set, uint64_t size)
 {
-    if (size != 8)
+    uint64_t m;
+    if (sigset_in(&m, set, size) == -EINVAL)
         return -EINVAL;
-    uint64_t m = current->sig_pending & current->sig_blocked;
-    return put_user(m, set);
+    return sigset_out(current->sig_pending & current->sig_blocked, set);
 }
 
 static long sys_pipe2(unsigned long fds, int flags)
@@ -3925,11 +3934,10 @@ static int wait_mask(unsigned long set, uint64_t size)
 {
     if (!set)
         return 0;
-    if (size != 8)
-        return -EINVAL;
     uint64_t m;
-    if (get_user(m, set))
-        return -EFAULT;
+    long e = sigset_in(&m, set, size);
+    if (e)
+        return (int)e;
     struct proc *p = current;
     p->saved_mask = p->sig_blocked;
     p->has_saved_mask = 1;
@@ -4045,11 +4053,10 @@ static long sys_timerfd_gettime_u(int fd, unsigned long its)
 
 static long sys_signalfd_u(int fd, unsigned long mask, uint64_t size, int flags)
 {
-    if (size != 8)
-        return -EINVAL;
     uint64_t m;
-    if (get_user(m, mask))
-        return -EFAULT;
+    long e = sigset_in(&m, mask, size);
+    if (e)
+        return e;
     return sys_signalfd4(fd, &m, flags);
 }
 
@@ -4072,6 +4079,8 @@ static long select_in(uint64_t *set, long words, long nfds, unsigned long rset, 
     if ((rset && copy_from_user(want_r, rset, bytes)) || (wset && copy_from_user(want_w, wset, bytes)) ||
         (eset && copy_from_user(want_e, eset, bytes)))
         return -EFAULT;                 /* (eset read only to fault as Linux does) */
+    for (int i = 0; i < words; i++)
+        want_r[i] = ubits(want_r[i]), want_w[i] = ubits(want_w[i]);
     for (long fd = nfds; fd < words * 64; fd++) {       /* (bits past nfds: not asked) */
         want_r[fd / 64] &= ~(1ULL << (fd % 64));
         want_w[fd / 64] &= ~(1ULL << (fd % 64));
@@ -4098,6 +4107,8 @@ static long select_in(uint64_t *set, long words, long nfds, unsigned long rset, 
             }
         }
         if (count || timeout_ticks == 0 || deadline_passed(deadline)) {
+            for (int i = 0; i < words; i++)
+                got_r[i] = ubits(got_r[i]), got_w[i] = ubits(got_w[i]);
             memset(want_e, 0, all);       /* (no exceptional conditions here) */
             if ((rset && copy_to_user(rset, got_r, bytes)) || (wset && copy_to_user(wset, got_w, bytes)) ||
                 (eset && copy_to_user(eset, want_e, bytes)))
@@ -4449,8 +4460,13 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
 }
 
 #ifdef USER_ILP32                       /* the size a program gives with it: 88 where 64 bits are 8-aligned */
+#ifdef ARCH_STATFS_FRSIZE_THIRD         /* (MIPS) */
+#define STATFS64_SIZE 96
+#define STATFS64_OK(n) ((n) == 96)
+#else
 #define STATFS64_SIZE 84
 #define STATFS64_OK(n) ((n) == 84 || (n) == 88)
+#endif
 #else
 #define STATFS64_OK(n) ((n) == 120)
 #endif
@@ -4481,6 +4497,19 @@ static long sys_statfs(struct path p, unsigned long out, int small)
         st->f_namelen = 255;
     }
 #ifdef USER_ILP32
+#ifdef ARCH_STATFS_FRSIZE_THIRD
+    struct {
+        uint32_t type, bsize, frsize, pad;
+        uint64_t n[5];
+        int32_t fsid[2];
+        uint32_t namelen, flags, spare[5], pad2;
+    } own = { (uint32_t)st->f_type, (uint32_t)st->f_bsize, (uint32_t)st->f_frsize, 0,
+              { st->f_blocks, st->f_bfree, st->f_files, st->f_ffree, st->f_bavail },
+              { st->f_fsid[0], st->f_fsid[1] }, (uint32_t)st->f_namelen, (uint32_t)st->f_flags, { 0 }, 0 };
+    _Static_assert(sizeof own == STATFS64_SIZE, "statfs64");
+    if (!small)
+        return copy_to_user(out, &own, sizeof own);
+#endif
     if (small) {
         if ((st->f_blocks | st->f_bfree | st->f_bavail | st->f_files | st->f_ffree) >> 32)
             return -EOVERFLOW;
@@ -4488,6 +4517,12 @@ static long sys_statfs(struct path p, unsigned long out, int small)
             (uint32_t)st->f_bfree, (uint32_t)st->f_bavail, (uint32_t)st->f_files, (uint32_t)st->f_ffree,
             (uint32_t)st->f_fsid[0], (uint32_t)st->f_fsid[1], (uint32_t)st->f_namelen,
             (uint32_t)st->f_frsize, (uint32_t)st->f_flags };
+#ifdef ARCH_STATFS_FRSIZE_THIRD
+        w[2] = own.frsize;
+        for (int i = 0; i < 5; i++)
+            w[3 + i] = (uint32_t)own.n[i];
+        w[8] = (uint32_t)own.fsid[0], w[9] = (uint32_t)own.fsid[1], w[10] = own.namelen, w[11] = own.flags;
+#endif
         return copy_to_user(out, w, sizeof w);
     }
     /* struct statfs64 of the 32-bit ABIs: 84 bytes of it */
@@ -4670,7 +4705,7 @@ static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
     if (!q)
         return err;
     uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
-    m &= online;
+    m = ubits(m) & online;
     if (!m)
         return -EINVAL;                 /* none of the CPUs there are */
     q->cpus_allowed = m == online ? 0 : m;
@@ -4699,7 +4734,7 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
 
 static long sys_mlockall(int flags)
 {
-#ifdef ARCH_OWN_ABI                     /* (powerpc's are 0x2000 on) */
+#ifdef ARCH_PPC_ABI                     /* (powerpc's are 0x2000 on) */
     flags = flags & 0x1FFF ? -1 : flags >> 13;
 #endif
     if (!flags || (flags & ~7))         /* MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT */
@@ -4924,7 +4959,10 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
             return e;
     }
     uint64_t flags = h[0], mode = h[1], resolve = h[2];
-    if ((flags >> 32) || (flags & ~(uint64_t)037777777))
+    if (flags >> 32)
+        return -EINVAL;
+    flags = oflags_in((uint32_t)flags);
+    if (flags & ~(uint64_t)037777777)
         return -EINVAL;
     if (mode & ~(uint64_t)07777)
         return -EINVAL;
@@ -5450,6 +5488,7 @@ static long caps_value(uint8_t *v, size_t size)
     if (size < 4)
         return -EINVAL;
     memcpy(&magic, v, 4);
+    magic = to_le32(magic);
     uint32_t rev = magic & 0xFF000000;
     if (rev == 0x02000000 && size == 20)
         return 20;
@@ -5458,7 +5497,7 @@ static long caps_value(uint8_t *v, size_t size)
         memcpy(&rootid, v + 20, 4);
         if (rootid != 0)
             return -EINVAL;
-        magic = (magic & ~0xFF000000u) | 0x02000000;
+        magic = to_le32((magic & ~0xFF000000u) | 0x02000000);
         memcpy(v, &magic, 4);
         return 20;
     }
@@ -5593,7 +5632,7 @@ static long sys_sched_getaffinity(int pid, uint64_t size, unsigned long mask)
     if (!q)
         return err;
     uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
-    uint64_t m = q->cpus_allowed ? q->cpus_allowed : online;
+    uint64_t m = ubits(q->cpus_allowed ? q->cpus_allowed : online);
     return put_user(m, mask) ? -EFAULT : 8;   /* (the 8 bytes it returns: the rest is not its) */
 }
 
@@ -5917,7 +5956,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
    32-bit time and rlimit/tms are translated (ilp32_time, below); the
    structures not yet laid out for it (the old stat family, adjtimex) are refused
    (ENOSYS: a libc falls back) rather than written past its buffer. */
-static const uint16_t ilp32_time64[][2] = {
+static const uint64_t ilp32_time64[][2] = {
     { __NR_clock_gettime64, __NR_clock_gettime },
     { __NR_clock_settime64, __NR_clock_settime },
     { __NR_clock_adjtime64, __NR_clock_adjtime },
@@ -5973,8 +6012,11 @@ static long ilp32_nr(uint64_t nr)
    while the call is), the 64-bit handler run on the copy, and the result
    narrowed back into the program's structure. */
 enum { T_TS = 1, T_TS2, T_ITS, T_TV, T_TV2, T_ITV, T_TMS, T_RLIM };
+#ifndef ARCH_RLIM32_INFINITY
+#define ARCH_RLIM32_INFINITY 0xFFFFFFFFu
+#endif
 enum { D_IN = 1, D_OUT = 2, D_INOUT = 3 };
-static const struct { uint16_t nr; uint8_t arg, kind, dir, arg2, kind2, dir2; } ilp32_t32[] = {
+static const struct { uint64_t nr; uint8_t arg, kind, dir, arg2, kind2, dir2; } ilp32_t32[] = {
     { __NR_clock_gettime,         1, T_TS,   D_OUT, 0, 0, 0 },
     { __NR_clock_getres,          1, T_TS,   D_OUT, 0, 0, 0 },
     { __NR_clock_settime,         1, T_TS,   D_IN, 0, 0, 0 },
@@ -6013,8 +6055,8 @@ static unsigned t32_words(int k)
 
 static int64_t t32_widen(int k, uint32_t w)
 {
-    if (k == T_RLIM)                    /* RLIM_INFINITY is ~0ULL in both */
-        return w == 0xFFFFFFFFu ? -1 : (int64_t)w;
+    if (k == T_RLIM)                    /* RLIM_INFINITY is ~0 in both (MIPS: the largest long) */
+        return w == ARCH_RLIM32_INFINITY ? -1 : (int64_t)w;
     if (k == T_TMS)
         return (int64_t)w;              /* (clock_t counts up) */
     return (int64_t)(int32_t)w;         /* time_t, long nsec/usec: signed */
@@ -6023,7 +6065,7 @@ static int64_t t32_widen(int k, uint32_t w)
 static uint32_t t32_narrow(int k, int64_t v)
 {
     if (k == T_RLIM)
-        return (uint64_t)v > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)v;
+        return (uint64_t)v > ARCH_RLIM32_INFINITY ? ARCH_RLIM32_INFINITY : (uint32_t)v;
     return (uint32_t)v;                 /* (32-bit time: Linux's compat truncates too) */
 }
 
@@ -6136,7 +6178,11 @@ static long dispatch(struct trapframe *tf)
        then the high (Linux/Xtensa's C convention; measured with
        qemu-xtensa -strace, 2026-11-26). Each onto its 64-bit call; one
        this ABI has no number for (it is past SYS_NR_BOUND): its handler. */
+#if CPU_BIG_ENDIAN                       /* (the high word first) */
+#define PAIR(hi, lo) ((uint32_t)(lo) | (uint64_t)(hi) << 32)
+#else
 #define PAIR(lo, hi) ((uint32_t)(lo) | (uint64_t)(hi) << 32)
+#endif
 #ifdef ARCH_PAIRS_PACKED                /* (i386: in the next two, even or odd) */
     switch (nr) {
     case __NR_pread64: case __NR_pwrite64:          /* fd, buf, count, pos */
@@ -6175,8 +6221,15 @@ static long dispatch(struct trapframe *tf)
     case __NR_fallocate:                            /* fd, mode, off, len */
         a2 = PAIR(a2, a3), a3 = PAIR(a4, a5);
         break;
+#ifdef ARCH_PAIRS_7                     /* (seven arguments: MIPS) */
+    case __NR_fadvise64_64:                         /* fd, -, off, len, advice */
+        return sys_advise((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (int)tf_arg(tf, 6));
+    case __NR_sync_file_range:                      /* fd, -, off, nbytes, flags */
+        return sys_sync_file_range((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (unsigned)tf_arg(tf, 6));
+#else
     case __NR_fadvise64_64:                         /* fd, advice, off, len */
         return sys_advise((long)a0, (int64_t)PAIR(a2, a3), (int64_t)PAIR(a4, a5), (int)a1);
+#endif
     case __NR_readahead:                            /* fd, -, off, count */
         a1 = PAIR(a2, a3), a2 = a4;
         break;
@@ -6197,7 +6250,11 @@ long syscall_run(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, ui
 
 /* every arch's syscall numbers (and so the switch's jump table) are below
    it: a larger one is no call */
+#ifdef ARCH_NR_BOUND                    /* (MIPS's begin at 4000) */
+#define SYS_NR_BOUND ARCH_NR_BOUND
+#else
 #define SYS_NR_BOUND 1024
+#endif
 
 static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t a3, uint64_t a4, uint64_t a5)

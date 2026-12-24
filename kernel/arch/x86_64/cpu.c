@@ -211,6 +211,8 @@ static int idle_halt_only;              /* idle=halt: hlt only, no MWAIT C-state
    the CPU says (a test of these paths: VERW is old, without the microcode
    it only checks the selector). */
 static int no_mds, force_mds;
+static int no_v2, no_v2_user;           /* spectre_v2=off (or nospectre_v2, mitigations=off), spectre_v2_user=off */
+int cpu_ibpb_on;                        /* IBPB there (Intel's SPEC_CTRL, AMD's IBPB bit) and wanted */
 static int cr3_bench;                   /* cr3bench: KPTI's cost measured at boot (0163, step 0) */
 static int pti_want;                    /* pti=on (default off for now: 0163) */
 int cpu_pti_wanted(void) { return pti_want; }
@@ -276,8 +278,14 @@ int cpu_protect_param(const char *w)
         no_smap = 1;
     else if (strcmp(w, "idle=halt") == 0)
         idle_halt_only = 1;
-    else if (strcmp(w, "mds=off") == 0 || strcmp(w, "mitigations=off") == 0)
-        no_mds = 1, pti_want = 0;
+    else if (strcmp(w, "mds=off") == 0)
+        no_mds = 1;
+    else if (strcmp(w, "mitigations=off") == 0)
+        no_mds = 1, pti_want = 0, no_v2 = 1;
+    else if (strcmp(w, "spectre_v2=off") == 0 || strcmp(w, "nospectre_v2") == 0)
+        no_v2 = 1;
+    else if (strcmp(w, "spectre_v2_user=off") == 0)
+        no_v2_user = 1;
     else if (strcmp(w, "mds=force") == 0)
         force_mds = 1;
     else if (strcmp(w, "cr3bench") == 0)
@@ -324,6 +332,37 @@ static uint64_t perf_effective_mhz(void)        /* APERF/MPERF over a short busy
     return m ? base * 100 * a / m : 0;
 }
 
+/* IBPB (0163: Spectre v2): the indirect branch predictions one program
+   trained cannot steer another's. At a switch to another user's process
+   (its euid not the last one's on this CPU), or to or from a process that
+   is not dumpable (setuid programs, those that asked), and when another
+   vCPU's VMCS is loaded (kvm.c). Linux's "conditional", with a user change
+   counted too: thousands of cycles, but only on those switches. */
+#define MSR_PRED_CMD 0x49
+static uint32_t ibpb_uid[MAXCPU];
+static uint8_t ibpb_nodump[MAXCPU], ibpb_seen[MAXCPU];
+
+void cpu_ibpb(void)
+{
+    if (cpu_ibpb_on)
+        wrmsr(MSR_PRED_CMD, 1);
+}
+
+void cpu_ibpb_switch(const struct proc *p)
+{
+    if (kernel_retpolines && !no_v2)
+        cpu_rsb_fill();                 /* (each switch: the last one's return addresses gone) */
+    if (!cpu_ibpb_on || !p->mm)
+        return;                         /* (a kernel thread: no user branches) */
+    int c = cpu_index();
+    int nodump = p->dumpable != 1;
+    if (ibpb_seen[c] && (ibpb_uid[c] != p->euid || nodump || ibpb_nodump[c]))
+        wrmsr(MSR_PRED_CMD, 1);
+    ibpb_seen[c] = 1;
+    ibpb_uid[c] = p->euid;
+    ibpb_nodump[c] = (uint8_t)nodump;
+}
+
 /* what the kernel does about a flaw (cpuinfo.c's cpu_vulnerability): Linux's text, or 0 */
 const char *cpu_mitigation(const char *name)
 {
@@ -331,6 +370,13 @@ const char *cpu_mitigation(const char *name)
         return "Mitigation: PTI";
     if (!strcmp(name, "mds") && cpu_mds_clear)
         return "Mitigation: Clear CPU buffers; SMT vulnerable";
+    if (!strcmp(name, "spectre_v2")) {   /* (Linux's text; without retpolines the kernel's own branches are open) */
+        if (no_v2)
+            return 0;
+        if (kernel_retpolines)
+            return cpu_ibpb_on ? "Mitigation: Retpolines; IBPB: conditional; RSB filling" : "Mitigation: Retpolines; RSB filling";
+        return cpu_ibpb_on ? "Vulnerable; IBPB: conditional" : 0;
+    }
     if (!strcmp(name, "spectre_v1"))  /* (0163: user pointers masked in uaccess.c, the user-indexed tables by
                                          array_index_nospec; no SWAPGS anywhere, so no barrier is needed for it) */
         return "Mitigation: usercopy/swapgs barriers and __user pointer sanitization";
@@ -462,6 +508,17 @@ void cpu_protect(void)
     write_cr4(cr4);
     if (force_mds || ((r[3] & (1u << 10)) && !no_mds && !strncmp(cpu_vulnerability("mds"), "Vulnerable", 10)))
         cpu_mds_clear = 1;              /* (the boot CPU decides; the others follow it) */
+    if (!no_v2 && !no_v2_user && cpu_index() == 0) {
+        int ibpb = (r[3] >> 26) & 1;    /* (Intel: IBRS and IBPB, IA32_SPEC_CTRL and IA32_PRED_CMD) */
+        uint32_t e[4];
+        cpuid(0x80000000u, 0, e);
+        if (e[0] >= 0x80000008u) {
+            cpuid(0x80000008u, 0, e);
+            ibpb |= (e[1] >> 12) & 1;   /* (AMD's IBPB) */
+        }
+        const char *v = cpu_vulnerability("spectre_v2");
+        cpu_ibpb_on = ibpb && v && strncmp(v, "Not affected", 12);
+    }
     static int said;
     if (!said++) {
         kprintf("rainyday: SMEP %s, SMAP %s\n", (cr4 & CR4_SMEP) ? "on" : "off", (cr4 & CR4_SMAP) ? "on" : "off");

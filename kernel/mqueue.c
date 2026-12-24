@@ -19,6 +19,7 @@
 #include "ns.h"
 #include "uaccess.h"
 #include "uabi.h"
+#include "ownabi.h"
 
 #define O_RDONLY   0
 #define O_WRONLY   1
@@ -39,7 +40,9 @@
 
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE   1
+#ifndef SI_MESGQ
 #define SI_MESGQ     (-3)
+#endif
 
 struct mqmsg {
     struct mqmsg *next;
@@ -476,15 +479,15 @@ long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
     struct mqueue *q = mq_file(fd, &f);
     if (!q)
         return -EBADF;
-    if (unew && (a.flags & ~(int64_t)O_NONBLOCK))
+    if (unew && (oflags_in((uint32_t)a.flags) & ~(uint32_t)O_NONBLOCK))
         return -EINVAL;
     if (uold) {                         /* (out before the change: a bad buffer changes nothing) */
-        struct mq_attr_k o = { f->flags & O_NONBLOCK, q->maxmsg, q->msgsize, q->curmsgs, { 0 } };
+        struct mq_attr_k o = { oflags_out(f->flags & O_NONBLOCK), q->maxmsg, q->msgsize, q->curmsgs, { 0 } };
         if (attr_out(uold, &o))
             return -EFAULT;
     }
     if (unew)
-        f->flags = (f->flags & ~O_NONBLOCK) | (int)(a.flags & O_NONBLOCK);
+        f->flags = (f->flags & ~O_NONBLOCK) | (int)(oflags_in((uint32_t)a.flags) & O_NONBLOCK);
     return 0;
 }
 

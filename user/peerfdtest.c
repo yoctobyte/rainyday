@@ -56,7 +56,7 @@ int main(void)
         return fail("fd 0 gone");
     char lbl[64];
     len = sizeof lbl;
-    if (getsockopt(sv[0], SOL_SOCKET, 31 /* SO_PEERSEC */, lbl, &len) == 0 || errno != ENOPROTOOPT)
+    if (getsockopt(sv[0], SOL_SOCKET, SO_PEERSEC, lbl, &len) == 0 || errno != ENOPROTOOPT)
         return fail("SO_PEERSEC: not ENOPROTOOPT");
     if (write(sv[0], "x", 1) != 1)
         return fail("write");

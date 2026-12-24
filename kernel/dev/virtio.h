@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include "config.h"
 #include "pci.h"
+#include "../endian.h"
+#include "asm/barrier.h"
 
 #define VIRTIO_VENDOR 0x1AF4
 
@@ -48,6 +50,33 @@ struct vq {
     volatile uint16_t *avail;           /* flags, idx, ring[size] */
     volatile uint8_t *used;             /* flags, idx, ring[size] of {u32 id, u32 len} */
 };
+
+/* What is in them is little-endian (virtio 1.x; a legacy device's is the
+   CPU's order, and no big-endian CPU here drives one: vio_open) */
+static inline void vq_set(struct vq *q, uint16_t i, uint64_t addr, uint32_t len, uint16_t flags, uint16_t next)
+{
+    q->desc[i].addr = to_le64(addr);
+    q->desc[i].len = to_le32(len);
+    q->desc[i].flags = to_le16(flags);
+    q->desc[i].next = to_le16(next);
+}
+
+static inline void vq_give(struct vq *q, uint16_t id)   /* the chain from descriptor id to the device */
+{
+    uint16_t idx = to_le16(q->avail[1]);
+    q->avail[2 + idx % q->size] = to_le16(id);
+    dma_wmb();
+    q->avail[1] = to_le16((uint16_t)(idx + 1));
+}
+
+static inline uint16_t vq_used_idx(const struct vq *q) { return to_le16(*(volatile uint16_t *)(q->used + 2)); }
+
+static inline uint32_t vq_used_id(const struct vq *q, uint16_t n, uint32_t *len)        /* the n-th it gave back */
+{
+    volatile uint32_t *e = (volatile uint32_t *)(q->used + 4 + 8 * (n % q->size));
+    *len = to_le32(e[1]);
+    return to_le32(e[0]);
+}
 
 /* the nth device of a kind (1: net, 2: blk), transitional ones first */
 int vio_find(int type, int nth, struct pci_dev *out);

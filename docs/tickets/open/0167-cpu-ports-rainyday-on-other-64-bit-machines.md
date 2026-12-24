@@ -236,3 +236,28 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Left:* **no KPTI: a CPU open to Meltdown (Intel's, 1995 to 2018) lets a program read the kernel's memory**, as on
   x86-64 with it off; the vDSO; suspend and hibernation; KVM and the IOMMU; pxx's build; a Pentium M that has PAE but
   does not say so (Linux's `forcepae`); adjtimex and the oldest stat calls; real hardware.
+- 2026-12-24: **MIPS runs, big-endian: 32-bit MIPS32r2 (kernel/arch/mips, profile `mips`, clang and lld only)**, on
+  QEMU's `malta`, CPUs 24Kc and 74Kf/24Kf (without and with an FPU): the first port whose bytes are the other way round.
+  Its own: boot.S (the TLB, filled by software: 4 KiB pages and 2 MiB blocks as pairs), entry.S, cpu.c, malta.c (the GT-64120
+  bridge, i8259s, power off), timer.c (Count and Compare), signal.c, insn.c (unaligned accesses and rdhwr emulated), uaccess.S.
+  *Its ABI is not the others':* call numbers from 4000, errors, signals (128), open and mmap flags, ioctls, socket
+  constants, termios, stat, sigaction and siginfo: translated once at a call's entry and exit (abi.c), and by hooks
+  where they lie in memory (ownabi.h, asm/layout.h's ARCH_ names; empty on the other ports).
+  *Byte order (endian.h):* what a device, a disk or a firmware table holds is little-endian, converted where it is
+  read: virtio, MBR and GPT, file capabilities, xattrs, FUSE, netlink, nftables. 64-bit masks are two longs to a
+  32-bit program, the high one second (`ubits`). **ext2.c** has disk types of its own (`ld32`, `dsk32`):
+  `make check-units` builds it with them as structures, so a field used raw does not compile. ext2 (1 KiB blocks), ext4 with
+  metadata_csum and ext4 with uninit_bg, written here and checked on the host by e2fsck: clean, contents right.
+  *Tests:* units.sh mips with Debian's glibc (24Kf); archtest.sh mips with OpenWrt's userland, unmodified.
+  *Found by it:* a program spun for seconds in a fault that was already mended: an address with no page table put a "not valid" entry
+  in the TLB, which stayed beside the 2 MiB page mapped then (now no such entry is made); rt_sigreturn's registers were
+  written over when the process had a seccomp filter.
+  *Left, and known:* **no page of a program is no-execute** (the 24K has no such bit); the TLB is emptied at each
+  process switch (no ASIDs); caches: QEMU has none, and a real 24K's data cache can hold a page twice (8 KiB ways) and
+  is not kept in step with devices' memory, so **no real board yet**; one CPU; 256 MiB of RAM at most; no FPU emulation (a
+  program with FPU instructions on a CPU without one gets SIGILL; OpenWrt's are soft-float); no vDSO, no single step;
+  e1000, AHCI, NVMe and USB are still little-endian only and not in the profile; pxx has no such target.
+  *After the shared changes:* units and machines of i686, armv7, ppc64le, riscv64, loongarch64 all pass, armv6's units too; x86-64's
+  41 touched tests with gcc and with pxx. aarch64: all but one: aslrtest said once that the heap was at the same address in three
+  runs, though the stack and the mmap area moved. **Not explained:** 13 random bits make that no chance (1 in 67 million), and
+  48 more runs passed, 8 of them after the same tests in the same order. aslrtest prints the addresses now if it comes again.
