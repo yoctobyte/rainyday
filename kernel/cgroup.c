@@ -886,7 +886,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_PRES_CPU:
         case F_PRES_MEM:
         case F_PRES_IO:
-            return -EOPNOTSUPP;         /* (no triggers: a reader polls) */
+            return -EOPNOTSUPP;         /* (a trigger goes by the open file: psi_trig_write) */
         case F_IO_MAX:
             r = cg->io_files ? io_max(cg, w) : -ENODEV;
             return r < 0 ? r : (long)n;
@@ -999,6 +999,25 @@ static const struct { const char *name; int what; int mode; } pfiles[] = {
     { "pids.peak", F_PIDS_PEAK, 0444 },
     { "pids.events", F_PIDS_EVENTS, 0444 },
 };
+
+int cgroup_pressure_file(struct inode *ip, int *res, struct psi **ps, struct cgroup **hold)
+{
+    if (!ip || ip->rw != rw || ip->arg < F_PRES_CPU || ip->arg > F_PRES_IO || !ip->priv)
+        return 0;
+    struct cgroup *cg = ip->priv;
+    if (res)
+        *res = (int)ip->arg - F_PRES_CPU;
+    if (ps)
+        *ps = cg == &root_cg ? 0 : &cg->psi;
+    if (hold)
+        *hold = cg == &root_cg ? 0 : cgroup_hold(cg);
+    return 1;
+}
+
+int cgroup_gone(struct cgroup *cg)
+{
+    return cg && cg->dead;
+}
 
 static struct inode *add_file(struct cgroup *cg, const char *name, int what, int mode)
 {

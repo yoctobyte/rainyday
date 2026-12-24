@@ -2027,9 +2027,14 @@ void procfs_init(void)
     mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
     fs_create(fs_ipath(mount_procroot()), "pressure", S_IFDIR | 0555, &ip);
-    mkgen("pressure/cpu", S_IFREG | 0444, gen_pressure, PSI_CPU);
-    mkgen("pressure/memory", S_IFREG | 0444, gen_pressure, PSI_MEM);
-    mkgen("pressure/io", S_IFREG | 0444, gen_pressure, PSI_IO);
+    /* (0666 as Linux: anyone may set a trigger, with a window in whole 2 s
+       without CAP_SYS_RESOURCE) */
+    for (int r = 0; r < PSI_RES; r++) {
+        static const char *const pn[PSI_RES] = { "pressure/cpu", "pressure/memory", "pressure/io" };
+        struct inode *pi = mkgen(pn[r], S_IFREG | 0666, gen_pressure, r);
+        if (pi)
+            pi->psi_res = (uint8_t)(r + 1);
+    }
     mkgen("version", S_IFREG | 0444, gen_version, 0);
     mkgen("cmdline", S_IFREG | 0444, gen_cmdline, 0);
     mkgen("mounts", S_IFLNK | 0777, gen_mounts_link, 0);

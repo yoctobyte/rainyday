@@ -139,6 +139,7 @@ struct inode {
     /* a /proc file whose change can be waited for (poll: POLLPRI | POLLERR,
        as Linux's /proc/sys and mountinfo): the count of changes */
     const uint64_t *changes;
+    uint8_t psi_res;            /* /proc/pressure/X: X + 1 (triggers, psi.c) */
 };
 
 #define F_SEAL_SEAL         0x01        /* no more seals */
@@ -244,6 +245,7 @@ struct file {
                                    pieces sees one whole text; ticket 0151) */
     uint64_t gen_len;
     int owner;                  /* F_SETOWN: a pid, or minus a process group (SIGIO's, for a socket) */
+    struct psi_trig *psi_trig;  /* a pressure file's trigger (psi.c) */
 };
 
 /* device numbers */

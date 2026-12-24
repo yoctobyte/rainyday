@@ -17,8 +17,16 @@
 #include "proc.h"
 #include "psi.h"
 #include "kprintf.h"
+#include "fs.h"
+#include "cred.h"
+#include "errno.h"
+#include "kmalloc.h"
+#include "lib/string.h"
+#include "cgroup.h"
 
 static struct psi sys_psi;
+static void trigs_look(void);
+static struct psi_trig *trigs;
 static uint32_t look;
 static uint64_t since_load;
 static unsigned long avenrun[3];
@@ -136,11 +144,158 @@ void psi_tick(uint64_t n)
         average(touched[j]);
         add(touched[j], n, 0);
     }
+    if (trigs)
+        trigs_look();
     if ((since_load += n) >= LOAD_TICKS) {
         since_load = 0;
         for (int w = 0; w < 3; w++)
             avenrun[w] = (avenrun[w] * exp_load[w] + active * FIXED_1 * (FIXED_1 - exp_load[w])) >> FSHIFT;
     }
+}
+
+/* ---- triggers ----
+
+   As Linux's: the stall time of one kind (some or full) of one resource
+   in a sliding window, estimated as what grew since the window began
+   plus the last window's growth for the part of it still in this one;
+   past the threshold, an event, at most one each window. Looked at every
+   tick. A trigger belongs to the open file it was written to. */
+struct psi_trig {
+    struct psi_trig *next;
+    struct psi *ps;                     /* 0: the machine's */
+    struct cgroup *cg;                  /* held (0: the machine's, or the root cgroup's) */
+    int res, full;
+    uint64_t thresh, win;               /* ns */
+    uint64_t win_at, win_val, prev;     /* the window's start (ns), the total then, the last window's growth */
+    uint64_t last_event;                /* ns, 0: none yet */
+    uint64_t seen_val;                  /* the total at the last look */
+    int event;                          /* told at the next poll */
+};
+
+static uint64_t tick_ns(void)
+{
+    return ticks * TICK_NS;
+}
+
+static void trig_look(struct psi_trig *t, uint64_t now)
+{
+    struct psi *ps = t->ps ? t->ps : &sys_psi;
+    uint64_t val = ps->total[t->res][t->full];
+    uint64_t el = now - t->win_at;
+    if (el >= t->win) {
+        t->prev = val - t->win_val;
+        t->win_at = now;
+        t->win_val = val;
+        el = 0;
+    }
+    uint64_t growth = val - t->win_val;
+    if (t->prev && el < t->win)
+        growth += t->prev * (t->win - el) / t->win;
+    int grew = val != t->seen_val;      /* (as Linux: only a look that saw new stall time tells) */
+    t->seen_val = val;
+    if (growth < t->thresh || !grew)
+        return;
+    if (t->last_event && now < t->last_event + t->win)
+        return;                         /* (one a window) */
+    t->last_event = now;
+    t->event = 1;
+    wakeup(&poll_chan);
+}
+
+static void trigs_look(void)
+{
+    uint64_t now = tick_ns();
+    for (struct psi_trig *t = trigs; t; t = t->next)
+        trig_look(t, now);
+}
+
+long psi_trig_write(struct file *f, const void *buf, uint64_t n)
+{
+    struct inode *ip = f->inode;
+    int res;
+    struct psi *ps = 0;
+    if (ip->psi_res)
+        res = ip->psi_res - 1;
+    else if (!cgroup_pressure_file(ip, &res, 0, 0))
+        return -EINVAL;
+    if (!n)
+        return -EINVAL;
+    char w[32];
+    uint64_t k = n < sizeof w ? n : sizeof w;
+    memcpy(w, buf, k);                  /* (file_write's: checked or copied already) */
+    w[k - 1] = 0;                       /* (as Linux: the last byte, a NUL or a newline, is not read) */
+    int full;
+    const char *c = w;
+    if (!memcmp(c, "some ", 5))
+        full = 0;
+    else if (!memcmp(c, "full ", 5))
+        full = 1;
+    else
+        return -EINVAL;
+    c += 5;
+    uint64_t v[2];
+    for (int i = 0; i < 2; i++) {
+        while (*c == ' ')
+            c++;
+        const char *b = c;
+        for (v[i] = 0; *c >= '0' && *c <= '9' && v[i] < (1ULL << 40); c++)
+            v[i] = v[i] * 10 + (uint64_t)(*c - '0');
+        if (c == b)
+            return -EINVAL;
+    }
+    while (*c == ' ' || *c == '\n')
+        c++;
+    if (*c)
+        return -EINVAL;
+    uint64_t thresh = v[0], win = v[1];
+    if (win < 500000 || win > 10000000 || !thresh || thresh > win)
+        return -EINVAL;
+    if (!capable(CAP_SYS_RESOURCE) && win % 2000000)
+        return -EINVAL;                 /* (an unprivileged trigger's window: whole 2 s, as Linux) */
+    if (f->psi_trig)
+        return -EBUSY;
+    struct psi_trig *t = kzalloc(sizeof *t);
+    if (!t)
+        return -ENOMEM;
+    if (!ip->psi_res)
+        cgroup_pressure_file(ip, &res, &ps, &t->cg);
+    t->ps = ps;
+    t->res = res;
+    t->full = full;
+    t->thresh = thresh * 1000;
+    t->win = win * 1000;
+    t->win_at = tick_ns();
+    t->win_val = t->seen_val = (ps ? ps : &sys_psi)->total[res][full];
+    t->next = trigs;
+    trigs = t;
+    f->psi_trig = t;
+    return (long)n;
+}
+
+int psi_trig_poll(struct file *f)
+{
+    struct psi_trig *t = f->psi_trig;
+    int ev = POLLIN | POLLOUT | 0x40 | 0x100;
+    if (!t || cgroup_gone(t->cg))
+        return ev | POLLERR | POLLPRI;  /* (as Linux: no trigger, or its cgroup gone) */
+    if (t->event) {
+        t->event = 0;
+        ev |= POLLPRI;
+    }
+    return ev;
+}
+
+void psi_trig_free(struct file *f)
+{
+    struct psi_trig *t = f->psi_trig;
+    f->psi_trig = 0;
+    for (struct psi_trig **pp = &trigs; *pp; pp = &(*pp)->next)
+        if (*pp == t) {
+            *pp = t->next;
+            break;
+        }
+    cgroup_put(t->cg);
+    kfree(t);
 }
 
 void psi_loadavg(unsigned long *one, unsigned long *five, unsigned long *fifteen)

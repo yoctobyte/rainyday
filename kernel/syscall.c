@@ -6,6 +6,7 @@
    a bad pointer -EFAULT. Not yet: the data of read, write and kin, which
    goes down to the files and drivers as a user pointer checked against
    the process's regions (user_ok) and then used directly. */
+#include "psi.h"
 #include "endian.h"
 #include "cgroup.h"
 #include "bpfdev.h"
@@ -662,6 +663,8 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     }
     if (n)
         file_kill_privs(f->inode, 0);
+    if (f->inode->psi_res || f->psi_trig || cgroup_pressure_file(f->inode, 0, 0, 0))
+        return psi_trig_write(f, buf, n);       /* (a trigger: no offset, no data kept) */
     long r = f->mm ? procfs_mem_rw(f, *off, (void *)buf, n, 1) : fs_write(f->inode, *off, (const void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
@@ -3923,6 +3926,8 @@ static long sys_dup3(long oldfd, long newfd, int flags)
 
 int file_poll(struct file *f)
 {
+    if (f->kind == FILE_INODE && f->inode && (f->psi_trig || f->inode->psi_res || cgroup_pressure_file(f->inode, 0, 0, 0)))
+        return psi_trig_poll(f);
     if (FILE_IS_EVENT(f->kind))
         return event_poll(f);
     switch (f->kind) {

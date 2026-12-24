@@ -26,4 +26,18 @@ void psi_loadavg(unsigned long *one, unsigned long *five, unsigned long *fifteen
 struct proc;
 int cgroup_psi(struct proc *p, struct psi **out, int max);
 
+/* triggers (Linux's PSI monitor): "some|full THRESHOLD_US WINDOW_US"
+   written to a pressure file; its poll tells POLLPRI when the stall in
+   the last window passed the threshold, at most once a window */
+struct file;
+struct inode;
+struct cgroup;
+long psi_trig_write(struct file *f, const void *buf, uint64_t n);
+int psi_trig_poll(struct file *f);
+void psi_trig_free(struct file *f);
+/* cgroup.c's: ip a cgroup's cpu/memory/io.pressure? its resource, the
+   psi (0: the root's, the machine's) and the cgroup, held; 0: not one */
+int cgroup_pressure_file(struct inode *ip, int *res, struct psi **ps, struct cgroup **cg);
+int cgroup_gone(struct cgroup *cg);
+
 #endif

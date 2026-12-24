@@ -4,10 +4,15 @@
    process sharing its CPU with one outside has its cpu.pressure "some"
    and "full" grow by about half; one held at a memory.high makes its
    memory.pressure grow; the load average climbs with busy processes;
-   triggers refused (EOPNOTSUPP). As root; on Linux the same (where PSI is
+   triggers: refused when malformed, one an open file, an unprivileged
+   one's window in whole 2 s, a cgroup's cpu trigger told (POLLPRI) once
+   its process waits, not before, and POLLERR once the cgroup is gone. As root; on Linux the same (where PSI is
    on). Prints "psitest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <linux/capability.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
@@ -87,6 +92,19 @@ static pid_t busy(int cpu, const char *cg)
     return p;
 }
 
+/* a trigger written as programs do (with the NUL): 0, or -1 and errno */
+static int trig(int fd, const char *t)
+{
+    return write(fd, t, strlen(t) + 1) == (ssize_t)(strlen(t) + 1) ? 0 : -1;
+}
+
+/* POLLPRI within ms? the events seen */
+static int told(int fd, int ms)
+{
+    struct pollfd p = { fd, POLLPRI, 0 };
+    return poll(&p, 1, ms) > 0 ? p.revents : 0;
+}
+
 static void end(pid_t p)
 {
     kill(p, SIGKILL);
@@ -130,16 +148,59 @@ int main(void)
     mkdir(CG "/g", 0755);
     CHECK(total(CG "/g/cpu.pressure", "some", 0) == 0 && total(CG "/g/memory.pressure", "full", 0) == 0 &&
           total(CG "/g/io.pressure", "some", 0) == 0, "a new cgroup's: nothing yet");
-    CHECK(put(CG "/g/memory.pressure", "some 150000 1000000") == -1 && errno == EOPNOTSUPP, "a trigger refused");
 
-    /* a cgroup's one busy process, its CPU shared with one outside */
-    pid_t in = busy(0, CG "/g"), out = busy(0, 0);
+    /* triggers: the wrong ones refused, one an open file */
+    int tf = open("/proc/pressure/memory", O_RDWR);
+    CHECK(tf >= 0, "/proc/pressure/memory opened to write");
+    static const char *const badt[] = { "some 0 1000000", "some 150000 100000", "some 150000 20000000",
+                                        "some 2000000 1000000", "half 150000 1000000", "some 150000" };
+    for (unsigned i = 0; i < sizeof badt / sizeof *badt; i++)
+        CHECK(trig(tf, badt[i]) == -1 && errno == EINVAL, "'%s' refused", badt[i]);
+    CHECK(trig(tf, "some 150000 1000000") == 0, "a trigger set");
+    CHECK(trig(tf, "full 150000 1000000") == -1 && errno == EBUSY, "a second on the same file: EBUSY");
+    close(tf);
+    pid_t u = fork();
+    if (u == 0) {                       /* without CAP_SYS_RESOURCE: windows in whole 2 s */
+        prctl(PR_CAPBSET_DROP, CAP_SYS_RESOURCE);
+        if (setgid(65534) || setuid(65534))
+            _exit(9);
+        int fd = open("/proc/pressure/cpu", O_RDWR);
+        if (fd < 0)
+            _exit(8);
+        if (trig(fd, "some 150000 1000000") == 0 || errno != EINVAL)
+            _exit(7);
+        _exit(trig(fd, "some 150000 2000000") == 0 ? 0 : 6);
+    }
+    int ust = 0;
+    waitpid(u, &ust, 0);
+    CHECK(WIFEXITED(ust) && WEXITSTATUS(ust) == 0, "an unprivileged trigger: 1 s refused, 2 s taken (%d)", WEXITSTATUS(ust));
+
+    /* a cgroup's: quiet while its process runs alone, told once it waits */
+    int gf = open(CG "/g/cpu.pressure", O_RDWR);
+    CHECK(gf >= 0 && trig(gf, "some 200000 1000000") == 0, "g's cpu trigger");
+    pid_t in = busy(0, CG "/g");
+    int quiet = told(gf, 1200);
+    CHECK(!(quiet & POLLPRI), "not told with g's process alone on its CPU: %#x", quiet);
+    pid_t out = busy(0, 0);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int ev = told(gf, 3000);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double after = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("psitest: g's trigger (200 ms of 1 s): told %#x after %.2f s of sharing\n", ev, after);
+    CHECK((ev & POLLPRI) && after > 0.2 && after < 1.5, "told once g's process waits: %#x after %.2f s", ev, after);
+    CHECK(!(told(gf, 300) & POLLPRI), "told once a window, not again at once");
     nap(3);
     long long s = total(CG "/g/cpu.pressure", "some", 0), f = total(CG "/g/cpu.pressure", "full", 0);
     printf("psitest: shared CPU: g's cpu some %lld us, full %lld us in 3 s\n", s, f);
     CHECK(s > 800000 && s < 2600000 && f > 800000 && f <= s, "about half, some and full: %lld %lld", s, f);
     end(in);
     end(out);
+    nap(0.2);
+    rmdir(CG "/g");
+    int gone = told(gf, 0);
+    CHECK((gone & (POLLERR | POLLPRI)) == (POLLERR | POLLPRI), "g gone: POLLERR | POLLPRI (%#x)", gone);
+    close(gf);
 
     /* memory.high: a process over it held */
     CHECK(put(CG "/cgroup.subtree_control", "+memory") == 0, "+memory");
