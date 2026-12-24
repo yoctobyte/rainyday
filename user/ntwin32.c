@@ -59,6 +59,8 @@ typedef struct { DWORD size, flags; HANDLE cursor; long x, y; } CURSORINFO;
 __declspec(dllimport) int __stdcall GetGUIThreadInfo(DWORD, GUITHREADINFO *);
 __declspec(dllimport) int __stdcall GetCursorInfo(CURSORINFO *);
 __declspec(dllimport) int __stdcall GetKeyboardLayoutList(int, HANDLE *);
+__declspec(dllimport) int __stdcall SetPropW(HANDLE, const WCHAR *, HANDLE);
+__declspec(dllimport) HANDLE __stdcall GetPropW(HANDLE, const WCHAR *);
 typedef void (__stdcall *SENDASYNCPROC)(HANDLE, unsigned, DWORD, LRESULT);
 __declspec(dllimport) int __stdcall SendMessageCallbackW(HANDLE, unsigned, unsigned, long, SENDASYNCPROC, DWORD);
 __declspec(dllimport) int __stdcall PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
@@ -268,6 +270,14 @@ void __stdcall start(void)
             say("ntwin32: handle structures ok\n");
         else
             hex("ntwin32: handle structures", (DWORD)ok1 | (DWORD)ok2 << 1 | (DWORD)k << 4 | (kl[2] == (HANDLE)0x5A5A5A5A) << 12);
+    }
+    {   /* window properties: user32's GetProp walks the window's list itself (the i386 mirror's PROPERTYs) */
+        static const WCHAR p1[] = { 'r', 'd', '1', 0 }, p2[] = { 'r', 'd', '2', 0 };
+        int s1 = SetPropW(w, p1, (HANDLE)0x1234), s2 = SetPropW(w, p2, (HANDLE)0x5678);
+        if (s1 && s2 && GetPropW(w, p1) == (HANDLE)0x1234 && GetPropW(w, p2) == (HANDLE)0x5678)
+            say("ntwin32: props ok\n");
+        else
+            hex("ntwin32: props", (DWORD)GetPropW(w, p1));
     }
     {
         static const WCHAR text[] = { 'h', 'i', 0 };

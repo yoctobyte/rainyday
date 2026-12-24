@@ -332,6 +332,24 @@ static void w32k32_mirror2(void)
                 if (extra)
                     memcpy(y + w + W32K32_WND_SIZE, x + w + W32K_WND_SIZE, extra);   /* (as the program stored them) */
             }
+            {   /* (its properties, SetProp's: each PROPERTY i386's at its own place, Flink, Blink, Data, Atom, fs;
+                   user32's GetProp walks the list itself) */
+                uint32_t items = *(const uint32_t *)(x + w + W32K_WND_PropListItems), head = w + W32K_WND_PropListHead;
+                uint64_t e = *(const uint64_t *)(x + head);
+                for (uint32_t k = 0; k < items && k < 4096 && e >= W32K_SERVER + OFF_DESK &&
+                                     e + 32 <= W32K_SERVER + W32K_SIZE && (uint32_t)(e - W32K_SERVER) != head; k++) {
+                    uint32_t po = (uint32_t)(e - W32K_SERVER);
+                    if (changed(x, po, 32)) {
+                        uint32_t p32[4];
+                        p32[0] = ptr32(*(const uint64_t *)(x + po));
+                        p32[1] = ptr32(*(const uint64_t *)(x + po + 8));
+                        p32[2] = (uint32_t)*(const uint64_t *)(x + po + 16);
+                        memcpy(&p32[3], x + po + 24, 4);
+                        memcpy(y + po, p32, 16);
+                    }
+                    e = *(const uint64_t *)(x + po);
+                }
+            }
             uint64_t nb = *(const uint64_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Buffer);
             uint32_t nl = *(const uint32_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Length);
             if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE &&
