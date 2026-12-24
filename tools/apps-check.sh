@@ -192,6 +192,17 @@ for name in "${names[@]}"; do
   app32=
   if [[ $name == *32 ]]; then           # (a 32-bit program: its DLLs ReactOS i386's, in syswow64 (ROS_SYSWOW64), 0203)
     [[ -n ${ROS_SYSWOW64:-} ]] || { echo "apps-check: $name: 32-bit, needs ROS_SYSWOW64"; failed+=("$name"); continue; }
+    for f in "$dir"/*.exe; do           # (an installer: what its own programs and DLLs import too, 7z reading NSIS and SFX)
+      x=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-inst.XXXXXX")
+      if 7z x -y -o"$x" "$f" > /dev/null 2>&1; then
+        own=" $(find "$x" -type f \( -iname '*.dll' -o -iname '*.exe' \) -printf '%f\n' | tr 'A-Z' 'a-z' | tr '\n' ' ') "
+        for d in $(find "$x" -type f \( -iname '*.dll' -o -iname '*.exe' \) -exec x86_64-w64-mingw32-objdump -p {} \; 2>/dev/null |
+                   sed -n 's/.*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u); do
+          [[ $own == *" $d "* || " $dlls " == *" $d "* ]] || dlls+=" $d"
+        done
+      fi
+      rm -rf "$x"
+    done
     app32=$dlls dlls=
   fi
   shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
