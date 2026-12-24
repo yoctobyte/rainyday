@@ -266,7 +266,7 @@ if [[ -n $ros ]]; then
   done
   m2+=("usr/lib/not/c/ReactOS/system32/wow64win.dll=$work/wow64win.dll")
   if [[ $wow32 == 1 ]]; then   # (the 32-bit side: ReactOS i386's, in syswow64)
-    for f in ntdll.dll kernel32.dll kernel32_vista.dll; do
+    for f in ntdll.dll ntdll_vista.dll kernel32.dll kernel32_vista.dll; do
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe")
