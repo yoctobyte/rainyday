@@ -417,7 +417,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *The driver*, drivers/lib/dwc2.c: DMA, eight channels, high, full and low speed, bulk-IN streams; usbhid takes it as any other controller
   (`-u USER` too: its seccomp list has the 32-bit calls now, and aarch64's). Tests: user/vfioplattest.c (what the gate refuses), archtest.sh
   armv6's second machine (behind a hub, confined: a disk compared from both sides, a ping), a 3 MB download, keys, the driver stopped and
-  killed and started again. x86-64: usbtest (xHCI confined; IOMMU and hub; OHCI with pxx's usbhid), usbstoragetest, usbnettest, vfiotest.
+  killed and started again. x86-64: usbtest (xHCI confined; IOMMU and hub; OHCI with pxx's usbhid), usbstoragetest, usbnettest, vfiotest; rumpnic
+  (e1000 with an IOMMU, confined; e1000e) and rumpusb, built anew on the changed lib/vfiodev.c.
   *Not tested:* split transactions (a slow device behind a high speed hub: QEMU's controller has none), so on a board try a keyboard
   without a hub first. *QEMU's own:* it aborts (`usb_ep_get: dev != NULL`) when the driver starts again after a network adapter was in use, as it seems to go on
   asking for a cancelled channel; about 120 KB/s from the adapter, 1.3 MB/s from a disk, the time spent on the controller's channels.
