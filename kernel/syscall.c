@@ -6172,6 +6172,7 @@ static long dispatch(struct trapframe *tf)
         return rulsw_syscall(tf);       /* an NT process: NOT serves it (rulsw.c; 0 without CONFIG_RULSW) */
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
+    current->no_restart = 0;
 #ifdef USER_ILP32
 #ifdef ARCH_NR_INNER                    /* (asm/unistd.h: numbers for what only the kernel names) */
     if (nr >= ARCH_NR_INNER)

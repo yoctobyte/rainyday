@@ -72,6 +72,12 @@ struct tcb;
 
 struct inode;
 
+/* a sleep on chan of a call that receives (accepts) or sends (connects)
+   on s: 0 (look again), -EINTR, or -EAGAIN: SO_RCVTIMEO's or SO_SNDTIMEO's
+   time is over. *until: 0 when the call began */
+struct socket;
+int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends);
+
 struct socket {
     int polled;                 /* sock_poll looked at it since the last poll wakeup (sock_poll_wake) */
     uint32_t mark;              /* SO_MARK: policy routing's fwmark */
@@ -148,6 +154,7 @@ struct socket {
     int tp_ignore_out;          /* PACKET_IGNORE_OUTGOING */
     uint32_t tp_packets, tp_drops;      /* PACKET_STATISTICS, since last read */
     /* ICMP errors (ticket 0093): IP_RECVERR's queue, read by recvmsg(MSG_ERRQUEUE) */
+    uint64_t rcvtimeo, sndtimeo;    /* SO_RCVTIMEO, SO_SNDTIMEO: ticks (0: for ever) */
     int recverr, recverr6;      /* (IPV6_RECVERR's: ICMPv6's errors) */
     struct errq *eq_head, *eq_tail;
     int eq_count;
@@ -229,7 +236,7 @@ struct unix_diag_info {
     uint64_t cookie;
 };
 int unix_diag_find(uint32_t ino, uint64_t cookie, struct unix_diag_info *out);
-long unix_connect(struct socket *s, uint64_t addr, uint64_t len);
+long unix_connect(struct socket *s, uint64_t addr, uint64_t len, int nonblock);
 struct socket *unix_accept(struct socket *s, int nonblock, int *err);
 long unix_socketpair(int type, struct socket **a, struct socket **b);
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer);

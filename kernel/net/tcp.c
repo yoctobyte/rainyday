@@ -1257,9 +1257,12 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     send_seg(t, t->iss, F_SYN, 0, 0);
     if (nonblock)
         return -EINPROGRESS;
-    while (t->state == SYN_SENT)
-        if (sleep_on(t) < 0)
-            return -EINTR;
+    uint64_t until = 0;
+    while (t->state == SYN_SENT) {
+        int w = sock_wait(s, t, &until, 1);
+        if (w < 0)
+            return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
+    }
     if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
         int e = t->err ? t->err : ECONNREFUSED;
         t->err = 0;
@@ -1321,9 +1324,12 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     send_seg(t, t->iss, F_SYN, 0, 0);
     if (nonblock)
         return -EINPROGRESS;
-    while (t->state == SYN_SENT)
-        if (sleep_on(t) < 0)
-            return -EINTR;
+    uint64_t until = 0;
+    while (t->state == SYN_SENT) {
+        int w = sock_wait(s, t, &until, 1);
+        if (w < 0)
+            return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
+    }
     if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
         int e = t->err ? t->err : ECONNREFUSED;
         t->err = 0;
@@ -1384,13 +1390,15 @@ struct tcb *tcp_accept(struct socket *s, int nonblock, int *err)
         *err = EINVAL;
         return 0;
     }
+    uint64_t until = 0;
     while (!s->acceptq) {
         if (nonblock) {
             *err = EAGAIN;
             return 0;
         }
-        if (sleep_on(s) < 0) {
-            *err = EINTR;
+        int w = sock_wait(s, s, &until, 0);
+        if (w < 0) {
+            *err = -w;
             return 0;
         }
     }
@@ -1460,7 +1468,7 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
     struct tcb *t = s->tcb;
     if (!t || t->state == SYN_SENT || t->state == LISTEN)
         return t && t->state == SYN_SENT ? -EAGAIN : -ENOTCONN;
-    uint64_t done = 0;
+    uint64_t done = 0, until = 0;
     while (done < n) {
         if (t->err) {
             int e = t->err;
@@ -1478,8 +1486,9 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
             output(t);                  /* (what is in the buffer goes before we wait for room) */
             if (nonblock)
                 return done ? (long)done : -EAGAIN;
-            if (sleep_on(t) < 0)
-                return done ? (long)done : -EINTR;
+            int w = sock_wait(s, t, &until, 1);
+            if (w < 0)
+                return done ? (long)done : w;
             continue;
         }
         /* the user's bytes into the kernel first: the read may sleep, and
@@ -1507,6 +1516,7 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
     struct tcb *t = s->tcb;
     if (!t || t->state == LISTEN)
         return -ENOTCONN;
+    uint64_t until = 0;
     while (!t->rlen) {
         if (t->err) {
             int e = t->err;
@@ -1519,8 +1529,9 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
             return -EAGAIN;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(t) < 0)
-            return -EINTR;
+        int w = sock_wait(s, t, &until, 0);
+        if (w < 0)
+            return w;
     }
     uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
     uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;

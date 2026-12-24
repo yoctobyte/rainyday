@@ -268,6 +268,7 @@ struct proc {
     uint64_t wake_ns;           /* and, finer, at this clock_ns (0: at the tick): the timer is armed for it */
     uint64_t hr_tick, hr_ns;    /* this syscall's timeout (ticks_for): its tick, and the clock_ns it ends at */
     long sys_nr;                /* the syscall being run, for restarts */
+    int no_restart;             /* not this time: its timeout would start over (sock_wait) */
 
     /* memory */
     struct mm *mm;              /* the address space, shared by threads */

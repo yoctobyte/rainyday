@@ -89,6 +89,21 @@ void sock_close(struct socket *s)
     kfree(s);
 }
 
+int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends)
+{
+    uint64_t t = sends ? s->sndtimeo : s->rcvtimeo;
+    if (!t)
+        return sleep_on(chan) < 0 ? -EINTR : 0;
+    if (!*until)
+        *until = ticks + t + 1;         /* (the tick that runs is not a whole one) */
+    if (ticks >= *until)
+        return -EAGAIN;
+    if (sleep_until(chan, *until) == 0)
+        return 0;
+    current->no_restart = 1;            /* (EINTR whatever the handler's SA_RESTART, as Linux: the time would start over) */
+    return -EINTR;
+}
+
 /* ---- datagrams ---- */
 
 void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len)
@@ -736,6 +751,7 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
 static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
                        struct dgram *from)
 {
+    uint64_t until = 0;
     while (!s->rq_head) {
         if (s->shut_rd)
             return 0;
@@ -746,8 +762,9 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
         }
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(s) < 0)
-            return -EINTR;
+        int w = sock_wait(s, s, &until, 0);
+        if (w < 0)
+            return w;
     }
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;
@@ -1438,7 +1455,7 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
     if (!s)
         return err;
     if (s->domain == AF_UNIX)
-        return unix_connect(s, addr, len);
+        return unix_connect(s, addr, len, nonblocking(fd));
     if (s->domain == AF_NETLINK)
         return 0;                       /* to the kernel: the only peer */
     if (s->domain == AF_PACKET)
@@ -2183,6 +2200,14 @@ long sys_shutdown(long fd, int how)
 #define SOL_PACKET   263
 #define PACKET_AUXDATA 8
 
+/* SO_RCVTIMEO, SO_SNDTIMEO (a struct timeval), and with 64-bit times
+   whatever the program's words are (wide) */
+static uint64_t *timeo_opt(struct socket *s, int opt, int *wide)
+{
+    *wide = opt == 66 || opt == 67;
+    return opt == 20 || opt == 66 ? &s->rcvtimeo : opt == 21 || opt == 67 ? &s->sndtimeo : 0;
+}
+
 /* the options that change what Rainyday does; the rest are accepted */
 long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len)
 {
@@ -2196,6 +2221,30 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     int32_t v = 0;
     if (len >= 4 && get_user(v, val))
         return -EFAULT;
+    int wide;
+    uint64_t *timeo = level == SOL_SOCKET ? timeo_opt(s, opt, &wide) : 0;
+    if (timeo) {
+        uint8_t b[16];
+        int64_t sec, us;
+        size_t w = wide ? 8 : UWORD;
+        if (len < 2 * w)
+            return -EINVAL;
+        if (copy_from_user(b, val, 2 * w))
+            return -EFAULT;
+        if (w == 8) {
+            memcpy(&sec, b, 8), memcpy(&us, b + 8, 8);
+        } else {
+            int32_t s4, u4;
+            memcpy(&s4, b, 4), memcpy(&u4, b + 4, 4);
+            sec = s4, us = u4;
+        }
+        if (us < 0 || us >= 1000000)
+            return -EDOM;
+        if (sec > (int64_t)(1ull << 40))
+            sec = us = 0;               /* (for ever) */
+        *timeo = sec < 0 ? 1 : (uint64_t)sec * HZ + ((uint64_t)us * HZ + 999999) / 1000000;
+        return 0;
+    }
     if (level == 41 && s->v6) {         /* IPPROTO_IPV6 */
         if (opt == 25) {                /* IPV6_RECVERR */
             if (len < 4)
@@ -2385,6 +2434,18 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     uint32_t len;
     if (get_user(len, lenp))
         return -EFAULT;
+    int wide;
+    uint64_t *timeo = level == SOL_SOCKET ? timeo_opt(s, opt, &wide) : 0;
+    if (timeo) {
+        uint8_t b[16];
+        size_t w = wide ? 8 : UWORD;
+        int64_t sec = (int64_t)(*timeo / HZ), us = (int64_t)(*timeo % HZ * (1000000 / HZ));
+        int32_t s4 = (int32_t)sec, u4 = (int32_t)us;
+        memcpy(b, w == 8 ? (void *)&sec : (void *)&s4, w), memcpy(b + w, w == 8 ? (void *)&us : (void *)&u4, w);
+        if (len > 2 * w)
+            len = (uint32_t)(2 * w);
+        return copy_to_user(val, b, len) || put_user(len, lenp) ? -EFAULT : 0;
+    }
     if (level == 41 && s->v6 && opt == 26) {    /* IPV6_V6ONLY */
         int32_t v = s->v6only;
         uint32_t four = 4;

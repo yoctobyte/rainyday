@@ -413,11 +413,15 @@ static int lowest(uint64_t set)
 }
 
 /* syscalls the SA_RESTART flag restarts after the handler */
-static int restartable(long nr)
+static int restartable(const struct proc *p)
 {
-    switch (nr) {
+    if (p->no_restart)
+        return 0;
+    switch (p->sys_nr) {
     case __NR_read: case __NR_write: case __NR_pread64: case __NR_pwrite64:
     case __NR_readv: case __NR_writev: case __NR_wait4: case __NR_waitid:
+    case __NR_accept: case __NR_accept4: case __NR_recvfrom: case __NR_recvmsg:
+    case __NR_sendto: case __NR_sendmsg: case __NR_flock:
         return 1;
     }
     return 0;
@@ -427,7 +431,7 @@ static int restartable(long nr)
    a syscall: as on Linux, the call runs again, as if never interrupted */
 static void restart_quietly(struct proc *p, struct trapframe *tf)
 {
-    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && restartable(p->sys_nr))
+    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && restartable(p))
         tf_syscall_again(tf, p->sys_nr);
 }
 
@@ -495,7 +499,7 @@ void signal_deliver(struct trapframe *tf)
 
         /* a syscall interrupted by this signal: restart it, or report EINTR */
         if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR &&
-            (a->flags & SA_RESTART) && restartable(p->sys_nr))
+            (a->flags & SA_RESTART) && restartable(p))
             tf_syscall_again(tf, p->sys_nr);
 
         /* the alternate stack, if the handler wants it and the thread is

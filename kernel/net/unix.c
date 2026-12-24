@@ -56,6 +56,9 @@ long unix_proc(char *buf, size_t n)
     return len < (long)n ? len : (long)n;
 }
 
+/* who connects while a listener's queue is full sleeps on it: woken by any accept or listener's close */
+static int room_chan;
+
 static void poke(struct socket *s)
 {
     wakeup(s);
@@ -366,6 +369,8 @@ static void unix_gc(void)
 void unix_close(struct socket *s)
 {
     closing++;
+    if (s->listening)
+        wakeup(&room_chan);             /* (who waits for room there: ECONNREFUSED) */
     unix_release(s);
     if (--closing == 0)
         unix_gc();                      /* (as Linux: a release may leave a cycle behind) */
@@ -601,7 +606,7 @@ static void pair_up(struct socket *a, struct socket *b)
     a->connected = b->connected = 1;
 }
 
-long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
+long unix_connect(struct socket *s, uint64_t addr, uint64_t len, int nonblock)
 {
     char name[UNIX_PATH + 1];
     uint32_t nlen;
@@ -609,7 +614,10 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
     if (r < 0)
         return r;
     int err;
-    struct socket *t = find_name(name, nlen, &err);
+    uint64_t until = 0;
+    struct socket *t;
+again:
+    t = find_name(name, nlen, &err);
     if (!t || t->type != s->type)
         return t ? -EPROTOTYPE : err;
     if (s->type == SOCK_DGRAM) {
@@ -621,8 +629,14 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
         return -EISCONN;
     if (!t->listening)
         return -ECONNREFUSED;
-    if (t->nq >= t->backlog)
-        return -EAGAIN;
+    if (t->nq >= t->backlog) {
+        if (nonblock)
+            return -EAGAIN;
+        r = sock_wait(s, &room_chan, &until, 1);
+        if (r < 0)
+            return r;
+        goto again;                     /* (the listener may be another by now, or gone) */
+    }
     /* the server's end, waiting in the listener's queue for accept */
     struct socket *c = unix_new(s->type);
     if (!c)
@@ -657,13 +671,15 @@ struct socket *unix_accept(struct socket *s, int nonblock, int *err)
         *err = -EINVAL;
         return 0;
     }
+    uint64_t until = 0;
     while (!s->acc_head) {
         if (nonblock) {
             *err = -EAGAIN;
             return 0;
         }
-        if (sleep_on(s) < 0) {
-            *err = -EINTR;
+        int w = sock_wait(s, s, &until, 0);
+        if (w < 0) {
+            *err = w;
             return 0;
         }
     }
@@ -673,6 +689,7 @@ struct socket *unix_accept(struct socket *s, int nonblock, int *err)
         s->acc_tail = 0;
     c->acc_next = 0;
     s->nq--;
+    wakeup(&room_chan);
     return c;
 }
 
@@ -731,7 +748,7 @@ long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
 
 static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
 {
-    uint64_t done = 0;
+    uint64_t done = 0, until = 0;
     while (done < n) {
         struct socket *p = s->peer;
         if (!p || s->shut_wr || p->shut_rd) {
@@ -744,8 +761,9 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
         if (room == 0) {
             if (done || nonblock)
                 break;
-            if (sleep_on(p) < 0)
-                return -EINTR;
+            int w = sock_wait(s, p, &until, 1);
+            if (w < 0)
+                return w;
             continue;
         }
         /* the user's bytes into the kernel first: the read may sleep, and
@@ -761,8 +779,9 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
         if (cred_mark(p) < 0) {         /* (too many writers' changes unread: as a full ring) */
             if (done || nonblock)
                 break;
-            if (sleep_on(p) < 0)
-                return -EINTR;
+            int w = sock_wait(s, p, &until, 1);
+            if (w < 0)
+                return w;
             continue;
         }
         if (!p->ring && !(p->ring = kmalloc(URING))) {
@@ -787,13 +806,15 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
 static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
                         struct urights **rp)
 {
+    uint64_t until = 0;
     while (s->rhead == s->rtail) {
         if (s->peer_gone || s->shut_rd || !s->peer)
             return 0;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(s) < 0)
-            return -EINTR;
+        int w = sock_wait(s, s, &until, 0);
+        if (w < 0)
+            return w;
     }
     uint64_t avail = s->rtail - s->rhead;
     uint64_t k = n < avail ? n : avail;
@@ -874,6 +895,7 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     int connected0 = to && to == s->peer;
     memcpy(d->data, buf, d->len);
     long e = 0;
+    uint64_t until = 0;
     if (connected0)
         to = s->peer;                   /* (as it is after the copy) */
     else if (to && !(to = still_open(to, serial0)))
@@ -902,10 +924,8 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
         }
         uint64_t serial = to->serial;
         int connected = to == s->peer;
-        if (sleep_on(to) < 0) {
-            e = -EINTR;
+        if ((e = sock_wait(s, to, &until, 1)) < 0)
             break;
-        }
         if (s->type != SOCK_DGRAM || connected)
             to = s->peer;               /* it may have gone while we slept */
         else if (!(to = still_open(to, serial))) {
@@ -931,13 +951,15 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
 static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
                      struct urights **rp)
 {
+    uint64_t until = 0;
     while (!s->rq_head) {
         if (s->shut_rd || (s->type != SOCK_DGRAM && (s->peer_gone || !s->peer)))
             return 0;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(s) < 0)
-            return -EINTR;
+        int w = sock_wait(s, s, &until, 0);
+        if (w < 0)
+            return w;
     }
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;

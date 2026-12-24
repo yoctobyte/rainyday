@@ -679,7 +679,7 @@ Honest notes for whoever reads further:
 - **cgroup v2 has three controllers** (cpu, with `cpu.max` but no `cpu.weight`; memory; pids; no io);
   **user namespaces** map ids only one to one and are made by the
   privileged only.
-- **No io_uring; eBPF for cgroup device rules only.**
+- **No io_uring; eBPF for cgroups' device and packet rules only.**
 - **Driver round trips cost**: a forwarded DRM ioctl is about 21 µs on an
   Intel NUC (Linux: 1-2 µs), which is most of the gap in vkmark (about 82%
   of Alpine's on the same machine; ticket 0087).

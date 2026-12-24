@@ -34,6 +34,7 @@
 #define EMLINK        31
 #define ESPIPE        29
 #define EPIPE         32
+#define EDOM         33
 #define ERANGE        34
 #define ENOMSG        42
 #define EIDRM         43
