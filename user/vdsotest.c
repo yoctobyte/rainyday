@@ -62,6 +62,15 @@
 #undef SYS_clock_gettime
 #define SYS_clock_gettime (sizeof(time_t) == 8 ? 403 : 263)
 #define CGT (sizeof(time_t) == 8 ? V "clock_gettime64" : V "clock_gettime")
+#elif defined __i386__                  /* (likewise; time() is there) */
+#define V "__vdso_"
+#define VERSION "LINUX_2.6"
+#define HAVE_TIME (sizeof(time_t) == 4)
+#undef SYS_gettimeofday
+#define SYS_gettimeofday 78
+#undef SYS_clock_gettime
+#define SYS_clock_gettime (sizeof(time_t) == 8 ? 403 : 265)
+#define CGT (sizeof(time_t) == 8 ? V "clock_gettime64" : V "clock_gettime")
 #else
 #define V "__vdso_"
 #define VERSION "LINUX_2.6"
@@ -84,7 +93,7 @@ static void check(const char *what, int ok)
 }
 
 typedef int (*cgt_t)(clockid_t, struct timespec *);
-#ifdef __arm__
+#if defined __arm__ || defined __i386__
 struct tv_k { int32_t tv_sec, tv_usec; };
 #else
 #define tv_k timeval
@@ -247,7 +256,7 @@ int main(void)
             all = 0;
         }
     check("clocks 0 1 4 5 6 7 11: between two system calls, 2000 times each", all);
-#ifdef __arm__
+#if defined __arm__ || defined __i386__
     int (*both[2])(clockid_t, void *) = { (int (*)(clockid_t, void *))vsym(V "clock_gettime"),
                                           (int (*)(clockid_t, void *))vsym(V "clock_gettime64") };
     all = both[0] && both[1];
@@ -282,11 +291,11 @@ int main(void)
           b.tv_sec * 1000000LL + b.tv_usec <= ns(&c) / 1000);
     struct { int a, b; } tz = { 7, 7 };
     check("gettimeofday's timezone: zeros", vgtod(0, &tz) == 0 && tz.a == 0 && tz.b == 0);
-#if HAVE_TIME
-    time_t t0 = syscall(SYS_time, 0), t1, t2;
-    t1 = vtime(&t2);
-    check("time between the system calls, and stored", t1 >= t0 && t1 == t2 && t1 <= syscall(SYS_time, 0));
-#endif
+    if (HAVE_TIME) {
+        time_t t0 = syscall(SYS_time, 0), t1, t2;
+        t1 = vtime(&t2);
+        check("time between the system calls, and stored", t1 >= t0 && t1 == t2 && t1 <= syscall(SYS_time, 0));
+    }
 
     printf("vdsotest: clock_gettime: vdso %.0f ns, system call %.0f ns\n", cost(1, 200000), cost(0, 20000));
 

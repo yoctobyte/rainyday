@@ -5,6 +5,7 @@
 #include "asm/trap.h"
 #include "asm/smp.h"
 #include "asm/clock.h"
+#include "asm/vdso.h"
 #include "../x86_64/x86.h"
 #include "../x86_64/irq.h"
 #include "../x86_64/apic.h"
@@ -15,6 +16,7 @@
 #include "../../kprof.h"
 #include "../../panic.h"
 #include "../../proc.h"
+#include "../../vdso.h"
 #include "../../uaccess.h"
 #include "../../lib/string.h"
 #include "../../errno.h"
@@ -204,6 +206,18 @@ static void pat_setup(void)
 const char *cpu_mitigation(const char *name)
 {
     return strcmp(name, "meltdown") == 0 && kpti_on ? "Mitigation: PTI" : 0;
+}
+
+uint64_t vdso_sysinfo(struct proc *p)   /* (AT_SYSINFO: asm/layout.h) */
+{
+    return vdso_code_at(p, vdso_syscall);
+}
+
+int cpu_has_sse2(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    return (r[3] >> 26) & 1;
 }
 
 void cpu_init(void)

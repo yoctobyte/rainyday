@@ -24,6 +24,10 @@
 #include "kprintf.h"
 #include "lib/string.h"
 
+#ifndef VDSO_MODE
+#define VDSO_MODE 1
+#endif
+
 extern const char vdso_code_start[], vdso_code_end[];
 void realtime_base(uint64_t *sec, uint64_t *ns);       /* syscall.c */
 
@@ -219,7 +223,7 @@ void vdso_update(void)
     vv->epoch_ns = ns;
     vv->ticks = ticks;
     vv->tick_ns = 1000000000 / HZ;
-    vv->mode = !vdso_slow;              /* (vdso.fast=0: mapped, but every read the system call) */
+    vv->mode = vdso_slow ? 0 : VDSO_MODE;              /* (vdso.fast=0: mapped, but every read the system call) */
     dma_wmb();
     vv->seq++;
 }

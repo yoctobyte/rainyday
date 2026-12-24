@@ -1,8 +1,8 @@
 /* Rainyday i686: a signal handler's frame, Linux's two of i386: with
    SA_SIGINFO a siginfo and a ucontext, without it a bare sigcontext; the
    x87/SSE state (FSAVE's form, then FXSAVE's or XSAVE's area) above. The
-   handler returns to sa_restorer (glibc and musl give one); without
-   one the signal kills. */
+   handler returns to sa_restorer (musl gives one), else to the
+   vDSO's function for it; without a vDSO either the signal kills. */
 #include <stdint.h>
 #include "asm/fpu.h"
 #include "asm/trap.h"
@@ -14,6 +14,8 @@
 #include "../../uaccess.h"
 #include "../x86_64/x86.h"
 #include "i686.h"
+#include "asm/vdso.h"
+#include "../../vdso.h"
 
 struct sigcontext_k {
     uint32_t gs, fs, es, ds;
@@ -155,7 +157,10 @@ static int fp_out(struct proc *p, uint32_t fp)
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
                        uint64_t sp64, const struct sig_stack *uss, uint64_t back)
 {
-    if (!(a->flags & SA_RESTORER)) {
+    /* (glibc gives a restorer only when there is no vDSO) */
+    uint32_t restorer = a->flags & SA_RESTORER ? (uint32_t)a->restorer :
+                        (uint32_t)vdso_code_at(p, a->flags & 4 ? vdso_rt_sigreturn : vdso_sigreturn);
+    if (!restorer) {
         if (kprintf_ratelimit())
             kprintf("rainyday: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
         proc_kill_self(sig);
@@ -168,7 +173,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         struct rt_sigframe f;
         memset(&f, 0, sizeof f);
         frame = ((fp - sizeof f + 4) & ~15u) - 4;       /* (as if called: the argument 16-aligned) */
-        f.pretcode = (uint32_t)a->restorer;
+        f.pretcode = restorer;
         f.sig = (uint32_t)sig;
         f.pinfo = frame + __builtin_offsetof(struct rt_sigframe, info);
         f.puc = frame + __builtin_offsetof(struct rt_sigframe, uc);
@@ -188,7 +193,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         struct old_sigframe f;
         memset(&f, 0, sizeof f);
         frame = ((fp - sizeof f + 4) & ~15u) - 4;
-        f.pretcode = (uint32_t)a->restorer;
+        f.pretcode = restorer;
         f.sig = (uint32_t)sig;
         context_out(&f.mc, tf, fp, back);
         f.extramask = (uint32_t)(back >> 32);
