@@ -251,6 +251,9 @@ void tcp_abandon(struct tcb *t);       /* an accepted one no socket was made for
 long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock);
 long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
 void tcp_close(struct socket *s);
+void tcp_linger(struct socket *s);      /* close's wait (SO_LINGER) */
+#define TCP_INFO_SIZE 240
+void tcp_info(struct socket *s, void *out);
 void tcp_shutdown(struct socket *s, int how);
 int tcp_poll(struct socket *s);
 int tcp_error(struct socket *s);    /* the pending error, cleared */

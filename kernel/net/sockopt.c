@@ -318,8 +318,15 @@ long sockopt_get(struct socket *s, int level, int opt, uint64_t val, uint32_t le
         return copy_to_user(val, name, n) || put_user(n, lenp) ? -EFAULT : 0;
     } else if (level == 1 && (opt == 29 || opt == 35 || opt == 63 || opt == 64)) {
         v[0] = s->o.stamp == opt;
+    } else if (level == 6 && opt == 11 && s->domain == AF_INET && s->type == SOCK_STREAM) {        /* TCP_INFO */
+        uint64_t i[TCP_INFO_SIZE / 8];
+        tcp_info(s, i);
+        n = len < sizeof i ? len : (uint32_t)sizeof i;
+        return copy_to_user(val, i, n) || put_user(n, lenp) ? -EFAULT : 0;
     } else {
         const struct opt *o = look(s, level, opt, &e);
+        if (!o && s->domain == AF_INET && !s->v6 && level != 0 && level != 1 && !(level == 6 && s->type == SOCK_STREAM))
+            return -EOPNOTSUPP;         /* (a level it has not: as Linux's IPv4, set is ENOPROTOOPT) */
         if (!o)
             return e;
         v[0] = sockopt_num(s, level, opt);

@@ -158,6 +158,14 @@ struct tcb {
     int probes;
     struct ns *net;                     /* its network namespace (held) */
     struct cgroup *cg;                  /* its socket's or listener's cgroup (held; 0206) */
+    int closing;                        /* its program is in close, waiting (tcp_linger): nobody reads it any more */
+    /* what TCP_INFO tells (tcp_info) */
+    uint64_t syn_ns, rtt_ns;            /* the SYN, the segment being timed: sent then (clock_ns) */
+    uint32_t srtt_us, rttvar_us, min_rtt_us;
+    uint32_t segs_out, segs_in, data_segs_out, data_segs_in, resent, ooo;
+    uint16_t rcv_mss;
+    uint64_t bytes_out, bytes_resent, bytes_acked, bytes_in;
+    uint64_t data_out_at, data_in_at, ack_in_at;        /* (ticks) */
 };
 
 static struct tcb *tcbs;
@@ -228,6 +236,16 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
     return r;
 }
 
+/* a segment that went out, counted; again: it was sent before */
+static void sent(struct tcb *t, size_t n, int again)
+{
+    t->data_segs_out++;
+    t->bytes_out += n;
+    t->data_out_at = ticks;
+    if (again)
+        t->resent++, t->bytes_resent += n;
+}
+
 static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data,
                                                   size_t len)
 {
@@ -235,6 +253,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
     int ws = (flags & F_SYN) && t->ws_offer;
     size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (ws ? 4 : 0);
+    t->segs_out++;
     h->sport = htons(t->lport);
     h->dport = htons(t->rport);
     h->seq = htonl(seq);
@@ -399,6 +418,7 @@ static struct tcb *tcb_new(int bufs, struct cgroup *cg)
     }
     t->rto = t->rto_base = RTO_INIT;
     t->mss = MSS_DEFAULT;
+    t->data_out_at = t->data_in_at = t->ack_in_at = ticks;
     t->net = net_now();
     net_hold(t->net);
     t->cg = cgroup_hold(cg);
@@ -420,6 +440,7 @@ static uint32_t isn_for(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rpo
 static void set_iss(struct tcb *t)
 {
     t->iss = isn_for(t->lip, t->lport, t->rip, t->rport);
+    t->syn_ns = clock_ns();
     t->snd_una = t->iss;
     t->snd_nxt = t->snd_max = t->iss + 1;       /* (the SYN; set before sending: on loopback the reply is immediate) */
 }
@@ -560,20 +581,28 @@ static void output(struct tcb *t)
         if (seq_lt(t->snd_max, t->snd_nxt))
             t->snd_max = t->snd_nxt;
         arm(t);
+        /* new data: time it. Set before it goes: to ourselves its ACK comes
+           back inside send_seg (set after, the next write's ACK ended it,
+           however much later: the program's pauses were in the round trip) */
+        int timed = !t->rtt_on && seq_le(max_was, seq);
+        if (timed) {
+            t->rtt_on = 1;
+            t->rtt_seq = seq + n;
+            t->rtt_at = ticks;
+            t->rtt_ns = clock_ns();
+        }
         uint8_t d[MSS_OURS];
         sbuf_get(t, inflight, d, n);
         int r = send_seg(t, seq, F_ACK | F_PSH, d, n);
         if (r < 0 && r != IP_FILTERED) {        /* (the card's ring full): not sent; again next tick */
+            if (timed)
+                t->rtt_on = 0;
             t->snd_nxt = seq;
             t->snd_max = max_was;
             t->out_blocked = 1;
             break;
         }
-        if (!t->rtt_on && seq_le(max_was, seq)) {      /* new data: time it */
-            t->rtt_on = 1;
-            t->rtt_seq = seq + n;
-            t->rtt_at = ticks;
-        }
+        sent(t, n, seq_lt(seq, max_was));
     }
     if (t->fin_wanted && !t->fin_sent && t->snd_nxt - t->snd_una == t->slen) {
         uint32_t seq = t->snd_nxt;
@@ -715,7 +744,7 @@ static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
         if (kind == 2 && opt[i + 1] == 4 && i + 3 < len) {
             uint16_t m = (uint16_t)(opt[i + 2] << 8 | opt[i + 3]);
             /* (0 stalled the connection: output sent nothing, for ever) */
-            uint16_t most = mss_to(t->rip);
+            uint16_t most = t->v6 ? mss_to6(t->rip6, t->scope) : mss_to(t->rip);
             t->mss = m < MSS_MIN ? MSS_MIN : m < most ? m : most;
             if (t->maxseg && t->mss > t->maxseg)
                 t->mss = (uint16_t)t->maxseg;
@@ -758,6 +787,23 @@ static void rtt_sample(struct tcb *t, uint32_t m)
     t->rto_base = rto < RTO_MIN ? RTO_MIN : rto > RTO_MAX ? RTO_MAX : rto;
 }
 
+/* the same in microseconds since a clock_ns, for TCP_INFO (the timer's ticks are 10 ms) */
+static void rtt_us_sample(struct tcb *t, uint64_t since)
+{
+    uint64_t d = (clock_ns() - since) / 1000;
+    uint32_t us = d < 1 ? 1 : d > 100000000 ? 100000000 : (uint32_t)d;
+    if (!t->min_rtt_us || us < t->min_rtt_us)
+        t->min_rtt_us = us;
+    if (!t->srtt_us) {
+        t->srtt_us = us;
+        t->rttvar_us = us / 2;
+        return;
+    }
+    int32_t e = (int32_t)us - (int32_t)t->srtt_us, a = e < 0 ? -e : e;
+    t->srtt_us = (uint32_t)((int32_t)t->srtt_us + e / 8);
+    t->rttvar_us = (uint32_t)((int32_t)t->rttvar_us + (a - (int32_t)t->rttvar_us) / 4);
+}
+
 /* the third duplicate ACK: the segment at snd_una was lost; it alone again
    (the peer keeps what came after it: its next ACK jumps ahead) */
 static void fast_retransmit(struct tcb *t)
@@ -772,7 +818,8 @@ static void fast_retransmit(struct tcb *t)
     cwnd_loss(t, 0);
     uint8_t d[MSS_OURS];
     sbuf_get(t, 0, d, n);
-    send_seg(t, t->snd_una, F_ACK | F_PSH, d, n);
+    if (send_seg(t, t->snd_una, F_ACK | F_PSH, d, n) >= 0)
+        sent(t, n, 1);
     t->rto_at = ticks + t->rto;
 }
 
@@ -794,6 +841,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
         if (data) {
             t->shead = (t->shead + data) % SBUF;
             t->slen -= data;
+            t->bytes_acked += data;
         }
         if (t->cwnd) {                  /* Reno: slow start, then a segment a round trip */
             if (t->cwnd < t->ssthresh)
@@ -809,6 +857,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
         t->dupacks = 0;
         if (t->rtt_on && seq_le(t->rtt_seq, ack)) {
             rtt_sample(t, (uint32_t)(ticks - t->rtt_at));
+            rtt_us_sample(t, t->rtt_ns);
             t->rtt_on = 0;
         }
         t->rto = t->rto_base;
@@ -963,6 +1012,15 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         return;
     }
 
+    t->segs_in++;
+    if (flags & F_ACK)
+        t->ack_in_at = ticks;
+    if (dlen) {
+        t->data_segs_in++;
+        t->data_in_at = ticks;
+        if (dlen > t->rcv_mss)
+            t->rcv_mss = (uint16_t)dlen;
+    }
     if (t->state == SYN_SENT) {
         if ((flags & F_ACK) && ack != t->iss + 1) {
             if (!(flags & F_RST))
@@ -982,6 +1040,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         t->rcv_nxt = seq + 1;
         set_wscale(t, parse_mss(t, seg + sizeof *h, hl - sizeof *h));
         if (flags & F_ACK) {
+            if (!t->retries)
+                rtt_us_sample(t, t->syn_ns);
             t->snd_una = ack;
             t->snd_wnd = wnd;
             t->rto_at = 0;
@@ -1046,6 +1106,7 @@ synchronized:
         seq += dup;
     }
     if (seq != t->rcv_nxt) {            /* ahead of us: out of order, dropped */
+        t->ooo++;
         oow_ack(t);
         return;
     }
@@ -1065,6 +1126,8 @@ synchronized:
         if (t->listener->nq >= t->listener->backlog)
             return;                     /* the accept queue full: the peer will send it again */
         half_open_uncount(t);
+        if (!t->retries)
+            rtt_us_sample(t, t->syn_ns);
         t->snd_una = ack;
         t->snd_wnd = swnd;
         t->rto_at = 0;
@@ -1109,7 +1172,7 @@ synchronized:
     /* data for a connection its program closed (FIN sent, nobody to read
        it): a RST, and gone, as Linux (tcp_rcv_state_process, RCV_SHUTDOWN).
        The sender learns at once its data goes nowhere: its next send EPIPE */
-    if (dlen && !t->sock && (t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
+    if (dlen && (!t->sock || t->closing) && (t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
         send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
         to_closed(t);
         return;
@@ -1124,6 +1187,7 @@ synchronized:
         memcpy(t->rbuf, data + k, n - k);
         t->rlen += n;
         t->rcv_nxt += n;
+        t->bytes_in += n;
         if (n < dlen)
             flags &= (uint8_t)~F_FIN;   /* the FIN comes after what we dropped */
         need_ack = 1;
@@ -1228,6 +1292,8 @@ static void tcp_timer_held(void)
                 to_closed(t);
             } else {
                 t->rto = t->rto * 2 > RTO_MAX ? RTO_MAX : t->rto * 2;
+                if (t->state == SYN_SENT || t->state == SYN_RCVD)
+                    t->resent++;
                 if (t->state == SYN_SENT) {
                     send_seg(t, t->iss, F_SYN, 0, 0);
                     arm(t);
@@ -1678,6 +1744,102 @@ void tcp_shutdown(struct socket *s, int how)
     }
     if (t)
         wake(t);
+}
+
+/* SO_LINGER with a time, before the last close of s: the FIN goes after
+   what is still to send, and close waits until the peer has acknowledged
+   it all, for that time at most, or a signal (as Linux's
+   sk_stream_wait_close: close is 0 in each case, a nonblocking socket's
+   too, and what is left is sent after). Only close(2) and dup2 come here:
+   a process that ends does not wait */
+void tcp_linger(struct socket *s)
+{
+    struct tcb *t = s->tcb;
+    if (!s->o.linger || !s->o.linger_s || !t || t->rlen || t->state == LISTEN || t->state == SYN_SENT)
+        return;                         /* (unread data: tcp_close resets) */
+    uint64_t until = s->o.linger_s < 0 ? 0 : ticks + (uint64_t)s->o.linger_s * HZ + 1;     /* (an unsigned time: ever) */
+    t->closing = 1;                     /* (t stays: it has its socket) */
+    t->fin_wanted = 1;
+    output(t);
+    while ((t->state == ESTABLISHED || t->state == CLOSE_WAIT || t->state == FIN_WAIT_1 || t->state == CLOSING ||
+            t->state == LAST_ACK) && (!until || ticks < until))
+        if (sleep_until(t, until) < 0)
+            break;
+}
+
+/* TCP_INFO: struct tcp_info as of Linux 5.19 (to tcpi_rehash; a reader
+   sees by the length what a kernel knows). In segments where Linux has
+   segments. 0: what is not measured here (delivery rate, busy times,
+   the receiver's round trip; no SACK, no ECN) */
+struct tcp_info_k {
+    uint8_t state, ca_state, retransmits, probes, backoff, options, wscale, app_limited;
+    uint32_t rto, ato, snd_mss, rcv_mss, unacked, sacked, lost, retrans, fackets;
+    uint32_t last_data_sent, last_ack_sent, last_data_recv, last_ack_recv;
+    uint32_t pmtu, rcv_ssthresh, rtt, rttvar, snd_ssthresh, snd_cwnd, advmss, reordering, rcv_rtt, rcv_space, total_retrans;
+    uint64_t pacing_rate, max_pacing_rate, bytes_acked, bytes_received;
+    uint32_t segs_out, segs_in, notsent_bytes, min_rtt, data_segs_in, data_segs_out;
+    uint64_t delivery_rate, busy_time, rwnd_limited, sndbuf_limited;
+    uint32_t delivered, delivered_ce;
+    uint64_t bytes_sent, bytes_retrans;
+    uint32_t dsack_dups, reord_seen, rcv_ooopack, snd_wnd, rcv_wnd, rehash;
+};
+_Static_assert(sizeof(struct tcp_info_k) == TCP_INFO_SIZE, "struct tcp_info");
+
+void tcp_info(struct socket *s, void *out)
+{
+    struct tcp_info_k i;
+    struct tcb *t = s->tcb;
+    memset(&i, 0, sizeof i);
+    i.state = (uint8_t)(t ? tcp_state_code(t) : 7);
+    i.pacing_rate = i.max_pacing_rate = ~0ull;          /* (not paced) */
+    i.reordering = 3;
+    if (t && t->state == LISTEN) {      /* (its accept queue and that one's bound, as Linux) */
+        i.unacked = (uint32_t)s->nq;
+        i.sacked = (uint32_t)s->backlog;
+        memcpy(out, &i, sizeof i);
+        return;
+    }
+    i.rto = (t ? t->rto : RTO_INIT) * (1000000 / HZ);
+    i.snd_mss = t ? t->mss : MSS_DEFAULT;
+    i.rcv_mss = t && t->rcv_mss ? t->rcv_mss : MSS_DEFAULT;
+    i.snd_cwnd = t && t->cwnd ? t->cwnd / t->mss : 10;
+    i.snd_ssthresh = t && t->cwnd && t->ssthresh != 0xFFFFFFFFu ? t->ssthresh / t->mss : 0x7FFFFFFF;
+    i.rcv_ssthresh = i.rcv_space = RBUF;
+    if (t) {
+        uint32_t out_now = t->snd_nxt - t->snd_una, data = t->fin_sent && out_now ? out_now - 1 : out_now;
+        i.ca_state = t->retries && t->state != SYN_SENT && t->state != SYN_RCVD ? 4 : 0;       /* TCP_CA_Loss, _Open */
+        i.retransmits = i.backoff = (uint8_t)t->retries;
+        i.probes = (uint8_t)t->probes;
+        i.options = t->rcv_wscale ? 4 : 0;              /* TCPI_OPT_WSCALE */
+#if defined __BYTE_ORDER__ && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        i.wscale = (uint8_t)(t->snd_wscale << 4 | t->rcv_wscale);      /* (two bit fields: the first is the high one) */
+#else
+        i.wscale = (uint8_t)(t->rcv_wscale << 4 | t->snd_wscale);
+#endif
+        i.unacked = (out_now + t->mss - 1) / t->mss;
+        i.lost = (t->snd_max - t->snd_nxt + t->mss - 1) / t->mss;      /* (go-back-N: to be sent again) */
+        i.unacked += i.lost;
+        i.last_data_sent = (uint32_t)((ticks - t->data_out_at) * (1000 / HZ));
+        i.last_data_recv = (uint32_t)((ticks - t->data_in_at) * (1000 / HZ));
+        i.last_ack_recv = (uint32_t)((ticks - t->ack_in_at) * (1000 / HZ));
+        struct ns *was = net_ctx;
+        net_ctx = t->net;
+        i.advmss = t->v6 ? mss_to6(t->rip6, t->scope) : mss_to(t->rip);
+        net_ctx = was;
+        i.pmtu = i.advmss + (t->v6 ? 60 : 40);
+        if (t->maxseg && i.advmss > (uint32_t)t->maxseg)
+            i.advmss = (uint32_t)t->maxseg;
+        i.rtt = t->srtt_us, i.rttvar = t->rttvar_us, i.min_rtt = t->min_rtt_us;
+        i.total_retrans = t->resent;
+        i.bytes_acked = t->bytes_acked, i.bytes_received = t->bytes_in;
+        i.bytes_sent = t->bytes_out, i.bytes_retrans = t->bytes_resent;
+        i.segs_out = t->segs_out, i.segs_in = t->segs_in;
+        i.data_segs_out = t->data_segs_out, i.data_segs_in = t->data_segs_in;
+        i.notsent_bytes = t->slen > data ? t->slen - data : 0;
+        i.rcv_ooopack = t->ooo;
+        i.snd_wnd = t->snd_wnd, i.rcv_wnd = t->adv_wnd;
+    }
+    memcpy(out, &i, sizeof i);
 }
 
 static void tcp_close_held(struct socket *s)

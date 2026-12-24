@@ -45,12 +45,19 @@ REUSEPORT, FREEBIND, BIND_ADDRESS_NO_PORT, ICMP_FILTER, IPv4 multicast
 has its listener's options. A connect keeps the address bind gave (it took
 the route's). sockopttest; the same on Linux.
 
-Left: SO_LINGER with a time is kept, but close does not wait (the data is
-sent all the same); source filters of multicast (IP_ADD_SOURCE_MEMBERSHIP,
-MCAST_*) are refused; recvmsg reads 64 KiB at most, MSG_WAITALL too;
-TCP_INFO, UDP_SEGMENT, TCP_FASTOPEN, SO_ZEROCOPY are refused.
+Left: source filters of multicast (IP_ADD_SOURCE_MEMBERSHIP, MCAST_*) are
+refused; recvmsg reads 64 KiB at most, MSG_WAITALL too; UDP_SEGMENT,
+TCP_FASTOPEN, SO_ZEROCOPY are refused.
+
+Later the same day: close and dup2 wait for SO_LINGER's time (tcp_linger;
+an exec's close-on-exec does not, Linux's does); TCP_INFO, struct tcp_info
+to tcpi_rehash (240 bytes), 0 in what is not measured (delivery rate, busy
+times). No inet_diag: ss reads /proc/net/tcp and shows no such numbers. With
+it: the round trip was timed from after the send, and to ourselves the ACK
+had come by then: the program's pauses were in it, and in the timer.
 
 ## Log
 
 - 2026-12-24: opened.
 - 2026-12-24: open -> done. sockopttest
+- 2026-12-24: SO_LINGER's time, TCP_INFO

@@ -1,13 +1,15 @@
 /* Rainyday: socket options do what they say (ticket 0207): each read back;
    TTL, TOS, addresses and times of a datagram told to its receiver and set
    by its sender (IPv4, IPv6); SO_KEEPALIVE and TCP_USER_TIMEOUT end a dead
-   connection, not a living one; SO_LINGER 0 resets; SO_RCVLOWAT;
+   connection, not a living one; SO_LINGER 0 resets, with a time close
+   waits for the peer; TCP_INFO; SO_RCVLOWAT;
    MSG_WAITALL; multicast groups; SO_REUSEPORT shares; SO_BINDTODEVICE; what is not known is refused.
    It takes lo down for
    that (on Linux: in a namespace of its own; else not looked at). Prints "sockopttest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -159,7 +161,6 @@ static void numbers(void)
         CHECK(set(s[2], 17, 104, 1) == -1 && errno == ENOPROTOOPT, "UDP_GRO refused");
         CHECK(set(s[1], IPPROTO_TCP, TCP_FASTOPEN, 5) == -1 && errno == ENOPROTOOPT, "TCP_FASTOPEN refused");
         CHECK(set(s[1], SOL_SOCKET, 60, 1) == -1 && errno == ENOPROTOOPT, "SO_ZEROCOPY refused");
-        CHECK(get(s[1], IPPROTO_TCP, TCP_INFO) == -ENOPROTOOPT - 1000, "TCP_INFO refused");
     } else {
         printf("sockopttest: another kernel: what Rainyday refuses not looked at\n");
     }
@@ -386,6 +387,159 @@ static void groups(void)
     close(r[0]), close(s);
 }
 
+static struct tcp_info info(int s, socklen_t *n)
+{
+    struct tcp_info i;
+    memset(&i, 0, sizeof i);
+    *n = sizeof i;
+    if (getsockopt(s, IPPROTO_TCP, TCP_INFO, &i, n))
+        *n = 0;
+    return i;
+}
+
+/* a connection's numbers: libc's struct tcp_info ends at tcpi_total_retrans; what is after it by its place */
+static void tells(void)
+{
+    int c, s;
+    socklen_t n;
+    pair(&c, &s);
+    static char b[5000];
+    for (int i = 0; i < 6; i++) {       /* (pauses between: not in the round trip) */
+        CHECK(send(c, b, sizeof b, 0) == sizeof b && recv(s, b, sizeof b, MSG_WAITALL) == sizeof b, "5000 bytes");
+        usleep(60000);
+    }
+    struct tcp_info i = info(c, &n);
+    CHECK(n >= 104 && i.tcpi_state == TCP_ESTABLISHED, "TCP_INFO: established");
+    CHECK(i.tcpi_rtt > 0 && i.tcpi_rtt < 30000, "its round trip without the program's pauses");
+    CHECK(i.tcpi_rto >= 100000 && i.tcpi_rto <= 260000, "its timer near the least");
+    CHECK(i.tcpi_unacked == 0 && i.tcpi_retransmits == 0 && i.tcpi_snd_mss >= 536 && i.tcpi_snd_cwnd >= 2, "nothing on its way");
+    CHECK(i.tcpi_last_data_sent >= 40 && i.tcpi_last_data_sent < 5000, "last sent 60 ms ago");
+    CHECK((i.tcpi_options & TCPI_OPT_WSCALE) && i.tcpi_snd_wscale > 0 && i.tcpi_rcv_wscale > 0, "window scales");
+    if (i.tcpi_rtt >= 30000 || i.tcpi_rto > 260000)
+        printf("sockopttest: rtt %u us, rto %u us\n", i.tcpi_rtt, i.tcpi_rto);
+    union { char c[512]; uint64_t q[64]; uint32_t w[128]; } u;
+    memset(&u, 0, sizeof u);
+    n = sizeof u;
+    CHECK(getsockopt(c, IPPROTO_TCP, TCP_INFO, &u, &n) == 0 && n >= 240, "240 bytes or more");
+    CHECK(u.q[15] >= 30000 && u.q[15] <= 30001 && u.w[39] >= 6, "acknowledged: 30000 bytes (Linux: and the SYN), in 6 segments or more");
+    memset(&u, 0, sizeof u);
+    n = sizeof u;
+    CHECK(getsockopt(s, IPPROTO_TCP, TCP_INFO, &u, &n) == 0 && u.q[16] == 30000 && u.w[38] >= 6, "received: 30000 bytes");
+    memset(&u, 0x55, sizeof u);
+    n = 10;
+    CHECK(getsockopt(s, IPPROTO_TCP, TCP_INFO, &u, &n) == 0 && n == 10 && u.c[10] == 0x55, "asked for 10 bytes: 10");
+    CHECK(set(s, IPPROTO_TCP, TCP_INFO, 1) == -1 && errno == ENOPROTOOPT, "TCP_INFO is not set");
+    shutdown(s, SHUT_WR);
+    CHECK(ready(c, 1000) == 1, "the peer's end");
+    i = info(c, &n);
+    CHECK(i.tcpi_state == TCP_CLOSE_WAIT, "TCP_INFO: close wait");
+    close(c), close(s);
+    int l = bound(SOCK_STREAM, "127.0.0.1", 0, 0), no = socket(AF_INET, SOCK_STREAM, 0), un = socket(AF_INET, SOCK_DGRAM, 0);
+    i = info(l, &n);
+    CHECK(i.tcpi_state == TCP_LISTEN && i.tcpi_unacked == 0 && i.tcpi_sacked == 100, "a listener's: its queue");
+    i = info(no, &n);
+    CHECK(n >= 104 && i.tcpi_state == TCP_CLOSE, "one not connected");
+    CHECK(get(un, IPPROTO_TCP, TCP_INFO) == -EOPNOTSUPP - 1000 && get(no, 777, 1) == -EOPNOTSUPP - 1000, "a level it has not, read");
+    close(l), close(no), close(un);
+}
+
+static void on_alarm(int n) { (void)n; }
+
+/* fills c until nothing more goes: how much */
+static long fill(int c)
+{
+    static char b[4096];
+    long all = 0, k;
+    for (int quiet = 0; quiet < 5;) {
+        k = send(c, b, sizeof b, MSG_DONTWAIT);
+        if (k > 0)
+            all += k, quiet = 0;
+        else
+            quiet++, usleep(20000);
+    }
+    return all;
+}
+
+/* SO_LINGER with a time */
+static void lingers(void)
+{
+    int c, s, w;
+    struct linger one = { 1, 1 }, long_ = { 1, 20 };
+    pair(&c, &s);
+    setsockopt(c, SOL_SOCKET, SO_LINGER, &long_, sizeof long_);
+    CHECK(send(c, "x", 1, 0) == 1, "send");
+    double t = now();
+    CHECK(close(c) == 0 && now() - t < 1, "SO_LINGER 20, all acknowledged: close is done at once");
+    CHECK(recv(s, data, 9, 0) == 1 && recv(s, data, 9, 0) == 0, "and its peer has it all");
+    close(s);
+
+    pair(&c, &s);                       /* a peer that does not read: the whole time */
+    setsockopt(c, SOL_SOCKET, SO_LINGER, &one, sizeof one);
+    long all = fill(c), got = 0, k;
+    static char b[65536];
+    fcntl(c, F_SETFL, O_NONBLOCK);
+    t = now();
+    CHECK(close(c) == 0, "close");
+    double d = now() - t;
+    CHECK(d > 0.9 && d < 3, "SO_LINGER 1, a peer that does not read: 1 s (a nonblocking socket too)");
+    while ((k = recv(s, b, sizeof b, 0)) > 0)
+        got += k;
+    CHECK(k == 0 && got == all, "what was left went after close");
+    close(s);
+
+    pair(&c, &s);                       /* a peer that reads later: until it has */
+    setsockopt(c, SOL_SOCKET, SO_LINGER, &long_, sizeof long_);
+    all = fill(c);
+    pid_t p = fork();
+    if (!p) {
+        close(c);
+        usleep(500000);
+        for (got = 0; (k = recv(s, b, sizeof b, 0)) > 0;)
+            got += k;
+        _exit(k || got != all);
+    }
+    close(s);
+    usleep(150000);                     /* (its copy of c is closed: ours is the last) */
+    t = now();
+    CHECK(dup2(1, c) == c, "dup2 over it");
+    d = now() - t;
+    CHECK(d > 0.2 && d < 10, "dup2 over it waits until the peer has read");
+    if (d <= 0.2 || d >= 10)
+        printf("sockopttest: dup2 took %.2f s, %ld bytes\n", d, all);
+    close(c);
+    CHECK(waitpid(p, &w, 0) == p && w == 0, "the peer read it all");
+
+    pair(&c, &s);                       /* a signal ends the wait; so does no end of a process begin one */
+    setsockopt(c, SOL_SOCKET, SO_LINGER, &long_, sizeof long_);
+    fill(c);
+    struct sigaction a = { .sa_handler = on_alarm, .sa_flags = SA_RESTART };
+    sigaction(SIGALRM, &a, 0);
+    p = fork();
+    if (!p)
+        _exit(0);                       /* (a copy closed: not the last, no wait) */
+    CHECK(waitpid(p, &w, 0) == p, "a copy's end");
+    struct itimerval it = { { 0, 0 }, { 0, 300000 } };
+    setitimer(ITIMER_REAL, &it, 0);
+    t = now();
+    CHECK(close(c) == 0, "close with a signal: 0");
+    d = now() - t;
+    CHECK(d > 0.2 && d < 3, "a signal ends the wait");
+    close(s);
+
+    pair(&c, &s);
+    setsockopt(c, SOL_SOCKET, SO_LINGER, &long_, sizeof long_);
+    fill(c);
+    t = now();
+    p = fork();
+    if (!p)
+        for (;;)
+            pause();
+    close(c);                           /* (the child's is the last) */
+    kill(p, SIGKILL);
+    CHECK(waitpid(p, &w, 0) == p && now() - t < 3, "a process that ends does not wait");
+    close(s);
+}
+
 static void ends(void)
 {
     int c, s;
@@ -525,6 +679,8 @@ int main(void)
     groups();
     strict();
     ends();
+    tells();
+    lingers();
     if (!bad)
         printf("sockopttest: ok\n");
     return bad;

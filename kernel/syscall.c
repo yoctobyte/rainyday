@@ -452,12 +452,27 @@ create:
     return open_found(at, flags, created);
 }
 
+/* a program's last close of f: a connection with SO_LINGER's time waits */
+static void close_lingers(struct file *f)
+{
+    int mine = 1;                       /* (this call's own hold, fd_get_raw's, is no other user) */
+    for (int i = 0; i < current->nheld; i++)
+        mine += current->held[i] == f;
+    if (f->kind != FILE_SOCKET || f->refs != mine || f->sock->domain != AF_INET || f->sock->type != SOCK_STREAM ||
+        !f->sock->o.linger)
+        return;
+    if (f->watched)
+        epoll_forget(f);                /* (no events of it meanwhile) */
+    tcp_linger(f->sock);
+}
+
 long sys_close(long fd)
 {
     struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     fdtab_clear(current->fdt, (int)fd);
+    close_lingers(f);
     file_close(f);
     return 0;
 }
@@ -1875,8 +1890,10 @@ static long sys_dup2(long oldfd, long newfd)
     struct file *was = t->files[newfd];
     t->files[newfd] = file_dup(f);
     t->cloexec[newfd] = 0;
-    if (was)
+    if (was) {
+        close_lingers(was);
         file_close(was);                /* (last: it may sleep, and the table change meanwhile) */
+    }
     return newfd;
 }
 
