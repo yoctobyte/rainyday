@@ -7,6 +7,7 @@
 #include "asm/smp.h"
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
+#include "../../lib/string.h"
 #include "ppc64.h"
 
 int cpu_isa31;
@@ -27,6 +28,66 @@ void cpuinfo_init(void)
     pvr = (uint32_t)spr_read(SPR_PVR);
     cpu_isa31 = pvr >> 16 >= 0x80;
     kprintf("rainyday: CPU %#x: %s\n", pvr, model());
+}
+
+/* The CPU's speculation flaws, as the hypervisor tells them
+   (H_GET_CPU_CHARACTERISTICS: what the CPU can, what a kernel should do) */
+#define CAN_FLUSH_ORI30   (1ULL << 61)
+#define CAN_FLUSH_TRIG2   (1ULL << 60)
+#define FLUSH_THREAD_ONLY (1ULL << 59)
+#define CAN_BCCTR_SERIAL  (1ULL << 62)
+#define NO_COUNT_CACHE    (1ULL << 56)
+#define DO_SECURITY       (1ULL << 63)
+#define DO_FLUSH_PR       (1ULL << 62)
+#define DO_BOUNDS         (1ULL << 61)
+static uint64_t cpu_can, cpu_should = DO_SECURITY | DO_FLUSH_PR | DO_BOUNDS;     /* (not told: the worst) */
+static int no_flush, flush_ori, l1d_flush;
+
+int cpu_flaws_param(const char *w)
+{
+    if (strcmp(w, "no_rfi_flush") == 0 || strcmp(w, "mitigations=off") == 0)
+        no_flush = 1;
+    else if (strcmp(w, "rfi_flush=ori") == 0)
+        flush_ori = 1;                  /* (a test: where both ways are there) */
+    else
+        return 0;
+    return 1;
+}
+
+static int needs_flush(void) { return (cpu_should & DO_SECURITY) && (cpu_should & DO_FLUSH_PR); }
+
+void cpu_flaws_init(void)
+{
+    uint64_t r[3] = { 0, 0, 0 };
+    if (hcall(H_GET_CPU_CHARACTERISTICS, 0, 0, 0, 0, r) == 0) {
+        cpu_can = r[0];
+        cpu_should = r[1];
+    }
+    if (needs_flush() && !no_flush)
+        l1d_flush = (cpu_can & CAN_FLUSH_TRIG2) && !(flush_ori && (cpu_can & CAN_FLUSH_ORI30)) ? 2 :
+                    cpu_can & CAN_FLUSH_ORI30 ? 1 : 0;
+    for (int c = 0; c < MAXCPU; c++)
+        cpu_entries[c].l1d_flush = (uint64_t)l1d_flush;
+    if (l1d_flush)
+        kprintf("rainyday: the L1 data cache is flushed on each return to a program (%s)\n", l1d_flush == 2 ? "TRIG2" : "ORI");
+}
+
+/* (Linux's texts) */
+const char *cpu_vulnerability(const char *name)
+{
+    if (!strcmp(name, "meltdown") || !strcmp(name, "l1tf"))
+        return !needs_flush() ? "Not affected" : !l1d_flush ? "Vulnerable" :
+               cpu_can & FLUSH_THREAD_ONLY ? "Mitigation: RFI Flush, L1D private per thread" : "Mitigation: RFI Flush";
+    if (!strcmp(name, "spectre_v1"))    /* (uaccess.c's masks, nospec.h) */
+        return cpu_should & DO_BOUNDS ? "Mitigation: __user pointer sanitization" : "Not affected";
+    if (!strcmp(name, "spectre_v2"))
+        return cpu_can & NO_COUNT_CACHE ? "Mitigation: Indirect branch cache disabled" :
+               cpu_can & CAN_BCCTR_SERIAL ? "Mitigation: Indirect branch serialisation (kernel only)" : "Vulnerable";
+    if (!strcmp(name, "spec_store_bypass"))
+        return "Vulnerable";
+    if (!strcmp(name, "mds"))
+        return "Not affected";
+    return 0;
 }
 
 /* Linux's bits (uapi/asm/cputable.h) */

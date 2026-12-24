@@ -18,6 +18,7 @@
 #define SPR_PVR    287
 #define SPR_PIR    1023
 #define SPR_TAR    815
+#define SPR_TRIG2  882
 #define AMR_BLOCKED 0xC000              /* << 48: no reads or writes of a program's pages by the kernel */
 
 /* the hypervisor's calls */
@@ -28,6 +29,7 @@
 #define H_IPI           0x6C
 #define H_XIRR          0x74
 #define H_CEDE          0xE0
+#define H_GET_CPU_CHARACTERISTICS 0x1C8
 #define H_SET_MODE      0x31C
 #define H_REGISTER_PROC_TBL 0x37C
 
@@ -57,6 +59,9 @@ void xics_cpu_init(void);
 void xics_handle(void);
 void ipi_handle(void);                  /* smp.c */
 void mmu_cpu_init(void);                /* vm.c */
+int cpu_flaws_param(const char *w);     /* cpuinfo.c: no_rfi_flush, rfi_flush=ori: 1 */
+void cpu_flaws_init(void);
+const char *cpu_vulnerability(const char *name);        /* (sysfs.c) */
 extern int cpu_isa31;                   /* cpuinfo.c */
 void cpuinfo_init(void);
 struct proc;

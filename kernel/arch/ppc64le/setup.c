@@ -60,8 +60,7 @@ void arch_init_early(void)
 
 int arch_param(const char *w)
 {
-    (void)w;
-    return 0;
+    return cpu_flaws_param(w);
 }
 
 void arch_init_devices(void)
@@ -72,5 +71,6 @@ void arch_init_devices(void)
     }
     console_irq_enable();
     timer_cpu_init();
+    cpu_flaws_init();
     smp_start();                        /* the other CPUs: idle until there is work */
 }

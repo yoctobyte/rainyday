@@ -14,6 +14,7 @@
 #define CPU_TOC   8
 #define CPU_ENTER 24
 #define CPU_SAVE  32
+#define CPU_FLUSH 72
 #define F(x) (TF_HEAD + (x))
 
         .text
@@ -115,6 +116,27 @@ call_done:
         bl      syscall_result
         nop
 
+/* the end of the way out. For a program, the L1 data cache is emptied first
+   where the hypervisor says that the CPU needs it (Meltdown: a program could
+   read what the kernel left there), the way it says, as the last thing
+   before the return. */
+.macro  LEAVE how
+        ld      %r0, F(TF_CR)(%r1)
+        mtcr    %r0
+        .irp    n, 0,2,3,4,5,6,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+        ld      %r\n, F(TF_X(\n))(%r1)
+        .endr
+        ld      %r1, F(TF_X(1))(%r1)
+        .if     \how == 1
+        ori     %r31, %r31, 0           /* (no speculation past here) */
+        ori     %r30, %r30, 0           /* the flush */
+        .elseif \how == 2
+        mtspr   SPR_TRIG2, %r0          /* (any value) */
+        .endif
+        rfid
+        b       .                       /* (nor past the return) */
+.endm
+
 trap_exit:
         ld      %r10, F(TF_PC)(%r1)
         ld      %r11, F(TF_MSR)(%r1)
@@ -135,14 +157,14 @@ trap_exit:
         beq     1f
         addi    %r0, %r1, TF_SIZE + TF_HEAD
         std     %r0, CPU_KSP(%r13)
+        ld      %r0, CPU_FLUSH(%r13)
         ld      %r13, F(TF_X(13))(%r1)  /* (to the kernel: this CPU's, not the frame's) */
-1:      ld      %r0, F(TF_CR)(%r1)
-        mtcr    %r0
-        .irp    n, 0,2,3,4,5,6,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-        ld      %r\n, F(TF_X(\n))(%r1)
-        .endr
-        ld      %r1, F(TF_X(1))(%r1)
-        rfid
+        cmpldi  %r0, 1
+        beq     2f
+        bgt     3f
+1:      LEAVE   0
+2:      LEAVE   1
+3:      LEAVE   2
 
 /*
  * swtch(uint64_t *save, uint64_t load): save the callee-saved registers on

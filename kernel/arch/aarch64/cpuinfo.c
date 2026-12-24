@@ -6,6 +6,7 @@
 #include "asm/smp.h"
 #include "asm/clock.h"
 #include "../../kprintf.h"
+#include "../../lib/string.h"
 #include "arm64.h"
 
 /* AT_HWCAP's bits (arch/arm64/include/uapi/asm/hwcap.h): each from the
@@ -46,6 +47,39 @@ uint64_t arch_hwcap(void)
         if (has(i))
             h |= 1UL << caps[i].bit;
     return h;
+}
+
+/* The CPU's speculation flaws (sysfs.c; Linux's texts), by what the CPU says of
+   itself (ID_AA64PFR0_EL1: CSV3, CSV2) and, of those made before it did, by
+   Arm's list. Nothing is done here about Meltdown (among Arm's own, the
+   Cortex-A75) nor Spectre v2: told as it is. */
+static int part_in(const uint16_t *list, int n)
+{
+    uint64_t id = read_sysreg(midr_el1);
+    for (int i = 0; i < n; i++)
+        if ((id >> 24 & 0xFF) == 0x41 && (id >> 4 & 0xFFF) == list[i])
+            return 1;
+    return 0;
+}
+
+const char *cpu_vulnerability(const char *name);
+const char *cpu_vulnerability(const char *name)
+{
+    static const uint16_t in_order[] = { 0xD04, 0xD03, 0xD05 };          /* Cortex-A35, A53, A55 */
+    static const uint16_t older[] = { 0xD07, 0xD08, 0xD09 };             /* A57, A72, A73 */
+    static const char none[] = "Not affected", vuln[] = "Vulnerable";
+    int simple = part_in(in_order, 3);
+    if (!strcmp(name, "meltdown"))
+        return simple || part_in(older, 3) || ID_FIELD(id_aa64pfr0_el1, 60) ? none : vuln;
+    if (!strcmp(name, "spectre_v1"))    /* (uaccess.c's masks, nospec.h) */
+        return "Mitigation: __user pointer sanitization";
+    if (!strcmp(name, "spectre_v2"))
+        return simple || ID_FIELD(id_aa64pfr0_el1, 56) ? none : vuln;
+    if (!strcmp(name, "spec_store_bypass"))
+        return simple ? none : vuln;
+    if (!strcmp(name, "l1tf") || !strcmp(name, "mds"))
+        return none;
+    return 0;
 }
 
 #define APPEND(...) do { \

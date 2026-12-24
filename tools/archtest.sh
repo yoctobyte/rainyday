@@ -131,6 +131,11 @@ ppc64le)                        # (PCI by the firmware's calls, a conventional b
   run power9-1 1 -machine $pseries -cpu power9 "${virtio[@]}"
   run power9-smp4 4 -machine $pseries -cpu power9 "${virtio[@]}"
   run power10-smp2 2 -machine $pseries -cpu power10 "${virtio[@]}"
+  # (the hypervisor asks for the L1 cache's flush, and names both ways: 0163)
+  run power9-flush 2 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
+  kargs=rfi_flush=ori
+  run power9-flush-ori 1 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
+  kargs=
   disks=3 msi=xics mem=3G       # (more than the bridge's first DMA window: a bigger one is made)
   run pci-3g 2 -machine $pseries -cpu power9 -nodefaults -device pci-bridge,id=p1,chassis_nr=1 \
     -device virtio-blk-pci,drive=d0,bus=p1,addr=1,disable-legacy=on -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1 \
