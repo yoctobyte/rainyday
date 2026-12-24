@@ -43,6 +43,7 @@ void vm_init(void)
    to 1 GiB): 1 GiB pages where the CPU has them (CPUID 0x80000001 EDX bit
    26), else 2 MiB ones. Before any address space copies the kernel half,
    so its PML4 slots (256 on) are in all of them. */
+extern int nx_supported;                /* (below: vm_detect_nx) */
 uint64_t arch_direct_map(uint64_t top)
 {
     const uint64_t GB = 1ULL << 30;
@@ -56,6 +57,7 @@ uint64_t arch_direct_map(uint64_t top)
         cpuid(0x80000001, 0, r);
         gb_pages = (r[3] >> 26) & 1;
     }
+    uint64_t nx = nx_supported ? PTE_NX : 0;    /* (it runs nothing: 0194; cpu_init has looked by now) */
     for (uint64_t pa = DIRECT_MAP_SIZE; pa < top; pa += GB) {
         uint64_t va = DIRECT_MAP + pa;
         uint64_t *slot = &boot_pml4[(va >> 39) & 511];
@@ -63,12 +65,12 @@ uint64_t arch_direct_map(uint64_t top)
             *slot = V2P(pmm_early_alloc(PAGE_SIZE)) | PTE_P | PTE_W;
         uint64_t *e = (uint64_t *)P2V(PTE_ADDR(*slot)) + ((va >> 30) & 511);
         if (gb_pages) {
-            *e = pa | PTE_P | PTE_W | PTE_PS;
+            *e = pa | PTE_P | PTE_W | PTE_PS | nx;
             continue;
         }
         uint64_t *pd = pmm_early_alloc(PAGE_SIZE);
         for (int i = 0; i < 512; i++)
-            pd[i] = (pa + ((uint64_t)i << 21)) | PTE_P | PTE_W | PTE_PS;
+            pd[i] = (pa + ((uint64_t)i << 21)) | PTE_P | PTE_W | PTE_PS | nx;
         *e = V2P(pd) | PTE_P | PTE_W;
     }
     write_cr3(read_cr3());
@@ -744,6 +746,9 @@ int vm_image_wx_ok(void)
     uint64_t cd = kernel_pte((uint64_t)P2V(image_phys((void *)code)));
     uint64_t dd = kernel_pte((uint64_t)P2V(image_phys((void *)data)));
     int nx = nx_supported != 0;
+    uint64_t hi = kernel_pte(DIRECT_MAP + DIRECT_MAP_SIZE);    /* (past 4 GiB: arch_direct_map's, if RAM goes there) */
+    if (hi && nx && !(hi & PTE_NX))
+        return 0;
     return c && !(c & PTE_W) && !(c & PTE_NX) &&
            (d & PTE_W) && (!nx || (d & PTE_NX)) && (b & PTE_W) && (!nx || (b & PTE_NX)) &&
            cd && !(cd & PTE_W) && (!nx || (cd & PTE_NX)) && (dd & PTE_W) && (!nx || (dd & PTE_NX));
