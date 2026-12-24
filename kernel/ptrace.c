@@ -514,8 +514,8 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         if (!(q->pt_flags & PT_SEIZED))
             return -EIO;
         q->pt_flags |= PT_INTERRUPT;
-        if (q->state == P_SLEEPING && !q->pt_stopped)
-            proc_runnable(q);           /* a blocking call gives up, and runs again */
+        if (!q->pt_stopped)
+            proc_wake_sleeper(q);       /* a blocking call gives up, and runs again */
         wakeup(&q->pt_resume);          /* (out of LISTEN) */
         return 0;
     case PTRACE_SETOPTIONS:

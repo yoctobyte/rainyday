@@ -417,6 +417,7 @@ int oom_kill(void);                     /* mm/oom.c: a process killed to make ro
 int oom_victim(int tgid);               /* that process the one being killed */
 int uvm_fault_wait(struct proc *p, uint64_t va, int write);  /* uvm_fault, making room as the trap does */
 long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force);
+void proc_wake_sleeper(struct proc *p);         /* woken if asleep (the look under sched_lock: 0192) */
 struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */
 void mm_drop(struct mm *m);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
@@ -482,6 +483,7 @@ long sys_set_mempolicy_home_node(uint64_t start, uint64_t len, uint64_t home, ui
 struct mm *mm_new(void);
 long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
 long futex_wake_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3);    /* (no big lock: 0192) */
+long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3);    /* (no big lock, no timeout: 0192 step 3) */
 long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t uaddr2, uint32_t val3);
 long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts, int clock);
 long sys_futex2_wake(uint64_t uaddr, uint64_t mask, int n, unsigned flags);

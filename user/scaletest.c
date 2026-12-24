@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <pthread.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <net/if.h>
@@ -82,6 +83,39 @@ static void w_futex(int me, volatile int *word, int mine)
     }
     *word = !mine;
     futex(word, FUTEX_WAKE, 1);
+}
+
+/* tfutex (0192 stage B): the same between two threads of one process,
+   private futexes (which a CONFIG_BIGLOCK=n kernel waits on without the
+   big lock) */
+struct tf_arg { int me; volatile int *word; int mine; };
+static void *tf_thread(void *a)
+{
+    struct tf_arg *t = a;
+    uint64_t n = 0;
+    while (!*stop) {
+        while (*t->word != t->mine && !*stop)
+            futex(t->word, FUTEX_WAIT_PRIVATE, !t->mine);
+        if (*stop)
+            break;
+        *t->word = !t->mine;
+        futex(t->word, FUTEX_WAKE_PRIVATE, 1);
+        counts[t->me] = ++n;
+    }
+    *t->word = !t->mine;
+    futex(t->word, FUTEX_WAKE_PRIVATE, 1);
+    return 0;
+}
+
+static void w_tfutex(int me)
+{
+    static volatile int word;
+    struct tf_arg a = { me, &word, 0 }, b = { me + 1, &word, 1 };
+    pthread_t t;
+    if (pthread_create(&t, 0, tf_thread, &b))
+        return;
+    tf_thread(&a);
+    pthread_join(t, 0);
 }
 
 static void w_tcp_send(int me, int s)
@@ -180,6 +214,9 @@ static void run(const char *mode, int ncpu)
             if ((pids[np++] = fork()) == 0)
                 w_pipe(w + 1, ab[0], ba[1], 0), _exit(0);
             close(ab[0]), close(ab[1]), close(ba[0]), close(ba[1]);
+        } else if (!strcmp(mode, "tfutex")) {
+            if ((pids[np++] = fork()) == 0)
+                w_tfutex(w), _exit(0);
         } else if (!strcmp(mode, "futex")) {
             volatile int *word = words + w;
             *word = 0;
@@ -231,8 +268,8 @@ int main(int argc, char **argv)
     counts = m;
     stop = (volatile int *)((char *)m + 4000);
     signal(SIGPIPE, SIG_IGN);
-    const char *modes[] = { "getpid", "getppid", "pipe", "futex", "tcp" };
-    for (int i = 0; i < 5; i++)
+    const char *modes[] = { "getpid", "getppid", "pipe", "futex", "tfutex", "tcp" };
+    for (int i = 0; i < 6; i++)
         run(modes[i], ncpu);
     printf("scaletest: ok\n");
     return 0;

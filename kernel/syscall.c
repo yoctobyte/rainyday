@@ -5859,9 +5859,10 @@ static int nolock_call(struct proc *me, struct trapframe *tf)
     uint64_t nr = tf_nr(tf);
     if (zero_watch_on || trace_name || me->pt_flags || me->seccomp_mode || rulsw_on(me))
         return 0;
-    if (FINE_LOCKS && nr == __NR_futex) {       /* a private wake (CONFIG_BIGLOCK=n) */
+    if (FINE_LOCKS && nr == __NR_futex) {       /* a private wake, or wait without a timeout (CONFIG_BIGLOCK=n) */
         int op = (int)tf_arg(tf, 1), cmd = op & ~128;
-        return (op & 128) && (cmd == 1 || cmd == 10);   /* FUTEX_PRIVATE_FLAG; FUTEX_WAKE, FUTEX_WAKE_BITSET */
+        return (op & 128) && (cmd == 1 || cmd == 10 ||          /* FUTEX_PRIVATE_FLAG; FUTEX_WAKE, FUTEX_WAKE_BITSET */
+                              ((cmd == 0 || cmd == 9) && !tf_arg(tf, 3)));      /* FUTEX_WAIT, FUTEX_WAIT_BITSET */
     }
     return nr == __NR_getpid || nr == __NR_gettid || nr == __NR_getuid || nr == __NR_geteuid ||
            nr == __NR_getgid || nr == __NR_getegid;
@@ -5871,6 +5872,8 @@ static int nolock_call(struct proc *me, struct trapframe *tf)
 static long nolock_dispatch(struct proc *me, struct trapframe *tf)
 {
     uint64_t nr = tf_nr(tf);
+    if (nr == __NR_futex && (((int)tf_arg(tf, 1) & ~128) == 0 || ((int)tf_arg(tf, 1) & ~128) == 9))
+        return futex_wait_nolock(tf_arg(tf, 0), (int)tf_arg(tf, 1), (uint32_t)tf_arg(tf, 2), (uint32_t)tf_arg(tf, 5));
     if (nr == __NR_futex) {
         long r = futex_wake_nolock(tf_arg(tf, 0), (int)tf_arg(tf, 1), (uint32_t)tf_arg(tf, 2),
                                    (uint32_t)tf_arg(tf, 5));

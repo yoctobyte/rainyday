@@ -258,6 +258,34 @@ long futex_wake_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
     return wake_key(&k, (int)val, bits);
 }
 
+/* CONFIG_BIGLOCK=n (0192 step 3): a private FUTEX_WAIT or WAIT_BITSET with
+   no timeout, without the big lock: the key is the process's own memory,
+   the lists are fw_lock's, the sleep sched_lock's (a word whose page is
+   not there faults into the trap handler, which takes the lock itself) */
+long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
+{
+    int cmd = op & ~FUTEX_PRIVATE_FLAG;
+    if (!(op & FUTEX_PRIVATE_FLAG) || (cmd != FUTEX_WAIT && cmd != FUTEX_WAIT_BITSET))
+        return -ENOSYS;
+    uint32_t bits = cmd == FUTEX_WAIT ? ALL : val3;
+    if (!bits || (uaddr & 3))
+        return -EINVAL;
+    if (uaddr >= USER_TOP)
+        return -EFAULT;
+    struct proc *p = current;
+    struct futex_q *k = &p->fq1;
+    k->mm = p->mm;
+    k->addr = uaddr;
+    k->bitset = bits;
+    wait_enter(k, 1);
+    uint32_t v;
+    long r = get(uaddr, &v) < 0 ? -EFAULT : v != val ? -EAGAIN : 0;
+    if (r < 0)
+        return wait_leave() ? 0 : r;
+    long w = wait_sleep(0);
+    return w >= 0 ? 0 : w;
+}
+
 static struct proc *first_waiter(const struct futex_q *k, struct proc *skip)
 {
     struct proc *f = 0;
