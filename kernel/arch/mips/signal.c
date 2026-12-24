@@ -1,7 +1,8 @@
 /* Rainyday mips: a signal handler's frame, Linux's (its uapi asm/sigcontext.h,
    asm/ucontext.h): a siginfo and a ucontext with the interrupted registers
-   and signal mask, below them the code the handler returns to, which calls
-   rt_sigreturn: struct sigaction has no restorer here. */
+   and signal mask. struct sigaction has no restorer here: a handler returns
+   into the vDSO, or, in a program without one (vdso=0), to the same two
+   instructions below its frame, for which the stack must be executable. */
 #include <stdint.h>
 #include "asm/fpu.h"
 #include "asm/trap.h"
@@ -12,6 +13,8 @@
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 #include "../../uaccess.h"
+#include "../../vdso.h"
+#include "asm/vdso.h"
 #include "../common/common.h"
 #include "mips.h"
 
@@ -69,7 +72,9 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         proc_kill_self(SIGSEGV);
     }
     uint32_t code = fsp + (uint32_t)__builtin_offsetof(struct frame_k, code);
-    uint64_t pa = vm_lookup(p->mm->pml4, code & ~4095u);
+    uint64_t there = vdso_code_at(p, vdso_rt_sigreturn), pa = there ? 0 : vm_lookup(p->mm->pml4, code & ~4095u);
+    if (there)
+        code = (uint32_t)there;
     if (pa)
         sync_code(pa + (code & 4095), 8);       /* (8-aligned: in one page) */
     if (fpu_there && (p->arch.fp->fcsr & 0x3F000)) {    /* (an exception's cause would come again at the restore) */

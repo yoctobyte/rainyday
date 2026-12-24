@@ -1,5 +1,5 @@
 /* Rainyday: the vDSO's code of the 32-bit arches with a counter programs may
-   read (ARMv7, i686; asm/vdso32.h has what is the CPU's own), copied by the portable vdso.c into the
+   read (ARMv7, i686, MIPS; asm/vdso32.h has what is the CPU's own), copied by the portable vdso.c into the
    vDSO's page. It runs in user mode, at any address: everything here is in
    the section .text.vdso, calls nothing outside it (no libgcc: the divisions
    are its own) and has no data but the vvar page, the page before its own.
@@ -14,6 +14,7 @@
 #define VDSO_FN static __attribute__((section(".text.vdso"), noinline, no_stack_protector))
 #define INL   static inline __attribute__((always_inline))
 #define BILLION 1000000000u
+#define BIG (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 /* vdso_here(): an address in this page; vdso_pause(), vdso_rmb();
    vdso_counter(v); vdso_call2(nr, a, b): a system call; div64by(n, v, &rem):
    n / v, for (n >> 32) < v */
@@ -84,10 +85,10 @@ VDSO long vdso_clock_gettime64(uint32_t id, uint32_t *ts)
     struct now t;
     if (!read_clock(id, &t))
         return vdso_call2(__NR_clock_gettime64, id, (uint32_t)ts);
-    ts[0] = (uint32_t)t.sec;
-    ts[1] = (uint32_t)(t.sec >> 32);
-    ts[2] = t.ns;
-    ts[3] = 0;
+    ts[BIG] = (uint32_t)t.sec;          /* (two 64-bit numbers, a word at a time) */
+    ts[!BIG] = (uint32_t)(t.sec >> 32);
+    ts[2 + BIG] = t.ns;
+    ts[2 + !BIG] = 0;
     return 0;
 }
 

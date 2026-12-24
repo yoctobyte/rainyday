@@ -31,6 +31,7 @@
 #define EXC_OVERFLOW 12
 #define EXC_TRAP     13
 #define EXC_FP       15
+#define EXC_NO_EXEC  20                 /* a fetch from a page that is not code (a CPU with XI) */
 #define SYSCALL_VECTOR 0x100
 
 #define STATUS_USER  0x10               /* Status.UM: it came from a program */

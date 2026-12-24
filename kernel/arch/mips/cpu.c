@@ -27,6 +27,8 @@ void cpu_init(void)
         tls_there = 1;
         write_c0(0x2000000F, 7, 0);
     }
+    if (more && (read_c0(16, 3) >> 12 & 1))     /* RXI: PageGrain.XIE, and IEC, an exception of its own for it */
+        write_c0(read_c0(5, 1) | 1u << 30 | 1u << 27, 5, 1);
 }
 
 static __attribute__((noinline)) void smash(volatile uint64_t n)
@@ -51,12 +53,12 @@ long arch_probe(int kind, uint64_t va)
 /* a fault the page tables answer for (a page missing or not allowing it) */
 static int is_page_fault(const struct trapframe *tf)
 {
-    return tf->vector >= EXC_MOD && tf->vector <= EXC_TLBS;
+    return (tf->vector >= EXC_MOD && tf->vector <= EXC_TLBS) || tf->vector == EXC_NO_EXEC;
 }
 
 static int is_abort(const struct trapframe *tf)
 {
-    return tf->vector >= EXC_MOD && tf->vector <= EXC_DBE;
+    return (tf->vector >= EXC_MOD && tf->vector <= EXC_DBE) || tf->vector == EXC_NO_EXEC;
 }
 
 static uint32_t fault_pc(const struct trapframe *tf)
@@ -66,7 +68,7 @@ static uint32_t fault_pc(const struct trapframe *tf)
 
 static int is_fetch(const struct trapframe *tf)
 {
-    return tf->vector == EXC_TLBL && (tf->addr & ~3u) == fault_pc(tf);
+    return tf->vector == EXC_NO_EXEC || (tf->vector == EXC_TLBL && (tf->addr & ~3u) == fault_pc(tf));
 }
 
 static const char *what(const struct trapframe *tf)
@@ -77,6 +79,7 @@ static const char *what(const struct trapframe *tf)
         [EXC_IBE] = "bus error (fetch)", [EXC_DBE] = "bus error", [EXC_SYSCALL] = "system call",
         [EXC_BREAK] = "breakpoint", [EXC_NO_INSN] = "undefined instruction", [EXC_NO_CP] = "no such unit",
         [EXC_OVERFLOW] = "integer overflow", [EXC_TRAP] = "trap instruction", [EXC_FP] = "floating-point exception",
+        [EXC_NO_EXEC] = "execution not allowed",
     };
     return tf->vector < sizeof names / sizeof names[0] && names[tf->vector] ? names[tf->vector] : "a vector never used";
 }
@@ -112,7 +115,7 @@ static int fault_signal(const struct trapframe *tf, int *code)
         if (tf->addr >= USER_TOP)       /* (the kernel's half: no such page to a program) */
             return SIGSEGV;
         return SIGBUS;                  /* BUS_ADRALN */
-    case EXC_MOD: case EXC_TLBL: case EXC_TLBS:
+    case EXC_MOD: case EXC_TLBL: case EXC_TLBS: case EXC_NO_EXEC:
         *code = uvm_find(current, tf->addr) ? 2 : 1;    /* SEGV_ACCERR, SEGV_MAPERR */
         return SIGSEGV;
     }
@@ -205,7 +208,7 @@ void trap(struct trapframe *tf)
         arch_thread_sync(current);      /* (fault_signal reads why) */
     int pf = -1;                        /* a user address's page fault: uvm_fault's answer */
     int user_page = is_page_fault(tf) && tf->addr < USER_TOP;
-    if (user_page && current && !stray_user_access(tf))
+    if (user_page && current && !stray_user_access(tf) && tf->vector != EXC_NO_EXEC)    /* (the page is there) */
         pf = uvm_fault(current, tf->addr, tf->vector != EXC_TLBL);
     if (pf == 0 || (pf == -ENOMEM && oom_fault(user))) {
         /* a user page the process may touch, now mapped; or no memory for

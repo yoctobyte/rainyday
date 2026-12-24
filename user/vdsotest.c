@@ -62,6 +62,16 @@
 #undef SYS_clock_gettime
 #define SYS_clock_gettime (sizeof(time_t) == 8 ? 403 : 263)
 #define CGT (sizeof(time_t) == 8 ? V "clock_gettime64" : V "clock_gettime")
+#elif defined __mips__                  /* (likewise; its own numbers) */
+#define V "__vdso_"
+#define VERSION "LINUX_2.6"
+#define HAVE_TIME 0
+#undef SYS_gettimeofday
+#define SYS_gettimeofday 4078
+#define SYS_time SYS_gettimeofday
+#undef SYS_clock_gettime
+#define SYS_clock_gettime (sizeof(time_t) == 8 ? 4403 : 4263)
+#define CGT (sizeof(time_t) == 8 ? V "clock_gettime64" : V "clock_gettime")
 #elif defined __i386__                  /* (likewise; time() is there) */
 #define V "__vdso_"
 #define VERSION "LINUX_2.6"
@@ -93,7 +103,7 @@ static void check(const char *what, int ok)
 }
 
 typedef int (*cgt_t)(clockid_t, struct timespec *);
-#if defined __arm__ || defined __i386__
+#if defined __arm__ || defined __i386__ || defined __mips__
 struct tv_k { int32_t tv_sec, tv_usec; };
 #else
 #define tv_k timeval
@@ -256,7 +266,7 @@ int main(void)
             all = 0;
         }
     check("clocks 0 1 4 5 6 7 11: between two system calls, 2000 times each", all);
-#if defined __arm__ || defined __i386__
+#if defined __arm__ || defined __i386__ || defined __mips__
     int (*both[2])(clockid_t, void *) = { (int (*)(clockid_t, void *))vsym(V "clock_gettime"),
                                           (int (*)(clockid_t, void *))vsym(V "clock_gettime64") };
     all = both[0] && both[1];

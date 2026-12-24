@@ -147,15 +147,15 @@ vectors:
         or      $k1, $k1, $k0
         lw      $k0, 4($k1)
         lw      $k1, 12($k1)
-        srl     $k0, $k0, 6
-        srl     $k1, $k1, 6
+        rotr    $k0, $k0, 6             /* (E_NX to XI) */
+        rotr    $k1, $k1, 6
         mtc0    $k0, C0_ENTRYLO0
         mtc0    $k1, C0_ENTRYLO1
         ehb
         tlbwr
         eret
 3:      j       refill_huge
-         srl    $k1, $k1, 6
+         rotr   $k1, $k1, 6
 4:      j       trap_entry              /* no table: a fault at once. (Not an entry that says so: a 2 MiB
                                            page put here would leave that one in the TLB beside its own) */
          nop
@@ -171,6 +171,7 @@ vectors:
         .org    vectors + 0x400
 
 refill_huge:                            /* 2 MiB: two pages of 1 MiB */
+        ins     $k1, $zero, 28, 1       /* (E_HUGE) */
         mtc0    $k1, C0_ENTRYLO0
         ori     $k0, $zero, 0x4000      /* 1 MiB >> 6 */
         addu    $k1, $k1, $k0

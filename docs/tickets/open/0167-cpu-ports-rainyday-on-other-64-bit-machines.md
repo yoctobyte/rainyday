@@ -252,7 +252,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Found by it:* a program spun for seconds in a fault that was already mended: an address with no page table put a "not valid" entry
   in the TLB, which stayed beside the 2 MiB page mapped then (now no such entry is made); rt_sigreturn's registers were
   written over when the process had a seccomp filter.
-  *Left, and known:* **no page of a program is no-execute** (the 24K has no such bit); the TLB is emptied at each
+  *Left, and known:* **no page of a program is no-execute** (the 24K has no such bit; done since for CPUs that have it); the TLB is emptied at each
   process switch (no ASIDs); caches: QEMU has none, and a real 24K's data cache can hold a page twice (8 KiB ways) and
   is not kept in step with devices' memory, so **no real board yet**; one CPU; 256 MiB of RAM at most; no FPU emulation (a
   program with FPU instructions on a CPU without one gets SIGILL; OpenWrt's are soft-float); no vDSO, no single step;
@@ -301,3 +301,17 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-24: **the calls only older 32-bit programs make**: adjtimex and clock_adjtime with 32-bit time (timex.c), stat, lstat and fstat with the first struct stat (ARMv7, ARMv6, i686, MIPS), utime. And on every arch, x86-64 too: utimes and futimesat returned 0 and did nothing; they set the times now. user/oldcalltest.c (passes on Linux too), on the nine ports and x86-64.
 - 2026-12-24: **i686 has a vDSO.** ARMv7's code, in C, is shared now (arch/common/vdso32.c; what is the CPU's own in asm/vdso32.h). clock_gettime (32 and 64-bit time), gettimeofday, time, clock_getres; and __kernel_vsyscall and the two signal returns, which are not optional: once there is a vDSO, i386 glibc makes its system calls through AT_SYSINFO without a look whether it was given, and gives no restorer for its handlers. A CPU without SSE2 has no lfence: vvar.mode says so. Whole list with pti=on (2 CPUs) and pti=off (1 CPU), vdsotest on an emulated Pentium III.
 - 2026-12-24: **s390x: large pages have run**, and nothing had to be changed. QEMU's MMU knows them (EDAT-1 and -2), only its list of what an emulated CPU has does not name them: QEMU 10.2.1 built with S390_FEAT_EDAT and S390_FEAT_EDAT_2 added to qemu_MAX[] (target/s390x/gen-features.c; `configure --target-list=s390x-softmmu`), then `-cpu max` has them. With both, with EDAT-1 only, and with 5 GB of RAM (its direct map by 2 GiB pages, or by the MiB): thptest, the image's W^X; and with both the unit list (138, 2 CPUs) and archtest. A write fault costs 6 us a 4 KiB page there instead of 33 (emulated). An unchanged QEMU still has none, so tools/units.sh goes on leaving thptest out.
+- 2026-12-24: **MIPS: no-execute pages, a vDSO, and AHCI, NVMe and e1000 on a big-endian CPU.**
+  *No-execute:* on a CPU with XI (Config3.RXI; QEMU's P5600), with its exception of its own (PageGrain.IEC); the 24K and 74K
+  have no such bit and ignore it. The TLB's refill costs no instruction more: the entry is rotated instead of shifted.
+  A handler's return was code on the stack; it is in the vDSO now (with `vdso=0` still on the stack, which must then be
+  executable). nxtest, on the P5600 only.
+  *vDSO:* arch/common/vdso32.c, as ARMv7 and i686. MIPS's Count has 32 bits, gone round in less than a minute: the vvar page's ticks say
+  which time round. Its code may hold no call the compiler makes (absolute, or through a table): asm/vdso32.h. clock_gettime 1.1 us, the
+  system call 17.6 (emulated). *Found:* clock_gettime64 wrote its words in little-endian order.
+  *Drivers:* the descriptors, queues and Identify data of ahci.c, nvme.c and e1000.c through endian.h (nothing changes on the
+  others). archtest's new machine 24kf-pci has all three, its disks compared with the host's images. *Found by it:* the
+  interrupt of a device past Malta's four slots was looked for on the wrong line (malta_dtb.S): a storm nobody answered. USB's drivers are not done.
+  *Test programs on the P5600:* it has no MIPS16, which OpenWrt's busybox is made of (and QEMU 10.2.1 aborts at such a jump):
+  units.sh starts them from tools/unitinit.c there; no archtest on it.
+- 2026-12-24: pxx (237f989dad) assembles aarch64's six .S files: the same bytes and relocations as clang's. No image linked or booted by it yet.

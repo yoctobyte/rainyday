@@ -5,7 +5,7 @@
 ARCH_SRCS := arch/mips/boot.S arch/mips/entry.S arch/mips/uaccess.S arch/mips/malta_dtb.S arch/mips/canary.c arch/mips/div.c arch/mips/atomic64.c \
         arch/mips/cpu.c arch/mips/insn.c arch/mips/vm.c arch/mips/timer.c arch/mips/malta.c \
         arch/mips/setup.c arch/mips/thread.c arch/mips/signal.c arch/mips/abi.c arch/mips/cpuinfo.c \
-        $(call unit,PTRACE,arch/mips/ptrace_regs.c)
+        $(call unit,PTRACE,arch/mips/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c)
 ARCH_PCI_HOST := arch/mips/malta.c
 include arch/common/common.mk
 
@@ -20,6 +20,8 @@ CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -ffreestanding -fno-pic -mno-abicalls -
            -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-builtin $(INCLUDES)
 COMPILE  = $(MIPS_CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/arch/mips/canary.o: CFLAGS += -fno-stack-protector
+# (the vDSO's code is copied elsewhere: no j or jal)
+$(BUILD)/arch/common/vdso32.o: CFLAGS := $(filter-out -fno-pic -mno-abicalls,$(CFLAGS)) -fpic -mabicalls
 LINK     = $(MIPS_LD) -static -z max-page-size=0x1000 --build-id=none -T arch/mips/kernel.ld -o $@ $(OBJS)
 LINK_DEPS := arch/mips/kernel.ld
 

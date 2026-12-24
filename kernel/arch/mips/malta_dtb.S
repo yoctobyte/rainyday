@@ -88,7 +88,7 @@ malta_ram:
         CELLS   ranges, 0x01000000, 0, 0, 0x18000000, 0, 0x10000, 0x02000000, 0, 0x10000000, 0x10000000, 0, 0x08000000
         /* the board's wiring: the slot of the PIIX4's own functions (10), the
            network chip's (11) and the sound's (12), the four real ones (18 on),
-           QEMU's others; lines A, B at 10, C, D at 11 (malta.c routes them) */
+           QEMU's others (by their pin alone); lines A, B at 10, C, D at 11 (malta.c routes them) */
         CELLS   interrupt_map_mask, 0xF800, 0, 0, 7
         WORDS   3, (8f - 7f), (n_interrupt_map - strings)
 7:
@@ -105,7 +105,7 @@ malta_ram:
         .elseif .Ldev >= 18 && .Ldev <= 21
         .set    .Lline, (.Ldev - 18 + .Lpin) & 3
         .else
-        .set    .Lline, (.Ldev + .Lpin) & 3
+        .set    .Lline, .Lpin
         .endif
         WORDS   (.Ldev << 11), 0, 0, (.Lpin + 1), 2, (10 + (.Lline >> 1))
         .set    .Lpin, .Lpin + 1

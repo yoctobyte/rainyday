@@ -15,7 +15,7 @@ long arch_cpuinfo(char *buf, size_t n)
 {
     static const struct { uint8_t id; const char *name; } names[] = {
         { 0x80, "4Kc" }, { 0x84, "4KEc" }, { 0x90, "4KEc" }, { 0x93, "24Kc" }, { 0x95, "34Kc" }, { 0x96, "24KEc" },
-        { 0x97, "74Kc" }, { 0x9A, "1074Kc" }, { 0x9B, "M14Kc" },
+        { 0x97, "74Kc" }, { 0x9A, "1074Kc" }, { 0x9B, "M14Kc" }, { 0xA8, "P5600" },
     };
     uint32_t id = read_c0(15, 0), tlb = (read_c0(16, 1) >> 25 & 63) + 1;
     const char *name = "unknown";

@@ -4,7 +4,7 @@ PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
 SECTIONS
 {
     . = 0x80100000;
-    .text : { *(.head.text) *(.text .text.*) } :text
+    .text : { *(.head.text) . = ALIGN(16); vdso_code_start = .; *(.text.vdso) vdso_code_end = .; *(.text .text.*) } :text
     .rodata : { *(.rodata .rodata.*) } :text
     . = ALIGN(4096);
     __data_start = .;

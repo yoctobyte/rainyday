@@ -199,7 +199,11 @@ mips)                           # (one CPU, no messages; the CPUs without and wi
   virtio=(-device virtio-net-pci,netdev=n0 -device virtio-blk-pci,drive=d0)
   run 24kc 1 -machine malta -cpu 24Kc "${virtio[@]}"
   run 24kf 1 -machine malta -cpu 24Kf "${virtio[@]}"
-  run 74kf 1 -machine malta -cpu 74Kf "${virtio[@]}" ;;
+  run 74kf 1 -machine malta -cpu 74Kf "${virtio[@]}"
+  disks=3                       # (what is little-endian in their memory, on a big-endian CPU)
+  run 24kf-pci 1 -machine malta -cpu 24Kf -device virtio-blk-pci,drive=d0 -device e1000,netdev=n0 \
+    -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1 \
+    -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0 ;;
 s390x)                          # (no PCI: channel devices)
   done=0 disks=1 msi=none
   virtio=(-device virtio-net-ccw,netdev=n0 -device virtio-blk-ccw,drive=d0)

@@ -3,9 +3,12 @@
    last (boot_pgd; the third is the CPU's windows on the first 512 MiB,
    which no table describes). The TLB is filled by boot.S, from an entry's low
    word: shifted right by 6 it is what goes into EntryLo, so that the low 6
-   bits are software's. An entry for a table is its address alone.
+   bits are software's: rotated, so that E_NX lands on the CPU's XI, and the
+   rest of the six must be zero (boot.S clears E_HUGE). What only this file
+   asks is in the high word. An entry for a table is its address alone.
 
-   E_NX is kept but not enforced: the 24K has no such bit (0167). */
+   E_NX is enforced where the CPU has the bit (cpu.c; a 24K has not, and
+   ignores what is written there). */
 #ifndef RAINYDAY_ARCH_PT_H
 #define RAINYDAY_ARCH_PT_H
 
@@ -19,8 +22,8 @@ extern uint64_t boot_pgd[512];          /* boot.S */
 #define PT_USER_SLOTS 2                 /* of a program's top table */
 #define PT_KERNEL_LOW VMALLOC_BASE
 
-#define E_P     (1ULL << 0)             /* there is a page (E_V missing: not for the program) */
-#define E_USER  (1ULL << 1)
+#define E_P     (1ULL << 32)            /* there is a page (E_V missing: not for the program) */
+#define E_USER  (1ULL << 33)
 #define E_HUGE  (1ULL << 2)             /* 2 MiB (boot.S: a pair of 1 MiB pages) */
 #define E_NX    (1ULL << 4)
 #define E_G     (1ULL << 6)

@@ -44,8 +44,10 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
   # (its emulated CPUs have no large pages)
   [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest' <<< "$quick")
-  # (nor on mips, nor a no-execute bit)
-  [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
+  # (a no-execute bit: UNIT_CPU='-cpu P5600')
+  [[ $arch == mips && ${QEMU_CPU:-} != *P5600* ]] && quick=$(grep -vxE 'nxtest' <<< "$quick")
+  # (and there no shell: see unitinit.c)
+  [[ $arch == mips && ${QEMU_CPU:-} == *P5600* ]] && quick=$(grep -vxE 'extpartest|fsperm|memcgtest|overlaytest' <<< "$quick")
   [[ $arch == i686 ]] && quick+=" altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
@@ -83,6 +85,17 @@ for t in "${tests[@]}"; do
       { grep -m1 error "$work/$t.cc"; exit 1; }
   elif [[ $arch != x86_64 ]]; then
     ARCH=$arch "$here/arch-cc.sh" -O2 -w -pthread $small -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
+    # (mips: its glibc asks for an executable stack, which lld insists on and nxtest looks at: PT_GNU_STACK's PF_X off)
+    [[ $arch == mips && $t == nxtest ]] && python3 - "$work/$t" <<'EOF'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+at, = struct.unpack_from('>I', d, 28)
+size, n = struct.unpack_from('>HH', d, 42)
+for p in range(at, at + n * size, size):
+    if struct.unpack_from('>I', d, p)[0] == 0x6474e551:
+        struct.pack_into('>I', d, p + 24, 6)
+open(sys.argv[1], 'wb').write(d)
+EOF
   else
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
@@ -90,7 +103,13 @@ for t in "${tests[@]}"; do
   extra+=("bin/$t=$work/$t")
 done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
+init=$work/run.sh
+if [[ ${BARE:-} == 1 || ${QEMU_CPU:-} == *P5600* ]]; then       # (no busybox that runs there: unitinit.c)
+  ARCH=$arch "$here/arch-cc.sh" -O2 $small -o "$work/unitinit" "$here/unitinit.c" || exit 1
+  printf '/bin/%s\n' "${tests[@]}" > "$work/tests"
+  init=$work/unitinit; extra+=("tests=$work/tests")
+fi
+"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$init" "${extra[@]}" >/dev/null
 cl=${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}
 if [[ ${ISO:-} == 1 || ${UEFI:-} == 1 ]]; then   # booted by GRUB: a framebuffer, the screen's console
   "$here/mkiso.sh" "$kernel" "$work/u.cpio" "$work/u.iso" "$cl" >/dev/null || exit 1
