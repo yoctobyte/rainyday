@@ -527,6 +527,29 @@ static void lay_out(const char *f, const uint8_t *s, uint32_t *d)
     }
 }
 
+/* a 32-bit sender's lParam structure to another process (nt_win.c's marshal): i386's read at lp as x64's into
+   out (64 bytes room); its x64 size, 0 when msg has none of msg_layouts' */
+uint32_t w32k32_lparam_in(int pid, uint32_t msg, uint64_t lp, uint8_t *out)
+{
+    int li = lay_find(msg);
+    uint32_t w[16];
+    if (li < 0 || lay_size64(msg_layouts[li].f) > 64 || peek(pid, lp, w, lay_size32(msg_layouts[li].f)))
+        return 0;
+    return lay_in(msg_layouts[li].f, w, out);
+}
+
+/* and back (WM_MEASUREITEM's answer): x64's at in as i386's at lp; 0 when msg has none */
+int w32k32_lparam_out(int pid, uint32_t msg, uint64_t lp, const uint8_t *in)
+{
+    int li = lay_find(msg);
+    uint32_t w[16];
+    if (li < 0)
+        return 0;
+    lay_out(msg_layouts[li].f, in, w);
+    poke(pid, lp, w, lay_size32(msg_layouts[li].f));
+    return 1;
+}
+
 static int32_t lparam32(uint32_t msg, const uint8_t *in, int32_t n, uint8_t *out)
 {
     if ((msg == 0x0001 || msg == 0x0081) && n >= CS64) {      /* WM_CREATE, WM_NCCREATE: CREATESTRUCTW + its strings */

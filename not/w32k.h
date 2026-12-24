@@ -28,6 +28,8 @@ extern uint8_t *w32k_area;                      /* NOT's view; 0: no win32k */
 
 uint64_t w32k_view(int pid);                    /* the client's view's base (0: none yet; a WoW64 process's: of the i386 area) */
 int w32k_wow(int pid);                          /* 1: the process maps the i386 area (0203) */
+uint32_t w32k32_lparam_in(int pid, uint32_t msg, uint64_t lp, uint8_t *out);  /* (a 32-bit sender's lParam struct as x64's) */
+int w32k32_lparam_out(int pid, uint32_t msg, uint64_t lp, const uint8_t *in);    /* (and back) */
 uint64_t w32k_server(int pid);                  /* the server base its pointers are against */
 
 /* nt_w32k32.c: the i386 mirror (0203) */

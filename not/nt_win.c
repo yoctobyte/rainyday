@@ -4453,6 +4453,7 @@ struct sentmsg {
     int32_t lsize;
     int out, out_pid;                   /* (copied back after: 1 all of it, 2 WM_GETTEXT's text) */
     uint64_t out_at;
+    uint32_t omsg;                      /* (out 3: the message, for its i386 layout) */
 };
 
 static void ll_result(struct llev *ev, uint64_t r);
@@ -4488,6 +4489,35 @@ static int marshal(struct call *c, struct sentmsg *sm)
     int out = 0;
     if (!lp)
         return 0;
+    if (w32k_wow(c->q.pid) && m != 0x004A && m != 0x0046 && m != 0x0047) {
+        /* (a 32-bit sender: its structures with pointer-sized fields, i386's, as x64's: DRAWITEM, MEASUREITEM...;
+           WINDOWPOS NtUserMessageCall's 32-bit side made x64's already) */
+        uint8_t b64[64];
+        uint32_t n = w32k32_lparam_in(c->q.pid, m, lp, b64);
+        if (n) {
+            if (!(sm->lbuf = malloc(n)))
+                return -1;
+            memcpy(sm->lbuf, b64, n);
+            sm->lsize = (int32_t)n;
+            if (m == 0x002C)                        /* (MEASUREITEM's answer back, i386's) */
+                sm->out = 3, sm->out_pid = c->q.pid, sm->out_at = lp, sm->omsg = m;
+            return 0;
+        }
+    }
+    if (w32k_wow(c->q.pid) && m == 0x004A) {        /* (WM_COPYDATA from a 32-bit sender: COPYDATASTRUCT32) */
+        uint32_t cd[3];
+        if (peek(c->q.pid, lp, cd, 12) || cd[1] > (1u << 20))
+            return -1;
+        uint8_t *b = malloc(24 + cd[1]);
+        if (!b || (cd[1] && peek(c->q.pid, cd[2], b + 24, cd[1]))) {
+            free(b);
+            return -1;
+        }
+        uint64_t h[3] = { cd[0], cd[1], cd[2] };
+        memcpy(b, h, 24);
+        sm->lbuf = b, sm->lsize = (int32_t)(24 + cd[1]);
+        return 0;
+    }
     switch (m) {
     case 0x000C: case 0x001A: case 0x00C2:          /* WM_SETTEXT, WM_SETTINGCHANGE, EM_REPLACESEL */
     case 0x0143: case 0x014A: case 0x014C: case 0x014D: case 0x0158:   /* CB_ADDSTRING ... CB_FINDSTRINGEXACT */
@@ -4617,7 +4647,10 @@ static void sent_ran(struct call *c, void *state, const void *res, uint32_t len,
         uint32_t n = (uint32_t)sm->lsize;
         if (sm->out == 2)                           /* (the text and its NUL, as much as fits) */
             n = r * 2 + 2 < n ? (uint32_t)r * 2 + 2 : n;
-        poke(sm->out_pid, sm->out_at, b, n);
+        if (sm->out == 3)                           /* (a 32-bit sender's structure: i386's) */
+            w32k32_lparam_out(sm->out_pid, sm->omsg, sm->out_at, b);
+        else
+            poke(sm->out_pid, sm->out_at, b, n);
     }
     waiter_reply(sm->wt, r);
     sm_free(sm);
