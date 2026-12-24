@@ -483,6 +483,9 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     ustr32(pp32 + 0x24, pp + 0x38);             /* CurrentDirectory: DosPath, Handle */
     W32(pp32, 0x2C, (uint32_t)u64(pp + 0x48));
     ustr32(pp32 + 0x30, pp + 0x50);             /* DllPath (its system32: wow64 redirects it) */
+    /* and the 64-bit side's: system32 only. Its DLLs (wow64's, notext's imports) are never the program's: a 32-bit
+       program in syswow64 had its 64-bit loader take syswow64's 32-bit kernel32 */
+    ustr((uint8_t *)pp, 0x50, "C:\\ReactOS\\system32;C:\\ReactOS\\system;C:\\ReactOS");
     ustr32(pp32 + 0x38, pp + 0x60);             /* ImagePathName */
     ustr32(pp32 + 0x40, pp + 0x70);             /* CommandLine */
     W32(pp32, 0x48, lo32((void *)u64(pp + 0x80)));  /* Environment */
