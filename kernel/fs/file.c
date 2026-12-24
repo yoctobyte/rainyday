@@ -498,7 +498,7 @@ void inode_drop(struct inode *ip)
    point at directories without holding them. */
 void inode_reclaim(struct inode *ip)
 {
-    if (!ip->heap || ip->nlink || ip->opens || ip->execs || ip->mountpoint ||
+    if (!ip->heap || ip->nlink || ip->opens || ip->pins || ip->execs || ip->mountpoint ||
         (ip->mode & S_IFMT) == S_IFDIR)
         return;
     fsn_self(ip, FSN_DELETE_SELF);      /* (a watch added after its last name went) */

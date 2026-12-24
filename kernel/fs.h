@@ -118,6 +118,7 @@ struct inode {
     uint32_t dev;               /* st_dev */
     int opens;                  /* open files */
     int writers;                /* of them, open for writing (a regular file) */
+    int pins;                   /* pointed at by calls that may sleep: not freed until they let go (inode_reclaim) */
     int execs;                  /* address spaces running it: no writing (ETXTBSY) */
     struct xattr *xattrs;       /* a RAM file's extended attributes (fs/xattr.c) */
     int nosec;                  /* known to carry no security.capability */

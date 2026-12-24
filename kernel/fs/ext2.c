@@ -133,6 +133,33 @@ struct ext2_dirent {
     char name[];
 };
 
+/* a lock whose holder may sleep (every read and write of a block may), and
+   take it again */
+struct elock {
+    struct proc *holder;
+    int depth, waiting;
+};
+
+static void elock(struct elock *l)
+{
+    while (l->holder && l->holder != current) {
+        l->waiting++;
+        sleep_nointr(l);
+        l->waiting--;
+    }
+    l->holder = current;
+    l->depth++;
+}
+
+static void eunlock(struct elock *l)
+{
+    if (--l->depth == 0) {
+        l->holder = 0;
+        if (l->waiting)
+            wakeup(l);
+    }
+}
+
 struct ext2_fs {
     uint32_t bsize, ipg, bpg, ngroups, inode_size, first_data_block, first_ino;
     uint32_t blocks_count, inodes_count;
@@ -155,6 +182,8 @@ struct ext2_fs {
     uint32_t icap;
     struct zone { uint32_t lo, hi; } *zones;    /* the system zone: [lo, hi), sorted, apart */
     uint32_t nzones;
+    struct elock alloc;                 /* the bitmaps and the descriptors' counts: one allocation at a time */
+    struct elock renames;               /* renames between directories (dirs_lock) */
 };
 
 /* what struct inode->fsdata holds */
@@ -162,12 +191,28 @@ struct ext2_info {
     struct ext2_inode raw;
     uint32_t ino;
     int deleted;
+    int gone;                           /* and its number free, perhaps another's: nothing more written there */
     int bad;                            /* damaged on the disk: its operations fail */
-    struct proc *holder;                /* the file's block map is this one's (ilock) */
-    int depth;
+    struct elock lock;                  /* the file's block map, or the directory's entries (ilock) */
 };
 
 static struct fs_ops ext2_ops;
+
+static struct ext2_info *info(struct inode *ip);
+
+/* A file's block map is one caller's at a time: reading or writing a
+   block sleeps (the big lock dropped), and a truncate or punch meanwhile
+   would free the block that was looked up, for another file to take: a
+   write would land in that file, a read return its bytes. Read, write,
+   truncate, punch, getpage and writeback hold the inode's lock (taken
+   again by its holder: punch writes back, getpage reads).
+   A directory's entries the same: looking up, listing, making, linking,
+   removing and renaming hold the directory's, so that two cannot both
+   add the block after a full one, or make the same name; removing a
+   directory holds its own too (nothing is made in it meanwhile). The
+   order: a directory before what is in it (dirs_lock for two). */
+static void ilock(struct inode *ip) { elock(&info(ip)->lock); }
+static void iunlock(struct inode *ip) { eunlock(&info(ip)->lock); }
 
 /* ---- checks: what a hostile image may hold ----
    Everything read from the disk is a claim. These functions hold the
@@ -523,7 +568,7 @@ static struct buf *init_block_bitmap(struct ext2_fs *fs, uint32_t g, struct ext2
 
 /* a free block, preferring goal itself, then the blocks after it in its
    group, then the other groups */
-static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
+static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
 {
     if (goal < fs->first_data_block || goal >= fs->blocks_count)
         goal = fs->first_data_block;
@@ -573,7 +618,15 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
     return 0;
 }
 
-static void free_block(struct ext2_fs *fs, uint32_t blk)
+static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
+{
+    elock(&fs->alloc);
+    uint32_t r = alloc_block_held(fs, goal);
+    eunlock(&fs->alloc);
+    return r;
+}
+
+static void free_block_held(struct ext2_fs *fs, uint32_t blk)
 {
     if (!data_ok(fs, blk))
         return;
@@ -602,7 +655,14 @@ static void free_block(struct ext2_fs *fs, uint32_t blk)
     brelse(gb);
 }
 
-static uint32_t alloc_inode(struct ext2_fs *fs, uint32_t goal_group, int dir)
+static void free_block(struct ext2_fs *fs, uint32_t blk)
+{
+    elock(&fs->alloc);
+    free_block_held(fs, blk);
+    eunlock(&fs->alloc);
+}
+
+static uint32_t alloc_inode_held(struct ext2_fs *fs, uint32_t goal_group, int dir)
 {
     for (uint32_t i = 0; i < fs->ngroups; i++) {
         uint32_t g = (goal_group + i) % fs->ngroups;
@@ -654,7 +714,15 @@ static uint32_t alloc_inode(struct ext2_fs *fs, uint32_t goal_group, int dir)
     return 0;
 }
 
-static void free_inode_bit(struct ext2_fs *fs, uint32_t ino, int dir)
+static uint32_t alloc_inode(struct ext2_fs *fs, uint32_t goal_group, int dir)
+{
+    elock(&fs->alloc);
+    uint32_t r = alloc_inode_held(fs, goal_group, dir);
+    eunlock(&fs->alloc);
+    return r;
+}
+
+static void free_inode_bit_held(struct ext2_fs *fs, uint32_t ino, int dir)
 {
     uint32_t g = (ino - 1) / fs->ipg, bit = (ino - 1) % fs->ipg;
     struct ext2_gd *gd;
@@ -676,6 +744,13 @@ static void free_inode_bit(struct ext2_fs *fs, uint32_t ino, int dir)
         brelse(bm);
     }
     brelse(gb);
+}
+
+static void free_inode_bit(struct ext2_fs *fs, uint32_t ino, int dir)
+{
+    elock(&fs->alloc);
+    free_inode_bit_held(fs, ino, dir);
+    eunlock(&fs->alloc);
 }
 
 /* ---- inodes ---- */
@@ -807,7 +882,7 @@ static void inode_flush(struct inode *ip)
     r->blocks = (uint32_t)ip->blocks;
     if (fs->huge_file)
         *(dle16 *)(r->osd2 + OSD2_BLOCKS_HI) = dsk16(ip->blocks >> 32);
-    if (fs->readonly)
+    if (fs->readonly || in->gone)
         return;
     uint32_t blk, off;
     if (inode_loc(fs, in->ino, &blk, &off) < 0)
@@ -874,6 +949,10 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
     struct buf *b = fsread(fs, blk);
     if (!b)
         return 0;
+    if (ino < fs->icap && fs->icache[ino]) {
+        brelse(b);
+        return fs->icache[ino];         /* (another read it meanwhile) */
+    }
     *err = -ENOMEM;
     struct inode *ip = kzalloc(sizeof *ip);
     struct ext2_info *in = kzalloc(sizeof *in);
@@ -935,6 +1014,12 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
                 len = 0;
             t[len] = 0;
             ip->link = t;
+        }
+        if (ino < fs->icap && fs->icache[ino]) {        /* (the text's read slept: the same) */
+            kfree(ip->link);
+            kfree(ip);
+            kfree(in);
+            return fs->icache[ino];
         }
     }
     icache_put(ino, ip);
@@ -1800,30 +1885,6 @@ static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
     return (long)n;
 }
 
-/* A file's block map is one caller's at a time: reading or writing a
-   block sleeps (the big lock dropped), and a truncate or punch meanwhile
-   would free the block that was looked up, for another file to take: a
-   write would land in that file, a read return its bytes. Read, write,
-   truncate, punch, getpage and writeback hold the inode's lock (taken
-   again by its holder: punch writes back, getpage reads). */
-static void ilock(struct inode *ip)
-{
-    struct ext2_info *in = info(ip);
-    while (in->holder && in->holder != current)
-        sleep_nointr(in);
-    in->holder = current;
-    in->depth++;
-}
-
-static void iunlock(struct inode *ip)
-{
-    struct ext2_info *in = info(ip);
-    if (--in->depth == 0) {
-        in->holder = 0;
-        wakeup(in);
-    }
-}
-
 static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
     ilock(ip);
@@ -2252,7 +2313,7 @@ static long dir_find(struct inode *dir, const char *name, size_t len)
     return a.ino ? (long)a.ino : r;
 }
 
-static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+static int lookup_held(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     struct ext2_fs *fs = dir->sb;
     long found = dir_find(dir, name, len);
@@ -2278,6 +2339,14 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
     }
     *out = ip;
     return 0;
+}
+
+static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    ilock(dir);
+    int r = lookup_held(dir, name, len, out);
+    iunlock(dir);
+    return r;
 }
 
 /* a place in a directory: a byte in it. Entries never move (one unlinked
@@ -2326,7 +2395,9 @@ static int dir_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_
     if (*pos >= dir->size)
         return 0;
     struct list_arg a = { *pos, (uint32_t)(*pos / fs->bsize), name, n, 0, 0, 0 };
+    ilock(dir);
     int r = dir_walk_from(dir, &a.lb, list_fn, &a);
+    iunlock(dir);
     if (!a.found)
         return r < 0 ? r : 0;
     *pos = a.pos;
@@ -3004,6 +3075,7 @@ static void inode_delete(struct inode *ip)
     if (in->deleted)
         return;
     in->deleted = 1;
+    ip->pins++;                         /* (not freed by another while this sleeps) */
     int isdir = (ip->mode & S_IFMT) == S_IFDIR;
     int fast_link = (ip->mode & S_IFMT) == S_IFLNK && ip->size < 60 &&
                     in->raw.blocks == (in->raw.file_acl ? fs->bsize / 512 : 0);
@@ -3015,9 +3087,11 @@ static void inode_delete(struct inode *ip)
     touch(ip);
     in->raw.dtime = (uint32_t)ip->mtime;
     inode_flush(ip);
-    free_inode_bit(fs, in->ino, isdir);
-    if (in->ino < fs->icap)
+    if (in->ino < fs->icap)             /* (before its number is free: another takes it at once) */
         fs->icache[in->ino] = 0;
+    in->gone = 1;
+    free_inode_bit(fs, in->ino, isdir);
+    ip->pins--;
     /* the struct inode itself stays: a cwd or file may still point at it */
 }
 
@@ -3038,7 +3112,7 @@ static void drop_link(struct inode *ip)
         inode_flush(ip);
 }
 
-static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t mode,
+static int create_held(struct inode *dir, const char *name, size_t len, uint32_t mode,
                        uint32_t rdev, const char *link, struct inode **out)
 {
     struct ext2_fs *fs = dir->sb;
@@ -3046,6 +3120,11 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
         return -EROFS;
     if (len > 255)
         return -ENAMETOOLONG;
+    if (dir->nlink == 0)
+        return -ENOENT;                 /* (removed while this waited for it) */
+    int e = lookup_held(dir, name, len, out);
+    if (e != -ENOENT)
+        return e ? e : -EEXIST;         /* (made meanwhile) */
     int isdir = (mode & S_IFMT) == S_IFDIR;
     fs->unread = 0;
     uint32_t ino = alloc_inode(fs, ino_group(fs, info(dir)->ino), isdir);
@@ -3148,11 +3227,38 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
         inode_flush(dir);
     }
     inode_flush(ip);
-    dir_lookup(dir, name, len, out);    /* sets the name and parent */
+    return lookup_held(dir, name, len, out);    /* sets the name and parent */
+}
+
+static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t mode,
+                       uint32_t rdev, const char *link, struct inode **out)
+{
+    ilock(dir);
+    int r = create_held(dir, name, len, mode, rdev, link, out);
+    iunlock(dir);
+    return r;
+}
+
+static int rmdir_held(struct inode *dir, const char *name, size_t len, struct inode *ip)
+{
+    int r = dir_empty(ip);
+    if (r <= 0)
+        return r < 0 ? r : -ENOTEMPTY;
+    r = dir_remove(dir, name, len);
+    if (r < 0)
+        return r;
+    ip->nlink = 0;
+    if (dir->nlink > 2)
+        dir->nlink--;
+    inode_flush(dir);
+    if (ip->opens == 0)
+        inode_delete(ip);
+    else
+        inode_flush(ip);
     return 0;
 }
 
-static int ext2_unlink(struct inode *dir, const char *name, size_t len, int isdir)
+static int unlink_held(struct inode *dir, const char *name, size_t len, int isdir)
 {
     struct ext2_fs *fs = dir->sb;
     if (fs->readonly)
@@ -3161,34 +3267,43 @@ static int ext2_unlink(struct inode *dir, const char *name, size_t len, int isdi
     int r = dir_lookup(dir, name, len, &ip);
     if (r < 0)
         return r;
-    if (isdir && (r = dir_empty(ip)) <= 0)
-        return r < 0 ? r : -ENOTEMPTY;
+    if (((ip->mode & S_IFMT) == S_IFDIR) != (isdir != 0))
+        return isdir ? -ENOTDIR : -EISDIR;      /* (another took its name meanwhile) */
+    if (isdir) {
+        ilock(ip);                      /* (nothing made in it from here) */
+        r = rmdir_held(dir, name, len, ip);
+        iunlock(ip);
+        return r;
+    }
     r = dir_remove(dir, name, len);
     if (r < 0)
         return r;
-    if (isdir) {
-        ip->nlink = 0;
-        if (dir->nlink > 2)
-            dir->nlink--;
-        inode_flush(dir);
-        if (ip->opens == 0)
-            inode_delete(ip);
-        else
-            inode_flush(ip);
-    } else {
-        drop_link(ip);
-    }
+    drop_link(ip);
     return 0;
 }
 
-static int ext2_link(struct inode *dir, const char *name, size_t len, struct inode *ip)
+static int ext2_unlink(struct inode *dir, const char *name, size_t len, int isdir)
+{
+    ilock(dir);
+    int r = unlink_held(dir, name, len, isdir);
+    iunlock(dir);
+    return r;
+}
+
+static int link_held(struct inode *dir, const char *name, size_t len, struct inode *ip)
 {
     struct ext2_fs *fs = dir->sb;
     if (fs->readonly)
         return -EROFS;
     if (ip->nlink >= 65000)
         return -EMLINK;
-    int r = dir_add(dir, name, len, info(ip)->ino, ip->mode);
+    struct inode *there;
+    int r = lookup_held(dir, name, len, &there);
+    if (r != -ENOENT)
+        return r ? r : -EEXIST;         /* (made meanwhile) */
+    if (dir->nlink == 0 || info(ip)->deleted)
+        return -ENOENT;                 /* (removed meanwhile) */
+    r = dir_add(dir, name, len, info(ip)->ino, ip->mode);
     if (r < 0)
         return r;
     ip->nlink++;
@@ -3197,7 +3312,53 @@ static int ext2_link(struct inode *dir, const char *name, size_t len, struct ino
     return 0;
 }
 
-static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
+static int ext2_link(struct inode *dir, const char *name, size_t len, struct inode *ip)
+{
+    ilock(dir);
+    int r = link_held(dir, name, len, ip);
+    iunlock(dir);
+    return r;
+}
+
+/* is dir top, or below it? */
+static int is_below(struct inode *dir, struct inode *top)
+{
+    for (int steps = 0; dir && steps < 4096; steps++) {
+        if (dir == top)
+            return 1;
+        if (dir->parent == dir)
+            break;
+        dir = dir->parent;
+    }
+    return 0;
+}
+
+/* two directories' locks: the one above the other first, as a removal
+   takes them. Which is above only a rename between directories changes:
+   one at a time. */
+static void dirs_lock(struct inode *a, struct inode *b)
+{
+    if (a != b) {
+        elock(&((struct ext2_fs *)a->sb)->renames);
+        if (is_below(a, b)) {
+            struct inode *t = a;
+            a = b, b = t;
+        }
+        ilock(a);
+    }
+    ilock(b);
+}
+
+static void dirs_unlock(struct inode *a, struct inode *b)
+{
+    iunlock(b);
+    if (a != b) {
+        iunlock(a);
+        eunlock(&((struct ext2_fs *)a->sb)->renames);
+    }
+}
+
+static int rename_held(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
                        const char *nname, size_t nlen)
 {
     struct ext2_fs *fs = odir->sb;
@@ -3208,6 +3369,10 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
     if (r < 0)
         return r;
     int isdir = (ip->mode & S_IFMT) == S_IFDIR;
+    if (ndir->nlink == 0)
+        return -ENOENT;                 /* (removed meanwhile) */
+    if (isdir && is_below(ndir, ip))
+        return -EINVAL;                 /* (moved there meanwhile) */
     if (dir_lookup(ndir, nname, nlen, &t) == 0) {
         if (t == ip)
             return 0;
@@ -3218,7 +3383,7 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
             return -EISDIR;
         if (tdir && (r = dir_empty(t)) <= 0)
             return r < 0 ? r : -ENOTEMPTY;
-        r = ext2_unlink(ndir, nname, nlen, tdir);
+        r = unlink_held(ndir, nname, nlen, tdir);
         if (r < 0)
             return r;
     }
@@ -3228,8 +3393,10 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
     dir_remove(odir, oname, olen);
     if (isdir && odir != ndir) {
         uint32_t pino = info(ndir)->ino;
+        ilock(ip);
         dir_prepare(ip);
         dir_walk(ip, dotdot_fn, &pino);
+        iunlock(ip);
         odir->nlink--;
         ndir->nlink++;
         inode_flush(odir);
@@ -3241,6 +3408,15 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
     touch_c(ip);
     inode_flush(ip);
     return 0;
+}
+
+static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
+                       const char *nname, size_t nlen)
+{
+    dirs_lock(odir, ndir);
+    int r = rename_held(odir, oname, olen, ndir, nname, nlen);
+    dirs_unlock(odir, ndir);
+    return r;
 }
 
 /* lseek's SEEK_DATA/SEEK_HOLE: blocks mapped are data, unmapped a hole
@@ -3485,7 +3661,7 @@ uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
             continue;
         for (uint32_t i = 0; i < fs->icap && n < want; i++) {
             struct inode *ip = fs->icache[i];
-            if (!ip || !ip->pages || (info(ip)->holder && info(ip)->holder != current))
+            if (!ip || !ip->pages || (info(ip)->lock.holder && info(ip)->lock.holder != current))
                 continue;
             for (uint64_t k = 0; k < ip->npages && n < want; k++)
                 if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!of || memcg_owns(of, ip->pages[k]))) {

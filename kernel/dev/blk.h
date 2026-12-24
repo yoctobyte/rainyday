@@ -121,6 +121,8 @@ struct buf {
     struct blkdev *dev;
     uint64_t blockno;
     int refs, valid, dirty;
+    int io, iowait;                     /* being read or written (its reader or writer holds a ref); others wait for that */
+    uint32_t seq;                       /* counts bdirty: a change made while it is written keeps it dirty */
     uint8_t *data;
     struct buf *hnext;                  /* hash chain */
     struct buf *prev, *next;            /* LRU, most recent first */
