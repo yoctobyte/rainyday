@@ -137,6 +137,48 @@ Decision wanted: go for step 3 (in stages, BIGLOCK=n only), or stop the
 umbrella at step 2 for now. Step 2 already gives the calls that need no
 lock and keeps the default kernel as it is.
 
+## Review brief (for a fresh session, 12-24)
+
+A code review of CONFIG_BIGLOCK=n before more is built on it: the work
+below was found correct by tests one bug at a time, and the last bug found
+was a class (code assuming "on a wait list" means "asleep"), so look for
+more of each class rather than re-running tests. The default build (y)
+should be unchanged by all of it: check that too.
+
+Commits: 7e6159bf (stage A: scheduler without the lock; the x86-64 TLB
+flush_pml4 fix), 02e79fdb (stage B: private futex wait without the lock;
+proc_wake_sleeper; sleep_until_flag's second signal look), b5a3d75f
+(private futex spin), 321205ad (the spin in wait_sleep for every futex
+wait, the lock let go; do_requeue and first_waiter counting waiters not yet
+asleep), aee0878b (pipe reader spin).
+
+Questions to answer, each with the code that settles it:
+1. The scheduler without the lock (proc.c scheduler, sched, user_return,
+   proc_free, on_cpu): can a process run on two CPUs, be freed while a CPU
+   still switches from it, or be lost (runnable, never picked: the idle
+   path's idle flag, the last look, smp_kick)? Is on_cpu's release/acquire
+   enough on weakly ordered ports (aarch64, ppc64le, riscv)?
+2. Every place that decides by p->state == P_SLEEPING, or by a waiter being
+   asleep, from code that may now race with a waiter that is on a list but
+   still running (lock-free futex wait, futex/pipe spin with the lock let
+   go): grep P_SLEEPING and the wait lists (futex.c, proc.c wakeup, signal.c,
+   ptrace.c, sysrq.c). 321205ad fixed two; are there others?
+3. Fields read or written without the big lock now (state, chan,
+   futex_woken, fq/nfq, sig_pending, on_cpu, wake_tick): each one's lock,
+   or why none is needed.
+4. Letting the lock go in the middle of a call (wait_spin, pipe_spin_read,
+   sched's drop and retake): does any caller rely on the lock being held
+   across that point (state read before, used after; a pointer into
+   something the lock kept alive: fdtables move when they grow, see 0196)?
+5. futex_wait_nolock's key is (mm, address) without the lock: can the mm go
+   while a waiter is on a list (exec, exit of the last thread)?
+6. pollwaketest failed once at 8 CPUs with n: a pipe poller woken once per
+   round of the parent's loop (299 times). Not reproduced in 10 runs since.
+   What can wake every poller, or that one, once per eventfd change or
+   another pipe's write?
+
+Write findings here; fix only with a test that fails first where possible.
+
 ## Log
 
 - 2026-12-23: opened.
