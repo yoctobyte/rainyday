@@ -1062,8 +1062,47 @@ struct stat64_k {
 _Static_assert(sizeof(struct stat64_k) == (_Alignof(struct { uint64_t v; }) == 4 ? 96 : 104), "stat64");       /* (i386 aligns to 4) */
 #endif
 
+#ifndef ARCH_OWN_STAT64
+/* the first struct stat, of 32-bit longs (stat, lstat, fstat) */
+struct stat_old_k {
+    uint32_t dev, ino;
+    uint16_t mode, nlink, uid, gid;
+    uint32_t rdev, size, blksize, blocks;
+    uint32_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns, pad[2];
+};
+_Static_assert(sizeof(struct stat_old_k) == 64, "old stat");
+#endif
+
+static long stat_out_old(unsigned long out, const struct linux_stat *s)
+{
+    struct stat_old_k k;
+    memset(&k, 0, sizeof k);
+    k.dev = (uint32_t)s->dev;
+    k.ino = (uint32_t)s->ino;
+    k.mode = (__typeof__(k.mode))s->mode;
+    k.nlink = (__typeof__(k.nlink))s->nlink;
+    k.uid = (__typeof__(k.uid))s->uid;
+    k.gid = (__typeof__(k.gid))s->gid;
+    if (k.uid != s->uid)
+        k.uid = 65534;                  /* (an id of 16 bits: the overflow one, as Linux) */
+    if (k.gid != s->gid)
+        k.gid = 65534;
+    if (k.ino != s->ino || k.nlink != s->nlink || s->size > 0x7FFFFFFF)
+        return -EOVERFLOW;
+    k.rdev = (uint32_t)s->rdev;
+    k.size = (uint32_t)s->size;
+    k.blksize = (uint32_t)s->blksize;
+    k.blocks = (uint32_t)s->blocks;
+    k.atime = (uint32_t)s->atime, k.atime_ns = (uint32_t)s->atime_ns;
+    k.mtime = (uint32_t)s->mtime, k.mtime_ns = (uint32_t)s->mtime_ns;
+    k.ctime = (uint32_t)s->ctime, k.ctime_ns = (uint32_t)s->ctime_ns;
+    return copy_to_user(out, &k, sizeof k);
+}
+
 static long stat_out(unsigned long out, const struct linux_stat *s)
 {
+    if (current->sys_nr == __NR_stat || current->sys_nr == __NR_lstat || current->sys_nr == __NR_fstat)
+        return stat_out_old(out, s);
     struct stat64_k k;
     memset(&k, 0, sizeof k);
     k.dev = (__typeof__(k.dev))s->dev;
@@ -4322,13 +4361,10 @@ static long sys_truncate(unsigned long path, int64_t size)
 
 #define UTIME_NOW_  ((1L << 30) - 1)
 #define UTIME_OMIT_ ((1L << 30) - 2)
-static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, int flags)
+/* t: atime, mtime (seconds and nanoseconds each); 0: now */
+static long set_file_times(long dirfd, unsigned long path, const int64_t *t, int flags)
 {
-    int64_t t[4];                       /* atime, mtime: copied in first, as Linux */
-    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
-        return -EINVAL;
-    if (times && copy_from_user(t, times, sizeof t))
-        return -EFAULT;
+    const int64_t *times = t;
     if (times) {
         for (int k = 0; k < 4; k += 2)
             if (t[k + 1] != UTIME_OMIT_ && t[k + 1] != UTIME_NOW_ && (t[k + 1] < 0 || t[k + 1] > 999999999))
@@ -5060,6 +5096,31 @@ static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int fla
 }
 
 /* utime: the access and modification times, in whole seconds */
+static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, int flags)
+{
+    int64_t t[4];                       /* copied in first, as Linux */
+    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return -EINVAL;
+    if (times && copy_from_user(t, times, sizeof t))
+        return -EFAULT;
+    return set_file_times(dirfd, path, times ? t : 0, flags);
+}
+
+/* utimes, futimesat: microseconds (a NULL path: the descriptor's file) */
+static long sys_futimesat(long dirfd, unsigned long path, unsigned long times)
+{
+    int64_t t[4];
+    if (times && copy_from_user(t, times, sizeof t))
+        return -EFAULT;
+    if (times && (t[1] < 0 || t[1] > 999999 || t[3] < 0 || t[3] > 999999))
+        return -EINVAL;
+    if (times) {
+        t[1] *= 1000;
+        t[3] *= 1000;
+    }
+    return set_file_times(dirfd, path, times ? t : 0, 0);
+}
+
 static long sys_utime(unsigned long path, unsigned long times)
 {
     if (!(path = user_path(path, 0)))
@@ -5969,7 +6030,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
 /* A 32-bit program (asm/layout.h: USER_ILP32). Its time64 calls take the
    64-bit structures the kernel's own handlers already use; the calls with
    32-bit time and rlimit/tms are translated (ilp32_time, below); the
-   structures not yet laid out for it (the old stat family, adjtimex) are refused
+   structures not laid out for it here (the stat families without ARCH_STAT64) are refused
    (ENOSYS: a libc falls back) rather than written past its buffer. */
 static const uint64_t ilp32_time64[][2] = {
     { __NR_clock_gettime64, __NR_clock_gettime },
@@ -5993,15 +6054,14 @@ static const uint64_t ilp32_time64[][2] = {
     { __NR_sched_rr_get_interval_time64, __NR_sched_rr_get_interval },
 };
 
+#define TIMEX_OLD (current->sys_nr != (long)__NR_clock_adjtime64)  /* struct timex of 32-bit longs (timex.c) */
+
 static const uint64_t ilp32_refused[] = {
-    __NR_clock_adjtime,
-    __NR_utime,
-    __NR_futimesat,
-    __NR_adjtimex,
+    ~0ULL,
+#ifndef ARCH_STAT64
     __NR_stat,
     __NR_lstat,
     __NR_fstat,
-#ifndef ARCH_STAT64
     __NR_stat64,
     __NR_lstat64,
     __NR_fstat64,
@@ -6055,6 +6115,8 @@ static const struct { uint64_t nr; uint8_t arg, kind, dir, arg2, kind2, dir2; } 
     { __NR_settimeofday,          0, T_TV,   D_IN, 0, 0, 0 },
     { __NR_select,                4, T_TV,   D_INOUT, 0, 0, 0 },
     { __NR_utimes,                1, T_TV2,  D_IN, 0, 0, 0 },
+    { __NR_futimesat,             2, T_TV2,  D_IN, 0, 0, 0 },
+    { __NR_utime,                 1, T_TS,   D_IN, 0, 0, 0 },     /* (two times: both signed) */
     { __NR_getitimer,             1, T_ITV,  D_OUT, 0, 0, 0 },
     { __NR_setitimer,             1, T_ITV,  D_IN,    2, T_ITV, D_OUT },
     { __NR_times,                 0, T_TMS,  D_OUT, 0, 0, 0 },
@@ -6167,6 +6229,8 @@ static long ilp32_time(struct trapframe *tf, uint64_t nr, int wide)
     }
     return r;
 }
+#else
+#define TIMEX_OLD 0
 #endif
 
 static long dispatch(struct trapframe *tf)
@@ -6503,8 +6567,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
     case __NR_truncate:           return sys_truncate(a0, (int64_t)a1);
     case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
-    case __NR_utimes:
-    case __NR_futimesat:          return 0;
+    case __NR_utimes:             return a0 ? sys_futimesat(AT_FDCWD, a0, a1) : -EFAULT;
+    case __NR_futimesat:          return sys_futimesat((long)(int)a0, a1, a2);
 #ifdef ARCH_STAT64
     case __NR_stat64:             return sys_fstatat(AT_FDCWD, a0, a1, 0);
     case __NR_lstat64:            return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
@@ -6570,13 +6634,13 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_prctl:              return sys_prctl((int)a0, a1, a2, a3, a4);
     case __NR_capget:             return sys_capget(a0, a1);
     case __NR_seccomp:            return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
-    case __NR_adjtimex:           return sys_adjtimex(a0);
+    case __NR_adjtimex:           return sys_adjtimex(a0, TIMEX_OLD);
     case __NR_futex_waitv:        return sys_futex_waitv(a0, (unsigned)a1, (unsigned)a2, a3, (int)a4);
     case __NR_futex_wake:         return sys_futex2_wake(a0, a1, (int)a2, (unsigned)a3);
     case __NR_futex_wait:         return sys_futex2_wait(a0, a1, a2, (unsigned)a3, a4, (int)a5);
     case __NR_futex_requeue:      return sys_futex2_requeue(a0, (unsigned)a1, (int)a2, (int)a3);
     case __NR_pivot_root:         return sys_pivot_root(a0, a1);
-    case __NR_clock_adjtime:      return sys_clock_adjtime((int)a0, a1);
+    case __NR_clock_adjtime:      return sys_clock_adjtime((int)a0, a1, TIMEX_OLD);
     case __NR_mq_open:            return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);
     case __NR_mq_unlink:          return sys_mq_unlink(a0);
     case __NR_mq_timedsend:       return sys_mq_timedsend((int)a0, a1, a2, (uint32_t)a3, a4);

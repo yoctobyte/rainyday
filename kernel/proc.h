@@ -652,8 +652,8 @@ long mqueue_sysctl(int which, char *buf, size_t n);
 uint64_t realtime_deadline(int64_t sec, int64_t nsec);
 /* timex.c, and the realtime clock it disciplines (syscall.c) */
 void timex_tick(void);
-long sys_adjtimex(unsigned long ut);
-long sys_clock_adjtime(int clock, uint64_t ut);
+long sys_adjtimex(unsigned long ut, int old);   /* old: struct timex of 32-bit longs */
+long sys_clock_adjtime(int clock, uint64_t ut, int old);
 void realtime_shift(int64_t ns);
 void realtime_now(int64_t *sec, int64_t *nsec);
 /* prctl.c */

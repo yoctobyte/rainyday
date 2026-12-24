@@ -90,6 +90,16 @@ void timex_tick(void)
     }
 }
 
+/* a 32-bit program's (its first calls: longs of 32 bits): the same fields,
+   each one word */
+struct timex_old {
+    uint32_t modes;
+    int32_t offset, freq, maxerror, esterror, status, constant, precision, tolerance;
+    int32_t time_sec, time_usec, tick, ppsfreq, jitter, shift, stabil, jitcnt, calcnt, errcnt, stbcnt;
+    int32_t tai, pad[11];
+};
+_Static_assert(sizeof(struct timex_old) == 128, "old struct timex");
+
 static long adjust(struct timex_k *t)
 {
     uint32_t m = t->modes;
@@ -163,8 +173,30 @@ static long adjust(struct timex_k *t)
     return (status & STA_INS) ? TIME_INS : (status & STA_DEL) ? TIME_DEL : TIME_OK;
 }
 
-long sys_adjtimex(unsigned long ut)
+static long adjtimex_old(unsigned long ut)
 {
+    struct timex_old o;
+    struct timex_k t;
+    if (copy_from_user(&o, ut, sizeof o))
+        return -EFAULT;
+    memset(&t, 0, sizeof t);
+#define EACH(X) X(modes) X(offset) X(freq) X(maxerror) X(esterror) X(status) X(constant) X(precision) X(tolerance) \
+    X(time_sec) X(time_usec) X(tick) X(ppsfreq) X(jitter) X(shift) X(stabil) X(jitcnt) X(calcnt) X(errcnt) X(stbcnt) X(tai)
+#define WIDEN(f) t.f = o.f;
+#define NARROW(f) o.f = (__typeof__(o.f))t.f;
+    EACH(WIDEN)
+    long r = adjust(&t);
+    memset(&o, 0, sizeof o);
+    EACH(NARROW)
+    if (r >= 0 && copy_to_user(ut, &o, sizeof o))
+        return -EFAULT;
+    return r;
+}
+
+long sys_adjtimex(unsigned long ut, int old)
+{
+    if (old)
+        return adjtimex_old(ut);
     struct timex_k t;
     if (copy_from_user(&t, ut, sizeof t))
         return -EFAULT;
@@ -174,10 +206,10 @@ long sys_adjtimex(unsigned long ut)
     return r;
 }
 
-long sys_clock_adjtime(int clock, uint64_t ut)
+long sys_clock_adjtime(int clock, uint64_t ut, int old)
 {
     if (clock == 0)
-        return sys_adjtimex(ut);
+        return sys_adjtimex(ut, old);
     if (clock == 1 || clock == 4 || clock == 7 || (clock >= 2 && clock <= 11))
         return -EOPNOTSUPP;             /* a clock that cannot be adjusted */
     return -EINVAL;
