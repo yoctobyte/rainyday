@@ -556,8 +556,11 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
     mode = acl_new_mode(dir, mode);
     if (dir->ops) {
         r = dir->ops->create(dir, name, len, mode, 0, 0, out);
-        if (r == 0)
+        if (r == 0) {
+            (*out)->pins++;             /* (its name may go again at once: open looks at nlink) */
             owned(dir, *out, name, len);
+            (*out)->pins--;
+        }
         return r;
     }
     if (dir->dyn_lookup || procfs_locked(dir))
@@ -635,11 +638,12 @@ int fs_unlink(struct path cwd, const char *path)
     if (dir->ops) {
         if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
+        victim->pins++;                 /* (another may remove it while this waits) */
         r = dir->ops->unlink(dir, name, len, 0);
-        if (r == 0) {
+        if (r == 0)
             removed(dir, name, len, victim);
-            inode_reclaim(victim);
-        }
+        victim->pins--;
+        inode_reclaim(victim);
         return r;
     }
     struct dentry **link = &dir->children;
@@ -1220,9 +1224,13 @@ int fs_link_path(struct path old, struct path ndir, const char *newpath)
         return r;
     if (procfs_locked(dir))
         return -EPERM;
-    if (dir->ops)
+    if (dir->ops) {
+        ip->pins++;
         r = dir->ops->link(dir, name, len, ip);
-    else if ((r = dir_add(dir, name, len, ip)) == 0)
+        ip->pins--;
+        if (r < 0)
+            inode_reclaim(ip);          /* (removed meanwhile) */
+    } else if ((r = dir_add(dir, name, len, ip)) == 0)
         ip->nlink++;
     if (r == 0)
         ip->tmpfile = 0;                /* (named now: as any file after) */
@@ -1260,9 +1268,19 @@ int fs_rename(struct path obase, const char *oldpath, struct path nbase, const c
         return do_rename(obase, oldpath, nbase, newpath);
     if (dir_lookup(ndir, nname, nlen, &dst) < 0)
         dst = 0;
+    src->pins++;
+    if (dst)
+        dst->pins++;
     int r = do_rename(obase, oldpath, nbase, newpath);
-    if (r < 0 || src == dst)
+    src->pins--;
+    if (dst)
+        dst->pins--;
+    if (r < 0 || src == dst) {
+        if (dst && dst != src)
+            inode_reclaim(dst);         /* (removed meanwhile) */
+        inode_reclaim(src);
         return r;
+    }
     uint32_t cookie = fsn_cookie();
     fsn_child(odir, FSN_MOVED_FROM, oname, olen, src, cookie);
     fsn_child(ndir, FSN_MOVED_TO, nname, nlen, src, cookie);

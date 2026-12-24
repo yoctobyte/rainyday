@@ -3,6 +3,10 @@
    used first. Writes stay in the cache until bsync (sync, umount, power
    off) or until the block is recycled. A block is pinned (refs) while a
    caller holds it, since reading another block may sleep and let others in.
+   One request at a time for a block (io): a second reader of a block being
+   read waits, as its own read would land over what the first did with the
+   block meanwhile; a second writer waits too, so that a sync ends when the
+   block is on the disk, and an older copy never lands after a newer.
 
    The disk sees few, large requests: a dirty block goes out together with
    the dirty blocks next to it (up to RUN blocks, or the disk's most in one
@@ -35,6 +39,7 @@ static uint8_t *pool;
 static uint8_t *staging;                /* one request's worth of several blocks (RUN * BMAX) */
 static int staging_busy;                /* (a request using it sleeps: others go one block at a time) */
 static struct buf *run[RUN];            /* that request's blocks: staging_busy's too */
+static uint32_t run_seq[RUN];           /* and, of a write, their seq as they were copied */
 static int ndirty;                      /* buffers dirty: a sync with none walks nothing (a raw device's
                                            read syncs first, every 64 KiB: the walk of a cache of 256k
                                            buffers cost 0.9 ms of each 1 ms; 0081) */
@@ -44,6 +49,7 @@ static void set_dirty(struct buf *b)
     if (!b->dirty)
         ndirty++;
     b->dirty = 1;
+    b->seq++;
 }
 
 static void clear_dirty(struct buf *b)
@@ -51,6 +57,24 @@ static void clear_dirty(struct buf *b)
     if (b->dirty)
         ndirty--;
     b->dirty = 0;
+}
+
+/* until no one reads or writes b (the caller holds a ref) */
+static void io_wait(struct buf *b)
+{
+    while (b->io) {
+        b->iowait = 1;
+        sleep_nointr(b);
+    }
+}
+
+static void io_done(struct buf *b)
+{
+    b->io = 0;
+    if (b->iowait) {
+        b->iowait = 0;
+        wakeup(b);
+    }
 }
 
 static uint32_t spb(struct blkdev *d)   /* sectors per block */
@@ -176,9 +200,25 @@ static int run_max(struct blkdev *d)
     return m < RUN ? m : RUN;
 }
 
-/* b, and the dirty blocks around it, in one request */
+/* b alone */
+static int write_one(struct buf *b)
+{
+    struct blkdev *d = b->dev;
+    uint32_t n = spb(d), seq = b->seq;
+    b->io = 1;
+    int r = blk_io(d, b->blockno * n, b->data, n, 1);
+    if (r == 0 && b->seq == seq)        /* (else changed meanwhile: to be written again) */
+        clear_dirty(b);
+    io_done(b);
+    return r;
+}
+
+/* b (the caller holds a ref), and the dirty blocks around it, in one request */
 static int bwrite(struct buf *b)
 {
+    io_wait(b);
+    if (!b->dirty)
+        return 0;                       /* (another wrote it) */
     struct blkdev *d = b->dev;
     uint32_t n = spb(d), bs = d->bsize;
     if (!n) {
@@ -189,12 +229,8 @@ static int bwrite(struct buf *b)
         return -EIO;
     }
     int max = run_max(d);
-    if (staging_busy) {                 /* (another request has staging and run: this block alone) */
-        int r = blk_io(d, b->blockno * n, b->data, n, 1);
-        if (r == 0)
-            clear_dirty(b);
-        return r;
-    }
+    if (staging_busy)                   /* (another request has staging and run: this block alone) */
+        return write_one(b);
     uint64_t first = b->blockno;
     while (first > 0 && (int)(b->blockno - first) < max - 1) {
         struct buf *p = lookup(d, first - 1);
@@ -209,23 +245,22 @@ static int bwrite(struct buf *b)
             break;
         run[k] = p;
     }
-    if (k <= 1) {
-        int r = blk_io(d, b->blockno * n, b->data, n, 1);
-        if (r == 0)
-            clear_dirty(b);
-        return r;
-    }
+    if (k <= 1)
+        return write_one(b);
     staging_busy = 1;
     for (int i = 0; i < k; i++) {
         memcpy(staging + (uint64_t)i * bs, run[i]->data, bs);
         run[i]->refs++;                 /* (none may go while the request sleeps) */
+        run[i]->io = 1;
+        run_seq[i] = run[i]->seq;
     }
     int r = blk_io(d, first * n, staging, n * (uint32_t)k, 1);
     staging_busy = 0;
     for (int i = 0; i < k; i++) {
         run[i]->refs--;
-        if (r == 0)
+        if (r == 0 && run[i]->seq == run_seq[i])
             clear_dirty(run[i]);
+        io_done(run[i]);
     }
     return r;
 }
@@ -287,10 +322,11 @@ static int read_run(struct blkdev *d, struct buf *b)
         struct buf *p = bget(d, b->blockno + k);
         if (!p)
             break;
-        if (p->valid) {                 /* (it came in while bget slept) */
+        if (p->valid || p->io) {        /* (it came in while bget slept, or comes) */
             p->refs--;
             break;
         }
+        p->io = 1;
         run[k++] = p;
     }
     int r = blk_io(d, b->blockno * n, staging, n * (uint32_t)k, 0);
@@ -302,30 +338,49 @@ static int read_run(struct blkdev *d, struct buf *b)
         } else if (i) {
             unhash(run[i]);
         }
-        if (i)
+        if (i) {
+            io_done(run[i]);
             run[i]->refs--;
+        }
     }
     return r < 0 ? r : k;
+}
+
+/* bget, and whoever reads the block waited for: valid, or its io is the caller's to do */
+static struct buf *bget_settled(struct blkdev *d, uint64_t blockno)
+{
+    for (;;) {
+        struct buf *b = bget(d, blockno);
+        if (!b || b->valid || !b->io)
+            return b;
+        io_wait(b);
+        if (b->valid)
+            return b;
+        b->refs--;                      /* (that read failed, and its buffer is no longer the block's: again) */
+    }
 }
 
 struct buf *bread(struct blkdev *d, uint64_t blockno)
 {
     if (!pool || !d->bsize)
         return 0;
-    struct buf *b = bget(d, blockno);
+    struct buf *b = bget_settled(d, blockno);
     if (!b)
         return 0;
     if (!b->valid) {
         /* read ahead when the disk's last read ended right before it (a
            file read in order; or a table) */
+        b->io = 1;
         int r = d->last_read == blockno && blockno ? read_run(d, b)
               : blk_io(d, blockno * spb(d), b->data, spb(d), 0);
         if (r < 0) {
             unhash(b);
+            io_done(b);
             b->refs--;
             return 0;
         }
         set_valid(b, 1);
+        io_done(b);
         d->last_read = blockno + (r > 0 ? (uint64_t)r : 1);
     }
     return b;
@@ -337,11 +392,7 @@ struct buf *bget_whole(struct blkdev *d, uint64_t blockno)
 {
     if (!pool || !d->bsize)
         return 0;
-    struct buf *b = bget(d, blockno);
-    if (b && !b->valid && b->refs > 1) {        /* being read in by another: let it finish */
-        b->refs--;
-        return bread(d, blockno);
-    }
+    struct buf *b = bget_settled(d, blockno);
     if (b)
         set_valid(b, 1);
     return b;
@@ -351,7 +402,7 @@ struct buf *bget_zero(struct blkdev *d, uint64_t blockno)
 {
     if (!pool || !d->bsize)
         return 0;
-    struct buf *b = bget(d, blockno);
+    struct buf *b = bget_settled(d, blockno);
     if (!b)
         return 0;
     memset(b->data, 0, d->bsize);
