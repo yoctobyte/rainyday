@@ -370,3 +370,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   adrp + add). archtest: all twelve machines (six by UEFI: device tree, ACPI with ITS, v2m, lines, virtio in memory). Units, 156 on one
   CPU: 154 pass (eight of them in a second run: nfttest takes 442 s there, 140 s with clang's kernel, and its part ran out of time); conntest
   and mapsbigtest miss their time limits. Left: pxx's optimiser for aarch64 (about 2 to 3 times clang's time here), the pinned pxx.
+- 2026-12-24: kernel stacks: the largest frame by far was net/nft.c's new_rule, 5.8 KiB with clang and 8.2 with pxx (aarch64) of a
+  stack of 16: its 64 parsed expressions are kmalloc'd now. The next: 2.9 KiB (sysfs' input_uevent), 2.2 (cgroup's rw), 2.1 (mount's
+  mount_describe_info). pxx's large frames are about clang's.

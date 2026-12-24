@@ -3502,37 +3502,12 @@ static int find_chain(struct table *t, const struct nla *name, const struct nla 
     return *out ? 0 : -ENOENT;
 }
 
-static int new_rule(struct batch *b, const struct nla **tb)
+/* a rule's expressions, a list of NFTA_LIST_ELEM { NAME, DATA }, into ex[EXPRS_MAX]: how many */
+static int rule_exprs(struct batch *b, struct table *t, const struct nla *list, struct expr *ex)
 {
-    struct table *t;
-    struct chain *c;
-    int err = find_table(b, tb[RA_TABLE], &t);
-    if (err < 0)
-        return err;
-    if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &c)) < 0)
-        return err;
-    if (c->nat && t->family != FAM_IPV4)
-        return -EOPNOTSUPP;             /* (an ip6 or inet nat chain is never run: no IPv6 NAT here) */
-    if (tb[RA_POSITION_ID])
-        return -EOPNOTSUPP;
-    if (tb[RA_COMPAT]) {                /* iptables-nft's: the rule's protocol, for its matches (which check it themselves) */
-        const struct nla *cb[3];
-        uint32_t v;
-        if ((err = nested(tb[RA_COMPAT], cb, 2)) < 0 || (cb[1] && be32(cb[1], &v) < 0) || (cb[2] && be32(cb[2], &v) < 0))
-            return err < 0 ? err : -EINVAL;
-    }
-    if (!tb[RA_EXPRESSIONS])
-        return -EINVAL;
-    uint32_t rawlen = nla_len(tb[RA_EXPRESSIONS]);
-    if (rawlen > RAW_MAX)
-        return -E2BIG;
-    if (count_rules(b->t) >= RULES_MAX)
-        return -ENOSPC;
-    /* the expressions: a list of NFTA_LIST_ELEM { NAME, DATA } */
-    struct expr ex[EXPRS_MAX];
-    int n = 0;
-    const uint8_t *p = nla_data(tb[RA_EXPRESSIONS]);
-    uint32_t left = rawlen;
+    int n = 0, err;
+    const uint8_t *p = nla_data(list);
+    uint32_t left = nla_len(list);
     while (left >= 4) {
         const struct nla *el = (const struct nla *)p;
         if (el->len < 4 || el->len > left || (el->type & 0x3fff) != LIST_ELEM)
@@ -3559,11 +3534,47 @@ static int new_rule(struct batch *b, const struct nla **tb)
     for (int i = 0; i < n; i++)
         if (ex[i].kind == E_NAT && t->family != FAM_IPV4)
             return -EOPNOTSUPP;         /* (NAT: IPv4's alone) */
-    struct rule *r = kmalloc(sizeof *r + (size_t)n * sizeof r->e[0]);
-    if (!r)
+    return n;
+}
+
+static int new_rule(struct batch *b, const struct nla **tb)
+{
+    struct table *t;
+    struct chain *c;
+    int err = find_table(b, tb[RA_TABLE], &t);
+    if (err < 0)
+        return err;
+    if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &c)) < 0)
+        return err;
+    if (c->nat && t->family != FAM_IPV4)
+        return -EOPNOTSUPP;             /* (an ip6 or inet nat chain is never run: no IPv6 NAT here) */
+    if (tb[RA_POSITION_ID])
+        return -EOPNOTSUPP;
+    if (tb[RA_COMPAT]) {                /* iptables-nft's: the rule's protocol, for its matches (which check it themselves) */
+        const struct nla *cb[3];
+        uint32_t v;
+        if ((err = nested(tb[RA_COMPAT], cb, 2)) < 0 || (cb[1] && be32(cb[1], &v) < 0) || (cb[2] && be32(cb[2], &v) < 0))
+            return err < 0 ? err : -EINVAL;
+    }
+    if (!tb[RA_EXPRESSIONS])
+        return -EINVAL;
+    uint32_t rawlen = nla_len(tb[RA_EXPRESSIONS]);
+    if (rawlen > RAW_MAX)
+        return -E2BIG;
+    if (count_rules(b->t) >= RULES_MAX)
+        return -ENOSPC;
+    struct expr *ex = kmalloc(EXPRS_MAX * sizeof *ex);  /* (too much for a kernel stack) */
+    if (!ex)
         return -ENOMEM;
+    int n = rule_exprs(b, t, tb[RA_EXPRESSIONS], ex);
+    struct rule *r = n < 0 ? 0 : kmalloc(sizeof *r + (size_t)n * sizeof r->e[0]);
+    if (!r) {
+        kfree(ex);
+        return n < 0 ? n : -ENOMEM;
+    }
     memset(r, 0, sizeof *r);
     memcpy(r->e, ex, (size_t)n * sizeof ex[0]);
+    kfree(ex);
     r->nexpr = (uint16_t)n;
     r->rawlen = (uint16_t)rawlen;
     if (rawlen && !(r->raw = kmalloc(rawlen))) {
