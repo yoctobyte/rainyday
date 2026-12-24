@@ -26,7 +26,7 @@ is exec in-it docker exec k1 /bin/sh -c 'echo in-it'
 is logs said sh -c 'docker run --name l1 bb:1 /bin/sh -c "echo said" >/dev/null; docker logs l1; docker rm l1 >/dev/null'
 r device-refused docker run --rm --cap-add MKNOD bb:1 /bin/sh -c 'mknod /d b 7 0; ! cat /d'
 is pids-limit 20 docker run --rm --pids-limit 20 bb:1 /bin/cat /sys/fs/cgroup/pids.max
-is memory-limit 33554432 docker run --rm --memory 32m bb:1 /bin/cat /sys/fs/cgroup/memory.max
+is memory-limit 33554432 sh -c 'docker run --rm --memory 32m bb:1 /bin/cat /sys/fs/cgroup/memory.max 2>/dev/null'   # (it warns: no swap here)
 is memory-fits 0 sh -c 'docker run --rm --memory 32m bb:1 /bin/dd if=/dev/zero of=/dev/null bs=16M count=2 2>/dev/null; echo $?'
 is memory-killed 137 sh -c 'docker run --name m1 --memory 32m bb:1 /bin/dd if=/dev/zero of=/dev/null bs=64M count=2 2>/dev/null; echo $?'
 is oom-told true sh -c 'docker inspect -f "{{.State.OOMKilled}}" m1; docker rm m1 >/dev/null'
