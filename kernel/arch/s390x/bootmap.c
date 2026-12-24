@@ -20,8 +20,9 @@ static uint64_t low_pt[256] __attribute__((aligned(4096), section(".bss.pages"))
 uint64_t boot_crs[16];
 uint64_t facilities[4] __attribute__((aligned(8)));
 
-extern char _end[], svc_entry[], pgm_entry[], ext_entry[], io_entry[], mcheck_entry[], secondary_start[];
+extern char _start[], _etext[], __data_start[], _end[], svc_entry[], pgm_entry[], ext_entry[], io_entry[], mcheck_entry[], secondary_start[];
 extern uint64_t __stack_chk_guard;
+int limit_branches;                     /* cpuinfo.c */
 
 static uint64_t virt(const void *p) { return (uint64_t)p | DIRECT_MAP; }
 
@@ -39,6 +40,7 @@ void lowcore_fill(struct lowcore *lc, uint64_t index)
     lc->restart_new[0] = PSW_64;
     lc->restart_new[1] = virt(secondary_start) & ~(uint64_t)DIRECT_MAP;
     lc->index = index;
+    lc->limit_branches = (uint8_t)limit_branches;
     lc->guard[0] = (uint32_t)(guard >> 32);
     lc->guard[1] = (uint32_t)guard;
 }
@@ -70,16 +72,19 @@ void boot_map(void)
     low_r3[0] = (uint64_t)low_seg | RTE_THIRD | RTE_LEN;
     kernel_r2[0] = (uint64_t)low_r3 | RTE_SECOND | RTE_LEN;
 
-    /* the first 2 GiB by the MiB; only the image's are to be run. A CPU
-       without entries for a MiB (QEMU's emulated ones): its first
-       EARLY_MIB by pages, the rest is vm_map_ram's */
+    /* the first 2 GiB by the MiB, those with the image by pages: its code is
+       read-only and all that is to be run, its constants are read-only. A CPU
+       without entries for a MiB (QEMU's emulated ones): the first EARLY_MIB
+       by pages, the rest is vm_map_ram's */
     for (uint64_t i = 0; i < 2048; i++) {
-        uint64_t how = i << 20 < (uint64_t)_end ? 0 : nx;
-        direct_seg[i] = facility(8) ? i << 20 | TBL_LARGE | how : TBL_INVALID;
-        if (facility(8) || i >= EARLY_MIB)
+        direct_seg[i] = facility(8) ? i << 20 | TBL_LARGE | nx : TBL_INVALID;
+        if (i >= EARLY_MIB || (facility(8) && i << 20 >= (uint64_t)_end))
             continue;
-        for (uint64_t k = 0; k < 256; k++)
-            early_pt[i][k] = i << 20 | k << 12 | how;
+        for (uint64_t k = 0; k < 256; k++) {
+            uint64_t pa = i << 20 | k << 12;
+            early_pt[i][k] = pa | (pa < (uint64_t)_start || pa >= (uint64_t)__data_start ? nx :
+                                   pa < (uint64_t)_etext ? PG_PROTECT : PG_PROTECT | nx);
+        }
         direct_seg[i] = (uint64_t)early_pt[i];
     }
     direct_r3[0] = (uint64_t)direct_seg | RTE_THIRD | RTE_LEN;

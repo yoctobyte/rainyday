@@ -58,6 +58,7 @@ static inline int facility(int n)       /* STFLE's bit n */
 struct proc;
 void fpu_reload(struct proc *p);        /* thread.c: p->arch.fp, changed, into the CPU */
 void cpuinfo_init(void);
+int vm_image_wx_ok(void);               /* vm.c: ktest=imagewx */
 void irq_count(int line);
 void ext_interrupt(uint32_t code, uint32_t param);      /* irq.c */
 void io_interrupt(uint32_t sch, uint32_t param);

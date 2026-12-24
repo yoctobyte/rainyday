@@ -31,8 +31,19 @@ long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c);    /* -1 (not suppor
 #define PSCI_CPU_ON     0xC4000003u
 #define PSCI_SYSTEM_OFF 0x84000008u
 #define PSCI_SYSTEM_RESET 0x84000009u
+#define PSCI_FEATURES   0x8400000Au
+/* the SMC Calling Convention's own calls (ARM DEN 0028), made the same way */
+#define SMCCC_VERSION   0x80000000u
+#define SMCCC_FEATURES  0x80000001u
+#define SMCCC_WORKAROUND_1 0x80008000u  /* forget the branch predictions */
+
+void cpu_v2_init(void);                 /* cpu.c: Spectre v2 */
+extern int cpu_v2;                      /* what is done: 0 nothing, 1 the firmware's call, 2 not needed, says the firmware */
 
 /* vm.c */
+int cpu_pti_wanted(void);               /* cpu.c */
+extern int kpti_on;                     /* a program runs without the kernel's tables (entry.S) */
+int vm_image_wx_ok(void);               /* ktest=imagewx */
 void vm_leave_idmap(void);              /* a CPU off boot.S's tables, once */
 
 #endif

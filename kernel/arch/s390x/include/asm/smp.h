@@ -45,7 +45,9 @@ struct lowcore {
     uint64_t ksp;                       /* 0x2D0: the top of the kernel stack to enter on */
     uint64_t index;
     uint32_t guard[2];                  /* 0x2E0: a0, a1 in the kernel (canary.c) */
+    uint8_t limit_branches;             /* 0x2E8: 1: no branch prediction in the kernel (cpuinfo.c) */
 };
+_Static_assert(__builtin_offsetof(struct lowcore, limit_branches) == 0x2E8, "entry.S");
 _Static_assert(__builtin_offsetof(struct lowcore, save) == 0x200 && __builtin_offsetof(struct lowcore, guard) == 0x2E0, "entry.S");
 #define THIS_LOWCORE ((volatile struct lowcore *)LOWCORE)
 

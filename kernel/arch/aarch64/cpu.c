@@ -7,6 +7,8 @@
 #include "asm/cpu.h"
 #include "asm/setup.h"
 #include "../../proc.h"
+#include "../../multiboot.h"
+#include "../../lib/string.h"
 #include "../../errno.h"
 #include "../../panic.h"
 #include "../../kprintf.h"
@@ -304,14 +306,48 @@ out:
     }
 }
 
+/* a word of the command line, before that is taken apart (main.c) */
+static int cmdline_has(const char *w)
+{
+    size_t n = strlen(w);
+    for (const char *s = boot.cmdline; *s; s++)
+        if ((s == boot.cmdline || s[-1] == ' ') && strncmp(s, w, n) == 0 && (!s[n] || s[n] == ' '))
+            return 1;
+    return 0;
+}
+
+/* Spectre v2 (0163): the indirect branch predictions one program trained must
+   not steer another. The CPUs open to it that Arm made before CSV2 have an
+   instruction of their own for that, which only the firmware may use: it
+   is asked each time another address space is loaded (vm.c), as Linux does.
+   (The CPUs taken as alike.) nospectre_v2: not. */
+int cpu_v2;
+
+void cpu_v2_init(void)
+{
+    if (ID_FIELD(id_aa64pfr0_el1, 56) || cmdline_has("nospectre_v2") || cmdline_has("mitigations=off") ||
+        psci(PSCI_FEATURES, SMCCC_VERSION, 0, 0) < 0 || psci(SMCCC_VERSION, 0, 0, 0) < 0x10001)
+        return;
+    long r = psci(SMCCC_FEATURES, SMCCC_WORKAROUND_1, 0, 0);
+    cpu_v2 = r == 0 ? 1 : r == 1 ? 2 : 0;
+    if (cpu_v2 == 1)
+        kprintf("rainyday: the firmware clears the branch predictions at each change of program\n");
+}
+
+/* pti=on: KPTI (off by default as on x86-64: 0163; vm.c asks once) */
+int cpu_pti_wanted(void)
+{
+    return cmdline_has("pti=on");
+}
+
 /* nopan: the protection left off; semihost is setup.c's */
 int cpu_param(const char *w);
 int cpu_param(const char *w)
 {
-    static const char n[] = "nopan";
-    for (unsigned i = 0; i < sizeof n; i++)
-        if (w[i] != n[i])
-            return 0;
-    no_pan = 1;
+    if (strcmp(w, "nopan") == 0)
+        no_pan = 1;
+    else if (strcmp(w, "pti=on") != 0 && strcmp(w, "pti=off") != 0 && strcmp(w, "nopti") != 0 &&
+             strcmp(w, "nospectre_v2") != 0 && strcmp(w, "mitigations=off") != 0)
+        return 0;
     return 1;
 }

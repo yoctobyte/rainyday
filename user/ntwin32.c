@@ -1,6 +1,6 @@
 /* A 32-bit Windows window program (i386 PE32), 0203's first: through WoW64 and ReactOS's i386 user32 it registers a
    class (8 extra bytes), makes a window (its procedure sees WM_NCCREATE and WM_CREATE, i386 CREATESTRUCTs), sends
-   it a message (its procedure answers 42), posts one and gets it in a message loop (an i386 MSG), paints into a memory DC and reads a pixel back, keeps a value in its extra bytes and reads it back (user32 reads them
+   it a message (its procedure answers 42), posts one and gets it in a message loop (an i386 MSG), paints into a memory DC and reads a pixel back, shows a MessageBox (the host's: the test presses OK), keeps a value in its extra bytes and reads it back (user32 reads them
    from win32k's area: the i386 mirror), reads the window's text back (the same), destroys it, ends with 7.
    No C runtime: kernel32 and user32 only. Built by clang-cl and lld-link (tools/rulswtest.sh) */
 typedef void *HANDLE;
@@ -39,6 +39,10 @@ __declspec(dllimport) DWORD __stdcall SetTextColor(HANDLE, DWORD);
 __declspec(dllimport) DWORD __stdcall GetTextColor(HANDLE);
 __declspec(dllimport) int __stdcall DeleteObject(HANDLE);
 __declspec(dllimport) int __stdcall DeleteDC(HANDLE);
+__declspec(dllimport) int __stdcall MessageBoxW(HANDLE, const WCHAR *, const WCHAR *, unsigned);
+__declspec(dllimport) HANDLE __stdcall FindWindowW(const WCHAR *, const WCHAR *);
+__declspec(dllimport) void __stdcall Sleep(DWORD);
+__declspec(dllimport) HANDLE __stdcall CreateThread(void *, DWORD, DWORD (__stdcall *)(void *), void *, DWORD, DWORD *);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -74,6 +78,8 @@ static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
         posted++;
     return DefWindowProcW(w, msg, wp, lp);
 }
+
+static const WCHAR box_title[] = { 'B', 'o', 'x', '3', '2', 0 };
 
 void __stdcall start(void)
 {
@@ -135,6 +141,12 @@ void __stdcall start(void)
         DeleteDC(dc);
         DeleteObject(bm);
         DeleteObject(br);
+    }
+    {
+        static const WCHAR text[] = { 'h', 'i', 0 };
+        say("ntwin32: asking\n");     /* (NOT's MessageBox is the host desktop's: the test presses its OK) */
+        if (MessageBoxW(w, text, box_title, 0) == 1)
+            say("ntwin32: messagebox ok\n");
     }
     if (DestroyWindow(w))
         say("ntwin32: destroyed\n");

@@ -133,6 +133,9 @@ ppc64le)                        # (PCI by the firmware's calls, a conventional b
   run power10-smp2 2 -machine $pseries -cpu power10 "${virtio[@]}"
   # (the hypervisor asks for the L1 cache's flush, and names both ways: 0163)
   run power9-flush 2 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
+  assist=${pseries/ibs=broken/ibs=workaround}; assist=${assist/ccf-assist=off/ccf-assist=on}
+  run power9-branches 2 -machine $assist -cpu power9 "${virtio[@]}"
+  run power9-branches-sw 1 -machine ${pseries/ibs=broken/ibs=workaround} -cpu power9 "${virtio[@]}"
   kargs=rfi_flush=ori
   run power9-flush-ori 1 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
   kargs=
@@ -144,6 +147,9 @@ aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
   run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
+  kargs=pti=on                  # (KPTI: 0163)
+  run cortex-a72-pti 2 -machine virt -cpu cortex-a72 "${mmio[@]}"
+  kargs=
   # by UEFI firmware (Debian's and Ubuntu's qemu-efi-aarch64; AAVMF=... another), which has a device tree without ACPI
   uefi=${AAVMF:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}
   [[ -r $uefi ]] || echo "archtest: no $uefi: the UEFI machines fail"
@@ -199,6 +205,9 @@ s390x)                          # (no PCI: channel devices)
   virtio=(-device virtio-net-ccw,netdev=n0 -device virtio-blk-ccw,drive=d0)
   run qemu-1 1 -machine s390-ccw-virtio -cpu qemu "${virtio[@]}"
   run max-smp4 4 -machine s390-ccw-virtio -cpu max "${virtio[@]}"
+  kargs=nobp=1                  # (branch prediction limited in the kernel, or at least asked for: 0163)
+  run max-nobp-smp2 2 -machine s390-ccw-virtio -cpu max "${virtio[@]}"
+  kargs=
   mem=5G                        # (more RAM than is mapped without large pages)
   run z13-5g-smp2 2 -machine s390-ccw-virtio -cpu max,vxeh=off,vxeh2=off "${virtio[@]}" ;;
 riscv64)

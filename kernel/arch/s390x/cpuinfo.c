@@ -5,6 +5,8 @@
 #include "asm/fpu.h"
 #include "asm/smp.h"
 #include "../../kprintf.h"
+#include "../../multiboot.h"
+#include "../../lib/string.h"
 #include "s390.h"
 
 int cpu_vectors;
@@ -25,8 +27,54 @@ static uint64_t cpu_id(void)            /* version, serial number, machine type 
     return id;
 }
 
+/* Spectre v2 (0163): a CPU with etokens (facility 156) keeps the predictions
+   of one program from another itself. One without them, but with facility 82,
+   can be told to follow none while the kernel runs (entry.S). As Linux:
+   nobp=0 (or nospectre_v2, mitigations=off) not to; nobp=1 to do it even so. */
+extern int limit_branches;              /* bootmap.c: for the pages of the CPUs to come */
+
+int arch_param(const char *w)
+{
+    return !strcmp(w, "nobp=0") || !strcmp(w, "nobp=1") || !strcmp(w, "nospectre_v2") || !strcmp(w, "mitigations=off");
+}
+
+static void branches_init(void)
+{
+    int want = facility(82) && !facility(156);
+    char w[24];
+    for (const char *s = boot.cmdline; *s; ) {
+        size_t n = 0;
+        for (; *s && *s != ' '; s++)
+            if (n < sizeof w - 1)
+                w[n++] = *s;
+        w[n] = 0;
+        if (arch_param(w))
+            want = !strcmp(w, "nobp=1");
+        while (*s == ' ')
+            s++;
+    }
+    limit_branches = want && facility(49);      /* (PPA; a function it does not know does nothing) */
+    THIS_LOWCORE->limit_branches = (uint8_t)limit_branches;
+    if (limit_branches)
+        kprintf("rainyday: the kernel runs with branch prediction limited%s\n", facility(82) ? "" : " (not that this CPU can)");
+}
+
+const char *cpu_vulnerability(const char *name);
+const char *cpu_vulnerability(const char *name)
+{
+    if (!strcmp(name, "spectre_v1"))    /* (nospec.h's masks) */
+        return "Mitigation: __user pointer sanitization";
+    if (!strcmp(name, "spectre_v2"))
+        return facility(156) ? "Mitigation: etokens" :
+               limit_branches && facility(82) ? "Mitigation: limited branch prediction" : "Vulnerable";
+    if (!strcmp(name, "meltdown") || !strcmp(name, "l1tf") || !strcmp(name, "mds"))
+        return "Not affected";          /* (what Linux says on these machines) */
+    return 0;
+}
+
 void cpuinfo_init(void)
 {
+    branches_init();
     cpu_vectors = facility(129);
     kprintf("rainyday: machine type %04x%s%s\n", (unsigned)(cpu_id() >> 16 & 0xFFFF), cpu_vectors ? ", vectors" : "",
             facility(130) ? ", no-execute" : "");

@@ -29,9 +29,19 @@
 #define LC_RET       0x2C0
 #define LC_KSP       0x2D0
 #define LC_GUARD     0x2E0
+#define LC_LIMIT     0x2E8
+
+/* Spectre v2 (cpuinfo.c): PPA's functions 12 and 13, the CPU follows no
+   branch prediction a program could have taught it, and does again */
+#define LIMIT_ON     .long 0xB2E8C000
+#define LIMIT_OFF    .long 0xB2E8D000
 
 /* the frame's registers and PSW; then r13 the CPU's page */
         .macro  ENTER old
+        tmy     LOWCORE + LC_LIMIT, 1   /* (the PSW with the condition code is saved) */
+        jz      .Lfree\@
+        LIMIT_ON
+.Lfree\@:
         stmg    %r0, %r15, LOWCORE + LC_SAVE
         llilh   %r13, LOWCORE_HI
         stam    %a0, %a15, LC_ACRS(%r13)
@@ -112,6 +122,9 @@ trap_exit:
         jz      1f
         la      %r1, FRAME + TF_SIZE(%r15)
         stg     %r1, LC_KSP(%r13)
+        tm      LC_LIMIT(%r13), 1
+        jz      1f
+        LIMIT_OFF
 1:      lam     %a0, %a15, FRAME + TF_ACRS(%r15)
         lmg     %r0, %r15, FRAME + TF_X(0)(%r15)
         lpswe   LC_RET                  /* (no register left to name LOWCORE by: page 0, read only) */

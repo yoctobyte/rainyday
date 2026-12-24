@@ -51,8 +51,8 @@ uint64_t arch_hwcap(void)
 
 /* The CPU's speculation flaws (sysfs.c; Linux's texts), by what the CPU says of
    itself (ID_AA64PFR0_EL1: CSV3, CSV2) and, of those made before it did, by
-   Arm's list. Nothing is done here about Meltdown (among Arm's own, the
-   Cortex-A75) nor Spectre v2: told as it is. */
+   Arm's list. Meltdown (among Arm's own, the Cortex-A75):
+   pti=on. Spectre v2: cpu.c. */
 static int part_in(const uint16_t *list, int n)
 {
     uint64_t id = read_sysreg(midr_el1);
@@ -70,11 +70,13 @@ const char *cpu_vulnerability(const char *name)
     static const char none[] = "Not affected", vuln[] = "Vulnerable";
     int simple = part_in(in_order, 3);
     if (!strcmp(name, "meltdown"))
-        return simple || part_in(older, 3) || ID_FIELD(id_aa64pfr0_el1, 60) ? none : vuln;
+        return simple || part_in(older, 3) || ID_FIELD(id_aa64pfr0_el1, 60) ? none :
+               kpti_on ? "Mitigation: PTI" : vuln;
     if (!strcmp(name, "spectre_v1"))    /* (uaccess.c's masks, nospec.h) */
         return "Mitigation: __user pointer sanitization";
     if (!strcmp(name, "spectre_v2"))
-        return simple || ID_FIELD(id_aa64pfr0_el1, 56) ? none : vuln;
+        return simple || ID_FIELD(id_aa64pfr0_el1, 56) || cpu_v2 == 2 ? none :
+               cpu_v2 ? "Mitigation: Branch predictor hardening" : vuln;
     if (!strcmp(name, "spec_store_bypass"))
         return simple ? none : vuln;
     if (!strcmp(name, "l1tf") || !strcmp(name, "mds"))
