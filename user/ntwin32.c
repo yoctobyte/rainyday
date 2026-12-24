@@ -54,6 +54,11 @@ __declspec(dllimport) int __stdcall UnhookWindowsHookEx(HANDLE);
 __declspec(dllimport) LRESULT __stdcall CallNextHookEx(HANDLE, int, unsigned, long);
 __declspec(dllimport) DWORD __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) DWORD __stdcall GetTickCount(void);
+typedef struct { DWORD size, flags; HANDLE active, focus, capture, menuowner, movesize, caret; RECT rc; } GUITHREADINFO;
+typedef struct { DWORD size, flags; HANDLE cursor; long x, y; } CURSORINFO;
+__declspec(dllimport) int __stdcall GetGUIThreadInfo(DWORD, GUITHREADINFO *);
+__declspec(dllimport) int __stdcall GetCursorInfo(CURSORINFO *);
+__declspec(dllimport) int __stdcall GetKeyboardLayoutList(int, HANDLE *);
 typedef void (__stdcall *SENDASYNCPROC)(HANDLE, unsigned, DWORD, LRESULT);
 __declspec(dllimport) int __stdcall SendMessageCallbackW(HANDLE, unsigned, unsigned, long, SENDASYNCPROC, DWORD);
 __declspec(dllimport) int __stdcall PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
@@ -252,6 +257,18 @@ void __stdcall start(void)
         say("ntwin32: painted\n");
     else
         hex("ntwin32: paint step", painted);
+    {   /* structures with handles in them: GUITHREADINFO, CURSORINFO, an HKL array (4 bytes each, nothing past it) */
+        GUITHREADINFO g = { sizeof g };
+        CURSORINFO ci = { sizeof ci };
+        HANDLE kl[3] = { 0, 0, (HANDLE)0x5A5A5A5A };
+        int ok1 = GetGUIThreadInfo(0, &g) && g.size == sizeof g;
+        int ok2 = GetCursorInfo(&ci) && ci.size == sizeof ci;
+        int k = GetKeyboardLayoutList(2, kl);
+        if (ok1 && ok2 && k >= 1 && kl[0] && kl[2] == (HANDLE)0x5A5A5A5A)
+            say("ntwin32: handle structures ok\n");
+        else
+            hex("ntwin32: handle structures", (DWORD)ok1 | (DWORD)ok2 << 1 | (DWORD)k << 4 | (kl[2] == (HANDLE)0x5A5A5A5A) << 12);
+    }
     {
         static const WCHAR text[] = { 'h', 'i', 0 };
         say("ntwin32: asking\n");     /* (NOT's MessageBox is the host desktop's: the test presses its OK) */

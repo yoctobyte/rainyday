@@ -749,7 +749,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -855,6 +855,20 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint64_t *)b = w[0];
         n = 8;
         break;
+    case K_GUITI:                       /* GUITHREADINFO: cbSize, flags, 6 HWNDs, rcCaret (out: its cbSize x64's) */
+        if (peek(c->q.pid, p, w, 4) || w[0] != 48)
+            return (uint64_t)-1;
+        memset(b, 0, 72);
+        *(uint32_t *)b = 72;
+        n = 72;
+        break;
+    case K_CURINFO:                     /* CURSORINFO: cbSize, flags, hCursor, ptScreenPos */
+        if (peek(c->q.pid, p, w, 4) || w[0] != 20)
+            return (uint64_t)-1;
+        memset(b, 0, 24);
+        *(uint32_t *)b = 24;
+        n = 24;
+        break;
     case K_CBINFO:                      /* CALL_BACK_INFO: CallBack, Context */
         if (peek(c->q.pid, p, w, 8))
             return (uint64_t)-1;
@@ -875,6 +889,21 @@ static void conv_out(struct ov *o, const struct ovout *u)
     const uint8_t *b = o->buf + u->from;
     uint32_t w[16];
     switch (u->kind & 0xFF) {
+    case K_GUITI:
+        w[0] = 48;
+        w[1] = *(const uint32_t *)(b + 4);
+        for (int i = 0; i < 6; i++)
+            w[2 + i] = h32(*(const uint64_t *)(b + 8 + 8 * i));
+        memcpy(&w[8], b + 56, 16);
+        poke(o->pid, u->to, w, 48);
+        break;
+    case K_CURINFO:
+        w[0] = 20;
+        w[1] = *(const uint32_t *)(b + 4);
+        w[2] = h32(*(const uint64_t *)(b + 8));
+        memcpy(&w[3], b + 16, 8);
+        poke(o->pid, u->to, w, 20);
+        break;
     case K_HWNDS: {                     /* (HWND[n], n in the kind's upper bits: 8 bytes each to 4) */
         uint32_t n = u->kind >> 8, h[512];
         for (uint32_t i = 0; i < n && i < 512; i++)
@@ -940,6 +969,8 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserCallMsgFilter", { { 0, K_MSG, 1 } } },
     { "NtUserTranslateAccelerator", { { 2, K_MSG, 0 } } },
     { "NtUserFindWindowEx", { { 2, K_US, 0 }, { 3, K_US, 0 } } },
+    { "NtUserGetGUIThreadInfo", { { 1, K_GUITI, 1 } } },
+    { "NtUserGetCursorInfo", { { 0, K_CURINFO, 1 } } },
     { "NtUserSetWindowsHookEx", { { 1, K_US, 0 } } },
     { "NtUserGetClassInfo", { { 1, K_US, 0 }, { 2, K_WCEX, 1 }, { 3, K_PTR, 1 } } },
     { "NtUserGetClassName", { { 2, K_US, 1 } } },
@@ -971,16 +1002,17 @@ int w32k32_args_in(struct call *c)
                 (unsigned long long)w32k32_prof_calls, (unsigned long long)(w32k32_prof_mirror / 1000000),
                 (unsigned long long)(w32k32_prof_gdi / 1000000));
     const char *name = nt_call_name(c->q.nr);
-    if (!strcmp(name, "NtUserBuildHwndList") && a_get(c, 5) && a_get(c, 4)) {   /* (HWND[count] out: 4 bytes each) */
-        uint32_t n = (uint32_t)a_get(c, 4), cap = (OV_SLOT - 64) / 8;
+    int hc = !strcmp(name, "NtUserBuildHwndList") ? 4 : !strcmp(name, "NtUserGetKeyboardLayoutList") ? 0 : -1;
+    if (hc >= 0 && a_get(c, hc + 1) && a_get(c, hc)) {   /* (HWND[count], HKL[count] out: 4 bytes each) */
+        uint32_t n = (uint32_t)a_get(c, hc), cap = (OV_SLOT - 64) / 8;
         if (n > cap)
             n = cap;
         uint32_t at = ov_take(o, 8 * n);
         if (at != (uint32_t)-1 && o->nout < 4) {
             memset(o->buf + at, 0, 8 * n);
-            o->out[o->nout++] = (struct ovout){ a_get(c, 5), at, (uint32_t)K_HWNDS | n << 8 };
-            a_set(c, 4, n);
-            a_set(c, 5, ov_addr(o, at));
+            o->out[o->nout++] = (struct ovout){ a_get(c, hc + 1), at, (uint32_t)K_HWNDS | n << 8 };
+            a_set(c, hc, n);
+            a_set(c, hc + 1, ov_addr(o, at));
         }
         return 0;
     }
