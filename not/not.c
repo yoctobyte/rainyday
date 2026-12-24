@@ -597,18 +597,22 @@ void done(struct call *c, uint32_t status)
     done_value(c, status);
 }
 
+/* a 32-bit program's win32k call ends (done_value, or callback_finish's answer after a callback): its structures'
+   x64 copies back to its own, its GDI attributes and what it changed in its i386 area (user32 reads it without
+   asking: UpdateWindow's hrgnUpdate) */
+void wow_call_end(struct call *c)
+{
+    if ((w32k32_novs && w32k32_args_out(c)) || c->wow) {
+        if (c->wow)
+            gdi_wow_out(c->q.pid);
+        w32k32_mirror();
+    }
+}
+
 void done_value(struct call *c, uint64_t value)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
-    if ((w32k32_novs && w32k32_args_out(c)) || c->wow)   /* (a 32-bit program's win32k call ends, maybe by a
-                                           callback's stand-in: its structures' x64 copies back to its own, what it
-                                           changed in its i386 area: user32 reads it without asking, UpdateWindow's
-                                           hrgnUpdate one) */
-    {
-        if (c->wow)
-            gdi_wow_out(c->q.pid);      /* (its GDI attributes too: CreateSolidBrush's, a window DC's) */
-        w32k32_mirror();
-    }
+    wow_call_end(c);
     if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
         free(c);
         return;

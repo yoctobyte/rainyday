@@ -1876,6 +1876,7 @@ void callback_finish(struct call *c, uint64_t value)
         done_value(c, value);
         return;
     }
+    wow_call_end(c);                    /* (a 32-bit program's: answered here, not by done_value) */
     *(uint64_t *)(b->ctx + CTX_RAX) = value;
     int bad = poke(c->q.pid, b->f, b->ctx, CTX_SIZE);
     uint64_t f = b->f;
