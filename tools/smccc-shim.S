@@ -2,8 +2,8 @@
    QEMU's has not (tools/smccc-test.sh). An Image for -machine
    virt,virtualization=on: started at EL2 it stays there, starts the kernel
    that follows it (2 MiB on) at EL1, and gets the kernel's SMCs (HCR_EL2.TSC).
-   It answers SMCCC_VERSION, SMCCC_ARCH_FEATURES and the workaround itself,
-   and passes the others on to QEMU. Of the workaround's calls the first
+   It answers SMCCC_VERSION, SMCCC_ARCH_FEATURES and workarounds 1 and 3 itself,
+   and passes the others on to QEMU. Of workaround 1's calls the first
    and each 256th is a "W" on the serial port. */
         .text
         .globl _start
@@ -68,6 +68,9 @@ start:  msr     daifset, #15
         msr     cptr_el2, x1
         msr     mdcr_el2, xzr
         mrs     x1, midr_el1
+#ifdef A75                              /* the kernel is told this CPU: open to all of them */
+        ldr     x1, =0x413FD0A1
+#endif
         msr     vpidr_el2, x1
         mrs     x1, mpidr_el1
         msr     vmpidr_el2, x1
@@ -110,6 +113,10 @@ smc:    mov     w18, #0x80000000
         movk    w18, #0x8000, lsl #16
         cmp     w0, w18
         b.eq    workaround
+        mov     w18, #0x3FFF
+        movk    w18, #0x8000, lsl #16
+        cmp     w0, w18
+        b.eq    history
         mov     w18, #0x000A
         movk    w18, #0x8400, lsl #16
         cmp     w0, w18
@@ -128,6 +135,9 @@ features:
         mov     w18, #0x8000
         movk    w18, #0x8000, lsl #16
         cmp     w1, w18
+        mov     w18, #0x3FFF
+        movk    w18, #0x8000, lsl #16
+        ccmp    w1, w18, #4, ne
         csetm   x0, ne
         eret
 workaround:
@@ -139,6 +149,18 @@ workaround:
         b.ne    1f
         mov     x1, #0x09000000
         mov     w2, #'W'
+        str     w2, [x1]
+1:      eret
+history:                                /* WORKAROUND_3: the first is a "~" and a new line */
+        adr     x1, count + 4
+        ldr     w2, [x1]
+        add     w3, w2, #1
+        str     w3, [x1]
+        cbnz    w2, 1f
+        mov     x1, #0x09000000
+        mov     w2, #'~'
+        str     w2, [x1]
+        mov     w2, #'\n'
         str     w2, [x1]
 1:      eret
         .balign 8

@@ -49,36 +49,27 @@ uint64_t arch_hwcap(void)
     return h;
 }
 
-/* The CPU's speculation flaws (sysfs.c; Linux's texts), by what the CPU says of
-   itself (ID_AA64PFR0_EL1: CSV3, CSV2) and, of those made before it did, by
-   Arm's list. Meltdown (among Arm's own, the Cortex-A75):
-   pti=on. Spectre v2: cpu.c. */
-static int part_in(const uint16_t *list, int n)
-{
-    uint64_t id = read_sysreg(midr_el1);
-    for (int i = 0; i < n; i++)
-        if ((id >> 24 & 0xFF) == 0x41 && (id >> 4 & 0xFFF) == list[i])
-            return 1;
-    return 0;
-}
-
+/* The CPUs' speculation flaws (sysfs.c; Linux's texts): cpu.c's cpu_flaws_here */
 const char *cpu_vulnerability(const char *name);
 const char *cpu_vulnerability(const char *name)
 {
-    static const uint16_t in_order[] = { 0xD04, 0xD03, 0xD05 };          /* Cortex-A35, A53, A55 */
-    static const uint16_t older[] = { 0xD07, 0xD08, 0xD09 };             /* A57, A72, A73 */
     static const char none[] = "Not affected", vuln[] = "Vulnerable";
-    int simple = part_in(in_order, 3);
     if (!strcmp(name, "meltdown"))
-        return simple || part_in(older, 3) || ID_FIELD(id_aa64pfr0_el1, 60) ? none :
-               kpti_on ? "Mitigation: PTI" : vuln;
+        return !(cpu_flaws & FLAW_MELTDOWN) ? none : kpti_on ? "Mitigation: PTI" : vuln;
     if (!strcmp(name, "spectre_v1"))    /* (uaccess.c's masks, nospec.h) */
         return "Mitigation: __user pointer sanitization";
-    if (!strcmp(name, "spectre_v2"))
-        return simple || ID_FIELD(id_aa64pfr0_el1, 56) || cpu_v2 == 2 ? none :
-               cpu_v2 ? "Mitigation: Branch predictor hardening" : vuln;
+    if (!strcmp(name, "spectre_v2")) {
+        int call = cpu_flaws & FLAW_V2_CALL;
+        if (cpu_flaws & FLAW_V2_OPEN)
+            return vuln;
+        if (cpu_flaws & FLAW_BHB_OPEN)  /* (Linux says "Mitigation:" of this) */
+            return call ? "Vulnerable: Branch predictor hardening, but not BHB" : "Vulnerable: CSV2, but not BHB";
+        if (cpu_flaws & FLAW_BHB_DONE)
+            return call ? "Mitigation: Branch predictor hardening, BHB" : "Mitigation: CSV2, BHB";
+        return call ? "Mitigation: Branch predictor hardening" : none;
+    }
     if (!strcmp(name, "spec_store_bypass"))
-        return simple ? none : vuln;
+        return cpu_flaws & FLAW_SSB ? vuln : none;
     if (!strcmp(name, "l1tf") || !strcmp(name, "mds"))
         return none;
     return 0;

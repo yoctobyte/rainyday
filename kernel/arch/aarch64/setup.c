@@ -18,9 +18,11 @@ void semihost_exit(uint64_t status);
 int cpu_param(const char *w);           /* cpu.c */
 
 /* the firmware's power interface (ARM DEN 0022), by the call the device tree names */
+static int how = -1;                    /* 0 none, 1 hvc, 2 smc */
+int psci_is_hvc(void) { return how == 1; }      /* (psci() was called) */
+
 long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c)
 {
-    static int how = -1;                /* 0 none, 1 hvc, 2 smc */
     if (how < 0) {
         int n = fdt_find(0, "arm,psci-1.0"), l;
         if (n < 0)
@@ -78,8 +80,8 @@ void arch_init_devices(void)
     }
     console_irq_enable();
     timer_cpu_init();
-    cpu_v2_init();
     smp_start();                        /* the other CPUs: idle until there is work */
+    cpu_flaws_say();
     virtio_mmio_scan();
 }
 
