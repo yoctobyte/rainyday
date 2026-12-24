@@ -654,7 +654,7 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
             ep->link = epolls;
             epolls = ep;
         }
-        wakeup(&poll_chan);
+        poll_wake_key(ep);
         return 0;
     case EPOLL_CTL_MOD:
         if (!it)
@@ -664,7 +664,7 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         it->disabled = 0;
         if (!(it->file->kind == FILE_INODE && it->file->inode && it->file->inode->changes))
             it->told = 0;               /* (looked at afresh, as Linux's: what is ready is told) */
-        wakeup(&poll_chan);
+        poll_wake_key(ep);
         return 0;
     case EPOLL_CTL_DEL:
         if (!it)
@@ -839,6 +839,7 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
         struct epoll_event_k *k = kmalloc((uint64_t)(cap ? cap : 1) * sizeof *k);
         if (!k)
             return -ENOMEM;
+        poll_key(ep);                   /* (epoll_ctl on it meanwhile: poll_wake_key(ep)) */
         int got = epoll_ready(ep, k, cap);
         if (got)
             memcpy(events, k, (uint64_t)got * sizeof *k);
