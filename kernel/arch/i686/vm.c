@@ -9,6 +9,7 @@
 #include "../common/common.h"
 #include "../x86_64/x86.h"
 #include "asm/smp.h"
+#include "asm/setup.h"
 #include "pt.h"
 
 extern uint64_t boot_pds[4][512];       /* boot.S: the level-2 tables of the kernel's half, 2 and 3 */
@@ -87,7 +88,7 @@ void vm_detect_nx(void)
 #define IMAGE_PTS 4                     /* 8 MiB: past that it is all data */
 static uint64_t image_pt[2][IMAGE_PTS][512] __attribute__((aligned(4096)));
 
-static void protect_image(void)
+void vm_protect_image(void)             /* (setup.c, before the other CPUs start) */
 {
     extern char __executable_start[], _etext[], _data[];
     uint32_t text = (uint32_t)(uintptr_t)__executable_start - KERNEL_VMA;
@@ -106,12 +107,30 @@ static void protect_image(void)
     for (uint32_t i = 0; i < IMAGE_MAX >> 21; i++)
         image[i] = i < IMAGE_PTS ? pt_table((uint32_t)(uintptr_t)image_pt[0][i] - KERNEL_VMA)
                                  : pt_leaf((uint64_t)i << 21, PTE_W | PTE_PS | PTE_NX, 0);
+    write_cr3(read_cr3());
+}
+
+/* ktest=imagewx: that, as the tables have it */
+static int page_is(uint32_t va, int write, int run)
+{
+    uint64_t e = boot_pds[va >> 30][va >> 21 & 511];
+    if (pt_is_table(e))
+        e = ((uint64_t *)P2V(PTE_ADDR(e)))[va >> 12 & 511];
+    return (e & PTE_P) && !(e & PTE_W) == !write && (!nx_supported || !(e & PTE_NX) == !!run);
+}
+
+int vm_image_wx_ok(void)
+{
+    extern char _data[], _end[];
+    uint32_t code = (uint32_t)(uintptr_t)vm_image_wx_ok, data = (uint32_t)(uintptr_t)_data, bss = (uint32_t)(uintptr_t)_end - 8;
+    return page_is(code, 0, 1) && page_is(data - 1, 0, 0) && page_is(data, 1, 0) && page_is(bss, 1, 0) &&
+           page_is(code - KERNEL_VMA + DIRECT_MAP, 0, 0) && page_is(data - 1 - KERNEL_VMA + DIRECT_MAP, 0, 0) &&
+           page_is(data - KERNEL_VMA + DIRECT_MAP, 1, 0) && page_is(DIRECT_MAP + (32u << 20), 1, 0);
 }
 
 void vm_init(void)
 {
     vm_up = 1;
-    protect_image();
     boot_pgd[0] = 0;                    /* boot.S's identity map */
     write_cr3(vm_kernel_pml4());
 }
