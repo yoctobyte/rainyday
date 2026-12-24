@@ -38,10 +38,14 @@ static void tlb_service(struct cpu *c)
     int f = c->flush;
     if (!f)
         return;
-    if (f == 2) {
+    if (f == 2 && c->cr3 == c->flush_pml4) {
         c->cr3 = vm_kernel_pml4();
         write_cr3(c->cr3);
     } else {
+        /* (a release that finds other tables loaded since it was asked:
+           a process's own, switched to meanwhile by a scheduler without
+           the big lock (0192 step 3); leaving them would run it on the
+           kernel's tables, and its next user access would fault for ever) */
         write_cr3(read_cr3());
     }
     kpti_user_flush();                  /* (PCID: the user's tables' entries too) */
@@ -117,6 +121,8 @@ static void shoot(uint64_t pml4, int how)
         asked[i] = 0;
         if (i == me || !cpus[i].online || !(all || cpus[i].cr3 == pml4))
             continue;
+        cpus[i].flush_pml4 = pml4;
+        __asm__ volatile ("" : : : "memory");   /* (stores are not reordered on x86: the tables first) */
         cpus[i].flush = how;
         apic_send_ipi(cpus[i].apic_id, VEC_FLUSH);
         asked[i] = 1;
