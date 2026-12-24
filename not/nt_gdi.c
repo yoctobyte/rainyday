@@ -252,6 +252,7 @@ static struct gp {
     uint8_t kind[GDI_FILE_SIZE / 64];   /* (a block's first slot: 1 DC_ATTR, 2 BRUSH_ATTR, 3 RGN_ATTR: a WoW64 process's) */
     uint8_t *file;                      /* (a WoW64 process's: the file itself, i386's layouts; view: NOT's x64 copy, 0203) */
     uint8_t *fsh, *vsh;                 /* (and what each slot held when last converted: only changed ones again) */
+    uint32_t hw;                        /* (the slots ever used: below) */
     char path[300];
 } gprocs[NGPROC];
 
@@ -284,6 +285,8 @@ static uint32_t attr_alloc(int pid, uint32_t n)
             if (g->file) {
                 memset(g->file + i * 64, 0, k * 64);
                 g->kind[i] = kind;
+                if (i + 1 > g->hw)
+                    g->hw = i + 1;
             }
             return i * 64;
         }
@@ -393,7 +396,7 @@ void gdi_wow_in(int pid)
     struct gp *g = gp_of(pid);
     if (!g || !g->file)
         return;
-    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++) {
+    for (uint32_t i = 1; i < g->hw; i++) {
         const struct mfield *mf = g->kind[i] == 1 ? mf_DC_ATTR : g->kind[i] == 2 ? mf_BRUSH_ATTR : g->kind[i] == 3 ? mf_RGN_ATTR : 0;
         if (!mf)
             continue;
@@ -412,7 +415,7 @@ void gdi_wow_out(int pid)
     struct gp *g = gp_of(pid);
     if (!g || !g->file)
         return;
-    for (uint32_t i = 1; i < GDI_FILE_SIZE / 64; i++) {
+    for (uint32_t i = 1; i < g->hw; i++) {
         const struct mfield *mf = g->kind[i] == 1 ? mf_DC_ATTR : g->kind[i] == 2 ? mf_BRUSH_ATTR : g->kind[i] == 3 ? mf_RGN_ATTR : 0;
         if (!mf)
             continue;
