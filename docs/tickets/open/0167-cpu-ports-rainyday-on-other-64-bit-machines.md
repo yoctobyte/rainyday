@@ -293,3 +293,5 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Not there:* large pages have never run (nothing here has them), so that code is unproven; PCI, a screen, disks other than virtio's (DASD),
   crash dumps, 31-bit programs, vector-packed and transaction state, the stops' CPU registers beyond Linux's usual sets, pxx's build;
   Spectre v1's masks are the shared ones, v2 is not looked at.
+  Checked: the 137 unit tests with one CPU and with two (thptest left out: no large pages), archtest's three machines, a stock Alpine from an
+  ext4 disk with OpenRC (tools/archalpine.sh s390x), one and three CPUs. The touched tests again on the nine other ports and x86-64 (gcc, pxx).
