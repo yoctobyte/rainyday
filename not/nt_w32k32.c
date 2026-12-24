@@ -581,6 +581,9 @@ void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len
             (uint64_t)(int64_t)*(const int32_t *)(r + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Result);
         if (n && len > H32)
             hookx64(id, code, r + H32, len - H32, b + H, n);
+        if (verbose)
+            fprintf(stderr, "not:   32-bit hook %d code %d: result %lld, %u bytes back (%u)\n", id, code,
+                    (long long)*(const int32_t *)(r + W32K32_HOOKPROC_CALLBACK_ARGUMENTS_Result), len, n);
         *out = b;
         *olen = H + n;
         return;
@@ -893,6 +896,8 @@ int w32k32_args_out(struct call *c)
         if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth <= d &&
             (best < 0 || ovs[i].depth > ovs[best].depth))
             best = i;
+    if (verbose)
+        fprintf(stderr, "not:   32-bit call's end: depth %d, overlay %d (depth %d)\n", d, best, best >= 0 ? ovs[best].depth : -1);
     if (best < 0)
         return 0;
     struct ov *o = &ovs[best];
