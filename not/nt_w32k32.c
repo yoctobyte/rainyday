@@ -38,6 +38,7 @@ char w32k_area32_path[300];
 
 static uint8_t apfn32[W32K32_SERVERINFO_apfnClientWorker + 44 - W32K32_SERVERINFO_apfnClientA];
 static int apfn32_set;
+static int sh_all = 1;                  /* (the mirror converts everything this time, changed or not: w32k32_mirror) */
 
 /* the i386 area made (once, at the first WoW64 process's first win32k call); 0 if it cannot be */
 int w32k32_init(const char *path64)
@@ -245,10 +246,25 @@ void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d)
 }
 
 /* the i386 area brought up to the x64 one's state */
+/* the mirror's cost: what it converted last, x64's (sh, at the area's offsets): only what changed since is
+   converted again (the tables by chunks of entries, each window, its name, its class); cleared when what the
+   conversion depends on changes (the i386 apfnClient arrays) */
+static uint8_t *sh;
+
+static int changed(const uint8_t *x, uint32_t off, uint32_t n)
+{
+    if (!sh_all && !memcmp(sh + off, x + off, n))
+        return 0;
+    memcpy(sh + off, x + off, n);
+    return 1;
+}
+
 void w32k32_mirror(void)
 {
     uint8_t *x = w32k_area, *y = w32k_area32;
     if (!x || !y)
+        return;
+    if (!sh && !(sh = calloc(1, W32K_SIZE)))
         return;
     w32k32_conv(mf_SERVERINFO, x + OFF_SI, y + OFF_SI);
     if (apfn32_set)
@@ -257,15 +273,20 @@ void w32k32_mirror(void)
         memset(y + OFF_SI + W32K32_SERVERINFO_apfnClientA, 0, sizeof apfn32);
     *(uint32_t *)(y + OFF_SI + W32K32_SERVERINFO_cbHandleTable) = N_HE * W32K32_USER_HANDLE_ENTRY_SIZE;
     w32k32_conv(mf_USER_HANDLE_TABLE, x + OFF_HT, y + OFF_HT);
-    for (uint32_t i = 0; i < N_HE; i++)
-        w32k32_conv(mf_USER_HANDLE_ENTRY, x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE,
-                    y + OFF_HE + i * W32K32_USER_HANDLE_ENTRY_SIZE);
+    for (uint32_t c = 0; c < N_HE; c += 128)     /* (by 128 entries: those of a chunk that changed) */
+        if (changed(x, OFF_HE + c * W32K_USER_HANDLE_ENTRY_SIZE, 128 * W32K_USER_HANDLE_ENTRY_SIZE))
+            for (uint32_t i = c; i < c + 128 && i < N_HE; i++)
+                w32k32_conv(mf_USER_HANDLE_ENTRY, x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE,
+                            y + OFF_HE + i * W32K32_USER_HANDLE_ENTRY_SIZE);
     {   /* GDI's: the entries (UserData: the owner's own address of its attribute file, below 4 GiB in a WoW64
            process), then the table's tail */
         const uint32_t n = W32K_GDI_SHARED_HANDLE_TABLE_DevCaps / W32K_GDI_TABLE_ENTRY_SIZE;
-        for (uint32_t i = 0; i < n; i++)
-            w32k32_conv(mf_GDI_TABLE_ENTRY, x + OFF_GDI + i * W32K_GDI_TABLE_ENTRY_SIZE,
-                        y + OFF_GDI + i * W32K32_GDI_TABLE_ENTRY_SIZE);
+        for (uint32_t c = 0; c < n; c += 256)
+            if (changed(x, OFF_GDI + c * W32K_GDI_TABLE_ENTRY_SIZE,
+                        (c + 256 <= n ? 256 : n - c) * W32K_GDI_TABLE_ENTRY_SIZE))
+                for (uint32_t i = c; i < c + 256 && i < n; i++)
+                    w32k32_conv(mf_GDI_TABLE_ENTRY, x + OFF_GDI + i * W32K_GDI_TABLE_ENTRY_SIZE,
+                                y + OFF_GDI + i * W32K32_GDI_TABLE_ENTRY_SIZE);
         memcpy(y + OFF_GDI + W32K32_GDI_SHARED_HANDLE_TABLE_DevCaps, x + OFF_GDI + W32K_GDI_SHARED_HANDLE_TABLE_DevCaps,
                W32K_GDI_SHARED_HANDLE_TABLE_flDeviceUniq - W32K_GDI_SHARED_HANDLE_TABLE_DevCaps);
     }
@@ -278,17 +299,23 @@ void w32k32_mirror(void)
             uint32_t w = (uint32_t)(p - W32K_SERVER);
             if (w < OFF_DESK || w + W32K_WND_SIZE > W32K_SIZE)
                 continue;
-            w32k32_conv(mf_WND, x + w, y + w);
-            proc32(x + w + W32K_WND_lpfnWndProc, y + w + W32K32_WND_lpfnWndProc);
             uint32_t extra = *(const uint32_t *)(x + w + W32K_WND_cbwndExtra);
-            if (extra && extra < 0x10000 && w + W32K_WND_SIZE + extra <= W32K_SIZE)
-                memcpy(y + w + W32K32_WND_SIZE, x + w + W32K_WND_SIZE, extra);   /* (as the program stored them) */
+            if (!(extra && extra < 0x10000 && w + W32K_WND_SIZE + extra <= W32K_SIZE))
+                extra = 0;
+            if (changed(x, w, W32K_WND_SIZE + extra)) {
+                w32k32_conv(mf_WND, x + w, y + w);
+                proc32(x + w + W32K_WND_lpfnWndProc, y + w + W32K32_WND_lpfnWndProc);
+                if (extra)
+                    memcpy(y + w + W32K32_WND_SIZE, x + w + W32K_WND_SIZE, extra);   /* (as the program stored them) */
+            }
             uint64_t nb = *(const uint64_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Buffer);
             uint32_t nl = *(const uint32_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Length);
-            if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE)
+            if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE &&
+                changed(x, (uint32_t)(nb - W32K_SERVER), nl + 2))
                 memcpy(y + (nb - W32K_SERVER), x + (nb - W32K_SERVER), nl + 2);
             uint64_t k = *(const uint64_t *)(x + w + W32K_WND_pcls);
-            if (k >= W32K_SERVER + OFF_DESK && k + W32K_CLS_SIZE <= W32K_SERVER + W32K_SIZE) {
+            if (k >= W32K_SERVER + OFF_DESK && k + W32K_CLS_SIZE <= W32K_SERVER + W32K_SIZE &&
+                changed(x, (uint32_t)(k - W32K_SERVER), W32K_CLS_SIZE)) {
                 uint32_t ko = (uint32_t)(k - W32K_SERVER);
                 w32k32_conv(mf_CLS, x + ko, y + ko);
                 proc32(x + ko + W32K_CLS_lpfnWndProc, y + ko + W32K32_CLS_lpfnWndProc);
@@ -305,6 +332,7 @@ void w32k32_mirror(void)
         if (cti)
             w32k32_conv(mf_CLIENTTHREADINFO, x + cti, y + cti);
     }
+    sh_all = 0;
 }
 
 /* NtUserInitializeClientPfnArrays from a WoW64 process: the i386 SERVERINFO's (its own: the first one's) */
@@ -316,6 +344,7 @@ void w32k32_client_pfns(const uint8_t *a, const uint8_t *w, const uint8_t *k)
     memcpy(apfn32 + (W32K32_SERVERINFO_apfnClientW - W32K32_SERVERINFO_apfnClientA), w, 92);
     memcpy(apfn32 + (W32K32_SERVERINFO_apfnClientWorker - W32K32_SERVERINFO_apfnClientA), k, 44);
     apfn32_set = 1;
+    sh_all = 1;                         /* (window procedures' i386 values: all again) */
     w32k32_mirror();
 }
 
