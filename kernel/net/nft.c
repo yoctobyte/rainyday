@@ -572,8 +572,8 @@ static struct table *copy_all(struct table *src, int *err)
 #define CT_ESTABLISHED 2
 #define CT_RELATED     4
 #define CT_NEW         8
-#define CT_BUCKETS 256
-#define CT_WAYS 8
+#define CT_MAX     8192                 /* connections known at once, all namespaces' together */
+#define CT_BUCKETS 2048
 
 struct flow {
     uint8_t used, proto, replied, closing;
@@ -581,17 +581,20 @@ struct flow {
     uint16_t sport, dport;              /* (an echo: its identifier in both) */
     uint64_t expires;
     struct ns *net;                     /* the network namespace that saw it */
+    int next;                           /* the next in its hash chain (index + 1) */
 };
 
-static struct flow flows[CT_BUCKETS][CT_WAYS];
+static struct flow flows[CT_MAX];
+static int ct_head[CT_BUCKETS];         /* the chains' heads (index + 1; 0: none) */
+static int ct_hand;                     /* where a free place is looked for next */
+static void ct_unlink(struct flow *f);
 static void nat_flush(struct ns *net);
 
 static void flows_forget(struct ns *net)
 {
-    for (int b = 0; b < CT_BUCKETS; b++)
-        for (int w = 0; w < CT_WAYS; w++)
-            if (flows[b][w].net == net)
-                flows[b][w].used = 0;
+    for (int i = 0; i < CT_MAX; i++)
+        if (flows[i].used && flows[i].net == net)
+            ct_unlink(&flows[i]);
 }
 
 /* the hooks' chains, by priority (base chains of tables not dormant) */
@@ -808,19 +811,34 @@ static unsigned ct_bucket(uint8_t proto, const uint8_t *a, const uint8_t *b, uin
     return (h ^ h >> 15) % CT_BUCKETS;
 }
 
+static unsigned ct_bucket_of(const struct flow *f)
+{
+    return ct_bucket(f->proto, f->src, f->dst, f->sport, f->dport);
+}
+
+static void ct_unlink(struct flow *f)
+{
+    int i = (int)(f - flows) + 1, *p = &ct_head[ct_bucket_of(f)];
+    while (*p && *p != i)
+        p = &flows[*p - 1].next;
+    if (*p)
+        *p = f->next;
+    f->used = 0;
+}
+
 /* the flow of a key, and which way (1: the reply's) */
 static struct flow *ct_find(uint8_t proto, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport,
                             int *reply)
 {
-    struct flow *b = flows[ct_bucket(proto, src, dst, sport, dport)];
-    for (int i = 0; i < CT_WAYS; i++) {
-        struct flow *f = &b[i];
-        if (!f->used || f->proto != proto || f->net != net_now())
-            continue;
+    for (int i = ct_head[ct_bucket(proto, src, dst, sport, dport)]; i;) {
+        struct flow *f = &flows[i - 1];
+        i = f->next;
         if (ticks >= f->expires) {
-            f->used = 0;
+            ct_unlink(f);
             continue;
         }
+        if (f->proto != proto || f->net != net_now())
+            continue;
         if (!memcmp(f->src, src, 16) && !memcmp(f->dst, dst, 16) && f->sport == sport && f->dport == dport) {
             *reply = 0;
             return f;
@@ -879,6 +897,10 @@ static void ct_look(const uint8_t *ip, size_t len, int v6)
         return;
     }
     struct flow *f = ct_find(proto, src, dst, sp, dp, &reply);
+    if (f && f->closing && proto == 6 && (tf & 0x12) == 0x02) {
+        ct_unlink(f);                   /* (the ports used again: a new connection, as Linux's) */
+        f = 0;
+    }
     if (f) {
         if (reply)
             f->replied = 1;
@@ -905,7 +927,11 @@ static void ct_look(const uint8_t *ip, size_t len, int v6)
     cur.state = CT_NEW;
 }
 
-/* the packet passed: a new flow kept (in a full bucket, over the oldest unanswered one) */
+/* the packet passed: a new flow kept. All places taken: over a closing or
+   an unanswered one (as Linux's early drop). It must not go unkept
+   lightly: over lo the same packet is looked at again on its way in, and
+   a flow not known there is new to the nat chains (Docker's published
+   ports: such a SYN went to the container, its answer nowhere). */
 static void ct_confirm(void)
 {
     if (!cur.pending)
@@ -914,16 +940,29 @@ static void ct_confirm(void)
     int reply;
     if (ct_find(cur.f.proto, cur.f.src, cur.f.dst, cur.f.sport, cur.f.dport, &reply))
         return;                         /* (over lo: kept on its way out already) */
-    struct flow *b = flows[ct_bucket(cur.f.proto, cur.f.src, cur.f.dst, cur.f.sport, cur.f.dport)];
-    struct flow *slot = 0;
-    for (int i = 0; i < CT_WAYS && !slot; i++)
-        if (!b[i].used || ticks >= b[i].expires)
-            slot = &b[i];
-    for (int i = 0; i < CT_WAYS && !slot; i++)
-        if (!b[i].replied)
-            slot = &b[i];               /* (as Linux's early drop: an unanswered one goes) */
-    if (slot)
-        *slot = cur.f;
+    int at = -1, spare = -1;
+    for (int k = 0, more = 64; k < CT_MAX && more; k++) {
+        int j = (ct_hand + k) % CT_MAX;
+        if (!flows[j].used || ticks >= flows[j].expires) {
+            at = j;
+            break;
+        }
+        if (spare < 0 && (flows[j].closing || !flows[j].replied))
+            spare = j;
+        if (spare >= 0)
+            more--;                     /* (a free one a little further is better) */
+    }
+    if (at < 0)
+        at = spare;
+    if (at < 0)
+        return;
+    if (flows[at].used)
+        ct_unlink(&flows[at]);
+    flows[at] = cur.f;
+    int *head = &ct_head[ct_bucket_of(&flows[at])];
+    flows[at].next = *head;
+    *head = at + 1;
+    ct_hand = (at + 1) % CT_MAX;
 }
 
 static uint32_t get32b(const uint8_t *b);
@@ -1131,30 +1170,41 @@ void nft_ns_gone(struct netif *f, struct ns *n)
     kfree(f->nft);
 }
 
-/* a new binding, in a free place or over an expired one (all live: none, the connection unchanged after its first packet) */
+/* a new binding, in a free place, over an expired one or, all live, over a
+   closing or an unanswered one (none: the connection is unchanged after its first packet) */
 static int nat_insert(const struct nat *x)
 {
-    for (int k = 0; k < NAT_MAX; k++) {
+    int at = -1, spare = -1;
+    for (int k = 0, more = 64; k < NAT_MAX && more; k++) {
         int j = (nat_hand + k) % NAT_MAX;
-        struct nat *n = &nats[j];
-        if (n->used && ticks < n->expires)
-            continue;
-        if (n->used)
-            nat_unlink(j + 1);
-        *n = *x;
-        n->used = 1;
-        n->net = net_now();
-        unsigned ho = nat_hash(n->proto, n->os, n->od, n->osp, n->odp);
-        unsigned hr = nat_hash(n->proto, n->rs, n->rd, n->rsp, n->rdp);
-        n->no = nat_ho[ho];
-        nat_ho[ho] = j + 1;
-        n->nr = nat_hr[hr];
-        nat_hr[hr] = j + 1;
-        nat_count++;
-        nat_hand = (j + 1) % NAT_MAX;
-        return j + 1;
+        if (!nats[j].used || ticks >= nats[j].expires) {
+            at = j;
+            break;
+        }
+        if (spare < 0 && (nats[j].closing || !nats[j].replied))
+            spare = j;
+        if (spare >= 0)
+            more--;
     }
-    return 0;
+    if (at < 0)
+        at = spare;
+    if (at < 0)
+        return 0;
+    struct nat *n = &nats[at];
+    if (n->used)
+        nat_unlink(at + 1);
+    *n = *x;
+    n->used = 1;
+    n->net = net_now();
+    unsigned ho = nat_hash(n->proto, n->os, n->od, n->osp, n->odp);
+    unsigned hr = nat_hash(n->proto, n->rs, n->rd, n->rsp, n->rdp);
+    n->no = nat_ho[ho];
+    nat_ho[ho] = at + 1;
+    n->nr = nat_hr[hr];
+    nat_hr[hr] = at + 1;
+    nat_count++;
+    nat_hand = (at + 1) % NAT_MAX;
+    return at + 1;
 }
 
 static uint64_t nat_timeout(const struct nat *n)
@@ -1300,6 +1350,8 @@ static void nat_dst_stage(uint8_t *ip, size_t len)
             n->replied = 1;
         if (t.proto == 6 && (ip[t.l4 + 13] & 0x05))
             n->closing = 1;
+        else if (t.proto == 6 && (ip[t.l4 + 13] & 0x12) == 0x02)
+            n->closing = 0;             /* (the ports used again: kept as long as any connection's) */
         n->expires = nat_timeout(n);
         if (dir)
             nat_set(ip, t.total, t.l4, t.proto, t.ports, 0, n->os, n->osp);
