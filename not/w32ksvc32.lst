@@ -1,5 +1,5 @@
 # ReactOS's win32k system calls, i386, in number order from 0x1000 (its win32ss/w32ksvc32.h at 2f40c31): a 32-bit
-# program's (WoW64, 0200), mapped to w32ksvc.lst's by name (not/mknames.py)
+# program's (WoW64, 0200), mapped to w32ksvc.lst's by name (not/mknames.py) (i386 and free build: no _WIN64 entry, no DBG ones)
 NtGdiAbortDoc 1
 NtGdiAbortPath 1
 NtGdiAddFontResourceW 6
@@ -541,7 +541,6 @@ NtUserSetThreadState 2
 NtUserSetTimer 4
 NtUserSetWindowFNID 2
 NtUserSetWindowLong 4
-NtUserSetWindowLongPtr 4
 NtUserSetWindowPlacement 2
 NtUserSetWindowPos 7
 NtUserSetWindowRgn 3
@@ -664,11 +663,6 @@ NtGdiSetPUMPDOBJ 4
 NtGdiBRUSHOBJ_DeleteRbrush 2
 NtGdiUMPDEngFreeUserMem 1
 NtGdiDrawStream 3
-NtUserDbgWin32HeapFail 2
-NtUserDbgWin32HeapStat 2
-NtUserSetDbgTag 2
-NtUserSetDbgTagCount 1
-NtUserSetRipFlags 1
 NtGdiMakeObjectXferable 2
 NtDxEngGetRedirectionBitmap 1
 NtGdiSetViewportOrgEx 4
