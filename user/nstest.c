@@ -676,10 +676,12 @@ static void user_part(void)
     if (c == 0) {
         if (setuid(1000) < 0)
             _exit(1);
-        _exit(unshare(CLONE_NEWUSER) == -1 && errno == EPERM ? 0 : 2);
+        _exit(unshare(CLONE_NEWUTS) == -1 && errno == EPERM &&
+              unshare(CLONE_NEWUSER | CLONE_NEWNS) == -1 && errno == EPERM ? 0 : 2);
     }
     waitpid(c, &st, 0);
-    check("not for the unprivileged (yet)", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    /* (user, pid, net and ipc ones, as a sandbox: sandboxnstest, 0209) */
+    check("not the other kinds for the unprivileged", WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
 int main(void)
