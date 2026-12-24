@@ -40,6 +40,8 @@ sleep 1
 is published-address from-container wget -q -T 5 -O - http://10.0.2.15:8080/; sleep 1
 is published-localhost from-container wget -q -T 5 -O - http://127.0.0.1:8080/; sleep 1
 is container-address from-container wget -q -T 5 -O - "http://$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' web)/"
+is user-port-80 hi docker run --rm --user 1000 --cap-drop ALL bb:1 /bin/sh -c 'echo hi | nc -l -p 80 & sleep 1; nc 127.0.0.1 80 </dev/null'
+is sysctl 100 docker run --rm --sysctl net.core.somaxconn=100 bb:1 /bin/cat /proc/sys/net/core/somaxconn
 r network-create docker network create n9
 r in-n9 docker run -d --name srv --network n9 bb:1 /bin/sleep 100
 r by-name docker run --rm --network n9 bb:1 /bin/ping -c 1 -W 3 srv

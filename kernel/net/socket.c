@@ -90,6 +90,14 @@ void sock_close(struct socket *s)
     kfree(s);
 }
 
+/* a datagram socket without a port gets one; none free: EAGAIN, as Linux */
+static int autoport(struct socket *s)
+{
+    if (!s->lport)
+        s->lport = ephemeral_port(SOCK_DGRAM);
+    return s->lport ? 0 : -EAGAIN;
+}
+
 int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends)
 {
     uint64_t t = sends ? s->sndtimeo : s->rcvtimeo;
@@ -453,8 +461,8 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
     long bad = src6_for(s, dst, scope, src);
     if (bad < 0)
         return bad;
-    if (!s->lport)
-        s->lport = ephemeral_port(SOCK_DGRAM);
+    if (autoport(s) < 0)
+        return -EAGAIN;
     static uint8_t seg[NET_DGRAM];
     if (n + sizeof(struct udp_hdr) > sizeof seg)
         return -EMSGSIZE;
@@ -497,8 +505,8 @@ static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, con
         return -EMSGSIZE;
     memcpy(msg, buf, n);
     if (s->type == SOCK_DGRAM) {
-        if (!s->lport)
-            s->lport = ephemeral_port(SOCK_DGRAM);
+        if (autoport(s) < 0)
+            return -EAGAIN;
         msg[4] = (uint8_t)(s->lport >> 8);
         msg[5] = (uint8_t)s->lport;
     }
@@ -795,8 +803,8 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
         return -EMSGSIZE;
     if (!s->broadcast && net_is_broadcast(dst))
         return -EACCES;                 /* (as Linux: SO_BROADCAST first, the second audit's low list) */
-    if (!s->lport)
-        s->lport = ephemeral_port(SOCK_DGRAM);
+    if (autoport(s) < 0)
+        return -EAGAIN;
     uint8_t small[ETH_MTU];
     static uint8_t large[NET_DGRAM];    /* (ip_send copies it before anything can send again) */
     if (n + sizeof(struct udp_hdr) > sizeof large)
@@ -852,8 +860,8 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     if (s->type == SOCK_DGRAM && (msg[0] != 8 || msg[1] != 0))
         return -EINVAL;
     if (s->type == SOCK_DGRAM) {
-        if (!s->lport)
-            s->lport = ephemeral_port(SOCK_DGRAM);
+        if (autoport(s) < 0)
+            return -EAGAIN;
         msg[4] = (uint8_t)(s->lport >> 8);
         msg[5] = (uint8_t)s->lport;
     }
@@ -1470,7 +1478,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
             return -EADDRNOTAVAIL;
         if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
             return r;
-        if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
+        if (port && port < net_nif()->port_free && !capable(CAP_NET_BIND_SERVICE))
             return -EACCES;
         int any = in6_is_any(a.a);
         if (port)
@@ -1484,8 +1492,8 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
                     ifs_meet(s, o) && !sock_shares(s, o))
                     return -EADDRINUSE;
             }
-        else if (!s->o.late_port)
-            port = ephemeral_port(s->type);
+        else if (!s->o.late_port && !(port = ephemeral_port(s->type)))
+            return -EADDRINUSE;         /* (none free, as Linux) */
         if (any) {
             s->ghost = 1;               /* (::, IPv6 alone: no IPv4 port taken) */
         } else {
@@ -1498,7 +1506,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
     }
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
         return r;                       /* (Landlock: port 0 needs its own rule, as Linux's) */
-    if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
+    if (port && port < net_nif()->port_free && !capable(CAP_NET_BIND_SERVICE))
         return -EACCES;                 /* the privileged ports */
     if (ip && !net_is_ours(ip) && !s->o.freebind && !((ip >> 28) == 14 && s->type != SOCK_STREAM))
         return -EADDRNOTAVAIL;
@@ -1517,6 +1525,8 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
                                            only listeners counted, the second audit's low list) */
     } else if (!s->o.late_port) {       /* (IP_BIND_ADDRESS_NO_PORT: connect finds one) */
         port = ephemeral_port(s->type);
+        if (!port)
+            return -EADDRINUSE;         /* (none free, as Linux) */
     }
     s->bound4 = ip != 0;
     s->lip = ip;
@@ -1611,13 +1621,13 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         uint8_t src[16];
         if (!ip6_src_for(a.a, (int)a.scope, src))
             return in6_is_ll(a.a) && !a.scope ? -EINVAL : -ENETUNREACH;
+        if ((s->proto == IPPROTO_UDP || s->proto == IPPROTO_ICMPV6) && autoport(s) < 0)
+            return -EAGAIN;
         s->in6 = 1;
         memcpy(s->rip6, a.a, 16);
         s->scope6 = a.scope;
         s->rport = port;
         s->connected = 1;
-        if (!s->lport && (s->proto == IPPROTO_UDP || s->proto == IPPROTO_ICMPV6))
-            s->lport = ephemeral_port(SOCK_DGRAM);
         return 0;
     }
     if (s->ghost || s->in6)
@@ -1628,11 +1638,11 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return r;
     if (s->type == SOCK_STREAM)
         return tcp_connect(s, ip, port, nonblocking(fd));
+    if (s->proto == IPPROTO_UDP && autoport(s) < 0)
+        return -EAGAIN;
     s->rip = ip;
     s->rport = port;
     s->connected = 1;
-    if (!s->lport && s->proto == IPPROTO_UDP)
-        s->lport = ephemeral_port(SOCK_DGRAM);
     return 0;
 }
 

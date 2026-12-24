@@ -95,6 +95,10 @@ struct netif {
     int ip_rp_filter[2];         /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
     int tcp_rfc1337;             /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
     uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
+    int port_lo, port_hi;        /* net.ipv4.ip_local_port_range: what a socket without a port gets (ephemeral_port) */
+    int port_free;               /* net.ipv4.ip_unprivileged_port_start: below it CAP_NET_BIND_SERVICE */
+    int keepalive[3];            /* net.ipv4.tcp_keepalive_{time,intvl,probes}: a socket's that sets none */
+    int somaxconn;               /* net.core.somaxconn: the most listen's backlog may be */
     int hlim6;                   /* IPv6's hop limit (0: 64), as a router said */
     struct fib_rule *rules[2];   /* its rules, IPv4's and IPv6's, once changed; 0: Linux's defaults (net/fib.c) */
     struct nft_net *nft;         /* its packet filter, once it has one (net/nft.c) */
@@ -103,6 +107,10 @@ struct netif {
 struct ns;
 extern struct netif netif;
 #define PING_GROUP_ALL 2147483647u       /* (ping sockets for everyone: socket.c) */
+#define SOMAXCONN_MAX 128                /* (each connection not yet accepted has its buffers: more would be a peer's to fill) */
+#define NETIF_DEFAULTS                                                                                   \
+    { .ping_group_hi = PING_GROUP_ALL, .port_lo = 49152, .port_hi = 65535, .port_free = 1024,           \
+      .keepalive = { 7200, 75, 9 }, .somaxconn = SOMAXCONN_MAX }
 extern struct netdev netdevs[NETDEV_MAX];
 
 /* a new interface, named prefix and the lowest number free (eth0, eth1),

@@ -1840,13 +1840,12 @@ static int conf_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
     return -1;
 }
 
-/* net.ipv4.ping_group_range: "LO HI" (socket.c's ping_group_ok) */
-static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+/* "LO HI" (or a tab between), read or written */
+static long sysctl_pair(uint32_t v[2], uint64_t off, void *buf, uint64_t n, int write)
 {
-    (void)ip;
     char text[32];
     if (!write) {
-        long len = ksnprintf(text, sizeof text, "%u\t%u\n", net_nif()->ping_group_lo, net_nif()->ping_group_hi);
+        long len = ksnprintf(text, sizeof text, "%u\t%u\n", v[0], v[1]);
         if (off >= (uint64_t)len)
             return 0;
         if (n > (uint64_t)len - off)
@@ -1858,24 +1857,70 @@ static long sysctl_ping_group(struct inode *ip, uint64_t off, void *buf, uint64_
         return -EINVAL;
     memcpy(text, buf, n);
     text[n] = 0;
-    uint64_t v[2] = { 0, 0 };
     const char *s = text;
     for (int k = 0; k < 2; k++) {
+        uint64_t x = 0;
         while (*s == ' ' || *s == '\t')
             s++;
         if (*s < '0' || *s > '9')
             return -EINVAL;
-        while (*s >= '0' && *s <= '9' && v[k] <= 0xFFFFFFFFu)
-            v[k] = v[k] * 10 + (uint64_t)(*s++ - '0');
-        if (v[k] > 0xFFFFFFFEu)
+        while (*s >= '0' && *s <= '9' && x <= 0xFFFFFFFFu)
+            x = x * 10 + (uint64_t)(*s++ - '0');
+        if (x > 0xFFFFFFFEu)
             return -EINVAL;
+        v[k] = (uint32_t)x;
     }
     while (*s == ' ' || *s == '\t' || *s == '\n')
         s++;
-    if (*s)
+    return *s ? -EINVAL : (long)n;
+}
+
+/* net.ipv4.ping_group_range (socket.c's ping_group_ok) and, arg 1,
+   ip_local_port_range (ephemeral_port): none of it below ip_unprivileged_port_start, as Linux */
+static long sysctl_ranges(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct netif *f = net_nif();
+    uint32_t v[2] = { ip->arg ? (uint32_t)f->port_lo : f->ping_group_lo, ip->arg ? (uint32_t)f->port_hi : f->ping_group_hi };
+    long r = sysctl_pair(v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (!ip->arg) {
+        f->ping_group_lo = v[0], f->ping_group_hi = v[1];
+        return r;
+    }
+    if (v[0] < 1 || v[1] > 65535 || v[0] > v[1] || v[0] < (uint32_t)f->port_free)
         return -EINVAL;
-    net_nif()->ping_group_lo = (uint32_t)v[0], net_nif()->ping_group_hi = (uint32_t)v[1];
-    return (long)n;
+    f->port_lo = (int)v[0], f->port_hi = (int)v[1];
+    return r;
+}
+
+/* a network namespace's other numbers, each with its bounds */
+static const struct {
+    const char *path;
+    uint32_t at;
+    int lo, hi;
+} net_ints[] = {
+    { "sys/net/ipv4/ip_unprivileged_port_start", __builtin_offsetof(struct netif, port_free), 0, 65535 },
+    { "sys/net/ipv4/tcp_keepalive_time", __builtin_offsetof(struct netif, keepalive[0]), 1, 0x7FFFFFFF / HZ },
+    { "sys/net/ipv4/tcp_keepalive_intvl", __builtin_offsetof(struct netif, keepalive[1]), 1, 0x7FFFFFFF / HZ },
+    { "sys/net/ipv4/tcp_keepalive_probes", __builtin_offsetof(struct netif, keepalive[2]), 1, 255 },
+    { "sys/net/core/somaxconn", __builtin_offsetof(struct netif, somaxconn), 1, SOMAXCONN_MAX },
+};
+
+static long sysctl_net_int(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    unsigned i = (unsigned)ip->arg;
+    struct netif *f = net_nif();
+    int *at = (int *)((char *)f + net_ints[i].at), v = *at;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (at == &f->somaxconn && v > net_ints[i].hi)
+        return -EOPNOTSUPP;             /* (Linux takes more: not done here) */
+    if (v < net_ints[i].lo || v > net_ints[i].hi || (at == &f->port_free && v > f->port_lo))
+        return -EINVAL;
+    *at = v;
+    return r;
 }
 
 static long gen_mqueue(struct inode *ip, char *buf, size_t n)
@@ -1975,7 +2020,13 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hotplug", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_hotplug;
     if (fs_create(fs_ipath(mount_procroot()), "sys/net/ipv4/ping_group_range", S_IFREG | 0644, &ip) == 0)
-        ip->rw = sysctl_ping_group;
+        ip->rw = sysctl_ranges;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/net/ipv4/ip_local_port_range", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_ranges, ip->arg = 1;
+    fs_create(fs_ipath(mount_procroot()), "sys/net/core", S_IFDIR | 0555, &ip);
+    for (unsigned i = 0; i < sizeof net_ints / sizeof net_ints[0]; i++)
+        if (fs_create(fs_ipath(mount_procroot()), net_ints[i].path, S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_net_int, ip->arg = (int)i;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/idle_deep_us", S_IFREG | 0644, &ip) == 0)

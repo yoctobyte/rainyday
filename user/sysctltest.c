@@ -1,15 +1,21 @@
 /* sysctls Alpine's stock /etc/sysctl.conf sets (ticket 0190): each is
    there, and takes what the kernel does and refuses the rest with
    EOPNOTSUPP ("what is taken is enforced"). ping_group_range is checked
-   for real: a group outside it gets EACCES for a ping socket. Run as root;
+   for real: a group outside it gets EACCES for a ping socket. A network
+   namespace's own numbers (unprivileged ports, the local port range,
+   keepalive's times, somaxconn) are each seen to do what they say. Run as root;
    prints "sysctltest: ok" last, or the checks that failed. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/uinput.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -88,6 +94,108 @@ static int ping_as(gid_t gid)
     if (p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st))
         return -1;
     return WEXITSTATUS(st) == 0 ? 1 : WEXITSTATUS(st) == 1 ? 0 : -1;
+}
+
+/* a child of user 1000: bind to 127.0.0.1's port: 0, or the errno */
+static int bind_as_user(int port)
+{
+    pid_t p = fork();
+    if (p == 0) {
+        if (setgroups(0, 0) || setgid(1000) || setuid(1000))
+            _exit(255);
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(0x7F000001) };
+        _exit(bind(s, (void *)&a, sizeof a) ? errno : 0);
+    }
+    int st;
+    return p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st) ? -1 : WEXITSTATUS(st);
+}
+
+/* the numbers of a network namespace's own: in one made for it (its end
+   leaves nothing behind); another has the defaults again */
+static void net_numbers(void)
+{
+    char was[64], now[64];
+    if (get("net/ipv4/ip_local_port_range", was, sizeof was) < 0 || unshare(CLONE_NEWNET)) {
+        fail("a network namespace of our own");
+        return;
+    }
+    int c = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq q;
+    memset(&q, 0, sizeof q);
+    strcpy(q.ifr_name, "lo");
+    q.ifr_flags = IFF_UP;
+    if (ioctl(c, SIOCSIFFLAGS, &q))
+        fail("lo up");
+    close(c);
+    /* ports without privilege */
+    if (bind_as_user(80) != EACCES)
+        fail("port 80 is root's");
+    check("net/ipv4/ip_unprivileged_port_start", "80", 1);
+    if (bind_as_user(80) != 0 || bind_as_user(79) != EACCES)
+        fail("ip_unprivileged_port_start 80: 80 is anyone's, 79 is not");
+    check("net/ipv4/ip_unprivileged_port_start", "0", 1);
+    if (bind_as_user(1) != 0)
+        fail("ip_unprivileged_port_start 0: port 1 is anyone's");
+    if (put("net/ipv4/ip_unprivileged_port_start", "70000") != EINVAL)
+        fail("ip_unprivileged_port_start 70000: EINVAL");
+    /* the ports a socket gets that asks for none */
+    check("net/ipv4/ip_local_port_range", "40000\t40003", 1);
+    if (put("net/ipv4/ip_unprivileged_port_start", "50000") != EINVAL)
+        fail("ip_unprivileged_port_start past the range: EINVAL");
+    if (put("net/ipv4/ip_local_port_range", "5 4") != EINVAL || put("net/ipv4/ip_local_port_range", "1 65536") != EINVAL)
+        fail("a range that is none: EINVAL");
+    int got = 0, s[9];
+    struct sockaddr_in any = { .sin_family = AF_INET }, a, to = { .sin_family = AF_INET, .sin_port = htons(9),
+                                                                  .sin_addr.s_addr = htonl(0x7F000001) };
+    int k = 0;
+    for (; k < 4; k++) {
+        socklen_t n = sizeof a;
+        s[k] = socket(AF_INET, SOCK_DGRAM, 0);
+        if (bind(s[k], (void *)&any, sizeof any) || getsockname(s[k], (void *)&a, &n))
+            fail("a port of 40000-40003");
+        else if (ntohs(a.sin_port) >= 40000 && ntohs(a.sin_port) <= 40003)
+            got |= 1 << (ntohs(a.sin_port) - 40000);
+    }
+    if (got != 15)
+        fail("each port of 40000-40003 once");
+    s[k] = socket(AF_INET, SOCK_DGRAM, 0);
+    if (bind(s[k], (void *)&any, sizeof any) != -1 || errno != EADDRINUSE)
+        fail("none left: bind EADDRINUSE");
+    if (sendto(s[k], "x", 1, 0, (void *)&to, sizeof to) != -1 || errno != EAGAIN)
+        fail("none left: sendto EAGAIN");
+    if (connect(s[k], (void *)&to, sizeof to) != -1 || errno != EAGAIN)
+        fail("none left: connect EAGAIN");
+    for (int i = 0; i <= k; i++)
+        close(s[i]);
+    /* keepalive's times, of a socket that has set none */
+    check("net/ipv4/tcp_keepalive_time", "600", 1);
+    check("net/ipv4/tcp_keepalive_intvl", "20", 1);
+    check("net/ipv4/tcp_keepalive_probes", "4", 1);
+    if (put("net/ipv4/tcp_keepalive_time", "0") != EINVAL)
+        printf("sysctltest: tcp_keepalive_time 0 taken\n");     /* (some Linuxes do) */
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    int v[4] = { 0, 33, 0, 0 };
+    socklen_t n = sizeof(int);
+    getsockopt(c, IPPROTO_TCP, TCP_KEEPIDLE, &v[0], &n);
+    setsockopt(c, IPPROTO_TCP, TCP_KEEPINTVL, &v[1], sizeof(int));
+    v[1] = 0;
+    getsockopt(c, IPPROTO_TCP, TCP_KEEPINTVL, &v[1], &n);
+    getsockopt(c, IPPROTO_TCP, TCP_KEEPCNT, &v[2], &n);
+    close(c);
+    if (v[0] != 600 || v[1] != 33 || v[2] != 4)
+        fail("a socket's TCP_KEEPIDLE and _KEEPCNT are the sysctls', its own TCP_KEEPINTVL is kept");
+    /* listen's bound */
+    check("net/core/somaxconn", "7", 1);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    struct tcp_info i;
+    memset(&i, 0, sizeof i);
+    n = sizeof i;
+    if (listen(c, 100) || getsockopt(c, IPPROTO_TCP, TCP_INFO, &i, &n) || i.tcpi_sacked != 7)
+        fail("somaxconn 7: listen(100) is 7");
+    close(c);
+    if (unshare(CLONE_NEWNET) || get("net/ipv4/ip_local_port_range", now, sizeof now) < 0 || strcmp(was, now))
+        fail("another namespace has the defaults");
 }
 
 /* kernel.hotplug: this program named as the helper; a uinput device
@@ -190,6 +298,16 @@ int main(int argc, char **argv)
     if (put("net/ipv4/ping_group_range", "1 x") != EINVAL)
         fail("ping_group_range \"1 x\": EINVAL");
     hotplug_check();
+    fflush(stdout);
+    pid_t p = fork();
+    if (p == 0) {
+        fails = 0;
+        net_numbers();
+        _exit(fails);
+    }
+    int st;
+    if (waitpid(p, &st, 0) != p || st)
+        fails++;
     put("net/ipv4/conf/all/rp_filter", "0");
     put("net/ipv4/conf/default/rp_filter", "0");
     put("net/ipv4/tcp_rfc1337", "0");

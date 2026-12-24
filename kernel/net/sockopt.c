@@ -102,6 +102,8 @@ int sockopt_num(struct socket *s, int level, int opt)
     int32_t v = o->at == NOWHERE || (o->how & A_FIXED) ? 0 : *(int32_t *)((char *)&s->o + o->at);
     if (o->how & A_NOT)
         return !v;
+    if (!v && level == 6 && opt >= 4 && opt <= 6)
+        return net_nif()->keepalive[opt - 4];           /* (the namespace's sysctl) */
     return v ? v : o->def;
 }
 

@@ -1349,23 +1349,25 @@ void tcp_timer(void)
 /* ---- the socket side ---- */
 
 /* a port no socket of the type has (a bound one included) and, for a
-   stream, no connection: from a random place in 49152-65535 on (RFC
+   stream, no connection, in this namespace: from a random place in
+   net.ipv4.ip_local_port_range (49152-65535 unless set) on (RFC
    6056's first algorithm). Sequential ports told an attacker the next
    one, and UDP's were not checked against bound sockets: a program bound
    to the next one took another's replies (the audit's UDP port hijack). */
 uint16_t ephemeral_port(int type)
 {
-    const uint32_t lo = 49152, span = 65536 - 49152;
+    struct ns *net = net_now();
+    const uint32_t lo = (uint32_t)net_nif()->port_lo, span = (uint32_t)net_nif()->port_hi + 1 - lo;
     uint32_t start = (uint32_t)(random_u64() % span);
     for (uint32_t i = 0; i < span; i++) {
         uint16_t p = (uint16_t)(lo + (start + i) % span);
         int used = 0;
         for (struct socket *s = sock_first(); s && !used; s = s->next)
-            if (s->domain == AF_INET && s->type == type && s->lport == p)
+            if (s->domain == AF_INET && s->type == type && s->lport == p && s->net == net)
                 used = 1;
         if (type == SOCK_STREAM)
             for (struct tcb *t = tcbs; t && !used; t = t->next)
-                if (t->lport == p)
+                if (t->lport == p && t->net == net)
                     used = 1;
         if (!used)
             return p;
@@ -1529,13 +1531,15 @@ int tcp_listen(struct socket *s, int backlog)
         return -EINVAL;
     if (backlog < 1)
         backlog = 1;
-    if (backlog > 128)
-        backlog = 128;
+    if (backlog > net_nif()->somaxconn)
+        backlog = net_nif()->somaxconn;
     s->backlog = backlog;
     if (s->tcb)
         return 0;
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
+    if (!s->lport)
+        return -EADDRINUSE;
     int acc = acc_of(s);
     for (struct tcb *o = tcbs; o; o = o->next)
         if (o->state == LISTEN && o->lport == s->lport && o->net == s->net &&
