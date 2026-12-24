@@ -1,6 +1,6 @@
 /* A 32-bit Windows window program (i386 PE32), 0203's first: through WoW64 and ReactOS's i386 user32 it registers a
    class (8 extra bytes), makes a window (its procedure sees WM_NCCREATE and WM_CREATE, i386 CREATESTRUCTs), sends
-   it a message (its procedure answers 42), posts one and gets it in a message loop (an i386 MSG), keeps a value in its extra bytes and reads it back (user32 reads them
+   it a message (its procedure answers 42), posts one and gets it in a message loop (an i386 MSG), paints into a memory DC and reads a pixel back, keeps a value in its extra bytes and reads it back (user32 reads them
    from win32k's area: the i386 mirror), reads the window's text back (the same), destroys it, ends with 7.
    No C runtime: kernel32 and user32 only. Built by clang-cl and lld-link (tools/rulswtest.sh) */
 typedef void *HANDLE;
@@ -28,6 +28,17 @@ __declspec(dllimport) int __stdcall PostMessageW(HANDLE, unsigned, unsigned, lon
 __declspec(dllimport) int __stdcall GetMessageW(MSG *, HANDLE, unsigned, unsigned);
 __declspec(dllimport) LRESULT __stdcall DispatchMessageW(const MSG *);
 __declspec(dllimport) int __stdcall TranslateMessage(const MSG *);
+typedef struct { long l, t, r, b; } RECT;
+__declspec(dllimport) int __stdcall FillRect(HANDLE, const RECT *, HANDLE);
+__declspec(dllimport) HANDLE __stdcall CreateCompatibleDC(HANDLE);
+__declspec(dllimport) HANDLE __stdcall CreateBitmap(int, int, unsigned, unsigned, const void *);
+__declspec(dllimport) HANDLE __stdcall SelectObject(HANDLE, HANDLE);
+__declspec(dllimport) HANDLE __stdcall CreateSolidBrush(DWORD);
+__declspec(dllimport) DWORD __stdcall GetPixel(HANDLE, int, int);
+__declspec(dllimport) DWORD __stdcall SetTextColor(HANDLE, DWORD);
+__declspec(dllimport) DWORD __stdcall GetTextColor(HANDLE);
+__declspec(dllimport) int __stdcall DeleteObject(HANDLE);
+__declspec(dllimport) int __stdcall DeleteDC(HANDLE);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -84,6 +95,21 @@ void __stdcall start(void)
         DispatchMessageW(&m);
         if (m.hwnd == w && m.msg == 0x8002 && m.lp == -3 && posted)
             say("ntwin32: message loop ok\n");
+    }
+    {   /* painting: a memory DC (gdi32's attributes, i386's: NOT's copy), a brush, FillRect (a batched PatBlt) */
+        HANDLE dc = CreateCompatibleDC(0), bm = CreateBitmap(16, 16, 1, 32, 0), br = CreateSolidBrush(0x00FF0000);
+        RECT r = { 0, 0, 10, 10 };
+        SelectObject(dc, bm);
+        SetTextColor(dc, 0x00123456);
+        if (GetTextColor(dc) == 0x00123456)
+            say("ntwin32: dc attributes ok\n");
+        FillRect(dc, &r, br);
+        DWORD px = GetPixel(dc, 5, 5), out = GetPixel(dc, 12, 12);
+        if (px == 0x00FF0000 && out != 0x00FF0000)
+            say("ntwin32: paint ok\n");
+        DeleteDC(dc);
+        DeleteObject(bm);
+        DeleteObject(br);
     }
     if (DestroyWindow(w))
         say("ntwin32: destroyed\n");

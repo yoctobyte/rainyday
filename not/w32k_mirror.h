@@ -389,3 +389,171 @@ static const struct mfield mf_LARGE_UNICODE_STRING[] = {
     { 63, 1, 63, 1, 1 }, /* bAnsi_BIT */
     { 0, 0, 0, 0, 0 }
 };
+#define W32K_MIRROR_DC_ATTR_SIZE64 416
+#define W32K_MIRROR_DC_ATTR_SIZE32 464
+static const struct mfield mf_DC_ATTR[] = {
+    { 0, 8, 0, 4, 0 }, /* pvLDC */
+    { 8, 4, 4, 4, 0 }, /* ulDirty_ */
+    { 16, 8, 8, 4, 0 }, /* hbrush */
+    { 24, 8, 12, 4, 0 }, /* hpen */
+    { 32, 4, 16, 4, 0 }, /* crBackgroundClr */
+    { 36, 4, 20, 4, 0 }, /* ulBackgroundClr */
+    { 40, 4, 24, 4, 0 }, /* crForegroundClr */
+    { 44, 4, 28, 4, 0 }, /* ulForegroundClr */
+    { 48, 4, 32, 4, 0 }, /* crBrushClr */
+    { 52, 4, 36, 4, 0 }, /* ulBrushClr */
+    { 56, 4, 40, 4, 0 }, /* crPenClr */
+    { 60, 4, 44, 4, 0 }, /* ulPenClr */
+    { 64, 4, 48, 4, 0 }, /* iCS_CP */
+    { 68, 4, 52, 4, 0 }, /* iGraphicsMode */
+    { 72, 1, 56, 1, 0 }, /* jROP2 */
+    { 73, 1, 57, 1, 0 }, /* jBkMode */
+    { 74, 1, 58, 1, 0 }, /* jFillMode */
+    { 75, 1, 59, 1, 0 }, /* jStretchBltMode */
+    { 76, 8, 60, 8, 0 }, /* ptlCurrent */
+    { 84, 8, 68, 8, 0 }, /* ptfxCurrent */
+    { 92, 4, 76, 4, 0 }, /* lBkMode */
+    { 96, 4, 80, 4, 0 }, /* lFillMode */
+    { 100, 4, 84, 4, 0 }, /* lStretchBltMode */
+    { 104, 4, 88, 4, 0 }, /* flFontMapper */
+    { 108, 4, 92, 4, 0 }, /* lIcmMode */
+    { 112, 8, 96, 4, 0 }, /* hcmXform */
+    { 120, 8, 100, 4, 0 }, /* hColorSpace */
+    { 128, 4, 104, 4, 0 }, /* flIcmFlags */
+    { 132, 4, 108, 4, 0 }, /* IcmBrushColor */
+    { 136, 4, 112, 4, 0 }, /* IcmPenColor */
+    { 144, 8, 116, 4, 0 }, /* pvLIcm */
+    { 152, 4, 120, 4, 0 }, /* flTextAlign */
+    { 156, 4, 124, 4, 0 }, /* lTextAlign */
+    { 160, 4, 128, 4, 0 }, /* lTextExtra */
+    { 164, 4, 132, 4, 0 }, /* lRelAbs */
+    { 168, 4, 136, 4, 0 }, /* lBreakExtra */
+    { 172, 4, 140, 4, 0 }, /* cBreak */
+    { 176, 8, 144, 4, 0 }, /* hlfntNew */
+    { 184, 36, 148, 60, 0 }, /* mxWorldToDevice */
+    { 220, 36, 208, 60, 0 }, /* mxDeviceToWorld */
+    { 256, 36, 268, 60, 0 }, /* mxWorldToPage */
+    { 292, 4, 328, 8, 0 }, /* efM11PtoD */
+    { 296, 4, 336, 8, 0 }, /* efM22PtoD */
+    { 300, 4, 344, 8, 0 }, /* efDxPtoD */
+    { 304, 4, 352, 8, 0 }, /* efDyPtoD */
+    { 308, 4, 360, 4, 0 }, /* iMapMode */
+    { 312, 4, 364, 4, 0 }, /* dwLayout */
+    { 316, 4, 368, 4, 0 }, /* lWindowOrgx */
+    { 320, 8, 372, 8, 0 }, /* ptlWindowOrg */
+    { 328, 8, 380, 8, 0 }, /* szlWindowExt */
+    { 336, 8, 388, 8, 0 }, /* ptlViewportOrg */
+    { 344, 8, 396, 8, 0 }, /* szlViewportExt */
+    { 352, 4, 404, 4, 0 }, /* flXform */
+    { 356, 8, 408, 8, 0 }, /* szlVirtualDevicePixel */
+    { 364, 8, 416, 8, 0 }, /* szlVirtualDeviceMm */
+    { 372, 8, 424, 8, 0 }, /* szlVirtualDeviceSize */
+    { 380, 8, 432, 8, 0 }, /* ptlBrushOrigin */
+    { 388, 24, 440, 24, 0 }, /* VisRectRegion */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_BRUSH_ATTR_SIZE64 8
+#define W32K_MIRROR_BRUSH_ATTR_SIZE32 8
+static const struct mfield mf_BRUSH_ATTR[] = {
+    { 0, 4, 0, 4, 0 }, /* AttrFlags */
+    { 4, 4, 4, 4, 0 }, /* lbColor */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_RGN_ATTR_SIZE64 24
+#define W32K_MIRROR_RGN_ATTR_SIZE32 24
+static const struct mfield mf_RGN_ATTR[] = {
+    { 0, 4, 0, 4, 0 }, /* AttrFlags */
+    { 4, 4, 4, 4, 0 }, /* iComplexity */
+    { 8, 16, 8, 16, 0 }, /* Rect */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDI_TEB_BATCH_SIZE64 1256
+#define W32K_MIRROR_GDI_TEB_BATCH_SIZE32 1248
+static const struct mfield mf_GDI_TEB_BATCH[] = {
+    { 0, 4, 0, 4, 0 }, /* Offset */
+    { 8, 8, 4, 4, 0 }, /* HDC */
+    { 16, 1240, 8, 1240, 0 }, /* Buffer */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBATCHHDR_SIZE64 4
+#define W32K_MIRROR_GDIBATCHHDR_SIZE32 4
+static const struct mfield mf_GDIBATCHHDR[] = {
+    { 0, 2, 0, 2, 0 }, /* Size */
+    { 2, 2, 2, 2, 0 }, /* Cmd */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSPATBLT_SIZE64 72
+#define W32K_MIRROR_GDIBSPATBLT_SIZE32 64
+static const struct mfield mf_GDIBSPATBLT[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 4, 4, 4, 4, 0 }, /* nXLeft */
+    { 8, 4, 8, 4, 0 }, /* nYLeft */
+    { 12, 4, 12, 4, 0 }, /* nWidth */
+    { 16, 4, 16, 4, 0 }, /* nHeight */
+    { 24, 8, 20, 4, 0 }, /* hbrush */
+    { 32, 4, 24, 4, 0 }, /* dwRop */
+    { 36, 4, 28, 4, 0 }, /* crForegroundClr */
+    { 40, 4, 32, 4, 0 }, /* crBackgroundClr */
+    { 44, 4, 36, 4, 0 }, /* crBrushClr */
+    { 48, 4, 40, 4, 0 }, /* IcmBrushColor */
+    { 52, 8, 44, 8, 0 }, /* ptlViewportOrg */
+    { 60, 4, 52, 4, 0 }, /* ulForegroundClr */
+    { 64, 4, 56, 4, 0 }, /* ulBackgroundClr */
+    { 68, 4, 60, 4, 0 }, /* ulBrushClr */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSOBJECT_SIZE64 16
+#define W32K_MIRROR_GDIBSOBJECT_SIZE32 8
+static const struct mfield mf_GDIBSOBJECT[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 8, 8, 4, 4, 0 }, /* hgdiobj */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSSETBRHORG_SIZE64 12
+#define W32K_MIRROR_GDIBSSETBRHORG_SIZE32 12
+static const struct mfield mf_GDIBSSETBRHORG[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 4, 8, 4, 8, 0 }, /* ptlBrushOrigin */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSTEXTOUT_SIZE64 88
+#define W32K_MIRROR_GDIBSTEXTOUT_SIZE32 84
+static const struct mfield mf_GDIBSTEXTOUT[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 4, 4, 4, 4, 0 }, /* crForegroundClr */
+    { 8, 4, 8, 4, 0 }, /* crBackgroundClr */
+    { 12, 4, 12, 4, 0 }, /* lBkMode */
+    { 16, 4, 16, 4, 0 }, /* ulForegroundClr */
+    { 20, 4, 20, 4, 0 }, /* ulBackgroundClr */
+    { 24, 4, 24, 4, 0 }, /* x */
+    { 28, 4, 28, 4, 0 }, /* y */
+    { 32, 4, 32, 4, 0 }, /* Options */
+    { 36, 16, 36, 16, 0 }, /* Rect */
+    { 52, 4, 52, 4, 0 }, /* iCS_CP */
+    { 56, 4, 56, 4, 0 }, /* cbCount */
+    { 60, 4, 60, 4, 0 }, /* Size */
+    { 64, 8, 64, 4, 0 }, /* hlfntNew */
+    { 72, 4, 68, 4, 0 }, /* flTextAlign */
+    { 76, 8, 72, 8, 0 }, /* ptlViewportOrg */
+    { 84, 4, 80, 4, 0 }, /* String */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSEXTTEXTOUT_SIZE64 40
+#define W32K_MIRROR_GDIBSEXTTEXTOUT_SIZE32 40
+static const struct mfield mf_GDIBSEXTTEXTOUT[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 4, 4, 4, 4, 0 }, /* Count */
+    { 8, 4, 8, 4, 0 }, /* Options */
+    { 12, 16, 12, 16, 0 }, /* Rect */
+    { 28, 8, 28, 8, 0 }, /* ptlViewportOrg */
+    { 36, 4, 36, 4, 0 }, /* ulBackgroundClr */
+    { 0, 0, 0, 0, 0 }
+};
+#define W32K_MIRROR_GDIBSEXTSELCLPRGN_SIZE64 24
+#define W32K_MIRROR_GDIBSEXTSELCLPRGN_SIZE32 24
+static const struct mfield mf_GDIBSEXTSELCLPRGN[] = {
+    { 0, 4, 0, 4, 0 }, /* gbHdr */
+    { 4, 4, 4, 4, 0 }, /* fnMode */
+    { 8, 16, 8, 16, 0 }, /* rcl */
+    { 0, 0, 0, 0, 0 }
+};

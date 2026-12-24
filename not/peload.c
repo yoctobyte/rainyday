@@ -440,7 +440,8 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W16(t32, 0xBFA, 261 * 2);
     W32(t32, 0xBFC, lo32(t32 + 0xC00));
     W32(t32, 0xE0C, lo32(stk));                 /* DeallocationStack */
-    W32(t32, 0xF70, lo32(teb));                 /* GdiBatchCount: the 64-bit TEB, as Wine's */
+    /* (GdiBatchCount, 0xF70, stays 0: ReactOS's i386 gdi32 counts its batch there. Wine's own 32-bit side keeps the
+       64-bit TEB there; its wow64.dll never reads it) */
     W32(t32, 0xFDC, (uint32_t)-0x4000);         /* WowTebOffset: back to it */
     W32(teb, 0x180C, 0x4000);                   /* the 64-bit TEB's WowTebOffset */
     W32(peb, 0x80, (1u << 20) - 1);             /* TlsBitmapBits: WoW64's TLS slots, 0..19 (WOW64_TLS_*), taken, as

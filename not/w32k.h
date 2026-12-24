@@ -38,6 +38,10 @@ struct mfield;
 int w32k32_init(const char *path64);
 void w32k32_mirror(void);
 void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d);
+void w32k32_conv_back(const struct mfield *mf, const uint8_t *s, uint8_t *d);
+int w32k32_batch(int pid, uint64_t teb, uint64_t *hdc, uint8_t *out, uint32_t cap);   /* (a TEB32's GDI batch as x64's: its size, taken) */
+void gdi_wow_in(int pid);                       /* nt_gdi.c: a WoW64 process's GDI attributes, i386 -> NOT's x64 copy */
+void gdi_wow_out(int pid);                      /* (and back) */
 void w32k32_client_pfns(const uint8_t *a, const uint8_t *w, const uint8_t *k);
 int w32k32_ci_poke(int pid, uint64_t teb, uint32_t o64, const void *v, uint32_t n);
 int w32k32_ci_peek(int pid, uint64_t teb, uint32_t o64, void *v, uint32_t n);
