@@ -242,7 +242,7 @@ int fib_route_del(const struct fib_route *n, int any_metric)
         struct fib_route *r = &routes[i];
         if (r->used && r->net == net_now() && r->table == n->table && r->plen == n->plen && r->dst == n->dst &&
             (any_metric || r->metric == n->metric) && (!n->oif || r->oif == n->oif) && (!n->gw || r->gw == n->gw) &&
-            (!n->prefsrc || r->prefsrc == n->prefsrc) && (!n->protocol || r->protocol == n->protocol)) {
+            (!n->prefsrc || r->prefsrc == n->prefsrc) && (!n->nh_id || r->nh_id == n->nh_id) && (!n->protocol || r->protocol == n->protocol)) {
             r->used = 0;
             return 0;
         }
@@ -260,6 +260,30 @@ void fib_addr_gone(uint32_t ip)
     for (int i = 0; i < ROUTE_MAX; i++)
         if (routes[i].used && routes[i].net == net_now() && routes[i].prefsrc == ip)
             routes[i].used = 0;
+}
+
+int fib_nh_used(uint32_t id)
+{
+    for (int i = 0; i < ROUTE_MAX; i++)
+        if (routes[i].used && routes[i].net == net_now() && routes[i].nh_id == id)
+            return 1;
+    return 0;
+}
+
+void fib_nh_changed(const struct nexthop *n, int gone)
+{
+    for (int i = 0; i < ROUTE_MAX; i++) {
+        struct fib_route *r = &routes[i];
+        if (!r->used || r->net != n->net || r->nh_id != n->id)
+            continue;
+        if (gone) {
+            r->used = 0;
+            continue;
+        }
+        r->gw = (uint32_t)n->gw[0] << 24 | (uint32_t)n->gw[1] << 16 | (uint32_t)n->gw[2] << 8 | n->gw[3];
+        r->oif = n->oif;
+        r->type = n->blackhole ? RTN_BLACKHOLE : RTN_UNICAST;
+    }
 }
 
 /* an interface gone: its routes too, as Linux's */

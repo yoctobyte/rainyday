@@ -62,6 +62,9 @@ static int nl_used(int i)
 #define RTM_DELRULE 33
 #define RTM_GETRULE 34
 #define RTM_GETQDISC 38
+#define RTM_NEWNEXTHOP 104
+#define RTM_DELNEXTHOP 105
+#define RTM_GETNEXTHOP 106
 
 /* attributes */
 #define IFLA_ADDRESS 1
@@ -88,6 +91,8 @@ static int nl_used(int i)
 #define RTA_PREFSRC 7
 #define RTA_TABLE 15
 #define RTA_PRIORITY 6
+#define RTA_EXPIRES 23
+#define RTA_NH_ID 30
 #define FRA_DST 1
 #define FRA_SRC 2
 #define FRA_IIFNAME 3
@@ -443,6 +448,8 @@ static void fib_route_msg(struct out *o, const struct fib_route *f, uint16_t fla
         attr32(o, RTA_PRIORITY, f->metric);
     if (f->oif)
         attr32(o, RTA_OIF, (uint32_t)f->oif);
+    if (f->nh_id)
+        attr32(o, RTA_NH_ID, f->nh_id);
     end(o);
 }
 
@@ -481,6 +488,13 @@ static void route6_msg(struct out *o, const struct ip6_route_info *f, uint16_t f
     attr32(o, RTA_PRIORITY, f->metric);
     if (f->index)
         attr32(o, RTA_OIF, (uint32_t)f->index);
+    if (!in6_is_any(f->src))
+        attr(o, RTA_PREFSRC, f->src, 16);
+    if (f->nh_id)
+        attr32(o, RTA_NH_ID, f->nh_id);
+    uint32_t ci[8] = { [2] = f->expires * 100 };        /* RTA_CACHEINFO's rta_expires, in USER_HZ */
+    if (f->expires)
+        attr(o, 12, ci, sizeof ci);
     end(o);
 }
 
@@ -808,6 +822,10 @@ static int set_gateway(uint32_t gw, int index)
 #define GRP_IFADDR 0x10                 /* RTNLGRP_IPV4_IFADDR */
 #define GRP_ROUTE 0x40                  /* RTNLGRP_IPV4_ROUTE */
 
+#define GRP_IFADDR6 0x100               /* RTNLGRP_IPV6_IFADDR */
+#define GRP_ROUTE6 0x400                /* RTNLGRP_IPV6_ROUTE */
+#define GRP_NEXTHOP 0x80000000u         /* RTNLGRP_NEXTHOP */
+
 static struct out *notice(uint32_t groups)
 {
     struct out *o = kmalloc(sizeof *o);
@@ -838,11 +856,143 @@ void nl_addr4_notice(int index, const struct ip4a *a, int gone)
     notice_send(n, gone ? RTM_DELADDR : RTM_NEWADDR);
 }
 
+void nl_addr6_notice(const struct ip6_addr_info *x, int gone)
+{
+    struct out *n = notice(GRP_IFADDR6);
+    if (n)
+        addr6_msg(n, x, 0, 0);
+    notice_send(n, gone ? RTM_DELADDR : RTM_NEWADDR);
+}
+
+void nl_route6_notice(const struct ip6_route_info *r, int gone)
+{
+    struct out *n = notice(GRP_ROUTE6);
+    if (n)
+        route6_msg(n, r, 0);
+    notice_send(n, gone ? RTM_DELROUTE : RTM_NEWROUTE);
+}
+
+/* ---- nexthop objects (net/nexthop.c) ---- */
+#define NHA_ID 1
+#define NHA_BLACKHOLE 4
+#define NHA_OIF 5
+#define NHA_GATEWAY 6
+
+static int nh_has_gw(const struct nexthop *n)
+{
+    return !in6_is_any(n->gw);
+}
+
+static void nh_msg(struct out *o, const struct nexthop *n, uint16_t flags)
+{
+    uint8_t *m = begin(o, RTM_NEWNEXTHOP, flags, 8);    /* struct nhmsg */
+    uint32_t fl = n->onlink ? 4 : 0;    /* RTNH_F_ONLINK */
+    m[0] = n->family;
+    m[1] = n->family == AF_INET && !n->blackhole ? nh_has_gw(n) ? 253 : 254 : 0;     /* its scope: link, host */
+    m[2] = n->protocol;
+    memcpy(m + 4, &fl, 4);
+    attr32(o, NHA_ID, n->id);
+    if (n->blackhole)
+        attr(o, NHA_BLACKHOLE, "", 0);
+    if (n->oif)
+        attr32(o, NHA_OIF, (uint32_t)n->oif);
+    if (nh_has_gw(n))
+        attr(o, NHA_GATEWAY, n->gw, n->family == AF_INET ? 4 : 16);
+    end(o);
+}
+
+void nl_nexthop_notice(const struct nexthop *n, int gone)
+{
+    struct out *o = notice(GRP_NEXTHOP);
+    if (o)
+        nh_msg(o, n, 0);
+    notice_send(o, gone ? RTM_DELNEXTHOP : RTM_NEWNEXTHOP);
+}
+
+/* RTM_NEWNEXTHOP */
+static int nh_new(const struct nlmsghdr *h)
+{
+    const uint8_t *m = (const uint8_t *)(h + 1);
+    uint32_t fl;
+    memcpy(&fl, m + 4, 4);
+    if (m[1] || m[3] || (fl & ~4u))
+        return -EINVAL;
+    for (uint32_t at = (uint32_t)sizeof *h + 8; at + sizeof(struct rtattr) <= h->len;) {
+        const struct rtattr *x = (const struct rtattr *)((const uint8_t *)h + at);
+        int t = x->type & 0x3fff;
+        if (x->len < sizeof *x || at + x->len > h->len)
+            return -EINVAL;
+        if (t != NHA_ID && t != NHA_BLACKHOLE && t != NHA_OIF && t != NHA_GATEWAY)
+            return -EOPNOTSUPP;         /* (a group, a tunnel, a bridge's fdb) */
+        at += ALIGN4(x->len);
+    }
+    const uint32_t *id = find_attr(h, 8, NHA_ID, 4), *oif = find_attr(h, 8, NHA_OIF, 4);
+    int six = m[0] == AF_INET6_;
+    if (!six && m[0] != AF_INET)
+        return -EINVAL;
+    const uint8_t *gw = find_attr(h, 8, NHA_GATEWAY, six ? 16 : 4);
+    struct nexthop n;
+    memset(&n, 0, sizeof n);
+    n.id = id ? *id : 0;
+    n.family = m[0];
+    n.protocol = m[2];
+    n.onlink = (fl & 4) != 0;
+    n.blackhole = find_attr(h, 8, NHA_BLACKHOLE, 0) != 0;
+    if (n.blackhole) {
+        if (oif || gw)
+            return -EINVAL;
+    } else {
+        struct netdev *d = oif ? nl_dev((int)*oif) : 0;
+        if (!d)
+            return -EINVAL;             /* (Linux's, for an interface not there too) */
+        if (!d->up)
+            return -ENETDOWN;
+        n.oif = d->index;
+        if (gw)
+            memcpy(n.gw, gw, six ? 16 : 4);
+        if (!six && nh_has_gw(&n) && !n.onlink) {      /* reached on that interface, not by another gateway */
+            uint32_t ip, hop;
+            memcpy(&ip, gw, 4);
+            ip = ntohl(ip);
+            if (net_is_ours(ip) || (!ip4_subnet(d, ip) && (net_route(ip, &hop) != d || hop != ip)))
+                return -ENETUNREACH;
+        }
+    }
+    int e = nh_set(&n, (h->flags & 0x400) != 0, (h->flags & 0x200) != 0, (h->flags & 0x100) != 0);
+    if (!e)
+        nl_nexthop_notice(&n, 0);
+    return e;
+}
+
+/* RTM_GETNEXTHOP: one, or all (of an interface) */
+static int nh_get(struct out *o, const struct nlmsghdr *h)
+{
+    if (h->flags & NLM_F_DUMP) {
+        const uint32_t *oif = h->len >= sizeof *h + 8 ? find_attr(h, 8, NHA_OIF, 4) : 0;
+        int groups = h->len >= sizeof *h + 8 && find_attr(h, 8, 9 /* NHA_GROUPS */, 0) != 0;
+        for (struct nexthop *n = nh_after(0); n && !groups; n = nh_after(n->id))
+            if (!oif || n->oif == (int)*oif)
+                nh_msg(o, n, NLM_F_MULTI);
+        done(o);
+        return 0;
+    }
+    if (h->len < sizeof *h + 8)
+        return -EINVAL;
+    const uint32_t *id = find_attr(h, 8, NHA_ID, 4);
+    if (!id || !*id)
+        return -EINVAL;
+    struct nexthop *n = nh_find(*id);
+    if (!n)
+        return -ENOENT;
+    nh_msg(o, n, 0);
+    return 0;
+}
+
 /* a route asked for, told back as it was asked (the kernel keeps only the
    gateway and each address's subnet; what it was asked is what was set) */
 static void notice_route(const struct nlmsghdr *h, uint16_t type)
 {
-    struct out *o = notice(GRP_ROUTE);
+    struct out *o = notice(((const struct rtmsg *)(h + 1))->family == AF_INET6_ ? GRP_ROUTE6 : GRP_ROUTE);
     if (!o || h->len > sizeof o->buf - 64) {
         kfree(o);
         return;
@@ -1461,11 +1611,32 @@ static int change_here(const struct nlmsghdr *h)
         }
         return fib_rule_add(&u, (h->flags & 0x200) != 0, six);
     }
+    case RTM_NEWNEXTHOP:
+    case RTM_DELNEXTHOP: {
+        if (h->len < sizeof *h + 8)
+            return -EINVAL;
+        if (h->type == RTM_NEWNEXTHOP)
+            return nh_new(h);
+        const uint32_t *id = find_attr(h, 8, NHA_ID, 4);
+        if (!id || !*id)
+            return -EINVAL;
+        struct nexthop *n = nh_find(*id);
+        if (!n)
+            return -ENOENT;
+        nh_del(n);
+        return 0;
+    }
     case RTM_NEWROUTE:
     case RTM_DELROUTE: {
         if (h->len < sizeof *h + sizeof(struct rtmsg))
             return -EINVAL;
         const struct rtmsg *r = (const void *)(h + 1);
+        /* by a nexthop object: its gateway and interface, not the route's own */
+        const uint32_t *nhid = find_attr(h, sizeof *r, RTA_NH_ID, 4);
+        const struct nexthop *nh = nhid && *nhid ? nh_find(*nhid) : 0;
+        if (nhid && h->type == RTM_NEWROUTE &&
+            (!nh || nh->family != r->family || find_attr(h, sizeof *r, RTA_OIF, 0) || find_attr(h, sizeof *r, RTA_GATEWAY, 0)))
+            return -EINVAL;
         if (r->family == AF_INET6_) {
             struct ip6_route_info f;
             memset(&f, 0, sizeof f);
@@ -1489,11 +1660,26 @@ static int change_here(const struct nlmsghdr *h)
             if (f.type != RTN_UNICAST && f.type != RTN_BLACKHOLE && f.type != RTN_UNREACHABLE && f.type != RTN_PROHIBIT &&
                 f.type != RTN_THROW)
                 return -EOPNOTSUPP;
+            const uint32_t *exp = find_attr(h, sizeof *r, RTA_EXPIRES, 4);
+            const uint8_t *s6 = find_attr(h, sizeof *r, RTA_PREFSRC, 16);
+            f.expires = exp ? *exp : 0;
+            if (s6)
+                memcpy(f.src, s6, 16);
+            f.nh_id = nhid ? *nhid : 0;
+            if (nh) {
+                memcpy(f.gw, nh->gw, 16);
+                f.index = nh->oif;
+                if (nh->blackhole)
+                    f.type = RTN_BLACKHOLE;
+            }
             if (h->type == RTM_DELROUTE) {
+                f.protocol = r->protocol;
                 if (!m6)
                     f.metric = 0;           /* (any) */
                 return ip6_route_del(&f);
             }
+            if (s6 && !ip6_is_ours(s6))
+                return -EINVAL;
             if (f.type == RTN_UNICAST && !f.index && g6) {      /* by gateway alone: the interface its prefix is on */
                 uint8_t hop[16];
                 int err;
@@ -1526,6 +1712,8 @@ static int change_here(const struct nlmsghdr *h)
         int classic = bare && (h->type == RTM_DELROUTE ? net_nif()->gw && (!gw || ntohl(*gw) == net_nif()->gw) &&
                                                              (!oif || (int)*oif == net_nif()->gw_index)
                                                        : gw && r->type <= 1 && !src);
+        if (nhid)
+            classic = 0;
         if (!classic) {
             struct fib_route f;
             memset(&f, 0, sizeof f);
@@ -1539,6 +1727,12 @@ static int change_here(const struct nlmsghdr *h)
             f.type = r->type ? r->type : RTN_UNICAST;
             f.scope = r->scope;
             f.protocol = r->protocol;
+            f.nh_id = nhid ? *nhid : 0;
+            if (nh) {
+                f.gw = (uint32_t)nh->gw[0] << 24 | (uint32_t)nh->gw[1] << 16 | (uint32_t)nh->gw[2] << 8 | nh->gw[3];
+                f.oif = nh->oif;
+                f.type = nh->blackhole ? RTN_BLACKHOLE : RTN_UNICAST;
+            }
             if (h->type == RTM_DELROUTE) {
                 int e = fib_route_del(&f, !met);
                 return e == -ESRCH && table == 254 && !f.gw ? subnet_route_del(&f) : e;
@@ -2005,12 +2199,17 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     reply_error(o, h, -EOPNOTSUPP);
                 }
                 break;
+            case RTM_GETNEXTHOP: {
+                int e = nh_get(o, h);
+                if (e < 0)
+                    reply_error(o, h, e);
+                break;
+            }
             case 42:                    /* RTM_GETTCLASS */
             case 46:                    /* RTM_GETTFILTER */
             case 66:                    /* RTM_GETNEIGHTBL */
             case 74:                    /* RTM_GETADDRLABEL */
             case 82:                    /* RTM_GETNETCONF */
-            case 106:                   /* RTM_GETNEXTHOP (networkd enumerates them) */
                 if (h->flags & NLM_F_DUMP)
                     done(o);            /* none to show */
                 else

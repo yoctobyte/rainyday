@@ -192,9 +192,29 @@ enum { FRH_PRIO = 1, FRH_TABLE = 2, FRH_MARK = 4, FRH_ACTION = 8, FRH_SUPPRESS =
 struct fib_route {
     uint8_t used, plen, type, scope, protocol;
     uint32_t dst, gw, prefsrc, table, metric;
+    uint32_t nh_id;                     /* the nexthop object it names, or 0 */
     int oif;
     struct ns *net;                     /* the namespace whose route it is (fib_route_add fills it in) */
 };
+/* a nexthop object (net/nexthop.c) */
+struct nexthop {
+    struct nexthop *next;
+    struct ns *net;
+    uint32_t id;
+    uint8_t family, protocol, blackhole, onlink;
+    int oif;
+    uint8_t gw[16];                     /* IPv4's in the first four bytes; 0: none */
+};
+struct nexthop *nh_find(uint32_t id);
+struct nexthop *nh_after(uint32_t id);
+int nh_set(struct nexthop *u, int create, int excl, int replace);
+void nh_del(struct nexthop *n);
+void nh_dev_gone(int index);
+void nh_ns_gone(struct ns *net);
+/* the routes that name it: any? changed as it is now, or (gone) deleted */
+int fib_nh_used(uint32_t id), ip6_nh_used(uint32_t id);
+void fib_nh_changed(const struct nexthop *n, int gone), ip6_nh_changed(const struct nexthop *n, int gone);
+void nl_nexthop_notice(const struct nexthop *n, int gone);
 struct fib_rule {
     uint8_t used, protocol;
     uint32_t prio, table;
@@ -365,7 +385,11 @@ struct ip6_route_info {
     int index;
     uint8_t dst[16], gw[16];
     uint32_t metric, table, expires;    /* expires: seconds; 0 never */
+    uint8_t src[16];                    /* the source for what goes by it; 0: chosen */
+    uint32_t nh_id;
 };
+void nl_addr6_notice(const struct ip6_addr_info *x, int gone);      /* told to rtnetlink's listeners */
+void nl_route6_notice(const struct ip6_route_info *r, int gone);
 int ip6_addr_at(int i, struct ip6_addr_info *out);     /* -1 past the end, 0 unused, 1 */
 int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref);
 int ip6_addr_del(int index, const uint8_t *a, int plen);        /* plen -1: any */

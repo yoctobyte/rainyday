@@ -152,6 +152,7 @@ static void netdev_leave(struct netdev *d)
     struct ns *was = net_ctx;
     net_ctx = d->net;
     br_dev_gone(d);                     /* (out of its bridge; a bridge's ports let go) */
+    nh_dev_gone(d->index);
     fib_dev_gone(d->index);             /* (its routes go with it) */
     struct netif *f = net_nif();
     if (f->gw_index == d->index) {
@@ -202,6 +203,12 @@ void netdev_set_up(struct netdev *d, int up)
     d->up = up != 0;
     if (d->veth)
         veth_link(d);
+    if (!up && was) {
+        struct ns *ctx = net_ctx;
+        net_ctx = d->net;
+        nh_dev_gone(d->index);          /* (and the routes by them) */
+        net_ctx = ctx;
+    }
     if (up && !was) {
         for (struct ip4a *a = d->a4; a; a = a->next)
             a->noroute = 0;             /* (the subnets' routes are there again, as Linux) */
@@ -1352,6 +1359,7 @@ static void reap(void *arg)
                 kfree(a);
             }
             ip6_ns_gone(n);
+            nh_ns_gone(n);
             frag_ns_gone(n);
             nft_ns_gone(n->net.nif, n);
             kfree(n->net.nif);

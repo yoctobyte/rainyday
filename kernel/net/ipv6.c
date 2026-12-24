@@ -64,9 +64,7 @@ static int usable(const struct a6 *x)
 {
     if (x->dadfailed)
         return 0;
-    if (x->tentative && ticks >= x->tentative)
-        ((struct a6 *)x)->tentative = 0;
-    return !x->tentative;
+    return !x->tentative || ticks >= x->tentative;      /* (ip6_timer ends it, and tells) */
 }
 static int ll_done[NETDEV_MAX];         /* the interface's link-local made (and RS sent) */
 static int rs_left[NETDEV_MAX];
@@ -117,6 +115,14 @@ static struct a6 *addr_find(int index, const uint8_t *a)
 
 static void dad_send(struct netdev *d, const uint8_t *a);
 
+/* what x is now, or that it goes, told to rtnetlink's listeners */
+static void tell(const struct a6 *x, int gone)
+{
+    struct ip6_addr_info o;
+    if (ip6_addr_at((int)(x - addrs), &o) == 1)
+        nl_addr6_notice(&o, gone);
+}
+
 int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref)
 {
     if (plen < 0 || plen > 128 || in6_is_mc(a) || in6_is_any(a) || in6_eq(a, in6_loopback) || !dev_of(index))
@@ -146,6 +152,7 @@ int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t vali
     }
     x->valid = valid == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)valid * HZ;
     x->pref = pref == 0xFFFFFFFFu ? 0 : ticks + (uint64_t)pref * HZ;
+    tell(x, 0);
     return 0;
 }
 
@@ -154,6 +161,7 @@ int ip6_addr_del(int index, const uint8_t *a, int plen)
     struct a6 *x = addr_find(index, a);
     if (!x || (plen >= 0 && x->plen != plen))
         return -EADDRNOTAVAIL;
+    tell(x, 1);
     x->used = 0;
     return 0;
 }
@@ -175,7 +183,8 @@ static struct r6 {
     uint8_t used, plen, type, protocol;
     int index;
     uint8_t dst[16], gw[16];
-    uint32_t metric, table;
+    uint32_t metric, table, nh_id;
+    uint8_t src[16];
     uint64_t until;                     /* 0: forever */
     struct ns *net;
 } routes[R6_MAX];
@@ -225,8 +234,11 @@ static int table6_lookup(uint32_t table, const uint8_t *dst, int oif, struct r6 
 
 /* the interface a packet to dst goes out of, and its next hop; 0: none.
    oif: the one asked for (a link-local's scope, SO_BINDTODEVICE), or 0 */
+static uint8_t route_src[16];           /* the source the last ip6_route's route names, or 0 */
+
 struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
 {
+    memset(route_src, 0, 16);
     *err = -ENETUNREACH;
     if (in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2)) {
         struct netdev *d = oif ? dev_of(oif) : 0;
@@ -269,6 +281,8 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
         if (!d)
             continue;
         memcpy(hop, r && !in6_is_any(r->gw) ? r->gw : dst, 16);
+        if (r)
+            memcpy(route_src, r->src, 16);
         return d;
     }
     return 0;
@@ -307,6 +321,8 @@ int ip6_route_add(const struct ip6_route_info *u, int replace, int excl)
     memcpy(free_->gw, u->gw, 16);
     free_->metric = u->metric;
     free_->table = u->table;
+    free_->nh_id = u->nh_id;
+    memcpy(free_->src, u->src, 16);
     free_->until = u->expires ? ticks + (uint64_t)u->expires * HZ : 0;
     return 0;
 }
@@ -316,12 +332,37 @@ int ip6_route_del(const struct ip6_route_info *u)
     for (int i = 0; i < R6_MAX; i++) {
         struct r6 *r = &routes[i];
         if (r->used && r->net == net_now() && r->table == u->table && r->plen == u->plen && in6_eq(r->dst, u->dst) &&
-            (!u->metric || r->metric == u->metric) && (!u->index || r->index == u->index)) {
+            (!u->metric || r->metric == u->metric) && (!u->index || r->index == u->index) && (in6_is_any(u->gw) || in6_eq(r->gw, u->gw)) &&
+            (!u->protocol || r->protocol == u->protocol) && (!u->nh_id || r->nh_id == u->nh_id)) {
             r->used = 0;
             return 0;
         }
     }
     return -ESRCH;
+}
+
+int ip6_nh_used(uint32_t id)
+{
+    for (int i = 0; i < R6_MAX; i++)
+        if (routes[i].used && routes[i].net == net_now() && routes[i].nh_id == id)
+            return 1;
+    return 0;
+}
+
+void ip6_nh_changed(const struct nexthop *n, int gone)
+{
+    for (int i = 0; i < R6_MAX; i++) {
+        struct r6 *r = &routes[i];
+        if (!r->used || r->net != n->net || r->nh_id != n->id)
+            continue;
+        if (gone) {
+            r->used = 0;
+            continue;
+        }
+        memcpy(r->gw, n->gw, 16);
+        r->index = n->oif;
+        r->type = n->blackhole ? RTN_BLACKHOLE : RTN_UNICAST;
+    }
 }
 
 int ip6_route_at(int i, struct ip6_route_info *out)
@@ -340,6 +381,8 @@ int ip6_route_at(int i, struct ip6_route_info *out)
     memcpy(out->gw, r->gw, 16);
     out->metric = r->metric;
     out->table = r->table;
+    out->nh_id = r->nh_id;
+    memcpy(out->src, r->src, 16);
     out->expires = r->until ? (uint32_t)((r->until - ticks) / HZ) : 0;
     return 1;
 }
@@ -356,6 +399,10 @@ int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src)
     struct netdev *d = ip6_route(dst, oif, hop, &err);
     if (!d)
         return 0;
+    if (!in6_is_any(route_src) && ip6_is_ours(route_src)) {
+        memcpy(src, route_src, 16);
+        return 1;
+    }
     int want_ll = in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2);
     struct a6 *best = 0;
     for (int i = 0; i < A6_MAX; i++) {          /* (RFC 6724, briefly: same scope, then the longest common prefix) */
@@ -854,7 +901,7 @@ static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, siz
             return;
         if (!usable(x)) {               /* ours being checked: another host's DAD for it, ours fails (RFC 4862) */
             if (in6_is_any(src) && !x->dadfailed) {
-                x->dadfailed = 1;
+                x->dadfailed = 1, tell(x, 0);
                 kprintf("rainyday: %s: IPv6 address taken by another host (DAD), not used\n", d->name);
             }
             return;
@@ -876,7 +923,7 @@ static void icmp6_rx(struct netdev *d, const uint8_t *pkt, const uint8_t *m, siz
         const uint8_t *ll = nd_opt(m + 24, len - 24, 2, 6);
         struct a6 *x = addr_find(d->index, m + 8);
         if (x && !x->dadfailed && (!usable(x) || !ll || memcmp(ll, d->mac, 6))) {
-            x->dadfailed = 1;           /* another host says it has our address */
+            x->dadfailed = 1, tell(x, 0);   /* another host says it has our address */
             kprintf("rainyday: %s: IPv6 address taken by another host (DAD), not used\n", d->name);
             break;
         }
@@ -1083,11 +1130,26 @@ void ip6_timer(void)
         }
     }
     for (int i = 0; i < A6_MAX; i++)
-        if (addrs[i].used && addrs[i].valid && addrs[i].valid <= ticks)
-            addrs[i].used = 0;
+        if (addrs[i].used) {
+            struct netdev *d = netdev_any(addrs[i].index);
+            int ended = addrs[i].valid && addrs[i].valid <= ticks, ready = addrs[i].tentative && ticks >= addrs[i].tentative;
+            net_ctx = d ? d->net : was;
+            if (ready)
+                addrs[i].tentative = 0;
+            if (ended || (ready && !addrs[i].dadfailed))
+                tell(&addrs[i], ended);
+            if (ended)
+                addrs[i].used = 0;
+        }
     for (int i = 0; i < R6_MAX; i++)
-        if (routes[i].used && routes[i].until && routes[i].until <= ticks)
+        if (routes[i].used && routes[i].until && routes[i].until <= ticks) {
+            struct ip6_route_info o;
+            net_ctx = routes[i].net;
+            routes[i].until = ticks;
+            if (ip6_route_at(i, &o) == 1)
+                nl_route6_notice(&o, 1);
             routes[i].used = 0;
+        }
     for (int i = 0; i < ND_MAX; i++) {
         struct nd *n = &nds[i];
         if (!n->used)
@@ -1126,8 +1188,10 @@ void ip6_ns_gone(struct ns *n)
 void ip6_dev_gone(int index)
 {
     for (int i = 0; i < A6_MAX; i++)
-        if (addrs[i].index == index)
+        if (addrs[i].used && addrs[i].index == index) {
+            tell(&addrs[i], 1);
             addrs[i].used = 0;
+        }
     for (int i = 0; i < R6_MAX; i++)
         if (routes[i].index == index && routes[i].type == RTN_UNICAST)
             routes[i].used = 0;
