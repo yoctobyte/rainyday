@@ -603,8 +603,12 @@ void done(struct call *c, uint32_t status)
 void wow_call_end(struct call *c)
 {
     if ((w32k32_novs && w32k32_args_out(c)) || c->wow) {
-        if (c->wow)
+        if (c->wow) {
+            extern uint64_t w32k32_prof_gdi;
+            uint64_t w32k32_ns(void), t0 = w32k32_ns();
             gdi_wow_out(c->q.pid);
+            w32k32_prof_gdi += w32k32_ns() - t0;
+        }
         w32k32_mirror();
     }
 }

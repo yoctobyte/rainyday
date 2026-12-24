@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <math.h>
 #include <stddef.h>
@@ -259,7 +260,26 @@ static int changed(const uint8_t *x, uint32_t off, uint32_t n)
     return 1;
 }
 
+/* (the 32-bit path's cost, logged each 1000 calls: the mirror's, the GDI attributes' conversions) */
+uint64_t w32k32_prof_mirror, w32k32_prof_gdi, w32k32_prof_calls;
+
+uint64_t w32k32_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static void w32k32_mirror2(void);
+
 void w32k32_mirror(void)
+{
+    uint64_t t0 = w32k32_ns();
+    w32k32_mirror2();
+    w32k32_prof_mirror += w32k32_ns() - t0;
+}
+
+static void w32k32_mirror2(void)
 {
     uint8_t *x = w32k_area, *y = w32k_area32;
     if (!x || !y)
@@ -896,7 +916,13 @@ int w32k32_args_in(struct call *c)
     memset(o, 0, offsetof(struct ov, buf));
     o->used = 1, o->pid = c->q.pid, o->tid = c->q.tid, o->depth = callback_depth(c->q.pid, c->q.tid);
     w32k32_novs++;
+    uint64_t t0 = w32k32_ns();
     gdi_wow_in(c->q.pid);               /* (what its gdi32 changed in its attributes: NOT's copy) */
+    w32k32_prof_gdi += w32k32_ns() - t0;
+    if (++w32k32_prof_calls % 1000 == 0)
+        fprintf(stderr, "not: 32-bit win32k calls %llu: mirror %llu ms, GDI attributes %llu ms\n",
+                (unsigned long long)w32k32_prof_calls, (unsigned long long)(w32k32_prof_mirror / 1000000),
+                (unsigned long long)(w32k32_prof_gdi / 1000000));
     const char *name = nt_call_name(c->q.nr);
     for (size_t i = 0; i < sizeof ovcalls / sizeof ovcalls[0]; i++) {
         if (strcmp(ovcalls[i].name, name))
