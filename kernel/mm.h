@@ -49,6 +49,10 @@ int frame_refs(uint64_t pa);
 void frame_pin(uint64_t pa);            /* one more user, a device's (DMA): kept from copy on write */
 void frame_unpin(uint64_t pa);          /* that user gone */
 int frame_pins(uint64_t pa);
+#ifdef CONFIG_MEMCG
+void frame_own(uint64_t pa, uint16_t owner);    /* whose it is counted as until its last user goes (memcg.c) */
+uint16_t frame_owner(uint64_t pa);
+#endif
 int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else ROM, devices) */
 uint64_t frames_free(void);
 /* an arch whose direct map grows (ARCH_DIRECT_MAP_GROWS) maps RAM up to

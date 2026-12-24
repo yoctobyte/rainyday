@@ -12,6 +12,7 @@
 #include "../kprintf.h"
 #include "../errno.h"
 #include "../fs.h"
+#include "../memcg.h"
 
 static int victim_tgid;                 /* the last one chosen, while it dies */
 static uint64_t victim_tick;
@@ -38,43 +39,66 @@ static int alive(int tgid)
 
 int oom_victim(int tgid)
 {
-    return victim_tgid && tgid == victim_tgid;
+    return (current && current->tgid == tgid && current->oom_killed) || (victim_tgid && tgid == victim_tgid);
+}
+
+/* the process with the most memory for its oom_score_adj, of all or of a
+   cgroup (and those below it); total: the pages the adjustment is a part of */
+struct proc *oom_choose(struct cgroup *in, uint64_t total)
+{
+    struct proc *best = 0;
+    int64_t best_score = 0;
+    if (total > frames_total())
+        total = frames_total();
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED || p->state == P_ZOMBIE || p->state == P_EMBRYO || !p->mm ||
+            proc_leader(p) != p || p->tgid == 1 || p->oom_score_adj <= -1000 || p->group_exit)
+            continue;
+#ifdef CONFIG_MEMCG
+        if (in && !cgroup_holds(in, p))
+            continue;
+#endif
+        int64_t score = (int64_t)resident(p) + (int64_t)p->oom_score_adj * (int64_t)total / 1000;
+        if (score <= 0)
+            score = 1;                  /* (still a candidate, the least) */
+        if (!best || score > best_score) {
+            best = p;
+            best_score = score;
+        }
+    }
+    (void)in;
+    return best;
+}
+
+void oom_kill_process(struct proc *leader)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (procs[i].state != P_UNUSED && procs[i].tgid == leader->tgid)
+            procs[i].oom_killed = 1;
+    signal_send_process(leader, SIGKILL);
 }
 
 /* someone chosen (or still dying): 1, the fault may be tried again; 0:
    nobody to choose */
 int oom_kill(void)
 {
-    if (ext2_reclaim(OOM_RECLAIM))
+    int done;
+    if (memcg_oom(&done))
+        return done;                    /* (a cgroup's memory.max: its own affair) */
+    if (ext2_reclaim(OOM_RECLAIM, 0))
         return 1;                       /* (the page cache's clean pages first, as Linux reclaims) */
     if (victim_tgid && alive(victim_tgid) && ticks - victim_tick < VICTIM_WAIT)
         return 1;
     victim_tgid = 0;
-    struct proc *best = 0;
-    int64_t best_score = 0;
-    uint64_t best_rss = 0, total = frames_total();
-    for (int i = 0; i < NPROC; i++) {
-        struct proc *p = &procs[i];
-        if (p->state == P_UNUSED || p->state == P_ZOMBIE || p->state == P_EMBRYO || !p->mm ||
-            proc_leader(p) != p || p->tgid == 1 || p->oom_score_adj <= -1000 || p->group_exit)
-            continue;
-        uint64_t rss = resident(p);
-        int64_t score = (int64_t)rss + (int64_t)p->oom_score_adj * (int64_t)total / 1000;
-        if (score <= 0)
-            score = 1;                  /* (still a candidate, the least) */
-        if (!best || score > best_score) {
-            best = p;
-            best_score = score;
-            best_rss = rss;
-        }
-    }
+    struct proc *best = oom_choose(0, frames_total());
     if (!best)
         return 0;
     kprintf("rainyday: out of memory: killed process %d (%s), %llu kB resident, oom_score_adj %d; %llu kB free\n",
-            best->tgid, best->name, best_rss * 4, best->oom_score_adj, frames_free() * 4);
+            best->tgid, best->name, resident(best) * 4, best->oom_score_adj, frames_free() * 4);
     victim_tgid = best->tgid;
     victim_tick = ticks;
-    signal_send_process(best, SIGKILL);
+    oom_kill_process(best);
     return 1;
 }
 

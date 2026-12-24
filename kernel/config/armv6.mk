@@ -7,6 +7,7 @@ CONFIG_SYSFS    := y
 CONFIG_FUSE     := y
 CONFIG_OVERLAY  := y    # overlayfs: containers\' layers (podman, Docker; fs/overlay.c)
 CONFIG_BPFDEV   := y    # bpf(2) for cgroups' device programs (runc, crun, systemd's DeviceAllow=; bpfdev.c)
+CONFIG_MEMCG    := y    # the cgroup memory controller (docker --memory, MemoryMax=; memcg.c)
 CONFIG_KEYS     := y
 CONFIG_INPUT    := y
 CONFIG_SCREEN   := y

@@ -319,6 +319,8 @@ struct proc {
     struct lldomain *landlock;  /* its Landlock domain (landlock.c); 0: none */
     struct keyset *keys;        /* its keyrings (keys.c, the unit KEYS); 0: none yet */
     struct cgroup *cg;          /* its cgroup (cgroup.c); 0: the root */
+    struct memcg *mem_over;     /* the memory limit its last page did not fit under: the OOM killer's next (memcg.c) */
+    uint8_t oom_killed;         /* chosen by the OOM killer */
     struct cgroup *clone_cg;    /* clone3 CLONE_INTO_CGROUP: where its next child starts */
     uint8_t cg_in;              /* counted in its cgroup */
     uint32_t gid, egid, sgid, fsgid;
@@ -422,7 +424,10 @@ int uvm_may_grow(struct proc *p, uint64_t n, int data);
 int uvm_low_ok(uint64_t addr);          /* 1: addr may be mapped (EPERM else) */
 int uvm_fault(struct proc *p, uint64_t va, int write);   /* 0; -1: not allowed; -ENOMEM: no memory */
 int oom_kill(void);                     /* mm/oom.c: a process killed to make room (1), or nobody to (0) */
-int oom_victim(int tgid);               /* that process the one being killed */
+int oom_victim(int tgid);               /* that process one being killed */
+struct cgroup;
+struct proc *oom_choose(struct cgroup *in, uint64_t total);     /* whom to kill (in a cgroup, 0: of all) */
+void oom_kill_process(struct proc *leader);
 int uvm_fault_wait(struct proc *p, uint64_t va, int write);  /* uvm_fault, making room as the trap does */
 long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force);
 struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */

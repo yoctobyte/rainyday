@@ -14,6 +14,7 @@
 #include "../multiboot.h"
 #include "../lib/string.h"
 #include "../panic.h"
+#include "../memcg.h"
 
 int zero_watch_on;                       /* (mm.h) */
 
@@ -40,6 +41,14 @@ static uint32_t *refs;              /* (32 bits: 16 wrapped at 65,536 maps of on
    a pinned page is not copied away from its device on a write, and fork
    gives the child a copy of its own (ticket 0056) */
 static uint16_t *pins;
+
+/* the cgroup a frame is counted in (memcg.c's number; 0: none) */
+#ifdef CONFIG_MEMCG
+static uint16_t *owner;
+#ifndef ARCH_DIRECT_MAP_GROWS
+static uint16_t owner_bss[RAM_SIZE / PAGE_SIZE];
+#endif
+#endif
 
 /* the frames that are RAM this allocator was given; anything else (a
    framebuffer or other device memory mapped into a process) is never
@@ -177,6 +186,37 @@ uint64_t frame_alloc_huge(void)
     return lo;
 }
 
+/* n frames are nobody's any more: no longer counted in a cgroup */
+static void disown(uint64_t i, uint64_t n)
+{
+#ifdef CONFIG_MEMCG
+    for (uint64_t end = i + n; i < end;) {
+        uint16_t o = owner[i];
+        uint64_t k = i;
+        while (k < end && owner[k] == o)
+            owner[k++] = 0;
+        if (o)
+            memcg_uncharge(o, k - i);
+        i = k;
+    }
+#else
+    (void)i, (void)n;
+#endif
+}
+
+#ifdef CONFIG_MEMCG
+void frame_own(uint64_t pa, uint16_t o)
+{
+    if (is_ram(pa))
+        owner[fi(pa)] = o;
+}
+
+uint16_t frame_owner(uint64_t pa)
+{
+    return is_ram(pa) ? owner[fi(pa)] : 0;
+}
+#endif
+
 /* a huge page's 512 frames each losing a user (an unmap): a block whose
    every frame had that one user alone goes back to the pool at once (not
    onto the list and off it again); else one by one */
@@ -191,6 +231,7 @@ void frames_free_huge(uint64_t pa)
             frame_free(pa + k * PAGE_SIZE);
         return;
     }
+    disown(i0, BLOCK_FRAMES);
     for (uint64_t i = i0; i < i0 + BLOCK_FRAMES; i++)
         refs[i] = 0;
     blkfree[b] = BLOCK_FRAMES;
@@ -296,6 +337,7 @@ void frame_free(uint64_t pa)
         return;
     }
     *r = 0;
+    disown(fi(pa), 1);
     put_free(pa);
 }
 
@@ -585,6 +627,9 @@ void pmm_init(uint64_t first_free)
     nframes = (top - RAM_BASE) / PAGE_SIZE;
     refs = pmm_early_alloc(nframes * sizeof *refs);
     pins = pmm_early_alloc(nframes * sizeof *pins);
+#ifdef CONFIG_MEMCG
+    owner = pmm_early_alloc(nframes * sizeof *owner);
+#endif
     ram = pmm_early_alloc((nframes + 7) / 8);
     nblocks = (nframes + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
     blkfree = pmm_early_alloc(nblocks * sizeof *blkfree);
@@ -594,6 +639,9 @@ void pmm_init(uint64_t first_free)
     nframes = RAM_SIZE / PAGE_SIZE;
     refs = refs_bss;
     pins = pins_bss;
+#ifdef CONFIG_MEMCG
+    owner = owner_bss;
+#endif
     ram = ram_bss;
     nblocks = (nframes + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
     blkfree = blkfree_bss;

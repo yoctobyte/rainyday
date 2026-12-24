@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include "../lib/crc32c.h"
 #include "../fs.h"
+#include "../memcg.h"
 #include "../proc.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -1801,8 +1802,15 @@ static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
     if (fs_ensure_pages(ip, index + 1) < 0)
         return -ENOMEM;
     uint64_t frame = frame_alloc();     /* zeroed: the tail past the end stays 0 */
-    if (!frame)
+    if (!frame) {
+        if (current)
+            memcg_forget(current);
         return -ENOMEM;
+    }
+    if (memcg_charge(current, frame, 1, MEMCG_FILE, MEMCG_WAIT) < 0) {
+        frame_free(frame);
+        return -ENOMEM;
+    }
     if (ext2_read(ip, index * PAGE_SIZE, P2V(frame), PAGE_SIZE) < 0) {
         frame_free(frame);
         return -EIO;
@@ -3419,7 +3427,7 @@ int ext2_on_disk(struct blkdev *disk, struct blkdev *d)
     return 0;
 }
 
-uint64_t ext2_reclaim(uint64_t want)
+uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
 {
     uint64_t n = 0;
     for (int m = 0; m < EXT2_MOUNTS && n < want; m++) {
@@ -3431,7 +3439,7 @@ uint64_t ext2_reclaim(uint64_t want)
             if (!ip || !ip->pages || info(ip)->holder)
                 continue;
             for (uint64_t k = 0; k < ip->npages && n < want; k++)
-                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1) {
+                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!of || memcg_owns(of, ip->pages[k]))) {
                     frame_free(ip->pages[k]);
                     ip->pages[k] = 0;
                     ext2_cached--;

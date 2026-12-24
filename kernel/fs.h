@@ -524,7 +524,8 @@ uint64_t pipe_id(struct pipe *pp);              /* its number (pipe:[id]) */
 uint64_t anon_ino_next(void);
 struct blkdev;
 int ext2_on_disk(struct blkdev *disk, struct blkdev *d);   /* one mounted from another device of disk */
-uint64_t ext2_reclaim(uint64_t want);           /* out of memory: clean cached pages given back */
+struct memcg;
+uint64_t ext2_reclaim(uint64_t want, struct memcg *of);  /* out of memory: clean cached pages given back (of: a cgroup's alone) */
 extern uint64_t ext2_cached;                    /* pages in ext2's page cache */                   /* a new pipe's or socket's number */
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);

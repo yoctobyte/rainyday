@@ -12,6 +12,7 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../fs.h"
+#include "../memcg.h"
 
 /* the region at va, unchanged since was: a fault that slept (a file's page
    read from disk) finds out whether munmap, mprotect or mremap from another
@@ -78,6 +79,23 @@ static int shared_frame(uint64_t pa)
     return frame_refs(pa) - frame_pins(pa) > 1;
 }
 
+/* a zeroed page for p's own memory, counted in its cgroup; 0: none left, or
+   the cgroup at its limit (the oom_kill() to follow knows which) */
+static uint64_t user_frame(struct proc *p)
+{
+    uint64_t pa = frame_alloc();
+    if (!pa) {
+        if (current)
+            memcg_forget(current);
+        return 0;
+    }
+    if (memcg_charge(p, pa, 1, MEMCG_ANON, MEMCG_WAIT) < 0) {
+        frame_free(pa);
+        return 0;
+    }
+    return pa;
+}
+
 /* Map a zeroed page at va if a region allows the access. */
 void ustack_check(struct proc *p)
 {
@@ -126,6 +144,11 @@ static int huge_fault(struct proc *p, struct vma *v, uint64_t va)
         return 1;
     uint64_t pa = frame_alloc_huge();
     if (!pa) {
+        thp_fallbacks++;
+        return 1;
+    }
+    if (memcg_charge(p, pa, HUGE_SIZE / PAGE_SIZE, MEMCG_ANON, MEMCG_TRY) < 0) {
+        frames_free_huge(pa);           /* (4 KiB pages up to the cgroup's limit) */
         thp_fallbacks++;
         return 1;
     }
@@ -262,7 +285,7 @@ again:;
             }
             /* (split already: this page copied as any shared one) */
         }
-        uint64_t npa = frame_alloc();
+        uint64_t npa = user_frame(p);
         if (!npa)
             return -ENOMEM;
         if (old != zero_pa)
@@ -326,7 +349,7 @@ again:;
             return 0;
         }
         if (fpa) {
-            uint64_t npa = frame_alloc();
+            uint64_t npa = user_frame(p);
             if (!npa)
                 return -ENOMEM;
             memcpy(P2V(npa), P2V(fpa), PAGE_SIZE);
@@ -351,7 +374,7 @@ again:;
     }
     if (!v->ip && !force && huge_fault(p, v, va) == 0)
         return 0;
-    uint64_t pa = frame_alloc();
+    uint64_t pa = user_frame(p);
     if (!pa)
         return -ENOMEM;
     if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
@@ -394,7 +417,7 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
         }
         uint64_t pa = PTE_ADDR(e);
         if (write && !may_write && (shared_frame(pa) || v->ip)) {
-            uint64_t npa = frame_alloc();   /* the debugger's own copy of the page */
+            uint64_t npa = user_frame(t);   /* the debugger's own copy of the page */
             if (!npa)
                 break;
             memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
@@ -442,7 +465,7 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
         struct vma *v = uvm_find(p, va);
         if (pa && (prot & PROT_WRITE) && shared_frame(pa) && !v->shared) {
             /* shared (a file's page, or the other side of a fork): copy it first */
-            uint64_t npa = frame_alloc();
+            uint64_t npa = user_frame(p);
             if (!npa)
                 return -2;
             vm_unmap(p->mm->pml4, va);
@@ -506,7 +529,7 @@ static int copy_regions(struct proc *dst, struct proc *src)
             if (!v->shared && frame_pins(pa)) {
                 /* a device's page (DMA): the parent keeps it, writable
                    still, and the child has a copy (Linux: the same) */
-                uint64_t npa = frame_alloc();
+                uint64_t npa = user_frame(dst);
                 if (!npa)
                     return -1;
                 memcpy(P2V(npa), P2V(pa), PAGE_SIZE);

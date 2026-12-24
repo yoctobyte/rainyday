@@ -10,7 +10,8 @@
    fork, all its threads together); writing a pid to cgroup.procs moves it;
    clone3's CLONE_INTO_CGROUP starts a child in another.
 
-   One controller, pids (systemd's TasksMax=): listed in cgroup.controllers
+   Two controllers. memory (memcg.c: MemoryMax=, docker --memory), and
+   pids (systemd's TasksMax=): listed in cgroup.controllers
    at the root and wherever the parent has it in cgroup.subtree_control;
    its children then have pids.max, pids.current (the threads in the
    subtree: the count kept anyway), pids.peak and pids.events, and a fork
@@ -18,7 +19,7 @@
    in that cgroup's pids.events, told by inotify). Linux's rules for
    turning it on: not in a non-root cgroup that holds processes, not off
    while a child has it on, and no process moves into a cgroup that has
-   it on (EBUSY). The others (cpu, memory, io) are not here; threaded
+   it on (EBUSY). The others (cpu, io) are not here; threaded
    cgroups and the freezer are not either (their files absent, which is
    how Linux says a kernel lacks them). Delegation works as Linux's: the
    files are ordinary files, chown gives a subtree to its user. */
@@ -33,6 +34,7 @@
 #include "lib/string.h"
 #include "cgroup.h"
 #include "bpfdev.h"
+#include "memcg.h"
 #include "ns.h"
 
 struct cgroup {
@@ -51,6 +53,8 @@ struct cgroup {
     int pids_peak;
     int pids_hit;                       /* forks refused at its limit (pids.events) */
     struct inode *pids_events;
+    int mem_on;                         /* memory in its cgroup.subtree_control */
+    struct memcg *mem;                  /* its own memory controller (the parent's mem_on; memcg.c) */
     struct cgdev *devs;                 /* its device programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
@@ -72,6 +76,24 @@ static void put(struct cgroup *cg)
 
 struct cgroup *cgroup_current(void) { return cg_of(current); }
 struct cgroup *cgroup_parent(struct cgroup *cg) { return cg->parent; }
+
+#ifdef CONFIG_MEMCG
+struct memcg *cgroup_memcg(struct proc *p)
+{
+    for (struct cgroup *c = p->cg; c; c = c->parent)
+        if (c->mem)
+            return c->mem;
+    return 0;
+}
+
+int cgroup_holds(struct cgroup *cg, struct proc *p)
+{
+    for (struct cgroup *c = cg_of(p); c; c = c->parent)
+        if (c == cg)
+            return 1;
+    return 0;
+}
+#endif
 struct cgdev **cgroup_devs(struct cgroup *cg) { return &cg->devs; }
 
 struct cgroup *cgroup_of_fd(long fd)
@@ -143,6 +165,7 @@ int cgroup_can_fork(struct proc *parent)
 
 void cgroup_exit(struct proc *p)
 {
+    memcg_forget(p);
     uint64_t u, k;                      /* (its time stays with the cgroup: cpu.stat) */
     thread_times(p, &u, &k);
     for (struct cgroup *c = cg_of(p); c; c = c->parent) {
@@ -207,7 +230,7 @@ int cgroup_clone_into(struct inode *dir)
     struct cgroup *cg = dir ? dir->cg : 0;
     if (!cg || cg->dead)
         return -EBADF;
-    if (cg->pids_on && cg != &root_cg)
+    if ((cg->pids_on || cg->mem_on) && cg != &root_cg)
         return -EBUSY;                  /* (no processes where controllers are on for children, as Linux) */
     int r = may_move(cg_of(current), cg);
     if (r)
@@ -353,19 +376,58 @@ static int number(const char *w, int *out)
 }
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
-       F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS };
+       F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS,
+       F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
+static int mem_files(struct cgroup *cg, int on);
 
 static int pids_available(struct cgroup *cg)
 {
     return cg == &root_cg || (cg->parent && cg->parent->pids_on);
 }
 
-/* "+pids", "-pids" (several words, as Linux takes them) */
+static int mem_available(struct cgroup *cg)
+{
+#ifdef CONFIG_MEMCG
+    return cg == &root_cg || (cg->parent && cg->parent->mem_on);
+#else
+    (void)cg;
+    return 0;
+#endif
+}
+
+/* a controller turned on or off for cg's children: may it be? */
+static int may_turn(struct cgroup *cg, int on, int available, int pids)
+{
+    if (on) {
+        if (!available)
+            return -ENOENT;
+        return cg != &root_cg && cg->tasks ? -EBUSY : 0;        /* (no internal processes) */
+    }
+    for (struct dentry *d = cg->dir->children; d; d = d->next)
+        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg &&
+            (pids ? d->inode->cg->pids_on : d->inode->cg->mem_on))
+            return -EBUSY;              /* (a child still has it) */
+    return 0;
+}
+
+static int turn(struct cgroup *cg, int on, int (*files)(struct cgroup *, int))
+{
+    for (struct dentry *d = cg->dir->children; d; d = d->next)
+        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && files(d->inode->cg, on) < 0) {
+            for (d = cg->dir->children; on && d; d = d->next)   /* (all or none) */
+                if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg)
+                    files(d->inode->cg, 0);
+            return -ENOMEM;
+        }
+    return 0;
+}
+
+/* "+pids -memory" (several words, as Linux takes them): all or none */
 static int subtree_control(struct cgroup *cg, const char *w)
 {
-    int want = cg->pids_on;
+    int pids = cg->pids_on, mem = cg->mem_on, r;
     while (*w) {
         while (*w == ' ')
             w++;
@@ -374,26 +436,31 @@ static int subtree_control(struct cgroup *cg, const char *w)
         const char *e = w;
         while (*e && *e != ' ')
             e++;
-        if ((*w != '+' && *w != '-') || e - w != 5 || memcmp(w + 1, "pids", 4) != 0)
+        if (*w != '+' && *w != '-')
+            return -ENOENT;
+        if (e - w == 5 && memcmp(w + 1, "pids", 4) == 0)
+            pids = *w == '+';
+#ifdef CONFIG_MEMCG
+        else if (e - w == 7 && memcmp(w + 1, "memory", 6) == 0)
+            mem = *w == '+';
+#endif
+        else
             return -ENOENT;             /* (a controller this kernel has not got) */
-        want = *w == '+';
         w = e;
     }
-    if (want == cg->pids_on)
-        return 0;
-    if (want) {
-        if (!pids_available(cg))
-            return -ENOENT;
-        if (cg != &root_cg && cg->tasks)
-            return -EBUSY;              /* (no internal processes) */
-    } else
-        for (struct dentry *d = cg->dir->children; d; d = d->next)
-            if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && d->inode->cg->pids_on)
-                return -EBUSY;          /* (a child still has it) */
-    for (struct dentry *d = cg->dir->children; d; d = d->next)
-        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && pids_files(d->inode->cg, want) < 0)
-            return -ENOMEM;
-    cg->pids_on = want;
+    if ((pids != cg->pids_on && (r = may_turn(cg, pids, pids_available(cg), 1)) < 0) ||
+        (mem != cg->mem_on && (r = may_turn(cg, mem, mem_available(cg), 0)) < 0))
+        return r;
+    if (pids != cg->pids_on) {
+        if ((r = turn(cg, pids, pids_files)) < 0)
+            return r;
+        cg->pids_on = pids;
+    }
+    if (mem != cg->mem_on) {
+        if ((r = turn(cg, mem, mem_files)) < 0)
+            return r;
+        cg->mem_on = mem;
+    }
     return 0;
 }
 
@@ -422,12 +489,30 @@ static int descendants(struct inode *dir)
     return n;
 }
 
+static long controllers(char *s, size_t size, int mem, int pids)
+{
+    return ksnprintf(s, size, "%s%s%s\n", mem ? "memory" : "", mem && pids ? " " : "", pids ? "pids" : "");
+}
+
 static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     struct cgroup *cg = ip->priv;
     if (!cg || cg->dead)
         return -ENODEV;
     char w[64];
+#ifdef CONFIG_MEMCG
+    if (ip->arg >= F_MEM) {
+        char t[512];
+        if (!cg->mem)
+            return -ENODEV;
+        if (!write)
+            return text(t, memcg_show(cg->mem, (int)ip->arg - F_MEM, t, sizeof t), off, buf, n);
+        int r = word(buf, n, w, sizeof w);
+        if (r == 0)
+            r = memcg_set(cg->mem, (int)ip->arg - F_MEM, w);
+        return r < 0 ? r : (long)n;
+    }
+#endif
     if (write) {
         int r = word(buf, n, w, sizeof w), v;
         if (r < 0)
@@ -440,7 +525,7 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                on for the children (subtree_control), as Linux's
                cgroup_migrate_vet_dst; a cgroup with children and none on
                may hold processes (systemd's test-cgroup-setup) */
-            if (cg->pids_on && cg != &root_cg)
+            if ((cg->pids_on || cg->mem_on) && cg != &root_cg)
                 return -EBUSY;
             struct proc *p = v ? proc_find_user(v) : current;   /* (as the writer's pid namespace numbers it) */
             if (!p || !live(p))
@@ -477,8 +562,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     switch (ip->arg) {
     case F_PROCS:       len = list(cg, 0, s, sizeof s); break;
     case F_THREADS:     len = list(cg, 1, s, sizeof s); break;
-    case F_CONTROLLERS: len = ksnprintf(s, sizeof s, pids_available(cg) ? "pids\n" : "\n"); break;
-    case F_SUBTREE:     len = ksnprintf(s, sizeof s, cg->pids_on ? "pids\n" : "\n"); break;
+    case F_CONTROLLERS: len = controllers(s, sizeof s, mem_available(cg), pids_available(cg)); break;
+    case F_SUBTREE:     len = controllers(s, sizeof s, cg->mem_on, cg->pids_on); break;
     case F_PIDS_MAX:    len = cg->pids_max < 0 ? ksnprintf(s, sizeof s, "max\n") :
                               ksnprintf(s, sizeof s, "%d\n", cg->pids_max); break;
     case F_PIDS_CURRENT: len = ksnprintf(s, sizeof s, "%d\n", cg->subtree); break;
@@ -526,6 +611,10 @@ static void file_gone(struct inode *ip)
         cg->events = 0;
     if (cg && cg->pids_events == ip)
         cg->pids_events = 0;
+#ifdef CONFIG_MEMCG
+    if (cg && cg->mem && ip->arg == F_MEM + MEMCG_F_EVENTS)
+        memcg_events(cg->mem, 0);
+#endif
     if (cg)
         put(cg);
 }
@@ -609,6 +698,47 @@ static int pids_files(struct cgroup *cg, int on)
     return 0;
 }
 
+/* the memory controller's, the same way */
+static int mem_files(struct cgroup *cg, int on)
+{
+#ifdef CONFIG_MEMCG
+    static const struct { const char *name; int what; int mode; } mfiles[] = {
+        { "memory.current", MEMCG_F_CURRENT, 0444 }, { "memory.peak", MEMCG_F_PEAK, 0444 },
+        { "memory.max", MEMCG_F_MAX, 0644 },         { "memory.events", MEMCG_F_EVENTS, 0444 },
+        { "memory.stat", MEMCG_F_STAT, 0444 },       { "memory.oom.group", MEMCG_F_GROUP, 0644 },
+    };
+    if (on == (cg->mem != 0))
+        return 0;
+    if (on) {
+        struct memcg *up = 0;
+        for (struct cgroup *c = cg->parent; c && !up; c = c->parent)
+            up = c->mem;
+        if (!(cg->mem = memcg_new(cg, up)))
+            return -ENOMEM;
+        for (unsigned i = 0; i < sizeof mfiles / sizeof mfiles[0]; i++) {
+            struct inode *ip = add_file(cg, mfiles[i].name, F_MEM + mfiles[i].what, mfiles[i].mode);
+            if (!ip) {
+                mem_files(cg, 0);
+                return -ENOMEM;
+            }
+            if (mfiles[i].what == MEMCG_F_EVENTS)
+                memcg_events(cg->mem, ip);
+        }
+        return 0;
+    }
+    struct memcg *m = cg->mem;
+    cred_kernel(1);
+    for (unsigned i = 0; i < sizeof mfiles / sizeof mfiles[0]; i++)
+        fs_unlink(fs_ipath(cg->dir), mfiles[i].name);
+    cred_kernel(0);
+    cg->mem = 0;
+    memcg_offline(m);
+#else
+    (void)cg, (void)on;
+#endif
+    return 0;
+}
+
 /* the control files out of a cgroup's directory (kept by open descriptors
    until they close, saying nothing more) */
 static void drop_files(struct cgroup *cg)
@@ -619,6 +749,7 @@ static void drop_files(struct cgroup *cg)
     cred_kernel(0);
     cg->events = 0;
     pids_files(cg, 0);
+    mem_files(cg, 0);
 }
 
 /* mkdir in the hierarchy: dir is its parent cgroup's directory, ip the new
@@ -635,7 +766,8 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     cg->dir = ip;
     cg->refs = 1;
     cg->pids_max = -1;
-    if (add_files(cg, 0) < 0 || (parent->pids_on && pids_files(cg, 1) < 0)) {
+    if (add_files(cg, 0) < 0 || (parent->pids_on && pids_files(cg, 1) < 0) ||
+        (parent->mem_on && mem_files(cg, 1) < 0)) {
         cg->dead = 1;
         drop_files(cg);
         put(cg);

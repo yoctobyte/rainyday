@@ -1,6 +1,7 @@
 /* Rainyday: the RAM filesystem. Directories hold a list of entries; regular
    files hold an array of physical frames. Errors are negative errno values. */
 #include "../fs.h"
+#include "../memcg.h"
 #include "../mm.h"
 #include "../kmalloc.h"
 #include "../errno.h"
@@ -834,15 +835,31 @@ int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
     *pa = index < ip->npages ? ip->pages[index] : 0;
     if (*pa || !create || index * PAGE_SIZE >= ip->size)
         return 0;
-    if (fs_ensure_pages(ip, index + 1) < 0 || !(ip->pages[index] = frame_alloc()))
+    if (current)
+        memcg_forget(current);
+    uint64_t f;
+    if (fs_ensure_pages(ip, index + 1) < 0 || !(f = frame_alloc()))
         return -ENOMEM;
-    *pa = ip->pages[index];
+    if (memcg_charge(current, f, 1, MEMCG_SHMEM, MEMCG_WAIT) < 0) {
+        frame_free(f);
+        return -ENOMEM;
+    }
+    *pa = ip->pages[index] = f;
     return 0;
 }
 
 int fs_writeback(struct inode *ip)
 {
     return ip->ops && ip->ops->writeback ? ip->ops->writeback(ip) : 0;
+}
+
+/* the pages a write of n bytes at off would have to make */
+static uint64_t missing(struct inode *ip, uint64_t off, uint64_t n)
+{
+    uint64_t k = 0;
+    for (uint64_t i = off / PAGE_SIZE; i <= (off + n - 1) / PAGE_SIZE; i++)
+        k += i >= ip->npages || !ip->pages[i];
+    return k;
 }
 
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
@@ -857,6 +874,10 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         return -EPERM;
     if (off > (uint64_t)INT64_MAX || n > (uint64_t)INT64_MAX - off)
         return -EFBIG;                  /* (off + n never wraps: the page array is indexed by it; 0163) */
+    if (n && memcg_room(missing(ip, off, n)) < 0)
+        return -ENOMEM;                 /* (it may have waited: what follows looks at the file afresh) */
+    if (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
+        return -EPERM;
     if ((ip->seals & F_SEAL_GROW) && off + n > ip->size)
         return -EPERM;
     if (n == 0)
@@ -875,6 +896,7 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
             ip->pages[page] = frame_alloc();
             if (!ip->pages[page])
                 return done ? (long)done : -ENOMEM;
+            memcg_charge(current, ip->pages[page], 1, MEMCG_SHMEM, MEMCG_FORCE);
         }
         memcpy((char *)P2V(ip->pages[page]) + in, src + done, chunk);
         done += chunk;
