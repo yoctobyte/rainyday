@@ -30,7 +30,8 @@
 # firmware's screen, /run/gpu/wanted says which (SLOT VENDOR:DEVICE BINARY),
 # and the card is taken once the binary is there. Put it there whole: copied
 # under another name in that directory, then renamed (rainyday-gpu-driver builds it
-# from source and does that, after a yes).
+# from source and does that, after a yes). The list grows card by card: it is
+# whole once /run/gpu/looked is there.
 #
 # Firmware the same way: a driver that ends because a file is not there leaves
 # its card waiting, /run/gpu/firmware-wanted says for which (SLOT VENDOR:DEVICE
@@ -85,6 +86,8 @@ hex4() { v=$(cat "$1" 2>/dev/null); v=${v#0x}; echo "$v"; }
 
 card=0
 late=                                   # (the later rounds: only the cards in wanted)
+rm -f "$run/looked"
+echo $$ > "$run/gpud.pid"               # (rainyday-gpu-driver waits for looked while this one runs)
 : > "$run/wanted"
 : > "$run/firmware-wanted"
 : > "$run/firmware-missing"
@@ -220,6 +223,7 @@ for d in /sys/bus/pci/devices/*; do
 done
 }
 cards
+: > "$run/looked"                       # (each card has been looked at: wanted is whole)
 late=1
 while [ -s "$run/wanted" ] || [ -s "$run/firmware-wanted" ]; do
   sleep 3

@@ -12,6 +12,8 @@
 # $GPU_SRC/pxx/compiler/pascal26, else pxx). Then it goes to $GPUD_BIN, and gpud
 # takes the card. JOBS: compiles at once (default: the processors,
 # fewer when the memory is short).
+# Exit 0: a driver was built, or none is wanted (a card whose source is not here
+# is told); 1: none was, or a build failed, or the answer was no.
 bin=${GPUD_BIN:-/usr/libexec/rainyday}
 run=${GPUD_RUN:-/run/gpu} yes= list=
 while getopts yl o; do case $o in y) yes=1 ;; l) list=1 ;; *) exit 2 ;; esac; done
@@ -26,17 +28,23 @@ if [ -z "$jobs" ]; then              # (a compile takes up to 350 MB: no more at
   [ "$jobs" -le "${fit:-1}" ] || jobs=$fit
   [ "$jobs" -ge 1 ] || jobs=1
 fi
+# (gpud adds the cards one by one, some seconds each: the list is whole once it says so)
+w=0
+while [ ! -e "$run/looked" ] && p=$(cat "$run/gpud.pid" 2>/dev/null) && [ -d "/proc/$p" ] && [ "$w" -lt 120 ]; do
+  [ "$w" != 3 ] || echo "(waiting for rainyday-gpud to look at each card)"
+  sleep 1; w=$((w + 1))
+done
 [ -s "$run/wanted" ] || { echo "no card here waits for a display driver"; exit 0; }
 tmp=$(mktemp -d) || exit 1
 trap 'rm -r -f "$tmp"' EXIT
-rc=0
+rc=0 built= absent=
 for b in $(awk '{ print $3 }' "$run/wanted" | sort -u); do
   n=${b#drmhost-} r=$src/recipe/gpu-${b#drmhost-}
   cards=$(awk -v b="$b" '$3 == b { printf "%s%s", s, $2; s = ", " }' "$run/wanted")
   echo "Graphics card $cards: its driver is Linux's \"$n\" ($b)."
-  if [ ! -f "$r/onsite.sh" ]; then echo "  Its source is not here ($r)."; rc=1; continue; fi
-  if [ ! -x "$pxx" ]; then echo "  The compiler, pxx, is not here."; rc=1; continue; fi
-  [ -n "$list" ] && { echo "  Its source: $src/dl/gpu-$n-src.tar.xz"; continue; }
+  if [ ! -f "$r/onsite.sh" ]; then echo "  Its source is not here ($r)."; absent=1; continue; fi
+  if [ ! -x "$pxx" ]; then echo "  The compiler, pxx, is not here."; absent=1; continue; fi
+  [ -n "$list" ] && { echo "  Its source: $src/dl/gpu-$n-src.tar.xz"; built=1; continue; }
   if [ -z "$yes" ]; then
     cat <<TEXT
 
@@ -57,10 +65,12 @@ TEXT
   # (PXX_NO_HOST_INCLUDE: the recipe's own headers only)
   if DL=$src/dl PXX=$pxx PXX_NO_HOST_INCLUDE=1 JOBS=$jobs sh "$r/onsite.sh" "$tmp/w" "$tmp/d" &&
      mkdir -p "$bin" && cp "$tmp/d/sbin/$b" "$bin/.$b.new" && mv "$bin/.$b.new" "$bin/$b"; then
+    built=1
     echo "$b built: rainyday-gpud takes the card now. Should it need firmware, rainyday-gpu-firmware asks for that."
   else
     echo "$b: not built"; rc=1
   fi
   rm -r -f "$tmp/w" "$tmp/d"
 done
+[ -z "$absent" ] || [ -n "$built" ] || rc=1
 exit $rc
