@@ -32,6 +32,7 @@ is memory-killed 137 sh -c 'docker run --name m1 --memory 32m bb:1 /bin/dd if=/d
 is oom-told true sh -c 'docker inspect -f "{{.State.OOMKilled}}" m1; docker rm m1 >/dev/null'
 r stats sh -c 'docker stats --no-stream --format "{{.MemUsage}}" k1 | grep -q "[1-9].*iB / "'
 is cpus-limit '50000 100000' docker run --rm --cpus 0.5 bb:1 /bin/cat /sys/fs/cgroup/cpu.max
+r cpu-shares sh -c 'w=$(docker run --rm --cpu-shares 512 bb:1 /bin/cat /sys/fs/cgroup/cpu.weight) && echo "weight $w" && [ "$w" -ge 1 ] && [ "$w" -lt 100 ]'
 # --- the bridge network
 r ping-gateway docker exec k1 /bin/ping -c 1 -W 3 172.17.0.1
 r out-by-nat docker exec k1 /bin/wget -q -T 10 -O /dev/null http://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml
