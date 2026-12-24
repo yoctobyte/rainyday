@@ -12,7 +12,7 @@ struct fpstate {                        /* (Linux's struct __riscv_d_ext_state) 
 } __attribute__((aligned(16)));
 
 struct vstate {                         /* (Linux's struct __riscv_v_ext_state, less its pointer) */
-    uint64_t vstart, vl, vtype, vcsr, vlenb;
+    unsigned long vstart, vl, vtype, vcsr, vlenb;
     uint8_t v[];                        /* v0..v31, vlenb bytes each */
 };
 extern unsigned vlenb;                  /* bytes in a vector register; 0: no vectors for programs */

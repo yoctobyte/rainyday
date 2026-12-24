@@ -12,6 +12,14 @@
 #include "../../lib/string.h"
 #include "riscv.h"
 
+#if __riscv_xlen == 64
+#define XLEN_NAME "64"
+#define MMU_NAME  "sv39"
+#else
+#define XLEN_NAME "32"
+#define MMU_NAME  "sv32"
+#endif
+
 int has_pbmt, has_sstc, has_svvptc;
 unsigned vlenb;
 static uint32_t cboz;                   /* bytes a cbo.zero clears; 0: programs have none */
@@ -75,9 +83,9 @@ void envcfg_init(void)
 long sys_hwprobe(struct trapframe *tf)
 {
     static const struct { const char *name; uint64_t bit; } exts[] = {
-        { "zba", 1UL << 3 }, { "zbb", 1UL << 4 }, { "zbs", 1UL << 5 }, { "zbc", 1UL << 7 },
-        { "zfh", 1UL << 27 }, { "zfhmin", 1UL << 28 }, { "zihintntl", 1UL << 29 }, { "zfa", 1UL << 32 },
-        { "zacas", 1UL << 34 }, { "zicond", 1UL << 35 }, { "zihintpause", 1UL << 36 },
+        { "zba", 1ULL << 3 }, { "zbb", 1ULL << 4 }, { "zbs", 1ULL << 5 }, { "zbc", 1ULL << 7 },
+        { "zfh", 1ULL << 27 }, { "zfhmin", 1ULL << 28 }, { "zihintntl", 1ULL << 29 }, { "zfa", 1ULL << 32 },
+        { "zacas", 1ULL << 34 }, { "zicond", 1ULL << 35 }, { "zihintpause", 1ULL << 36 },
     };
     uint64_t at = tf_arg(tf, 0), n = tf_arg(tf, 1);
     if (tf_arg(tf, 4))                  /* (RISCV_HWPROBE_WHICH_CPUS: not here) */
@@ -93,7 +101,7 @@ long sys_hwprobe(struct trapframe *tf)
             break;
         case 4:                         /* IMA_EXT_0 */
             p.value = (isa_letter('f') && isa_letter('d') ? 1 : 0) | (isa_letter('c') ? 2 : 0) | (vlenb ? 4 : 0) |
-                      (cboz ? 1UL << 6 : 0);
+                      (cboz ? 1ULL << 6 : 0);
             for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++)
                 if (isa_has(exts[i].name))
                     p.value |= exts[i].bit;
@@ -141,13 +149,13 @@ long arch_cpuinfo(char *buf, size_t n)
     for (int c = 0; c < MAXCPU; c++) {  /* (the CPUs taken as alike) */
         if (!cpus[c].online)
             continue;
-        APPEND("processor\t: %d\nhart\t\t: %llu\nisa\t\t: rv64", c, (unsigned long long)cpus[c].hart);
+        APPEND("processor\t: %d\nhart\t\t: %llu\nisa\t\t: rv" XLEN_NAME, c, (unsigned long long)cpus[c].hart);
         for (const char *l = "imafdc"; *l; l++)
             if (isa_letter(*l))
                 APPEND("%c", *l);
         if (vlenb)
             APPEND("v");
-        APPEND("\nmmu\t\t: sv39\n\n");
+        APPEND("\nmmu\t\t: " MMU_NAME "\n\n");
     }
     return len < (long)n ? len : (long)n;
 }

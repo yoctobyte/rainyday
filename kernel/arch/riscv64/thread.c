@@ -27,7 +27,7 @@ static void keep_vectors(struct proc *p)
         return;
     csr_set(sstatus, SR_VS);            /* (till the way out loads the frame's) */
     vector_save(p->arch.v);
-    p->tf->status = (p->tf->status & ~(uint64_t)SR_VS) | SR_VS_CLEAN;
+    p->tf->status = (p->tf->status & ~(reg_t)SR_VS) | SR_VS_CLEAN;
 }
 
 /* p's vector state, as p->arch.v has it, into the CPU: on from here */
@@ -35,7 +35,7 @@ void vector_load(struct proc *p)
 {
     csr_set(sstatus, SR_VS);
     vector_restore(p->arch.v);
-    p->tf->status = (p->tf->status & ~(uint64_t)SR_VS) | SR_VS_CLEAN;
+    p->tf->status = (p->tf->status & ~(reg_t)SR_VS) | SR_VS_CLEAN;
 }
 
 /* An illegal instruction of p's: with the vectors off it may be its first
@@ -59,7 +59,7 @@ int vector_first_use(struct proc *p, struct trapframe *tf)
 
 void arch_thread_init(struct proc *p, uint8_t *block)
 {
-    p->arch.fp = (struct fpstate *)(((uint64_t)block + 15) & ~15UL);
+    p->arch.fp = (struct fpstate *)(((unsigned long)block + 15) & ~15UL);
     *p->arch.fp = clean;
     p->arch.v = vlenb ? (struct vstate *)(p->arch.fp + 1) : 0;
 }
@@ -84,17 +84,17 @@ void arch_thread_fork(struct proc *c, struct proc *p, int settls, uint64_t tls)
     if (c->tf->status & SR_VS) {        /* (its copy of the frame) */
         keep_vectors(p);
         memcpy(c->arch.v, p->arch.v, VSTATE_SIZE);
-        c->tf->status = (c->tf->status & ~(uint64_t)SR_VS) | SR_VS_CLEAN;
+        c->tf->status = (c->tf->status & ~(reg_t)SR_VS) | SR_VS_CLEAN;
     }
     if (settls)
-        c->tf->x[4] = tls;
+        c->tf->x[4] = (reg_t)tls;
 }
 
 void arch_thread_exec(struct proc *p)
 {
     *p->arch.fp = clean;
     fpu_restore(&clean);
-    p->tf->status &= ~(uint64_t)SR_VS;
+    p->tf->status &= ~(reg_t)SR_VS;
 }
 
 void arch_thread_sync(struct proc *p)
@@ -106,11 +106,11 @@ void arch_thread_sync(struct proc *p)
 /* below tf: swtch's saved ra, s0..s11 */
 uint64_t arch_initial_ctx(struct trapframe *tf)
 {
-    uint64_t *sp = (uint64_t *)tf - 14;
+    reg_t *sp = (reg_t *)tf - 14;
     tf->status = 0;                     /* (no vectors: arch_switch_in looks before a process the kernel starts has a frame) */
-    memset(sp, 0, 14 * 8);
-    sp[0] = (uint64_t)fork_trampoline;
-    return (uint64_t)sp;
+    memset(sp, 0, 14 * sizeof *sp);
+    sp[0] = (reg_t)fork_trampoline;
+    return (reg_t)sp;
 }
 
 #define NR_riscv_hwprobe      258

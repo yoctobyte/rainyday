@@ -48,7 +48,7 @@ static uint16_t irq_of[AIA_MSI_MAX];    /* an IMSIC number's interrupt; 0: free 
 static uint16_t id_of[AIA_MSI];         /* a source's IMSIC number; 0: none yet */
 static uint8_t mode[AIA_MSI];           /* a source's kind, as sourcecfg has it */
 
-static void ireg(uint64_t reg, uint64_t v)
+static void ireg(reg_t reg, reg_t v)
 {
     __asm__ volatile ("csrw " str(SISELECT) ", %0\n\tcsrw " str(SIREG) ", %1" : : "r"(reg), "r"(v));
 }
@@ -84,8 +84,9 @@ static int imsic_init(void)
     nid = (int)fdt_u32(node, "riscv,num-ids", 0);
     if (nid >= AIA_MSI_MAX)
         nid = AIA_MSI_MAX - 1;
-    for (int i = 0; i <= nid; i += 64)  /* (64 a register, the even ones) */
-        ireg(EIE0 + (uint64_t)i / 32, i + 63 <= nid ? ~0ULL : (1ULL << (nid - i + 1)) - 1);
+    const int w = __riscv_xlen;
+    for (int i = 0; i <= nid; i += w)   /* (64 a register, the even ones; riscv32: 32, all) */
+        ireg(EIE0 + (reg_t)i / 32, i + w - 1 <= nid ? ~0UL : (1UL << (nid - i + 1)) - 1);
     ireg(EITHRESHOLD, 0);
     ireg(EIDELIVERY, 1);
     return node;
@@ -165,7 +166,7 @@ int aia_take(void)
 {
     if (!nid)
         return (int)(readl(aplic + IDC(boot_index) + CLAIMI) >> 16);
-    uint64_t v;
+    reg_t v;
     __asm__ volatile ("csrrw %0, " str(STOPEI) ", x0" : "=r"(v));
     uint32_t id = (uint32_t)(v >> 16) & 0x7FF;
     return !id ? 0 : irq_of[id] ? irq_of[id] : -1;

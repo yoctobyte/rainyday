@@ -11,7 +11,7 @@
 #include "riscv.h"
 
 struct cpu_entry cpu_entries[MAXCPU] __attribute__((aligned(64)));
-_Static_assert(sizeof(struct cpu_entry) == 64 && __builtin_offsetof(struct cpu_entry, index) == 16, "boot.S, entry.S");
+_Static_assert(sizeof(struct cpu_entry) == 64 && __builtin_offsetof(struct cpu_entry, index) == 2 * REGBYTES, "boot.S, entry.S");
 
 extern char secondary_start[];          /* boot.S */
 extern uint64_t boot_hart;
@@ -21,7 +21,7 @@ void ipi_send(int cpu, int what)
 {
     (void)what;                         /* (the receiver looks at what is asked of it) */
     fence();
-    sbi(SBI_IPI, 0, 1, cpus[cpu].hart, 0, 0);
+    sbi(SBI_IPI, 0, 1, (reg_t)cpus[cpu].hart, 0, 0);
 }
 
 void secondary_main(void);
@@ -53,7 +53,7 @@ void smp_start(void)
             break;
         cpus[next].hart = hart;
         fence();
-        long r = sbi(SBI_HSM, 0, hart, image_phys(secondary_start), (uint64_t)next, 0);
+        long r = sbi(SBI_HSM, 0, (reg_t)hart, (reg_t)image_phys(secondary_start), (reg_t)next, 0);
         if (r != 0) {
             kprintf("rainyday: hart %llu did not start (SBI: %ld)\n", (unsigned long long)hart, r);
             continue;                   /* (its stack is lost: rare) */

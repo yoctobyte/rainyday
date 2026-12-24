@@ -35,17 +35,21 @@ extern int ncpu;                        /* online */
 
 /* what entry.S finds a CPU's kernel stack by; tp in the kernel, sscratch in a program */
 struct cpu_entry {
-    uint64_t ksp;                       /* the top of the kernel stack to enter on */
-    uint64_t usp;                       /* (the program's sp, for a moment) */
-    uint64_t index;
-    uint64_t pad[5];
+    unsigned long ksp;                  /* the top of the kernel stack to enter on */
+    unsigned long usp;                  /* (the program's sp, for a moment) */
+    unsigned long index;
+    uint8_t pad[64 - 3 * sizeof(unsigned long)];
 };
 extern struct cpu_entry cpu_entries[MAXCPU];
 
 static inline int cpu_index(void)
 {
-    uint64_t i;
-    __asm__ volatile ("ld %0, 16(tp)" : "=r"(i));       /* (struct cpu_entry's index) */
+    unsigned long i;                    /* (struct cpu_entry's index) */
+#if __riscv_xlen == 64
+    __asm__ volatile ("ld %0, 16(tp)" : "=r"(i));
+#else
+    __asm__ volatile ("lw %0, 8(tp)" : "=r"(i));
+#endif
     return (int)i;
 }
 

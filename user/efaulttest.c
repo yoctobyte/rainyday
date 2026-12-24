@@ -80,7 +80,11 @@ static long wait_bad(void *b)
     if (kid == 0)
         _exit(0);
     usleep(20000);
+#ifdef SYS_wait4
     long r = syscall(SYS_wait4, kid, b, 0, 0);
+#else                                   /* (riscv32) */
+    long r = syscall(SYS_waitid, P_PID, kid, b, WEXITED, 0);
+#endif
     int e = errno;
     waitpid(kid, 0, 0);
     errno = e;
@@ -194,13 +198,19 @@ int main(void)
 
     /* files, time, limits (syscall.c) */
     int dir = open("/", O_RDONLY | O_DIRECTORY);
+#ifdef SYS_fstat
     OUT("fstat", syscall(SYS_fstat, 0, b));
+#endif
     OUT("statx", syscall(SYS_statx, AT_FDCWD, "/", 0, 0x7ff, b));
     OUT("getdents64", syscall(SYS_getdents64, dir, b, 4096));
     OUT("getcwd", syscall(SYS_getcwd, b, 256));
     OUT("readlink", syscall(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", b, 64));
+#ifdef SYS_statfs
     OUT("statfs", syscall(SYS_statfs, "/", b));
+#endif
+#ifdef SYS_gettimeofday
     OUT("gettimeofday", syscall(SYS_gettimeofday, b, 0));
+#endif
     OUT("clock_getres", syscall(SYS_clock_getres, 0, b));
     OUT("getitimer", syscall(SYS_getitimer, 0, b));
 #ifdef SYS_getrlimit                    /* (loongarch64 has prlimit64 alone) */
@@ -212,7 +222,9 @@ int main(void)
     OUT("pipe2", syscall(SYS_pipe2, b, 0));
     OUT("sched_getaffinity", syscall(SYS_sched_getaffinity, 0, 8, b));
     OUT("rt_sigpending", syscall(SYS_rt_sigpending, b, NSIG8));
+#ifdef SYS_nanosleep
     IN("nanosleep", syscall(SYS_nanosleep, b, 0));
+#endif
 #ifdef SYS_setrlimit
     IN("setrlimit", syscall(SYS_setrlimit, 7, b));
 #endif

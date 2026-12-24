@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rainyday on a port's QEMU machine (tickets 0167, 0168, 0171): Alpine's
-# minirootfs (mips: OpenWrt's), unmodified, as the initramfs; a script as /init goes through
+# minirootfs (mips: OpenWrt's; riscv32: busybox and glibc), unmodified, as the initramfs; a script as /init goes through
 # what a shell needs, on each of the port's machines (the end of this file):
 # one CPU and several, devices over virtio-mmio and over PCI (virtio, NVMe,
 # AHCI, e1000), by messages and by interrupt lines, and a disk hot-added and
@@ -25,7 +25,7 @@ mount -t tmpfs tmp /tmp; cd /tmp
 t() { if [ "$2" = "$3" ]; then echo "arch: ok $1"; else echo "arch: FAIL $1: got '$2', not '$3'"; fi; }
 m=$(sed 's/.*arch=\([a-z0-9_]*\).*/\1/' /proc/cmdline); [ "$m" = armv7 ] && m=armv7l
 t machine "$(uname -m)" "$m"
-t release "$(. /etc/os-release; echo $ID)" "$([ "$m" = mips ] && echo openwrt || echo alpine)"
+t release "$(. /etc/os-release; echo $ID)" "$(case $m in mips) echo openwrt ;; riscv32) echo busybox ;; *) echo alpine ;; esac)"
 t pipeline "$(seq 1 1000 | sort -rn | head -1)" 1000
 t arithmetic "$(awk 'BEGIN { printf "%.6f", exp(1) * 3 }')" 8.154845
 i=0; while [ $i -lt 100 ]; do (exit 3); [ $? = 3 ] || break; i=$((i + 1)); done
@@ -207,6 +207,17 @@ riscv64)
   run imsic 2 -machine virt,aia=aplic-imsic -cpu max "${pci[@]}" -device e1000,netdev=n0
   disks=1 msi=none
   run imsic-mmio 4 -machine virt,aia=aplic-imsic,aia-guests=1 -cpu rv64 "${mmio[@]}" ;;
+riscv32)                        # (-cpu max takes about twice the time)
+  disks=1 msi=none TIMEOUT=${TIMEOUT:-180}
+  run sv32-1 1 -machine virt -cpu rv32,sstc=off "${mmio[@]}"
+  run rv32-smp4 4 -machine virt -cpu rv32 "${mmio[@]}"
+  mem=2G                        # (more RAM than the kernel maps)
+  run max-2g-smp2 2 -machine virt -cpu max "${mmio[@]}"
+  disks=3 mem=512M
+  run pci-lines 2 -machine virt -cpu rv32 "${pci[@]}" -device e1000,netdev=n0
+  run aplic-lines 2 -machine virt,aia=aplic -cpu rv32 "${pci[@]}" -device e1000,netdev=n0
+  msi=imsic                     # (with Smstateen, QEMU 10.2.1 and its firmware leave a 32-bit kernel no way to the IMSIC: ticket 0167)
+  run imsic 2 -machine virt,aia=aplic-imsic -cpu max,smstateen=off "${pci[@]}" -device e1000,netdev=n0 ;;
 *) echo "archtest: no machines for $arch"; exit 1 ;;
 esac
 wait

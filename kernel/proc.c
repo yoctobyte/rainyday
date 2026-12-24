@@ -1461,6 +1461,7 @@ struct waited {
 #define CLD_EXITED    1
 #define CLD_KILLED    2
 #define CLD_DUMPED    3
+#define CLD_TRAPPED   4
 #define CLD_STOPPED   5
 #define CLD_CONTINUED 6
 
@@ -1500,7 +1501,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                         q->pt_reported = 1;
                     w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                     w->status = q->pt_status;
-                    w->code = 4;        /* CLD_TRAPPED */
+                    w->code = CLD_TRAPPED;
                     ru_of(ru, q);
                     return 0;
                 }
@@ -1667,7 +1668,7 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
             si[u] = w.pid;
             si[u + 1] = (int32_t)w.uid;
             si[u + 2] = w.code == CLD_EXITED ? (w.status >> 8) & 0xFF :
-                    w.code == CLD_STOPPED ? (w.status >> 8) & 0xFF :
+                    w.code == CLD_STOPPED || w.code == CLD_TRAPPED ? w.status >> 8 :   /* (a trace event above the signal) */
                     w.code == CLD_CONTINUED ? SIGCONT : w.status & 0x7F;
         }
         if (copy_to_user(info_va, si, sizeof si))

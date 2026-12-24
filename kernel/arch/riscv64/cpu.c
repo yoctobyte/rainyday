@@ -106,17 +106,17 @@ static int fault_signal(const struct trapframe *tf, int *code)
 
 static void dump(struct trapframe *tf)
 {
-    kprintf("\ntrap %llu (%s) in %s mode, cpu %d\n", tf->vector, what(tf), tf_user(tf) ? "user" : "kernel", cpu_index());
-    kprintf("  pc %#018llx  sp %#018llx  sstatus %#llx  stval %#018llx\n", tf_pc(tf), tf_sp(tf), tf->status, tf->addr);
+    kprintf("\ntrap %lu (%s) in %s mode, cpu %d\n", tf->vector, what(tf), tf_user(tf) ? "user" : "kernel", cpu_index());
+    kprintf("  pc %#018llx  sp %#018llx  sstatus %#lx  stval %#018lx\n", tf_pc(tf), tf_sp(tf), tf->status, tf->addr);
     for (int i = 1; i < 32; i++)
-        kprintf("%sx%d %#llx", i % 4 != 1 ? " " : i > 1 ? "\n  " : "  ", i, tf->x[i]);
+        kprintf("%sx%d %#lx", i % 4 != 1 ? " " : i > 1 ? "\n  " : "  ", i, tf->x[i]);
     kprintf("\n");
     if (!tf_user(tf)) {                 /* the callers, by the frame pointers */
         kprintf("  called from");
-        uint64_t fp = tf->x[8];
-        for (int i = 0; i < 12 && fp > tf_sp(tf) && fp < tf_sp(tf) + KSTACK_SIZE && !(fp & 7); i++) {
-            const uint64_t *f = (const uint64_t *)(unsigned long)fp;
-            kprintf(" %#llx", f[-1]);
+        reg_t fp = tf->x[8];
+        for (int i = 0; i < 12 && fp > tf_sp(tf) && fp < tf_sp(tf) + KSTACK_SIZE && !(fp & (REGBYTES - 1)); i++) {
+            const reg_t *f = (const reg_t *)fp;
+            kprintf(" %#lx", f[-1]);
             fp = f[-2];
         }
         kprintf("\n");
@@ -147,7 +147,7 @@ static int stray_user_access(struct trapframe *tf)
     if (tf_user(tf) || in_uaccess(tf))
         return 0;
     int there = page_there(tf);
-    kprintf("rainyday: kernel access to user memory outside uaccess: pc %#llx, address %#llx%s\n",
+    kprintf("rainyday: kernel access to user memory outside uaccess: pc %#llx, address %#lx%s\n",
             tf_pc(tf), tf->addr, there ? " (a page that is there: SUM)" : "");
     if (uaccess_probing) {
         uaccess_probing = 0;
@@ -209,7 +209,7 @@ void trap(struct trapframe *tf)
         /* a user page the process may touch, now mapped; or no memory for
            it and a process killed to make room: the access goes again */
     } else if (is_abort(tf) && in_uaccess(tf)) {
-        tf->x[0] = (uint64_t)uaccess_fault;       /* the copy returns -EFAULT (ticket 0024) */
+        tf->x[0] = (reg_t)uaccess_fault;       /* the copy returns -EFAULT (ticket 0024) */
     } else if (current && (user || user_page)) {
         int code, sig = user ? fault_signal(tf, &code) : (code = 1, SIGSEGV);
         if (user_page && pf == -EFAULT)
@@ -227,7 +227,7 @@ void trap(struct trapframe *tf)
                         sig == SIGSEGV ? "segmentation fault" : pf == -EFAULT ? "bus error (past a file's end)" : what(tf),
                         tf_pc(tf));
                 if (is_abort(tf))
-                    kprintf(", address %#llx", tf->addr);
+                    kprintf(", address %#lx", tf->addr);
                 kprintf("\n");
             }
             proc_kill_self(sig);

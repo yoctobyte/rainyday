@@ -262,3 +262,17 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   runs, though the stack and the mmap area moved. **Not explained:** 13 random bits make that no chance (1 in 67 million), and
   48 more runs passed, 8 of them after the same tests in the same order. aslrtest prints the addresses now if it comes again.
 - 2026-12-24: Spectre v1 on the ports: every user copy goes through uaccess.c's masks (0163), which the compiler had been dropping, and ARM gets CSDB after them. PEEKUSER's index masked where a port has the request (i686, ARM, POWER, MIPS). Not done on the ports: Spectre v2, Meltdown (KPTI).
+- 2026-12-24: **riscv32 runs: a 32-bit RISC-V with an MMU (kernel/arch/riscv32, profile `riscv32`, clang and lld only)**, on
+  QEMU's `virt`. No board is known with one: this port is for the architecture's sake. It is riscv64's code for the greater part, whose
+  entry, user copies, FPU, signals, ptrace and page tables are now written for either width (asm/trap.h: `reg_t`, `REG_L`). Its own: boot.S,
+  ram.c, 64-bit atomics (behind one lock: the CPU has none), layout.h, vdso.S. *Page tables:* Sv32's two levels of 32-bit entries;
+  arch/common/vm.c takes the entry's type and the table's size from the port (`pte_t`, `PT_BITS`, `PT_PD_SHIFT`).
+  *Its ABI* is the newest there is: time64 calls only, statx for every stat, waitid for wait4. The numbers the kernel uses inside for
+  the calls it lacks begin at `ARCH_NR_INNER`; a program that asks for one gets ENOSYS.
+  *No distribution has it:* tools/arch-fetch.sh riscv32 takes glibc from Bootlin's toolchain and Linux's headers from Debian, and builds
+  busybox (static for the unit tests, dynamic for archtest.sh's root).
+  *Found on the way, on every arch:* waitid on a ptrace event stop gave the signal alone; Linux has the event above it.
+  *Left, and known:* no huge pages for programs; the vDSO has no clock (a system call each time); 1.5 GiB of RAM at most (said at boot);
+  no EFI stub; no pxx build; a whole distribution not tried. A CPU with both Smstateen and an IMSIC (QEMU's `-cpu max`) panics at boot:
+  the first write to `siselect` is an illegal instruction. Machine mode has to allow it; for riscv64 it does, for riscv32 it did not with
+  QEMU 10.2.1 and its OpenSBI 1.8 (which of the two is at fault was not looked into). archtest.sh leaves the extension off.

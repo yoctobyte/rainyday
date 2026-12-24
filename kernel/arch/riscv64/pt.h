@@ -1,4 +1,5 @@
-/* Rainyday riscv64: page table entries, for arch/common/vm.c: Sv39, 3 levels.
+/* Rainyday riscv64: page table entries, for arch/common/vm.c: Sv39, 3 levels
+   (riscv32: Sv32, 2 levels of 1024 entries, 32 bits each, the same bits).
    A program's top table has the kernel's half too, the same in all
    (vm_space_new). */
 #ifndef RAINYDAY_ARCH_PT_H
@@ -6,12 +7,26 @@
 
 #include <stdint.h>
 #include "../../mm/vm.h"
+#include "../common/common.h"
 
-extern uint64_t boot_pgd[512];          /* boot.S */
-#define pt_kernel boot_pgd
-#define pt_direct (&boot_pgd[256])      /* the entries of the direct map's GiBs */
+#ifdef ARCH_PTE32
+#define PT_ENTRIES    1024
+#define PT_BITS       10
+#define PT_TOP_SHIFT  22
+#define PT_PD_SHIFT   22                /* (the top table itself; no huge pages: they would be of 4 MiB) */
+#define SATP_MODE     (1UL << 31)       /* Sv32 */
+#define PT_USER_SLOTS 512               /* of a program's top table */
+#define PT_KERNEL_LOW KERNEL_LOW
+#define PT_DIRECT_OWN                   /* riscv32's ram.c: vm_map_ram, arch_direct_map */
+#else
+#define PT_ENTRIES    512
 #define PT_TOP_SHIFT  30
-#define PT_USER_SLOTS 256               /* of a program's top table */
+#define SATP_MODE     (8UL << 60)       /* Sv39 */
+#define PT_USER_SLOTS 256
+#define pt_direct (&boot_pgd[256])      /* the entries of the direct map's GiBs */
+#endif
+extern pte_t boot_pgd[PT_ENTRIES];      /* boot.S */
+#define pt_kernel boot_pgd
 
 #define E_V   (1UL << 0)
 #define E_R   (1UL << 1)
@@ -23,8 +38,13 @@ extern uint64_t boot_pgd[512];          /* boot.S */
 #define E_D   (1UL << 7)
 #define E_WC  (1UL << 8)                /* (software's: PTE_PWT, PTE_PCD) */
 #define E_DEV (1UL << 9)
+#ifdef ARCH_PTE32
+#define E_PBMT_NC 0UL                    /* (no room for a memory type) */
+#define E_PBMT_IO 0UL
+#else
 #define E_PBMT_NC (1UL << 61)
 #define E_PBMT_IO (2UL << 61)
+#endif
 /* A program's page that it may not touch (PROT_NONE): not valid, so that the
    kernel's copies with SUM fault on it as well; G, which no other entry of a
    program's has, says that there is a page */
@@ -32,9 +52,9 @@ extern uint64_t boot_pgd[512];          /* boot.S */
 
 extern int has_pbmt;                    /* memory types in the entry (Svpbmt); without: the platform's own */
 
-static inline uint64_t pt_leaf(uint64_t pa, uint64_t f, int user)
+static inline pte_t pt_leaf(uint64_t pa, uint64_t f, int user)
 {
-    uint64_t e = pa >> 12 << 10 | E_R | E_A | E_D;
+    pte_t e = (pte_t)(pa >> 12 << 10) | E_R | E_A | E_D;
     if (f & PTE_W)
         e |= E_W;
     if (!(f & PTE_NX))
@@ -48,8 +68,8 @@ static inline uint64_t pt_leaf(uint64_t pa, uint64_t f, int user)
     return e | (f & PTE_U ? E_V | E_U : E_KEPT);
 }
 
-static inline uint64_t pt_pa(uint64_t e) { return (e >> 10 & 0xFFFFFFFFFFFUL) << 12; }
-static inline uint64_t pt_table(uint64_t pa) { return pa >> 12 << 10 | E_V; }
+static inline uint64_t pt_pa(uint64_t e) { return (e >> 10 & 0xFFFFFFFFFFFULL) << 12; }
+static inline pte_t pt_table(uint64_t pa) { return (pte_t)(pa >> 12 << 10) | E_V; }
 static inline int pt_there(uint64_t e) { return e != 0; }
 static inline int pt_is_table(uint64_t e) { return (e & (E_V | E_R | E_W | E_X)) == E_V; }
 static inline int pt_is_block(uint64_t e) { return (e & E_R) != 0; }    /* (every leaf has R) */
@@ -63,7 +83,7 @@ static inline uint64_t pt_flags(uint64_t e, int user)
            (e & E_DEV ? PTE_PCD | PTE_PWT : 0) | (e & E_WC ? PTE_PWT : 0);
 }
 
-static inline uint64_t pt_of_block(uint64_t e, int i) { return e + ((uint64_t)i << 10); }       /* its i-th page */
+static inline pte_t pt_of_block(pte_t e, int i) { return e + ((pte_t)i << 10); }       /* its i-th page */
 static inline void pt_order(void) { __asm__ volatile ("fence w, w" : : : "memory"); }   /* stores before it seen by the walkers first */
 
 #endif

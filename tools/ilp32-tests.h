@@ -43,6 +43,38 @@
 
 #define SYS_mmap      __NR_mmap2         /* (its offset in pages: the tests pass 0) */
 
+#if defined __riscv                     /* (the newest table: ids always wide, time always 64 bits, no old calls) */
+#undef SYS_setresuid
+#undef SYS_setresgid
+#undef SYS_getgroups
+#undef SYS_setgroups
+#undef SYS_fstat
+#undef SYS_getrlimit
+#undef SYS_select
+#define SYS_setresuid __NR_setresuid
+#define SYS_setresgid __NR_setresgid
+#define SYS_getgroups __NR_getgroups
+#define SYS_setgroups __NR_setgroups
+#define SYS_futex     __NR_futex_time64
+#define SYS_ppoll     __NR_ppoll_time64
+#define SYS_pselect6  __NR_pselect6_time64
+#define SYS_clock_gettime __NR_clock_gettime64
+#define SYS_clock_getres __NR_clock_getres_time64
+#define SYS_clock_settime __NR_clock_settime64
+#define SYS_clock_nanosleep __NR_clock_nanosleep_time64
+#define SYS_timer_settime __NR_timer_settime64
+#define SYS_timer_gettime __NR_timer_gettime64
+#define SYS_utimensat __NR_utimensat_time64
+#define SYS_timerfd_settime __NR_timerfd_settime64
+#define SYS_timerfd_gettime __NR_timerfd_gettime64
+#define SYS_mq_timedsend __NR_mq_timedsend_time64
+#define SYS_mq_timedreceive __NR_mq_timedreceive_time64
+#define SYS_sched_rr_get_interval __NR_sched_rr_get_interval_time64
+#define SYS_rt_sigtimedwait __NR_rt_sigtimedwait_time64
+#define SYS_recvmmsg  __NR_recvmmsg_time64
+#define SYS_semtimedop __NR_semtimedop_time64
+#endif
+
 #define A_(x) ((long)(x))
 #ifdef __mips__                         /* (a number written out in a test: everybody's, from 424 on) */
 #define N_(n) ((n) < 4000 ? (n) + 4000 : (n))

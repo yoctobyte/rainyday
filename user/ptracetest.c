@@ -310,6 +310,10 @@ int main(int argc, char **argv)
         traceme_stop();
         _exit(target == 5678 ? 0 : 1);
     }
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    check("waitid of a traced stop", waitid(P_PID, (id_t)pid, &si, WSTOPPED | WNOWAIT) == 0 && si.si_code == CLD_TRAPPED &&
+                                     si.si_status == SIGSTOP);
     check("traceme stop", stopped_with(pid, SIGSTOP));
     errno = 0;
     long v = ptrace(PTRACE_PEEKDATA, pid, (void *)&target, 0);

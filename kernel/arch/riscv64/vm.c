@@ -17,7 +17,7 @@ int pat_wc = 1;                         /* (without Svpbmt the platform's memory
 
 static void fence_other(int i, uint64_t fn, uint64_t lo, uint64_t len)
 {
-    if (sbi(SBI_RFENCE, fn, 1, cpus[i].hart, lo, len) != 0)
+    if (sbi(SBI_RFENCE, fn, 1, (reg_t)cpus[i].hart, (reg_t)lo, (reg_t)len) != 0)
         panic("a remote fence failed (SBI)");
 }
 
@@ -45,7 +45,7 @@ void tlb_inval(uint64_t pml4, uint64_t va)
 {
     if (pml4 == vm_kernel_pml4())
         pml4 = 0;
-    va &= ~0xFFFUL;
+    va &= ~0xFFFULL;
     if (!owed.any) {
         owed.any = 1;
         owed.whole = 0;
@@ -139,15 +139,15 @@ void sync_code(uint64_t pa, uint64_t n)
 void vm_init(void)
 {
     vm_up = 1;
-    if (vm_table_fill(boot_pgd, (VMALLOC_BASE >> 30) & 511, VMALLOC_SIZE >> 30) < 0 ||
-        vm_table_fill(boot_pgd, (IOMAP_BASE >> 30) & 511, IOMAP_SIZE >> 30) < 0)
+    if (vm_table_fill(boot_pgd, (VMALLOC_BASE >> PT_TOP_SHIFT) & (PT_ENTRIES - 1), VMALLOC_SIZE >> PT_TOP_SHIFT) < 0 ||
+        vm_table_fill(boot_pgd, (IOMAP_BASE >> PT_TOP_SHIFT) & (PT_ENTRIES - 1), IOMAP_SIZE >> PT_TOP_SHIFT) < 0)
         panic("vm: no memory for the kernel's page tables");
     vm_switch(vm_kernel_pml4());
 }
 
-void vm_space_new(uint64_t *root)
+void vm_space_new(pte_t *root)
 {
-    for (int i = PT_USER_SLOTS; i < 512; i++)
+    for (int i = PT_USER_SLOTS; i < PT_ENTRIES; i++)
         root[i] = boot_pgd[i];
 }
 
@@ -158,7 +158,7 @@ void vm_space_gone(uint64_t pml4)       /* (every CPU that left it dropped its e
 
 void vm_switch(uint64_t pml4)
 {
-    csr_write(satp, 8UL << 60 | pml4 >> 12);
+    csr_write(satp, SATP_MODE | pml4 >> 12);
     __asm__ volatile ("sfence.vma x0, %0" : : "r"(0UL) : "memory");     /* all but the global ones */
     this_cpu->cr3 = pml4;
 }
