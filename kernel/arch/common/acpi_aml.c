@@ -1,4 +1,4 @@
-/* Rainyday aarch64: the ACPI namespace (acpi/acpi.h) on a machine without a
+/* Rainyday, aarch64 and loongarch64: the ACPI namespace (acpi/acpi.h) without a
    device tree: the DSDT and the SSDTs run, and out of them what the static
    tables do not tell (efi_acpi.c made a tree of those): virtio devices in
    memory (LNRO0005), the PCI root's interrupt lines (_PRT) and its window
@@ -25,11 +25,13 @@
 #include "../../lib/string.h"
 #include "../../mm.h"
 #include "../../proc.h"
-#include "../common/common.h"
-#include "arm64.h"
+#include "asm/cpu.h"
+#include "common.h"
 
 static int loaded, disabled;
 static uint64_t xsdt;
+int acpi_s5_type = -1;                  /* what turns the machine off (\_S5) */
+#define LINE(gsi) ((int)(gsi) - ACPI_GSI_BASE)  /* asm/layout.h: how ACPI counts the lines asm/irq.h has */
 
 void acpi_aml_disable(void)
 {
@@ -163,11 +165,14 @@ static int device(aml_node *n, void *arg)
         return 0;
     if (virtio) {
         if (range(crs, 0, &base, &len, &add) == 0 && acpi_res_irq(crs, 0, &irq, &level, &low) == 0) {
-            virtio_mmio_add(base + add, len, irq);
+            virtio_mmio_add(base + add, len, (uint32_t)LINE(irq));
             ++*nvirtio;
         }
-    } else if (!pci_io && range(crs, 1, &base, &len, &add) == 0 && add && base + len <= 0x10000) {
-        pci_io = ioremap(add, base + len);
+    } else {
+        if (range(crs, 0, &base, &len, &add) == 0 && !add)
+            pci_firmware_range(base, len);
+        if (!pci_io && range(crs, 1, &base, &len, &add) == 0 && add && base + len <= 0x10000)
+            pci_io = ioremap(add, base + len);
     }
     aml_put(crs);
     return 0;
@@ -177,7 +182,7 @@ static int device(aml_node *n, void *arg)
 int acpi_root_line(int dev, int pin)
 {
     struct acpi_prt r;
-    return loaded && acpi_ns_pci_route(0, 0, (uint8_t)dev, (uint8_t)pin, &r) == 0 && r.gsi >= 32 ? (int)r.gsi : -1;
+    return loaded && acpi_ns_pci_route(0, 0, (uint8_t)dev, (uint8_t)pin, &r) == 0 && r.gsi >= ACPI_GSI_FIRST ? LINE(r.gsi) : -1;
 }
 
 /* ---- events ---- */
@@ -208,7 +213,7 @@ static void ged_irq(void *arg)
 {
     int i = (int)(long)arg;
     if (ged[i].level)
-        irq_mask((int)ged[i].gsi);      /* (it stays up until the method has looked) */
+        irq_mask(LINE(ged[i].gsi));      /* (it stays up until the method has looked) */
     ged[i].came = 1;
     defer_raise(event_bit);
 }
@@ -225,7 +230,7 @@ static void ged_work(void)
         aml_put(r);
         aml_put(arg);
         if (ged[i].level)
-            irq_unmask((int)ged[i].gsi);
+            irq_unmask(LINE(ged[i].gsi));
     }
 }
 
@@ -262,8 +267,8 @@ static void events_init(void)
         return;
     for (int i = 0; i < nged; i++) {
         if (!ged[i].level)
-            irq_edge((int)ged[i].gsi);
-        irq_register_arg((int)ged[i].gsi, ged_irq, (void *)(long)i);
+            irq_edge(LINE(ged[i].gsi));
+        irq_register_arg(LINE(ged[i].gsi), ged_irq, (void *)(long)i);
     }
 }
 
@@ -289,6 +294,9 @@ void acpi_aml_init(void)
         aml_load_table(t, 0);
     acpi_ns_init_devices();
     loaded = 1;
+    uint8_t a, b;
+    if (acpi_ns_sleep_type(5, &a, &b) == 0)
+        acpi_s5_type = a;
     aml_walk(0, device, &n);
     events_init();
     struct acpi_prt *r;
@@ -403,7 +411,7 @@ int aml_os_pci(int write, uint16_t seg, uint8_t bus, uint8_t dev, uint8_t fn, ui
 void aml_os_stall_us(uint64_t us)
 {
     for (uint64_t end = clock_ns() + us * 1000; clock_ns() < end; )
-        __asm__ volatile ("yield");
+        cpu_relax();
 }
 
 void aml_os_sleep_ms(uint64_t ms)
@@ -419,5 +427,5 @@ uint64_t aml_os_ticks_100ns(void)
 int aml_os_global_lock(int acquire)
 {
     (void)acquire;
-    return 1;                           /* (hardware-reduced ACPI, all of ARM's, has none) */
+    return 1;                           /* (hardware-reduced ACPI has none) */
 }

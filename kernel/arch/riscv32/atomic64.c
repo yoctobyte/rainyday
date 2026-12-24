@@ -1,4 +1,4 @@
-/* Rainyday riscv32: the 64-bit atomic operations the compiler calls for: the
+/* Rainyday riscv32 and mips: the 64-bit atomic operations the compiler calls for: the
    CPU has them for 32 bits only, so one lock for all. The kernel runs with
    interrupts masked: nothing on this CPU comes between. */
 #include <stdint.h>

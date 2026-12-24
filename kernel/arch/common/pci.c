@@ -221,6 +221,83 @@ static void setup_bus(uint8_t bus, int rdev, int turn)
         }
 }
 
+/* ---- a firmware's addresses, kept ---- */
+
+/* The memory below 4 GiB the root passes on, where ACPI says it; and what of
+   it is given out, from the lowest to the highest */
+static uint64_t fw_lo, fw_end, fw_first = ~0ULL, fw_last;
+
+void pci_firmware_range(uint64_t base, uint64_t len)
+{
+    if (!fw_end && len && base + len <= 1ULL << 32) {
+        fw_lo = base;
+        fw_end = base + len;
+    }
+}
+
+static void fw_used(uint64_t at, uint64_t size)
+{
+    if (at < fw_lo || at >= fw_end)
+        return;
+    if (at < fw_first)
+        fw_first = at;
+    if (at + size > fw_last)
+        fw_last = at + size;
+}
+
+/* the BARs of a function that decodes nothing now */
+static void fw_bars(uint8_t bus, uint8_t d, uint8_t f, int n)
+{
+    for (int i = 0; i < n; i++) {
+        uint8_t off = (uint8_t)(0x10 + 4 * i);
+        uint32_t was = pci_cfg_read32(bus, d, f, off), high = 0;
+        if (was & 1)
+            continue;
+        if ((was & 6) == 4) {
+            high = pci_cfg_read32(bus, d, f, (uint8_t)(off + 4));
+            i++;
+        }
+        if (!(was & ~0xFu) || high)
+            continue;
+        pci_cfg_write32(bus, d, f, off, 0xFFFFFFFFu);
+        uint32_t mask = pci_cfg_read32(bus, d, f, off) & ~0xFu;
+        pci_cfg_write32(bus, d, f, off, was);
+        fw_used(was & ~0xFu, mask & -mask);
+    }
+}
+
+/* a bridge's memory window (its register 0x20) is open; 0: never written */
+static int fw_open(uint32_t w)
+{
+    return (w & 0xFFF0) && (w & 0xFFF0) <= (w >> 16 & 0xFFF0);
+}
+
+/* the root's bridges with nothing behind them and no window (a slot that is
+   empty: not every firmware leaves room for what comes later) get one, past
+   all that is given out, or before it */
+static void fw_slots(void)
+{
+    if (!fw_end)                        /* (ACPI did not say) */
+        return;
+    uint64_t at = fw_last ? (fw_last + 0xFFFFF) & ~0xFFFFFULL : fw_lo, end = fw_end;
+    if (fw_last && at + 32 * HOT_MEM > end && fw_first - fw_lo > end - at) {
+        at = (fw_lo + 0xFFFFF) & ~0xFFFFFULL;
+        end = fw_first;
+    }
+    for (int dev = 0; dev < 32; dev++)
+        for (int fn = 0; fn < 8; fn++) {
+            uint8_t d = (uint8_t)dev, f = (uint8_t)fn;
+            if ((pci_cfg_read32(0, d, f, 0) & 0xFFFF) == 0xFFFF)
+                continue;
+            uint32_t sub = pci_cfg_read32(0, d, f, 0x18) >> 8 & 0xFF;
+            if ((pci_cfg_read32(0, d, f, 0x0C) >> 16 & 0x7F) != 1 || !sub || fw_open(pci_cfg_read32(0, d, f, 0x20)) ||
+                (pci_cfg_read32((uint8_t)sub, 0, 0, 0) & 0xFFFF) != 0xFFFF || at + HOT_MEM > end)
+                continue;
+            pci_cfg_write32(0, d, f, 0x20, (uint32_t)(at >> 16 & 0xFFF0) | (uint32_t)((at + HOT_MEM - 1) & 0xFFF00000u));
+            at += HOT_MEM;
+        }
+}
+
 /* everything on bus as the firmware set it up ("linux,pci-probe-only": it
    gave the addresses out, and did not say which are free) */
 static void keep_bus(uint8_t bus, int rdev, int turn)
@@ -240,7 +317,12 @@ static void keep_bus(uint8_t bus, int rdev, int turn)
                 irq = rdev < 0 ? line_of(dev, pin) : line_of(rdev, (pin - 1 + dev + turn) % 4 + 1);
             pci_cfg_write32(bus, d, f, 0x3C, (line & ~0xFFu) | (irq > 0 && irq < 255 ? (uint32_t)irq : 0xFF));
             if ((type & 0x7F) == 1) {
-                uint32_t b = pci_cfg_read32(bus, d, f, 0x18);
+                uint32_t b = pci_cfg_read32(bus, d, f, 0x18), w = pci_cfg_read32(bus, d, f, 0x20);
+                pci_cfg_write32(bus, d, f, 4, cmd & ~7u);
+                fw_bars(bus, d, f, 2);
+                pci_cfg_write32(bus, d, f, 4, cmd);
+                if (fw_open(w))
+                    fw_used((uint64_t)(w & 0xFFF0) << 16, ((uint64_t)((w >> 16 & 0xFFF0) - (w & 0xFFF0)) << 16) + 0x100000);
                 uint8_t sub = (uint8_t)(b >> 8), top = (uint8_t)(b >> 16);
                 if (sub > bus && top >= sub && top <= bus_max) {
                     if (top > last_bus)
@@ -250,6 +332,7 @@ static void keep_bus(uint8_t bus, int rdev, int turn)
                 }
             } else {
                 pci_cfg_write32(bus, d, f, 4, cmd & ~7u);       /* (a driver turns on what it uses) */
+                fw_bars(bus, d, f, (type & 0x7F) ? 0 : 6);
                 for (int i = 0; i < 6 && !(type & 0x7F) && !pci_io; i++) {      /* no way to the I/O ports: none given */
                     uint32_t b = pci_cfg_read32(bus, d, f, (uint8_t)(0x10 + 4 * i));
                     if (b & 1)
@@ -278,6 +361,7 @@ int pci_cfg_present(void)
         keep_bus(0, -1, 0);
     else
         setup_bus(0, -1, 0);
+    fw_slots();
     is = 1;
     return 1;
 }

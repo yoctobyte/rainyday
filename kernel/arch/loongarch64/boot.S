@@ -1,6 +1,7 @@
 /*
  * Rainyday loongarch64: the way in, as Linux's kernel is entered (QEMU's
- * -kernel with an ELF file): direct addressing (no translation), a0 = 1, a1 =
+ * -kernel; UEFI enters arch/common/efi_stub.c, which comes here with a device
+ * tree): direct addressing (no translation), a0 = 1, a1 =
  * the command line, a2 = the EFI system table, all physical; the other cores
  * wait in the firmware for a mailbox message (smp.c). Here: the CPU's
  * windows (the direct map), the page tables' registers, the TLB's refill.
@@ -11,18 +12,110 @@
 
         .section .head.text, "ax"
         .globl _start
-_start:
+        /* Linux's header for LoongArch (its image-header.h), a PE program's too */
+_start: .ascii  "MZ\0\0"
+        .long   0
+        .quad   0x200000 + kernel_entry - _start        /* physical addresses */
+        .quad   _image_size
+        .quad   0x200000                /* where it is to be loaded */
+        .quad   0, 0, 0
+        .long   0x818223cd
+        .long   pe - _start
+
+        /* the PE32+ headers (UEFI 2.10, 2.1.1; the PE format's own names), the
+           file's offsets the same as memory's; efi_entry: arch/common/efi_stub.c */
+        .balign 8
+pe:     .ascii  "PE\0\0"
+        .short  0x6264, 2               /* Machine: LOONGARCH64; sections */
+        .long   0, 0, 0
+        .short  sections - optional
+        .short  0x206                   /* an executable, without line numbers and debug data */
+optional:
+        .short  0x20B                   /* PE32+ */
+        .byte   2, 0
+        .long   _pe_text_size, _pe_data_size, 0
+        .long   _pe_entry
+        .long   0x1000                  /* BaseOfCode */
+        .quad   0                       /* ImageBase */
+        .long   0x1000, 0x1000          /* SectionAlignment, FileAlignment */
+        .short  0, 0
+        .short  3, 0                    /* the image's version: 3 on, loaders offer the initramfs by LoadFile2 */
+        .short  0, 0
+        .long   0
+        .long   _image_size, 0x1000     /* SizeOfImage, SizeOfHeaders */
+        .long   0
+        .short  10, 0x100               /* an EFI application; NX_COMPAT */
+        .quad   0, 0, 0, 0              /* stack and heap */
+        .long   0, 6
+        .quad   0, 0, 0, 0, 0, 0        /* the directories: none */
+sections:
+        .ascii  ".text\0\0\0"
+        .long   _pe_text_size, 0x1000, _pe_text_size, 0x1000, 0, 0
+        .short  0, 0
+        .long   0x60000020              /* code, executed and read */
+        .ascii  ".data\0\0\0"
+        .long   _pe_data_all, _pe_data, _pe_data_size, _pe_data, 0, 0
+        .short  0, 0
+        .long   0xC0000040              /* read and written */
+        .balign 4096
+
+/* efi_enter(copy, tree, bytes): UEFI has let go. On in the copy, which is out
+   of the way, and by the window (the firmware's translation, wherever its
+   tables are, is done with); the kernel to its place, and in */
+        .globl  efi_enter
+efi_enter:
+        li.w    $t0, 4
+        csrxchg $zero, $t0, CSR_CRMD    /* no interrupts */
+        move    $s0, $a0
+        move    $s1, $a1
+        move    $s2, $a2
+        dbar    0
+        ibar    0
+        bl      windows
+        li.d    $t2, DIRECT_MAP
+        or      $s0, $s0, $t2
+        la.pcrel $t0, 1f
+        la.pcrel $t1, _start
+        sub.d   $t0, $t0, $t1
+        add.d   $t0, $t0, $s0
+        jr      $t0
+1:      li.d    $t0, KERNEL_VMA
+        add.d   $t1, $s0, $s2
+2:      ld.d    $t2, $s0, 0
+        st.d    $t2, $t0, 0
+        addi.d  $s0, $s0, 8
+        addi.d  $t0, $t0, 8
+        bltu    $s0, $t1, 2b
+        dbar    0
+        ibar    0
+        move    $a0, $zero              /* (not as Linux is entered: a1 is a device tree) */
+        move    $a1, $s1
+        li.d    $t0, KERNEL_VMA
+        la.pcrel $t1, kernel_entry
+        la.pcrel $t2, _start
+        sub.d   $t1, $t1, $t2
+        add.d   $t0, $t0, $t1
+        jr      $t0
+
+        .globl  kernel_entry
+kernel_entry:
         move    $s0, $a1
         move    $s1, $a2
+        move    $s2, $a0
         bl      windows
         la.pcrel $t0, __bss_start
         la.pcrel $t1, _end
 1:      st.d    $zero, $t0, 0
         addi.d  $t0, $t0, 8
         bltu    $t0, $t1, 1b
-        la.pcrel $t0, boot_args
+        bnez    $s2, 2f
+        la.pcrel $t0, boot_dtb          /* (from efi_enter) */
+        st.d    $s0, $t0, 0
+        b       3f
+2:      la.pcrel $t0, boot_args
         st.d    $s0, $t0, 0
         st.d    $s1, $t0, 8
+3:
         la.pcrel $r21, cpu_entries      /* CPU 0 */
         la.pcrel $sp, boot_stack_top
         move    $fp, $zero

@@ -102,8 +102,6 @@ void machine_halt(int code)
 
 void machine_restart(void) { malta_reset(); }
 void machine_stop_others(void) { }
-void smp_start(void) { }
-void ipi_send(int cpu, int what) { (void)cpu; (void)what; }
 
 void arch_init_early(void)
 {
@@ -123,10 +121,12 @@ int arch_param(const char *w)
 
 void arch_init_devices(void)
 {
+    cps_init();
     if (malta_irq_init() < 0) {
         kprintf("rainyday: no interrupt controller this knows (an i8259)\n");
         machine_halt(0x11);
     }
     console_irq_enable();
     timer_cpu_init();
+    smp_start();                        /* the other CPUs: idle until there is work */
 }

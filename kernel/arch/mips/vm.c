@@ -1,5 +1,5 @@
 /* Rainyday mips: the TLB, which software fills (boot.S), and the caches, for
-   arch/common/vm.c. The TLB has one address space at a time: a switch
+   arch/common/vm.c and tlb.c. The TLB has one address space at a time: a switch
    empties it (16 to 64 entries: less than numbering spaces would cost).
 
    The caches are looked up by virtual address. Where one way of the data
@@ -15,26 +15,25 @@
 #include "pt.h"
 
 extern uint64_t empty_pgd[512];         /* boot.S */
-extern uint32_t pgd_current;
 void tlb_empty(void);
 void tlb_drop_page(uint32_t va);
 
 int pat_wc = 0;                         /* (write-combining: uncached) */
 
-/* A pair of pages is one entry, so one that was not there may be in the TLB
-   as such beside its neighbour: dropped too */
-void tlb_inval(uint64_t pml4, uint64_t va)
-{
-    if (pml4 == vm_kernel_pml4() || pml4 == this_cpu->cr3)
-        tlb_drop_page((uint32_t)va);
-}
+void tlb_here_all(void) { tlb_empty(); }
+void tlb_drop(uint64_t va) { tlb_drop_page((uint32_t)va); }
 
-void tlb_made(uint64_t pml4, uint64_t va) { tlb_inval(pml4, va); }
-void tlb_tables(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; tlb_empty(); }      /* (a 2 MiB page, or 512) */
-void tlb_wait(void) { }
-void tlb_all(void) { tlb_empty(); }
-void tlb_poll(void) { }
-void bkl_taken(void) { }
+/* A pair of pages is one entry, so one that was not there may be in the TLB
+   as such beside its neighbour: dropped too. (Another CPU's faults once more
+   and trap() drops it there; kernel memory: tlb.c) */
+void tlb_made(uint64_t pml4, uint64_t va)
+{
+    int kernel = pml4 == vm_kernel_pml4();
+    if (kernel || pml4 == this_cpu->cr3)
+        tlb_drop_page((uint32_t)va);
+    if (kernel)
+        tlb_maps_changed();
+}
 
 #define cache(op, at) __asm__ volatile (".set push\n\t.set mips32r2\n\tcache %0, 0(%1)\n\t.set pop" : : "i"(op), "r"(at) : "memory")
 
@@ -44,6 +43,14 @@ static uint32_t cache_size(int shift, uint32_t *line)
     uint32_t c = read_c0(16, 1) >> shift, l = c >> 3 & 7, s = c >> 6 & 7;
     *line = l ? 2u << l : 0;
     return *line * (s == 7 ? 32 : 64u << s) * ((c & 7) + 1);
+}
+
+void code_here(void)
+{
+    uint32_t line, size = cache_size(16, &line);
+    for (uint32_t a = KSEG0; size && a < KSEG0 + size; a += line)
+        cache(0x00, a);                 /* by its place, gone */
+    __asm__ volatile ("sync\n\tehb");
 }
 
 /* bytes at pa about to be run as code: out of the data cache, and the
@@ -56,10 +63,8 @@ void sync_code(uint64_t pa, uint64_t n)
         for (a &= ~(line - 1); a < end; a += line)
             cache(0x19, a);             /* hit, written back */
     __asm__ volatile ("sync");
-    size = cache_size(16, &line);
-    for (a = KSEG0; size && a < KSEG0 + size; a += line)
-        cache(0x00, a);                 /* by its place, gone */
-    __asm__ volatile ("sync\n\tehb");
+    code_here();
+    tlb_code_changed();
 }
 
 void vm_init(void)
@@ -71,10 +76,12 @@ void vm_init(void)
 /* under the big lock */
 void vm_switch(uint64_t pml4)
 {
-    if (this_cpu->cr3 == pml4)
-        return;
-    pgd_current = (uint32_t)(unsigned long)(pml4 == vm_kernel_pml4() ? (void *)empty_pgd : P2V(pml4));
+    int same = this_cpu->cr3 == pml4;
     this_cpu->cr3 = pml4;
+    tlb_switching();
+    if (same)
+        return;
+    cpu_entries[cpu_index()].pgd = (uint32_t)(unsigned long)(pml4 == vm_kernel_pml4() ? (void *)empty_pgd : P2V(pml4));
     tlb_empty();
 }
 

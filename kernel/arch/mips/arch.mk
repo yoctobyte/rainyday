@@ -2,11 +2,12 @@
 # routers), its own files and how it is built (included by the Makefile after
 # the profile). boot.S first. clang and lld (TOOLCHAIN=gcc) only.
 # The kernel must not touch the FPU's registers (a program's are in them).
-ARCH_SRCS := arch/mips/boot.S arch/mips/entry.S arch/mips/uaccess.S arch/mips/malta_dtb.S arch/mips/canary.c arch/mips/div.c arch/mips/atomic64.c \
-        arch/mips/cpu.c arch/mips/insn.c arch/mips/vm.c arch/mips/timer.c arch/mips/malta.c \
+ARCH_SRCS := arch/mips/boot.S arch/mips/entry.S arch/mips/uaccess.S arch/mips/malta_dtb.S arch/mips/canary.c arch/mips/div.c arch/riscv32/atomic64.c \
+        arch/mips/cpu.c arch/mips/smp.c arch/mips/insn.c arch/mips/vm.c arch/mips/timer.c arch/mips/malta.c \
         arch/mips/setup.c arch/mips/thread.c arch/mips/signal.c arch/mips/abi.c arch/mips/cpuinfo.c \
         $(call unit,PTRACE,arch/mips/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c)
 ARCH_PCI_HOST := arch/mips/malta.c
+ARCH_SRCS += arch/common/tlb.c
 include arch/common/common.mk
 
 ifneq ($(TOOLCHAIN),gcc)

@@ -31,6 +31,7 @@
 #define ARCH_MACHINE "mips"                  /* uname's machine */
 #define ELF_MACHINE 8                        /* EM_MIPS */
 #define ARCH_AUDIT 0x00000008                /* AUDIT_ARCH_MIPS */
+#define ARCH_TLB_STALE_PAIRS                 /* the TLB may hold "not valid" pages, which must not lie beside a 2 MiB one (tlb.c) */
 #define ARCH_NO_STEP                         /* no single step in the CPU */
 #define ARCH_TCP_BUF (64 * 1024)             /* each way (tcp.c): the vmalloc area is 512 MiB */
 #define ARCH_KSTACK_SIZE (24 * 1024)         /* (each call takes 16 bytes for its arguments, the registers more) */

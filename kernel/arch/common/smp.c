@@ -37,7 +37,8 @@ static void leave(struct cpu *c)
     tlb_poll();
     if (!c->flush)
         return;
-    vm_switch(vm_kernel_pml4());
+    if (c->cr3 == c->flush_pml4)        /* (else on another process's by now: those stay) */
+        vm_switch(vm_kernel_pml4());
     __atomic_store_n(&c->flush, 0, __ATOMIC_RELEASE);
 }
 
@@ -107,6 +108,7 @@ void tlb_release(uint64_t pml4)
     for (int i = 0; i < MAXCPU; i++) {
         asked[i] = i != me && cpus[i].online && cpus[i].cr3 == pml4;
         if (asked[i]) {
+            cpus[i].flush_pml4 = pml4;
             __atomic_store_n(&cpus[i].flush, 1, __ATOMIC_SEQ_CST);
             ipi_send(i, IPI_FLUSH);
         }

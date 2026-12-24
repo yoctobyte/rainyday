@@ -138,6 +138,8 @@ void vm_switch(uint64_t pml4)
     int me = cpu_index();
     if (branch_flush && this_cpu->cr3 != pml4 && pml4 != vm_kernel_pml4())
         flush_branches(branch_flush);   /* (0163: Spectre v2) */
+    this_cpu->cr3 = pml4;
+    tlb_switching();
     if (++pid_now[me] == PIDS) {
         pid_now[me] = 1;
         tlb_here_all();
@@ -147,5 +149,4 @@ void vm_switch(uint64_t pml4)
     __asm__ volatile ("ptesync" : : : "memory");
     spr_write(SPR_PID, pid);
     __asm__ volatile ("isync" : : : "memory");
-    this_cpu->cr3 = pml4;
 }

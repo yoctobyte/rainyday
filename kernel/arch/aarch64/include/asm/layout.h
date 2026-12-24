@@ -27,6 +27,8 @@
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM, by UEFI near its end: dtb.c */
 #define ARCH_ACPI_LINES                      /* acpi_aml.c, with CONFIG_AML */
+#define ACPI_GSI_BASE 0                      /* (ACPI's number of a line is the GIC's; shared ones from 32) */
+#define ACPI_GSI_FIRST 32
 #define EFI_ACPI_TREE                        /* efi_acpi.c: UEFI with ACPI and no device tree */
 #define ARCH_TTY_NAME "ttyAMA0"                /* another node for ttyS0 */
 #define ARCH_AUDIT 0xC00000B7                /* AUDIT_ARCH_AARCH64 */

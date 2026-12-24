@@ -26,13 +26,18 @@ long arch_cpuinfo(char *buf, size_t n)
     const char *model = fdt_prop(0, "model", &l);
     uint64_t base, hz;
     clock_base(&base, &hz);
-    long len = ksnprintf(buf, n, "system type\t\t: %s\nmachine\t\t\t: %s\nprocessor\t\t: 0\ncpu model\t\t: MIPS %s V%u.%u",
-                         model ? model : "unknown", model ? model : "unknown", name, (unsigned)(id >> 5 & 7), (unsigned)(id >> 2 & 7));
-    if (fpu_there && len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len, "  FPU V%u.%u", (unsigned)(fpu_id() >> 4 & 15), (unsigned)(fpu_id() & 15));
-    if (len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len, "\nBogoMIPS\t\t: %llu.%02llu\nwait instruction\t: yes\nmicrosecond timers\t: yes\n"
-                         "tlb_entries\t\t: %u\nisa\t\t\t: mips1 mips2 mips32r1 mips32r2\n\n",
-                         (unsigned long long)hz / 500000, (unsigned long long)hz / 5000 % 100, (unsigned)tlb);
+    long len = ksnprintf(buf, n, "system type\t\t: %s\nmachine\t\t\t: %s\n", model ? model : "unknown", model ? model : "unknown");
+#define ADD(...) (len < (long)n ? (void)(len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__)) : (void)0)
+    for (int c = 0; c < MAXCPU; c++) {  /* (the CPUs taken as alike) */
+        if (!cpus[c].online)
+            continue;
+        ADD("processor\t\t: %d\ncpu model\t\t: MIPS %s V%u.%u", c, name, (unsigned)(id >> 5 & 7), (unsigned)(id >> 2 & 7));
+        if (fpu_there)
+            ADD("  FPU V%u.%u", (unsigned)(fpu_id() >> 4 & 15), (unsigned)(fpu_id() & 15));
+        ADD("\nBogoMIPS\t\t: %llu.%02llu\nwait instruction\t: yes\nmicrosecond timers\t: yes\n"
+            "tlb_entries\t\t: %u\nisa\t\t\t: mips1 mips2 mips32r1 mips32r2\n\n",
+            (unsigned long long)hz / 500000, (unsigned long long)hz / 5000 % 100, (unsigned)tlb);
+    }
+#undef ADD
     return len < (long)n ? len : (long)n;
 }

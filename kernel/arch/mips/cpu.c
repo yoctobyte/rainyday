@@ -13,9 +13,9 @@
 #include "../../kprintf.h"
 #include "../../kprof.h"
 #include "../../uaccess.h"
+#include "../common/common.h"
 #include "mips.h"
 
-struct cpu_entry cpu_entry;
 int fpu_there, tls_there;
 
 void cpu_init(void)
@@ -201,6 +201,8 @@ void trap(struct trapframe *tf)
         current->orig_nr = (uint64_t)-1;        /* not a syscall */
 
     if (tf->vector == EXC_INT) {
+        if (tf->cause & tf->status & ST_IM_IPI)
+            ipi_handle();
         irq_handle(tf->cause & tf->status & ST_IM, user);
         goto out;
     }
@@ -210,6 +212,8 @@ void trap(struct trapframe *tf)
     int user_page = is_page_fault(tf) && tf->addr < USER_TOP;
     if (user_page && current && !stray_user_access(tf) && tf->vector != EXC_NO_EXEC)    /* (the page is there) */
         pf = uvm_fault(current, tf->addr, tf->vector != EXC_TLBL);
+    if (pf == 0)                        /* (this CPU may remember the pair as it was: tlb_made) */
+        tlb_drop(tf->addr);
     if (pf == 0 || (pf == -ENOMEM && oom_fault(user))) {
         /* a user page the process may touch, now mapped; or no memory for
            it and a process killed to make room: the access goes again */

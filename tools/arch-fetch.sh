@@ -60,21 +60,28 @@ fi
 tar -C root --no-same-owner -xzf "$f"
 tar -C bb -xzf bb.apk 2>/dev/null
 fi
-if [[ $arch == riscv64 || $arch == riscv32 || $arch == mips ]]; then
-  want="libc6-dev-$deb-cross linux-libc-dev-$deb-cross libgcc-14-dev-$deb-cross"
-  [[ $arch == riscv32 ]] && want=linux-libc-dev-riscv64-cross     # (its headers are for both widths)
-  debian=https://deb.debian.org/debian
+from_debian() {                 # packages of Debian stable, by its index and its sums
+  local debian=https://deb.debian.org/debian path sum f
   get Packages.xz "$debian/dists/stable/main/binary-amd64/Packages.xz"
-  xz -dc Packages.xz | awk -v want="$want" '
+  xz -dc Packages.xz | awk -v want="$*" '
     BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) need[w[i]] = 1 }
     /^Package: / { p = $2 } /^Filename: / { f = $2 } /^SHA256: / { if (p in need) { print f, $2; delete need[p] } }' > debs
-  [[ $(wc -l < debs) == $(wc -w <<< "$want") ]] || { echo "arch-fetch: Debian's index lacks a package" >&2; exit 1; }
+  [[ $(wc -l < debs) == $# ]] || { echo "arch-fetch: Debian's index lacks a package" >&2; exit 1; }
   while read -r path sum; do
     f=$(basename "$path"); get "$f" "$debian/$path"
     echo "$sum  $f" | sha256sum -c
   done < debs
+}
+if [[ $arch == riscv32 ]]; then
+  from_debian linux-libc-dev-riscv64-cross      # (its headers are for both widths)
+elif [[ $arch == riscv64 || $arch == mips ]]; then
+  from_debian "libc6-dev-$deb-cross" "linux-libc-dev-$deb-cross" "libgcc-14-dev-$deb-cross"
 else
   apt-get download "libc6-dev-$deb-cross" "linux-libc-dev-$deb-cross" "libgcc-15-dev-$deb-cross" >/dev/null
+fi
+if [[ $arch == loongarch64 ]]; then             # (its UEFI firmware: archtest.sh)
+  from_debian qemu-efi-loongarch64
+  mkdir efi && dpkg-deb -x qemu-efi-loongarch64_*.deb efi && cp efi/usr/share/qemu-efi-loongarch64/QEMU_EFI.fd "$d/"
 fi
 for p in ./*-cross_*.deb; do dpkg-deb -x "$p" sysroot; done
 if [[ $arch == riscv32 ]]; then          # the sysroot as Debian's cross packages lay it out, then busybox with it

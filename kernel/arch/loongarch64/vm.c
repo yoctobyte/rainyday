@@ -58,7 +58,8 @@ void vm_space_gone(uint64_t pml4) { (void)pml4; }       /* (every CPU that left 
 
 void vm_switch(uint64_t pml4)
 {
+    this_cpu->cr3 = pml4;
+    tlb_switching();
     csr_write(CSR_PGDL, pml4 == vm_kernel_pml4() ? image_phys(empty_pgd) : pml4);
     flush_programs();
-    this_cpu->cr3 = pml4;
 }

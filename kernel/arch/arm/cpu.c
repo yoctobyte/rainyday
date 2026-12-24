@@ -23,6 +23,7 @@ void cpu_init(void)
     uint32_t mvfr0;
     __asm__ volatile (".fpu neon\n\tvmrs %0, mvfr0" : "=r"(mvfr0));
     fpu_d32 = (mvfr0 & 0xF) == 2;
+    predictor_check();
     write_cp(0, 0, c13, c0, 2);         /* no TLS yet */
     write_cp(0, 0, c13, c0, 3);
     isb();
@@ -172,6 +173,8 @@ static int stray_user_access(struct trapframe *tf)
 void trap(struct trapframe *tf)
 {
     int user = tf_user(tf);
+    if (user && is_abort(tf) && tf->far >= USER_TOP)
+        predictor_flush();              /* (a program at a kernel address: it may be training) */
     if (tf->vector == VEC_UNDEF)        /* (the CPU left it past the instruction) */
         tf->pc -= tf->cpsr & PSR_T ? 2 : 4;
     if (tf->vector == VEC_UNDEF && tf->pc == (uint32_t)(unsigned long)semihost_hlt) {

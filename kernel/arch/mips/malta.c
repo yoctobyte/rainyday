@@ -24,7 +24,7 @@
 #define NIRQ  16
 #define NLINE 32
 static struct line { int irq; void (*fn)(void); void (*fn_arg)(void *); void *arg; } lines[NLINE];
-static uint32_t counts[NIRQ], timer_count;
+static uint32_t counts[NIRQ], own[MAXCPU][2];   /* (the board's: the first CPU has them); each CPU's timer, messages */
 static uint16_t masked = 0xFFFB;        /* (line 2: the second controller) */
 
 int irq_spec(const uint32_t *c, int n, int *level)
@@ -130,9 +130,11 @@ static int poll(uint32_t port)          /* the line it would interrupt with, tak
 void irq_handle(uint32_t pending, int user)
 {
     if (pending & ST_IM_TIMER) {
-        timer_count++;
+        own[cpu_index()][0]++;
         timer_irq(user);
     }
+    if (pending & ST_IM_IPI)
+        own[cpu_index()][1]++;
     if (!(pending & ST_IM_PIC))
         return;
     int irq = poll(0x20), any = 0;
@@ -166,21 +168,42 @@ void irq_handle(uint32_t pending, int user)
 
 uint64_t irq_total(void)
 {
-    uint64_t t = timer_count;
+    uint64_t t = 0;
     for (int i = 0; i < NIRQ; i++)
         t += counts[i];
+    for (int c = 0; c < MAXCPU; c++)
+        t += own[c][0] + own[c][1];
     return t;
 }
 
 long arch_interrupts(char *buf, size_t n)
 {
-    long len = ksnprintf(buf, n, "           CPU0  \n");
-    for (int i = 0; i < NIRQ && len < (long)n; i++)
-        if (counts[i])
-            len += ksnprintf(buf + len, n - (size_t)len, "%3d: %10u  XT-PIC  device\n", i, counts[i]);
-    if (len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len, "TIM: %10u  MIPS  timer\n", timer_count);
-    return len;
+    long len = ksnprintf(buf, n, "    ");
+#define ADD(...) (len < (long)n ? (void)(len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__)) : (void)0)
+    for (int c = 0; c < MAXCPU; c++)
+        if (cpus[c].online)
+            ADD("       CPU%d", c);
+    ADD("\n");
+    for (int i = 0; i < NIRQ; i++) {
+        if (!counts[i])
+            continue;
+        ADD("%3d:", i);
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                ADD(" %10u", c ? 0 : counts[i]);
+        ADD("  XT-PIC  device\n");
+    }
+    for (int k = 0; k < 2; k++) {
+        if (k && ncpu < 2)
+            continue;
+        ADD(k ? "IPI:" : "TIM:");
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                ADD(" %10u", own[c][k]);
+        ADD(k ? "  MIPS  messages between CPUs\n" : "  MIPS  timer\n");
+    }
+#undef ADD
+    return len < (long)n ? len : (long)n;
 }
 
 /* ---- the CPU's counter against the i8254, which counts 1193182 a second ---- */

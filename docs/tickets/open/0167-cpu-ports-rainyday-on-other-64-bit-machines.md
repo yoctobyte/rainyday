@@ -315,3 +315,31 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Test programs on the P5600:* it has no MIPS16, which OpenWrt's busybox is made of (and QEMU 10.2.1 aborts at such a jump):
   units.sh starts them from tools/unitinit.c there; no archtest on it.
 - 2026-12-24: pxx (237f989dad) assembles aarch64's six .S files: the same bytes and relocations as clang's. No image linked or booted by it yet.
+- 2026-12-24: **MIPS on more than one CPU** (kernel/arch/mips/smp.c; QEMU's Malta with P5600s, `-smp 2` and 4): the coherence manager
+  finds and starts them, its interrupt controller (GIC) carries the board's interrupts to the first CPU and messages between them. Which
+  CPU it is on the kernel reads from Context's upper bits, which every MIPS32 has: the same image runs on a 24K. TLBs of the others by
+  message (arch/common/tlb.c, as loongarch64 and ppc64le). Count is each CPU's own: a new CPU asks the first for its counter 100 times
+  and sets its own by the quickest answer, if it is off by more than that took.
+  *Only what QEMU has:* processors of one core. A second core of a real chip must set up its caches and join the coherent domain first: it
+  is named at boot and left alone. MIPS16 again: no archtest on these CPUs, units only.
+  *In arch/common/tlb.c, for LoongArch too:* where a 2 MiB page takes the place of small ones, the TLB may still hold "not valid" pairs of
+  them, on any CPU; all of the 2 MiB is dropped now, not its first page alone.
+  *Found by the long run, not by the short ones:* the GIC has a timer of its own, let through after a reset; its count is round after 43 s,
+  and from then on both CPUs did nothing but take its interrupt. Each CPU now turns all its own sources off first.
+- 2026-12-24: **LoongArch by UEFI, with ACPI and no device tree**, as its real machines are. The Image is Linux's format for LoongArch now
+  (a PE program too; it was the ELF file, which QEMU still takes as well): UEFI starts it, and QEMU's `-kernel` from 10.0 on. The stub
+  (arch/common/efi_stub.c, with aarch64 and riscv64) makes the device tree out of the MADT (cores, message and line controllers), FADT
+  (off and reset: hardware-reduced ACPI's registers), SPCR and MCFG; the DSDT tells the rest later: PCI's lines, the ports, S5, the
+  power button. aarch64's code for both is shared now: arch/common/efi_tree.h, arch/common/acpi_aml.c.
+  The kernel runs where it is linked (2 MiB), and Debian's firmware uses that memory itself until it lets go: the copy is moved there
+  after ExitBootServices, if the memory map says all of it is given back; else the stub says so and returns.
+  Tested with Debian's qemu-efi-loongarch64 only (tools/arch-fetch.sh fetches it; archtest machine `uefi-acpi`). *Not done:* machines
+  with the older PM1 registers (3A5000 boards with a 7A bridge) are not turned off by ACPI, more than one EIOINTC (two packages) is
+  not looked at, single step still missing.
+  Debian's firmware gives an empty hotplug slot no memory: arch/common/pci.c gives each such port 2 MiB of the root's range, as the DSDT's
+  _CRS tells it, past or before all that is given out (aarch64 with ACPI too).
+- 2026-12-24: two bugs of arch/common with CONFIG_BIGLOCK=n, found by reading for 0192: a CPU asked to leave a dying program's tables left
+  whatever tables it was on by then (smp.c, as x86-64's 7e6159bf); and the TLBs flushed by message (loongarch64, ppc64le, mips) relied
+  on the big lock being taken before a new process's kernel stack is used, which the scheduler no longer does (tlb.c: tlb_switching).
+  Kernels with n, 4 CPUs, six tests on each of the six ports with several CPUs and this code: pass (smptest's timing on two of them alone).
+  conntest's limit (100 of 200 connections within 5 ms) is missed on emulated CPUs when the host is busy, with one CPU as with two.

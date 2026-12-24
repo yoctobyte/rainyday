@@ -156,6 +156,8 @@ static int asid_get(uint64_t pml4)
 void vm_switch(uint64_t pml4)
 {
     int none = pml4 == vm_kernel_pml4();
+    if (!none && this_cpu->cr3 != pml4)
+        predictor_flush();              /* (0163: Spectre v2) */
     write_cp64(none ? image_phys(empty_pgd) : pml4 | (uint64_t)asid_get(pml4) << 48, 0, c2);       /* TTBR0 */
     isb();
     this_cpu->cr3 = pml4;

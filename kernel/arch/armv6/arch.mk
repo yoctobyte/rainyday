@@ -3,7 +3,7 @@
 # leads. clang and lld (TOOLCHAIN=gcc) only, as arm.
 ARCH_SRCS := arch/armv6/boot.S arch/arm/entry.S arch/arm/kuser.S arch/arm/uaccess.S arch/arm/fpu.S arch/arm/aeabi.S arch/armv6/div32.S arch/arm/div.c \
         arch/arm/canary.c arch/arm/cpu.c arch/armv6/vm.c arch/armv6/bcm2835.c arch/armv6/setup.c \
-        arch/arm/thread.c arch/arm/signal.c arch/arm/cpuinfo.c \
+        arch/arm/thread.c arch/arm/signal.c arch/arm/cpuinfo.c arch/arm/flaws.c \
         arch/common/smp.c arch/common/timer.c arch/common/dtb.c arch/common/rtc.c arch/common/serial.c lib/fdt.c \
         $(call unit,SCREEN,arch/common/bootfb.c) $(call unit,PTRACE,arch/arm/ptrace_regs.c)
 

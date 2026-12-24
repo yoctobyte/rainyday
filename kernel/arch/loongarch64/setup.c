@@ -9,6 +9,7 @@
 #include "../../console.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
+#include "../common/common.h"
 #include "loongarch.h"
 
 volatile uint8_t *pci_io;               /* PCI's I/O ports (asm/io.h); 0: none */
@@ -74,6 +75,8 @@ static void turn(const struct knob *k)
 
 void machine_halt(int code)
 {
+    if (acpi_s5_type >= 0)              /* (the DSDT's word: SLP_TYP, SLP_EN) */
+        off_knob.value = (uint32_t)acpi_s5_type << 2 | 1 << 5;
     if (code == 0x10) {                 /* shut down (after a panic the machine stays, to be read) */
         turn(&off_knob);
         kprintf("rainyday: the machine did not turn off: it is safe to turn it off now\n");

@@ -21,7 +21,8 @@ struct cpu {
     volatile int idle;                  /* halted, with nothing to run */
     volatile int polling;               /* idle, but awake a while first (idle_poll) */
     volatile int online;
-    volatile int flush;                 /* asked by another CPU: leave the page tables it is on */
+    volatile int flush;                 /* asked by another CPU: leave the page tables */
+    volatile uint64_t flush_pml4;       /* (which: it may have loaded others since) */
     uint64_t id;                        /* its number, as the hardware and the device tree name it */
     uint64_t cr3;                       /* the user page tables loaded (vm_kernel_pml4(): none) */
     uint64_t ticks;                     /* the tick count this CPU's timer last saw */

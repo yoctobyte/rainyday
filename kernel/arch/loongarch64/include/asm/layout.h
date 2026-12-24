@@ -6,7 +6,13 @@
 #define RAINYDAY_ASM_LAYOUT_H
 
 #define DIRECT_MAP      0x9000000000000000
+#define ARCH_TLB_STALE_PAIRS                 /* (boot.S: "not valid" pages go into the TLB: tlb.c) */
 #define ARCH_IMAGE_OFFSET 0
+#define ARCH_ACPI_LINES                     /* arch/common/acpi_aml.c, with CONFIG_AML */
+#define ACPI_GSI_BASE 64                    /* (ACPI's number of the bridge's line 0) */
+#define ACPI_GSI_FIRST 64
+#define EFI_ACPI_TREE                       /* efi_acpi.c: UEFI with ACPI and no device tree */
+#define EFI_KERNEL_AT 0x200000              /* (it is linked there; the firmware's own until it lets go) */
 #define ARCH_KERNEL_DELTA                   /* (boot.S's kernel_delta: 0x200000 always) */
 #define KERNEL_VMA      0x9000000000200000  /* the image, in the window at its own address */
 #define RAM_BASE        0x0

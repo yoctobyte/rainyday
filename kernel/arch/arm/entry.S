@@ -14,6 +14,25 @@
         .arm
         .text
 
+        /* first thing after a program's registers are safe: its branch history
+           out of the predictor (flaws.c). Uses r2, r3 */
+        .macro  FORGET_BRANCHES
+#if __ARM_ARCH >= 7
+        ldr     r2, =entry_branches
+        ldr     r2, [r2]
+        cmp     r2, #0
+        beq     3f
+        mcrmi   p15, 0, r2, c7, c5, 6   /* BPIALL */
+        bmi     2f
+1:      b       4f
+4:      subs    r2, r2, #1
+        bne     1b
+2:      dsb     nsh
+        isb
+3:
+#endif
+        .endm
+
         .balign 32
         .globl  vectors
 vectors:
@@ -79,6 +98,7 @@ common:                                 /* r1 the vector, r2 FSR, r3 FAR (or any
         add     r0, sp, #TF_SP
         stm     r0, {sp, lr}^           /* the program's */
         nop
+        FORGET_BRANCHES
         mov     r11, #0
         mov     r0, sp
         bl      trap
@@ -110,6 +130,7 @@ v_svc:                                  /* (programs' only; its mode is the kern
         add     r0, sp, #TF_SP
         stm     r0, {sp, lr}^
         nop
+        FORGET_BRANCHES
         mov     r11, #0
         mov     r0, sp
         bl      syscall_dispatch

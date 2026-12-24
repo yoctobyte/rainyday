@@ -6,7 +6,7 @@
  *
  * Kernel stacks are mapped memory. While EXL is set a TLB miss would come
  * here instead of to the refill, and lose the first exception's registers; so
- * those are read into cpu_entry (in the image: never a miss) and EXL
+ * those are read into cpu_entries (in the image: never a miss) and EXL
  * cleared before the stack is touched; and on the way out EXL is set, and
  * the last of the frame fetched, only after everything that could miss.
  */
@@ -21,8 +21,7 @@
         .text
         .globl  trap_entry
 trap_entry:
-        lui     $k1, %hi(cpu_entry)
-        addiu   $k1, $k1, %lo(cpu_entry)
+        CPU_ENTRY $k1, $k0
         sw      $t0, CE_T0($k1)
         sw      $t1, CE_T1($k1)
         mfc0    $t0, C0_EPC
@@ -51,8 +50,7 @@ trap_entry:
         .endr
         sw      $zero, TF_X(26)($sp)
         sw      $zero, TF_X(27)($sp)
-        lui     $t2, %hi(cpu_entry)
-        addiu   $t2, $t2, %lo(cpu_entry)
+        CPU_ENTRY $t2, $t3
         lw      $t0, CE_T0($t2)
         sw      $t0, TF_X(8)($sp)
         lw      $t0, CE_T1($t2)
@@ -104,8 +102,7 @@ trap_exit:
         mtlo    $t0
         lw      $t0, TF_HI($sp)
         mthi    $t0
-        lui     $t2, %hi(cpu_entry)
-        addiu   $t2, $t2, %lo(cpu_entry)
+        CPU_ENTRY $t2, $t3
         andi    $t1, $s0, ST_UM
         beqz    $t1, 1f
          addiu  $t0, $sp, TF_SIZE
@@ -123,8 +120,7 @@ trap_exit:
         ori     $k0, $k0, ST_EXL
         mtc0    $k0, C0_STATUS
         ehb
-        lui     $k1, %hi(cpu_entry)
-        addiu   $k1, $k1, %lo(cpu_entry)
+        CPU_ENTRY $k1, $k0
         lw      $k0, CE_EPC($k1)
         mtc0    $k0, C0_EPC
         lw      $k0, CE_STATUS($k1)

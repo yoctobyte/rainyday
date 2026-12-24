@@ -3,9 +3,13 @@
    it. Only one that runs a program on the tables in question must do it at
    once; the others do it when they next take the big lock (bkl_taken),
    before which they use neither a program's memory nor newly mapped kernel
-   memory. The arch has tlb_drop, tlb_here_all, code_here and tlb_made. */
+   memory. With CONFIG_BIGLOCK=n the scheduler takes no lock: there the
+   switch to a program's tables is the place (tlb_switching, before the
+   stack of the next one is used: that may lie where another's was). The
+   arch has tlb_drop, tlb_here_all, code_here and tlb_made. */
 #include "../../mm.h"
 #include "../../mm/vm.h"
+#include "../../spin.h"
 #include "asm/cpu.h"
 #include "asm/smp.h"
 #include "common.h"
@@ -52,6 +56,17 @@ void bkl_taken(void)
     }
 }
 
+/* vm_switch, once this CPU's cr3 says pml4 and before it drops what the TLB
+   has of programs: a CPU that changed those tables either sees that cr3, and
+   asks, or its change is seen by the walks after this */
+void tlb_switching(void)
+{
+    if (!FINE_LOCKS)
+        return;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    bkl_taken();
+}
+
 void tlb_inval(uint64_t pml4, uint64_t va)
 {
     int kernel = pml4 == vm_kernel_pml4();
@@ -73,7 +88,14 @@ void tlb_inval(uint64_t pml4, uint64_t va)
         owed.hi = va + 4096;
 }
 
-void tlb_tables(uint64_t pml4, uint64_t va) { tlb_inval(pml4, va); }    /* (the TLB keeps no tables) */
+void tlb_tables(uint64_t pml4, uint64_t va)     /* (the TLB keeps no tables) */
+{
+    tlb_inval(pml4, va);
+#ifdef ARCH_TLB_STALE_PAIRS
+    tlb_inval(pml4, va & ~0x1FFFFFUL);
+    tlb_inval(pml4, va | 0x1FF000);
+#endif
+}
 
 void tlb_wait(void)
 {
@@ -86,13 +108,14 @@ void tlb_wait(void)
         cpu_tlb[me].maps = ++maps_made;
     if (ncpu < 2 || owed.pml4 == vm_kernel_pml4())
         return;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);     /* (the tables before their users: tlb_switching) */
     ask_lo = owed.lo;
     ask_hi = owed.hi;
     for (int i = 0; i < MAXCPU; i++) {
         asked[i] = 0;
         if (i == me || !cpus[i].online || (owed.pml4 && cpus[i].cr3 != owed.pml4))
             continue;
-        if (!cpus[i].cur) {             /* (idle: it takes the lock before it runs anything) */
+        if (!FINE_LOCKS && !cpus[i].cur) {             /* (idle: it takes the lock before it runs anything) */
             cpu_tlb[i].later = 1;
             continue;
         }

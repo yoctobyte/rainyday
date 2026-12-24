@@ -46,6 +46,7 @@ static struct hand {
 static volatile uint8_t *pic;
 static uint64_t msi_at;                 /* the messages' address; 0: none */
 static int msi_first, msi_end;
+static uint32_t edges, held;            /* lines that pulse; masked by their drivers */
 static uint8_t msi_used[NVEC];
 static uint32_t counts[NVEC];           /* (all on the boot CPU) */
 static uint32_t own[MAXCPU][2];         /* each CPU's timer, messages */
@@ -122,8 +123,25 @@ void irq_unmask(int irq)
 {
     if (irq < 1 || irq >= NLINES)
         return;
+    held &= ~(1u << irq);
     vector_enable(irq, 1);
     line_mask(irq, 0);
+}
+
+void irq_mask(int irq)
+{
+    if (irq < 1 || irq >= NLINES)
+        return;
+    held |= 1u << irq;
+    line_mask(irq, 1);
+}
+
+void irq_edge(int irq)
+{
+    if (irq < 1 || irq >= NLINES)
+        return;
+    edges |= 1u << irq;
+    writel(edges, pic + PIC_EDGE);
 }
 
 static int add(int vec, void (*fn)(void), void (*fn_arg)(void *), void *arg)
@@ -222,8 +240,11 @@ static void one(int v)
     int any = 0;
     counts[v]++;
     random_add_interrupt(v);
-    if (v < NLINES)                     /* a level: seen again, if it still is one, when unmasked */
+    int level = v < NLINES && !(edges >> v & 1);
+    if (level)                          /* seen again, if it still is one, when unmasked */
         line_mask(v, 1);
+    else if (v < NLINES)                /* (before the handler: the next one counts) */
+        writel(1u << v, pic + PIC_CLEAR);
     for (int i = 0; i < NHAND; i++) {
         struct hand h = hands[i];
         if (h.vec != v || !v)
@@ -234,9 +255,9 @@ static void one(int v)
         else if (h.fn_arg)
             h.fn_arg(h.arg);
     }
-    if (v < NLINES) {
+    if (level) {
         writel(1u << v, pic + PIC_CLEAR);
-        if (any)                        /* (nobody's: left masked, or it would come for ever) */
+        if (any && !(held >> v & 1))                        /* (nobody's: left masked, or it would come for ever) */
             line_mask(v, 0);
     }
 }

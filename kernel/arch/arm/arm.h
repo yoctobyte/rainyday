@@ -17,6 +17,9 @@
 #define write_cp64(v, op1, m) ({ uint64_t v_ = (v); \
     __asm__ volatile ("mcrr p15, " #op1 ", %0, %1, " #m : : "r"((uint32_t)v_), "r"((uint32_t)(v_ >> 32)) : "memory"); })
 
+void predictor_check(void);             /* flaws.c: this CPU's flaws; its branch predictor emptied, if it must be */
+void predictor_flush(void);
+
 #if __ARM_ARCH >= 7
 static inline void isb(void) { __asm__ volatile ("isb" : : : "memory"); }
 static inline void dsb_ish(void) { __asm__ volatile ("dsb ish" : : : "memory"); }

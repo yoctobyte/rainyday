@@ -75,8 +75,8 @@ void arch_init_early(void)
 
 int arch_param(const char *w)
 {
-    (void)w;
-    return 0;
+    return strcmp(w, "nospectre_v2") == 0 || strcmp(w, "nospectre_bhb") == 0 || strcmp(w, "spectre_v2=on") == 0 ||
+           strcmp(w, "mitigations=off") == 0;   /* (flaws.c) */
 }
 
 void arch_init_devices(void)

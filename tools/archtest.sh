@@ -123,7 +123,14 @@ loongarch64)                    # (no devices but on PCI; no way to give QEMU a 
   run la464-smp4 4 -machine virt -cpu la464 "${virtio[@]}"
   run max-smp2 2 -machine virt -cpu max "${virtio[@]}"
   disks=3 msi=vec
-  run pci-msi 2 -machine virt -cpu la464 "${pci[@]}" -device e1000,netdev=n0 ;;
+  run pci-msi 2 -machine virt -cpu la464 "${pci[@]}" -device e1000,netdev=n0
+  # by UEFI firmware (Debian's qemu-efi-loongarch64, tools/arch-fetch.sh; LOONGARCH_EFI=... another), with ACPI and no device tree
+  uefi=${LOONGARCH_EFI:-${RAINYDAY_ARCHES:-/scratch/rainyday}/loongarch64/QEMU_EFI.fd}
+  if [[ -r $uefi ]]; then
+    run uefi-acpi 2 -machine virt -cpu la464 -bios "$uefi" "${pci[@]}" -device e1000,netdev=n0
+  else
+    echo "archtest: no $uefi: the UEFI machine left out"
+  fi ;;
 ppc64le)                        # (PCI by the firmware's calls, a conventional bus)
   done=0 disks=1 msi=none
   pseries=pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off     # (what TCG has not)

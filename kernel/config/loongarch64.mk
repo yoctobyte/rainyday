@@ -1,5 +1,5 @@
-# Profile loongarch64: a 64-bit LoongArch machine with a device tree: QEMU's virt.
-# PCI and virtio over MMIO, a serial console. Not yet: USB, a screen, ACPI,
+# Profile loongarch64: a 64-bit LoongArch machine with ACPI (by UEFI) or a device tree: QEMU's virt.
+# PCI and virtio over MMIO, a serial console. Not yet: USB,
 # an IOMMU and with it the device gate (0167).
 ARCH            := loongarch64
 CONFIG_VIRTIO   := y
@@ -7,6 +7,7 @@ CONFIG_PCI      := y
 CONFIG_AHCI     := y
 CONFIG_NVME     := y
 CONFIG_E1000    := y
+CONFIG_AML      := y    # ACPI machines: PCI interrupt lines, I/O ports, the power button
 CONFIG_MMU      := y
 CONFIG_VDSO     := y
 CONFIG_SYSFS    := y

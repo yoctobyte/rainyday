@@ -7,6 +7,7 @@
  */
 
 #include "asm/layout.h"
+#include "asm/smp.h"
 #include "mips.h"
 
         .set    noreorder
@@ -36,7 +37,7 @@ _start:
         addiu   $sp, $sp, %lo(boot_stack_top - 32)
         move    $fp, $zero
         jal     cpu_regs
-         nop
+         move   $a0, $zero
         jal     stack_canary_init
          nop
         jal     boot_firmware           /* what the loader said (setup.c) */
@@ -49,7 +50,7 @@ _start:
         b       2b
          nop
 
-/* Coprocessor 0 as the kernel wants it. Uses t0..t2 */
+/* Coprocessor 0 as the kernel wants it, on its a0-th CPU. Uses t0..t2 */
 cpu_regs:
         mtc0    $zero, C0_WIRED
         mtc0    $zero, C0_PAGEMASK
@@ -58,8 +59,12 @@ cpu_regs:
         mtc0    $t0, C0_EBASE           /* (written while BEV is on) */
         lui     $t0, %hi(empty_pgd)
         addiu   $t0, $t0, %lo(empty_pgd)
-        lui     $t1, %hi(pgd_current)
-        sw      $t0, %lo(pgd_current)($t1)
+        sll     $t1, $a0, CE_SHIFT
+        lui     $t2, %hi(cpu_entries)
+        addu    $t1, $t1, $t2
+        sw      $t0, %lo(cpu_entries + CE_PGD)($t1)
+        sll     $t1, $a0, CONTEXT_CPU_SHIFT
+        mtc0    $t1, C0_CONTEXT
         lui     $t0, %hi(1 << 23)       /* interrupts have a vector of their own (Cause.IV) */
         mtc0    $t0, C0_CAUSE
         lui     $t0, %hi(ST_KERNEL)
@@ -119,12 +124,18 @@ tlb_drop_page:
         .balign 4096
 vectors:
         mfc0    $k0, C0_BADVADDR
-        lui     $k1, %hi(boot_pgd)
         bltz    $k0, 1f                 /* the kernel's */
-         addiu  $k1, $k1, %lo(boot_pgd)
-        lui     $k1, %hi(pgd_current)
-        lw      $k1, %lo(pgd_current)($k1)
-1:      srl     $k0, $k0, 30            /* level 1: bits 30 and 31 */
+         lui    $k1, %hi(boot_pgd)
+        mfc0    $k0, C0_CONTEXT
+        lui     $k1, %hi(cpu_entries)
+        srl     $k0, $k0, CONTEXT_CPU_SHIFT
+        sll     $k0, $k0, CE_SHIFT
+        addu    $k1, $k1, $k0
+        lw      $k1, %lo(cpu_entries + CE_PGD)($k1)
+        b       2f
+         mfc0   $k0, C0_BADVADDR
+1:      addiu   $k1, $k1, %lo(boot_pgd)
+2:      srl     $k0, $k0, 30            /* level 1: bits 30 and 31 */
         sll     $k0, $k0, 3
         addu    $k1, $k1, $k0
         lw      $k1, 4($k1)
@@ -186,6 +197,32 @@ refill_huge:                            /* 2 MiB: two pages of 1 MiB */
         ehb
         eret
 
+/* Another CPU, as the power controller starts it: at this page, uncached.
+   smp.c has said which it is */
+        .balign 4096
+        .globl  secondary_start
+secondary_start:
+        lui     $t0, %hi(1f)
+        addiu   $t0, $t0, %lo(1f)
+        lui     $t1, %hi(ST_BEV)        /* (ERL off) */
+        mtc0    $t1, C0_STATUS
+        lui     $t1, %hi(secondary_config)      /* KSEG0's caching, as the first CPU has it */
+        lui     $t2, 0x2000             /* (read past the cache, which is not on yet) */
+        or      $t1, $t1, $t2
+        lw      $t1, %lo(secondary_config)($t1)
+        mtc0    $t1, C0_CONFIG
+        ehb
+        jr.hb   $t0
+         nop
+1:      lui     $a0, %hi(secondary_index)
+        jal     cpu_regs
+         lw     $a0, %lo(secondary_index)($a0)
+        lui     $sp, %hi(secondary_stack)
+        lw      $sp, %lo(secondary_stack)($sp)
+        addiu   $sp, $sp, -32
+        jal     secondary_main
+         move   $fp, $zero
+
         .section .data
         .balign 8
         .globl  kernel_delta
@@ -193,10 +230,9 @@ kernel_delta:   .quad 0x100000
 
         .section .bss.pages, "aw", @nobits
         .balign 4096
-        .globl  boot_pgd, empty_pgd, boot_stack, boot_stack_top, boot_args, pgd_current
+        .globl  boot_pgd, empty_pgd, boot_stack, boot_stack_top, boot_args
 boot_pgd:       .skip 4096
 empty_pgd:      .skip 4096
 boot_stack:     .skip 32768
 boot_stack_top:
 boot_args:      .skip 16
-pgd_current:    .skip 8                 /* the program's top table, in the direct map */

@@ -307,16 +307,6 @@ out:
     }
 }
 
-/* a word of the command line, before that is taken apart (main.c) */
-static int cmdline_has(const char *w)
-{
-    size_t n = strlen(w);
-    for (const char *s = boot.cmdline; *s; s++)
-        if ((s == boot.cmdline || s[-1] == ' ') && strncmp(s, w, n) == 0 && (!s[n] || s[n] == ' '))
-            return 1;
-    return 0;
-}
-
 /* Arm's names for its own CPUs (MIDR_EL1's part number) */
 static int part_in(const uint16_t *list)
 {

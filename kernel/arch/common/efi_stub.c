@@ -29,7 +29,9 @@ struct load_file {
 };
 
 int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);     /* rtc.c */
+#pragma GCC visibility push(hidden)     /* (else clang asks a table of addresses for them on LoongArch) */
 extern char _start[], __bss_start[], _end[];
+#pragma GCC visibility pop
 /* the arch's: caches cleaned, the MMU off, in (hart: EFI_BOOT_HART's) */
 void efi_enter(void *kernel, void *tree, uint64_t bytes, uint64_t hart) __attribute__ ((noreturn));
 
@@ -311,6 +313,27 @@ void *efi_pages(struct boot_services *bs, uint64_t bytes)
     return bs->allocate_pages(0, 2, (bytes + PG - 1) / PG, &at) ? 0 : (void *)at;
 }
 
+#ifdef EFI_KERNEL_AT                    /* (asm/layout.h: the kernel runs at one place; efi_enter moves it there from its copy) */
+/* all of the place is RAM the firmware gives back */
+static int place_free(const struct boot_facts *b, uint64_t len)
+{
+    uint64_t lo = EFI_KERNEL_AT, hi = lo + len, got = 0;
+    for (uint64_t i = 0; i + b->desc_size <= b->map_size; i += b->desc_size) {
+        const struct desc *d = (const struct desc *)(b->map + i);
+        uint64_t from = d->phys > lo ? d->phys : lo, to = d->phys + d->pages * PG < hi ? d->phys + d->pages * PG : hi;
+        int keep;
+        if (from < to && is_ram(d, &keep) && !keep)
+            got += to - from;
+    }
+    return got >= len;
+}
+
+static int in_place(const void *p, uint64_t n, uint64_t len)
+{
+    return n && (uint64_t)p < EFI_KERNEL_AT + len && (uint64_t)p + n > EFI_KERNEL_AT;
+}
+#endif
+
 status efi_entry(void *image, struct system_table *st)
 {
     static const struct guid g_image = { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0x3F, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
@@ -403,6 +426,12 @@ status efi_entry(void *image, struct system_table *st)
         b.map_size = size;
         if (size / b.desc_size > 1500 || write_tree(tree, nt, &b) < 0)
             break;
+#ifdef EFI_KERNEL_AT
+        if (!place_free(&b, all) || in_place(k, all, all) || in_place(nt, room, all) || in_place((void *)b.initrd, b.initrd_size, all)) {
+            efi_say(st, "rainyday: the firmware keeps the memory this kernel must be in\n");
+            break;
+        }
+#endif
         if (bs->exit_boot_services(image, key) == 0)
             efi_enter(k, nt, file, hart);
     }

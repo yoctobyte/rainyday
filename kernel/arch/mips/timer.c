@@ -4,22 +4,24 @@
 #include <stdint.h>
 #include "asm/clock.h"
 #include "asm/setup.h"
+#include "asm/smp.h"
 #include "../../lib/fdt.h"
 #include "../common/common.h"
 #include "mips.h"
 
 uint32_t malta_count_hz(void);
 
-/* (looked at far more often than it wraps: every tick; interrupts masked) */
+/* (looked at far more often than it wraps: every tick; interrupts masked.
+   smp.c sees to it that the CPUs' are alike) */
+static uint64_t seen[MAXCPU];
+
 uint64_t cycles(void)
 {
-    static uint32_t hi, last;
-    uint32_t lo = read_c0(9, 0);
-    if (lo < last)
-        hi++;
-    last = lo;
-    return (uint64_t)hi << 32 | lo;
+    uint64_t *s = &seen[cpu_index()];
+    return *s += (uint32_t)(read_c0(9, 0) - (uint32_t)*s);
 }
+
+void cycles_from(uint64_t v) { seen[cpu_index()] = v; }
 
 uint64_t boot_noise(void) { return (uint64_t)read_c0(1, 0) << 32 | read_c0(9, 0); }
 
@@ -49,5 +51,6 @@ void timer_set(uint64_t at)
 void timer_cpu_setup(void)
 {
     write_c0(read_c0(9, 0) - 1, 11, 0);
+    gic_cpu_setup();
     write_c0(read_c0(12, 0) | ST_IM_TIMER, 12, 0);
 }

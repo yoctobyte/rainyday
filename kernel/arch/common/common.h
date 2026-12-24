@@ -18,6 +18,7 @@ extern struct boot_beside {
     uint64_t initrd, initrd_size;       /* physical */
     uint64_t keep_lo, keep_hi;          /* not the allocator's */
 } boot_beside;
+int cmdline_has(const char *w);         /* the word is on the command line (before main.c reads it) */
 int dtb_init(void);                     /* read its header (again is fine); 0, -1 none */
 int fdt_irq(int node, int i, int *level);       /* the i-th interrupt of a device tree node, as irq_register_* takes it, or -1 */
 void virtio_mmio_scan(void);            /* the tree's virtio devices, to dev/virtio.c */
@@ -53,6 +54,7 @@ void sync_code(uint64_t pa, uint64_t n);        /* bytes about to be run: every 
 void tlb_drop(uint64_t va);             /* va's translation, a program's or the kernel's, out of this CPU's TLB */
 void tlb_here_all(void);                /* everything out of it */
 void code_here(void);                   /* this CPU's fetches see what was written */
+void tlb_switching(void);               /* vm_switch's, with tlb.c: cr3 is set, the programs' part not dropped yet */
 void tlb_maps_changed(void);            /* kernel memory was mapped: the others empty theirs before they use it */
 void tlb_code_changed(void);
 void vm_space_gone(uint64_t pml4);      /* no CPU is on these tables any more; about to be freed */
@@ -79,7 +81,10 @@ void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this
 /* ACPI's word (an arch with ARCH_ACPI_LINES): the line of a root device's pin 0-3; -1 none */
 #if defined ARCH_ACPI_LINES && defined CONFIG_AML
 int acpi_root_line(int dev, int pin);
+void pci_firmware_range(uint64_t base, uint64_t len);   /* pci.c: the memory of the root, by its _CRS */
+extern int acpi_s5_type;                /* \_S5's, once the DSDT is run; -1 */
 #else
+#define acpi_s5_type (-1)
 static inline int acpi_root_line(int dev, int pin) { (void)dev; (void)pin; return -1; }
 #endif
 int pci_host(int *bus_max);             /* its node, and the highest bus it could have; -1: none */
