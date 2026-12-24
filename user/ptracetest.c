@@ -389,6 +389,16 @@ int main(int argc, char **argv)
     check("peekuser pc", errno == 0 && (unsigned long)v == regs.pc);
     struct { unsigned fpc, pad; double f[16]; } fp;
     check("fp regset", regset(PTRACE_GETREGSET, pid, 2, &fp, sizeof fp) == 0 && regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp) == 0);
+    unsigned was = fp.fpc;
+    int modes = 1;
+    for (unsigned m = 0; m < 9; m++) {  /* control words the CPU refuses: the kernel lives, and the child runs */
+        fp.fpc = m < 8 ? m : 0xFFFFFFFF;
+        regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp);
+        usleep(1000);
+        modes = modes && regset(PTRACE_GETREGSET, pid, 2, &fp, sizeof fp) == 0 && ((fp.fpc & 7) < 4 || (fp.fpc & 7) == 7) && !(fp.fpc & 0x03030088);
+    }
+    fp.fpc = was;
+    check("fpc", modes && regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp) == 0);
     unsigned long area[sizeof regs / 8];
     struct { unsigned len; unsigned long at, to; } a = { sizeof area, 0, (unsigned long)area };       /* ptrace_area */
     check("peekusr_area", ptrace(0x5000, pid, &a, 0) == 0 && area[1] == regs.pc && area[2 + 15] == regs.gpr[15]);

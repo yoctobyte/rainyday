@@ -110,7 +110,7 @@ long sys_rt_sigreturn(struct trapframe *tf)
         proc_kill_self(SIGSEGV);        /* (as Linux: a bad frame) */
     struct fpstate *s = p->arch.fp;
     arch_thread_sync(p);
-    s->fpc = f.fpc & 0xF8F8FF77;        /* (the bits there are) */
+    s->fpc = fpc_clean(f.fpc);
     for (int i = 0; i < 16; i++) {
         s->v[i][0] = f.f[i];
         if (!(f.uc_flags & UC_VXRS))

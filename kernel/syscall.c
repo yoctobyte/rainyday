@@ -6288,6 +6288,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     /* Spectre v1 (0163): the switch's table read with a number masked to
        its range, so a call number past it reads no kernel memory while the
        CPU speculates past the range check */
+    const uint64_t asked = nr;          /* (an arch's own calls may be past the table: ARM's set_tls) */
     nr = nr < SYS_NR_BOUND ? array_index_nospec(nr, SYS_NR_BOUND) : SYS_NR_BOUND;
     switch (nr) {
     case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);
@@ -6794,11 +6795,11 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_exit_group:         proc_exit_group((int)a0);
     }
     uint64_t a[6] = { a0, a1, a2, a3, a4, a5 };
-    long r = arch_dispatch_args(tf, nr, a);
+    long r = arch_dispatch_args(tf, asked, a);
     if (r != -ENOSYS)
         return r;
     if (kprintf_ratelimit())
         kprintf("rainyday: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
-                current->pid, current->name, nr, a0, a1, a2);
+                current->pid, current->name, asked, a0, a1, a2);
     return -ENOSYS;
 }

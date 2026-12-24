@@ -86,7 +86,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
     }
     case NT_PRFPREG:
         if (n >= 4)
-            memcpy(&f->fpc, x, 4), f->fpc &= 0xF8F8FF77;
+            memcpy(&f->fpc, x, 4), f->fpc = fpc_clean(f->fpc);
         for (uint64_t i = 0; i < 16 && 8 + (i + 1) * 8 <= n; i++)
             memcpy(&f->v[i][0], x + 8 + i * 8, 8);
         return 0;
@@ -141,7 +141,7 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
     if (off < REGS)
         memcpy((uint8_t *)q->tf + off, &v, 8);
     else if (off == REGS)
-        q->arch.fp->fpc = (uint32_t)(v >> 32) & 0xF8F8FF77;
+        q->arch.fp->fpc = fpc_clean((uint32_t)(v >> 32));
     else if (off < REGS + FPREGS)
         q->arch.fp->v[(off - REGS - 8) / 8][0] = v;
     return 0;
