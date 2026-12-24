@@ -14,6 +14,16 @@
    inside and out); another mapping is refused (EPERM). An id outside the
    map is not yet shown as the overflow id. Capabilities are the
    process's, as they were: none are gained.
+   The sandbox-only namespace (0209, CONFIG_SANDBOX_NS): a process without
+   CAP_SYS_ADMIN may make a user namespace, with new pid, network and IPC
+   ones beside it or later inside it, and nothing else: no mount, UTS,
+   cgroup or time namespace, no capabilities, no id translation. Entering
+   it sets no_new_privs for good (a set-uid program gains nothing there);
+   its creator may write its own uid and gid maps (one line, its own id,
+   the gid map after setgroups "deny"), and chroot to any directory
+   (fs/mount.c). This is what a browser's sandbox asks of a user namespace:
+   only taking away. /proc/sys/user/max_user_namespaces: how many may
+   exist (0: none, the opt-out at run time).
    Network namespaces (CLONE_NEWNET) start with a loopback, down, and
    nothing else (net/net.c: a packet's namespace is the work's, net_ctx):
    systemd's PrivateNetwork=; interfaces are moved into one, or made there
@@ -63,8 +73,13 @@ static long ns_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int wri
 
 static void drop_parent(struct ns *ns);
 
+int max_user_namespaces = 1024;            /* (0209) */
+static int sandbox_userns;              /* sandbox user namespaces alive */
+
 static void ns_free(struct ns *ns)
 {
+    if (ns->kind == NS_USER && ns->user.sandbox)
+        sandbox_userns--;
     if (ns->kind == NS_IPC) {
         if (ns->ipc.space)
             ipc_space_free(ns->ipc.space);
@@ -181,8 +196,14 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
     }
     if (off != 0 || first_ns)
         return -EPERM;                  /* (the first namespace's are fixed) */
-    if (!capable(CAP_SETUID) || !capable(CAP_SETGID))
+    /* a sandbox's creator writes its own maps without the capabilities (0209) */
+    int sb = ns->user.sandbox && !(capable(CAP_SETUID) && capable(CAP_SETGID));
+    if (sb && current->euid != ns->owner)
         return -EPERM;
+    if (!sb && (!capable(CAP_SETUID) || !capable(CAP_SETGID)))
+        return -EPERM;
+    if (sb && which == 1 && !ns->user.deny_groups)
+        return -EPERM;                  /* (setgroups "deny" first, as Linux) */
     if (which == 2) {
         if (n >= 4 && memcmp(buf, "deny", 4) == 0)
             ns->user.deny_groups = 1;
@@ -226,6 +247,8 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
             return -EINVAL;
         if (v[0] != v[1])
             return -EPERM;              /* (ids are not translated: the same only) */
+        if (sb && (lines > 1 || v[2] != 1 || v[1] != (which ? ns->user.owner_gid : ns->owner)))
+            return -EPERM;              /* (a sandbox: its creator's own id, once) */
         int w = ksnprintf(out + o, sizeof out - o, "%10u %10u %10u\n", v[0], v[1], v[2]);
         if (w < 0 || (size_t)w >= sizeof out - o)
             return -EINVAL;
@@ -331,6 +354,8 @@ static void enter(struct proc *p, int kind, struct ns *ns)
     struct ns *old = p->ns[kind];
     hold(ns);
     p->ns[kind] = ns;
+    if (kind == NS_USER && ns->user.sandbox)
+        p->no_new_privs = 1;            /* (for good: a sandbox takes away only, 0209) */
     if (kind == NS_TIME)
         ns->time.entered = 1;           /* (its offsets fixed from now on) */
     drop(old);
@@ -345,6 +370,11 @@ static struct ns *copy(struct proc *p, int kind)
     ns_setup(ns, kind, next_inum++);
     ns->owner = current ? current->euid : 0;
     struct ns *from = ns_of(p, kind);
+    if (kind == NS_USER && (from->user.sandbox || !capable(CAP_SYS_ADMIN))) {
+        ns->user.sandbox = 1;           /* (0209: made without the privilege, or inside such a one) */
+        ns->user.owner_gid = current ? current->egid : 0;
+        sandbox_userns++;
+    }
     if (kind == NS_UTS)
         ns->uts = from->uts;
     if (kind == NS_TIME)                /* (the offsets of the one p's children go in: Linux's copy_time_ns) */
@@ -381,6 +411,11 @@ static struct ns *copy(struct proc *p, int kind)
     return ns;
 }
 
+int userns_sandboxed(struct proc *p)
+{
+    return p && ns_of(p, NS_USER)->user.sandbox;
+}
+
 /* the CLONE_NEW* flags that can be asked for; -EINVAL, -EPERM */
 static int check(uint64_t flags)
 {
@@ -393,7 +428,16 @@ static int check(uint64_t flags)
         return 0;
     if (asked & ~can)
         return -EINVAL;
-    return capable(CAP_SYS_ADMIN) ? 1 : -EPERM;
+    if (capable(CAP_SYS_ADMIN))
+        return 1;
+    /* without it: the sandbox-only kinds, a user namespace among them or
+       one entered already (0209) */
+    uint64_t sb = kinds[NS_USER].flag | kinds[NS_PID].flag | kinds[NS_NET].flag | kinds[NS_IPC].flag;
+    if (!SANDBOX_NS || (asked & ~sb) || !((asked & kinds[NS_USER].flag) || userns_sandboxed(current)))
+        return -EPERM;
+    if ((asked & kinds[NS_USER].flag) && sandbox_userns >= max_user_namespaces)
+        return -ENOSPC;                 /* (as Linux past max_user_namespaces) */
+    return 1;
 }
 
 #define CLONE_FS     0x200

@@ -1630,6 +1630,21 @@ static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64
     return r;
 }
 
+/* /proc/sys/user/max_user_namespaces: how many sandbox-only user
+   namespaces may exist (0209, ns.c); 0 turns them off. Root writes it */
+static long sysctl_max_userns(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    int v = max_user_namespaces;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0 || v > 1 << 20)
+        return -EINVAL;
+    max_user_namespaces = v;
+    return r;
+}
+
 /* /proc/sys/net/ipv4/ip_forward, conf/{all,default,lo}/forwarding: one
    switch here (netif's ip_forwarding: routing between the interfaces of
    the network namespace of whoever reads or writes it) */
@@ -1992,6 +2007,11 @@ void procfs_init(void)
         ip->rw = sysctl_pid_max;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/threads-max", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_threads_max;
+    if (SANDBOX_NS) {                   /* (0209) */
+        fs_create(fs_ipath(mount_procroot()), "sys/user", S_IFDIR | 0555, &ip);
+        if (fs_create(fs_ipath(mount_procroot()), "sys/user/max_user_namespaces", S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_max_userns;
+    }
     {
         static const char *const fw[] = { "sys/net", "sys/net/ipv4", "sys/net/ipv4/conf",
                                           "sys/net/ipv4/conf/all", "sys/net/ipv4/conf/default",

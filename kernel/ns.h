@@ -1,6 +1,7 @@
 /* Namespaces (ns.c) */
 #ifndef NS_H
 #define NS_H
+#include "config.h"
 #include <stdint.h>
 #include <stddef.h>
 #include "fs.h"
@@ -35,6 +36,8 @@ struct ns {
         struct {
             char map[2][5 * 33 + 3];    /* uid_map, gid_map as written ("" : not yet): up to 5 lines of 33 */
             int deny_groups;            /* setgroups: "deny" */
+            int sandbox;                /* made unprivileged: a sandbox only (0209, ns.c) */
+            uint32_t owner_gid;         /* its creator's egid (a sandbox's gid_map) */
         } user;
         struct {
             struct cgroup *root;        /* its root: the creator's cgroup then (cgroup.c); 0: the root */
@@ -114,4 +117,15 @@ int pid_global(int vpid);                       /* the caller's vpid > 0, global
 int pidns_contains(struct ns *outer, struct ns *inner);    /* inner is outer or below it */
 int pidns_is_init(struct proc *p);              /* p's process is its namespace's 1 */
 int pidns_levels(int gpid, struct ns *from, int *nrs, int max);  /* NSpid: from from down */
+/* the sandbox-only namespace (0209): CONFIG_SANDBOX_NS=n leaves it out,
+   /proc/sys/user/max_user_namespaces 0 turns it off */
+#ifdef CONFIG_SANDBOX_NS
+#define SANDBOX_NS 1
+#else
+#define SANDBOX_NS 0
+#endif
+struct proc;
+int userns_sandboxed(struct proc *p);   /* p's user namespace is a sandbox one */
+extern int max_user_namespaces;         /* sandbox ones at most; 0: none */
+
 #endif

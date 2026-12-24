@@ -21,6 +21,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../landlock.h"
+#include "../ns.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -1261,7 +1262,9 @@ long sys_pivot_root(unsigned long unew, unsigned long uold)
 
 long sys_chroot(unsigned long path)
 {
-    if (!capable(CAP_SYS_CHROOT))
+    /* (in a sandbox-only user namespace too, 0209: no_new_privs is set
+       there, so a set-uid program cannot be fooled by the new root) */
+    if (!capable(CAP_SYS_CHROOT) && !(userns_sandboxed(current) && current->no_new_privs))
         return -EPERM;
     if (!(path = ustr(path, 4096, 0)))
         return -EFAULT;
