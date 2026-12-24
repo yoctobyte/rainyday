@@ -82,6 +82,7 @@ struct pop {
     int pid, tid;                       /* overlapped: where the answer goes */
     uint64_t h, apc, apcctx;            /* (overlapped: its handle, APC and context: the APC or the port's packet) */
     uint64_t buf, iosb;
+    uint64_t iosb32;                    /* (overlapped, a WoW64 caller's: its own IO_STATUS_BLOCK32, written when done) */
     uint32_t len;
     struct obj *event;
     struct obj *fev;                    /* (overlapped: the handle's own, its file object's: set when done) */
@@ -191,7 +192,11 @@ static void op_answer(struct pop *o, uint32_t st, uint64_t info)
     if (o->c)
         done(o->c, write_iosb(o->c->q.pid, arg(o->c, 4), st, info));
     else if (process_alive(o->pid)) {
-        write_iosb(o->pid, o->iosb, st, info);
+        if (o->iosb32) {                /* (a 32-bit program's: wow64's 64-bit block was its call's, gone) */
+            uint32_t io32[2] = { st, (uint32_t)info };
+            poke(o->pid, o->iosb32, io32, sizeof io32);
+        } else
+            write_iosb(o->pid, o->iosb, st, info);
         if (o->event)
             event_obj_set(o->event, 1);
         if (o->apc)
@@ -337,6 +342,10 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
         o->c = c;
     else {
         o->pid = c->q.pid, o->tid = c->q.tid, o->iosb = iosb;
+        uint64_t p32 = 0;               /* (Wine's wow64: the 64-bit block's Pointer is the program's own 32-bit one,
+                                           which async I/O updates itself when it ends: put_iosb) */
+        if (iosb && wow_process(c) && !peek(c->q.pid, iosb, &p32, 8) && p32 && p32 < 0x100000000ull)
+            o->iosb32 = p32;
         o->h = arg(c, 0), o->apc = arg(c, 2), o->apcctx = arg(c, 3);
         if (event)
             o->event = event_ref(c->q.pid, event);
