@@ -307,6 +307,7 @@ int waits_expire(void);                         /* answers expired waits; ms to 
 int waits_gone(uint64_t tag);
 handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port,
         nt_wow64_call;
+int wow_process(struct call *c);                /* (not.c: a WoW64 process's call) */
 void nt_wow64_create_thread(struct call *c);    /* (nt_thread.c: NtWow64Call's NtCreateThread) */
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
