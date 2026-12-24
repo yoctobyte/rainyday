@@ -786,6 +786,14 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
 
     uint32_t swnd;                      /* the peer's window, scaled (synchronized states) */
     struct tcb *t = find(src, sport, dst, dport);
+    if (t && t->state == TIME_WAIT && !t->sock && !t->listener &&
+        (flags & (F_SYN | F_ACK | F_RST)) == F_SYN && seq_lt(t->rcv_nxt, seq)) {
+        /* a new connection from the same port, past all the old one sent
+           (RFC 1122 4.2.2.13): the old one ends here, as on Linux.
+           Dropped, it came again a second later */
+        tcb_free(t);
+        t = find(src, sport, dst, dport);
+    }
     if (!t || t->state == CLOSED) {
         if (!(flags & F_RST))
             send_rst_for(src, dst, h, dlen);
