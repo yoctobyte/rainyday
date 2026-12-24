@@ -547,7 +547,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -567,8 +567,8 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
 {
     if (!p)
         return 0;
-    uint32_t w[16];
-    uint8_t b[96];
+    uint32_t w[32];
+    uint8_t b[W32K_MIRROR_CURSORDATA_SIZE64 + 16];
     uint32_t n = 0;
     memset(b, 0, sizeof b);
     switch (kind) {
@@ -622,6 +622,35 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         memcpy(b + 32, &w[4], 12);
         n = 48;
         break;
+    case K_PAINT:                       /* PAINTSTRUCT: hdc, fErase, rcPaint, fRestore, fIncUpdate, rgbReserved[32] */
+        if (peek(c->q.pid, p, w, 64))
+            return (uint64_t)-1;
+        *(uint64_t *)b = h64(w[0]);
+        memcpy(b + 8, &w[1], 60);
+        n = 72;
+        break;
+    case K_CURSORDATA: {
+        uint8_t i3[W32K_MIRROR_CURSORDATA_SIZE32];
+        if (peek(c->q.pid, p, i3, sizeof i3))
+            return (uint64_t)-1;
+        w32k32_conv_back(mf_CURSORDATA, i3, b);
+        n = W32K_MIRROR_CURSORDATA_SIZE64;
+        break;
+    }
+    case K_ICONINFO:                    /* ICONINFO: fIcon, xHotspot, yHotspot, hbmMask, hbmColor (out) */
+        if (peek(c->q.pid, p, w, 20))
+            return (uint64_t)-1;
+        memcpy(b, w, 12);
+        *(uint64_t *)(b + 16) = h64(w[3]);
+        *(uint64_t *)(b + 24) = h64(w[4]);
+        n = 32;
+        break;
+    case K_PTR:                         /* a pointer-sized value (out) */
+        if (peek(c->q.pid, p, w, 4))
+            return (uint64_t)-1;
+        *(uint64_t *)b = w[0];
+        n = 8;
+        break;
     }
     uint32_t at = ov_take(o, n);
     if (at == (uint32_t)-1)
@@ -633,8 +662,43 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
 static void conv_out(struct ov *o, const struct ovout *u)
 {
     const uint8_t *b = o->buf + u->from;
-    uint32_t w[7];
+    uint32_t w[16];
     switch (u->kind) {
+    case K_US:                          /* (its Length and MaximumLength: what the call made of it) */
+        poke(o->pid, u->to, b, 4);
+        break;
+    case K_PAINT:
+        w[0] = h32(*(const uint64_t *)b);
+        memcpy(&w[1], b + 8, 60);
+        poke(o->pid, u->to, w, 64);
+        break;
+    case K_WCEX:
+        w[0] = 48;
+        w[1] = *(const uint32_t *)(b + 4);
+        w[2] = h32(*(const uint64_t *)(b + 8));
+        w[3] = *(const uint32_t *)(b + 16);
+        w[4] = *(const uint32_t *)(b + 20);
+        for (int i = 0; i < 7; i++)
+            w[5 + i] = h32(*(const uint64_t *)(b + 24 + 8 * i));
+        poke(o->pid, u->to, w, 48);
+        break;
+    case K_ICONINFO:
+        memcpy(w, b, 12);
+        w[3] = h32(*(const uint64_t *)(b + 16));
+        w[4] = h32(*(const uint64_t *)(b + 24));
+        poke(o->pid, u->to, w, 20);
+        break;
+    case K_PTR:
+        w[0] = h32(*(const uint64_t *)b);
+        poke(o->pid, u->to, w, 4);
+        break;
+    case K_CURSORDATA: {
+        uint8_t i3[W32K_MIRROR_CURSORDATA_SIZE32];
+        memset(i3, 0, sizeof i3);
+        w32k32_conv(mf_CURSORDATA, b, i3);
+        poke(o->pid, u->to, i3, sizeof i3);
+        break;
+    }
     case K_MSG:
         w[0] = h32(*(const uint64_t *)b);
         w[1] = *(const uint32_t *)(b + 8);
@@ -655,6 +719,16 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserPeekMessage", { { 0, K_MSG, 1 } } },
     { "NtUserTranslateMessage", { { 0, K_MSG, 0 } } },
     { "NtUserDispatchMessage", { { 0, K_MSG, 0 } } },
+    { "NtUserCallMsgFilter", { { 0, K_MSG, 1 } } },
+    { "NtUserTranslateAccelerator", { { 2, K_MSG, 0 } } },
+    { "NtUserFindWindowEx", { { 2, K_US, 0 }, { 3, K_US, 0 } } },
+    { "NtUserGetClassInfo", { { 1, K_US, 0 }, { 2, K_WCEX, 1 }, { 3, K_PTR, 1 } } },
+    { "NtUserGetClassName", { { 2, K_US, 1 } } },
+    { "NtUserBeginPaint", { { 1, K_PAINT, 1 } } },
+    { "NtUserEndPaint", { { 1, K_PAINT, 0 } } },
+    { "NtUserFindExistingCursorIcon", { { 0, K_US, 0 }, { 1, K_US, 0 } } },
+    { "NtUserSetCursorIconData", { { 1, K_US, 0 }, { 2, K_US, 0 }, { 3, K_CURSORDATA, 0 } } },
+    { "NtUserGetIconInfo", { { 1, K_ICONINFO, 1 }, { 2, K_US, 1 }, { 3, K_US, 1 } } },
 };
 
 int w32k32_args_in(struct call *c)

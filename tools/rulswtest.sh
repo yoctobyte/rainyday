@@ -403,15 +403,15 @@ if [ -e /bin/nthello.exe ]; then
   if [ -f /bin/nthello32.exe ]; then   # (0200 M1: wow64 opens C:\windows\system32: the image's windows is ReactOS)
     ln -s ReactOS /usr/lib/not/c/windows
     [ -n "@WOWTRACE@" ] && kill -USR1 $notpid && sleep 1   # (WOWTRACE=1: NOT's calls logged while it runs)
-    timeout 30 nthello32.exe > /tmp/h32.out 2>&1; echo "rulsw: nthello32 status $?"; sed "s/^/rulsw: /" /tmp/h32.out
+    timeout -k 5 30 nthello32.exe > /tmp/h32.out 2>&1; echo "rulsw: nthello32 status $?"; sed "s/^/rulsw: /" /tmp/h32.out
     [ -n "@WOWTRACE@" ] && sleep 1 && kill -USR1 $notpid
     if [ -f /usr/lib/not/c/ReactOS/syswow64/cmd.exe ]; then   # (0200 M2, 0203: ReactOS's 32-bit cmd, a check when ROS_SYSWOW64 has it)
       [ -n "@WOWCMDTRACE@" ] && kill -USR1 $notpid && sleep 1
-      timeout 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c echo cmd from 32-bit > /tmp/c32.out 2>&1
+      timeout -k 5 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c echo cmd from 32-bit > /tmp/c32.out 2>&1
       echo "rulsw: cmd32 status $?"; sed "s/^/rulsw: cmd32: /" /tmp/c32.out | head -20
       [ -n "@WOWCMDTRACE@" ] && sleep 1 && kill -USR1 $notpid
       [ -n "@WOWWINTRACE@" ] && kill -USR1 $notpid && sleep 1   # (0203: a 32-bit window program)
-      timeout 30 ntwin32.exe > /tmp/w32.out 2>&1; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
+      timeout -k 5 30 ntwin32.exe > /tmp/w32.out 2>&1; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
     fi
   fi
