@@ -84,10 +84,10 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/wow64win.dll" "$here
 wow32=0   # (0200 M1: a 32-bit program, nthello32, with ROS_SYSWOW64=ReactOS's i386 system32 (tools/ros-system32.sh, ROS_ARCH=i386))
 if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   llb=$(ls -d /usr/lib/llvm-2[0-9]/bin 2>/dev/null | sort -V | tail -1)
-  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n RtlUnwind@16\n' > "$work/k32.def"
+  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n RtlUnwind@16\n VirtualAlloc@16\n' > "$work/k32.def"
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
-  "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /safeseh:no /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
+  "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /safeseh:no /largeaddressaware /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
   wow32=1 || { echo "rulswtest: nthello32 did not build"; exit 1; }
   printf 'LIBRARY user32.dll\nEXPORTS\n RegisterClassW@4\n CreateWindowExW@48\n SendMessageW@16\n DefWindowProcW@16\n SetWindowLongW@12\n GetWindowLongW@8\n GetWindowTextW@12\n DestroyWindow@4\n PostMessageW@16\n GetMessageW@16\n DispatchMessageW@4\n TranslateMessage@4\n FillRect@12\n MessageBoxW@16\n FindWindowW@8\n BeginPaint@8\n EndPaint@8\n ShowWindow@8\n UpdateWindow@4\n GetClientRect@8\n GetWindowRect@8\n SetWindowsHookExW@16\n UnhookWindowsHookEx@4\n CallNextHookEx@16\n PeekMessageW@20\n SendMessageCallbackW@24\n GetGUIThreadInfo@8\n GetCursorInfo@4\n GetKeyboardLayoutList@8\n SetPropW@12\n GetPropW@8\n' > "$work/u32.def"
   printf ' GetModuleHandleW@4\n Sleep@4\n GetCurrentThreadId@0\n GetTickCount@0\n' >> "$work/k32.def"   # (0203: ntwin32, a 32-bit window program)

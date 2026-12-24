@@ -645,6 +645,54 @@ int wow_process(struct call *c)
     return c->wow || (c->q.teb && !peek(c->q.pid, c->q.teb + 0x180C, &off, 4) && off);
 }
 
+/* a gap of n bytes (64 KiB aligned) in pid's address space within [lo, hi), from below; 0 none */
+static uint64_t wow_gap(int pid, uint64_t n, uint64_t lo, uint64_t hi)
+{
+    char path[64], line[512];
+    snprintf(path, sizeof path, "/proc/%d/maps", pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    uint64_t at = lo, found = 0;
+    n = (n + 0xFFFF) & ~0xFFFFull;
+    while (!found && fgets(line, sizeof line, f)) {
+        unsigned long long s, e;
+        if (sscanf(line, "%llx-%llx", &s, &e) != 2)
+            continue;
+        if (s >= at + n && at + n <= hi)
+            found = at;
+        else if (e > at)
+            at = (e + 0xFFFF) & ~0xFFFFull;
+        if (at >= hi)
+            break;
+    }
+    fclose(f);
+    if (!found && at + n <= hi)
+        found = at;
+    return found;
+}
+
+static void wow_mmap_k(struct call *c, int64_t r)
+{
+    if (r == -ENOMEM && c->m32[6] < 2) {   /* (MAP_32BIT's 1..2 GiB full: below it, then 2..4 GiB) */
+        uint64_t g = c->m32[6]++ == 0 ? wow_gap(c->q.pid, c->m32[1], 0x10000000, 0x40000000)
+                                      : wow_gap(c->q.pid, c->m32[1], 0x80000000ull, 0xFFFE0000ull);
+        if (!g && c->m32[6] == 1)
+            g = wow_gap(c->q.pid, c->m32[1], 0x80000000ull, 0xFFFE0000ull), c->m32[6] = 2;
+        if (g) {
+            if (verbose)
+                fprintf(stderr, "not:   WoW64 mmap of %#llx: MAP_32BIT's range full, at %#llx\n",
+                        (unsigned long long)c->m32[1], (unsigned long long)g);
+            delegate(c, wow_mmap_k, L_mmap, g, c->m32[1], c->m32[2], (c->m32[3] & ~(uint64_t)MAP_32BIT) |
+                     MAP_FIXED_NOREPLACE, c->m32[4], c->m32[5]);
+            return;
+        }
+    }
+    void (*k)(struct call *, int64_t) = c->k32;
+    c->k32 = 0;
+    k(c, r);
+}
+
 void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
               uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
@@ -671,8 +719,11 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
     }
     calls[slot] = c;
     c->k = k;
-    if (nr == L_mmap && !a0 && !(a3 & (MAP_FIXED | MAP_FIXED_NOREPLACE)) && wow_process(c))
+    if (nr == L_mmap && !a0 && !(a3 & (MAP_FIXED | MAP_FIXED_NOREPLACE)) && k != wow_mmap_k && wow_process(c)) {
         a3 |= MAP_32BIT;                /* (a WoW64 process's: 32-bit code reaches only its low 4 GiB, 0200) */
+        c->k32 = k, c->k = k = wow_mmap_k;
+        c->m32[0] = a0, c->m32[1] = a1, c->m32[2] = a2, c->m32[3] = a3, c->m32[4] = a4, c->m32[5] = a5, c->m32[6] = 0;
+    }
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
                            .a = { a0, a1, a2, a3, a4, a5 } };
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */

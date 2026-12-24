@@ -62,6 +62,9 @@ struct call {
     uint64_t sa[12];
     int wow;                                    /* a 32-bit caller's (WoW64, 0200: nt_csr.c's NtWow64Call): its
                                                    arguments made 64-bit here, the structures they point at 32-bit */
+    void (*k32)(struct call *c, int64_t result);/* (a WoW64 mmap's own continuation: MAP_32BIT's 1 GiB full, the
+                                                   call again in a gap below 4 GiB) */
+    uint64_t m32[7];                            /* (its arguments, and the gaps tried) */
 };
 
 extern int verbose;

@@ -12,6 +12,7 @@ __declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE, DWORD);
 __declspec(dllimport) int __stdcall GetExitCodeThread(HANDLE, DWORD *);
 __declspec(dllimport) void __stdcall RaiseException(DWORD, DWORD, DWORD, const unsigned *);
 __declspec(dllimport) void __stdcall RtlUnwind(void *, void *, void *, void *);
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, DWORD, DWORD, DWORD);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -111,6 +112,13 @@ void start(void)
             say("nthello32: unwind seh ok\n");
         else
             say("nthello32: unwind seh failed\n");
+    }
+    {   /* (a reservation bigger than Linux's MAP_32BIT range, 1..2 GiB: NOT finds it room below 4 GiB) */
+        void *big = VirtualAlloc(0, 0x50000000, 0x2000 /* MEM_RESERVE */, 1 /* PAGE_NOACCESS */);
+        if (big)
+            say("nthello32: big reserve ok\n");
+        else
+            say("nthello32: big reserve failed\n");
     }
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }
