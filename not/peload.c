@@ -69,12 +69,12 @@ static void *map_low(size_t size, int prot, int flags, int fd, int lo)
     if (!wow && !lo)
         return mmap(0, size, prot, flags, fd, 0);
     void *p = mmap(0, size, prot, flags | MAP_32BIT, fd, 0);
-    if (p != MAP_FAILED && (uint64_t)p + size <= 1ull << 32)
+    if (p != MAP_FAILED && (uint64_t)p + size <= 0x7FFE0000)   /* (below SharedUserData: 32-bit Windows' top) */
         return p;
     if (p != MAP_FAILED)
         munmap(p, size);
     static uint64_t at = 0x10000000;
-    for (; at + size <= 1ull << 32; at += 0x100000) {
+    for (; at + size <= 0x7FFE0000; at += 0x100000) {
         p = mmap((void *)at, size, prot, flags | MAP_FIXED_NOREPLACE, fd, 0);
         if (p == (void *)at) {
             at = (at + size + 0xFFFFF) & ~0xFFFFFull;
