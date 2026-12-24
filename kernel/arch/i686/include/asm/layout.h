@@ -44,6 +44,8 @@
 #define ARCH_TCP_BUF (64 * 1024)             /* each way (tcp.c): the vmalloc area is 256 MiB */
 #define ARCH_STAT64                          /* struct stat64 (syscall.c) */
 #define ARCH_PAIRS_PACKED                    /* a call's 64-bit argument: the next two registers, odd or even */
+#define ARCH_SIGRETURN_TRAMPOLINE            /* (the vDSO's: signal.c) */
+#define ARCH_AUXV    vdso ? 32 : 1, vdso_sysinfo(p),      /* AT_SYSINFO (elf.c; else AT_IGNORE) */
 #define ARCH_AUDIT   0x40000003              /* AUDIT_ARCH_I386 */
 
 #endif

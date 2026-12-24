@@ -11,7 +11,7 @@ SECTIONS
     . = 0xFC100000;
     __executable_start = .;
     .multiboot : AT(ADDR(.multiboot) - 0xFC000000) { KEEP(*(.multiboot)) }
-    .text      : AT(ADDR(.text) - 0xFC000000) { *(.text .text.*) }
+    .text      : AT(ADDR(.text) - 0xFC000000) { . = ALIGN(16); vdso_code_start = .; *(.text.vdso) vdso_code_end = .; *(.text .text.*) }
     . = ALIGN(4096);
     _etext = .;
     .rodata    : AT(ADDR(.rodata) - 0xFC000000) { *(.rodata .rodata.*) }

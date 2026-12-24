@@ -4,7 +4,7 @@
 # arch/x86_64's files, compiled for 32 bits. TOOLCHAIN=gcc only, for now.
 X := arch/x86_64
 ARCH_SRCS := lib/lz.c arch/i686/boot.S arch/i686/entry.S arch/i686/uaccess.S arch/i686/div.c arch/i686/atomic64.c arch/i686/cpu.c arch/i686/vm.c \
-        arch/i686/thread.c arch/i686/signal.c arch/i686/trampoline.S $(call unit,PTRACE,arch/i686/ptrace_regs.c) arch/common/vm.c \
+        arch/i686/thread.c arch/i686/signal.c arch/i686/trampoline.S $(call unit,PTRACE,arch/i686/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c) arch/common/vm.c \
         $X/canary.c $X/serial.c $X/irq.c $X/acpi.c $X/apic.c $X/smp.c $X/tsc.c $X/sp5100_tco.c $X/itco.c $X/setup.c \
         $X/multiboot.c $X/cpuinfo.c $X/fpu.c $(call unit,SCREEN,$X/kbd.c) $(call unit,PCI,$X/pci.c) \
         $(call unit,AML,$X/acpi_aml.c $X/acpi_power.c $X/acpi_os.c)

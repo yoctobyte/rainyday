@@ -40,13 +40,13 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == loongarch64 ]] && quick="$(grep -vx nxtest <<< "$quick") lasxtest"
   # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
-  # (no vDSO on i686; riscv32's has no clock; its huge pages would be of 4 MiB: none)
+  # (riscv32's vDSO has no clock; its huge pages would be of 4 MiB: none)
   [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
   # (its emulated CPUs have no large pages)
   [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest' <<< "$quick")
   # (nor on mips, nor a no-execute bit)
   [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
-  [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
+  [[ $arch == i686 ]] && quick+=" altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}
   case $arch in
