@@ -42,7 +42,7 @@ for name in "${names[@]}"; do
                 dlls+=" msiexec.exe msi.dll cabinet.dll"
                 app='../7zi/7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> msiexec status 0' 'rulsw: app> installed: 7z.exe' 'rulsw: app> .*hello.txt') ;;
     7zipinst32) # (a 32-bit installer, silent: /S /D=; the installed 32-bit 7z.exe then makes and lists an archive)
-                pre+=" && ../../apps/7zipinst32/7z2501.exe /S '/D=C:\\apps\\7z32'; echo \"rulsw: app> installer status \$?\"; ls ../../apps/7z32 | sed 's/^/rulsw: app> installed: /'"
+                pre+=" && ../../apps/7zipinst32/7z2501.exe /S '/D=C:\\apps\\7z32' > /tmp/bg-inst.out 2>&1; echo \"rulsw: app> installer status \$?\"; ls ../../apps/7z32 | sed 's/^/rulsw: app> installed: /'"
                 pre+=" && ../../apps/7z32/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 dlls+=" oleaut32.dll ole32.dll shell32.dll comctl32.dll"
                 app='../7z32/7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> installer status 0' 'rulsw: app> installed: 7z.exe' 'rulsw: app> .*hello.txt') ;;
