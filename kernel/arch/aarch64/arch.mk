@@ -1,7 +1,7 @@
 # Rainyday aarch64: its own files and how it is built (included by the
 # Makefile after the profile). boot.S first: the Image's header leads.
 # clang and lld (TOOLCHAIN=gcc): any aarch64 GCC does too, with
-# AARCH64_CC=aarch64-linux-gnu-gcc. pxx: from a939a71553 on (PXX=...).
+# AARCH64_CC=aarch64-linux-gnu-gcc. pxx: from e911a838e4 on (PXX=...).
 # The kernel must not touch the FP/SIMD registers (a program's are in them).
 ARCH_SRCS := arch/aarch64/boot.S arch/aarch64/entry.S arch/aarch64/uaccess.S arch/aarch64/fpu.S arch/aarch64/canary.c \
         arch/aarch64/cpu.c arch/aarch64/vm.c arch/common/gic.c arch/aarch64/its.c arch/aarch64/timer.c arch/common/smp_psci.c \

@@ -366,3 +366,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   day): user/simdkeeptest looks at all 32 registers over system calls, and arch/aarch64/fp-check.sh refuses to link C code that
   loads one. *Not yet:* UEFI: the stub runs before any relocation, and pxx's string literals and calls to other files go by absolute
   addresses (asked for there). The kernel's pinned pxx is older than all this: aarch64 is not in the usual runs with pxx.
+- 2026-12-24: **the pxx-built aarch64 kernel boots by UEFI too** (pxx master e911a838e4: calls to other files are a plain bl, data addresses
+  adrp + add). archtest: all twelve machines (six by UEFI: device tree, ACPI with ITS, v2m, lines, virtio in memory). Units, 156 on one
+  CPU: 154 pass (eight of them in a second run: nfttest takes 442 s there, 140 s with clang's kernel, and its part ran out of time); conntest
+  and mapsbigtest miss their time limits. Left: pxx's optimiser for aarch64 (about 2 to 3 times clang's time here), the pinned pxx.
