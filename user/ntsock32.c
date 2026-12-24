@@ -40,6 +40,16 @@ __declspec(dllimport) int __stdcall recvfrom(SOCKET, char *, int, int, void *, i
 __declspec(dllimport) int __stdcall WSAGetLastError(void);
 __declspec(dllimport) int __stdcall closesocket(SOCKET);
 
+/* (the compiler's own zeroing of the structures below calls memset: no C runtime, so here; volatile, or it would
+   become a memset call itself) */
+void *memset(void *d, int c, unsigned n)
+{
+    volatile unsigned char *p = d;
+    while (n--)
+        *p++ = (unsigned char)c;
+    return d;
+}
+
 static void say_n(const char *m, DWORD l)
 {
     DWORD n = 0;
