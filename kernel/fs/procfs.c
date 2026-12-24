@@ -720,7 +720,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             ksnprintf(name, sizeof name, "[heap]");
         else if (v->end == p->mm->stack_top)
             ksnprintf(name, sizeof name, "[stack]");
-        else if (v->file && v->file->kind == FILE_VFIO_DEV)
+        else if (v->file && (v->file->kind == FILE_VFIO_DEV || v->file->kind == FILE_VFIO_PLAT))
             ksnprintf(name, sizeof name, "anon_inode:[vfio-device]");   /* (as Linux names it) */
         uint32_t dev = v->ip && !vn ? (v->ip->dev ? v->ip->dev : 1) : 0;
         APPEND("%012llx-%012llx %c%c%c%c %08llx %02x:%02x %llu%s%s\n", v->start, v->end,

@@ -49,10 +49,17 @@ int confine_user_ids(const char *user, uid_t *uid, gid_t *gid)
 }
 
 #define MAXCALLS 128
+#if defined __x86_64__
+#define OUR_ARCH AUDIT_ARCH_X86_64
+#elif defined __aarch64__
+#define OUR_ARCH AUDIT_ARCH_AARCH64
+#elif defined __arm__ && defined __ARM_EABI__ && !defined __ARMEB__
+#define OUR_ARCH AUDIT_ARCH_ARM
+#endif                                  /* (another: not confined by calls, and says so) */
 
 int confine_syscalls(const int *allowed, int n)
 {
-#ifdef __x86_64__
+#ifdef OUR_ARCH
     if (n < 0 || n > MAXCALLS) {
         errno = EINVAL;
         return -1;
@@ -68,7 +75,7 @@ int confine_syscalls(const int *allowed, int n)
     struct sock_filter f[MAXCALLS + 10];
     int k = 0;
     f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+    f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, OUR_ARCH, 1, 0);
     f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
     f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
     /* then: tgkill to its check (if allowed); each call, a match jumping to

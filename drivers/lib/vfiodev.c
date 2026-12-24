@@ -1,10 +1,12 @@
 /* vfiodev: see vfiodev.h. */
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64            /* (a region's offset: its index << 40) */
 #include "vfiodev.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/vfio.h>
+#include <rainyday/vfio_platform.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +31,9 @@ struct chunk {
 
 struct vfiodev {
     int container, group, dev, type1;
+    int plat;                           /* a chip's device (rainyday/vfio_platform.h), and its DMA memory's address */
+    uint64_t plat_bus;
+    char compatible[64];
     char name[16];
     uint64_t cfg_off;
     struct {
@@ -51,7 +56,7 @@ static int first_group(char *out, size_t n)
     if (!d)
         return -1;
     while (r < 0 && (e = readdir(d)))
-        if (!strncmp(e->d_name, "noiommu-", 8) || (e->d_name[0] >= '0' && e->d_name[0] <= '9')) {
+        if (!strncmp(e->d_name, "noiommu-", 8) || !strncmp(e->d_name, "platform-", 9) || (e->d_name[0] >= '0' && e->d_name[0] <= '9')) {
             snprintf(out, n, "/dev/vfio/%.200s", e->d_name);
             r = 0;
         }
@@ -85,7 +90,7 @@ static void pick_irq(struct vfiodev *d, int msix)
             d->irq_count = 1;
         } else {
             ii.index = VFIO_PCI_INTX_IRQ_INDEX;     /* the pin: masked as it fires, until vfiodev_irq_done */
-            if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count && vfiodev_cfg_read32(d, 0x3C) >> 8 & 0xFF) {
+            if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count && (d->plat || vfiodev_cfg_read32(d, 0x3C) >> 8 & 0xFF)) {
                 d->irq_index = VFIO_PCI_INTX_IRQ_INDEX;
                 d->irq_count = 1;
             }
@@ -96,6 +101,27 @@ static void pick_irq(struct vfiodev *d, int msix)
 }
 
 static void pagemap_open(void);         /* (DMA memory, below) */
+
+/* a chip's device: its node is the device itself */
+static struct vfiodev *open_platform(struct vfiodev *d, const char *path, const char **why)
+{
+    struct rainyday_vfio_platform p;
+    struct vfio_region_info r = { .argsz = sizeof r, .index = RAINYDAY_VFIO_PLATFORM_REGS };
+    d->plat = 1;
+    if ((d->dev = open(path, O_RDWR | O_CLOEXEC)) < 0)
+        return fail(d, why, "open the device");
+    if (ioctl(d->dev, RAINYDAY_VFIO_PLATFORM_INFO, &p) < 0 || p.dma_size < CHUNK || p.dma_bus & (CHUNK - 1))
+        return fail(d, why, "RAINYDAY_VFIO_PLATFORM_INFO");
+    if (ioctl(d->dev, VFIO_DEVICE_GET_REGION_INFO, &r) < 0)
+        return fail(d, why, "its registers");
+    snprintf(d->name, sizeof d->name, "%s", strrchr(path, '/') + 1);
+    snprintf(d->compatible, sizeof d->compatible, "%s", p.compatible);
+    d->plat_bus = p.dma_bus;
+    d->bar[0].off = r.offset;
+    d->bar[0].size = r.size;
+    pick_irq(d, 0);
+    return d;
+}
 
 struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why)
 {
@@ -115,6 +141,8 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
         }
         group = path;
     }
+    if (strstr(group, "/platform-"))
+        return open_platform(d, group, why);
     d->type1 = strstr(group, "noiommu-") == 0;
     if (!d->type1)
         pagemap_open();                 /* (now, as the opener: see phys_of) */
@@ -170,6 +198,8 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
 
 void vfiodev_bus_master(struct vfiodev *d, int on)
 {
+    if (d->plat)
+        return;
     uint32_t cmd = vfiodev_cfg_read32(d, 4) & 0xFFFF;
     vfiodev_cfg_write32(d, 4, on ? cmd | 4 : cmd & ~4u);
 }
@@ -198,26 +228,27 @@ void vfiodev_close(struct vfiodev *d)
 }
 
 const char *vfiodev_name(struct vfiodev *d) { return d->name; }
+const char *vfiodev_compatible(struct vfiodev *d) { return d->compatible; }
 int vfiodev_iommu(struct vfiodev *d) { return d->type1; }
 
 uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg)
 {
     uint32_t v = 0xFFFFFFFFu;
-    if (pread(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
+    if (d->plat || pread(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
         return 0xFFFFFFFFu;
     return v;
 }
 
 void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v)
 {
-    if (pwrite(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
+    if (d->plat || pwrite(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
         return;
 }
 
 uint32_t vfiodev_cfg_read(struct vfiodev *d, int reg, int width)
 {
     uint32_t v = 0;
-    if ((width != 1 && width != 2 && width != 4) ||
+    if (d->plat || (width != 1 && width != 2 && width != 4) ||
         pread(d->dev, &v, (size_t)width, (off_t)(d->cfg_off + (uint64_t)reg)) != width)
         return width == 1 ? 0xFFu : width == 2 ? 0xFFFFu : 0xFFFFFFFFu;
     return v;
@@ -225,7 +256,7 @@ uint32_t vfiodev_cfg_read(struct vfiodev *d, int reg, int width)
 
 void vfiodev_cfg_write(struct vfiodev *d, int reg, uint32_t v, int width)
 {
-    if (width == 1 || width == 2 || width == 4)
+    if (!d->plat && (width == 1 || width == 2 || width == 4))
         if (pwrite(d->dev, &v, (size_t)width, (off_t)(d->cfg_off + (uint64_t)reg)) != width)
             return;
 }
@@ -371,13 +402,19 @@ static uint64_t phys_of(void *va)
 
 static struct chunk *new_chunk(struct vfiodev *d)
 {
-    if (d->nchunk == NCHUNK)
+    if (d->nchunk == (d->plat ? 1 : NCHUNK))
         return 0;
     struct chunk *c = calloc(1, sizeof *c);
     if (!c)
         return 0;
     void *va;
-    if (d->type1) {
+    if (d->plat) {                      /* the kernel's piece, all there is */
+        va = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_SHARED, d->dev, (off_t)RAINYDAY_VFIO_PLATFORM_DMA << 40);
+        if (va == MAP_FAILED) {
+            free(c);
+            return 0;
+        }
+    } else if (d->type1) {
         /* aligned in our address space as at the IOMMU (CHUNK), so an
            allocation's alignment holds for its address and its bus address
            alike: twice the size mapped, the ends given back */
@@ -400,7 +437,9 @@ static struct chunk *new_chunk(struct vfiodev *d)
         }
     }
     c->va = va;
-    if (d->type1) {
+    if (d->plat) {
+        c->bus = d->plat_bus;
+    } else if (d->type1) {
         c->bus = IOVA0 + (uint64_t)d->nchunk * CHUNK;
         struct vfio_iommu_type1_dma_map m = { .argsz = sizeof m,
             .flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE,
@@ -500,6 +539,8 @@ uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va)
 int vfiodev_dma_reserve(struct vfiodev *d, size_t n)
 {
     int r = 0;
+    if (d->plat && n > CHUNK)
+        n = CHUNK;                      /* (never more: what does not fit fails when asked for) */
     pthread_mutex_lock(&d->lock);
     while (r == 0 && (size_t)d->nchunk * CHUNK < n)
         if (!new_chunk(d))
@@ -550,7 +591,7 @@ static void user_iova_put(uint64_t bus, size_t len)
 int vfiodev_dma_map_user(struct vfiodev *d, void *va, size_t n, uint64_t *bus)
 {
     size_t pages = (n + 4095) / 4096;
-    if (!n || ((uintptr_t)va & 4095))
+    if (!n || ((uintptr_t)va & 4095) || d->plat)       /* (a chip's device: caches would hide it) */
         return -1;
     for (size_t i = 0; i < pages; i++)  /* (each page there before its address is asked for) */
         (void)*(volatile uint8_t *)((uint8_t *)va + i * 4096);

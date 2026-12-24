@@ -39,10 +39,18 @@ for i in 1 2 3 4 5 6 7 8; do seq 1 20000 | sha256sum > p$i & done; wait
 t "eight at once" "$(cat p? | sort -u | wc -l)" 1
 s=$(date +%s); sleep 2; e=$(($(date +%s) - s)); t "two seconds" "$([ $e -ge 2 ] && [ $e -le 4 ] && echo yes || echo $e)" yes
 [ $m = armv6l ] || t "the date" "$([ "$(date +%Y)" -ge 2026 ] && echo yes)" yes
+usb=$(grep -c usb=1 /proc/cmdline)            # (a disk and a network adapter behind drivers/usbhid, confined)
+if [ $usb = 1 ]; then
+  usbhid -u 1234 &
+  i=0; while [ $i -lt 60 ] && ! { [ -e /sys/class/net/eth0 ] && [ "$(cat /sys/block/nbd0/size)" -gt 0 ]; }; do sleep 1; i=$((i + 1)); done
+  ip addr add 10.0.2.15/24 dev eth0
+fi
 ip link set eth0 up 2>/dev/null
-[ $m = armv6l ] || t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
-for d in vda nvme0n1 sda mmcblk0; do
-  [ -e /sys/block/$d ] || continue
+[ $m$usb = armv6l0 ] || t "the network" "$(ping -c 1 -W 3 10.0.2.2 | grep -c 'bytes from')" 1
+n=0
+for d in vda nvme0n1 sda mmcblk0 nbd0; do
+  [ "$(cat /sys/block/$d/size 2>/dev/null || echo 0)" -gt 0 ] || continue
+  n=$((n + 1))
   echo "cold: $(sha256sum < /dev/$d)"        # (the host compares these with its images)
   echo "on $d" > /dev/$d; sync; t "the disk $d" "$(dd if=/dev/$d bs=512 count=1 2>/dev/null | head -1)" "on $d"
   dd if=/tmp/big of=/dev/$d bs=64k count=15 conv=fsync 2>/dev/null
@@ -50,7 +58,7 @@ for d in vda nvme0n1 sda mmcblk0; do
   echo "written: $(sha256sum < /dev/$d)"
   t "$d's size" "$(cat /sys/block/$d/size)" 2048
 done
-t disks "$(ls /sys/block | grep -cE '^(vda|nvme0n1|sda|mmcblk0)$')" "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
+t disks $n "$(sed 's/.*disks=\([0-9]*\).*/\1/' /proc/cmdline)"
 cat /proc/interrupts
 # messages arrive as what this machine has for them (a v2m frame's: from 80 on; LPIs)
 want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
@@ -71,7 +79,12 @@ t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' 
 echo ARCH-DONE
 EOF
 chmod +x "$work/init"
-"$here/mkcpio.py" "$work/r.cpio" "=$payload/root/" "init=$work/init" || exit 1
+files=()
+if [[ $arch == armv6 ]]; then
+  ARCH=$arch "$here/arch-usbhid.sh" "$work/usbhid" || exit 1
+  files=("bin/usbhid=$work/usbhid")
+fi
+"$here/mkcpio.py" "$work/r.cpio" "=$payload/root/" "init=$work/init" "${files[@]}" || exit 1
 kernel=$(realpath "$kernel")
 run() {                         # run NAME CPUS QEMU-ARGS...: in its own directory, its verdict in "verdict"
   local name=$1 n=$2 w=$work/$1 rc hot seeded cold written now more=(); shift 2
@@ -116,12 +129,13 @@ pci=(-device pcie-root-port,id=p1,chassis=1 -device pcie-root-port,id=p2,chassis
      -drive file=disk1,format=raw,if=none,id=d1 -device nvme,serial=1,drive=d1,bus=p2
      -drive file=disk2,format=raw,if=none,id=d2 -device ich9-ahci,id=sata -device ide-hd,drive=d2,bus=sata.0)
 case $arch in
-armv6)                          # (a Raspberry Pi: its SD card, the firmware's screen; no network, no clock chip)
+armv6)                          # (a Raspberry Pi: its SD card, the firmware's screen, no clock chip)
   disks=1 msi=none disk0=if=sd
-  for b in zero zero-w; do      # (the second's console is its other, small port)
-    serial=; [[ $b == zero-w ]] && serial="-serial null"
-    run "raspi0-$b" 1 -machine raspi0 -dtb "$payload/dtb/bcm2708-rpi-$b.dtb"
-  done
+  run raspi0-zero 1 -machine raspi0 -dtb "$payload/dtb/bcm2708-rpi-zero.dtb"
+  # USB behind a hub; and this tree's console is the chip's other, small port
+  disks=2 serial="-serial null" kargs=usb=1
+  run raspi0-zero-w-usb 1 -machine raspi0 -dtb "$payload/dtb/bcm2708-rpi-zero-w.dtb" -device usb-hub,port=1 -device usb-kbd,port=1.1 \
+    -drive file=disk1,format=raw,if=none,id=d1 -device usb-storage,drive=d1,port=1.2 -device usb-net,netdev=n0,port=1.3
   ;;
 loongarch64)                    # (no devices but on PCI; no way to give QEMU a status)
   done=0 disks=1 msi=none

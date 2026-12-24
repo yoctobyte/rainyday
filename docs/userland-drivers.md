@@ -101,6 +101,16 @@ most of its devices, a microkernel's arrangement.
    namespace is unshared, as on Linux); the filter, on every thread, is
    their wall.
 
+**Devices of the chip itself** (no PCI: a Raspberry Pi's USB controller)
+come through a smaller gate, `kernel/dev/vfio_platform.c`:
+`/dev/vfio/platform-N`, with Linux's calls for registers and the
+interrupt but no groups or containers (`include/uapi/rainyday/vfio_platform.h`).
+These CPUs' caches do not see a device's DMA, so its memory comes from the
+gate too: 2 MiB for each device, uncached, zeroed for every new owner. No
+IOMMU stands before such a device: root's node, `CAP_SYS_RAWIO` to open it,
+the device reset when its driver goes. `drivers/lib/vfiodev.c` hides the
+difference; `drivers/lib/dwc2.c` is the first driver on it.
+
 ## The IOMMU, and honesty about trust
 
 A device that can DMA can write anywhere in memory unless an IOMMU stops

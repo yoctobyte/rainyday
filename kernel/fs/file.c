@@ -16,6 +16,7 @@
 #include "../dev/fb.h"
 #include "../dev/input.h"
 #include "../dev/vfio.h"
+#include "../dev/vfio_platform.h"
 #include "../dev/dri.h"
 #include "../dev/usbfs.h"
 #include "../rulsw.h"
@@ -286,7 +287,7 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
     default:
         if ((rdev >> 8) == VFIO_GROUP_MAJOR) {
             struct file *f;
-            if ((*err = vfio_open(rdev, &f, flags)) < 0)
+            if ((*err = (rdev & 0xFF) >= VFIO_PLAT_MINOR ? vfio_plat_open(rdev, &f, flags) : vfio_open(rdev, &f, flags)) < 0)
                 return 0;
             f->inode = ip;
             return f;
@@ -468,6 +469,8 @@ void file_put(struct file *f)
         vfio_group_close(f);
     if (f->kind == FILE_VFIO_DEV)
         vfio_dev_close(f);
+    if (f->kind == FILE_VFIO_PLAT)
+        vfio_plat_close(f);
     if (f->mm)
         mm_drop(f->mm);
     if (f->held)

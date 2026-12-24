@@ -11,6 +11,7 @@
 
 #define AUDIT_ARCH_X86_64  (62 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)     /* EM_X86_64 */
 #define AUDIT_ARCH_AARCH64 (183 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)    /* EM_AARCH64 */
+#define AUDIT_ARCH_ARM     (40 | __AUDIT_ARCH_LE)                          /* EM_ARM */
 #define AUDIT_ARCH_RISCV64 (243 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)    /* EM_RISCV */
 #define AUDIT_ARCH_XTENSA  94                                              /* EM_XTENSA */
 

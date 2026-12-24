@@ -26,6 +26,7 @@
 #include "ntsync.h"
 #include "kvm.h"
 #include "dev/vfio.h"
+#include "dev/vfio_platform.h"
 #include "dev/iommu.h"
 #include "dev/pci.h"
 #include "lib/string.h"
@@ -161,7 +162,8 @@ static void parse_cmdline(char *s)
             if (pci_reserve_ids(w + 13) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
         } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
-            if (vfio_noiommu_param(w + 32) < 0)
+            int pci = vfio_noiommu_param(w + 32), plat = vfio_plat_noiommu_param(w + 32);
+            if (pci < 0 && plat < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
         } else if (strcmp(w, "kmalloc.poison=1") == 0) {
             kmalloc_poison_on();
@@ -445,6 +447,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     iommu_init();                       /* the drivers' devices pass through, gated ones are confined */
     vfio_init();                        /* what the drivers above were kept from */
     vfio_make_nodes();
+    vfio_plat_init();
     loop_init();
     nbd_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */

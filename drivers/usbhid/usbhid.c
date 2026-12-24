@@ -18,6 +18,7 @@
    filter of only what driving it takes (anything else: EPERM):
      I/O on what it holds    read write writev close lseek pread64 pwrite64
                              ioctl (vfio, uinput) poll ppoll
+     (a Raspberry Pi's       timerfd_settime)
      memory                  mmap munmap mprotect madvise brk
      threads, time, signals  futex nanosleep clock_nanosleep clock_gettime
                              rt_sigaction rt_sigprocmask rt_sigreturn
@@ -269,13 +270,32 @@ static struct vfiodev *find_usb(const char **why, int patient)
     }
 }
 
+/* (a 32-bit CPU's calls for the same, with 64-bit times, offsets and file sizes) */
+#ifdef SYS_clock_gettime64
+#define SYS_FSTATAT SYS_fstatat64
+#define SYS_32 SYS_clock_gettime64, SYS_clock_nanosleep_time64, SYS_ppoll_time64, SYS_futex_time64, SYS_timerfd_settime64, \
+               SYS_mmap2, SYS__llseek, SYS_fstat64, SYS_ftruncate64, SYS_statx, SYS_recv, SYS_send, SYS_fcntl64,
+#else
+#define SYS_FSTATAT SYS_newfstatat
+#define SYS_32
+#endif
+#ifndef SYS_mmap
+#define SYS_mmap SYS_mmap2
+#endif
+#ifndef SYS_open                        /* (the newer 64-bit CPUs' have only openat, getdents64, ppoll) */
+#define SYS_open SYS_openat
+#define SYS_getdents SYS_getdents64
+#define SYS_poll SYS_ppoll
+#endif
+
 /* the system calls driving the controller takes (the list in the header) */
 static const int allowed[] = {
+    SYS_32 SYS_timerfd_settime,                    /* (dwc2: when an endpoint is asked next) */
     SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
     SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
     SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall,
     SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
-    SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+    SYS_fstat, SYS_FSTATAT, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
     SYS_recvmsg,                                   /* (ether: a TAP's descriptor, from nbdkeeper) */
     SYS_memfd_create, SYS_ftruncate,               /* (uvc: a camera's buffers) */
@@ -309,11 +329,12 @@ static int serve(struct usbhc *x, int polled);
    privileges, and the list below the vfio one's plus what finding devices
    takes (openat, getdents64). */
 static const int allowed_bus[] = {
+    SYS_32
     SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
     SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
     SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall,
     SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
-    SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+    SYS_fstat, SYS_FSTATAT, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom, SYS_recvmsg,
     SYS_openat, SYS_open, SYS_getdents64, SYS_getdents, SYS_fcntl,
     SYS_memfd_create, SYS_ftruncate,               /* (uvc: a camera's buffers) */

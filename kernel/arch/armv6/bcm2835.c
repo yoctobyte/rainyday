@@ -14,6 +14,7 @@
 #include "../../lib/fdt.h"
 #include "asm/layout.h"
 #include "asm/sdhci.h"
+#include "asm/vfio_platform.h"
 #include "../common/common.h"
 #include "../arm/arm.h"
 #include "bcm2835.h"
@@ -341,6 +342,21 @@ uint64_t arch_boot_fb(uint32_t *w, uint32_t *h, uint32_t *pitch)
     if (*pitch < *w * 4 || (uint64_t)*pitch * *h > props[2 + at + 4])
         return 0;
     return props[2 + at + 3] & 0x3FFFFFFF;      /* (a bus address: which of the four windows, dropped) */
+}
+
+/* ---- devices for driver processes (dev/vfio_platform.c) ---- */
+
+int arch_vfio_platform_on(const char *name)
+{
+    (void)name;                         /* (the USB controller, the only one: the firmware's device 3) */
+    return mailbox(tag(0, 0x28001, 2, 3, 3)) == 0 && (props[6] & 3) == 1 ? 0 : -1;     /* (on, and waited for) */
+}
+
+void arch_dma_uncached(uint64_t pa, uint64_t n)
+{
+    for (uint32_t a = (uint32_t)(unsigned long)P2V(pa), end = a + (uint32_t)n; a < end; a += 32)
+        write_cp(a, 0, c7, c14, 1);
+    dsb_sy();
 }
 
 /* ---- the SD card's controller: the Arasan one, which any Raspberry Pi of

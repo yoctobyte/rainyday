@@ -411,3 +411,14 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   162, conntest (its 5 ms) and rangetest (the heap, above: clang's kernel too, passes now). Six UEFI machines did not start: the PE header
   said 4 KiB more than the file had, whenever the .data ended on an odd page, as the .bss is aligned to 8 KiB and the file was padded
   to 4 (chance until now; the compiler is not at fault). Both 8 KiB now; twelve machines of twelve.
+- 2026-12-25: **ARMv6: USB** (QEMU's raspi0; no board yet), as on the PC by a process: keyboards, mice, disks, CDC-ECM network adapters.
+  *The gate* for a chip's own devices, dev/vfio_platform.c (`CONFIG_VFIO_PLATFORM`, asm/vfio_platform.h names the devices): the controller's
+  registers, its interrupt and 2 MiB of uncached DMA memory; reset at boot, at each open and at the last close; the firmware asked to power it.
+  *The driver*, drivers/lib/dwc2.c: DMA, eight channels, high, full and low speed, bulk-IN streams; usbhid takes it as any other controller
+  (`-u USER` too: its seccomp list has the 32-bit calls now, and aarch64's). Tests: user/vfioplattest.c (what the gate refuses), archtest.sh
+  armv6's second machine (behind a hub, confined: a disk compared from both sides, a ping), a 3 MB download, keys, the driver stopped and
+  killed and started again. x86-64: usbtest (xHCI confined; IOMMU and hub; OHCI with pxx's usbhid), usbstoragetest, usbnettest, vfiotest.
+  *Not tested:* split transactions (a slow device behind a high speed hub: QEMU's controller has none), so on a board try a keyboard
+  without a hub first. *QEMU's own:* it aborts (`usb_ep_get: dev != NULL`) when the driver starts again after a network adapter was in use, as it seems to go on
+  asking for a cancelled channel; about 120 KB/s from the adapter, 1.3 MB/s from a disk, the time spent on the controller's channels.
+  *Not there:* isochronous (sound, cameras), the adapters that are not CDC-ECM (a Pi 1 B's own).

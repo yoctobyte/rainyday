@@ -36,6 +36,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/fb.h"
 #include "dev/input.h"
 #include "dev/vfio.h"
+#include "dev/vfio_platform.h"
 #include "dev/dri.h"
 #include "dev/usbfs.h"
 #include "rulsw.h"
@@ -2151,6 +2152,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return vfio_group_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_DEV)
         return vfio_dev_ioctl(f, req, arg);
+    if (f->kind == FILE_VFIO_PLAT)
+        return vfio_plat_ioctl(f, req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_INODE && (req == FS_IOC_FIEMAP || req == FIBMAP))
@@ -2275,7 +2278,7 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
-        if (f->kind == FILE_VFIO_DEV || f->kind == FILE_FB) {
+        if (f->kind == FILE_VFIO_DEV || f->kind == FILE_VFIO_PLAT || f->kind == FILE_FB) {
             /* a gated device's registers, or the framebuffer: shared, and
                writable only through a descriptor open for writing */
             if (!(flags & MAP_SHARED))
@@ -2299,7 +2302,7 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                 if (devf)
                     file_put(devf);
             } else {
-                va = vfio_dev_mmap(f, len, prot, off);
+                va = f->kind == FILE_VFIO_PLAT ? vfio_plat_mmap(f, len, prot, off) : vfio_dev_mmap(f, len, prot, off);
             }
             if (va >= 0 && !rw)
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;

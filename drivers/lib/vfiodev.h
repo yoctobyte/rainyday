@@ -5,7 +5,11 @@
    from /proc/self/pagemap). What a driver, or rump's PCI hypercalls,
    needs: configuration space, BARs mapped, interrupts as eventfds, and DMA
    memory that is contiguous (to the device), aligned and does not cross a
-   boundary, with its bus address. Thread-safe. */
+   boundary, with its bus address. Thread-safe.
+   Or a device of the chip itself (Rainyday's /dev/vfio/platform-N,
+   rainyday/vfio_platform.h): BAR 0 is its registers, it has one
+   interrupt, no configuration space (reads give all ones), and its DMA
+   memory is the kernel's one piece of 2 MiB. */
 #ifndef VFIODEV_H
 #define VFIODEV_H
 
@@ -20,6 +24,7 @@ struct vfiodev;
 struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why);
 void vfiodev_close(struct vfiodev *d);
 const char *vfiodev_name(struct vfiodev *d);
+const char *vfiodev_compatible(struct vfiodev *d);       /* a chip's device: its device tree name; a PCI one: "" */
 int vfiodev_iommu(struct vfiodev *d);
 int vfiodev_device_fd(struct vfiodev *d);       /* its VFIO device descriptor (to name it to the kernel: DRIHOST_DEVICE) */           /* 1: the IOMMU confines it */
 
