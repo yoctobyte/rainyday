@@ -13,6 +13,7 @@
    same, perhaps with a wakeup to spare. */
 #include <stdint.h>
 #include "asm/layout.h"
+#include "../psi.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../uabi.h"
@@ -622,9 +623,11 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         return -EBADF;
     if (ef->kind != FILE_EPOLL || ef == f)
         return -EINVAL;
-    if ((f->kind == FILE_INODE && !(f->inode && f->inode->changes)) || f->kind == FILE_BLOCK)
+    if ((f->kind == FILE_INODE && !(f->inode && (f->inode->changes || f->inode->psi_res ||
+                                                  cgroup_pressure_file(f->inode, 0, 0, 0)))) || f->kind == FILE_BLOCK)
         return -EPERM;                  /* regular files and directories, as on Linux (but
-                                           the /proc files whose changes are told) */
+                                           the /proc files whose changes are told, and the
+                                           pressure files: their triggers, psi.c) */
     struct epoll *ep = ef->priv;
     struct epitem **pp = &ep->items;
     while (*pp && !((*pp)->fd == fd && (*pp)->file == f))

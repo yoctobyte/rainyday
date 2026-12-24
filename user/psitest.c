@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
+#include <sys/epoll.h>
 #include <sys/prctl.h>
 #include <linux/capability.h>
 #include <fcntl.h>
@@ -184,10 +185,14 @@ int main(void)
     pid_t out = busy(0, 0);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int ev = told(gf, 3000);
+    int ep = epoll_create1(0);          /* (as systemd's sd-event watches it) */
+    struct epoll_event ee = { .events = EPOLLPRI }, got;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, gf, &ee) == 0, "a trigger's file in an epoll");
+    int ev = epoll_wait(ep, &got, 1, 3000) == 1 ? (int)got.events : 0;
+    close(ep);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double after = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
-    printf("psitest: g's trigger (200 ms of 1 s): told %#x after %.2f s of sharing\n", ev, after);
+    printf("psitest: g's trigger (200 ms of 1 s): epoll told %#x after %.2f s of sharing\n", ev, after);
     CHECK((ev & POLLPRI) && after > 0.2 && after < 1.5, "told once g's process waits: %#x after %.2f s", ev, after);
     CHECK(!(told(gf, 300) & POLLPRI), "told once a window, not again at once");
     nap(3);
