@@ -98,6 +98,13 @@ if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/w32.obj" "$here/../user/ntwin32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/ntwin32.exe" "$work/w32.obj" "$work/k32.lib" "$work/u32.lib" "$work/g32.lib" >/dev/null ||
   { echo "rulswtest: ntwin32 did not build"; exit 1; }
+  printf 'LIBRARY ws2_32.dll\nEXPORTS\n WSAStartup@8\n socket@12\n bind@12\n listen@8\n getsockname@12\n connect@12\n accept@12\n WSASend@28\n WSARecv@28\n WSAGetOverlappedResult@20\n select@20\n send@16\n sendto@24\n recvfrom@24\n WSAGetLastError@0\n closesocket@4\n' > "$work/ws32.def" &&
+  printf ' CreateEventW@16\n' >> "$work/k32.def" &&   # (0200 child 5: a 32-bit program's sockets, AFD's i386 structures)
+  "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
+  "$llb/llvm-dlltool" -m i386 -k -d "$work/ws32.def" -l "$work/ws32.lib" &&
+  "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/s32.obj" "$here/../user/ntsock32.c" >/dev/null &&
+  "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/ntsock32.exe" "$work/s32.obj" "$work/k32.lib" "$work/ws32.lib" >/dev/null ||
+  { echo "rulswtest: ntsock32 did not build"; exit 1; }
 fi
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttoolbar.exe" "$here/../user/nttoolbar.c" -lcomctl32 || exit 1   # (0154: toolbar labels)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
@@ -280,9 +287,9 @@ if [[ -n $ros ]]; then
       # closure: M2's 32-bit cmd /c, information for now)
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
-    m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe")
+    m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe" "bin/ntsock32.exe=$work/ntsock32.exe")
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
-      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ${APP32DLLS:-}" seen=" "   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ${APP32DLLS:-}" seen=" "   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"
         [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
@@ -420,6 +427,7 @@ if [ -e /bin/nthello.exe ]; then
       timeout -k 5 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c echo cmd from 32-bit > /tmp/c32.out 2>&1
       echo "rulsw: cmd32 status $?"; sed "s/^/rulsw: cmd32: /" /tmp/c32.out | head -20
       [ -n "@WOWCMDTRACE@" ] && sleep 1 && kill -USR1 $notpid
+      timeout -k 5 30 ntsock32.exe > /tmp/s32.out 2>&1; echo "rulsw: ntsock32 status $?"; sed "s/^/rulsw: /" /tmp/s32.out   # (0200: 32-bit sockets)
       [ -n "@WOWWINTRACE@" ] && kill -USR1 $notpid && sleep 1   # (0203: a 32-bit window program)
       timeout -k 5 30 ntwin32.exe > /tmp/w32.out 2>&1 & w32=$!   # (its MessageBox is the host's (not-ppm's): OK pressed there)
       i=0; while [ $i -lt 100 ] && ! grep -q 'ntwin32: asking' /tmp/w32.out; do usleep 100000; i=$((i+1)); done

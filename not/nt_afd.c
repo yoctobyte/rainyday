@@ -109,6 +109,9 @@ struct aop {
     size_t len, sent;
     uint64_t deadline;                  /* (selects: CLOCK_MONOTONIC ns; 0: none) */
     int exclusive, count;
+    int wow, kept;                      /* (a 32-bit program's, 0200: its structures i386's; kept: past its call) */
+    uint64_t iosb32;                    /* (and its own IO_STATUS_BLOCK32, written when done: wow64's 64-bit one
+                                           was its call's, gone) */
 };
 static struct aop *ops;
 
@@ -469,6 +472,11 @@ static struct aop *op_new(struct call *c, struct afd *a, int kind)
         return 0;
     o->kind = kind, o->a = a, o->pid = c->q.pid, o->tid = c->q.tid;
     o->iosb = arg(c, 4), o->apc = arg(c, 2), o->apcctx = arg(c, 3);
+    if ((o->wow = wow_process(c))) {    /* (Wine's wow64: the 64-bit block's Pointer is the program's own 32-bit one) */
+        uint64_t p32 = 0;
+        if (o->iosb && !peek(c->q.pid, o->iosb, &p32, 8) && p32 && p32 < 0x100000000ull)
+            o->iosb32 = p32;
+    }
     o->in = arg(c, 6), o->inlen = (uint32_t)arg(c, 7), o->out = arg(c, 8), o->outlen = (uint32_t)arg(c, 9);
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_AFD);
     struct afd *self = h ? afd_of(h) : 0;
@@ -506,7 +514,11 @@ static void op_signal(struct aop *o, uint32_t st, uint64_t info)
 {
     if (!process_alive(o->pid))
         return;
-    write_iosb(o->pid, o->iosb, st, info);
+    if (o->kept && o->iosb32) {
+        uint32_t io32[2] = { st, (uint32_t)info };
+        poke(o->pid, o->iosb32, io32, sizeof io32);
+    } else
+        write_iosb(o->pid, o->iosb, st, info);
     if (o->event)
         event_obj_set(o->event, 1);
     if (o->port)
@@ -549,7 +561,7 @@ static void answer(struct call *c, struct aop *o, uint32_t st, uint64_t info)
 
 static void keep(struct call *c, struct aop *o)
 {
-    o->next = 0;
+    o->next = 0, o->kept = 1;
     struct aop **pp = &ops;
     while (*pp)
         pp = &(*pp)->next;
@@ -558,18 +570,70 @@ static void keep(struct call *c, struct aop *o)
     done(c, STATUS_PENDING);
 }
 
+/* ---- a 32-bit program's structures (0200): i386's in b widened in place to x64's, the new length ---- */
+
+static uint32_t afd_in64(int op, uint8_t *b, uint32_t n)
+{
+    uint32_t w[16] = { 0 };
+    uint64_t q;
+    memcpy(w, b, n < sizeof w ? n : sizeof w);
+    switch (op) {
+    case RECV: case SEND:               /* AFD_RECV_INFO, AFD_SEND_INFO {BufferArray; BufferCount, AfdFlags, TdiFlags} */
+    case RECV_DATAGRAM: case SEND_DATAGRAM:
+        if (n < 16)
+            return n;
+        if (op == SEND_DATAGRAM && n < 56)
+            return n;
+        memset(b, 0, op == SEND_DATAGRAM ? 104 : op == RECV_DATAGRAM ? 40 : 24);
+        q = w[0], memcpy(b, &q, 8);
+        memcpy(b + 8, &w[1], 12);
+        if (op == RECV_DATAGRAM && n >= 24) {   /* (Address, AddressLength) */
+            q = w[4], memcpy(b + 24, &q, 8);
+            q = w[5], memcpy(b + 32, &q, 8);
+            return 40;
+        }
+        if (op == SEND_DATAGRAM) {      /* (TdiConnection's RemoteAddressLength, RemoteAddress: at 48, 52) */
+            memcpy(b + 88, &w[12], 4);
+            q = w[13], memcpy(b + 96, &q, 8);
+            return 104;
+        }
+        return op == RECV_DATAGRAM ? 24 : 24;
+    case ACCEPT:                        /* AFD_ACCEPT_DATA {UseSAN, SequenceNumber; HANDLE} */
+        if (n < 12)
+            return n;
+        q = w[2], memcpy(b + 8, &q, 8);
+        return 16;
+    case EVENT_SELECT:                  /* AFD_EVENT_SELECT_INFO {HANDLE EventObject; ULONG Events} */
+        if (n < 8)
+            return n;
+        q = w[0], memcpy(b, &q, 8);
+        memcpy(b + 8, &w[1], 4);
+        return 16;
+    case ENUM_NETWORK_EVENTS:           /* AFD_ENUM_NETWORK_EVENTS_INFO {HANDLE Event; PollEvents; EventStatus[10]} */
+        if (n < 48)
+            return n;
+        memmove(b + 8, b + 4, 44);
+        q = w[0], memcpy(b, &q, 8);
+        return 52;
+    }
+    return n;
+}
+
 /* ---- receive and send ---- */
 
 /* the operation's buffers (AFD_WSABUF {UINT len; PCHAR buf}): how many, and their total */
-static int wsabufs(int pid, uint64_t at, uint32_t n, uint64_t (*b)[2], size_t *total)
+static int wsabufs(int pid, uint64_t at, uint32_t n, uint64_t (*b)[2], size_t *total, int wow)
 {
     *total = 0;
     if (n > 64)
         return -1;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t e[2];
-        if (peek(pid, at + 16 * i, e, 16))
+        uint32_t e32[2];                /* (a 32-bit program's: {UINT len; PCHAR buf}, 8 bytes) */
+        if (wow ? peek(pid, at + 8 * i, e32, 8) : peek(pid, at + 16 * i, e, 16))
             return -1;
+        if (wow)
+            e[0] = e32[0], e[1] = e32[1];
         b[i][0] = (uint32_t)e[0], b[i][1] = e[1];
         *total += b[i][0];
     }
@@ -774,6 +838,23 @@ static struct afd *afd_at(int pid, uint64_t h)
     return x ? afd_of(x) : 0;
 }
 
+/* a select's handles and what each got, back where the program has them (a 32-bit one's: i386's AFD_HANDLEs);
+   the answer's size, 0 when they could not be written */
+static uint32_t poll_out(struct aop *o)
+{
+    if (!o->wow)
+        return poke(o->pid, o->out + 24, o->data, 16 * (size_t)o->count) ? 0 : 24 + 16 * (uint32_t)o->count;
+    for (int i = 0; i < o->count; i++) {
+        uint32_t e32[3];
+        uint64_t h;
+        memcpy(&h, o->data + 16 * i, 8), memcpy(&e32[1], o->data + 16 * i + 8, 8);
+        e32[0] = (uint32_t)h;
+        if (poke(o->pid, o->out + 16 + 12 * (uint64_t)i, e32, 12))
+            return 0;
+    }
+    return 16 + 12 * (uint32_t)o->count;
+}
+
 /* 0: answered; 1: nothing yet */
 static int try_select(struct aop *o, int timed_out, uint32_t *st, uint64_t *info)
 {
@@ -805,9 +886,9 @@ static int try_select(struct aop *o, int timed_out, uint32_t *st, uint64_t *info
         uint32_t got = a ? want & a->state : 0;
         memcpy(e + 8, &got, 4), memcpy(e + 12, &zero, 4);
     }
-    uint32_t n = 24 + 16 * (uint32_t)o->count;
     poke(o->pid, o->out + 8, &o->count, 4);
-    if (poke(o->pid, o->out + 24, o->data, 16 * (size_t)o->count)) {
+    uint32_t n = poll_out(o);
+    if (!n) {
         *st = STATUS_ACCESS_VIOLATION, *info = 0;
         return 0;
     }
@@ -1388,6 +1469,9 @@ void afd_ioctl(struct call *c, struct handle *h)
         answer(c, 0, STATUS_ACCESS_VIOLATION, 0);
         return;
     }
+    int wow = wow_process(c);
+    if (wow)                            /* (a 32-bit msafd's: its structures with pointers and handles as x64's) */
+        inlen = afd_in64(op, b, inlen);
     switch (op) {
     case BIND: {                        /* AFD_BIND_DATA {ULONG ShareType; TRANSPORT_ADDRESS}: in, and out */
         struct sockaddr_storage sa;
@@ -1528,7 +1612,7 @@ void afd_ioctl(struct call *c, struct handle *h)
         if (!send_) {                   /* (the buffers' list copied: msafd's is on its stack) */
             uint32_t n = *(uint32_t *)(b + 8);
             o->data = malloc(16 * (size_t)(n ? n : 1));
-            if (!o->data || wsabufs(pid, *(uint64_t *)b, n, (uint64_t (*)[2])o->data, &o->len)) {
+            if (!o->data || wsabufs(pid, *(uint64_t *)b, n, (uint64_t (*)[2])o->data, &o->len, wow)) {
                 answer(c, o, o->data ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY, 0);
                 return;
             }
@@ -1539,7 +1623,7 @@ void afd_ioctl(struct call *c, struct handle *h)
             uint32_t n = *(uint32_t *)(b + 8);
             struct sockaddr_storage sa;
             socklen_t salen = 0;
-            int bad = wsabufs(pid, arr, n, bufs, &total);
+            int bad = wsabufs(pid, arr, n, bufs, &total, wow);
             if (bad || total > (64u << 20)) {
                 answer(c, o, bad ? STATUS_ACCESS_VIOLATION : STATUS_INVALID_PARAMETER, 0);
                 return;
@@ -1590,7 +1674,13 @@ void afd_ioctl(struct call *c, struct handle *h)
         uint32_t count;
         uint64_t excl;
         memcpy(&timeout, hd, 8), memcpy(&count, hd + 8, 4), memcpy(&excl, hd + 16, 8);
-        if (count > 1024 || 24 + 16ull * count > inlen) {
+        uint32_t hs = 24, es = 16;      /* (AFD_POLL_INFO's header, an AFD_HANDLE {SOCKET; Events; Status}) */
+        if (wow) {                      /* (i386's: Exclusive at 12, the handles from 16, 12 bytes each) */
+            uint32_t e32;
+            memcpy(&e32, hd + 12, 4);
+            excl = e32, hs = 16, es = 12;
+        }
+        if (count > 1024 || hs + (uint64_t)es * count > inlen) {
             answer(c, 0, STATUS_INVALID_PARAMETER, 0);
             return;
         }
@@ -1601,10 +1691,21 @@ void afd_ioctl(struct call *c, struct handle *h)
             answer(c, 0, STATUS_NO_MEMORY, 0);
             return;
         }
-        if (!out || outlen < 24 + 16 * count)
+        if (!out || outlen < hs + es * count)
             o->out = in;
         o->count = (int)count, o->exclusive = excl != 0;
-        if (peek(pid, in + 24, o->data, 16 * (size_t)count)) {
+        if (wow) {                      /* (kept as x64's 16-byte entries) */
+            for (uint32_t i = 0; i < count; i++) {
+                uint32_t e32[3];
+                uint64_t hv;
+                if (peek(pid, in + 16 + 12 * (uint64_t)i, e32, 12)) {
+                    answer(c, o, STATUS_ACCESS_VIOLATION, 0);
+                    return;
+                }
+                hv = e32[0];
+                memcpy(o->data + 16 * i, &hv, 8), memcpy(o->data + 16 * i + 8, &e32[1], 8);
+            }
+        } else if (peek(pid, in + 24, o->data, 16 * (size_t)count)) {
             answer(c, o, STATUS_ACCESS_VIOLATION, 0);
             return;
         }
@@ -1627,8 +1728,7 @@ void afd_ioctl(struct call *c, struct handle *h)
                             uint32_t z = 0;
                             for (int m = 0; m < p->count; m++)
                                 memcpy(p->data + 16 * m + 8, &z, 4), memcpy(p->data + 16 * m + 12, &z, 4);
-                            poke(p->pid, p->out + 24, p->data, 16 * (size_t)p->count);
-                            op_finish(p, ST_CANCELLED, 24 + 16 * (uint64_t)p->count);
+                            op_finish(p, ST_CANCELLED, poll_out(p));
                             break;
                         }
                     }
@@ -1684,9 +1784,10 @@ void afd_ioctl(struct call *c, struct handle *h)
     }
     case GET_TDI_HANDLES: {
         uint64_t z[2] = { 0, 0 };
+        uint32_t zn = wow ? 8 : 16;     /* (two HANDLEs: i386's 4 bytes each) */
         if (out && outlen)
-            poke(pid, out, z, outlen < 16 ? outlen : 16);
-        answer(c, op_new(c, a, -1), STATUS_SUCCESS, outlen < 16 ? outlen : 16);
+            poke(pid, out, z, outlen < zn ? outlen : zn);
+        answer(c, op_new(c, a, -1), STATUS_SUCCESS, outlen < zn ? outlen : zn);
         return;
     }
     case GET_INFO:
@@ -1821,7 +1922,10 @@ void afd_ioctl(struct call *c, struct handle *h)
         uint32_t pe = a->state & ~a->es_dis;
         memcpy(b + 8, &pe, 4), memcpy(b + 12, a->st, 40);
         a->es_dis |= a->state & a->es_trig;
-        poke(pid, in, b, 52);
+        if (wow)                        /* (i386's: the handle 4 bytes) */
+            poke(pid, in + 4, b + 8, 44);
+        else
+            poke(pid, in, b, 52);
         answer(c, op_new(c, a, -1), STATUS_SUCCESS, 0);
         return;
     }
