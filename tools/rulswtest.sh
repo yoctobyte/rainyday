@@ -287,7 +287,7 @@ if [[ -n $ros ]]; then
         set -- $todo; f=${1,,}; shift; todo="$*"
         [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
         seen+="$f "
-        todo+=" $("$llb/llvm-readobj" --coff-imports "$ROS_SYSWOW64/$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[dD][lL][lL]\)$/\1/p' | tr '\n' ' ')"
+        todo+=" $("$llb/llvm-readobj" --coff-imports "$ROS_SYSWOW64/$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[A-Za-z]*\)$/\1/p' | tr '\n' ' ')"
       done
       for f in $seen; do [[ " ${m2[*]} " == *"/syswow64/$f="* ]] || m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f"); done
     fi
