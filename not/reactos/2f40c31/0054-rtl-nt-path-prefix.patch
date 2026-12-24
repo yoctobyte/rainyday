@@ -1,0 +1,25 @@
+diff --git a/sdk/lib/rtl/path.c b/sdk/lib/rtl/path.c
+index 7aae8a8..eff534d 100644
+--- a/sdk/lib/rtl/path.c
++++ b/sdk/lib/rtl/path.c
+@@ -845,6 +845,10 @@ RtlGetFullPathName_Ustr(
+ 
+     /* Get the path type */
+     *PathType = RtlDetermineDosPathNameType_U(FileNameBuffer);
++    /* (Rainyday NOT, 0200: an NT name, \??\x, kept as it is, as \\?\x: wow64.dll loads \??\C:\windows\system32\...) */
++    if (*PathType == RtlPathTypeRooted && FileNameChars >= 4 && FileNameBuffer[1] == L'?' &&
++        FileNameBuffer[2] == L'?' && IS_PATH_SEPARATOR(FileNameBuffer[3]))
++        *PathType = RtlPathTypeLocalDevice;
+ 
+ 
+ 
+@@ -1183,7 +1187,8 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
+     // if (!RtlPrefixUnicodeString(&RtlpWin32NtRootSlash, &CapturedDosName, FALSE))
+     if ((CapturedDosName.Length <= RtlpWin32NtRootSlash.Length) ||
+         (CapturedDosName.Buffer[0] != RtlpWin32NtRootSlash.Buffer[0]) ||
+-        (CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1]) ||
++        /* (Rainyday NOT, 0200: "\\??\\" too, as Windows and Wine take it: wow64.dll loads "\\??\\C:\\windows\\system32\\...") */
++        (CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1] && CapturedDosName.Buffer[1] != L'?') ||
+         (CapturedDosName.Buffer[2] != RtlpWin32NtRootSlash.Buffer[2]) ||
+         (CapturedDosName.Buffer[3] != RtlpWin32NtRootSlash.Buffer[3]))
+     {

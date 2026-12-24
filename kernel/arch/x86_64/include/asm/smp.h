@@ -21,6 +21,7 @@ struct cpu {
     volatile int polling;               /* idle, but awake a while first (idle_poll): no IPI needed */
     volatile int online;
     volatile int flush;                 /* asked by another CPU: 1 reload CR3, 2 leave it */
+    volatile uint64_t flush_pml4;       /* (2: the tables to leave; another loaded since: only reloaded) */
     uint32_t apic_id;
     uint64_t cr3;                       /* the page tables loaded */
     uint64_t ticks;                     /* the tick count this CPU's timer last saw */

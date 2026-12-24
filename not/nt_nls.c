@@ -59,7 +59,8 @@ static void nls_closed(struct call *c, int64_t r)
             done(c, 0xC0000005u);
             return;
         }
-        if (arg(c, 3)) {
+        if (arg(c, 3) && !wow_process(c)) {   /* (ReactOS's fourth argument; Windows' and Wine's wow64 thunk
+                                                 pass three: there it is anything, 0200) */
             uint32_t ver = 0;
             poke(c->q.pid, arg(c, 3), &ver, 4);
         }

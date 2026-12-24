@@ -239,18 +239,27 @@ static long sys_get_thread_area(unsigned long uaddr)
     return copy_to_user(uaddr, &u, sizeof u) ? -EFAULT : 0;
 }
 
-long arch_dispatch(struct trapframe *tf)
+long arch_dispatch_args(struct trapframe *tf, uint64_t nr, const uint64_t a[6])
 {
-    if (tf_nr(tf) == __NR_arch_prctl)
-        return sys_arch_prctl((int)tf_arg(tf, 0), tf_arg(tf, 1));
-    if (tf_nr(tf) == __NR_set_thread_area)
-        return sys_set_thread_area(tf_arg(tf, 0));
-    if (tf_nr(tf) == __NR_get_thread_area)
-        return sys_get_thread_area(tf_arg(tf, 0));
+    (void)tf;
+    if (nr == __NR_arch_prctl)
+        return sys_arch_prctl((int)a[0], a[1]);
+    if (nr == __NR_set_thread_area)
+        return sys_set_thread_area(a[0]);
+    if (nr == __NR_get_thread_area)
+        return sys_get_thread_area(a[0]);
     /* I/O ports straight to a process: never here (a driver gets its
        device's ports through the gate, VFIO); EPERM, as Linux in
        lockdown, so SANE's parallel-port probes and the like fall back */
-    if (tf_nr(tf) == __NR_iopl || tf_nr(tf) == __NR_ioperm)
+    if (nr == __NR_iopl || nr == __NR_ioperm)
         return -EPERM;
     return -ENOSYS;
+}
+
+long arch_dispatch(struct trapframe *tf)
+{
+    uint64_t a[6];
+    for (int i = 0; i < 6; i++)
+        a[i] = tf_arg(tf, i);
+    return arch_dispatch_args(tf, tf_nr(tf), a);
 }

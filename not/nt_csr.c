@@ -420,12 +420,13 @@ void nt_register_thread_terminate_port(struct call *c)
     done(c, handle_get(c->q.pid, arg(c, 0), H_PORT) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
 }
 
-/* ---- NtWow64CsrCall(kind, args): a 32-bit program's CSR calls (WoW64, 0200) ----
-   notext's Wow64SystemServiceEx sends them here, Wine's wow64 having no LPC thunks: kind 1 NtConnectPort, 2
-   NtSecureConnectPort, 3 NtRequestWaitReplyPort, 4 NtRegisterThreadTerminatePort; args the 32-bit call's
+/* ---- NtWow64Call(kind, args): a 32-bit program's calls that Wine's wow64 has no thunk for (WoW64, 0200) ----
+   notext's Wow64SystemServiceEx sends them here: kind 1 NtConnectPort, 2 NtSecureConnectPort, 3
+   NtRequestWaitReplyPort, 4 NtRegisterThreadTerminatePort (CSR's: no LPC thunks in Wine), 5 NtCreateThread
+   (nt_thread.c: Wine's is a stub); args the 32-bit call's
    arguments (ULONGs, in the client). They become the call's own (zero-extended), the structures behind them read
    in i386's layouts (c->wow) */
-void nt_wow64_csr_call(struct call *c)
+void nt_wow64_call(struct call *c)
 {
     uint32_t kind = (uint32_t)arg(c, 0), a32[16];
     uint64_t at = arg(c, 1);
@@ -444,6 +445,7 @@ void nt_wow64_csr_call(struct call *c)
     case 2: nt_secure_connect_port(c); return;
     case 3: nt_request_wait_reply_port(c); return;
     case 4: nt_register_thread_terminate_port(c); return;
+    case 5: nt_wow64_create_thread(c); return;
     }
     done(c, STATUS_INVALID_PARAMETER);
 }

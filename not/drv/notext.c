@@ -864,8 +864,8 @@ NOTEXT_SYSCALL(NtGetNextProcess, 297)
 NOTEXT_SYSCALL(NtGetNextThread, 298)
 NOTEXT_SYSCALL(NtInitializeNlsFiles, 299)
 NOTEXT_SYSCALL(NtGetNlsSectionPtr, 300)
-NOTEXT_SYSCALL(NtWow64CsrCall, 301)   /* (NOT's own: a 32-bit program's CSR calls, nt_csr.c; no export) */
-NTSTATUS WINAPI notext_NtWow64CsrCall(ULONG kind, UINT *args);
+NOTEXT_SYSCALL(NtWow64Call, 301)   /* (NOT's own: a 32-bit program's calls Wine has no thunk for, nt_csr.c; no export) */
+NTSTATUS WINAPI notext_NtWow64Call(ULONG kind, UINT *args);
 
 NTSTATUS WINAPI notext_NtNotImplemented(void) { return NOTEXT_STATUS_NOT_IMPLEMENTED; }
 
@@ -909,13 +909,45 @@ NTSTATUS WINAPI notext_RtlWow64GetProcessMachines(HANDLE process, USHORT *curren
     return 0;
 }
 
-NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
+/* a WoW64 thread's 32-bit registers: its CPU area (TEB TlsSlots[1]: USHORT Flags, Machine; the I386_CONTEXT at +4,
+   as peload and nt_thread.c fill it, Wine's RtlWow64GetCpuAreaInfo's layout); this thread's only for now (0200).
+   The parts by WOW64_CONTEXT's flags: control 0xB4..0xCC, integer 0x9C..0xB4, segments 0x8C..0x9C,
+   floating point 0x1C..0x8C, debug 0x04..0x1C, extended 0xCC..0x2CC */
+static const struct { ULONG flag, at, end; } wow_ctx_parts[] = {
+    { 0x01, 0xB4, 0xCC }, { 0x02, 0x9C, 0xB4 }, { 0x04, 0x8C, 0x9C }, { 0x08, 0x1C, 0x8C }, { 0x10, 0x04, 0x1C },
+    { 0x20, 0xCC, 0x2CC },
+};
+
+static BYTE *wow_cpu_context(HANDLE thread)
 {
     if (thread != GetCurrentThread() && GetThreadId(thread) != GetCurrentThreadId())
+        return 0;
+    BYTE *cpu = ((void **)((BYTE *)NtCurrentTeb() + 0x1480))[1];   /* (TlsSlots[WOW64_TLS_CPURESERVED]) */
+    return cpu && *(USHORT *)(cpu + 2) == IMAGE_FILE_MACHINE_I386 ? cpu + 4 : 0;
+}
+
+static NTSTATUS wow_ctx_copy(HANDLE thread, BYTE *c, int set)
+{
+    BYTE *cpu = wow_cpu_context(thread);
+    if (!cpu)
         return NOTEXT_STATUS_NOT_IMPLEMENTED;
-    if (c->ContextFlags & WOW64_CONTEXT_CONTROL)
-        c->SegCs = 0x23, c->SegSs = 0x2B;
-    return c->ContextFlags & ~(WOW64_CONTEXT_i386 | WOW64_CONTEXT_CONTROL) ? NOTEXT_STATUS_NOT_IMPLEMENTED : 0;
+    ULONG fl = *(ULONG *)c;
+    for (unsigned i = 0; i < sizeof wow_ctx_parts / sizeof *wow_ctx_parts; i++)
+        if (fl & wow_ctx_parts[i].flag) {
+            ULONG at = wow_ctx_parts[i].at, n = wow_ctx_parts[i].end - at;
+            memcpy(set ? cpu + at : c + at, set ? c + at : cpu + at, n);
+        }
+    return 0;
+}
+
+NTSTATUS WINAPI notext_RtlWow64GetThreadContext(HANDLE thread, WOW64_CONTEXT *c)
+{
+    return wow_ctx_copy(thread, (BYTE *)c, 0);
+}
+
+NTSTATUS WINAPI notext_RtlWow64SetThreadContext(HANDLE thread, const WOW64_CONTEXT *c)
+{
+    return wow_ctx_copy(thread, (BYTE *)c, 1);
 }
 
 /* the cross-process work lists (an emulator's, ARM64EC): none here */
@@ -1008,10 +1040,11 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
     UINT table = num >> 12 & 3, id = num & 0xFFF;
     if (table == 0)                     /* (LPC, which Wine's thunks leave out: NOT's CSR calls, in i386's layouts) */
         switch (id) {
-        case 33: return notext_NtWow64CsrCall(1, args);     /* NtConnectPort */
-        case 218: return notext_NtWow64CsrCall(2, args);    /* NtSecureConnectPort */
-        case 208: return notext_NtWow64CsrCall(3, args);    /* NtRequestWaitReplyPort */
-        case 195: return notext_NtWow64CsrCall(4, args);    /* NtRegisterThreadTerminatePort */
+        case 33: return notext_NtWow64Call(1, args);     /* NtConnectPort */
+        case 218: return notext_NtWow64Call(2, args);    /* NtSecureConnectPort */
+        case 208: return notext_NtWow64Call(3, args);    /* NtRequestWaitReplyPort */
+        case 195: return notext_NtWow64Call(4, args);    /* NtRegisterThreadTerminatePort */
+        case 55: return notext_NtWow64Call(5, args);     /* NtCreateThread (Wine's: a stub) */
         }
     if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
         return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;

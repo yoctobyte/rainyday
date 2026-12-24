@@ -161,3 +161,19 @@ So child 5 (our own thunks) is about 20 calls: LPC with PORT_MESSAGE widening pl
 - Test: rulswtest with ROS_SYSWOW64=<i386 system32> runs nthello32 (clang-cl, no CRT, kernel32 only). It must print
   its line and exit 5. The image's C:\windows is a symlink to ReactOS, because Wine's wow64 hardcodes
   C:\windows\system32.
+
+2026-12-23 (night): more of M1/M2, ahead of the first run:
+- NOT serves a 32-bit program's CSR calls itself. Wine's wow64 thunks no LPC at all. NtWow64Call (301) takes them
+  and runs nt_csr.c with i386's layouts, measured from ReactOS's headers with clang-cl i686.
+- notext spells C:\ReactOS\system32 as C:\windows\system32 for Wine's redirection to syswow64.
+- Exceptions: patch 0049 sets the amd64 ntdll's Wow64PrepareForException hook (it was there, never set). NOT's
+  dispatch keeps r14, the 64-bit stack wow64cpu holds while 32-bit code runs.
+- APCs: patch 0050 has the i386 KiUserApcDispatcher take wow64's frame (CONTEXT at 0x14). The exception frame
+  needed no patch: record and context pointers match.
+- ros-clangcl i386: the 4th build had 40 failed edges, 1082 files, 38 missing; ntdll and kernel32 were among the
+  files built. msvcrt (the C++ aliases' GNU form) and gdi32 (chkstk) are fixed in tree.patch. fmin/fmax are left
+  (d3dx9, wined3d, gdiplus).
+- Still open for M2: 32-bit threads (Wine's NtCreateThread thunk is a stub, and ReactOS i386 kernel32 uses it), a
+  32-bit parent's BasepCreateProcess message, 32-bit LPC other than CSR, the win32k table (wow64win), the console
+  through con_call.
+- 2026-12-24: 12-24 night: nthello32 prints 'hello from 32-bit' (first 32-bit Windows output). Its thread runs, but on the first thread's TEB32: the delegated set_thread_area gets ENOSYS (kernel 0202). Fixes on the way: patches 0052-0055 (TLS list, RtlWow64GetProcessMachines, \\??\\ paths, the ntdll entry); notext's Wow64 context calls; peload's TLS slots, ds/es, low mappings under 0x7FFE0000; NOT's MAP_32BIT mmaps for WoW64, PE32 image sections, NtInitializeNlsFiles' fourth argument. Left: 'Failed to create the implicit act ctx' (0xc0150002) from the 32-bit ntdll

@@ -1,0 +1,33 @@
+diff --git a/dll/ntdll/dispatch/amd64/dispatch.S b/dll/ntdll/dispatch/amd64/dispatch.S
+index a52ddca..72df7be 100644
+--- a/dll/ntdll/dispatch/amd64/dispatch.S
++++ b/dll/ntdll/dispatch/amd64/dispatch.S
+@@ -19,6 +19,8 @@ EXTERN RtlRaiseStatus:PROC
+ 
+ .data
+ 
++/* (Rainyday NOT, 0200: set by LdrpInitializeProcess, wow64.dll's, for a 32-bit program) */
++PUBLIC Wow64PrepareForException
+ Wow64PrepareForException:
+     .quad 0
+ 
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index ccb302c..a113654 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2562,6 +2562,15 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+             return Status;
+         }
+         LdrpWow64Initialize = Wow64Init;
++        {
++            /* its exception hook, which KiUserExceptionDispatcher calls first: a fault in 32-bit code goes to the
++               64-bit stack, and wow64 then passes it to the 32-bit side */
++            extern PVOID Wow64PrepareForException;
++            ANSI_STRING PrepareName = RTL_CONSTANT_STRING("Wow64PrepareForException");
++            PVOID Prepare;
++            if (NT_SUCCESS(LdrGetProcedureAddress(Wow64Base, &PrepareName, 0, &Prepare)))
++                Wow64PrepareForException = Prepare;
++        }
+         return STATUS_SUCCESS;
+     }
+ #endif

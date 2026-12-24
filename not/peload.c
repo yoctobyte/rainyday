@@ -62,6 +62,30 @@ static uint64_t u64(const uint8_t *p) { return u32(p) | (uint64_t)u32(p + 4) << 
 
 static int wow;                         /* a 32-bit program (WoW64, 0200): what peload maps is below 4 GiB */
 
+/* mmap, below 4 GiB for a WoW64 process (lo: always): MAP_32BIT first, else the first free place from 256 MiB up
+   (MAP_FIXED_NOREPLACE; a file's mapping may not take MAP_32BIT) */
+static void *map_low(size_t size, int prot, int flags, int fd, int lo)
+{
+    if (!wow && !lo)
+        return mmap(0, size, prot, flags, fd, 0);
+    void *p = mmap(0, size, prot, flags | MAP_32BIT, fd, 0);
+    if (p != MAP_FAILED && (uint64_t)p + size <= 0x7FFE0000)   /* (below SharedUserData: 32-bit Windows' top) */
+        return p;
+    if (p != MAP_FAILED)
+        munmap(p, size);
+    static uint64_t at = 0x10000000;
+    for (; at + size <= 0x7FFE0000; at += 0x100000) {
+        p = mmap((void *)at, size, prot, flags | MAP_FIXED_NOREPLACE, fd, 0);
+        if (p == (void *)at) {
+            at = (at + size + 0xFFFFF) & ~0xFFFFFull;
+            return p;
+        }
+        if (p != MAP_FAILED)
+            munmap(p, size);
+    }
+    return MAP_FAILED;
+}
+
 struct image {
     uint8_t *base;
     int is32;                           /* PE32 (i386) */
@@ -113,7 +137,7 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     uint8_t *base = relocate_anyway ? MAP_FAILED
         : mmap((void *)want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (base == MAP_FAILED)
-        base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (is32 ? MAP_32BIT : 0), -1, 0);
+        base = map_low(size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, is32);
     if (base == MAP_FAILED)
         die(path, "no room for the image");
     memcpy(base, hdr, hsize < (uint32_t)n ? hsize : (uint32_t)n);
@@ -304,7 +328,7 @@ extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry,
 
 static void *page(uint64_t size)
 {
-    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (wow ? MAP_32BIT : 0), -1, 0);
+    void *p = map_low(size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED)
         die("no memory", 0);
     return p;
@@ -316,7 +340,7 @@ static void *map_file(const char *path)
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0)
         die(path, strerror(errno));
-    void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | (wow ? MAP_32BIT : 0), fd, 0);
+    void *p = map_low((size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (p == MAP_FAILED)
         die(path, "mmap");
@@ -329,6 +353,9 @@ static void *map_file(const char *path)
 /* NOT's shared page (kept current by it), read-only; else a private copy */
 static void shared_user_data(void)
 {
+    static int mapped;                  /* (a WoW64 process's: early, before its low mappings fill 1..2 GiB) */
+    if (mapped++)
+        return;
     const char *path = getenv("NOT_KUSER") ? getenv("NOT_KUSER") : KUSD_PATH;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
@@ -358,12 +385,16 @@ static void shared_user_data(void)
    jmp fs:[0xC0], TEB32's WOW32Reserved, wow64cpu's way out). All of it below 4 GiB. Returns fs's selector */
 #include <asm/ldt.h>
 
-static uint32_t lo32(const void *p)
+static uint32_t lo32_at(const void *p, int line)
 {
-    if ((uint64_t)p >> 32)
-        die("WoW64", "a mapping above 4 GiB");
+    if ((uint64_t)p >> 32) {
+        char m[96];
+        snprintf(m, sizeof m, "a mapping above 4 GiB: %p (peload.c:%d)", p, line);
+        die("WoW64", m);
+    }
     return (uint32_t)(uint64_t)p;
 }
+#define lo32(p) lo32_at((p), __LINE__)
 
 static void ustr32(uint8_t *to, const uint8_t *from)   /* UNICODE_STRING -> UNICODE_STRING32 */
 {
@@ -412,6 +443,8 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W32(t32, 0xF70, lo32(teb));                 /* GdiBatchCount: the 64-bit TEB, as Wine's */
     W32(t32, 0xFDC, (uint32_t)-0x4000);         /* WowTebOffset: back to it */
     W32(teb, 0x180C, 0x4000);                   /* the 64-bit TEB's WowTebOffset */
+    W32(peb, 0x80, (1u << 20) - 1);             /* TlsBitmapBits: WoW64's TLS slots, 0..19 (WOW64_TLS_*), taken, as
+                                                   Windows: else a 64-bit DLL's TlsAlloc gets the CPU area's slot 1 */
 
     /* PEB32 (x86 Windows' layout), from the PEB */
     W32(p32, 0x08, lo32(exe->base));            /* ImageBaseAddress */
@@ -484,7 +517,12 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W32(c, 0xCC + 24, 0x1F80);
     W64(teb, 0x1488, cpu);                      /* TlsSlots[WOW64_TLS_CPURESERVED] */
 
-    /* SharedUserData's SystemCall (kusd.h): jmp dword ptr fs:[0xC0] */
+    return fs;
+}
+
+/* SharedUserData's SystemCall (kusd.h): jmp dword ptr fs:[0xC0] */
+static void wow64_syscall_page(void)
+{
     uint8_t *sc = mmap((void *)(uint64_t)KUSD_WOW64_SYSCALL, 0x1000, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (sc != (uint8_t *)(uint64_t)KUSD_WOW64_SYSCALL)
@@ -492,7 +530,6 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     static const uint8_t jmp[] = { 0x64, 0xFF, 0x25, 0xC0, 0x00, 0x00, 0x00 };
     memcpy(sc, jmp, sizeof jmp);
     mprotect(sc, 0x1000, PROT_READ | PROT_EXEC);
-    return fs;
 }
 
 int main(int argc, char **argv)
@@ -527,6 +564,15 @@ int main(int argc, char **argv)
     struct image exe;
     map_image(argv[1], &exe, getenv("PELOAD_RELOCATE") != 0);   /* (the tests: the relocations' path) */
     wow = exe.is32;
+    if (wow) {                          /* (its fixed pages first: MAP_32BIT fills 1..2 GiB from the top) */
+        shared_user_data(), wow64_syscall_page();
+        /* and nothing above 32-bit Windows' highest user address, 0x7FFEFFFF: its loader's RtlImageNtHeader refuses
+           an image there (the exe had landed at 0x7FFFC000) */
+        void *top = mmap((void *)0x7FFF0000, 0x10000, PROT_NONE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        if (top != (void *)0x7FFF0000)
+            die("WoW64: 0x7FFF0000..0x80000000", "taken");
+    }
     int full = has_imports(&exe) || wow;
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
@@ -729,6 +775,11 @@ params_done:
         die(errno == ENXIO ? "no NOT running (/dev/rulsw)" : "PR_RULSW_ENTER", strerror(errno));
     if (fs32)       /* (the TEB32's selector: what 32-bit code finds its TEB by, and wow64cpu its selector. Last: glibc's
                        thread pointer is fs's base, and peload's C is done) */
+    {
         __asm__ volatile("mov %0, %%fs" :: "r"(fs32));
+        /* ds and es as ss (0x2B): 32-bit code addresses through them, and a null one faults there (64-bit
+           code leaves them 0) */
+        __asm__ volatile("mov %%ss, %%ax; mov %%ax, %%ds; mov %%ax, %%es" ::: "ax");
+    }
     pe_start(thunk, ctxa - 0x28, ctxa, (uint64_t)exe.base + exe.entry, (uint64_t)ntdll.base);
 }

@@ -1,0 +1,18 @@
+diff --git a/sdk/lib/rtl/wow64.c b/sdk/lib/rtl/wow64.c
+index be50527..925f093 100644
+--- a/sdk/lib/rtl/wow64.c
++++ b/sdk/lib/rtl/wow64.c
+@@ -23,7 +23,13 @@ RtlWow64GetProcessMachines(
+     ULONG_PTR Wow64Info;
+ 
+     /* Check if the caller wants the current process */
++#ifdef _WIN64
++    /* Rainyday NOT, 0200: a 64-bit DLL in a WoW64 process (wow64.dll's process_init) asks for its own process
++       too: the query below says i386, as Windows does */
++    if (FALSE)
++#else
+     if (ProcessHandle == NtCurrentProcess())
++#endif
+     {
+         /* Easy: process machine is current architecture */
+         *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;

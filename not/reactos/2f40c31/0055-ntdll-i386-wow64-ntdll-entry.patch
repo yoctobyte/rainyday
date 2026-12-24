@@ -1,0 +1,13 @@
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index 7144265..d45b852 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -2469,7 +2469,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
+     LdrpImageEntry->Flags |= LDRP_ENTRY_PROCESSED;
+ 
+     /* Now add an entry for NTDLL */
+-    NtLdrEntry = LdrpAllocateDataTableEntry(SystemArgument1);
++    NtLdrEntry = LdrpAllocateDataTableEntry(NtDllBase);   /* (NtDllBase: SystemArgument1, or its own: 0200) */
+     NtLdrEntry->Flags = LDRP_IMAGE_DLL;
+     NtLdrEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(NtLdrEntry->DllBase);
+     NtLdrEntry->LoadCount = -1;

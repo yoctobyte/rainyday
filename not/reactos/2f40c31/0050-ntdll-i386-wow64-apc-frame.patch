@@ -1,0 +1,34 @@
+diff --git a/dll/ntdll/dispatch/i386/dispatch.S b/dll/ntdll/dispatch/i386/dispatch.S
+index 47be66c..396fe8b 100644
+--- a/dll/ntdll/dispatch/i386/dispatch.S
++++ b/dll/ntdll/dispatch/i386/dispatch.S
+@@ -63,8 +63,12 @@ _KiUserApcExceptionHandler:
+ PUBLIC _KiUserApcDispatcher@16
+ _KiUserApcDispatcher@16:
+ 
++    /* Rainyday NOT, 0200: this ntdll runs only under WoW64, whose wow64.dll calls it with Windows' later frame:
++       the routine, its three arguments, Alertable, then the CONTEXT (0x14), a CONTEXT_EX (0x2E0) and 16 bytes
++       (0x2F8), where the SEH registration goes. (ReactOS's kernel's: the CONTEXT at 0x10, the registration after it) */
++
+     /* Setup SEH stack */
+-    lea eax, [esp+CONTEXT_ALIGNED_SIZE+16]
++    lea eax, [esp+HEX(2F8)]
+     mov ecx, fs:[TEB_EXCEPTION_LIST]
+     mov edx, offset _KiUserApcExceptionHandler
+     mov [eax], ecx
+@@ -75,13 +79,13 @@ _KiUserApcDispatcher@16:
+ 
+     /* Put the Context in EDI */
+     pop eax
+-    lea edi, [esp+12]
++    lea edi, [esp+16]
+ 
+     /* Call the APC Routine */
+     call eax
+ 
+     /* Restore exception list */
+-    mov ecx, [edi+CONTEXT_ALIGNED_SIZE]
++    mov ecx, [edi+HEX(2E4)]
+     mov fs:[TEB_EXCEPTION_LIST], ecx
+ 
+     /* Switch back to the context */

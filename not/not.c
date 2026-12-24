@@ -612,6 +612,13 @@ void done_value(struct call *c, uint64_t value)
     free(c);
 }
 
+/* a WoW64 process's call (0200): its TEB's WowTebOffset (0x180C) set, as peload and nt_thread.c make it */
+int wow_process(struct call *c)
+{
+    int32_t off = 0;
+    return c->wow || (c->q.teb && !peek(c->q.pid, c->q.teb + 0x180C, &off, 4) && off);
+}
+
 void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
               uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
@@ -638,6 +645,8 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
     }
     calls[slot] = c;
     c->k = k;
+    if (nr == L_mmap && !a0 && !(a3 & (MAP_FIXED | MAP_FIXED_NOREPLACE)) && wow_process(c))
+        a3 |= MAP_32BIT;                /* (a WoW64 process's: 32-bit code reaches only its low 4 GiB, 0200) */
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
                            .a = { a0, a1, a2, a3, a4, a5 } };
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
@@ -1040,7 +1049,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGetNextThread", nt_get_next_thread },
     { "NtInitializeNlsFiles", nt_initialize_nls_files },
     { "NtGetNlsSectionPtr", nt_get_nls_section_ptr },
-    { "NtWow64CsrCall", nt_wow64_csr_call },          /* (NOT's own, 301: a 32-bit program's CSR calls, 0200) */
+    { "NtWow64Call", nt_wow64_call },          /* (NOT's own, 301: a 32-bit program's calls, 0200: nt_csr.c) */
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
     { "NtQueryInstallUILanguage", nt_query_install_ui_language },
     { "NtAllocateVirtualMemory", nt_allocate_virtual_memory },

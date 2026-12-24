@@ -522,6 +522,8 @@ static void proc_free(struct proc *p)
         kprintf("rainyday: pid %d's slot freed twice (left alone)\n", p->pid);
         return;                         /* (a second time on the free stack: two threads in one slot) */
     }
+    while (__atomic_load_n(&p->on_cpu, __ATOMIC_ACQUIRE))
+        cpu_relax();                    /* (its last switch away still on its stack, on another CPU: 0192) */
     pidns_release(p);
     procfs_remove(p->pid);
     fdt_put(p->fdt);
@@ -603,14 +605,26 @@ static void run_deferred(void)
    arch's; none: halt at once) */
 __attribute__((weak)) int idle_poll(void) { return 0; }
 
+/* CONFIG_BIGLOCK=n (0192 step 3): the loop runs without the big lock, so
+   CPUs pick and switch at once; the run queue is sched_lock's. A process
+   lets the lock go in sched() and takes it again when it runs on; on_cpu
+   keeps a process that is switching away from being run elsewhere before
+   its context is saved. With the lock (y) the loop holds it throughout. */
 void scheduler(void)
 {
     struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
     uint64_t me = 1ULL << cpu_index();
     c->cur = 0;
+    if (FINE_LOCKS && bkl_mine())
+        bkl_unlock();                   /* (a CPU's start, the boot CPU's after main) */
     for (;;) {
-        if (deferred_pending)
+        if (deferred_pending) {
+            if (FINE_LOCKS)
+                bkl_lock();
             run_deferred();
+            if (FINE_LOCKS)
+                bkl_unlock();
+        }
         /* real time first: of the runnable FIFO and RR threads, the
            highest priority, the first queued among equals (round robin:
            one that yields is queued again at the end); threads no longer
@@ -624,6 +638,8 @@ void scheduler(void)
                 rq_remove(q);
                 continue;
             }
+            if (q->on_cpu)
+                continue;               /* (still switching away elsewhere: its CPU picks it next) */
             if (q->rt_prio > best && (!q->cpus_allowed || (q->cpus_allowed & me))) {
                 best = q->rt_prio;
                 p = q;
@@ -633,7 +649,7 @@ void scheduler(void)
            nice passes up to nice / 5 turns (nice 19: it runs one turn in
            five) while another can run */
         for (struct proc *q = rq_head; !p && q; q = q->rq_next) {
-            if (q->cpus_allowed && !(q->cpus_allowed & me))
+            if ((q->cpus_allowed && !(q->cpus_allowed & me)) || q->on_cpu)
                 continue;
             if (!first)
                 first = q;
@@ -651,13 +667,21 @@ void scheduler(void)
             /* nothing to run: off any process's page tables (they may be
                freed), and the lock free while halted */
             uvm_leave();
-            c->idle = 1;
             kprof_hold(0, 0);
+            if (FINE_LOCKS) {
+                /* idle first, then one more look: a wake after it kicks
+                   this CPU (smp_kick), one before it is seen here; the
+                   halt takes the kick's interrupt even if it came first */
+                __atomic_store_n(&c->idle, 1, __ATOMIC_SEQ_CST);
+                if (!proc_any_runnable(me) && !idle_poll())
+                    irq_enable_and_halt();
+                __atomic_store_n(&c->idle, 0, __ATOMIC_SEQ_CST);
+                kprof_hold(0, KPROF_HOLD_SCHED);
+                continue;
+            }
+            c->idle = 1;
             bkl_unlock();
-            if (FINE_LOCKS && __atomic_load_n(&rq_head, __ATOMIC_SEQ_CST)) {
-                /* (a wake without the big lock since the look: its kick
-                   may have missed this CPU's idle) */
-            } else if (!idle_poll())           /* (a while awake first: work handed over soon skips the halt) */
+            if (!idle_poll())           /* (a while awake first: work handed over soon skips the halt) */
                 irq_enable_and_halt();
             bkl_lock();
             kprof_hold(0, KPROF_HOLD_SCHED);
@@ -666,6 +690,7 @@ void scheduler(void)
         }
         rq_remove(p);
         p->state = P_RUNNING;
+        p->on_cpu = 1;
         spin_unlock(&sched_lock);
         c->cur = p;
         c->need_resched = 0;
@@ -679,8 +704,18 @@ void scheduler(void)
         kprof_hold(p, (int64_t)p->orig_nr >= 0 ? KPROF_HOLD_SYS + (int)p->orig_nr : KPROF_HOLD_TRAP + 255);
         swtch(&c->sched_ctx, p->ctx);
         c->cur = 0;
-        if (p->state == P_ZOMBIE && p->reap_self)
+        int again = FINE_LOCKS && __atomic_load_n(&p->state, __ATOMIC_RELAXED) == P_RUNNABLE;
+        int reap = p->state == P_ZOMBIE && p->reap_self;
+        __atomic_store_n(&p->on_cpu, 0, __ATOMIC_RELEASE);     /* (its context saved: it may run anywhere now) */
+        if (reap) {
+            if (FINE_LOCKS)
+                bkl_lock();
             proc_free(p);               /* off its stack now */
+            if (FINE_LOCKS)
+                bkl_unlock();
+        } else if (again) {
+            smp_kick();                 /* (woken while it switched away: an idle CPU may take it) */
+        }
     }
 }
 
@@ -691,7 +726,12 @@ void sched(void)
     acct_kernel(p);
     arch_switch_out(p);
     kprof_hold(0, KPROF_HOLD_SCHED);
+    int held = FINE_LOCKS && bkl_mine();
+    if (held)
+        bkl_unlock();                   /* (its state saved above, under the lock: 0192 step 3) */
     swtch(&p->ctx, this_cpu->sched_ctx);
+    if (held)
+        bkl_lock();                     /* (on whichever CPU it runs on now) */
 }
 
 void yield(void)
@@ -1115,6 +1155,8 @@ static void kthread_main(struct proc *p) __attribute__((noreturn));
 void user_return(struct trapframe *tf)
 {
     struct proc *p = current;
+    if (FINE_LOCKS && !p->nolock && !bkl_mine())
+        bkl_lock();                     /* (a first run, from a scheduler without the lock: 0192 step 3) */
     if (p->nolock) {                    /* (a call that ran without the lock: 0192) */
         p->nolock = 0;
         if (!this_cpu->need_resched && !signal_pending(p) && !p->set_child_tid && !p->kfn) {

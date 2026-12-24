@@ -69,6 +69,7 @@ void cpu_set_kernel_stack(uint64_t top);
 void trap(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf);
 long arch_dispatch(struct trapframe *tf);       /* the calls only this arch has; -ENOSYS: none */
+long arch_dispatch_args(struct trapframe *tf, uint64_t nr, const uint64_t a[6]);   /* the same, by number (0202) */
 void user_return(struct trapframe *tf);  /* last stop before user mode */
 
 /* entry.S: kernel context switch */

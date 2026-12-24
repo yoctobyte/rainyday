@@ -6256,6 +6256,16 @@ static long dispatch(struct trapframe *tf)
     return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
 }
 
+/* the arch's own calls by number and arguments, not the trapframe's: a
+   call made for another (rulsw.c's forward: NOT's delegated
+   set_thread_area for a new 32-bit thread) is not the one in tf (0202).
+   An arch without its own: arch_dispatch(tf), when the call is tf's */
+__attribute__((weak)) long arch_dispatch_args(struct trapframe *tf, uint64_t nr, const uint64_t a[6])
+{
+    (void)a;
+    return nr == tf_nr(tf) ? arch_dispatch(tf) : -ENOSYS;
+}
+
 long syscall_run(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                  uint64_t a3, uint64_t a4, uint64_t a5)
 {
@@ -6767,7 +6777,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_exit:               proc_exit((int)a0);
     case __NR_exit_group:         proc_exit_group((int)a0);
     }
-    long r = arch_dispatch(tf);
+    uint64_t a[6] = { a0, a1, a2, a3, a4, a5 };
+    long r = arch_dispatch_args(tf, nr, a);
     if (r != -ENOSYS)
         return r;
     if (kprintf_ratelimit())

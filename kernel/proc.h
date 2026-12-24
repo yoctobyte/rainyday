@@ -360,6 +360,8 @@ struct proc {
     int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */
     int group_exit, group_status;   /* the first thread: exit_group or a fatal signal ran */
     int reap_self;              /* a zombie nobody waits for (a thread): freed at once */
+    int on_cpu;                 /* switched in, its context not yet saved back (0192: CONFIG_BIGLOCK=n's
+                                   scheduler without the big lock: not picked, not freed, until 0) */
     struct proc *vfork_parent;  /* CLONE_VFORK: wake it on exec or exit */
     int vfork_done;
     /* futex wait */
