@@ -1,0 +1,28 @@
+---
+id: 0204
+type: feature
+area: proc
+prio: 40
+parent: 
+blocked-by:
+owner:
+created: 2026-12-24
+summary: docker --cpus is refused and systemd CPUQuota= does nothing: no cpu controller
+---
+
+# 0204 cgroup cpu controller: cpu.max and cpu.weight
+
+`docker run --cpus 0.5` is refused ("NanoCPUs can not be set"), and
+systemd's CPUQuota= and CPUWeight= do nothing.
+
+Needed: `cpu.max` (quota and period: a cgroup's threads wait once it is
+used up), `cpu.weight` in the scheduler's pick, `cpu.stat`'s nr_periods,
+nr_throttled, throttled_usec. Touches the scheduler, so after 0192's
+decisions about it.
+
+Done when: a test shows two busy cgroups share by weight, and one under
+`cpu.max` 50000 100000 gets half a CPU.
+
+## Log
+
+- 2026-12-24: opened.

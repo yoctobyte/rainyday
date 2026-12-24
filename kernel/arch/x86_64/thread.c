@@ -12,6 +12,7 @@
 #include "../../uaccess.h"
 #include "asm/layout.h"
 #include "asm/smp.h"
+#include "../../nospec.h"
 
 void cpu_load_tls(const uint64_t tls[3]);
 
@@ -178,6 +179,7 @@ static long sys_set_thread_area(unsigned long uaddr)
     }
     if (idx < GDT_TLS || idx >= GDT_TLS + 3)
         return -EINVAL;
+    idx = GDT_TLS + (int)array_index_nospec((unsigned)(idx - GDT_TLS), 3);     /* (0163) */
     uint64_t d = 0;
     if (!tls_empty(&u)) {
         uint32_t f = u.flags, contents = (f >> 1) & 3;
@@ -224,6 +226,7 @@ static long sys_get_thread_area(unsigned long uaddr)
     int idx = (int)u.entry_number;
     if (idx < GDT_TLS || idx >= GDT_TLS + 3)
         return -EINVAL;
+    idx = GDT_TLS + (int)array_index_nospec((unsigned)(idx - GDT_TLS), 3);     /* (0163) */
     uint64_t d = p->arch.tls[idx - GDT_TLS];
     uint32_t lo = (uint32_t)d, hi = (uint32_t)(d >> 32);
     u.base_addr = (lo >> 16) | ((hi & 0xFF) << 16) | (hi & 0xFF000000);

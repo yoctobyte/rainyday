@@ -48,6 +48,7 @@
 #include "apic.h"
 #include "kvm_x86.h"
 #include "tsc.h"
+#include "../../nospec.h"
 
 uint64_t clock_ns(void);
 
@@ -595,7 +596,7 @@ static long set_memory(struct kvm_vm *vm, uint64_t arg)
        is never wrong, only slow: a VGA's redraws, a migration's copies) */
     if ((m.guest_phys_addr | m.memory_size | m.userspace_addr) & (PAGE_SIZE - 1))
         return -EINVAL;
-    struct kvm_slot *s = &vm->slot[m.slot];
+    struct kvm_slot *s = &vm->slot[array_index_nospec(m.slot, KVM_SLOTS)];      /* (0163) */
     if (m.memory_size == 0) {           /* deleted */
         if (s->used)
             ept_unmap(vm, s->gpa, s->size);
@@ -2232,6 +2233,8 @@ static void mmio_store(struct kvm_vcpu *v, uint64_t d)
     }
 }
 
+static int coalesced_write(struct kvm_vm *vm, uint64_t gpa, int len, uint64_t data);
+
 static void past_emulated(struct kvm_vcpu *v, uint64_t rip)
 {
     v->rip = rip;
@@ -2330,7 +2333,7 @@ static int slow(struct kvm_vcpu *v)
     if (op.is_write) {
         memcpy(run->mmio.data, &op.data, (uint64_t)op.len);
         past_emulated(v, kvm_mmio_after(v, &op, n));
-        if (ioev_hit(v->vm, 0, gpa, op.len, op.data))
+        if (ioev_hit(v->vm, 0, gpa, op.len, op.data) || coalesced_write(v->vm, gpa, op.len, op.data))
             return GO;
         return OUT_USER;
     }
@@ -2645,6 +2648,7 @@ static void vm_put(struct kvm_vm *vm)
         if (vm->ioev[i].used)
             file_close(vm->ioev[i].ev);
     kvm_irqfd_release(vm);
+    frame_free(vm->cring);              /* (each vCPU's mmap held its own reference) */
     mm_drop(vm->mm);
     kfree(vm);
 }
@@ -2697,6 +2701,7 @@ static long create_vcpu(struct kvm_vm *vm, uint64_t id)
 {
     if (id >= KVM_VCPUS)
         return -EINVAL;
+    id = array_index_nospec(id, KVM_VCPUS);     /* (0163) */
     if (vm->vcpu[id])
         return -EEXIST;
     struct kvm_vcpu *v = kmalloc(sizeof *v);
@@ -2723,6 +2728,12 @@ static long create_vcpu(struct kvm_vm *vm, uint64_t id)
         vcpu_free(v);
         return -ENOMEM;
     }
+    if (fs_ensure_pages(v->runip, 3) < 0) {
+        vcpu_free(v);
+        return -ENOMEM;
+    }
+    frame_ref(vm->cring);               /* page 2: the VM's ring, the same in every vCPU's mmap */
+    v->runip->pages[2] = vm->cring;
     v->runip->seals = F_SEAL_SEAL | F_SEAL_GROW | F_SEAL_SHRINK;
     v->run = P2V(pa0);
     v->pio = P2V(pa1);
@@ -2763,15 +2774,19 @@ static long create_vm(uint64_t type)
         return -ENOMEM;
     memset(vm, 0, sizeof *vm);
     vm->ept_root = frame_alloc();
+    vm->cring = frame_alloc();
     vm->mm = mm_hold(current);
-    if (!vm->ept_root || !vm->mm) {
+    if (!vm->ept_root || !vm->cring || !vm->mm) {
         if (vm->ept_root)
             frame_free(vm->ept_root);
+        if (vm->cring)
+            frame_free(vm->cring);
         if (vm->mm)
             mm_drop(vm->mm);
         kfree(vm);
         return -ENOMEM;
     }
+    memset(P2V(vm->cring), 0, PAGE_SIZE);
     vm->eptp = vm->ept_root | 6 | (3 << 3);    /* write-back, a walk of 4 */
     vm->refs = 1;
     struct file *f = file_new(FILE_KVM_VM, O_RDWR);
@@ -2856,6 +2871,64 @@ struct kvm_clock_data {
 #define KVM_GET_XCRS                KIOR(0xa6, sizeof(struct kvm_xcrs))
 #define KVM_SET_XCRS                KIOW(0xa7, sizeof(struct kvm_xcrs))
 
+#define KVM_REGISTER_COALESCED_MMIO   KIOW(0x67, 16)
+#define KVM_UNREGISTER_COALESCED_MMIO KIOW(0x68, 16)
+
+/* ---- coalesced MMIO (KVM_CAP_COALESCED_MMIO): writes into a zone the
+   VMM names (QEMU: the VGA window, a framebuffer) go into a ring the VMM
+   empties at its next exit, instead of an exit each. A full ring: an exit
+   as before. Reads exit as before (the VMM empties the ring first). All
+   under the big lock: one writer at a time. ---- */
+struct kvm_cmmio { uint64_t phys_addr; uint32_t len, pio; uint8_t data[8]; };
+#define CRING_MAX ((PAGE_SIZE - 8) / sizeof(struct kvm_cmmio))
+
+static long coalesced_zone(struct kvm_vm *vm, unsigned long arg, int add)
+{
+    struct { uint64_t addr; uint32_t size, pio; } z;
+    if (copy_from_user(&z, arg, sizeof z))
+        return -EFAULT;
+    if (z.pio)
+        return -EINVAL;                 /* (KVM_CAP_COALESCED_PIO: not here) */
+    if (!add) {                         /* (as Linux: the zones inside the range go) */
+        for (int i = 0; i < KVM_CZONES; i++)
+            if (vm->czone[i].size && vm->czone[i].addr >= z.addr &&
+                vm->czone[i].addr + vm->czone[i].size <= z.addr + z.size)
+                vm->czone[i].size = 0;
+        return 0;
+    }
+    if (!z.size || z.addr + z.size < z.addr)
+        return -EINVAL;
+    for (int i = 0; i < KVM_CZONES; i++)
+        if (!vm->czone[i].size) {
+            vm->czone[i].addr = z.addr;
+            vm->czone[i].size = z.size;
+            return 0;
+        }
+    return -ENOSPC;
+}
+
+/* a write of len bytes at gpa into the ring, if a zone holds it and there is room: 1 */
+static int coalesced_write(struct kvm_vm *vm, uint64_t gpa, int len, uint64_t data)
+{
+    int in = 0;
+    for (int i = 0; i < KVM_CZONES && !in; i++)
+        in = vm->czone[i].size && gpa >= vm->czone[i].addr &&
+             gpa + (uint64_t)len <= vm->czone[i].addr + vm->czone[i].size;
+    if (!in)
+        return 0;
+    volatile uint32_t *hdr = P2V(vm->cring);           /* first (the VMM's), last (ours) */
+    uint32_t first = __atomic_load_n(&hdr[0], __ATOMIC_ACQUIRE), last = hdr[1];
+    if (first >= CRING_MAX || last >= CRING_MAX || (last + 1) % CRING_MAX == first)
+        return 0;                       /* full (or the VMM wrote nonsense): an exit */
+    struct kvm_cmmio *e = (struct kvm_cmmio *)((uint8_t *)P2V(vm->cring) + 8) + last;
+    e->phys_addr = gpa;
+    e->len = (uint32_t)len;
+    e->pio = 0;
+    memcpy(e->data, &data, 8);
+    __atomic_store_n(&hdr[1], (uint32_t)((last + 1) % CRING_MAX), __ATOMIC_RELEASE);
+    return 1;
+}
+
 /* the capabilities (KVM_CHECK_EXTENSION) */
 static long check_extension(uint64_t cap)
 {
@@ -2901,6 +2974,8 @@ static long check_extension(uint64_t cap)
         return KVM_VCPUS;
     case 10:  /* NR_MEMSLOTS */
         return KVM_SLOTS;
+    case 15:  /* COALESCED_MMIO: the ring's page in the vCPU's mmap */
+        return 2;
     }
     return 0;
 }
@@ -2960,13 +3035,20 @@ static long vm_ioctl(struct kvm_vm *vm, uint64_t req, unsigned long arg)
         return 0;
     case KVM_IOEVENTFD:
         return set_ioeventfd(vm, arg);
+    case KVM_REGISTER_COALESCED_MMIO:
+        return coalesced_zone(vm, arg, 1);
+    case KVM_UNREGISTER_COALESCED_MMIO:
+        return coalesced_zone(vm, arg, 0);
     case KVM_CHECK_EXTENSION:
         return check_extension(arg);
     case KVM_GET_DIRTY_LOG: {
         struct { uint32_t slot, pad; uint64_t bitmap; } d;
         if (copy_from_user(&d, arg, sizeof d))
             return -EFAULT;
-        if (d.slot >= KVM_SLOTS || !vm->slot[d.slot].used || !(vm->slot[d.slot].flags & KVM_MEM_LOG_DIRTY_PAGES))
+        if (d.slot >= KVM_SLOTS)
+            return -ENOENT;
+        d.slot = (uint32_t)array_index_nospec(d.slot, KVM_SLOTS);  /* (0163) */
+        if (!vm->slot[d.slot].used || !(vm->slot[d.slot].flags & KVM_MEM_LOG_DIRTY_PAGES))
             return -ENOENT;
         uint64_t pages = vm->slot[d.slot].size / PAGE_SIZE, words = (pages + 63) / 64;
         for (uint64_t w = 0; w < words; w++) {
@@ -3321,7 +3403,7 @@ void kvm_close(struct file *f)
     f->priv = 0;
 }
 
-/* the vCPU's mmap: its kvm_run page and the port I/O page after it */
+/* the vCPU's mmap: its kvm_run page, the port I/O page, the VM's coalesced MMIO ring */
 struct inode *kvm_vcpu_pages(struct file *f, uint64_t off, uint64_t len)
 {
     if (f->kind != FILE_KVM_VCPU || !f->priv || (off & (PAGE_SIZE - 1)) || off > KVM_RUN_PAGES * PAGE_SIZE ||

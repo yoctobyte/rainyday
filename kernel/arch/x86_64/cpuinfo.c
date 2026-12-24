@@ -241,7 +241,9 @@ const char *cpu_vulnerability(const char *name)
     const char *done = cpu_mitigation(name);
     if (other)
         return 0;                       /* (another vendor, or an emulator's own: not known) */
-    if (!strcmp(name, "spectre_v1") || !strcmp(name, "spectre_v2"))
+    if (!strcmp(name, "spectre_v1"))
+        return done ? done : vuln;
+    if (!strcmp(name, "spectre_v2"))
         return vuln;
     if (!strcmp(name, "spec_store_bypass"))
         return intel && (caps & (1u << 4)) ? none : vuln;

@@ -100,3 +100,4 @@ QEMU's.
   Tailscale login (owner's key), the NUC run, libvirt later.
 - 2026-12-23: the Missing list brought up to date: IPv6 and fragments done (0165), ip6 rules run, bridges and KVM there (0166); veth and namespaces moving links the one big gap left.
 - 2026-12-24: open -> working. taken by rainyday-2 (branch night): Docker, now that veth (0191) and overlayfs (0198) are there
+- 2026-12-24: Docker runs (tools/dockercheck-guest.sh: run, exec, bridge, NAT out, published ports, names, build, commit, pull, volumes). Fixed on the way: bpf(2) device programs (0202), overlay and openat2 details (0198), disable_ipv6 per interface, RTM_GETROUTE for one address, half-closed UNIX sockets told POLLHUP, filter chains before NAT by priority (Docker's raw table), threads share cwd, root and umask, unshare(CLONE_FS|CLONE_NEWNS). Without: --memory (0203), --cpus (0204). Still untried: cloudflared, OpenVPN on veth

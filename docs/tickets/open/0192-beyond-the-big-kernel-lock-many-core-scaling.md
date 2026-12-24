@@ -56,6 +56,87 @@ lock, or the numbers show it need not be; BIGLOCK=0 passes the units at 8
 CPUs on x86-64 and aarch64, with a parallel build on seven at least 1.5x
 faster at 8 CPUs than BIGLOCK=1, and BIGLOCK=1 no slower than today.
 
+## Step 3, the scheduler off the big lock: design for the owner's decision
+
+Not started: it is the riskiest change of the umbrella. What step 2 showed:
+calls that need no lock scale (getpid 2.6M -> 15.6M calls/s from 1 to 8
+CPUs). A futex wake without the lock gains nothing (ping-pong pairs 304k /
+581k / 468k rounds/s at 1/4/8 CPUs with CONFIG_BIGLOCK=n, against 258k /
+840k / 485k with y), because every sleep and every wake-up still goes
+through scheduler() and sched(), which run under the big lock. Pipes,
+sockets and epoll run into the same wall. So step 3 comes first, before
+any more calls come off the lock.
+
+What changes (CONFIG_BIGLOCK=n only; y stays today's kernel):
+1. Per-CPU run queues. Each CPU's queue gets its own lock, rq_lock[cpu],
+   in place of the one rq_head and sched_lock. A wake puts the thread on
+   its last CPU's queue (or an idle CPU's) and sends an IPI. An idle CPU
+   steals from the busiest queue. cpus_allowed, the nice skips and the
+   real-time pick stay per queue. Real-time threads: a global look first
+   (rarely contended).
+2. scheduler() and sched() without the big lock. A thread that sleeps or
+   yields lets the big lock go if it holds it, switches under its CPU's
+   rq_lock, and takes the lock back on the way into the call that needs
+   it. The big lock stops being handed across swtch.
+   The danger is that the lock's holder today is "the CPU", and code
+   assumes nothing else runs while it sleeps. Today, a thread on its way
+   to sleep holds the big lock until its CPU's scheduler has switched it
+   out. That is what keeps a woken thread from running on two CPUs at
+   once (see sleep_until_flag). With per-CPU queues this guarantee is
+   needed another way: an on_cpu flag cleared only after swtch (Linux's
+   p->on_cpu), which a waker on another CPU waits for before running it.
+3. The sleep/wake API stays as it is (sleep_until, wakeup, poll_wake_key,
+   sleep_until_flag). Only its inside changes, so the ~200 callers do not
+   change. Those that test a condition before sleeping still do so under
+   the big lock, so their lost-wakeup safety is the same as today.
+4. Then, one by one, with their own locks: futex wait (a private one
+   needs only fw_lock, then the sleep), pipes (a pipe lock; copies by
+   nofault user access, falling back to the big lock when a page is
+   missing), then sockets and epoll (net/ is rainyday-2's: agreed with
+   them first).
+
+Lock order (lockdep-like checks in spin.h with CONFIG_BIGLOCK=n: the
+order recorded per CPU, a panic on a wrong one): big lock -> object
+locks (fw_lock, a pipe's, an epoll's) -> rq_lock[cpu] (two at once only
+when stealing, lower CPU first). Never sleep holding a spinlock. The
+kernel runs with interrupts off, so no IRQ-safe variants are needed.
+
+Constraints from other work:
+- Descriptor tables (rainyday-2's 0196): an fdtable's arrays move and are
+  freed at once when it grows. A lookup without the big lock must not
+  keep &fdt->files[x] across a call, and needs a grace period or
+  reference before 4 (pipes) can look up fds without the lock.
+- KPTI and the userland drivers' gate paths: no change.
+- The ports: rq_lock uses spin.h's portable atomics. aarch64, riscv64
+  and ppc64le have weak memory ordering, so the units run there with
+  CONFIG_BIGLOCK=n too.
+
+Risks:
+- Lost or doubled wakeups, and a thread running on two CPUs:
+  futexstress, plus new tests (a wake storm over sleepers on many
+  chans, cross-CPU yield/wake ping-pong, signal and ptrace stops during
+  sleeps).
+- Starvation and unfairness from the per-CPU queues: speedtest,
+  sleeptest and nice tests at 8 CPUs.
+- Deadlock from a wrong lock order: the order checker.
+- Code that reads another process's state with the big lock "as a
+  freeze", for /proc and ptrace: those readers are audited by grep for
+  ->state, ->on_rq and ->cpu.
+
+Test plan, each stage: the full quick list (about 150 units) at 1, 4 and
+8 CPUs on gcc and pxx with CONFIG_BIGLOCK=n, and the default y unchanged.
+futexstress and scaletest every time. kernelhost's 40-minute soak at 8
+CPUs. aarch64's units with n. Then a NUC boot (real hardware) before
+anyone turns n on by default.
+
+Size: about 600-900 lines changed in proc.c, smp.c, futex.c and spin.h,
+plus the tests. Two or three days of careful work in stages, each
+committed with BIGLOCK=y untouched.
+
+Decision wanted: go for step 3 (in stages, BIGLOCK=n only), or stop the
+umbrella at step 2 for now. Step 2 already gives the calls that need no
+lock and keeps the default kernel as it is.
+
 ## Log
 
 - 2026-12-23: opened.

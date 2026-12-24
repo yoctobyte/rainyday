@@ -331,6 +331,9 @@ const char *cpu_mitigation(const char *name)
         return "Mitigation: PTI";
     if (!strcmp(name, "mds") && cpu_mds_clear)
         return "Mitigation: Clear CPU buffers; SMT vulnerable";
+    if (!strcmp(name, "spectre_v1"))  /* (0163: user pointers masked in uaccess.c, the user-indexed tables by
+                                         array_index_nospec; no SWAPGS anywhere, so no barrier is needed for it) */
+        return "Mitigation: usercopy/swapgs barriers and __user pointer sanitization";
     return 0;
 }
 

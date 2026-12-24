@@ -2560,6 +2560,7 @@ static long sys_prlimit(int pid, int resource, unsigned long new, unsigned long 
         return -EFAULT;                 /* (copied in first, as Linux: before the lookup) */
     if (resource < 0 || resource >= NRLIMIT)
         return -EINVAL;
+    resource = (int)array_index_nospec(resource, NRLIMIT);     /* (0163) */
     struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p)
         return -ESRCH;

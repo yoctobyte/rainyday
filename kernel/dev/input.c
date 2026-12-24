@@ -19,6 +19,7 @@
 #include "../uaccess.h"
 #include "../kprintf.h"
 #include "asm/clock.h"
+#include "../nospec.h"
 
 #define NDEV 32                         /* event0 .. event31 */
 #define QLEN 128                        /* events a reader may fall behind */
@@ -503,18 +504,19 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             uint64_t zero[2] = { 0, 0 };
             if (!b) {                           /* a type it has none of */
                 static const uint8_t len[0x20] = { [0x12] = 8, [0x15] = 16, [0x05] = 8 };
-                return out(arg, zero, len[nr - 0x20] ? len[nr - 0x20] : 8, size);
+                unsigned k = (unsigned)array_index_nospec(nr - 0x20, 0x20);     /* (0163) */
+                return out(arg, zero, len[k] ? len[k] : 8, size);
             }
             return out(arg, b, (uint32_t)(max + 63) / 64 * 8, size);   /* (whole longs, as Linux) */
         }
         if (nr >= 0x40 && nr < 0x80 && size >= sizeof(struct input_absinfo))  /* EVIOCGABS */
-            return out(arg, &d->abs[nr - 0x40], sizeof(struct input_absinfo), size) < 0 ? -EFAULT : 0;
+            return out(arg, &d->abs[array_index_nospec(nr - 0x40, 0x40)], sizeof(struct input_absinfo), size) < 0 ? -EFAULT : 0;
     } else if (dir == IOC_WRITE) {
         if (nr >= 0xc0 && size >= sizeof(struct input_absinfo)) {          /* EVIOCSABS */
             struct input_absinfo a;
             if (copy_from_user(&a, arg, sizeof a))
                 return -EFAULT;
-            d->abs[nr - 0xc0] = a;
+            d->abs[array_index_nospec(nr - 0xc0, 0x40)] = a;      /* (0163) */
             return 0;
         }
         switch (nr) {
