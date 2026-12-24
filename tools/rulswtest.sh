@@ -282,7 +282,7 @@ if [[ -n $ros ]]; then
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe")
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
-      todo="notepad.exe calc.exe lpk.dll comctl32.dll ${APP32DLLS:-}" seen=" "   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ${APP32DLLS:-}" seen=" "   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"
         [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
