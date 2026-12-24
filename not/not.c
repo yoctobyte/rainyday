@@ -1277,6 +1277,27 @@ static void call(struct call *c)
         done(c, STATUS_NOT_IMPLEMENTED);
 }
 
+/* a 32-bit program's win32k call (NtWow64Call kind 6, 0200): its i386 number made x64's, its arguments (a32: as
+   pushed) widened, a value from 0xFFFFFF00 up sign-extended (HWND_MESSAGE, -1 handles); then as any win32k call. Its
+   pointers stay 32-bit: the handlers that read structures through them know c->wow */
+void wow64_w32k(struct call *c, uint32_t nr32, const uint32_t *a32, int n)
+{
+    if (nr32 >= W32K32_NCALLS || w32k32_calls[nr32].nr < 0) {
+        fprintf(stderr, "not: a 32-bit win32k call %#x: none\n", nr32 + 0x1000);
+        done_value(c, 0);
+        return;
+    }
+    int k = w32k32_calls[nr32].nargs;
+    c->q.nr = 0x1000 + (uint64_t)w32k32_calls[nr32].nr;
+    for (int i = 0; i < 4; i++)
+        c->q.arg[i] = i < k && i < n ? (a32[i] >= 0xFFFFFF00u ? (uint64_t)(int64_t)(int32_t)a32[i] : a32[i]) : 0;
+    c->sa_n = k > 4 ? k - 4 : 0;
+    for (int i = 0; i < c->sa_n && 4 + i < n; i++)
+        c->sa[i] = a32[4 + i] >= 0xFFFFFF00u ? (uint64_t)(int64_t)(int32_t)a32[4 + i] : a32[4 + i];
+    c->wow = 1;
+    call(c);
+}
+
 /* the shared time page (kusd.h): made, filled; 0 if it cannot be (then peload's copies are still) */
 static volatile uint8_t *kusd_open(void)
 {

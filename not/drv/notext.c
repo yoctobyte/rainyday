@@ -1046,6 +1046,8 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
         case 195: return notext_NtWow64Call(4, args);    /* NtRegisterThreadTerminatePort */
         case 55: return notext_NtWow64Call(5, args);     /* NtCreateThread (Wine's: a stub) */
         }
+    if (table == 1)                     /* (win32k's: NOT's, ReactOS's i386 numbers: not/w32ksvc32.lst) */
+        return notext_NtWow64Call(6 | id << 8, args);
     if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
         return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;
     switch (id) {                       /* (the file calls that name a path: system32's redirected, above) */
