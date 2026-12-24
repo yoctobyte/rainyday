@@ -89,8 +89,8 @@ if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
   wow32=1 || { echo "rulswtest: nthello32 did not build"; exit 1; }
-  printf 'LIBRARY user32.dll\nEXPORTS\n RegisterClassW@4\n CreateWindowExW@48\n SendMessageW@16\n DefWindowProcW@16\n SetWindowLongW@12\n GetWindowLongW@8\n GetWindowTextW@12\n DestroyWindow@4\n PostMessageW@16\n GetMessageW@16\n DispatchMessageW@4\n TranslateMessage@4\n FillRect@12\n MessageBoxW@16\n FindWindowW@8\n BeginPaint@8\n EndPaint@8\n ShowWindow@8\n UpdateWindow@4\n GetClientRect@8\n GetWindowRect@8\n SetWindowsHookExW@16\n UnhookWindowsHookEx@4\n CallNextHookEx@16\n' > "$work/u32.def"
-  printf ' GetModuleHandleW@4\n Sleep@4\n GetCurrentThreadId@0\n' >> "$work/k32.def"   # (0203: ntwin32, a 32-bit window program)
+  printf 'LIBRARY user32.dll\nEXPORTS\n RegisterClassW@4\n CreateWindowExW@48\n SendMessageW@16\n DefWindowProcW@16\n SetWindowLongW@12\n GetWindowLongW@8\n GetWindowTextW@12\n DestroyWindow@4\n PostMessageW@16\n GetMessageW@16\n DispatchMessageW@4\n TranslateMessage@4\n FillRect@12\n MessageBoxW@16\n FindWindowW@8\n BeginPaint@8\n EndPaint@8\n ShowWindow@8\n UpdateWindow@4\n GetClientRect@8\n GetWindowRect@8\n SetWindowsHookExW@16\n UnhookWindowsHookEx@4\n CallNextHookEx@16\n PeekMessageW@20\n SendMessageCallbackW@24\n' > "$work/u32.def"
+  printf ' GetModuleHandleW@4\n Sleep@4\n GetCurrentThreadId@0\n GetTickCount@0\n' >> "$work/k32.def"   # (0203: ntwin32, a 32-bit window program)
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/llvm-dlltool" -m i386 -k -d "$work/u32.def" -l "$work/u32.lib" &&
   printf 'LIBRARY gdi32.dll\nEXPORTS\n CreateCompatibleDC@4\n CreateBitmap@20\n SelectObject@8\n CreateSolidBrush@4\n GetPixel@12\n SetTextColor@8\n GetTextColor@4\n DeleteObject@4\n DeleteDC@4\n' > "$work/g32.def" &&
@@ -417,6 +417,14 @@ if [ -e /bin/nthello.exe ]; then
       wait $w32; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
+      for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
+        /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
+        i=0; while [ $i -lt 150 ] && ! ls /tmp/disp | grep -qi "$app"; do usleep 100000; i=$((i+1)); done
+        usleep 1000000
+        echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
+        kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null
+        sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
+      done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
     fi
   fi
@@ -736,7 +744,7 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
-  if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; if [[ -f $ROS_SYSWOW64/cmd.exe ]]; then need '^rulsw: cmd32 status 0$'; need '^rulsw: cmd32: cmd from 32-bit'; for k in ' status 7' ': class ok' ': window ok' ': create messages ok' ': message ok' ': extra bytes ok' ': text ok' ': message loop ok' ': dc attributes ok' ': paint ok' ': asking' ': cbt hook ok' ': getmessage hook ok' ': painted' ': messagebox ok' ': destroyed' ' ppm 200 100 red ff0000'; do need "^rulsw: ntwin32$k$"; done; fi; fi
+  if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; if [[ -f $ROS_SYSWOW64/cmd.exe ]]; then need '^rulsw: cmd32 status 0$'; need '^rulsw: cmd32: cmd from 32-bit'; for k in ' status 7' ': class ok' ': window ok' ': create messages ok' ': message ok' ': extra bytes ok' ': text ok' ': message loop ok' ': dc attributes ok' ': paint ok' ': asking' ': cbt hook ok' ': getmessage hook ok' ': send callback ok' ': painted' ': messagebox ok' ': destroyed' ' ppm 200 100 red ff0000'; do need "^rulsw: ntwin32$k$"; done; fi; fi
 fi
   need '^rulsw: nttoolbar status 0$'; need '^rulsw: nttoolbar: ok$'   # (0154: toolbar labels, comctl32's system32 one)
   need '^rulsw: ntwin status 0$'

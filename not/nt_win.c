@@ -193,6 +193,8 @@ static uint64_t handle_make(int type, uint32_t obj, uint64_t owner)
             *gen = 1;
         A64(e + W32K_USER_HANDLE_ENTRY_ptr) = SP(obj);
         A64(e + W32K_USER_HANDLE_ENTRY_pi) = owner;
+        if (i >= w32k_user_hw)
+            w32k_user_hw = i + 1;           /* (the i386 mirror's: entries above never used) */
         *AREA(e + W32K_USER_HANDLE_ENTRY_flags) = 0;
         *AREA(e + W32K_USER_HANDLE_ENTRY_type) = (uint8_t)type;
         uint32_t nb = A32(OFF_HT + W32K_USER_HANDLE_TABLE_nb_handles);

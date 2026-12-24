@@ -11,6 +11,9 @@
 #include "../kmalloc.h"
 #include "../errno.h"
 #include "../lib/string.h"
+#include "../spin.h"
+#include "asm/clock.h"
+#include "asm/smp.h"
 
 #define PIPE_SIZE CONFIG_PIPE_SIZE
 #define PIPE_BUF 4096
@@ -123,6 +126,26 @@ int pipe_create(struct file **rd, struct file **wr)
     return 0;
 }
 
+/* CONFIG_BIGLOCK=n (0192): a reader about to sleep on an empty pipe stays
+   awake a moment first, the big lock let go, watching the fill (a hint
+   only: the loop looks again under the lock). A ping-pong's answer then
+   comes without a sleep and two switches, as futex waits do (futex.c's
+   wait_spin). The reader's file holds the pipe meanwhile */
+#define PIPE_SPIN_NS 10000
+static int pipe_spin_read(struct pipe *pp)
+{
+    if (!FINE_LOCKS || ncpu < 2 || !bkl_mine())
+        return 0;
+    struct proc *p = current;
+    bkl_unlock();
+    for (uint64_t until = clock_ns() + PIPE_SPIN_NS;
+         __atomic_load_n(&pp->w, __ATOMIC_ACQUIRE) == __atomic_load_n(&pp->r, __ATOMIC_ACQUIRE) &&
+         __atomic_load_n(&pp->writers, __ATOMIC_RELAXED) && !signal_pending(p) && clock_ns() < until; )
+        cpu_relax();
+    bkl_lock();
+    return pp->w != pp->r || !pp->writers;
+}
+
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
 {
     while (pp->w == pp->r) {
@@ -133,6 +156,8 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
         /* a signal: EINTR only if the wait was for nothing (as Linux's
            wait_event: data or the last writer gone meanwhile is read; dnsmasq's
            lease helper exits, its SIGCHLD and the end of file together) */
+        if (pipe_spin_read(pp))
+            continue;                   /* (data or the end came meanwhile) */
         if (sleep_on(pp) < 0 && pp->w == pp->r && pp->writers)
             return -EINTR;
     }

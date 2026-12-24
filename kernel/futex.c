@@ -187,10 +187,35 @@ static int wait_leave(void)
     return p->futex_woken;              /* (stable: off the list, no wake sets it) */
 }
 
+/* CONFIG_BIGLOCK=n (0192): a moment awake before the sleep, on the list
+   already, the big lock let go if held (a shared futex's wait has it: its
+   key is the address space's): a wake meanwhile only sets the flag, and
+   the call returns without a sleep and two switches (a ping-pong, a lock
+   handed straight back). With the big lock a waiter spun for the lock
+   instead, which did the same by chance. As Linux's adaptive spinning */
+#define FUTEX_SPIN_NS 10000
+static int wait_spin(void)
+{
+    struct proc *p = current;
+    if (!FINE_LOCKS || ncpu < 2)
+        return 0;
+    int held = bkl_mine();
+    if (held)
+        bkl_unlock();
+    for (uint64_t until = clock_ns() + FUTEX_SPIN_NS;
+         !__atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE) && !signal_pending(p) && clock_ns() < until; )
+        cpu_relax();
+    if (held)
+        bkl_lock();
+    return __atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE) != 0;
+}
+
 /* sleep on what wait_enter linked until a wake (its index), a signal or the tick */
 static long wait_sleep(uint64_t tick)
 {
     struct proc *p = current;
+    if (wait_spin())
+        return wait_leave() - 1;        /* (woken while awake: its index) */
     int r = sleep_until_flag(&p->futex_woken, tick, &p->futex_woken);
     int w = wait_leave();
     if (w)
@@ -264,7 +289,6 @@ long futex_wake_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
    no timeout, without the big lock: the key is the process's own memory,
    the lists are fw_lock's, the sleep sched_lock's (a word whose page is
    not there faults into the trap handler, which takes the lock itself) */
-#define FUTEX_SPIN_NS 10000
 long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
 {
     int cmd = op & ~FUTEX_PRIVATE_FLAG;
@@ -285,18 +309,6 @@ long futex_wait_nolock(uint64_t uaddr, int op, uint32_t val, uint32_t val3)
     long r = get(uaddr, &v) < 0 ? -EFAULT : v != val ? -EAGAIN : 0;
     if (r < 0)
         return wait_leave() ? 0 : r;
-    /* a moment awake first, on the list already: a wake meanwhile only
-       sets the flag, and the call returns without a sleep and two switches
-       (a ping-pong, a lock handed straight back). With the big lock a
-       waiter spun for the lock instead, which did the same by chance */
-    if (ncpu > 1)
-        for (uint64_t until = clock_ns() + FUTEX_SPIN_NS;
-             !__atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE) && !signal_pending(p) && clock_ns() < until; )
-            cpu_relax();
-    if (__atomic_load_n(&p->futex_woken, __ATOMIC_ACQUIRE)) {
-        wait_leave();                   /* (woken: 0, as a sleep ended by the wake) */
-        return 0;
-    }
     long w = wait_sleep(0);
     return w >= 0 ? 0 : w;
 }
@@ -308,7 +320,7 @@ static struct proc *first_waiter(const struct futex_q *k, struct proc *skip)
     FOR_WAITERS(q, k, nx) {
         if (f)
             break;
-        if (q == skip || q->state != P_SLEEPING || !q->nfq || q->futex_woken)
+        if (q == skip || !q->nfq || q->futex_woken)    /* (asleep or not yet: do_requeue) */
             continue;
         for (int j = 0; j < q->nfq; j++)
             if (same(&q->fq[j], k)) {
@@ -359,7 +371,11 @@ static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int priva
     spin_lock(&fw_lock);
     for (struct proc *q = fw_head[fw_index(&k1)], *nx; q && moved < n2; q = nx) {
         nx = q->fw_next;
-        if (q->state != P_SLEEPING || q->nfq != 1 || q->futex_woken || !same(&q->fq[0], &k1))
+        /* (a waiter on the list, asleep or not yet: CONFIG_BIGLOCK=n has
+           waiters on it still running, a lock-free wait or one spinning
+           before its sleep, 0192; left on the old key it would sleep there
+           with nobody to wake it) */
+        if (q->nfq != 1 || q->futex_woken || !same(&q->fq[0], &k1))
             continue;
         fw_unlink_locked(q);            /* (to its new key's list, at the end) */
         q->fq[0].mm = k2.mm;

@@ -137,6 +137,48 @@ Decision wanted: go for step 3 (in stages, BIGLOCK=n only), or stop the
 umbrella at step 2 for now. Step 2 already gives the calls that need no
 lock and keeps the default kernel as it is.
 
+## Review brief (for a fresh session, 12-24)
+
+A code review of CONFIG_BIGLOCK=n before more is built on it: the work
+below was found correct by tests one bug at a time, and the last bug found
+was a class (code assuming "on a wait list" means "asleep"), so look for
+more of each class rather than re-running tests. The default build (y)
+should be unchanged by all of it: check that too.
+
+Commits: 7e6159bf (stage A: scheduler without the lock; the x86-64 TLB
+flush_pml4 fix), 02e79fdb (stage B: private futex wait without the lock;
+proc_wake_sleeper; sleep_until_flag's second signal look), b5a3d75f
+(private futex spin), 321205ad (the spin in wait_sleep for every futex
+wait, the lock let go; do_requeue and first_waiter counting waiters not yet
+asleep), aee0878b (pipe reader spin).
+
+Questions to answer, each with the code that settles it:
+1. The scheduler without the lock (proc.c scheduler, sched, user_return,
+   proc_free, on_cpu): can a process run on two CPUs, be freed while a CPU
+   still switches from it, or be lost (runnable, never picked: the idle
+   path's idle flag, the last look, smp_kick)? Is on_cpu's release/acquire
+   enough on weakly ordered ports (aarch64, ppc64le, riscv)?
+2. Every place that decides by p->state == P_SLEEPING, or by a waiter being
+   asleep, from code that may now race with a waiter that is on a list but
+   still running (lock-free futex wait, futex/pipe spin with the lock let
+   go): grep P_SLEEPING and the wait lists (futex.c, proc.c wakeup, signal.c,
+   ptrace.c, sysrq.c). 321205ad fixed two; are there others?
+3. Fields read or written without the big lock now (state, chan,
+   futex_woken, fq/nfq, sig_pending, on_cpu, wake_tick): each one's lock,
+   or why none is needed.
+4. Letting the lock go in the middle of a call (wait_spin, pipe_spin_read,
+   sched's drop and retake): does any caller rely on the lock being held
+   across that point (state read before, used after; a pointer into
+   something the lock kept alive: fdtables move when they grow, see 0196)?
+5. futex_wait_nolock's key is (mm, address) without the lock: can the mm go
+   while a waiter is on a list (exec, exit of the last thread)?
+6. pollwaketest failed once at 8 CPUs with n: a pipe poller woken once per
+   round of the parent's loop (299 times). Not reproduced in 10 runs since.
+   What can wake every poller, or that one, once per eventfd change or
+   another pipe's write?
+
+Write findings here; fix only with a test that fails first where possible.
+
 ## Log
 
 - 2026-12-23: opened.
@@ -151,3 +193,5 @@ lock and keeps the default kernel as it is.
 - 2026-12-24: 12-24: the wake's cost, measured on seven at load ~34 with a temporary switch (not kept) that left out the IPI to an idle CPU on a futex wake, so that the waker's CPU takes the woken thread when it sleeps. Three rounds, y / n / n without the kick, alternating in one job: tfutex 4 CPUs y 371k-902k, n 232k-376k, n without the kick 330k-554k rounds/s; pipe y 52k-137k, n 134k-158k. The spread within one kernel is as large as the differences: no conclusion beyond a hint that the cross-CPU hand-off costs n its ping-pong. To measure on a quiet machine, then: wake-affine (the woken thread to the waker's CPU when the waker is about to sleep) against the IPI.
 - 2026-12-24: 12-24: waking onto the waker's CPU tried and dropped (not committed): sched.affine=1 kept a thread made runnable by a futex wake for the waker's CPU for 20 us (other CPUs polled, then took it). Four rounds in one job on seven (load ~20-30), y / n / n affine, 4 CPUs: tfutex 296k-757k / 210k-381k / 99k-163k rounds/s; futex 258k-676k / 345k-491k / 88k-149k; pipe about equal (94k-165k). Affine lost in every round: in a ping-pong the waker returns to its program before it waits again, so its CPU does not take the woken thread within the grace, and the hold is many round trips long. So n's ping-pong deficit is not cross-CPU placement; next to look at: what n's path adds per call (the lock dropped and taken again around sleeps, user_return's first-run lock, the idle CPU's poll and halt), with kprof on a quiet seven.
 - 2026-12-24: 12-24: why n lost the ping-pong, and the fix. On a quiet seven (load ~6), 2 CPUs: tfutex y 1.26M-1.79M rounds/s, n 119k-294k, with n waiting for the big lock 0.01 s against y's 1.6-1.7 s: the lock was not n's cost. Idle CPUs that never halt (a temporary switch, not kept) gave n 351k-404k: not the halts either. y's speed came from the lock itself: a FUTEX_WAIT spun for the lock while the other thread was in its FUTEX_WAKE, found the word changed and returned without sleeping; n's waiter got in at once and slept, a sleep, two switches and a wake per round. Fix: futex_wait_nolock spins up to 10 us before it sleeps (on the list already, so a wake meanwhile only sets the flag; a signal ends it; one CPU: no spin), as Linux's adaptive spinning does for its mutexes. One job, y / n with the spin, alternating, seven at load 40-48: tfutex 2 CPUs 250k-1.26M / 2.03M-3.62M, 4 CPUs 301k-854k / 363k-3.59M; shared-memory futex still slower with n (its non-private waits keep the lock); pipe about even. Units: 9 at 1 and 4 CPUs (gcc), 9 at 4 on pxx; smptest failed once (its four-threads timing, load 48), then 5/5.
+- 2026-12-24: 12-24: the spin moved into wait_sleep, so every futex wait has it (shared, timed, futex_waitv, PI); a waiter that holds the big lock (a shared futex's wait: its key is the address space's) lets it go while it spins and takes it again before the sleep. Shared-memory futex at 2 CPUs y 354k-1.05M / n 799k-955k rounds/s, 4 CPUs 560k-641k / 828k-847k; tfutex 2.7M-4.2M with n. Found with it, and fixed: do_requeue and first_waiter (the PI unlock's hand-over) took only waiters already asleep. Under the lock a waiter on a list always was; with n one may still be running (stage B's lock-free wait, b5a3d75f's spin), and a requeue left it on the old key to sleep there for ever (units hung at 4 CPUs). Now: any waiter on the list not yet woken. Tests: 10 units at 4 CPUs twice, 8 CPUs once (gcc n), 4 on pxx n, 4 on gcc y. Open: pollwaketest failed once at 8 CPUs with n ('the pipe's poller resumed 299 times by 600 eventfd changes', i.e. once per round of its loop); then 10/10 at 8 CPUs, with and without the spin: rare, cause not found.
+- 2026-12-24: 12-24: pipes: a reader about to sleep on an empty pipe stays awake up to 10 us first, the big lock let go, watching the fill (a hint; the loop looks again under the lock). Pipes themselves stay under the lock for now: taking them off means fd lookups without it, and the fd table changes on rainyday-2's night branch (0196). One job, y / n alternating, seven at load ~37: pipe 2 CPUs y 112k-159k / n 286k-367k rounds/s, 4 CPUs 100k-138k / 276k-384k. Tests: the quick list 149/149 with n at 4 CPUs; 7 pipe units on pxx n; i686 and aarch64 build. Left on n's side: writers waiting for room, splice and FIFO opens without the spin; then the syscalls themselves off the lock once 0196 has landed.
