@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "../endian.h"
 #include "blk.h"
+#include "../proc.h"
 #include "../uabi.h"
 #include "../fs.h"
 #include "../errno.h"
@@ -107,7 +108,12 @@ int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int wri
         return -EROFS;
     if (write)
         d->disk->unflushed = 1;
-    return d->disk->rw(d->disk, d->start + sector, buf, nsect, write);
+    if (current)
+        current->iostall++;             /* (psi.c: waiting for a disk) */
+    int r = d->disk->rw(d->disk, d->start + sector, buf, nsect, write);
+    if (current)
+        current->iostall--;
+    return r;
 }
 
 /* (sync, fsync and power off: what a disk said it wrote is on it) */

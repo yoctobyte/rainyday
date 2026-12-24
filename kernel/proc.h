@@ -328,6 +328,9 @@ struct proc {
     struct keyset *keys;        /* its keyrings (keys.c, the unit KEYS); 0: none yet */
     struct cgroup *cg;          /* its cgroup (cgroup.c); 0: the root */
     struct memcg *mem_over;     /* the memory limit its last page did not fit under: the OOM killer's next (memcg.c) */
+    struct memcg *mem_high;     /* a memory.high its last pages took it past: user_return's (memcg_high_wait) */
+    uint32_t mem_high_pages;    /* pages it was counted past that memory.high since its last wait */
+    uint8_t memstall, iostall;  /* in memory reclaim or held for memory; waiting for a disk (psi.c: counts, nested) */
     uint8_t oom_killed;         /* chosen by the OOM killer */
     struct cgroup *clone_cg;    /* clone3 CLONE_INTO_CGROUP: where its next child starts */
     uint64_t cpu_charged;       /* of its CPU time, what cpu.max and cpu.weight have counted (cgroup.c) */

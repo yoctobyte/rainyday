@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "../psi.h"
 #include "../bpfdev.h"
 #include "../cgroup.h"
 #include "config.h"
@@ -114,8 +115,18 @@ static long gen_loadavg(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     int running, last, all = count_procs(&running, &last);
-    APPEND("0.00 0.00 0.00 %d/%d %d\n", running, all, last);
+    unsigned long a[3];
+    psi_loadavg(&a[0], &a[1], &a[2]);   /* (11 bits of fraction: Linux's LOAD_INT, LOAD_FRAC) */
+    APPEND("%lu.%02lu %lu.%02lu %lu.%02lu %d/%d %d\n", a[0] >> 11, ((a[0] & 2047) * 100) >> 11,
+           a[1] >> 11, ((a[1] & 2047) * 100) >> 11, a[2] >> 11, ((a[2] & 2047) * 100) >> 11, running, all, last);
     return len;
+}
+
+/* /proc/pressure/cpu, memory, io (psi.c) */
+static long gen_pressure(struct inode *ip, char *buf, size_t n)
+{
+    long len = psi_show(0, (int)ip->arg, buf, n);
+    return len < (long)n ? len : (long)n;
 }
 
 static long gen_version(struct inode *ip, char *buf, size_t n)
@@ -2015,6 +2026,10 @@ void procfs_init(void)
     mkgen("meminfo", S_IFREG | 0444, gen_meminfo, 0);
     mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
+    fs_create(fs_ipath(mount_procroot()), "pressure", S_IFDIR | 0555, &ip);
+    mkgen("pressure/cpu", S_IFREG | 0444, gen_pressure, PSI_CPU);
+    mkgen("pressure/memory", S_IFREG | 0444, gen_pressure, PSI_MEM);
+    mkgen("pressure/io", S_IFREG | 0444, gen_pressure, PSI_IO);
     mkgen("version", S_IFREG | 0444, gen_version, 0);
     mkgen("cmdline", S_IFREG | 0444, gen_cmdline, 0);
     mkgen("mounts", S_IFLNK | 0777, gen_mounts_link, 0);

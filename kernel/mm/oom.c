@@ -83,7 +83,12 @@ int oom_kill(void)
     int done;
     if (memcg_oom(&done))
         return done;                    /* (a cgroup's memory.max: its own affair) */
-    if (ext2_reclaim(OOM_RECLAIM, 0))
+    if (current)
+        current->memstall++;            /* (psi.c: reclaim is a stall for memory) */
+    uint64_t got = ext2_reclaim(OOM_RECLAIM, 0);
+    if (current)
+        current->memstall--;
+    if (got)
         return 1;                       /* (the page cache's clean pages first, as Linux reclaims) */
     if (victim_tgid && alive(victim_tgid) && ticks - victim_tick < VICTIM_WAIT)
         return 1;

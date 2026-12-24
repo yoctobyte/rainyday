@@ -13,7 +13,8 @@ enum { MEMCG_TRY,       /* no room: -ENOMEM, nothing else */
        MEMCG_WAIT,      /* no room: the cgroup's page cache given back; still none: -ENOMEM, and the
                            oom_kill() that follows kills in that cgroup */
        MEMCG_FORCE };   /* counted, past the limit too (memcg_room asked before) */
-enum { MEMCG_F_CURRENT, MEMCG_F_PEAK, MEMCG_F_MAX, MEMCG_F_EVENTS, MEMCG_F_STAT, MEMCG_F_GROUP };
+enum { MEMCG_F_CURRENT, MEMCG_F_PEAK, MEMCG_F_MAX, MEMCG_F_EVENTS, MEMCG_F_STAT, MEMCG_F_GROUP,
+       MEMCG_F_HIGH, MEMCG_F_LOW, MEMCG_F_MIN, MEMCG_F_RECLAIM };
 /* cgroup.c's */
 struct cgroup;
 struct memcg *cgroup_memcg(struct proc *p);         /* the one p's pages are counted in; 0: none */
@@ -28,6 +29,10 @@ void memcg_uncharge(uint16_t owner, uint64_t n);    /* (pmm.c: n frames of this 
 int memcg_oom(int *done);               /* oom_kill's: current's last charge failed at a limit: *done as oom_kill's; 0: it did not */
 void memcg_forget(struct proc *p);      /* that note dropped (the machine is out of memory, not the cgroup; an exit) */
 int memcg_owns(struct memcg *m, uint64_t pa);       /* the frame is counted in m or below it */
+void memcg_reclaim_start(void);         /* a reclaim begins (memory.events' low: once in each) */
+int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass);     /* reclaim for of (0: all) may take it; pass 1: below memory.low too */
+void memcg_high_wait(void);             /* user_return's, past a memory.high */
+void memcg_exit(struct proc *p);        /* memcg_forget, and its memory.high note dropped */
 struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent);
 void memcg_offline(struct memcg *m);    /* its controller off, or the cgroup removed: its pages the parent's */
 void memcg_events(struct memcg *m, struct inode *events);
@@ -54,5 +59,9 @@ static inline int memcg_set(struct memcg *m, int what, const char *w) { (void)m,
 static inline int memcg_oom(int *done) { (void)done; return 0; }
 static inline void memcg_forget(struct proc *p) { (void)p; }
 static inline int memcg_owns(struct memcg *m, uint64_t pa) { (void)m, (void)pa; return 0; }
+static inline void memcg_reclaim_start(void) { }
+static inline int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass) { (void)pa, (void)pass; return !of; }
+static inline void memcg_high_wait(void) { }
+static inline void memcg_exit(struct proc *p) { (void)p; }
 #endif
 #endif

@@ -64,7 +64,11 @@ static void io_wait(struct buf *b)
 {
     while (b->io) {
         b->iowait = 1;
+        if (current)
+            current->iostall++;         /* (psi.c) */
         sleep_nointr(b);
+        if (current)
+            current->iostall--;
     }
 }
 

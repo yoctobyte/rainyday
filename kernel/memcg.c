@@ -28,13 +28,14 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "memcg.h"
+#include "asm/clock.h"
 
 #define SLOTS 16384                     /* (14 bits; slot 0: nobody's) */
 #define NOMAX (~0ULL)
 #define RECLAIM 256                     /* pages given back at a time, at least */
 #define VICTIM_WAIT (5 * HZ)
 
-enum { EV_MAX, EV_OOM, EV_KILL, EV_GROUP, EVS };
+enum { EV_LOW, EV_HIGH, EV_MAX, EV_OOM, EV_KILL, EV_GROUP, EVS };
 
 struct memcg {
     struct memcg *parent;               /* 0: only the root above */
@@ -42,6 +43,8 @@ struct memcg {
     int refs, gone;
     int slot;
     uint64_t cur, peak, max;            /* pages, in it and below */
+    uint64_t high, low, min;            /* memory.high (NOMAX: max), memory.low and memory.min, pages */
+    uint32_t low_seen;                  /* the reclaim that last told its low event */
     uint64_t kind[MEMCG_KINDS];
     uint64_t ev[EVS];
     int group;                          /* memory.oom.group */
@@ -85,7 +88,7 @@ struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent)
     m->cg = cg;
     m->refs = 1;
     m->slot = k;
-    m->max = NOMAX;
+    m->max = m->high = NOMAX;
     slots[k].m = m;
     slots[k].taken = 1;
     return m;
@@ -137,6 +140,58 @@ int memcg_owns(struct memcg *m, uint64_t pa)
     return 0;
 }
 
+/* may reclaim made for of (0: the machine) take the frame? Not if one of
+   its cgroups below of is at or under its memory.min, nor in the first
+   pass (pass 0) its memory.low */
+static uint32_t reclaim_seq;
+
+void memcg_reclaim_start(void)
+{
+    if (!++reclaim_seq)
+        reclaim_seq = 1;
+}
+
+int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass)
+{
+    int k = frame_owner(pa) & (SLOTS - 1);
+    struct memcg *o = k && k < nslots ? slots[k].m : 0;
+    if (of && !memcg_owns(of, pa))
+        return 0;
+    for (struct memcg *g = o; g && g != of; g = g->parent) {
+        if (g->min && g->cur <= g->min)
+            return 0;
+        if (g->low && g->cur <= g->low) {
+            if (pass == 0)
+                return 0;
+            if (g->low_seen != reclaim_seq) {
+                g->low_seen = reclaim_seq;
+                event(g, EV_LOW);
+            }
+        }
+    }
+    return 1;
+}
+
+/* ext2_reclaim, the caller counted as stalled for memory meanwhile (psi.c) */
+static uint64_t reclaim(uint64_t want, struct memcg *of)
+{
+    if (current)
+        current->memstall++;
+    uint64_t n = ext2_reclaim(want, of);
+    if (current)
+        current->memstall--;
+    return n;
+}
+
+/* the first of m and those above it that is past its memory.high */
+static struct memcg *above_high(struct memcg *m)
+{
+    for (; m; m = m->parent)
+        if (m->high != NOMAX && m->cur > m->high)
+            return m;
+    return 0;
+}
+
 int memcg_charge(struct proc *p, uint64_t pa, uint64_t n, int kind, int how)
 {
     struct memcg *m = p ? cgroup_memcg(p) : 0, *full;
@@ -148,7 +203,7 @@ int memcg_charge(struct proc *p, uint64_t pa, uint64_t n, int kind, int how)
         if (how == MEMCG_TRY)
             return -ENOMEM;
         event(full, EV_MAX);
-        if (ext2_reclaim(n > RECLAIM ? n : RECLAIM, full))
+        if (reclaim(n > RECLAIM ? n : RECLAIM, full))
             continue;
         if (current) {
             full->refs++;
@@ -165,7 +220,50 @@ int memcg_charge(struct proc *p, uint64_t pa, uint64_t n, int kind, int how)
         if (m->cur > m->peak)
             m->peak = m->cur;
     }
+    struct memcg *h = above_high(cgroup_memcg(p));
+    if (h && p == current) {
+        p->mem_high_pages += (uint32_t)n;
+        if (!p->mem_high) {
+            event(h, EV_HIGH);
+            h->refs++;
+            p->mem_high = h;            /* (memcg_high_wait, on its way back to user mode) */
+        }
+    }
     return 0;
+}
+
+/* user_return's, after a page took a cgroup past its memory.high: that
+   cgroup's cache given back; still over, a sleep (killable) */
+void memcg_high_wait(void)
+{
+    struct proc *p = current;
+    struct memcg *h = p->mem_high;
+    p->mem_high = 0;
+    if (!h)
+        return;
+    if (!h->gone && h->high != NOMAX && h->cur > h->high)
+        reclaim(h->cur - h->high > RECLAIM ? h->cur - h->high : RECLAIM, h);
+    uint64_t pages = p->mem_high_pages;
+    p->mem_high_pages = 0;
+    if (!h->gone && h->high != NOMAX && h->cur > h->high) {
+        /* as Linux's penalty: the overage's square, times the pages
+           since the last wait (a second for 1 page at twice the limit),
+           none under 10 ms, at most 2 s */
+        uint64_t f = (h->cur - h->high) * 1024 / (h->high ? h->high : 1);
+        if (f > 4096)
+            f = 4096;
+        uint64_t ms = (f * f * (pages > 4096 ? 4096 : pages) * 1000) >> 20;
+        if (ms > 2000)
+            ms = 2000;
+        if (ms < 10) {
+            put(h);
+            return;
+        }
+        p->memstall++;
+        sleep_killable_ns(&h->high, clock_ns() + ms * 1000000ULL);
+        p->memstall--;
+    }
+    put(h);
 }
 
 void memcg_uncharge(uint16_t owner, uint64_t n)
@@ -179,6 +277,15 @@ void memcg_uncharge(uint16_t owner, uint64_t n)
 }
 
 /* ---- at the limit ---- */
+
+void memcg_exit(struct proc *p)
+{
+    memcg_forget(p);
+    if (p->mem_high) {
+        put(p->mem_high);
+        p->mem_high = 0;
+    }
+}
 
 void memcg_forget(struct proc *p)
 {
@@ -242,7 +349,7 @@ int memcg_room(uint64_t pages)
         if (!full)
             return 0;
         event(full, EV_MAX);
-        if (ext2_reclaim(pages > RECLAIM ? pages : RECLAIM, full))
+        if (reclaim(pages > RECLAIM ? pages : RECLAIM, full))
             continue;
         if (pages > full->max || !kill_in(full) || current->oom_killed)
             return -ENOMEM;             /* (more than it may ever have: nobody's death helps) */
@@ -259,10 +366,15 @@ long memcg_show(struct memcg *m, int what, char *s, size_t size)
     case MEMCG_F_CURRENT: return ksnprintf(s, size, "%llu\n", m->cur * pg);
     case MEMCG_F_PEAK:    return ksnprintf(s, size, "%llu\n", m->peak * pg);
     case MEMCG_F_GROUP:   return ksnprintf(s, size, "%d\n", m->group);
+    case MEMCG_F_HIGH:
+        return m->high == NOMAX ? ksnprintf(s, size, "max\n") : ksnprintf(s, size, "%llu\n", m->high * pg);
+    case MEMCG_F_LOW:     return ksnprintf(s, size, "%llu\n", m->low * pg);
+    case MEMCG_F_MIN:     return ksnprintf(s, size, "%llu\n", m->min * pg);
     case MEMCG_F_MAX:
         return m->max == NOMAX ? ksnprintf(s, size, "max\n") : ksnprintf(s, size, "%llu\n", m->max * pg);
     case MEMCG_F_EVENTS:
-        return ksnprintf(s, size, "low 0\nhigh 0\nmax %llu\noom %llu\noom_kill %llu\noom_group_kill %llu\n",
+        return ksnprintf(s, size, "low %llu\nhigh %llu\nmax %llu\noom %llu\noom_kill %llu\noom_group_kill %llu\n",
+                         (unsigned long long)m->ev[EV_LOW], (unsigned long long)m->ev[EV_HIGH],
                          (unsigned long long)m->ev[EV_MAX], (unsigned long long)m->ev[EV_OOM],
                          (unsigned long long)m->ev[EV_KILL], (unsigned long long)m->ev[EV_GROUP]);
     case MEMCG_F_STAT: {
@@ -307,16 +419,43 @@ int memcg_set(struct memcg *m, int what, const char *w)
         m->group = *w == '1';
         return 0;
     }
-    if (what != MEMCG_F_MAX)
-        return -EINVAL;
     uint64_t v;
     int r = bytes(w, &v);
     if (r < 0)
         return r;
+    switch (what) {
+    case MEMCG_F_HIGH:                  /* (room made now, as far as cache goes: as Linux) */
+        m->high = v;
+        if (v != NOMAX && m->cur > v)
+            ext2_reclaim(m->cur - v, m);
+        return 0;
+    case MEMCG_F_LOW:
+        m->low = v == NOMAX ? ~0ULL >> 1 : v;
+        return 0;
+    case MEMCG_F_MIN:
+        m->min = v == NOMAX ? ~0ULL >> 1 : v;
+        return 0;
+    case MEMCG_F_RECLAIM: {             /* so much given back now, or -EAGAIN */
+        if (v == NOMAX || !v)
+            return -EINVAL;
+        uint64_t got = 0;
+        for (int i = 0; i < 4 && got < v; i++) {
+            uint64_t k = ext2_reclaim(v - got, m);
+            if (!k)
+                break;
+            got += k;
+        }
+        return got >= v ? 0 : -EAGAIN;
+    }
+    case MEMCG_F_MAX:
+        break;
+    default:
+        return -EINVAL;
+    }
     m->max = v;
     m->refs++;                          /* below what it uses: room made now, as Linux */
     while (!m->gone && m->max != NOMAX && m->cur > m->max) {
-        if (ext2_reclaim(m->cur - m->max, m))
+        if (reclaim(m->cur - m->max, m))
             continue;
         if (!kill_in(m) || current->oom_killed || signal_pending(current))
             break;

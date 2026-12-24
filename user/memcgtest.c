@@ -6,7 +6,11 @@
    below what is used kills at once; tmpfs files counted, a write past the
    limit too, and left to the parent when their cgroup goes; a file on
    ext2 bigger than the limit read through a mapping: its cache is given
-   back, nobody killed. Bad limits refused. As root, on Linux too (its
+   back, nobody killed; memory.reclaim gives cache back (EAGAIN past what
+   there is); memory.high keeps a writer near it by taking its cache back,
+   nobody killed; memory.low keeps a cgroup's cache when the one beside it
+   presses on their parent's limit, and without it the cache goes. Bad
+   limits refused. As root, on Linux too (its
    memory.swap.max set to 0 where there is one). Prints "memcgtest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -137,6 +141,34 @@ static void end(pid_t c)
     waitpid(c, 0, 0);
 }
 
+/* file read through mappings, a MiB at a time, by a child in cg (ext2's
+   page cache holds mapped pages: read(2) goes by the block cache); 0: done */
+static int maptouch(const char *cg, const char *file)
+{
+    pid_t c = fork();
+    if (c == 0) {
+        if (put(cg, "cgroup.procs", "0") < 0)
+            _exit(99);
+        int fd = open(file, O_RDONLY);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) < 0)
+            _exit(98);
+        unsigned sum = 0;
+        for (off_t o = 0; o < st.st_size; o += MB) {
+            unsigned char *m = mmap(0, MB, PROT_READ, MAP_SHARED, fd, o);
+            if (m == MAP_FAILED)
+                _exit(97);
+            for (int k = 0; k < MB && o + k < st.st_size; k += 4096)
+                sum += m[k];
+            munmap(m, MB);
+        }
+        _exit(sum == 0);
+    }
+    int st = 1;
+    waitpid(c, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 96;
+}
+
 static void on_ext2(void)
 {
     if (system("d=" T "/disk; dd if=/dev/zero of=$d bs=1M count=48 2>/dev/null; "
@@ -168,8 +200,56 @@ static void on_ext2(void)
     long f = get("c", "memory.stat", "file");
     check("its cache counted, within the limit", f > MB && f <= 8 * MB && get("c", "memory.peak", 0) <= 8 * MB);
     check("nobody killed for it", get("c", "memory.events", "oom_kill") == 0 && get("c", "memory.events", "max") > 0);
+
+    /* memory.reclaim */
+    long f0 = get("c", "memory.stat", "file");
+    check("memory.reclaim 1M", put("c", "memory.reclaim", "1M") == 0 && get("c", "memory.stat", "file") <= f0 - MB);
+    check("memory.reclaim past what there is: EAGAIN", put("c", "memory.reclaim", "64M") < 0 && errno == EAGAIN);
+    check("memory.reclaim not readable", get("c", "memory.reclaim", 0) == -1);
     umount2(T "/e", MNT_DETACH);
     check("rmdir c", gone("c"));
+    /* files written, then the disk mounted again: their cache gone, a read in a cgroup fills it there */
+    if (system("d=" T "/disk2; dd if=/dev/zero of=$d bs=1M count=64 2>/dev/null; mke2fs -F $d >/dev/null 2>&1 && "
+               "mkdir -p " T "/e2 && mount -o loop -t ext2 $d " T "/e2 && "
+               "dd if=/dev/urandom of=" T "/e2/h bs=1M count=16 2>/dev/null && "
+               "dd if=/dev/urandom of=" T "/e2/k bs=1M count=5 2>/dev/null && "
+               "dd if=/dev/urandom of=" T "/e2/o bs=1M count=24 2>/dev/null && sync && umount " T "/e2 && "
+               "mount -o loop -t ext2 $d " T "/e2")) {
+        printf("memcgtest: FAIL a second ext2, written and mounted again\n");
+        bad = 1;
+        return;
+    }
+    /* memory.high: a reader kept near it */
+    check("mkdir h", make("h", 0) == 0 && put("h", "memory.high", "4M") == 0 && get("h", "memory.high", 0) == 4 * MB);
+    check("high: 16 MiB read", maptouch("h", T "/e2/h") == 0);
+    printf("memcgtest: under memory.high 4M: %ld kB, peak %ld kB, %ld high events\n", get("h", "memory.current", 0) / 1024,
+           get("h", "memory.peak", 0) / 1024, get("h", "memory.events", "high"));
+    check("kept near memory.high", get("h", "memory.current", 0) <= 5 * MB && get("h", "memory.peak", 0) <= 6 * MB &&
+                                   get("h", "memory.events", "high") > 0 && get("h", "memory.events", "oom_kill") == 0 &&
+                                   get("h", "memory.events", "max") == 0);
+    check("memory.high max", put("h", "memory.high", "max") == 0 && get("h", "memory.high", 0) == -2);
+    check("rmdir h", gone("h"));
+
+    /* memory.low: the cache of the protected one kept under the parent's limit */
+    check("mkdir p", make("p", "12M") == 0 && put("p", "cgroup.subtree_control", "+memory") == 0 &&
+                     make("p/keep", 0) == 0 && make("p/other", 0) == 0 && put("p/keep", "memory.low", "8M") == 0 &&
+                     get("p/keep", "memory.low", 0) == 8 * MB);
+    check("keep reads 5 MiB", maptouch("p/keep", T "/e2/k") == 0);
+    long k0 = get("p/keep", "memory.stat", "file");
+    check("other reads 24 MiB", maptouch("p/other", T "/e2/o") == 0);
+    long k1 = get("p/keep", "memory.stat", "file");
+    printf("memcgtest: memory.low 8M: its cache %ld kB, after the other's 24 MiB %ld kB\n", k0 / 1024, k1 / 1024);
+    check("memory.low kept the cache", k0 >= 4 * MB && k1 >= k0 - MB / 4 && get("p", "memory.peak", 0) <= 12 * MB &&
+                                       get("p", "memory.events", "oom_kill") == 0);
+    check("memory.low 0", put("p/keep", "memory.low", "0") == 0);
+    put("p/other", "memory.reclaim", "64M");    /* (its cache gone: the next read presses again; EAGAIN is fine) */
+    check("other reads 24 MiB again", maptouch("p/other", T "/e2/o") == 0);
+    long k2 = get("p/keep", "memory.stat", "file");
+    printf("memcgtest: without memory.low: %ld kB\n", k2 / 1024);
+    check("without it, the cache goes", k2 < k1 / 2);
+    check("memory.min set", put("p/keep", "memory.min", "2M") == 0 && get("p/keep", "memory.min", 0) == 2 * MB);
+    umount2(T "/e2", MNT_DETACH);
+    check("rmdir p", gone("p/keep") && gone("p/other") && gone("p"));
 }
 
 int main(void)

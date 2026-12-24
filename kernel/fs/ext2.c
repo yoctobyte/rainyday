@@ -3655,6 +3655,9 @@ int ext2_on_disk(struct blkdev *disk, struct blkdev *d)
 uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
 {
     uint64_t n = 0;
+    memcg_reclaim_start();
+    /* (pass 0 passes cgroups at their memory.low by, pass 1 not; memory.min always) */
+    for (int pass = 0; pass < 2 && n < want; pass++)
     for (int m = 0; m < EXT2_MOUNTS && n < want; m++) {
         struct ext2_fs *fs = mounted[m];
         if (!fs || fs->gone)
@@ -3664,7 +3667,7 @@ uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
             if (!ip || !ip->pages || (info(ip)->lock.holder && info(ip)->lock.holder != current))
                 continue;
             for (uint64_t k = 0; k < ip->npages && n < want; k++)
-                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!of || memcg_owns(of, ip->pages[k]))) {
+                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!MEMCG ? !of : memcg_reclaimable(of, ip->pages[k], pass))) {
                     frame_free(ip->pages[k]);
                     ip->pages[k] = 0;
                     ext2_cached--;

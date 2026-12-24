@@ -8,6 +8,8 @@
  * mode (user_return calls yield).
  */
 #include "cgroup.h"
+#include "memcg.h"
+#include "psi.h"
 #include "proc.h"
 #include "vdso.h"
 #include "landlock.h"
@@ -1160,6 +1162,7 @@ static void ticks_work(uint64_t n)
                 next_due = d;
         }
     }
+    psi_tick(n);                        /* (pressure and the load average: each thread looked at) */
     net_timer();
     event_tick();
     ptimer_tick();
@@ -1199,6 +1202,8 @@ void user_return(struct trapframe *tf)
         this_cpu->need_resched = 0;
         yield();
     }
+    if (p->mem_high)
+        memcg_high_wait();              /* (memory.high: cache given back, or a sleep) */
     if (cgroup_cpu_quotas)
         cgroup_cpu_wait();              /* (cpu.max, cpu.weight: held here once its cgroup's time is used up, or it is ahead) */
     if (p->pt_flags & PT_INTERRUPT)

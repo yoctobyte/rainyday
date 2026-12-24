@@ -34,6 +34,7 @@
 #include "lib/string.h"
 #include "cgroup.h"
 #include "asm/clock.h"
+#include "psi.h"
 #include "bpfdev.h"
 #include "memcg.h"
 #include "ns.h"
@@ -67,6 +68,7 @@ struct cgroup {
     uint64_t wused, w_at;               /* its and below's CPU time, halved every W_HALF ns: the last, w_at */
     struct cgdev *progs[CGROUP_SLOTS];  /* its device and packet programs (bpfdev.c) */
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
+    struct psi psi;                     /* cpu, memory and io.pressure (psi.c) */
 };
 
 enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4 };       /* controllers */
@@ -408,6 +410,14 @@ static void attach(struct proc *p, struct cgroup *cg)
         wakeup(&cgroup_cpu_quotas);     /* (it may wait in the old one's name) */
 }
 
+int cgroup_psi(struct proc *p, struct psi **out, int max)
+{
+    int k = 0;
+    for (struct cgroup *c = p->cg; c && c != &root_cg && k < max; c = c->parent)
+        out[k++] = &c->psi;
+    return k;
+}
+
 /* a new thread or process: where its parent is, or (CLONE_INTO_CGROUP)
    where its parent asked */
 void cgroup_fork(struct proc *child, struct proc *parent)
@@ -435,7 +445,7 @@ int cgroup_can_fork(struct proc *parent)
 
 void cgroup_exit(struct proc *p)
 {
-    memcg_forget(p);
+    memcg_exit(p);
     if (cgroup_cpu_quotas)
         cpu_charge(p);
     uint64_t u, k;                      /* (its time stays with the cgroup: cpu.stat) */
@@ -649,7 +659,7 @@ static int number(const char *w, int *out)
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
-       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST,
+       F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST, F_PRES_CPU, F_PRES_MEM, F_PRES_IO,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -866,6 +876,10 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_DEPTH:
         case F_DESC:
             return strcmp(w, "max") == 0 ? (long)n : -EOPNOTSUPP;  /* (no limits kept) */
+        case F_PRES_CPU:
+        case F_PRES_MEM:
+        case F_PRES_IO:
+            return -EOPNOTSUPP;         /* (no triggers: a reader polls) */
         }
         return -EOPNOTSUPP;             /* (threads: no threaded cgroups; type: domain only) */
     }
@@ -886,6 +900,9 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                         len += ksnprintf(s + len, sizeof s - (size_t)len, "%llu\n",
                                          (unsigned long long)(cg->period / 1000)); break;
     case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
+    case F_PRES_CPU:
+    case F_PRES_MEM:
+    case F_PRES_IO:     len = psi_show(cg == &root_cg ? 0 : &cg->psi, (int)ip->arg - F_PRES_CPU, s, sizeof s); break;
     case F_CPU_NICE:    len = ksnprintf(s, sizeof s, "%d\n", weight_nice(cg->weight)); break;
     case F_CPU_IDLE:    len = ksnprintf(s, sizeof s, "%d\n", cg->idle); break;
     case F_CPU_BURST:   len = ksnprintf(s, sizeof s, "%llu\n", (unsigned long long)(cg->burst / 1000)); break;
@@ -959,6 +976,9 @@ static const struct { const char *name; int what; int mode; int root; } files[] 
     { "cgroup.events", F_EVENTS, 0444, 0 },
     { "cgroup.type", F_TYPE, 0644, 0 },
     { "cgroup.kill", F_KILL, 0200, 0 },
+    { "cpu.pressure", F_PRES_CPU, 0644, 1 },    /* (the root's: the machine's, as /proc/pressure) */
+    { "memory.pressure", F_PRES_MEM, 0644, 1 },
+    { "io.pressure", F_PRES_IO, 0644, 1 },
 };
 
 static const struct { const char *name; int what; int mode; } pfiles[] = {
@@ -1073,6 +1093,8 @@ static int mem_files(struct cgroup *cg, int on)
         { "memory.current", MEMCG_F_CURRENT, 0444 }, { "memory.peak", MEMCG_F_PEAK, 0444 },
         { "memory.max", MEMCG_F_MAX, 0644 },         { "memory.events", MEMCG_F_EVENTS, 0444 },
         { "memory.stat", MEMCG_F_STAT, 0444 },       { "memory.oom.group", MEMCG_F_GROUP, 0644 },
+        { "memory.high", MEMCG_F_HIGH, 0644 },       { "memory.low", MEMCG_F_LOW, 0644 },
+        { "memory.min", MEMCG_F_MIN, 0644 },         { "memory.reclaim", MEMCG_F_RECLAIM, 0200 },
     };
     if (!MEMCG || on == (cg->mem != 0))
         return 0;
