@@ -281,6 +281,16 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe")
+    if [[ -f $ROS_SYSWOW64/notepad.exe ]]; then   # (0203: ReactOS's 32-bit notepad and calc, their DLLs by their imports)
+      todo="notepad.exe calc.exe" seen=" "
+      while [[ -n $todo ]]; do
+        set -- $todo; f=${1,,}; shift; todo="$*"
+        [[ $seen == *" $f "* || ! -f $ROS_SYSWOW64/$f ]] && continue
+        seen+="$f "
+        todo+=" $("$llb/llvm-readobj" --coff-imports "$ROS_SYSWOW64/$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[dD][lL][lL]\)$/\1/p' | tr '\n' ' ')"
+      done
+      for f in $seen; do [[ " ${m2[*]} " == *"/syswow64/$f="* ]] || m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f"); done
+    fi
     for f in "$ROS_SYSWOW64"/../winsxs/manifests/x86_*.manifest "$ROS_SYSWOW64"/../winsxs/x86_*/*; do   # (its side-by-side
       [[ -f $f ]] || continue   # assemblies: the x86_ ones, in the one winsxs)
       r=${f#"$ROS_SYSWOW64"/../winsxs/}
