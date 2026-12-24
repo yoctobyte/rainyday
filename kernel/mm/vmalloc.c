@@ -73,7 +73,7 @@ void *kpages_alloc(uint64_t pages)
         return 0;
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t pa = frame_alloc();
-        if (!pa || vm_map(vm_kernel_pml4(), va + i * PAGE_SIZE, pa, PTE_W) < 0) {
+        if (!pa || vm_map(vm_kernel_pml4(), va + i * PAGE_SIZE, pa, PTE_W | PTE_NX) < 0) {
             for (uint64_t j = 0; j < i; j++)
                 frame_free(vm_unmap(vm_kernel_pml4(), va + j * PAGE_SIZE));
             if (pa)
@@ -83,6 +83,20 @@ void *kpages_alloc(uint64_t pages)
         }
     }
     return (void *)(unsigned long)va;
+}
+
+/* (ktest=heapnx) a large block's pages may be written, not run: 1; 0: not so */
+int kpages_nx(void)
+{
+    uint8_t *b = kpages_alloc(4);
+    int ok = b != 0;
+    for (uint64_t i = 0; ok && i < 4; i++) {
+        uint64_t e = vm_entry(vm_kernel_pml4(), (uint64_t)(unsigned long)b + i * PAGE_SIZE);
+        ok = (e & PTE_P) && (e & PTE_W) && (e & PTE_NX) && !(e & PTE_U);
+    }
+    if (b)
+        kpages_free(b, 4);
+    return ok;
 }
 
 /* frames someone else holds (a memfd's pages), mapped together here, one
