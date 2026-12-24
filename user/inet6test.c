@@ -230,6 +230,32 @@ int main(void)
     CHECK(poll(&pq, 1, 1000) == 1 && recv(p6, g, sizeof g, 0) == 2 && !memcmp(g, "6o", 2), "the V6ONLY one has it");
     CHECK(recv(p4, g, sizeof g, MSG_DONTWAIT) == -1 && errno == EAGAIN, "the IPv4 one not");
 
+    /* IPV6_RECVERR (iputils' ping asks for it): a closed port's ICMPv6 error, queued with the datagram it was about */
+    {
+        int er = socket(AF_INET6, SOCK_DGRAM, 0), got = 0;
+        socklen_t gl = sizeof got;
+        struct sockaddr_in6 no = { .sin6_family = AF_INET6, .sin6_port = htons(7), .sin6_addr = IN6ADDR_LOOPBACK_INIT }, nm;
+        CHECK(setsockopt(er, IPPROTO_IPV6, IPV6_RECVERR, &one, sizeof one) == 0 &&
+              getsockopt(er, IPPROTO_IPV6, IPV6_RECVERR, &got, &gl) == 0 && got == 1, "IPV6_RECVERR");
+        CHECK(sendto(er, "gone", 4, 0, (void *)&no, sizeof no) == 4, "a datagram to a closed port");
+        struct pollfd pe = { er, 0, 0 };
+        CHECK(poll(&pe, 1, 1000) == 1 && (pe.revents & POLLERR), "POLLERR");
+        char d[16], c[128];
+        struct iovec iv = { d, sizeof d };
+        struct msghdr m = { .msg_name = &nm, .msg_namelen = sizeof nm, .msg_iov = &iv, .msg_iovlen = 1, .msg_control = c, .msg_controllen = sizeof c };
+        CHECK(recvmsg(er, &m, MSG_ERRQUEUE) == 4 && !memcmp(d, "gone", 4) && nm.sin6_family == AF_INET6 &&
+              nm.sin6_port == htons(7) && !memcmp(&nm.sin6_addr, &no.sin6_addr, 16), "the datagram back, and where it went");
+        struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+        struct { uint32_t no; uint8_t origin, type, code, pad; uint32_t info, data; struct sockaddr_in6 from; } ee;
+        CHECK(h && h->cmsg_level == IPPROTO_IPV6 && h->cmsg_type == IPV6_RECVERR && h->cmsg_len == CMSG_LEN(sizeof ee), "its control message");
+        if (h && h->cmsg_len == CMSG_LEN(sizeof ee)) {
+            memcpy(&ee, CMSG_DATA(h), sizeof ee);
+            CHECK(ee.no == ECONNREFUSED && ee.origin == 3 && ee.type == 1 && ee.code == 4 && ee.from.sin6_family == AF_INET6 &&
+                  !memcmp(&ee.from.sin6_addr, &no.sin6_addr, 16), "ICMPv6 port unreachable, from ::1");
+        }
+        close(er);
+    }
+
     if (!bad)
         printf("inet6test: ok\n");
     return bad;

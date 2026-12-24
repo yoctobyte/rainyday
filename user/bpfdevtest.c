@@ -113,7 +113,7 @@ int main(void)
         I(0x79, 7, 10, -8, 0), I(0x1F, 7, 6, 0, 0), I(0xB7, 0, 0, 0, 0), I(0x55, 7, 0, 1, 0), I(0xB7, 0, 0, 0, 1),
         I(0x95, 0, 0, 0, 0) };
     static const struct insn loop[] = { I(0xB7, 0, 0, 0, 1), I(0x05, 0, 0, -1, 0), I(0x95, 0, 0, 0, 0) };
-    static const struct insn call[] = { I(0x85, 0, 0, 0, 1), I(0x95, 0, 0, 0, 0) };
+    static const struct insn call[] = { I(0x85, 0, 0, 0, 9999), I(0x95, 0, 0, 0, 0) };
     static const struct insn map[] = { I(0x18, 1, 1, 0, 3), I(0, 0, 0, 0, 0), I(0xB7, 0, 0, 0, 1), I(0x95, 0, 0, 0, 0) };
     static const struct insn past[] = { I(0xB7, 0, 0, 0, 1), I(0x05, 0, 0, 5, 0), I(0x95, 0, 0, 0, 0) };
     static const struct insn noend[] = { I(0xB7, 0, 0, 0, 1) };
@@ -130,8 +130,8 @@ int main(void)
     int r = LOAD(rules), y = LOAD(yes), s = LOAD(stack), w = LOAD(wild), w2 = LOAD(wild2);
     CHECK(r >= 0 && y >= 0 && s >= 0, "load");
     CHECK(LOAD(loop) < 0 && errno == EINVAL, "a loop refused");
-    CHECK(LOAD(call) < 0 && errno == EINVAL, "a call refused");
-    CHECK(LOAD(map) < 0 && errno == EINVAL, "a map refused");
+    CHECK(LOAD(call) < 0 && errno == EINVAL, "a call of no helper refused");
+    CHECK(LOAD(map) < 0 && errno == EBADF, "a map that is none refused");
     CHECK(LOAD(past) < 0 && errno == EINVAL, "a jump out refused");
     CHECK(LOAD(noend) < 0 && errno == EINVAL, "no end refused");
     if (r < 0)

@@ -148,7 +148,7 @@ struct socket {
     int tp_ignore_out;          /* PACKET_IGNORE_OUTGOING */
     uint32_t tp_packets, tp_drops;      /* PACKET_STATISTICS, since last read */
     /* ICMP errors (ticket 0093): IP_RECVERR's queue, read by recvmsg(MSG_ERRQUEUE) */
-    int recverr;
+    int recverr, recverr6;      /* (IPV6_RECVERR's: ICMPv6's errors) */
     struct errq *eq_head, *eq_tail;
     int eq_count;
 };
@@ -163,6 +163,8 @@ struct errq {
     uint32_t offender, dst;     /* host order */
     uint16_t dport;
     uint16_t len;
+    uint8_t is6;                /* an ICMPv6 one: offender6 and dst6 */
+    uint8_t offender6[16], dst6[16];
     uint8_t data[];
 };
 

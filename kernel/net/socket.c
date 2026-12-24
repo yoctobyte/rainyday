@@ -481,11 +481,25 @@ static const struct { uint8_t err, fatal; } unreach[16] = {
     { EHOSTUNREACH, 1 },
 };
 
+/* neither error option set any more: what is queued goes */
+static void errq_off(struct socket *s)
+{
+    if (s->recverr || s->recverr6)
+        return;
+    while (s->eq_head) {
+        struct errq *e = s->eq_head;
+        s->eq_head = e->next;
+        kfree(e);
+    }
+    s->eq_tail = 0, s->eq_count = 0;
+}
+
 /* the socket told: its error queue (IP_RECVERR), its pending error (IP_RECVERR, or a hard one when connected) */
 static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, const uint8_t *msg, uint32_t dst,
-                          uint16_t dport, const uint8_t *payload, size_t plen)
+                          uint16_t dport, const uint8_t *payload, size_t plen, const uint8_t *from6)
 {
-    if (s->recverr && s->eq_count < 16) {
+    int wants = from6 ? s->recverr6 : s->recverr;
+    if (wants && s->eq_count < 16) {
         struct errq *e = kmalloc(sizeof *e + plen);
         if (e) {
             memset(e, 0, sizeof *e);
@@ -494,6 +508,13 @@ static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, c
             e->type = msg[0], e->code = msg[1];
             e->info = msg[0] == 3 && msg[1] == 4 ? (uint32_t)(msg[6] << 8 | msg[7]) : 0;   /* (frag needed: the MTU) */
             e->offender = from, e->dst = dst, e->dport = dport;
+            if (from6) {                /* (ICMPv6: msg quotes the packet's IPv6 header, its destination there) */
+                e->is6 = 1;
+                e->origin = 3;          /* SO_EE_ORIGIN_ICMP6 */
+                memcpy(e->offender6, from6, 16);
+                memcpy(e->dst6, msg + 8 + 24, 16);
+                e->info = msg[0] == 2 ? (uint32_t)msg[4] << 24 | (uint32_t)msg[5] << 16 | (uint32_t)msg[6] << 8 | msg[7] : 0;
+            }
             e->len = (uint16_t)plen;
             memcpy(e->data, payload, plen);
             if (s->eq_tail)
@@ -504,7 +525,7 @@ static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, c
             s->eq_count++;
         }
     }
-    if (s->recverr || (fatal && s->connected))
+    if (wants || (fatal && s->connected))
         s->err = err;
     wakeup(s);
     sock_poll_wake(s);
@@ -512,10 +533,9 @@ static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, c
 
 /* an ICMPv6 error (unreachable, packet too big, time exceeded, parameter
    problem) quoting one of our IPv6 packets: its socket told, as Linux's
-   icmpv6_err_convert says (IPV6_RECVERR's queue: the errno alone) */
+   icmpv6_err_convert says */
 void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
 {
-    (void)from;
     if (len < 8 + 40 + 8)
         return;
     const uint8_t *ip = msg + 8;
@@ -538,12 +558,21 @@ void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
     if (msg[0] == 2)
         ip6_pmtu_set(idst, pmtu);
     uint8_t nh = ip[6];
-    if (nh != IPPROTO_TCP && nh != IPPROTO_UDP)
+    if (nh != IPPROTO_TCP && nh != IPPROTO_UDP && nh != IPPROTO_ICMPV6)
         return;                         /* (past extension headers: not looked into) */
     const uint8_t *l4 = ip + 40;
     uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
     if (nh == IPPROTO_TCP) {
         tcp_icmp_err6(isrc, sport, idst, dport, err, fatal, pmtu);
+        return;
+    }
+    if (nh == IPPROTO_ICMPV6) {         /* (ping: the echo request back) */
+        for (struct socket *s = sockets; s && l4[0] == 128; s = s->next)
+            if (s->domain == AF_INET && s->v6 && s->type == SOCK_DGRAM && s->proto == IPPROTO_ICMPV6 &&
+                s->net == net_now() && s->lport == (uint16_t)(l4[4] << 8 | l4[5])) {
+                err_to_socket(s, err, fatal, 0, msg, 0, 0, l4, len - 8 - 40, from);
+                return;
+            }
         return;
     }
     for (struct socket *s = sockets; s; s = s->next) {
@@ -554,7 +583,7 @@ void ip6_err_rx(const uint8_t *from, const uint8_t *msg, size_t len)
             continue;
         if (s->connected && (!in6_eq(s->rip6, idst) || s->rport != dport))
             continue;
-        err_to_socket(s, err, fatal, 0, msg, 0, dport, l4 + 8, len - 8 - 40 - 8);
+        err_to_socket(s, err, fatal, 0, msg, 0, dport, l4 + 8, len - 8 - 40 - 8, from);
         return;
     }
 }
@@ -592,12 +621,12 @@ void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
             if (s->lport != sport || (s->lip && s->lip != isrc) ||
                 (s->connected && (s->rip != idst || s->rport != dport)))
                 continue;
-            err_to_socket(s, err, fatal, from, msg, idst, dport, l4 + 8, l4len - 8);
+            err_to_socket(s, err, fatal, from, msg, idst, dport, l4 + 8, l4len - 8, 0);
             return;
         }
         if (ip[9] == IPPROTO_ICMP && s->proto == IPPROTO_ICMP && l4[0] == 8 &&
             s->lport == (uint16_t)(l4[4] << 8 | l4[5])) {
-            err_to_socket(s, err, fatal, from, msg, idst, 0, l4, l4len);    /* (ping: the echo request back) */
+            err_to_socket(s, err, fatal, from, msg, idst, 0, l4, l4len, 0); /* (ping: the echo request back) */
             return;
         }
     }
@@ -1856,8 +1885,19 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
     return r;
 }
 
+/* a sockaddr_in or sockaddr_in6 (28 bytes of room); its length */
+static uint32_t err_addr(uint8_t *to, int is6, uint32_t a, const uint8_t *a6, uint16_t port)
+{
+    uint16_t fam = is6 ? 10 : AF_INET, p = htons(port);
+    memset(to, 0, 28);
+    memcpy(to, &fam, 2), memcpy(to + 2, &p, 2);
+    a = htonl(a);
+    memcpy(to + (is6 ? 8 : 4), is6 ? a6 : (const uint8_t *)&a, is6 ? 16 : 4);
+    return is6 ? 28 : 16;
+}
+
 /* recvmsg(MSG_ERRQUEUE): the oldest error: the datagram it was about (its quoted start) into the buffers, where
-   it went as the name, IP_RECVERR's control message (sock_extended_err, then the offender's sockaddr_in) */
+   it went as the name, IP_RECVERR's or IPV6_RECVERR's control message (sock_extended_err, then the offender's address) */
 static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, const uint64_t *iov, char *tmp,
                       uint64_t total)
 {
@@ -1882,31 +1922,24 @@ static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, c
     }
     uint32_t flags = 0x2000 | (e->len > total ? MSG_TRUNC : 0);     /* MSG_ERRQUEUE */
     if (r >= 0 && m->name) {
-        struct sockaddr_in_k sa;
-        memset(&sa, 0, sizeof sa);
-        sa.family = AF_INET;
-        sa.port = htons(e->dport);
-        sa.addr = htonl(e->dst);
-        copy_to_user(m->name, &sa, m->namelen < sizeof sa ? m->namelen : (uint32_t)sizeof sa);
-        m->namelen = sizeof sa;
+        uint8_t sa[28];
+        uint32_t n = err_addr(sa, e->is6, e->dst, e->dst6, e->dport);
+        copy_to_user(m->name, sa, m->namelen < n ? m->namelen : n);
+        m->namelen = n;
         put_user(m->namelen, msg + MSGHDR_NAMELEN);
     }
-    uint8_t c[32];                      /* sock_extended_err 16, sockaddr_in 16 */
+    uint8_t c[16 + 28];                 /* sock_extended_err, then a sockaddr_in or sockaddr_in6 */
     memset(c, 0, sizeof c);
     uint32_t no = (uint32_t)errno_out((int)e->ee_errno);
     memcpy(c, &no, 4);
     c[4] = e->origin, c[5] = e->type, c[6] = e->code;
     memcpy(c + 8, &e->info, 4);
-    struct sockaddr_in_k off_sa;
-    memset(&off_sa, 0, sizeof off_sa);
-    off_sa.family = AF_INET;
-    off_sa.addr = htonl(e->offender);
-    memcpy(c + 16, &off_sa, 16);
+    uint32_t clen = 16 + err_addr(c + 16, e->is6, e->offender, e->offender6, 0);
     uint64_t room = m->control ? m->controllen : 0;
     m->controllen = 0;
     m->flags = (int32_t)flags;
     if (r >= 0)
-        cmsg_out(m, room, 0, 11, c, sizeof c);  /* IPPROTO_IP, IP_RECVERR */
+        cmsg_out(m, room, e->is6 ? 41 : 0, e->is6 ? 25 : 11, c, clen);  /* IP_RECVERR, IPV6_RECVERR */
     controllen_out(msg, m->controllen);
     put_user(m->flags, msg + MSGHDR_FLAGS);
     kfree(e);
@@ -2164,6 +2197,13 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     if (len >= 4 && get_user(v, val))
         return -EFAULT;
     if (level == 41 && s->v6) {         /* IPPROTO_IPV6 */
+        if (opt == 25) {                /* IPV6_RECVERR */
+            if (len < 4)
+                return -EINVAL;
+            s->recverr6 = v != 0;
+            errq_off(s);
+            return 0;
+        }
         if (opt == 26) {                /* IPV6_V6ONLY: before bind */
             if (len < 4)
                 return -EINVAL;
@@ -2291,13 +2331,7 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         if (len < 4)
             return -EINVAL;
         s->recverr = v != 0;
-        while (!s->recverr && s->eq_head) {
-            struct errq *e = s->eq_head;
-            s->eq_head = e->next;
-            kfree(e);
-        }
-        if (!s->recverr)
-            s->eq_tail = 0, s->eq_count = 0;
+        errq_off(s);
         return 0;
     }
     if (level == IPPROTO_IP && opt == IP_HDRINCL) {
@@ -2463,6 +2497,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = s->recverr;
     } else if (level == IPPROTO_IP && opt == 10 && s->domain == AF_INET) {
         v = s->pmtudisc4;
+    } else if (level == 41 && s->v6 && opt == 25) {
+        v = s->recverr6;
     } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {
         v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
     } else if (level == SOL_PACKET) {
