@@ -38,11 +38,22 @@
 # BINARY NAME), and it is started again once /lib/firmware has it
 # (rainyday-gpu-firmware fetches it, after a yes). What a driver that serves its
 # card did without is in /run/gpu/firmware-missing, the same way.
+#
+# rainyday-gpud -n: only says, for each display controller a driver's table
+# takes, SLOT VENDOR:DEVICE BINARY (rainyday.gpu= as above; whoever holds the
+# card now, and whether the binary is there, does not matter: an installer
+# asks). Nothing is gated, started or written; any user may. Exit 1: no table.
 ids=${GPUD_IDS:-/usr/share/rainyday/gpu/ids}
 bin=${GPUD_BIN:-/usr/libexec/rainyday}
 wait=${GPUD_WAIT:-60}
 run=/run/gpu
-mkdir -p "$run"
+dry=
+case ${1:-} in
+  '') ;;
+  -n) dry=1 ;;
+  *) echo "usage: rainyday-gpud [-n]" >&2; exit 2 ;;
+esac
+[ -n "$dry" ] || mkdir -p "$run"
 say() { echo "rainyday-gpud: $*" > /dev/console; echo "$*" >> "$run/gpud.log"; }
 arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^rainyday\.$1=//p" | tail -n 1; }
 
@@ -52,11 +63,13 @@ arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^rainyday\.$1=//p" | tail -n 1; 
 video=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^video=//p' | tr '\n' ' ')
 video=${video% }
 mode=$(arg graphics)
+[ -z "$dry" ] || mode=auto
 case ${mode:=auto} in
   safe) say "safe graphics: the firmware's screen, no display driver"; exit 0 ;;
   auto) ;;
   *) say "rainyday.graphics=$mode: not known, auto" ;;
 esac
+[ -z "$dry" ] || [ -r "$ids" ] || { echo "rainyday-gpud: no driver table ($ids)" >&2; exit 1; }
 [ -r "$ids" ] || { say "no driver table ($ids): the firmware's screen"; exit 0; }
 uid=$(id -u drv-gpu 2>/dev/null) gid=$(id -g drv-gpu 2>/dev/null)
 
@@ -83,6 +96,17 @@ match1() {
 }
 
 hex4() { v=$(cat "$1" 2>/dev/null); v=${v#0x}; echo "$v"; }
+
+if [ -n "$dry" ]; then
+  for d in /sys/bus/pci/devices/*; do
+    cls=$(hex4 "$d/class"); cls=${cls#0}
+    case $cls in 3????) ;; *) continue ;; esac
+    v=$(hex4 "$d/vendor") dv=$(hex4 "$d/device") sv=$(hex4 "$d/subsystem_vendor") sd=$(hex4 "$d/subsystem_device")
+    b=$(match "$v" "$dv" "$sv" "$sd" "$cls")
+    [ -z "$b" ] || echo "${d##*/} $v:$dv $b"
+  done
+  exit 0
+fi
 
 card=0
 late=                                   # (the later rounds: only the cards in wanted)

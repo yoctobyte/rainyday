@@ -23,6 +23,8 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t tmpfs tmpfs /tmp
 export PXX=/bin/busybox
+rainyday-gpud -n | sed 's/^/g2: dry: /'
+[ -e /run/gpu ] || echo "g2: dry: nothing written"
 /usr/sbin/rainyday-gpud &
 while [ ! -s /run/gpu/wanted ]; do usleep 20000; done
 echo "g2: at first $(wc -l < /run/gpu/wanted) wanted"
@@ -44,6 +46,9 @@ tr -d '\r' < "$work/console" > "$work/out"
 grep -a '^g2: \|^rainyday-gpud\|panic\|G2-DONE' "$work/out" | cut -c1-200
 ok=1
 need() { grep -aqE "$1" "$work/out" || { echo "gputwocardstest: missing: $1"; ok=0; }; }
+need '^g2: dry: 0000:00:0[0-9a-f.]+ 1234:1111 drmhost-radeon'
+need '^g2: dry: 0000:00:0[0-9a-f.]+ 1af4:1050 drmhost-virtio'
+need '^g2: dry: nothing written'
 need '^g2: Graphics card 1234:1111: .*radeon'
 need '^g2: +Its source is not here'
 need '^g2: Graphics card 1af4:1050: .*virtio'

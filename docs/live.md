@@ -246,6 +246,8 @@ A card with no driver here keeps the firmware's screen.
 GRUB's "Rainyday, safe graphics" entry (`rainyday.graphics=safe`) keeps
 every driver away. Each driver's output goes to /run/gpu/SLOT.log, and
 gpud's verdicts are in /run/gpu/gpud.log and on the console.
+`rainyday-gpud -n` only says which driver each card would get
+(SLOT VENDOR:DEVICE BINARY), without touching any.
 
 Checked by tools/gpudtest.sh (QEMU's VGA through GRUB: auto, safe, a
 failing driver, a card held after its driver's end, and a driver that comes after boot), which is part of
