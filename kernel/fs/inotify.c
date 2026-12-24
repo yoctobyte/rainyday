@@ -41,8 +41,8 @@
 #define O_NONBLOCK 04000
 #define O_CLOEXEC  02000000
 
-#define MAX_QUEUED   16384
-#define MAX_WATCHES  8192
+#define MAX_QUEUED   INOTIFY_MAX_QUEUED
+#define MAX_WATCHES  INOTIFY_MAX_WATCHES
 
 struct ievent {
     struct ievent *next;

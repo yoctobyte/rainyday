@@ -108,6 +108,7 @@ struct inode {
        where to go on (0: the start; any value may come from an lseek).
        1: an entry, 0: no more, or an error */
     int (*dyn_next)(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
+    uint32_t (*dyn_nlink)(struct inode *ip);   /* its link count now (procfs's task/: 2 + threads), or 0 */
     struct inode *dparent;      /* the directory of its last link (to name its path) */
     /* a disk filesystem's inode */
     struct fs_ops *ops;
@@ -574,6 +575,8 @@ long sys_eventfd2(uint64_t initval, int flags);
 long event_install(int kind, void *priv, int flags);   /* a new descriptor for it */
 
 /* inotify.c: what happens in the filesystem, for inotify's watches */
+#define INOTIFY_MAX_QUEUED  16384      /* events queued on one descriptor */
+#define INOTIFY_MAX_WATCHES 8192       /* watches, all users together */
 /* an inode's times set to now (fs/ramfs.c): FS_ATIME, FS_MTIME, FS_CTIME */
 #define FS_ATIME 1
 #define FS_MTIME 2

@@ -473,6 +473,10 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     }
     APPEND("Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n", p->uid, p->euid, p->suid, p->fsuid,
            p->gid, p->egid, p->sgid, p->fsgid);
+    APPEND("FDSize:\t%d\nGroups:\t", 64);    /* (crashpad wants Groups:, 0209; each id then a space, as Linux) */
+    for (int g = 0; g < p->ngroups && g < 32; g++)
+        APPEND("%u ", p->groups[g]);
+    APPEND("\n");
     APPEND("VmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
            threads ? threads : 1);
     APPEND("CapInh:\t%016llx\nCapPrm:\t%016llx\nCapEff:\t%016llx\nCapBnd:\t%016llx\nCapAmb:\t%016llx\n",
@@ -894,6 +898,16 @@ static struct inode *fd_target(struct inode *link, struct file *f)
         d->next = dir->children;
         dir->children = d;
     }
+    if (f->kind != FILE_PIPE && f->kind != FILE_SOCKET) {
+        /* an event file, epoll, a pidfd...: Linux's anon inode (0600, no
+           type, root's), so a stat by the link works where no path does
+           (Chromium's zygote, chrooted, stats its descriptors; 0209) */
+        ip->mode = 0600;
+        ip->ino = 0x30000000 + ((uint64_t)(uintptr_t)f >> 4 & 0xFFFFFFF);
+        ip->uid = ip->gid = 0;
+        ip->fifo = 0;
+        return ip;
+    }
     int pipe = f->kind == FILE_PIPE;
     struct anon_own *own = pipe ? pipe_own(f->pipe) : &f->sock->own;
     ip->mode = (pipe ? S_IFIFO : S_IFSOCK) | own->mode;
@@ -923,9 +937,16 @@ static int fd_magic(struct inode *ip, struct path *to)
         *to = (struct path){ 0, t };
         return 0;
     }
-    if (!f || f->kind != FILE_INODE || !f->inode)
+    if (!f)
         return MAGIC_TEXT;
-    *to = (struct path){ f->mnt, f->inode };
+    if (f->inode) {                     /* (any kind opened by a name: a device, the console, /dev/null) */
+        *to = (struct path){ f->mnt, f->inode };
+        return 0;
+    }
+    struct inode *t = fd_target(ip, f); /* (nameless: an anon inode, as Linux) */
+    if (!t)
+        return -ENOMEM;
+    *to = (struct path){ 0, t };
     return 0;
 }
 
@@ -1255,6 +1276,17 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
     return -1;
 }
 
+/* task/'s link count: 2 and one per thread, as Linux (Chromium tells a
+   single-threaded process by its 3, ThreadHelpers::IsSingleThreaded) */
+static uint32_t task_nlink(struct inode *dir)
+{
+    uint32_t n = 2;
+    for (int i = 0; i < proc_hi; i++)
+        if (procs[i].state != P_UNUSED && procs[i].state != P_EMBRYO && procs[i].tgid == dir->arg)
+            n++;
+    return n;
+}
+
 static int task_next(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino,
                      uint32_t *mode)
 {
@@ -1340,6 +1372,14 @@ static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     return ksnprintf(buf, n, "%d\n", NGROUPS);
+}
+
+/* /proc/sys/fs/inotify/max_user_watches, max_queued_events: inotify's
+   limits (fs/inotify.c; the watches counted for all users together),
+   read only (Chromium reads the first) */
+static long gen_inotify_max(struct inode *ip, char *buf, size_t n)
+{
+    return ksnprintf(buf, n, "%d\n", ip->arg ? INOTIFY_MAX_QUEUED : INOTIFY_MAX_WATCHES);
 }
 
 /* /proc/sys/kernel/randomize_va_space: 0 off, 1, 2 (or more: as 2); root
@@ -2071,6 +2111,9 @@ void procfs_init(void)
         ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys/fs/inotify", S_IFDIR | 0555, &ip);
+    mkgen("sys/fs/inotify/max_user_watches", S_IFREG | 0444, gen_inotify_max, 0);
+    mkgen("sys/fs/inotify/max_queued_events", S_IFREG | 0444, gen_inotify_max, 1);
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/nr_open", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_fsnum, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/file-max", S_IFREG | 0644, &ip) == 0)
@@ -2459,6 +2502,7 @@ static void add_entries(struct proc *p)
         ip->dyn_lookup = task_lookup;
         ip->dyn_list = task_list;
         ip->dyn_next = task_next;
+        ip->dyn_nlink = task_nlink;
         ip->arg = p->tgid;
     }
     ksnprintf(path, sizeof path, "%d/ns", p->pid);

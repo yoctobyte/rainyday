@@ -65,6 +65,7 @@ int cred_exec(struct proc *p, struct inode *ip, int nosuid);   /* 1: a secure ex
 int cred_exec_check(struct proc *p, struct inode *ip, int nosuid);  /* -EPERM: its file caps cannot be had */
 int cred_exec_gains(struct proc *p, struct inode *ip, int nosuid);  /* set-id or caps gained */
 int may_signal(struct proc *q, int sig);
+uint64_t cred_real_perm(struct proc *p);     /* cap_perm, or 0 in a sandbox namespace (0209) */
 
 long sys_setuid(uint32_t id);
 long sys_setgid(uint32_t id);

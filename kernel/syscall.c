@@ -69,6 +69,8 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #define O_EXCL       0200
 #define O_TRUNC      01000
 #define O_APPEND     02000
+#define RWF_APPEND_K   0x10           /* preadv2/pwritev2's flags (sys_prwv, file_write) */
+#define RWF_NOAPPEND_K 0x20
 #define O_ASYNC      020000
 #define O_CLOEXEC    02000000
 #define O_NONBLOCK   04000
@@ -272,6 +274,8 @@ static long open_found(struct path at, int flags, int created)
         ip = at.ip;
     }
     uint32_t type = ip->mode & S_IFMT;
+    if (!type && ip->hidden && !(flags & O_PATH))
+        return -ENXIO;                  /* (an anon inode, by /proc/PID/fd/N: not opened again, as Linux) */
     if ((flags & O_DIRECTORY) && type != S_IFDIR)
         return -ENOTDIR;
     if (type == S_IFDIR && (flags & O_ACCMODE) != 0)
@@ -638,7 +642,9 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     }
     if (!f->inode)                      /* (as in file_read) */
         return -EINVAL;
-    if (f->flags & O_APPEND)
+    /* O_APPEND, or this call's RWF_APPEND; RWF_NOAPPEND: at the offset
+       asked for though O_APPEND (musl's pwrite asks so, as Linux 6.9) */
+    if (((f->flags & O_APPEND) && !(current->rwf & RWF_NOAPPEND_K)) || (current->rwf & RWF_APPEND_K))
         *off = f->inode->size;
     if (!f->mm && n > (uint64_t)INT64_MAX - *off) {        /* (a file's end: INT64_MAX, Linux's MAX_LFS_FILESIZE) */
         if (*off >= (uint64_t)INT64_MAX)
@@ -1056,7 +1062,7 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     memset(st, 0, sizeof *st);
     st->dev = ip->dev ? ip->dev : 1;
     st->ino = ip->ino;
-    st->nlink = ip->nlink;
+    st->nlink = ip->dyn_nlink ? ip->dyn_nlink(ip) : ip->nlink;
     st->mode = ip->mode;
     st->uid = userns_show(0, ip->uid);
     st->gid = userns_show(1, ip->gid);
@@ -4872,8 +4878,18 @@ static long sys_membarrier(int cmd, unsigned flags)
 /* preadv, pwritev (off -1 with the 2 forms: the file's own offset) */
 static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int flags, int write)
 {
-    if (flags & ~0x1F)                  /* RWF_HIPRI .. RWF_APPEND: hints, all of them */
+    /* RWF_HIPRI, DSYNC, SYNC, NOWAIT: hints (the writes are synchronous,
+       nothing waits that would not); RWF_APPEND and NOAPPEND are done */
+    if (flags & ~0x3F)
         return -EOPNOTSUPP;
+    if ((flags & (RWF_APPEND_K | RWF_NOAPPEND_K)) && write) {
+        if ((flags & (RWF_APPEND_K | RWF_NOAPPEND_K)) == (RWF_APPEND_K | RWF_NOAPPEND_K))
+            return -EINVAL;
+        current->rwf = (uint8_t)(flags & (RWF_APPEND_K | RWF_NOAPPEND_K));
+        long r = sys_prwv(fd, iov, count, off, flags & ~(RWF_APPEND_K | RWF_NOAPPEND_K), write);
+        current->rwf = 0;
+        return r;
+    }
     if (off == -1)
         return sys_rwv(fd, iov, count, write);
     if (off < 0)

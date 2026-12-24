@@ -6,6 +6,7 @@
 #include "proc.h"
 #include "landlock.h"
 #include "cred.h"
+#include "ns.h"
 #include "errno.h"
 #include "lib/string.h"
 #include "kmalloc.h"
@@ -32,7 +33,12 @@ static int may_attach_as(struct proc *q, uint32_t uid, uint32_t gid)
     for (int i = 0; i < proc_hi; i++)     /* (a process's: any of its threads may have set it) */
         if (procs[i].state != P_UNUSED && procs[i].tgid == q->tgid && (!procs[i].dumpable || procs[i].exec_gains))
             return 0;                   /* (or is in a set-id exec: do_exec) */
-    return (q->cap_perm & ~me->cap_perm) == 0 && (l->cap_perm & ~me->cap_perm) == 0;
+    /* a sandbox's member reaches its own user namespace only, as Linux's
+       cap_ptrace_access_check (it has no capability in the one above) */
+    if (userns_sandboxed(me) && ns_of(me, NS_USER) != ns_of(q, NS_USER))
+        return 0;
+    uint64_t mine = cred_real_perm(me);
+    return (cred_real_perm(q) & ~mine) == 0 && (cred_real_perm(l) & ~mine) == 0;
 }
 
 /* the caller's real ids: ptrace, process_vm_*, pidfd_getfd (Linux's

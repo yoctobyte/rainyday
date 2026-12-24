@@ -1877,6 +1877,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->pdeathsig = 0;
     c->child_subreaper = 0;
     c->no_new_privs = p->no_new_privs;
+    ns_fork_caps(c, flags);             /* (after the copies: in a sandbox user namespace no_new_privs,
+                                           a new one's full sets; 0209) */
     c->dumpable = p->dumpable;
     c->timerslack = p->timerslack;
     c->oom_score_adj = proc_leader(p)->oom_score_adj;

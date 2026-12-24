@@ -347,6 +347,17 @@ void net_put(struct ns *net)
 
 /* p goes into ns (leaving one: from an IPC namespace, its SEM_UNDO
    adjustments are made there first) */
+/* p made or joined a sandbox user namespace (not one inherited): the full
+   sets there, as Linux's set_cred_user_ns. They count for nothing (cred.c's
+   has_cap); Firefox and Chromium raise and drop them (0209) */
+static void sandbox_caps(struct proc *p, struct ns *ns)
+{
+    if (!ns->user.sandbox)
+        return;
+    p->cap_perm = p->cap_eff = p->cap_bset = CAP_FULL;
+    p->cap_inh = p->cap_amb = 0;
+}
+
 static void enter(struct proc *p, int kind, struct ns *ns)
 {
     if (kind == NS_IPC && p == current && p->ns[kind] != ns)
@@ -493,12 +504,24 @@ int ns_fork(struct proc *c, struct proc *p, uint64_t flags)
                 ns_exit(c);
                 return -ENOMEM;
             }
-            enter(c, k, ns);
+            enter(c, k, ns);            /* (a new user namespace's sets: ns_fork_caps, after cred_fork) */
         } else if (p->ns[k]) {
             enter(c, k, p->ns[k]);
         }
     }
     return 0;
+}
+
+/* after fork copied p's sets and no_new_privs to c: in a sandbox user
+   namespace c has no_new_privs (enter() set it before the copy undid it),
+   and a child made in a new one gets the full sets there (0209) */
+void ns_fork_caps(struct proc *c, uint64_t flags)
+{
+    if (!userns_sandboxed(c))
+        return;
+    c->no_new_privs = 1;
+    if (flags & kinds[NS_USER].flag)
+        sandbox_caps(c, ns_of(c, NS_USER));
 }
 
 void ns_exit(struct proc *p)
@@ -543,8 +566,11 @@ int ns_unshare(uint64_t flags)
             set_children(p, made[k]);   /* for its children; it stays where it is */
         else if (made[k] && k == NS_TIME)
             set_time_children(p, made[k]);      /* (the same) */
-        else if (made[k])
+        else if (made[k]) {
             enter(p, k, made[k]);
+            if (k == NS_USER)
+                sandbox_caps(p, made[k]);
+        }
     if (made[NS_MNT]) {                 /* the root and working directory, in the copy */
         mount_ns_translate(&p->cwd);
         mount_ns_translate(&p->root);
@@ -678,6 +704,8 @@ long sys_setns(long fd, uint64_t nstype)
             enter_mnt(p, ns);
         else
             enter(p, ns->kind, ns);
+        if (ns->kind == NS_USER)
+            sandbox_caps(p, ns);
     }
     return 0;
 }

@@ -31,9 +31,26 @@ static int unchecked(void)
     return !current || kernel_depth > 0;
 }
 
+/* in a sandbox-only user namespace (0209, ns.c) the sets are full, as
+   Linux gives them in a new user namespace, and count for nothing: as
+   Linux's capable() in a namespace that is not the first. What the
+   sandbox may do it does without them (its maps, chroot) */
 int has_cap(struct proc *p, int cap)
 {
-    return cap >= 0 && cap <= CAP_LAST_CAP && (p->cap_eff & CAPBIT(cap)) != 0;
+    return cap >= 0 && cap <= CAP_LAST_CAP && (p->cap_eff & CAPBIT(cap)) != 0 && !userns_sandboxed(p);
+}
+
+/* a capability for what touches only p's own sets (the bounding set,
+   securebits): in a sandbox namespace too, as Linux's ns_capable there */
+static int own_cap(struct proc *p, int cap)
+{
+    return has_cap(p, cap) || (userns_sandboxed(p) && (p->cap_eff & CAPBIT(cap)));
+}
+
+/* the permitted set that counts (0 in a sandbox namespace): for comparisons */
+uint64_t cred_real_perm(struct proc *p)
+{
+    return userns_sandboxed(p) ? 0 : p->cap_perm;
 }
 
 int capable(int cap)
@@ -668,7 +685,7 @@ long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
             return -EINVAL;
         return (p->cap_bset >> a2) & 1;
     case PR_CAPBSET_DROP:
-        if (!has_cap(p, CAP_SETPCAP))
+        if (!own_cap(p, CAP_SETPCAP))
             return -EPERM;
         if (a2 > CAP_LAST_CAP)
             return -EINVAL;
@@ -693,7 +710,7 @@ long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
         if (want & ~(uint32_t)(SECURE_ALL_BITS | SECURE_ALL_LOCKS))
             return -EINVAL;
         if (((want ^ p->securebits) & locked) || (p->securebits & ~want & SECURE_ALL_LOCKS) ||
-            !has_cap(p, CAP_SETPCAP))
+            !own_cap(p, CAP_SETPCAP))
             return -EPERM;
         p->securebits = want;
         return 0;

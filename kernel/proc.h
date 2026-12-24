@@ -309,7 +309,8 @@ struct proc {
     /* prctl (prctl.c) */
     int pdeathsig;              /* sent when the parent goes */
     int child_subreaper;        /* orphaned descendants come here, not to init */
-    int no_new_privs;           /* exec grants nothing (set-uid, capabilities) */
+    int no_new_privs;
+    uint8_t rwf;                /* this call's RWF_APPEND / RWF_NOAPPEND (preadv2, pwritev2): file_write */           /* exec grants nothing (set-uid, capabilities) */
     int dumpable;
     int mpol;                   /* set_mempolicy's memory policy (numa.c) */
     uint64_t ss_sp, ss_size;    /* sigaltstack: the alternate stack (size 0: none) */

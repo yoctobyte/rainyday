@@ -143,6 +143,23 @@ int main(int argc, char **argv)
     pid_t pid;
     int st;
 
+    /* the probe Firefox makes (SandboxInfo), unprivileged and without
+       no_new_privs: a null program is EFAULT where seccomp is there; a
+       real one is EACCES (Linux's order: the program, then the right) */
+    pid = fork();
+    if (pid == 0) {
+        if (setgid(65534) || setuid(65534))
+            _exit(2);
+        struct sock_filter allow = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        struct sock_fprog one = { 1, &allow };
+        int ok = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, 0) == -1 && errno == EFAULT;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, 0) == -1 && errno == EFAULT;
+        ok &= prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &one) == -1 && errno == EACCES;
+        _exit(ok ? 0 : 1);
+    }
+    st = status_of(pid);
+    check("probe: EFAULT for a null program, EACCES without no_new_privs", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
     /* strict: write passes, anything else kills */
     pid = fork();
     if (pid == 0) {

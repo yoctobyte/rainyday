@@ -126,6 +126,7 @@ int pidns_levels(int gpid, struct ns *from, int *nrs, int max);  /* NSpid: from 
 #endif
 struct proc;
 int userns_sandboxed(struct proc *p);   /* p's user namespace is a sandbox one */
+void ns_fork_caps(struct proc *c, uint64_t flags);    /* after cred_fork: a new sandbox namespace's sets */
 extern int max_user_namespaces;         /* sandbox ones at most; 0: none */
 
 #endif

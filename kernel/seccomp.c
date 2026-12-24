@@ -519,8 +519,9 @@ static long set_filter(unsigned flags, unsigned long uprog)
         return -EINVAL;
     if (listen && (flags & SECCOMP_FILTER_FLAG_TSYNC) && !(flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH))
         return -EINVAL;                 /* (TSYNC's answer would be the fd's: Linux asks for ESRCH) */
-    if (!p->no_new_privs && !capable(CAP_SYS_ADMIN))
-        return -EACCES;
+    /* the program first, then the right, as Linux: a probe with a null
+       program gets EFAULT where seccomp is there (Firefox's SandboxInfo
+       asks so, before it has no_new_privs: EACCES read as "no seccomp") */
     uint8_t prog[2 * UWORD];            /* struct sock_fprog */
     if (copy_from_user(prog, uprog, sizeof prog))
         return -EFAULT;
@@ -529,6 +530,8 @@ static long set_filter(unsigned flags, unsigned long uprog)
     uint64_t insns = get_word(prog + UWORD);
     if (n < 1 || n > BPF_MAXINSNS)
         return -EINVAL;
+    if (!p->no_new_privs && !capable(CAP_SYS_ADMIN))
+        return -EACCES;
     struct sfilter *f = kmalloc(sizeof *f + (size_t)n * sizeof(struct sock_filter_k));
     if (!f)
         return -ENOMEM;
