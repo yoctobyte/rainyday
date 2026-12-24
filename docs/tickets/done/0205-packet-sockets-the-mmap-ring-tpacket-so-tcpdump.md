@@ -27,3 +27,5 @@ reads packets from a ring.
 ## Log
 
 - 2026-12-24: opened.
+- 2026-12-24: done: TPACKET_V2 receive ring in net/packet.c (libpcap tries V3, then takes V2), PACKET_STATISTICS, RESERVE, IGNORE_OUTGOING, unknown options refused; lo's packets reach packet sockets; BPF's protocol load in host order. packettest; tcpdump 4.99.6 in Alpine captures on eth0, any and lo, and writes and reads a pcap file. Not there: TPACKET_V3, the send ring, fanout
+- 2026-12-24: open -> done. packettest, tcpdump
