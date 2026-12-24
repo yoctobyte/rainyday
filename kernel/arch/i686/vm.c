@@ -42,7 +42,7 @@ void tlb_all(void)
 void tlb_made(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; }     /* (what was not there is in no TLB) */
 void tlb_poll(void) { }
 void bkl_taken(void) { }
-void kpti_user_flush(void) { }          /* (no KPTI here) */
+void kpti_user_flush(void) { }          /* (no PCID: each way out empties the TLB) */
 void sync_code(uint64_t pa, uint64_t n) { (void)pa; (void)n; }          /* (instruction fetches see every store) */
 void vm_space_new(uint64_t *root) { (void)root; }                       /* (pt_root_alloc did it) */
 void vm_space_gone(uint64_t pml4) { (void)pml4; }
@@ -95,6 +95,31 @@ void vm_switch(uint64_t pml4)
     }
 }
 
+/* ---- KPTI (0163; entry.S says how, cpu.c what is mapped) ---- */
+
+int kpti_start(void (*map)(uint32_t va, uint32_t len, int write));
+static uint64_t kpti_pd[2];             /* the level-2 tables of the kernel's half, 2 and 3, for user mode */
+
+static uint64_t *kpti_table(uint64_t *e)
+{
+    if (!(*e & PTE_P)) {
+        uint64_t t = frame_alloc();
+        if (!t)
+            panic("kpti: no memory for its tables");
+        page_tables++;
+        *e = t | PTE_P | PTE_W;
+    }
+    return P2V(PTE_ADDR(*e));
+}
+
+static void kpti_map(uint32_t va, uint32_t len, int write)      /* (of the image) */
+{
+    for (uint32_t v = va & ~4095u, end = va + len; v < end; v += 4096) {
+        uint64_t *pd = kpti_table(&kpti_pd[(v >> 30) - 2]);
+        kpti_table(&pd[v >> 21 & 511])[v >> 12 & 511] = pt_leaf(v - KERNEL_VMA, write ? PTE_W | PTE_NX : 0, 0);
+    }
+}
+
 /* a program's top table: its two level-2 tables, the kernel's two. (An
    entry of this level has no other bit than "present".) */
 uint64_t pt_root_alloc(void)
@@ -112,6 +137,12 @@ uint64_t pt_root_alloc(void)
     t[1] = b | PTE_P;
     t[2] = boot_pgd[2];
     t[3] = boot_pgd[3];
+    if (kpti_start(kpti_map)) {         /* 4 to 7: what user mode runs on */
+        t[4] = t[0];
+        t[5] = t[1];
+        t[6] = kpti_pd[0] & ~(uint64_t)PTE_W;   /* (no such bit at this level: reserved) */
+        t[7] = kpti_pd[1] & ~(uint64_t)PTE_W;
+    }
     page_tables += 3;
     return root;
 }

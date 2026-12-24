@@ -295,3 +295,5 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   Spectre v1's masks are the shared ones, v2 is not looked at.
   Checked: the 137 unit tests with one CPU and with two (thptest left out: no large pages), archtest's three machines, a stock Alpine from an
   ext4 disk with OpenRC (tools/archalpine.sh s390x), one and three CPUs. The touched tests again on the nine other ports and x86-64 (gcc, pxx).
+- 2026-12-24: i686 has KPTI now (pti=on; off by default, 0163's log). The kernel's large heap blocks (mm/vmalloc.c) could be run as code, on every arch: no more (ktest=heapnx).
+  **Seen, not done: the kernel's own code is mapped writable** on i686 and x86-64 (2 MiB pages over the whole image) and s390x; ARM has it read-only.

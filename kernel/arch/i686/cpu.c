@@ -38,7 +38,40 @@ static struct cpu_tables {
     struct idt_gate idt[SYSCALL_INT + 1];
     struct tss tss, df;                 /* df: the task a double fault switches to */
     uint8_t df_stack[DF_STACK] __attribute__((aligned(16)));
-} cpu_tables[MAXCPU] __attribute__((aligned(64)));
+} __attribute__((aligned(4096))) cpu_tables[MAXCPU];    /* (KPTI: mapped for a program, so nothing else is in its pages) */
+
+/* KPTI: where a trap from user mode arrives, before the kernel's tables are
+   there: esp0 points at kstack, the current process's stack (entry.S).
+   (4 KiB: an NMI on the way in or out runs its handler here) */
+static struct entry_area {
+    uint8_t stack[4096 - 16];
+    uint32_t kstack, pad[3];
+} __attribute__((aligned(4096))) entry_area[MAXCPU];
+_Static_assert(sizeof(struct entry_area) == 4096, "entry_area");
+
+static int pti_want;                    /* pti=on (off by default as on x86-64: 0163) */
+static uint8_t kpti_on;
+
+uint32_t kpti_stack(void);              /* (entry.S's) */
+uint32_t kpti_stack(void)
+{
+    return kpti_on ? (uint32_t)(uintptr_t)&entry_area[cpu_index()].kstack : 0;
+}
+
+/* at the first process (vm.c): its tables with the user's half ready, by
+   map(address, length, writable) */
+int kpti_start(void (*map)(uint32_t va, uint32_t len, int write))
+{
+    extern char entry_text_start[], entry_text_end[];
+    if (kpti_on || !pti_want)
+        return kpti_on;
+    map((uint32_t)(uintptr_t)entry_text_start, (uint32_t)(entry_text_end - entry_text_start), 0);
+    map((uint32_t)(uintptr_t)cpu_tables, sizeof cpu_tables, 1);
+    map((uint32_t)(uintptr_t)entry_area, sizeof entry_area, 1);
+    kpti_on = 1;
+    kprintf("rainyday: KPTI on (pti=on): user mode runs on tables with only the entry pages of the kernel\n");
+    return 1;
+}
 
 extern uint32_t isr_table[VEC_MSI0 + NMSI];
 extern char syscall_int[], double_fault_task[], seg_pops[], seg_pop_gs[], seg_pops_end[];
@@ -107,7 +140,8 @@ void cpu_load_tls(const uint64_t *d)
 /* the stack a trap from user mode arrives on: the current process's */
 void cpu_set_kernel_stack(uint64_t top)
 {
-    cpu_tables[cpu_index()].tss.esp0 = (uint32_t)top;
+    entry_area[cpu_index()].kstack = (uint32_t)top;
+    cpu_tables[cpu_index()].tss.esp0 = kpti_on ? kpti_stack() : (uint32_t)top;
 }
 
 /* ---- features and protections (as arch/x86_64/cpu.c explains them) ---- */
@@ -123,6 +157,10 @@ int cpu_protect_param(const char *w)
         no_smep = 1;
     else if (strcmp(w, "nosmap") == 0)
         no_smap = 1;
+    else if (strcmp(w, "pti=on") == 0)
+        pti_want = 1;
+    else if (strcmp(w, "pti=off") == 0 || strcmp(w, "nopti") == 0)
+        pti_want = 0;
     else
         return 0;
     return 1;
@@ -162,8 +200,11 @@ static void pat_setup(void)
     pat_wc = rdmsr(MSR_PAT) == PAT_LINUX;
 }
 
-/* (cpuinfo.c's cpu_vulnerability: nothing is mitigated here yet, no KPTI) */
-const char *cpu_mitigation(const char *name) { (void)name; return 0; }
+/* (cpuinfo.c's cpu_vulnerability) */
+const char *cpu_mitigation(const char *name)
+{
+    return strcmp(name, "meltdown") == 0 && kpti_on ? "Mitigation: PTI" : 0;
+}
 
 void cpu_init(void)
 {
