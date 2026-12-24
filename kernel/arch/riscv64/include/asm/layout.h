@@ -28,6 +28,10 @@
 #define ARCH_ASLR_BITS  23
 
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM: dtb.c */
+#define ARCH_ACPI_LINES                      /* arch/common/acpi_aml.c, with CONFIG_AML */
+#define ACPI_GSI_BASE 0
+#define ACPI_GSI_FIRST 1
+#define EFI_ACPI_TREE                        /* efi_acpi.c: UEFI with ACPI and no device tree */
 #define EFI_BOOT_HART                        /* efi_stub.c */
 #define ARCH_MACHINE "riscv64"               /* uname's machine, AT_PLATFORM */
 #define ELF_MACHINE 243                      /* EM_RISCV */

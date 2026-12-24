@@ -99,10 +99,19 @@ void irq_unmask(int irq)
     }
     volatile uint8_t *r = plic + ENABLE(ctx) + irq / 32 * 4;
     writel(readl(r) | 1u << (irq % 32), r);
+    writel((uint32_t)irq, plic + CLAIM(ctx));   /* (masked by its handler: that one was not completed) */
 }
 
-static void mask(int irq)
+void irq_edge(int irq)
 {
+    if (aia)
+        aia_edge(irq);                  /* (the PLIC's gateways are the machine's own) */
+}
+
+void irq_mask(int irq)
+{
+    if (irq < 1 || irq >= nirq)
+        return;
     if (aia) {
         aia_mask(irq);
         return;
@@ -133,7 +142,7 @@ static void drop(int irq, void (*fn_arg)(void *), void *arg)
         left += lines[i].irq == irq;
     }
     if (!left && irq >= 1 && irq < nirq)
-        mask(irq);
+        irq_mask(irq);
 }
 
 void irq_register(int irq, void (*fn)(void))
@@ -213,7 +222,7 @@ void plic_handle(void)
             if (irq < 0)
                 continue;
             if (!run(irq) && irq < nirq)
-                mask(irq);
+                irq_mask(irq);
             aia_done(irq);
         }
         return;
@@ -224,7 +233,7 @@ void plic_handle(void)
         int any = irq < nirq && run(irq);
         writel((uint32_t)irq, plic + CLAIM(ctx));       /* (complete: taken only while the line is enabled) */
         if (!any && irq < nirq)
-            mask(irq);                  /* (nobody's: it would come again for ever) */
+            irq_mask(irq);                  /* (nobody's: it would come again for ever) */
     }
 }
 

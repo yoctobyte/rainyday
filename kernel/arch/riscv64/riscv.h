@@ -50,6 +50,7 @@ void plic_handle(void);                 /* the interrupts pending, each to its h
 int aia_init(int *lines);               /* -1: none here; else how many lines, and 1 */
 int aia_spec(const uint32_t *c, int n, int *level);
 void aia_mask(int irq);
+void aia_edge(int irq);
 void aia_unmask(int irq);
 int aia_take(void);
 void aia_done(int irq);

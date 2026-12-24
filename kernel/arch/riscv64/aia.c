@@ -155,6 +155,12 @@ void aia_unmask(int irq)
     writel((uint32_t)irq, aplic + SETIENUM);
 }
 
+void aia_edge(int irq)
+{
+    if (irq > 0 && irq <= nsource)
+        mode[irq] = 4;
+}
+
 void aia_mask(int irq)
 {
     if (irq <= nsource)

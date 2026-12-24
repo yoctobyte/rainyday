@@ -343,3 +343,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   on the big lock being taken before a new process's kernel stack is used, which the scheduler no longer does (tlb.c: tlb_switching).
   Kernels with n, 4 CPUs, six tests on each of the six ports with several CPUs and this code: pass (smptest's timing on two of them alone).
   conntest's limit (100 of 200 connections within 5 ms) is missed on emulated CPUs when the host is busy, with one CPU as with two.
+- 2026-12-24: **riscv64 by UEFI with ACPI alone** (arch/riscv64/efi_acpi.c, on efi_tree.h and acpi_aml.c as aarch64 and loongarch64): the
+  harts, a PLIC, an APLIC or an APLIC with IMSICs from the MADT, extensions and the clock from the RHCT, the console from the SPCR.
+  archtest: uefi-acpi-mmio, uefi-acpi-aplic, uefi-acpi-imsic, beside the eight before and riscv32's six. *Not there:* several interrupt
+  controllers (one per socket), the IOMMU (RIMT), harts that differ. The files in vulnerabilities/ stay away on riscv, loongarch64 and
+  MIPS on purpose: no maker's list to go by, and Linux's "Not affected" for any CPU there says more than is known.

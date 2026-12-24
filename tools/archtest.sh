@@ -240,7 +240,16 @@ riscv64)
   msi=imsic
   run imsic 2 -machine virt,aia=aplic-imsic -cpu max "${pci[@]}" -device e1000,netdev=n0
   disks=1 msi=none
-  run imsic-mmio 4 -machine virt,aia=aplic-imsic,aia-guests=1 -cpu rv64 "${mmio[@]}" ;;
+  run imsic-mmio 4 -machine virt,aia=aplic-imsic,aia-guests=1 -cpu rv64 "${mmio[@]}"
+  # with ACPI and no device tree: the three kinds of controller; turned off by the SBI, without a status
+  if [[ -r $uefi ]]; then
+    efi=(-drive "if=pflash,unit=0,format=raw,readonly=on,file=$uefi"); done=0
+    run uefi-acpi-mmio 2 -machine virt -cpu rv64 "${efi[@]}" "${mmio[@]}"
+    disks=3
+    run uefi-acpi-aplic 2 -machine virt,aia=aplic -cpu rv64 "${efi[@]}" "${pci[@]}" -device e1000,netdev=n0
+    msi=imsic
+    run uefi-acpi-imsic 4 -machine virt,aia=aplic-imsic -cpu rva23s64 "${efi[@]}" "${pci[@]}" -device e1000,netdev=n0
+  fi ;;
 riscv32)                        # (-cpu max takes about twice the time)
   disks=1 msi=none TIMEOUT=${TIMEOUT:-180}
   run sv32-1 1 -machine virt -cpu rv32,sstc=off "${mmio[@]}"
