@@ -6312,12 +6312,13 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_vfork:              return proc_fork(SIGCHLD, 0, 0, 0, 0, 0);   /* (as Linux's: a tracer
                                      sees PTRACE_EVENT_FORK, not CLONE; vfork as a fork here) */
     case __NR_clone:              /* CLONE_PIDFD's descriptor goes where the parent's tid would */
+#ifdef ARCH_S390_ABI                    /* (the stack comes first) */
+        nr = a0, a0 = a1, a1 = nr;
+#endif
         if ((a0 & 0x1000) && (a0 & 0x00100000))
             return -EINVAL;
 #ifdef CLONE_BACKWARDS
         return proc_fork(a0, a1, a2, a4, a3, a2);      /* (flags, stack, ptid, tls, ctid) */
-#elif defined ARCH_S390_ABI
-        return proc_fork(a1, a0, a2, a3, a4, a2);      /* (stack, flags, ptid, ctid, tls) */
 #else
         return proc_fork(a0, a1, a2, a3, a4, a2);
 #endif

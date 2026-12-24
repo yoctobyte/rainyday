@@ -93,6 +93,12 @@ typedef int (*gtod_t)(struct tv_k *, void *);
 typedef time_t (*time_t_t)(time_t *);
 
 /* a symbol of the vDSO, as musl's __vdsosym finds it: by name, and by version LINUX_2.6 */
+#ifdef __s390x__
+typedef Elf64_Xword hash_word;         /* (its hash table is of 64-bit words) */
+#else
+typedef Elf32_Word hash_word;
+#endif
+
 static void *vsym(const char *name)
 {
     ElfW(Ehdr) *eh = (ElfW(Ehdr) *)getauxval(AT_SYSINFO_EHDR);
@@ -111,7 +117,7 @@ static void *vsym(const char *name)
         return 0;
     char *str = 0;
     ElfW(Sym) *sym = 0;
-    Elf32_Word *hash = 0;
+    hash_word *hash = 0;
     ElfW(Half) *versym = 0;
     ElfW(Verdef) *verdef = 0;
     for (; dyn->d_tag; dyn++) {
@@ -126,7 +132,7 @@ static void *vsym(const char *name)
     }
     if (!str || !sym || !hash)
         return 0;
-    for (Elf32_Word i = 0; i < hash[1]; i++) {
+    for (hash_word i = 0; i < hash[1]; i++) {
         if (ELF64_ST_TYPE(sym[i].st_info) != STT_FUNC || !sym[i].st_shndx)
             continue;
         if (strcmp(name, str + sym[i].st_name))

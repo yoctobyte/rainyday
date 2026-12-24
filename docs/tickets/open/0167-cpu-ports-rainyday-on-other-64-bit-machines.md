@@ -277,9 +277,19 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   the first write to `siselect` is an illegal instruction. Machine mode has to allow it; for riscv64 it does, for riscv32 it did not with
   QEMU 10.2.1 and its OpenSBI 1.8 (which of the two is at fault was not looked into). archtest.sh leaves the extension off.
 - 2026-12-24: **s390x begun; the design.** 64 bits, big-endian, QEMU's `s390-ccw-virtio`, z13 or newer. *Address spaces:* page tables have no
-  "user" bit, so programs get a space of their own: the kernel runs in the primary space (CR1), programs in the home space or the secondary one,
+  "user" bit, so programs get a space of their own: the kernel runs in the home space (CR13), a program in the primary one (CR1),
   user copies by MVCOS. A kernel address is then nothing to a program at all, and a stray user pointer nothing to the kernel.
   *Boot:* an ELF file entered at 0x10000, where QEMU puts the command line and the initrd's place in the parameter area (0x10400).
-  *Of its own, no device tree:* the console by SCLP, memory's size from it, virtio over channel I/O (virtio-ccw), no PCI at first; prefix
-  pages (lowcore) for traps; SIGP for other CPUs; TOD clock and CPU timer. arch/common/vm.c, smp.c and timer.c are to serve; dtb.c is not.
-  *Steps:* 1 boot and console, 2 tables, traps, clock, 3 programs (the unit tests), 4 virtio-ccw, 5 other CPUs.
+  *Of its own, no device tree:* the console by SCLP, memory's size from it, virtio over channel I/O (virtio-ccw), no PCI; prefix
+  pages (lowcore) for traps; SIGP for other CPUs; the TOD clock and its comparator. arch/common/smp.c and timer.c serve; vm.c and dtb.c do not.
+- 2026-12-24: **s390x runs** (emulated only: QEMU 10.2.1's TCG; no IBM machine and no KVM tried): Alpine's shell, the unit tests, a disk and
+  the network over channel devices, up to four CPUs. Built by clang and lld only.
+  *Found by it, in the shared kernel:* (1) a write to a zero page takes the zero pages away and wants a huge page; where none could be mapped the
+  access had to fault again, and an instruction that reads the page before it writes it (MVC, how memset is done there) went round for ever:
+  now the page is mapped at once (mm/uvm.c; any port, when huge pages have run out). (2) 64-bit big-endian: semctl's SETVAL and signalfd's
+  ssi_int are the first half of the word. *Its own mistake on the way:* QEMU's emulated CPUs have no large pages (EDAT) at all, and take such
+  an entry for a table's: programs' data became page tables. Facility bit 8 is looked at now, and without it RAM is mapped by 4 KiB
+  pages (up to 4 GiB of it).
+  *Not there:* large pages have never run (nothing here has them), so that code is unproven; PCI, a screen, disks other than virtio's (DASD),
+  crash dumps, 31-bit programs, vector-packed and transaction state, the stops' CPU registers beyond Linux's usual sets, pxx's build;
+  Spectre v1's masks are the shared ones, v2 is not looked at.
