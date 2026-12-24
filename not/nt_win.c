@@ -279,6 +279,11 @@ static struct gthr {
     } caret;
 } gthr[NGTHR];
 
+uint32_t win_cti(int i)                 /* (nt_w32k32.c's mirror: each GUI thread's CLIENTTHREADINFO) */
+{
+    return i < 0 || i >= NGTHR ? (uint32_t)-1 : gthr[i].pid ? gthr[i].cti : 0;
+}
+
 static struct gproc { int pid; uint32_t ppi; } gproc[64];
 static int sent_first(struct call *c, struct gthr *t, const struct rq *r);
 static void sent_deliver(struct gthr *t);
@@ -333,6 +338,8 @@ static void set_last_error(struct call *c, uint32_t e)
 {
     if (c->q.teb)
         poke(c->q.pid, c->q.teb + W32K_TEB_LastErrorValue, &e, 4);
+    if (c->q.teb && w32k_wow(c->q.pid))  /* (a 32-bit program's own, its TEB32's: 0203) */
+        poke(c->q.pid, c->q.teb + W32K_TEB32_OFFSET + W32K32_TEB_LastErrorValue, &e, 4);
 }
 
 /* the calling thread as a GUI thread: made at its first such call (its TEB filled in) */
@@ -358,19 +365,25 @@ static struct gthr *gui_thread(struct call *c)
     f->tid = c->q.tid;
     f->teb = c->q.teb;
     f->posted_end = &f->posted;
-    uint64_t teb = c->q.teb, ci = teb + W32K_TEB_Win32ClientInfo;
-    uint64_t ti = SP(f->ti), deskinfo = base + desk_info, delta = W32K_SERVER - base, cti = base + f->cti;
-    uint64_t pp = SP(ppi), hkl = kl_hkl[kl_cur];
+    uint64_t teb = c->q.teb, srv = w32k_server(c->q.pid);   /* (a WoW64 thread's: the i386 area's, 0203) */
+    uint64_t ti = srv + f->ti, deskinfo = base + desk_info, delta = srv - base, cti = base + f->cti;
+    uint64_t pp = srv + ppi, hkl = kl_hkl[kl_cur];
     uint32_t ver = 0x0600;
     uint16_t cp = 1252;
+    if (srv == W32K_SERVER32)
+        delta = (uint32_t)delta;
     poke(c->q.pid, teb + W32K_TEB_Win32ThreadInfo, &ti, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_pDeskInfo, &deskinfo, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_ulClientDelta, &delta, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_pClientThreadInfo, &cti, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_ppi, &pp, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_dwExpWinVer, &ver, 4);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_hKL, &hkl, 8);
-    poke(c->q.pid, ci + W32K_CLIENTINFO_CodePage, &cp, 2);
+    if (srv == W32K_SERVER32) {
+        uint32_t ti32 = (uint32_t)ti;
+        poke(c->q.pid, teb + W32K_TEB32_OFFSET + W32K32_TEB_Win32ThreadInfo, &ti32, 4);
+    }
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_pDeskInfo, &deskinfo, 8);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_ulClientDelta, &delta, 8);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_pClientThreadInfo, &cti, 8);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_ppi, &pp, 8);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_dwExpWinVer, &ver, 4);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_hKL, &hkl, 8);
+    ci_poke(c->q.pid, teb, W32K_CLIENTINFO_CodePage, &cp, 2);
     return f;
 }
 
@@ -1008,7 +1021,7 @@ static void wnd_call_raw(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, 
     /* the CLIENTINFO's CallbackWnd: user32's shortcut to the window being called */
     uint64_t cw[2] = { hwnd, base + w };
     if (c->q.teb)
-        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
+        ci_poke(c->q.pid, c->q.teb, W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
     if (verbose)
         fprintf(stderr, "not:   message %#x to %#llx\n", msg, (unsigned long long)hwnd);
     user_callback(c, 0 /* USER32_CALLBACK_WINDOWPROC */, a, (uint32_t)n, k, state);
@@ -1121,7 +1134,7 @@ static void cbwnd_clear(struct call *c)
 {
     uint64_t cw[2] = { 0, 0 };
     if (c->q.teb)
-        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
+        ci_poke(c->q.pid, c->q.teb, W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
 }
 
 static uint64_t cb_result(const void *r, uint32_t len)
@@ -7180,7 +7193,7 @@ void win_layout(int group, const char *b, uint32_t len)
         return;
     for (int i = 0; i < NGTHR; i++)
         if (gthr[i].pid && gthr[i].teb)
-            poke(gthr[i].pid, gthr[i].teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_hKL, &now, 8);
+            ci_poke(gthr[i].pid, gthr[i].teb, W32K_CLIENTINFO_hKL, &now, 8);
     for (uint64_t ch = desk_wnd ? A64(WND(desk_wnd, spwndChild)) : 0; ch; ch = A64(WND(OFF(ch), spwndNext)))
         if (A32(WND(OFF(ch), style)) & WS_VISIBLE)
             post(OFF(ch), 0x0051 /* WM_INPUTLANGCHANGE */, kl_cs[kl_cur], now);
@@ -9489,7 +9502,7 @@ static void hook_ran(struct call *c, void *state, const void *res, uint32_t len,
     callback_k *k = hc->k;
     void *st = hc->state;
     if (c->q.teb)
-        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
+        ci_poke(c->q.pid, c->q.teb, W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
     callback_state_set(c, st);          /* (frees hc) */
     k(c, st, res, len, status);
 }
@@ -9530,8 +9543,8 @@ static void hook_call(struct call *c, int i, int code, uint64_t wp, uint64_t lp,
     hc->k = k, hc->state = state;
     uint64_t cur = SP(hk->obj);
     if (c->q.teb) {
-        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
-        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+        ci_peek(c->q.pid, c->q.teb, W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
+        ci_poke(c->q.pid, c->q.teb, W32K_CLIENTINFO_phkCurrent, &cur, 8);
     }
     if (verbose)
         fprintf(stderr, "not:   hook %d code %d\n", hk->id, code);
@@ -9826,7 +9839,7 @@ void nt_user_call_next_hook_ex(struct call *c)
     uint64_t cur = 0;
     int at = -1;
     if (c->q.teb)
-        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+        ci_peek(c->q.pid, c->q.teb, W32K_CLIENTINFO_phkCurrent, &cur, 8);
     for (int i = 0; i < NHOOK && cur; i++)
         if (hooks[i].h && SP(hooks[i].obj) == cur)
             at = i;
@@ -9875,7 +9888,7 @@ static void next_wndproc_hook(struct call *c, int ret)
     uint64_t cur = 0, zero = 0;
     int at = -1, id = ret ? WH_CALLWNDPROCRET : WH_CALLWNDPROC;
     if (c->q.teb)
-        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+        ci_peek(c->q.pid, c->q.teb, W32K_CLIENTINFO_phkCurrent, &cur, 8);
     for (int i = 0; i < NHOOK && cur; i++)
         if (hooks[i].h && SP(hooks[i].obj) == cur && hooks[i].id == id)
             at = i;
@@ -9893,7 +9906,7 @@ static void next_wndproc_hook(struct call *c, int ret)
     *st = arg(c, 4);
     uint64_t lres = 0, v[5];
     if (ret && c->q.teb)
-        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_dwHookData, &lres, 8);
+        ci_peek(c->q.pid, c->q.teb, W32K_CLIENTINFO_dwHookData, &lres, 8);
     int k = 0;
     if (ret)
         v[k++] = lres;

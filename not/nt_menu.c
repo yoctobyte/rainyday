@@ -40,6 +40,8 @@ static void last_error(struct call *c, uint32_t e)
 {
     if (c->q.teb)
         poke(c->q.pid, c->q.teb + W32K_TEB_LastErrorValue, &e, 4);
+    if (c->q.teb && w32k_wow(c->q.pid))
+        poke(c->q.pid, c->q.teb + W32K_TEB32_OFFSET + W32K32_TEB_LastErrorValue, &e, 4);
 }
 
 uint32_t menu_of(uint64_t h) { return h ? w32k_handle_obj(h, TYPE_MENU) : 0; }

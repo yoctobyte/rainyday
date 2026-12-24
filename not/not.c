@@ -591,6 +591,8 @@ void done(struct call *c, uint32_t status)
 void done_value(struct call *c, uint64_t value)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
+    if (c->wow && c->q.nr >= 0x1000)
+        w32k32_mirror();                /* (a 32-bit program's win32k call: what it changed, in its i386 area: 0203) */
     if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
         free(c);
         return;
@@ -1295,6 +1297,7 @@ void wow64_w32k(struct call *c, uint32_t nr32, const uint32_t *a32, int n)
     for (int i = 0; i < c->sa_n && 4 + i < n; i++)
         c->sa[i] = a32[4 + i] >= 0xFFFFFF00u ? (uint64_t)(int64_t)(int32_t)a32[4 + i] : a32[4 + i];
     c->wow = 1;
+    w32k32_mirror();                    /* (what 64-bit processes changed: there for it) */
     call(c);
 }
 

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "not.h"
 #include "w32k_layout.h"
+#include "w32k_layout32.h"
 
 #define W32K_SIZE (16u << 20)
 #define W32K_SERVER 0xFFFFF90000000000ull      /* (where win32k's pointers point: never the client's) */
@@ -24,7 +25,36 @@ extern uint8_t *w32k_area;                      /* NOT's view; 0: no win32k */
 #define A32(off) (*(uint32_t *)AREA(off))
 #define A64(off) (*(uint64_t *)AREA(off))
 
-uint64_t w32k_view(int pid);                    /* the client's view's base (0: none yet) */
+uint64_t w32k_view(int pid);                    /* the client's view's base (0: none yet; a WoW64 process's: of the i386 area) */
+int w32k_wow(int pid);                          /* 1: the process maps the i386 area (0203) */
+uint64_t w32k_server(int pid);                  /* the server base its pointers are against */
+
+/* nt_w32k32.c: the i386 mirror (0203) */
+#define W32K_SERVER32 0xF0000000u               /* (the i386 area's server pointers: never a 32-bit program's address) */
+#define W32K_TEB32_OFFSET 0x4000u               /* (a WoW64 thread's TEB32, from its TEB: peload's) */
+extern uint8_t *w32k_area32;
+extern char w32k_area32_path[300];
+struct mfield;
+int w32k32_init(const char *path64);
+void w32k32_mirror(void);
+void w32k32_conv(const struct mfield *mf, const uint8_t *s, uint8_t *d);
+void w32k32_client_pfns(const uint8_t *a, const uint8_t *w, const uint8_t *k);
+int w32k32_ci_poke(int pid, uint64_t teb, uint32_t o64, const void *v, uint32_t n);
+int w32k32_ci_peek(int pid, uint64_t teb, uint32_t o64, void *v, uint32_t n);
+uint32_t win_cti(int i);                        /* nt_win.c: GUI thread i's CLIENTTHREADINFO (offset; 0 none, -1 past the end) */
+uint32_t w32k_desk_info(void);                  /* nt_win.c: the DESKTOPINFO (offset) */
+/* a thread's CLIENTINFO field (TEB's Win32ClientInfo + off, x64's offset): a WoW64 thread's TEB32's too */
+static inline int ci_poke(int pid, uint64_t teb, uint32_t off, const void *v, uint32_t n)
+{
+    int r = poke(pid, teb + W32K_TEB_Win32ClientInfo + off, v, n);
+    if (w32k_wow(pid))
+        w32k32_ci_poke(pid, teb, off, v, n);
+    return r;
+}
+static inline int ci_peek(int pid, uint64_t teb, uint32_t off, void *v, uint32_t n)
+{
+    return w32k_wow(pid) ? w32k32_ci_peek(pid, teb, off, v, n) : peek(pid, teb + W32K_TEB_Win32ClientInfo + off, v, n);
+}
 void win_gone(int pid);                         /* nt_win.c: a process's windows, classes, threads */
 void win_init(void);
 uint32_t win_desktop(void);                     /* the desktop window (offset) */
