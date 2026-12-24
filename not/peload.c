@@ -443,6 +443,8 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W32(t32, 0xF70, lo32(teb));                 /* GdiBatchCount: the 64-bit TEB, as Wine's */
     W32(t32, 0xFDC, (uint32_t)-0x4000);         /* WowTebOffset: back to it */
     W32(teb, 0x180C, 0x4000);                   /* the 64-bit TEB's WowTebOffset */
+    W32(peb, 0x80, (1u << 20) - 1);             /* TlsBitmapBits: WoW64's TLS slots, 0..19 (WOW64_TLS_*), taken, as
+                                                   Windows: else a 64-bit DLL's TlsAlloc gets the CPU area's slot 1 */
 
     /* PEB32 (x86 Windows' layout), from the PEB */
     W32(p32, 0x08, lo32(exe->base));            /* ImageBaseAddress */
