@@ -10,6 +10,7 @@ __declspec(dllimport) void __stdcall ExitProcess(unsigned);
 __declspec(dllimport) HANDLE __stdcall CreateThread(void *, DWORD, DWORD (__stdcall *)(void *), void *, DWORD, DWORD *);
 __declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE, DWORD);
 __declspec(dllimport) int __stdcall GetExitCodeThread(HANDLE, DWORD *);
+__declspec(dllimport) void __stdcall RaiseException(DWORD, DWORD, DWORD, const unsigned *);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -29,6 +30,19 @@ static DWORD __stdcall worker(void *p)
     return 42;
 }
 
+/* 32-bit SEH: an EXCEPTION_REGISTRATION on fs:[0], RaiseException (continuable): the handler called with its
+   record, its own frame, the code and argument; ExceptionContinueExecution, RaiseException returns */
+struct reg { struct reg *next; void *handler; unsigned seen; };
+typedef struct { DWORD code, flags; void *rec, *addr; DWORD n; unsigned info[15]; } EXREC;
+
+static int __cdecl handler(EXREC *r, struct reg *frame, void *ctx, void *dc)
+{
+    (void)ctx, (void)dc;
+    if (r->code == 0xE0000032u && r->n == 1 && r->info[0] == 0x1234 && !(r->flags & 6))
+        frame->seen = 1;
+    return 0;                           /* ExceptionContinueExecution */
+}
+
 void start(void)
 {
     unsigned esp, self;
@@ -41,5 +55,14 @@ void start(void)
         say("nthello32: CreateThread failed\n");
     else if (WaitForSingleObject(t, 10000) || !GetExitCodeThread(t, &code) || code != 42)
         say("nthello32: the thread did not end with 42\n");
+    {
+        struct reg rg = { 0, (void *)handler, 0 };
+        unsigned arg = 0x1234;
+        __asm__ volatile("mov %%fs:0, %%eax; mov %%eax, (%0); mov %0, %%fs:0" :: "r"(&rg) : "eax", "memory");
+        RaiseException(0xE0000032u, 0, 1, &arg);
+        __asm__ volatile("mov (%0), %%eax; mov %%eax, %%fs:0" :: "r"(&rg) : "eax", "memory");
+        if (rg.seen)
+            say("nthello32: seh ok\n");
+    }
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }
