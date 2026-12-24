@@ -98,6 +98,13 @@ void start(void)
         if (rg.seen == 2 && v == 0x5150)
             say("nthello32: fault seh ok\n");
     }
+    {   /* (a reservation bigger than Linux's MAP_32BIT range, 1..2 GiB: NOT finds it room below 4 GiB) */
+        void *big = VirtualAlloc(0, 0x50000000, 0x2000 /* MEM_RESERVE */, 1 /* PAGE_NOACCESS */);
+        if (big)
+            say("nthello32: big reserve ok\n");
+        else
+            say("nthello32: big reserve failed\n");
+    }
     {
         static struct reg *volatile urg;
         struct reg rg = { 0, (void *)uhandler, 0 };
@@ -112,13 +119,6 @@ void start(void)
             say("nthello32: unwind seh ok\n");
         else
             say("nthello32: unwind seh failed\n");
-    }
-    {   /* (a reservation bigger than Linux's MAP_32BIT range, 1..2 GiB: NOT finds it room below 4 GiB) */
-        void *big = VirtualAlloc(0, 0x50000000, 0x2000 /* MEM_RESERVE */, 1 /* PAGE_NOACCESS */);
-        if (big)
-            say("nthello32: big reserve ok\n");
-        else
-            say("nthello32: big reserve failed\n");
     }
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }
