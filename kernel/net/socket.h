@@ -162,6 +162,7 @@ struct socket {
     struct inode *uinode;       /* bound to this socket file */
     char uname[109];            /* the bound name (abstract: starts with NUL) */
     uint32_t unamelen;
+    struct lldomain *ll_domain; /* a unix socket's creator's Landlock domain (scopes, ABI 6) */
     int uname_copy;             /* uname: the listener's, shown by an accepted one (not its own) */
     struct socket *unext;       /* all AF_UNIX sockets */
     uint64_t serial;            /* AF_UNIX: never reused, to find it again after a sleep */

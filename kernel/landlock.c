@@ -1,4 +1,4 @@
-/* Rainyday: Landlock (ticket 0069), Linux's unprivileged sandbox, ABI 4.
+/* Rainyday: Landlock (ticket 0069), Linux's unprivileged sandbox, ABI 6.
    A process makes a ruleset (landlock_create_ruleset: the rights it will
    handle), adds rules to it (add_rule: a directory or file and the rights
    allowed beneath it; a TCP port and bind or connect), and restricts itself
@@ -30,16 +30,17 @@
 #include "uaccess.h"
 #include "lib/string.h"
 
-#define ABI_VERSION 4
+#define ABI_VERSION 6
 #define CREATE_RULESET_VERSION 1u
 #define RULE_PATH_BENEATH 1
 #define RULE_NET_PORT 2
 #define MAX_LAYERS 16
 
-#define FS_ALL ((1ull << 15) - 1)       /* execute .. truncate */
+#define FS_ALL ((1ull << 16) - 1)       /* execute .. ioctl_dev */
 #define NET_ALL 3ull                    /* bind, connect */
+#define SCOPE_ALL 3ull                  /* abstract unix sockets, signals (ABI 6) */
 /* the rights a rule on a file (not a directory) may give */
-#define FS_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE)
+#define FS_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE | LL_IOCTL_DEV)
 
 struct rule {
     struct inode *ip;           /* (held) */
@@ -55,6 +56,7 @@ struct port_rule {
 struct ruleset {                /* a ruleset's descriptor; and, frozen, a layer */
     int refs;
     uint64_t fs, net;           /* what it handles */
+    uint64_t scoped;            /* the scopes (ABI 6): IPC to outside this layer refused */
     struct rule *rules;
     struct port_rule *ports;
 };
@@ -132,9 +134,9 @@ long sys_landlock_create_ruleset(unsigned long uattr, uint64_t size, uint32_t fl
         if (b)
             return -E2BIG;
     }
-    if ((a[0] & ~FS_ALL) || (a[1] & ~NET_ALL) || a[2])
+    if ((a[0] & ~FS_ALL) || (a[1] & ~NET_ALL) || (a[2] & ~SCOPE_ALL))
         return -EINVAL;
-    if (!a[0] && !a[1])
+    if (!a[0] && !a[1] && !a[2])
         return -ENOMSG;
     struct ruleset *r = kzalloc(sizeof *r);
     if (!r)
@@ -142,6 +144,7 @@ long sys_landlock_create_ruleset(unsigned long uattr, uint64_t size, uint32_t fl
     r->refs = 1;
     r->fs = a[0];
     r->net = a[1];
+    r->scoped = a[2];
     struct file *f = file_new(FILE_LANDLOCK, 0);
     if (!f) {
         kfree(r);
@@ -241,6 +244,7 @@ static struct ruleset *freeze(struct ruleset *r)
     c->refs = 1;
     c->fs = r->fs;
     c->net = r->net;
+    c->scoped = r->scoped;
     for (struct rule *x = r->rules; x; x = x->next) {
         struct rule *y = kzalloc(sizeof *y);
         if (!y) {
@@ -493,4 +497,47 @@ int landlock_may_trace(struct proc *q)
         if (it->layer[i] != me->layer[i])
             return 0;
     return 1;
+}
+
+struct lldomain *landlock_hold(struct lldomain *d)
+{
+    if (d)
+        d->refs++;
+    return d;
+}
+
+void landlock_put(struct lldomain *d)
+{
+    domain_put(d);
+}
+
+/* the scopes (ABI 6): the caller's deepest layer with the scope must be a
+   layer of the other side's domain too (at the same place: a domain holds
+   its parent's layers first), else the other side is outside: Linux's
+   domain_is_scoped */
+static int scoped_out(struct lldomain *me, struct lldomain *it, uint64_t scope)
+{
+    if (!me)
+        return 0;
+    int k = -1;
+    for (int i = 0; i < me->n; i++)
+        if (me->layer[i]->scoped & scope)
+            k = i;
+    if (k < 0 || me == it)
+        return 0;
+    return !it || it->n <= k || it->layer[k] != me->layer[k];
+}
+
+/* connect or send to an abstract unix socket made by a process of domain server */
+int landlock_scope_unix(struct lldomain *server)
+{
+    return scoped_out(current->landlock, server, LL_SCOPE_ABSTRACT_UNIX) ? -EPERM : 0;
+}
+
+/* a signal to q (its own thread group's always go, as Linux) */
+int landlock_scope_signal(struct proc *q)
+{
+    if (q->tgid == current->tgid)
+        return 0;
+    return scoped_out(current->landlock, q->landlock, LL_SCOPE_SIGNAL) ? -EPERM : 0;
 }

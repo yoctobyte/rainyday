@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "endian.h"
 #include "cred.h"
+#include "landlock.h"
 #include "proc.h"
 #include "ns.h"
 #include "fs.h"
@@ -731,6 +732,8 @@ long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 int may_signal(struct proc *q, int sig)
 {
     struct proc *p = current;
+    if (landlock_scope_signal(q) < 0)
+        return 0;                       /* (Landlock's signal scope, ABI 6: before any privilege) */
     if (p->tgid == q->tgid || unchecked() || has_cap(p, CAP_KILL))
         return 1;
     if (p->euid == q->uid || p->euid == q->suid || p->uid == q->uid || p->uid == q->suid)

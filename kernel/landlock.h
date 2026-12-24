@@ -20,8 +20,11 @@
 #define LL_MAKE_SYM    (1ull << 12)
 #define LL_REFER       (1ull << 13)
 #define LL_TRUNCATE    (1ull << 14)
+#define LL_IOCTL_DEV   (1ull << 15)    /* ABI 5: ioctl on a device file */
 #define LL_BIND_TCP    (1ull << 0)
 #define LL_CONNECT_TCP (1ull << 1)
+#define LL_SCOPE_ABSTRACT_UNIX (1ull << 0)   /* ABI 6 */
+#define LL_SCOPE_SIGNAL        (1ull << 1)
 
 struct proc;
 struct lldomain;
@@ -38,6 +41,10 @@ int landlock_move(struct path odir, const char *opath, struct path ndir, const c
                   int exchange);
 int landlock_net(uint64_t right, uint16_t port);
 int landlock_may_trace(struct proc *q);
+struct lldomain *landlock_hold(struct lldomain *d);     /* (a socket's creator's, 0209) */
+void landlock_put(struct lldomain *d);
+int landlock_scope_unix(struct lldomain *server);       /* 0, or -EPERM: an abstract socket outside the scope */
+int landlock_scope_signal(struct proc *q);              /* 0, or -EPERM */
 int landlock_mount(void);                 /* the mount tree changed: -EPERM in a file-handling domain */
 /* (each 0 when allowed, else -EACCES or -EXDEV) */
 

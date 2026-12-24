@@ -79,6 +79,7 @@ struct socket *unix_new(int type)
     s->domain = AF_UNIX;
     s->type = type;
     s->net = net_now();
+    s->ll_domain = landlock_hold(current ? current->landlock : 0);
     anon_own_init(&s->own, 0777);
     net_hold(s->net);
     /* (a stream socket's ring: at its first byte, so the connections
@@ -416,6 +417,7 @@ static void unix_release(struct socket *s)
         inode_drop(s->uinode);
     kfree(s->ring);
     net_put(s->net);
+    landlock_put(s->ll_domain);
     kfree(s);
 }
 
@@ -620,6 +622,8 @@ again:
     t = find_name(name, nlen, &err);
     if (!t || t->type != s->type)
         return t ? -EPROTOTYPE : err;
+    if (!name[0] && (r = landlock_scope_unix(t->ll_domain)) < 0)
+        return r;                       /* (an abstract name outside the Landlock scope) */
     if (s->type == SOCK_DGRAM) {
         s->peer = t;
         s->connected = 1;
@@ -1085,6 +1089,8 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
         int err = r;
         if (r >= 0 && !(to = find_name(name, nlen, &err)))
             r = err;
+        else if (r >= 0 && !name[0] && (r = landlock_scope_unix(to->ll_domain)) < 0)
+            ;                           /* (outside the Landlock scope) */
         else if (r >= 0 && to->type != SOCK_DGRAM)
             r = -EPROTOTYPE;
         else if (r >= 0 && to->connected && to->peer != s)

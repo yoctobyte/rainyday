@@ -285,7 +285,7 @@ static long open_found(struct path at, int flags, int created)
     at.ip = ip;
     if (!at.mnt)
         at.mnt = mount_find(ip);
-    int ll_notrunc = 0;
+    int ll_notrunc = 0, ll_noioctl = 0;
     if (current->landlock) {            /* Landlock: the rights this open asks for */
         uint64_t want = type == S_IFDIR ? LL_READ_DIR :
                         ((flags & O_ACCMODE) != O_WRONLY ? LL_READ_FILE : 0) |
@@ -293,6 +293,7 @@ static long open_found(struct path at, int flags, int created)
         if ((r = landlock_path(at, want)) < 0)
             return r;
         ll_notrunc = type == S_IFREG && landlock_path(at, LL_TRUNCATE) < 0;
+        ll_noioctl = (type == S_IFCHR || type == S_IFBLK) && landlock_path(at, LL_IOCTL_DEV) < 0;
     }
     if ((type == S_IFCHR || type == S_IFBLK) && (mount_flags(at.mnt) & MNT_NODEV))
         return -EACCES;                 /* devices on a nodev mount do not open */
@@ -346,6 +347,7 @@ static long open_found(struct path at, int flags, int created)
     }
     f->mnt = at.mnt;
     f->ll_notrunc = (uint8_t)ll_notrunc;
+    f->ll_noioctl = (uint8_t)ll_noioctl;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
@@ -2096,6 +2098,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return 0;
     }
     }
+    if (f->ll_noioctl)
+        return -EACCES;                 /* (Landlock ABI 5: the device's own ioctls; those above always go) */
     if (f->kind == FILE_INODE && ns_of_inode(f->inode))
         return ns_ioctl(f, req, arg);
     if (f->kind == FILE_INOTIFY && req == FIONREAD) {

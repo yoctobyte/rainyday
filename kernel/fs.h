@@ -232,6 +232,7 @@ struct file {
     struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
     int pagemap;                /* /proc/<pid>/pagemap: 1 opened, 2 with frame numbers (CAP_SYS_ADMIN at the open) */
     uint8_t ll_notrunc;         /* opened where Landlock denies truncate: ftruncate is EACCES */
+    uint8_t ll_noioctl;         /* a device opened where Landlock denies IOCTL_DEV: ioctl is EACCES */
     int watched;                /* epoll entries that name it (they go with its last close) */
     uint64_t seen;              /* inode->changes: the count it has told of */
     uint32_t rblocked, wblocked;    /* reads and writes it said EAGAIN to: where an
