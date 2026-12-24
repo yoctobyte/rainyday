@@ -46,6 +46,7 @@ static const struct opt {
     /* IPPROTO_IP */
     { 0, 1, O(tos), A_BYTE, 0, 255, 0 },                    /* IP_TOS, IP_TTL (each packet's header) */
     { 0, 2, O(ttl), A_BYTE, -1, 255, 64 },
+    { 0, 7, O(retopts), A_BYTE | A_BOOL, 0, 1, 0 },         /* IP_RETOPTS (no IP options are kept: none told, as IP_OPTIONS) */
     { 0, 8, O(pktinfo), A_BYTE | A_BOOL, 0, 1, 0 },         /* IP_PKTINFO, IP_RECVTTL, IP_RECVTOS (recvmsg) */
     { 0, 12, O(recvttl), A_BYTE | A_BOOL, 0, 1, 0 },
     { 0, 13, O(recvtos), A_BYTE | A_BOOL, 0, 1, 0 },

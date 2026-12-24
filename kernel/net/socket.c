@@ -2704,6 +2704,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     }
     if (level == SOL_PACKET)
         return s->domain == AF_PACKET ? packet_setsockopt(s, opt, val, len) : -ENOPROTOOPT;
+    if (level == 270 && opt == 12 && s->domain == AF_NETLINK) {
+        if (len < 4)
+            return -EINVAL;
+        s->nl_strict = v != 0;          /* NETLINK_GET_STRICT_CHK */
+        return 0;
+    }
     if (level == 270 && (opt == 5 || opt == 11) && s->domain == AF_NETLINK)
         return 0;                       /* NETLINK_NO_ENOBUFS (none is told), NETLINK_EXT_ACK (no answer has more to say) */
     if (level == 255 && opt == 1 && s->domain == AF_INET && s->type == SOCK_RAW && s->proto == IPPROTO_ICMP) {
@@ -2857,6 +2863,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
     } else if (level == 41 && s->v6 && opt >= 16 && opt <= 18) {   /* IPV6_UNICAST_HOPS, _MULTICAST_IF, _MULTICAST_HOPS */
         v = opt == 17 ? s->mcif6 : opt == 18 ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6 ? s->hlim6 : 64;
+    } else if (level == 270 && opt == 12 && s->domain == AF_NETLINK) {
+        v = s->nl_strict;
     } else if (level == SOL_PACKET) {
         return s->domain == AF_PACKET ? packet_getsockopt(s, opt, val, lenp) : -ENOPROTOOPT;
     } else {

@@ -144,6 +144,9 @@ struct out {
     uint8_t buf[4096];
     uint32_t len, msg;                  /* the message being built starts at msg */
     uint32_t seq, pid;
+    /* a dump's filter (NETLINK_GET_STRICT_CHK): of messages of type, those
+       with these (0: any) */
+    struct { uint8_t on, proto, rtype; uint16_t type; uint32_t table; int index, master; char kind[16]; } only;
 };
 
 static void flush(struct out *o)
@@ -190,8 +193,74 @@ static void attr_ip(struct out *o, uint16_t type, uint32_t ip)    /* host order 
     attr32(o, type, htonl(ip));
 }
 
+/* the kind an IFLA_LINKINFO's n bytes at p name, into k ("": none) */
+static void link_kind(const uint8_t *p, uint32_t n, char k[16])
+{
+    memset(k, 0, 16);
+    for (uint32_t at = 0; at + sizeof(struct rtattr) <= n;) {
+        struct rtattr a;
+        memcpy(&a, p + at, sizeof a);
+        if (a.len < sizeof a || a.len > n - at)
+            return;
+        if (a.type == 1 && a.len - sizeof a < 16) {     /* IFLA_INFO_KIND */
+            memcpy(k, p + at + sizeof a, a.len - sizeof a);
+            return;
+        }
+        at += ALIGN4(a.len);
+    }
+}
+
+/* the message just built is one the dump's filter wants */
+static int wanted(const struct out *o)
+{
+    const uint8_t *m = o->buf + o->msg + sizeof(struct nlmsghdr);
+    uint32_t at = o->msg + (uint32_t)sizeof(struct nlmsghdr);
+    int index = 0, master = 0;
+    uint32_t table = 0;
+    uint16_t t_index = 0xFFFF, t_table = 0xFFFF, t_master = 0xFFFF;
+    char kind[16] = "";
+    switch (o->only.type) {
+    case RTM_NEWLINK: memcpy(&index, m + 4, 4), at += 16, t_master = 10; break;         /* IFLA_MASTER */
+    case RTM_NEWADDR: memcpy(&index, m + 4, 4), at += 8; break;
+    case RTM_NEWNEIGH: memcpy(&index, m + 4, 4), at += 12, t_master = 9; break;         /* NDA_MASTER */
+    case RTM_NEWROUTE:
+        if ((o->only.proto && m[5] != o->only.proto) || (o->only.rtype && m[7] != o->only.rtype))
+            return 0;
+        table = m[4], at += 12, t_index = 4, t_table = 15;      /* RTA_OIF, RTA_TABLE */
+        break;
+    }
+    while (at + sizeof(struct rtattr) <= o->len) {
+        struct rtattr a;
+        memcpy(&a, o->buf + at, sizeof a);
+        if (a.len < sizeof a)
+            break;
+        if (o->only.kind[0] && (a.type & 0x3FFF) == 18 && at + a.len <= o->len)     /* IFLA_LINKINFO */
+            link_kind(o->buf + at + sizeof a, a.len - (uint32_t)sizeof a, kind);
+        if (a.len >= sizeof a + 4) {
+            const uint8_t *v = o->buf + at + sizeof a;
+            if (a.type == t_index)
+                memcpy(&index, v, 4);
+            if (a.type == t_table)
+                memcpy(&table, v, 4);
+            if (a.type == t_master)
+                memcpy(&master, v, 4);
+        }
+        at += ALIGN4(a.len);
+    }
+    return (!o->only.index || index == o->only.index) && (!o->only.master || master == o->only.master) &&
+           (!o->only.table || table == o->only.table) && (!o->only.kind[0] || !strcmp(kind, o->only.kind));
+}
+
 static void end(struct out *o)
 {
+    struct nlmsghdr *h = (struct nlmsghdr *)(o->buf + o->msg);
+    if (o->only.on && h->type == o->only.type) {
+        if (!wanted(o)) {
+            o->len = o->msg;
+            return;
+        }
+        h->flags |= 0x20;               /* NLM_F_DUMP_FILTERED */
+    }
     ((struct nlmsghdr *)(o->buf + o->msg))->len = o->len - o->msg;
 }
 
@@ -703,6 +772,7 @@ static struct out *notice(uint32_t groups)
 {
     struct out *o = kmalloc(sizeof *o);
     if (o) {
+        o->only.on = 0;
         o->s = 0;
         o->groups = groups;
         o->len = o->msg = o->seq = o->pid = 0;
@@ -1590,6 +1660,60 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
     return 0;
 }
 
+/* NETLINK_GET_STRICT_CHK: a dump's header must be the type's own, and what
+   it and its attributes name is a filter; what cannot be one is EINVAL.
+   (Without it they are not looked at, as Linux: iproute2 filters itself) */
+static int dump_filter(struct out *o, const struct nlmsghdr *h)
+{
+    const uint8_t *b = (const uint8_t *)(h + 1);
+    uint32_t body = h->type == RTM_GETLINK ? 16 : h->type == RTM_GETADDR ? 8 : 12, have = h->len - (uint32_t)sizeof *h;
+    memset(&o->only, 0, sizeof o->only);
+    if (have < body)
+        return -EINVAL;
+    o->only.type = (uint16_t)(h->type - 2);     /* (RTM_NEW* of RTM_GET*) */
+    int bad = 0;
+    for (uint32_t i = 1; i < body; i++)         /* (byte 0: the family) */
+        switch (h->type) {
+        case RTM_GETADDR: bad |= i < 4 && b[i]; break;
+        case RTM_GETROUTE: bad |= (i < 4 || i == 6 || i >= 8) && b[i]; break;
+        default: bad |= b[i]; break;
+        }
+    if (bad)
+        return -EINVAL;
+    if (h->type == RTM_GETADDR)
+        memcpy(&o->only.index, b + 4, 4);
+    if (h->type == RTM_GETROUTE)
+        o->only.table = b[4], o->only.proto = b[5], o->only.rtype = b[7];
+    for (uint32_t at = ALIGN4(body); at + sizeof(struct rtattr) <= have;) {
+        struct rtattr a;
+        int32_t v = 0;
+        memcpy(&a, b + at, sizeof a);
+        if (a.len < sizeof a || a.len > have - at)
+            return -EINVAL;
+        if (a.len >= sizeof a + 4)
+            memcpy(&v, b + at + sizeof a, 4);
+        int t = a.type & 0x3FFF;
+        if (h->type == RTM_GETROUTE && t == 15)
+            o->only.table = (uint32_t)v;
+        else if (h->type == RTM_GETROUTE && t == 4)
+            o->only.index = v;
+        else if ((h->type == RTM_GETLINK && t == 10) || (h->type == RTM_GETNEIGH && t == 9))
+            o->only.master = v;
+        else if (h->type == RTM_GETNEIGH && t == 8)     /* NDA_IFINDEX */
+            o->only.index = v;
+        else if (h->type == RTM_GETLINK && t == 18)
+            link_kind(b + at + sizeof a, a.len - (uint32_t)sizeof a, o->only.kind);
+        else if (h->type != RTM_GETLINK || t != 29)     /* (IFLA_EXT_MASK: no more to show) */
+            return -EINVAL;
+        at += ALIGN4(a.len);
+    }
+    if (((o->only.index && o->only.index != LO_INDEX && !nl_dev(o->only.index)) ||
+         (o->only.master && !nl_dev(o->only.master))))
+        return h->type == RTM_GETNEIGH || h->type == RTM_GETLINK ? -EINVAL : -ENODEV;
+    o->only.on = o->only.kind[0] || o->only.index || o->only.master || o->only.table || o->only.proto || o->only.rtype;
+    return 0;
+}
+
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
     if (s->proto == NETLINK_NETFILTER && nft_on())
@@ -1597,6 +1721,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
     struct out *o = kmalloc(sizeof *o);
     if (!o)
         return -ENOMEM;
+    o->only.on = 0;
     o->s = s;
     o->len = 0;
     o->pid = s->lip;                    /* the socket's netlink port id */
@@ -1624,7 +1749,14 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
             case RTM_GETNEIGH:
             case RTM_GETRULE:
                 if (h->flags & NLM_F_DUMP) {
-                    dump(o, h->type, family);
+                    int e = s->nl_strict ? dump_filter(o, h) : 0;
+                    if (e < 0) {        /* (a dump's error comes in its end, as Linux's) */
+                        int32_t *v = begin(o, NLMSG_DONE, NLM_F_MULTI, 4);
+                        *v = -errno_out(-e);
+                        end(o);
+                    } else
+                        dump(o, h->type, family);
+                    o->only.on = 0;
                 } else if (h->type == RTM_GETLINK && h->len >= sizeof *h + sizeof(struct ifinfomsg)) {
                     int index = ((const struct ifinfomsg *)(h + 1))->index;
                     char name[16];

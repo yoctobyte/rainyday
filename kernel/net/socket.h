@@ -53,7 +53,7 @@ struct credmark {                /* a stream's bytes from offset at on: written 
 struct sockopts {
     int32_t debug, keepalive, oobinline, no_check, priority, reuseport, rcvlowat, passsec, busy_poll, incoming_cpu;
     int32_t linger, linger_s, bindif, stamp;    /* SO_LINGER; the interface it is bound to; which SO_TIMESTAMP* */
-    int32_t tos, ttl, pktinfo, recvttl, recvtos, freebind, late_port;
+    int32_t tos, ttl, pktinfo, recvttl, recvtos, freebind, late_port, retopts;
     int32_t pktinfo6, recvhlim6, recvtclass6, tclass6, autoflow, addrpref;
     int32_t mcttl, mcnoloop, mcnotall, mcnoloop6;   /* (the last three: 1 where the option is 0) */
     int32_t nodelay, cork, maxseg, keepidle, keepintvl, keepcnt, syncnt, defer, user_timeout;
@@ -127,6 +127,7 @@ struct socket {
     int broadcast;              /* SO_BROADCAST: a UDP socket may send to a broadcast address */
     struct anon_own own;        /* whose it is, and its mode (0777; fchmod's: a UNIX socket's name gets it) */
     int passcred;               /* SO_PASSCRED: each datagram's sender in SCM_CREDENTIALS */
+    int nl_strict;              /* NETLINK_GET_STRICT_CHK: dumps filtered as asked, bad requests refused */
     int nl_pktinfo;             /* NETLINK_PKTINFO: each message's group in a control message */
     int domain;                 /* AF_INET or AF_UNIX */
     int type, proto;

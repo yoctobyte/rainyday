@@ -8,6 +8,8 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -458,6 +460,59 @@ static void ends(void)
     close(c), close(s), close(c2), close(s2);
 }
 
+/* a dump of type, its header h: how many messages, those whose 32-bit word
+   (or byte) at off is not want counted by 1000; or the error */
+static int dump(int s, int type, const void *h, size_t n, size_t off, size_t size, unsigned want)
+{
+    struct { struct nlmsghdr n; char b[64]; } q;
+    static char b[32768];
+    memset(&q, 0, sizeof q);
+    q.n.nlmsg_len = NLMSG_LENGTH(n), q.n.nlmsg_type = type, q.n.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    memcpy(NLMSG_DATA(&q.n), h, n);
+    int count = 0;
+    if (send(s, &q, q.n.nlmsg_len, 0) < 0)
+        return -errno;
+    for (;;) {
+        int r = (int)recv(s, b, sizeof b, 0);
+        if (r <= 0)
+            return -errno;
+        for (struct nlmsghdr *m = (void *)b; NLMSG_OK(m, r); m = NLMSG_NEXT(m, r)) {
+            if (m->nlmsg_type == NLMSG_DONE)
+                return *(int *)NLMSG_DATA(m) < 0 ? *(int *)NLMSG_DATA(m) : count;
+            if (m->nlmsg_type == NLMSG_ERROR)
+                return *(int *)NLMSG_DATA(m);
+            unsigned v = 0;
+            memcpy(&v, (char *)NLMSG_DATA(m) + off, size);  /* (a byte: little endian or not, below) */
+            if (size == 1)
+                v = *((unsigned char *)NLMSG_DATA(m) + off);
+            count += v == want ? 1 : 1000;
+        }
+    }
+}
+
+/* NETLINK_GET_STRICT_CHK: the kernel filters a dump (podman's netavark needs it) */
+static void strict(void)
+{
+    int s = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    struct timeval t = { 5, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    unsigned lo = if_nametoindex("lo");
+    struct ifaddrmsg a = { .ifa_family = AF_INET, .ifa_index = lo };
+    struct rtmsg r = { .rtm_family = AF_INET, .rtm_table = RT_TABLE_MAIN };
+    CHECK(set(s, SOL_NETLINK, NETLINK_GET_STRICT_CHK, 1) == 0 && get(s, SOL_NETLINK, NETLINK_GET_STRICT_CHK) == 1, "NETLINK_GET_STRICT_CHK");
+    int n = dump(s, RTM_GETADDR, &a, sizeof a, offsetof(struct ifaddrmsg, ifa_index), 4, lo);
+    CHECK(n >= 1 && n < 1000, "lo's addresses alone");
+    CHECK(dump(s, RTM_GETROUTE, &r, sizeof r, offsetof(struct rtmsg, rtm_table), 1, RT_TABLE_MAIN) < 1000, "the main table's routes alone");
+    r.rtm_protocol = 77;
+    n = dump(s, RTM_GETROUTE, &r, sizeof r, 0, 1, AF_INET);
+    CHECK(n == 0 || n == -ENOENT, "a protocol's routes: none");
+    a.ifa_prefixlen = 8;
+    CHECK(dump(s, RTM_GETADDR, &a, sizeof a, 0, 1, 0) == -EINVAL, "a prefix length to filter by: EINVAL");
+    set(s, SOL_NETLINK, NETLINK_GET_STRICT_CHK, 0);
+    CHECK(dump(s, RTM_GETADDR, &a, sizeof a, 0, 1, AF_INET) >= 1, "not strict: not looked at");
+    close(s);
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -468,6 +523,7 @@ int main(void)
     shares();
     binds();
     groups();
+    strict();
     ends();
     if (!bad)
         printf("sockopttest: ok\n");
