@@ -36,13 +36,19 @@ static void on_bus(int sig, siginfo_t *si, void *uc)
     siglongjmp(jb, 1);
 }
 
+#ifdef __s390x__                        /* (the CPU tells the page only) */
+#define SAME(at, p) (((unsigned long)(at) ^ (unsigned long)(p)) < 4096 && !((unsigned long)(at) & 4095))
+#else
+#define SAME(at, p) ((at) == (void *)(p))
+#endif
+
 /* 1: the byte at p read; 0: SIGBUS at p (BUS_ADRERR) */
 static int touch(volatile char *p, int write)
 {
     got_addr = 0;
     got_code = 0;
     if (sigsetjmp(jb, 1))
-        return got_addr == (void *)p && got_code == BUS_ADRERR ? 0 : -1;
+        return SAME(got_addr, p) && got_code == BUS_ADRERR ? 0 : -1;
     if (write)
         *p = 'w';
     else

@@ -13,6 +13,7 @@
    EIDRM. */
 #include <stdint.h>
 #include "uabi.h"
+#include "endian.h"
 #include "asm/mman.h"
 #include "proc.h"
 #include "fs.h"
@@ -841,7 +842,7 @@ long sys_semctl(int id, int num, int cmd, unsigned long arg)
     case GETNCNT: return allowed(&s->p, 4) ? k->ncnt : -EACCES;
     case GETZCNT: return allowed(&s->p, 4) ? k->zcnt : -EACCES;
     case SETVAL: {
-        int v = (int)(int32_t)arg;
+        int v = (int)(int32_t)(CPU_BIG_ENDIAN && UWORD == 8 ? arg >> 32 : arg);     /* (a union, by value: its first bytes) */
         if (!allowed(&s->p, 2))
             return -EACCES;
         if (v < 0 || v > SEMVMX)

@@ -32,6 +32,7 @@
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+#include "config.h"
 #include "asm/trap.h"
 #include "../common/common.h"
 
@@ -40,6 +41,11 @@ extern uint64_t boot_crs[16];           /* bootmap.c: every CPU's control regist
 #define EARLY_MIB   64
 #define EARLY_SPARE 9
 #define SMALL_MAX   (4UL << 30)         /* RAM used then: its tables are 2 KiB a MiB */
+#ifdef CONFIG_VIRTIO
+void css_ack(uint32_t sch);            /* virtio_ccw.c */
+#else
+static inline void css_ack(uint32_t sch) { (void)sch; }
+#endif
 extern uint64_t direct_seg[2048], early_pt[EARLY_MIB + EARLY_SPARE][256];
 extern uint64_t kernel_r2[2048], direct_r3[2048], empty_r3[2048];
 

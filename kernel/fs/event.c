@@ -15,6 +15,8 @@
 #include "asm/layout.h"
 #include "../fs.h"
 #include "../proc.h"
+#include "../uabi.h"
+#include "../endian.h"
 #include "../ns.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -529,7 +531,7 @@ long event_read(struct file *f, void *buf, uint64_t n)
             }
             si.status = k.status;
             si.ptr = k.value;
-            si.value = (int32_t)k.value;
+            si.value = (int32_t)(CPU_BIG_ENDIAN && UWORD == 8 ? k.value >> 32 : k.value);       /* (a union: its first bytes) */
             si.addr = k.addr;
             memcpy((char *)buf + got, &si, sizeof si);
             got += (long)sizeof si;

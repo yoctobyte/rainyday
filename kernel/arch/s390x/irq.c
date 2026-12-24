@@ -33,6 +33,7 @@ void io_interrupt(uint32_t sch, uint32_t param)
     if (sch >= NIRQ)
         return;
     counts[sch]++;
+    css_ack(sch);
     if (lines[sch].fn)
         lines[sch].fn(lines[sch].arg);
 }

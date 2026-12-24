@@ -2,9 +2,14 @@
 # s390-ccw-virtio. The console is the service processor's. No PCI (0167).
 ARCH            := s390x
 CONFIG_MMU      := y
+CONFIG_VIRTIO   := y
 CONFIG_VDSO     := y
 CONFIG_SYSFS    := y
 CONFIG_FUSE     := y
+CONFIG_DRI      := y
+CONFIG_SCREEN   := y
+CONFIG_FB       := y
+CONFIG_INPUT    := y
 CONFIG_KEYS     := y
 CONFIG_PTRACE   := y
 CONFIG_SECCOMP  := y

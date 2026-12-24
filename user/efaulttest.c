@@ -249,7 +249,7 @@ int main(void)
     OUT("timerfd_gettime", syscall(SYS_timerfd_gettime, tfd, b));
     IN("timerfd_settime", syscall(SYS_timerfd_settime, tfd, 0, b, 0));
     IN("epoll_ctl", syscall(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, tfd, b));
-    timer_t tid;
+    int tid;                            /* (the kernel's; the C library's timer_t is a pointer) */
     struct sigevent sev = { .sigev_notify = SIGEV_NONE };
     syscall(SYS_timer_create, CLOCK_MONOTONIC, &sev, &tid);
     OUT("timer_gettime", syscall(SYS_timer_gettime, tid, b));

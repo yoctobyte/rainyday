@@ -42,8 +42,8 @@ if [[ $arch != x86_64 ]]; then
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
   # (no vDSO on i686; riscv32's has no clock; its huge pages would be of 4 MiB: none)
   [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
-  # (its emulated CPUs have no large pages; no network yet)
-  [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest|inet6test' <<< "$quick")
+  # (its emulated CPUs have no large pages)
+  [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest' <<< "$quick")
   # (nor on mips, nor a no-execute bit)
   [[ $arch == mips ]] && quick=$(grep -vxE 'vdsotest|nxtest' <<< "$quick")
   [[ $arch == i686 ]] && quick="$(grep -vx vdsotest <<< "$quick") altstacktest avxtest i386test"
@@ -108,7 +108,7 @@ if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
   timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
     ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
-    $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 || $arch == s390x ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || echo device),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
+    $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || { [[ $arch == s390x ]] && echo ccw || echo device; }),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \

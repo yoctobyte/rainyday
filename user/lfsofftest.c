@@ -84,7 +84,12 @@ int main(void)
 
 #if __SIZEOF_LONG__ == 8                              /* (mmap2 counts pages: no range of its can wrap) */
     errno = 0;
+#ifdef __s390x__                        /* (its arguments: in memory) */
+    long margs[6] = { 0, 8192, PROT_READ, MAP_SHARED, fd, -4096 };
+    void *m = (void *)syscall(SYS_mmap, margs);
+#else
     void *m = (void *)syscall(SYS_mmap, 0L, 8192L, (long)PROT_READ, (long)MAP_SHARED, (long)fd, -4096L);
+#endif
     CHECK(m == MAP_FAILED && errno == EOVERFLOW, "mmap of a range that wraps: %p %s", m, strerror(errno));
 #endif
 

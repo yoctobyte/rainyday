@@ -139,11 +139,23 @@ static int huge_fault(struct proc *p, struct vma *v, uint64_t va)
     return 0;
 }
 
+/* a huge page for a write whose zero page was just taken away; where there is
+   none, a 4 KiB one at once: an instruction that reads the page before it
+   writes it (a memset by overlapping copies: s390x's MVC) would have the
+   zero page mapped again by its read, and so on for ever */
+static void huge_or_page(struct proc *p, struct vma *v, uint64_t va)
+{
+    if (huge_fault(p, v, va) == 0)
+        return;
+    uint64_t pa = frame_alloc();        /* (none: the access faults again, and is told) */
+    if (pa && vm_map(p->mm->pml4, va, pa, PTE_U | PTE_W | nx(v)) < 0)
+        frame_free(pa);
+}
+
 /* a write to the zero page where the 2 MiB around holds nothing else (read
    first, zero_around's): the zero pages taken away and a huge page made
    instead (Linux's huge zero page, written). 1: not so (copy the one page,
-   as usual); 0: done, or the zero pages gone and the fault to be taken
-   again (the access faults afresh) */
+   as usual); 0: done */
 static int huge_from_zero(struct proc *p, struct vma *v, uint64_t va)
 {
     uint64_t base = va & ~(HUGE_SIZE - 1), pml4 = p->mm->pml4;
@@ -158,7 +170,7 @@ static int huge_from_zero(struct proc *p, struct vma *v, uint64_t va)
          a = vm_next(pml4, a + PAGE_SIZE, base + HUGE_SIZE))
         frame_free_flushed(vm_unmap(pml4, a));
     tlb_defer_end();
-    huge_fault(p, v, va);               /* (if it cannot, the access faults again: a 4 KiB page) */
+    huge_or_page(p, v, va);
     return 0;
 }
 
@@ -257,7 +269,7 @@ again:;
             uint64_t base = va & ~(HUGE_SIZE - 1);
             if (vm_unmap_huge(p->mm->pml4, base)) {
                 frames_free_huge(hzero_pa);     /* (its references; the kernel's stay) */
-                huge_fault(p, v, va);   /* (if not, the access faults again: 4 KiB) */
+                huge_or_page(p, v, va);
                 return 0;
             }
             /* (split already: this page copied as any shared one) */

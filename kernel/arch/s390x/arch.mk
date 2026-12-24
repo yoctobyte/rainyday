@@ -6,8 +6,8 @@
 ARCH_SRCS := arch/s390x/boot.S arch/s390x/entry.S arch/s390x/uaccess.S arch/s390x/fpu.S arch/s390x/bootmap.c arch/s390x/canary.c \
         arch/s390x/cpu.c arch/s390x/vm.c arch/s390x/irq.c arch/s390x/sclp.c arch/s390x/timer.c arch/s390x/smp.c \
         arch/s390x/setup.c arch/s390x/thread.c arch/s390x/signal.c arch/s390x/cpuinfo.c \
-        $(call unit,PTRACE,arch/s390x/ptrace_regs.c) $(call unit,VDSO,arch/s390x/vdso.S) \
-        arch/common/smp.c arch/common/timer.c arch/common/rtc.c lib/fdt.c
+        $(call unit,PTRACE,arch/s390x/ptrace_regs.c) $(call unit,VDSO,arch/s390x/vdso.S) $(call unit,VIRTIO,arch/s390x/virtio_ccw.c) \
+        $(call unit,SCREEN,arch/common/bootfb.c) arch/common/smp.c arch/common/timer.c arch/common/rtc.c lib/fdt.c
 INCLUDES += -Iarch/s390x
 
 ifneq ($(TOOLCHAIN),gcc)

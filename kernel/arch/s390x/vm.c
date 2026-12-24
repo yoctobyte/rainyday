@@ -233,7 +233,7 @@ static int split(uint64_t *seg, uint64_t va)
 
 int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
-    if (((va | pa) & (HUGE_SIZE - 1)) || !is_user(pml4, va))
+    if (((va | pa) & (HUGE_SIZE - 1)) || !is_user(pml4, va) || !facility(8))     /* (no large segments: QEMU's emulated CPUs) */
         return -1;
     while (nreserve < SPLIT_RESERVE) {
         uint64_t t = frame_alloc();

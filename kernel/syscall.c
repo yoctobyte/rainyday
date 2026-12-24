@@ -3197,7 +3197,11 @@ static long sys_ipc(uint32_t call, uint64_t first, uint64_t second, uint64_t thi
         if (copy_from_user(b, ptr, UWORD))
             return -EFAULT;
         return sys_semctl_u((int)first, (int)second, (int)third, get_word(b));
+#ifdef ARCH_S390_ABI                    /* (five arguments: the timeout is the third) */
+    case 4:  return sys_semtimedop_u((int)first, ptr, second, third);
+#else
     case 4:  return semtimedop_in((int)first, ptr, second, fifth, UWORD == 4);
+#endif
     case 11: return sys_msgsnd_u((int)first, ptr, second, (int)third);
     case 12:
         if (call >> 16)
@@ -4393,6 +4397,8 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
 #define STATFS64_SIZE 84
 #define STATFS64_OK(n) ((n) == 84 || (n) == 88)
 #endif
+#elif defined ARCH_S390_ABI
+#define STATFS64_OK(n) ((n) == 88)
 #else
 #define STATFS64_OK(n) ((n) == 120)
 #endif

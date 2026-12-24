@@ -153,7 +153,7 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
 long arch_ptrace(struct proc *q, long req, uint64_t addr, uint64_t data, uint64_t *v, uint64_t *at)
 {
     (void)data; (void)v; (void)at;
-    struct { uint32_t len, pad; uint64_t mem, from; } a;        /* ptrace_area: at addr */
+    struct { uint32_t len, pad; uint64_t from, mem; } a;        /* ptrace_area, at addr: in struct user, in the tracer */
     if (req != PTRACE_PEEKUSR_AREA && req != PTRACE_POKEUSR_AREA)
         return -EIO;
     if (copy_from_user(&a, addr, sizeof a))

@@ -49,11 +49,14 @@ int boot_ram(uint64_t pa, uint64_t len)
 }
 
 /* a wait with everything masked: the hypervisor sees that nothing will come,
-   and by its address, as it counts for some, why: 0 is a shutdown */
+   and by its address why: 0xFFF is an orderly end to QEMU and z/VM,
+   another a crash (a panic's) */
 void machine_halt(int code)
 {
+    static const uint64_t off[2] = { PSW_KERNEL | PSW_WAIT, 0xFFF };
     sclp_flush();
-    (void)code;                         /* (after a panic too: QEMU stops, or stays, as it was told) */
+    if (code != 0x7F)
+        __asm__ volatile ("lpswe %0" : : "Q"(off) : "cc", "memory");
     for (;;)
         cpu_halt();
 }
