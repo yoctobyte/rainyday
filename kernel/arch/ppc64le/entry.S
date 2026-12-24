@@ -228,6 +228,32 @@ hcall:
         std     %r6, 16(%r8)
         blr
 
+/* Spectre v2 (cpuinfo.c): what a program taught the branch predictor
+   forgotten. The link stack (return addresses) is filled with this code's own;
+   the count cache (targets of bcctr) is emptied by a form of bcctr that is not a
+   branch: BO 2 counts CTR down and is not taken while that is not 0. Where
+   the hypervisor says that the CPU helps (r3 = 1) one does it, else each of
+   POWER9's entries takes one, 32 bytes apart. Uses CTR, r0. */
+#define BCCTR_FLUSH .long 0x4C400420
+        .globl flush_branches
+        .balign 32
+flush_branches:
+        mflr    %r0
+        .rept   64
+        bl      .+4
+        .endr
+        mtlr    %r0
+        li      %r0, 0x7FFF
+        mtctr   %r0
+        BCCTR_FLUSH
+        cmpdi   %r3, 1
+        beqlr
+        .rept   278
+        .balign 32
+        BCCTR_FLUSH
+        .endr
+        blr
+
         .globl isync_all
 isync_all:                              /* code was written (the caches are kept in step by the hardware) */
         sync

@@ -133,6 +133,9 @@ ppc64le)                        # (PCI by the firmware's calls, a conventional b
   run power10-smp2 2 -machine $pseries -cpu power10 "${virtio[@]}"
   # (the hypervisor asks for the L1 cache's flush, and names both ways: 0163)
   run power9-flush 2 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
+  assist=${pseries/ibs=broken/ibs=workaround}; assist=${assist/ccf-assist=off/ccf-assist=on}
+  run power9-branches 2 -machine $assist -cpu power9 "${virtio[@]}"
+  run power9-branches-sw 1 -machine ${pseries/ibs=broken/ibs=workaround} -cpu power9 "${virtio[@]}"
   kargs=rfi_flush=ori
   run power9-flush-ori 1 -machine ${pseries/cfpc=broken/cfpc=workaround} -cpu power9 "${virtio[@]}"
   kargs=

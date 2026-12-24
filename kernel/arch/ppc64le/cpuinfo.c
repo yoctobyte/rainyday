@@ -40,13 +40,18 @@ void cpuinfo_init(void)
 #define DO_SECURITY       (1ULL << 63)
 #define DO_FLUSH_PR       (1ULL << 62)
 #define DO_BOUNDS         (1ULL << 61)
+#define CAN_BCCTR_ASSIST  (1ULL << 54)
+#define DO_FLUSH_COUNT    (1ULL << 58)
 static uint64_t cpu_can, cpu_should = DO_SECURITY | DO_FLUSH_PR | DO_BOUNDS;     /* (not told: the worst) */
-static int no_flush, flush_ori, l1d_flush;
+static int no_flush, flush_ori, l1d_flush, no_v2;
+int branch_flush;
 
 int cpu_flaws_param(const char *w)
 {
     if (strcmp(w, "no_rfi_flush") == 0 || strcmp(w, "mitigations=off") == 0)
-        no_flush = 1;
+        no_flush = 1, no_v2 |= w[0] == 'm';
+    else if (strcmp(w, "nospectre_v2") == 0)
+        no_v2 = 1;
     else if (strcmp(w, "rfi_flush=ori") == 0)
         flush_ori = 1;                  /* (a test: where both ways are there) */
     else
@@ -68,6 +73,10 @@ void cpu_flaws_init(void)
                     cpu_can & CAN_FLUSH_ORI30 ? 1 : 0;
     for (int c = 0; c < MAXCPU; c++)
         cpu_entries[c].l1d_flush = (uint64_t)l1d_flush;
+    if ((cpu_should & DO_FLUSH_COUNT) && !no_v2)
+        branch_flush = cpu_can & CAN_BCCTR_ASSIST ? 1 : 2;
+    if (branch_flush)
+        kprintf("rainyday: the branch predictor is flushed at each change of program%s\n", branch_flush == 1 ? " (the CPU helps)" : "");
     if (l1d_flush)
         kprintf("rainyday: the L1 data cache is flushed on each return to a program (%s)\n", l1d_flush == 2 ? "TRIG2" : "ORI");
 }
@@ -82,7 +91,9 @@ const char *cpu_vulnerability(const char *name)
         return cpu_should & DO_BOUNDS ? "Mitigation: __user pointer sanitization" : "Not affected";
     if (!strcmp(name, "spectre_v2"))
         return cpu_can & NO_COUNT_CACHE ? "Mitigation: Indirect branch cache disabled" :
-               cpu_can & CAN_BCCTR_SERIAL ? "Mitigation: Indirect branch serialisation (kernel only)" : "Vulnerable";
+               cpu_can & CAN_BCCTR_SERIAL ? "Mitigation: Indirect branch serialisation (kernel only)" :
+               branch_flush == 1 ? "Mitigation: Software count cache flush (hardware accelerated), Software link stack flush" :
+               branch_flush ? "Mitigation: Software count cache flush, Software link stack flush" : "Vulnerable";
     if (!strcmp(name, "spec_store_bypass"))
         return "Vulnerable";
     if (!strcmp(name, "mds"))

@@ -32,6 +32,10 @@ static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
 static inline void arch_hib_mark(void) {}
 static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
 { (void)i; (void)name; (void)p; (void)len; return -1; }
+#ifdef ARCH_NO_KTEST
+static inline int arch_ktest(const char *name) { (void)name; return 0; }
+#else
 int arch_ktest(const char *name);        /* setup.c: imagewx */
+#endif
 static inline int arch_watchdog_running(void) { return 0; }
 #endif

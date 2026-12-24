@@ -61,6 +61,8 @@ void ipi_handle(void);                  /* smp.c */
 void mmu_cpu_init(void);                /* vm.c */
 int cpu_flaws_param(const char *w);     /* cpuinfo.c: no_rfi_flush, rfi_flush=ori: 1 */
 void cpu_flaws_init(void);
+extern int branch_flush;                /* at each change of program: 0 nothing, 1 the CPU helps, 2 by itself */
+void flush_branches(int how);           /* entry.S */
 const char *cpu_vulnerability(const char *name);        /* (sysfs.c) */
 extern int cpu_isa31;                   /* cpuinfo.c */
 void cpuinfo_init(void);
