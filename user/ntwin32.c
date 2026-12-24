@@ -47,6 +47,19 @@ static void say_n(const char *m, DWORD l)
 }
 #define say(m) say_n(m, sizeof m - 1)
 
+static void hex(const char *what, DWORD v)    /* (a diagnosis line: what=0x...) */
+{
+    char b[48];
+    int n = 0;
+    while (*what && n < 30)
+        b[n++] = *what++;
+    b[n++] = '=';
+    for (int i = 7; i >= 0; i--)
+        b[n++] = "0123456789abcdef"[v >> (4 * i) & 15];
+    b[n++] = '\n';
+    say_n(b, (DWORD)n);
+}
+
 static int nccreate, create, posted;
 
 static LRESULT __stdcall proc(HANDLE w, unsigned msg, unsigned wp, long lp)
@@ -103,6 +116,18 @@ void __stdcall start(void)
         SetTextColor(dc, 0x00123456);
         if (GetTextColor(dc) == 0x00123456)
             say("ntwin32: dc attributes ok\n");
+        else {                          /* (why not: gdi32's view of the DC's handle entry) */
+            DWORD peb, *t, pid;
+            __asm__ volatile("mov %%fs:0x30, %0" : "=r"(peb));
+            __asm__ volatile("mov %%fs:0x20, %0" : "=r"(pid));
+            t = *(DWORD **)(peb + 0x94);
+            hex("ntwin32: dc", (DWORD)dc);
+            hex("ntwin32: pid", pid);
+            hex("ntwin32: table", (DWORD)t);
+            if (t)
+                for (int i = 0; i < 4; i++)
+                    hex("ntwin32: entry", t[((DWORD)dc & 0xFFFF) * 4 + i]);
+        }
         FillRect(dc, &r, br);
         DWORD px = GetPixel(dc, 5, 5), out = GetPixel(dc, 12, 12);
         if (px == 0x00FF0000 && out != 0x00FF0000)
