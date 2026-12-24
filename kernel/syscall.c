@@ -4826,11 +4826,10 @@ static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
         return err;
     uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
     m = ubits(m) & online;
-    if (!m)
-        return -EINVAL;                 /* none of the CPUs there are */
-    q->cpus_allowed = m == online ? 0 : m;
-    if (q == current && q->cpus_allowed && !(q->cpus_allowed >> cpu_index() & 1))
-        this_cpu->need_resched = 1;     /* (it moves on its way out) */
+    if (!m || !(m & cgroup_cpus(q)))
+        return -EINVAL;                 /* none of the CPUs there are, or its cpuset has */
+    q->cpus_user = m == online ? 0 : m;
+    cgroup_cpus_apply(q);               /* (what it asked within its cpuset; one running elsewhere moves) */
     return 0;
 }
 

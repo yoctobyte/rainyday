@@ -284,6 +284,7 @@ struct proc {
     struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */
     int nice;                   /* -20 (favoured) .. 19 */
     uint64_t cpus_allowed;      /* the CPUs it may run on (bit i: CPU i); 0: any */
+    uint64_t cpus_user;         /* what sched_setaffinity asked (0: any): cpus_allowed is it within its cpuset's */
     int ioprio;                 /* ioprio_set's value, kept and reported */
     int sched_skip;             /* turns given up so far (a positive nice) */
     int slice_left;             /* ticks left in this turn (a negative nice) */

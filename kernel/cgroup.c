@@ -71,10 +71,13 @@ struct cgroup {
     uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
     struct psi psi;                     /* cpu, memory and io.pressure (psi.c) */
     int io_files;                       /* io.max and io.stat there (io on in the parent) */
+    int cpuset_files;                   /* cpuset.* there (cpuset on in the parent) */
+    uint64_t cpus;                      /* cpuset.cpus (bit i: CPU i); 0: none named, the parent's */
+    int mems;                           /* cpuset.mems named (node 0: the only one there is) */
     struct iodev *io;                   /* its disks' limits and counts, IO_DEVS of them; 0: none yet */
 };
 
-enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4, C_IO = 8 };     /* controllers */
+enum { C_CPU = 1, C_MEM = 2, C_PIDS = 4, C_IO = 8, C_CPUSET = 16 };     /* controllers */
 
 static struct cgroup root_cg;
 static int live(struct proc *p);
@@ -409,6 +412,7 @@ static void attach(struct proc *p, struct cgroup *cg)
     count(cg, 1);
     p->cg_in = 1;
     p->cpu_charged = cpu_total(p);
+    cgroup_cpus_apply(p);               /* (its cpuset's CPUs) */
     if (cgroup_cpu_quotas)
         wakeup(&cgroup_cpu_quotas);     /* (it may wait in the old one's name) */
 }
@@ -663,6 +667,7 @@ static int number(const char *w, int *out)
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
        F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS, F_CPU_MAX,
        F_CPU_WEIGHT, F_CPU_NICE, F_CPU_IDLE, F_CPU_BURST, F_PRES_CPU, F_PRES_MEM, F_PRES_IO, F_IO_MAX, F_IO_STAT,
+       F_CPUS, F_CPUS_EFF, F_MEMS, F_MEMS_EFF, F_CPUS_PART,
        F_MEM /* + MEMCG_F_... */ };
 
 static int pids_files(struct cgroup *cg, int on);
@@ -670,10 +675,15 @@ static int mem_files(struct cgroup *cg, int on);
 
 static int cpu_files(struct cgroup *cg, int on);
 static int io_files(struct cgroup *cg, int on);
+static int cpuset_files(struct cgroup *cg, int on);
+static int cpuset_write(struct cgroup *cg, int what, const char *w);
+static long cpu_list(char *s, size_t size, uint64_t m);
+static uint64_t cpus_eff(struct cgroup *c);
 static int io_max(struct cgroup *cg, const char *w);
 static long io_show(struct cgroup *cg, int stat, char *s, size_t size);
 
 static const struct { const char *name; int bit; int (*files)(struct cgroup *, int); } ctls[] = {
+    { "cpuset", C_CPUSET, cpuset_files },
     { "cpu", C_CPU, cpu_files },
     { "io", C_IO, io_files },
     { "pids", C_PIDS, pids_files },
@@ -684,7 +694,7 @@ enum { NCTLS = sizeof ctls / sizeof ctls[0] - !MEMCG };
 /* the controllers cg may turn on for its children */
 static int available(struct cgroup *cg)
 {
-    return cg == &root_cg ? C_CPU | C_IO | (MEMCG ? C_MEM : 0) | C_PIDS : cg->parent ? cg->parent->on : 0;
+    return cg == &root_cg ? C_CPUSET | C_CPU | C_IO | (MEMCG ? C_MEM : 0) | C_PIDS : cg->parent ? cg->parent->on : 0;
 }
 
 /* a controller turned on or off for cg's children: may it be? */
@@ -890,6 +900,11 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_IO_MAX:
             r = cg->io_files ? io_max(cg, w) : -ENODEV;
             return r < 0 ? r : (long)n;
+        case F_CPUS:
+        case F_MEMS:
+        case F_CPUS_PART:
+            r = cpuset_write(cg, (int)ip->arg, w);
+            return r < 0 ? r : (long)n;
         }
         return -EOPNOTSUPP;             /* (threads: no threaded cgroups; type: domain only) */
     }
@@ -911,6 +926,11 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                                          (unsigned long long)(cg->period / 1000)); break;
     case F_CPU_WEIGHT:  len = ksnprintf(s, sizeof s, "%u\n", cg->weight); break;
     case F_IO_MAX:      len = io_show(cg, 0, s, sizeof s); break;
+    case F_CPUS:        len = cpu_list(s, sizeof s, cg->cpus); break;
+    case F_CPUS_EFF:    len = cpu_list(s, sizeof s, cpus_eff(cg)); break;
+    case F_MEMS:        len = ksnprintf(s, sizeof s, cg->mems ? "0\n" : "\n"); break;
+    case F_MEMS_EFF:    len = ksnprintf(s, sizeof s, "0\n"); break;
+    case F_CPUS_PART:   len = ksnprintf(s, sizeof s, "member\n"); break;
     case F_IO_STAT:     len = io_show(cg, 1, s, sizeof s); break;
     case F_PRES_CPU:
     case F_PRES_MEM:
@@ -1047,6 +1067,9 @@ static int add_files(struct cgroup *cg, int is_root)
         if (files[i].what == F_PROCS)
             cg->procs = ip;
     }
+    if (is_root && (!add_file(cg, "cpuset.cpus.effective", F_CPUS_EFF, 0444) ||
+                    !add_file(cg, "cpuset.mems.effective", F_MEMS_EFF, 0444)))
+        return -ENOMEM;
     return 0;
 }
 
@@ -1054,6 +1077,154 @@ static int add_files(struct cgroup *cg, int is_root)
    set before goes with them (as Linux's: the controller's state is new
    each time it is turned on) */
 static struct inode *add_file(struct cgroup *cg, const char *name, int what, int mode);
+
+/* ---- cpuset: cpuset.cpus (and .mems, of the one node there is) ----
+
+   A cgroup's effective CPUs: those it names that its parent has, or the
+   parent's when it names none or none of them are left (cgroup v2's
+   rule). A thread runs on what it asked for (sched_setaffinity) that its
+   cgroup has, or all its cgroup has if that leaves none, as Linux's. The
+   first 64 CPUs, as affinity has them. No partitions (cpuset.cpus.partition
+   stays "member"): no CPU is taken from the others' scheduling. */
+static uint64_t online_cpus(void)
+{
+    return ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
+}
+
+static uint64_t cpus_eff(struct cgroup *c)
+{
+    if (!c || c == &root_cg)
+        return online_cpus();
+    uint64_t pe = cpus_eff(c->parent), m = c->cpuset_files ? c->cpus & pe : 0;
+    return m ? m : pe;
+}
+
+uint64_t cgroup_cpus(struct proc *p)
+{
+    return cpus_eff(cg_of(p));
+}
+
+void cgroup_cpus_apply(struct proc *p)
+{
+    uint64_t on = online_cpus(), eff = cgroup_cpus(p), u = p->cpus_user ? p->cpus_user : on;
+    uint64_t m = u & eff ? u & eff : eff;
+    p->cpus_allowed = m == on ? 0 : m;
+    for (int i = 0; i < ncpu && i < 64; i++)
+        if (cpus[i].cur == p && !(m >> i & 1))
+            cpus[i].need_resched = 1;   /* (it moves at that CPU's next tick) */
+}
+
+static void cpus_reapply(struct cgroup *top)
+{
+    for (int i = 0; i < proc_hi; i++)
+        if (live(&procs[i]) && in_subtree(cg_of(&procs[i]), top))
+            cgroup_cpus_apply(&procs[i]);
+}
+
+/* "0-3,5": 0, or -EINVAL */
+static int cpu_parse(const char *w, uint64_t *out)
+{
+    uint64_t m = 0;
+    while (*w) {
+        unsigned a = 0, b;
+        const char *s = w;
+        for (; *w >= '0' && *w <= '9' && a < 4096; w++)
+            a = a * 10 + (unsigned)(*w - '0');
+        if (w == s)
+            return -EINVAL;
+        b = a;
+        if (*w == '-') {
+            s = ++w;
+            for (b = 0; *w >= '0' && *w <= '9' && b < 4096; w++)
+                b = b * 10 + (unsigned)(*w - '0');
+            if (w == s || b < a)
+                return -EINVAL;
+        }
+        if (b >= 64)
+            return -EINVAL;
+        for (unsigned i = a; i <= b; i++)
+            m |= 1ULL << i;
+        if (*w == ',')
+            w++;
+        else if (*w)
+            return -EINVAL;
+    }
+    *out = m;
+    return 0;
+}
+
+static long cpu_list(char *s, size_t size, uint64_t m)
+{
+    long len = 0;
+    for (int i = 0; i < 64 && (size_t)len < size; i++) {
+        if (!(m >> i & 1))
+            continue;
+        int j = i;
+        while (j + 1 < 64 && (m >> (j + 1) & 1))
+            j++;
+        len += j > i ? ksnprintf(s + len, size - (size_t)len, "%s%d-%d", len ? "," : "", i, j)
+                     : ksnprintf(s + len, size - (size_t)len, "%s%d", len ? "," : "", i);
+        i = j;
+    }
+    if ((size_t)len < size)
+        len += ksnprintf(s + len, size - (size_t)len, "\n");
+    return (size_t)len < size ? len : (long)size;
+}
+
+static int cpuset_write(struct cgroup *cg, int what, const char *w)
+{
+    if (!cg->cpuset_files)
+        return -ENODEV;
+    if (what == F_CPUS_PART)
+        return strcmp(w, "member") == 0 ? 0 : -EOPNOTSUPP;     /* (no partitions) */
+    uint64_t m;
+    int r = cpu_parse(w, &m);
+    if (r < 0)
+        return r;
+    if (what == F_MEMS) {
+        if (m & ~1ULL)
+            return -EINVAL;             /* (node 0 alone is there) */
+        cg->mems = m != 0;
+        return 0;
+    }
+    if (m & ~online_cpus())
+        return -EINVAL;                 /* (a CPU that is not there) */
+    cg->cpus = m;
+    cpus_reapply(cg);
+    return 0;
+}
+
+static int cpuset_files(struct cgroup *cg, int on)
+{
+    if (on == cg->cpuset_files)
+        return 0;
+    static const struct { const char *name; int what; int mode; } cf[] = {
+        { "cpuset.cpus", F_CPUS, 0644 }, { "cpuset.cpus.effective", F_CPUS_EFF, 0444 },
+        { "cpuset.mems", F_MEMS, 0644 }, { "cpuset.mems.effective", F_MEMS_EFF, 0444 },
+        { "cpuset.cpus.partition", F_CPUS_PART, 0644 },
+    };
+    if (on) {
+        cg->cpus = 0;
+        cg->mems = 0;
+        for (unsigned i = 0; i < sizeof cf / sizeof *cf; i++)
+            if (!add_file(cg, cf[i].name, cf[i].what, cf[i].mode))
+                on = 0;
+        if (on) {
+            cg->cpuset_files = 1;
+            return 0;
+        }
+    }
+    cred_kernel(1);
+    for (unsigned i = 0; i < sizeof cf / sizeof *cf; i++)
+        fs_unlink(fs_ipath(cg->dir), cf[i].name);
+    cred_kernel(0);
+    int was = cg->cpuset_files;
+    cg->cpuset_files = 0;
+    cg->cpus = 0;
+    if (was)
+        cpus_reapply(cg);
+    return on ? 0 : -ENOMEM;
+}
 
 /* ---- io: io.max (bytes and operations a second, by disk) and io.stat ----
 
@@ -1363,6 +1534,7 @@ static void drop_files(struct cgroup *cg)
     pids_files(cg, 0);
     mem_files(cg, 0);
     io_files(cg, 0);
+    cpuset_files(cg, 0);
 }
 
 /* mkdir in the hierarchy: dir is its parent cgroup's directory, ip the new
@@ -1381,7 +1553,7 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     cg->pids_max = -1;
     if (add_files(cg, 0) < 0 || ((parent->on & C_PIDS) && pids_files(cg, 1) < 0) ||
         ((parent->on & C_MEM) && mem_files(cg, 1) < 0) || ((parent->on & C_CPU) && cpu_files(cg, 1) < 0) ||
-        ((parent->on & C_IO) && io_files(cg, 1) < 0)) {
+        ((parent->on & C_IO) && io_files(cg, 1) < 0) || ((parent->on & C_CPUSET) && cpuset_files(cg, 1) < 0)) {
         cg->dead = 1;
         drop_files(cg);
         put(cg);

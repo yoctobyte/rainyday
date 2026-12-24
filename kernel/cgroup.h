@@ -11,6 +11,8 @@ void cgroup_exit(struct proc *p);
 extern int cgroup_cpu_quotas;                   /* cgroups with a cpu.max or a cpu.weight not 100 */
 extern int cgroup_io_on;                        /* cgroups with the io controller on: blk_io counts */
 void cgroup_io(uint32_t rdev, uint64_t bytes, int write);  /* a transfer of the whole disk rdev's: counted, held while io.max says so */
+uint64_t cgroup_cpus(struct proc *p);          /* its cpuset's effective CPUs */
+void cgroup_cpus_apply(struct proc *p);         /* cpus_allowed again: what it asked within those */
 void cgroup_cpu_wait(void);                     /* current counted for them, held while its quota is used up or (cpu.weight) it is ahead of a sibling that waits */
 int cgroup_clone_into(struct inode *dir);       /* clone3's CLONE_INTO_CGROUP, before the fork */
 void cgroup_clone_done(void);                   /* after it */

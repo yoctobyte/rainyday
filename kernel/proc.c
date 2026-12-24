@@ -1902,6 +1902,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->nice = p->nice;
     c->cpus_allowed = p->cpus_allowed;
+    c->cpus_user = p->cpus_user;
+    cgroup_cpus_apply(c);               /* (CLONE_INTO_CGROUP: another cpuset's) */
     c->ioprio = p->ioprio;
     c->policy = p->policy & 0xFF;
     c->rt_prio = p->rt_prio;
