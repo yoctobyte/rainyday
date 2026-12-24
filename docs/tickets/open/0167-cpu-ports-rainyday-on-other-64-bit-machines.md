@@ -261,3 +261,4 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   41 touched tests with gcc and with pxx. aarch64: all but one: aslrtest said once that the heap was at the same address in three
   runs, though the stack and the mmap area moved. **Not explained:** 13 random bits make that no chance (1 in 67 million), and
   48 more runs passed, 8 of them after the same tests in the same order. aslrtest prints the addresses now if it comes again.
+- 2026-12-24: Spectre v1 on the ports: every user copy goes through uaccess.c's masks (0163), which the compiler had been dropping, and ARM gets CSDB after them. PEEKUSER's index masked where a port has the request (i686, ARM, POWER, MIPS). Not done on the ports: Spectre v2, Meltdown (KPTI).

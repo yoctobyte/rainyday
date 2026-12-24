@@ -2,6 +2,7 @@
    (uaccess.h; ticket 0024). */
 #include "uaccess.h"
 #include "errno.h"
+#include "nospec.h"
 #include "asm/layout.h"
 
 int uaccess_strict, selftest_probe, uaccess_probing;
@@ -19,8 +20,11 @@ static int user_range(uint64_t va, uint64_t n)
    speculated access only faults. */
 static uint64_t user_mask(uint64_t va)
 {
+    /* (va hidden first: after the check the compiler knows it is below
+       USER_TOP, works the mask out to be all ones and drops it) */
+    __asm__ volatile ("" : "+r"(va));
     uint64_t m = (uint64_t)(~(int64_t)(va | (USER_TOP - 1 - va)) >> 63);
-    __asm__ volatile ("" : "+r"(m));    /* (kept a value, not turned back into a branch) */
+    nospec_value(m);
     return va & m;
 }
 

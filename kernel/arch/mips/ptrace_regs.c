@@ -4,6 +4,7 @@
    PEEKUSER by a register's number, the TLS pointer. No single step in the
    CPU, no watchpoints. */
 #include <stdint.h>
+#include "../../nospec.h"
 #include "asm/fpu.h"
 #include "asm/trap.h"
 #include "../../proc.h"
@@ -119,7 +120,7 @@ static int place(uint64_t n)
     case 67: return 33;                 /* MMHI */
     case 68: return 32;                 /* MMLO */
     }
-    return n < 32 ? (int)n : -1;
+    return n < 32 ? (int)array_index_nospec(n, 32) : -1;     /* (0163: Spectre v1) */
 }
 
 long arch_peekuser(struct proc *q, uint64_t n, uint64_t *v)
@@ -129,7 +130,7 @@ long arch_peekuser(struct proc *q, uint64_t n, uint64_t *v)
     if (place(n) >= 0)
         *v = r[place(n)];
     else if (n >= 32 && n < 64)
-        *v = (uint32_t)(q->arch.fp->d[(n - 32) / 2] >> (n & 1 ? 32 : 0));
+        *v = (uint32_t)(q->arch.fp->d[array_index_nospec((n - 32) / 2, 16)] >> (n & 1 ? 32 : 0));
     else if (n == 69)
         *v = q->arch.fp->fcsr;
     else if (n == 70)

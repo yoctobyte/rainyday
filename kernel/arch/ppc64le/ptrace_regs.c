@@ -3,6 +3,7 @@
    words; floating point, VMX, VSX's other halves), its older requests for the
    same, and struct user's words. */
 #include <stdint.h>
+#include "../../nospec.h"
 #include "asm/fpu.h"
 #include "asm/trap.h"
 #include "../../proc.h"
@@ -130,11 +131,11 @@ long arch_peekuser(struct proc *q, uint64_t off, uint64_t *v)
     if (off & 7)
         return -EIO;
     if (i < REGS)
-        *v = ((const uint64_t *)shown(q, &t))[i];
+        *v = ((const uint64_t *)shown(q, &t))[array_index_nospec(i, REGS)];     /* (0163: Spectre v1) */
     else if (i == 44)
         *v = q->arch.fp->dscr;
     else if (i >= 48 && i < 80)
-        *v = q->arch.fp->vsr[i - 48][1];
+        *v = q->arch.fp->vsr[array_index_nospec(i - 48, 32)][1];
     else if (i == 80)
         *v = q->arch.fp->fpscr;
     else
