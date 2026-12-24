@@ -749,7 +749,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -874,7 +874,14 @@ static void conv_out(struct ov *o, const struct ovout *u)
 {
     const uint8_t *b = o->buf + u->from;
     uint32_t w[16];
-    switch (u->kind) {
+    switch (u->kind & 0xFF) {
+    case K_HWNDS: {                     /* (HWND[n], n in the kind's upper bits: 8 bytes each to 4) */
+        uint32_t n = u->kind >> 8, h[512];
+        for (uint32_t i = 0; i < n && i < 512; i++)
+            h[i] = h32(*(const uint64_t *)(b + 8 * i));
+        poke(o->pid, u->to, h, 4 * (n < 512 ? n : 512));
+        break;
+    }
     case K_US:                          /* (its Length and MaximumLength: what the call made of it) */
         poke(o->pid, u->to, b, 4);
         break;
@@ -964,6 +971,19 @@ int w32k32_args_in(struct call *c)
                 (unsigned long long)w32k32_prof_calls, (unsigned long long)(w32k32_prof_mirror / 1000000),
                 (unsigned long long)(w32k32_prof_gdi / 1000000));
     const char *name = nt_call_name(c->q.nr);
+    if (!strcmp(name, "NtUserBuildHwndList") && a_get(c, 5) && a_get(c, 4)) {   /* (HWND[count] out: 4 bytes each) */
+        uint32_t n = (uint32_t)a_get(c, 4), cap = (OV_SLOT - 64) / 8;
+        if (n > cap)
+            n = cap;
+        uint32_t at = ov_take(o, 8 * n);
+        if (at != (uint32_t)-1 && o->nout < 4) {
+            memset(o->buf + at, 0, 8 * n);
+            o->out[o->nout++] = (struct ovout){ a_get(c, 5), at, (uint32_t)K_HWNDS | n << 8 };
+            a_set(c, 4, n);
+            a_set(c, 5, ov_addr(o, at));
+        }
+        return 0;
+    }
     if (!strcmp(name, "NtUserMessageCall") && a_get(c, 5) == 0x02B8 /* FNID_SENDMESSAGECALLBACK */ && a_get(c, 4)) {
         uint64_t q = conv_in(c, o, K_CBINFO, a_get(c, 4));
         if (q != (uint64_t)-1)
