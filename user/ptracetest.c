@@ -128,6 +128,36 @@ static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
     r->gpr[0] = nr;
     setregs(pid, r);
 }
+#elif defined __s390x__
+struct user_regs { unsigned long mask, pc, gpr[16]; unsigned acr[16]; unsigned long orig_gpr2; };      /* (Linux's s390_regs) */
+#define user_regs_struct user_regs
+#define PC(r)     (r).pc
+#define SP(r)     (r).gpr[15]
+#define RET(r)    (r).gpr[2]
+#define BRK       0x0001000000000000UL    /* an operation there is not, of 2 bytes: gdb's */
+#define BRK_MASK  0xFFFF000000000000UL
+#define BRK_ASM   ".insn e, 0x0001"
+#define BRK_PAST  2
+#define SKIPPED_RET(r) ((r) == -ENOSYS)
+static long regset(long req, pid_t pid, long type, void *p, size_t n)
+{
+    struct iovec io = { p, n };
+    return ptrace(req, pid, (void *)type, &io);
+}
+static long getregs(pid_t pid, struct user_regs_struct *r) { return regset(PTRACE_GETREGSET, pid, 1, r, sizeof *r); }
+static long setregs(pid_t pid, struct user_regs_struct *r) { return regset(PTRACE_SETREGSET, pid, 1, r, sizeof *r); }
+static int call_nr(pid_t pid, struct user_regs_struct *r)
+{
+    int nr = -2;
+    (void)r;
+    regset(PTRACE_GETREGSET, pid, 0x307, &nr, sizeof nr);
+    return nr;
+}
+static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
+{
+    (void)r;
+    regset(PTRACE_SETREGSET, pid, 0x307, &nr, sizeof nr);
+}
 #elif defined __mips__
 struct user_regs { unsigned long long r[32], lo, hi, pc, addr, status, cause; };
 #define user_regs_struct user_regs
@@ -353,6 +383,16 @@ int main(int argc, char **argv)
     check("getvfpregs", ptrace(27, pid, 0, vfp) == 0);
     unsigned long tls = 0;
     check("tls", ptrace(22, pid, 0, &tls) == 0 && tls == (unsigned long)__builtin_thread_pointer());
+#elif defined __s390x__
+    errno = 0;
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)8, 0);
+    check("peekuser pc", errno == 0 && (unsigned long)v == regs.pc);
+    struct { unsigned fpc, pad; double f[16]; } fp;
+    check("fp regset", regset(PTRACE_GETREGSET, pid, 2, &fp, sizeof fp) == 0 && regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp) == 0);
+    unsigned long area[sizeof regs / 8];
+    struct { unsigned len; unsigned long at, to; } a = { sizeof area, 0, (unsigned long)area };       /* ptrace_area */
+    check("peekusr_area", ptrace(0x5000, pid, &a, 0) == 0 && area[1] == regs.pc && area[2 + 15] == regs.gpr[15]);
+    check("tls", ((unsigned long)regs.acr[0] << 32 | regs.acr[1]) == (unsigned long)__builtin_thread_pointer());
 #elif defined __mips__
     errno = 0;
     v = ptrace(PTRACE_PEEKUSER, pid, (void *)64, 0);
@@ -446,8 +486,12 @@ int main(int argc, char **argv)
         } else {
             snprintf(path, sizeof path, "/proc/%d/mem", pid);
             int mfd = open(path, O_RDWR);
+#ifdef __s390x__
+            unsigned long cc = BRK;     /* (its first bytes) */
+#else
             unsigned int cc = BRK;
-            check("mem bp", mfd >= 0 && pwrite(mfd, &cc, BRK_MASK == 0xFF ? 1 : 4, (off_t)at) > 0);
+#endif
+            check("mem bp", mfd >= 0 && pwrite(mfd, &cc, BRK_PAST ? BRK_PAST : 4, (off_t)at) > 0);
             close(mfd);
         }
         ptrace(PTRACE_CONT, pid, 0, 0);

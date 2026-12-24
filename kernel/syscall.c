@@ -994,7 +994,14 @@ static int64_t sys_lseek(long fd, int64_t off, int whence)
 }
 
 struct linux_stat {
-#ifdef ARCH_GENERIC_STAT                /* (asm-generic's: every arch since 2008) */
+#ifdef ARCH_S390_ABI
+    uint64_t dev, ino, nlink;
+    uint32_t mode, uid, gid, pad0;
+    uint64_t rdev;
+    int64_t size;
+    uint64_t atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
+    int64_t blksize, blocks, reserved[3];
+#elif defined ARCH_GENERIC_STAT         /* (asm-generic's: every arch since 2008) */
     uint64_t dev, ino;
     uint32_t mode, nlink, uid, gid;
     uint64_t rdev, pad0;
@@ -4454,6 +4461,17 @@ static long sys_statfs(struct path p, unsigned long out, int small)
             { st->f_fsid[0], st->f_fsid[1] }, (uint32_t)st->f_namelen, (uint32_t)st->f_frsize,
             (uint32_t)st->f_flags, { 0 }, 0 };
     return copy_to_user(out, &s, STATFS64_SIZE);
+#elif defined ARCH_S390_ABI
+    (void)small;
+    struct {
+        uint32_t type, bsize;
+        uint64_t n[5];
+        int32_t fsid[2];
+        uint32_t namelen, frsize, flags, spare[5];
+    } s = { (uint32_t)st->f_type, (uint32_t)st->f_bsize, { st->f_blocks, st->f_bfree, st->f_bavail, st->f_files, st->f_ffree },
+            { st->f_fsid[0], st->f_fsid[1] }, (uint32_t)st->f_namelen, (uint32_t)st->f_frsize, (uint32_t)st->f_flags, { 0 } };
+    _Static_assert(sizeof s == 88, "s390's struct statfs");
+    return copy_to_user(out, &s, sizeof s);
 #else
     (void)small;
     return copy_to_user(out, st, sizeof *st);
@@ -6268,7 +6286,9 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     switch (nr) {
     case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);
     case __NR_connect:            return sys_connect((long)a0, a1, a2);
+#ifdef __NR_accept
     case __NR_accept:             return sys_accept4((long)a0, a1, a2, 0);
+#endif
     case __NR_accept4:            return sys_accept4((long)a0, a1, a2, (int)a3);
     case __NR_sendto:             return sys_sendto((long)a0, a1, a2, (int)a3, a4, a5);
     case __NR_recvfrom:           return sys_recvfrom((long)a0, a1, a2, (int)a3, a4, a5);
@@ -6290,6 +6310,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             return -EINVAL;
 #ifdef CLONE_BACKWARDS
         return proc_fork(a0, a1, a2, a4, a3, a2);      /* (flags, stack, ptid, tls, ctid) */
+#elif defined ARCH_S390_ABI
+        return proc_fork(a1, a0, a2, a3, a4, a2);      /* (stack, flags, ptid, ctid, tls) */
 #else
         return proc_fork(a0, a1, a2, a3, a4, a2);
 #endif
@@ -6658,7 +6680,16 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
         return old;
     }
     case __NR_brk:                return sys_brk(a0);
+#ifdef ARCH_S390_ABI                    /* (its arguments: six words in memory) */
+    case __NR_mmap: {
+        uint64_t m[6];
+        if (copy_from_user(m, a0, sizeof m))
+            return -EFAULT;
+        return sys_mmap(m[0], m[1], (int)m[2], (int)m[3], (long)m[4], m[5]);
+    }
+#else
     case __NR_mmap:               return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
+#endif
 #ifdef __NR_old_mmap                    /* (i386's first: its six arguments in memory, the offset in bytes) */
     case __NR_old_mmap: {
         uint32_t w[6];

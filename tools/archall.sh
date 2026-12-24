@@ -14,7 +14,7 @@ mkdir -p "$out"
 make -s -j"$n" -C "$here/../kernel" TOOLCHAIN=gcc PROFILE="$arch" > "$out/build" 2>&1 ||
   { grep -E 'rror' "$out/build" | head; echo "archall: the build FAILED ($out/build)"; exit 1; }
 image=$here/../kernel/build/gcc-$arch/Image
-[[ $arch == i686 || $arch == mips ]] && image=${image%/Image}/rainyday.elf
+[[ $arch == i686 || $arch == mips || $arch == s390x ]] && image=${image%/Image}/rainyday.elf
 read -r -a tests <<< "${TESTS:-$(ARCH=$arch LIST=1 "$here/units.sh" "$image" | tr '\n' ' ')}"
 [[ -n ${TESTS:-} ]] || "$here/archtest.sh" "$arch" "$image" > "$out/archtest" 2>&1 &
 for ((s = 0; s < n; s++)); do

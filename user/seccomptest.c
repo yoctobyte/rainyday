@@ -36,6 +36,9 @@
 #elif defined __powerpc64__
 #define ARCH_HERE AUDIT_ARCH_PPC64LE
 #define TRAP_RET 0
+#elif defined __s390x__
+#define ARCH_HERE AUDIT_ARCH_S390X
+#define TRAP_RET 0
 #elif defined __arm__
 #define ARCH_HERE AUDIT_ARCH_ARM
 #define TRAP_RET 0

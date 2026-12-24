@@ -43,6 +43,11 @@
 #define VERSION "LINUX_4.15"
 #define HAVE_TIME 0
 #define SYS_time SYS_gettimeofday
+#elif defined __s390x__
+#define V "__kernel_"
+#define VERSION "LINUX_2.6.29"
+#define HAVE_TIME 0
+#define SYS_time SYS_gettimeofday
 #elif defined __powerpc64__
 #define V "__kernel_"
 #define VERSION "LINUX_2.6.15"

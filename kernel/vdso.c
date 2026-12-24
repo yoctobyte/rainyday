@@ -12,6 +12,7 @@
    __vdso_clock_gettime and the others, version LINUX_2.6) so that musl and glibc use them unchanged. */
 #include <stdint.h>
 #include "vdso.h"
+#include "endian.h"
 #include "asm/clock.h"
 #include "asm/barrier.h"
 #include "asm/layout.h"
@@ -39,6 +40,11 @@ static struct vvar *vv;                 /* its page 0, as the kernel writes it *
 typedef uint32_t eword;
 #else
 typedef uint64_t eword;
+#endif
+#ifdef ARCH_HASH64                       /* a word of its hash table */
+typedef uint64_t hword;
+#else
+typedef uint32_t hword;
 #endif
 struct ehdr {
     uint8_t ident[16];
@@ -104,7 +110,7 @@ static int build(uint8_t *page)
     uint64_t at = sizeof(struct ehdr);
     uint64_t ph_at = at;            at += 2 * sizeof(struct phdr);
     uint64_t dyn_at = at;           at += 10 * 2 * sizeof(eword);
-    uint64_t hash_at = at;          at += (2 + 1 + (uint64_t)NSYM) * 4;
+    uint64_t hash_at = at;          at += (2 + 1 + (uint64_t)NSYM) * sizeof(hword);
     at = (at + 7) & ~7UL;
     uint64_t sym_at = at;           at += (uint64_t)NSYM * sizeof(struct sym);
     uint64_t versym_at = at;        at += (uint64_t)NSYM * 2;
@@ -137,6 +143,7 @@ static int build(uint8_t *page)
     struct ehdr *e = (struct ehdr *)page;
     memcpy(e->ident, "\177ELF\2\1\1", 7);   /* 64-bit, little-endian, version 1 */
     e->ident[4] = sizeof(eword) / 4;    /* (or 32-bit) */
+    e->ident[5] = CPU_BIG_ENDIAN ? 2 : 1;
     e->type = 3;                        /* ET_DYN */
     e->machine = ELF_MACHINE;
     e->version = 1;
@@ -166,7 +173,7 @@ static int build(uint8_t *page)
     memcpy(dyn, d, sizeof d);
 
     /* one bucket: every symbol on its chain */
-    uint32_t *h = (uint32_t *)(page + hash_at);
+    hword *h = (hword *)(page + hash_at);
     h[0] = 1;
     h[1] = (uint32_t)NSYM;
     h[2] = (uint32_t)NSYM - 1;
