@@ -453,6 +453,9 @@ static uint16_t wow64_setup(const struct image *exe, const struct image *ntdll, 
     W32(p32, 0x5C, lo32((void *)u64(peb + 0xA8)));
     W32(p32, 0x60, lo32((void *)u64(peb + 0xB0)));
     W32(p32, 0x64, u32(peb + 0xB8));            /* NumberOfProcessors */
+    W32(p32, 0x68, u32(peb + 0xBC));            /* NtGlobalFlag (NOT_GFLAG32: a test's, the heap's checks) */
+    if (getenv("NOT_GFLAG32"))
+        W32(p32, 0x68, (uint32_t)strtoul(getenv("NOT_GFLAG32"), 0, 0));
     W64(p32, 0x70, u64(peb + 0xC0));            /* CriticalSectionTimeout */
     W32(p32, 0x78, u64(peb + 0xC8));            /* HeapSegmentReserve, HeapSegmentCommit, the decommit thresholds */
     W32(p32, 0x7C, u64(peb + 0xD0));
