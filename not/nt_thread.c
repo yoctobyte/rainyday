@@ -404,7 +404,7 @@ static void grown_then_retry(struct call *c, int64_t r)
         done(c, STATUS_UNSUCCESSFUL);
         return;
     }
-    poke(c->q.pid, c->q.teb + 0x10, &c->v[4], 8);
+    poke(c->q.pid, c->v[5], &c->v[4], c->v[6]);   /* (its TEB's StackLimit: a TEB32's 4 bytes) */
     get_context(c, c->v[3], retry_saved);
 }
 
@@ -417,8 +417,18 @@ void exception(struct call *c)
     c->v[3] = (c->q.rsp - EXC_FRAME) & ~15ull;
     if (c->v[0] == 14 && c->q.teb) {    /* its stack, reserved but not committed: grow it */
         uint64_t limit = 0, bottom = 0, a = c->v[2];
-        peek(c->q.pid, c->q.teb + 0x10, &limit, 8);
-        peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
+        int32_t wo = 0;
+        c->v[5] = c->q.teb + 0x10, c->v[6] = 8;
+        if (c->q.rip < 0x100000000ull && !peek(c->q.pid, c->q.teb + 0x180C, &wo, 4) && wo) {
+            uint32_t l32 = 0, b32 = 0;  /* (a 32-bit program's fault, 0200: its TEB32's stack, StackLimit and
+                                           DeallocationStack; the TEB64's are wow64's own) */
+            peek(c->q.pid, c->q.teb + wo + 0x8, &l32, 4);
+            peek(c->q.pid, c->q.teb + wo + 0xE0C, &b32, 4);
+            limit = l32, bottom = b32, c->v[5] = c->q.teb + wo + 0x8, c->v[6] = 4;
+        } else {
+            peek(c->q.pid, c->q.teb + 0x10, &limit, 8);
+            peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
+        }
         if (bottom && a >= bottom && a < limit && limit - (a & ~0xFFFull) <= (64u << 20)) {
             /* (16 KiB more than the fault needs: room for the CONTEXT the retry goes through) */
             uint64_t lo = (a & ~0xFFFull) > bottom + 0x4000 ? (a & ~0xFFFull) - 0x4000 : bottom;
@@ -436,11 +446,16 @@ void exception(struct call *c)
             char m[160];                /* (what recursed: the return addresses at its stack's end) */
             for (int i = 0, k = 0; i < 4096 && k < 24; i++) {
                 uint64_t v;
-                if (peek(c->q.pid, c->q.rsp + 8 * (uint64_t)i, &v, 8))
+                if (c->v[6] == 4) {     /* (a 32-bit stack: 4-byte return addresses) */
+                    uint32_t v32;
+                    if (peek(c->q.pid, c->q.rsp + 4 * (uint64_t)i, &v32, 4))
+                        break;
+                    v = v32;
+                } else if (peek(c->q.pid, c->q.rsp + 8 * (uint64_t)i, &v, 8))
                     break;
                 nt_where(c, v, m, sizeof m);
                 if (m[0]) {
-                    fprintf(stderr, "not:   overflow stack +%#x: %s\n", 8 * i, m);
+                    fprintf(stderr, "not:   overflow stack +%#x: %s\n", (int)c->v[6] * i, m);
                     k++;
                 }
             }
