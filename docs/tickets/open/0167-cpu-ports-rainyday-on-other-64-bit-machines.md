@@ -391,7 +391,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   was 1.7 KiB from it. They are kmalloc'd now (net.c's eth_send, ip_send and ping's answer; tcp.c). The deepest use seen in 11 to 15
   network, mount and cgroup tests, of 16 KiB (MIPS: 24), before and after: clang aarch64 12160, 4800; x86-64 11080, 4344; armv7 11328,
   4856; i686 10272, 4200; riscv32 11256, 4808; MIPS 13768, 5336; pxx aarch64 15184, 8176; its -O3 over, 10240. Measured with a stack
-  filled at the fork and looked at when it is freed (not in the tree). TCP's speed was not measured again.
+  filled at the fork and looked at when it is freed (not in the tree). TCP's speed (x86-64,
+  virtio-net on QEMU's user network, two CPUs, three runs each, measured by the kernel's side): sending 18 to 19 MiB/s before, 19 to 22
+  after; receiving 51 to 56 before, 118 to 129 after (why so much was not looked into). A pxx build of x86-64: eight network tests pass.
 - 2026-12-24: pxx a0fbc6a04f, aarch64: the Image 4.0 MB (7.8 before; clang 1.2), nfttest about twice clang's time (three times before).
   Twelve machines; units 157 of 159 (conntest misses its 5 ms, mapsbigtest read 23,010 lines but took too long). -O3: 8% larger, no faster to speak of.
 - 2026-12-24: **ARMv6: the SD card and a screen** (QEMU's raspi0 with the Zero's and the Zero W's device tree; no board yet). dev/sdhci.c, a
