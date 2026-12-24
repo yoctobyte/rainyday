@@ -13,6 +13,7 @@
 #include "asm/layout.h"
 #include "asm/smp.h"
 #include "../../nospec.h"
+#include "x86.h"
 
 void cpu_load_tls(const uint64_t tls[3]);
 
@@ -51,6 +52,7 @@ void arch_thread_init(struct proc *p, uint8_t *block)
 void arch_switch_in(struct proc *p)
 {
     fpu_restore(p->arch.fx);
+    cpu_ibpb_switch(p);                 /* (0163: Spectre v2) */
     cpu_load_tls(p->arch.tls);
     /* its selectors (loading one loads its base: the bases after them).
        The kernel's own code uses none of these four */

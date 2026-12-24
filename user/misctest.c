@@ -219,6 +219,13 @@ static void spectre_v1_test(void)
         if (!strncmp(v, "Vulnerable", 10))
             printf("misctest: FAIL spectre_v1 says %s", v), bad = 1;
     }
+    fd = open("/sys/devices/system/cpu/vulnerabilities/spectre_v2", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, v, sizeof v - 1);
+        v[n > 0 ? n : 0] = 0;
+        close(fd);
+        printf("misctest: spectre_v2: %s", v);
+    }
     errno = 0;
     if (write(1, (const void *)0xffff800000000000ul, 1) != -1 || errno != EFAULT)
         printf("misctest: FAIL a kernel address written out: errno %d\n", errno), bad = 1;

@@ -13,6 +13,10 @@ ifeq ($(TOOLCHAIN),gcc)
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fstack-protector-strong -mstack-protector-guard=global \
            -mno-red-zone -mcmodel=kernel -mgeneral-regs-only \
            -fno-asynchronous-unwind-tables -fno-builtin $(INCLUDES)
+# retpolines (0163: Spectre v2): indirect branches as calls to retpoline.S's thunks
+RETPOLINE := $(if $(shell $(CC) --version 2>/dev/null | grep -i clang),-mretpoline-external-thunk,-mindirect-branch=thunk-extern -mindirect-branch-register)
+CFLAGS  += $(RETPOLINE)
+ARCH_SRCS += arch/x86_64/retpoline.S
 COMPILE  = $(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/arch/x86_64/canary.o: CFLAGS += -fno-stack-protector   # (its frame is open while the guard changes)
 LINK     = $(CC) -nostdlib -static -no-pie -Wl,--build-id=none \
@@ -26,6 +30,7 @@ LINK_CHECK = @! command -v readelf >/dev/null || readelf -lW $@ | awk 'function 
              $$1 == "LOAD" { d = h($$2) - h($$4) % 4294967296; if (n++ && d != d0) { print "rainyday.elf: segments not flat in the file (a multiboot loader would misplace .data)"; bad = 1 } d0 = d } \
              END { exit bad }' || { rm -f $@; exit 1; }
 else
+ARCH_SRCS += arch/x86_64/noretpoline.c
 # --freestanding: no C runtime pulled into the objects, only the freestanding
 # headers (stdint.h, stddef.h, stdarg.h); --link with it supplies no _start.
 # The kernel must not touch SSE registers (user state lives there) and lives
