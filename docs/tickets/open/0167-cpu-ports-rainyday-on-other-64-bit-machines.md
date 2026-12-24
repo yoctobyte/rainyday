@@ -276,3 +276,10 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   no EFI stub; no pxx build; a whole distribution not tried. A CPU with both Smstateen and an IMSIC (QEMU's `-cpu max`) panics at boot:
   the first write to `siselect` is an illegal instruction. Machine mode has to allow it; for riscv64 it does, for riscv32 it did not with
   QEMU 10.2.1 and its OpenSBI 1.8 (which of the two is at fault was not looked into). archtest.sh leaves the extension off.
+- 2026-12-24: **s390x begun; the design.** 64 bits, big-endian, QEMU's `s390-ccw-virtio`, z13 or newer. *Address spaces:* page tables have no
+  "user" bit, so programs get a space of their own: the kernel runs in the primary space (CR1), programs in the home space or the secondary one,
+  user copies by MVCOS. A kernel address is then nothing to a program at all, and a stray user pointer nothing to the kernel.
+  *Boot:* an ELF file entered at 0x10000, where QEMU puts the command line and the initrd's place in the parameter area (0x10400).
+  *Of its own, no device tree:* the console by SCLP, memory's size from it, virtio over channel I/O (virtio-ccw), no PCI at first; prefix
+  pages (lowcore) for traps; SIGP for other CPUs; TOD clock and CPU timer. arch/common/vm.c, smp.c and timer.c are to serve; dtb.c is not.
+  *Steps:* 1 boot and console, 2 tables, traps, clock, 3 programs (the unit tests), 4 virtio-ccw, 5 other CPUs.
