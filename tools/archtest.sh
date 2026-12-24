@@ -144,6 +144,9 @@ aarch64)
   disks=1 msi=none
   run cortex-a57 1 -machine virt -cpu cortex-a57 "${mmio[@]}"
   run max-el2-gicv3-smp4 4 -machine virt,virtualization=on,gic-version=3 -cpu max "${mmio[@]}"
+  kargs=pti=on                  # (KPTI: 0163)
+  run cortex-a72-pti 2 -machine virt -cpu cortex-a72 "${mmio[@]}"
+  kargs=
   # by UEFI firmware (Debian's and Ubuntu's qemu-efi-aarch64; AAVMF=... another), which has a device tree without ACPI
   uefi=${AAVMF:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}
   [[ -r $uefi ]] || echo "archtest: no $uefi: the UEFI machines fail"

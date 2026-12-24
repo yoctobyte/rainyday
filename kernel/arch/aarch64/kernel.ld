@@ -6,6 +6,8 @@ SECTIONS
 {
     . = 0xFFFFFFFF80000000;
     .text : { *(.head.text) *(.text .text.*) } :text
+    . = ALIGN(4096);
+    _etext = .;
     .rodata : { *(.rodata .rodata.*) } :text
     . = ALIGN(4096);
     __data_start = .;

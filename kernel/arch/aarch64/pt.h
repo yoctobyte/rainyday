@@ -22,6 +22,7 @@ extern uint64_t boot_pgd[512], direct_pud[512];         /* boot.S */
 #define D_ISH   (3UL << 8)
 #define D_AF    (1UL << 10)
 #define D_NG    (1UL << 11)             /* not global: gone when TTBR0 changes hands */
+extern uint64_t pt_kernel_ng;           /* D_NG with KPTI (vm.c), else 0 */
 #define D_PXN   (1UL << 53)
 #define D_UXN   (1UL << 54)
 #define D_ADDR(e) ((e) & 0x0000FFFFFFFFF000UL)
@@ -43,7 +44,7 @@ static inline uint64_t pt_hw(uint64_t f, int user)
     if (user)
         d |= D_NG | D_PXN | (f & PTE_U ? D_USER : 0) | (f & PTE_NX ? D_UXN : 0);
     else
-        d |= D_UXN | (f & PTE_NX ? D_PXN : 0);
+        d |= D_UXN | pt_kernel_ng | (f & PTE_NX ? D_PXN : 0);
     return d;
 }
 

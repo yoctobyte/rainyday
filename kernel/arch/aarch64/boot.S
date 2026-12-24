@@ -339,6 +339,21 @@ secondary_start:
 1:      wfi
         b       1b
 
+/* ttbr1_load(pa): the kernel's tables are those at pa from here on. Called at
+   its physical address, while TTBR0 still has the identity map: between the
+   old tables and the new ones there are none, so no TLB ever has both. */
+        .globl ttbr1_load
+ttbr1_load:
+        adrp    x1, empty_pgd
+        msr     ttbr1_el1, x1
+        isb
+        tlbi    vmalle1
+        dsb     nsh
+        isb
+        msr     ttbr1_el1, x0
+        isb
+        ret
+
         .ltorg
 
         .section .data
@@ -348,9 +363,10 @@ kernel_delta:   .quad 0
 boot_dtb:       .quad 0
 
         .section .bss.pages, "aw", %nobits
-        .balign 4096
-        .globl boot_pgd, direct_pud, empty_pgd, boot_stack, boot_stack_top
+        .balign 8192
+        .globl kpti_pgd, boot_pgd, direct_pud, empty_pgd, boot_stack, boot_stack_top
 boot_pgd:       .skip 4096
+kpti_pgd:       .skip 4096              /* (right after it: entry.S) what a program runs on with KPTI */
 direct_pud:     .skip 4096
 image_pud:      .skip 4096
 image_pmd:      .skip 4096

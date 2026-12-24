@@ -46,6 +46,57 @@ vectors:
         BAD
         .balign 128
 
+/* KPTI (0163; pti=on, vm.c). A program runs with TTBR1 at kpti_pgd, whose
+   only page of the kernel is this one, and with an ASID of its own: TTBR1
+   holds the ASID then (TCR_EL1.A1), the kernel's even, the program's the
+   next. kpti_pgd is the page after boot_pgd: two bits of TTBR1 tell the two
+   apart, so that one write changes both. These vectors stand in for the ones
+   above, which they go on to. Between the two sets of tables only
+   TPIDRRO_EL0 (in; a program always reads 0) and FAR_EL1 (out) are there
+   to hold a register. */
+#define KPTI_PGD  (1 << 12)
+#define KPTI_ASID (1 << 48)
+
+        .macro KPTI_KERNEL
+        .balign 128
+        b       vectors + (. - kpti_vectors)
+        .endm
+
+        .macro KPTI_USER
+        .balign 128
+1:      msr     tpidrro_el0, x0
+        mrs     x0, ttbr1_el1
+        bic     x0, x0, #KPTI_PGD
+        bic     x0, x0, #KPTI_ASID
+        msr     ttbr1_el1, x0
+        isb
+        mrs     x0, tpidrro_el0
+        msr     tpidrro_el0, xzr
+        b       vectors + (1b - kpti_vectors)
+        .endm
+
+        .balign 4096
+        .globl kpti_vectors
+kpti_vectors:
+        .rept   8
+        KPTI_KERNEL
+        .endr
+        .rept   8
+        KPTI_USER
+        .endr
+kpti_exit:
+        msr     far_el1, x30
+        mrs     x30, ttbr1_el1
+        orr     x30, x30, #KPTI_PGD
+        orr     x30, x30, #KPTI_ASID
+        msr     ttbr1_el1, x30
+        isb
+        mrs     x30, far_el1
+        eret
+        dsb     nsh                             /* (no speculation past the ERET) */
+        isb
+        .balign 4096
+
         /* x2..x30, and what the exception left in system registers; x1 the
            interrupted stack pointer, x0 the kind */
         .macro SAVE_REST
@@ -108,6 +159,9 @@ trap_exit:
         b.ne    1f
         ldr     x1, [sp, #TF_SP]                /* (back to the kernel: SP ends where it was) */
         msr     sp_el0, x1
+        adrp    x1, kpti_on
+        ldr     w1, [x1, #:lo12:kpti_on]
+        cmp     w1, #1                          /* (eq from here to the end: by kpti_exit) */
 1:      ldp     x0, x1, [sp, #TF_X(0)]
         ldp     x2, x3, [sp, #TF_X(2)]
         ldp     x4, x5, [sp, #TF_X(4)]
@@ -125,6 +179,7 @@ trap_exit:
         ldp     x28, x29, [sp, #TF_X(28)]
         ldr     x30, [sp, #TF_X(30)]
         add     sp, sp, #TF_SIZE
+        b.eq    kpti_exit
         eret
         dsb     nsh                             /* (no speculation past the ERET) */
         isb
