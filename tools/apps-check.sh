@@ -107,7 +107,7 @@ for name in "${names[@]}"; do
                 title='redblue.jxl*' colours='red blue' ;;
     # round 3 (12-16, 0152): DirectDraw and Direct3D 9 (DOSBox-X), and a desktop program (WinMerge). gl=1: Mesa's opengl32 (softpipe) in
     #  system32, for Wine's wined3d under their d3d9/d3d11/ddraw (Wine 11.0's: rulswtest's APP closure, 0145)
-    dosboxx)    # (a DOS program's VGA picture through DOSBox-X's SDL 1 on SDL's windib (GDI) driver, its surface output:
+    dosboxx|dosboxx32)    # (a DOS program's VGA picture through DOSBox-X's SDL 1 on SDL's windib (GDI) driver, its surface output:
                 #  redblue.com fills mode 13h half red, half blue; the window titled by the program running)
                 app='dosbox-x.exe -nopromptfolder -set "sdl videodriver=windib" -set "sdl output=surface" -c "mount c C:/apps" -c "c:" -c "redblue.com"'
                 title='DOSBox-X*REDBLUE*' colours='red blue' mem=2G secs=40 ;;
