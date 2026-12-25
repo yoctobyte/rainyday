@@ -1235,15 +1235,6 @@ int w32k32_args_in(struct call *c)
         }
         return 0;
     }
-    if (!strcmp(name, "NtUserMessageCall") && a_get(c, 4) && a_get(c, 5) != 0x02B8 /* FNID_SENDMESSAGECALLBACK */ &&
-        o->nout < 4) {                  /* (its ResultInfo, a ULONG_PTR: 4 bytes in a 32-bit program; NOT wrote 8, over
-                                           what came after it on the caller's stack) */
-        uint64_t p = a_get(c, 4), q = conv_in(c, o, K_PTR, p);
-        if (q != (uint64_t)-1) {
-            a_set(c, 4, q);
-            o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)K_PTR };
-        }
-    }
     if (!strcmp(name, "NtUserMessageCall") && a_get(c, 3) && o->nout < 4) {
         /* (a message's lParam structure with pointer-sized fields: a window procedure's DefWindowProc, or a
            SendMessage to another thread's window; back after it where the answer is in it) */

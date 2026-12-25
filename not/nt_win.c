@@ -296,6 +296,12 @@ static void show_cmd_go(struct call *c, uint32_t w, uint32_t cmd, uint64_t value
 enum { CBT_FOCUS = 1, CBT_ACTIVE, CBT_FOREGROUND, CBT_MINMAX };
 struct cbtgo;
 static void cbt_go(struct call *c, struct cbtgo *g);
+/* a window procedure's LRESULT at a program's ResultInfo: its pointer size (4 bytes in a WoW64 process's, 0200) */
+static int poke_lr(int pid, uint64_t at, const uint64_t *v)
+{
+    return poke(pid, at, v, w32k_wow(pid) ? 4 : 8);
+}
+
 static void cbt_begin(struct call *c, int kind, uint32_t w, uint32_t cmd, int dwp, uint64_t result_at, uint64_t value);
 static int hooked(struct call *c, int id);
 static int hook_first(struct call *c, int id, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
@@ -3962,7 +3968,7 @@ static void wstate_done(struct call *c, struct winpos *p)
     if (s->sysc) {
         uint64_t zero = 0;
         if (s->result_at)
-            poke(c->q.pid, s->result_at, &zero, 8);
+            poke_lr(c->q.pid, s->result_at, &zero);
         callback_finish(c, 1);
     } else
         callback_finish(c, s->p.value);
@@ -4088,7 +4094,7 @@ static void track_go(void)
         tracking = 0;
         uint64_t zero = 0;
         if (t->result_at)
-            poke(t->c->q.pid, t->result_at, &zero, 8);
+            poke_lr(t->c->q.pid, t->result_at, &zero);
         int had = t->c->v[11] == 0xCA11BAC4ull;     /* (a callback made: t is its state, freed with it) */
         callback_finish(t->c, 1);
         if (!had)
@@ -4119,7 +4125,7 @@ static void pos_end(struct call *c, struct posmsg *s)
 {
     uint64_t zero = 0;
     if (s->result_at)
-        poke(c->q.pid, s->result_at, &zero, 8);
+        poke_lr(c->q.pid, s->result_at, &zero);
     if (s->called)
         callback_finish(c, 1);          /* (frees s) */
     else {
@@ -4201,7 +4207,7 @@ static void sys_closed(struct call *c, void *state, const void *res, uint32_t le
     uint64_t zero = 0;
     cbwnd_clear(c);
     if (s->result_at)
-        poke(c->q.pid, s->result_at, &zero, 8);
+        poke_lr(c->q.pid, s->result_at, &zero);
     callback_finish(c, 1);
 }
 
@@ -4216,7 +4222,7 @@ static void print_done(struct call *c, void *state, const void *res, uint32_t le
     uint64_t zero = 0;
     cbwnd_clear(c);
     if (s->result_at)
-        poke(c->q.pid, s->result_at, &zero, 8);
+        poke_lr(c->q.pid, s->result_at, &zero);
     if (!callback_running(c))
         free(s);                        /* (no callback ran: s is no callback's) */
     callback_finish(c, 1);
@@ -4429,7 +4435,7 @@ static void def_window_proc(struct call *c, uint32_t w)
         fprintf(stderr, "not: DefWindowProc (win32k's part): message %#x not implemented\n", msg);
     }
     if (arg(c, 4))
-        poke(c->q.pid, arg(c, 4), &result, 8);
+        poke_lr(c->q.pid, arg(c, 4), &result);
     done_value(c, 1);
 }
 
@@ -4609,7 +4615,7 @@ static void waiter_finish(struct waiter *wt)
         return;
     }
     if (wt->result_at)
-        poke(wt->pid, wt->result_at + (wt->kind ? 8 : 0), &wt->result, 8);
+        poke_lr(wt->pid, wt->result_at + (wt->kind ? 8 : 0), &wt->result);
     callback_finish(wt->c, 1);
     free(wt);
 }
@@ -4901,7 +4907,7 @@ static void send_done(struct call *c, void *state, const void *res, uint32_t len
     uint64_t r = cb_result(res, len);
     cbwnd_clear(c);
     if (s->result_at)
-        poke(c->q.pid, s->result_at, &r, 8);
+        poke_lr(c->q.pid, s->result_at, &r);
     if (s->cb[0] && !status) {          /* (SendMessageCallback within the thread: its callback at once, as win32k) */
         uint64_t a[5] = { s->cb[0], s->hwnd, s->msg, s->cb[1], r };
         user_callback(c, 1, a, sizeof a, send_async_done, s);
@@ -4944,7 +4950,7 @@ void nt_user_message_call(struct call *c)
     if (!w && (sendish || type == FNID_DEFWINDOWPROC)) {    /* (no such window: 0, as Windows) */
         uint64_t zero = 0;              /* (win32k writes its result back whatever happened: user32 returns it) */
         if (arg(c, 4))
-            poke(c->q.pid, arg(c, 4), &zero, 8);
+            poke_lr(c->q.pid, arg(c, 4), &zero);
         set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
         done_value(c, type == FNID_SENDMESSAGE || type == FNID_SENDMESSAGEWTOOPTION);
         return;
@@ -4956,7 +4962,7 @@ void nt_user_message_call(struct call *c)
     fprintf(stderr, "not: NtUserMessageCall: type %#x (message %#x) not implemented\n", type, (uint32_t)arg(c, 1));
     uint64_t zero = 0;
     if (arg(c, 4))
-        poke(c->q.pid, arg(c, 4), &zero, 8);
+        poke_lr(c->q.pid, arg(c, 4), &zero);
     done_value(c, 0);
 }
 
@@ -6072,7 +6078,7 @@ static void ml_finish(void)
             post(l->owner, 0x0111 /* WM_COMMAND */, l->result & 0xFFFF, 0);
         uint64_t zero = 0;
         if (l->result_at)
-            poke(l->c->q.pid, l->result_at, &zero, 8);
+            poke_lr(l->c->q.pid, l->result_at, &zero);
         value = 1;
     } else if (l->flags & TPM_RETURNCMD)
         value = l->chosen ? l->result : 0;
@@ -6338,7 +6344,7 @@ static void ml_start_bar(struct call *c, uint32_t w, int32_t sx, int32_t sy, uin
     if (!l) {
         uint64_t zero = 0;
         if (result_at)
-            poke(c->q.pid, result_at, &zero, 8);
+            poke_lr(c->q.pid, result_at, &zero);
         done_value(c, 1);
         return;
     }
@@ -6362,7 +6368,7 @@ static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t resul
     if (!l) {
         uint64_t zero = 0;
         if (result_at)
-            poke(c->q.pid, result_at, &zero, 8);
+            poke_lr(c->q.pid, result_at, &zero);
         done_value(c, 1);
         return;
     }
@@ -6435,7 +6441,7 @@ static void ml_start_sys(struct call *c, uint32_t w, int32_t sx, int32_t sy, int
     if (!l) {
         uint64_t zero = 0;
         if (result_at)
-            poke(c->q.pid, result_at, &zero, 8);
+            poke_lr(c->q.pid, result_at, &zero);
         done_value(c, 1);
         return;
     }
@@ -6489,7 +6495,7 @@ static void dwp_painted(struct call *c, void *state, const void *res, uint32_t l
     display_flush();
     uint64_t zero = 0;
     if (s->result_at)
-        poke(c->q.pid, s->result_at, &zero, 8);
+        poke_lr(c->q.pid, s->result_at, &zero);
     callback_finish(c, 1);              /* (frees s) */
 }
 
@@ -6506,7 +6512,7 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at)
         free(s);
         uint64_t zero = 0;
         if (result_at)
-            poke(c->q.pid, result_at, &zero, 8);
+            poke_lr(c->q.pid, result_at, &zero);
         done_value(c, 1);
         return;
     }
@@ -8031,7 +8037,7 @@ static void focus_step(struct call *c, struct focusing *s)
     if (s->dwp) {                       /* (DefWindowProc's: its result 0, the call's 1) */
         uint64_t zero = 0;
         if (s->result_at)
-            poke(c->q.pid, s->result_at, &zero, 8);
+            poke_lr(c->q.pid, s->result_at, &zero);
         r = 1;
     }
     if (!s->called)                     /* (else within a callback chain: s freed with its end) */
@@ -8714,7 +8720,7 @@ static uint64_t dwp_cursor_pick(uint32_t w, uint64_t lp)
 static void dwp_cursor_done(struct call *c, struct dwpcur *d, uint64_t r, int called)
 {
     if (d->result_at)
-        poke(c->q.pid, d->result_at, &r, 8);
+        poke_lr(c->q.pid, d->result_at, &r);
     display_flush();
     if (called)
         callback_finish(c, 1);
@@ -9948,7 +9954,7 @@ static void next_wndproc_hook(struct call *c, int ret)
     uint64_t *st = next >= 0 ? malloc(sizeof *st) : 0;
     if (!st) {                          /* (the last hook: nothing more, 0) */
         if (arg(c, 4))
-            poke(c->q.pid, arg(c, 4), &zero, 8);
+            poke_lr(c->q.pid, arg(c, 4), &zero);
         done_value(c, 0);
         return;
     }
