@@ -134,7 +134,7 @@ for name in "${names[@]}"; do
                 pre+=" && { timeout -s KILL 60 ../../apps/w64devkit-sh/bin/sh-unabashed.exe -c 'echo sh says hi' > /tmp/bg-sh.out 2>&1; echo \"sh status \$?\" >> /tmp/bg-sh.out; }"
                 app='bin/make.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
                 out=('rulsw: bg-sh.out> sh says hi' 'rulsw: bg-sh.out> sh status 0') ;;
-    teeworlds)  # (OpenGL from a real program, 0161: Teeworlds 0.7.5, SDL2's window and GL context on Mesa's WGL
+    teeworlds|teeworlds32)  # (OpenGL from a real program, 0161: Teeworlds 0.7.5, SDL2's window and GL context on Mesa's WGL
                 #  (softpipe); its first-run menu drawn by OpenGL alone: white, its text and flags from textures)
                 app='teeworlds.exe' title='Teeworlds' colours=white gl=1 mem=2G secs=90 ;;
     w64devkit)  # (a toolchain, 0161: w64devkit's make builds user/apps/cc (gcc for each file; cc1, as, collect2, ld:
@@ -190,7 +190,12 @@ for name in "${names[@]}"; do
   [[ -n ${APPS_MAPS_AT:-} ]] && pre+=" && { (sleep ${APPS_MAPS_AT}; m=; n=0; for f in /proc/[0-9]*/maps; do c=\$(wc -l < \$f); [ \$c -gt \$n ] && n=\$c m=\$f; done 2>/dev/null; sed 's/^/rulsw: app maps /' \$m) & }"
    # (APPS_MAPS_AT=N: N s in, the biggest process's maps once, on its console: to place a sampled RIP, 0153)
   files=
-  if ((gl)); then
+  if ((gl)) && [[ $name == *32 ]]; then   # (a 32-bit program: Mesa's i386 GL, WOW32's mesa/, beside it: system32 is
+    mesa=${WOW32:-}/mesa                 #  syswow64 to it, 0200)
+    [[ -f $mesa/opengl32.dll ]] || { echo "apps-check: $name: 32-bit GL needs WOW32 with mesa/ (tools/wow32-build.sh MESA32)"; failed+=("$name"); continue; }
+    files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
+    pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ../../apps/$name/"
+  elif ((gl)); then
     mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out}
     [[ -f $mesa/opengl32.dll ]] || "$here/mesa-build.sh" "$mesa" > /dev/null || exit 1
     files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
