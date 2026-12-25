@@ -8,6 +8,8 @@
 #  - api-ms-win-core-path-l1-1-0.dll: Wine's PathCch* (kernelbase's path.c, that part as it is; WINE_SRC: its tree)
 #   tools/not-winrt.sh OUTDIR
 #   ROS_SYSTEM32=dir  ReactOS's system32 (ucrtbase)
+#   WINRT_ARCH=i386   the 32-bit set (WoW64, 0200): i686-w64-mingw32-gcc, ROS_SYSTEM32 the i386 system32 (syswow64);
+#                     no vcruntime140/msvcp140 (no 32-bit Wine PE build: a 32-bit program carries its own, as Python does)
 #   WINE_PE=dir       Wine's 64-bit PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG, built
 #                     first if not yet; until 0145 the host's wine package's)
 set -euo pipefail
@@ -15,15 +17,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$1
 s32=${ROS_SYSTEM32:?ROS_SYSTEM32: ReactOS system32}
 wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
-[[ -n ${WINE_PE:-} || -f $wine/vcruntime140.dll ]] || "$here/wine-build.sh" "$wine" >&2 || exit 1
+i386=0; [[ ${WINRT_ARCH:-} == i386 ]] && i386=1
+((i386)) || [[ -n ${WINE_PE:-} || -f $wine/vcruntime140.dll ]] || "$here/wine-build.sh" "$wine" >&2 || exit 1
 CC=${MINGW_CC:-x86_64-w64-mingw32-gcc}
+entry=DllMain kill=
+((i386)) && CC=${MINGW_CC:-i686-w64-mingw32-gcc} entry=_DllMain@12 kill=-Wl,--kill-at   # (stdcall: undecorated exports)
 pt="python3 -I $here/pe-tool.py"
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-winrt.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
 ucrt=$s32/$(ls "$s32" | grep -ix ucrtbase.dll | head -1)
-for f in vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll \
-         msvcp140_codecvt_ids.dll; do
+((i386)) && wrt= || wrt="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
+ msvcp140_codecvt_ids.dll"
+for f in $wrt; do
   [[ -f $wine/$f ]] || { echo "not-winrt: no $f in $wine" >&2; continue; }
   cp "$wine/$f" "$out/$f"
   if $pt imports "$out/$f" kernelbase.dll | grep -q .; then $pt rename-import "$out/$f" kernelbase.dll kernel32.dll; fi
@@ -35,7 +41,7 @@ $pt exports "$ucrt" | awk '{print $1 "=ucrtbase." $1}' > "$b/ucrt.exp"
 for s in conio convert environment filesystem heap locale math multibyte private process runtime stdio string time utility; do
   n=api-ms-win-crt-$s-l1-1-0
   { echo "LIBRARY $n.dll"; echo EXPORTS; cat "$b/ucrt.exp"; } > "$b/$n.def"
-  $CC -shared -nostdlib -Wl,--entry,DllMain -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
+  $CC -shared -nostdlib -Wl,--entry,$entry -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
 done
 # api-ms-win-core-path-l1-1-0.dll (Windows 8's PathCch*, PathAlloc*: Python 3.9+ imports it; ReactOS has none, 0161):
 # Wine's own, the section of kernelbase's path.c that is that API set, as it is, built as the DLL of that name
@@ -47,9 +53,10 @@ if [[ -f $wsrc/dlls/kernelbase/path.c ]]; then
       '#define debugstr_w(s) ""' '#define wine_dbgstr_w(s) ""'
     awk '/^static bool is_slash\( char c \)/{f=1} f{print} f && /^HRESULT WINAPI PathCchStripToRoot/{g=1} g && /^}/{exit}' \
       "$wsrc/dlls/kernelbase/path.c"; } > "$b/pathcch.c"
+  ((i386)) && sed -i 's/\bSIZE_T\b/size_t/g' "$b/pathcch.c"   # (i686: SIZE_T unsigned long, pathcch.h's size_t unsigned int)
   { echo "LIBRARY api-ms-win-core-path-l1-1-0.dll"; echo EXPORTS
     grep -o '^[A-Z]* WINAPI [A-Za-z]*' "$b/pathcch.c" | awk '{print $3}'; } > "$b/pathcch.def"
-  $CC -O2 -w -shared -o "$out/api-ms-win-core-path-l1-1-0.dll" "$b/pathcch.c" "$b/pathcch.def" -lshlwapi
+  $CC -O2 -w -shared $kill -o "$out/api-ms-win-core-path-l1-1-0.dll" "$b/pathcch.c" "$b/pathcch.def" -lshlwapi
 else
   echo "not-winrt: no Wine source at $wsrc: no api-ms-win-core-path-l1-1-0.dll" >&2
 fi
@@ -70,7 +77,7 @@ syn="AcquireSRWLockExclusive AcquireSRWLockShared CancelWaitableTimer CreateEven
 n=api-ms-win-core-synch-l1-2-0
 { echo "LIBRARY $n.dll"; echo EXPORTS
   for f in $syn; do grep -qx "$f" "$b/k32.exp" && echo "$f=kernel32.$f"; done; } > "$b/$n.def"
-$CC -shared -nostdlib -Wl,--entry,DllMain -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
+$CC -shared -nostdlib -Wl,--entry,$entry -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
 # bcryptprimitives.dll (Windows 8's ProcessPrng: Rust's std takes its random numbers there; 0193): over bcrypt's system
 # RNG (BCryptGenRandom, as CPython's os.urandom here), RtlGenRandom (advapi32's SystemFunction036) if that fails
 cat > "$b/bcp.c" <<'C'
@@ -89,5 +96,5 @@ BOOL WINAPI ProcessPrng(PBYTE p, SIZE_T n)
 }
 C
 printf 'LIBRARY bcryptprimitives.dll\nEXPORTS\nProcessPrng\n' > "$b/bcp.def"
-$CC -O2 -shared -o "$out/bcryptprimitives.dll" "$b/bcp.c" "$b/bcp.def" -lbcrypt -ladvapi32
+$CC -O2 -shared $kill -o "$out/bcryptprimitives.dll" "$b/bcp.c" "$b/bcp.def" -lbcrypt -ladvapi32
 echo "not-winrt: $out: $(ls "$out" | wc -l) DLLs"

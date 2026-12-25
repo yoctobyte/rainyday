@@ -196,7 +196,8 @@ for name in "${names[@]}"; do
   fi
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
   app32=
-  if [[ $name == *32 ]]; then           # (a 32-bit program: its DLLs ReactOS i386's, in syswow64 (ROS_SYSWOW64), 0203)
+  exe=${app%% *}; exe=${exe//\'/}        # (32-bit: by the name, NAME32, or by the program's own header, mpg123x86)
+  if [[ $name == *32 ]] || x86_64-w64-mingw32-objdump -f "$dir/$exe" 2>/dev/null | grep -q 'pei-i386'; then   # (a 32-bit program: its DLLs ReactOS i386's, in syswow64 (ROS_SYSWOW64), 0203)
     [[ -n ${ROS_SYSWOW64:-} ]] || { echo "apps-check: $name: 32-bit, needs ROS_SYSWOW64"; failed+=("$name"); continue; }
     for f in "$dir"/*.exe; do           # (an installer: what its own programs and DLLs import too, 7z reading NSIS and SFX)
       x=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-inst.XXXXXX")
