@@ -5,7 +5,7 @@
 #include "random.h"
 #include "proc.h"
 #include "vdso.h"
-#include "landlock.h"
+#include "cred.h"
 #include "mm.h"
 #include "fs.h"
 #include "errno.h"
@@ -379,11 +379,16 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         return r;
     uint64_t start = prog.entry, interp_base = 0;
     if (prog.interp[0]) {
+        /* the dynamic linker runs too: a file the caller may run, as the
+           program itself (a program names any file here, a root's own too) */
         struct inode *iip;
-        if (fs_lookup(fs_root_path(), prog.interp, &iip) < 0)
-            return -ENOENT;
-        if ((r = landlock_path((struct path){ 0, iip }, LL_EXECUTE)) < 0)
-            return r;                   /* (the dynamic linker runs too: Landlock's execute, as Linux's) */
+        struct mount *im;
+        if ((r = find_exec(p->cwd, prog.interp, &iip, &im)) < 0)
+            return r;
+        if (iip->writers > 0)
+            return -ETXTBSY;
+        if (may(iip, 4) < 0)
+            p->exec_gains |= EXEC_UNREAD;       /* (not to be seen by the caller either: do_exec) */
         /* the dynamic linker at the top of the mmap area, as if mapped */
         uint64_t at = dyn_bias(iip, mmap_top, 0, 1);
         r = load_image(p, iip, at, &interp);

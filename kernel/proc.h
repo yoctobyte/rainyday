@@ -278,7 +278,9 @@ struct proc {
     struct fdtable *fdt;        /* descriptors, shared by threads */
     struct ns *ns[8];           /* its namespaces, by NS_* (ns.c); 0: the first one */
     uint32_t walk_resolve;      /* openat2's RESOLVE_ flags, for the path walk (fs/ramfs.c) while it opens */
-    int exec_gains;             /* in an exec that gains privilege, until its ids are the new ones */
+    int exec_gains;             /* EXEC_*: in an exec whose image its caller may not see (yet): no ptrace, mem or core */
+#define EXEC_GAINS  1           /* it gains privilege: until its ids are the new ones */
+#define EXEC_UNREAD 2           /* the program or its dynamic linker may be run and not read: not dumpable after it */
     struct ns *net_use;         /* during a socket's syscall: its network namespace (net_now) */
     struct ns *timens_child;    /* the time namespace its children go in (unshare, setns); 0: its own */
     struct ns *pidns_child;     /* the pid namespace its children go in (unshare, setns); 0: its own */
@@ -536,6 +538,7 @@ int signal_send_process(struct proc *p, int sig);   /* to some thread of p's pro
 
 /* Load the ELF64 executable ip (and its interpreter, if it names one) into
    p's (empty) address space and build the initial stack. Fills in the entry point and the stack pointer. */
+int find_exec(struct path cwd, const char *path, struct inode **ip, struct mount **m);  /* a file the caller may run */
 int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
              char *const envp[], uint64_t *entry, uint64_t *user_rsp);
 

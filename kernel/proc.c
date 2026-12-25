@@ -2172,7 +2172,7 @@ static int exec_ok(struct inode *ip, struct mount *m)
     return landlock_path((struct path){ m, ip }, LL_EXECUTE);
 }
 
-static int find_exec(struct path cwd, const char *path, struct inode **ip, struct mount **m)
+int find_exec(struct path cwd, const char *path, struct inode **ip, struct mount **m)
 {
     struct path p;
     int r = fs_lookup_path(cwd, path, &p);
@@ -2251,8 +2251,10 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
            loader, the old image's end and the close-on-exec closes may
            sleep, before cred_exec (Linux's cred_guard_mutex; the second
            audit's C2) */
-        p->exec_gains = 1;
+        p->exec_gains = EXEC_GAINS;
     }
+    if (may(ip, 4) < 0)
+        p->exec_gains |= EXEC_UNREAD;   /* (nor one its user may run and not read; elf_exec: its dynamic linker) */
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
     struct mm *old = p->mm;
@@ -2321,7 +2323,10 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
     rulsw_exec(p);                      /* (an NT process exec'ing: a Linux one again) */
-    elf_auxv_creds(p, cred_exec(p, ip, nosuid));
+    int secure = cred_exec(p, ip, nosuid);
+    if (p->exec_gains & EXEC_UNREAD)
+        p->dumpable = 0;                /* (Linux's would_dump) */
+    elf_auxv_creds(p, secure);
     keys_exec(p);   /* set-user-id and set-group-id programs */
     p->exec_gains = 0;                  /* (its ids, and dumpable, are the new ones now) */
     p->ss_sp = p->ss_size = 0;          /* no alternate signal stack */
