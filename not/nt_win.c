@@ -1513,6 +1513,8 @@ void nt_user_create_window_ex(struct call *c)
     if (cfnid >= 0x02A1 /* FNID_BUTTON */ && cfnid <= 0x02AA /* FNID_GHOST */) {
         uint64_t pa = A64(OFF_SI + W32K_SERVERINFO_apfnClientA + 8 * (cfnid - 0x029A));
         uint64_t pw = A64(OFF_SI + W32K_SERVERINFO_apfnClientW + 8 * (cfnid - 0x029A));
+        if (w32k_wow(c->q.pid))         /* (a 32-bit process's class has its own user32's procedures: i386's) */
+            pa = w32k32_pfn(1, (int)(cfnid - 0x029A)), pw = w32k32_pfn(0, (int)(cfnid - 0x029A));
         uint64_t *pr = &A64(WND(w, lpfnWndProc));
         if (!ansi_creator && *pr == pa)
             *pr = pw;

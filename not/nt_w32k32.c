@@ -459,6 +459,16 @@ void w32k32_client_pfns(const uint8_t *a, const uint8_t *w, const uint8_t *k)
     w32k32_mirror();
 }
 
+/* the 32-bit user32's apfnClientA (ansi) or apfnClientW entry i (0: not known yet) */
+uint32_t w32k32_pfn(int ansi, int i)
+{
+    if (!apfn32_set || i < 0 || i >= 23)
+        return 0;
+    uint32_t v;
+    memcpy(&v, apfn32 + (ansi ? 0 : W32K32_SERVERINFO_apfnClientW - W32K32_SERVERINFO_apfnClientA) + 4 * i, 4);
+    return v;
+}
+
 /* a CLIENTINFO field of a WoW64 thread's TEB32, by its x64 offset (its i386 one from the mirror's table): the
    value n bytes as x64's, narrowed by the rule */
 int w32k32_ci_poke(int pid, uint64_t teb, uint32_t o64, const void *v, uint32_t n)
