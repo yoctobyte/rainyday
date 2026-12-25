@@ -42,6 +42,25 @@ static LONG CALLBACK said(EXCEPTION_POINTERS *e)
         printf("d2drect: fault at %p (%s+0x%llx), %s %p\n", r->ExceptionAddress, n,
                (unsigned long long)((char *)r->ExceptionAddress - (char *)m),
                r->ExceptionInformation[0] ? "writing" : "reading", (void *)r->ExceptionInformation[1]);
+#ifdef __i386__
+        {   /* (32-bit, 0200: the context's eip and esp, and what looks like return addresses on its stack) */
+            CONTEXT *x = e->ContextRecord;
+            printf("d2drect: eip %08lx esp %08lx ebp %08lx eax %08lx ecx %08lx edx %08lx\n", x->Eip, x->Esp, x->Ebp,
+                   x->Eax, x->Ecx, x->Edx);
+            DWORD *sp = (DWORD *)x->Esp;
+            for (int i = 0, k = 0; sp && i < 256 && k < 8; i++) {
+                HMODULE mm = 0;
+                char nn[MAX_PATH];
+                if (IsBadReadPtr(sp + i, 4))
+                    break;
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCSTR)(ULONG_PTR)sp[i], &mm) && mm && GetModuleFileNameA(mm, nn, sizeof nn)) {
+                    printf("d2drect:   esp+%#x: %s+%#lx\n", 4 * i, nn, (unsigned long)(sp[i] - (DWORD)(ULONG_PTR)mm));
+                    k++;
+                }
+            }
+        }
+#endif
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
