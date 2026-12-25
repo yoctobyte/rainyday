@@ -327,9 +327,11 @@ static int pump(struct ohci *c, int ms);
 /* wait up to ms for the transfer on q: 1 done, -1 failed or timed out */
 static int td_wait(struct ohci *c, struct ed *q, int ms, int *moved, int *stalled)
 {
-    int r = 0;
-    for (int t = 0; (r = td_state(c, q, moved, stalled)) == 0 && t < ms && !c->dead; t += 2)
-        pump(c, 2);
+    int r = 0, late = 0;                /* (late: looked at once more, whatever kept us) */
+    for (long long end = usbhc_ms() + ms; (r = td_state(c, q, moved, stalled)) == 0 && !late && !c->dead;) {
+        late = usbhc_ms() >= end;
+        pump(c, late ? 0 : 2);
+    }
     if (r == 0) {
         ed_clear(c, q, 0);              /* timed out: the rest taken back */
         return -1;

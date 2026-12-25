@@ -253,9 +253,11 @@ static int pump(struct uhci *c, int ms);
 static int td_wait(struct uhci *c, struct qh *q, int first_data, int ndata, int ms, int *moved, int *packets,
                    int *stalled)
 {
-    int r = 0;
-    for (int t = 0; (r = td_state(q, first_data, ndata, moved, packets, stalled)) == 0 && t < ms && !c->dead; t += 2)
-        pump(c, 2);
+    int r = 0, late = 0;                /* (late: looked at once more, whatever kept us) */
+    for (long long end = usbhc_ms() + ms; (r = td_state(q, first_data, ndata, moved, packets, stalled)) == 0 && !late && !c->dead;) {
+        late = usbhc_ms() >= end;
+        pump(c, late ? 0 : 2);
+    }
     if (r == 0) {                       /* timed out: the TDs taken off (the controller past them next frame) */
         q->hw[1] = LINK_T;
         __sync_synchronize();

@@ -29,6 +29,14 @@
    bounce buffer (lib's xhci, ehci, ohci, uhci: BULK_BUF); more was refused
    whole, and each write over 64 KiB failed (0176) */
 #define BULK_PIECE 65536
+/* how long (ms) each stage of a command may take, as Linux's sd: a disk that
+   spins up, a stick that moves its blocks about, a busy host under a VM hold
+   a write for many seconds and are well. (It was 5 s for the status, and one
+   slow write an I/O error.) Before it is a disk of ours, 5 s: something that
+   never answers must not hold up the keyboard's enumeration. */
+#define RW_MS 30000
+#define ASK_MS 5000
+#define TRIES 5                         /* of a command whose transport failed (as many as Linux's sd) */
 #define CBW_SIG 0x43425355u             /* "USBC" */
 #define CSW_SIG 0x53425355u             /* "USBS" */
 
@@ -50,6 +58,7 @@ struct disk {
     size_t buf_len;
     uint8_t block[4096];                /* an edge block, read and written back */
     char name[48];
+    int said;                           /* failures reported */
 };
 
 static struct disk *disks[STORAGE_MAX];
@@ -73,21 +82,43 @@ static void msleep(int ms)
     nanosleep(&t, 0);
 }
 
-/* the device out of a muddle: Bulk-Only Mass Storage Reset, both pipes cleared */
-static void reset_recovery(struct disk *d)
+static long long now_ms(void);
+
+/* the device out of a muddle: Bulk-Only Mass Storage Reset, both pipes
+   cleared; 0, or -1: it does not even answer that */
+static int reset_recovery(struct disk *d)
 {
-    usbdev_control(d->u, 0x21, 0xFF, 0, d->iface, 0, 0);
-    usbdev_clear_halt(d->u, d->ep_in);
-    usbdev_clear_halt(d->u, d->ep_out);
+    int r = usbdev_control(d->u, 0x21, 0xFF, 0, d->iface, 0, 0) < 0 ? -1 : 0;
+    if (usbdev_clear_halt(d->u, d->ep_in) < 0)
+        r = -1;
+    if (usbdev_clear_halt(d->u, d->ep_out) < 0)
+        r = -1;
+    return r;
 }
 
-/* one command: 0 passed, 1 failed (check condition), -1 the transport
-   failed; *residue: what of len was not moved */
+/* the transport failed at a stage begun at t: said, the device reset: -1,
+   or -2 (it is past that) */
+static int broken(struct disk *d, const uint8_t *cdb, const char *stage, long long t)
+{
+    long long took = now_ms() - t;
+    int r = reset_recovery(d);
+    if (d->said < 20) {
+        d->said++;
+        fprintf(stderr, "usbhid: storage %s: command %02x: %s failed after %lld ms; %s\n", d->name, cdb[0], stage, took,
+                r < 0 ? "a reset did not help" : "reset");
+    }
+    return r < 0 ? -2 : -1;
+}
+
+/* one command: 0 passed, 1 failed (check condition), <0 the transport
+   failed (-1: reset, it may be asked again; -2: no use); *residue: what of
+   len was not moved */
 static int bot(struct disk *d, const uint8_t *cdb, int cdb_len, int in, uint8_t *data, uint32_t len,
                uint32_t *residue)
 {
     uint8_t cbw[31], csw[13];
-    int stalled;
+    int stalled, ms = d->online ? RW_MS : ASK_MS;
+    long long t = now_ms();
     memset(cbw, 0, sizeof cbw);
     put_le32(cbw, CBW_SIG);
     put_le32(cbw + 4, ++d->tag);
@@ -96,35 +127,31 @@ static int bot(struct disk *d, const uint8_t *cdb, int cdb_len, int in, uint8_t 
     cbw[13] = (uint8_t)d->lun;
     cbw[14] = (uint8_t)cdb_len;
     memcpy(cbw + 15, cdb, (size_t)cdb_len);
-    if (usbdev_bulk(d->u, d->ep_out, cbw, 31, 5000, &stalled) != 31) {
-        reset_recovery(d);
-        return -1;
-    }
+    if (usbdev_bulk(d->u, d->ep_out, cbw, 31, ms, &stalled) != 31)
+        return broken(d, cdb, "sending it", t);
     int ep = in ? d->ep_in : d->ep_out;
     for (uint32_t done = 0; done < len;) {
         int k = len - done > BULK_PIECE ? BULK_PIECE : (int)(len - done);
-        int r = usbdev_bulk(d->u, ep, data + done, k, 20000, &stalled);
+        t = now_ms();
+        int r = usbdev_bulk(d->u, ep, data + done, k, RW_MS, &stalled);
         if (r < 0 && stalled) {
             usbdev_clear_halt(d->u, ep);        /* (then the status says why) */
             break;
         }
-        if (r < 0) {
-            reset_recovery(d);
-            return -1;
-        }
+        if (r < 0)
+            return broken(d, cdb, "its data", t);
         done += (uint32_t)r;
         if (r < k)
             break;                      /* (short: the device has no more) */
     }
-    int r = usbdev_bulk(d->u, d->ep_in, csw, 13, 5000, &stalled);
+    t = now_ms();
+    int r = usbdev_bulk(d->u, d->ep_in, csw, 13, ms, &stalled);
     if (r < 0 && stalled) {
         usbdev_clear_halt(d->u, d->ep_in);
-        r = usbdev_bulk(d->u, d->ep_in, csw, 13, 5000, &stalled);
+        r = usbdev_bulk(d->u, d->ep_in, csw, 13, ms, &stalled);
     }
-    if (r != 13 || le32(csw) != CSW_SIG || le32(csw + 4) != d->tag || csw[12] > 1) {
-        reset_recovery(d);              /* (phase error, or nonsense) */
-        return -1;
-    }
+    if (r != 13 || le32(csw) != CSW_SIG || le32(csw + 4) != d->tag || csw[12] > 1)
+        return broken(d, cdb, r < 0 ? "its status" : "its status (a phase error, or nonsense)", t);
     *residue = le32(csw + 8);
     return csw[12];
 }
@@ -172,7 +199,7 @@ static int rw_blocks(struct disk *d, uint64_t lba, uint32_t n, uint8_t *buf, int
         put_be(cdb + 10, n, 4);
         len = 16;
     }
-    for (int tries = 0; tries < 2; tries++) {
+    for (int tries = 0, attention = 0; tries < TRIES;) {
         int key, asc;
         uint32_t residue;
         int r = scsi_r(d, cdb, len, !write, buf, n * d->bsize, &key, &asc, &residue);
@@ -180,7 +207,9 @@ static int rw_blocks(struct disk *d, uint64_t lba, uint32_t n, uint8_t *buf, int
             return 0;
         if (r == 0)
             return EIO;                 /* (fewer bytes than blocks) */
-        if (r < 0 || key != 6)          /* (unit attention: once more) */
+        if (r == -1)
+            tries++;                    /* (reset: the same blocks again do no harm) */
+        else if (r < 0 || key != 6 || attention++)      /* (unit attention: once more) */
             return EIO;
     }
     return EIO;
@@ -221,6 +250,23 @@ static int disk_rw(struct disk *d, uint64_t off, uint8_t *buf, uint64_t len, int
         off += n * bs, buf += n * bs, len -= n * bs;
     }
     return 0;
+}
+
+/* what it holds in its cache, to the medium; 0 or an errno */
+static int flush(struct disk *d)
+{
+    uint8_t sync[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    int key, asc;
+    for (int tries = 0, attention = 0; tries < TRIES;) {
+        int r = scsi(d, sync, 10, 0, 0, 0, &key, &asc);
+        if (r == 0 || (r == 1 && key == 5))
+            return 0;                   /* (a disk without a cache may refuse it) */
+        if (r == -1)
+            tries++;
+        else if (r < 0 || key != 6 || attention++)
+            return EIO;
+    }
+    return EIO;
 }
 
 static void trim(char *s, const uint8_t *from, int n)
@@ -523,9 +569,7 @@ void storage_serve(int fd)
     } else if (type == NBD_CMD_READ) {
         err = (uint32_t)disk_rw(d, from, d->buf, len, 0);
     } else if (type == NBD_CMD_FLUSH) {
-        uint8_t sync[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-        int key, asc;
-        scsi(d, sync, 10, 0, 0, 0, &key, &asc);    /* (a disk without a cache may refuse it) */
+        err = (uint32_t)flush(d);
     } else {
         err = EINVAL;
     }

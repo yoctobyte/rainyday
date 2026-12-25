@@ -310,9 +310,11 @@ static int pump(struct ehci *e, int ms);
 /* wait up to ms for the transfer on q (asynchronous): 1 done, -1 failed or timed out */
 static int td_wait(struct ehci *e, struct qh *q, int ms, int *moved, int *stalled)
 {
-    int r = 0;
-    for (int t = 0; (r = td_state(q, moved, stalled)) == 0 && t < ms && !e->dead; t += 2)
-        pump(e, 2);
+    int r = 0, late = 0;                /* (late: looked at once more, whatever kept us) */
+    for (long long end = usbhc_ms() + ms; (r = td_state(q, moved, stalled)) == 0 && !late && !e->dead;) {
+        late = usbhc_ms() >= end;
+        pump(e, late ? 0 : 2);
+    }
     if (r == 0) {                       /* timed out: taken off, its qTDs dropped, put back */
         async_unlink(e, q);
         qh_reset(q, 1);

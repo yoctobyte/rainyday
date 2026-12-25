@@ -72,6 +72,10 @@ struct usbhc *ohci_open(struct vfiodev *d, const struct usb_ops *ops, const char
 struct usbhc *uhci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 struct usbhc *dwc2_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 
+/* the clock waits go by, in ms. (Never the number of times something woke
+   us: each report of a busy mouse on the same controller wakes a wait.) */
+long long usbhc_ms(void);
+
 /* a new device's place: on port of hub (0: a root port) */
 void usbdev_link(struct usbhc *h, struct usbdev *u, struct usbdev *hub, int port, int speed);
 /* once it answers at its address (its control requests working): its

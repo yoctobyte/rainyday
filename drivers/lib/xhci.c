@@ -254,14 +254,25 @@ static int pump(struct xhci *x, int ms)
     return n;
 }
 
+/* wait up to ms for *done: 0 (it may still not be: the time is up), or -1 (the controller died) */
+static int wait_done(struct xhci *x, const int *done, int ms)
+{
+    long long end = usbhc_ms() + ms;
+    for (int late = 0; !*done && !late;) {
+        late = usbhc_ms() >= end;       /* (the events looked at once more, whatever kept us) */
+        if (pump(x, late ? 0 : 10) < 0)
+            return -1;
+    }
+    return 0;
+}
+
 static int command(struct xhci *x, uint64_t param, uint32_t control)
 {
     x->cmd_done = 0;
     ring_put(&x->cmd, param, 0, control);
     ring_doorbell(x, 0, 0);
-    for (int t = 0; t < 1000 && !x->cmd_done; t += 10)
-        if (pump(x, 10) < 0)
-            return -1;
+    if (wait_done(x, &x->cmd_done, 1000) < 0)
+        return -1;
     if (!x->cmd_done) {
         fprintf(stderr, "xhci: command %u timed out\n", control >> 10 & 63);
         return -1;
@@ -287,9 +298,8 @@ static int control(struct xdev *u, int type, int req, int value, int index, void
     ring_put(r, 0, 0, TRB_STATUS << 10 | 1 << 5 | (len && in ? 0 : 1u << 16));
     u->ctl_done = 0;
     ring_doorbell(x, u->slot, 1);
-    for (int t = 0; t < 1000 && !u->ctl_done; t += 10)
-        if (pump(x, 10) < 0)
-            return -1;
+    if (wait_done(x, &u->ctl_done, 1000) < 0)
+        return -1;
     if (!u->ctl_done || (u->ctl_code != CC_SUCCESS && u->ctl_code != CC_SHORT))
         return -1;
     if (in && len)
@@ -320,6 +330,8 @@ static int ep_configure(struct xdev *u, int dci, uint32_t c0, uint32_t c1, uint3
         u->max_dci = dci;
     memset(u->in_ctx, 0, (size_t)x->csz * 33);
     in_ctrl(u)[1] = 1u << dci | 1;      /* add: the slot and this endpoint */
+    if (p->bulk)
+        in_ctrl(u)[0] = 1u << dci;      /* (configured already: dropped first, so its toggle starts over) */
     memcpy((void *)in_slot(u), u->out_ctx, (size_t)x->csz);
     in_slot(u)[0] = (in_slot(u)[0] & ~(31u << 27)) | (uint32_t)u->max_dci << 27;
     if (u->b.hub_ports) {                 /* a hub: the controller schedules through it */
@@ -331,8 +343,9 @@ static int ep_configure(struct xdev *u, int dci, uint32_t c0, uint32_t c1, uint3
     volatile uint32_t *c = in_ep(u, dci);
     c[0] = c0;
     c[1] = c1;
-    c[2] = (uint32_t)p->ring.bus | 1;
-    c[3] = (uint32_t)(p->ring.bus >> 32);
+    uint64_t next = p->ring.bus + 16 * (uint64_t)p->ring.idx;       /* (a new ring: its start) */
+    c[2] = (uint32_t)next | (uint32_t)p->ring.cycle;
+    c[3] = (uint32_t)(next >> 32);
     c[4] = c4;
     return command(x, u->in_bus, TRB_CONFIGURE_EP << 10 | (uint32_t)u->slot << 24);
 }
@@ -443,10 +456,18 @@ static int ep_restart(struct xdev *u, int dci, int stalled)
 
 static int clear_halt(struct xdev *u, int addr)
 {
+    struct xhci *x = u->x;
     int dci = bulk_dci(u, addr);
     if (dci < 0)
         return -1;
     int r = ep_restart(u, dci, 1);
+    if (r < 0) {                        /* not halted (a timeout, say): Reset Endpoint does not take it, yet the
+                                           device's toggle goes back to DATA0 below: configured anew */
+        volatile uint32_t *o = (volatile uint32_t *)(u->out_ctx + x->csz * dci);
+        uint32_t c0 = o[0] & ~7u, c1 = o[1], c4 = o[4];
+        command(x, 0, TRB_STOP_EP << 10 | (uint32_t)u->slot << 24 | (uint32_t)dci << 16);
+        r = ep_configure(u, dci, c0, c1, c4);
+    }
     if (control(u, 0x02, 1, 0, addr, 0, 0) < 0)  /* CLEAR_FEATURE(ENDPOINT_HALT) */
         r = -1;
     return r;
@@ -466,9 +487,12 @@ static int bulk(struct xdev *u, int addr, void *buf, int len, int ms, int *stall
     p->done = 0;
     p->want = ring_put(&p->ring, p->buf_bus, (uint32_t)len, TRB_NORMAL << 10 | 1 << 5 | (in ? 1 << 2 : 0));
     ring_doorbell(x, u->slot, dci);
-    for (int t = 0; t < ms && !p->done; t += 10)
-        if (pump(x, 10) < 0)
+    for (long long end = usbhc_ms() + ms, left = ms; !p->done && left >= 0; left = end - usbhc_ms()) {
+        if (wait_done(x, &p->done, left < 500 ? (int)left : 500) < 0)
             return -1;
+        if (!p->done && !(rd(x->op, PORTSC(u->root_port)) & 1))
+            break;                      /* (unplugged: nothing more to wait for) */
+    }
     if (!p->done) {
         ep_restart(u, dci, 0);          /* (the TD abandoned) */
         p->want = 0;

@@ -39,9 +39,11 @@
 #define NBD_SET_FLAGS       0xab0a
 
 #define NBD_FLAG_READ_ONLY  (1 << 1)
+#define NBD_FLAG_SEND_FLUSH (1 << 2)
 #define NBD_CMD_READ  0
 #define NBD_CMD_WRITE 1
 #define NBD_CMD_DISC  2
+#define NBD_CMD_FLUSH 3
 #define NBD_REQUEST_MAGIC 0x25609513u
 #define NBD_REPLY_MAGIC   0x67446698u
 
@@ -138,19 +140,34 @@ static void broke(struct nbd *n)
     wakeup(&n->serving);
 }
 
-static int nbd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+/* one request, when the ones before it are answered: 0, the server's error, or -1 (it is gone) */
+static int ask(struct nbd *n, uint32_t type, uint64_t from, void *buf, uint32_t len)
 {
-    struct nbd *n = d->priv;
     while (n->busy)
         sleep_nointr(&n->busy);
     if (!n->f || n->dead)
-        return -EIO;
+        return -1;
     n->busy = 1;
-    int r = transact(n, write ? NBD_CMD_WRITE : NBD_CMD_READ, sector * 512, buf, nsect * 512);
+    int r = transact(n, type, from, buf, len);
     if (r < 0)
         broke(n);
     n->busy = 0;
     wakeup(&n->busy);
+    return r;
+}
+
+/* what the server's device holds in its cache, to its medium (fsync, sync, power off) */
+static int nbd_flush(struct blkdev *d)
+{
+    int r = ask(d->priv, NBD_CMD_FLUSH, 0, 0, 0);
+    if (r && kprintf_ratelimit())
+        kprintf("rainyday: %s: a flush failed (%d)\n", d->name, r);
+    return r ? -EIO : 0;
+}
+
+static int nbd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    int r = ask(d->priv, write ? NBD_CMD_WRITE : NBD_CMD_READ, sector * 512, buf, nsect * 512);
     if (r && kprintf_ratelimit())      /* (the server's answer, or the socket gone: said, as a disk's error is) */
         kprintf("rainyday: %s: %s of %u sectors at %llu failed (%d)\n", d->name, write ? "a write" : "a read",
                 nsect, (unsigned long long)sector, r);
@@ -188,6 +205,8 @@ static long do_it(struct nbd *n)
     n->dead = 0;
     d->sectors = n->bytes / 512;
     d->readonly = (n->flags & NBD_FLAG_READ_ONLY) != 0;
+    d->flush = n->flags & NBD_FLAG_SEND_FLUSH ? nbd_flush : 0;      /* (a server that did not say so is not asked) */
+    d->unflushed = 0;
     blk_rescan(d);                      /* its partitions (nbd0p1, ...) */
     while (!n->dead)
         if (sleep_on(&n->serving) < 0)
@@ -196,10 +215,12 @@ static long do_it(struct nbd *n)
     while (n->busy)
         sleep_nointr(&n->busy);
     bcache_forget(d, 0, d->sectors);
+    d->flush = 0;
     d->sectors = 0;
     blk_rescan(d);                      /* (no sectors: its partitions go) */
     d->bsize = 0;
     clear_sock(n);
+    n->flags = 0;                       /* (the next server says its own) */
     n->serving = 0;
     return 0;
 }

@@ -27,6 +27,7 @@
 static int bad;
 static uint8_t *img;
 static int srv_fd, saw_disc;
+static int flushes, flush_err;       /* NBD_CMD_FLUSH seen; what it is answered */
 static uint64_t die_at = ~0ull;      /* the server dies at a request for this offset */
 
 static void check(const char *what, int ok)
@@ -72,6 +73,10 @@ static void *server(void *arg)
             break;
         }
         uint32_t err = from + len > IMG ? EINVAL : 0;
+        if (type == NBD_CMD_FLUSH) {
+            flushes++;
+            err = (uint32_t)flush_err;
+        }
         if (type == NBD_CMD_WRITE && full(srv_fd, err ? malloc(len) : img + from, len, 0) < 0)
             break;
         memset(rep, 0, sizeof rep);
@@ -180,6 +185,7 @@ int main(void)
     check("pwrite 1 MiB", pwrite(fd, w, 1 << 20, 1 << 20) == 1 << 20);
     check("pwrite 1 MiB + 777 at 4 MiB + 333", pwrite(fd, w + 5, (1 << 20) + 777, (4 << 20) + 333) == (1 << 20) + 777);
     check("fsync", fsync(fd) == 0);
+    check("a server that takes no flushes gets none", flushes == 0);
     check("the big writes reached the server",
           memcmp(img + (1 << 20), w, 1 << 20) == 0 && memcmp(img + (4 << 20) + 333, w + 5, (1 << 20) + 777) == 0);
     check("pread 1 MiB + 777 at 4 MiB + 333", pread(fd, r, (1 << 20) + 777, (4 << 20) + 333) == (1 << 20) + 777
@@ -200,9 +206,18 @@ int main(void)
     ioctl(nbd_fd, NBD_CLEAR_SOCK);
     die_at = 6 << 20;
     doit_ret = -99;
+    check("NBD_SET_FLAGS", ioctl(nbd_fd, NBD_SET_FLAGS, (unsigned long)(NBD_FLAG_HAS_FLAGS | NBD_FLAG_SEND_FLUSH)) == 0);
     start(&ts, &td);
     check("nbd0p1 again", wait_for("/dev/nbd0p1", 1));
-    fd = open("/dev/nbd0", O_RDONLY);
+    fd = open("/dev/nbd0", O_RDWR);
+    /* this one takes flushes: an fsync sends one after what was written, and says so if it fails */
+    check("pwrite, to be flushed", pwrite(fd, b, 4096, 2 << 20) == 4096);
+    check("fsync flushes the server's cache", fsync(fd) == 0 && flushes >= 1);
+    flush_err = EIO;
+    check("pwrite again", pwrite(fd, b, 4096, 2 << 20) == 4096);
+    errno = 0;
+    check("a flush that fails: fsync says EIO", fsync(fd) < 0 && errno == EIO);
+    flush_err = 0;
     errno = 0;
     check("a dead server: EIO", fd >= 0 && pread(fd, b, 4096, 6 << 20) < 0 && errno == EIO);
     if (fd >= 0)
