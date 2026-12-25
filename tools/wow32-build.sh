@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # NOT's own DLLs built i386, for 32-bit programs (WoW64, 0200), into OUTDIR (rulswtest puts them in syswow64):
-#  - notext.dll: not/drv/notext.c's Win32 functions (its def less the overrides, ovr_, and the NT, Rtl and WoW64
+#  - notext.dll: not/drv/notext.c's Win32 functions and overrides (ovr_: CreateWaitableTimerExW, ...; its def less the NT, Rtl and WoW64
 #    ones: those are the 64-bit DLL's), what impfix.h points a 32-bit image's missing imports at
 #  - notaud.drv and mmdevapi.dll: NOT's sound (winmm's driver, WASAPI's basics; their FIFO frames have no pointers)
 #  - winrt/: the VS 2015+ runtime's API sets over the i386 ucrtbase (tools/not-winrt.sh WINRT_ARCH=i386)
@@ -16,7 +16,7 @@ b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-wow32.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
 dll() { "$CC" -O2 -w -shared -static-libgcc -Wl,--kill-at "$@"; }   # (stdcall: undecorated exports, as Windows')
-grep -vE '^\s*(ovr_|Nt[A-Z]|Rtl[A-Z]|Wow64|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
+grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
 dll -o "$out/notext.dll" "$here/../not/drv/notext.c" "$b/notext.def" -lntdll
 printf 'LIBRARY notaud.drv\nEXPORTS\nDriverProc\nwodMessage\nmxdMessage\nwidMessage\nauxMessage\n' > "$b/notaud.def"
 dll -o "$out/notaud.drv" "$here/../not/drv/notaud.c" "$b/notaud.def" -lwinmm
