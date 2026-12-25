@@ -17,9 +17,9 @@ dlls="d3d11 dxgi wined3d d3dcompiler_47 d3d10 d3d10_1 d3d10core d3dcompiler_39 d
                                             # of ReactOS's, on its 2018 wined3d (d3dwine.dll): 0145)
 work=${WINE_WORK:-/scratch/rainyday/us/wine}
 arch=${WINE_ARCH:-x86_64}                   # (i386: the same DLLs 32-bit, for syswow64 (WOW32's wine/, 0200); its own build
-case $arch in                               #  directory; no wow64, wow64cpu: those are the 64-bit side's)
+case $arch in                               #  directory; no wow64, wow64cpu: those are the 64-bit side's; no vcruntime140_1: x64's only)
   x86_64) sfx="" strip=x86_64-w64-mingw32-strip ;;
-  i386) sfx=-i386 strip=i686-w64-mingw32-strip; dlls=$(echo $dlls | tr ' ' '\n' | grep -vx 'wow64\|wow64cpu' | tr '\n' ' ') ;;
+  i386) sfx=-i386 strip=i686-w64-mingw32-strip; dlls=$(echo $dlls | tr ' ' '\n' | grep -vx 'wow64\|wow64cpu\|vcruntime140_1' | tr '\n' ' ') ;;
   *) echo "wine-build: WINE_ARCH is x86_64 or i386" >&2; exit 1 ;;
 esac
 out=${1:-$work/out$sfx}
