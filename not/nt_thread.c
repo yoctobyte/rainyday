@@ -443,15 +443,17 @@ void exception(struct call *c)
             fprintf(stderr, "not: %d/%d: stack overflow: a fault at %#llx, below its reserve (%#llx..%#llx)\n",
                     c->q.pid, c->q.tid, (unsigned long long)a, (unsigned long long)bottom, (unsigned long long)limit);
         if (a < limit && limit - a <= (64u << 20) && (!bottom || a < bottom)) {
-            char m[160];                /* (what recursed: the return addresses at its stack's end) */
+            char m[160];                /* (what recursed: the return addresses at its stack's end, from its lowest
+                                           committed page when the fault's rsp is below it: it was said nothing) */
+            uint64_t sp = c->q.rsp < limit && limit - c->q.rsp <= (64u << 20) && c->q.rsp < bottom ? bottom : c->q.rsp;
             for (int i = 0, k = 0; i < 4096 && k < 24; i++) {
                 uint64_t v;
                 if (c->v[6] == 4) {     /* (a 32-bit stack: 4-byte return addresses) */
                     uint32_t v32;
-                    if (peek(c->q.pid, c->q.rsp + 4 * (uint64_t)i, &v32, 4))
+                    if (peek(c->q.pid, sp + 4 * (uint64_t)i, &v32, 4))
                         break;
                     v = v32;
-                } else if (peek(c->q.pid, c->q.rsp + 8 * (uint64_t)i, &v, 8))
+                } else if (peek(c->q.pid, sp + 8 * (uint64_t)i, &v, 8))
                     break;
                 nt_where(c, v, m, sizeof m);
                 if (m[0]) {
