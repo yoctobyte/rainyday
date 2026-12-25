@@ -125,11 +125,11 @@ for name in "${names[@]}"; do
                 #  and Wine's PathCch (api-ms-win-core-path-l1-1-0) from not-winrt)
                 #  (run first with its output in a file, as mpg123: a console program's own output goes to its console)
                 pre+=" && cp /tmp/pyhello.py ../../apps/ && { timeout -s KILL 200 ../../apps/$name/python.exe C:/apps/pyhello.py > /tmp/bg-py.out 2>&1; echo \"pyhello status \$?\" >> /tmp/bg-py.out; }"
-                [[ $name == python32 ]] && pre+=" && cp /tmp/pymath.py ../../apps/ && { timeout -s KILL 60 ../../apps/$name/python.exe C:/apps/pymath.py > /tmp/bg-pym.out 2>&1; echo \"pymath status \$?\" >> /tmp/bg-pym.out; }"   # (0200: the i386 C runtime's math, ReactOS patches 0062-0064)
+                [[ $name == python32 || $name == python ]] && pre+=" && cp /tmp/pymath.py ../../apps/ && { timeout -s KILL 60 ../../apps/$name/python.exe C:/apps/pymath.py > /tmp/bg-pym.out 2>&1; echo \"pymath status \$?\" >> /tmp/bg-pym.out; }"   # (0200: the i386 C runtime's math, ReactOS patches 0062-0064)
                 app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
                 out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
                      'rulsw: bg-post.out> pyhello: ok')
-                [[ $name == python32 ]] && out+=('rulsw: bg-pym.out> pymath: all ok') ;;
+                [[ $name == python32 || $name == python ]] && out+=('rulsw: bg-pym.out> pymath: all ok') ;;
     w64devkit-sh)   # (w64devkit's own sh.exe, unabashed, kept as sh-unabashed.exe: 64-bit fibers, ReactOS patch 0036, 0162)
                 pre+=" && { timeout -s KILL 60 ../../apps/w64devkit-sh/bin/sh-unabashed.exe -c 'echo sh says hi' > /tmp/bg-sh.out 2>&1; echo \"sh status \$?\" >> /tmp/bg-sh.out; }"
                 app='bin/make.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
