@@ -1022,7 +1022,7 @@ grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtAddBootEntry (9)$'
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 x86gaps=(                              # (0200: the i386 runs' known gaps, reported, not failed; each one out once fixed)
-  'ntpipe: another process.s memory' 'ntpipe: lpc port right'   # (Wine's wow64: LPC calls stubs; remote threads)
+  'ntpipe: lpc port right'   # (Wine's wow64: an LPC server's calls are stubs (NtListenPort, NtAcceptConnectPort, NtReplyWaitReceivePort); programs are LPC clients only)
   "ntwin: the host's title followed SetWindowText"       # (the guest's check of the 64-bit one's picture: none here)
 )
 for p in ${x86:-}; do                  # (0200: each i386 program's lines as its 64-bit one's, 'rulsw: x86 ')
