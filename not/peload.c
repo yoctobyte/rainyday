@@ -679,6 +679,9 @@ int main(int argc, char **argv)
         W32(pp, 0x00, (uint32_t)sz);            /* MaximumLength */
         W32(pp, 0x08, *(uint32_t *)(pp + 0x08) | 1);   /* Flags: NORMALIZED */
         W64(peb, 0x20, pp);                     /* ProcessParameters */
+        pool = page(0x1000);                    /* (strings set later: WoW64's 64-bit DllPath) */
+        pool_end = pool + 0x1000;
+        pool_at = pool;
         unsetenv("PELOAD_PARAMS");
         goto params_done;
     }
