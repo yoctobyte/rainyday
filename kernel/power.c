@@ -72,7 +72,8 @@ void pm_try_resume(void)
         swap_hib_clear(d, hs);          /* (a swap area again, for its swapon) */
         return;
     }
-    arch_hib_resume(d);
+    if (!hs)                            /* (resume_offset=: a swap file's, never the raw disk) */
+        arch_hib_resume(d);
 }
 
 /* "disk": the machine's state to the resume disk, then off; the call
@@ -85,6 +86,10 @@ long pm_hibernate(void)
     long r = swap_hib_begin(d, resume_offset * 8, &hib_win);
     if (r < 0)
         return r;
+    if (!r && (mount_uses(d) || d->opens || (!d->partno && blk_parts_held(d)))) {
+        kprintf("rainyday: %s is in use (mounted or open): no hibernation image over it\n", d->name);
+        return -EBUSY;                  /* (the raw image: only to a disk nothing uses) */
+    }
     struct blkdev *to = r ? &hib_win : d;
     r = vfio_pm_suspend();
     if (r < 0) {

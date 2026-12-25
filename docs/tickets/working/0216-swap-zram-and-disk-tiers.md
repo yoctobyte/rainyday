@@ -163,3 +163,12 @@ and (compressed) swap on the fly.
   back with its pages; SWAP=1 and 2 still pass. 255 runs cap the room
   (127 MiB in that file once its slots are scattered); a page per run
   table, chained, would lift it when an image needs more.
+- 2026-12-25: (the ports session's reading of 2ff49547) a wrong or missing
+  resume_offset= sent the raw image to sector 0 of the swap file's mounted
+  partition. Now the raw image goes only to a disk nothing uses (not
+  mounted, not open, no partition of it held, no swap area on it, no swap
+  or image signature, no resume_offset=); with resume_offset= the boot
+  never reads the raw disk. The room's first page (the image's header) is
+  zeroed and flushed before the mark, so an older image in the same slots
+  never looks whole under a new mark. s4test.sh SWAP=4: an offset one page
+  off, then none: both refused, e2fsck clean; SWAP=1..3 and plain pass.

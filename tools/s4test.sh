@@ -22,7 +22,9 @@
 #   SWAP=2: the same, but a boot without resume= comes between: its swapon
 #   drops the image, so the boot with resume= after it starts afresh;
 #   SWAP=3: as SWAP=1, the swap area a file on the resume disk's ext2
-#   (resume=/dev/vda resume_offset=its header's page, as Linux))
+#   (resume=/dev/vda resume_offset=its header's page, as Linux);
+#   SWAP=4: that swap file, but resume_offset= one page off, then left
+#   out: both refused, the mounted ext2 not written over (e2fsck clean))
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -36,7 +38,7 @@ printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); r
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 extra=(); gate=()
 offset=
-if [[ ${SWAP:-} == 3 ]]; then           # (an ext2 with a swap file: 160 MiB of 'Z's, no holes; its header written here)
+if [[ ${SWAP:-} == [34] ]]; then           # (an ext2 with a swap file: 160 MiB of 'Z's, no holes; its header written here)
   mkdir "$work/swf" && head -c $((160 << 20)) /dev/zero | tr '\0' Z > "$work/swf/swapfile" &&
     PATH=$PATH:/sbin:/usr/sbin mke2fs -q -F -t ext2 -b 4096 -d "$work/swf" "$work/resume.img" 256M || exit 1
   offset=$(PATH=$PATH:/sbin:/usr/sbin debugfs -R "bmap /swapfile 0" "$work/resume.img" 2>/dev/null | tail -1)
@@ -151,9 +153,20 @@ machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
   timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${offset:+ resume_offset=$offset})${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
     -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
+if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: never the raw image over the ext2)
+  ro=" resume_offset=$((offset + 1))" qemu w; ro= qemu m
+  for i in w m; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|swap area\|swap file\|panic' "$work/console$i"; done
+  ok=1
+  grep -aq 'vda holds a swap area, but not at resume_offset=[1-9]' "$work/consolew" || { echo "s4test: a wrong offset not refused"; ok=0; }
+  grep -aq 'vda holds a swap area, but not at resume_offset=0' "$work/consolem" || { echo "s4test: no offset not refused"; ok=0; }
+  grep -aq 'the image is written\|panic' "$work/consolew" "$work/consolem" && ok=0
+  PATH=$PATH:/sbin:/usr/sbin e2fsck -fn "$work/resume.img" >"$work/fsck" 2>&1 || { echo "s4test: the ext2 damaged"; tail -5 "$work/fsck"; ok=0; }
+  (( ok )) && { echo "s4test: ok (a wrong or no resume_offset= refused, the ext2 clean)"; exit 0; }
+  echo "s4test: FAIL"; exit 1
+fi
 qemu 1; rc1=$?
 if [[ ${SWAP:-} == 2 ]]; then           # (a boot without resume=: its swapon must drop the image)
   qemu 1b; qemu 2

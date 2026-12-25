@@ -1403,7 +1403,19 @@ int swap_hib_begin(struct blkdev *rd, uint64_t hs, struct blkdev *win)
             (areas[i].file ? slot_sector(&areas[i], 0) == hs : hs == 0))
             a = &areas[i];              /* (a file's: its header where resume_offset says) */
     if (!a) {
-        if (header_io(rd, hs, pg, 0) == 0 && !memcmp(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10)) {
+        for (int i = 0; i < SWAP_AREAS; i++)
+            if (areas[i].on && areas[i].bd == rd) {
+                kprintf("rainyday: %s holds a swap area, but not at resume_offset=%llu\n", rd->name,
+                        (unsigned long long)(hs / (PAGE_SIZE / 512)));
+                return -EINVAL;         /* (a wrong offset: never the raw image over the disk) */
+            }
+        if (hs) {
+            kprintf("rainyday: no swap file in use at %s's resume_offset=%llu\n", rd->name,
+                    (unsigned long long)(hs / (PAGE_SIZE / 512)));
+            return -EINVAL;
+        }
+        if (header_io(rd, hs, pg, 0) == 0 && (!memcmp(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10) ||
+                                              !memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))) {
             kprintf("rainyday: %s is a swap area not in use: swapon it first\n", rd->name);
             return -EINVAL;             /* (not written over as a plain resume disk) */
         }
@@ -1464,7 +1476,13 @@ int swap_hib_begin(struct blkdev *rd, uint64_t hs, struct blkdev *win)
             a->ents[s].refs = SLOT_HIB;
     hib_area = a, hib_hs = hs;
     struct hib_mark m = { "RDYHIBX", tab, hib_tab[0].len };
-    if (blk_io(rd, tab, hib_tab, PAGE_SIZE / 512, 1) < 0 || header_io(rd, hs, pg, 0) < 0 ||
+    window(rd, win);
+    /* the room's first page (the image's header) zeroed and on the disk
+       before the mark: an older image left in these slots never looks
+       whole under a new mark (power lost while this one is written) */
+    memset(pg, 0, PAGE_SIZE);
+    if (blk_io(rd, tab, hib_tab, PAGE_SIZE / 512, 1) < 0 || blk_io(win, 0, pg, PAGE_SIZE / 512, 1) < 0 ||
+        (hib_real->flush && hib_real->flush(hib_real) < 0) || header_io(rd, hs, pg, 0) < 0 ||
         (memcpy(pg + HIB_MARK_AT, &m, sizeof m), memcpy(pg + PAGE_SIZE - 10, HIB_SIG, 10),
          header_io(rd, hs, pg, 1) < 0)) {
         for (uint64_t i = 0; i < n; i++)
@@ -1474,7 +1492,6 @@ int swap_hib_begin(struct blkdev *rd, uint64_t hs, struct blkdev *win)
         wb_pause = 0;
         return -EIO;
     }
-    window(rd, win);
     kprintf("rainyday: the image into %s's free swap slots, %llu MiB in %llu pieces\n", rd->name,
             (unsigned long long)(hib_tab[0].len >> 11), (unsigned long long)n);
     return 1;
