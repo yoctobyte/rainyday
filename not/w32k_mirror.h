@@ -228,7 +228,7 @@ static const struct mfield mf_CLS[] = {
     { 128, 8, 76, 4, 0 }, /* hbrBackground */
     { 136, 8, 80, 4, 0 }, /* lpszMenuName */
     { 144, 8, 84, 4, 0 }, /* lpszAnsiClassName */
-    { 152, 8, 88, 8, 0 }, /* spicnSm */
+    { 152, 8, 88, 4, 0 }, /* spicnSm */
     { 1280, 1, 736, 1, 1 }, /* Unicode_BIT */
     { 1281, 1, 737, 1, 1 }, /* Global_BIT */
     { 1282, 1, 738, 1, 1 }, /* MenuNameIsString_BIT */

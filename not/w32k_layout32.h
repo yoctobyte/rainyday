@@ -320,7 +320,7 @@
 #define W32K32_WND_pActCtx 168   /* (4) */
 #define W32K32_WND_spwndClipboardListener 172   /* (4) */
 #define W32K32_WND_ExStyle2 176   /* (4) */
-#define W32K32_WND_InternalPos 180   /* (40) */
+#define W32K32_WND_InternalPos 180   /* (36) */
 #define W32K32_WND_Unicode_BIT 1728   /* (1) */
 #define W32K32_WND_InternalPosInitialized_BIT 1729   /* (1) */
 #define W32K32_WND_HideFocus_BIT 1730   /* (1) */
@@ -353,7 +353,7 @@
 #define W32K32_CLS_hbrBackground 76   /* (4) */
 #define W32K32_CLS_lpszMenuName 80   /* (4) */
 #define W32K32_CLS_lpszAnsiClassName 84   /* (4) */
-#define W32K32_CLS_spicnSm 88   /* (8) */
+#define W32K32_CLS_spicnSm 88   /* (4) */
 #define W32K32_CLS_Unicode_BIT 736   /* (1) */
 #define W32K32_CLS_Global_BIT 737   /* (1) */
 #define W32K32_CLS_MenuNameIsString_BIT 738   /* (1) */
@@ -457,7 +457,7 @@
 #define W32K32_MENU_dwMenuData 68   /* (4) */
 #define W32K32_MENU_hbrBack 72   /* (4) */
 #define W32K32_MENU_iTop 76   /* (4) */
-#define W32K32_MENU_iMaxTop 80   /* (8) */
+#define W32K32_MENU_iMaxTop 80   /* (4) */
 #define W32K32_MENU_dwArrowsOn_BIT 672   /* (2) */
 #define W32K32_MENU_ListEntry 88   /* (8) */
 #define W32K32_MENU_hWnd 96   /* (4) */
@@ -512,7 +512,7 @@
 #define W32K32_MENUBARINFO_cbSize 0   /* (4) */
 #define W32K32_MENUBARINFO_rcBar 4   /* (16) */
 #define W32K32_MENUBARINFO_hMenu 20   /* (4) */
-#define W32K32_MENUBARINFO_hwndMenu 24   /* (8) */
+#define W32K32_MENUBARINFO_hwndMenu 24   /* (4) */
 #define W32K32_MENUBARINFO_fBarFocused_BIT 224   /* (1) */
 #define W32K32_MENUBARINFO_fFocused_BIT 225   /* (1) */
 

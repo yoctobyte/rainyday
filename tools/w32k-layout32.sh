@@ -67,7 +67,8 @@ for path, names in ((sys.argv[1], sys.argv[3]), (sys.argv[2], sys.argv[4])):
         out = []
         fields(ls, 1, 2, out, size)     # (ls[0]: the member v itself, depth 1)
         print("\n#define W32K32_%s_SIZE %d" % (s, size))
-        plain = sorted(set(o for n, o, z, b in out if not b))
+        plain = sorted(set([o for n, o, z, b in out if not b] + [o // 8 for n, o, z, b in out if b]))   # (a field before
+                                        # bitfields ends where their unit starts: CLS's spicnSm 4 bytes, not 8)
         for n, o, z, b in out:
             if b:
                 print("#define W32K32_%s_%s %d   /* (%d) */" % (s, n, o, z))
