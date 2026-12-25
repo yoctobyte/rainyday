@@ -8,13 +8,17 @@
      stay its own;
    - mremap moves pages that are out; munmap lets go of them (Used falls);
    - mlock'd pages stay in (mincore) while the rest goes;
+   - a core dump has the pages that are out as written, a region wholly
+     out too;
    - swapoff brings everything back (Used 0, the data as it was); the
      device reset. Bad calls refused: swapon twice (EBUSY), a device with no
      header (EINVAL), as a user (EPERM).
    As root. Prints "swaptest: ok". */
 #define _GNU_SOURCE
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,6 +26,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/epoll.h>
+#include <sys/resource.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/swap.h>
@@ -164,6 +169,81 @@ static int write_header(const char *dev, unsigned long pages)
     return r;
 }
 
+/* page i at va, seed, wrong or missing in the core file fd: 1 */
+static int core_bad(int fd, const uint8_t *va, unsigned long i, unsigned seed)
+{
+    static uint8_t b[PG];
+    ElfW(Ehdr) h;
+    ElfW(Phdr) p;
+    if (pread(fd, &h, sizeof h, 0) != sizeof h || memcmp(h.e_ident, ELFMAG, SELFMAG))
+        return 1;
+    for (int k = 0; k < h.e_phnum; k++)
+        if (pread(fd, &p, sizeof p, (off_t)(h.e_phoff + (unsigned)k * sizeof p)) == sizeof p && p.p_type == PT_LOAD &&
+            (uintptr_t)va >= p.p_vaddr && (uintptr_t)va < p.p_vaddr + p.p_filesz)
+            return pread(fd, b, PG, (off_t)(p.p_offset + ((uintptr_t)va - p.p_vaddr))) != (ssize_t)PG || !same(b, i, seed);
+    return 1;
+}
+
+/* a process with most of its memory out dumps core */
+static void core(void)
+{
+    char was[256] = "", dir[] = "/tmp/swcoreXXXXXX";
+    unsigned long n = 24 * MB / PG;
+    int fd = open("/proc/sys/kernel/core_pattern", O_RDONLY), st;
+    if (fd < 0)
+        return;                         /* (a kernel without core dumps) */
+    if (read(fd, was, sizeof was - 1) < 0)
+        was[0] = 0;
+    close(fd);
+    check("a directory", mkdtemp(dir) && chdir(dir) == 0);
+    put("/proc/sys/kernel/core_pattern", "core");
+    put("/proc/sys/kernel/core_uses_pid", "0");
+    mkdir(CG "/c", 0755);
+    put(CG "/c/memory.max", "8M");
+    /* a region of one page, alone, and a large one: the child's are at the same places */
+    uint8_t *m = mmap(0, (n + 3) * PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *one = m + PG, *all = m + 3 * PG;
+    pid_t c = fork();
+    if (c == 0) {
+        char me[16];
+        struct rlimit r = { RLIM_INFINITY, RLIM_INFINITY };
+        setrlimit(RLIMIT_CORE, &r);
+        snprintf(me, sizeof me, "%d", getpid());
+        put(CG "/c/cgroup.procs", me);
+        mprotect(one, PG, PROT_READ | PROT_WRITE);
+        mprotect(all, n * PG, PROT_READ | PROT_WRITE);
+        fill(one, 0, 7);
+        for (unsigned long i = 0; i < n; i++)
+            fill(all + i * PG, i, 6);
+        unsigned char in = 1;
+        mincore(one, PG, &in);
+        long out = swap_used_kb();
+        put(CG "/cgroup.procs", me);    /* (the core file is not its cgroup's to pay for) */
+        if (out < 12 * 1024 || (in & 1))
+            _exit(1);
+        abort();
+    }
+    waitpid(c, &st, 0);
+    check("pages out, the lone one too", !WIFEXITED(st));
+    check("a core", WIFSIGNALED(st) && WCOREDUMP(st));
+    fd = open("core", O_RDONLY);
+    unsigned long wrong = 0;
+    for (unsigned long i = 0; i < n; i++)
+        wrong += (unsigned long)core_bad(fd, all + i * PG, i, 6);
+    if (wrong)
+        printf("swaptest: %lu of %lu pages wrong in the core\n", wrong, n);
+    check("its pages as written", wrong == 0);
+    check("the lone page there", core_bad(fd, one, 0, 7) == 0);
+    close(fd);
+    munmap(m, (n + 3) * PG);
+    unlink("core");
+    put("/proc/sys/kernel/core_pattern", was);
+    if (chdir("/") == 0)
+        rmdir(dir);
+    rmdir(CG "/c");
+    check("the core's process let go of all", swap_used_kb() == 0);
+}
+
 int main(void)
 {
     /* the device */
@@ -289,6 +369,8 @@ int main(void)
     check("no kill in the cgroup", get(CG "/a/memory.events", "oom_kill") == 0);
     check("all let go at exit", swap_used_kb() == 0);
     rmdir(CG "/a");
+
+    core();
 
     /* swapoff: what is out comes back */
     unsigned long sp = 48 * MB / PG;

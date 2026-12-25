@@ -23,6 +23,8 @@
 #include "cred.h"
 #include "fs.h"
 #include "mm.h"
+#include "mm/vm.h"
+#include "mm/swap.h"
 #include "vdso.h"
 #include "kmalloc.h"
 #include "kprintf.h"
@@ -248,11 +250,25 @@ static void all_notes(struct notes *o, struct proc *p, int sig, const uint8_t *f
 
 /* ---- the memory ---- */
 
+/* the first page there with something in it, in memory or swapped out, or end
+   (one that is out is looked at first: a long run of them is not walked
+   over again for each) */
+static uint64_t next_page(struct proc *p, uint64_t va, uint64_t end)
+{
+    if (!swap_used || va >= end)
+        return uvm_next(p, va, end);
+    if (vm_get_soft(p->mm->pml4, va))
+        return va;
+    return vm_next_soft(p->mm->pml4, va, uvm_next(p, va, end));
+}
+
 /* does a private region of a file hold pages of its own (written: data, the
    linker's relocations)? */
 static int has_own(struct proc *p, const struct vma *v)
 {
-    for (uint64_t va = uvm_next(p, v->start, v->end); va < v->end; va = uvm_next(p, va + PAGE_SIZE, v->end)) {
+    for (uint64_t va = next_page(p, v->start, v->end); va < v->end; va = next_page(p, va + PAGE_SIZE, v->end)) {
+        if (swap_used && vm_get_soft(p->mm->pml4, va))
+            return 1;                   /* (only such pages go out) */
         uint64_t pa = PAGE_ROUND_DOWN(uvm_lookup(p, va));
         if (pa && frame_refs(pa) - frame_pins(pa) == 1)
             return 1;
@@ -272,7 +288,7 @@ static uint64_t dump_size(struct proc *p, const struct vma *v, unsigned filter)
     if (v->shared)
         return filter & (v->ip && v->ip->nlink ? 8 : 2) ? all : 0;
     if (!v->ip)
-        return (filter & 1) && uvm_next(p, v->start, v->end) < v->end ? all : 0;
+        return (filter & 1) && next_page(p, v->start, v->end) < v->end ? all : 0;
     if ((filter & 1) && has_own(p, v))
         return all;
     if (filter & 4)
@@ -355,7 +371,7 @@ static void memory(struct core *c, struct proc *p, const struct seg *s)
     int pages = 0;
     for (uint64_t va = s->start; va < end && !c->failed;) {
         if (!s->file) {                 /* never touched: zeros */
-            uint64_t next = uvm_next(p, va, end);
+            uint64_t next = next_page(p, va, end);
             skip(c, next - va);
             if ((va = next) >= end)
                 break;

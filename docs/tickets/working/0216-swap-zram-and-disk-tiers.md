@@ -66,3 +66,4 @@ and (compressed) swap on the fly.
   oom, mmap, mincore, dmafork, thp, core, bigmem, vma, mprot, smap,
   pagemap, seal, shmshare, cgroup tests: 16/16) and pxx; i686 and aarch64
   build; systemdtest PASS; GNOME boot clean.
+- 2026-12-25: core dumps of pages that are out (from step 3): coredump.c looked at present pages only, so one that was out went into the core as zeros and a region wholly out was not in it. Now each is swapped in and written. swaptest dumps a process of 24 MiB in an 8 MiB cgroup: 3807 of its 6144 pages were wrong in the core before, none now.
