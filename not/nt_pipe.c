@@ -606,6 +606,11 @@ void nt_fs_control_file(struct call *c)
         done(c, 0xC0000275u);           /* STATUS_NOT_A_REPARSE_POINT */
         return;
     }
+    if (!h && code == 0x9009C && handle_get(c->q.pid, arg(c, 0), -1)) {    /* FSCTL_GET_OBJECT_ID: none (as NTFS for a
+                                           file never given one; putty32, mpg123x86 and python32 ask, the caller not traced) */
+        done(c, 0xC0000034u);           /* STATUS_OBJECT_NAME_NOT_FOUND */
+        return;
+    }
     if (!h) {
         if (handle_get(c->q.pid, arg(c, 0), -1))
             fprintf(stderr, "not: NtFsControlFile %#x on a file: not implemented\n", code);
