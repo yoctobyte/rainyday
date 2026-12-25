@@ -352,8 +352,10 @@ static void w32k32_mirror2(void)
             }
             uint64_t nb = *(const uint64_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Buffer);
             uint32_t nl = *(const uint32_t *)(x + w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Length);
-            if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE &&
-                changed(x, (uint32_t)(nb - W32K_SERVER), nl + 2))
+            if (nb >= W32K_SERVER + OFF_DESK && nb + nl + 2 <= W32K_SERVER + W32K_SIZE &&   /* (its text: the same in
+                                           both; the i386 copy itself compared, a shadow's check of the place being
+                                           no proof the copy is there: another structure's pass can have seen it) */
+                memcmp(y + (nb - W32K_SERVER), x + (nb - W32K_SERVER), nl + 2))
                 memcpy(y + (nb - W32K_SERVER), x + (nb - W32K_SERVER), nl + 2);
             uint64_t k = *(const uint64_t *)(x + w + W32K_WND_pcls);
             if (k >= W32K_SERVER + OFF_DESK && k + W32K_CLS_SIZE <= W32K_SERVER + W32K_SIZE &&
