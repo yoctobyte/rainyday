@@ -65,9 +65,9 @@ for name in "${names[@]}"; do
                 dlls+=" mscoree.dll fusion.dll gdiplus.dll"
                 app='../nethello.exe' title='NOT .NET hello' colours=red secs=120 mem=2G reg=0 extra=300   # (no COM registered: not needed; mcs's time)
                 out=('rulsw: bg-mcs.out> mcs status 0' 'rulsw: bg-net.out> nethello: ok') ;;
-    mpg123)     # (a sound player, 0132: the MP3 through waveOut (-o win32) first, then WASAPI; not-audio keeps
+    mpg123|mpg123x86)   # (a sound player, 0132: the MP3 through waveOut (-o win32) first, then WASAPI; not-audio keeps
                 #  both streams; tonecheck.sh counts each channel's cycles: 2 s of 440 Hz left, 660 Hz right)
-                pre+=" && cp /tmp/tone.mp3 ../../apps/ && { ../../apps/mpg123/mpg123.exe -q -o win32 'C:\\apps\\tone.mp3' > /tmp/bg-waveout.out 2>&1; echo \"waveout status \$?\" >> /tmp/bg-waveout.out; }"   # (in a file: a console program's terminal takes the console's lines)
+                pre+=" && cp /tmp/tone.mp3 ../../apps/ && { ../../apps/$name/mpg123.exe -q -o win32 'C:\\apps\\tone.mp3' > /tmp/bg-waveout.out 2>&1; echo \"waveout status \$?\" >> /tmp/bg-waveout.out; }"   # (in a file: a console program's terminal takes the console's lines)
                 app="mpg123.exe -q -o win32_wasapi 'C:\\apps\\tone.mp3'" status=0 reg=0 secs=40
                 post='i=0; while ! grep -q "^close 2" /tmp/audio/audio.log 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done; sh /tmp/tonecheck.sh /tmp/audio'
                 # (the WASAPI stream's close waited for: not-audio's file backend plays at the real pace since 0141,
@@ -120,11 +120,11 @@ for name in "${names[@]}"; do
                 title='DOSBox-X*REDBLUE*' colours='red blue' gl=1 mem=2G secs=40 dlls+=" d3d9.dll" ;;
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
-    python)     # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
+    python|python32)    # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
                 #  hashlib (OpenSSL), zlib, lzma, sqlite3, threads, a subprocess, a TCP socket, time; the UCRT's API sets
                 #  and Wine's PathCch (api-ms-win-core-path-l1-1-0) from not-winrt)
                 #  (run first with its output in a file, as mpg123: a console program's own output goes to its console)
-                pre+=" && cp /tmp/pyhello.py ../../apps/ && { timeout -s KILL 200 ../../apps/python/python.exe C:/apps/pyhello.py > /tmp/bg-py.out 2>&1; echo \"pyhello status \$?\" >> /tmp/bg-py.out; }"
+                pre+=" && cp /tmp/pyhello.py ../../apps/ && { timeout -s KILL 200 ../../apps/$name/python.exe C:/apps/pyhello.py > /tmp/bg-py.out 2>&1; echo \"pyhello status \$?\" >> /tmp/bg-py.out; }"
                 app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
                 out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
                      'rulsw: bg-post.out> pyhello: ok') ;;
