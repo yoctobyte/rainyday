@@ -33,10 +33,11 @@ trap 'rm -rf -- "$w"' EXIT
 a32= dl64="advapi32.dll gdi32.dll user32.dll"
 if [[ -n ${WOW32:-} ]]; then            # (32-bit, 0200: WOW32's d3d/d3d11tri.exe; Wine's i386 d3d11, dxgi, d3dcompiler_47,
   mesa=$WOW32/mesa                      #  wined3d in its syswow64; Mesa's GL put there: a 32-bit program sees system32 as it)
+  ((gpu)) && mesa=$WOW32/mesa-notgpu    # (NOTGPU: Mesa's i386 virgl, MESA32G; d2drect.exe 32-bit too)
   [[ -f $mesa/opengl32.dll && -f $WOW32/d3d/d3d11tri.exe && -f $WOW32/d3d11.dll && -n ${ROS_SYSWOW64:-} ]] ||
-    { echo "d3d11-check: WOW32 needs mesa/, d3d/d3d11tri.exe, d3d11.dll (tools/wow32-build.sh WINE32, MESA32) and ROS_SYSWOW64"; exit 1; }
-  ((!gpu)) || { echo "d3d11-check: WOW32 with NOTGPU: not yet"; exit 1; }
+    { echo "d3d11-check: WOW32 needs $mesa, d3d/d3d11tri.exe, d3d11.dll (tools/wow32-build.sh WINE32, MESA32, MESA32G) and ROS_SYSWOW64"; exit 1; }
   cp "$WOW32/d3d/d3d11tri.exe" "$w/"
+  ((gpu)) && cp "$WOW32/d3d/d2drect.exe" "$w/"
   files="d3d11tri.exe=$w/d3d11tri.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
   pre="cp /tmp/d3d11tri.exe . && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ../syswow64/"
   a32='advapi32.dll gdi32.dll user32.dll ole32.dll version.dll setupapi.dll winmm.dll' dl64=
@@ -50,7 +51,7 @@ pre="cp /tmp/d3d11tri.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll $(for d in $
 fi
 mem=2G extra=0
 if ((gpu)); then   # (not-gpu from the overlay, as notgpu-e2e-check.sh)
-  ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/d2drect.exe" "$here/../user/d2drect.c" -ld2d1 -ld3d11 -ldxguid -lgdi32 || exit 1
+  [[ -n ${WOW32:-} ]] || ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/d2drect.exe" "$here/../user/d2drect.c" -ld2d1 -ld3d11 -ldxguid -lgdi32 || exit 1
   files+=" alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d2drect.exe=$w/d2drect.exe"
   pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 '"$pre"'
