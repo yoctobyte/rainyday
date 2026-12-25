@@ -113,6 +113,17 @@ static DWORD WINAPI late_owner(void *p)
     return 0;
 }
 
+static WCHAR nc_seen[64];
+static LRESULT CALLBACK nc_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NCCREATE && l) {
+        const CREATESTRUCTW *cs = (const CREATESTRUCTW *)l;
+        if (cs->lpszName && !IsBadReadPtr(cs->lpszName, 2))
+            lstrcpynW(nc_seen, cs->lpszName, 64);
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static char ansi_seen[64];
 static INT_PTR CALLBACK ansi_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -252,9 +263,10 @@ int main(void)
         if (ok && GetClassLongPtrW(h, GCLP_HBRBACKGROUND) == ob && GetClassLongPtrW(h, GCL_STYLE) == os)
             printf("ntwin: class longs set\n");
         else
-            printf("ntwin: class longs %d: brush %p old %p now %p, style %#lx now %#lx, cursor %p old %p\n", ok, (void *)br,
-                   (void *)ob, (void *)GetClassLongPtrW(h, GCLP_HBRBACKGROUND), (unsigned long)os,
-                   (unsigned long)GetClassLongPtrW(h, GCL_STYLE), (void *)cr, (void *)oc);
+            printf("ntwin: class longs %d: brush %p old %p now %p, style %#lx now %#lx, cursor %p old %p; wnd extra %lu atom %#lx\n",
+                   ok, (void *)br, (void *)ob, (void *)GetClassLongPtrW(h, GCLP_HBRBACKGROUND), (unsigned long)os,
+                   (unsigned long)GetClassLongPtrW(h, GCL_STYLE), (void *)cr, (void *)oc,
+                   (unsigned long)GetClassLongW(h, GCL_CBWNDEXTRA), (unsigned long)GetClassLongW(h, GCW_ATOM));
     }
     {   /* the keyboard layout (US English): scan codes, characters, VkKeyScan */
         BYTE ks[256] = { 0 };
@@ -325,6 +337,12 @@ int main(void)
         char at[32] = "";
         GetWindowTextW(an, wt, 32);
         GetWindowTextA(an, at, 32);
+        WNDCLASSW nw = { 0, nc_proc, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NtNcName" };
+        RegisterClassW(&nw);
+        HWND nh = CreateWindowExA(0, "NtNcName", "Ansi title", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+        WCHAR nt[32] = L"";
+        GetWindowTextW(nh, nt, 32);
+        DestroyWindow(nh);
         char d1[32] = "", d2[32] = "";     /* (when wrong: which path: DefWindowProcA's, the A-W conversion's) */
         LRESULT n1 = DefWindowProcA(an, WM_GETTEXT, 32, (LPARAM)d1);
         WCHAR d5[32] = L"";
@@ -340,8 +358,8 @@ int main(void)
         if (!wcscmp(wt, L"Ansi title") && !strcmp(at, "Ansi title"))
             printf("ntwin: CreateWindowExA's title whole\n");
         else
-            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"; DefWindowProcW %d \"%ls\" (%04x); lengths %d %d; internal %d \"%ls\"; RtlMultiByteToUnicodeN %lx %lu \"%ls\" (%04x)\n",
-                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2, (int)n3, d3, d3[0], lw, la, li, d4, (unsigned long)s5, r5, d5, d5[0]);
+            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"; DefWindowProcW %d \"%ls\" (%04x); lengths %d %d; internal %d \"%ls\"; RtlMultiByteToUnicodeN %lx %lu \"%ls\" (%04x); own class: NCCREATE \"%ls\" (%04x) text \"%ls\"\n",
+                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2, (int)n3, d3, d3[0], lw, la, li, d4, (unsigned long)s5, r5, d5, d5[0], nc_seen, nc_seen[0], nt);
     }
     {   /* key names, the keyboard type, the display devices */
         WCHAR k1[16] = L"", k2[16] = L"", k3[16] = L"", k4[4] = L"";
