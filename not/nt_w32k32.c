@@ -16,7 +16,7 @@
    one's the first WoW64 process's (NtUserInitializeClientPfnArrays).
 
    When: w32k32_mirror(), at a WoW64 process's win32k calls (their start and their answer). So far: SERVERINFO,
-   USER's handle table, GDI's, DESKTOPINFO, the GUI threads' CLIENTTHREADINFO; windows, classes, menus next. */
+   USER's handle table, GDI's, DESKTOPINFO, the GUI threads' CLIENTTHREADINFO; windows, classes, menus. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -361,6 +361,42 @@ static void w32k32_mirror2(void)
                 uint32_t ko = (uint32_t)(k - W32K_SERVER);
                 w32k32_conv(mf_CLS, x + ko, y + ko);
                 proc32(x + ko + W32K_CLS_lpfnWndProc, y + ko + W32K32_CLS_lpfnWndProc);
+            }
+        }
+    }
+    {   /* menus (by the handle table): each MENU, its items (the array at its own place, i386's stride, as the
+           handle entries) and each item's text; user32's GetMenuItemInfo, GetMenuString... read them themselves */
+        for (uint32_t i = 0; i < nhe; i++) {
+            const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
+            uint64_t p = *(const uint64_t *)e;
+            if (e[W32K_USER_HANDLE_ENTRY_type] != 2 /* TYPE_MENU */ || p < W32K_SERVER + OFF_DESK ||
+                p + W32K_MENU_SIZE > W32K_SERVER + W32K_SIZE)
+                continue;
+            uint32_t m = (uint32_t)(p - W32K_SERVER);
+            uint32_t n = *(const uint32_t *)(x + m + W32K_MENU_cItems);
+            uint64_t r = *(const uint64_t *)(x + m + W32K_MENU_rgItems);
+            int items = n && n < 4096 && r >= W32K_SERVER + OFF_DESK && r + (uint64_t)n * W32K_ITEM_SIZE <= W32K_SERVER + W32K_SIZE;
+            uint32_t ro = items ? (uint32_t)(r - W32K_SERVER) : 0;
+            if (!changed(x, m, W32K_MENU_SIZE) && !(items && changed(x, ro, n * W32K_ITEM_SIZE)) && !sh_all) {
+                int texts = 0;          /* (its texts may change alone: SetMenuItemInfo's new string) */
+                for (uint32_t k = 0; items && k < n; k++) {
+                    uint64_t t = *(const uint64_t *)(x + ro + k * W32K_ITEM_SIZE + W32K_ITEM_Xlpstr);
+                    uint32_t cch = *(const uint32_t *)(x + ro + k * W32K_ITEM_SIZE + W32K_ITEM_cch);
+                    if (t >= W32K_SERVER + OFF_DESK && t + 2ull * cch + 2 <= W32K_SERVER + W32K_SIZE &&
+                        changed(x, (uint32_t)(t - W32K_SERVER), 2 * cch + 2))
+                        texts = 1;
+                }
+                if (!texts)
+                    continue;
+            }
+            w32k32_conv(mf_MENU, x + m, y + m);
+            for (uint32_t k = 0; items && k < n; k++) {
+                const uint8_t *it = x + ro + k * W32K_ITEM_SIZE;
+                w32k32_conv(mf_ITEM, it, y + ro + k * W32K32_ITEM_SIZE);
+                uint64_t t = *(const uint64_t *)(it + W32K_ITEM_Xlpstr);
+                uint32_t cch = *(const uint32_t *)(it + W32K_ITEM_cch);
+                if (t >= W32K_SERVER + OFF_DESK && t + 2ull * cch + 2 <= W32K_SERVER + W32K_SIZE)
+                    memcpy(y + (t - W32K_SERVER), x + (t - W32K_SERVER), 2 * cch + 2);
             }
         }
     }

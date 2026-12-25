@@ -43,6 +43,39 @@ static void say_hex(const char *what, unsigned l, unsigned v)   /* ("nthello32: 
 /* the x87 state a 32-bit thread starts with, and ucrtbase's log(4.0) both ways: its x87 log (cdecl, st0) and its
    _libm_sse2_log_precise (xmm0 in, xmm0 out, as MSVC's /arch:SSE2 code calls it): CPython 32-bit's import random
    stopped at "math domain error" (0200; information) */
+/* UTF-16 to ANSI and back in a 32-bit process (ntwin's GetWindowTextA gave "????????c" for "Ansi title", 0200):
+   kernel32's WideCharToMultiByte and MultiByteToWideChar, ntdll's RtlUnicodeToMultiByteN, the ANSI code page */
+static void nls_probe(void)
+{
+    typedef unsigned short wchar;
+    HANDLE k = LoadLibraryA("kernel32.dll"), n = LoadLibraryA("ntdll.dll");
+    int (__stdcall *w2m)(unsigned, DWORD, const wchar *, int, char *, int, const char *, int *) = GetProcAddress(k, "WideCharToMultiByte");
+    int (__stdcall *m2w)(unsigned, DWORD, const char *, int, wchar *, int) = GetProcAddress(k, "MultiByteToWideChar");
+    unsigned (__stdcall *acp)(void) = GetProcAddress(k, "GetACP");
+    long (__stdcall *rtl)(char *, DWORD, DWORD *, const wchar *, DWORD) = GetProcAddress(n, "RtlUnicodeToMultiByteN");
+    static const wchar ansi[] = { 'A', 'n', 's', 'i', 0 };
+    volatile char a[16];
+    wchar w[16];
+    DWORD got = 0;
+    if (acp)
+        say_x("ACP", acp());
+    for (int i = 0; i < 16; i++) a[i] = 0;
+    int r = w2m ? w2m(0, 0, ansi, 4, (char *)a, 16, 0, 0) : -1;
+    say_x("w2m result", (unsigned)r);
+    say_x("w2m bytes", (unsigned char)a[0] | (unsigned char)a[1] << 8 | (unsigned char)a[2] << 16 | (unsigned)(unsigned char)a[3] << 24);
+    for (int i = 0; i < 16; i++) a[i] = 0;
+    long st = rtl ? rtl((char *)a, 16, &got, ansi, 8) : -1;
+    say_x("rtl status", (unsigned)st);
+    say_x("rtl bytes", (unsigned char)a[0] | (unsigned char)a[1] << 8 | (unsigned char)a[2] << 16 | (unsigned)(unsigned char)a[3] << 24);
+    w[0] = w[1] = 0;
+    r = m2w ? m2w(0, 0, "Ansi", 4, w, 16) : -1;
+    say_x("m2w result", (unsigned)r);
+    say_x("m2w chars", w[0] | (unsigned)w[1] << 16);
+    unsigned peb;
+    __asm__("movl %%fs:0x30, %0" : "=r"(peb));
+    say_x("peb ansi table", *(unsigned *)(peb + 0x58));
+}
+
 static void fpu_probe(void)
 {
     struct { unsigned short cw, r0, sw, r1, tag, r2; unsigned rest[4]; } env;
@@ -210,5 +243,6 @@ void start(void)
             say("nthello32: unwind seh failed\n");
     }
     fpu_probe();
+    nls_probe();
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }
