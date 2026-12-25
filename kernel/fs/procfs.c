@@ -201,9 +201,14 @@ static long gen_devices(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
+    /* every major served, by Linux's names: systemd's DeviceAllow=char-drm,
+       block-* and the like are looked up here, and a name missing is a
+       device its device program then refuses (logind's own open of
+       /dev/dri/card0: gnome-shell had no GPU) */
     APPEND("Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n"
-           "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n136 pts\n252 rtc\n\n"
-           "Block devices:\n  7 loop\n  8 sd\n254 virtblk\n");
+           "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n"
+           "116 alsa\n136 pts\n166 ttyACM\n188 ttyUSB\n189 usb_device\n226 drm\n241 vfio\n252 rtc\n\n"
+           "Block devices:\n  7 loop\n  8 sd\n 11 sr\n 43 nbd\n179 mmc\n254 virtblk\n259 blkext\n");
     return len;
 }
 

@@ -330,6 +330,21 @@ static void spectre_v1_test(void)
 #endif
 }
 
+/* /proc/devices names every major served: systemd's DeviceAllow=char-drm
+   (logind) is looked up there, and a name missing became a device refused */
+static void proc_devices_test(void)
+{
+    char buf[2048];
+    int fd = open("/proc/devices", O_RDONLY), n = fd >= 0 ? (int)read(fd, buf, sizeof buf - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    buf[n > 0 ? n : 0] = 0;
+    char *blk = strstr(buf, "Block devices:");
+    check("/proc/devices: 226 drm", strstr(buf, "\n226 drm\n") && strstr(buf, "\n226 drm\n") < blk);
+    check("/proc/devices: 13 input", strstr(buf, "\n 13 input\n") != 0);
+    check("/proc/devices: 254 virtblk", blk && strstr(blk, "\n254 virtblk\n") != 0);
+}
+
 int main(int argc, char **argv)
 {
     owners();
@@ -341,6 +356,7 @@ int main(int argc, char **argv)
         return environ_child();
     environ_test();
     boot_vga_test();
+    proc_devices_test();
     dirent_pad_test();
     procfd_place_test();
     mds_test();
