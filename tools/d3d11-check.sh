@@ -22,7 +22,7 @@ gpu=${NOTGPU:-0}
 if ((gpu)); then
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
   ov=${NOTGPU_OVERLAY:-/scratch/rainyday/us/notgpu-overlay}
-  [[ -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1
+  [[ -n ${WOW32:-} || -f $mesa/opengl32.dll ]] || NOTGPU=1 "$here/mesa-build.sh" "$mesa" || exit 1
   [[ -f $ov/alp.tar ]] || "$here/notgpu-overlay.sh" "$ov" || exit 1
 else
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
