@@ -1600,6 +1600,8 @@ static int mem_files(struct cgroup *cg, int on)
         { "memory.stat", MEMCG_F_STAT, 0444 },       { "memory.oom.group", MEMCG_F_GROUP, 0644 },
         { "memory.high", MEMCG_F_HIGH, 0644 },       { "memory.low", MEMCG_F_LOW, 0644 },
         { "memory.min", MEMCG_F_MIN, 0644 },         { "memory.reclaim", MEMCG_F_RECLAIM, 0200 },
+        { "memory.swap.current", MEMCG_F_SWAP_CURRENT, 0444 }, { "memory.swap.peak", MEMCG_F_SWAP_PEAK, 0444 },
+        { "memory.swap.max", MEMCG_F_SWAP_MAX, 0644 },         { "memory.swap.events", MEMCG_F_SWAP_EVENTS, 0444 },
     };
     if (!MEMCG || on == (cg->mem != 0))
         return 0;

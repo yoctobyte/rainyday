@@ -18,7 +18,10 @@
      disk; zswap's pool written out to it (its pages there, as written), no
      kill; swapoff reads them back;
    - a swap file on ext2, zswap off (everything written out at once): not
-     writable meanwhile (ETXTBSY); a file with holes, or on tmpfs, refused.
+     writable meanwhile (ETXTBSY); a file with holes, or on tmpfs, refused;
+   - a cgroup's memory.swap.current, peak and events, and memory.swap.max
+     (0: its pages stay in, so it is killed); /proc/PID/status' VmSwap;
+     pagemap's bit 62 for pages that are out.
    As root. Prints "swaptest: ok". */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -448,6 +451,82 @@ static void disk_tests(void)
     umount("/tmp/swt");
 }
 
+/* memory.swap.*, VmSwap, pagemap (zram on) */
+static void cg_swap(void)
+{
+    unsigned long sp = 32 * MB / PG / PART;
+    mkdir(CG "/f", 0755);
+    put(CG "/f/memory.max", PART == 1 ? "16M" : "4M");
+    check("memory.swap.max there", get(CG "/f/memory.swap.current", 0) == 0);
+    int q[2], q2[2];
+    pipe(q);
+    pipe(q2);
+    pid_t c = fork();
+    if (c == 0) {
+        char me[16], x;
+        snprintf(me, sizeof me, "%d", getpid());
+        put(CG "/f/cgroup.procs", me);
+        uint8_t *m = mmap(0, sp * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (unsigned long i = 0; i < sp; i++)
+            fill(m + i * PG, i, 13);
+        /* its pagemap: pages out have bit 62 (and a slot: root sees it), not 63 */
+        long out = 0, both = 0, offs = 0;
+        int pm = open("/proc/self/pagemap", O_RDONLY);
+        for (unsigned long i = 0; i < sp; i++) {
+            uint64_t w = 0;
+            pread(pm, &w, 8, (off_t)((uintptr_t)(m + i * PG) / PG * 8));
+            out += (w >> 62) & 1;
+            both += (w >> 62 & 1) && (w >> 63 & 1);
+            offs += (w >> 62 & 1) && (w >> 5 & ((1ULL << 50) - 1));
+        }
+        close(pm);
+        long vmswap = get("/proc/self/status", "VmSwap");
+        long cur = get(CG "/f/memory.swap.current", 0) / 1024;
+        char line[160];
+        int n = snprintf(line, sizeof line, "%ld %ld %ld %ld %ld\n", out, both, offs, vmswap, cur);
+        write(q[1], line, (size_t)n);
+        read(q2[0], &x, 1);
+        _exit(0);
+    }
+    char line[160] = "";
+    read(q[0], line, sizeof line - 1);
+    long out = -1, both = -1, offs = -1, vmswap = -1, cur = -1;
+    sscanf(line, "%ld %ld %ld %ld %ld", &out, &both, &offs, &vmswap, &cur);
+    printf("swaptest: pagemap %ld out (%ld present too, %ld with a slot), VmSwap %ld kB, memory.swap.current %ld kB\n",
+           out, both, offs, vmswap, cur);
+    check("pagemap: pages out have bit 62", out > (long)sp / 4);
+    check("pagemap: never 62 and 63 both", both == 0);
+    check("pagemap: root sees their slots", offs > out / 2);
+    check("VmSwap: those pages", vmswap >= out * 4 - 64 && vmswap <= out * 4 + 1024);
+    check("memory.swap.current: the cgroup's", cur >= vmswap - 64 && cur <= vmswap + 1024);
+    check("memory.swap.peak", get(CG "/f/memory.swap.peak", 0) / 1024 >= cur);
+    write(q2[1], "1", 1);
+    int st;
+    waitpid(c, &st, 0);
+    check("memory.swap.current 0 after", get(CG "/f/memory.swap.current", 0) == 0);
+    rmdir(CG "/f");
+
+    /* memory.swap.max 0: nothing of it goes out, so past memory.max it is killed */
+    mkdir(CG "/g", 0755);
+    put(CG "/g/memory.max", PART == 1 ? "16M" : "4M");
+    check("memory.swap.max 0", put(CG "/g/memory.swap.max", "0") == 0);
+    c = fork();
+    if (c == 0) {
+        char me[16];
+        snprintf(me, sizeof me, "%d", getpid());
+        put(CG "/g/cgroup.procs", me);
+        uint8_t *m = mmap(0, sp * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (unsigned long i = 0; i < sp; i++)
+            fill(m + i * PG, i, 13);
+        _exit(0);
+    }
+    waitpid(c, &st, 0);
+    check("memory.swap.max 0: killed", WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+    check("memory.swap.events: max", get(CG "/g/memory.swap.events", "max") > 0);
+    check("memory.swap.peak 0", get(CG "/g/memory.swap.peak", 0) == 0);
+    rmdir(CG "/g");
+}
+
 int main(void)
 {
     /* the device */
@@ -612,6 +691,7 @@ int main(void)
     rmdir(CG "/a");
 
     core();
+    cg_swap();
 
     /* swapoff: what is out comes back */
     unsigned long sp = 48 * MB / PART / PG;

@@ -14,7 +14,8 @@ enum { MEMCG_TRY,       /* no room: -ENOMEM, nothing else */
                            oom_kill() that follows kills in that cgroup */
        MEMCG_FORCE };   /* counted, past the limit too (memcg_room asked before) */
 enum { MEMCG_F_CURRENT, MEMCG_F_PEAK, MEMCG_F_MAX, MEMCG_F_EVENTS, MEMCG_F_STAT, MEMCG_F_GROUP,
-       MEMCG_F_HIGH, MEMCG_F_LOW, MEMCG_F_MIN, MEMCG_F_RECLAIM };
+       MEMCG_F_HIGH, MEMCG_F_LOW, MEMCG_F_MIN, MEMCG_F_RECLAIM,
+       MEMCG_F_SWAP_CURRENT, MEMCG_F_SWAP_PEAK, MEMCG_F_SWAP_MAX, MEMCG_F_SWAP_EVENTS };
 /* cgroup.c's */
 struct cgroup;
 struct memcg *cgroup_memcg(struct proc *p);         /* the one p's pages are counted in; 0: none */
@@ -31,6 +32,9 @@ void memcg_forget(struct proc *p);      /* that note dropped (the machine is out
 int memcg_owns(struct memcg *m, uint64_t pa);       /* the frame is counted in m or below it */
 void memcg_reclaim_start(void);         /* a reclaim begins (memory.events' low: once in each) */
 int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass);     /* reclaim for of (0: all) may take it; pass 1: below memory.low too */
+int memcg_swap_charge(uint64_t pa);     /* the frame's page going out: its cgroup's swap slot counted (its owner number), -1: past memory.swap.max */
+void memcg_swap_uncharge(int owner);    /* a slot memcg_swap_charge counted, let go of */
+void memcg_swap_fail(uint64_t pa);      /* no swap slot for the frame's page: memory.swap.events' fail */
 void memcg_high_wait(void);             /* user_return's, past a memory.high */
 void memcg_exit(struct proc *p);        /* memcg_forget, and its memory.high note dropped */
 struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent);
@@ -61,6 +65,9 @@ static inline void memcg_forget(struct proc *p) { (void)p; }
 static inline int memcg_owns(struct memcg *m, uint64_t pa) { (void)m, (void)pa; return 0; }
 static inline void memcg_reclaim_start(void) { }
 static inline int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass) { (void)pa, (void)pass; return !of; }
+static inline int memcg_swap_charge(uint64_t pa) { (void)pa; return 0; }
+static inline void memcg_swap_uncharge(int owner) { (void)owner; }
+static inline void memcg_swap_fail(uint64_t pa) { (void)pa; }
 static inline void memcg_high_wait(void) { }
 static inline void memcg_exit(struct proc *p) { (void)p; }
 #endif

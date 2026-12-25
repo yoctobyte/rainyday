@@ -116,3 +116,11 @@ and (compressed) swap on the fly.
   written or read: an area holds its device open now, so it goes after
   swapoff, as on Linux. swaptest checks that, and that umount under a swap
   file says EBUSY; its disk tests are half as large on the ports.
+- 2026-12-25: step 3 (but smaps, which Rainyday has no file for yet):
+  each slot keeps the cgroup its page was counted to (memcg's owner
+  number; a fork's child naming the slot adds nothing, as Linux);
+  memory.swap.current, .peak, .max (past it a page stays in: with 0 the
+  cgroup is OOM-killed at memory.max, as Linux), .events (max, fail);
+  /proc/PID/status VmSwap; pagemap's bit 62 with the area in bits 0-4 and
+  the slot in 5-54 (the slot to CAP_SYS_ADMIN only, as Linux 5.14+).
+  zent's gen is 8 bits now (room for the owner). swaptest checks them all.

@@ -139,8 +139,8 @@ struct zent {
     uint64_t loc;                       /* Z_FILL: the word; Z_BLOB: the blob; Z_RAW: the frame */
     uint32_t refs;                      /* a swap slot's: page table entries naming it (0: free) */
     uint8_t state;                      /* (Z_DISK: on a disk area's disk, in the slot's own place) */
-    uint8_t pad;
-    uint16_t gen;                       /* one more at each change (writeback's: still what it wrote?) */
+    uint8_t gen;                        /* one more at each change (writeback's: still what it wrote?) */
+    uint16_t owner;                     /* a swap slot's: the cgroup counted for it (memcg's owner number; 0: none) */
 };
 #define SLOT_BAD 0xFFFFFFFFu            /* refs: a slot never used (a file's page not in one piece) */
 
@@ -556,6 +556,8 @@ void swap_put(uint64_t sv)
     if (!e || !e->refs)
         return;
     if (--e->refs == 0) {
+        memcg_swap_uncharge(e->owner);
+        e->owner = 0;
         ent_clear(a, e);
         a->full = 0;
         a->used--;
@@ -658,12 +660,18 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
     (void)v;
     struct area *a;
     uint64_t sv = slot_alloc(&a);
-    if (!sv)
+    if (!sv) {
+        memcg_swap_fail(pa);
         return -1;
+    }
+    int own = memcg_swap_charge(pa);    /* (before zent_store: the frame may become the pool's) */
+    if (own < 0)
+        return 0;                       /* (its cgroup's memory.swap.max: not this one) */
     struct zent *z = &a->ents[(sv - 1) & 0xFFFFFFFFu];
     if (!a->z && stage_bytes + PAGE_SIZE > stage_max()) {
         wb_force = 1;                   /* (the pool before the disk is full: kswapd0 writes) */
         wakeup(&wb_chan);
+        memcg_swap_uncharge(own);
         return -1;
     }
     vm_unmap(pml4, va);
@@ -671,6 +679,7 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
     uint64_t spare = pa;
     if (zent_store(z, P2V(pa), &spare, a->z ? a->z->limit : 0) < 0) {
         vm_map(pml4, va, pa, e & (PTE_U | PTE_W | PTE_NX));   /* (put back as it was) */
+        memcg_swap_uncharge(own);
         if (a->z && a->z->limit) {
             a->full = 1;                /* (its pool at mem_limit: the next area, if any) */
             return 0;
@@ -686,9 +695,11 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
         zent_clear(z);
         if (spare)
             frame_free(spare);
+        memcg_swap_uncharge(own);
         return -1;
     }
     z->refs = 1;
+    z->owner = (uint16_t)own;
     a->used++;
     if (a->z)
         a->z->stored++;
@@ -791,7 +802,7 @@ static int wb_area(struct area *a)
     uint32_t max = blk_max(a->bd) / (PAGE_SIZE / 512);
     if (max > WB_BATCH)
         max = WB_BATCH;
-    uint16_t gens[WB_BATCH];
+    uint8_t gens[WB_BATCH];
     uint32_t n = 0;
     uint64_t sec = slot_sector(a, s0);
     while (n < max && s0 + n < a->slots) {
@@ -1269,4 +1280,16 @@ void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb)
     *zin = zswpin;
     *zout = zswpout;
     *wb = zswpwb;
+}
+
+/* VmSwap: mm's pages that are out */
+uint64_t swap_pages_of(struct mm *mm)
+{
+    uint64_t n = 0;
+    if (!swap_used || !mm)
+        return 0;
+    for (uint64_t va = vm_next_soft(mm->pml4, 0, USER_TOP); va < USER_TOP;
+         va = vm_next_soft(mm->pml4, va + PAGE_SIZE, USER_TOP))
+        n++;
+    return n;
 }

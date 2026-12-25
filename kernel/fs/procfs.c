@@ -32,6 +32,7 @@ extern uint64_t boot_epoch;
 #include "../uabi.h"
 #include "../keys.h"
 #include "../mm/swap.h"
+#include "../mm/vm.h"
 #include "asm/smp.h"
 #include "asm/setup.h"
 
@@ -516,8 +517,10 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     for (int g = 0; g < p->ngroups && g < 32; g++)
         APPEND("%u ", p->groups[g]);
     APPEND("\n");
-    APPEND("VmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
-           threads ? threads : 1);
+    APPEND("VmSize:\t%8llu kB\nVmRSS:\t%8llu kB\n", vsize >> 10, rss * 4);
+    if (SWAP)
+        APPEND("VmSwap:\t%8llu kB\n", (unsigned long long)swap_pages_of(p->mm) * 4);
+    APPEND("Threads:\t%d\n", threads ? threads : 1);
     APPEND("CapInh:\t%016llx\nCapPrm:\t%016llx\nCapEff:\t%016llx\nCapBnd:\t%016llx\nCapAmb:\t%016llx\n",
            p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
     APPEND("NoNewPrivs:\t%d\nSeccomp:\t%d\nSeccomp_filters:\t%d\n", p->no_new_privs,
@@ -2449,11 +2452,12 @@ static long pagemap_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, in
         uint64_t va = (off / 8 + done) * PAGE_SIZE;
         if (va >= USER_TOP)
             break;
-        uint64_t pa = uvm_lookup(q, va), e = 0;
+        uint64_t pa = uvm_lookup(q, va), e = 0, sv;
         if (pa) {
             pa = PAGE_ROUND_DOWN(pa);
             e = 1ULL << 63 | (frame_refs(pa) - frame_pins(pa) == 1 ? 1ULL << 56 : 0) | (pfns ? pa / PAGE_SIZE : 0);
-        }
+        } else if (SWAP && swap_used && (sv = vm_get_soft(q->mm->pml4, va)))
+            e = swap_pagemap(sv, pfns);         /* (out: bit 62, as Linux) */
         out[done] = e;
     }
     return (long)(done * 8);

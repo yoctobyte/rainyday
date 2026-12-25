@@ -51,11 +51,14 @@ struct memcg {
     int group;                          /* memory.oom.group */
     uint64_t kill_tick;                 /* when its OOM killer last chose */
     struct inode *events;
+    uint64_t swap, swap_peak, swap_max; /* swap slots its pages (and those below) hold; memory.swap.max (NOMAX) */
+    uint64_t swev[2];                   /* memory.swap.events: max, fail */
 };
 
 static struct slot {
     struct memcg *m;                    /* whose the pages are now; 0: the root's (not counted) */
     uint32_t pages;                     /* still in use with this owner number */
+    uint32_t swap;                      /* swap slots still counted with it */
     uint8_t taken;                      /* a live cgroup's own number */
 } *slots;
 static int nslots;                      /* the table's size */
@@ -69,7 +72,7 @@ static void put(struct memcg *m)
 struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent)
 {
     int k = 1;
-    while (k < nslots && (slots[k].taken || slots[k].pages))
+    while (k < nslots && (slots[k].taken || slots[k].pages || slots[k].swap))
         k++;
     if (k >= nslots) {
         int n = nslots ? nslots * 2 : 64;
@@ -89,7 +92,7 @@ struct memcg *memcg_new(struct cgroup *cg, struct memcg *parent)
     m->cg = cg;
     m->refs = 1;
     m->slot = k;
-    m->max = m->high = NOMAX;
+    m->max = m->high = m->swap_max = NOMAX;
     slots[k].m = m;
     slots[k].taken = 1;
     return m;
@@ -171,6 +174,46 @@ int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass)
         }
     }
     return 1;
+}
+
+/* ---- swap (mm/swap.c): slots counted to the cgroup whose page went out
+   (as Linux: a fork's child naming the same slot adds nothing) ---- */
+int memcg_swap_charge(uint64_t pa)
+{
+    int k = frame_owner(pa) & (SLOTS - 1);
+    struct memcg *m = k && k < nslots ? slots[k].m : 0;
+    if (!m)
+        return 0;
+    for (struct memcg *g = m; g; g = g->parent)
+        if (g->swap_max != NOMAX && g->swap + 1 > g->swap_max) {
+            for (struct memcg *h = g; h; h = h->parent) {
+                h->swev[0]++;
+                h->swev[1]++;
+            }
+            return -1;
+        }
+    for (struct memcg *g = m; g; g = g->parent)
+        if (++g->swap > g->swap_peak)
+            g->swap_peak = g->swap;
+    slots[k].swap++;
+    return k;
+}
+
+void memcg_swap_uncharge(int k)
+{
+    if (k <= 0 || k >= nslots || !slots[k].swap)
+        return;
+    slots[k].swap--;
+    for (struct memcg *g = slots[k].m; g; g = g->parent)
+        if (g->swap)
+            g->swap--;
+}
+
+void memcg_swap_fail(uint64_t pa)
+{
+    int k = frame_owner(pa) & (SLOTS - 1);
+    for (struct memcg *g = k && k < nslots ? slots[k].m : 0; g; g = g->parent)
+        g->swev[1]++;
 }
 
 /* the page cache's clean pages first, then programs' pages out to swap
@@ -383,6 +426,13 @@ long memcg_show(struct memcg *m, int what, char *s, size_t size)
     case MEMCG_F_MIN:     return ksnprintf(s, size, "%llu\n", m->min * pg);
     case MEMCG_F_MAX:
         return m->max == NOMAX ? ksnprintf(s, size, "max\n") : ksnprintf(s, size, "%llu\n", m->max * pg);
+    case MEMCG_F_SWAP_CURRENT: return ksnprintf(s, size, "%llu\n", m->swap * pg);
+    case MEMCG_F_SWAP_PEAK:    return ksnprintf(s, size, "%llu\n", m->swap_peak * pg);
+    case MEMCG_F_SWAP_MAX:
+        return m->swap_max == NOMAX ? ksnprintf(s, size, "max\n") : ksnprintf(s, size, "%llu\n", m->swap_max * pg);
+    case MEMCG_F_SWAP_EVENTS:
+        return ksnprintf(s, size, "high 0\nmax %llu\nfail %llu\n", (unsigned long long)m->swev[0],
+                         (unsigned long long)m->swev[1]);
     case MEMCG_F_EVENTS:
         return ksnprintf(s, size, "low %llu\nhigh %llu\nmax %llu\noom %llu\noom_kill %llu\noom_group_kill %llu\n",
                          (unsigned long long)m->ev[EV_LOW], (unsigned long long)m->ev[EV_HIGH],
@@ -458,6 +508,9 @@ int memcg_set(struct memcg *m, int what, const char *w)
         }
         return got >= v ? 0 : -EAGAIN;
     }
+    case MEMCG_F_SWAP_MAX:              /* (nothing brought back: what is out stays, as Linux) */
+        m->swap_max = v;
+        return 0;
     case MEMCG_F_MAX:
         break;
     default:

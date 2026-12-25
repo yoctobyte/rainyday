@@ -11,6 +11,16 @@
 struct proc;
 struct vma;
 struct memcg;
+struct mm;
+
+/* pagemap's word for a page that is out (Linux's): bit 62, the swap type
+   (the area) in bits 0-4, the offset (the slot) in 5-54, shown to
+   CAP_SYS_ADMIN only (as since Linux 5.14) */
+static inline uint64_t swap_pagemap(uint64_t sv, int offsets)
+{
+    uint64_t v = sv - 1;
+    return 1ULL << 62 | ((v >> 32) & 31) | (offsets ? (v & 0xFFFFFFFFu) << 5 : 0);
+}
 struct blkdev;
 struct inode;
 
@@ -36,6 +46,7 @@ void zram_init(void);
 long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write);    /* /sys/block/zramN/ */
 long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write);
 int swap_wait(void);
+uint64_t swap_pages_of(struct mm *mm);  /* its pages that are out (VmSwap) */
 void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zswpin, zswpout, zswpwb */                    /* out of memory: pages on their way to a disk written first (1: try again) */
 #else
 #define SWAP 0
@@ -53,6 +64,7 @@ static inline long swap_on(const char *path, int flags) { (void)path; (void)flag
 static inline long swap_off(const char *path) { (void)path; return -38; }
 static inline long swap_proc_swaps(char *buf, uint64_t n) { (void)buf; (void)n; return 0; }
 static inline int swap_wait(void) { return 0; }
+static inline uint64_t swap_pages_of(struct mm *mm) { (void)mm; return 0; }
 static inline void swap_zcounts(uint64_t *a, uint64_t *b, uint64_t *c) { *a = *b = *c = 0; }
 static inline long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write)
 { (void)which; (void)off; (void)buf; (void)n; (void)write; return -19; }
