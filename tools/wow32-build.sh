@@ -20,7 +20,9 @@ dll() { "$CC" -O2 -w -shared -static-libgcc -Wl,--kill-at "$@"; }   # (stdcall: 
 # notext.dll without a C runtime: with mingw's msvcrt.dll imported, it and ReactOS's msvcrt.dll (whose HeapCreate
 # notext overrides) imported each other, and every 32-bit program overflowed its stack at its start. Its few C
 # functions from ntdll (an import library made here), a DllMain of its own (notext.c's is the 64-bit DLL's)
-grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
+{ grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|__wine)' "$here/../not/drv/notext.def"
+  grep -E '^\s*RtlFindExportedRoutineByName\b' "$here/../not/drv/notext.def"; } > "$b/notext.def"   # (an export-table lookup in C,
+  # either image's: ReactOS i386's ntdll has none, Wine's i386 dwrite imports it, d2d1 delay-loads dwrite)
 printf 'LIBRARY ntdll.dll\nEXPORTS\nmemcpy\nmemmove\nmemset\nmemcmp\nstrcmp\nstrncmp\nstrlen\nwcslen\n' > "$b/ntcrt.def"
 "${CC%gcc}dlltool" -d "$b/ntcrt.def" -l "$b/libntcrt.a"
 printf '#include <windows.h>\nBOOL WINAPI notext_entry(HINSTANCE h, DWORD r, void *p) { (void)h, (void)r, (void)p; return TRUE; }\n' > "$b/entry.c"
