@@ -457,7 +457,10 @@ if [ -e /bin/nthello.exe ]; then
         set -- $t; p=$1 s=$2; shift 2   #  programs built i386, WOW32's x86/, run as their 64-bit ones: 'rulsw: x86 ' lines)
         [ -f /bin/x86/$p.exe ] || { echo "rulsw: x86 $p not in /bin/x86"; continue; }
         [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid   # (X86TRACE=NAME: NOT verbose around that one)
+        rm -f "/tmp/disp/Retitled in NOT.ppm"   # (ntwin's retitled window: its own picture, each run's)
         timeout -s KILL $s /bin/x86/$p.exe "$@" > /tmp/x86.out 2>&1; echo "rulsw: x86 $p status $?"; sed "s/^/rulsw: x86 /" /tmp/x86.out
+        [ "$p" = ntwin ] && [ -f "/tmp/disp/Retitled in NOT.ppm" ] && echo "rulsw: x86 ntwin: the host's title followed SetWindowText"
+        rm -f "/tmp/disp/Retitled in NOT.ppm"
         [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid && sleep 1
       done
       prev='^$'   # (the app before's window: its last picture comes at its destruction, maybe after the clean-up below)
@@ -1026,7 +1029,6 @@ need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 x86gaps=(                              # (0200: the i386 runs' known gaps, reported, not failed; each one out once fixed)
   'ntpipe: lpc port right'   # (Wine's wow64: an LPC server's calls are stubs (NtListenPort, NtAcceptConnectPort, NtReplyWaitReceivePort); programs are LPC clients only)
-  "ntwin: the host's title followed SetWindowText"       # (the guest's check of the 64-bit one's picture: none here)
 )
 for p in ${x86:-}; do                  # (0200: each i386 program's lines as its 64-bit one's, 'rulsw: x86 ')
   for pat in "${needs[@]}"; do
