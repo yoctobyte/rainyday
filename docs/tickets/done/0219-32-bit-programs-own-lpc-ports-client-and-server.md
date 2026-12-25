@@ -31,3 +31,5 @@ Done when: rulswtest's x86 ntpipe prints 'lpc port right' and it is out of x86ga
 ## Log
 
 - 2026-12-26: opened.
+- 2026-12-26: 12-26: done: notext's NtWow64Call 8-16 for the server calls, nt_port.c's i386 PORT_MESSAGE (msg_read32/msg_write, put_ptr), read_oa_name's i386 OBJECT_ATTRIBUTES. x86 ntpipe: 'lpc port right' (job b83d); out of x86gaps: the 32-bit suite has no known gaps left.
+- 2026-12-26: open -> done. x86 ntpipe lpc right
