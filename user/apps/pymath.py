@@ -1,24 +1,19 @@
-# apps-check python32 (0200): after import sqlite3 (pyhello's math domain error, random's constants, follows it),
-# ucrtbase's exp(-0.5) a few times through ctypes: each result and errno, the status word, then again after
-# _clearfp; then math.exp the same; information
-import ctypes, math, struct
+# apps-check python32 (0200): after import sqlite3 one exp(-0.5) is NaN, 0xfff8...: the x87 stack was full (a
+# stack overflow's indefinite). Which of the functions sqlite3 imports leaves x87 registers behind: each called
+# 8 times through ctypes, then exp(-0.5), the status word cleared between; information
+import ctypes, struct
 crt = ctypes.cdll.ucrtbase
 crt.exp.restype = ctypes.c_double
 crt.exp.argtypes = [ctypes.c_double]
-crt._errno.restype = ctypes.POINTER(ctypes.c_int)
-sw = lambda: "sw %08x" % (crt._statusfp() & 0xFFFFFFFF)
-def probe(tag):
-    for i in range(3):
-        crt._errno()[0] = 0
-        r = crt.exp(-0.5)
-        print("pymath:", tag, i, "crt exp", r, struct.pack("<d", r).hex(), "errno", crt._errno()[0], sw())
-    for i in range(3):
-        try:
-            print("pymath:", tag, i, "math.exp", math.exp(-0.5), sw())
-        except Exception as e:
-            print("pymath:", tag, i, "math.exp raised", e, sw())
-probe("start")
-import sqlite3
-probe("sqlite3")
-crt._clearfp()
-probe("clearfp")
+one = ("acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "cos", "cosh", "exp", "floor", "log", "log10", "log2",
+       "sin", "sinh", "sqrt", "tan", "tanh", "trunc")
+two = ("atan2", "fmod", "pow")
+for name in one + two:
+    f = getattr(crt, name)
+    f.restype = ctypes.c_double
+    f.argtypes = [ctypes.c_double] * (1 if name in one else 2)
+    crt._clearfp()
+    args = (0.5,) if name in one else (0.5, 1.5)
+    r = [f(*args) for i in range(8)][0]
+    e = crt.exp(-0.5)
+    print("pymath:", name, r, "then exp", e, "leaks" if e != e else "ok", "sw %08x" % (crt._statusfp() & 0xFFFFFFFF))
