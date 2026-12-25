@@ -111,8 +111,13 @@ void rainyday_qsort_s(void *b, size_t n, size_t size, int (*cmp)(void *, const v
     }
 }
 /* (stdlib.h declares it dllimport: calls go through this pointer) */
+#ifdef __i386__  /* (i386's C names have an underscore in front: the linker looks for __imp__rainyday_qsort_s) */
+void (*_imp__rainyday_qsort_s)(void *, size_t, size_t, int (*)(void *, const void *, const void *), void *) =
+    rainyday_qsort_s;
+#else
 void (*__imp_rainyday_qsort_s)(void *, size_t, size_t, int (*)(void *, const void *, const void *), void *) =
     rainyday_qsort_s;
+#endif
 EOF
 $T-gcc -O2 -Wall -c -o "$b/qsort_s.o" "$b/qsort_s.c"
 export PATH=$py/bin:$PATH
