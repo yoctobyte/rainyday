@@ -17,7 +17,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 wine=${WINE_PE:-/scratch/rainyday/us/wine/out}
-[[ -n ${WINE_PE:-} || -f $wine/wined3d.dll ]] || "$here/wine-build.sh" "$wine" || exit 1
+[[ -n ${WINE_PE:-} || -n ${WOW32:-} || -f $wine/wined3d.dll ]] || "$here/wine-build.sh" "$wine" || exit 1
 gpu=${NOTGPU:-0}
 if ((gpu)); then
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out-notgpu}
@@ -26,7 +26,7 @@ if ((gpu)); then
   [[ -f $ov/alp.tar ]] || "$here/notgpu-overlay.sh" "$ov" || exit 1
 else
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
-  [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
+  [[ -n ${WOW32:-} || ( -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ) ]] || "$here/mesa-build.sh" "$mesa" || exit 1
 fi
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-d3d11.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
