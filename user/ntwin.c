@@ -251,6 +251,10 @@ int main(void)
         SetClassLongPtrW(h, GCLP_HCURSOR, oc);
         if (ok && GetClassLongPtrW(h, GCLP_HBRBACKGROUND) == ob && GetClassLongPtrW(h, GCL_STYLE) == os)
             printf("ntwin: class longs set\n");
+        else
+            printf("ntwin: class longs %d: brush %p old %p now %p, style %#lx now %#lx, cursor %p old %p\n", ok, (void *)br,
+                   (void *)ob, (void *)GetClassLongPtrW(h, GCLP_HBRBACKGROUND), (unsigned long)os,
+                   (unsigned long)GetClassLongPtrW(h, GCL_STYLE), (void *)cr, (void *)oc);
     }
     {   /* the keyboard layout (US English): scan codes, characters, VkKeyScan */
         BYTE ks[256] = { 0 };

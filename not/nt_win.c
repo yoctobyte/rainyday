@@ -11330,6 +11330,12 @@ static void set_class_long(struct call *c, uint32_t size)
                 u.len += 2;
             if (ch)
                 u.len = 0, u.buf = 0;
+        } else if (w32k_wow(c->q.pid)) {        /* (a 32-bit user32's: i386's UNICODE_STRING, 8 bytes) */
+            uint32_t u32[2];
+            if (peek(c->q.pid, v, u32, 8))
+                u.buf = 0, u.len = 0;
+            else
+                u.len = (uint16_t)u32[0], u.max = (uint16_t)(u32[0] >> 16), u.buf = u32[1];
         } else if (peek(c->q.pid, v, &u, sizeof u))
             u.buf = 0, u.len = 0;
         if (!u.len && !u.buf) {
@@ -11525,7 +11531,7 @@ void nt_user_build_hwnd_list(struct call *c)
 
 /* NtUserGetComboBoxInfo(hwnd, COMBOBOXINFO *): the combo box's own answer to CB_GETCOMBOBOXINFO (user32's and
    comctl32's both give it), as win32k asks a combo that is not its own; the caller's thread's windows (the
-   structure is in its process) */
+   structure is in its process; a 32-bit one's is i386's, which its procedure fills as it is) */
 static void combo_info_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
     (void)state;
@@ -11537,7 +11543,7 @@ static void combo_info_sent(struct call *c, void *state, const void *res, uint32
 void nt_user_get_combo_box_info(struct call *c)
 {
     uint32_t w = live_wnd(arg(c, 0)), size = 0;
-    if (!w || peek(c->q.pid, arg(c, 1), &size, 4) || size != 64 /* sizeof(COMBOBOXINFO) */) {
+    if (!w || peek(c->q.pid, arg(c, 1), &size, 4) || size != (w32k_wow(c->q.pid) ? 52u : 64u) /* sizeof(COMBOBOXINFO): i386's, x64's */) {
         set_last_error(c, w ? 87 : 1400);
         done_value(c, 0);
         return;
