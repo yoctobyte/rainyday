@@ -843,6 +843,8 @@ LONG WINAPI notext_BCryptDeriveKeyPBKDF2(void *alg, PUCHAR pw, ULONG npw, PUCHAR
     return (LONG)0xC00000BB;   /* STATUS_NOT_SUPPORTED */
 }
 
+#ifdef _WIN64                           /* (from here on the 64-bit DLL's only: WoW64's own parts and the NT calls; the
+                                           32-bit one, syswow64's, has the Win32 functions above: impfix's for a 32-bit program) */
 /* a WoW64 process's KernelCallbackTable (0203): NOT's callbacks into user32 come to the 64-bit ntdll's
    KiUserCallbackDispatcher, which calls the PEB's table; there is no 64-bit user32 there, so each entry hands its
    callback, as it is (NOT made its arguments i386's), to wow64.dll's Wow64KiUserCallbackDispatcher: the 32-bit
@@ -1126,3 +1128,4 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
     }
     return real(wow64map[id], args);
 }
+#endif

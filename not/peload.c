@@ -115,9 +115,9 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     int fixed = 0;
     uint32_t pe0 = u32(hdr + 0x3C);
     int is32 = pe0 + 26 <= (uint32_t)n && u16(hdr + pe0 + 4) == 0x14C;
-    if (!il && !is32) {
+    if (!il) {
         char sys32[PATH_MAX];
-        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root);
+        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/%s", root, is32 ? "syswow64" : "system32");
         fixed = imp_fix(fd, hdr, (size_t)n, sys32, &fix);
     }
     uint32_t pe = u32(hdr + 0x3C);
@@ -156,7 +156,7 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
     if (fixed) {
         memcpy(base + fix.rva, fix.page, sizeof fix.page);
         for (int i = 0; i < fix.n; i++)
-            memcpy(base + fix.patch[i].rva, &fix.patch[i].v, 8);
+            memcpy(base + fix.patch[i].rva, &fix.patch[i].v, (size_t)fix.w);
     }
     const uint8_t *moh = base + (oh - hdr);
     im->base = base;

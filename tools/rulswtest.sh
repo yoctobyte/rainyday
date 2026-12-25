@@ -33,6 +33,7 @@
 #     later; nttls checked with it); NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
 #   WINE_OUT=dir: Wine's DLLs taken whole (tools/wine-build.sh; default /scratch/rainyday/us/wine/out; empty: none):
 #     APP's DLLs from there in place of ReactOS's of the name, as the image has them (d3d9's, ddraw's: 0145)
+#   NOTEXT32=file: notext.dll built i386 (its Win32 functions: not/drv/notext.def less ovr_, Nt, Rtl, Wow64), syswow64's
 #   WINRT32=dir: the 32-bit API sets for APPWINRT with a 32-bit APP (tools/not-winrt.sh WINRT_ARCH=i386)
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
@@ -289,6 +290,13 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe" "bin/ntsock32.exe=$work/ntsock32.exe")
+    n32=${NOTEXT32:-}                   # (impfix's for a 32-bit image: notext.dll's Win32 functions, i386, in syswow64:
+    if [[ -z $n32 ]] && command -v i686-w64-mingw32-gcc > /dev/null; then   #  NOTEXT32=file, or built here; 0200)
+      grep -vE '^\s*(ovr_|Nt[A-Z]|Rtl[A-Z]|Wow64|__wine)' "$here/../not/drv/notext.def" > "$work/notext32.def"
+      i686-w64-mingw32-gcc -O2 -w -shared -static-libgcc -Wl,--kill-at -o "$work/notext32.dll" "$here/../not/drv/notext.c" \
+        "$work/notext32.def" -lntdll && n32=$work/notext32.dll
+    fi
+    [[ -n $n32 ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/notext.dll=$n32")
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
       todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ${APP32DLLS:-}" seen=" "
       [[ ${APPWINRT:-0} == 1 && -n ${APP32DLLS:-} ]] && todo+=" ucrtbase.dll"   # (the 32-bit UCRT's base: WINRT32's API sets over it)   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext

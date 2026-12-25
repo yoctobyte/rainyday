@@ -1011,10 +1011,10 @@ static int img_parse(const char *path, struct img *im, int wow)
     uint32_t pe0 = n >= 0x200 ? *(uint32_t *)(hdr + 0x3C) : 0;
     int pe32 = pe0 && pe0 < (uint32_t)n - 0x1A && *(uint16_t *)(hdr + pe0 + 0x18) == 0x10B;   /* (WoW64's, 0200) */
     const char *bn = strrchr(path, '/');
-    if (n >= 0x200 && im->il == 0 && !pe32 && strcasecmp(bn ? bn + 1 : path, "notext.dll")) {   /* (imports ReactOS's DLL
+    if (n >= 0x200 && im->il == 0 && strcasecmp(bn ? bn + 1 : path, "notext.dll")) {   /* (imports ReactOS's DLL
                                            lacks: from its _vista sibling or notext.dll; its overrides) */
         char sys32[PATH_MAX];
-        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/system32", root());
+        snprintf(sys32, sizeof sys32, "%s/c/ReactOS/%s", root(), pe32 ? "syswow64" : "system32");
         im->fixed = imp_fix(fd, hdr, (size_t)n, sys32, &im->fix);
         if (im->fixed && verbose)
             fprintf(stderr, "not:   %s: %d imports from the _vista DLL or notext.dll\n", path, im->fix.n);
@@ -1097,7 +1097,7 @@ static int img_fill(struct call *c, struct img *im, uint64_t base)
     if (im->fixed && !bad) {            /* (the descriptors' page, the import entries changed) */
         bad |= poke(c->q.pid, base + im->fix.rva, im->fix.page, sizeof im->fix.page) != 0;
         for (int i = 0; i < im->fix.n && !bad; i++)
-            bad |= poke(c->q.pid, base + im->fix.patch[i].rva, &im->fix.patch[i].v, 8) != 0;
+            bad |= poke(c->q.pid, base + im->fix.patch[i].rva, &im->fix.patch[i].v, (size_t)im->fix.w) != 0;
     }
     close(fd);
     return bad ? -1 : 0;
