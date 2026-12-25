@@ -712,8 +712,9 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, &v, 8, retlen));
         return;
     }
-    case 1: {                           /* SystemProcessorInformation */
-        uint16_t b[6] = { 9 /* AMD64 */, 6, 0, 0, 0, 0 };
+    case 1: case 0x3F: {                /* SystemProcessorInformation; SystemEmulationProcessorInformation (a 32-bit
+                                           kernel32's GetSystemInfo, 0200: Inno Setup's .tmp ended 1 without it): i386 */
+        uint16_t b[6] = { (uint32_t)arg(c, 0) == 0x3F ? 0 /* INTEL */ : 9 /* AMD64 */, 6, 0, 0, 0, 0 };
         uint32_t f = 0;
         uint8_t o[12];
         memcpy(o, b, 8);
