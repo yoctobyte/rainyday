@@ -327,13 +327,16 @@ int main(void)
         GetWindowTextA(an, at, 32);
         char d1[32] = "", d2[32] = "";     /* (when wrong: which path: DefWindowProcA's, the A-W conversion's) */
         LRESULT n1 = DefWindowProcA(an, WM_GETTEXT, 32, (LPARAM)d1);
+        WCHAR d3[32] = L"", d4[32] = L"";
+        LRESULT n3 = DefWindowProcW(an, WM_GETTEXT, 32, (LPARAM)d3);
+        int lw = GetWindowTextLengthW(an), la = GetWindowTextLengthA(an), li = InternalGetWindowText(an, d4, 32);
         WideCharToMultiByte(CP_ACP, 0, wt, -1, d2, 32, 0, 0);
         DestroyWindow(an);
         if (!wcscmp(wt, L"Ansi title") && !strcmp(at, "Ansi title"))
             printf("ntwin: CreateWindowExA's title whole\n");
         else
-            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"\n",
-                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2);
+            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"; DefWindowProcW %d \"%ls\" (%04x); lengths %d %d; internal %d \"%ls\"\n",
+                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2, (int)n3, d3, d3[0], lw, la, li, d4);
     }
     {   /* key names, the keyboard type, the display devices */
         WCHAR k1[16] = L"", k2[16] = L"", k3[16] = L"", k4[4] = L"";
