@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # NOT's own DLLs built i386, for 32-bit programs (WoW64, 0200), into OUTDIR (rulswtest puts them in syswow64):
-#  - notext.dll: not/drv/notext.c's Win32 functions and overrides (ovr_: CreateWaitableTimerExW, ...; its def less the NT, Rtl and WoW64
+#  - notext.dll: not/drv/notext.c's Win32 functions and kernel32 overrides (ovr_: HeapCreate, CreateWaitableTimerExW, ...; less the NT, Rtl and WoW64
 #    ones: those are the 64-bit DLL's), what impfix.h points a 32-bit image's missing imports at
 #  - notaud.drv and mmdevapi.dll: NOT's sound (winmm's driver, WASAPI's basics; their FIFO frames have no pointers)
 #  - winrt/: the VS 2015+ runtime's API sets over the i386 ucrtbase (tools/not-winrt.sh WINRT_ARCH=i386)
@@ -15,10 +15,16 @@ command -v "$CC" > /dev/null || { echo "wow32-build: no $CC" >&2; exit 1; }
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-wow32.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
-# (not its HeapCreate override: with it every 32-bit program overflowed its stack at its start, to be found: 0200)
 dll() { "$CC" -O2 -w -shared -static-libgcc -Wl,--kill-at "$@"; }   # (stdcall: undecorated exports, as Windows')
-grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|ovr_kernel32_HeapCreate|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
-dll -o "$out/notext.dll" "$here/../not/drv/notext.c" "$b/notext.def" -lntdll
+# notext.dll without a C runtime: with mingw's msvcrt.dll imported, it and ReactOS's msvcrt.dll (whose HeapCreate
+# notext overrides) imported each other, and every 32-bit program overflowed its stack at its start. Its few C
+# functions from ntdll (an import library made here), a DllMain of its own (notext.c's is the 64-bit DLL's)
+grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
+printf 'LIBRARY ntdll.dll\nEXPORTS\nmemcpy\nmemmove\nmemset\nmemcmp\nstrcmp\nstrncmp\nstrlen\nwcslen\n' > "$b/ntcrt.def"
+"${CC%gcc}dlltool" -d "$b/ntcrt.def" -l "$b/libntcrt.a"
+printf '#include <windows.h>\nBOOL WINAPI notext_entry(HINSTANCE h, DWORD r, void *p) { (void)h, (void)r, (void)p; return TRUE; }\n' > "$b/entry.c"
+"$CC" -O2 -w -shared -nostdlib -Wl,--kill-at -Wl,--entry,_notext_entry@12 -o "$out/notext.dll" "$here/../not/drv/notext.c" \
+  "$b/entry.c" "$b/notext.def" "$b/libntcrt.a" -lntdll -lkernel32 -lgcc
 printf 'LIBRARY notaud.drv\nEXPORTS\nDriverProc\nwodMessage\nmxdMessage\nwidMessage\nauxMessage\n' > "$b/notaud.def"
 dll -o "$out/notaud.drv" "$here/../not/drv/notaud.c" "$b/notaud.def" -lwinmm
 printf 'LIBRARY mmdevapi.dll\nEXPORTS\nDllGetClassObject PRIVATE\nDllCanUnloadNow PRIVATE\n' > "$b/mmdevapi.def"

@@ -80,6 +80,31 @@ static void fpu_probe(void)
         else
             say_x("sse2 log bad, bits", hi);
     }
+    {                                   /* (CPython's random: 4 * exp(-0.5) / sqrt(2.0), through math's pointers to
+                                           ucrtbase's own exp and sqrt; errno around each) */
+        double (__cdecl *ex)(double) = (double (__cdecl *)(double))GetProcAddress(u, "exp");
+        double (__cdecl *sq)(double) = (double (__cdecl *)(double))GetProcAddress(u, "sqrt");
+        int *(__cdecl *er)(void) = (int *(__cdecl *)(void))GetProcAddress(u, "_errno");
+        static volatile double mhalf = -0.5, two = 2.0;
+        if (ex && sq && er) {
+            *er() = 0;
+            double r = ex(mhalf);
+            unsigned e1 = (unsigned)*er(), hi = (unsigned)(*(unsigned long long *)&r >> 32);
+            if (r > 0.6065 && r < 0.6066)
+                say_x("exp ok, bits", hi);
+            else
+                say_x("exp bad, bits", hi);
+            say_x("exp errno", e1);
+            *er() = 0;
+            r = sq(two);
+            e1 = (unsigned)*er(), hi = (unsigned)(*(unsigned long long *)&r >> 32);
+            if (r > 1.4142 && r < 1.4143)
+                say_x("sqrt ok, bits", hi);
+            else
+                say_x("sqrt bad, bits", hi);
+            say_x("sqrt errno", e1);
+        }
+    }
     __asm__ volatile("fnstenv %0" : "=m"(env));
     __asm__ volatile("fldcw %0" :: "m"(env.cw));
     say_x("x87 tag after", env.tag);
