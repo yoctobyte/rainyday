@@ -284,6 +284,11 @@ static uint32_t attr_alloc(int pid, uint32_t n)
             memset(g->view + i * 64, 0, k * 64);
             if (g->file) {
                 memset(g->file + i * 64, 0, k * 64);
+                memset(g->fsh + i * 64, 0, k * 64);         /* (its shadows: the file's as it is now; the view's
+                                                               none, so the next gdi_wow_out converts it: a slot's
+                                                               last object's shadow can equal the new defaults, and
+                                                               its i386 copy stayed zero, hbrush 0: FillRect failed) */
+                memset(g->vsh + i * 64, 0xFF, k * 64);
                 g->kind[i] = kind;
                 if (i + 1 > g->hw)
                     g->hw = i + 1;
