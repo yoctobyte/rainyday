@@ -1833,21 +1833,21 @@ static const struct {
     const char *name;
     int conf;                           /* NC_*; -1: 0 and nothing else; -2: the namespace's forwarding */
     int max;
-} dev_conf[2][8] = {
+} dev_conf[2][16] = {
     { { "forwarding", -2, 1 }, { "rp_filter", NC_RP_FILTER, 2 }, { "route_localnet", NC_ROUTE_LOCALNET, 1 },
       { "arp_notify", NC_ARP_NOTIFY, 1 }, { "accept_redirects", -1, 0 }, { "secure_redirects", -1, 0 },
       { "accept_source_route", -1, 0 }, { "promote_secondaries", NC_PROMOTE, 1 } },
     { { "forwarding", -1, 0 }, { "disable_ipv6", NC_DISABLE6, 1 }, { "accept_ra", NC_ACCEPT_RA, 1 },
       { "autoconf", NC_AUTOCONF, 1 }, { "accept_dad", NC_ACCEPT_DAD, 1 }, { "accept_redirects", -1, 0 },
-      { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 } },
+      { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 }, { "hop_limit", NC_HOP_LIMIT, 255 } },
 };
 
 static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    int six = (int)(ip->arg >> 3 & 1), k = (int)(ip->arg & 7), c = dev_conf[six][k].conf;
+    int six = (int)(ip->arg >> 4 & 1), k = (int)(ip->arg & 15), c = dev_conf[six][k].conf;
     if (c == -2)
         return sysctl_forwarding(ip, off, buf, n, write);
-    struct netdev *d = netdev_by_index((int)(ip->arg >> 4));
+    struct netdev *d = netdev_by_index((int)(ip->arg >> 5));
     if (!d)
         return -ENODEV;
     int v = c < 0 ? 0 : d->conf[c];
@@ -1858,6 +1858,8 @@ static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
         return r;
+    if (c == NC_HOP_LIMIT && (v < 1 || v > 255))
+        return -EINVAL;
     if (v < 0 || v > dev_conf[six][k].max)
         return -EOPNOTSUPP;             /* (what is taken is done) */
     if (c == NC_DISABLE6)
@@ -1897,13 +1899,13 @@ static int conf_lookup(struct inode *dir, const char *name, size_t len, struct i
         ip->mode = S_IFDIR | 0555;
         ip->parent = dir;
         ip->arg = d->index;
-        for (int k = 0; k < 8 && dev_conf[six][k].name; k++) {
+        for (int k = 0; k < 16 && dev_conf[six][k].name; k++) {
             struct inode *f = dynlink(ip, dev_conf[six][k].name, strlen(dev_conf[six][k].name),
                                       ip->ino + ((uint64_t)(k + 1) << 16));
             if (f) {
                 f->mode = S_IFREG | 0644;
                 f->rw = dev_conf_rw;
-                f->arg = d->index << 4 | six << 3 | k;
+                f->arg = d->index << 5 | six << 4 | k;
             }
         }
     }
@@ -1993,6 +1995,9 @@ static const struct {
     { "sys/net/ipv4/tcp_keepalive_time", __builtin_offsetof(struct netif, keepalive[0]), 1, 0x7FFFFFFF / HZ },
     { "sys/net/ipv4/tcp_keepalive_intvl", __builtin_offsetof(struct netif, keepalive[1]), 1, 0x7FFFFFFF / HZ },
     { "sys/net/ipv4/tcp_keepalive_probes", __builtin_offsetof(struct netif, keepalive[2]), 1, 255 },
+    { "sys/net/ipv6/conf/all/hop_limit", __builtin_offsetof(struct netif, hlim6[0]), 1, 255 },
+    { "sys/net/ipv6/conf/default/hop_limit", __builtin_offsetof(struct netif, hlim6[1]), 1, 255 },
+    { "sys/net/ipv6/conf/lo/hop_limit", __builtin_offsetof(struct netif, hlim6[2]), 1, 255 },
     { "sys/net/core/somaxconn", __builtin_offsetof(struct netif, somaxconn), 1, SOMAXCONN_MAX },
 };
 

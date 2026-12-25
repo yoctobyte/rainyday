@@ -78,6 +78,7 @@ static void conf_init(struct netdev *d)
     memset(d->conf, 0, sizeof d->conf);
     d->conf[NC_RP_FILTER] = d->conf[NC_PROMOTE] = 0xFF;
     d->conf[NC_ACCEPT_RA] = d->conf[NC_AUTOCONF] = d->conf[NC_ACCEPT_DAD] = 1;
+    d->conf[NC_HOP_LIMIT] = (uint8_t)net_nif_of(d->net)->hlim6[1];
 }
 
 struct netdev *netdev_new_in(struct ns *net, const char *prefix)
@@ -192,8 +193,8 @@ int netdev_move(struct netdev *d, struct ns *to, const char *name, int any)
     netdev_set_up(d, 0);
     sysfs_net_remove(d);                /* (/sys shows the first namespace's alone) */
     netdev_leave(d);
-    conf_init(d);                       /* (its settings anew, as Linux) */
     d->net = to;
+    conf_init(d);                       /* (its settings anew, as Linux) */
     memcpy(d->name, nm, sizeof d->name);
     sysfs_net_add(d);
     return 0;

@@ -706,6 +706,18 @@ int ip6_output(uint8_t *pkt, size_t len, int oif)
     return r;
 }
 
+int ip6_hops(const uint8_t *dst, int oif)
+{
+    uint8_t hop[16];
+    int err;
+    if (in6_is_any(dst))
+        return net_nif()->hlim6[0];
+    if (ip6_is_ours(dst) || in6_eq(dst, in6_loopback))
+        return net_nif()->hlim6[2];
+    struct netdev *d = ip6_route(dst, oif, hop, &err);
+    return !d ? net_nif()->hlim6[0] : net_route_hops ? net_route_hops : d->conf[NC_HOP_LIMIT];
+}
+
 static int hops_free;                   /* ip6_send's sender named no hop limit: a route's, if it has one */
 
 static int output6(uint8_t *pkt, size_t len, int oif)
@@ -731,8 +743,8 @@ static int output6(uint8_t *pkt, size_t len, int oif)
     struct netdev *d = ip6_route(dst, oif, hop, &err);
     if (!d)
         return err;
-    if (any_hops && net_route_hops)
-        pkt[7] = (uint8_t)net_route_hops;
+    if (any_hops)
+        pkt[7] = net_route_hops ? (uint8_t)net_route_hops : d->conf[NC_HOP_LIMIT];
     if (in6_is_mc(dst) && mc_scope(dst) == 1) {
         loop6(pkt, len);                /* (interface-local: stays here) */
         return 0;
@@ -758,7 +770,7 @@ int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hl
     pkt[6] = nh;
     hlim = net_tx_opt.ttl ? net_tx_opt.ttl : hlim;
     net_tx_opt = (struct net_tx_opt){ 0 };
-    pkt[7] = (uint8_t)(hlim > 0 ? hlim : net_nif()->hlim6 ? net_nif()->hlim6 : 64);
+    pkt[7] = (uint8_t)(hlim > 0 ? hlim : net_nif()->hlim6[2]);      /* (output6: its interface's, else lo's) */
     memcpy(pkt + 8, src, 16);
     memcpy(pkt + 24, dst, 16);
     memcpy(pkt + 40, payload, len);
@@ -880,7 +892,7 @@ static void ra_rx(struct netdev *d, const uint8_t *src, const uint8_t *m, size_t
         return;
     uint16_t life = (uint16_t)(m[6] << 8 | m[7]);
     if (m[4])
-        net_nif()->hlim6 = m[4];
+        d->conf[NC_HOP_LIMIT] = m[4];
     const uint8_t *o = m + 16;
     size_t on = len - 16;
     const uint8_t *ll = nd_opt(o, on, 1, 6);

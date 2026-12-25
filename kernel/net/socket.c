@@ -2911,7 +2911,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {
         v = opt == 23 ? s->pmtudisc6 : s->dontfrag6;
     } else if (level == 41 && s->v6 && opt >= 16 && opt <= 18) {   /* IPV6_UNICAST_HOPS, _MULTICAST_IF, _MULTICAST_HOPS */
-        v = opt == 17 ? s->mcif6 : opt == 18 ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6 ? s->hlim6 : 64;
+        v = opt == 17 ? s->mcif6 : opt == 18 ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6 ? s->hlim6 : ip6_hops(s->rip6, s->o.bindif);
     } else if (level == 270 && opt == 12 && s->domain == AF_NETLINK) {
         v = s->nl_strict;
     } else if (level == SOL_PACKET) {

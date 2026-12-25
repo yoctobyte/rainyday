@@ -25,6 +25,14 @@ c "DevicePolicy=closed: no kmsg" n r -p DevicePolicy=closed $kmsg
 c "... null is there" r -p DevicePolicy=closed sh -c ': > /dev/null'
 c "DeviceAllow=/dev/kmsg r" r -p DevicePolicy=closed -p 'DeviceAllow=/dev/kmsg r' $kmsg
 c "... no writing" r -p DevicePolicy=closed -p 'DeviceAllow=/dev/kmsg r' sh -c '! echo x > /dev/kmsg'
+# (char-NAME is looked up in /proc/devices: a major served and not named there is a device refused)
+c "every major in /sys/dev is in /proc/devices" sh -c 'cd /sys/dev; for t in char block; do ls $t | cut -d: -f1 | sort -u |
+  while read m; do awk -v m=$m -v t=$t "/^Char/ { s = \"char\" } /^Block/ { s = \"block\" } s == t && \$1 == m { f = 1 } END { exit !f }" /proc/devices || echo $t $m; done; done > /tmp/m; cat /tmp/m; test ! -s /tmp/m'
+mknod /dev/sl-drm c 226 99
+c "DeviceAllow=char-drm (no such minor, and not refused)" r -p DevicePolicy=closed -p 'DeviceAllow=char-drm rw' \
+  sh -c 'cat /dev/sl-drm 2>&1 | grep -v "not permitted"'
+c "... another major: refused" r -p DevicePolicy=closed -p 'DeviceAllow=char-rtc rw' sh -c 'cat /dev/sl-drm 2>&1 | grep "not permitted"'
+rm /dev/sl-drm
 
 c "ping" r $gw
 c "IPAddressDeny=any" n r -p IPAddressDeny=any $gw

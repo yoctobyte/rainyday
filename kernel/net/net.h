@@ -49,6 +49,7 @@ enum {
     NC_AUTOCONF,                /* 0: no addresses from their prefixes */
     NC_ACCEPT_DAD,              /* 0: a new address is usable at once */
     NC_DISABLE6,                /* 1: no IPv6 on it: no addresses, nothing received (ip6_disable) */
+    NC_HOP_LIMIT,               /* IPv6's hop limit out of it, 1..255: conf/default's, a router's, or written */
     NC_N
 };
 
@@ -120,7 +121,7 @@ struct netif {
     int port_free;               /* net.ipv4.ip_unprivileged_port_start: below it CAP_NET_BIND_SERVICE */
     int keepalive[3];            /* net.ipv4.tcp_keepalive_{time,intvl,probes}: a socket's that sets none */
     int somaxconn;               /* net.core.somaxconn: the most listen's backlog may be */
-    int hlim6;                   /* IPv6's hop limit (0: 64), as a router said */
+    int hlim6[3];                /* net.ipv6.conf.{all,default,lo}.hop_limit: a socket's with no route, a new interface's, lo's */
     struct fib_rule *rules[2];   /* its rules, IPv4's and IPv6's, once changed; 0: Linux's defaults (net/fib.c) */
     struct nft_net *nft;         /* its packet filter, once it has one (net/nft.c) */
 };
@@ -130,7 +131,7 @@ extern struct netif netif;
 #define PING_GROUP_ALL 2147483647u       /* (ping sockets for everyone: socket.c) */
 #define SOMAXCONN_MAX 128                /* (each connection not yet accepted has its buffers: more would be a peer's to fill) */
 #define NETIF_DEFAULTS                                                                                   \
-    { .ping_group_hi = PING_GROUP_ALL, .port_lo = 49152, .port_hi = 65535, .port_free = 1024,           \
+    { .hlim6 = { 64, 64, 64 }, .ping_group_hi = PING_GROUP_ALL, .port_lo = 49152, .port_hi = 65535, .port_free = 1024,           \
       .keepalive = { 7200, 75, 9 }, .somaxconn = SOMAXCONN_MAX }
 extern struct netdev netdevs[NETDEV_MAX];
 
@@ -437,6 +438,7 @@ void ip6_rx_wire(struct netdev *d, const uint8_t *pkt, size_t len);
 void ip6_rx_local(struct netdev *d, const uint8_t *pkt, size_t len, int iif);
 void ip6_timer(void);
 void ip6_dev_gone(int index);
+int ip6_hops(const uint8_t *dst, int oif);       /* the hop limit a packet to dst gets (:: : no route, conf/all's) */
 void ip6_disable(struct netdev *d, int off);    /* disable_ipv6 written */
 /* net.c's, for ipv6.c: a frame out (mac 0 on an l3 interface), the loop queue */
 int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len);

@@ -234,6 +234,31 @@ static int path(int s, int six)
     return getsockopt(s, six ? IPPROTO_IPV6 : IPPROTO_IP, six ? IPV6_MTU : IP_MTU, &v, &l) ? -errno : v;
 }
 
+/* net.ipv6.conf.NAME.hop_limit, read (v 0) or written; -errno */
+static int hop_limit(const char *name, int v)
+{
+    char f[80], b[16] = "";
+    snprintf(f, sizeof f, "/proc/sys/net/ipv6/conf/%s/hop_limit", name);
+    int fd = open(f, v ? O_WRONLY : O_RDONLY), n;
+    if (fd < 0)
+        return -errno;
+    n = v ? (int)write(fd, b, (size_t)snprintf(b, sizeof b, "%d", v)) : (int)read(fd, b, sizeof b - 1);
+    n = n < 0 ? -errno : v ? v : atoi(b);
+    close(fd);
+    return n;
+}
+
+/* the hop limit a UDP packet of ours to dst has; *opt: IPV6_UNICAST_HOPS as read */
+static int hops_to(const char *dst, int *opt)
+{
+    int s = udp(dst, 0);
+    socklen_t l = sizeof *opt;
+    getsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, opt, &l);
+    int n = send(s, "x", 1, 0) == 1 && packet(17) ? p[7] : -1;
+    close(s);
+    return n;
+}
+
 /* the MSS its SYN offers; *ttl */
 static int syn(const char *dst, int *ttl)
 {
@@ -313,6 +338,29 @@ int main(void)
     setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &n, sizeof n);
     CHECK(send(s, big, 10, 0) == 10 && packet(17) && p[7] == 5, "a socket's own goes first (%d)", p[7]);
     close(s);
+
+    CHECK(hop_limit("all", 0) == 64 && hop_limit("default", 0) == 64 && hop_limit("lo", 0) == 64 && hop_limit("ra0", 0) == 64,
+          "hop_limit: 64 everywhere");
+    CHECK(hop_limit("ra0", 77) == 77 && hop_limit("ra0", 0) == 77, "ra0's 77");
+    n = hops_to("2001:db8::7", &ttl);
+    CHECK(n == 77 && ttl == 77, "packets go with it (%d), and IPV6_UNICAST_HOPS says so (%d)", n, ttl);
+    n = hops_to("2001:db9::7", &ttl);
+    CHECK(n == 44 && ttl == 44, "a route's goes first (%d, %d)", n, ttl);
+    syn("2001:db8::7", &ttl);
+    CHECK(ttl == 77, "TCP too (%d)", ttl);
+    CHECK(hop_limit("ra0", 256) == -EINVAL && hop_limit("ra0", -1) == -EINVAL && hop_limit("ra0", 0) == 77, "256 and -1: EINVAL");
+    CHECK(hop_limit("all", 50) == 50 && hop_limit("ra0", 0) == 77, "all's 50 leaves ra0's");
+    s = socket(AF_INET6, SOCK_DGRAM, 0);
+    socklen_t ol = sizeof ttl;
+    getsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, &ol);
+    CHECK(ttl == 50, "a socket not connected: all's (%d)", ttl);
+    close(s);
+    CHECK(hop_limit("default", 99) == 99, "default 99");
+    strcpy(r.ifr_name, "ra1");
+    r.ifr_flags = IFF_TUN | IFF_NO_PI;
+    int fb = open("/dev/net/tun", O_RDWR);
+    CHECK(ioctl(fb, TUNSETIFF, &r) == 0 && hop_limit("ra1", 0) == 99 && hop_limit("ra0", 0) == 77, "a new interface's 99 (%d)", hop_limit("ra1", 0));
+    close(fb);
 
     FILE *v = fopen("/proc/version", "r");
     char line[256] = "";
