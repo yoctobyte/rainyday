@@ -67,3 +67,20 @@ and (compressed) swap on the fly.
   pagemap, seal, shmshare, cgroup tests: 16/16) and pxx; i686 and aarch64
   build; systemdtest PASS; GNOME boot clean.
 - 2026-12-25: core dumps of pages that are out (from step 3): coredump.c looked at present pages only, so one that was out went into the core as zeros and a region wholly out was not in it. Now each is swapped in and written. swaptest dumps a process of 24 MiB in an 8 MiB cgroup: 3807 of its 6144 pages were wrong in the core before, none now.
+- 2026-12-25: step 5 done: the entries on aarch64, ARMv7, ARMv6, i686,
+  riscv64, riscv32, loongarch64, ppc64le, MIPS and s390x (arch/common/vm.c
+  with each pt.h's pt_soft, pt_young, pt_used; ARMv6 and s390x their own),
+  CONFIG_SWAP in their profiles. Entries of 32 bits hold 8 areas of 2^26
+  pages (256 GiB each; ARMv6 half that): a larger slot number is refused by
+  vm_set_soft, so step 2 must not give one out there. Where the CPU keeps no
+  accessed bit, vm_young makes the entry one that faults and the fault
+  (vm_used) makes it whole. Found on the way: the number is kept inverted on
+  x86-64 and i686 (L1TF: it read as the address of low RAM); a private file
+  page written and put out while another thread's fault slept on the disk
+  was covered by the file's page again (uvm.c's "same"); the zero page over
+  neighbours that are out. swaptest also looks whether pages in use stay:
+  1 MiB read again and again beside 32 MiB written in 16 MiB: 1600 to 4400
+  pages of it gone out in 131072 looks (aarch64 without vm_young: 40800).
+  Left: swap_reclaim starts each time at a space's first page, so low
+  addresses are asked most often; and a page whose translation stays in the
+  TLB looks unused (as on Linux).

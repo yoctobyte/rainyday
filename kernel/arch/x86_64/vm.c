@@ -679,7 +679,10 @@ void vm_code_written(uint64_t pa, uint64_t n) { (void)pa; (void)n; }
    which the CPU never reads further) that holds a swap entry's number,
    marked by bit 10 so no other non-present entry reads as one (they are
    all 0 here). The page tables stay; nothing else walks such an entry:
-   vm_next, vm_lookup and free_table look at present ones only. */
+   vm_next, vm_lookup and free_table look at present ones only.
+   The number is kept inverted: a CPU with L1TF reads, speculatively, what
+   its L1 cache has of the physical address in an entry that is not
+   present, so that must be one no RAM has (the top bits all set). */
 #define PTE_SOFT   (1ULL << 10)
 #define SOFT_MAX   (1ULL << 40)
 
@@ -694,7 +697,7 @@ int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
         return val ? -1 : 0;
     if (*e & PTE_P)
         return -1;
-    *e = val ? (val << 12) | PTE_SOFT : 0;
+    *e = val ? ((SOFT_MAX - 1 - val) << 12) | PTE_SOFT : 0;
     return 0;
 }
 
@@ -703,7 +706,7 @@ uint64_t vm_get_soft(uint64_t pml4, uint64_t va)
     uint64_t *e = walk(pml4, va, 0, 0);
     if (!e || (*e & PTE_P) || !(*e & PTE_SOFT))
         return 0;
-    return PTE_ADDR(*e) >> 12;
+    return SOFT_MAX - 1 - (PTE_ADDR(*e) >> 12);
 }
 
 /* the first such entry in [va, end), or end (absent tables stepped over) */

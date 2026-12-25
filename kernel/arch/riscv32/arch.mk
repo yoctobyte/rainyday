@@ -3,7 +3,7 @@
 # leads. clang and lld (TOOLCHAIN=gcc) only, as arm.
 # The kernel must not touch the F registers (a program's are in them); no
 # linker relaxation, so gp stays the program's too.
-ARCH_SRCS := arch/riscv32/boot.S arch/riscv64/entry.S arch/riscv64/uaccess.S arch/riscv64/fpu.S arch/riscv64/canary.c \
+ARCH_SRCS := lib/lz.c arch/riscv32/boot.S arch/riscv64/entry.S arch/riscv64/uaccess.S arch/riscv64/fpu.S arch/riscv64/canary.c \
         arch/mips/div.c arch/riscv32/atomic64.c arch/riscv32/ram.c \
         arch/riscv64/cpu.c arch/riscv64/vm.c arch/riscv64/plic.c arch/riscv64/aia.c arch/riscv64/timer.c arch/riscv64/smp.c \
         arch/riscv64/setup.c arch/riscv64/thread.c arch/riscv64/signal.c arch/riscv64/cpuinfo.c \

@@ -31,6 +31,7 @@ uint64_t page_tables, huge_pages;       /* frames holding page tables; blocks in
 #define S_USER  2UL                     /* PTE_U: valid */
 #define S_PCD   4UL                     /* (a page's only: what memory it is makes no difference here) */
 #define S_PWT   8UL
+#define PG_SOFT (PG_INVALID | S_PCD)    /* and no S_THERE: a swap entry's number (mm/swap.c, ticket 0216) */
 
 static uint64_t leaf(uint64_t pa, uint64_t f, int user, uint64_t invalid)
 {
@@ -247,8 +248,8 @@ int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     if (is_table(seg[0])) {             /* a table left empty (after munmap): freed */
         uint64_t t = seg[0] & ~0x7FFUL, *pt = at(t);
         for (int i = 0; i < 512; i++)
-            if (pt[i] & S_THERE)
-                return -1;
+            if (pt[i] != PG_INVALID)
+                return -1;          /* (a page, or one put out to swap) */
         drop_segments(seg, va);
         frame_free(t);
         page_tables--;
@@ -366,8 +367,10 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
     return e & PTE_P ? PTE_ADDR(e) : 0;
 }
 
-/* The first page in [va, end) that is mapped, or end */
-uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
+static int is_soft(uint64_t e) { return (e & (PG_SOFT | S_THERE)) == PG_SOFT; }
+
+/* The first entry in [va, end) with a page, or (soft) a swap entry; or end */
+static uint64_t next(uint64_t pml4, uint64_t va, uint64_t end, int soft)
 {
     uint64_t stop = end < USER_TOP ? end : USER_TOP, *r3 = at(pml4);
     va &= ~0xFFFUL;
@@ -377,17 +380,59 @@ uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
             continue;
         }
         uint64_t *seg = walk_seg(pml4, va, 0);
-        if (is_block(seg[0]))
+        if (is_block(seg[0]) && !soft)
             return va;                  /* (each of its pages is mapped) */
         if (!is_table(seg[0])) {
             va = (va & ~(HUGE_SIZE - 1)) + HUGE_SIZE;
             continue;
         }
-        if (*((uint64_t *)at(seg[0] & ~0x7FFUL) + (va >> 12 & 511)) & S_THERE)
+        uint64_t e = *((uint64_t *)at(seg[0] & ~0x7FFUL) + (va >> 12 & 511));
+        if (soft ? is_soft(e) : (e & S_THERE) != 0)
             return va;
         va += PAGE_SIZE;
     }
     return end;
+}
+
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end) { return next(pml4, va, end, 0); }
+uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end) { return next(pml4, va, end, 1); }
+
+int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
+{
+    if (val >> 40)
+        return -1;
+    uint64_t *e = walk(pml4, va, val != 0, 0);
+    if (!e)
+        return val ? -1 : 0;
+    if (*e & S_THERE)
+        return -1;
+    *e = val ? val << 12 | PG_SOFT : PG_INVALID;
+    return 0;
+}
+
+uint64_t vm_get_soft(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0, 0);
+    return e && is_soft(*e) ? *e >> 12 : 0;
+}
+
+/* Used since last asked? The CPU's reference bits are a frame's, in its
+   storage key; here the asking makes the entry invalid (S_USER says still
+   whose it is), and the fault makes it valid again. */
+int vm_young(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0, 0);
+    if (!e || !(*e & S_THERE) || (*e & PG_INVALID))
+        return 0;
+    drop_page(e, va);
+    return 1;
+}
+
+void vm_used(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0, 0);
+    if (e && (*e & (S_THERE | S_USER)) == (S_THERE | S_USER) && (*e & PG_INVALID))
+        *e &= ~PG_INVALID;
 }
 
 /* ---- address spaces ---- */

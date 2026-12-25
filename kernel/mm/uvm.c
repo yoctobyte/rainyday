@@ -26,6 +26,7 @@ __attribute__((weak)) uint64_t vm_get_soft(uint64_t pml4, uint64_t va) { (void)p
 __attribute__((weak)) uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end)
 { (void)pml4; (void)va; return end; }
 __attribute__((weak)) int vm_young(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; return 0; }
+__attribute__((weak)) void vm_used(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; }
 int vm_soft_ok;                         /* set at uvm_init: the arch's vm_set_soft keeps a value */
 
 static int same_region(struct proc *p, uint64_t va, const struct vma *v, const struct vma *was)
@@ -249,7 +250,7 @@ static void zero_around(struct proc *p, struct vma *v, uint64_t va, uint64_t z)
         return;
     uint64_t f = PTE_U | nx(v);
     for (uint64_t a = base; a < base + HUGE_SIZE; a += PAGE_SIZE) {
-        if (a == va || vm_entry(p->mm->pml4, a))
+        if (a == va || vm_entry(p->mm->pml4, a) || (swap_used && vm_get_soft(p->mm->pml4, a)))
             continue;                   /* (a page, or one put out to swap) */
         if (vm_map(p->mm->pml4, a, z, f) < 0)
             return;
@@ -288,8 +289,10 @@ again:;
     }
     uint64_t e = vm_entry(p->mm->pml4, va);
     if (e & PTE_P) {
-        if (!write || (e & PTE_W))
-            return 0;                   /* already fine (another thread got here first) */
+        if (!write || (e & PTE_W)) {
+            vm_used(p->mm->pml4, va);
+            return 0;                   /* already fine (another thread got here first, or vm_young's asking) */
+        }
         if (v->shared) {                /* shared memory is written in place */
             vm_protect(p->mm->pml4, va, PTE_U | PTE_W | nx(v));
             return 0;
@@ -328,7 +331,7 @@ again:;
        but not for user mode, as mprotect would have it */
     uint64_t user = (v->prot ? PTE_U : 0) | nx(v);
     uint64_t flags = user | ((v->prot & PROT_WRITE) ? PTE_W : 0);
-    if (e) {                            /* a page put out to swap (mm/swap.c): back in, a copy of its own */
+    if (swap_used) {                    /* a page put out to swap (mm/swap.c): back in, a copy of its own */
         uint64_t sv = vm_get_soft(p->mm->pml4, va);
         if (sv) {
             int r = swap_in(p, va, sv, flags);
@@ -365,7 +368,9 @@ again:;
                 inode_drop(ip);
                 return -1;
             }
-            int same = same_region(p, va, v, &was) && !(vm_entry(p->mm->pml4, va) & PTE_P);
+            /* (nor a page there now, or one written and put out to swap meanwhile) */
+            int same = same_region(p, va, v, &was) && !(vm_entry(p->mm->pml4, va) & PTE_P) &&
+                       !(swap_used && vm_get_soft(p->mm->pml4, va));
             inode_drop(ip);
             if (!same) {
                 if (++tries < 16)

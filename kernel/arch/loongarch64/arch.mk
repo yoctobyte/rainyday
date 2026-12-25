@@ -3,7 +3,7 @@
 # (ticket 0167).
 # The kernel must not touch the floating-point registers (a program's are in
 # them): the ABI without them; fpu.S alone names them.
-ARCH_SRCS := arch/loongarch64/boot.S arch/loongarch64/entry.S arch/loongarch64/uaccess.S arch/loongarch64/fpu.S arch/loongarch64/canary.c \
+ARCH_SRCS := lib/lz.c arch/loongarch64/boot.S arch/loongarch64/entry.S arch/loongarch64/uaccess.S arch/loongarch64/fpu.S arch/loongarch64/canary.c \
         arch/loongarch64/cpu.c arch/loongarch64/vm.c arch/loongarch64/eiointc.c arch/loongarch64/timer.c arch/loongarch64/smp.c \
         arch/loongarch64/setup.c arch/loongarch64/thread.c arch/loongarch64/signal.c arch/loongarch64/cpuinfo.c \
         arch/common/efi_stub.c arch/loongarch64/efi_acpi.c $(call unit,AML,arch/common/acpi_aml.c) \

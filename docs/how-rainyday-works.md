@@ -670,8 +670,9 @@ Honest notes for whoever reads further:
   read ahead left in flight).
 - **Fixed tables**: processes as the profile says (4096 on the PC) and 32
   network interfaces.
-- **No swap**: when memory runs out, clean page cache is given back, then
-  the OOM killer picks a process (`mm/oom.c`), of the whole machine or of
+- **Swap in compressed RAM only** (zram; no disk or file yet): when memory
+  runs out, clean page cache is given back, then private pages go to swap,
+  then the OOM killer picks a process (`mm/oom.c`), of the whole machine or of
   the cgroup whose limit was reached.
 - **A system call runs with interrupts off** (under the big lock): a long
   one delays them; the loops that can run long do the timer's work, yield

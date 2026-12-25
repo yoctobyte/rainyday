@@ -82,4 +82,24 @@ static inline int pt_is_block(uint64_t e) { return (e & (D_VALID | D_TABLE)) == 
 static inline uint64_t pt_of_block(uint64_t e, int i) { return (e + (uint64_t)i * 4096) | D_TABLE; }    /* its i-th page */
 static inline void pt_order(void) { __asm__ volatile ("dsb ishst" : : : "memory"); }    /* stores before it seen by the walkers first */
 
+/* swap (vm.c): a swap entry's number in an entry that is not valid, and
+   the access flag: an entry without it faults */
+#define D_SOFT  (1ULL << 2)
+static inline uint64_t pt_soft(uint64_t val) { return val >> 40 ? 0 : val << 12 | D_SOFT; }
+static inline uint64_t pt_soft_val(uint64_t e) { return (e & (D_VALID | D_SOFT)) == D_SOFT ? e >> 12 : 0; }
+static inline int pt_young(uint64_t *e)
+{
+    if (!(*e & D_AF))
+        return 0;
+    *(volatile uint32_t *)e &= ~(uint32_t)D_AF;       /* (its low half: in one store) */
+    return 1;
+}
+static inline int pt_used(uint64_t *e)
+{
+    if (*e & D_AF)
+        return 0;
+    *(volatile uint32_t *)e |= (uint32_t)D_AF;
+    return 1;
+}
+
 #endif

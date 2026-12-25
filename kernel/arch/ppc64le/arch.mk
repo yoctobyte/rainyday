@@ -4,7 +4,7 @@
 # The kernel must not touch the floating-point and vector registers (a
 # program's are in them): fpu.S alone names them. (The target is no Linux:
 # there clang takes the stack protector's guard from the thread's area, r13.)
-ARCH_SRCS := arch/ppc64le/boot.S arch/ppc64le/entry.S arch/ppc64le/uaccess.S arch/ppc64le/fpu.S arch/ppc64le/canary.c \
+ARCH_SRCS := lib/lz.c arch/ppc64le/boot.S arch/ppc64le/entry.S arch/ppc64le/uaccess.S arch/ppc64le/fpu.S arch/ppc64le/canary.c \
         arch/ppc64le/prom.c arch/ppc64le/rtas.c arch/ppc64le/cpu.c arch/ppc64le/vm.c arch/ppc64le/xics.c arch/ppc64le/timer.c \
         arch/ppc64le/smp.c arch/ppc64le/setup.c arch/ppc64le/thread.c arch/ppc64le/signal.c arch/ppc64le/cpuinfo.c \
         arch/ppc64le/hvterm.c arch/ppc64le/abi.c arch/common/tlb.c \

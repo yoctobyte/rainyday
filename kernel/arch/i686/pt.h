@@ -33,4 +33,20 @@ static inline int pt_is_block(uint64_t e) { return (e & (PTE_P | PTE_PS)) == (PT
 static inline uint64_t pt_of_block(uint64_t e, int i) { return (e & ~PTE_PS) + (uint64_t)i * 4096; }    /* its i-th page */
 static inline void pt_order(void) { __asm__ volatile ("" : : : "memory"); }
 
+/* swap (vm.c): as x86-64's: a swap entry's number in an entry that is not
+   present, inverted (L1TF: no RAM has such an address); the accessed bit
+   is the CPU's to set, so taken away in one locked access */
+#define E_SOFT  (1ULL << 10)
+#define SOFT_ALL ((1ULL << 40) - 1)
+static inline uint64_t pt_soft(uint64_t val) { return val > SOFT_ALL ? 0 : (SOFT_ALL - val) << 12 | E_SOFT; }
+static inline uint64_t pt_soft_val(uint64_t e)
+{
+    return (e & (PTE_P | E_SOFT)) == E_SOFT ? SOFT_ALL - (e >> 12 & SOFT_ALL) : 0;
+}
+static inline int pt_young(uint64_t *e)
+{
+    return (__atomic_fetch_and((uint32_t *)e, ~0x20u, __ATOMIC_RELAXED) & 0x20) != 0;
+}
+static inline int pt_used(uint64_t *e) { (void)e; return 0; }
+
 #endif

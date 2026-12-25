@@ -50,8 +50,29 @@ static uint32_t leaf(uint64_t pa, uint64_t f, int user)
     return e | (f & PTE_NX ? E_XN : 0) | (user ? E_NG : 0);
 }
 
+/* swap (mm/swap.c, ticket 0216). An entry whose low two bits are 0 is no
+   page to the CPU, and the rest of it ours:
+   - a swap entry's number, in 28 bits (8 areas of 2^25 pages), with B but not C;
+   - a page asked about (vm_young): a program's in RAM, which always has B
+     and C and no TEX: as it was, but for XN kept in one of TEX's bits. It
+     faults, and vm_used makes it whole. */
+#define E_SOFT      E_B
+#define E_OLD       (E_TEX(2) | E_B | E_C)
+#define E_OLD_XN    E_TEX(1)
+
+static int is_soft(uint32_t e) { return (e & (3 | E_B | E_C)) == E_SOFT; }
+static int there(uint32_t e) { return e && !is_soft(e); }
+
+static uint32_t whole(uint32_t e)       /* as it was before it was asked about */
+{
+    if ((e & 3) || !there(e))
+        return e;
+    return (e & ~E_TEX(7)) | E_PAGE | (e & E_OLD_XN ? E_XN : 0);
+}
+
 static uint64_t flags_of(uint32_t e)
 {
+    e = whole(e);
     if (!(e & E_PAGE))
         return 0;
     uint32_t how = e & (E_B | E_C | E_TEX(7));
@@ -335,7 +356,7 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 {
     uint32_t *e = walk(pml4, va, 0);
-    if (!e || !*e)
+    if (!e || !there(*e))
         return 0;
     uint64_t pa = *e & 0xFFFFF000u;
     put(e, 0);
@@ -346,7 +367,7 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
 {
     uint32_t *e = walk(pml4, va, 0);
-    if (!e || !*e)
+    if (!e || !there(*e))
         return 0;
     int user = is_user(pml4, va);
     uint64_t pa = *e & 0xFFFFF000u, was = flags_of(*e);
@@ -373,17 +394,59 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
     return e & PTE_P ? PTE_ADDR(e) : 0;
 }
 
-uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
+static uint64_t next(uint64_t pml4, uint64_t va, uint64_t end, int soft)
 {
     uint64_t stop = end < USER_TOP ? end : USER_TOP;
     va &= ~0xFFFULL;
     while (va < stop) {
         uint32_t *e = walk(pml4, va, 0);
-        if (e && *e)
+        if (e && (soft ? is_soft(*e) : there(*e)))
             return va;
         va = e ? va + 4096 : (va & ~0x3FFFFFULL) + 0x400000;    /* (no table: none for its 4 MiB) */
     }
     return end;
+}
+
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end) { return next(pml4, va, end, 0); }
+uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end) { return next(pml4, va, end, 1); }
+
+int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
+{
+    uint64_t v = val - 1;
+    if (val && (v >> 35 || (uint32_t)v >> 25))
+        return -1;                      /* (no room for so large a number) */
+    uint32_t *e = walk(pml4, va, val != 0);
+    if (!e)
+        return val ? -1 : 0;
+    if (there(*e))
+        return -1;
+    put(e, val ? (uint32_t)(v >> 32) << 29 | (uint32_t)v << 4 | E_SOFT : 0);
+    return 0;
+}
+
+uint64_t vm_get_soft(uint64_t pml4, uint64_t va)
+{
+    uint32_t *e = walk(pml4, va, 0);
+    return e && is_soft(*e) ? ((uint64_t)(*e >> 29) << 32 | (*e >> 4 & 0x1FFFFFF)) + 1 : 0;
+}
+
+/* (what the TLB still has goes on working: the page then only looks unused for longer) */
+int vm_young(uint64_t pml4, uint64_t va)
+{
+    uint32_t *e = walk(pml4, va, 0);
+    if (!e || !(*e & E_PAGE) || (*e & (E_B | E_C | E_TEX(7))) != (E_B | E_C))
+        return 0;
+    put(e, (*e & ~3u) | E_OLD | (*e & E_XN ? E_OLD_XN : 0));
+    return 1;
+}
+
+void vm_used(uint64_t pml4, uint64_t va)
+{
+    uint32_t *e = walk(pml4, va, 0);
+    if (!e || whole(*e) == *e)
+        return;
+    put(e, whole(*e));
+    isb();
 }
 
 void vm_destroy(uint64_t pml4)
@@ -401,7 +464,7 @@ void vm_destroy(uint64_t pml4)
             continue;
         uint32_t t = top[i] & ~0x3FFu, *e = P2V(t);
         for (int k = 0; k < 1024; k++)
-            if (e[k])
+            if (there(e[k]))
                 frame_free(e[k] & 0xFFFFF000u);
         for (int k = 0; k < 4; k++)
             put(&top[i + k], 0);

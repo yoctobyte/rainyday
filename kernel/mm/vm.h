@@ -51,6 +51,7 @@ int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val);     /* val 0: cleared
 uint64_t vm_get_soft(uint64_t pml4, uint64_t va);              /* 0: none */
 uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end);  /* the next such entry, or end */
 int vm_young(uint64_t pml4, uint64_t va);                      /* accessed since asked (and cleared) */
+void vm_used(uint64_t pml4, uint64_t va);                      /* a fault found the page there: young again, where the CPU does not note it itself */
 /* 2 MiB pages (ticket 0107; vm.c): a huge page at va of the 512 frames from
    pa (both 2 MiB aligned; each frame's reference held as if mapped alone):
    0, -1 if the slot has pages or no memory; split back into 4 KiB pages by

@@ -59,7 +59,8 @@ static inline uint64_t pt_leaf(uint64_t pa, uint64_t f, int user)
 
 static inline uint64_t pt_pa(uint64_t e) { return E(e) & E_ADDR; }
 static inline uint64_t pt_table(uint64_t pa) { return E(pa | E_V | 9); }        /* 2^9 entries */
-static inline int pt_there(uint64_t e) { return e != 0; }
+#define E_SOFT  (1UL << 10)             /* swap (vm.c): not valid, no page: a swap entry's number */
+static inline int pt_there(uint64_t e) { return e && !(e & E(E_SOFT)); }
 static inline int pt_is_table(uint64_t e) { return e && !(e & E(E_LEAF)); }
 static inline int pt_is_block(uint64_t e) { return (e & E(E_LEAF)) != 0; }      /* (not at the last level) */
 
@@ -75,5 +76,12 @@ static inline uint64_t pt_flags(uint64_t raw, int user)
 
 static inline uint64_t pt_of_block(uint64_t e, int i) { return E((E(e) & ~E_LARGE) + (uint64_t)i * 4096); }
 static inline void pt_order(void) { __asm__ volatile ("ptesync" : : : "memory"); }
+
+static inline uint64_t pt_soft(uint64_t val) { return val >> 40 ? 0 : E(val << 12 | E_SOFT); }
+static inline uint64_t pt_soft_val(uint64_t e) { return e & E(E_SOFT) ? E(e) >> 12 : 0; }
+/* the referenced bit: without it an access faults, or the CPU sets it
+   (and E_C), so it is changed as the CPU does */
+static inline int pt_young(uint64_t *e) { return (__atomic_fetch_and(e, ~E(E_R), __ATOMIC_RELAXED) & E(E_R)) != 0; }
+static inline int pt_used(uint64_t *e) { return !(__atomic_fetch_or(e, E(E_R), __ATOMIC_RELAXED) & E(E_R)); }
 
 #endif

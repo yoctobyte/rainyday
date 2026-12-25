@@ -13,6 +13,7 @@
    - swapoff brings everything back (Used 0, the data as it was); the
      device reset. Bad calls refused: swapon twice (EBUSY), a device with no
      header (EINVAL), as a user (EPERM).
+   - pages in use mostly stay in while others are written and go.
    As root. Prints "swaptest: ok". */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -36,6 +37,13 @@
 #define CG "/tmp/swcg"
 #define MB (1UL << 20)
 #define PG 4096UL
+/* (the ports' tests run on emulated CPUs: a quarter of everything) */
+#ifdef __x86_64__
+#define PART 1
+#else
+#define PART 4
+#endif
+#define COLD (PART == 1 ? 32UL : 16UL)   /* MiB */
 
 static int bad;
 
@@ -288,8 +296,45 @@ int main(void)
         check("cgroup2 mount", 0);
     check("+memory", put(CG "/cgroup.subtree_control", "+memory") == 0);
     mkdir(CG "/a", 0755);
-    check("memory.max", put(CG "/a/memory.max", "32M") == 0);
-    unsigned long pages = 96 * MB / PG;
+    check("memory.max", put(CG "/a/memory.max", PART == 1 ? "32M" : "8M") == 0);
+    /* pages in use stay: 1 MiB read again after every 16 pages of twice
+       what there is room for is written; how often one of its pages had gone out */
+    mkdir(CG "/h", 0755);
+    put(CG "/h/memory.max", PART == 1 ? "16M" : "8M");
+    int hp[2];
+    pipe(hp);
+    pid_t hc = fork();
+    if (hc == 0) {
+        char me[16];
+        snprintf(me, sizeof me, "%d", getpid());
+        put(CG "/h/cgroup.procs", me);
+        unsigned long hot = MB / PG, cold = COLD * MB / PG, gone = 0;
+        uint8_t *m = mmap(0, (hot + cold) * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        unsigned char in[MB / PG];
+        for (unsigned long i = 0; i < hot; i++)
+            fill(m + i * PG, i, 6);
+        for (unsigned long i = 0; i < cold; i++) {
+            fill(m + (hot + i) * PG, i & ~7ul, 7);
+            if (i % 16)
+                continue;
+            mincore(m, hot * PG, in);
+            for (unsigned long k = 0; k < hot; k++) {
+                gone += !(in[k] & 1);
+                (void)*(volatile uint8_t *)(m + k * PG);
+            }
+        }
+        write(hp[1], &gone, sizeof gone);
+        _exit(count_bad(m, hot, 6) != 0);
+    }
+    unsigned long gone = ~0ul;
+    read(hp[0], &gone, sizeof gone);
+    waitpid(hc, &st, 0);
+    printf("swaptest: a region in use: %lu pages gone out in %lu looks\n", gone, COLD * 16 * MB / PG);
+    check("pages in use mostly stay", gone < COLD * 16 * MB / PG / 10);
+    check("its pages as written", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    rmdir(CG "/h");
+
+    unsigned long pages = 96 * MB / PART / PG;
     int pfd[2];
     pipe(pfd);
     pid_t c = fork();
@@ -318,8 +363,8 @@ int main(void)
         waitpid(g, &gs, 0);
         unsigned long b3 = count_bad(m, pages, 1);
         /* mremap: the region moved whole, out pages with it */
-        uint8_t *n = mremap(m, pages * PG, pages * PG + PG, MREMAP_MAYMOVE | MREMAP_FIXED,
-                            (uint8_t *)m + pages * PG * 2);
+        void *to = mmap(0, pages * PG + PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);     /* (a place with room, in 2 GiB too) */
+        uint8_t *n = mremap(m, pages * PG, pages * PG + PG, MREMAP_MAYMOVE | MREMAP_FIXED, to);
         unsigned long b4 = n == MAP_FAILED ? pages : count_bad(n, pages, 1);
         long before = swap_used_kb();
         munmap(n, pages * PG + PG);
@@ -329,15 +374,15 @@ int main(void)
         for (unsigned long i = 0; i < 4 * MB / PG; i++)
             fill(l + i * PG, i, 3);
         int lr = mlock(l, 4 * MB);
-        uint8_t *o = mmap(0, 64 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        for (unsigned long i = 0; i < 64 * MB / PG; i++)
+        uint8_t *o = mmap(0, 64 * MB / PART, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (unsigned long i = 0; i < 64 * MB / PART / PG; i++)
             fill(o + i * PG, i, 4);
         unsigned char vec[4 * MB / PG];
         mincore(l, 4 * MB, vec);
         unsigned long out = 0;
         for (unsigned long i = 0; i < sizeof vec; i++)
             out += !(vec[i] & 1);
-        unsigned long b5 = count_bad(l, 4 * MB / PG, 3) + count_bad(o, 64 * MB / PG, 4);
+        unsigned long b5 = count_bad(l, 4 * MB / PG, 3) + count_bad(o, 64 * MB / PART / PG, 4);
         char r[256];
         snprintf(r, sizeof r, "%ld %lu %lu %d %lu %lu %ld %ld %d %lu %lu\n", used, b1, b2,
                  WIFEXITED(gs) ? WEXITSTATUS(gs) : 99, b3, b4, before, after, lr, out, b5);
@@ -356,13 +401,13 @@ int main(void)
     sscanf(r, "%ld %lu %lu %d %lu %lu %ld %ld %d %lu %lu", &used, &b1, &b2, &gs, &b3, &b4, &before, &after, &lr,
            &out, &b5);
     printf("swaptest: %s", r);
-    check("pages went out (Used past 48 MiB)", used > 48 * 1024);
+    check("pages went out (Used past half of it)", used > 48 * 1024 / PART);
     check("all came back as written", b1 == 0);
     check("and again", b2 == 0);
     check("a fork's child read them and wrote its own", gs == 0);
     check("the parent's unchanged after", b3 == 0);
     check("mremap took them along", b4 == 0);
-    check("munmap let them go", before > 48 * 1024 && after >= 0 && after < before - 48 * 1024);
+    check("munmap let them go", before > 48 * 1024 / PART && after >= 0 && after < before - 48 * 1024 / PART);
     check("mlock", lr == 0);
     check("mlock'd pages stayed in", out == 0);
     check("the rest came back too", b5 == 0);
@@ -373,9 +418,9 @@ int main(void)
     core();
 
     /* swapoff: what is out comes back */
-    unsigned long sp = 48 * MB / PG;
+    unsigned long sp = 48 * MB / PART / PG;
     mkdir(CG "/b", 0755);
-    put(CG "/b/memory.max", "16M");
+    put(CG "/b/memory.max", PART == 1 ? "16M" : "4M");
     int q[2], q2[2];
     pipe(q);
     pipe(q2);
@@ -395,7 +440,7 @@ int main(void)
     char x;
     read(q[0], &x, 1);
     long u2 = swap_used_kb();
-    check("pages out before swapoff", u2 > 16 * 1024);
+    check("pages out before swapoff", u2 > 16 * 1024 / PART);
     check("swapoff", swapoff("/dev/zram0") == 0);
     check("gone from /proc/swaps", swap_used_kb() == -1);
     check("meminfo's SwapTotal 0", get("/proc/meminfo", "SwapTotal") == 0);

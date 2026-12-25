@@ -70,14 +70,17 @@ static inline pte_t pt_leaf(uint64_t pa, uint64_t f, int user)
 
 static inline uint64_t pt_pa(uint64_t e) { return (e >> 10 & 0xFFFFFFFFFFFULL) << 12; }
 static inline pte_t pt_table(uint64_t pa) { return (pte_t)(pa >> 12 << 10) | E_V; }
-static inline int pt_there(uint64_t e) { return e != 0; }
+/* swap (vm.c): not valid, and W without R, which no page has: a swap entry's
+   number */
+static inline int pt_is_soft(uint64_t e) { return (e & (E_V | E_R | E_W)) == E_W; }
+static inline int pt_there(uint64_t e) { return e && !pt_is_soft(e); }
 static inline int pt_is_table(uint64_t e) { return (e & (E_V | E_R | E_W | E_X)) == E_V; }
 static inline int pt_is_block(uint64_t e) { return (e & E_R) != 0; }    /* (every leaf has R) */
 
 static inline uint64_t pt_flags(uint64_t e, int user)
 {
     (void)user;
-    if (!e)
+    if (!pt_there(e))
         return 0;
     return pt_pa(e) | PTE_P | (e & E_W ? PTE_W : 0) | (e & E_U ? PTE_U : 0) | (e & E_X ? 0 : PTE_NX) |
            (e & E_DEV ? PTE_PCD | PTE_PWT : 0) | (e & E_WC ? PTE_PWT : 0);
@@ -85,5 +88,33 @@ static inline uint64_t pt_flags(uint64_t e, int user)
 
 static inline pte_t pt_of_block(pte_t e, int i) { return e + ((pte_t)i << 10); }       /* its i-th page */
 static inline void pt_order(void) { __asm__ volatile ("fence w, w" : : : "memory"); }   /* stores before it seen by the walkers first */
+
+#ifdef ARCH_PTE32
+static inline pte_t pt_soft(uint64_t val)
+{
+    uint32_t p = soft_pack(val);
+    return p == ~0u ? 0 : p << 3 | E_W;
+}
+static inline uint64_t pt_soft_val(pte_t e) { return pt_is_soft(e) ? soft_unpack(e >> 3) : 0; }
+#else
+static inline pte_t pt_soft(uint64_t val) { return val >> 40 ? 0 : val << 10 | E_W; }
+static inline uint64_t pt_soft_val(pte_t e) { return pt_is_soft(e) ? e >> 10 : 0; }
+#endif
+/* (A stays set, as a CPU may fault or not where it is clear: a page asked
+   about is not valid, but U says still whose it is) */
+static inline int pt_young(pte_t *e)
+{
+    if (!(*e & E_V))                    /* (asked before, or PROT_NONE) */
+        return 0;
+    *(volatile pte_t *)e &= ~E_V;
+    return 1;
+}
+static inline int pt_used(pte_t *e)
+{
+    if ((*e & E_V) || !(*e & E_U))
+        return 0;
+    *(volatile pte_t *)e |= E_V;
+    return 1;
+}
 
 #endif

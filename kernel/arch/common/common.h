@@ -40,6 +40,14 @@ typedef uint32_t pte_t;                 /* a page table entry, as the CPU has it
 #else
 typedef uint64_t pte_t;
 #endif
+/* a swap entry's number (mm/swap.c: (area << 32 | slot) + 1) in 29 bits, for
+   the entries that have no room for all 40: 8 areas of 2^26 pages; ~0: too large */
+static inline uint32_t soft_pack(uint64_t val)
+{
+    uint64_t v = val - 1;
+    return v >> 35 || (uint32_t)v >> 26 ? ~0u : (uint32_t)(v >> 32) << 26 | (uint32_t)v;
+}
+static inline uint64_t soft_unpack(uint32_t p) { return ((uint64_t)(p >> 26 & 7) << 32 | (p & 0x3FFFFFF)) + 1; }
 int vm_table_fill(pte_t *table, int from, int n);       /* empty tables under n slots; -1: no memory */
 extern int vm_up;                       /* the frame allocator runs */
 /* the arch's: one program's (or the kernel's: vm_kernel_pml4()) translation

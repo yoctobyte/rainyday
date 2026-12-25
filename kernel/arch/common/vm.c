@@ -475,9 +475,10 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
     return pa;
 }
 
-/* The first page in [va, end) that is mapped, or end. Tables that are not
-   there are stepped over whole, so a sparse range costs little. */
-uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
+/* The first entry in [va, end) with a page, or (soft) a swap entry; or end.
+   Tables that are not there are stepped over whole, so a sparse range
+   costs little. */
+static uint64_t next(uint64_t pml4, uint64_t va, uint64_t end, int soft)
 {
     va = va & ~0xFFFUL;
     uint64_t stop = end < USER_TOP ? end : USER_TOP;
@@ -486,21 +487,75 @@ uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
         int shift = PT_TOP_SHIFT;
         for (; shift > 12; shift -= PT_BITS) {
             pte_t e = table[(va >> shift) & (PT_N - 1)];
-            if (pt_is_block(e))
+            if (pt_is_block(e) && !soft)
                 return va;              /* (a huge page: each of its pages is mapped) */
-            if (!pt_is_table(e))
+            if (pt_is_block(e) || !pt_is_table(e))
                 break;
             table = P2V(pt_pa(e));
         }
-        if (shift == 12 && pt_there(table[(va >> 12) & (PT_N - 1)]))
-            return va;
+        if (shift == 12) {
+            pte_t e = table[(va >> 12) & (PT_N - 1)];
+            if (soft ? pt_soft_val(e) != 0 : pt_there(e))
+                return va;
+        }
         uint64_t step = 1UL << shift;
-        uint64_t next = (va & ~(step - 1)) + step;
-        if (next <= va)
+        uint64_t after = (va & ~(step - 1)) + step;
+        if (after <= va)
             break;
-        va = next;
+        va = after;
     }
     return end;
+}
+
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
+{
+    return next(pml4, va, end, 0);
+}
+
+/* ---- swapped-out pages (mm/swap.c, ticket 0216): an entry that is not
+   valid and holds a swap entry's number (pt.h's pt_soft); no page to
+   anything here (pt_there), and in no TLB ---- */
+
+int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
+{
+    pte_t n = val ? pt_soft(val) : 0;
+    if (val && !n)
+        return -1;                      /* (no room for so large a number) */
+    pte_t *e = walk(pml4, va, val != 0, 0);
+    if (!e)
+        return val ? -1 : 0;
+    if (pt_there(*e))
+        return -1;
+    *e = n;
+    return 0;
+}
+
+uint64_t vm_get_soft(uint64_t pml4, uint64_t va)
+{
+    pte_t *e = walk(pml4, va, 0, 0);
+    return e ? pt_soft_val(*e) : 0;
+}
+
+uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end)
+{
+    return next(pml4, va, end, 1);
+}
+
+/* Used since last asked? Where the CPU does not note it, the asking makes
+   the entry one that faults, and the fault (vm_used) makes it whole again.
+   What a TLB still has goes on working: the page then only looks unused
+   for longer than it is. */
+int vm_young(uint64_t pml4, uint64_t va)
+{
+    pte_t *e = walk(pml4, va, 0, 0);
+    return e && pt_there(*e) && pt_young(e);
+}
+
+void vm_used(uint64_t pml4, uint64_t va)
+{
+    pte_t *e = walk(pml4, va, 0, 0);
+    if (e && pt_there(*e) && pt_used(e))
+        tlb_made(pml4, va);
 }
 
 /* The page table entry for va, in mm/vm.h's flags (0: none); a page of a

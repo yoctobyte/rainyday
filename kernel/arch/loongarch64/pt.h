@@ -43,7 +43,8 @@ static inline uint64_t pt_leaf(uint64_t pa, uint64_t f, int user)
 
 static inline uint64_t pt_pa(uint64_t e) { return e & 0x0000FFFFFFFFF000UL; }  /* (a program's: no E_HG) */
 static inline uint64_t pt_table(uint64_t pa) { return pa; }
-static inline int pt_there(uint64_t e) { return e != 0; }
+#define E_SOFT  (1UL << 9)              /* swap (vm.c): not valid, no page: a swap entry's number */
+static inline int pt_there(uint64_t e) { return e && !(e & E_SOFT); }
 static inline int pt_is_table(uint64_t e) { return e && !(e & E_P); }
 static inline int pt_is_block(uint64_t e) { return (e & (E_P | E_HUGE)) == (E_P | E_HUGE); }   /* (not at the last level) */
 
@@ -58,5 +59,23 @@ static inline uint64_t pt_flags(uint64_t e, int user)
 
 static inline uint64_t pt_of_block(uint64_t e, int i) { return (e & ~E_HUGE) + (uint64_t)i * 4096; }   /* its i-th page */
 static inline void pt_order(void) { __asm__ volatile ("dbar 0" : : : "memory"); }
+
+static inline uint64_t pt_soft(uint64_t val) { return val >> 40 ? 0 : val << 12 | E_SOFT; }
+static inline uint64_t pt_soft_val(uint64_t e) { return e & E_SOFT ? e >> 12 : 0; }
+/* (no accessed bit: a page asked about is not valid, but the rest says still whose it is) */
+static inline int pt_young(uint64_t *e)
+{
+    if (!(*e & E_V))                    /* (asked before, or PROT_NONE) */
+        return 0;
+    *(volatile uint64_t *)e &= ~E_V;
+    return 1;
+}
+static inline int pt_used(uint64_t *e)
+{
+    if ((*e & E_V) || !(*e & E_USER))
+        return 0;
+    *(volatile uint64_t *)e |= E_V;
+    return 1;
+}
 
 #endif

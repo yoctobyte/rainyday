@@ -13,6 +13,7 @@ CONFIG_FUSE     := y
 CONFIG_OVERLAY  := y
 CONFIG_BPFDEV   := y
 CONFIG_MEMCG    := y
+CONFIG_SWAP     := y    # swap: zram (compressed pages in RAM) and swapon(2); programs\' private pages put out when memory runs short (mm/swap.c; needs MMU)
 CONFIG_KEYS     := y
 CONFIG_INPUT    := y
 CONFIG_SCREEN   := y

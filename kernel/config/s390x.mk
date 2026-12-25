@@ -20,3 +20,4 @@ CONFIG_INVARIANTS := y
 CONFIG_OVERLAY  := y
 CONFIG_BPFDEV   := y
 CONFIG_MEMCG    := y
+CONFIG_SWAP     := y    # swap: zram (compressed pages in RAM) and swapon(2); programs\' private pages put out when memory runs short (mm/swap.c; needs MMU)
