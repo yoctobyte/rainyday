@@ -200,7 +200,7 @@ static void op_answer(struct pop *o, uint32_t st, uint64_t info)
         if (o->event)
             event_obj_set(o->event, 1);
         if (o->apc)
-            apc_queue(o->pid, o->tid, o->apc, o->apcctx, o->iosb, 0);
+            apc_queue(o->pid, o->tid, o->apc, o->apcctx, o->iosb32 ? o->iosb32 : o->iosb, 0);
         else
             file_port_post(o->pid, o->h, o->apcctx, st, info);
     }

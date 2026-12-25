@@ -38,6 +38,7 @@ static struct dwatch {
     struct call *c;                     /* a synchronous caller held */
     int waiting;                        /* (an overlapped call's: iosb, buf, len, event, apc) */
     uint64_t iosb, buf, apc, apcctx;
+    uint64_t iosb32;                    /* (a WoW64 caller's overlapped call: its own IO_STATUS_BLOCK32, by wow64's Pointer) */
     uint32_t len;
     struct obj *event;
 } *watches;
@@ -163,11 +164,15 @@ static void finish(struct dwatch *w, uint32_t st, uint64_t info)
     } else if (w->waiting) {
         w->waiting = 0;
         if (process_alive(w->pid)) {
-            iosb_poke(w->pid, w->iosb, st, info);
+            if (w->iosb32) {            /* (wow64's 64-bit block was its call's, gone: Wine's put_iosb for async I/O) */
+                uint32_t io32[2] = { st, (uint32_t)info };
+                poke(w->pid, w->iosb32, io32, sizeof io32);
+            } else
+                iosb_poke(w->pid, w->iosb, st, info);
             if (w->event)
                 event_obj_set(w->event, 1);
             if (w->apc)
-                apc_queue(w->pid, w->tid, w->apc, w->apcctx, w->iosb, 0);
+                apc_queue(w->pid, w->tid, w->apc, w->apcctx, w->iosb32 ? w->iosb32 : w->iosb, 0);
             else
                 port_post(w->pid, w->h, 0, w->apcctx, st, info);
         }
@@ -302,6 +307,8 @@ void nt_notify_change_directory_file(struct call *c)
             event_obj_set(w->event, 0);
         w->apc = arg(c, 2), w->apcctx = arg(c, 3);
         w->waiting = 1;
+        uint64_t p32 = 0;               /* (read before the block's Status, which is where its Pointer is) */
+        w->iosb32 = w->iosb && wow_process(c) && !peek(c->q.pid, w->iosb, &p32, 8) && p32 && p32 < 0x100000000ull ? p32 : 0;
         iosb_poke(c->q.pid, w->iosb, STATUS_PENDING, 0);
         done(c, STATUS_PENDING);
     } else {
