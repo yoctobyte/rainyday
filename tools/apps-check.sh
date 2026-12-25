@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
-"$here/apps-fetch.sh" "$cache" "${@%-*}" > /dev/null || exit 1
+fetched=$("$here/apps-fetch.sh" "$cache" "${@%-*}" 2>&1) || { printf '%s\n' "$fetched" | tail -3; echo "apps-check: FAILED: apps-fetch"; exit 1; }
 names=("$@")
 ((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print w64devkit-sh); }
 failed=()
