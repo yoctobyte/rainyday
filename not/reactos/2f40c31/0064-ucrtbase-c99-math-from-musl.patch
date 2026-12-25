@@ -1,0 +1,1329 @@
+diff --git a/dll/win32/ucrtbase/CMakeLists.txt b/dll/win32/ucrtbase/CMakeLists.txt
+index 3953389c7e2..808767646da 100644
+--- a/dll/win32/ucrtbase/CMakeLists.txt
++++ b/dll/win32/ucrtbase/CMakeLists.txt
+@@ -14,6 +14,14 @@ add_compile_definitions(
+ )
+ 
+ add_library(ucrtbase SHARED
++    musl/acosh.c
++    musl/asinh.c
++    musl/atanh.c
++    musl/c99f.c
++    musl/cbrt.c
++    musl/erf.c
++    musl/expm1.c
++    musl/log1p.c
+     printf.c
+     stubs.c
+     ucrtbase_stubs.c
+diff --git a/dll/win32/ucrtbase/musl/COPYRIGHT b/dll/win32/ucrtbase/musl/COPYRIGHT
+new file mode 100644
+index 00000000000..c1628e9ac84
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/COPYRIGHT
+@@ -0,0 +1,193 @@
++musl as a whole is licensed under the following standard MIT license:
++
++----------------------------------------------------------------------
++Copyright © 2005-2020 Rich Felker, et al.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++----------------------------------------------------------------------
++
++Authors/contributors include:
++
++A. Wilcox
++Ada Worcester
++Alex Dowad
++Alex Suykov
++Alexander Monakov
++Andre McCurdy
++Andrew Kelley
++Anthony G. Basile
++Aric Belsito
++Arvid Picciani
++Bartosz Brachaczek
++Benjamin Peterson
++Bobby Bingham
++Boris Brezillon
++Brent Cook
++Chris Spiegel
++Clément Vasseur
++Daniel Micay
++Daniel Sabogal
++Daurnimator
++David Carlier
++David Edelsohn
++Denys Vlasenko
++Dmitry Ivanov
++Dmitry V. Levin
++Drew DeVault
++Emil Renner Berthing
++Fangrui Song
++Felix Fietkau
++Felix Janda
++Gianluca Anzolin
++Hauke Mehrtens
++He X
++Hiltjo Posthuma
++Isaac Dunham
++Jaydeep Patil
++Jens Gustedt
++Jeremy Huntwork
++Jo-Philipp Wich
++Joakim Sindholt
++John Spencer
++Julien Ramseier
++Justin Cormack
++Kaarle Ritvanen
++Khem Raj
++Kylie McClain
++Leah Neukirchen
++Luca Barbato
++Luka Perkov
++M Farkas-Dyck (Strake)
++Mahesh Bodapati
++Markus Wichmann
++Masanori Ogino
++Michael Clark
++Michael Forney
++Mikhail Kremnyov
++Natanael Copa
++Nicholas J. Kain
++orc
++Pascal Cuoq
++Patrick Oppenlander
++Petr Hosek
++Petr Skocik
++Pierre Carrier
++Reini Urban
++Rich Felker
++Richard Pennington
++Ryan Fairfax
++Samuel Holland
++Segev Finer
++Shiz
++sin
++Solar Designer
++Stefan Kristiansson
++Stefan O'Rear
++Szabolcs Nagy
++Timo Teräs
++Trutz Behn
++Valentin Ochs
++Will Dietz
++William Haddon
++William Pitcock
++
++Portions of this software are derived from third-party works licensed
++under terms compatible with the above MIT license:
++
++The TRE regular expression implementation (src/regex/reg* and
++src/regex/tre*) is Copyright © 2001-2008 Ville Laurikari and licensed
++under a 2-clause BSD license (license text in the source files). The
++included version has been heavily modified by Rich Felker in 2012, in
++the interests of size, simplicity, and namespace cleanliness.
++
++Much of the math library code (src/math/* and src/complex/*) is
++Copyright © 1993,2004 Sun Microsystems or
++Copyright © 2003-2011 David Schultz or
++Copyright © 2003-2009 Steven G. Kargl or
++Copyright © 2003-2009 Bruce D. Evans or
++Copyright © 2008 Stephen L. Moshier or
++Copyright © 2017-2018 Arm Limited
++and labelled as such in comments in the individual source files. All
++have been licensed under extremely permissive terms.
++
++The ARM memcpy code (src/string/arm/memcpy.S) is Copyright © 2008
++The Android Open Source Project and is licensed under a two-clause BSD
++license. It was taken from Bionic libc, used on Android.
++
++The AArch64 memcpy and memset code (src/string/aarch64/*) are
++Copyright © 1999-2019, Arm Limited.
++
++The implementation of DES for crypt (src/crypt/crypt_des.c) is
++Copyright © 1994 David Burren. It is licensed under a BSD license.
++
++The implementation of blowfish crypt (src/crypt/crypt_blowfish.c) was
++originally written by Solar Designer and placed into the public
++domain. The code also comes with a fallback permissive license for use
++in jurisdictions that may not recognize the public domain.
++
++The smoothsort implementation (src/stdlib/qsort.c) is Copyright © 2011
++Valentin Ochs and is licensed under an MIT-style license.
++
++The x86_64 port was written by Nicholas J. Kain and is licensed under
++the standard MIT terms.
++
++The mips and microblaze ports were originally written by Richard
++Pennington for use in the ellcc project. The original code was adapted
++by Rich Felker for build system and code conventions during upstream
++integration. It is licensed under the standard MIT terms.
++
++The mips64 port was contributed by Imagination Technologies and is
++licensed under the standard MIT terms.
++
++The powerpc port was also originally written by Richard Pennington,
++and later supplemented and integrated by John Spencer. It is licensed
++under the standard MIT terms.
++
++All other files which have no copyright comments are original works
++produced specifically for use as part of this library, written either
++by Rich Felker, the main author of the library, or by one or more
++contibutors listed above. Details on authorship of individual files
++can be found in the git version control history of the project. The
++omission of copyright and license comments in each file is in the
++interest of source tree size.
++
++In addition, permission is hereby granted for all public header files
++(include/* and arch/*/bits/*) and crt files intended to be linked into
++applications (crt/*, ldso/dlstart.c, and arch/*/crt_arch.h) to omit
++the copyright notice and permission notice otherwise required by the
++license, and to use these files without any requirement of
++attribution. These files include substantial contributions from:
++
++Bobby Bingham
++John Spencer
++Nicholas J. Kain
++Rich Felker
++Richard Pennington
++Stefan Kristiansson
++Szabolcs Nagy
++
++all of whom have explicitly granted such permission.
++
++This file previously contained text expressing a belief that most of
++the files covered by the above exception were sufficiently trivial not
++to be subject to copyright, resulting in confusion over whether it
++negated the permissions granted in the license. In the spirit of
++permissive licensing, and of not having licensing issues being an
++obstacle to adoption, that text has been removed.
+diff --git a/dll/win32/ucrtbase/musl/acosh.c b/dll/win32/ucrtbase/musl/acosh.c
+new file mode 100644
+index 00000000000..404d4da7b5d
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/acosh.c
+@@ -0,0 +1,24 @@
++#include "libm.h"
++
++#if FLT_EVAL_METHOD==2
++#undef sqrt
++#define sqrt sqrtl
++#endif
++
++/* acosh(x) = log(x + sqrt(x*x-1)) */
++double __cdecl acosh(double x)
++{
++	union {double f; uint64_t i;} u = {.f = x};
++	unsigned e = u.i >> 52 & 0x7ff;
++
++	/* x < 1 domain error is handled in the called functions */
++
++	if (e < 0x3ff + 1)
++		/* |x| < 2, up to 2ulp error in [1,1.125] */
++		return log1p(x-1 + sqrt((x-1)*(x-1)+2*(x-1)));
++	if (e < 0x3ff + 26)
++		/* |x| < 0x1p26 */
++		return log(2*x - 1/(x+sqrt(x*x-1)));
++	/* |x| >= 0x1p26 or nan */
++	return log(x) + 0.693147180559945309417232121458176568;
++}
+diff --git a/dll/win32/ucrtbase/musl/asinh.c b/dll/win32/ucrtbase/musl/asinh.c
+new file mode 100644
+index 00000000000..4033dc0f3d9
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/asinh.c
+@@ -0,0 +1,28 @@
++#include "libm.h"
++
++/* asinh(x) = sign(x)*log(|x|+sqrt(x*x+1)) ~= x - x^3/6 + o(x^5) */
++double __cdecl asinh(double x)
++{
++	union {double f; uint64_t i;} u = {.f = x};
++	unsigned e = u.i >> 52 & 0x7ff;
++	unsigned s = u.i >> 63;
++
++	/* |x| */
++	u.i &= (uint64_t)-1/2;
++	x = u.f;
++
++	if (e >= 0x3ff + 26) {
++		/* |x| >= 0x1p26 or inf or nan */
++		x = log(x) + 0.693147180559945309417232121458176568;
++	} else if (e >= 0x3ff + 1) {
++		/* |x| >= 2 */
++		x = log(2*x + 1/(sqrt(x*x+1)+x));
++	} else if (e >= 0x3ff - 26) {
++		/* |x| >= 0x1p-26, up to 1.6ulp error in [0.125,0.5] */
++		x = log1p(x + x*x/(sqrt(x*x+1)+1));
++	} else {
++		/* |x| < 0x1p-26, raise inexact if x != 0 */
++		FORCE_EVAL(x + 0x1p120f);
++	}
++	return s ? -x : x;
++}
+diff --git a/dll/win32/ucrtbase/musl/atanh.c b/dll/win32/ucrtbase/musl/atanh.c
+new file mode 100644
+index 00000000000..08776e97f03
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/atanh.c
+@@ -0,0 +1,31 @@
++#include "libm.h"
++
++/* atanh(x) = log((1+x)/(1-x))/2 = log1p(2x/(1-x))/2 ~= x + x^3/3 + o(x^5) */
++double __cdecl atanh(double x)
++{
++	union {double f; uint64_t i;} u = {.f = x};
++	unsigned e = u.i >> 52 & 0x7ff;
++	unsigned s = u.i >> 63;
++	double_t y;
++
++	/* |x| */
++	u.i &= (uint64_t)-1/2;
++	y = u.f;
++
++	if (e < 0x3ff - 1) {
++		if (e < 0x3ff - 32) {
++			fp_barrier(y + 0x1p120f);
++			/* handle underflow */
++			if (e == 0)
++				FORCE_EVAL((float)y);
++		} else {
++			/* |x| < 0.5, up to 1.7ulp error */
++			y = 0.5*log1p(2*y + 2*y*y/(1-y));
++		}
++	} else {
++		/* avoid overflow */
++		y = 0.5*log1p(2*(y/(1-y)));
++		if (isinf(y)) errno = ERANGE;
++	}
++	return s ? -y : y;
++}
+diff --git a/dll/win32/ucrtbase/musl/c99f.c b/dll/win32/ucrtbase/musl/c99f.c
+new file mode 100644
+index 00000000000..c681de4a88a
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/c99f.c
+@@ -0,0 +1,17 @@
++/*
++ * PROJECT:     ReactOS UCRT
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
++ * PURPOSE:     The float versions of musl's acosh, asinh, atanh, cbrt, erf, erfc, expm1 and log1p, through the
++ *              double ones (ucrtbase exported them as stubs that returned nothing)
++ */
++
++#include <math.h>
++
++float __cdecl acoshf(float x) { return (float)acosh(x); }
++float __cdecl asinhf(float x) { return (float)asinh(x); }
++float __cdecl atanhf(float x) { return (float)atanh(x); }
++float __cdecl cbrtf(float x) { return (float)cbrt(x); }
++float __cdecl erff(float x) { return (float)erf(x); }
++float __cdecl erfcf(float x) { return (float)erfc(x); }
++float __cdecl expm1f(float x) { return (float)expm1(x); }
++float __cdecl log1pf(float x) { return (float)log1p(x); }
+diff --git a/dll/win32/ucrtbase/musl/cbrt.c b/dll/win32/ucrtbase/musl/cbrt.c
+new file mode 100644
+index 00000000000..a3da5dec75a
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/cbrt.c
+@@ -0,0 +1,104 @@
++/* origin: FreeBSD /usr/src/lib/msun/src/s_cbrt.c */
++/*
++ * ====================================================
++ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
++ *
++ * Developed at SunPro, a Sun Microsystems, Inc. business.
++ * Permission to use, copy, modify, and distribute this
++ * software is freely granted, provided that this notice
++ * is preserved.
++ * ====================================================
++ *
++ * Optimized by Bruce D. Evans.
++ */
++/* cbrt(x)
++ * Return cube root of x
++ */
++
++#include <math.h>
++#include <stdint.h>
++#include "libm.h"
++
++static const uint32_t
++B1 = 715094163, /* B1 = (1023-1023/3-0.03306235651)*2**20 */
++B2 = 696219795; /* B2 = (1023-1023/3-54/3-0.03306235651)*2**20 */
++
++/* |1/cbrt(x) - p(x)| < 2**-23.5 (~[-7.93e-8, 7.929e-8]). */
++static const double
++P0 =  1.87595182427177009643,  /* 0x3ffe03e6, 0x0f61e692 */
++P1 = -1.88497979543377169875,  /* 0xbffe28e0, 0x92f02420 */
++P2 =  1.621429720105354466140, /* 0x3ff9f160, 0x4a49d6c2 */
++P3 = -0.758397934778766047437, /* 0xbfe844cb, 0xbee751d9 */
++P4 =  0.145996192886612446982; /* 0x3fc2b000, 0xd4e4edd7 */
++
++double __cdecl cbrt(double x)
++{
++	union {double f; uint64_t i;} u = {x};
++	double_t r,s,t,w;
++	uint32_t hx = u.i>>32 & 0x7fffffff;
++
++	if (hx >= 0x7ff00000)  /* cbrt(NaN,INF) is itself */
++		return x+x;
++
++	/*
++	 * Rough cbrt to 5 bits:
++	 *    cbrt(2**e*(1+m) ~= 2**(e/3)*(1+(e%3+m)/3)
++	 * where e is integral and >= 0, m is real and in [0, 1), and "/" and
++	 * "%" are integer division and modulus with rounding towards minus
++	 * infinity.  The RHS is always >= the LHS and has a maximum relative
++	 * error of about 1 in 16.  Adding a bias of -0.03306235651 to the
++	 * (e%3+m)/3 term reduces the error to about 1 in 32. With the IEEE
++	 * floating point representation, for finite positive normal values,
++	 * ordinary integer divison of the value in bits magically gives
++	 * almost exactly the RHS of the above provided we first subtract the
++	 * exponent bias (1023 for doubles) and later add it back.  We do the
++	 * subtraction virtually to keep e >= 0 so that ordinary integer
++	 * division rounds towards minus infinity; this is also efficient.
++	 */
++	if (hx < 0x00100000) { /* zero or subnormal? */
++		u.f = x*0x1p54;
++		hx = u.i>>32 & 0x7fffffff;
++		if (hx == 0)
++			return x;  /* cbrt(0) is itself */
++		hx = hx/3 + B2;
++	} else
++		hx = hx/3 + B1;
++	u.i &= 1ULL<<63;
++	u.i |= (uint64_t)hx << 32;
++	t = u.f;
++
++	/*
++	 * New cbrt to 23 bits:
++	 *    cbrt(x) = t*cbrt(x/t**3) ~= t*P(t**3/x)
++	 * where P(r) is a polynomial of degree 4 that approximates 1/cbrt(r)
++	 * to within 2**-23.5 when |r - 1| < 1/10.  The rough approximation
++	 * has produced t such than |t/cbrt(x) - 1| ~< 1/32, and cubing this
++	 * gives us bounds for r = t**3/x.
++	 *
++	 * Try to optimize for parallel evaluation as in __tanf.c.
++	 */
++	r = (t*t)*(t/x);
++	t = t*((P0+r*(P1+r*P2))+((r*r)*r)*(P3+r*P4));
++
++	/*
++	 * Round t away from zero to 23 bits (sloppily except for ensuring that
++	 * the result is larger in magnitude than cbrt(x) but not much more than
++	 * 2 23-bit ulps larger).  With rounding towards zero, the error bound
++	 * would be ~5/6 instead of ~4/6.  With a maximum error of 2 23-bit ulps
++	 * in the rounded t, the infinite-precision error in the Newton
++	 * approximation barely affects third digit in the final error
++	 * 0.667; the error in the rounded t can be up to about 3 23-bit ulps
++	 * before the final error is larger than 0.667 ulps.
++	 */
++	u.f = t;
++	u.i = (u.i + 0x80000000) & 0xffffffffc0000000ULL;
++	t = u.f;
++
++	/* one step Newton iteration to 53 bits with error < 0.667 ulps */
++	s = t*t;         /* t*t is exact */
++	r = x/s;         /* error <= 0.5 ulps; |r| < |t| */
++	w = t+t;         /* t+t is exact */
++	r = (r-t)/(w+r); /* r-t is exact; w+r ~= 3*t */
++	t = t+t*r;       /* error <= 0.5 + 0.5/3 + epsilon */
++	return t;
++}
+diff --git a/dll/win32/ucrtbase/musl/erf.c b/dll/win32/ucrtbase/musl/erf.c
+new file mode 100644
+index 00000000000..3e6edb39cba
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/erf.c
+@@ -0,0 +1,276 @@
++/* origin: FreeBSD /usr/src/lib/msun/src/s_erf.c */
++/*
++ * ====================================================
++ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
++ *
++ * Developed at SunPro, a Sun Microsystems, Inc. business.
++ * Permission to use, copy, modify, and distribute this
++ * software is freely granted, provided that this notice
++ * is preserved.
++ * ====================================================
++ */
++/* double erf(double x)
++ * double erfc(double x)
++ *                           x
++ *                    2      |\
++ *     erf(x)  =  ---------  | exp(-t*t)dt
++ *                 sqrt(pi) \|
++ *                           0
++ *
++ *     erfc(x) =  1-erf(x)
++ *  Note that
++ *              erf(-x) = -erf(x)
++ *              erfc(-x) = 2 - erfc(x)
++ *
++ * Method:
++ *      1. For |x| in [0, 0.84375]
++ *          erf(x)  = x + x*R(x^2)
++ *          erfc(x) = 1 - erf(x)           if x in [-.84375,0.25]
++ *                  = 0.5 + ((0.5-x)-x*R)  if x in [0.25,0.84375]
++ *         where R = P/Q where P is an odd poly of degree 8 and
++ *         Q is an odd poly of degree 10.
++ *                                               -57.90
++ *                      | R - (erf(x)-x)/x | <= 2
++ *
++ *
++ *         Remark. The formula is derived by noting
++ *          erf(x) = (2/sqrt(pi))*(x - x^3/3 + x^5/10 - x^7/42 + ....)
++ *         and that
++ *          2/sqrt(pi) = 1.128379167095512573896158903121545171688
++ *         is close to one. The interval is chosen because the fix
++ *         point of erf(x) is near 0.6174 (i.e., erf(x)=x when x is
++ *         near 0.6174), and by some experiment, 0.84375 is chosen to
++ *         guarantee the error is less than one ulp for erf.
++ *
++ *      2. For |x| in [0.84375,1.25], let s = |x| - 1, and
++ *         c = 0.84506291151 rounded to single (24 bits)
++ *              erf(x)  = sign(x) * (c  + P1(s)/Q1(s))
++ *              erfc(x) = (1-c)  - P1(s)/Q1(s) if x > 0
++ *                        1+(c+P1(s)/Q1(s))    if x < 0
++ *              |P1/Q1 - (erf(|x|)-c)| <= 2**-59.06
++ *         Remark: here we use the taylor series expansion at x=1.
++ *              erf(1+s) = erf(1) + s*Poly(s)
++ *                       = 0.845.. + P1(s)/Q1(s)
++ *         That is, we use rational approximation to approximate
++ *                      erf(1+s) - (c = (single)0.84506291151)
++ *         Note that |P1/Q1|< 0.078 for x in [0.84375,1.25]
++ *         where
++ *              P1(s) = degree 6 poly in s
++ *              Q1(s) = degree 6 poly in s
++ *
++ *      3. For x in [1.25,1/0.35(~2.857143)],
++ *              erfc(x) = (1/x)*exp(-x*x-0.5625+R1/S1)
++ *              erf(x)  = 1 - erfc(x)
++ *         where
++ *              R1(z) = degree 7 poly in z, (z=1/x^2)
++ *              S1(z) = degree 8 poly in z
++ *
++ *      4. For x in [1/0.35,28]
++ *              erfc(x) = (1/x)*exp(-x*x-0.5625+R2/S2) if x > 0
++ *                      = 2.0 - (1/x)*exp(-x*x-0.5625+R2/S2) if -6<x<0
++ *                      = 2.0 - tiny            (if x <= -6)
++ *              erf(x)  = sign(x)*(1.0 - erfc(x)) if x < 6, else
++ *              erf(x)  = sign(x)*(1.0 - tiny)
++ *         where
++ *              R2(z) = degree 6 poly in z, (z=1/x^2)
++ *              S2(z) = degree 7 poly in z
++ *
++ *      Note1:
++ *         To compute exp(-x*x-0.5625+R/S), let s be a single
++ *         precision number and s := x; then
++ *              -x*x = -s*s + (s-x)*(s+x)
++ *              exp(-x*x-0.5626+R/S) =
++ *                      exp(-s*s-0.5625)*exp((s-x)*(s+x)+R/S);
++ *      Note2:
++ *         Here 4 and 5 make use of the asymptotic series
++ *                        exp(-x*x)
++ *              erfc(x) ~ ---------- * ( 1 + Poly(1/x^2) )
++ *                        x*sqrt(pi)
++ *         We use rational approximation to approximate
++ *              g(s)=f(1/x^2) = log(erfc(x)*x) - x*x + 0.5625
++ *         Here is the error bound for R1/S1 and R2/S2
++ *              |R1/S1 - f(x)|  < 2**(-62.57)
++ *              |R2/S2 - f(x)|  < 2**(-61.52)
++ *
++ *      5. For inf > x >= 28
++ *              erf(x)  = sign(x) *(1 - tiny)  (raise inexact)
++ *              erfc(x) = tiny*tiny (raise underflow) if x > 0
++ *                      = 2 - tiny if x<0
++ *
++ *      7. Special case:
++ *              erf(0)  = 0, erf(inf)  = 1, erf(-inf) = -1,
++ *              erfc(0) = 1, erfc(inf) = 0, erfc(-inf) = 2,
++ *              erfc/erf(NaN) is NaN
++ */
++
++#include "libm.h"
++
++static const double
++erx  = 8.45062911510467529297e-01, /* 0x3FEB0AC1, 0x60000000 */
++/*
++ * Coefficients for approximation to  erf on [0,0.84375]
++ */
++efx8 =  1.02703333676410069053e+00, /* 0x3FF06EBA, 0x8214DB69 */
++pp0  =  1.28379167095512558561e-01, /* 0x3FC06EBA, 0x8214DB68 */
++pp1  = -3.25042107247001499370e-01, /* 0xBFD4CD7D, 0x691CB913 */
++pp2  = -2.84817495755985104766e-02, /* 0xBF9D2A51, 0xDBD7194F */
++pp3  = -5.77027029648944159157e-03, /* 0xBF77A291, 0x236668E4 */
++pp4  = -2.37630166566501626084e-05, /* 0xBEF8EAD6, 0x120016AC */
++qq1  =  3.97917223959155352819e-01, /* 0x3FD97779, 0xCDDADC09 */
++qq2  =  6.50222499887672944485e-02, /* 0x3FB0A54C, 0x5536CEBA */
++qq3  =  5.08130628187576562776e-03, /* 0x3F74D022, 0xC4D36B0F */
++qq4  =  1.32494738004321644526e-04, /* 0x3F215DC9, 0x221C1A10 */
++qq5  = -3.96022827877536812320e-06, /* 0xBED09C43, 0x42A26120 */
++/*
++ * Coefficients for approximation to  erf  in [0.84375,1.25]
++ */
++pa0  = -2.36211856075265944077e-03, /* 0xBF6359B8, 0xBEF77538 */
++pa1  =  4.14856118683748331666e-01, /* 0x3FDA8D00, 0xAD92B34D */
++pa2  = -3.72207876035701323847e-01, /* 0xBFD7D240, 0xFBB8C3F1 */
++pa3  =  3.18346619901161753674e-01, /* 0x3FD45FCA, 0x805120E4 */
++pa4  = -1.10894694282396677476e-01, /* 0xBFBC6398, 0x3D3E28EC */
++pa5  =  3.54783043256182359371e-02, /* 0x3FA22A36, 0x599795EB */
++pa6  = -2.16637559486879084300e-03, /* 0xBF61BF38, 0x0A96073F */
++qa1  =  1.06420880400844228286e-01, /* 0x3FBB3E66, 0x18EEE323 */
++qa2  =  5.40397917702171048937e-01, /* 0x3FE14AF0, 0x92EB6F33 */
++qa3  =  7.18286544141962662868e-02, /* 0x3FB2635C, 0xD99FE9A7 */
++qa4  =  1.26171219808761642112e-01, /* 0x3FC02660, 0xE763351F */
++qa5  =  1.36370839120290507362e-02, /* 0x3F8BEDC2, 0x6B51DD1C */
++qa6  =  1.19844998467991074170e-02, /* 0x3F888B54, 0x5735151D */
++/*
++ * Coefficients for approximation to  erfc in [1.25,1/0.35]
++ */
++ra0  = -9.86494403484714822705e-03, /* 0xBF843412, 0x600D6435 */
++ra1  = -6.93858572707181764372e-01, /* 0xBFE63416, 0xE4BA7360 */
++ra2  = -1.05586262253232909814e+01, /* 0xC0251E04, 0x41B0E726 */
++ra3  = -6.23753324503260060396e+01, /* 0xC04F300A, 0xE4CBA38D */
++ra4  = -1.62396669462573470355e+02, /* 0xC0644CB1, 0x84282266 */
++ra5  = -1.84605092906711035994e+02, /* 0xC067135C, 0xEBCCABB2 */
++ra6  = -8.12874355063065934246e+01, /* 0xC0545265, 0x57E4D2F2 */
++ra7  = -9.81432934416914548592e+00, /* 0xC023A0EF, 0xC69AC25C */
++sa1  =  1.96512716674392571292e+01, /* 0x4033A6B9, 0xBD707687 */
++sa2  =  1.37657754143519042600e+02, /* 0x4061350C, 0x526AE721 */
++sa3  =  4.34565877475229228821e+02, /* 0x407B290D, 0xD58A1A71 */
++sa4  =  6.45387271733267880336e+02, /* 0x40842B19, 0x21EC2868 */
++sa5  =  4.29008140027567833386e+02, /* 0x407AD021, 0x57700314 */
++sa6  =  1.08635005541779435134e+02, /* 0x405B28A3, 0xEE48AE2C */
++sa7  =  6.57024977031928170135e+00, /* 0x401A47EF, 0x8E484A93 */
++sa8  = -6.04244152148580987438e-02, /* 0xBFAEEFF2, 0xEE749A62 */
++/*
++ * Coefficients for approximation to  erfc in [1/.35,28]
++ */
++rb0  = -9.86494292470009928597e-03, /* 0xBF843412, 0x39E86F4A */
++rb1  = -7.99283237680523006574e-01, /* 0xBFE993BA, 0x70C285DE */
++rb2  = -1.77579549177547519889e+01, /* 0xC031C209, 0x555F995A */
++rb3  = -1.60636384855821916062e+02, /* 0xC064145D, 0x43C5ED98 */
++rb4  = -6.37566443368389627722e+02, /* 0xC083EC88, 0x1375F228 */
++rb5  = -1.02509513161107724954e+03, /* 0xC0900461, 0x6A2E5992 */
++rb6  = -4.83519191608651397019e+02, /* 0xC07E384E, 0x9BDC383F */
++sb1  =  3.03380607434824582924e+01, /* 0x403E568B, 0x261D5190 */
++sb2  =  3.25792512996573918826e+02, /* 0x40745CAE, 0x221B9F0A */
++sb3  =  1.53672958608443695994e+03, /* 0x409802EB, 0x189D5118 */
++sb4  =  3.19985821950859553908e+03, /* 0x40A8FFB7, 0x688C246A */
++sb5  =  2.55305040643316442583e+03, /* 0x40A3F219, 0xCEDF3BE6 */
++sb6  =  4.74528541206955367215e+02, /* 0x407DA874, 0xE79FE763 */
++sb7  = -2.24409524465858183362e+01; /* 0xC03670E2, 0x42712D62 */
++
++static double erfc1(double x)
++{
++	double_t s,P,Q;
++
++	s = fabs(x) - 1;
++	P = pa0+s*(pa1+s*(pa2+s*(pa3+s*(pa4+s*(pa5+s*pa6)))));
++	Q = 1+s*(qa1+s*(qa2+s*(qa3+s*(qa4+s*(qa5+s*qa6)))));
++	return 1 - erx - P/Q;
++}
++
++static double erfc2(uint32_t ix, double x)
++{
++	double_t s,R,S;
++	double z;
++
++	if (ix < 0x3ff40000)  /* |x| < 1.25 */
++		return erfc1(x);
++
++	x = fabs(x);
++	s = 1/(x*x);
++	if (ix < 0x4006db6d) {  /* |x| < 1/.35 ~ 2.85714 */
++		R = ra0+s*(ra1+s*(ra2+s*(ra3+s*(ra4+s*(
++		     ra5+s*(ra6+s*ra7))))));
++		S = 1.0+s*(sa1+s*(sa2+s*(sa3+s*(sa4+s*(
++		     sa5+s*(sa6+s*(sa7+s*sa8)))))));
++	} else {                /* |x| > 1/.35 */
++		R = rb0+s*(rb1+s*(rb2+s*(rb3+s*(rb4+s*(
++		     rb5+s*rb6)))));
++		S = 1.0+s*(sb1+s*(sb2+s*(sb3+s*(sb4+s*(
++		     sb5+s*(sb6+s*sb7))))));
++	}
++	z = x;
++	SET_LOW_WORD(z,0);
++	return exp(-z*z-0.5625)*exp((z-x)*(z+x)+R/S)/x;
++}
++
++double __cdecl erf(double x)
++{
++	double r,s,z,y;
++	uint32_t ix;
++	int sign;
++
++	GET_HIGH_WORD(ix, x);
++	sign = ix>>31;
++	ix &= 0x7fffffff;
++	if (ix >= 0x7ff00000) {
++		/* erf(nan)=nan, erf(+-inf)=+-1 */
++		return 1-2*sign + 1/x;
++	}
++	if (ix < 0x3feb0000) {  /* |x| < 0.84375 */
++		if (ix < 0x3e300000) {  /* |x| < 2**-28 */
++			/* avoid underflow */
++			return 0.125*(8*x + efx8*x);
++		}
++		z = x*x;
++		r = pp0+z*(pp1+z*(pp2+z*(pp3+z*pp4)));
++		s = 1.0+z*(qq1+z*(qq2+z*(qq3+z*(qq4+z*qq5))));
++		y = r/s;
++		return x + x*y;
++	}
++	if (ix < 0x40180000)  /* 0.84375 <= |x| < 6 */
++		y = 1 - erfc2(ix,x);
++	else
++		y = 1 - 0x1p-1022;
++	return sign ? -y : y;
++}
++
++double __cdecl erfc(double x)
++{
++	double r,s,z,y;
++	uint32_t ix;
++	int sign;
++
++	GET_HIGH_WORD(ix, x);
++	sign = ix>>31;
++	ix &= 0x7fffffff;
++	if (ix >= 0x7ff00000) {
++		/* erfc(nan)=nan, erfc(+-inf)=0,2 */
++		return 2*sign + 1/x;
++	}
++	if (ix < 0x3feb0000) {  /* |x| < 0.84375 */
++		if (ix < 0x3c700000)  /* |x| < 2**-56 */
++			return 1.0 - x;
++		z = x*x;
++		r = pp0+z*(pp1+z*(pp2+z*(pp3+z*pp4)));
++		s = 1.0+z*(qq1+z*(qq2+z*(qq3+z*(qq4+z*qq5))));
++		y = r/s;
++		if (sign || ix < 0x3fd00000) {  /* x < 1/4 */
++			return 1.0 - (x+x*y);
++		}
++		return 0.5 - (x - 0.5 + x*y);
++	}
++	if (ix < 0x403c0000) {  /* 0.84375 <= |x| < 28 */
++		return sign ? 2 - erfc2(ix,x) : erfc2(ix,x);
++	}
++	if (sign)
++		return 2 - DBL_MIN;
++	errno = ERANGE;
++	return fp_barrier(DBL_MIN) * DBL_MIN;
++}
+diff --git a/dll/win32/ucrtbase/musl/expm1.c b/dll/win32/ucrtbase/musl/expm1.c
+new file mode 100644
+index 00000000000..d29f73fac69
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/expm1.c
+@@ -0,0 +1,202 @@
++/* origin: FreeBSD /usr/src/lib/msun/src/s_expm1.c */
++/*
++ * ====================================================
++ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
++ *
++ * Developed at SunPro, a Sun Microsystems, Inc. business.
++ * Permission to use, copy, modify, and distribute this
++ * software is freely granted, provided that this notice
++ * is preserved.
++ * ====================================================
++ */
++/* expm1(x)
++ * Returns exp(x)-1, the exponential of x minus 1.
++ *
++ * Method
++ *   1. Argument reduction:
++ *      Given x, find r and integer k such that
++ *
++ *               x = k*ln2 + r,  |r| <= 0.5*ln2 ~ 0.34658
++ *
++ *      Here a correction term c will be computed to compensate
++ *      the error in r when rounded to a floating-point number.
++ *
++ *   2. Approximating expm1(r) by a special rational function on
++ *      the interval [0,0.34658]:
++ *      Since
++ *          r*(exp(r)+1)/(exp(r)-1) = 2+ r^2/6 - r^4/360 + ...
++ *      we define R1(r*r) by
++ *          r*(exp(r)+1)/(exp(r)-1) = 2+ r^2/6 * R1(r*r)
++ *      That is,
++ *          R1(r**2) = 6/r *((exp(r)+1)/(exp(r)-1) - 2/r)
++ *                   = 6/r * ( 1 + 2.0*(1/(exp(r)-1) - 1/r))
++ *                   = 1 - r^2/60 + r^4/2520 - r^6/100800 + ...
++ *      We use a special Remez algorithm on [0,0.347] to generate
++ *      a polynomial of degree 5 in r*r to approximate R1. The
++ *      maximum error of this polynomial approximation is bounded
++ *      by 2**-61. In other words,
++ *          R1(z) ~ 1.0 + Q1*z + Q2*z**2 + Q3*z**3 + Q4*z**4 + Q5*z**5
++ *      where   Q1  =  -1.6666666666666567384E-2,
++ *              Q2  =   3.9682539681370365873E-4,
++ *              Q3  =  -9.9206344733435987357E-6,
++ *              Q4  =   2.5051361420808517002E-7,
++ *              Q5  =  -6.2843505682382617102E-9;
++ *              z   =  r*r,
++ *      with error bounded by
++ *          |                  5           |     -61
++ *          | 1.0+Q1*z+...+Q5*z   -  R1(z) | <= 2
++ *          |                              |
++ *
++ *      expm1(r) = exp(r)-1 is then computed by the following
++ *      specific way which minimize the accumulation rounding error:
++ *                             2     3
++ *                            r     r    [ 3 - (R1 + R1*r/2)  ]
++ *            expm1(r) = r + --- + --- * [--------------------]
++ *                            2     2    [ 6 - r*(3 - R1*r/2) ]
++ *
++ *      To compensate the error in the argument reduction, we use
++ *              expm1(r+c) = expm1(r) + c + expm1(r)*c
++ *                         ~ expm1(r) + c + r*c
++ *      Thus c+r*c will be added in as the correction terms for
++ *      expm1(r+c). Now rearrange the term to avoid optimization
++ *      screw up:
++ *                      (      2                                    2 )
++ *                      ({  ( r    [ R1 -  (3 - R1*r/2) ]  )  }    r  )
++ *       expm1(r+c)~r - ({r*(--- * [--------------------]-c)-c} - --- )
++ *                      ({  ( 2    [ 6 - r*(3 - R1*r/2) ]  )  }    2  )
++ *                      (                                             )
++ *
++ *                 = r - E
++ *   3. Scale back to obtain expm1(x):
++ *      From step 1, we have
++ *         expm1(x) = either 2^k*[expm1(r)+1] - 1
++ *                  = or     2^k*[expm1(r) + (1-2^-k)]
++ *   4. Implementation notes:
++ *      (A). To save one multiplication, we scale the coefficient Qi
++ *           to Qi*2^i, and replace z by (x^2)/2.
++ *      (B). To achieve maximum accuracy, we compute expm1(x) by
++ *        (i)   if x < -56*ln2, return -1.0, (raise inexact if x!=inf)
++ *        (ii)  if k=0, return r-E
++ *        (iii) if k=-1, return 0.5*(r-E)-0.5
++ *        (iv)  if k=1 if r < -0.25, return 2*((r+0.5)- E)
++ *                     else          return  1.0+2.0*(r-E);
++ *        (v)   if (k<-2||k>56) return 2^k(1-(E-r)) - 1 (or exp(x)-1)
++ *        (vi)  if k <= 20, return 2^k((1-2^-k)-(E-r)), else
++ *        (vii) return 2^k(1-((E+2^-k)-r))
++ *
++ * Special cases:
++ *      expm1(INF) is INF, expm1(NaN) is NaN;
++ *      expm1(-INF) is -1, and
++ *      for finite argument, only expm1(0)=0 is exact.
++ *
++ * Accuracy:
++ *      according to an error analysis, the error is always less than
++ *      1 ulp (unit in the last place).
++ *
++ * Misc. info.
++ *      For IEEE double
++ *          if x >  7.09782712893383973096e+02 then expm1(x) overflow
++ *
++ * Constants:
++ * The hexadecimal values are the intended ones for the following
++ * constants. The decimal values may be used, provided that the
++ * compiler will convert from decimal to binary accurately enough
++ * to produce the hexadecimal values shown.
++ */
++
++#include "libm.h"
++
++static const double
++o_threshold = 7.09782712893383973096e+02, /* 0x40862E42, 0xFEFA39EF */
++ln2_hi      = 6.93147180369123816490e-01, /* 0x3fe62e42, 0xfee00000 */
++ln2_lo      = 1.90821492927058770002e-10, /* 0x3dea39ef, 0x35793c76 */
++invln2      = 1.44269504088896338700e+00, /* 0x3ff71547, 0x652b82fe */
++/* Scaled Q's: Qn_here = 2**n * Qn_above, for R(2*z) where z = hxs = x*x/2: */
++Q1 = -3.33333333333331316428e-02, /* BFA11111 111110F4 */
++Q2 =  1.58730158725481460165e-03, /* 3F5A01A0 19FE5585 */
++Q3 = -7.93650757867487942473e-05, /* BF14CE19 9EAADBB7 */
++Q4 =  4.00821782732936239552e-06, /* 3ED0CFCA 86E65239 */
++Q5 = -2.01099218183624371326e-07; /* BE8AFDB7 6E09C32D */
++
++double __cdecl expm1(double x)
++{
++	double_t y,hi,lo,c,t,e,hxs,hfx,r1,twopk;
++	union {double f; uint64_t i;} u = {x};
++	uint32_t hx = u.i>>32 & 0x7fffffff;
++	int k, sign = u.i>>63;
++
++	/* filter out huge and non-finite argument */
++	if (hx >= 0x4043687A) {  /* if |x|>=56*ln2 */
++		if (isnan(x))
++			return x;
++		if (isinf(x))
++			return sign ? -1 : x;
++		if (sign)
++			return math_error(_UNDERFLOW, "exp", x, 0, -1);
++		if (x > o_threshold) {
++			return math_error(_OVERFLOW, "exp", x, 0, x * 0x1p1023);
++		}
++	}
++
++	/* argument reduction */
++	if (hx > 0x3fd62e42) {  /* if  |x| > 0.5 ln2 */
++		if (hx < 0x3FF0A2B2) {  /* and |x| < 1.5 ln2 */
++			if (!sign) {
++				hi = x - ln2_hi;
++				lo = ln2_lo;
++				k =  1;
++			} else {
++				hi = x + ln2_hi;
++				lo = -ln2_lo;
++				k = -1;
++			}
++		} else {
++			k  = invln2*x + (sign ? -0.5 : 0.5);
++			t  = k;
++			hi = x - t*ln2_hi;  /* t*ln2_hi is exact here */
++			lo = t*ln2_lo;
++		}
++		x = hi-lo;
++		c = (hi-x)-lo;
++	} else if (hx < 0x3c900000) {  /* |x| < 2**-54, return x */
++		if (hx < 0x00100000)
++			FORCE_EVAL((float)x);
++		return x;
++	} else
++		k = 0;
++
++	/* x is now in primary range */
++	hfx = 0.5*x;
++	hxs = x*hfx;
++	r1 = 1.0+hxs*(Q1+hxs*(Q2+hxs*(Q3+hxs*(Q4+hxs*Q5))));
++	t  = 3.0-r1*hfx;
++	e  = hxs*((r1-t)/(6.0 - x*t));
++	if (k == 0)   /* c is 0 */
++		return x - (x*e-hxs);
++	e  = x*(e-c) - c;
++	e -= hxs;
++	/* exp(x) ~ 2^k (x_reduced - e + 1) */
++	if (k == -1)
++		return 0.5*(x-e) - 0.5;
++	if (k == 1) {
++		if (x < -0.25)
++			return -2.0*(e-(x+0.5));
++		return 1.0+2.0*(x-e);
++	}
++	u.i = (uint64_t)(0x3ff + k)<<52;  /* 2^k */
++	twopk = u.f;
++	if (k < 0 || k > 56) {  /* suffice to return exp(x)-1 */
++		y = x - e + 1.0;
++		if (k == 1024)
++			y = y*2.0*0x1p1023;
++		else
++			y = y*twopk;
++		return y - 1.0;
++	}
++	u.i = (uint64_t)(0x3ff - k)<<52;  /* 2^-k */
++	if (k < 20)
++		y = (x-e+(1-u.f))*twopk;
++	else
++		y = (x-(e+u.f)+1)*twopk;
++	return y;
++}
+diff --git a/dll/win32/ucrtbase/musl/libm.h b/dll/win32/ucrtbase/musl/libm.h
+new file mode 100644
+index 00000000000..7f212f58c00
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/libm.h
+@@ -0,0 +1,144 @@
++/*
++ * PROJECT:     ReactOS UCRT
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT): musl's (COPYRIGHT)
++ * PURPOSE:     The part of musl's src/internal/libm.h (as Wine 11 has it) that its acosh, asinh, atanh, cbrt,
++ *              erf/erfc, expm1 and log1p use; math_error sets errno (ERANGE) and returns the result
++ */
++
++#pragma once
++#include <stdint.h>
++#include <float.h>
++#include <math.h>
++#include <errno.h>
++
++#define hidden
++#ifndef _OVERFLOW
++#define _OVERFLOW 3
++#endif
++#ifndef _UNDERFLOW
++#define _UNDERFLOW 4
++#endif
++
++static inline double math_error(int type, const char *name, double arg1, double arg2, double retval)
++{
++    (void)type, (void)name, (void)arg1, (void)arg2;
++    errno = ERANGE;
++    return retval;
++}
++
++/* fp_barrier returns its input, but limits code transformations
++   as if it had a side-effect (e.g. observable io) and returned
++   an arbitrary value.  */
++
++#ifndef fp_barrierf
++#define fp_barrierf fp_barrierf
++static inline float fp_barrierf(float x)
++{
++	volatile float y = x;
++	return y;
++}
++#endif
++
++#ifndef fp_barrier
++#define fp_barrier fp_barrier
++static inline double fp_barrier(double x)
++{
++	volatile double y = x;
++	return y;
++}
++#endif
++
++#ifndef fp_barrierl
++#define fp_barrierl fp_barrierl
++static inline long double fp_barrierl(long double x)
++{
++	volatile long double y = x;
++	return y;
++}
++#endif
++
++/* fp_force_eval ensures that the input value is computed when that's
++   otherwise unused.  To prevent the constant folding of the input
++   expression, an additional fp_barrier may be needed or a compilation
++   mode that does so (e.g. -frounding-math in gcc). Then it can be
++   used to evaluate an expression for its fenv side-effects only.   */
++
++#ifndef fp_force_evalf
++#define fp_force_evalf fp_force_evalf
++static inline void fp_force_evalf(float x)
++{
++	volatile float y;
++	y = x;
++}
++#endif
++
++#ifndef fp_force_eval
++#define fp_force_eval fp_force_eval
++static inline void fp_force_eval(double x)
++{
++	volatile double y;
++	y = x;
++}
++#endif
++
++#ifndef fp_force_evall
++#define fp_force_evall fp_force_evall
++static inline void fp_force_evall(long double x)
++{
++	volatile long double y;
++	y = x;
++}
++#endif
++
++#define FORCE_EVAL(x) do {                        \
++	if (sizeof(x) == sizeof(float)) {         \
++		fp_force_evalf(x);                \
++	} else if (sizeof(x) == sizeof(double)) { \
++		fp_force_eval(x);                 \
++	} else {                                  \
++		fp_force_evall(x);                \
++	}                                         \
++} while(0)
++
++#define asuint(f) ((union{float _f; uint32_t _i;}){f})._i
++#define asfloat(i) ((union{uint32_t _i; float _f;}){i})._f
++#define asuint64(f) ((union{double _f; uint64_t _i;}){f})._i
++#define asdouble(i) ((union{uint64_t _i; double _f;}){i})._f
++
++#define EXTRACT_WORDS(hi,lo,d)                    \
++do {                                              \
++  uint64_t __u = asuint64(d);                     \
++  (hi) = __u >> 32;                               \
++  (lo) = (uint32_t)__u;                           \
++} while (0)
++
++#define GET_HIGH_WORD(hi,d)                       \
++do {                                              \
++  (hi) = asuint64(d) >> 32;                       \
++} while (0)
++
++#define GET_LOW_WORD(lo,d)                        \
++do {                                              \
++  (lo) = (uint32_t)asuint64(d);                   \
++} while (0)
++
++#define INSERT_WORDS(d,hi,lo)                     \
++do {                                              \
++  (d) = asdouble(((uint64_t)(hi)<<32) | (uint32_t)(lo)); \
++} while (0)
++
++#define SET_HIGH_WORD(d,hi)                       \
++  INSERT_WORDS(d, hi, (uint32_t)asuint64(d))
++
++#define SET_LOW_WORD(d,lo)                        \
++  INSERT_WORDS(d, asuint64(d)>>32, lo)
++
++#define GET_FLOAT_WORD(w,d)                       \
++do {                                              \
++  (w) = asuint(d);                                \
++} while (0)
++
++#define SET_FLOAT_WORD(d,w)                       \
++do {                                              \
++  (d) = asfloat(w);                               \
++} while (0)
+diff --git a/dll/win32/ucrtbase/musl/log1p.c b/dll/win32/ucrtbase/musl/log1p.c
+new file mode 100644
+index 00000000000..e206f17ad5e
+--- /dev/null
++++ b/dll/win32/ucrtbase/musl/log1p.c
+@@ -0,0 +1,126 @@
++/* origin: FreeBSD /usr/src/lib/msun/src/s_log1p.c */
++/*
++ * ====================================================
++ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
++ *
++ * Developed at SunPro, a Sun Microsystems, Inc. business.
++ * Permission to use, copy, modify, and distribute this
++ * software is freely granted, provided that this notice
++ * is preserved.
++ * ====================================================
++ */
++/* double log1p(double x)
++ * Return the natural logarithm of 1+x.
++ *
++ * Method :
++ *   1. Argument Reduction: find k and f such that
++ *                      1+x = 2^k * (1+f),
++ *         where  sqrt(2)/2 < 1+f < sqrt(2) .
++ *
++ *      Note. If k=0, then f=x is exact. However, if k!=0, then f
++ *      may not be representable exactly. In that case, a correction
++ *      term is need. Let u=1+x rounded. Let c = (1+x)-u, then
++ *      log(1+x) - log(u) ~ c/u. Thus, we proceed to compute log(u),
++ *      and add back the correction term c/u.
++ *      (Note: when x > 2**53, one can simply return log(x))
++ *
++ *   2. Approximation of log(1+f): See log.c
++ *
++ *   3. Finally, log1p(x) = k*ln2 + log(1+f) + c/u. See log.c
++ *
++ * Special cases:
++ *      log1p(x) is NaN with signal if x < -1 (including -INF) ;
++ *      log1p(+INF) is +INF; log1p(-1) is -INF with signal;
++ *      log1p(NaN) is that NaN with no signal.
++ *
++ * Accuracy:
++ *      according to an error analysis, the error is always less than
++ *      1 ulp (unit in the last place).
++ *
++ * Constants:
++ * The hexadecimal values are the intended ones for the following
++ * constants. The decimal values may be used, provided that the
++ * compiler will convert from decimal to binary accurately enough
++ * to produce the hexadecimal values shown.
++ *
++ * Note: Assuming log() return accurate answer, the following
++ *       algorithm can be used to compute log1p(x) to within a few ULP:
++ *
++ *              u = 1+x;
++ *              if(u==1.0) return x ; else
++ *                         return log(u)*(x/(u-1.0));
++ *
++ *       See HP-15C Advanced Functions Handbook, p.193.
++ */
++
++#include "libm.h"
++
++static const double
++ln2_hi = 6.93147180369123816490e-01,  /* 3fe62e42 fee00000 */
++ln2_lo = 1.90821492927058770002e-10,  /* 3dea39ef 35793c76 */
++Lg1 = 6.666666666666735130e-01,  /* 3FE55555 55555593 */
++Lg2 = 3.999999999940941908e-01,  /* 3FD99999 9997FA04 */
++Lg3 = 2.857142874366239149e-01,  /* 3FD24924 94229359 */
++Lg4 = 2.222219843214978396e-01,  /* 3FCC71C5 1D8E78AF */
++Lg5 = 1.818357216161805012e-01,  /* 3FC74664 96CB03DE */
++Lg6 = 1.531383769920937332e-01,  /* 3FC39A09 D078C69F */
++Lg7 = 1.479819860511658591e-01;  /* 3FC2F112 DF3E5244 */
++
++double __cdecl log1p(double x)
++{
++	union {double f; uint64_t i;} u = {x};
++	double_t hfsq,f,c,s,z,R,w,t1,t2,dk;
++	uint32_t hx,hu;
++	int k;
++
++	hx = u.i>>32;
++	k = 1;
++	if (hx < 0x3fda827a || hx>>31) {  /* 1+x < sqrt(2)+ */
++		if (hx >= 0xbff00000) {  /* x <= -1.0 */
++			if (x == -1) {
++				errno = ERANGE;
++				return x/0.0; /* log1p(-1) = -inf */
++			}
++			errno = EDOM;
++			return (x-x)/0.0;     /* log1p(x<-1) = NaN */
++		}
++		if (hx<<1 < 0x3ca00000<<1) {  /* |x| < 2**-53 */
++			fp_barrier(x + 0x1p120f);
++			/* underflow if subnormal */
++			if ((hx&0x7ff00000) == 0)
++				FORCE_EVAL((float)x);
++			return x;
++		}
++		if (hx <= 0xbfd2bec4) {  /* sqrt(2)/2- <= 1+x < sqrt(2)+ */
++			k = 0;
++			c = 0;
++			f = x;
++		}
++	} else if (hx >= 0x7ff00000)
++		return x;
++	if (k) {
++		u.f = 1 + x;
++		hu = u.i>>32;
++		hu += 0x3ff00000 - 0x3fe6a09e;
++		k = (int)(hu>>20) - 0x3ff;
++		/* correction term ~ log(1+x)-log(u), avoid underflow in c/u */
++		if (k < 54) {
++			c = k >= 2 ? 1-(u.f-x) : x-(u.f-1);
++			c /= u.f;
++		} else
++			c = 0;
++		/* reduce u into [sqrt(2)/2, sqrt(2)] */
++		hu = (hu&0x000fffff) + 0x3fe6a09e;
++		u.i = (uint64_t)hu<<32 | (u.i&0xffffffff);
++		f = u.f - 1;
++	}
++	hfsq = 0.5*f*f;
++	s = f/(2.0+f);
++	z = s*s;
++	w = z*z;
++	t1 = w*(Lg2+w*(Lg4+w*Lg6));
++	t2 = z*(Lg1+w*(Lg3+w*(Lg5+w*Lg7)));
++	R = t2 + t1;
++	dk = k;
++	return s*(hfsq+R) + (dk*ln2_lo+c) - hfsq + f + dk*ln2_hi;
++}
+diff --git a/dll/win32/ucrtbase/ucrtbase.spec b/dll/win32/ucrtbase/ucrtbase.spec
+index 1c739fe9250..c21db66c4ba 100644
+--- a/dll/win32/ucrtbase/ucrtbase.spec
++++ b/dll/win32/ucrtbase/ucrtbase.spec
+@@ -2230,23 +2230,23 @@
+ @ cdecl abs(long)
+ @ cdecl acos(double)
+ @ cdecl -arch=!i386 acosf(float)
+-@ cdecl -stub acosh(double)
+-@ cdecl -stub acoshf(float)
+-@ cdecl -stub acoshl(double)
++@ cdecl acosh(double)
++@ cdecl acoshf(float)
++@ cdecl acoshl(double) acosh
+ @ cdecl asctime(ptr)
+ @ cdecl asctime_s(ptr long ptr)
+ @ cdecl asin(double)
+ @ cdecl -arch=!i386 asinf(float)
+-@ cdecl -stub asinh(double)
+-@ cdecl -stub asinhf(float)
+-@ cdecl -stub asinhl(double) asinh
++@ cdecl asinh(double)
++@ cdecl asinhf(float)
++@ cdecl asinhl(double) asinh
+ @ cdecl atan(double)
+ @ cdecl atan2(double double)
+ @ cdecl -arch=!i386 atan2f(float float)
+ @ cdecl -arch=!i386 atanf(float)
+-@ cdecl -stub atanh(double)
+-@ cdecl -stub atanhf(float)
+-@ cdecl -stub atanhl(double)
++@ cdecl atanh(double)
++@ cdecl atanhf(float)
++@ cdecl atanhl(double) atanh
+ @ cdecl atof(str)
+ @ cdecl atoi(str)
+ @ cdecl atol(str)
+@@ -2281,9 +2281,9 @@
+ @ stub catanhf
+ @ stub catanhl
+ @ stub catanl
+-@ cdecl -stub cbrt(double)
+-@ cdecl -stub cbrtf(float)
+-@ cdecl -stub cbrtl(double) cbrt
++@ cdecl cbrt(double)
++@ cdecl cbrtf(float)
++@ cdecl cbrtl(double) cbrt
+ @ stub ccos
+ @ stub ccosf
+ @ stub ccosh
+@@ -2342,20 +2342,20 @@
+ @ stub ctanhl
+ @ stub ctanl
+ @ cdecl -ret64 div(long long)
+-@ cdecl -stub erf(double)
+-@ cdecl -stub erfc(double)
+-@ cdecl -stub erfcf(float)
+-@ cdecl -stub erfcl(double) erfc
+-@ cdecl -stub erff(float)
+-@ cdecl -stub erfl(double) erf
++@ cdecl erf(double)
++@ cdecl erfc(double)
++@ cdecl erfcf(float)
++@ cdecl erfcl(double) erfc
++@ cdecl erff(float)
++@ cdecl erfl(double) erf
+ @ cdecl exit(long)
+ @ cdecl exp(double)
+ @ cdecl exp2(double)
+ @ cdecl exp2f(float)
+ @ cdecl exp2l(double) exp2
+ @ cdecl -arch=!i386 expf(float)
+-@ cdecl -stub expm1(double)
+-@ cdecl -stub expm1f(float)
++@ cdecl expm1(double)
++@ cdecl expm1f(float)
+ @ cdecl expm1l(double) expm1
+ @ cdecl fabs(double)
+ @ cdecl -stub -arch=arm,arm64 fabsf(float)
+@@ -2469,8 +2469,8 @@
+ @ cdecl log(double)
+ @ cdecl log10(double)
+ @ cdecl -arch=!i386 log10f(float)
+-@ cdecl -stub log1p(double)
+-@ cdecl -stub log1pf(float)
++@ cdecl log1p(double)
++@ cdecl log1pf(float)
+ @ cdecl log1pl(double) log1p
+ @ cdecl log2(double)
+ @ cdecl log2f(float)
+diff --git a/sdk/lib/crt/math/exp2.c b/sdk/lib/crt/math/exp2.c
+index 84f02e29c1c..a21a331eb38 100644
+--- a/sdk/lib/crt/math/exp2.c
++++ b/sdk/lib/crt/math/exp2.c
+@@ -7,7 +7,8 @@ __cdecl
+ exp2(
+     _In_ double x)
+ {
+-    /* This below avoids clang to optimize our pow call to exp2 */
+-    static const double TWO = 2.0;
++    /* This below avoids clang to optimize our pow call to exp2: volatile (a static const it folded, and
++       exp2(0.5) was 0) */
++    volatile double TWO = 2.0;
+     return pow(TWO, x);
+ }
