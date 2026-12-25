@@ -407,20 +407,24 @@ static void queue_bits(struct gthr *t)
     if (paint_pending(t)) {
         *wk |= QS_PAINT;
         *(uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits) |= QS_PAINT;
-    } else
-        *wk &= (uint16_t)~QS_PAINT;
+    }
     uint16_t *wake = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
     uint16_t *change = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
+    /* (what is gone: its wake and change bits both, as win32k's ClearMsgBitsMask. A change bit left set made
+       user32's MsgWaitForMultipleObjectsEx return at once, forever: Inno Setup's loader spun, its child's end
+       never seen) */
+    if (!paint_pending(t))
+        *wake &= (uint16_t)~QS_PAINT, *change &= (uint16_t)~QS_PAINT;
     if (t->posted || t->quit) {
         *wake |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
         *change |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
     } else
-        *wake &= (uint16_t)~(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE);
+        *wake &= (uint16_t)~(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE), *change &= (uint16_t)~(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE);
     if (t->sent || t->asyncs) {         /* QS_SENDMESSAGE: other threads' sends waiting for it */
         *wake |= 0x0040;
         *change |= 0x0040;
     } else
-        *wake &= (uint16_t)~0x0040;
+        *wake &= (uint16_t)~0x0040, *change &= (uint16_t)~0x0040;
     wake_check(t);
 }
 
@@ -3027,6 +3031,16 @@ static void retrieve(struct call *c, const struct rq *r)
     int remove = r->peek == 2 ? 0 : r->peek ? (r->flags & 1) != 0 : 1;   /* (PM_REMOVE) */
     if (sent_first(c, t, r))
         return;
+    if (r->peek != 2) {                 /* (the change bits of what it looks at: cleared, to be waited on if it finds
+                                           nothing; as win32k's co_IntPeekMessage. PM_QS_*: those kinds alone) */
+        uint32_t pm = r->peek && r->flags >> 16 ? r->flags >> 16 : 0xFFFF;
+        uint16_t *change = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
+        if (pm & QS_POSTMESSAGE)
+            *change &= (uint16_t)~(QS_POSTMESSAGE | 0x0080 /* QS_HOTKEY */ | 0x0010 /* QS_TIMER */ |
+                                   (!r->lo && !r->hi ? QS_ALLPOSTMESSAGE : 0));
+        if (pm & 0x0007)                /* QS_INPUT */
+            *change &= (uint16_t)~0x0407;
+    }
     struct qmsg *m;
     while ((m = take(t, r->hwnd, r->lo, r->hi, remove)) && m->msg >= NOT_MSG_FIRST)
         if (m->msg == NOT_MSG_ACTIVATE ? act_run(c, m, r) : host_pos(c, m, r))
