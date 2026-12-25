@@ -1,0 +1,22 @@
+diff --git a/sdk/lib/crt/math/math.cmake b/sdk/lib/crt/math/math.cmake
+index 9f79996bf3d..f2d393fdfe5 100644
+--- a/sdk/lib/crt/math/math.cmake
++++ b/sdk/lib/crt/math/math.cmake
+@@ -86,6 +86,8 @@ if(ARCH STREQUAL "i386")
+ elseif(ARCH STREQUAL "amd64")
+     list(APPEND LIBCNTPR_MATH_SOURCE
+         math/amd64/_set_statfp.c
++        math/fmod.c  # (musl's: libm_sse2's fmod.asm, x87 fprem in hand-coded bytes, raised a domain error for fmod(7.5, 2); Rainyday 0200)
++        math/fmodf.c
+         # math/libm_sse2/_chgsign.c
+         # math/libm_sse2/_chgsignf.c
+         # math/libm_sse2/_copysign.c
+@@ -155,8 +157,6 @@ elseif(ARCH STREQUAL "amd64")
+         math/libm_sse2/expf.asm
+         math/amd64/fabs.S
+         math/amd64/fabsf.S
+-        math/libm_sse2/fmod.asm
+-        math/libm_sse2/fmodf.asm
+         math/libm_sse2/log.asm
+         math/libm_sse2/log10.asm
+         math/libm_sse2/pow.asm
