@@ -526,6 +526,50 @@ void nt_protect_virtual_memory(struct call *c)
     delegate(c, protect_done, L_mprotect, c->v[0], c->v[1], (uint64_t)lp, 0, 0, 0);
 }
 
+/* the PE image ADDR is in, when NOT has no record of it (the program's own, peload's: anonymous memory, split
+   by its sections' protections into several maps lines): the nearest start of a line in the same run of adjoining
+   lines, up to ADDR, that holds a PE header whose SizeOfImage covers ADDR; 0 for none. Delphi's FindHInstance
+   takes AllocationBase as the module of a class: from .text's own start, Inno Setup's "Resource TWizardForm
+   not found" */
+static uint64_t image_base(int pid, uint64_t addr)
+{
+    char path[64], line[512];
+    snprintf(path, sizeof path, "/proc/%d/maps", pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    uint64_t starts[64], prev_end = 0;
+    int n = 0, found = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long a, b;
+        if (sscanf(line, "%llx-%llx", &a, &b) < 2)
+            continue;
+        if (a != prev_end)
+            n = 0;                      /* (a gap: a new run) */
+        if (n < 64)
+            starts[n++] = a;
+        prev_end = b;
+        if (addr < b) {
+            found = addr >= a;
+            break;
+        }
+    }
+    fclose(f);
+    for (int i = found ? n - 1 : -1; i >= 0; i--) {
+        uint8_t h[0x40];
+        uint32_t pe, sig, size;
+        if (peek(pid, starts[i], h, sizeof h) || h[0] != 'M' || h[1] != 'Z')
+            continue;
+        pe = *(uint32_t *)(h + 0x3C);
+        if (pe > 0x1000 || peek(pid, starts[i] + pe, &sig, 4) || sig != 0x4550 ||
+            peek(pid, starts[i] + pe + 24 + 56, &size, 4))
+            continue;
+        if (addr < starts[i] + size)
+            return starts[i];
+    }
+    return 0;
+}
+
 /* ---- NtQueryVirtualMemory(process, base, class, info, length, retlen) ---- */
 
 void nt_query_virtual_memory(struct call *c)
@@ -568,6 +612,12 @@ void nt_query_virtual_memory(struct call *c)
         *(uint32_t *)(b + 0x28) = file ? MEM_MAPPED : MEM_PRIVATE;
         if (x && x->base + x->size < hi)
             *(uint64_t *)(b + 0x18) = x->base + x->size - page;
+        uint64_t ib;
+        if (!x && !file && (ib = image_base(pid, addr))) {
+            *(uint64_t *)(b + 0x08) = ib;
+            *(uint32_t *)(b + 0x10) = 0x80;                     /* PAGE_EXECUTE_WRITECOPY, as an image's */
+            *(uint32_t *)(b + 0x28) = MEM_IMAGE;
+        }
     }
     done(c, out(c, info, len, b, sizeof b, retlen ? retlen : 0));
 }
