@@ -13,6 +13,7 @@
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
    or bus/pci/drivers/vfio-pci/bind. Values that change are made when
    read. */
+#include "../mm/swap.h"
 #include "../pstore.h"
 #include "config.h"
 #include <stdint.h>
@@ -385,6 +386,14 @@ static long gen_blk(struct inode *ip, char *buf, size_t n)
     return k < (int)n ? k : (long)n;
 }
 
+static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint64_t, void *, uint64_t, int),
+                    int arg);
+static long zram_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct blkdev *d = blk_find((uint32_t)ip->arg & 0xFFFFFu);
+    return d ? zram_attr(d, (int)((uint32_t)ip->arg >> 24), off, buf, n, write) : -ENODEV;
+}
+
 static void block_dir(struct blkdev *d, char *dir, size_t n)
 {
     if (d->partno)
@@ -441,6 +450,15 @@ static void block_device(struct blkdev *d)
         }
         ksnprintf(p, sizeof p, "%s/loop/partscan", dir);
         gen_file(p, gen_blk, (int)(BK_PARTSCAN << 24 | a));
+    }
+    if (SWAP && DEV_MAJOR(d->rdev) == ZRAM_MAJOR) {      /* (zram's knobs: mm/swap.c) */
+        static const char *const zf[ZA_N] = { "disksize", "comp_algorithm", "reset", "initstate", "mm_stat",
+                                             "mem_limit", "max_comp_streams" };
+        static const int zm[ZA_N] = { 0644, 0644, 0200, 0444, 0444, 0644, 0644 };
+        for (int i = 0; i < ZA_N; i++) {
+            ksnprintf(p, sizeof p, "%s/%s", dir, zf[i]);
+            rw_file(p, zm[i], zram_file, (int)((uint32_t)i << 24 | a));
+        }
     }
     ksnprintf(p, sizeof p, "%s/removable", dir);
     text(p, DEV_MAJOR(d->rdev) == 11 ? "1\n" : "0\n");     /* (a CD drive's, sr: its disc comes and goes) */

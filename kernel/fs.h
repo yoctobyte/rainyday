@@ -488,7 +488,7 @@ void file_close(struct file *f);
 #define O_PATH 010000000                        /* a descriptor that only names a place */
 struct file *file_open_path(struct inode *ip, int flags);   /* an O_PATH one */
 struct file *file_new(int kind, int flags);
-extern uint64_t uts_changes, mount_changes, vt_changes;   /* (and the screen's console) */    /* hostname/domainname; the mount table */
+extern uint64_t uts_changes, mount_changes, vt_changes, swap_changes;   /* (and the screen's console) */    /* hostname/domainname; the mount table */
 void changed(uint64_t *count);                  /* one more, and pollers told */
 void mount_ctx_close(void *ctx);
 void mount_anon_close(void *m);

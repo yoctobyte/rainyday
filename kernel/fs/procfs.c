@@ -31,6 +31,7 @@ extern uint64_t boot_epoch;
 #include "../uaccess.h"
 #include "../uabi.h"
 #include "../keys.h"
+#include "../mm/swap.h"
 #include "asm/smp.h"
 #include "asm/setup.h"
 
@@ -63,11 +64,13 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("Cached:         %8lu kB\n", (unsigned long)(ext2_cached * 4));
     APPEND("SwapCached:     %8lu kB\n", 0UL);
     APPEND("Shmem:          %8lu kB\n", 0UL);
-    APPEND("SwapTotal:      %8lu kB\n", 0UL);
-    APPEND("SwapFree:       %8lu kB\n", 0UL);
-    /* (Linux's commit accounting: no overcommit bookkeeping here, so what is in use; the limit all of memory,
-       there being no swap. Windows programs under NOT read them as the commit charge) */
-    APPEND("CommitLimit:    %8llu kB\n", total);
+    uint64_t swt, swf;
+    swap_totals(&swt, &swf);
+    APPEND("SwapTotal:      %8llu kB\n", swt);
+    APPEND("SwapFree:       %8llu kB\n", swf);
+    /* (Linux's commit accounting: no overcommit bookkeeping here, so what is in use; the limit memory
+       and swap. Windows programs under NOT read them as the commit charge) */
+    APPEND("CommitLimit:    %8llu kB\n", total + swt);
     APPEND("Committed_AS:   %8llu kB\n", total - free_kb);
     struct kmalloc_stats ks;
     kmalloc_stats(&ks);
@@ -78,6 +81,12 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("VmallocHigh:    %8llu kB\n", ks.vmalloc_used >> 10);
     APPEND("KmallocSmall:   %8llu\n", ks.small_live);
     return len;
+}
+
+static long gen_swaps(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return swap_proc_swaps(buf, n);
 }
 
 static long gen_uptime(struct inode *ip, char *buf, size_t n)
@@ -208,7 +217,7 @@ static long gen_devices(struct inode *ip, char *buf, size_t n)
     APPEND("Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n"
            "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n"
            "116 alsa\n136 pts\n166 ttyACM\n188 ttyUSB\n189 usb_device\n226 drm\n241 vfio\n252 rtc\n\n"
-           "Block devices:\n  7 loop\n  8 sd\n 11 sr\n 43 nbd\n179 mmc\n254 virtblk\n259 blkext\n");
+           "Block devices:\n  7 loop\n  8 sd\n 11 sr\n 43 nbd\n179 mmc\n252 zram\n254 virtblk\n259 blkext\n");
     return len;
 }
 
@@ -2035,6 +2044,11 @@ void procfs_init(void)
 {
     struct inode *ip;
     mkgen("meminfo", S_IFREG | 0444, gen_meminfo, 0);
+    if (SWAP) {                         /* (systemd polls it: POLLPRI at each swapon, swapoff) */
+        struct inode *sw = mkgen("swaps", S_IFREG | 0444, gen_swaps, 0);
+        if (sw)
+            sw->changes = &swap_changes;
+    }
     mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
     fs_create(fs_ipath(mount_procroot()), "pressure", S_IFDIR | 0555, &ip);

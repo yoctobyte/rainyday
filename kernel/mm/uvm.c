@@ -13,10 +13,21 @@
 #include "../lib/string.h"
 #include "../fs.h"
 #include "../memcg.h"
+#include "swap.h"
 
 /* the region at va, unchanged since was: a fault that slept (a file's page
    read from disk) finds out whether munmap, mprotect or mremap from another
    thread changed it meanwhile (ticket 0023) */
+/* swap entries in page tables (mm/swap.c): an arch that keeps them
+   defines these; without, these defaults refuse them and swapon says so */
+__attribute__((weak)) int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
+{ (void)pml4; (void)va; return val ? -1 : 0; }
+__attribute__((weak)) uint64_t vm_get_soft(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; return 0; }
+__attribute__((weak)) uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end)
+{ (void)pml4; (void)va; return end; }
+__attribute__((weak)) int vm_young(uint64_t pml4, uint64_t va) { (void)pml4; (void)va; return 0; }
+int vm_soft_ok;                         /* set at uvm_init: the arch's vm_set_soft keeps a value */
+
 static int same_region(struct proc *p, uint64_t va, const struct vma *v, const struct vma *was)
 {
     return uvm_find(p, va) == v && v->start == was->start && v->end == was->end &&
@@ -238,8 +249,8 @@ static void zero_around(struct proc *p, struct vma *v, uint64_t va, uint64_t z)
         return;
     uint64_t f = PTE_U | nx(v);
     for (uint64_t a = base; a < base + HUGE_SIZE; a += PAGE_SIZE) {
-        if (a == va || (vm_entry(p->mm->pml4, a) & PTE_P))
-            continue;
+        if (a == va || vm_entry(p->mm->pml4, a))
+            continue;                   /* (a page, or one put out to swap) */
         if (vm_map(p->mm->pml4, a, z, f) < 0)
             return;
         frame_ref(z);
@@ -317,6 +328,13 @@ again:;
        but not for user mode, as mprotect would have it */
     uint64_t user = (v->prot ? PTE_U : 0) | nx(v);
     uint64_t flags = user | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+    if (e) {                            /* a page put out to swap (mm/swap.c): back in, a copy of its own */
+        uint64_t sv = vm_get_soft(p->mm->pml4, va);
+        if (sv) {
+            int r = swap_in(p, va, sv, flags);
+            return r == -ENOMEM ? -ENOMEM : r < 0 ? -EFAULT : 0;     /* (unreadable: SIGBUS) */
+        }
+    }
     if (v->ip) {
         /* a file's page, from the page cache: a shared mapping uses it
            itself; a private one reads it, and copies it on a write */
@@ -527,6 +545,7 @@ static int copy_regions(struct proc *dst, struct proc *src)
         struct vma *n = vma_clone(v);
         if (!n)
             return -1;
+        n->flags &= ~VMA_LOCKED;        /* (a child inherits no memory locks, as Linux) */
         n->next = 0;
         *tail = n;
         tail = &n->next;
@@ -561,6 +580,16 @@ static int copy_regions(struct proc *dst, struct proc *src)
                 return -1;
             frame_ref(pa);
         }
+        /* pages put out to swap: the child names the same entries */
+        for (uint64_t va = swap_used ? vm_next_soft(src->mm->pml4, v->start, v->end) : v->end; va < v->end;
+             va = vm_next_soft(src->mm->pml4, va + PAGE_SIZE, v->end)) {
+            uint64_t sv = vm_get_soft(src->mm->pml4, va);
+            if (!sv)
+                continue;
+            if (vm_set_soft(dst->mm->pml4, va, sv) < 0)
+                return -1;
+            swap_ref(sv);
+        }
     }
     return 0;
 }
@@ -570,6 +599,13 @@ static int copy_regions(struct proc *dst, struct proc *src)
 void uvm_init(void)
 {
     vm_init();
+    /* does the arch keep a swap entry? (asked on a space of its own) */
+    uint64_t t = vm_create();
+    if (t) {
+        vm_soft_ok = vm_set_soft(t, 0x400000, 1) == 0 && vm_get_soft(t, 0x400000) == 1;
+        vm_set_soft(t, 0x400000, 0);
+        vm_destroy(t);
+    }
 }
 
 int uvm_space_new(struct mm *m)
@@ -580,6 +616,7 @@ int uvm_space_new(struct mm *m)
 
 void uvm_space_free(struct mm *m)
 {
+    swap_drop_range(m->pml4, 0, USER_TOP);     /* (its entries in swap let go) */
     vm_destroy(m->pml4);
 }
 
@@ -652,10 +689,12 @@ void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
         va = vm_next(pml4, va + PAGE_SIZE, hi);
     }
     tlb_defer_end();
+    swap_drop_range(pml4, lo, hi);
 }
 
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
 {
+    swap_drop_range(p->mm->pml4, va, va + PAGE_SIZE);
     uint64_t old = vm_unmap(p->mm->pml4, va);
     if (old)
         frame_free(old);
@@ -701,6 +740,16 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
             frame_free_flushed(pa);
             return -ENOMEM;
         }
+    }
+    /* pages put out to swap go with the region */
+    for (uint64_t off = swap_used ? vm_next_soft(p->mm->pml4, from, from + len) - from : len; off < len;
+         off = vm_next_soft(p->mm->pml4, from + off + PAGE_SIZE, from + len) - from) {
+        uint64_t sv = vm_get_soft(p->mm->pml4, from + off);
+        if (!sv)
+            continue;
+        if (vm_set_soft(p->mm->pml4, to + off, sv) < 0)
+            return -ENOMEM;             /* (it stays where it was: let go with the old range) */
+        vm_set_soft(p->mm->pml4, from + off, 0);
     }
     return 0;
 }

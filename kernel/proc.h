@@ -76,6 +76,7 @@ struct vma {
 #define VMA_WC       128        /* with VMA_IO: write-combining (a framebuffer, VRAM), not uncached */
 #define VMA_HUGE     256        /* madvise(MADV_HUGEPAGE): 2 MiB pages wanted (also with thp "madvise") */
 #define VMA_NOHUGE   512        /* madvise(MADV_NOHUGEPAGE): 4 KiB pages only */
+#define VMA_LOCKED  1024        /* mlock: its pages never put out to swap (mm/swap.c) */
 #define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
                                    they are kernel memory, and ways to hold a page (ticket 0018) */
 
@@ -164,6 +165,8 @@ struct mm {
     uint64_t stack_top;         /* the end of the main stack (randomized) */
     struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
     uint64_t stack_guard;       /* no MMU: the main stack's lowest words, a pattern checked (0: none) */
+    uint64_t swap_gen;          /* mm/swap.c: the reclaim pass that last looked at it */
+    int lock_future;            /* mlockall(MCL_FUTURE): new regions VMA_LOCKED */
 };
 
 struct fdtable {

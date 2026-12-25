@@ -19,6 +19,7 @@
    A cgroup removed while pages of its are still in use (a tmpfs file, the
    page cache) leaves them to its parent: the slot its owner number names
    points there from then on, and is free again with its last page. */
+#include "mm/swap.h"
 #include <stdint.h>
 #include "proc.h"
 #include "mm.h"
@@ -172,12 +173,22 @@ int memcg_reclaimable(struct memcg *of, uint64_t pa, int pass)
     return 1;
 }
 
+/* the page cache's clean pages first, then programs' pages out to swap
+   (mm/swap.c), as Linux reclaims file pages before anonymous ones */
+static uint64_t give_back(uint64_t want, struct memcg *of)
+{
+    uint64_t n = ext2_reclaim(want, of);
+    if (n < want)
+        n += swap_reclaim(want - n, of);
+    return n;
+}
+
 /* ext2_reclaim, the caller counted as stalled for memory meanwhile (psi.c) */
 static uint64_t reclaim(uint64_t want, struct memcg *of)
 {
     if (current)
         current->memstall++;
-    uint64_t n = ext2_reclaim(want, of);
+    uint64_t n = give_back(want, of);
     if (current)
         current->memstall--;
     return n;
@@ -427,7 +438,7 @@ int memcg_set(struct memcg *m, int what, const char *w)
     case MEMCG_F_HIGH:                  /* (room made now, as far as cache goes: as Linux) */
         m->high = v;
         if (v != NOMAX && m->cur > v)
-            ext2_reclaim(m->cur - v, m);
+            give_back(m->cur - v, m);
         return 0;
     case MEMCG_F_LOW:
         m->low = v == NOMAX ? ~0ULL >> 1 : v;
@@ -440,7 +451,7 @@ int memcg_set(struct memcg *m, int what, const char *w)
             return -EINVAL;
         uint64_t got = 0;
         for (int i = 0; i < 4 && got < v; i++) {
-            uint64_t k = ext2_reclaim(v - got, m);
+            uint64_t k = give_back(v - got, m);
             if (!k)
                 break;
             got += k;

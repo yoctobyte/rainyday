@@ -675,6 +675,79 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va)
 
 void vm_code_written(uint64_t pa, uint64_t n) { (void)pa; (void)n; }
 
+/* ---- swapped-out pages (mm/swap.c): a leaf entry not present (P clear,
+   which the CPU never reads further) that holds a swap entry's number,
+   marked by bit 10 so no other non-present entry reads as one (they are
+   all 0 here). The page tables stay; nothing else walks such an entry:
+   vm_next, vm_lookup and free_table look at present ones only. */
+#define PTE_SOFT   (1ULL << 10)
+#define SOFT_MAX   (1ULL << 40)
+
+/* va's entry holds val (nonzero, < 2^40), or none (val 0); tables made if
+   needed (a fork's child). -1: no memory for a table, or a page is there */
+int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val)
+{
+    if (val >= SOFT_MAX)
+        return -1;
+    uint64_t *e = walk(pml4, va, val != 0, 0);
+    if (!e)
+        return val ? -1 : 0;
+    if (*e & PTE_P)
+        return -1;
+    *e = val ? (val << 12) | PTE_SOFT : 0;
+    return 0;
+}
+
+uint64_t vm_get_soft(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0, 0);
+    if (!e || (*e & PTE_P) || !(*e & PTE_SOFT))
+        return 0;
+    return PTE_ADDR(*e) >> 12;
+}
+
+/* the first such entry in [va, end), or end (absent tables stepped over) */
+uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end)
+{
+    va = va & ~0xFFFUL;
+    uint64_t stop = end < USER_TOP ? end : USER_TOP;
+    while (va < stop) {
+        uint64_t *table = P2V(pml4);
+        int shift = 39;
+        for (; shift > 12; shift -= 9) {
+            uint64_t e = table[(va >> shift) & 511];
+            if (!(e & PTE_P) || (e & PTE_PS))
+                break;
+            table = P2V(PTE_ADDR(e));
+        }
+        if (shift == 12) {
+            uint64_t e = table[(va >> 12) & 511];
+            if (!(e & PTE_P) && (e & PTE_SOFT))
+                return va;
+        }
+        uint64_t step = 1UL << shift;
+        uint64_t next = (va & ~(step - 1)) + step;
+        if (next <= va)
+            break;
+        va = next;
+    }
+    return end;
+}
+
+/* the page at va used since last asked (the accessed bit, cleared): 1; 0:
+   not, or no 4 KiB page there. The clearing needs no shootdown: a stale
+   translation only makes the page look cold once too often. */
+int vm_young(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0, 0);
+    if (!e || !(*e & PTE_P))
+        return 0;
+    if (!(*e & (1ULL << 5)))
+        return 0;
+    __atomic_fetch_and(e, ~(1ULL << 5), __ATOMIC_RELAXED);
+    return 1;
+}
+
 /* The kernel image W^X (0194). Its code and read-only data, from
    __executable_start to the page of boot.S's .data (kernel_delta, the
    writable segment's first page: arch/x86_64/image-check.sh holds every

@@ -1,0 +1,68 @@
+---
+id: 0216
+type: feature
+area: mm
+prio: 60
+parent: 0067
+blocked-by:
+owner: rainyday
+created: 2026-12-25
+summary: swap: programs' private pages put out compressed into RAM (zram), then on to a disk or a file as the RAM tier fills; swapon/swapoff, mlock for real, systemd's zram-generator and hibernation's resume place
+---
+
+# 0216 Swap: zram and disk, one on top of the other
+
+The owner (12-25): swap is essential, not only for desktops; combine zram
+and (compressed) swap on the fly.
+
+## Design
+
+- A swapped-out page leaves a non-present page table entry holding its
+  swap entry (vm_set_soft; x86-64 first, the other ports refuse it with
+  uvm.c's defaults and swapon says EINVAL). No reverse map needed: the
+  pages are found by walking address spaces (a clock, the accessed bit).
+- Only private pages with one user go: not shared mappings, device memory,
+  huge pages, pinned pages (DMA, KVM), copy-on-write pages still shared,
+  or mlock'd ones (VMA_LOCKED: mlock is real now).
+- The page is unmapped and shot down before it is read, so no thread
+  writes it meanwhile; putting out never sleeps (RAM tier), all under the
+  big lock.
+- Tiers: the compressed RAM pool (zram, LZ4; zero and one-word pages take
+  nothing; incompressible ones a frame each). Next: a disk or file area of
+  lower priority; zram's cold pages written on to it as the pool fills
+  (Linux's zram writeback, done by itself), and swap-out straight to a
+  disk staged through the pool.
+- Reclaim order: the page cache's clean pages first, then swap (the
+  machine's, oom.c; a cgroup's memory.max, memory.high, memory.reclaim).
+
+## Steps
+
+1. Core and zram: swap.c, the hooks (fault, fork, munmap, exit, mremap,
+   install), zram0 with sysfs (disksize, comp_algorithm lz4, reset,
+   initstate, mm_stat, mem_limit), swapon/swapoff, /proc/swaps, meminfo,
+   sysinfo, mlock. user/swaptest.
+2. Disk and file areas (mkswap's header; a file's extents by FIEMAP), the
+   writeback from zram to them, swap-out to a disk with no zram.
+3. memcg's memory.swap.current/max/events, /proc/PID/status VmSwap and
+   smaps' Swap, MADV_PAGEOUT and MADV_COLD, core dumps of pages that are out.
+4. Hibernation's resume place in a swap area (0067).
+5. The other ports' vm_set_soft (the ports session).
+
+## Log
+
+- 2026-12-25: opened (owner's go via the 0067 question).
+- 2026-12-25: step 1 done. mm/swap.c (zram, the pool, swap areas, the clock),
+  vm_set_soft/vm_get_soft/vm_next_soft/vm_young on x86-64 (weak defaults
+  elsewhere: swapon EINVAL), uvm.c's hooks, oom.c and memcg.c reclaim
+  cache then swap, mlock/munlock/mlockall/munlockall real (VMA_LOCKED; not
+  inherited by a fork's child, MCL_FUTURE for new regions), swapon/swapoff,
+  /proc/swaps (pollable: POLLPRI at each change, as systemd watches it; the
+  GNOME boot showed 'Failed to watch /proc/swaps' until it was), meminfo's
+  SwapTotal/SwapFree and CommitLimit, sysinfo, /proc/devices' 252 zram.
+  user/swaptest: a 32 MiB cgroup writes 96 MiB (text, zeros, one word,
+  noise): 66 MB out, no kill, every page back as written, twice; a fork's
+  child reads them and writes its own; mremap carries them; munmap frees
+  them; mlock'd pages stay in; swapoff brings all back. gcc (with memcg,
+  oom, mmap, mincore, dmafork, thp, core, bigmem, vma, mprot, smap,
+  pagemap, seal, shmshare, cgroup tests: 16/16) and pxx; i686 and aarch64
+  build; systemdtest PASS; GNOME boot clean.

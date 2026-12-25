@@ -346,7 +346,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->ip = 0;
     v->file = 0;
     v->off = 0;
-    v->flags = 0;
+    v->flags = p->mm->lock_future ? VMA_LOCKED : 0;     /* (mlockall(MCL_FUTURE)) */
     v->mpol = 0;
     v->mpol_nodes = 0;
     vma_link(p->mm, v);

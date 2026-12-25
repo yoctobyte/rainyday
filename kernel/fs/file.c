@@ -28,7 +28,7 @@
 
 static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2, .tty = &console_tty };
 
-uint64_t uts_changes, mount_changes, vt_changes;
+uint64_t uts_changes, mount_changes, vt_changes, swap_changes;
 
 void changed(uint64_t *count)
 {

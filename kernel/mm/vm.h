@@ -45,6 +45,12 @@ void tlb_defer_now(void);
 void frame_free_flushed(uint64_t pa);
 void frames_free_huge_flushed(uint64_t pa);     /* a huge page's 512, the same way */
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
+/* swapped-out pages (mm/swap.c): a non-present entry holding a number;
+   an arch without them has uvm.c's defaults (no swap there) */
+int vm_set_soft(uint64_t pml4, uint64_t va, uint64_t val);     /* val 0: cleared; -1: no table, or a page there */
+uint64_t vm_get_soft(uint64_t pml4, uint64_t va);              /* 0: none */
+uint64_t vm_next_soft(uint64_t pml4, uint64_t va, uint64_t end);  /* the next such entry, or end */
+int vm_young(uint64_t pml4, uint64_t va);                      /* accessed since asked (and cleared) */
 /* 2 MiB pages (ticket 0107; vm.c): a huge page at va of the 512 frames from
    pa (both 2 MiB aligned; each frame's reference held as if mapped alone):
    0, -1 if the slot has pages or no memory; split back into 4 KiB pages by

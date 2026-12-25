@@ -6,6 +6,7 @@
    oom_score_adj; -1000 is never chosen, nor init, nor the kernel's own
    (no memory of their own). While the one chosen is still dying, nobody
    else is chosen: its memory is coming back. */
+#include "swap.h"
 #include <stdint.h>
 #include "../mm.h"
 #include "../proc.h"
@@ -86,6 +87,8 @@ int oom_kill(void)
     if (current)
         current->memstall++;            /* (psi.c: reclaim is a stall for memory) */
     uint64_t got = ext2_reclaim(OOM_RECLAIM, 0);
+    if (!got)
+        got = swap_reclaim(OOM_RECLAIM, 0);     /* (then programs' pages, out to swap) */
     if (current)
         current->memstall--;
     if (got)

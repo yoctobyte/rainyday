@@ -60,6 +60,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "ownabi.h"
 #include "kprof.h"
 #include "nospec.h"
+#include "mm/swap.h"
 
 
 #define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
@@ -3797,6 +3798,10 @@ static long sys_sysinfo(unsigned long out)
     put_word(b, ticks / HZ);                        /* uptime */
     put_word(b + 4 * UWORD, frames_total() * PAGE_SIZE);   /* totalram */
     put_word(b + 5 * UWORD, frames_free() * PAGE_SIZE);    /* freeram */
+    uint64_t st, sf;
+    swap_totals(&st, &sf);
+    put_word(b + 8 * UWORD, st * 1024);             /* totalswap */
+    put_word(b + 9 * UWORD, sf * 1024);             /* freeswap */
     int n = 0;
     for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED)
@@ -4876,9 +4881,41 @@ static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
     return 0;
 }
 
-/* ---- mlock and kin: nothing is ever paged out, so all is locked ---- */
+/* ---- mlock and kin: a locked region's pages never go out to swap
+   (VMA_LOCKED, mm/swap.c), and are brought in at once (MLOCK_ONFAULT,
+   MCL_ONFAULT: as they are touched) ---- */
 
-static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
+/* [start, end) marked locked (lock) or not; populate: its pages in now */
+static long lock_range(struct proc *p, uint64_t start, uint64_t end, int lock, int populate)
+{
+    if (start == end)
+        return 0;
+    if (!uvm_range_ok(p, start, end - start))
+        return -ENOMEM;
+    if (uvm_split(p, start, end) < 0)
+        return -EAGAIN;
+    for (struct vma *v = p->mm->vmas; v; v = v->next) {
+        if (v->end <= start || v->start >= end)
+            continue;
+        v->flags = lock ? v->flags | VMA_LOCKED : v->flags & ~VMA_LOCKED;
+        if (populate && lock && v->prot && !(v->flags & VMA_IO))
+            for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
+                if (uvm_fault_wait(p, va, 0) == -ENOMEM)
+                    return -ENOMEM;
+    }
+    return 0;
+}
+
+static uint64_t locked_bytes(struct proc *p)
+{
+    uint64_t n = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->flags & VMA_LOCKED)
+            n += v->end - v->start;
+    return n;
+}
+
+static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags, int lock)
 {
     if (flags & ~1u)                    /* MLOCK_ONFAULT */
         return -EINVAL;
@@ -4887,11 +4924,9 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
         return -EINVAL;
     if (user_range(start, len + (addr - start), &end) < 0)
         return -ENOMEM;
-    if (!capable(CAP_IPC_LOCK) && end - start > current->rlim[8].cur)
-        return -ENOMEM;                 /* RLIMIT_MEMLOCK */
-    if (len && !uvm_range_ok(current, start, end - start))
-        return -ENOMEM;
-    return 0;
+    if (lock && !capable(CAP_IPC_LOCK) && locked_bytes(current) + (end - start) > current->rlim[8].cur)
+        return -ENOMEM;                 /* RLIMIT_MEMLOCK (what is locked already counted, roughly) */
+    return lock_range(current, start, end, lock, lock && !(flags & 1));
 }
 
 static long sys_mlockall(int flags)
@@ -4905,6 +4940,25 @@ static long sys_mlockall(int flags)
         return -EINVAL;
     if (!capable(CAP_IPC_LOCK) && current->rlim[8].cur == 0)
         return -EPERM;
+    struct proc *p = current;
+    if (flags & 2)
+        p->mm->lock_future = 1;
+    if (flags & 1)
+        for (struct vma *v = p->mm->vmas; v; v = v->next) {
+            v->flags |= VMA_LOCKED;
+            if (!(flags & 4) && v->prot && !(v->flags & VMA_IO) && !v->shared)
+                for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
+                    if (uvm_fault_wait(p, va, 0) == -ENOMEM)
+                        return -ENOMEM;
+        }
+    return 0;
+}
+
+static long sys_munlockall(void)
+{
+    current->mm->lock_future = 0;
+    for (struct vma *v = current->mm->vmas; v; v = v->next)
+        v->flags &= ~VMA_LOCKED;
     return 0;
 }
 
@@ -6566,12 +6620,19 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             l->personality = (uint32_t)a0;
         return old;
     }
-    case __NR_mlock:              return sys_mlock(a0, a1, 0);
-    case __NR_mlock2:             return sys_mlock(a0, a1, (unsigned)a2);
-    case __NR_munlock:
-        return a0 + a1 < a0 ? -EINVAL : 0;
+    case __NR_mlock:              return sys_mlock(a0, a1, 0, 1);
+    case __NR_mlock2:             return sys_mlock(a0, a1, (unsigned)a2, 1);
+    case __NR_munlock:            return sys_mlock(a0, a1, 0, 0);
     case __NR_mlockall:           return sys_mlockall((int)a0);
-    case __NR_munlockall:         return 0;
+    case __NR_munlockall:         return sys_munlockall();
+    case __NR_swapon: {
+        uint64_t path = user_path(a0, 0);
+        return path ? swap_on((const char *)(unsigned long)path, (int)a1) : -EFAULT;
+    }
+    case __NR_swapoff: {
+        uint64_t path = user_path(a0, 0);
+        return path ? swap_off((const char *)(unsigned long)path) : -EFAULT;
+    }
     case __NR_getcpu:             {     /* getcpu: this CPU, node 0 */
         uint32_t cpu = (uint32_t)cpu_index(), node = 0;
         if ((a0 && put_user(cpu, a0)) || (a1 && put_user(node, a1)))

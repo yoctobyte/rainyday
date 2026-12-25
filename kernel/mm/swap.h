@@ -1,0 +1,55 @@
+/* Rainyday: swap (mm/swap.c, ticket 0216). A program's private pages,
+   when memory runs short, go out compressed into RAM (zram's pages) and
+   come back at their next touch; the page table entry meanwhile holds the
+   swap entry (vm_set_soft). */
+#ifndef RAINYDAY_SWAP_H
+#define RAINYDAY_SWAP_H
+
+#include <stdint.h>
+#include "config.h"
+
+struct proc;
+struct vma;
+struct memcg;
+struct blkdev;
+struct inode;
+
+#define ZRAM_MAJOR 252                  /* block major (Linux's is dynamic; 252 is what it usually gets) */
+
+enum { ZA_DISKSIZE, ZA_ALGO, ZA_RESET, ZA_INITSTATE, ZA_MM_STAT, ZA_MEM_LIMIT, ZA_MAX_STREAMS, ZA_N };
+
+#ifdef CONFIG_SWAP
+#define SWAP 1
+extern int swap_used;                   /* a page went out since boot: exits and forks look for entries */
+uint64_t swap_reclaim(uint64_t want, struct memcg *of);         /* pages put out (0: none could be) */
+int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags);   /* the page back at va: 0, -ENOMEM */
+void swap_ref(uint64_t sv);             /* one more entry names it (a fork) */
+void swap_put(uint64_t sv);             /* one fewer: freed with the last */
+void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi);  /* [lo, hi)'s entries let go */
+long swap_on(const char *path, int flags);
+long swap_off(const char *path);
+long swap_proc_swaps(char *buf, uint64_t n);     /* /proc/swaps */
+void swap_totals(uint64_t *total_kb, uint64_t *free_kb);
+void swap_counts(uint64_t *in, uint64_t *out);   /* pswpin, pswpout */
+void zram_init(void);
+long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write);    /* /sys/block/zramN/ */
+#else
+#define SWAP 0
+#define swap_used 0
+static inline uint64_t swap_reclaim(uint64_t want, struct memcg *of) { (void)want; (void)of; return 0; }
+static inline int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
+{ (void)p; (void)va; (void)sv; (void)flags; return -1; }
+static inline void swap_ref(uint64_t sv) { (void)sv; }
+static inline void swap_put(uint64_t sv) { (void)sv; }
+static inline void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi) { (void)pml4; (void)lo; (void)hi; }
+static inline void swap_totals(uint64_t *t, uint64_t *f) { *t = *f = 0; }
+static inline void swap_counts(uint64_t *i, uint64_t *o) { *i = *o = 0; }
+static inline void zram_init(void) { }
+static inline long swap_on(const char *path, int flags) { (void)path; (void)flags; return -38; }   /* ENOSYS */
+static inline long swap_off(const char *path) { (void)path; return -38; }
+static inline long swap_proc_swaps(char *buf, uint64_t n) { (void)buf; (void)n; return 0; }
+static inline long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write)
+{ (void)d; (void)which; (void)off; (void)buf; (void)n; (void)write; return -19; }  /* ENODEV */
+#endif
+
+#endif

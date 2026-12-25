@@ -2,6 +2,7 @@
    each partition on one (an MBR's, with logical ones in an extended
    partition from 5 on, or a GPT's); a partition's I/O is its disk's,
    moved by where the partition starts. Each has its node in devtmpfs. */
+#include "../mm/swap.h"
 #include <stdint.h>
 #include "../endian.h"
 #include "blk.h"
@@ -264,6 +265,7 @@ static void scan(struct blkdev *disk)
 /* at boot: every disk's partitions, and the nodes of all */
 void blk_scan_all(void)
 {
+    zram_init();                        /* (mm/swap.c: zram0, empty until its disksize is set) */
     int n = ndevs;
     for (int i = 0; i < n; i++)
         if (devs[i].rw && !devs[i].partno)
