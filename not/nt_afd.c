@@ -568,7 +568,9 @@ static void keep(struct call *c, struct aop *o)
     while (*pp)
         pp = &(*pp)->next;
     *pp = o;
-    write_iosb(c->q.pid, o->iosb, STATUS_PENDING, 0);
+    if (!o->iosb32)                     /* (a 32-bit program's: its 64-bit block left as wow64 made it, its Pointer the program's own: written, wow64 copied that
+           PENDING over the 32-bit block an end NOT had already written: a recv that failed, at random) */
+        write_iosb(c->q.pid, o->iosb, STATUS_PENDING, 0);
     done(c, STATUS_PENDING);
 }
 

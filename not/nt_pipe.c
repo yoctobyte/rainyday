@@ -362,7 +362,9 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
         pp = &(*pp)->next;
     *pp = o;
     if (!sync) {
-        write_iosb(c->q.pid, iosb, STATUS_PENDING, 0);
+        if (!o->iosb32)                 /* (a 32-bit program's: its 64-bit block left as wow64 made it, its Pointer the program's own: written, wow64 copied that
+                                           PENDING over the 32-bit block an end NOT had already written: a recv that failed, at random) */
+            write_iosb(c->q.pid, iosb, STATUS_PENDING, 0);
         done(c, STATUS_PENDING);
     }
 }

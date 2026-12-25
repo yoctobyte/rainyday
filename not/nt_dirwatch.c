@@ -309,7 +309,8 @@ void nt_notify_change_directory_file(struct call *c)
         w->waiting = 1;
         uint64_t p32 = 0;               /* (read before the block's Status, which is where its Pointer is) */
         w->iosb32 = w->iosb && wow_process(c) && !peek(c->q.pid, w->iosb, &p32, 8) && p32 && p32 < 0x100000000ull ? p32 : 0;
-        iosb_poke(c->q.pid, w->iosb, STATUS_PENDING, 0);
+        if (!w->iosb32)                 /* (a 32-bit program's: its 64-bit block left as wow64 made it: nt_afd.c's keep) */
+            iosb_poke(c->q.pid, w->iosb, STATUS_PENDING, 0);
         done(c, STATUS_PENDING);
     } else {
         w->c = c;
