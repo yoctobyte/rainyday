@@ -405,6 +405,22 @@ static void w32k32_mirror2(void)
             }
         }
     }
+    {   /* cursors and icons (by the handle table): their PROCMARKHEAD (h, cLockObj, ppi; i386's 12 bytes):
+           user32's GetClassLong(GCLP_HCURSOR, GCLP_HICON) reads the handle back from a class's spcur, spicn */
+        for (uint32_t i = 0; i < nhe; i++) {
+            const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
+            uint64_t p = *(const uint64_t *)e;
+            if (e[W32K_USER_HANDLE_ENTRY_type] != 3 /* TYPE_CURSOR */ || p < W32K_SERVER + OFF_DESK ||
+                p + 24 > W32K_SERVER + W32K_SIZE)
+                continue;
+            uint32_t m = (uint32_t)(p - W32K_SERVER), v[3];
+            v[0] = (uint32_t)*(const uint64_t *)(x + m);
+            v[1] = *(const uint32_t *)(x + m + 8);
+            v[2] = ptr32(*(const uint64_t *)(x + m + 16));
+            if (memcmp(y + m, v, 12))
+                memcpy(y + m, v, 12);
+        }
+    }
     {   /* hooks (by the handle table): user32's CallNextHookEx walks phkNext and reads each one's HookId itself */
         for (uint32_t i = 0; i < nhe; i++) {
             const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
