@@ -125,6 +125,7 @@ for name in "${names[@]}"; do
                 #  and Wine's PathCch (api-ms-win-core-path-l1-1-0) from not-winrt)
                 #  (run first with its output in a file, as mpg123: a console program's own output goes to its console)
                 pre+=" && cp /tmp/pyhello.py ../../apps/ && { timeout -s KILL 200 ../../apps/$name/python.exe C:/apps/pyhello.py > /tmp/bg-py.out 2>&1; echo \"pyhello status \$?\" >> /tmp/bg-py.out; }"
+                [[ $name == python32 ]] && pre+=" && cp /tmp/pymath.py ../../apps/ && { timeout -s KILL 60 ../../apps/$name/python.exe C:/apps/pymath.py > /tmp/bg-pym.out 2>&1; echo \"pymath status \$?\" >> /tmp/bg-pym.out; }"   # (0200: random's constants, information)
                 app='python.exe -V' status=0 reg=0 secs=30 extra=220 mem=2G post='cat ../../apps/pyhello.out'
                 out=('rulsw: bg-py.out> pyhello: Python 3\.12\.10 on win32' 'rulsw: bg-py.out> pyhello: ok' 'rulsw: bg-py.out> pyhello status 0'
                      'rulsw: bg-post.out> pyhello: ok') ;;
@@ -215,7 +216,7 @@ for name in "${names[@]}"; do
   shot=${APPS_SHOT:-$cache/shot}/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APP32DLLS="$app32" APPLOG="$shot/not.log" \
-    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
+    APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py pymath.py=$here/../user/apps/pymath.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
   why=()
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
