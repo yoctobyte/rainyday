@@ -11,6 +11,7 @@
 #   tools/d3d11-check.sh KERNEL BUSYBOX
 #   WOW32=dir (and ROS_SYSWOW64): the program 32-bit, WoW64's (tools/wow32-build.sh with WINE32 and MESA32: 0200)
 #   WINE_PE=dir: Wine's x86_64 PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG)
+#   D3D11_TRACE=1: NOT's calls logged from d2drect's start on (APPLOG=file keeps them)
 #   WINEDEBUG=channels: Wine's debug output in the program (+d3d_caps, say)
 #   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
@@ -55,7 +56,7 @@ if ((gpu)); then   # (not-gpu from the overlay, as notgpu-e2e-check.sh)
   files+=" alp.tar=$ov/alp.tar not-gpu.sh=$ov/not-gpu.sh d2drect.exe=$w/d2drect.exe"
   pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/not-gpu.sh /usr/lib/not/not-gpu; chmod 755 /usr/lib/not/not-gpu
 '"$pre"'
-cp /tmp/d2drect.exe .; timeout -s KILL 120 ./d2drect.exe > /tmp/bg-d2d.out 2>&1; echo "d2drect status $?" >> /tmp/bg-d2d.out' 
+cp /tmp/d2drect.exe .; '"${D3D11_TRACE:+kill -USR1 \$(pidof not); }"'timeout -s KILL 120 ./d2drect.exe > /tmp/bg-d2d.out 2>&1; echo "d2drect status $?" >> /tmp/bg-d2d.out' 
   mem=3G extra=300
 fi
 mkdir -p "$w/shot"
