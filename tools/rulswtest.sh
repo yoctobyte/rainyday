@@ -1022,14 +1022,10 @@ grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtAddBootEntry (9)$'
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 x86gaps=(                              # (0200: the i386 runs' known gaps, reported, not failed; each one out once fixed)
-  'ntdirwatch status 0' 'ntdirwatch: ok'                 # (overlapped and subtree watches: 0 bytes)
-  'ntpaint: DIB sections shared both ways' 'ntpaint: regions right' 'ntpaint: transparent children painted over'
   'ntpipe: another process.s memory' 'ntpipe: lpc port right'   # (Wine's wow64: LPC calls stubs; remote threads)
-  "ntwin: CreateWindowExA's title whole" 'ntwin: GetComboBoxInfo' "ntwin: an ANSI dialog's text right"
-  'ntwin: class longs set' 'ntwin: class menu name and atom set' 'ntwin: clipboard bitmaps right'
-  "ntwin: the host's title followed SetWindowText"
-  'ntgl status 0' 'ntgl: back buffer at the middle' 'ntgl: window at the middle'   # (32-bit Mesa: status 5)
-  'ntsock: tcp right'                                    # (the server's recv after the client's shutdown: -1)
+  "ntwin: CreateWindowExA's title whole" "ntwin: an ANSI dialog's text right"   # (WM_NCCREATE's lpszName: garbage)
+  'ntwin: class longs set' 'ntwin: class menu name and atom set'   # (GetClassLongW after SetClassLongW: 0)
+  "ntwin: the host's title followed SetWindowText"       # (the guest's check of the 64-bit one's picture: none here)
 )
 for p in ${x86:-}; do                  # (0200: each i386 program's lines as its 64-bit one's, 'rulsw: x86 ')
   for pat in "${needs[@]}"; do
