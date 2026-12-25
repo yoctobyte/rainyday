@@ -451,10 +451,11 @@ if [ -e /bin/nthello.exe ]; then
       wait $w32; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
+      echo "rulsw32: /bin/x86: $(ls /bin/x86 2>&1 | tr '\n' ' ')"
       for t in "ntmenutext 30" "ntclip 30" "ntdirwatch 30" "ntjob 30" "nttoolbar 30 0" "ntwin 30" "ntpaint 30" "ntpipe 30" \
                "ntfonts 60 Z:/etc/rainyday-fonts/priv.ttf" "ntgl 60" "ntsock 60" "nttext 60" "ntpath 30"; do   # (0200: the suite's
         set -- $t; p=$1 s=$2; shift 2   #  programs built i386, WOW32's x86/, run as their 64-bit ones: rulsw32: lines)
-        [ -f /bin/x86/$p.exe ] || continue
+        [ -f /bin/x86/$p.exe ] || { echo "rulsw32: $p not in /bin/x86"; continue; }
         timeout -s KILL $s /bin/x86/$p.exe "$@" > /tmp/x86.out 2>&1; echo "rulsw32: $p status $?"; sed "s/^/rulsw32: /" /tmp/x86.out
       done
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
