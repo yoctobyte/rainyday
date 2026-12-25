@@ -11384,6 +11384,9 @@ static void set_class_long(struct call *c, uint32_t size)
             }
             ((uint16_t *)AREA(copy))[nw] = 0;
             strcpy((char *)AREA(copy + (nw + 1) * 2), name);
+            if (w32k_area32)            /* (the i386 area's copy: a 32-bit user32 reads the name there; strings are
+                                           the same in both, the mirror converts only the structures) */
+                memcpy(w32k_area32 + copy, AREA(copy), need);
             uni = base + copy, ansi = base + copy + (nw + 1) * 2;
         }
         if (k && k->menu_name)
