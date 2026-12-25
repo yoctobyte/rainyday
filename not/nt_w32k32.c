@@ -16,7 +16,7 @@
    one's the first WoW64 process's (NtUserInitializeClientPfnArrays).
 
    When: w32k32_mirror(), at a WoW64 process's win32k calls (their start and their answer). So far: SERVERINFO,
-   USER's handle table, GDI's, DESKTOPINFO, the GUI threads' CLIENTTHREADINFO; windows, classes, menus. */
+   USER's handle table, GDI's, DESKTOPINFO, the GUI threads' CLIENTTHREADINFO; windows, classes, menus, hooks. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -398,6 +398,18 @@ static void w32k32_mirror2(void)
                 if (t >= W32K_SERVER + OFF_DESK && t + 2ull * cch + 2 <= W32K_SERVER + W32K_SIZE)
                     memcpy(y + (t - W32K_SERVER), x + (t - W32K_SERVER), 2 * cch + 2);
             }
+        }
+    }
+    {   /* hooks (by the handle table): user32's CallNextHookEx walks phkNext and reads each one's HookId itself */
+        for (uint32_t i = 0; i < nhe; i++) {
+            const uint8_t *e = x + OFF_HE + i * W32K_USER_HANDLE_ENTRY_SIZE;
+            uint64_t p = *(const uint64_t *)e;
+            if (e[W32K_USER_HANDLE_ENTRY_type] != 5 /* TYPE_HOOK */ || p < W32K_SERVER + OFF_DESK ||
+                p + W32K_HOOK_SIZE > W32K_SERVER + W32K_SIZE)
+                continue;
+            uint32_t m = (uint32_t)(p - W32K_SERVER);
+            if (changed(x, m, W32K_HOOK_SIZE) || sh_all)
+                w32k32_conv(mf_HOOK, x + m, y + m);
         }
     }
     uint32_t di = w32k_desk_info();

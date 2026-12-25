@@ -2627,6 +2627,17 @@ static uint64_t dwp_begin(struct call *c, uint64_t count);
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == 0xfffe000e) {        /* ONEPARAM_ROUTINE_GETDESKTOPMAPPING: a desktop pointer at the client's view
+                                           (user32's DesktopPtrToUser, past its own desktop's range); 0: none */
+        uint64_t v = w32k_view(c->q.pid), r = 0;
+        if (w32k_wow(c->q.pid)) {
+            if (v && param >= W32K_SERVER32 && param < W32K_SERVER32 + (uint64_t)W32K_SIZE)
+                r = v + (param - W32K_SERVER32);
+        } else if (v && param >= W32K_SERVER && param < W32K_SERVER + W32K_SIZE)
+            r = v + (param - W32K_SERVER);
+        done_value(c, r);
+        return 1;
+    }
     if (routine == 0x35) {              /* ONEPARAM_ROUTINE_REALIZEPALETTE (after POSTQUITMESSAGE 51, PREPAREFORLOGOFF) */
         done_value(c, gdi_realize_palette(param));
         return 1;
