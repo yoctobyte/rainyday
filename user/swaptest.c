@@ -443,11 +443,25 @@ static void disk_tests(void)
     check("writable after swapoff", w >= 0);
     if (w >= 0)
         close(w);
-    umount("/tmp/swe");
-    if (efd >= 0) {
-        ioctl(efd, LOOP_CLR_FD, 0);
+    /* a lazy umount under a swap file: the filesystem goes from sight, the
+       file stays swap (its loop device, set to clear itself, kept till
+       swapoff), and swapoff takes /proc/swaps' name */
+    struct loop_info64 li2;
+    memset(&li2, 0, sizeof li2);
+    check("the loop device clears itself", efd >= 0 && ioctl(efd, LOOP_GET_STATUS64, &li2) == 0 &&
+          (li2.lo_flags |= LO_FLAGS_AUTOCLEAR, ioctl(efd, LOOP_SET_STATUS64, &li2) == 0));
+    if (efd >= 0)
         close(efd);
-    }
+    put(ZS "enabled", "N");
+    check("swapon the file again", swapon("/tmp/swe/swapfile", 0) == 0);
+    check("lazy umount under it", umount2("/tmp/swe", MNT_DETACH) == 0);
+    check("its name gone", access("/tmp/swe/swapfile", F_OK) < 0);
+    char bf[96];
+    snprintf(bf, sizeof bf, "/sys/block/%s/loop/backing_file", edev + 5);
+    check("the loop device kept", get(bf, 0) != -1);
+    disk_run("a file lazily unmounted", one, 1, 16 / HALF, 44 / HALF);
+    put(ZS "enabled", "Y");
+    check("the loop device gone after swapoff", get(bf, 0) == -1);   /* (unbound: its read ENOENT) */
     umount("/tmp/swt");
 }
 

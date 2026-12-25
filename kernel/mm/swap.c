@@ -139,7 +139,7 @@ struct zent {
     uint64_t loc;                       /* Z_FILL: the word; Z_BLOB: the blob; Z_RAW: the frame */
     uint32_t refs;                      /* a swap slot's: page table entries naming it (0: free) */
     uint8_t state;                      /* (Z_DISK: on a disk area's disk, in the slot's own place) */
-    uint8_t gen;                        /* one more at each change (writeback's: still what it wrote?) */
+    uint8_t pad;
     uint16_t owner;                     /* a swap slot's: the cgroup counted for it (memcg's owner number; 0: none) */
 };
 #define SLOT_BAD 0xFFFFFFFFu            /* refs: a slot never used (a file's page not in one piece) */
@@ -155,7 +155,6 @@ static void zent_clear(struct zent *z)
         pool_frame_free(z->loc);
     z->state = Z_EMPTY;
     z->loc = 0;
-    z->gen++;
 }
 
 /* the RAM z takes (its blob, or its frame) */
@@ -549,11 +548,10 @@ void swap_ref(uint64_t sv)
         e->refs++;
 }
 
-void swap_put(uint64_t sv)
+/* one reference to a's slot e let go of; the last: the slot free */
+static void slot_put(struct area *a, struct zent *e)
 {
-    struct area *a;
-    struct zent *e = ent_of(sv, &a);
-    if (!e || !e->refs)
+    if (!e->refs || e->refs == SLOT_BAD)
         return;
     if (--e->refs == 0) {
         memcg_swap_uncharge(e->owner);
@@ -564,6 +562,14 @@ void swap_put(uint64_t sv)
         if (a->z)
             a->z->stored--;
     }
+}
+
+void swap_put(uint64_t sv)
+{
+    struct area *a;
+    struct zent *e = ent_of(sv, &a);
+    if (e)
+        slot_put(a, e);
 }
 
 void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi)
@@ -802,7 +808,6 @@ static int wb_area(struct area *a)
     uint32_t max = blk_max(a->bd) / (PAGE_SIZE / 512);
     if (max > WB_BATCH)
         max = WB_BATCH;
-    uint8_t gens[WB_BATCH];
     uint32_t n = 0;
     uint64_t sec = slot_sector(a, s0);
     while (n < max && s0 + n < a->slots) {
@@ -812,7 +817,9 @@ static int wb_area(struct area *a)
             break;
         if (zent_load(z, wb_buf + (uint64_t)n * PAGE_SIZE) < 0)
             break;
-        gens[n++] = z->gen;
+        z->refs++;                      /* (held under the write: a slot's page never changes while
+                                           it is named, so it cannot be another page after it) */
+        n++;
     }
     a->hand = s0 + (n ? n : 1);
     if (!n)
@@ -821,17 +828,18 @@ static int wb_area(struct area *a)
     int r = blk_io(a->bd, sec, wb_buf, n * (PAGE_SIZE / 512), 1);       /* (asleep) */
     if (--a->io == 0)
         wakeup(&a->io);
-    if (r < 0) {
-        kprintf("swap: %u pages did not write to %s (%d): kept in RAM\n", n, a->name, r);
-        return 0;
-    }
     for (uint32_t k = 0; k < n; k++) {
         struct zent *z = &a->ents[s0 + k];
-        if (z->gen == gens[k] && z->refs && staged(a, z)) {    /* (still that page) */
-            ent_clear(a, z);
+        if (r == 0 && z->refs > 1 && staged(a, z)) {
+            ent_clear(a, z);            /* (on the disk now: its RAM back) */
             z->state = Z_DISK;
             zswpwb++;
         }
+        slot_put(a, z);                 /* (ours; the last if the page came in meanwhile: the slot free) */
+    }
+    if (r < 0) {
+        kprintf("swap: %u pages did not write to %s (%d): kept in RAM\n", n, a->name, r);
+        return 0;
     }
     wb_progress++;
     wakeup(&wb_done);
@@ -963,7 +971,7 @@ static void area_free_tables(struct area *ar)
     if (ar->sect)
         kpages_free(ar->sect, ar->sect_pages);
     if (ar->ip) {
-        struct blkdev *d = ar->file ? 0 : ar->bd;
+        struct blkdev *d = ar->bd;
         if (ar->file)
             ar->ip->execs--;
         inode_drop(ar->ip);
@@ -1137,10 +1145,11 @@ long swap_on(const char *path, int flags)
         ar->ip = ip;
         if (ar->file)
             ip->execs++;                /* (nobody writes it meanwhile: ETXTBSY) */
-        else {                          /* (open: a loop device's file stays under it, a partition stays) */
-            ar->bd->opens++;
-            loop_open(ar->bd, 1);
-        }
+        /* the device held open (a file's too: after a lazy umount its
+           filesystem is gone, but the file's blocks are still swap's, so
+           a loop device under it must not let go of its file) */
+        ar->bd->opens++;
+        loop_open(ar->bd, 1);
     }
     /* the device's cached blocks: stale from now (swap writes around the
        cache); a write refused while it is swap (zram's) not kept dirty */
@@ -1205,10 +1214,14 @@ long swap_off(const char *path)
         return -EPERM;
     struct inode *ip;
     int r = fs_lookup(current->cwd, path, &ip);
-    if (r < 0)
-        return r;
-    int a = area_of(ip);
-    if (a < 0 || areas[a].closing)
+    int a = r < 0 ? -1 : area_of(ip);
+    if (a < 0)                          /* (by /proc/swaps' name: a file whose filesystem was lazily unmounted) */
+        for (int i = 0; i < SWAP_AREAS && a < 0; i++)
+            if (areas[i].on && areas[i].file && !strcmp(areas[i].name, path))
+                a = i;
+    if (a < 0)
+        return r < 0 ? r : -EINVAL;
+    if (areas[a].closing)
         return -EINVAL;
     struct area *ar = &areas[a];
     ar->closing = 1;

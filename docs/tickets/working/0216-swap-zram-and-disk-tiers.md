@@ -124,3 +124,10 @@ and (compressed) swap on the fly.
   /proc/PID/status VmSwap; pagemap's bit 62 with the area in bits 0-4 and
   the slot in 5-54 (the slot to CAP_SYS_ADMIN only, as Linux 5.14+).
   zent's gen is 8 bits now (room for the owner). swaptest checks them all.
+- 2026-12-25: kswapd0 holds each slot it writes (refs) instead of
+  comparing a generation count: with swap nearly full one freed slot is
+  handed out again and again, and the 8-bit count could come round within
+  one slow write (the ports session's reading). A swap file's device is
+  held open too: after a lazy umount (MNT_DETACH) the file stays swap and
+  a self-clearing loop device under it stays bound till swapoff, which
+  takes /proc/swaps' name once the path is gone. swaptest checks it.
