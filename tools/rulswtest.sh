@@ -460,18 +460,21 @@ if [ -e /bin/nthello.exe ]; then
         timeout -s KILL $s /bin/x86/$p.exe "$@" > /tmp/x86.out 2>&1; echo "rulsw: x86 $p status $?"; sed "s/^/rulsw: x86 /" /tmp/x86.out
         [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid && sleep 1
       done
+      prev='^$'   # (the app before's window: its last picture comes at its destruction, maybe after the clean-up below)
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
         for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *) rm -f "$p";; esac; done   # (a window's last picture comes at its destruction: the one before's too)
         /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
-        i=0; while [ $i -lt 300 ] && [ -z "$(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32')" ]; do usleep 100000; i=$((i+1)); done
+        i=0; while [ $i -lt 300 ] && [ -z "$(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | grep -v "$prev")" ]; do usleep 100000; i=$((i+1)); done
         usleep 1000000
         echo "rulsw: ${app}32 pid $ap alive $(kill -0 $ap 2>/dev/null && echo yes || echo no)"
-        echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | tr '\n' ' ')"
+        echo "rulsw: ${app}32 disp: $(ls /tmp/disp | grep -iv 'input\|ntmenutext\|hello32' | grep -v "$prev" | tr '\n' ' ')"
         kill -9 $ap 2>/dev/null; wait $ap 2>/dev/null; usleep 500000
-        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"
+        for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *.new) rm -f "$p";; *) echo "${p#/tmp/disp/}" | grep -q "$prev" && { rm -f "$p"; continue; }
+                echo "rulsw: ${app}32 picture ${p#/tmp/disp/}: $(sed -n 2p "$p")"; prevs="${prevs:-}${prevs:+\\|}${p#/tmp/disp/}"
                 [ -n "@APPSHOTS@" ] && { echo "rulsw: shot-begin ${p#/tmp/disp/}"; gzip -c "$p" | base64 | sed 's/^/rulsw: shot /'; echo "rulsw: shot-end"; }
                 rm -f "$p";; esac; done
         sed "s/^/rulsw: ${app}32 out: /" /tmp/$app.out | head -5
+        prev="^\\(${prevs:-}\\)\$"; prevs=
       done
       [ -n "@WOWWINTRACE@" ] && sleep 1 && kill -USR1 $notpid
     fi
