@@ -901,7 +901,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -954,6 +954,22 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         for (int i = 0; i < 6; i++)
             *(uint64_t *)(b + 24 + 8 * i) = w[5 + i] >= 0xFFFFFF00u ? h64(w[5 + i]) : w[5 + i];
         *(uint64_t *)(b + 72) = w[11];
+        n = 80;
+        break;
+    case K_MII:                         /* MENUITEMINFOW: cbSize, fMask, fType, fState, wID, hSubMenu, hbmpChecked,
+                                           hbmpUnchecked, dwItemData, dwTypeData, cch, hbmpItem (48 bytes; 44 without
+                                           hbmpItem, the NT4 one) -> x64's (80, 72) */
+        if (peek(c->q.pid, p, w, 44) || (w[0] >= 48 && peek(c->q.pid, p + 44, &w[11], 4)))
+            return (uint64_t)-1;
+        *(uint32_t *)(b + 0) = w[0] >= 48 ? 80 : 72;
+        memcpy(b + 4, &w[1], 16);
+        for (int i = 0; i < 3; i++)
+            *(uint64_t *)(b + 24 + 8 * i) = h64(w[5 + i]);
+        *(uint64_t *)(b + 48) = w[8];   /* (dwItemData, dwTypeData: the program's, as they are) */
+        *(uint64_t *)(b + 56) = w[9];
+        *(uint32_t *)(b + 64) = w[10];
+        if (w[0] >= 48)
+            *(uint64_t *)(b + 72) = h64(w[11]);
         n = 80;
         break;
     case K_CLSMENU: {                   /* CLSMENUNAME: pszClientAnsiMenuName, pwszClientUnicodeMenuName, pusMenuName */
@@ -1146,6 +1162,23 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserFindExistingCursorIcon", { { 0, K_US, 0 }, { 1, K_US, 0 } } },
     { "NtUserSetCursorIconData", { { 1, K_US, 0 }, { 2, K_US, 0 }, { 3, K_CURSORDATA, 0 } } },
     { "NtUserGetIconInfo", { { 1, K_ICONINFO, 1 }, { 2, K_US, 1 }, { 3, K_US, 1 } } },
+    { "NtUserThunkedMenuItemInfo", { { 4, K_MII, 0 }, { 5, K_US, 0 } } },   /* (AppendMenu, InsertMenuItem, SetMenuItemInfo) */
+    /* (every other call of ReactOS's ntuser.h and ntgdi.h that takes a UNICODE_STRING: 0200) */
+    { "NtUserRegisterWindowMessage", { { 0, K_US, 0 } } },   /* (RegisterWindowMessage, RegisterClipboardFormat) */
+    { "NtUserUnregisterClass", { { 0, K_US, 0 } } },
+    { "NtUserGetAtomName", { { 1, K_US, 1 } } },
+    { "NtUserGetKeyboardLayoutName", { { 0, K_US, 1 } } },
+    { "NtUserGetWOWClass", { { 1, K_US, 0 } } },
+    { "NtUserLoadKeyboardLayoutEx", { { 4, K_US, 0 } } },
+    { "NtUserChangeDisplaySettings", { { 0, K_US, 0 } } },
+    { "NtUserEnumDisplayDevices", { { 0, K_US, 0 } } },
+    { "NtUserEnumDisplaySettings", { { 0, K_US, 0 } } },
+    { "NtUserCreateDesktop", { { 1, K_US, 0 } } },
+    { "NtUserResolveDesktop", { { 1, K_US, 0 } } },
+    { "NtUserDrawCaptionTemp", { { 5, K_US, 0 } } },
+    { "NtUserSetWinEventHook", { { 3, K_US, 0 } } },
+    { "NtUserRegisterUserApiHook", { { 0, K_US, 0 }, { 1, K_US, 0 } } },
+    { "NtGdiOpenDCW", { { 0, K_US, 0 }, { 2, K_US, 0 } } },
 };
 
 int w32k32_args_in(struct call *c)
