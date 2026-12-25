@@ -228,6 +228,11 @@ static void child_wait(int rfd, const char *image)
     setenv("PELOAD_PARAMS", g.params, 1);
     char *argv[] = { (char *)image, 0 };
     execv(image, argv);
+    /* (an image without its x bit, as a program writes one and starts it (Inno Setup's .tmp): Windows asks for
+       none; peload runs it, as exec does an MZ file) */
+    const char *pl = getenv("NOT_PELOAD") ? getenv("NOT_PELOAD") : "/usr/lib/not/peload";
+    char *pargv[] = { (char *)pl, (char *)image, 0 };
+    execv(pl, pargv);
     _exit(127);
 }
 
