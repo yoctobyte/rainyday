@@ -1370,6 +1370,9 @@ int w32k32_batch(int pid, uint64_t teb, uint64_t *hdc, uint8_t *out, uint32_t ca
         o += z;
         at += size;
     }
+    if (verbose)
+        fprintf(stderr, "not:   32-bit gdi batch: %u commands, %u bytes, hdc %#x -> %#llx, %u bytes x64's\n", count, n,
+                hd[1], (unsigned long long)*hdc, o);
     uint32_t zero[2] = { 0, 0 };
     poke(pid, t32 + W32K32_TEB_GdiTebBatch, zero, 8);
     poke(pid, t32 + W32K32_TEB_GdiBatchCount, zero, 4);

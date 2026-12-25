@@ -2260,6 +2260,8 @@ void gdi_batch_flush(struct call *c)
             n = 0;
     }
     struct gobj *dc = gobj_get(b.hdc, LO_DC);
+    if (verbose && !dc)
+        fprintf(stderr, "not:   gdi batch: DC %#llx none\n", (unsigned long long)b.hdc);
     for (uint32_t at = 0; at + 4 <= n;) {
         uint16_t size = *(uint16_t *)(b.buf + at), cmd = *(uint16_t *)(b.buf + at + 2);
         if (size < 4 || at + size > n)
