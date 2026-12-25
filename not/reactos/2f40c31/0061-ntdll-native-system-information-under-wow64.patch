@@ -1,0 +1,51 @@
+diff --git a/dll/ntdll/def/ntdll.spec b/dll/ntdll/def/ntdll.spec
+index 2972b414b38..7fd6f1e45f5 100644
+--- a/dll/ntdll/def/ntdll.spec
++++ b/dll/ntdll/def/ntdll.spec
+@@ -902,7 +902,7 @@
+ ; Yes, Microsoft really misspelled this one!
+ @ stdcall RtlGetLengthWithoutTrailingPathSeperators(long ptr ptr) RtlGetLengthWithoutTrailingPathSeparators
+ @ stdcall RtlGetLongestNtPathLength()
+-@ stdcall RtlGetNativeSystemInformation(long long long long) NtQuerySystemInformation
++@ stdcall RtlGetNativeSystemInformation(long ptr long ptr)
+ @ stdcall RtlGetNtGlobalFlags()
+ @ stdcall RtlGetNtProductType(ptr)
+ @ stdcall RtlGetNtVersionNumbers(ptr ptr ptr)
+diff --git a/dll/ntdll/rtl/libsupp.c b/dll/ntdll/rtl/libsupp.c
+index 2da5166505d..61ece5e9024 100644
+--- a/dll/ntdll/rtl/libsupp.c
++++ b/dll/ntdll/rtl/libsupp.c
+@@ -1261,4 +1261,33 @@ RtlGetTickCount(VOID)
+     return KiTickCountToMs(TickCount);
+ }
+ 
++/*
++ * RtlGetNativeSystemInformation: NtQuerySystemInformation, with the system's own processor for a WoW64
++ * process. Under WoW64 (an AMD64 system, as SharedUserData's ImageNumberLow says) the 32-bit
++ * SystemProcessorInformation is the emulated processor's, i386's; GetNativeSystemInfo, and installers that
++ * ask it whether the system runs 64-bit programs, want AMD64.
++ */
++NTSTATUS
++NTAPI
++RtlGetNativeSystemInformation(
++    _In_ SYSTEM_INFORMATION_CLASS SystemInformationClass,
++    _Out_writes_bytes_(SystemInformationLength) PVOID SystemInformation,
++    _In_ ULONG SystemInformationLength,
++    _Out_opt_ PULONG ReturnLength)
++{
++    NTSTATUS Status = NtQuerySystemInformation(SystemInformationClass,
++                                               SystemInformation,
++                                               SystemInformationLength,
++                                               ReturnLength);
++    if (NT_SUCCESS(Status) &&
++        SystemInformationClass == SystemProcessorInformation &&
++        SystemInformationLength >= sizeof(SYSTEM_PROCESSOR_INFORMATION) &&
++        SharedUserData->ImageNumberLow == IMAGE_FILE_MACHINE_AMD64 &&
++        ((PSYSTEM_PROCESSOR_INFORMATION)SystemInformation)->ProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL)
++    {
++        ((PSYSTEM_PROCESSOR_INFORMATION)SystemInformation)->ProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
++    }
++    return Status;
++}
++
+ /* EOF */
