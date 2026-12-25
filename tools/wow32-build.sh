@@ -63,6 +63,7 @@ fi
 mkdir -p "$out/d3d" && "$CC" -O2 -w -o "$out/d3d/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid
 "$CC" -O2 -w -o "$out/d3d/ntd3d8.exe" "$here/../user/ntd3d8.c" -lgdi32 -luuid   # (d3d8-ddraw-check.sh's, WOW32=1)
 "$CC" -O2 -w -o "$out/d3d/ntddraw.exe" "$here/../user/ntddraw.c" -lgdi32 -ldxguid
+"$CC" -O2 -w -o "$out/d3d/d3d11tri.exe" "$here/../user/d3d11tri.c" -ld3d11 -ld3dcompiler_47 -ldxguid -lgdi32   # (d3d11-check.sh's)
 if [[ -n ${ROS_SYSWOW64:-} ]]; then
   WINRT_ARCH=i386 MINGW_CC=$CC ROS_SYSTEM32=$ROS_SYSWOW64 "$here/not-winrt.sh" "$out/winrt" > /dev/null
 else
