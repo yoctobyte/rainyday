@@ -7,5 +7,7 @@ int pm_can_hibernate(void);     /* an image to disk can be written (a resume dis
 long pm_hibernate(void);        /* 0: back from the image; -errno */
 void pm_set_resume(const char *name);   /* the resume disk: "vdb", "/dev/vdb" */
 const char *pm_resume_name(void);
+void pm_set_resume_offset(uint64_t pages);  /* resume_offset=: a swap file's header, in pages on the resume disk */
+uint64_t pm_resume_offset(void);
 void pm_try_resume(void);       /* at boot: an image there taken back (no return) */
 #endif

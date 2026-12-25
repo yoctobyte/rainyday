@@ -951,7 +951,7 @@ extern int vm_soft_ok;                  /* (uvm.c: the arch keeps swap entries) 
 /* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page:
    the slots (1 .. last_page, within pages), or 0 */
 #define HIB_SIG "RDYHIBER01"            /* (in "SWAPSPACE2"'s place: an image is in the area) */
-struct hib_mark { char tag[8]; uint64_t start, len; };     /* (before the signature) */
+struct hib_mark { char tag[8]; uint64_t start, len; };     /* (before the signature: the run table's sector, the room's sectors) */
 #define HIB_MARK_AT (PAGE_SIZE - 10 - sizeof(struct hib_mark))
 static uint64_t header_slots(const uint8_t *hdr, uint64_t pages)
 {
@@ -1331,38 +1331,79 @@ uint64_t swap_pages_of(struct mm *mm)
    sees), so the arch's writer and reader are those of a resume disk.
    kswapd0 stops first (none of its writes under way); pages that are out
    stay where they are, in RAM's image or in their slots ---- */
+/* The image goes into up to HIB_EXTS runs of free slots, each one piece
+   on the disk (a swap file's need not be one piece: ext2 puts its
+   indirect blocks between), the longest kept. Their table is a page in
+   the longest run's first slot; the header's mark says where it is and
+   how long the image's room is. The window maps its sectors through the
+   table, in order */
+#define HIB_EXTS 255
+struct hib_ext { uint64_t sect, len; };         /* sectors on rd (as slot_sector) */
+static struct hib_ext hib_tab[HIB_EXTS + 1];    /* [0]: the count, the sectors in all (as on the disk) */
+static uint64_t hib_slot[HIB_EXTS], hib_nslot[HIB_EXTS];   /* each run's slots (to free them) */
 static struct area *hib_area;
-static uint64_t hib_s0, hib_n;
+static uint64_t hib_hs, hib_base;
+static struct blkdev *hib_real;
 
-static int header_io(struct blkdev *d, uint8_t *pg, int write)
+static int header_io(struct blkdev *d, uint64_t hs, uint8_t *pg, int write)
 {
-    return blk_io(d, 0, pg, PAGE_SIZE / 512, write);
+    if (hs >= d->sectors || d->sectors - hs < PAGE_SIZE / 512)
+        return -EINVAL;
+    return blk_io(d, hs, pg, PAGE_SIZE / 512, write);
 }
 
-static void window(struct blkdev *rd, uint64_t start, uint64_t len, struct blkdev *win)
+static int win_rw(struct blkdev *w, uint64_t s, void *buf, uint32_t n, int write)
 {
+    (void)w;
+    uint8_t *p = buf;
+    uint64_t at = 0;
+    for (uint64_t i = 1; n && i <= hib_tab[0].sect; at += hib_tab[i].len, i++) {
+        struct hib_ext *e = &hib_tab[i];
+        if (s >= at + e->len)
+            continue;
+        uint64_t off = s - at, k = e->len - off;
+        if (k > n)
+            k = n;
+        int r = hib_real->rw(hib_real, hib_base + e->sect + off, p, (uint32_t)k, write);
+        if (r < 0)
+            return r;
+        p += k * 512, s += k, n -= (uint32_t)k;
+    }
+    return n ? -EIO : 0;
+}
+
+static int win_flush(struct blkdev *w)
+{
+    (void)w;
+    return hib_real->flush(hib_real);
+}
+
+/* *win: a disk of its own, hib_tab's runs of rd one after the other */
+static void window(struct blkdev *rd, struct blkdev *win)
+{
+    hib_real = rd->disk, hib_base = rd->start;
     memset(win, 0, sizeof *win);
     ksnprintf(win->name, sizeof win->name, "%s", rd->name);
     win->rdev = rd->rdev;
-    win->disk = rd->disk;
-    win->start = rd->start + start;
-    win->sectors = len;
-    win->partno = rd->partno ? rd->partno : 1;
-    win->rw = rd->disk->rw;
-    win->pm = rd->disk->pm;
+    win->disk = win;
+    win->sectors = hib_tab[0].len;
+    win->rw = win_rw;
+    win->flush = hib_real->flush ? win_flush : 0;
+    win->pm = hib_real->pm;
+    win->max_sectors = hib_real->max_sectors;
+    win->lbsize = hib_real->lbsize;
 }
 
-/* before hibernating to rd: 1, the image goes to *win (rd is an active
-   swap area); 0, rd is no swap area (written as a resume disk); -errno */
-int swap_hib_begin(struct blkdev *rd, struct blkdev *win)
+int swap_hib_begin(struct blkdev *rd, uint64_t hs, struct blkdev *win)
 {
     static uint8_t pg[PAGE_SIZE];
     struct area *a = 0;
     for (int i = 0; i < SWAP_AREAS; i++)
-        if (areas[i].on && !areas[i].file && !areas[i].z && areas[i].bd == rd)
-            a = &areas[i];
+        if (areas[i].on && !areas[i].z && areas[i].bd == rd &&
+            (areas[i].file ? slot_sector(&areas[i], 0) == hs : hs == 0))
+            a = &areas[i];              /* (a file's: its header where resume_offset says) */
     if (!a) {
-        if (header_io(rd, pg, 0) == 0 && !memcmp(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10)) {
+        if (header_io(rd, hs, pg, 0) == 0 && !memcmp(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10)) {
             kprintf("rainyday: %s is a swap area not in use: swapon it first\n", rd->name);
             return -EINVAL;             /* (not written over as a plain resume disk) */
         }
@@ -1378,54 +1419,76 @@ int swap_hib_begin(struct blkdev *rd, struct blkdev *win)
         if (busy)
             sleep_nointr_until(&wb_done, ticks + 1);
     }
-    uint64_t best = 0, bn = 0;
+    uint64_t n = 0;                     /* (runs of free slots, one piece on the disk each: the longest HIB_EXTS) */
     for (uint64_t s = 1; s < a->slots;) {
         if (a->ents[s].refs) {
             s++;
             continue;
         }
-        uint64_t e = s;
-        while (e < a->slots && !a->ents[e].refs)
+        uint64_t e = s + 1;
+        while (e < a->slots && !a->ents[e].refs &&
+               slot_sector(a, e) == slot_sector(a, e - 1) + PAGE_SIZE / 512)
             e++;
-        if (e - s > bn)
-            best = s, bn = e - s;
+        uint64_t i = n;
+        if (n < HIB_EXTS)
+            n++;
+        else {
+            i = 0;
+            for (uint64_t j = 1; j < n; j++)
+                if (hib_nslot[j] < hib_nslot[i])
+                    i = j;
+            if (hib_nslot[i] >= e - s)
+                i = n;
+        }
+        if (i < n)
+            hib_slot[i] = s, hib_nslot[i] = e - s;
         s = e;
     }
-    if (bn < 256) {                     /* (1 MiB: no room for any image) */
+    uint64_t total = 0, l = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        total += hib_nslot[i];
+        if (hib_nslot[i] > hib_nslot[l])
+            l = i;
+    }
+    if (total < 257) {                  /* (1 MiB and the table: no room for any image) */
         wb_pause = 0;
         return -ENOSPC;
     }
-    if (header_io(rd, pg, 0) < 0) {
+    for (uint64_t i = 0; i < n; i++)
+        hib_tab[i + 1] = (struct hib_ext){ slot_sector(a, hib_slot[i]), hib_nslot[i] * (PAGE_SIZE / 512) };
+    uint64_t tab = hib_tab[l + 1].sect; /* (the table: the longest run's first slot) */
+    hib_tab[l + 1].sect += PAGE_SIZE / 512, hib_tab[l + 1].len -= PAGE_SIZE / 512;
+    hib_tab[0] = (struct hib_ext){ n, (total - 1) * (PAGE_SIZE / 512) };
+    for (uint64_t i = 0; i < n; i++)
+        for (uint64_t s = hib_slot[i]; s < hib_slot[i] + hib_nslot[i]; s++)
+            a->ents[s].refs = SLOT_HIB;
+    hib_area = a, hib_hs = hs;
+    struct hib_mark m = { "RDYHIBX", tab, hib_tab[0].len };
+    if (blk_io(rd, tab, hib_tab, PAGE_SIZE / 512, 1) < 0 || header_io(rd, hs, pg, 0) < 0 ||
+        (memcpy(pg + HIB_MARK_AT, &m, sizeof m), memcpy(pg + PAGE_SIZE - 10, HIB_SIG, 10),
+         header_io(rd, hs, pg, 1) < 0)) {
+        for (uint64_t i = 0; i < n; i++)
+            for (uint64_t s = hib_slot[i]; s < hib_slot[i] + hib_nslot[i]; s++)
+                a->ents[s].refs = 0;
+        hib_area = 0;
         wb_pause = 0;
         return -EIO;
     }
-    for (uint64_t s = best; s < best + bn; s++)
-        a->ents[s].refs = SLOT_HIB;
-    struct hib_mark m = { "RDYHIBM", best * (PAGE_SIZE / 512), bn * (PAGE_SIZE / 512) };
-    memcpy(pg + HIB_MARK_AT, &m, sizeof m);
-    memcpy(pg + PAGE_SIZE - 10, HIB_SIG, 10);
-    if (header_io(rd, pg, 1) < 0) {
-        for (uint64_t s = best; s < best + bn; s++)
-            a->ents[s].refs = 0;
-        wb_pause = 0;
-        return -EIO;
-    }
-    hib_area = a, hib_s0 = best, hib_n = bn;
-    window(rd, m.start, m.len, win);
-    kprintf("rainyday: the image into %s's free swap slots, %llu MiB\n", rd->name,
-            (unsigned long long)(bn * PAGE_SIZE >> 20));
+    window(rd, win);
+    kprintf("rainyday: the image into %s's free swap slots, %llu MiB in %llu pieces\n", rd->name,
+            (unsigned long long)(hib_tab[0].len >> 11), (unsigned long long)n);
     return 1;
 }
 
-/* rd's header as mkswap left it, the mark gone */
-static void hib_unmark(struct blkdev *rd)
+/* rd's header (at sector hs) as mkswap left it, the mark gone */
+static void hib_unmark(struct blkdev *rd, uint64_t hs)
 {
     static uint8_t pg[PAGE_SIZE];
-    if (header_io(rd, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
+    if (header_io(rd, hs, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
         return;
     memset(pg + HIB_MARK_AT, 0, sizeof(struct hib_mark));
     memcpy(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10);
-    if (header_io(rd, pg, 1) < 0)
+    if (header_io(rd, hs, pg, 1) < 0)
         kprintf("rainyday: %s: the swap signature not written back\n", rd->name);
 }
 
@@ -1434,10 +1497,11 @@ void swap_hib_end(void)
 {
     struct area *a = hib_area;
     if (a) {
-        hib_unmark(a->bd);
-        for (uint64_t s = hib_s0; s < hib_s0 + hib_n; s++)
-            if (a->ents[s].refs == SLOT_HIB)
-                a->ents[s].refs = 0;
+        hib_unmark(a->bd, hib_hs);
+        for (uint64_t i = 0; i < hib_tab[0].sect; i++)
+            for (uint64_t s = hib_slot[i]; s < hib_slot[i] + hib_nslot[i]; s++)
+                if (a->ents[s].refs == SLOT_HIB)
+                    a->ents[s].refs = 0;
         hib_area = 0;
     }
     wb_pause = 0;
@@ -1445,23 +1509,32 @@ void swap_hib_end(void)
 }
 
 /* at boot: 1, rd's swap header says an image is in *win; 0: none */
-int swap_hib_window(struct blkdev *rd, struct blkdev *win)
+int swap_hib_window(struct blkdev *rd, uint64_t hs, struct blkdev *win)
 {
     static uint8_t pg[PAGE_SIZE];
-    if (header_io(rd, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
+    if (header_io(rd, hs, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
         return 0;
-    struct hib_mark m;
+    struct hib_mark m;                  /* (all of it checked: a damaged header puts no window outside rd) */
     memcpy(&m, pg + HIB_MARK_AT, sizeof m);
-    if (memcmp(m.tag, "RDYHIBM", 8) || !m.len || m.len > rd->sectors || m.start > rd->sectors - m.len) {
-        hib_unmark(rd);
+    int ok = !memcmp(m.tag, "RDYHIBX", 8) && m.start <= rd->sectors - PAGE_SIZE / 512 &&
+             blk_io(rd, m.start, hib_tab, PAGE_SIZE / 512, 0) == 0 &&
+             hib_tab[0].sect && hib_tab[0].sect <= HIB_EXTS && hib_tab[0].len == m.len && m.len;
+    uint64_t sum = 0;
+    for (uint64_t i = 1; ok && i <= hib_tab[0].sect; i++) {
+        struct hib_ext *e = &hib_tab[i];
+        ok = e->len <= rd->sectors && e->sect <= rd->sectors - e->len;
+        sum += e->len;
+    }
+    if (!ok || sum != m.len) {
+        hib_unmark(rd, hs);
         return 0;
     }
-    window(rd, m.start, m.len, win);
+    window(rd, win);
     return 1;
 }
 
 /* at boot, no image taken back from it: rd a swap area as before */
-void swap_hib_clear(struct blkdev *rd)
+void swap_hib_clear(struct blkdev *rd, uint64_t hs)
 {
-    hib_unmark(rd);
+    hib_unmark(rd, hs);
 }

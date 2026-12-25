@@ -152,3 +152,14 @@ and (compressed) swap on the fly.
   drops the mark first (no swapon if that write fails); the window's
   bounds check cannot wrap. s4test.sh SWAP=2: a boot without resume=
   between; the boot with it after starts afresh.
+- 2026-12-25: a swap file as the resume place, as Linux: resume=<its disk>
+  resume_offset=<its header's page there> (also /sys/power/resume_offset).
+  A file need not be one piece on the disk (ext2: an indirect block every
+  1024), so the image no longer takes one run: up to 255 runs of free
+  slots, the longest, their table a page in the longest's first slot, the
+  mark pointing at it; the window maps through it (the arch's writer and
+  reader unchanged), every entry bounds-checked at boot. s4test.sh SWAP=3:
+  a 160 MiB swap file on the resume disk's ext2, 32 MB of a process in it:
+  back with its pages; SWAP=1 and 2 still pass. 255 runs cap the room
+  (127 MiB in that file once its slots are scattered); a page per run
+  table, chained, would lift it when an image needs more.

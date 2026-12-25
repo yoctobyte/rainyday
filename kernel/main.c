@@ -146,6 +146,12 @@ static void parse_cmdline(char *s)
             opt_root = w + 5;
         else if (memcmp(w, "resume=", 7) == 0)
             pm_set_resume(w + 7);
+        else if (memcmp(w, "resume_offset=", 14) == 0) {
+            uint64_t v = 0;
+            for (const char *c = w + 14; *c >= '0' && *c <= '9'; c++)
+                v = v * 10 + (uint64_t)(*c - '0');
+            pm_set_resume_offset(v);
+        }
         else if (memcmp(w, "ktest=", 6) == 0)
             ktest_param(w + 6);
         else if (strcmp(w, "ro") == 0)

@@ -20,7 +20,9 @@
 #   process's pages are as written, the area still in use, its signature
 #   back (swapoff and swapon again); the third boot's swapon takes it;
 #   SWAP=2: the same, but a boot without resume= comes between: its swapon
-#   drops the image, so the boot with resume= after it starts afresh)
+#   drops the image, so the boot with resume= after it starts afresh;
+#   SWAP=3: as SWAP=1, the swap area a file on the resume disk's ext2
+#   (resume=/dev/vda resume_offset=its header's page, as Linux))
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -33,8 +35,23 @@ truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.im
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 extra=(); gate=()
-if [[ -n ${SWAP:-} ]]; then
+offset=
+if [[ ${SWAP:-} == 3 ]]; then           # (an ext2 with a swap file: 160 MiB of 'Z's, no holes; its header written here)
+  mkdir "$work/swf" && head -c $((160 << 20)) /dev/zero | tr '\0' Z > "$work/swf/swapfile" &&
+    PATH=$PATH:/sbin:/usr/sbin mke2fs -q -F -t ext2 -b 4096 -d "$work/swf" "$work/resume.img" 256M || exit 1
+  offset=$(PATH=$PATH:/sbin:/usr/sbin debugfs -R "bmap /swapfile 0" "$work/resume.img" 2>/dev/null | tail -1)
+  [[ $offset =~ ^[0-9]+$ ]] || { echo "s4test: no block for the swap file ($offset)"; exit 1; }
+  python3 -I - "$work/resume.img" "$offset" $((160 << 8)) <<'EOP'
+import struct, sys
+f = open(sys.argv[1], 'r+b'); at = int(sys.argv[2]) * 4096; pages = int(sys.argv[3])
+h = bytearray(4096); h[1024:1032] = struct.pack('<II', 1, pages - 1); h[4086:4096] = b'SWAPSPACE2'
+f.seek(at); f.write(h)
+EOP
+  printf '/sw/swapfile' > "$work/swapmode"
+elif [[ -n ${SWAP:-} ]]; then
   PATH=$PATH:/sbin:/usr/sbin mkswap -q "$work/resume.img" >/dev/null || exit 1
+fi
+if [[ -n ${SWAP:-} ]]; then
   cat > "$work/swapctl.c" <<'EOC'
 /* swapctl on|off DEV; swapctl hog: 48 MiB in cgroup /sys/fs/cgroup/h, then
    (once /tmp/check is there) its pages looked at */
@@ -70,6 +87,7 @@ int main(int argc, char **argv)
 EOC
   gcc -O2 -static -o "$work/swapctl" "$work/swapctl.c" || exit 1
   extra+=("bin/swapctl=$work/swapctl")
+  [[ -e $work/swapmode ]] && extra+=("swapmode=$work/swapmode")
 fi
 if [[ -n ${GATE:-} ]]; then
   gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
@@ -89,15 +107,17 @@ if [ -x /bin/gatepm ]; then
 fi
 echo "s4: states $(cat /sys/power/state), resume $(cat /sys/power/resume)"
 echo "made before" > /tmp/mark
+sw=/dev/vda
+if [ -s /swapmode ]; then sw=$(cat /swapmode); mkdir -p /sw; mount -t ext2 /dev/vda /sw; fi
 if [ -x /bin/swapctl ]; then
-  /bin/swapctl on /dev/vda && echo "s4: swap on"
+  /bin/swapctl on $sw && echo "s4: swap on"
   echo 1 > /sys/module/zswap/parameters/max_pool_percent
   mkdir -p /sys/fs/cgroup; mount -t cgroup2 none /sys/fs/cgroup
   echo +memory > /sys/fs/cgroup/cgroup.subtree_control; mkdir /sys/fs/cgroup/h
   echo 16M > /sys/fs/cgroup/h/memory.max
   /bin/swapctl hog & hog=$!
   i=0; while [ ! -e /tmp/hog.ready ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
-  echo "s4: swap before: $(grep vda /proc/swaps | tr -s ' \t' ' '), written to it $(grep zswpwb /proc/vmstat)"
+  echo "s4: swap before: $(grep $sw /proc/swaps | tr -s ' \t' ' '), written to it $(grep zswpwb /proc/vmstat)"
 fi
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
 ( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
@@ -111,9 +131,9 @@ if echo disk > /sys/power/state; then
   echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
   [ "$b" -gt "$a" ] && echo "s4: the counter went on"
   if [ -x /bin/swapctl ]; then
-    echo "s4: swap after: $(grep vda /proc/swaps | tr -s ' \t' ' ')"
+    echo "s4: swap after: $(grep $sw /proc/swaps | tr -s ' \t' ' ')"
     touch /tmp/check; wait $hog
-    /bin/swapctl off /dev/vda && /bin/swapctl on /dev/vda && echo "s4: its signature back (swapoff, swapon)"
+    /bin/swapctl off $sw && /bin/swapctl on $sw && echo "s4: its signature back (swapoff, swapon)"
   fi
   if [ -x /bin/gatepm ]; then
     i=0; while [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" != 1 ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
@@ -131,7 +151,7 @@ machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
   timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda)${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${offset:+ resume_offset=$offset})${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
     -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 qemu 1; rc1=$?
@@ -170,7 +190,7 @@ grep -aq 'new process' "$work/console2" || ok=0
 if [[ -n ${SWAP:-} ]]; then
   grep -aq 'the image into vda.s free swap slots' "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }
   grep -aq '^s4: the swapped process.s pages as written' "$work/console2" || ok=0
-  grep -aq '^s4: swap after: /dev/vda' "$work/console2" || { echo "s4test: swap not on after"; ok=0; }
+  grep -aq '^s4: swap after: /' "$work/console2" || { echo "s4test: swap not on after"; ok=0; }
   grep -aq '^s4: its signature back' "$work/console2" || ok=0
   grep -aq '^s4: swap on' "$work/console3" || { echo "s4test: the third boot's swapon"; ok=0; }
 fi

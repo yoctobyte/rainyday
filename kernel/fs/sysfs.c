@@ -951,6 +951,30 @@ static long power_resume(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     return (long)n;
 }
 
+/* /sys/power/resume_offset: a swap file's header on the resume disk, in
+   pages (Linux's; 0: the swap area is the disk or partition itself) */
+static long power_resume_offset(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char t[32];
+    if (!write) {
+        ksnprintf(t, sizeof t, "%llu\n", (unsigned long long)pm_resume_offset());
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (off != 0 || written(buf, n, t, sizeof t) < 0)
+        return -EINVAL;
+    uint64_t v = 0;
+    const char *c = t;
+    for (; *c >= '0' && *c <= '9'; c++)
+        v = v * 10 + (uint64_t)(*c - '0');
+    if (c == t || *c)
+        return -EINVAL;
+    pm_set_resume_offset(v);
+    return (long)n;
+}
+
 /* the clock's wake alarm (rtcwake): seconds since 1970, "+N", 0 */
 static long rtc_alarm_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -2283,6 +2307,7 @@ void sysfs_init(void)
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
     rw_file("power/resume", 0644, power_resume, 0);
+    rw_file("power/resume_offset", 0644, power_resume_offset, 0);
     rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
     acpi_tables();
     dmi_files();

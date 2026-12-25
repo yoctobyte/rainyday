@@ -25,7 +25,18 @@
    from: resume= on the command line, or /sys/power/resume. A swap area in
    use there: the image goes to its free slots (mm/swap.c), seen as hib_win */
 static char resume_name[32];
+static uint64_t resume_offset;          /* (4 KiB pages, 8 sectors each: a swap file's header on it; 0: the area is the device) */
 static struct blkdev hib_win;
+
+void pm_set_resume_offset(uint64_t pages)
+{
+    resume_offset = pages;
+}
+
+uint64_t pm_resume_offset(void)
+{
+    return resume_offset;
+}
 
 void pm_set_resume(const char *name)
 {
@@ -55,9 +66,10 @@ void pm_try_resume(void)
     struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
     if (!d)
         return;
-    if (swap_hib_window(d, &hib_win) > 0) {
+    uint64_t hs = resume_offset * 8;
+    if (swap_hib_window(d, hs, &hib_win) > 0) {
         arch_hib_resume(&hib_win);      /* (returns: no image there, or a damaged one) */
-        swap_hib_clear(d);              /* (a swap area again, for its swapon) */
+        swap_hib_clear(d, hs);          /* (a swap area again, for its swapon) */
         return;
     }
     arch_hib_resume(d);
@@ -70,7 +82,7 @@ long pm_hibernate(void)
     struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
     if (!d || !arch_can_hibernate())
         return -ENODEV;
-    long r = swap_hib_begin(d, &hib_win);
+    long r = swap_hib_begin(d, resume_offset * 8, &hib_win);
     if (r < 0)
         return r;
     struct blkdev *to = r ? &hib_win : d;
