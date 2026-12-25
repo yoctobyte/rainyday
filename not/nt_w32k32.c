@@ -362,6 +362,9 @@ static void w32k32_mirror2(void)
                 changed(x, (uint32_t)(k - W32K_SERVER), W32K_CLS_SIZE)) {
                 uint32_t ko = (uint32_t)(k - W32K_SERVER);
                 w32k32_conv(mf_CLS, x + ko, y + ko);
+                if (verbose)
+                    fprintf(stderr, "not:   i386 class at %#x: style %#x, its window %#x\n", ko,
+                            *(const uint32_t *)(x + ko + W32K_CLS_style), w);
                 proc32(x + ko + W32K_CLS_lpfnWndProc, y + ko + W32K32_CLS_lpfnWndProc);
             }
         }
