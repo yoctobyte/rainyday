@@ -456,7 +456,9 @@ if [ -e /bin/nthello.exe ]; then
                "ntfonts 60 Z:/etc/rainyday-fonts/priv.ttf" "ntgl 60" "ntsock 60" "nttext 60" "ntpath 30"; do   # (0200: the suite's
         set -- $t; p=$1 s=$2; shift 2   #  programs built i386, WOW32's x86/, run as their 64-bit ones: 'rulsw: x86 ' lines)
         [ -f /bin/x86/$p.exe ] || { echo "rulsw: x86 $p not in /bin/x86"; continue; }
+        [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid   # (X86TRACE=NAME: NOT verbose around that one)
         timeout -s KILL $s /bin/x86/$p.exe "$@" > /tmp/x86.out 2>&1; echo "rulsw: x86 $p status $?"; sed "s/^/rulsw: x86 /" /tmp/x86.out
+        [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid && sleep 1
       done
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
         for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *) rm -f "$p";; esac; done   # (a window's last picture comes at its destruction: the one before's too)
@@ -714,7 +716,7 @@ fi
 sed -i "s|@APPSHOTS@|${APPSHOTS-}|" "$work/run.sh"   # (APPSHOTS=1: the 32-bit apps' pictures in the log, gzip+base64)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 sed -i "s|@WOWCMDTRACE@|${WOWCMDTRACE:-}|g" "$work/run.sh"   # (WOWCMDTRACE=1: around the 32-bit cmd)
-sed -i "s|@WOWTRACE@|${WOWTRACE:-}|g; s|@WOWWINTRACE@|${WOWWINTRACE:-}|g" "$work/run.sh"   # (WOWTRACE=1: NOT verbose around nthello32, 0200)
+sed -i "s|@WOWTRACE@|${WOWTRACE:-}|g; s|@WOWWINTRACE@|${WOWWINTRACE:-}|g; s|@X86TRACE@|${X86TRACE:--}|g" "$work/run.sh"   # (WOWTRACE=1: NOT verbose around nthello32, 0200)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((180 + ${APPSECS:-0} + ${APPREG:-0} * 900 + ${APPEXTRA:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m ${VMMEM:-512M} -kernel "$kernel" \
