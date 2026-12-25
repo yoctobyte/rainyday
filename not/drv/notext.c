@@ -1112,6 +1112,7 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
         case 208: return notext_NtWow64Call(3, args);    /* NtRequestWaitReplyPort */
         case 195: return notext_NtWow64Call(4, args);    /* NtRegisterThreadTerminatePort */
         case 55: return notext_NtWow64Call(5, args);     /* NtCreateThread (Wine's: a stub) */
+        case 50: return notext_NtWow64Call(7, args);     /* NtCreateProcessEx (Wine 11's: a SYSCALL_STUB) */
         }
     if (table == 1)                     /* (win32k's: NOT's, ReactOS's i386 numbers: not/w32ksvc32.lst) */
         return notext_NtWow64Call(6 | id << 8, args);

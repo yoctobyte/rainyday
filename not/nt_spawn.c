@@ -291,7 +291,7 @@ static void create(struct call *c, int inherit)
         poke(c->q.pid, c->q.teb + off + 0x14, &pa32, 4);
     if (verbose)
         fprintf(stderr, "not: process %d made (%s), waiting\n", pid, p->image);
-    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    done(c, poke(c->q.pid, arg(c, 0), &hv, c->wow ? 4 : 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 void nt_create_process_ex(struct call *c) { create(c, ((uint32_t)arg(c, 4) & 4) != 0); }
