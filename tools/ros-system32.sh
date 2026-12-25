@@ -41,6 +41,7 @@ git -C "$t" checkout -q -f --detach "$c" && git -C "$t" clean -qfd -e 'output-cl
 fi
 arch=${ROS_ARCH:-amd64}; export ROS_ARCH=$arch
 if [[ $arch == i386 && -z ${2:-} ]]; then out=${out%-sys}-sys32; fi
+echo "ros-system32: $arch, out $out"
 bad=0
 for n in $( (cd "$pdir" && ls *.patch; [[ -d $pdir/$s ]] && (cd "$pdir/$s" && ls *.patch)) | sort -u); do
   p=$pdir/$s/$n; [[ -f $p ]] || p=$pdir/$n
