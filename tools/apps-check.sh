@@ -9,7 +9,7 @@
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all, and sumatrapdf-print: NAME-print, NAME's program printing)
-#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SECS=N: each program's time; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SHOT=dir: the pictures and logs there, not CACHE/shot (jobs at once); APPS_SECS=N: each program's time; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -211,7 +211,7 @@ for name in "${names[@]}"; do
     done
     app32=$dlls dlls=
   fi
-  shot=$cache/shot/$name; rm -rf "$shot"; mkdir -p "$shot"
+  shot=${APPS_SHOT:-$cache/shot}/$name; rm -rf "$shot"; mkdir -p "$shot"
   flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APP32DLLS="$app32" APPLOG="$shot/not.log" \
     APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
