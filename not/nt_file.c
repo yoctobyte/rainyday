@@ -1658,6 +1658,7 @@ static struct lwait {
     ino_t ino;
     int excl;
     struct obj *event;
+    uint64_t iosb32;                    /* (a 32-bit program's own block, behind wow64's: its Pointer; 0200) */
 } *lwaits;
 
 /* the range free for it (0), held against it (1), the table full (-1); granted: recorded */
@@ -1700,7 +1701,10 @@ static void locks_retry(void)
             done(w->c, r == 2 && !process_alive(w->pid) ? st : iosb(w->c, w->iosb, st, 0));
         } else if (r != 2 || process_alive(w->pid)) {
             uint64_t b[2] = { st, 0 };
-            if (w->iosb)
+            uint32_t b32[2] = { st, 0 };
+            if (w->iosb32)              /* (wow64 copies nothing back for a PENDING call: the program's block here) */
+                poke(w->pid, w->iosb32, b32, sizeof b32);
+            else if (w->iosb)
                 poke(w->pid, w->iosb, b, sizeof b);
             if (w->event)
                 event_obj_set(w->event, 1);
@@ -1787,6 +1791,12 @@ void nt_lock_file(struct call *c)
     *p = w;
     if (w->event) {                     /* (overlapped: answered now, done later) */
         event_obj_set(w->event, 0);
+        uint64_t p32 = 0;               /* (a 32-bit program's: its block behind the 64-bit one's Pointer, which stays) */
+        if (w->iosb && wow_process(c) && !peek(c->q.pid, w->iosb, &p32, 8) && p32 && p32 < 0x100000000ull) {
+            w->iosb32 = p32;
+            done(c, STATUS_PENDING);
+            return;
+        }
         done(c, iosb(c, arg(c, 4), STATUS_PENDING, 0));
     } else {
         w->c = c;
