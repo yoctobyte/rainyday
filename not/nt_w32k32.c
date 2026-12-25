@@ -1181,6 +1181,8 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserThunkedMenuItemInfo", { { 4, K_MII, 0 }, { 5, K_US, 0 } } },   /* (AppendMenu, InsertMenuItem, SetMenuItemInfo) */
     /* (every other call of ReactOS's ntuser.h and ntgdi.h that takes a UNICODE_STRING: 0200) */
     { "NtUserGetMenuBarInfo", { { 3, K_MBI, 1 } } },   /* (GetMenuBarInfo) */
+    { "NtGdiCreateDIBSection", { { 8, K_PTR, 1 } } },
+    { "NtUserEnumDisplayMonitors", { { 2, K_PTR, 1 } } },   /* (its HMONITOR array, 4 bytes each: NOT's one monitor) */   /* (its void **bits: 4 bytes in a 32-bit program, NOT wrote 8) */
     { "NtUserRegisterWindowMessage", { { 0, K_US, 0 } } },   /* (RegisterWindowMessage, RegisterClipboardFormat) */
     { "NtUserUnregisterClass", { { 0, K_US, 0 } } },
     { "NtUserGetAtomName", { { 1, K_US, 1 } } },
@@ -1232,6 +1234,15 @@ int w32k32_args_in(struct call *c)
             a_set(c, hc + 1, ov_addr(o, at));
         }
         return 0;
+    }
+    if (!strcmp(name, "NtUserMessageCall") && a_get(c, 4) && a_get(c, 5) != 0x02B8 /* FNID_SENDMESSAGECALLBACK */ &&
+        o->nout < 4) {                  /* (its ResultInfo, a ULONG_PTR: 4 bytes in a 32-bit program; NOT wrote 8, over
+                                           what came after it on the caller's stack) */
+        uint64_t p = a_get(c, 4), q = conv_in(c, o, K_PTR, p);
+        if (q != (uint64_t)-1) {
+            a_set(c, 4, q);
+            o->out[o->nout++] = (struct ovout){ p, (uint32_t)(q - ov_addr(o, 0)), (uint32_t)K_PTR };
+        }
     }
     if (!strcmp(name, "NtUserMessageCall") && a_get(c, 3) && o->nout < 4) {
         /* (a message's lParam structure with pointer-sized fields: a window procedure's DefWindowProc, or a
