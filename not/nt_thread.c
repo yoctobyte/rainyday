@@ -208,8 +208,46 @@ static void modules_dump(struct call *c)
     }
 }
 
-/* where an address is: "module+offset" from the process's loader list (PEB->Ldr), else "" */
+static void nt_where64(struct call *c, uint64_t a, char *out, size_t n);
+
+/* a 32-bit address in a WoW64 process: "module+offset" from the PEB32's loader list (its i386 layouts), else "" */
+static void where32(struct call *c, uint64_t a, char *out, size_t n)
+{
+    int32_t off = 0;
+    uint32_t peb = 0, ldr = 0, head, e;
+    if (a >= 0x100000000ull || !c->q.teb || peek(c->q.pid, c->q.teb + 0x180C, &off, 4) || !off ||
+        peek(c->q.pid, c->q.teb + (int64_t)off + 0x30, &peb, 4) || !peb || peek(c->q.pid, peb + 0x0C, &ldr, 4) || !ldr)
+        return;
+    head = ldr + 0x0C;                  /* InLoadOrderModuleList */
+    if (peek(c->q.pid, head, &e, 4))
+        return;
+    for (int i = 0; e && e != head && i < 256; i++) {
+        uint32_t base = 0, size = 0, name[2] = { 0, 0 };
+        if (peek(c->q.pid, e + 0x18, &base, 4) || peek(c->q.pid, e + 0x20, &size, 4) ||
+            peek(c->q.pid, e + 0x2C, name, 8))
+            return;
+        if (a >= base && a < (uint64_t)base + size) {
+            char m[128];
+            if (read_wstr(c, name[1], name[0] & 0xFFFF, m, sizeof m))
+                snprintf(m, sizeof m, "?");
+            snprintf(out, n, "%s+%#llx", m, (unsigned long long)(a - base));
+            return;
+        }
+        if (peek(c->q.pid, e, &e, 4))
+            return;
+    }
+}
+
+/* where an address is: "module+offset" from the process's loader list (PEB->Ldr; a WoW64 one's 32-bit list
+   too), else "" */
 void nt_where(struct call *c, uint64_t a, char *out, size_t n)
+{
+    nt_where64(c, a, out, n);
+    if (!out[0])
+        where32(c, a, out, n);
+}
+
+static void nt_where64(struct call *c, uint64_t a, char *out, size_t n)
 {
     uint64_t peb = 0, ldr = 0, head, e;
     out[0] = 0;
@@ -250,13 +288,14 @@ static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ct
         fprintf(stderr, "; %s %#llx", *(const uint64_t *)(rec + 0x20) ? "writing" : "reading",
                 *(const unsigned long long *)(rec + 0x28));
     fprintf(stderr, "\n");
+    int w = *(const uint16_t *)(ctx + CTX_SEGCS) == 0x23 ? 4 : 8;   /* (32-bit code's: esp, 4-byte slots; WoW64, 0200) */
     for (int i = 0, k = 0; rsp && i < 1024 && k < most; i++) {  /* (what looks like return addresses on its stack) */
-        uint64_t v;
-        if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
+        uint64_t v = 0;
+        if (peek(c->q.pid, rsp + (uint64_t)w * (uint64_t)i, &v, w))
             break;
         nt_where(c, v, m, sizeof m);
         if (m[0]) {
-            fprintf(stderr, "not:   stack +%#x: %s\n", 8 * i, m);
+            fprintf(stderr, "not:   stack +%#x: %s\n", w * i, m);
             k++;
         }
     }

@@ -37,4 +37,5 @@ for l in 'rulsw: app status 0' 'rulsw: app> ntd3d9: Direct3DCreate9 made' 'rulsw
 done
 grep -a 'ntd3d9:\|not implemented\|unhandled\|no exception dispatch' "$w/out"
 [[ -n ${3:-} && -f $w/shot/ntd3d9.ppm ]] && cp "$w/shot/ntd3d9.ppm" "$3"
+[[ -n ${NTD3D9_LOG:-} ]] && cp "$w/out" "$NTD3D9_LOG"   # (the whole run: NOT's log too)
 if ((ok)); then echo "ntd3d9-check: PASS"; else echo "ntd3d9-check: FAILED"; exit 1; fi
