@@ -901,7 +901,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII, K_MBI };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -1023,6 +1023,14 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint64_t *)b = w[0];
         n = 8;
         break;
+    case K_MBI:                         /* MENUBARINFO: cbSize, rcBar, hMenu, hwndMenu, fBarFocused:1 fFocused:1 (32
+                                           bytes; x64's 48: the handles at 24 and 32, the bits at 40) */
+        if (peek(c->q.pid, p, w, 4) || w[0] != 32)
+            return (uint64_t)-1;
+        memset(b, 0, 48);
+        *(uint32_t *)b = 48;
+        n = 48;
+        break;
     case K_GUITI:                       /* GUITHREADINFO: cbSize, flags, 6 HWNDs, rcCaret (out: its cbSize x64's) */
         if (peek(c->q.pid, p, w, 4) || w[0] != 48)
             return (uint64_t)-1;
@@ -1064,6 +1072,14 @@ static void conv_out(struct ov *o, const struct ovout *u)
     const uint8_t *b = o->buf + u->from;
     uint32_t w[16];
     switch (u->kind & 0xFF) {
+    case K_MBI:
+        w[0] = 32;
+        memcpy(&w[1], b + 4, 16);
+        w[5] = h32(*(const uint64_t *)(b + 24));
+        w[6] = h32(*(const uint64_t *)(b + 32));
+        w[7] = *(const uint32_t *)(b + 40);
+        poke(o->pid, u->to, w, 32);
+        break;
     case K_GUITI:
         w[0] = 48;
         w[1] = *(const uint32_t *)(b + 4);
@@ -1164,6 +1180,7 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserGetIconInfo", { { 1, K_ICONINFO, 1 }, { 2, K_US, 1 }, { 3, K_US, 1 } } },
     { "NtUserThunkedMenuItemInfo", { { 4, K_MII, 0 }, { 5, K_US, 0 } } },   /* (AppendMenu, InsertMenuItem, SetMenuItemInfo) */
     /* (every other call of ReactOS's ntuser.h and ntgdi.h that takes a UNICODE_STRING: 0200) */
+    { "NtUserGetMenuBarInfo", { { 3, K_MBI, 1 } } },   /* (GetMenuBarInfo) */
     { "NtUserRegisterWindowMessage", { { 0, K_US, 0 } } },   /* (RegisterWindowMessage, RegisterClipboardFormat) */
     { "NtUserUnregisterClass", { { 0, K_US, 0 } } },
     { "NtUserGetAtomName", { { 1, K_US, 1 } } },
