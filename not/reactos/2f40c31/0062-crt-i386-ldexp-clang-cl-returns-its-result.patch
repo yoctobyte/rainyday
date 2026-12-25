@@ -1,0 +1,24 @@
+diff --git a/sdk/lib/crt/math/i386/ldexp.c b/sdk/lib/crt/math/i386/ldexp.c
+index 73d3e927724..f9eb991df7d 100644
+--- a/sdk/lib/crt/math/i386/ldexp.c
++++ b/sdk/lib/crt/math/i386/ldexp.c
+@@ -11,7 +11,7 @@
+ 
+ double ldexp (double value, int exp)
+ {
+-#ifdef __GNUC__
++#if defined(__GNUC__) || defined(__clang__)
+     register double result;
+ #endif
+ 
+@@ -23,7 +23,9 @@ double ldexp (double value, int exp)
+         errno = EDOM;
+     }
+ 
+-#ifdef __GNUC__
++#if defined(__GNUC__) || defined(__clang__)
++    /* (clang-cl too: with the MSVC block below clang does not see st(0) as the return value; it loads its own,
++     * uninitialized, over it: a wrong result and one x87 register left full per call) */
+     asm ("fscale"
+          : "=t" (result)
+          : "0" (value), "u" ((double)exp)

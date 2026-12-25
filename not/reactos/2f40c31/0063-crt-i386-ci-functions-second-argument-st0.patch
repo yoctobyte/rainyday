@@ -1,0 +1,17 @@
+diff --git a/sdk/lib/crt/include/internal/math.h b/sdk/lib/crt/include/internal/math.h
+index a1bbfebd76a..38952c03a53 100644
+--- a/sdk/lib/crt/include/internal/math.h
++++ b/sdk/lib/crt/include/internal/math.h
+@@ -18,9 +18,10 @@ int     _isinfl         (long double); /* not exported */
+ #elif defined(_MSC_VER)
+ #define FPU_DOUBLE(var) double var; \
+     __asm { fstp [var] }; __asm { fwait };
++/* (the second argument is st(0), as the GCC version above has it: _CIfmod(x, y) and _CIpow had them swapped) */
+ #define FPU_DOUBLES(var1,var2) double var1,var2; \
+-    __asm { fstp [var1] }; __asm { fwait }; \
+-    __asm { fstp [var2] }; __asm { fwait };
++    __asm { fstp [var2] }; __asm { fwait }; \
++    __asm { fstp [var1] }; __asm { fwait };
+ #endif
+ 
+ #endif
