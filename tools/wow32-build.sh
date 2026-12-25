@@ -29,6 +29,25 @@ printf 'LIBRARY notaud.drv\nEXPORTS\nDriverProc\nwodMessage\nmxdMessage\nwidMess
 dll -o "$out/notaud.drv" "$here/../not/drv/notaud.c" "$b/notaud.def" -lwinmm
 printf 'LIBRARY mmdevapi.dll\nEXPORTS\nDllGetClassObject PRIVATE\nDllCanUnloadNow PRIVATE\n' > "$b/mmdevapi.def"
 dll -s -o "$out/mmdevapi.dll" "$here/../not/drv/notmmdev.c" "$b/mmdevapi.def" -lole32 -luuid
+# x86/: the suite's own programs built i386 (rulswtest runs each as its 64-bit one is run, its lines checked the same)
+mkdir -p "$out/x86"
+while read -r n libs; do
+  "$CC" -O2 -w -o "$out/x86/$n.exe" "$here/../user/$n.c" $libs
+done <<'LIST'
+ntmenutext
+ntclip
+ntdirwatch
+ntjob
+nttoolbar -lcomctl32
+ntwin -luser32 -lgdi32
+ntpaint -luser32 -lgdi32
+ntpipe -ladvapi32
+ntfonts -lgdi32
+ntgl -lopengl32 -lgdi32
+ntsock -lws2_32 -luser32
+nttext -luser32 -lgdi32
+ntpath -luser32 -lgdi32
+LIST
 if [[ -n ${ROS_SYSWOW64:-} ]]; then
   WINRT_ARCH=i386 MINGW_CC=$CC ROS_SYSTEM32=$ROS_SYSWOW64 "$here/not-winrt.sh" "$out/winrt" > /dev/null
 else

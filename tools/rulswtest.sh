@@ -297,8 +297,14 @@ if [[ -n $ros ]]; then
     fi
     [[ -n $w32dir ]] || echo "rulswtest: no WOW32 (nor i686-w64-mingw32-gcc): 32-bit programs without notext.dll and NOT's sound"
     for f in ${w32dir:+"$w32dir"/*.dll "$w32dir"/*.drv}; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/${f##*/}=$f"); done
-    if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
-      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ucrtbase.dll ${APP32DLLS:-}" seen=" "   # (ucrtbase: nthello32's log probe)
+    x86="" x86dlls=""                   # (the suite's programs built i386, WOW32's x86/: run as their 64-bit ones, checked
+    for f in ${w32dir:+"$w32dir"/x86/*.exe}; do   #  the same, their lines rulsw32:; 0200)
+      [[ -f $f ]] || continue
+      n=${f##*/}; x86+=" ${n%.exe}"; m2+=("bin/x86/$n=$f")
+      x86dlls+=" $("$llb/llvm-readobj" --coff-imports "$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[A-Za-z]*\)$/\1/p' | tr '\n' ' ')"
+    done
+    if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-}$x86dlls ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ucrtbase.dll ${APP32DLLS:-} $x86dlls" seen=" "   # (ucrtbase: nthello32's log probe)
       [[ ${APPWINRT:-0} == 1 && -n ${APP32DLLS:-} ]] && todo+=" ucrtbase.dll"   # (the 32-bit UCRT's base: WINRT32's API sets over it)   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"
@@ -445,6 +451,12 @@ if [ -e /bin/nthello.exe ]; then
       wait $w32; echo "rulsw: ntwin32 status $?"; sed "s/^/rulsw: /" /tmp/w32.out
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
+      for t in "ntmenutext 30" "ntclip 30" "ntdirwatch 30" "ntjob 30" "nttoolbar 30 0" "ntwin 30" "ntpaint 30" "ntpipe 30" \
+               "ntfonts 60 Z:/etc/rainyday-fonts/priv.ttf" "ntgl 60" "ntsock 60" "nttext 60" "ntpath 30"; do   # (0200: the suite's
+        set -- $t; p=$1 s=$2; shift 2   #  programs built i386, WOW32's x86/, run as their 64-bit ones: rulsw32: lines)
+        [ -f /bin/x86/$p.exe ] || continue
+        timeout -s KILL $s /bin/x86/$p.exe "$@" > /tmp/x86.out 2>&1; echo "rulsw32: $p status $?"; sed "s/^/rulsw32: /" /tmp/x86.out
+      done
       for app in notepad calc; do   # (ReactOS's own 32-bit programs: their windows, logged; 0203)
         for p in /tmp/disp/*; do case "$p" in *input|*ntmenutext.ppm|*hello32.ppm) ;; *) rm -f "$p";; esac; done   # (a window's last picture comes at its destruction: the one before's too)
         /usr/lib/not/c/ReactOS/syswow64/$app.exe > /tmp/$app.out 2>&1 & ap=$!
@@ -728,7 +740,8 @@ if [[ -n ${SHOT:-} ]]; then   # (the menu: its window, its File popup open, its 
 fi
 grep -a '^rulsw:' "$c"
 ok=1
-need() { grep -aq "$1" "$c" || { echo "rulswtest: missing: $1"; ok=0; }; }
+needs=()   # (every pattern: the i386 programs' lines are checked against their 64-bit ones', 0200)
+need() { needs+=("$1"); grep -aq "$1" "$c" || { echo "rulswtest: missing: $1"; ok=0; }; }
 need '^rulsw: without not: rulsw: PR_RULSW_ENTER: No such device or address$'
 need '^rulsw: hello from an NT process$'
 need '^rulsw: NtWriteFile status 0, iosb 0 32$'
@@ -1005,4 +1018,9 @@ fi
 grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtAddBootEntry (9)$' && { echo "rulswtest: calls not implemented"; ok=0; }
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
+for p in ${x86:-}; do                  # (0200: each i386 program's lines as its 64-bit one's, rulsw32:)
+  for pat in "${needs[@]}"; do
+    [[ $pat == "^rulsw: $p "* || $pat == "^rulsw: $p:"* ]] && need "^rulsw32: ${pat#^rulsw: }"
+  done
+done
 [[ $ok == 1 ]] && echo "rulswtest: PASS" || { echo "rulswtest: FAILED"; exit 1; }
