@@ -1,22 +1,24 @@
-# apps-check python32 (0200): random's constants after each of pyhello's imports, one at a time, with the CRT's
-# floating-point control word (ucrtbase's _controlfp) and the status word (_statusfp); information
-import math, struct, importlib
-try:
-    import ctypes
-    crt = ctypes.cdll.ucrtbase
-    cw = lambda: "cw %08x sw %08x" % (crt._controlfp(0, 0) & 0xFFFFFFFF, crt._statusfp() & 0xFFFFFFFF)
-except Exception as e:
-    cw = lambda: "no ctypes (%s)" % e
-def check(after):
-    try:
-        r = math.exp(-0.5) * 4 / math.sqrt(2.0)
-        print("pymath: after", after, "ok", r, cw())
-    except Exception as e:
-        print("pymath: after", after, "raised", e, cw())
-check("start")
-for m in ("hashlib", "json", "lzma", "os", "socket", "sqlite3", "subprocess", "sys", "threading", "time", "zlib", "tempfile"):
-    try:
-        importlib.import_module(m)
-    except Exception as e:
-        print("pymath: import", m, "raised", e)
-    check(m)
+# apps-check python32 (0200): after import sqlite3 (pyhello's math domain error, random's constants, follows it),
+# ucrtbase's exp(-0.5) a few times through ctypes: each result and errno, the status word, then again after
+# _clearfp; then math.exp the same; information
+import ctypes, math, struct
+crt = ctypes.cdll.ucrtbase
+crt.exp.restype = ctypes.c_double
+crt.exp.argtypes = [ctypes.c_double]
+crt._errno.restype = ctypes.POINTER(ctypes.c_int)
+sw = lambda: "sw %08x" % (crt._statusfp() & 0xFFFFFFFF)
+def probe(tag):
+    for i in range(3):
+        crt._errno()[0] = 0
+        r = crt.exp(-0.5)
+        print("pymath:", tag, i, "crt exp", r, struct.pack("<d", r).hex(), "errno", crt._errno()[0], sw())
+    for i in range(3):
+        try:
+            print("pymath:", tag, i, "math.exp", math.exp(-0.5), sw())
+        except Exception as e:
+            print("pymath:", tag, i, "math.exp raised", e, sw())
+probe("start")
+import sqlite3
+probe("sqlite3")
+crt._clearfp()
+probe("clearfp")
