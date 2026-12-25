@@ -19,10 +19,13 @@
 #include "asm/rtc.h"
 #include "dev/blk.h"
 #include "lib/string.h"
+#include "mm/swap.h"
 
 /* the disk hibernation writes its image to, and a boot takes one back
-   from: resume= on the command line, or /sys/power/resume */
+   from: resume= on the command line, or /sys/power/resume. A swap area in
+   use there: the image goes to its free slots (mm/swap.c), seen as hib_win */
 static char resume_name[32];
+static struct blkdev hib_win;
 
 void pm_set_resume(const char *name)
 {
@@ -50,8 +53,14 @@ int pm_can_hibernate(void)
 void pm_try_resume(void)
 {
     struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
-    if (d)
-        arch_hib_resume(d);
+    if (!d)
+        return;
+    if (swap_hib_window(d, &hib_win) > 0) {
+        arch_hib_resume(&hib_win);      /* (returns: no image there, or a damaged one) */
+        swap_hib_clear(d);              /* (a swap area again, for its swapon) */
+        return;
+    }
+    arch_hib_resume(d);
 }
 
 /* "disk": the machine's state to the resume disk, then off; the call
@@ -61,9 +70,15 @@ long pm_hibernate(void)
     struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
     if (!d || !arch_can_hibernate())
         return -ENODEV;
-    long r = vfio_pm_suspend();
+    long r = swap_hib_begin(d, &hib_win);
     if (r < 0)
         return r;
+    struct blkdev *to = r ? &hib_win : d;
+    r = vfio_pm_suspend();
+    if (r < 0) {
+        swap_hib_end();
+        return r;
+    }
     uint64_t allowed = current->cpus_allowed;
     current->cpus_allowed = 1;
     for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
@@ -75,16 +90,18 @@ long pm_hibernate(void)
     if (r < 0) {
         current->cpus_allowed = allowed;
         vfio_pm_resume(0);
+        swap_hib_end();
         return r;
     }
     kprintf("rainyday: hibernating to %s\n", d->name);
     uint64_t t0 = rtc_epoch();
-    r = arch_hibernate(d);
+    r = arch_hibernate(to);
     current->cpus_allowed = allowed;
     pci_pm_resume();
     if (r == 0)
         vfio_pm_reset_slept();
     vfio_pm_resume(r == 0);
+    swap_hib_end();                     /* (back, or not gone: the swap slots and signature as they were) */
     if (r < 0) {
         kprintf("rainyday: hibernation failed (%ld)\n", r);
         return r;

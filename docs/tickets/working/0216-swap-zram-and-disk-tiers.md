@@ -131,3 +131,18 @@ and (compressed) swap on the fly.
   held open too: after a lazy umount (MNT_DETACH) the file stays swap and
   a self-clearing loop device under it stays bound till swapoff, which
   takes /proc/swaps' name once the path is gone. swaptest checks it.
+- 2026-12-25: step 4, for swap partitions (and disks): hibernating to a
+  resume= device that is a swap area in use writes the image into its
+  longest run of free slots (reserved meanwhile, kswapd0 stopped first),
+  seen as a block device of its own, so the arch's writer and reader are
+  unchanged; the header's signature says so (RDYHIBER01 and the run in
+  place of SWAPSPACE2, as Linux's S1SUSPEND). The boot takes the image
+  from there and puts SWAPSPACE2 back (also when there is none to take);
+  the resumed machine frees the slots and writes the signature back; a
+  swapon of a marked area takes it as it is. A swap area not in use is
+  refused as a resume disk (not written over). tools/s4test.sh SWAP=1: a
+  process in a 16 MiB cgroup with 48 MiB, 32 MB of it in the area: back
+  with its pages as written, the area in use, swapoff/swapon fine, the
+  third boot's swapon too. Not yet: a swap file (resume_offset=).
+  Found on the way: resume had faulted since 0194 (the direct map no
+  longer runs code, and the resume stub was jumped to there): fixed apart.

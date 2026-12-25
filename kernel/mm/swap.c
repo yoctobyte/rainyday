@@ -143,6 +143,7 @@ struct zent {
     uint16_t owner;                     /* a swap slot's: the cgroup counted for it (memcg's owner number; 0: none) */
 };
 #define SLOT_BAD 0xFFFFFFFFu            /* refs: a slot never used (a file's page not in one piece) */
+#define SLOT_HIB 0xFFFFFFFEu            /* refs: a slot hibernation's image is written to (swap_hib_begin) */
 
 static struct lz_state lzs;
 static uint8_t ztmp[PAGE_SIZE];         /* (under the big lock: one at a time) */
@@ -467,7 +468,7 @@ static uint64_t stage_bytes, stage_ents;        /* disk areas' pages still in RA
 static struct proc *wb_thread;
 static uint8_t *wb_buf;
 #define WB_BATCH 16
-static int wb_chan, wb_done, wb_running, wb_force;
+static int wb_chan, wb_done, wb_running, wb_force, wb_pause;
 static uint64_t wb_progress;
 
 static uint64_t stage_max(void)
@@ -551,7 +552,7 @@ void swap_ref(uint64_t sv)
 /* one reference to a's slot e let go of; the last: the slot free */
 static void slot_put(struct area *a, struct zent *e)
 {
-    if (!e->refs || e->refs == SLOT_BAD)
+    if (!e->refs || e->refs >= SLOT_HIB)
         return;
     if (--e->refs == 0) {
         memcg_swap_uncharge(e->owner);
@@ -785,7 +786,7 @@ uint64_t swap_reclaim(uint64_t want, struct memcg *of)
 /* ---- kswapd0: disk areas' pages out of RAM, onto their disks ---- */
 static int wb_want(void)
 {
-    if (!stage_ents)
+    if (!stage_ents || wb_pause)
         return 0;
     if (wb_force || !zswap_on)
         return 1;
@@ -800,7 +801,7 @@ static int wb_area(struct area *a)
     uint64_t s0 = 0;
     for (uint64_t k = 0; k < a->slots && !s0; k++) {
         uint64_t s = (a->hand + k) % a->slots;
-        if (s && a->ents[s].refs && a->ents[s].refs != SLOT_BAD && staged(a, &a->ents[s]))
+        if (s && a->ents[s].refs && a->ents[s].refs < SLOT_HIB && staged(a, &a->ents[s]))
             s0 = s;
     }
     if (!s0)
@@ -812,7 +813,7 @@ static int wb_area(struct area *a)
     uint64_t sec = slot_sector(a, s0);
     while (n < max && s0 + n < a->slots) {
         struct zent *z = &a->ents[s0 + n];
-        if (!z->refs || z->refs == SLOT_BAD || !staged(a, z) ||
+        if (!z->refs || z->refs >= SLOT_HIB || !staged(a, z) ||
             slot_sector(a, s0 + n) != sec + (uint64_t)n * (PAGE_SIZE / 512))
             break;
         if (zent_load(z, wb_buf + (uint64_t)n * PAGE_SIZE) < 0)
@@ -949,10 +950,11 @@ extern int vm_soft_ok;                  /* (uvm.c: the arch keeps swap entries) 
 
 /* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page:
    the slots (1 .. last_page, within pages), or 0 */
+#define HIB_SIG "RDYHIBER01"            /* (in "SWAPSPACE2"'s place: an image is in the area) */
 static uint64_t header_slots(const uint8_t *hdr, uint64_t pages)
 {
-    if (memcmp(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10))
-        return 0;
+    if (memcmp(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10) && memcmp(hdr + PAGE_SIZE - 10, HIB_SIG, 10))
+        return 0;                       /* (an image nobody resumed from: the area as it is) */
     uint32_t version, last;
     memcpy(&version, hdr + 1024, 4);
     memcpy(&last, hdr + 1028, 4);
@@ -1305,4 +1307,148 @@ uint64_t swap_pages_of(struct mm *mm)
          va = vm_next_soft(mm->pml4, va + PAGE_SIZE, USER_TOP))
         n++;
     return n;
+}
+
+/* ---- hibernation's image in a swap area (0067, 0216 step 4): as Linux,
+   written to slots that are free, the header's signature telling a boot
+   where. One run of free slots (the longest), reserved meanwhile; seen
+   through a block device of its own (hib_win: a partition nobody else
+   sees), so the arch's writer and reader are those of a resume disk.
+   kswapd0 stops first (none of its writes under way); pages that are out
+   stay where they are, in RAM's image or in their slots ---- */
+struct hib_mark { char tag[8]; uint64_t start, len; };     /* (before the signature) */
+#define HIB_MARK_AT (PAGE_SIZE - 10 - sizeof(struct hib_mark))
+static struct area *hib_area;
+static uint64_t hib_s0, hib_n;
+
+static int header_io(struct blkdev *d, uint8_t *pg, int write)
+{
+    return blk_io(d, 0, pg, PAGE_SIZE / 512, write);
+}
+
+static void window(struct blkdev *rd, uint64_t start, uint64_t len, struct blkdev *win)
+{
+    memset(win, 0, sizeof *win);
+    ksnprintf(win->name, sizeof win->name, "%s", rd->name);
+    win->rdev = rd->rdev;
+    win->disk = rd->disk;
+    win->start = rd->start + start;
+    win->sectors = len;
+    win->partno = rd->partno ? rd->partno : 1;
+    win->rw = rd->disk->rw;
+    win->pm = rd->disk->pm;
+}
+
+/* before hibernating to rd: 1, the image goes to *win (rd is an active
+   swap area); 0, rd is no swap area (written as a resume disk); -errno */
+int swap_hib_begin(struct blkdev *rd, struct blkdev *win)
+{
+    static uint8_t pg[PAGE_SIZE];
+    struct area *a = 0;
+    for (int i = 0; i < SWAP_AREAS; i++)
+        if (areas[i].on && !areas[i].file && !areas[i].z && areas[i].bd == rd)
+            a = &areas[i];
+    if (!a) {
+        if (header_io(rd, pg, 0) == 0 && !memcmp(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10)) {
+            kprintf("rainyday: %s is a swap area not in use: swapon it first\n", rd->name);
+            return -EINVAL;             /* (not written over as a plain resume disk) */
+        }
+        return 0;
+    }
+    if (a->closing)
+        return -EBUSY;
+    wb_pause = 1;                       /* (kswapd0's writes done, none begun) */
+    for (int busy = 1; busy;) {
+        busy = 0;
+        for (int i = 0; i < SWAP_AREAS; i++)
+            busy |= areas[i].io != 0;
+        if (busy)
+            sleep_nointr_until(&wb_done, ticks + 1);
+    }
+    uint64_t best = 0, bn = 0;
+    for (uint64_t s = 1; s < a->slots;) {
+        if (a->ents[s].refs) {
+            s++;
+            continue;
+        }
+        uint64_t e = s;
+        while (e < a->slots && !a->ents[e].refs)
+            e++;
+        if (e - s > bn)
+            best = s, bn = e - s;
+        s = e;
+    }
+    if (bn < 256) {                     /* (1 MiB: no room for any image) */
+        wb_pause = 0;
+        return -ENOSPC;
+    }
+    if (header_io(rd, pg, 0) < 0) {
+        wb_pause = 0;
+        return -EIO;
+    }
+    for (uint64_t s = best; s < best + bn; s++)
+        a->ents[s].refs = SLOT_HIB;
+    struct hib_mark m = { "RDYHIBM", best * (PAGE_SIZE / 512), bn * (PAGE_SIZE / 512) };
+    memcpy(pg + HIB_MARK_AT, &m, sizeof m);
+    memcpy(pg + PAGE_SIZE - 10, HIB_SIG, 10);
+    if (header_io(rd, pg, 1) < 0) {
+        for (uint64_t s = best; s < best + bn; s++)
+            a->ents[s].refs = 0;
+        wb_pause = 0;
+        return -EIO;
+    }
+    hib_area = a, hib_s0 = best, hib_n = bn;
+    window(rd, m.start, m.len, win);
+    kprintf("rainyday: the image into %s's free swap slots, %llu MiB\n", rd->name,
+            (unsigned long long)(bn * PAGE_SIZE >> 20));
+    return 1;
+}
+
+/* rd's header as mkswap left it, the mark gone */
+static void hib_unmark(struct blkdev *rd)
+{
+    static uint8_t pg[PAGE_SIZE];
+    if (header_io(rd, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
+        return;
+    memset(pg + HIB_MARK_AT, 0, sizeof(struct hib_mark));
+    memcpy(pg + PAGE_SIZE - 10, "SWAPSPACE2", 10);
+    if (header_io(rd, pg, 1) < 0)
+        kprintf("rainyday: %s: the swap signature not written back\n", rd->name);
+}
+
+/* after it (back from the image, or it failed): the slots free again */
+void swap_hib_end(void)
+{
+    struct area *a = hib_area;
+    if (a) {
+        hib_unmark(a->bd);
+        for (uint64_t s = hib_s0; s < hib_s0 + hib_n; s++)
+            if (a->ents[s].refs == SLOT_HIB)
+                a->ents[s].refs = 0;
+        hib_area = 0;
+    }
+    wb_pause = 0;
+    wakeup(&wb_chan);
+}
+
+/* at boot: 1, rd's swap header says an image is in *win; 0: none */
+int swap_hib_window(struct blkdev *rd, struct blkdev *win)
+{
+    static uint8_t pg[PAGE_SIZE];
+    if (header_io(rd, pg, 0) < 0 || memcmp(pg + PAGE_SIZE - 10, HIB_SIG, 10))
+        return 0;
+    struct hib_mark m;
+    memcpy(&m, pg + HIB_MARK_AT, sizeof m);
+    if (memcmp(m.tag, "RDYHIBM", 8) || !m.len || m.start + m.len > rd->sectors) {
+        hib_unmark(rd);
+        return 0;
+    }
+    window(rd, m.start, m.len, win);
+    return 1;
+}
+
+/* at boot, no image taken back from it: rd a swap area as before */
+void swap_hib_clear(struct blkdev *rd)
+{
+    hib_unmark(rd);
 }

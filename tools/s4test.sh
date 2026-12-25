@@ -13,7 +13,12 @@
 #   space (user/gatepm run): told SUSPEND before the image, it shuts its
 #   controller down; after the image is back, RESUME (slept): set up again,
 #   block 0 read; DAMAGE=1: a byte of the image flipped after the first
-#   boot: the second finds it damaged, says so and starts afresh)
+#   boot: the second finds it damaged, says so and starts afresh;
+#   SWAP=1: the resume disk is a swap area (mkswap), in use: a process in a
+#   16 MiB cgroup has 48 MiB, most of it out (some on the disk); the image
+#   goes to the area's free slots, the swap header says so; after it the
+#   process's pages are as written, the area still in use, its signature
+#   back (swapoff and swapon again); the third boot's swapon takes it)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -26,6 +31,44 @@ truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.im
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 extra=(); gate=()
+if [[ -n ${SWAP:-} ]]; then
+  PATH=$PATH:/sbin:/usr/sbin mkswap -q "$work/resume.img" >/dev/null || exit 1
+  cat > "$work/swapctl.c" <<'EOC'
+/* swapctl on|off DEV; swapctl hog: 48 MiB in cgroup /sys/fs/cgroup/h, then
+   (once /tmp/check is there) its pages looked at */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/swap.h>
+#include <unistd.h>
+int main(int argc, char **argv)
+{
+    if (argc > 2 && !strcmp(argv[1], "on"))
+        return swapon(argv[2], 0) ? (perror("swapon"), 1) : 0;
+    if (argc > 2 && !strcmp(argv[1], "off"))
+        return swapoff(argv[2]) ? (perror("swapoff"), 1) : 0;
+    FILE *f = fopen("/sys/fs/cgroup/h/cgroup.procs", "w");
+    if (!f || fprintf(f, "%d\n", getpid()) < 0 || fclose(f))
+        return 2;
+    size_t n = 48 << 20;
+    unsigned *m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (size_t i = 0; i < n / 4; i++)
+        m[i] = (unsigned)(i * 2654435761u) >> ((i >> 10) & 7);   /* (some compresses, some not) */
+    f = fopen("/tmp/hog.ready", "w");
+    fclose(f);
+    while (access("/tmp/check", F_OK))
+        sleep(1);
+    size_t bad = 0;
+    for (size_t i = 0; i < n / 4; i++)
+        bad += m[i] != (unsigned)(i * 2654435761u) >> ((i >> 10) & 7);
+    printf(bad ? "s4: FAIL the swapped process's pages: %zu wrong\n" : "s4: the swapped process's pages as written\n", bad);
+    return 0;
+}
+EOC
+  gcc -O2 -static -o "$work/swapctl" "$work/swapctl.c" || exit 1
+  extra+=("bin/swapctl=$work/swapctl")
+fi
 if [[ -n ${GATE:-} ]]; then
   gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
   extra=("bin/gatepm=$work/gatepm")
@@ -44,6 +87,16 @@ if [ -x /bin/gatepm ]; then
 fi
 echo "s4: states $(cat /sys/power/state), resume $(cat /sys/power/resume)"
 echo "made before" > /tmp/mark
+if [ -x /bin/swapctl ]; then
+  /bin/swapctl on /dev/vda && echo "s4: swap on"
+  echo 1 > /sys/module/zswap/parameters/max_pool_percent
+  mkdir -p /sys/fs/cgroup; mount -t cgroup2 none /sys/fs/cgroup
+  echo +memory > /sys/fs/cgroup/cgroup.subtree_control; mkdir /sys/fs/cgroup/h
+  echo 16M > /sys/fs/cgroup/h/memory.max
+  /bin/swapctl hog & hog=$!
+  i=0; while [ ! -e /tmp/hog.ready ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  echo "s4: swap before: $(grep vda /proc/swaps | tr -s ' \t' ' '), written to it $(grep zswpwb /proc/vmstat)"
+fi
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
 ( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
 sleep 2
@@ -55,6 +108,11 @@ if echo disk > /sys/power/state; then
   echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
   echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
   [ "$b" -gt "$a" ] && echo "s4: the counter went on"
+  if [ -x /bin/swapctl ]; then
+    echo "s4: swap after: $(grep vda /proc/swaps | tr -s ' \t' ' ')"
+    touch /tmp/check; wait $hog
+    /bin/swapctl off /dev/vda && /bin/swapctl on /dev/vda && echo "s4: its signature back (swapoff, swapon)"
+  fi
   if [ -x /bin/gatepm ]; then
     i=0; while [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" != 1 ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
     if [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" = 1 ] && kill -0 $gate 2>/dev/null; then echo "s4: the gated driver set its device up again"
@@ -95,6 +153,13 @@ grep -aq '^s4: the counter went on' "$work/console2" || ok=0
 grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }
 grep -aq 'new process' "$work/console2" || ok=0
 [[ -n ${GATE:-} ]] && { grep -aq '^s4: the gated driver set its device up again' "$work/console2" || ok=0; }
+if [[ -n ${SWAP:-} ]]; then
+  grep -aq 'the image into vda.s free swap slots' "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }
+  grep -aq '^s4: the swapped process.s pages as written' "$work/console2" || ok=0
+  grep -aq '^s4: swap after: /dev/vda' "$work/console2" || { echo "s4test: swap not on after"; ok=0; }
+  grep -aq '^s4: its signature back' "$work/console2" || ok=0
+  grep -aq '^s4: swap on' "$work/console3" || { echo "s4test: the third boot's swapon"; ok=0; }
+fi
 grep -aq '^s4: start' "$work/console3" || { echo "s4test: the third boot did not start afresh (the image used twice?)"; ok=0; }
 grep -aq 'FAIL\|panic' "$work/console1" "$work/console2" && ok=0
 (( rc1 == 0 && rc2 == 0 )) || { echo "s4test: QEMU status $rc1 $rc2 (no soft off)"; ok=0; }

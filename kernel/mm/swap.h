@@ -46,6 +46,10 @@ void zram_init(void);
 long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write);    /* /sys/block/zramN/ */
 long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write);
 int swap_wait(void);
+int swap_hib_begin(struct blkdev *rd, struct blkdev *win);  /* hibernating to rd: 1 the image to *win (a swap area's free slots), 0 rd no swap area */
+void swap_hib_end(void);                /* back (or it failed): those slots free, the signature back */
+int swap_hib_window(struct blkdev *rd, struct blkdev *win); /* at boot: 1, an image in rd's swap area, at *win */
+void swap_hib_clear(struct blkdev *rd); /* at boot, none taken back: the signature back */
 uint64_t swap_pages_of(struct mm *mm);  /* its pages that are out (VmSwap) */
 void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zswpin, zswpout, zswpwb */                    /* out of memory: pages on their way to a disk written first (1: try again) */
 #else
@@ -64,6 +68,10 @@ static inline long swap_on(const char *path, int flags) { (void)path; (void)flag
 static inline long swap_off(const char *path) { (void)path; return -38; }
 static inline long swap_proc_swaps(char *buf, uint64_t n) { (void)buf; (void)n; return 0; }
 static inline int swap_wait(void) { return 0; }
+static inline int swap_hib_begin(struct blkdev *rd, struct blkdev *win) { (void)rd; (void)win; return 0; }
+static inline void swap_hib_end(void) { }
+static inline int swap_hib_window(struct blkdev *rd, struct blkdev *win) { (void)rd; (void)win; return 0; }
+static inline void swap_hib_clear(struct blkdev *rd) { (void)rd; }
 static inline uint64_t swap_pages_of(struct mm *mm) { (void)mm; return 0; }
 static inline void swap_zcounts(uint64_t *a, uint64_t *b, uint64_t *c) { *a = *b = *c = 0; }
 static inline long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write)
