@@ -76,11 +76,15 @@ static void tcp(void)
     int r = a == INVALID_SOCKET ? -1 : recv_all(a, b, 5);
     int w = send(a, "pong:", 5, 0) + send(a, b, 5, 0);
     int r2 = recv(a, b + 5, 5, 0);      /* (the client's shutdown: 0) */
+    int e2 = r2 < 0 ? WSAGetLastError() : 0;
     closesocket(a);
     WaitForSingleObject(t, 20000);
     closesocket(l);
-    printf("ntsock: server accept %s:%d recv %d send %d end %d\n", inet_ntoa(peer.sin_addr), ntohs(peer.sin_port),
+    printf("ntsock: server accept %s:%d recv %d send %d end %d", inet_ntoa(peer.sin_addr), ntohs(peer.sin_port),
            r, w, r2);
+    if (r2 < 0)
+        printf(" (%d)", e2);
+    printf("\n");
     if (a != INVALID_SOCKET && peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && r == 5 && !memcmp(b, "hello", 5) &&
         w == 10 && r2 == 0 && client_ok)
         printf("ntsock: tcp right\n");
