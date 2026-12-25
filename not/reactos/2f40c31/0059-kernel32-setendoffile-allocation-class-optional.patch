@@ -1,0 +1,16 @@
+diff --git a/dll/win32/kernel32/client/file/fileinfo.c b/dll/win32/kernel32/client/file/fileinfo.c
+index eca7edc..ea34319 100644
+--- a/dll/win32/kernel32/client/file/fileinfo.c
++++ b/dll/win32/kernel32/client/file/fileinfo.c
+@@ -1048,7 +1048,10 @@ SetEndOfFile(HANDLE hFile)
+ 						FileAllocationInformation
+ 						);
+ 
+-	if (!NT_SUCCESS(Status)){
++	/* (the end of file is set, all that Windows' SetEndOfFile does: a layer without the allocation class, Wine's
++	   wow64 for a 32-bit program, says STATUS_INVALID_INFO_CLASS, and that is no failure: Inno Setup's loader
++	   stopped at 'Unable to create a temporary file', error 87) */
++	if (!NT_SUCCESS(Status) && Status != STATUS_INVALID_INFO_CLASS && Status != STATUS_NOT_IMPLEMENTED){
+ 		BaseSetLastNTError(Status);
+ 		return FALSE;
+ 	}
