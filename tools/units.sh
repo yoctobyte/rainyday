@@ -27,11 +27,11 @@ kernel=$(realpath "$1"); shift
 quick="timextest oldcalltest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest devnumtest usersocktest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
-fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest extpartest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest vfioplattest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest conntest socktimeotest sockopttest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest bpfskbtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest cpumaxtest cpuweighttest psitest iotest cpusettest freezetest swaptest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest addr4test ruletest nexthoptest vlantest coretest interptest routemtutest dirpostest wow64test"
+fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest extpartest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest vfioplattest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest conntest socktimeotest sockopttest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest bpfskbtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest cpumaxtest cpuweighttest psitest iotest cpusettest freezetest swaptest swapprottest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest addr4test ruletest nexthoptest vlantest coretest interptest routemtutest dirpostest wow64test"
 arch=${ARCH:-x86_64}
 extra=()
 # (speedtest: minutes under emulation; name it to run it)
-x86only=" kvmtest altstacktest avxtest rulswbatchtest rulswfuzz panictest syscall32test vfiotest speedtest wow64test "
+x86only=" kvmtest swapprottest altstacktest avxtest rulswbatchtest rulswfuzz panictest syscall32test vfiotest speedtest wow64test "
 if [[ $arch != x86_64 ]]; then
   payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
   quick=$(for t in $quick; do [[ $x86only == *" $t "* ]] || echo "$t"; done)
@@ -109,6 +109,11 @@ if [[ " ${tests[*]} " == *" swaptest "* ]] && PATH=$PATH:/sbin:/usr/sbin command
   mkdir -p "$work/swe" && head -c $((40 << 20)) /dev/zero | tr '\0' Z > "$work/swe/swapfile" &&
     PATH=$PATH:/sbin:/usr/sbin mke2fs -q -F -t ext2 -b 4096 -d "$work/swe" "$work/swe.img" 48M &&
     extra+=("swe.img=$work/swe.img")
+fi
+if [[ $arch == x86_64 && " ${tests[*]} " == *" swapprottest "* ]]; then
+  # (a swap disk whose reads sleep: a loop device's file is in RAM)
+  rm -f "$work/swap.img" && truncate -s 32M "$work/swap.img"
+  QEMU_EXTRA="${QEMU_EXTRA:-} -drive file=$work/swap.img,format=raw,if=virtio"
 fi
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 init=$work/run.sh

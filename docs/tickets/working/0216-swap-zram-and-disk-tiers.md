@@ -107,3 +107,12 @@ and (compressed) swap on the fly.
   pages written, all back after swapoff. Not done: a separate zram's cold
   pages moved on to a disk (zram's own writeback/backing_dev); pages
   written compressed to the disk; discard.
+- 2026-12-25: step 2 on the ports, and two flaws of it: a fault that slept
+  on the disk mapped its page with the region's rights from before the
+  sleep, so an mprotect meanwhile was undone for that page (swapprottest:
+  400 times PROT_READ, 306 writes went through; none now): swap_in asks the
+  region itself (uvm_page_flags, fault()'s too). And a loop device could be
+  let go (LOOP_CLR_FD) under its swap area, whose pages then could not be
+  written or read: an area holds its device open now, so it goes after
+  swapoff, as on Linux. swaptest checks that, and that umount under a swap
+  file says EBUSY; its disk tests are half as large on the ports.

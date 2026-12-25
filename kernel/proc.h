@@ -434,6 +434,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /*
 void uvm_merge(struct proc *p, struct vma *v);    /* joined with a neighbour like it (anonymous, private) */
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
+uint64_t uvm_page_flags(const struct vma *v);   /* a page of its own in v: PTE_U, PTE_W, PTE_NX, as v's rights are now */
 struct vma *uvm_overlap(struct proc *p, uint64_t lo, uint64_t hi);  /* the lowest region meeting [lo, hi) */
 void uvm_resized(struct proc *p, struct vma *v);    /* its end changed in place (brk, mremap) */
 void uvm_index(struct mm *m);                       /* the list built by hand: its tree and count */

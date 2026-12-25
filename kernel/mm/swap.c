@@ -576,9 +576,10 @@ void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi)
     }
 }
 
-/* the page named by sv back at p's va, mapped with flags (the fault's):
-   0, -ENOMEM (no frame: the caller makes room and tries again), -EIO */
-int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
+/* the page named by sv back at p's va, with the rights its
+   region has: 0, -ENOMEM (no frame: the caller makes room and tries again),
+   -EIO */
+int swap_in(struct proc *p, uint64_t va, uint64_t sv)
 {
     struct area *a;
     struct zent *e = ent_of(sv, &a);
@@ -616,8 +617,15 @@ int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
         }
         zswpin += staged(a, e);         /* (from the pool before a disk) */
     }
+    /* the region's rights as they are now: an mprotect while the disk was
+       read found no page to change */
+    struct vma *v = uvm_find(p, va);
+    if (!v) {                           /* (cannot be: munmap lets go of its entries) */
+        frame_free(pa);
+        return -EIO;
+    }
     vm_set_soft(p->mm->pml4, va, 0);
-    if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
+    if (vm_map(p->mm->pml4, va, pa, uvm_page_flags(v)) < 0) {
         vm_set_soft(p->mm->pml4, va, sv);
         frame_free(pa);
         return -ENOMEM;
@@ -944,9 +952,16 @@ static void area_free_tables(struct area *ar)
     if (ar->sect)
         kpages_free(ar->sect, ar->sect_pages);
     if (ar->ip) {
+        struct blkdev *d = ar->file ? 0 : ar->bd;
         if (ar->file)
             ar->ip->execs--;
         inode_drop(ar->ip);
+        memset(ar, 0, sizeof *ar);
+        if (d) {                        /* (a loop device told to go meanwhile goes now) */
+            d->opens--;
+            loop_open(d, -1);
+        }
+        return;
     }
     memset(ar, 0, sizeof *ar);
 }
@@ -1111,6 +1126,10 @@ long swap_on(const char *path, int flags)
         ar->ip = ip;
         if (ar->file)
             ip->execs++;                /* (nobody writes it meanwhile: ETXTBSY) */
+        else {                          /* (open: a loop device's file stays under it, a partition stays) */
+            ar->bd->opens++;
+            loop_open(ar->bd, 1);
+        }
     }
     /* the device's cached blocks: stale from now (swap writes around the
        cache); a write refused while it is swap (zram's) not kept dirty */
@@ -1149,9 +1168,7 @@ static int bring_back(int a)
                 swap_put(sv);
                 continue;
             }
-            uint64_t fl = (v->prot ? PTE_U : 0) | ((v->prot & PROT_WRITE) ? PTE_W : 0) |
-                          ((v->prot & PROT_EXEC) ? 0 : PTE_NX);
-            int r = swap_in(p, va, sv, fl);
+            int r = swap_in(p, va, sv);
             if (r < 0)
                 return r;               /* (-ENOMEM: no room for it: swapoff says so) */
             if (p->mm != mm)

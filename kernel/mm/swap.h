@@ -23,7 +23,7 @@ enum { ZS_ENABLED, ZS_MAX_POOL, ZS_ACCEPT, ZS_COMPRESSOR, ZS_N };      /* /sys/m
 #define SWAP 1
 extern int swap_used;                   /* a page went out since boot: exits and forks look for entries */
 uint64_t swap_reclaim(uint64_t want, struct memcg *of);         /* pages put out (0: none could be) */
-int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags);   /* the page back at va: 0, -ENOMEM */
+int swap_in(struct proc *p, uint64_t va, uint64_t sv);   /* the page back at va: 0, -ENOMEM */
 void swap_ref(uint64_t sv);             /* one more entry names it (a fork) */
 void swap_put(uint64_t sv);             /* one fewer: freed with the last */
 void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi);  /* [lo, hi)'s entries let go */
@@ -41,8 +41,8 @@ void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zs
 #define SWAP 0
 #define swap_used 0
 static inline uint64_t swap_reclaim(uint64_t want, struct memcg *of) { (void)want; (void)of; return 0; }
-static inline int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
-{ (void)p; (void)va; (void)sv; (void)flags; return -1; }
+static inline int swap_in(struct proc *p, uint64_t va, uint64_t sv)
+{ (void)p; (void)va; (void)sv; return -1; }
 static inline void swap_ref(uint64_t sv) { (void)sv; }
 static inline void swap_put(uint64_t sv) { (void)sv; }
 static inline void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi) { (void)pml4; (void)lo; (void)hi; }

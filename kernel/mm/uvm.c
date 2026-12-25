@@ -129,6 +129,11 @@ static uint64_t nx(const struct vma *v)
     return (v->prot & PROT_EXEC) ? 0 : PTE_NX;
 }
 
+uint64_t uvm_page_flags(const struct vma *v)
+{
+    return (v->prot ? PTE_U : 0) | ((v->prot & PROT_WRITE) ? PTE_W : 0) | nx(v);
+}
+
 /* ---- transparent huge pages (ticket 0107) ----
    A write fault on private anonymous memory takes a whole 2 MiB page when
    the aligned 2 MiB around it lies in the region, none of it is mapped
@@ -329,12 +334,11 @@ again:;
     }
     /* a PROT_NONE region's page, brought in for a debugger (force): there,
        but not for user mode, as mprotect would have it */
-    uint64_t user = (v->prot ? PTE_U : 0) | nx(v);
-    uint64_t flags = user | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+    uint64_t flags = uvm_page_flags(v), user = flags & ~PTE_W;
     if (swap_used) {                    /* a page put out to swap (mm/swap.c): back in, a copy of its own */
         uint64_t sv = vm_get_soft(p->mm->pml4, va);
         if (sv) {
-            int r = swap_in(p, va, sv, flags);
+            int r = swap_in(p, va, sv);
             return r == -ENOMEM ? -ENOMEM : r < 0 ? -EFAULT : 0;     /* (unreadable: SIGBUS) */
         }
     }

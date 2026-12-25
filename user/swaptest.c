@@ -50,6 +50,7 @@
 #else
 #define PART 4
 #endif
+#define HALF (PART == 1 ? 1 : 2)        /* (the disk tests': all of it must pass the pool in RAM) */
 #define COLD (PART == 1 ? 32UL : 16UL)   /* MiB */
 
 static int bad;
@@ -374,22 +375,30 @@ static void disk_tests(void)
     check("a tmpfs", mount("tmpfs", "/tmp/swt", "tmpfs", 0, "size=400m") == 0);
     check("zswap's parameters", get(ZS "max_pool_percent", 0) == 20 && get(ZS "accept_threshold_percent", 0) == 90);
     /* a disk behind a small zram */
-    check("a disk's file", zero_file("/tmp/swt/disk", 96) == 0);
+    check("a disk's file", zero_file("/tmp/swt/disk", 96 / HALF) == 0);
     char dev[32];
     int lfd = loop_attach("/tmp/swt/disk", dev, sizeof dev);
     check("a loop device", lfd >= 0);
-    check("its header", write_header(dev, 96 * MB / PG) == 0);
-    check("zram 16M", put("/sys/block/zram0/disksize", "16M") == 0 && write_header("/dev/zram0", 16 * MB / PG) == 0);
+    check("its header", write_header(dev, 96 * MB / HALF / PG) == 0);
+    check("a small zram", put("/sys/block/zram0/disksize", PART == 1 ? "16M" : "8M") == 0 &&
+                          write_header("/dev/zram0", 16 * MB / HALF / PG) == 0);
     check("swapon zram (100)", swapon("/dev/zram0", SWAP_FLAG_PREFER | 100) == 0);
     check("swapon the disk (10)", swapon(dev, SWAP_FLAG_PREFER | 10) == 0);
     check("swapon the disk twice: EBUSY", swapon(dev, 0) < 0 && errno == EBUSY);
     check("max_pool_percent 1", put(ZS "max_pool_percent", "1") == 0);
+    check("accept_threshold_percent", put(ZS "accept_threshold_percent", PART == 1 ? "90" : "10") == 0);
+    if (lfd >= 0)                       /* (as Linux: held, it goes once swapoff lets go of it) */
+        check("the disk told to go while swap", ioctl(lfd, LOOP_CLR_FD, 0) == 0);
     const char *both[2] = { "/dev/zram0", dev };
-    disk_run("zram then disk", both, 2, 24, 96);
+    disk_run("zram then disk", both, 2, 24 / HALF, 96 / HALF);
     put(ZS "max_pool_percent", "20");
+    put(ZS "accept_threshold_percent", "90");
+    struct loop_info64 li;
     check("zram reset", put("/sys/block/zram0/reset", "1") == 0);
     if (lfd >= 0) {
-        ioctl(lfd, LOOP_CLR_FD, 0);
+        close(lfd);
+        lfd = open(dev, O_RDWR);
+        check("the disk gone after", ioctl(lfd, LOOP_GET_STATUS64, &li) < 0 && errno == ENXIO);
         close(lfd);
     }
     unlink("/tmp/swt/disk");
@@ -424,7 +433,8 @@ static void disk_tests(void)
         close(w);
     check("a file in /proc/swaps", swap_used_of("/tmp/swe/swapfile") == 0);
     const char *one[1] = { "/tmp/swe/swapfile" };
-    disk_run("a file", one, 1, 16, 44);
+    check("umount under a swap file: EBUSY", umount("/tmp/swe") < 0 && errno == EBUSY);
+    disk_run("a file", one, 1, 16 / HALF, 44 / HALF);
     put(ZS "enabled", "Y");
     w = open("/tmp/swe/swapfile", O_WRONLY);
     check("writable after swapoff", w >= 0);
