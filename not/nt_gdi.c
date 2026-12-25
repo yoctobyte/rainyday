@@ -4128,7 +4128,7 @@ static int get_object_other(struct call *c)
     } else if ((o = gobj_get(arg(c, 0), LO_BRUSH))) {
         *(uint32_t *)out = o->color == ~0u ? 1 /* BS_NULL */ : 0 /* BS_SOLID */;
         *(uint32_t *)(out + 4) = o->color == ~0u ? 0 : o->color;
-        size = 16;
+        size = w32k_wow(c->q.pid) ? 12 : 16;   /* (LOGBRUSH's lbHatch: a ULONG_PTR) */
     } else
         return 0;
     if (!arg(c, 2)) {
@@ -4173,8 +4173,21 @@ void nt_gdi_ext_get_object_w(struct call *c)
         *(uint32_t *)(bm + 64) = d->g.bpp <= 8 ? d->g.ncolors : 0;
         if (d->g.bitfields)
             memcpy(bm + 72, d->g.masks, 12);
-        if (n >= sizeof bm)             /* (DIBSECTION asked for: all of it; else BITMAP) */
+        if (n >= (w32k_wow(c->q.pid) ? 84u : sizeof bm))  /* (DIBSECTION asked for: all of it; else BITMAP) */
             full = sizeof bm;
+    }
+    uint8_t *out = bm;
+    uint8_t b32[84];
+    if (w32k_wow(c->q.pid)) {           /* (a 32-bit program's: i386's BITMAP, 24 bytes, bmBits at 20; DIBSECTION's 84:
+                                           dsBmih at 24, dsBitfields at 64, dshSection at 76, dsOffset at 80) */
+        memset(b32, 0, sizeof b32);
+        memcpy(b32, bm, 20);
+        memcpy(b32 + 20, bm + 24, 4);
+        memcpy(b32 + 24, bm + 32, 52);
+        memcpy(b32 + 76, bm + 88, 4);
+        memcpy(b32 + 80, bm + 96, 4);
+        out = b32;
+        full = full == sizeof bm ? 84 : 24;
     }
     if (!arg(c, 2)) {
         done_value(c, full);
@@ -4182,7 +4195,7 @@ void nt_gdi_ext_get_object_w(struct call *c)
     }
     if (n > full)
         n = (uint32_t)full;
-    done_value(c, poke(c->q.pid, arg(c, 2), bm, n) ? 0 : n);
+    done_value(c, poke(c->q.pid, arg(c, 2), out, n) ? 0 : n);
 }
 
 /* ---- what the backends show ---- */
