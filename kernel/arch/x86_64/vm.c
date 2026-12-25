@@ -163,6 +163,24 @@ static void kpti_map(uint64_t *pml4, uint64_t va, uint64_t len, uint64_t flags)
     }
 }
 
+/* hibernation's resume (suspend.c): the direct map's page holding pa runs
+   code, for the one jump into the stub copied there. Since 0194 the direct
+   map runs nothing; the stub's first instruction leaves this map for the
+   resume's own tables, and nothing comes back to it. */
+void vm_direct_exec(uint64_t pa)
+{
+    uint64_t va = (uint64_t)P2V(pa);
+    uint64_t *t = P2V(PTE_ADDR(read_cr3()));
+    for (int shift = 39;; shift -= 9) {
+        uint64_t *e = &t[(va >> shift) & 511];
+        *e &= ~PTE_NX;
+        if (shift == 12 || (*e & PTE_PS))
+            break;
+        t = P2V(PTE_ADDR(*e));
+    }
+    invlpg(va);
+}
+
 static void kpti_build(void)
 {
     uint64_t root = frame_alloc();

@@ -45,6 +45,7 @@
 #define MSR_KERNEL_GS_BASE 0xC0000102
 
 struct ctx { uint64_t rbx, rbp, r12, r13, r14, r15, rsp, rip; };
+void vm_direct_exec(uint64_t pa);       /* (vm.c) */
 int suspend_save(struct ctx *c);
 void suspend_jump(struct ctx *c) __attribute__((noreturn));
 
@@ -673,6 +674,7 @@ void arch_hib_resume(struct blkdev *d)
     if (park_others() < 0)
         kprintf("rainyday: resume: the other CPUs not all parked (going on)\n");
     pci_dma_off_all();
+    vm_direct_exec(stub);               /* (0194: the direct map runs nothing, but this one jump) */
     void (*go)(uint64_t, uint64_t, uint64_t, uint64_t) = (void (*)(uint64_t, uint64_t, uint64_t, uint64_t))P2V(stub);
     go(pml4, (uint64_t)(unsigned long)list, (uint64_t)(unsigned long)s3_wake,
        (uint64_t)(unsigned long)(wake_stack + sizeof wake_stack));
