@@ -25,6 +25,9 @@ while IFS=$'\t' read -r name sha url lic; do
       *dosbox-x-vsbuild-win64-*.zip)     # (DOSBox-X: its SDL 1 build, which has SDL's DirectDraw driver, lifted out)
         7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
         mv "$cache/x/$name.t/bin/x64/Release"/* "$cache/x/$name/"; rm -rf "$cache/x/$name.t" ;;
+      *dosbox-x-vsbuild-win32-*.zip)     # (its 32-bit build, the same way: bin/Win32/Release, 0200)
+        7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
+        mv "$cache/x/$name.t/bin/Win32/Release"/* "$cache/x/$name/"; rm -rf "$cache/x/$name.t" ;;
       *w64devkit-x64-*.7z.exe)          # (w64devkit, 0161: its C toolchain only, the rest of its 750 MB left out: make, busybox's
                                         #  sh, gcc's driver, cc1, as, ld and gcc's default libraries; every header)
         7z x -y -o"$cache/x/$name.t" "$f" > /dev/null
