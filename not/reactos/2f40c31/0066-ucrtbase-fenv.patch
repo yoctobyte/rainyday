@@ -1,0 +1,243 @@
+--- a/dll/win32/ucrtbase/CMakeLists.txt
++++ b/dll/win32/ucrtbase/CMakeLists.txt
+@@ -14,6 +14,7 @@
+ )
+ 
+ add_library(ucrtbase SHARED
++    fenv.c
+     musl/acosh.c
+     musl/asinh.c
+     musl/atanh.c
+--- /dev/null
++++ b/dll/win32/ucrtbase/fenv.c
+@@ -0,0 +1,201 @@
++/*
++ * PROJECT:     ReactOS ucrtbase
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
++ * PURPOSE:     C99 floating-point environment (fenv.h): fegetenv, fesetenv, feholdexcept, feclearexcept,
++ *              fetestexcept, fegetexceptflag, fesetexceptflag, fegetround, fesetround
++ * COPYRIGHT:   Rainyday NOT (0200): they were stubs
++ *
++ * MSVC's layout: fenv_t is { _Fe_ctl, _Fe_stat }, both in _controlfp()'s abstract form (the masks _EM_*, the
++ * rounding _RC_*; the flags _SW_*), and the FE_ values are those same bits. Both the SSE unit's MXCSR and (i386)
++ * the x87's control and status words are set; the status read is the two units' together.
++ */
++
++#include <windef.h>
++#include <winbase.h>
++
++typedef struct { unsigned long ctl, stat; } fe_env;    /* (fenv_t's layout) */
++typedef unsigned long fe_except;                       /* (fexcept_t) */
++
++#define ALL_EXCEPT 0x1Fu                               /* FE_INEXACT .. FE_INVALID (_SW_INEXACT .. _SW_INVALID) */
++#define DENORMAL 0x80000u                              /* _EM_DENORMAL, _SW_DENORMAL */
++#define RC_MASK 0x300u                                 /* _MCW_RC: FE_TONEAREST 0, FE_DOWNWARD 0x100, FE_UPWARD 0x200, FE_TOWARDZERO 0x300 */
++
++/* the abstract exception bits as the hardware's (x87 status and mask bits, MXCSR's flags: the same order) */
++static unsigned to_hw(unsigned a)
++{
++    unsigned h = 0;
++    if (a & 0x01) h |= 0x20;                           /* inexact: PE */
++    if (a & 0x02) h |= 0x10;                           /* underflow: UE */
++    if (a & 0x04) h |= 0x08;                           /* overflow: OE */
++    if (a & 0x08) h |= 0x04;                           /* divide by zero: ZE */
++    if (a & 0x10) h |= 0x01;                           /* invalid: IE */
++    if (a & DENORMAL) h |= 0x02;                       /* denormal: DE */
++    return h;
++}
++
++static unsigned from_hw(unsigned h)
++{
++    unsigned a = 0;
++    if (h & 0x20) a |= 0x01;
++    if (h & 0x10) a |= 0x02;
++    if (h & 0x08) a |= 0x04;
++    if (h & 0x04) a |= 0x08;
++    if (h & 0x01) a |= 0x10;
++    if (h & 0x02) a |= DENORMAL;
++    return a;
++}
++
++/* the SSE unit's MXCSR (an i386 without SSE: none, as _fpreset) */
++static int have_sse(void)
++{
++#ifdef _M_IX86
++    static int sse = -1;
++    if (sse < 0)
++        sse = IsProcessorFeaturePresent(PF_XMMI_INSTRUCTIONS_AVAILABLE) != 0;
++    return sse;
++#else
++    return 1;
++#endif
++}
++
++static unsigned mxcsr_get(void)
++{
++    unsigned m = 0x1F80;                               /* (none: as reset, everything masked) */
++    if (have_sse())
++        __asm__ __volatile__("stmxcsr %0" : "=m" (m));
++    return m;
++}
++
++static void mxcsr_set(unsigned m)
++{
++    if (have_sse())
++        __asm__ __volatile__("ldmxcsr %0" : : "m" (m));
++}
++
++#ifdef _M_IX86
++static void x87_env(unsigned long e[7])                /* (fnstenv masks all exceptions: put back as it was) */
++{
++    __asm__ __volatile__("fnstenv %0\n\tfldenv %0" : "=m" (*(unsigned long (*)[7])e));
++}
++
++static void x87_setenv(const unsigned long e[7])
++{
++    __asm__ __volatile__("fldenv %0" : : "m" (*(const unsigned long (*)[7])e));
++}
++#endif
++
++static unsigned ctl_get(void)
++{
++#ifdef _M_IX86
++    if (!have_sse()) {                                 /* (the x87's control word then) */
++        unsigned short cw;
++        __asm__ __volatile__("fnstcw %0" : "=m" (cw));
++        return from_hw(cw & 0x3F) | (((cw >> 10) & 3u) << 8);
++    }
++#endif
++    unsigned m = mxcsr_get();
++    return from_hw((m >> 7) & 0x3F) | (((m >> 13) & 3) << 8);
++}
++
++static unsigned stat_get(void)
++{
++    unsigned h = have_sse() ? mxcsr_get() & 0x3F : 0;
++#ifdef _M_IX86
++    unsigned long e[7];
++    x87_env(e);
++    h |= e[1] & 0x3F;
++#endif
++    return from_hw(h);
++}
++
++static void ctl_set(unsigned ctl)
++{
++    unsigned m = mxcsr_get();
++    m = (m & ~0x7F80u) | (to_hw(ctl) << 7) | (((ctl & RC_MASK) >> 8) << 13);
++    mxcsr_set(m);
++#ifdef _M_IX86
++    {
++        unsigned short cw;
++        __asm__ __volatile__("fnstcw %0" : "=m" (cw));
++        cw = (unsigned short)((cw & ~0x0C3Fu) | to_hw(ctl) | (((ctl & RC_MASK) >> 8) << 10));
++        __asm__ __volatile__("fldcw %0" : : "m" (cw));
++    }
++#endif
++}
++
++static void stat_set(unsigned stat)
++{
++    unsigned m = mxcsr_get();
++    mxcsr_set((m & ~0x3Fu) | to_hw(stat));
++#ifdef _M_IX86
++    {
++        unsigned long e[7];
++        x87_env(e);
++        e[1] = (e[1] & ~0x3Ful) | to_hw(stat);
++        if (!(e[1] & ~e[0] & 0x3F))                    /* (no unmasked exception pending: its summary bits off) */
++            e[1] &= ~0x8080ul;
++        x87_setenv(e);
++    }
++#endif
++}
++
++int __cdecl fegetenv(fe_env *env)
++{
++    env->ctl = ctl_get();
++    env->stat = stat_get();
++    return 0;
++}
++
++int __cdecl fesetenv(const fe_env *env)
++{
++    if (!env)
++        return 1;
++    ctl_set(env->ctl);
++    stat_set(env->stat);
++    return 0;
++}
++
++int __cdecl feholdexcept(fe_env *env)
++{
++    fegetenv(env);
++    stat_set(0);
++    ctl_set((env->ctl & RC_MASK) | ALL_EXCEPT | DENORMAL);  /* (non-stop: every exception masked) */
++    return 0;
++}
++
++int __cdecl feclearexcept(int except)
++{
++    stat_set(stat_get() & ~((unsigned)except & ALL_EXCEPT));
++    return 0;
++}
++
++int __cdecl fetestexcept(int except)
++{
++    return (int)(stat_get() & (unsigned)except & ALL_EXCEPT);
++}
++
++int __cdecl fegetexceptflag(fe_except *flag, int except)
++{
++    *flag = stat_get() & (unsigned)except & ALL_EXCEPT;
++    return 0;
++}
++
++int __cdecl fesetexceptflag(const fe_except *flag, int except)
++{
++    unsigned x = (unsigned)except & ALL_EXCEPT;
++    stat_set((stat_get() & ~x) | ((unsigned)*flag & x));
++    return 0;
++}
++
++int __cdecl fegetround(void)
++{
++    return (int)(ctl_get() & RC_MASK);
++}
++
++int __cdecl fesetround(int round)
++{
++    if ((unsigned)round & ~RC_MASK)
++        return 1;
++    ctl_set((ctl_get() & ~RC_MASK) | (unsigned)round);
++    return 0;
++}
+--- a/dll/win32/ucrtbase/ucrtbase.spec
++++ b/dll/win32/ucrtbase/ucrtbase.spec
+@@ -2363,17 +2363,17 @@
+ @ cdecl -stub fdim(double double)
+ @ cdecl -stub fdimf(float float)
+ @ cdecl fdiml(double double) fdim
+-@ cdecl -stub feclearexcept(long)
+-@ cdecl -stub fegetenv(ptr)
+-@ cdecl -stub fegetexceptflag(ptr long)
+-@ cdecl -stub fegetround()
+-@ cdecl -stub feholdexcept(ptr)
++@ cdecl feclearexcept(long)
++@ cdecl fegetenv(ptr)
++@ cdecl fegetexceptflag(ptr long)
++@ cdecl fegetround()
++@ cdecl feholdexcept(ptr)
+ @ cdecl feof(ptr)
+ @ cdecl ferror(ptr)
+-@ cdecl -stub fesetenv(ptr)
+-@ cdecl -stub fesetexceptflag(ptr long)
+-@ cdecl -stub fesetround(long)
+-@ cdecl -stub fetestexcept(long)
++@ cdecl fesetenv(ptr)
++@ cdecl fesetexceptflag(ptr long)
++@ cdecl fesetround(long)
++@ cdecl fetestexcept(long)
+ @ cdecl fflush(ptr)
+ @ cdecl fgetc(ptr)
+ @ cdecl fgetpos(ptr ptr)
