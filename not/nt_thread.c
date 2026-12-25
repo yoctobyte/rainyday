@@ -1046,7 +1046,7 @@ static void wow_stack_mapped(struct call *c, int64_t r)
     uint8_t *ctx = c->p;
     if (r < 0 && r > -4096) {
         free(ctx);
-        done(c, STATUS_NO_MEMORY);
+        ct_done(c, STATUS_NO_MEMORY);
         return;
     }
     uint64_t base = (uint64_t)r, top = base + WOW_STACK64;
@@ -1062,13 +1062,39 @@ static void wow_stack_mapped(struct call *c, int64_t r)
              (uint64_t)-1, 0);
 }
 
+/* CreateRemoteThread from a 32-bit program: made by one of the other process's threads (held), as x64's; that
+   process a WoW64 one too (as Wine's wow64: else access denied) */
+static void remote_wow_go(struct call *c, struct call *held)
+{
+    int32_t off = 0;
+    if (!held->q.teb || peek(held->q.pid, held->q.teb + 0x180C, &off, 4) || !off) {
+        free(c->p);
+        c->p = 0;
+        held->v[6] = 1;
+        ct_done(held, STATUS_ACCESS_DENIED);
+        return;
+    }
+    held->p = c->p;
+    c->p = 0;
+    held->v[3] = (uint8_t)arg(c, 7) != 0;
+    held->v[6] = 1;
+    held->v[7] = 1;
+    delegate(held, wow_stack_mapped, L_mmap, 0, WOW_STACK64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             (uint64_t)-1, 0);
+}
+
 void nt_wow64_create_thread(struct call *c)
 {
-    if (arg(c, 3) != (uint64_t)-1 && arg(c, 3) != 0xFFFFFFFFull) {    /* (another process's: not yet) */
-        if (proc_create_thread(c))      /* (but a process CreateProcess made, waiting: its first, nt_spawn.c) */
+    int other = 0;
+    if (arg(c, 3) != (uint64_t)-1 && arg(c, 3) != 0xFFFFFFFFull) {    /* (another process's) */
+        if (proc_create_thread(c))      /* (a process CreateProcess made, waiting: its first, nt_spawn.c) */
             return;
-        done(c, STATUS_NOT_SUPPORTED);
-        return;
+        if ((other = proc_handle_pid(c->q.pid, arg(c, 3))) == c->q.pid)
+            other = 0;
+        else if (!other) {
+            done(c, STATUS_INVALID_HANDLE);
+            return;
+        }
     }
     uint8_t *ctx = calloc(1, WOW_CTX32 + 0x2CC + 20);
     if (!ctx || peek(c->q.pid, arg(c, 5), ctx + WOW_CTX32, 0x2CC) || peek(c->q.pid, arg(c, 6), ctx + WOW_CTX32 + 0x2CC, 20)) {
@@ -1078,6 +1104,10 @@ void nt_wow64_create_thread(struct call *c)
     }
     thread(c->q.pid, c->q.tid, 1);
     c->p = ctx;
+    if (other) {
+        remote_run(other, c, remote_wow_go);
+        return;
+    }
     c->v[3] = (uint8_t)arg(c, 7) != 0;
     c->v[6] = 0;
     c->v[7] = 1;
