@@ -913,7 +913,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII, K_MBI };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII, K_MBI, K_GCD };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -1043,6 +1043,10 @@ static uint64_t conv_in(struct call *c, struct ov *o, int kind, uint64_t p)
         *(uint32_t *)b = 48;
         n = 48;
         break;
+    case K_GCD:                         /* GETCLIPBDATA (out): uFmtRet, fGlobalHandle, a handle (12 bytes; x64's 16) */
+        memset(b, 0, 16);
+        n = 16;
+        break;
     case K_GUITI:                       /* GUITHREADINFO: cbSize, flags, 6 HWNDs, rcCaret (out: its cbSize x64's) */
         if (peek(c->q.pid, p, w, 4) || w[0] != 48)
             return (uint64_t)-1;
@@ -1091,6 +1095,11 @@ static void conv_out(struct ov *o, const struct ovout *u)
         w[6] = h32(*(const uint64_t *)(b + 32));
         w[7] = *(const uint32_t *)(b + 40);
         poke(o->pid, u->to, w, 32);
+        break;
+    case K_GCD:
+        memcpy(w, b, 8);
+        w[2] = h32(*(const uint64_t *)(b + 8));
+        poke(o->pid, u->to, w, 12);
         break;
     case K_GUITI:
         w[0] = 48;
@@ -1193,6 +1202,7 @@ static const struct { const char *name; struct { signed char arg, kind, out; } a
     { "NtUserThunkedMenuItemInfo", { { 4, K_MII, 0 }, { 5, K_US, 0 } } },   /* (AppendMenu, InsertMenuItem, SetMenuItemInfo) */
     /* (every other call of ReactOS's ntuser.h and ntgdi.h that takes a UNICODE_STRING: 0200) */
     { "NtUserGetMenuBarInfo", { { 3, K_MBI, 1 } } },   /* (GetMenuBarInfo) */
+    { "NtUserGetClipboardData", { { 1, K_GCD, 1 } } },     /* (x64's 16 bytes over 12: the caller's saved registers) */
     { "NtGdiCreateDIBSection", { { 8, K_PTR, 1 } } },
     { "NtUserEnumDisplayMonitors", { { 2, K_PTR, 1 } } },   /* (its HMONITOR array, 4 bytes each: NOT's one monitor) */   /* (its void **bits: 4 bytes in a 32-bit program, NOT wrote 8) */
     { "NtUserRegisterWindowMessage", { { 0, K_US, 0 } } },   /* (RegisterWindowMessage, RegisterClipboardFormat) */
