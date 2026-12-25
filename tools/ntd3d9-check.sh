@@ -17,18 +17,21 @@ if [[ -n ${WOW32:-} ]]; then            # (32-bit: WOW32's d3d/ntd3d9.exe and me
     { echo "ntd3d9-check: WOW32 needs mesa/, d3d/ntd3d9.exe, d3d9.dll (tools/wow32-build.sh WINE32, MESA32) and ROS_SYSWOW64"; exit 1; }
   cp "$WOW32/d3d/ntd3d9.exe" "$w/"
   dlls='' a32='user32.dll gdi32.dll advapi32.dll ole32.dll version.dll setupapi.dll winmm.dll'   # (what Wine's i386 d3d9, wined3d
-  extra="d3d9.dll=$WOW32/d3d9.dll wined3d.dll=$WOW32/wined3d.dll" pre=' /tmp/d3d9.dll /tmp/wined3d.dll'   #  and Mesa import, from syswow64; those beside the program)
+  extra="d3d9.dll=$WOW32/d3d9.dll wined3d.dll=$WOW32/wined3d.dll"   #  and Mesa import, from syswow64)
+  pre="cp /tmp/ntd3d9.exe . && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll /tmp/d3d9.dll /tmp/wined3d.dll ../syswow64/"   # (the
+  # program runs in system32, which a 32-bit one sees as syswow64 (Wine's redirection): its DLLs there, Mesa's GL in
+  # ReactOS i386's GL 1.1's place)
 else
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
   [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
   ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid || exit 1
-  dlls='d3d9.dll' a32='' extra='' pre=''
+  dlls='d3d9.dll' a32='' extra='' pre='cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .'
 fi
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
   APPSECS=150 APPSHOT="$w/shot" APPDLLS="$dlls" APP32DLLS="$a32" APP='ntd3d9.exe 5' \
   APPFILES="ntd3d9.exe=$w/ntd3d9.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll $extra" \
-  APPPRE="cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll$pre ." "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+  APPPRE="$pre" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1
 for l in 'rulsw: app status 0' 'rulsw: app> ntd3d9: Direct3DCreate9 made' 'rulsw: app> ntd3d9: CreateDevice 00000000' \
          'rulsw: app> ntd3d9: DrawPrimitiveUP 00000000' 'rulsw: app> ntd3d9: Present 00000000' \
