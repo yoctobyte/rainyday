@@ -53,7 +53,9 @@ LIST
 # ReactOS's ones' place, as the 64-bit side's (0145); Mesa's i386 GL (tools/mesa-build.sh MESA_ARCH=i386: MESA32=dir)
 # in mesa/, per program as the 64-bit side's; d3d/ntd3d9.exe, tools/ntd3d9-check.sh's program (WOW32=1)
 if [[ -n ${WINE32:-} ]]; then
-  for f in "$WINE32"/*.dll; do cp "$f" "$out/"; done
+  for f in "$WINE32"/*.dll; do   # (not its VS runtime: winrt/'s, as the 64-bit side's)
+    case ${f##*/} in vcruntime140*|msvcp140*) ;; *) cp "$f" "$out/" ;; esac
+  done
 fi
 if [[ -n ${MESA32:-} ]]; then
   mkdir -p "$out/mesa" && cp "$MESA32/opengl32.dll" "$MESA32/libgallium_wgl.dll" "$out/mesa/"
