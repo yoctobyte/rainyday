@@ -1063,6 +1063,8 @@ static void wow_stack_mapped(struct call *c, int64_t r)
 void nt_wow64_create_thread(struct call *c)
 {
     if (arg(c, 3) != (uint64_t)-1 && arg(c, 3) != 0xFFFFFFFFull) {    /* (another process's: not yet) */
+        if (proc_create_thread(c))      /* (but a process CreateProcess made, waiting: its first, nt_spawn.c) */
+            return;
         done(c, STATUS_NOT_SUPPORTED);
         return;
     }

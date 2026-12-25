@@ -1,0 +1,19 @@
+diff --git a/dll/win32/kernel32/client/proc.c b/dll/win32/kernel32/client/proc.c
+index fe3ec2410fe..a8418cb13af 100644
+--- a/dll/win32/kernel32/client/proc.c
++++ b/dll/win32/kernel32/client/proc.c
+@@ -3523,8 +3523,12 @@ StartScan:
+     }
+ 
+     /* Make sure the image was compiled for this processor */
+-    if ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
+-        (ImageInformation.Machine > SharedUserData->ImageNumberHigh))
++    if (((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
++         (ImageInformation.Machine > SharedUserData->ImageNumberHigh)) &&
++        /* (a 32-bit kernel32 under WoW64 on an AMD64 system, where SharedUserData names AMD64 alone:
++           an i386 image is this processor's too) */
++        !(ImageInformation.Machine == IMAGE_FILE_MACHINE_I386 &&
++          SharedUserData->ImageNumberLow == IMAGE_FILE_MACHINE_AMD64))
+     {
+         /* It was not -- raise a hard error */
+         ErrorResponse = ResponseOk;

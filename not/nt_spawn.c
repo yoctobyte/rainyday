@@ -31,6 +31,7 @@
 #define STATUS_PROCESS_IS_TERMINATING 0xC000010Au
 #define STATUS_INVALID_PARAMETER_ 0xC000000Du
 #define PEB_AT 0x7FFDF000ull            /* (the PEB's stand-in address, while the process waits) */
+#define PEB32_AT (PEB_AT + 0x1000)      /* (a 32-bit parent's: as Wine's wow64 puts a PEB32, after the PEB) */
 #define MEM_AT 0x10000000ull            /* (its allocations' from here) */
 #define NGO 64
 
@@ -50,6 +51,8 @@ struct nproc {
     char *image;                        /* the image's Linux path */
     struct rgn *mem;
     uint64_t next_at;
+    int wow;                            /* (made by a 32-bit program's kernel32, 0200: its PEB32 at PEB32_AT, the
+                                           parameters it writes in i386's layout) */
 };
 static struct nproc *procs;
 
@@ -264,7 +267,8 @@ static void create(struct call *c, int inherit)
     p->pid = pid, p->parent = c->q.pid, p->state = PR_PENDING, p->go = pf[1];
     p->code = STATUS_PENDING;
     p->next_at = MEM_AT;
-    peb->base = PEB_AT, peb->size = 0x1000;
+    p->wow = wow_process(c);
+    peb->base = PEB_AT, peb->size = p->wow ? 0x2000 : 0x1000;
     p->mem = peb;
     p->next = procs;
     procs = p;
@@ -282,6 +286,9 @@ static void create(struct call *c, int inherit)
     uint64_t pa = PEB_AT;               /* (the PEB's address: kernel32 finds it in its TEB's ArbitraryUserPointer) */
     if (c->q.teb)
         poke(c->q.pid, c->q.teb + 0x28, &pa, 8);
+    uint32_t off = 0, pa32 = (uint32_t)PEB32_AT;     /* (a 32-bit kernel32's: its TEB32's ArbitraryUserPointer) */
+    if (p->wow && c->q.teb && !peek(c->q.pid, c->q.teb + 0x180C, &off, 4) && off)
+        poke(c->q.pid, c->q.teb + off + 0x14, &pa32, 4);
     if (verbose)
         fprintf(stderr, "not: process %d made (%s), waiting\n", pid, p->image);
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
@@ -457,7 +464,9 @@ int proc_create_thread(struct call *c)
     h->x[2] = (uint64_t)(uintptr_t)p;
     p->refs++;
     uint64_t cid[2] = { NT_ID(p->pid), NT_ID(p->pid) };
-    if ((arg(c, 4) && poke(c->q.pid, arg(c, 4), cid, 16)) || poke(c->q.pid, arg(c, 0), &hv, 8)) {
+    uint32_t cid32[2] = { (uint32_t)cid[0], (uint32_t)cid[1] };    /* (c->wow: NtWow64Call 5's, i386's layouts) */
+    if ((arg(c, 4) && (c->wow ? poke(c->q.pid, arg(c, 4), cid32, 8) : poke(c->q.pid, arg(c, 4), cid, 16))) ||
+        poke(c->q.pid, arg(c, 0), &hv, c->wow ? 4 : 8)) {
         done(c, STATUS_ACCESS_VIOLATION);
         return 1;
     }
@@ -467,11 +476,46 @@ int proc_create_thread(struct call *c)
 
 /* the parameters (the PEB's, as kernel32 wrote them: offsets, the environment apart) to a file, offsets
    throughout; 0, or an NTSTATUS */
+/* a 32-bit kernel32's RTL_USER_PROCESS_PARAMETERS32 (b, len bytes, at pa in the process) in x64's layout: the
+   0x3F0 bytes of its fields, then the 32-bit block whole (its strings' there); offsets throughout (flags: not
+   normalized). 0: no memory */
+#define PP64 0x3F0u
+static uint8_t *params_widen(const uint8_t *b, uint32_t len, uint64_t pa, uint32_t *len64)
+{
+    uint8_t *w = calloc(1, PP64 + len);
+    if (!w)
+        return 0;
+    uint32_t flags = *(uint32_t *)(b + 8);
+    *(uint32_t *)(w + 0) = *(uint32_t *)(w + 4) = PP64 + len;
+    *(uint32_t *)(w + 8) = flags & ~1u;
+    *(uint32_t *)(w + 0xC) = *(uint32_t *)(b + 0xC);
+    static const uint8_t h[][2] = { { 0x10, 0x10 }, { 0x18, 0x20 }, { 0x1C, 0x28 }, { 0x20, 0x30 } };
+    for (unsigned i = 0; i < 4; i++) {  /* ConsoleHandle, StandardInput, Output, Error: as handles widen */
+        uint32_t v = *(uint32_t *)(b + h[i][0]);
+        *(uint64_t *)(w + h[i][1]) = v >= 0xFFFFFFF0u ? (uint64_t)(int32_t)v : v;
+    }
+    *(uint32_t *)(w + 0x18) = *(uint32_t *)(b + 0x14);              /* ConsoleFlags */
+    memcpy(w + 0x88, b + 0x4C, 0x24);                               /* StartingX .. ShowWindowFlags */
+    *(uint64_t *)(w + 0x80) = *(uint32_t *)(b + 0x48);              /* Environment: an address still */
+    static const uint8_t str[][2] = { { 0x24, 0x38 }, { 0x30, 0x50 }, { 0x38, 0x60 }, { 0x40, 0x70 },
+                                      { 0x70, 0xB0 }, { 0x78, 0xC0 }, { 0x80, 0xD0 }, { 0x88, 0xE0 } };
+    for (unsigned i = 0; i < sizeof str / sizeof *str; i++) {
+        uint32_t q = *(uint32_t *)(b + str[i][0] + 4);
+        uint64_t o = flags & 1 ? (q >= pa && q < pa + len ? q - pa : 0) : (q < len ? q : 0);
+        memcpy(w + str[i][1], b + str[i][0], 4);                    /* Length, MaximumLength */
+        *(uint64_t *)(w + str[i][1] + 8) = o ? PP64 + o : 0;
+    }
+    memcpy(w + PP64, b, len);
+    *len64 = PP64 + len;
+    return w;
+}
+
 static uint32_t params_file(struct nproc *p, char *path, size_t n)
 {
     uint64_t pa = 0;
     uint8_t head[0x100];
-    if (mem_read(p, PEB_AT + 0x20, &pa, 8) || !pa || mem_read(p, pa, head, sizeof head))
+    if ((p->wow ? mem_read(p, PEB32_AT + 0x10, &pa, 4) : mem_read(p, PEB_AT + 0x20, &pa, 8)) || !pa ||
+        mem_read(p, pa, head, sizeof head))
         return STATUS_INVALID_PARAMETER_;
     uint32_t len = *(uint32_t *)(head + 4), flags = *(uint32_t *)(head + 8);
     if (len < sizeof head || len > 0x100000)
@@ -480,6 +524,13 @@ static uint32_t params_file(struct nproc *p, char *path, size_t n)
     if (!b || mem_read(p, pa, b, len)) {
         free(b);
         return STATUS_INVALID_PARAMETER_;
+    }
+    if (p->wow) {                       /* (i386's layout: x64's made, offsets) */
+        uint8_t *w = params_widen(b, len, pa, &len);
+        free(b);
+        if (!(b = w))
+            return STATUS_NO_MEMORY;
+        flags = *(uint32_t *)(b + 8), pa = 0;
     }
     static const uint16_t strs[] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
     if (flags & 1)                      /* (normalized: pointers; offsets made) */
