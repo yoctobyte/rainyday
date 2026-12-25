@@ -18,7 +18,9 @@
 #   16 MiB cgroup has 48 MiB, most of it out (some on the disk); the image
 #   goes to the area's free slots, the swap header says so; after it the
 #   process's pages are as written, the area still in use, its signature
-#   back (swapoff and swapon again); the third boot's swapon takes it)
+#   back (swapoff and swapon again); the third boot's swapon takes it;
+#   SWAP=2: the same, but a boot without resume= comes between: its swapon
+#   drops the image, so the boot with resume= after it starts afresh)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -129,10 +131,22 @@ machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
   timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "resume=/dev/vda${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda)${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
     -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 qemu 1; rc1=$?
+if [[ ${SWAP:-} == 2 ]]; then           # (a boot without resume=: its swapon must drop the image)
+  qemu 1b; qemu 2
+  for i in 1 1b 2; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic' "$work/console$i"; done
+  ok=1
+  grep -aq 'the image into vda.s free swap slots' "$work/console1" || ok=0
+  grep -aq 'a hibernation image nobody resumed from: dropped' "$work/console1b" || { echo "s4test: the swapon did not drop it"; ok=0; }
+  grep -aq '^s4: start' "$work/console2" || { echo "s4test: the boot with resume= took a stale image back"; ok=0; }
+  grep -aq 'resuming from' "$work/console2" && ok=0
+  grep -aq panic "$work/console1b" "$work/console2" && ok=0
+  (( ok )) && { echo "s4test: ok (a boot between: the image dropped)"; exit 0; }
+  echo "s4test: FAIL"; exit 1
+fi
 if [[ -n ${DAMAGE:-} ]]; then           # (a byte in the page stream, 64 KiB on: past the header and extent list)
   python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(65536+777); b=f.read(1); f.seek(65536+777); f.write(bytes([b[0]^0x10]))" "$work/resume.img"
   qemu 2; rc2=$?

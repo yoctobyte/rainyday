@@ -146,3 +146,9 @@ and (compressed) swap on the fly.
   third boot's swapon too. Not yet: a swap file (resume_offset=).
   Found on the way: resume had faulted since 0194 (the direct map no
   longer runs code, and the resume stub was jumped to there): fixed apart.
+- 2026-12-25: (the ports session's reading) a swapon of an area still
+  marked kept the image: a boot without resume= in between, then one with
+  it, would have taken back a machine whose disks had changed. swapon now
+  drops the mark first (no swapon if that write fails); the window's
+  bounds check cannot wrap. s4test.sh SWAP=2: a boot without resume=
+  between; the boot with it after starts afresh.

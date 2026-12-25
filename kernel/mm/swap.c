@@ -951,6 +951,8 @@ extern int vm_soft_ok;                  /* (uvm.c: the arch keeps swap entries) 
 /* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page:
    the slots (1 .. last_page, within pages), or 0 */
 #define HIB_SIG "RDYHIBER01"            /* (in "SWAPSPACE2"'s place: an image is in the area) */
+struct hib_mark { char tag[8]; uint64_t start, len; };     /* (before the signature) */
+#define HIB_MARK_AT (PAGE_SIZE - 10 - sizeof(struct hib_mark))
 static uint64_t header_slots(const uint8_t *hdr, uint64_t pages)
 {
     if (memcmp(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10) && memcmp(hdr + PAGE_SIZE - 10, HIB_SIG, 10))
@@ -1117,6 +1119,19 @@ long swap_on(const char *path, int flags)
             !(slots = header_slots(hdr, pages))) {
             area_free_tables(ar);
             return r < 0 ? r : -EINVAL;
+        }
+        if (!memcmp(hdr + PAGE_SIZE - 10, HIB_SIG, 10)) {
+            /* an image nobody resumed from (a boot without resume=): it
+               goes for good before the area is used, else a later boot
+               with resume= would take back a machine whose disks have
+               changed since. Not written: no swapon */
+            memset(hdr + HIB_MARK_AT, 0, sizeof(struct hib_mark));
+            memcpy(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10);
+            if ((r = blk_io(ar->bd, slot_sector(ar, 0), hdr, PAGE_SIZE / 512, 1)) < 0) {
+                area_free_tables(ar);
+                return r;
+            }
+            kprintf("rainyday: %s: a hibernation image nobody resumed from: dropped\n", ar->name);
         }
         if (!wb_buf && !(wb_buf = kpages_alloc(WB_BATCH))) {
             area_free_tables(ar);
@@ -1316,8 +1331,6 @@ uint64_t swap_pages_of(struct mm *mm)
    sees), so the arch's writer and reader are those of a resume disk.
    kswapd0 stops first (none of its writes under way); pages that are out
    stay where they are, in RAM's image or in their slots ---- */
-struct hib_mark { char tag[8]; uint64_t start, len; };     /* (before the signature) */
-#define HIB_MARK_AT (PAGE_SIZE - 10 - sizeof(struct hib_mark))
 static struct area *hib_area;
 static uint64_t hib_s0, hib_n;
 
@@ -1439,7 +1452,7 @@ int swap_hib_window(struct blkdev *rd, struct blkdev *win)
         return 0;
     struct hib_mark m;
     memcpy(&m, pg + HIB_MARK_AT, sizeof m);
-    if (memcmp(m.tag, "RDYHIBM", 8) || !m.len || m.start + m.len > rd->sectors) {
+    if (memcmp(m.tag, "RDYHIBM", 8) || !m.len || m.len > rd->sectors || m.start > rd->sectors - m.len) {
         hib_unmark(rd);
         return 0;
     }
