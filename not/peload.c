@@ -642,9 +642,11 @@ int main(int argc, char **argv)
     W64(peb, 0xE0, 0x1000);                     /* HeapDeCommitFreeBlockThreshold */
     W32(peb, 0xEC, (0x1000 - 0x400) / 8);       /* MaximumNumberOfHeaps */
     W64(peb, 0xF0, peb + 0x400);                /* ProcessHeaps */
-    W32(peb, 0x118, 5); W32(peb, 0x11C, 2);     /* OSMajorVersion, OSMinorVersion */
-    W16(peb, 0x120, 3790);                      /* OSBuildNumber */
-    W16(peb, 0x122, 0x200);                     /* OSCSDVersion: SP2 */
+    uint32_t wv[4];
+    winver(wv);                                 /* (kusd.h: NOT_WINVER, else 6.1.7601 SP1) */
+    W32(peb, 0x118, wv[0]); W32(peb, 0x11C, wv[1]);     /* OSMajorVersion, OSMinorVersion */
+    W16(peb, 0x120, (uint16_t)wv[2]);           /* OSBuildNumber */
+    W16(peb, 0x122, (uint16_t)(wv[3] << 8));    /* OSCSDVersion: the service pack */
     W32(peb, 0x124, 2);                         /* OSPlatformId: VER_PLATFORM_WIN32_NT */
     W32(peb, 0x128, exe.subsystem);
     W32(peb, 0x12C, exe.submajor);

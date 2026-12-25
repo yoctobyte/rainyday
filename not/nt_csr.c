@@ -19,6 +19,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "not.h"
+#include "kusd.h"                       /* (winver) */
 
 /* CSR_API_MESSAGE: PORT_MESSAGE (0x28), CsrCaptureData 0x28, ApiNumber
    0x30, Status 0x34, Data 0x40; CSR_CLIENT_CONNECT in Data: ServerId
@@ -81,11 +82,15 @@ static int static_data32(struct call *c, uint64_t at)
     put_ustr32(blk, at, 0x100 + 0x00, &s, "C:\\ReactOS");                /* WindowsDirectory */
     put_ustr32(blk, at, 0x100 + 0x08, &s, "C:\\ReactOS\\system32");      /* WindowsSystemDirectory (wow64 redirects it) */
     put_ustr32(blk, at, 0x100 + 0x10, &s, "\\BaseNamedObjects");         /* NamedObjectDirectory */
-    *(uint16_t *)(b + 0x18) = 5;                /* WindowsMajorVersion, WindowsMinorVersion, BuildNumber, CSDNumber */
-    *(uint16_t *)(b + 0x1A) = 2;
-    *(uint16_t *)(b + 0x1C) = 3790;
-    *(uint16_t *)(b + 0x1E) = 0x200;
-    const char *csd = "Service Pack 2";
+    uint32_t wv[4];
+    winver(wv);                                 /* (kusd.h: NOT_WINVER, else 6.1.7601 SP1) */
+    *(uint16_t *)(b + 0x18) = (uint16_t)wv[0];                /* WindowsMajorVersion, WindowsMinorVersion, BuildNumber, CSDNumber */
+    *(uint16_t *)(b + 0x1A) = (uint16_t)wv[1];
+    *(uint16_t *)(b + 0x1C) = (uint16_t)wv[2];
+    *(uint16_t *)(b + 0x1E) = (uint16_t)(wv[3] << 8);
+    char csd[24] = "";
+    if (wv[3])
+        snprintf(csd, sizeof csd, "Service Pack %u", wv[3]);
     for (int i = 0; csd[i]; i++)
         *(uint16_t *)(b + 0x22 + 2 * i) = (uint8_t)csd[i];             /* CSDVersion */
     uint8_t si[0x40];                           /* SysInfo: x86's SYSTEM_BASIC_INFORMATION from x64's */
@@ -115,11 +120,15 @@ static int static_data(struct call *c, uint64_t at)
     put_ustr(blk, at, 0x100 + 0x00, &s, "C:\\ReactOS");                 /* WindowsDirectory */
     put_ustr(blk, at, 0x100 + 0x10, &s, "C:\\ReactOS\\system32");       /* WindowsSystemDirectory */
     put_ustr(blk, at, 0x100 + 0x20, &s, "\\BaseNamedObjects");          /* NamedObjectDirectory */
-    *(uint16_t *)(b + 0x30) = 5;                /* WindowsMajorVersion */
-    *(uint16_t *)(b + 0x32) = 2;                /* WindowsMinorVersion */
-    *(uint16_t *)(b + 0x34) = 3790;             /* BuildNumber */
-    *(uint16_t *)(b + 0x36) = 0x200;            /* CSDNumber */
-    const char *csd = "Service Pack 2";
+    uint32_t wv[4];
+    winver(wv);                                 /* (kusd.h: NOT_WINVER, else 6.1.7601 SP1) */
+    *(uint16_t *)(b + 0x30) = (uint16_t)wv[0];                /* WindowsMajorVersion */
+    *(uint16_t *)(b + 0x32) = (uint16_t)wv[1];                /* WindowsMinorVersion */
+    *(uint16_t *)(b + 0x34) = (uint16_t)wv[2];             /* BuildNumber */
+    *(uint16_t *)(b + 0x36) = (uint16_t)(wv[3] << 8);            /* CSDNumber */
+    char csd[24] = "";
+    if (wv[3])
+        snprintf(csd, sizeof csd, "Service Pack %u", wv[3]);
     for (int i = 0; csd[i]; i++)
         *(uint16_t *)(b + 0x3A + 2 * i) = (uint8_t)csd[i];             /* CSDVersion */
     sys_basic_info(b + 0x140);                  /* SysInfo */

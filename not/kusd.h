@@ -51,6 +51,27 @@ static inline void kusd_update(volatile uint8_t *k)
 
 #define KUSD_WOW64_SYSCALL 0x7FFD0000u    /* (a page peload maps in a WoW64 process: jmp dword ptr fs:[0xC0]) */
 
+/* the Windows version programs are told (0200): NOT_WINVER "major.minor[.build[.servicepack]]", else Windows 7 SP1,
+   6.1.7601 (Inno Setup 6.4's least: 5.2, Server 2003's, ReactOS's own, was refused) */
+#include <stdlib.h>
+static inline void winver(uint32_t v[4])
+{
+    v[0] = 6, v[1] = 1, v[2] = 7601, v[3] = 1;
+    const char *e = getenv("NOT_WINVER");
+    if (!e || !*e)
+        return;
+    uint32_t w[4] = { 0, 0, 0, 0 };
+    int i = 0;
+    for (; i < 4 && *e >= '0' && *e <= '9'; i++) {
+        w[i] = (uint32_t)strtoul(e, (char **)&e, 10);
+        if (*e != '.')
+            break;
+        e++;
+    }
+    if (i >= 1)
+        memcpy(v, w, sizeof w);
+}
+
 static inline void kusd_fill(uint8_t *k)
 {
     memset(k, 0, 0x1000);
@@ -62,8 +83,10 @@ static inline void kusd_fill(uint8_t *k)
         *(uint16_t *)(k + 0x030 + 2 * i) = (uint16_t)sr[i];        /* NtSystemRoot */
     kusd_w32(k, 0x264, 1);                      /* NtProductType: NtProductWinNt */
     k[0x268] = 1;                               /* ProductTypeIsValid */
-    kusd_w32(k, 0x26C, 5);                      /* NtMajorVersion, NtMinorVersion: 5.2 */
-    kusd_w32(k, 0x270, 2);
+    uint32_t v[4];
+    winver(v);
+    kusd_w32(k, 0x26C, v[0]);                   /* NtMajorVersion, NtMinorVersion (winver) */
+    kusd_w32(k, 0x270, v[1]);
     static const int feats[] = { 2, 3, 6, 8, 9, 10, 12, 13, 14 };    /* cmpxchg8b, MMX, SSE, rdtsc, PAE, SSE2, NX, SSE3, cmpxchg16b */
     for (unsigned i = 0; i < sizeof feats / sizeof feats[0]; i++)
         k[0x274 + feats[i]] = 1;                /* ProcessorFeatures */
