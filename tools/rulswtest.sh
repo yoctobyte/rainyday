@@ -33,8 +33,8 @@
 #     later; nttls checked with it); NOT_TLS_INFO=0: NOT without ProcessTlsInformation (that ntdll's fallback)
 #   WINE_OUT=dir: Wine's DLLs taken whole (tools/wine-build.sh; default /scratch/rainyday/us/wine/out; empty: none):
 #     APP's DLLs from there in place of ReactOS's of the name, as the image has them (d3d9's, ddraw's: 0145)
-#   NOTEXT32=file: notext.dll built i386 (its Win32 functions: not/drv/notext.def less ovr_, Nt, Rtl, Wow64), syswow64's
-#   WINRT32=dir: the 32-bit API sets for APPWINRT with a 32-bit APP (tools/not-winrt.sh WINRT_ARCH=i386)
+#   WOW32=dir: NOT's own DLLs built i386 (tools/wow32-build.sh: notext.dll, the sound drivers, winrt/ for APPWINRT),
+#     syswow64's; else built when i686-w64-mingw32-gcc is
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
@@ -290,13 +290,13 @@ if [[ -n $ros ]]; then
       [[ -f $ROS_SYSWOW64/$f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/$f=$ROS_SYSWOW64/$f")
     done
     m2+=("bin/nthello32.exe=$work/nthello32.exe" "bin/ntwin32.exe=$work/ntwin32.exe" "bin/ntsock32.exe=$work/ntsock32.exe")
-    n32=${NOTEXT32:-}                   # (impfix's for a 32-bit image: notext.dll's Win32 functions, i386, in syswow64:
-    if [[ -z $n32 ]] && command -v i686-w64-mingw32-gcc > /dev/null; then   #  NOTEXT32=file, or built here; 0200)
-      grep -vE '^\s*(ovr_|Nt[A-Z]|Rtl[A-Z]|Wow64|__wine)' "$here/../not/drv/notext.def" > "$work/notext32.def"
-      i686-w64-mingw32-gcc -O2 -w -shared -static-libgcc -Wl,--kill-at -o "$work/notext32.dll" "$here/../not/drv/notext.c" \
-        "$work/notext32.def" -lntdll && n32=$work/notext32.dll
+    w32dir=${WOW32:-}                    # (NOT's own DLLs i386, tools/wow32-build.sh's: notext.dll (impfix's for a 32-bit
+    if [[ -z $w32dir ]] && command -v i686-w64-mingw32-gcc > /dev/null; then   #  image), the sound drivers; WOW32=dir,
+      w32dir=$work/wow32                #  or built here; 0200)
+      ROS_SYSWOW64=$ROS_SYSWOW64 "$here/wow32-build.sh" "$w32dir" > /dev/null || exit 1
     fi
-    [[ -n $n32 ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/notext.dll=$n32")
+    [[ -n $w32dir ]] || echo "rulswtest: no WOW32 (nor i686-w64-mingw32-gcc): 32-bit programs without notext.dll and NOT's sound"
+    for f in ${w32dir:+"$w32dir"/*.dll "$w32dir"/*.drv}; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/${f##*/}=$f"); done
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
       todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ${APP32DLLS:-}" seen=" "
       [[ ${APPWINRT:-0} == 1 && -n ${APP32DLLS:-} ]] && todo+=" ucrtbase.dll"   # (the 32-bit UCRT's base: WINRT32's API sets over it)   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
@@ -649,14 +649,9 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   if [[ ${APPWINRT:-0} == 1 ]]; then
     ROS_SYSTEM32=$ROS_SYSTEM32 "$here/not-winrt.sh" "$work/winrt" >/dev/null || exit 1
     for f in "$work"/winrt/*.dll; do m2+=("usr/lib/not/c/ReactOS/system32/${f##*/}=$f"); done
-    if [[ -n ${APP32DLLS:-} ]]; then    # (a 32-bit program: the i386 set in syswow64, WINRT32=dir (not-winrt.sh WINRT_ARCH=i386's)
-      w32=${WINRT32:-}                  #  or built here when i686-w64-mingw32-gcc is; 0200)
-      if [[ -z $w32 ]] && command -v i686-w64-mingw32-gcc > /dev/null; then
-        w32=$work/winrt32
-        WINRT_ARCH=i386 ROS_SYSTEM32=$ROS_SYSWOW64 "$here/not-winrt.sh" "$w32" >/dev/null || exit 1
-      fi
-      [[ -n $w32 ]] || echo "rulswtest: APPWINRT: no 32-bit set (WINRT32, or i686-w64-mingw32-gcc): a 32-bit program's api-ms-win-crt-* missing"
-      for f in ${w32:+"$w32"/*.dll}; do m2+=("usr/lib/not/c/ReactOS/syswow64/${f##*/}=$f"); done
+    if [[ -n ${APP32DLLS:-} ]]; then    # (a 32-bit program: the i386 set in syswow64, WOW32's winrt/, 0200)
+      [[ -d ${w32dir:-}/winrt ]] || echo "rulswtest: APPWINRT: no WOW32 winrt/: a 32-bit program's api-ms-win-crt-* missing"
+      for f in ${w32dir:+"$w32dir"/winrt/*.dll}; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/${f##*/}=$f"); done
     fi
     if [[ -n ${ROS_PATCHED-x} ]]; then  # (ROS_PATCHED= empty: a system32 patched throughout, ros-system32's: its own kernel32)
       pk=$ROS_PATCHED/kernel32.dll
