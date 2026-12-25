@@ -84,3 +84,26 @@ and (compressed) swap on the fly.
   Left: swap_reclaim starts each time at a space's first page, so low
   addresses are asked most often; and a page whose translation stays in the
   TLB looks unused (as on Linux).
+- 2026-12-25: step 2 done, as Linux's zswap: a disk or file area has the
+  same compressed pool in front of it (putting out still never sleeps);
+  kswapd0 writes the oldest pages to their own slots, as they are, in runs
+  of up to 16, once the pool passes accept_threshold_percent of
+  max_pool_percent of RAM, down to 10 points below; enabled=N writes them
+  out at once. A disk page's fault sleeps on the read, then looks at the
+  entry again (another thread may have it in already, or munmap'd it).
+  Before an OOM kill, swap_wait has kswapd0 write the pool out (memory
+  back, the fault tried again). Areas by priority, and a zram at its
+  mem_limit hands on to the next one: zram first, then the disk, on the fly.
+  Swap files on a filesystem with fiemap (ext2): no holes (EINVAL, as
+  Linux), a page not in one piece on the disk not used, not writable while
+  swap (ETXTBSY); tmpfs refused. The device's cached blocks dropped at
+  swapon, swapoff and zram reset (a refused write's dirty block had made
+  every later fsync EIO). /sys/module/zswap/parameters/ (enabled,
+  max_pool_percent, accept_threshold_percent, compressor), /proc/vmstat's
+  pswpin/pswpout/zswpin/zswpout/zswpwb. swaptest: a 16M zram (prio 100)
+  and a 96M loop disk (prio 10): zram full, 58 MB on the disk, 13828 pages
+  written back, all as written, no kill; an ext2 swap file (image made by
+  units.sh with the host's mke2fs; busybox here has none), zswap off: 11328
+  pages written, all back after swapoff. Not done: a separate zram's cold
+  pages moved on to a disk (zram's own writeback/backing_dev); pages
+  written compressed to the disk; discard.

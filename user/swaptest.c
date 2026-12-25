@@ -12,8 +12,13 @@
      out too;
    - swapoff brings everything back (Used 0, the data as it was); the
      device reset. Bad calls refused: swapon twice (EBUSY), a device with no
-     header (EINVAL), as a user (EPERM).
-   - pages in use mostly stay in while others are written and go.
+     header (EINVAL), as a user (EPERM);
+   - pages in use mostly stay in while others are written and go;
+   - a disk (a loop device) behind a small zram: zram fills first, then the
+     disk; zswap's pool written out to it (its pages there, as written), no
+     kill; swapoff reads them back;
+   - a swap file on ext2, zswap off (everything written out at once): not
+     writable meanwhile (ETXTBSY); a file with holes, or on tmpfs, refused.
    As root. Prints "swaptest: ok". */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -27,6 +32,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <linux/loop.h>
 #include <sys/resource.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -84,8 +91,8 @@ static long get(const char *path, const char *key)
     return v;
 }
 
-/* /proc/swaps' Used of /dev/zram0, in kB; -1: not listed */
-static long swap_used_kb(void)
+/* /proc/swaps' Used of dev, in kB; -1: not listed */
+static long swap_used_of(const char *dev)
 {
     char line[256];
     long v = -1;
@@ -95,12 +102,17 @@ static long swap_used_kb(void)
         long size, used;
         int prio;
         if (sscanf(line, "%127s %31s %ld %ld %d", name, type, &size, &used, &prio) == 5 &&
-            !strcmp(name, "/dev/zram0"))
+            !strcmp(name, dev))
             v = used;
     }
     if (f)
         fclose(f);
     return v;
+}
+
+static long swap_used_kb(void)
+{
+    return swap_used_of("/dev/zram0");
 }
 
 /* page i's contents by kind: text (compresses), zeros, one word, noise */
@@ -250,6 +262,180 @@ static void core(void)
         rmdir(dir);
     rmdir(CG "/c");
     check("the core's process let go of all", swap_used_kb() == 0);
+}
+
+static long vmstat(const char *key)
+{
+    return get("/proc/vmstat", key);
+}
+
+/* a process in cgroup d (memory.max limit_mb) writes mb MiB; its pages
+   read back; some written out to the disk (vmstat's zswpwb); swapoff of
+   each of names; read back again */
+static void disk_run(const char *tag, const char *const *names, int nn, unsigned limit_mb, unsigned mb)
+{
+    unsigned long sp = mb * MB / PG;
+    long w0 = vmstat("zswpwb");
+    char lim[16];
+    snprintf(lim, sizeof lim, "%uM", limit_mb);
+    mkdir(CG "/d", 0755);
+    put(CG "/d/memory.max", lim);
+    int q[2], q2[2];
+    pipe(q);
+    pipe(q2);
+    pid_t c = fork();
+    if (c == 0) {
+        char me[16], x;
+        snprintf(me, sizeof me, "%d", getpid());
+        put(CG "/d/cgroup.procs", me);
+        uint8_t *m = mmap(0, sp * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (unsigned long i = 0; i < sp; i++)
+            fill(m + i * PG, i, 11);
+        char r1 = count_bad(m, sp, 11) ? 'b' : 'g';
+        put(CG "/cgroup.procs", me);    /* (out of the limit: swapoff brings all back) */
+        write(q[1], &r1, 1);
+        read(q2[0], &x, 1);
+        _exit(count_bad(m, sp, 11) ? 1 : 0);
+    }
+    char r1 = 0, msg[128];
+    read(q[0], &r1, 1);
+    long used[4] = { 0 }, tot = 0;
+    for (int k = 0; k < nn; k++)
+        tot += used[k] = swap_used_of(names[k]);
+    long w1 = vmstat("zswpwb");
+    printf("swaptest: %s: used", tag);
+    for (int k = 0; k < nn; k++)
+        printf(" %s %ld kB", names[k], used[k]);
+    printf("; %ld pages written to the disk; zswpout %ld zswpin %ld\n", w1 - w0, vmstat("zswpout"), vmstat("zswpin"));
+    snprintf(msg, sizeof msg, "%s: its pages back as written", tag);
+    check(msg, r1 == 'g');
+    snprintf(msg, sizeof msg, "%s: pages out (past the limit)", tag);
+    check(msg, tot > (long)(mb - limit_mb) * 1024 * 3 / 4);
+    for (int k = 0; k < nn; k++) {
+        snprintf(msg, sizeof msg, "%s: %s used", tag, names[k]);
+        check(msg, used[k] > 1024);
+    }
+    snprintf(msg, sizeof msg, "%s: written out to the disk", tag);
+    check(msg, w1 - w0 > 512);
+    snprintf(msg, sizeof msg, "%s: no kill", tag);
+    check(msg, get(CG "/d/memory.events", "oom_kill") == 0);
+    for (int k = nn - 1; k >= 0; k--) {
+        snprintf(msg, sizeof msg, "%s: swapoff %s", tag, names[k]);
+        check(msg, swapoff(names[k]) == 0);
+    }
+    write(q2[1], "1", 1);
+    int st;
+    waitpid(c, &st, 0);
+    snprintf(msg, sizeof msg, "%s: as written after swapoff", tag);
+    check(msg, WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    rmdir(CG "/d");
+}
+
+static int loop_attach(const char *file, char *dev, size_t n)
+{
+    int ctl = open("/dev/loop-control", O_RDWR);
+    int k = ctl >= 0 ? ioctl(ctl, LOOP_CTL_GET_FREE) : -1;
+    if (ctl >= 0)
+        close(ctl);
+    if (k < 0)
+        return -1;
+    snprintf(dev, n, "/dev/loop%d", k);
+    int fd = open(dev, O_RDWR), b = open(file, O_RDWR);
+    int r = fd >= 0 && b >= 0 ? ioctl(fd, LOOP_SET_FD, b) : -1;
+    if (b >= 0)
+        close(b);
+    return r < 0 ? -1 : fd;
+}
+
+#define ZS "/sys/module/zswap/parameters/"
+
+/* a file of mb MiB of zeros, written (no holes): 0 */
+static int zero_file(const char *path, unsigned mb)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return -1;
+    static uint8_t z[MB];
+    int r = 0;
+    for (unsigned i = 0; i < mb && !r; i++)
+        if (write(fd, z, MB) != (ssize_t)MB) {
+            printf("swaptest: (%s: a write at %u MiB: errno %d)\n", path, i, errno);
+            r = -1;
+        }
+    if (!r && (r = fsync(fd)) < 0)
+        printf("swaptest: (%s: fsync: errno %d)\n", path, errno);
+    close(fd);
+    return r;
+}
+
+static void disk_tests(void)
+{
+    mkdir("/tmp/swt", 0755);
+    check("a tmpfs", mount("tmpfs", "/tmp/swt", "tmpfs", 0, "size=400m") == 0);
+    check("zswap's parameters", get(ZS "max_pool_percent", 0) == 20 && get(ZS "accept_threshold_percent", 0) == 90);
+    /* a disk behind a small zram */
+    check("a disk's file", zero_file("/tmp/swt/disk", 96) == 0);
+    char dev[32];
+    int lfd = loop_attach("/tmp/swt/disk", dev, sizeof dev);
+    check("a loop device", lfd >= 0);
+    check("its header", write_header(dev, 96 * MB / PG) == 0);
+    check("zram 16M", put("/sys/block/zram0/disksize", "16M") == 0 && write_header("/dev/zram0", 16 * MB / PG) == 0);
+    check("swapon zram (100)", swapon("/dev/zram0", SWAP_FLAG_PREFER | 100) == 0);
+    check("swapon the disk (10)", swapon(dev, SWAP_FLAG_PREFER | 10) == 0);
+    check("swapon the disk twice: EBUSY", swapon(dev, 0) < 0 && errno == EBUSY);
+    check("max_pool_percent 1", put(ZS "max_pool_percent", "1") == 0);
+    const char *both[2] = { "/dev/zram0", dev };
+    disk_run("zram then disk", both, 2, 24, 96);
+    put(ZS "max_pool_percent", "20");
+    check("zram reset", put("/sys/block/zram0/reset", "1") == 0);
+    if (lfd >= 0) {
+        ioctl(lfd, LOOP_CLR_FD, 0);
+        close(lfd);
+    }
+    unlink("/tmp/swt/disk");
+
+    /* a file on ext2 */
+    check("tmpfs file refused", zero_file("/tmp/swt/tmpf", 4) == 0 &&
+                                write_header("/tmp/swt/tmpf", 4 * MB / PG) == 0 &&
+                                swapon("/tmp/swt/tmpf", 0) < 0 && errno == EINVAL);
+    unlink("/tmp/swt/tmpf");
+    /* a file on ext2: the image units.sh made with mke2fs on the host (none
+       here), its swapfile 40 MiB of 'Z's (written: no holes) */
+    if (access("/swe.img", F_OK) < 0) {
+        printf("swaptest: (no /swe.img: mke2fs not on the host; the swap file not tried)\n");
+        umount("/tmp/swt");
+        return;
+    }
+    char edev[32];
+    int efd = loop_attach("/swe.img", edev, sizeof edev);
+    mkdir("/tmp/swe", 0755);
+    check("the ext2 mounted", efd >= 0 && mount(edev, "/tmp/swe", "ext2", 0, 0) == 0);
+    check("its header", write_header("/tmp/swe/swapfile", 40 * MB / PG) == 0);
+    int h = open("/tmp/swe/holes", O_RDWR | O_CREAT, 0600);
+    check("a file with holes", h >= 0 && ftruncate(h, 8 * MB) == 0);
+    close(h);
+    check("its header", write_header("/tmp/swe/holes", 8 * MB / PG) == 0);
+    check("holes refused", swapon("/tmp/swe/holes", 0) < 0 && errno == EINVAL);
+    check("zswap off", put(ZS "enabled", "N") == 0);
+    check("swapon the file", swapon("/tmp/swe/swapfile", 0) == 0);
+    int w = open("/tmp/swe/swapfile", O_WRONLY);
+    check("not writable while swap (ETXTBSY)", w < 0 && errno == ETXTBSY);
+    if (w >= 0)
+        close(w);
+    check("a file in /proc/swaps", swap_used_of("/tmp/swe/swapfile") == 0);
+    const char *one[1] = { "/tmp/swe/swapfile" };
+    disk_run("a file", one, 1, 16, 44);
+    put(ZS "enabled", "Y");
+    w = open("/tmp/swe/swapfile", O_WRONLY);
+    check("writable after swapoff", w >= 0);
+    if (w >= 0)
+        close(w);
+    umount("/tmp/swe");
+    if (efd >= 0) {
+        ioctl(efd, LOOP_CLR_FD, 0);
+        close(efd);
+    }
+    umount("/tmp/swt");
 }
 
 int main(void)
@@ -450,6 +636,7 @@ int main(void)
     rmdir(CG "/b");
     check("reset", put("/sys/block/zram0/reset", "1") == 0);
     check("initstate 0", get("/sys/block/zram0/initstate", 0) == 0);
+    disk_tests();
     put(CG "/cgroup.subtree_control", "-memory");     /* (as it was, for the tests after) */
     umount(CG);
     printf(bad ? "swaptest: FAIL\n" : "swaptest: ok\n");

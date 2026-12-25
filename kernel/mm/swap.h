@@ -17,6 +17,7 @@ struct inode;
 #define ZRAM_MAJOR 252                  /* block major (Linux's is dynamic; 252 is what it usually gets) */
 
 enum { ZA_DISKSIZE, ZA_ALGO, ZA_RESET, ZA_INITSTATE, ZA_MM_STAT, ZA_MEM_LIMIT, ZA_MAX_STREAMS, ZA_N };
+enum { ZS_ENABLED, ZS_MAX_POOL, ZS_ACCEPT, ZS_COMPRESSOR, ZS_N };      /* /sys/module/zswap/parameters/ */
 
 #ifdef CONFIG_SWAP
 #define SWAP 1
@@ -33,6 +34,9 @@ void swap_totals(uint64_t *total_kb, uint64_t *free_kb);
 void swap_counts(uint64_t *in, uint64_t *out);   /* pswpin, pswpout */
 void zram_init(void);
 long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write);    /* /sys/block/zramN/ */
+long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write);
+int swap_wait(void);
+void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zswpin, zswpout, zswpwb */                    /* out of memory: pages on their way to a disk written first (1: try again) */
 #else
 #define SWAP 0
 #define swap_used 0
@@ -48,6 +52,10 @@ static inline void zram_init(void) { }
 static inline long swap_on(const char *path, int flags) { (void)path; (void)flags; return -38; }   /* ENOSYS */
 static inline long swap_off(const char *path) { (void)path; return -38; }
 static inline long swap_proc_swaps(char *buf, uint64_t n) { (void)buf; (void)n; return 0; }
+static inline int swap_wait(void) { return 0; }
+static inline void swap_zcounts(uint64_t *a, uint64_t *b, uint64_t *c) { *a = *b = *c = 0; }
+static inline long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write)
+{ (void)which; (void)off; (void)buf; (void)n; (void)write; return -19; }
 static inline long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n, int write)
 { (void)d; (void)which; (void)off; (void)buf; (void)n; (void)write; return -19; }  /* ENODEV */
 #endif

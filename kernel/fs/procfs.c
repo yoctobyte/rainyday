@@ -89,6 +89,19 @@ static long gen_swaps(struct inode *ip, char *buf, size_t n)
     return swap_proc_swaps(buf, n);
 }
 
+/* /proc/vmstat: the swap counters (Linux's names; the rest of its fields
+   not kept here, so not shown) */
+static long gen_vmstat(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    uint64_t c[5];
+    swap_counts(&c[0], &c[1]);
+    swap_zcounts(&c[2], &c[3], &c[4]);
+    return ksnprintf(buf, n, "pswpin %llu\npswpout %llu\nzswpin %llu\nzswpout %llu\nzswpwb %llu\n",
+                     (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)c[2],
+                     (unsigned long long)c[3], (unsigned long long)c[4]);
+}
+
 static long gen_uptime(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -2048,6 +2061,7 @@ void procfs_init(void)
         struct inode *sw = mkgen("swaps", S_IFREG | 0444, gen_swaps, 0);
         if (sw)
             sw->changes = &swap_changes;
+        mkgen("vmstat", S_IFREG | 0444, gen_vmstat, 0);
     }
     mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);

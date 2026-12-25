@@ -82,6 +82,8 @@ void oom_kill_process(struct proc *leader)
 int oom_kill(void)
 {
     int done;
+    if (swap_wait())
+        return 1;                       /* (RAM held by pages bound for a swap disk: written out, room) */
     if (memcg_oom(&done))
         return done;                    /* (a cgroup's memory.max: its own affair) */
     if (current)

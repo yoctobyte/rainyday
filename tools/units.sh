@@ -104,6 +104,12 @@ EOF
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
+if [[ " ${tests[*]} " == *" swaptest "* ]] && PATH=$PATH:/sbin:/usr/sbin command -v mke2fs >/dev/null; then
+  # (swaptest's swap file: an ext2 with one, 40 MiB of 'Z's; busybox here has no mke2fs)
+  mkdir -p "$work/swe" && head -c $((40 << 20)) /dev/zero | tr '\0' Z > "$work/swe/swapfile" &&
+    PATH=$PATH:/sbin:/usr/sbin mke2fs -q -F -t ext2 -b 4096 -d "$work/swe" "$work/swe.img" 48M &&
+    extra+=("swe.img=$work/swe.img")
+fi
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 init=$work/run.sh
 if [[ ${BARE:-} == 1 || ${QEMU_CPU:-} == *P5600* ]]; then       # (no busybox that runs there: unitinit.c)

@@ -23,6 +23,18 @@
    once. Everything under the big lock; putting out never sleeps (RAM
    only), so a fault meanwhile cannot find a page half gone.
 
+   A disk or a file (step 2): the same pool in front of it, as Linux's
+   zswap. A page put out is kept compressed in RAM first (never a sleep);
+   kswapd0 writes the oldest ones to their slots on the disk, as they are
+   (a page a slot), once the pool passes its share of RAM
+   (/sys/module/zswap/parameters: max_pool_percent, accept_threshold_percent;
+   enabled N: written out at once), and before anyone is killed for want of
+   memory (swap_wait). A page on the disk is read back by its fault, which
+   sleeps meanwhile: after it, the entry is looked at again (another thread
+   may have brought it in, or let it go). A file must have no holes (as
+   Linux): its pages' places come from fiemap, once; a page not in one piece
+   on the disk is not used. Nobody writes the file while it is swap (ETXTBSY).
+
    The arch must keep such entries (vm_set_soft): x86-64 does; elsewhere
    uvm.c's defaults refuse them, and swapon says EINVAL. */
 #include "swap.h"
@@ -122,12 +134,15 @@ static void blob_free(uint64_t at)
 }
 
 /* ---- a page's contents, kept: what a zram page or a swap slot holds ---- */
-enum { Z_EMPTY, Z_ZERO, Z_FILL, Z_BLOB, Z_RAW };
+enum { Z_EMPTY, Z_ZERO, Z_FILL, Z_BLOB, Z_RAW, Z_DISK };
 struct zent {
     uint64_t loc;                       /* Z_FILL: the word; Z_BLOB: the blob; Z_RAW: the frame */
     uint32_t refs;                      /* a swap slot's: page table entries naming it (0: free) */
-    uint8_t state;
+    uint8_t state;                      /* (Z_DISK: on a disk area's disk, in the slot's own place) */
+    uint8_t pad;
+    uint16_t gen;                       /* one more at each change (writeback's: still what it wrote?) */
 };
+#define SLOT_BAD 0xFFFFFFFFu            /* refs: a slot never used (a file's page not in one piece) */
 
 static struct lz_state lzs;
 static uint8_t ztmp[PAGE_SIZE];         /* (under the big lock: one at a time) */
@@ -140,6 +155,18 @@ static void zent_clear(struct zent *z)
         pool_frame_free(z->loc);
     z->state = Z_EMPTY;
     z->loc = 0;
+    z->gen++;
+}
+
+/* the RAM z takes (its blob, or its frame) */
+static uint64_t zent_bytes(const struct zent *z)
+{
+    if (z->state == Z_RAW)
+        return PAGE_SIZE;
+    if (z->state != Z_BLOB)
+        return 0;
+    const uint8_t *d = (const uint8_t *)P2V(z->loc);
+    return 2u + (uint64_t)(d[0] | d[1] << 8);
 }
 
 /* a page's 4096 bytes into z (whatever it held let go). spare: a frame the
@@ -198,6 +225,8 @@ static int zent_load(const struct zent *z, uint8_t *dst)
     case Z_RAW:
         memcpy(dst, P2V(z->loc), PAGE_SIZE);
         return 0;
+    case Z_DISK:
+        return -EIO;                    /* (read from the disk: swap_in's) */
     }
     const uint8_t *d = (const uint8_t *)P2V(z->loc);
     uint16_t n = (uint16_t)(d[0] | d[1] << 8);
@@ -387,6 +416,7 @@ long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n,
             return (long)n;
         if (z->swap || z->d->opens || mount_uses(z->d))
             return -EBUSY;
+        bcache_drop_disk(z->d);         /* (its cached blocks: of what goes now) */
         zram_reset(z);
         return (long)n;
     case ZA_MEM_LIMIT:
@@ -405,15 +435,73 @@ struct area {
     int on;
     int closing;                        /* swapoff under way: nothing new goes there */
     int prio;
-    struct zram *z;                     /* its device's pages are its slots */
+    struct zram *z;                     /* zram's: its device's pages are its slots (0: a disk's, a file's) */
+    struct zent *ents;                  /* the slots */
     uint64_t slots;                     /* 1 .. slots-1 usable (0 is the header) */
     uint64_t used;
+    uint64_t bad;                       /* slots never used (SLOT_BAD) */
     uint64_t next;                      /* where the search for a free slot starts */
+    struct blkdev *bd;                  /* a disk's or a file's: where the slots are */
+    struct inode *ip;                   /* the device node or the file (held) */
+    uint64_t *sect;                     /* a file's: each slot's first sector (NO_SECT: none) */
+    uint64_t sect_pages;                /* (sect's size, in frames) */
+    uint64_t hand;                      /* kswapd0's clock */
+    uint64_t staged;                    /* slots whose page is still in RAM only */
+    int io;                             /* reads and writes under way (swapoff waits for them) */
+    int full;                           /* zram's pool at its mem_limit: the next area takes them (till one goes) */
+    int file;
     char name[64];
 };
+#define NO_SECT (~0ull)
+/* an area's slots at most: what a swap entry holds (sv: area << 32 | slot,
+   plus one). 32-bit ports keep less in a page table entry: ARMv6 2^25
+   slots, riscv32 and MIPS 2^26 (their vm_set_soft refuses more) */
+#define SLOTS_MAX (sizeof(void *) == 4 ? (1ULL << 25) : (1ULL << 32) - 1)
 static struct area areas[SWAP_AREAS];
 int swap_used;
-static uint64_t pswpin, pswpout;
+static uint64_t pswpin, pswpout, zswpin, zswpout, zswpwb;
+
+/* zswap's parameters: the share of RAM a disk area's pool may take, the
+   share past which kswapd0 writes it out (and down to 10 points below) */
+static int zswap_on = 1, zswap_pct = 20, zswap_accept = 90;
+static uint64_t stage_bytes, stage_ents;        /* disk areas' pages still in RAM */
+static struct proc *wb_thread;
+static uint8_t *wb_buf;
+#define WB_BATCH 16
+static int wb_chan, wb_done, wb_running, wb_force;
+static uint64_t wb_progress;
+
+static uint64_t stage_max(void)
+{
+    uint64_t m = frames_total() * (uint64_t)zswap_pct / 100 * PAGE_SIZE;
+    return zswap_on ? m : 256 * PAGE_SIZE;      /* (off: a little, written out at once) */
+}
+
+static int staged(const struct area *a, const struct zent *z)
+{
+    return !a->z && (z->state == Z_BLOB || z->state == Z_RAW);
+}
+
+/* z (of a) let go of; a staged page's RAM no longer counted */
+static void ent_clear(struct area *a, struct zent *z)
+{
+    if (staged(a, z)) {
+        stage_bytes -= zent_bytes(z);
+        stage_ents--;
+        a->staged--;
+    }
+    zent_clear(z);
+}
+
+static uint64_t slot_sector(const struct area *a, uint64_t s)
+{
+    return a->sect ? a->sect[s] : s * (PAGE_SIZE / 512);
+}
+
+static uint64_t area_free(const struct area *a)
+{
+    return a->slots - 1 - a->bad - a->used;
+}
 
 /* sv: (area << 32 | slot) + 1 */
 static struct zent *ent_of(uint64_t sv, struct area **ap)
@@ -426,7 +514,7 @@ static struct zent *ent_of(uint64_t sv, struct area **ap)
     }
     if (ap)
         *ap = &areas[a];
-    return &areas[a].z->ents[s];
+    return &areas[a].ents[s];
 }
 
 /* a free slot in the best area with one: its sv, or 0 */
@@ -434,7 +522,7 @@ static uint64_t slot_alloc(struct area **ap)
 {
     struct area *best = 0;
     for (int i = 0; i < SWAP_AREAS; i++)
-        if (areas[i].on && !areas[i].closing && areas[i].used < areas[i].slots - 1 &&
+        if (areas[i].on && !areas[i].closing && !areas[i].full && area_free(&areas[i]) &&
             (!best || areas[i].prio > best->prio))
             best = &areas[i];
     if (!best)
@@ -445,7 +533,7 @@ static uint64_t slot_alloc(struct area **ap)
             s -= best->slots - 1;       /* (wraps to 1) */
         if (s == 0)
             continue;
-        if (best->z->ents[s].refs == 0) {
+        if (best->ents[s].refs == 0) {
             best->next = s + 1 < best->slots ? s + 1 : 1;
             *ap = best;
             return ((uint64_t)(best - areas) << 32 | s) + 1;
@@ -468,9 +556,11 @@ void swap_put(uint64_t sv)
     if (!e || !e->refs)
         return;
     if (--e->refs == 0) {
-        zent_clear(e);
+        ent_clear(a, e);
+        a->full = 0;
         a->used--;
-        a->z->stored--;
+        if (a->z)
+            a->z->stored--;
     }
 }
 
@@ -490,7 +580,8 @@ void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi)
    0, -ENOMEM (no frame: the caller makes room and tries again), -EIO */
 int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
 {
-    struct zent *e = ent_of(sv, 0);
+    struct area *a;
+    struct zent *e = ent_of(sv, &a);
     if (!e)
         return -EIO;
     uint64_t pa = frame_alloc_at(va);
@@ -500,9 +591,30 @@ int swap_in(struct proc *p, uint64_t va, uint64_t sv, uint64_t flags)
         frame_free(pa);
         return -ENOMEM;
     }
-    if (zent_load(e, P2V(pa)) < 0) {
-        frame_free(pa);
-        return -EIO;
+    if (e->state == Z_DISK) {
+        /* read from the disk, asleep: the slot held meanwhile; then the
+           entry looked at again (another thread may have brought the page
+           in, or let it go: the fault is just tried again) */
+        struct mm *mm = p->mm;
+        e->refs++;
+        a->io++;
+        int r = blk_io(a->bd, slot_sector(a, (sv - 1) & 0xFFFFFFFFu), P2V(pa), PAGE_SIZE / 512, 0);
+        if (--a->io == 0)
+            wakeup(&a->io);
+        if (r < 0 || p->mm != mm || vm_get_soft(mm->pml4, va) != sv) {
+            if (r < 0)
+                kprintf("swap: a page did not read from %s (%d)\n", a->name, r);
+            frame_free(pa);
+            swap_put(sv);
+            return r < 0 ? -EIO : 0;
+        }
+        e->refs--;                      /* (ours: the entry's own still held) */
+    } else {
+        if (zent_load(e, P2V(pa)) < 0) {
+            frame_free(pa);
+            return -EIO;
+        }
+        zswpin += staged(a, e);         /* (from the pool before a disk) */
     }
     vm_set_soft(p->mm->pml4, va, 0);
     if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
@@ -540,12 +652,21 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
     uint64_t sv = slot_alloc(&a);
     if (!sv)
         return -1;
-    struct zent *z = &a->z->ents[(sv - 1) & 0xFFFFFFFFu];
+    struct zent *z = &a->ents[(sv - 1) & 0xFFFFFFFFu];
+    if (!a->z && stage_bytes + PAGE_SIZE > stage_max()) {
+        wb_force = 1;                   /* (the pool before the disk is full: kswapd0 writes) */
+        wakeup(&wb_chan);
+        return -1;
+    }
     vm_unmap(pml4, va);
     tlb_defer_now();                    /* (no thread writes it through an old translation now) */
     uint64_t spare = pa;
-    if (zent_store(z, P2V(pa), &spare, a->z->limit) < 0) {
+    if (zent_store(z, P2V(pa), &spare, a->z ? a->z->limit : 0) < 0) {
         vm_map(pml4, va, pa, e & (PTE_U | PTE_W | PTE_NX));   /* (put back as it was) */
+        if (a->z && a->z->limit) {
+            a->full = 1;                /* (its pool at mem_limit: the next area, if any) */
+            return 0;
+        }
         return -1;
     }
     if (vm_set_soft(pml4, va, sv) < 0) {
@@ -561,7 +682,16 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
     }
     z->refs = 1;
     a->used++;
-    a->z->stored++;
+    if (a->z)
+        a->z->stored++;
+    else if (staged(a, z)) {
+        stage_bytes += zent_bytes(z);
+        stage_ents++;
+        a->staged++;
+        zswpout++;
+        if (!wb_running && stage_bytes > stage_max() / 100 * (uint64_t)(zswap_on ? zswap_accept : 0))
+            wakeup(&wb_chan);
+    }
     if (spare)
         frame_free(spare);              /* (its contents kept elsewhere) */
     swap_used = 1;
@@ -579,7 +709,7 @@ uint64_t swap_reclaim(uint64_t want, struct memcg *of)
 {
     int any = 0;
     for (int i = 0; i < SWAP_AREAS; i++)
-        any |= areas[i].on && !areas[i].closing && areas[i].used < areas[i].slots - 1;
+        any |= areas[i].on && !areas[i].closing && !areas[i].full && area_free(&areas[i]) != 0;
     if (!any || !want)
         return 0;
     uint64_t got = 0;
@@ -592,22 +722,182 @@ uint64_t swap_reclaim(uint64_t want, struct memcg *of)
                 p->mm->swap_gen == scan_gen)
                 continue;
             p->mm->swap_gen = scan_gen;
-            for (struct vma *v = p->mm->vmas; v && got < want; v = v->next) {
-                if (!may_scan(v))
-                    continue;
-                for (uint64_t va = vm_next(p->mm->pml4, v->start, v->end); va < v->end && got < want;
-                     va = vm_next(p->mm->pml4, va + PAGE_SIZE, v->end)) {
-                    int r = page_out(p, v, va, of, pass);
-                    if (r < 0)
-                        return got;
-                    got += (uint64_t)r;
+            /* from its clock hand (low addresses not asked first each time)
+               to its end, then from its start up to the hand */
+            struct mm *mm = p->mm;
+            uint64_t hand = mm->swap_hand, last = hand;
+            int stop = 0;
+            for (int round = 0; round < 2 && !stop && got < want; round++) {
+                uint64_t lo = round ? 0 : hand, hi = round ? hand : USER_TOP;
+                for (struct vma *v = mm->vmas; v && got < want && !stop; v = v->next) {
+                    if (!may_scan(v) || v->end <= lo || v->start >= hi)
+                        continue;
+                    uint64_t a = v->start > lo ? v->start : lo, b = v->end < hi ? v->end : hi;
+                    for (uint64_t va = vm_next(mm->pml4, a, b); va < b && got < want;
+                         va = vm_next(mm->pml4, va + PAGE_SIZE, b)) {
+                        int r = page_out(p, v, va, of, pass);
+                        if (r < 0) {
+                            stop = 1;
+                            break;
+                        }
+                        got += (uint64_t)r;
+                        last = va + PAGE_SIZE;
+                    }
                 }
+                if (!round && got < want && !stop)
+                    last = 0;           /* (its end reached: from its start next time) */
             }
+            mm->swap_hand = last;
+            if (stop)
+                return got;
             if (got >= want)
                 scan_from = (i + 1) % proc_hi;
         }
     }
     return got;
+}
+
+/* ---- kswapd0: disk areas' pages out of RAM, onto their disks ---- */
+static int wb_want(void)
+{
+    if (!stage_ents)
+        return 0;
+    if (wb_force || !zswap_on)
+        return 1;
+    uint64_t hi = stage_max() / 100 * (uint64_t)zswap_accept;
+    uint64_t lo = hi > stage_max() / 10 ? hi - stage_max() / 10 : 0;
+    return stage_bytes > (wb_running ? lo : hi);
+}
+
+/* a run of a's staged slots written: how many (0: none to write) */
+static int wb_area(struct area *a)
+{
+    uint64_t s0 = 0;
+    for (uint64_t k = 0; k < a->slots && !s0; k++) {
+        uint64_t s = (a->hand + k) % a->slots;
+        if (s && a->ents[s].refs && a->ents[s].refs != SLOT_BAD && staged(a, &a->ents[s]))
+            s0 = s;
+    }
+    if (!s0)
+        return 0;
+    uint32_t max = blk_max(a->bd) / (PAGE_SIZE / 512);
+    if (max > WB_BATCH)
+        max = WB_BATCH;
+    uint16_t gens[WB_BATCH];
+    uint32_t n = 0;
+    uint64_t sec = slot_sector(a, s0);
+    while (n < max && s0 + n < a->slots) {
+        struct zent *z = &a->ents[s0 + n];
+        if (!z->refs || z->refs == SLOT_BAD || !staged(a, z) ||
+            slot_sector(a, s0 + n) != sec + (uint64_t)n * (PAGE_SIZE / 512))
+            break;
+        if (zent_load(z, wb_buf + (uint64_t)n * PAGE_SIZE) < 0)
+            break;
+        gens[n++] = z->gen;
+    }
+    a->hand = s0 + (n ? n : 1);
+    if (!n)
+        return 0;
+    a->io++;
+    int r = blk_io(a->bd, sec, wb_buf, n * (PAGE_SIZE / 512), 1);       /* (asleep) */
+    if (--a->io == 0)
+        wakeup(&a->io);
+    if (r < 0) {
+        kprintf("swap: %u pages did not write to %s (%d): kept in RAM\n", n, a->name, r);
+        return 0;
+    }
+    for (uint32_t k = 0; k < n; k++) {
+        struct zent *z = &a->ents[s0 + k];
+        if (z->gen == gens[k] && z->refs && staged(a, z)) {    /* (still that page) */
+            ent_clear(a, z);
+            z->state = Z_DISK;
+            zswpwb++;
+        }
+    }
+    wb_progress++;
+    wakeup(&wb_done);
+    return (int)n;
+}
+
+static void wb_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (!wb_want()) {
+            wb_running = 0;
+            wb_force = 0;
+            wakeup(&wb_done);
+            sleep_nointr(&wb_chan);
+            continue;
+        }
+        wb_running = 1;
+        int did = 0;
+        for (int i = 0; i < SWAP_AREAS && wb_want(); i++)
+            if (areas[i].on && !areas[i].closing && !areas[i].z && areas[i].staged)
+                did += wb_area(&areas[i]);
+        if (!did) {                     /* (nothing it could write: a while, then again) */
+            wb_force = 0;
+            wakeup(&wb_done);
+            sleep_nointr_until(&wb_chan, ticks + HZ / 10);
+        }
+    }
+}
+
+/* out of memory: RAM held by pages on their way to a disk written out
+   first. 1: some went (try again), 0: none to wait for */
+int swap_wait(void)
+{
+    if (!stage_ents || !wb_thread || !current || current == wb_thread)
+        return 0;
+    uint64_t was = wb_progress;
+    wb_force = 1;
+    wakeup(&wb_chan);
+    sleep_until(&wb_done, ticks + HZ / 5);
+    return wb_progress != was;
+}
+
+/* /sys/module/zswap/parameters/NAME */
+long zswap_param(int which, uint64_t off, void *buf, uint64_t n, int write)
+{
+    char t[32];
+    int *v = which == ZS_ENABLED ? &zswap_on : which == ZS_MAX_POOL ? &zswap_pct :
+             which == ZS_ACCEPT ? &zswap_accept : 0;
+    if (!write) {
+        if (which == ZS_ENABLED)
+            ksnprintf(t, sizeof t, "%c\n", zswap_on ? 'Y' : 'N');
+        else if (which == ZS_COMPRESSOR)
+            ksnprintf(t, sizeof t, "lz4\n");
+        else if (v)
+            ksnprintf(t, sizeof t, "%d\n", *v);
+        else
+            return -EINVAL;
+        return text_out(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (off || n >= sizeof t)
+        return -EINVAL;
+    memcpy(t, buf, n);
+    t[n] = 0;
+    if (n && t[n - 1] == '\n')
+        t[n - 1] = 0;
+    if (which == ZS_COMPRESSOR)
+        return strcmp(t, "lz4") ? -EINVAL : (long)n;
+    if (which == ZS_ENABLED) {
+        if (!strcmp(t, "Y") || !strcmp(t, "y") || !strcmp(t, "1"))
+            zswap_on = 1;
+        else if (!strcmp(t, "N") || !strcmp(t, "n") || !strcmp(t, "0"))
+            zswap_on = 0;
+        else
+            return -EINVAL;
+    } else {
+        uint64_t x;
+        if (!v || size_in(t, &x) < 0 || x > 100 || (which == ZS_MAX_POOL && x == 0))
+            return -EINVAL;
+        *v = (int)x;
+    }
+    wakeup(&wb_chan);
+    return (long)n;
 }
 
 /* ---- swapon, swapoff, /proc/swaps ---- */
@@ -630,6 +920,85 @@ static struct zram *zram_of(struct inode *ip)
 
 extern int vm_soft_ok;                  /* (uvm.c: the arch keeps swap entries) */
 
+/* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page:
+   the slots (1 .. last_page, within pages), or 0 */
+static uint64_t header_slots(const uint8_t *hdr, uint64_t pages)
+{
+    if (memcmp(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10))
+        return 0;
+    uint32_t version, last;
+    memcpy(&version, hdr + 1024, 4);
+    memcpy(&last, hdr + 1028, 4);
+    if (version != 1 || last < 1)
+        return 0;
+    uint64_t slots = (uint64_t)last + 1 < pages ? (uint64_t)last + 1 : pages;
+    if (slots > SLOTS_MAX)
+        slots = SLOTS_MAX;              /* (the rest of a big disk not used) */
+    return slots < 2 ? 0 : slots;
+}
+
+static void area_free_tables(struct area *ar)
+{
+    if (!ar->z && ar->ents)
+        kpages_free(ar->ents, (ar->slots * sizeof *ar->ents + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (ar->sect)
+        kpages_free(ar->sect, ar->sect_pages);
+    if (ar->ip) {
+        if (ar->file)
+            ar->ip->execs--;
+        inode_drop(ar->ip);
+    }
+    memset(ar, 0, sizeof *ar);
+}
+
+/* a file's pages' places on its disk (fiemap): each slot's sector, NO_SECT
+   for a page not in one piece; -EINVAL: holes */
+static int file_map(struct area *ar, struct inode *ip, uint64_t pages)
+{
+    ar->sect_pages = (pages * sizeof(uint64_t) + PAGE_SIZE - 1) / PAGE_SIZE;
+    ar->sect = kpages_alloc(ar->sect_pages);
+    if (!ar->sect)
+        return -ENOMEM;
+    for (uint64_t s = 0; s < pages; s++)
+        ar->sect[s] = NO_SECT;
+    struct fs_extent *ext = kmalloc(64 * sizeof *ext);
+    if (!ext)
+        return -ENOMEM;
+    uint64_t at = 0, end = pages * PAGE_SIZE;
+    int r = 0;
+    while (at < end) {
+        int last = 0;
+        long k = ip->ops->fiemap(ip, at, end - at, ext, 64, &last);
+        if (k < 0) {
+            r = (int)k;
+            break;
+        }
+        if (k == 0)
+            break;
+        for (long i = 0; i < k; i++) {
+            struct fs_extent *x = &ext[i];
+            if (x->logical > at) {
+                r = -EINVAL;            /* (a hole: as Linux, "swapfile has holes") */
+                break;
+            }
+            uint64_t xe = x->logical + x->length;
+            for (uint64_t s = (x->logical + PAGE_SIZE - 1) / PAGE_SIZE; s < pages && (s + 1) * PAGE_SIZE <= xe; s++) {
+                uint64_t ph = x->physical + (s * PAGE_SIZE - x->logical);
+                if (ph % 512 == 0)
+                    ar->sect[s] = ph / 512;
+            }
+            if (xe > at)
+                at = xe;
+        }
+        if (r < 0 || last)
+            break;
+    }
+    kfree(ext);
+    if (!r && at < end)
+        r = -EINVAL;
+    return r;
+}
+
 long swap_on(const char *path, int flags)
 {
     if (!capable(CAP_SYS_ADMIN))
@@ -643,78 +1012,163 @@ long swap_on(const char *path, int flags)
     int r = fs_lookup(current->cwd, path, &ip);
     if (r < 0)
         return r;
-    struct zram *z = zram_of(ip);
-    if (!z)
-        return -EINVAL;                 /* (zram only, for now: a disk or a file, ticket 0216's next step) */
-    if (z->swap)
-        return -EBUSY;
-    if (!z->ents)
-        return -EINVAL;
-    /* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page */
-    static uint8_t hdr[PAGE_SIZE];
-    if (zent_load(&z->ents[0], hdr) < 0)
-        return -EIO;
-    if (memcmp(hdr + PAGE_SIZE - 10, "SWAPSPACE2", 10))
-        return -EINVAL;
-    uint32_t version, last;
-    memcpy(&version, hdr + 1024, 4);
-    memcpy(&last, hdr + 1028, 4);
-    if (version != 1 || last < 1)
-        return -EINVAL;
-    uint64_t slots = (uint64_t)last + 1 < z->pages ? (uint64_t)last + 1 : z->pages;
-    if (slots < 2)
-        return -EINVAL;
     int a = -1;
-    for (int i = 0; i < SWAP_AREAS; i++)
-        if (!areas[i].on) {
+    for (int i = 0; i < SWAP_AREAS; i++) {
+        if (areas[i].on && (areas[i].ip == ip || (areas[i].z && areas[i].z == zram_of(ip))))
+            return -EBUSY;
+        if (!areas[i].on && a < 0)
             a = i;
-            break;
-        }
+    }
     if (a < 0)
         return -EPERM;                  /* (Linux's answer past MAX_SWAPFILES) */
-    /* the device's pages past the header: swap's from now (what was there goes) */
-    for (uint64_t s = 1; s < slots; s++) {
-        if (z->ents[s].state != Z_EMPTY)
-            z->stored--;
-        zent_clear(&z->ents[s]);
-        z->ents[s].refs = 0;
-    }
     struct area *ar = &areas[a];
     memset(ar, 0, sizeof *ar);
+    static uint8_t hdr[PAGE_SIZE];
+    uint64_t slots;
+    struct zram *z = zram_of(ip);
+    if (z) {
+        if (!z->ents)
+            return -EINVAL;
+        if (zent_load(&z->ents[0], hdr) < 0)
+            return -EIO;
+        if (!(slots = header_slots(hdr, z->pages)))
+            return -EINVAL;
+        /* the device's pages past the header: swap's from now (what was there goes) */
+        for (uint64_t s = 1; s < slots; s++) {
+            if (z->ents[s].state != Z_EMPTY)
+                z->stored--;
+            zent_clear(&z->ents[s]);
+            z->ents[s].refs = 0;
+        }
+        ar->z = z;
+        ar->ents = z->ents;
+        ksnprintf(ar->name, sizeof ar->name, "/dev/%s", z->d->name);
+    } else {
+        uint64_t pages;
+        int type = (int)(ip->mode & S_IFMT);
+        if (type == S_IFBLK) {
+            ar->bd = blk_find(ip->rdev);
+            if (!ar->bd)
+                return -ENXIO;
+            if (mount_uses(ar->bd))
+                return -EBUSY;
+            pages = ar->bd->sectors / (PAGE_SIZE / 512);
+            ksnprintf(ar->name, sizeof ar->name, "/dev/%s", ar->bd->name);
+        } else if (type == S_IFREG) {
+            if (!ip->ops || !ip->ops->fiemap || !(ar->bd = blk_find(ip->dev)))
+                return -EINVAL;         /* (a file on a disk only: its pages' places known) */
+            if (ip->writers > 0)
+                return -ETXTBSY;
+            pages = ip->size / PAGE_SIZE;
+            ar->file = 1;
+            ksnprintf(ar->name, sizeof ar->name, "%s", path);
+        } else
+            return -EINVAL;
+        if (ar->bd->readonly) {
+            memset(ar, 0, sizeof *ar);
+            return -EROFS;
+        }
+        if (pages < 2) {
+            memset(ar, 0, sizeof *ar);
+            return -EINVAL;
+        }
+        if (ar->file && (r = file_map(ar, ip, pages)) < 0) {
+            area_free_tables(ar);
+            return r;
+        }
+        if (slot_sector(ar, 0) == NO_SECT ||
+            (r = blk_io(ar->bd, slot_sector(ar, 0), hdr, PAGE_SIZE / 512, 0)) < 0 ||
+            !(slots = header_slots(hdr, pages))) {
+            area_free_tables(ar);
+            return r < 0 ? r : -EINVAL;
+        }
+        if (!wb_buf && !(wb_buf = kpages_alloc(WB_BATCH))) {
+            area_free_tables(ar);
+            return -ENOMEM;
+        }
+        if (!wb_thread && !(wb_thread = kthread_create(wb_main, 0, "kswapd0", 0))) {
+            area_free_tables(ar);
+            return -ENOMEM;
+        }
+        uint64_t fr = (slots * sizeof(struct zent) + PAGE_SIZE - 1) / PAGE_SIZE;
+        ar->ents = kpages_alloc(fr);
+        if (!ar->ents) {
+            area_free_tables(ar);
+            return -ENOMEM;
+        }
+        memset(ar->ents, 0, fr * PAGE_SIZE);
+        ar->slots = slots;              /* (area_free_tables' size from now) */
+        for (uint64_t s = 1; s < slots; s++)
+            if (slot_sector(ar, s) == NO_SECT) {
+                ar->ents[s].refs = SLOT_BAD;
+                ar->bad++;
+            }
+        if (ar->bad >= slots - 1) {
+            area_free_tables(ar);
+            return -EINVAL;
+        }
+        inode_hold(ip);
+        ar->ip = ip;
+        if (ar->file)
+            ip->execs++;                /* (nobody writes it meanwhile: ETXTBSY) */
+    }
+    /* the device's cached blocks: stale from now (swap writes around the
+       cache); a write refused while it is swap (zram's) not kept dirty */
+    struct blkdev *cd = z ? z->d : ar->file ? 0 : ar->bd;
+    if (cd)
+        bcache_drop_disk(cd);
     ar->on = 1;
-    ar->z = z;
     ar->slots = slots;
     ar->next = 1;
+    ar->hand = 1;
     ar->prio = (flags & SWAP_FLAG_PREFER) ? (flags & SWAP_FLAG_PRIO_MASK) : next_prio--;
-    ksnprintf(ar->name, sizeof ar->name, "/dev/%s", z->d->name);
-    z->swap = a + 1;
+    if (z)
+        z->swap = a + 1;
     changed(&swap_changes);
     return 0;
 }
 
-/* every page of area a back in: 0, or -ENOMEM (those in so far stay in) */
+/* every page of area a back in: 0, or -ENOMEM, -EIO (those in so far stay
+   in). A read from a disk sleeps: the address space looked up again after */
 static int bring_back(int a)
 {
     for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
+    again:
         if (p->state == P_UNUSED || p->state == P_ZOMBIE || !p->mm)
             continue;
-        for (struct vma *v = p->mm->vmas; v; v = v->next) {
-            uint64_t pml4 = p->mm->pml4;
-            for (uint64_t va = vm_next_soft(pml4, v->start, v->end); va < v->end;
-                 va = vm_next_soft(pml4, va + PAGE_SIZE, v->end)) {
-                uint64_t sv = vm_get_soft(pml4, va);
-                if (!sv || ((sv - 1) >> 32) != (uint64_t)a)
-                    continue;
-                uint64_t fl = (v->prot ? PTE_U : 0) | ((v->prot & PROT_WRITE) ? PTE_W : 0) |
-                              ((v->prot & PROT_EXEC) ? 0 : PTE_NX);
-                int r = swap_in(p, va, sv, fl);
-                if (r < 0)
-                    return r;           /* (-ENOMEM: no room for it: swapoff says so) */
+        struct mm *mm = p->mm;
+        for (uint64_t va = vm_next_soft(mm->pml4, 0, USER_TOP); va < USER_TOP;
+             va = vm_next_soft(mm->pml4, va + PAGE_SIZE, USER_TOP)) {
+            uint64_t sv = vm_get_soft(mm->pml4, va);
+            if (!sv || ((sv - 1) >> 32) != (uint64_t)a)
+                continue;
+            struct vma *v = uvm_find(p, va);
+            if (!v) {                   /* (cannot be: munmap lets go of them) */
+                vm_set_soft(mm->pml4, va, 0);
+                swap_put(sv);
+                continue;
             }
+            uint64_t fl = (v->prot ? PTE_U : 0) | ((v->prot & PROT_WRITE) ? PTE_W : 0) |
+                          ((v->prot & PROT_EXEC) ? 0 : PTE_NX);
+            int r = swap_in(p, va, sv, fl);
+            if (r < 0)
+                return r;               /* (-ENOMEM: no room for it: swapoff says so) */
+            if (p->mm != mm)
+                goto again;
         }
     }
     return 0;
+}
+
+/* the area path names */
+static int area_of(struct inode *ip)
+{
+    struct zram *z = zram_of(ip);
+    for (int i = 0; i < SWAP_AREAS; i++)
+        if (areas[i].on && ((z && areas[i].z == z) || (!areas[i].z && areas[i].ip == ip)))
+            return i;
+    return -1;
 }
 
 long swap_off(const char *path)
@@ -725,22 +1179,29 @@ long swap_off(const char *path)
     int r = fs_lookup(current->cwd, path, &ip);
     if (r < 0)
         return r;
-    struct zram *z = zram_of(ip);
-    if (!z || !z->swap)
+    int a = area_of(ip);
+    if (a < 0 || areas[a].closing)
         return -EINVAL;
-    int a = z->swap - 1;
-    areas[a].closing = 1;
+    struct area *ar = &areas[a];
+    ar->closing = 1;
     r = bring_back(a);
+    while (ar->io)
+        sleep_nointr(&ar->io);          /* (kswapd0's write, a fault's read) */
     uint64_t left = 0;
-    for (uint64_t sl = 1; sl < areas[a].slots; sl++)
-        left += z->ents[sl].refs != 0;
+    for (uint64_t sl = 1; sl < ar->slots; sl++)
+        left += ar->ents[sl].refs != 0 && ar->ents[sl].refs != SLOT_BAD;
     if (r < 0 || left) {
-        areas[a].closing = 0;
+        ar->closing = 0;
         return r < 0 ? r : -EBUSY;
     }
-    areas[a].on = 0;
-    areas[a].closing = 0;
-    z->swap = 0;
+    if (ar->z)
+        ar->z->swap = 0;
+    if (!ar->file)
+        bcache_drop_disk(ar->z ? ar->z->d : ar->bd);    /* (what was cached of it: stale) */
+    for (uint64_t sl = 1; sl < ar->slots; sl++)
+        if (ar->ents[sl].refs != SLOT_BAD)
+            ent_clear(ar, &ar->ents[sl]);
+    area_free_tables(ar);               /* (on, closing: 0) */
     changed(&swap_changes);
     return 0;
 }
@@ -753,7 +1214,7 @@ long swap_proc_swaps(char *buf, uint64_t n)
         struct area *a = &areas[i];
         if (!a->on)
             continue;
-        uint64_t size = (a->slots - 1) * 4, used = a->used * 4;
+        uint64_t size = (a->slots - 1 - a->bad) * 4, used = a->used * 4;
         char name[48];                  /* (Linux's: the name padded to 40; ksnprintf has no %*s) */
         int k = ksnprintf(name, sizeof name, "%s", a->name);
         while (k < 40)
@@ -762,7 +1223,7 @@ long swap_proc_swaps(char *buf, uint64_t n)
             name[k++] = ' ';
         name[k] = 0;
         len += ksnprintf(buf + len, n - (uint64_t)len, "%s%s\t%llu\t%s%llu\t%s%d\n", name,
-                         "partition", (unsigned long long)size, size < 10000000 ? "\t" : "",
+                         a->file ? "file\t" : "partition", (unsigned long long)size, size < 10000000 ? "\t" : "",
                          (unsigned long long)used, used < 10000000 ? "\t" : "", a->prio);
     }
     return len < (long)n ? len : (long)n;
@@ -773,7 +1234,7 @@ void swap_totals(uint64_t *total_kb, uint64_t *free_kb)
     uint64_t t = 0, u = 0;
     for (int i = 0; i < SWAP_AREAS; i++)
         if (areas[i].on) {
-            t += areas[i].slots - 1;
+            t += areas[i].slots - 1 - areas[i].bad;
             u += areas[i].used;
         }
     *total_kb = t * 4;
@@ -784,4 +1245,11 @@ void swap_counts(uint64_t *in, uint64_t *out)
 {
     *in = pswpin;
     *out = pswpout;
+}
+
+void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb)
+{
+    *zin = zswpin;
+    *zout = zswpout;
+    *wb = zswpwb;
 }

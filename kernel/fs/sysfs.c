@@ -394,6 +394,11 @@ static long zram_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
     return d ? zram_attr(d, (int)((uint32_t)ip->arg >> 24), off, buf, n, write) : -ENODEV;
 }
 
+static long zswap_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    return zswap_param((int)ip->arg, off, buf, n, write);
+}
+
 static void block_dir(struct blkdev *d, char *dir, size_t n)
 {
     if (d->partno)
@@ -2263,6 +2268,16 @@ void sysfs_init(void)
     text("kernel/uevent_helper", "\n");
     mkdirs("kernel/mm/transparent_hugepage");
     rw_file("kernel/mm/transparent_hugepage/enabled", 0644, thp_rw, 0);
+    if (SWAP) {                         /* (Linux's zswap: the pool in front of a swap disk) */
+        static const char *const zs[ZS_N] = { "enabled", "max_pool_percent", "accept_threshold_percent",
+                                              "compressor" };
+        mkdirs("module/zswap/parameters");
+        for (int i = 0; i < ZS_N; i++) {
+            char p[64];
+            ksnprintf(p, sizeof p, "module/zswap/parameters/%s", zs[i]);
+            rw_file(p, 0644, zswap_file, i);
+        }
+    }
     rw_file("kernel/mm/transparent_hugepage/defrag", 0644, thp_rw, 1);
     text("kernel/mm/transparent_hugepage/hpage_pmd_size", "%lu\n", 2UL << 20);
     rw_file("power/state", 0644, power_state, 0);

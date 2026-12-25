@@ -166,6 +166,7 @@ struct mm {
     struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
     uint64_t stack_guard;       /* no MMU: the main stack's lowest words, a pattern checked (0: none) */
     uint64_t swap_gen;          /* mm/swap.c: the reclaim pass that last looked at it */
+    uint64_t swap_hand;         /* mm/swap.c: where its clock looks next (0: from its start) */
     int lock_future;            /* mlockall(MCL_FUTURE): new regions VMA_LOCKED */
 };
 
