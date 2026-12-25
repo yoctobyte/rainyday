@@ -56,7 +56,7 @@ for name in "${names[@]}"; do
     nppinst32)  # (an NSIS installer, 32-bit, silent: /S /D= (last, unquoted); the installed 32-bit Notepad++ opens hello.txt)
                 pre+=" && ../../apps/nppinst32/npp.8.7.5.Installer.exe /S '/D=C:\\apps\\npp32' > /tmp/bg-inst.out 2>&1; echo \"rulsw: app> installer status \$?\"; ls ../../apps/npp32 | sed 's/^/rulsw: app> installed: /'"
                 dlls+=" comctl32.dll shell32.dll ole32.dll oleaut32.dll uxtheme.dll comdlg32.dll msimg32.dll version.dll dbghelp.dll wininet.dll shlwapi.dll imm32.dll"
-                app='../npp32/notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' out=('rulsw: app> installer status 0' 'rulsw: app> installed: notepad++.exe') extra=60 ;;
+                app='../npp32/notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++*' out=('rulsw: app> installer status 0' 'rulsw: app> installed: notepad++.exe') extra=60 ;;
     winforms)   # (.NET: wine-mono where ReactOS's mscoree looks, C:\ReactOS\mono\mono-2.0; its mcs, a .NET program,
                 #  compiles user/apps/nethello.cs; that WinForms program runs: its window, red, and what it wrote)
                 pre+=" && mkdir -p ../mono && mv ../../apps/winforms ../mono/mono-2.0 && mkdir ../../apps/winforms && cp /tmp/nethello.cs ../../apps/"
@@ -96,7 +96,7 @@ for name in "${names[@]}"; do
                      "rulsw: log: ros: [0-9]*: \(err:([^)]*) \)\{0,1\}the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
                      'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
-    notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++' ;;   # (its title: the file's whole path)
+    notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++*' ;;   # (its title: the file's whole path, and ' [Administrator]' from Windows 6 on)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     sumatrapdf-print)   # (a program's printing, 0137: SumatraPDF prints hello.pdf to File Printer, C:\print.prn;
                 #  NOT draws the pages as PDF; the PDF rendered here has the file's red and its text)

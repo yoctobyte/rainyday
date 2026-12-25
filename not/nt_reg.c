@@ -527,6 +527,28 @@ static void set_sz(const char *path, const char *name, const char *s)
         set_value(k, name, REG_SZ, w, (uint32_t)n * 2);
 }
 
+/* Windows' own folders, as a 64-bit Windows has them (HKLM ...\Windows\CurrentVersion), when a saved
+   registry lacks them: Inno Setup (32-bit) stops at "Failed to get path of 64-bit Program Files directory"
+   without ProgramFilesDir in the 64-bit view; the 32-bit names are there as well (ProgramFilesDir (x86)) */
+static void shell_dirs(void)
+{
+    static const char *cv = "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
+    static const char *v[][2] = {
+        { "ProgramFilesDir", "C:\\Program Files" },
+        { "CommonFilesDir", "C:\\Program Files\\Common Files" },
+        { "ProgramFilesDir (x86)", "C:\\Program Files (x86)" },
+        { "CommonFilesDir (x86)", "C:\\Program Files (x86)\\Common Files" },
+        { "ProgramW6432Dir", "C:\\Program Files" },
+        { "CommonW6432Dir", "C:\\Program Files\\Common Files" },
+    };
+    struct rkey *k = walk(cv, 2, 0, 0);
+    if (!k)
+        return;
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
+        if (!value(k, v[i][0]))
+            set_sz(cv, v[i][0], v[i][1]);
+}
+
 /* the machine's identity, from Linux, in volatile keys (never written:
    the host's, each start): its name (as NetBIOS: upper case, 15 at
    most) and DNS host and domain name */
@@ -1045,6 +1067,7 @@ void reg_init(void)
     sam_setup_start();
     user_keys();
     identity();
+    shell_dirs();
     pnp_init();                         /* (before the adapters: their devices) */
     adapters();
     hardware();
