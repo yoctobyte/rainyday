@@ -4,20 +4,31 @@
 # yet), in rulswtest's APP mode. Checks each step, the window read back, and keeps the picture.
 # The VM has 2 GiB: softpipe and wined3d together do not fit in the suite's 512 MiB. One VM (the lock taken here).
 #   tools/ntd3d9-check.sh KERNEL BUSYBOX [PICTURE.ppm]
+#   WOW32=dir (and ROS_SYSWOW64): the program 32-bit, WoW64's (tools/wow32-build.sh with WINE32 and MESA32: 0200)
 #   MESA_OUT=dir: Mesa's DLLs (default tools/mesa-build.sh's); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
-mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
-[[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
 w=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-d3d9.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid || exit 1
+if [[ -n ${WOW32:-} ]]; then            # (32-bit: WOW32's d3d/ntd3d9.exe and mesa/, Wine's i386 d3d9 in its syswow64;
+  mesa=$WOW32/mesa                      #  ROS_SYSWOW64 as rulswtest's: 0200)
+  [[ -f $mesa/opengl32.dll && -f $WOW32/d3d/ntd3d9.exe && -f $WOW32/d3d9.dll && -n ${ROS_SYSWOW64:-} ]] ||
+    { echo "ntd3d9-check: WOW32 needs mesa/, d3d/ntd3d9.exe, d3d9.dll (tools/wow32-build.sh WINE32, MESA32) and ROS_SYSWOW64"; exit 1; }
+  cp "$WOW32/d3d/ntd3d9.exe" "$w/"
+  dlls='' a32='user32.dll gdi32.dll advapi32.dll ole32.dll version.dll setupapi.dll winmm.dll'   # (what Wine's i386 d3d9, wined3d
+  extra="d3d9.dll=$WOW32/d3d9.dll wined3d.dll=$WOW32/wined3d.dll" pre=' /tmp/d3d9.dll /tmp/wined3d.dll'   #  and Mesa import, from syswow64; those beside the program)
+else
+  mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
+  [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
+  ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid || exit 1
+  dlls='d3d9.dll' a32='' extra='' pre=''
+fi
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPSHOT="$w/shot" APPDLLS='d3d9.dll' APP='ntd3d9.exe 5' \
-  APPFILES="ntd3d9.exe=$w/ntd3d9.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll" \
-  APPPRE='cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .' "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+  APPSECS=150 APPSHOT="$w/shot" APPDLLS="$dlls" APP32DLLS="$a32" APP='ntd3d9.exe 5' \
+  APPFILES="ntd3d9.exe=$w/ntd3d9.exe opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll $extra" \
+  APPPRE="cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll$pre ." "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1
 for l in 'rulsw: app status 0' 'rulsw: app> ntd3d9: Direct3DCreate9 made' 'rulsw: app> ntd3d9: CreateDevice 00000000' \
          'rulsw: app> ntd3d9: DrawPrimitiveUP 00000000' 'rulsw: app> ntd3d9: Present 00000000' \

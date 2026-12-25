@@ -7,6 +7,7 @@
 # i686-w64-mingw32-gcc builds them (seven has none: built where it is, and given as WOW32=dir).
 #   tools/wow32-build.sh OUTDIR
 #   ROS_SYSWOW64=dir  ReactOS's i386 system32 (ucrtbase, kernel32: the runtime's)
+#   WINE32=dir, MESA32=dir  Wine's and Mesa's i386 DLLs (Direct3D, below)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
@@ -48,6 +49,16 @@ ntsock -lws2_32 -luser32
 nttext -luser32 -lgdi32
 ntpath -luser32 -lgdi32
 LIST
+# Direct3D for 32-bit programs: Wine's i386 DLLs (tools/wine-build.sh WINE_ARCH=i386: WINE32=dir) in syswow64 in
+# ReactOS's ones' place, as the 64-bit side's (0145); Mesa's i386 GL (tools/mesa-build.sh MESA_ARCH=i386: MESA32=dir)
+# in mesa/, per program as the 64-bit side's; d3d/ntd3d9.exe, tools/ntd3d9-check.sh's program (WOW32=1)
+if [[ -n ${WINE32:-} ]]; then
+  for f in "$WINE32"/*.dll; do cp "$f" "$out/"; done
+fi
+if [[ -n ${MESA32:-} ]]; then
+  mkdir -p "$out/mesa" && cp "$MESA32/opengl32.dll" "$MESA32/libgallium_wgl.dll" "$out/mesa/"
+fi
+mkdir -p "$out/d3d" && "$CC" -O2 -w -o "$out/d3d/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid
 if [[ -n ${ROS_SYSWOW64:-} ]]; then
   WINRT_ARCH=i386 MINGW_CC=$CC ROS_SYSTEM32=$ROS_SYSWOW64 "$here/not-winrt.sh" "$out/winrt" > /dev/null
 else

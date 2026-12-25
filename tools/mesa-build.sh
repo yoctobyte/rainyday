@@ -10,6 +10,7 @@
 #   MESA_WORK=DIR (tarball, source, build; default /scratch/rainyday/us/mesa)  MESA_PY=a venv with meson, mako
 #   NOTGPU=1: with gallium's virgl too, over NOT's \\.\NotGpu to the host's GPU (ticket 0120): tools/mesa-notgpu.patch
 #             applied to a source of its own; default OUTDIR .../out-notgpu. Without not-gpu it falls back to softpipe
+#   MESA_ARCH=i386: built 32-bit (syswow64's, for WoW64's wined3d: 0200); default OUTDIR .../out-i386
 set -euo pipefail
 pin() { sed -n "s/^$1=\([^ #]*\).*/\1/p" "$(dirname "$0")/../not/upstream.conf"; }   # (not/upstream.conf: 0146)
 ver=$(pin MESA_VERSION)
@@ -29,6 +30,10 @@ vk=
 if ((venus)); then
   phash=$(cat "$here/mesa-notgpu.patch" "$here/mesa-venus.patch" | sha256sum | cut -c1-12)
   osuf=-venus vk=virtio ssuf=" venus-$phash"
+fi
+T=x86_64-w64-mingw32 cpuf=x86_64 cpu=x86_64
+if [[ ${MESA_ARCH:-x86_64} == i386 ]]; then   # (32-bit, for syswow64: WoW64's wined3d, 0200)
+  T=i686-w64-mingw32 cpuf=x86 cpu=i686 osuf+=-i386 ssuf+=" i386"
 fi
 out=${1:-$work/out$osuf}
 py=${MESA_PY:-/scratch/rainyday/us/venv}
@@ -58,18 +63,18 @@ if ((notgpu)); then                     # (the patched source: its own, made aga
   fi
   src=$psrc
 fi
-cat > "$work/mingw64.txt" <<EOF
+cat > "$work/mingw-$cpu.txt" <<EOF
 [binaries]
-c = 'x86_64-w64-mingw32-gcc'
-cpp = 'x86_64-w64-mingw32-g++'
-ar = 'x86_64-w64-mingw32-ar'
-strip = 'x86_64-w64-mingw32-strip'
-windres = 'x86_64-w64-mingw32-windres'
+c = '$T-gcc'
+cpp = '$T-g++'
+ar = '$T-ar'
+strip = '$T-strip'
+windres = '$T-windres'
 pkg-config = 'false'
 [host_machine]
 system = 'windows'
-cpu_family = 'x86_64'
-cpu = 'x86_64'
+cpu_family = '$cpuf'
+cpu = '$cpu'
 endian = 'little'
 EOF
 b=$work/build-$(echo "$stamp" | sha256sum | cut -c1-12)     # (a build per version and options)
@@ -109,15 +114,15 @@ void rainyday_qsort_s(void *b, size_t n, size_t size, int (*cmp)(void *, const v
 void (*__imp_rainyday_qsort_s)(void *, size_t, size_t, int (*)(void *, const void *, const void *), void *) =
     rainyday_qsort_s;
 EOF
-x86_64-w64-mingw32-gcc -O2 -Wall -c -o "$b/qsort_s.o" "$b/qsort_s.c"
+$T-gcc -O2 -Wall -c -o "$b/qsort_s.o" "$b/qsort_s.c"
 export PATH=$py/bin:$PATH
-[[ -f $b/build.ninja ]] || meson setup "$b" "$src" --cross-file "$work/mingw64.txt" "${opts[@]}" \
+[[ -f $b/build.ninja ]] || meson setup "$b" "$src" --cross-file "$work/mingw-$cpu.txt" "${opts[@]}" \
   -Dc_link_args="-static -static-libgcc $b/qsort_s.o" -Dcpp_link_args="-static -static-libgcc -static-libstdc++ $b/qsort_s.o"
 ( ulimit -v 4000000; timeout 7200 nice -n 19 ninja -C "$b" -j2 )
 for n in opengl32 libgallium_wgl; do
   dll=$(find "$b" -name $n.dll | head -1)
   [[ -n $dll ]] || { echo "mesa-build: no $n.dll built"; exit 1; }
-  x86_64-w64-mingw32-strip -o "$out/$n.dll" "$dll"
+  $T-strip -o "$out/$n.dll" "$dll"
 done
 if ((venus)); then
   dll=$(find "$b" -name libvulkan_virtio.dll | head -1)
