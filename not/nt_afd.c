@@ -514,10 +514,12 @@ static void op_signal(struct aop *o, uint32_t st, uint64_t info)
 {
     if (!process_alive(o->pid))
         return;
-    if (o->kept && o->iosb32) {
+    if (o->iosb32) {                    /* (a 32-bit program's own block; before its call is answered wow64's too: a
+                                           call that then says STATUS_PENDING is not copied back by wow64) */
         uint32_t io32[2] = { st, (uint32_t)info };
         poke(o->pid, o->iosb32, io32, sizeof io32);
-    } else
+    }
+    if (!o->kept || !o->iosb32)
         write_iosb(o->pid, o->iosb, st, info);
     if (o->event)
         event_obj_set(o->event, 1);
