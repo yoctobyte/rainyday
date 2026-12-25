@@ -9,6 +9,10 @@
    call until a reply names its MessageId; a server's receive waits in its call until its queue has a message.
    Messages are copied whole (the PORT_MESSAGE, TotalLength bytes); no port sections (views: none).
 
+   A 32-bit caller's (WoW64, 0219: NtWow64Call, nt_csr.c) the same: its messages kept in x64's layout here, read and
+   written in i386's (a header of 0x18: ClientId 8, MessageId 0x10, ClientViewSize 0x14), its handles and contexts 4
+   bytes; either end may be either.
+
    NOT itself is the security reference monitor's end: \SeRmCommandPort accepts lsass at once and answers its
    logon session calls (success); \SeLsaInitEvent is there for lsass to set. */
 #include <stdint.h>
@@ -161,9 +165,67 @@ static uint64_t handle_for(struct call *c, struct lport *p)
     return hv;
 }
 
+#define HDR32 0x18                      /* (i386's PORT_MESSAGE) */
+
+/* a handle, a context or a pointer-sized count out: the caller's size */
+static int put_ptr(struct call *c, uint64_t at, uint64_t v)
+{
+    if (c->wow) {
+        uint32_t v32 = (uint32_t)v;
+        return poke(c->q.pid, at, &v32, 4);
+    }
+    return poke(c->q.pid, at, &v, 8);
+}
+
+/* a message (x64's layout, len bytes) out to the caller, in its layout */
+static int msg_write(struct call *c, uint64_t at, const uint8_t *m, uint32_t len)
+{
+    if (!c->wow)
+        return poke(c->q.pid, at, m, len);
+    uint8_t n[MAXMSG];
+    if (len < HDR)
+        return 1;
+    memcpy(n, m, 8);                    /* (the lengths, Type, DataInfoOffset) */
+    *(uint16_t *)(n + 2) = (uint16_t)(len - (HDR - HDR32));
+    if (*(uint16_t *)(n + 6))
+        *(uint16_t *)(n + 6) = (uint16_t)(*(uint16_t *)(n + 6) - (HDR - HDR32));
+    *(uint32_t *)(n + 8) = (uint32_t)*(const uint64_t *)(m + 8);
+    *(uint32_t *)(n + 0xC) = (uint32_t)*(const uint64_t *)(m + 0x10);
+    *(uint32_t *)(n + 0x10) = *(const uint32_t *)(m + 0x18);
+    *(uint32_t *)(n + 0x14) = (uint32_t)*(const uint64_t *)(m + 0x20);
+    memcpy(n + HDR32, m + HDR, len - HDR);
+    return poke(c->q.pid, at, n, len - (HDR - HDR32));
+}
+
+/* a 32-bit caller's PORT_MESSAGE, widened to x64's; its length (0: bad) */
+static uint32_t msg_read32(struct call *c, uint64_t at, uint8_t *m)
+{
+    uint8_t h[HDR32];
+    if (!at || peek(c->q.pid, at, h, HDR32))
+        return 0;
+    uint32_t total = *(uint16_t *)(h + 2), data = *(uint16_t *)h;
+    if (total < HDR32)
+        total = HDR32 + data;
+    if (total + (HDR - HDR32) > MAXMSG || data > total - HDR32 ||
+        (total > HDR32 && peek(c->q.pid, at + HDR32, m + HDR, total - HDR32)))
+        return 0;
+    memcpy(m, h, 8);
+    *(uint16_t *)(m + 2) = (uint16_t)(total + (HDR - HDR32));
+    if (*(uint16_t *)(h + 6))
+        *(uint16_t *)(m + 6) = (uint16_t)(*(uint16_t *)(h + 6) + (HDR - HDR32));
+    *(uint64_t *)(m + 8) = *(uint32_t *)(h + 8);
+    *(uint64_t *)(m + 0x10) = *(uint32_t *)(h + 0xC);
+    *(uint32_t *)(m + 0x18) = *(uint32_t *)(h + 0x10);
+    *(uint32_t *)(m + 0x1C) = 0;
+    *(uint64_t *)(m + 0x20) = *(uint32_t *)(h + 0x14);
+    return total + (HDR - HDR32);
+}
+
 /* the caller's PORT_MESSAGE (header and data), checked; its length (0: bad) */
 static uint32_t msg_read(struct call *c, uint64_t at, uint8_t *m)
 {
+    if (c->wow)
+        return msg_read32(c, at, m);
     if (!at || peek(c->q.pid, at, m, HDR))
         return 0;
     uint32_t total = *(uint16_t *)(m + 2), data = *(uint16_t *)m;
@@ -191,7 +253,7 @@ static int deliver(struct lwait *w, struct lmsg *m)
     if (type != LPC_CONNECTION_REQUEST && m->from && m->from->peer)
         ctx = m->from->peer->ctx;       /* (the server's port for that client: its context) */
     struct call *c = w->c;
-    if (poke(c->q.pid, w->buf, m->data, m->len) || (w->ctxp && poke(c->q.pid, w->ctxp, &ctx, 8))) {
+    if (msg_write(c, w->buf, m->data, m->len) || (w->ctxp && put_ptr(c, w->ctxp, ctx))) {
         done(c, STATUS_ACCESS_VIOLATION);
         return 0;
     }
@@ -272,9 +334,11 @@ void nt_create_port(struct call *c)
     snprintf(p->name, sizeof p->name, "%s", name);
     p->maxinfo = (uint32_t)arg(c, 2);
     uint32_t mm = (uint32_t)arg(c, 3);
+    if (mm && c->wow)                   /* (i386's lengths: its header 0x10 shorter) */
+        mm += HDR - HDR32;
     p->maxmsg = mm && mm < MAXMSG ? mm : MAXMSG;
     uint64_t hv = handle_for(c, p);
-    if (!hv || poke(c->q.pid, arg(c, 0), &hv, 8)) {
+    if (!hv || put_ptr(c, arg(c, 0), hv)) {
         if (hv)
             handle_free(c->q.pid, hv);
         else
@@ -343,6 +407,7 @@ void lpc_connect(struct call *c, const char *name, int secure)
     *(uint16_t *)m = (uint16_t)infolen;
     *(uint16_t *)(m + 2) = (uint16_t)(HDR + infolen);
     msg_stamp(c, m, LPC_CONNECTION_REQUEST, cp->conn_id);
+    *(uint64_t *)(m + 0x20) = 0;
     memcpy(m + HDR, cp->info, infolen);
     enqueue(conn, cp, m, HDR + infolen);
 }
@@ -358,10 +423,11 @@ static void connect_answer(struct lport *cp, uint32_t st)
     if (st == STATUS_SUCCESS) {
         uint64_t info = arg(c, a_(c, 6)), infolenp = arg(c, a_(c, 7)), mm = arg(c, a_(c, 5));
         uint64_t hv = handle_for(c, cp);
+        uint32_t maxmsg = cp->maxmsg - (c->wow ? HDR - HDR32 : 0);
         if (!hv)
             st = STATUS_INSUFFICIENT_RESOURCES;
-        else if (poke(c->q.pid, arg(c, 0), &hv, 8) || (info && cp->info_len && poke(c->q.pid, info, cp->info, cp->info_len)) ||
-                 (infolenp && poke(c->q.pid, infolenp, &cp->info_len, 4)) || (mm && poke(c->q.pid, mm, &cp->maxmsg, 4))) {
+        else if (put_ptr(c, arg(c, 0), hv) || (info && cp->info_len && poke(c->q.pid, info, cp->info, cp->info_len)) ||
+                 (infolenp && poke(c->q.pid, infolenp, &cp->info_len, 4)) || (mm && poke(c->q.pid, mm, &maxmsg, 4))) {
             handle_free(c->q.pid, hv);
             st = STATUS_ACCESS_VIOLATION;
         }
@@ -415,7 +481,7 @@ void nt_accept_connect_port(struct call *c)
     if (!(arg(c, 3) & 0xFF)) {
         connect_answer(cp, STATUS_PORT_CONNECTION_REFUSED);
         if (arg(c, 0))
-            poke(c->q.pid, arg(c, 0), &(uint64_t){ 0 }, 8);
+            put_ptr(c, arg(c, 0), 0);
         done(c, STATUS_SUCCESS);
         return;
     }
@@ -434,7 +500,7 @@ void nt_accept_connect_port(struct call *c)
     sp->peer = cp;
     cp->peer = sp;
     cp->accepted = 1;
-    if (arg(c, 0) && poke(c->q.pid, arg(c, 0), &hv, 8)) {
+    if (arg(c, 0) && put_ptr(c, arg(c, 0), hv)) {
         done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
@@ -483,7 +549,7 @@ static void send_msg(struct call *c, int wait)
         uint32_t rl = internal_reply(m, len);
         if (wait) {
             msg_stamp(c, m, LPC_REPLY, id);
-            done(c, poke(c->q.pid, arg(c, 2), m, rl) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+            done(c, msg_write(c, arg(c, 2), m, rl) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
         } else
             done(c, STATUS_SUCCESS);
         return;
@@ -519,7 +585,7 @@ static uint32_t reply_to(struct call *c, uint64_t at)
         if (w->kind == W_REPLY && w->id == id) {
             struct call *wc = w->c;
             *(uint16_t *)(m + 4) = LPC_REPLY;
-            done(wc, poke(wc->q.pid, w->buf, m, len) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+            done(wc, msg_write(wc, w->buf, m, len) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
             wait_free(w);
             return 0;
         }

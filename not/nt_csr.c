@@ -222,11 +222,7 @@ static void connect_port(struct call *c, int secure)
     }
     size_t n = strlen(name);
     if (n < 8 || strcmp(name + n - 8, "\\ApiPort")) {     /* (any other: an LPC port, nt_port.c's) */
-        if (c->wow) {                   /* (a 32-bit program's LPC: not yet, 0200) */
-            done(c, STATUS_NOT_SUPPORTED);
-            return;
-        }
-        lpc_connect(c, name, secure);
+        lpc_connect(c, name, secure);   /* (a 32-bit program's too: nt_port.c reads its layouts, 0219) */
         return;
     }
     /* the client's view of its section: PORT_VIEW Length 0, SectionHandle 8, SectionOffset 0x10, ViewSize 0x18 */
@@ -296,7 +292,7 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
 
 void nt_request_wait_reply_port(struct call *c)
 {
-    if (!c->wow && port_handle_is_lpc(c->q.pid, arg(c, 0))) {
+    if (port_handle_is_lpc(c->q.pid, arg(c, 0))) {
         nt_request_wait_reply_port_lpc(c);
         return;
     }
@@ -432,7 +428,9 @@ void nt_register_thread_terminate_port(struct call *c)
 /* ---- NtWow64Call(kind, args): a 32-bit program's calls that Wine's wow64 has no thunk for (WoW64, 0200) ----
    notext's Wow64SystemServiceEx sends them here: kind 1 NtConnectPort, 2 NtSecureConnectPort, 3
    NtRequestWaitReplyPort, 4 NtRegisterThreadTerminatePort (CSR's: no LPC thunks in Wine), 5 NtCreateThread
-   (nt_thread.c: Wine's is a stub), 7 NtCreateProcessEx (nt_spawn.c: Wine 11's a stub too); args the 32-bit call's
+   (nt_thread.c: Wine's is a stub), 7 NtCreateProcessEx (nt_spawn.c: Wine 11's a stub too); 8-16 an LPC server's
+   (nt_port.c, 0219: Wine's stubs): NtCreatePort, NtCreateWaitablePort, NtListenPort, NtAcceptConnectPort,
+   NtCompleteConnectPort, NtReplyPort, NtReplyWaitReceivePort, ...Ex, NtRequestPort; args the 32-bit call's
    arguments (ULONGs, in the client). They become the call's own (zero-extended), the structures behind them read
    in i386's layouts (c->wow) */
 void nt_wow64_call(struct call *c)
@@ -465,6 +463,14 @@ void nt_wow64_call(struct call *c)
     case 4: nt_register_thread_terminate_port(c); return;
     case 5: nt_wow64_create_thread(c); return;
     case 7: nt_create_process_ex(c); return;
+    case 8: case 9: nt_create_port(c); return;
+    case 10: nt_listen_port(c); return;
+    case 11: nt_accept_connect_port(c); return;
+    case 12: nt_complete_connect_port(c); return;
+    case 13: nt_reply_port(c); return;
+    case 14: nt_reply_wait_receive_port(c); return;
+    case 15: nt_reply_wait_receive_port_ex(c); return;
+    case 16: nt_request_port(c); return;
     }
     done(c, STATUS_INVALID_PARAMETER);
 }

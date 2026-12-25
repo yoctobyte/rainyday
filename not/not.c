@@ -170,7 +170,12 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n)
 {
     uint64_t root = 0, name = 0;
-    if (!oa || peek(c->q.pid, oa + 8, &root, 8) || peek(c->q.pid, oa + 0x10, &name, 8))
+    uint32_t o32[3], us32[2];           /* (a 32-bit caller's, WoW64: Length, RootDirectory 4, ObjectName 8) */
+    if (c->wow) {
+        if (!oa || peek(c->q.pid, oa, o32, sizeof o32))
+            return STATUS_ACCESS_VIOLATION;
+        root = o32[1], name = o32[2];
+    } else if (!oa || peek(c->q.pid, oa + 8, &root, 8) || peek(c->q.pid, oa + 0x10, &name, 8))
         return STATUS_ACCESS_VIOLATION;
     size_t at = 0;
     if (root) {
@@ -181,6 +186,9 @@ uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n)
         if (at >= n)
             return STATUS_OBJECT_NAME_INVALID;
     }
+    if (name && c->wow)                 /* (its UNICODE_STRING: Length, MaximumLength, Buffer 4) */
+        return peek(c->q.pid, name, us32, 8) || read_wstr(c, us32[1], us32[0] & 0xFFFF, buf + at, n - at)
+               ? STATUS_ACCESS_VIOLATION : 0;
     return name ? read_ustr(c, name, buf + at, n - at) : (buf[at] = 0, 0);
 }
 

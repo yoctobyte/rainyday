@@ -1115,6 +1115,15 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
         case 195: return notext_NtWow64Call(4, args);    /* NtRegisterThreadTerminatePort */
         case 55: return notext_NtWow64Call(5, args);     /* NtCreateThread (Wine's: a stub) */
         case 50: return notext_NtWow64Call(7, args);     /* NtCreateProcessEx (Wine 11's: a SYSCALL_STUB) */
+        case 48: return notext_NtWow64Call(8, args);     /* NtCreatePort: an LPC server's calls (Wine's: stubs; 0219) */
+        case 58: return notext_NtWow64Call(9, args);     /* NtCreateWaitablePort */
+        case 100: return notext_NtWow64Call(10, args);   /* NtListenPort */
+        case 0: return notext_NtWow64Call(11, args);     /* NtAcceptConnectPort */
+        case 31: return notext_NtWow64Call(12, args);    /* NtCompleteConnectPort */
+        case 202: return notext_NtWow64Call(13, args);   /* NtReplyPort */
+        case 203: return notext_NtWow64Call(14, args);   /* NtReplyWaitReceivePort */
+        case 204: return notext_NtWow64Call(15, args);   /* NtReplyWaitReceivePortEx */
+        case 207: return notext_NtWow64Call(16, args);   /* NtRequestPort */
         }
     if (table == 1)                     /* (win32k's: NOT's, ReactOS's i386 numbers: not/w32ksvc32.lst) */
         return notext_NtWow64Call(6 | id << 8, args);
