@@ -241,7 +241,7 @@ static void core(void)
         put(CG "/cgroup.procs", me);    /* (the core file is not its cgroup's to pay for) */
         if (out < 12 * 1024 || (in & 1))
             _exit(1);
-        abort();
+        kill(getpid(), SIGABRT);        /* (pxx's abort() exits with 134) */
     }
     waitpid(c, &st, 0);
     check("pages out, the lone one too", !WIFEXITED(st));

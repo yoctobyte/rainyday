@@ -28,6 +28,12 @@
 #include <unistd.h>
 
 static int bad;
+#ifndef NT_SIGINFO                      /* (pxx's elf.h) */
+#define NT_SIGINFO 0x53494749
+#endif
+#ifndef NT_FILE
+#define NT_FILE 0x46494C45
+#endif
 #define CHECK(c, ...) do { if (!(c)) { int e_ = errno; printf("coretest: FAIL " __VA_ARGS__); printf(" (errno %d)\n", e_); bad = 1; } } while (0)
 
 static char self[256], dir[64];
@@ -96,7 +102,7 @@ static int crash(int how, pid_t *pid)
             raise(SIGTERM);
         if (how & SEGV)
             *(volatile int *)nowhere = 1;
-        abort();
+        kill(getpid(), SIGABRT);        /* (pxx's abort() exits with 134) */
     }
     int st = 0;
     while (waitpid(*pid, &st, 0) < 0 && errno == EINTR)
@@ -104,18 +110,18 @@ static int crash(int how, pid_t *pid)
     return st;
 }
 
+/* a file, mapped: a core's holes (a pxx program's heap) take no memory */
 static char *load(const char *path, size_t *n)
 {
     struct stat st;
     int fd = open(path, O_RDONLY);
-    if (fd < 0 || fstat(fd, &st) < 0)
+    if (fd < 0)
         return 0;
-    char *b = malloc((size_t)st.st_size + 1);
-    size_t k = 0;
-    for (ssize_t r; k < (size_t)st.st_size && (r = read(fd, b + k, (size_t)st.st_size - k)) > 0;)
-        k += (size_t)r;
+    char *b = fstat(fd, &st) < 0 || !st.st_size ? MAP_FAILED : mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    *n = k;
+    if (b == MAP_FAILED)
+        return 0;
+    *n = (size_t)st.st_size;
     return b;
 }
 
@@ -192,7 +198,7 @@ static void look(const char *path, pid_t pid, int sig, int threads)
     m = at(b, n, (uintptr_t)shown);
     CHECK(m && !strcmp(m, "a page of text"), "an anonymous page: %s", m ? m : "not there");
     CHECK(!at(b, n, (uintptr_t)hidden), "MADV_DONTDUMP's page is there");
-    free(b);
+    munmap(b, n);
 }
 
 static int none(void)                   /* no file "core" here */
@@ -275,7 +281,7 @@ static void unreadable(void)
     int fd = open("prog", O_CREAT | O_WRONLY | O_TRUNC, 0755);
     CHECK(b && write(fd, b, n) == (ssize_t)n, "a copy of the program");
     close(fd);
-    free(b);
+    munmap(b, n);
     int r = seen("./prog");
     CHECK(r == 7, "a program one may read: %d", r);
     CHECK(chmod("prog", 0711) == 0, "chmod");
@@ -290,7 +296,7 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-dumpable"))
         return prctl(PR_GET_DUMPABLE);
     if (argc > 1 && !strcmp(argv[1], "-crash"))
-        abort();
+        kill(getpid(), SIGABRT);        /* (pxx's abort() exits with 134) */
     char was[256] = "", pidwas[16] = "", limwas[16] = "", path[256], text[512], want[512];
     struct stat st;
     pid_t pid;
@@ -385,7 +391,7 @@ int main(int argc, char **argv)
     size_t n = 0;
     char *b = load("core", &n);
     CHECK(WCOREDUMP(s) && b && !at(b, n, (uintptr_t)shown), "without anonymous memory: it is there (%#x)", s);
-    free(b);
+    munmap(b, n);
     unlink("core");
     CHECK(put("/proc/self/coredump_filter", "51") == 0 && get("/proc/self/coredump_filter", text, sizeof text) > 0 && !strcmp(text, "00000033\n"), "coredump_filter back: %s", text);
 

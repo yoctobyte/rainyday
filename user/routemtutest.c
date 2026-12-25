@@ -29,6 +29,12 @@
 #include <unistd.h>
 
 static int bad, nl, fa, ia;
+#ifndef IPV6_MTU_DISCOVER               /* (pxx's netinet/in.h) */
+#define IPV6_MTU_DISCOVER 23
+#endif
+#ifndef IPV6_MTU
+#define IPV6_MTU 24
+#endif
 #define CHECK(c, ...) do { if (!(c)) { int e_ = errno; printf("routemtutest: FAIL " __VA_ARGS__); printf(" (errno %d)\n", e_); bad = 1; } } while (0)
 
 static uint8_t req[1024];
