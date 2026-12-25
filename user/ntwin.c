@@ -327,6 +327,11 @@ int main(void)
         GetWindowTextA(an, at, 32);
         char d1[32] = "", d2[32] = "";     /* (when wrong: which path: DefWindowProcA's, the A-W conversion's) */
         LRESULT n1 = DefWindowProcA(an, WM_GETTEXT, 32, (LPARAM)d1);
+        WCHAR d5[32] = L"";
+        ULONG r5 = 0;
+        LONG (WINAPI *mb2u)(WCHAR *, ULONG, ULONG *, const char *, ULONG) =
+            (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlMultiByteToUnicodeN");
+        LONG s5 = mb2u ? mb2u(d5, sizeof d5, &r5, "Ansi title", 10) : -1;
         WCHAR d3[32] = L"", d4[32] = L"";
         LRESULT n3 = DefWindowProcW(an, WM_GETTEXT, 32, (LPARAM)d3);
         int lw = GetWindowTextLengthW(an), la = GetWindowTextLengthA(an), li = InternalGetWindowText(an, d4, 32);
@@ -335,8 +340,8 @@ int main(void)
         if (!wcscmp(wt, L"Ansi title") && !strcmp(at, "Ansi title"))
             printf("ntwin: CreateWindowExA's title whole\n");
         else
-            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"; DefWindowProcW %d \"%ls\" (%04x); lengths %d %d; internal %d \"%ls\"\n",
-                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2, (int)n3, d3, d3[0], lw, la, li, d4);
+            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\" (%02x %02x %02x); DefWindowProcA %d \"%s\"; converted \"%s\"; DefWindowProcW %d \"%ls\" (%04x); lengths %d %d; internal %d \"%ls\"; RtlMultiByteToUnicodeN %lx %lu \"%ls\" (%04x)\n",
+                   wt, at, (unsigned char)at[0], (unsigned char)at[1], (unsigned char)at[8], (int)n1, d1, d2, (int)n3, d3, d3[0], lw, la, li, d4, (unsigned long)s5, r5, d5, d5[0]);
     }
     {   /* key names, the keyboard type, the display devices */
         WCHAR k1[16] = L"", k2[16] = L"", k3[16] = L"", k4[4] = L"";
@@ -397,7 +402,14 @@ int main(void)
         HBITMAP b = CreateCompatibleBitmap(sdc, 4, 3);
         HGDIOBJ old = SelectObject(m, b);
         RECT r = { 0, 0, 4, 3 };
-        FillRect(m, &r, GetStockObject(WHITE_BRUSH));
+        SetLastError(0);
+        HGDIOBJ wb = GetStockObject(WHITE_BRUSH), pb = SelectObject(m, wb);
+        DWORD pe = GetLastError();
+        if (pb)
+            SelectObject(m, pb);
+        int fr = FillRect(m, &r, wb);
+        if (!pb || !fr)
+            printf("ntwin: clipboard bitmap's fill: white brush %p, selected %p (error %lu), FillRect %d\n", wb, pb, pe, fr);
         SetPixel(m, 2, 1, RGB(10, 20, 30));
         SelectObject(m, old);
         BOOL put1 = OpenClipboard(h) && EmptyClipboard() && SetClipboardData(CF_BITMAP, b) && CloseClipboard();
