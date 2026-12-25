@@ -86,7 +86,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -shared -o "$work/wow64win.dll" "$here
 wow32=0   # (0200 M1: a 32-bit program, nthello32, with ROS_SYSWOW64=ReactOS's i386 system32 (tools/ros-system32.sh, ROS_ARCH=i386))
 if [[ -n ${ROS_SYSWOW64:-} && -f $ROS_SYSWOW64/ntdll.dll ]]; then
   llb=$(ls -d /usr/lib/llvm-2[0-9]/bin 2>/dev/null | sort -V | tail -1)
-  printf 'LIBRARY kernel32.dll\nEXPORTS\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n RtlUnwind@16\n VirtualAlloc@16\n' > "$work/k32.def"
+  printf 'LIBRARY kernel32.dll\nEXPORTS\n LoadLibraryA@4\n GetProcAddress@8\n GetStdHandle@4\n WriteFile@20\n ExitProcess@4\n CreateThread@24\n WaitForSingleObject@8\n GetExitCodeThread@8\n RaiseException@16\n RtlUnwind@16\n VirtualAlloc@16\n' > "$work/k32.def"
   "$llb/llvm-dlltool" -m i386 -k -d "$work/k32.def" -l "$work/k32.lib" &&
   "$llb/clang-cl" --target=i686-pc-windows-msvc /c /O1 /GS- /Fo:"$work/h32.obj" "$here/../user/nthello32.c" >/dev/null &&
   "$llb/lld-link" /machine:x86 /entry:start /subsystem:console /nodefaultlib /safeseh:no /largeaddressaware /out:"$work/nthello32.exe" "$work/h32.obj" "$work/k32.lib" >/dev/null &&
@@ -298,7 +298,7 @@ if [[ -n $ros ]]; then
     [[ -n $w32dir ]] || echo "rulswtest: no WOW32 (nor i686-w64-mingw32-gcc): 32-bit programs without notext.dll and NOT's sound"
     for f in ${w32dir:+"$w32dir"/*.dll "$w32dir"/*.drv}; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/syswow64/${f##*/}=$f"); done
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-} ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
-      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ${APP32DLLS:-}" seen=" "
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ucrtbase.dll ${APP32DLLS:-}" seen=" "   # (ucrtbase: nthello32's log probe)
       [[ ${APPWINRT:-0} == 1 && -n ${APP32DLLS:-} ]] && todo+=" ucrtbase.dll"   # (the 32-bit UCRT's base: WINRT32's API sets over it)   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"

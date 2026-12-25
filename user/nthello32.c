@@ -13,6 +13,8 @@ __declspec(dllimport) int __stdcall GetExitCodeThread(HANDLE, DWORD *);
 __declspec(dllimport) void __stdcall RaiseException(DWORD, DWORD, DWORD, const unsigned *);
 __declspec(dllimport) void __stdcall RtlUnwind(void *, void *, void *, void *);
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, DWORD, DWORD, DWORD);
+__declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char *);
+__declspec(dllimport) void *__stdcall GetProcAddress(HANDLE, const char *);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -20,6 +22,68 @@ static void say_n(const char *m, DWORD l)
     WriteFile(GetStdHandle((DWORD)-11), m, l, &n, 0);
 }
 #define say(m) say_n(m, sizeof m - 1)   /* (no strlen: no C runtime) */
+
+int _fltused;                           /* (doubles, no C runtime: the symbol MSVC's code expects) */
+static void say_hex(const char *what, unsigned l, unsigned v)   /* ("nthello32: WHAT 0x..." with no C runtime) */
+{
+    volatile char b[80];                /* (volatile: no memcpy made of the copies) */
+    unsigned n = 0;
+    for (const char *p = "nthello32: "; *p; p++)
+        b[n++] = *p;
+    for (unsigned i = 0; i < l && n < 60; i++)
+        b[n++] = what[i];
+    b[n++] = ' ', b[n++] = '0', b[n++] = 'x';
+    for (int sh = 28; sh >= 0; sh -= 4)
+        b[n++] = "0123456789abcdef"[(v >> sh) & 15];
+    b[n++] = '\n';
+    say_n((const char *)b, n);
+}
+#define say_x(w, v) say_hex(w, sizeof w - 1, v)
+
+/* the x87 state a 32-bit thread starts with, and ucrtbase's log(4.0) both ways: its x87 log (cdecl, st0) and its
+   _libm_sse2_log_precise (xmm0 in, xmm0 out, as MSVC's /arch:SSE2 code calls it): CPython 32-bit's import random
+   stopped at "math domain error" (0200; information) */
+static void fpu_probe(void)
+{
+    struct { unsigned short cw, r0, sw, r1, tag, r2; unsigned rest[4]; } env;
+    __asm__ volatile("fnstenv %0" : "=m"(env));
+    __asm__ volatile("fldcw %0" :: "m"(env.cw));    /* (fnstenv masks the exceptions: the control word back) */
+    say_x("x87 cw", env.cw);
+    say_x("x87 sw", env.sw);
+    say_x("x87 tag", env.tag);
+    unsigned mx;
+    __asm__ volatile("stmxcsr %0" : "=m"(mx));
+    say_x("mxcsr", mx);
+    HANDLE u = LoadLibraryA("ucrtbase.dll");
+    if (!u) {
+        say("nthello32: no ucrtbase\n");
+        return;
+    }
+    double (__cdecl *lg)(double) = (double (__cdecl *)(double))GetProcAddress(u, "log");
+    void *sl = GetProcAddress(u, "_libm_sse2_log_precise");
+    static volatile double four = 4.0;
+    if (lg) {
+        double r = lg(four);
+        unsigned hi = (unsigned)(*(unsigned long long *)&r >> 32);
+        if (r > 1.386 && r < 1.387)
+            say_x("log ok, bits", hi);
+        else
+            say_x("log bad, bits", hi);
+    }
+    if (sl) {
+        double r = 0;
+        __asm__ volatile("movsd %1, %%xmm0; call *%2; movsd %%xmm0, %0"
+                         : "=m"(r) : "m"(four), "r"(sl) : "eax", "ecx", "edx", "xmm0", "xmm1", "memory");
+        unsigned hi = (unsigned)(*(unsigned long long *)&r >> 32);
+        if (r > 1.386 && r < 1.387)
+            say_x("sse2 log ok, bits", hi);
+        else
+            say_x("sse2 log bad, bits", hi);
+    }
+    __asm__ volatile("fnstenv %0" : "=m"(env));
+    __asm__ volatile("fldcw %0" :: "m"(env.cw));
+    say_x("x87 tag after", env.tag);
+}
 
 static DWORD __stdcall worker(void *p)
 {
@@ -120,5 +184,6 @@ void start(void)
         else
             say("nthello32: unwind seh failed\n");
     }
+    fpu_probe();
     ExitProcess(esp >> 31 ? 2 : 5);    /* (a 32-bit stack, below 2 GiB) */
 }

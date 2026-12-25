@@ -15,8 +15,9 @@ command -v "$CC" > /dev/null || { echo "wow32-build: no $CC" >&2; exit 1; }
 b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-wow32.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
+# (not its HeapCreate override: with it every 32-bit program overflowed its stack at its start, to be found: 0200)
 dll() { "$CC" -O2 -w -shared -static-libgcc -Wl,--kill-at "$@"; }   # (stdcall: undecorated exports, as Windows')
-grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
+grep -vE '^\s*(Nt[A-Z]|Rtl[A-Z]|Wow64|ovr_wow64_|ovr_kernel32_HeapCreate|__wine)' "$here/../not/drv/notext.def" > "$b/notext.def"
 dll -o "$out/notext.dll" "$here/../not/drv/notext.c" "$b/notext.def" -lntdll
 printf 'LIBRARY notaud.drv\nEXPORTS\nDriverProc\nwodMessage\nmxdMessage\nwidMessage\nauxMessage\n' > "$b/notaud.def"
 dll -o "$out/notaud.drv" "$here/../not/drv/notaud.c" "$b/notaud.def" -lwinmm
