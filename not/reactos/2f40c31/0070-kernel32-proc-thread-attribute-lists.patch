@@ -1,0 +1,133 @@
+--- a/dll/win32/kernel32/client/rainyday_nt6.c
++++ b/dll/win32/kernel32/client/rainyday_nt6.c
+@@ -86,3 +86,101 @@
+ {
+     UNREFERENCED_PARAMETER(Address);
+ }
++
++/*
++ * Rainyday (0200): Vista's process and thread attribute lists (STARTUPINFOEX), laid out as Wine's: a header and
++ * one { attribute, size, value } per entry. Crashpad (Audacity's crash handler) builds one for its handler
++ * process and crashed on the stubs' failure. CreateProcess does not look at them yet: a handle list's process
++ * inherits every inheritable handle, a parent attribute's has its creator for parent.
++ */
++typedef struct
++{
++    DWORD_PTR Attribute;
++    SIZE_T Size;
++    PVOID Value;
++} RAINYDAY_PROC_THREAD_ATTR;
++
++typedef struct
++{
++    DWORD Mask;                         /* (the attributes set, by number) */
++    DWORD Size;                         /* (the entries room was given for) */
++    DWORD Count;                        /* (the entries set) */
++    DWORD Pad;
++    DWORD_PTR Unknown;
++    RAINYDAY_PROC_THREAD_ATTR Attrs[1];
++} RAINYDAY_PROC_THREAD_ATTRIBUTE_LIST;
++
++#define RAINYDAY_ATTR_NUMBER     0x0000ffff
++#define RAINYDAY_ATTR_THREAD     0x00010000
++#define RAINYDAY_ATTR_INPUT      0x00020000
++
++BOOL
++WINAPI
++InitializeProcThreadAttributeList(PVOID List, DWORD Count, DWORD Flags, PSIZE_T Size)
++{
++    SIZE_T Needed = FIELD_OFFSET(RAINYDAY_PROC_THREAD_ATTRIBUTE_LIST, Attrs[Count]);
++    RAINYDAY_PROC_THREAD_ATTRIBUTE_LIST *L = List;
++
++    if (Flags)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (!Size)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (!L || *Size < Needed)
++    {
++        *Size = Needed;
++        SetLastError(ERROR_INSUFFICIENT_BUFFER);
++        return FALSE;
++    }
++    L->Mask = 0;
++    L->Size = Count;
++    L->Count = 0;
++    L->Pad = 0;
++    L->Unknown = 0;
++    *Size = Needed;
++    return TRUE;
++}
++
++BOOL
++WINAPI
++UpdateProcThreadAttribute(PVOID List, DWORD Flags, DWORD_PTR Attribute, PVOID Value, SIZE_T Size,
++                          PVOID PreviousValue, PSIZE_T ReturnSize)
++{
++    RAINYDAY_PROC_THREAD_ATTRIBUTE_LIST *L = List;
++    DWORD Number = (DWORD)(Attribute & RAINYDAY_ATTR_NUMBER);
++
++    if (!L || Flags || PreviousValue || ReturnSize || !Value || !Size || Number >= 32 ||
++        (Attribute & ~(DWORD_PTR)(RAINYDAY_ATTR_NUMBER | RAINYDAY_ATTR_THREAD | RAINYDAY_ATTR_INPUT | 0x00040000)))
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (L->Count >= L->Size)
++    {
++        SetLastError(ERROR_GEN_FAILURE);
++        return FALSE;
++    }
++    if (L->Mask & (1u << Number))
++    {
++        SetLastError(ERROR_OBJECT_NAME_EXISTS);
++        return FALSE;
++    }
++    L->Mask |= 1u << Number;
++    L->Attrs[L->Count].Attribute = Attribute;
++    L->Attrs[L->Count].Size = Size;
++    L->Attrs[L->Count].Value = Value;
++    L->Count++;
++    return TRUE;
++}
++
++VOID
++WINAPI
++DeleteProcThreadAttributeList(PVOID List)
++{
++    UNREFERENCED_PARAMETER(List);
++}
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -201,7 +201,7 @@
+ @ stub DeleteFileTransactedA
+ @ stub DeleteFileTransactedW
+ @ stdcall DeleteFileW(wstr)
+-@ stdcall -stub DeleteProcThreadAttributeList(ptr)
++@ stdcall DeleteProcThreadAttributeList(ptr)
+ @ stdcall DeleteTimerQueue(long)
+ @ stdcall DeleteTimerQueueEx(long long)
+ @ stdcall DeleteTimerQueueTimer(long long long)
+@@ -733,7 +733,7 @@
+ @ stdcall InitializeCriticalSection(ptr)
+ @ stdcall InitializeCriticalSectionAndSpinCount(ptr long)
+ @ stdcall InitializeCriticalSectionEx(ptr long long)
+-@ stdcall -stub InitializeProcThreadAttributeList(ptr long long ptr)
++@ stdcall InitializeProcThreadAttributeList(ptr long long ptr)
+ @ stdcall InitializeSListHead(ptr) ntdll.RtlInitializeSListHead
+ @ stdcall InitializeSRWLock(ptr) ntdll_vista.RtlInitializeSRWLock
+ @ stdcall -arch=i386 -ret64 InterlockedCompareExchange64(ptr double double) ntdll.RtlInterlockedCompareExchange64
+@@ -1218,7 +1218,7 @@
+ @ stdcall UnregisterWait(long)
+ @ stdcall UnregisterWaitEx(long long)
+ @ stub UpdateCalendarDayOfWeek
+-@ stdcall -stub UpdateProcThreadAttribute(ptr long ptr ptr ptr ptr ptr)
++@ stdcall UpdateProcThreadAttribute(ptr long ptr ptr ptr ptr ptr)
+ @ stdcall UpdateResourceA(long str str long ptr long)
+ @ stdcall UpdateResourceW(long wstr wstr long ptr long)
+ @ stdcall VDMConsoleOperation(long long)
