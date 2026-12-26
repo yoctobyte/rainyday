@@ -57,7 +57,7 @@ mkdir -p "$t" || exit 127
   i=255; while [ $i -gt 0 ]; do printf 'if errorlevel %d goto e%d\r\n' $i $i; i=$((i - 1)); done
   printf 'echo 0 >d:\\rc\r\ngoto end\r\n'
   i=255; while [ $i -gt 0 ]; do printf ':e%d\r\necho %d >d:\\rc\r\ngoto end\r\n' $i $i; i=$((i - 1)); done
-  printf ':end\r\n'; } > "$t/RUN.BAT"
+  printf ':end\r\nexit\r\n'; } > "$t/RUN.BAT"   # (exit: a batch run without CALL never returns to -exit's)
 $A/lib/ld-musl-x86_64.so.1 --library-path @LIBPATH@ $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
   -set "sdl output=texture" -set "mouse_capture=nomouse" -c "mount c \"$dir\"" -c "mount d \"$t\"" -c "d:\\run.bat" -exit
 st=$?
