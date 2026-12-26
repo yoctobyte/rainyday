@@ -38,9 +38,10 @@ a32="kernel32.dll user32.dll gdi32.dll advapi32.dll ole32.dll shell32.dll oleaut
 a32=$(echo $a32)
 files="otvdm.tar=$w/otvdm.tar ntdos.exe=$w/ntdos.exe WIN16OK.EXE=$w/WIN16OK.EXE"
 pre="${WIN16_DEBUG:+export WINEDEBUG=$WIN16_DEBUG; }"'mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar
-cp /tmp/ntdos.exe /tmp/WIN16OK.EXE .; cp /tmp/WIN16OK.EXE ../syswow64/'
+cp /tmp/ntdos.exe .; mkdir -p /usr/lib/not/c/w16 && cp /tmp/WIN16OK.EXE /usr/lib/not/c/w16/'   # (not in system32: otvdm
+                                                                                       #  takes that for its own)
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe WIN16OK.EXE WIN16_OK" APPFILES="$files" APPPRE="$pre" \
+  APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe C:/w16/WIN16OK.EXE WIN16_OK C:/w16" APPFILES="$files" APPPRE="$pre" \
   "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 ok=1
 for l in 'rulsw: app> ntdos: ok' 'rulsw: app status 0'; do
