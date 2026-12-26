@@ -867,7 +867,7 @@ const char *dos_runner(void)
     return access(r, X_OK) == 0 ? r : 0;
 }
 
-int dos_image(const char *path, const uint8_t *hdr, ssize_t n)
+int dos_image(const char *path, const uint8_t *hdr, long n)
 {
     if (n < 2)
         return 0;
