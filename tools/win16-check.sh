@@ -5,6 +5,7 @@
 # CreateProcess and waits; NOT gives the NE image otvdm's section and puts otvdm's name in front of its command
 # line (nt_file.c's ne_image, nt_spawn.c). In rulswtest's APP mode, with ROS_SYSWOW64 (otvdm is 32-bit: WoW64).
 #   tools/win16-check.sh KERNEL BUSYBOX      (ROS_SYSWOW64 and WOW32 as for the 32-bit checks)
+#   WIN16_DEBUG=channels: otvdm's Wine debug channels (WINEDEBUG: +module,+file, say)
 #   OTVDM_ZIP=file (default: fetched to /scratch/rainyday/us/otvdm/)   WIN16_LOG=file: the run's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,7 +37,7 @@ a32="kernel32.dll user32.dll gdi32.dll advapi32.dll ole32.dll shell32.dll oleaut
   imagehlp.dll olesvr32.dll olecli32.dll avifil32.dll dsound.dll"   # (otvdm's imports: its PE files'; its MSVC runtime: APPWINRT's 32-bit one)
 a32=$(echo $a32)
 files="otvdm.tar=$w/otvdm.tar ntdos.exe=$w/ntdos.exe WIN16OK.EXE=$w/WIN16OK.EXE"
-pre='mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar
+pre="${WIN16_DEBUG:+export WINEDEBUG=$WIN16_DEBUG; }"'mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar
 cp /tmp/ntdos.exe /tmp/WIN16OK.EXE .; cp /tmp/WIN16OK.EXE ../syswow64/'
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
   APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe WIN16OK.EXE WIN16_OK" APPFILES="$files" APPPRE="$pre" \
