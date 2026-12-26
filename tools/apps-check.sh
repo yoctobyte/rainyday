@@ -21,7 +21,8 @@ cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
 fetch=(); for n in "$@"; do case $n in dos|win16|win16gui|win16exec) ;; *) fetch+=("${n%-*}") ;; esac; done   # (0218's: no fetch)
 fetched=$("$here/apps-fetch.sh" "$cache" "${fetch[@]}" 2>&1) || { printf '%s\n' "$fetched" | tail -3; echo "apps-check: FAILED: apps-fetch"; exit 1; }
 names=("$@")
-((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print w64devkit-sh dos)
+((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep -v '^audacity32$' | grep .)   # (audacity32: asked only, ticket 0221)
+                     names+=(sumatrapdf-print w64devkit-sh dos)
                      [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui win16exec); }   # (16-bit: otvdm is 32-bit)
 failed=()
 for name in "${names[@]}"; do
