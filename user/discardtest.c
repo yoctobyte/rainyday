@@ -332,6 +332,6 @@ int main(void)
     else
         check("fitrim: the image there (units.sh needs the host's mke2fs)", 0);
     loop_tests();
-    printf("discardtest: %s\n", fails ? "FAIL" : "PASS");
+    printf("discardtest: %s\n", fails ? "FAIL" : "ok");
     return fails != 0;
 }

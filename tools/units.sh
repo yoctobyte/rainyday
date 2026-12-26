@@ -163,6 +163,15 @@ timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu h
   "${boot[@]}" </dev/null >/dev/null 2>&1
 fi
 grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|[re]ip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
-ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")
+# each test once for each time it was asked for, by its last word on itself:
+# "NAME: ok" (not the lines a test prints on its way), and no FAIL of its own
+ok=0
+for t in $(printf '%s\n' "${tests[@]}" | sort -u); do
+  asked=$(printf '%s\n' "${tests[@]}" | grep -cx -- "$t")
+  said=$(tr -d '\r' < "$work/console" | grep -acE "^$t: ok( [^ ]|\$)")
+  if grep -aqE "^$t: .*FAIL" "$work/console"; then said=0; fi
+  if ((said < asked)); then echo "units: not ok: $t"; else said=$asked; fi
+  ok=$((ok + said))
+done
 echo "units: $ok/${#tests[@]} ok$(grep -aq UNITS-DONE "$work/console" || echo ' (did not finish)')"
 [[ $ok == "${#tests[@]}" ]]

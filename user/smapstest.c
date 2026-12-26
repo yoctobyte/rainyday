@@ -109,6 +109,6 @@ int main(void)
     long nm = lines("/proc/self/maps", 0), ns = lines("/proc/self/smaps", "*");
     printf("smapstest: (maps %ld lines, smaps %ld region lines)\n", nm, ns);
     check("smaps: a block for each region of maps", nm > 3 && nm == ns);
-    printf("smapstest: %s\n", fails ? "FAIL" : "PASS");
+    printf("smapstest: %s\n", fails ? "FAIL" : "ok");
     return fails != 0;
 }
