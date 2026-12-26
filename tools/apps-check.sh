@@ -139,7 +139,9 @@ for name in "${names[@]}"; do
                 #  window titled after it; its settings in the program's own Portable Settings: in English, no
                 #  file-association question, splash screen or update check at its first run)
                 pre+=" && cp /tmp/tone.mp3 ../../apps/ && mkdir -p '../../apps/$name/Portable Settings' && printf 'WantAssociateFiles=0\\nNewPrefsInitialized=1\\nPrefsVersion=3.7.3\\n[Locale]\\nLanguage=en\\n[GUI]\\nShowSplashScreen=0\\n[Update]\\nDefaultUpdatesChecking=0\\nUpdateNoticeShown=1\\n' > '../../apps/$name/Portable Settings/audacity.cfg'"
-                app='Audacity.exe C:/apps/tone.mp3' title='*tone*' mem=2G secs=90 extra=60 ;;
+                #  (its first run's update notice, modal, holds the file back whatever its settings say: its main
+                #  window, titled Audacity, is what is checked)
+                app='Audacity.exe C:/apps/tone.mp3' title='Audacity' mem=2G secs=90 extra=60 ;;
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
     python|python32)    # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
