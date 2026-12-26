@@ -631,8 +631,15 @@ void done_value(struct call *c, uint64_t value)
     }
     if (verbose && value)
         fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
-    else if (c->traced && traced("result"))   /* (NOT_TRACE=...,result: the traced calls' answers, a wait's when it ends) */
-        fprintf(stderr, "not: %d/%d %s -> %#llx\n", c->q.pid, c->q.tid, call_name(c->q.nr), (unsigned long long)value);
+    else if (c->traced && traced("result")) { /* (NOT_TRACE=...,result: the traced calls' answers, a wait's when it
+                                                 ends; a handle made, the handle) */
+        const char *nm = call_name(c->q.nr);
+        uint64_t h = 0;
+        if (!value && c->q.nr < 0x1000 && (!strncmp(nm, "NtCreate", 8) || !strncmp(nm, "NtOpen", 6)))
+            peek(c->q.pid, c->q.arg[0], &h, 8);
+        fprintf(stderr, h ? "not: %d/%d %s -> %#llx, handle %#llx\n" : "not: %d/%d %s -> %#llx\n", c->q.pid, c->q.tid,
+                nm, (unsigned long long)value, (unsigned long long)h);
+    }
     uint64_t pt0 = prof_on > 0 ? mono_ns(CLOCK_MONOTONIC) : 0;
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
