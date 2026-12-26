@@ -11,6 +11,7 @@
 #   WIN16_GUI=1: user/win16gui.c instead (a window, painted, closed by its timer: "WIN16_GUI"; pictures taken;
 #   with WIN16_EXE its build); WIN16_EXEC=1: user/win16exec.c (WinExec of a 32-bit cmd.exe, as old installers' 16-bit
 #   stubs start their 32-bit setup: "WIN16_EXEC")
+#   WIN16_SHOT=dir: the windows' pictures kept there
 #   OTVDM_ZIP=file (default: fetched to /scratch/rainyday/us/otvdm/)   WIN16_LOG=file: the run's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -63,6 +64,7 @@ flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G ROS_SYSTEM32="${ROS_SYSTEM32
   APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe C:/w16/WIN16OK.EXE $expect C:/w16" APPFILES="$files" APPPRE="$pre" \
   APPSHOT="$w" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
 [[ -n ${WIN16_GUI:-} ]] && echo "win16-check: pictures: $(cd "$w" && ls *.ppm 2>/dev/null | tr '\n' ' ')"
+[[ -n ${WIN16_SHOT:-} ]] && mkdir -p "$WIN16_SHOT" && cp "$w"/*.ppm "$WIN16_SHOT"/ 2>/dev/null   # (WIN16_SHOT=dir: kept)
 ok=1
 needs=('rulsw: app> ntdos: ok' 'rulsw: app status 0')
 needs+=('rulsw: app> ntdos: waited 0, exit 0')   # (otvdm ends with the last task: 0068)
