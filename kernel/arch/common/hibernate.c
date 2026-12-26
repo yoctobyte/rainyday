@@ -78,6 +78,7 @@ void smp_park_here(void)
         for (;;)                        /* (it could not: park_others sees that) */
             cpu_halt();
     }
+    timer_cpu_init();                   /* (last: hib_cpu_set sets the interrupts it takes as at boot) */
     if (current)
         arch_switch_in(current);
 }
@@ -91,7 +92,6 @@ void smp_unparked(void)
     if (!s->parked)
         return;
     hib_cpu_start();
-    timer_cpu_init();
     s->parked = 0;
     __atomic_store_n(&this_cpu->online, 1, __ATOMIC_SEQ_CST);
     state_back(s);
@@ -173,6 +173,8 @@ int arch_hib_region(int i, uint64_t *lo, uint64_t *hi)
     }
     if (i == 1) {
         *lo = PAGE_ROUND_DOWN(boot_dtb), *hi = PAGE_ROUND_UP(boot_dtb + fdt_size());
+        if (*lo >= boot_beside.keep_lo && *hi <= boot_beside.keep_hi)
+            *hi = *lo;                  /* (in the next one: none) */
         return 1;
     }
     if (i == 2 && boot_beside.keep_hi > boot_beside.keep_lo) {
@@ -216,9 +218,9 @@ int arch_hibernate(struct blkdev *d)
     serial_resume();
     hib_irqs_resume();
     timer_cpu_init();
+    wake_others();
     rtc_resume();
     pci_resume_all();
-    wake_others();
     if (me)
         arch_switch_in(me);
     return r;

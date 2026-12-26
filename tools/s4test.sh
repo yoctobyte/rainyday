@@ -32,7 +32,7 @@
 #   DEVS=pci or mmio: a virtio network card and a keyboard too (mmio: they and
 #   the disks over virtio-mmio): a ping answered and keys read before and after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
-#   ARCH=aarch64, riscv64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
+#   ARCH=aarch64, riscv64, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -49,19 +49,41 @@ truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.im
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 cc -o "$work/poweroff" "$work/off.c" || exit 1
 cat > "$work/oncpu.c" <<'EOC'
-/* oncpu N: 0 if this process runs on CPU N when it asks to, for 50 ms */
+/* oncpu N: 0 if CPU N runs this process when asked, and shares its time
+   between two that never let go of it (its timer ticks) */
 #define _GNU_SOURCE
 #include <sched.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 int main(int argc, char **argv)
 {
     cpu_set_t s;
-    int n = argc > 1 ? atoi(argv[1]) : 0;
+    int n = argc > 1 ? atoi(argv[1]) : 0, bad;
+    volatile unsigned long *c = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CPU_ZERO(&s);
     CPU_SET(n, &s);
-    struct timespec t = { 0, 50000000 };
-    return sched_setaffinity(0, sizeof s, &s) || sched_getcpu() != n || nanosleep(&t, 0) || sched_getcpu() != n;
+    pid_t p[2];
+    for (int i = 0; i < 2; i++)
+        if (!(p[i] = fork())) {
+            if (sched_setaffinity(0, sizeof s, &s) || sched_getcpu() != n)
+                _exit(1);
+            for (;;)
+                c[i]++;
+        }
+    struct timespec t = { 1, 500000000 };
+    nanosleep(&t, 0);
+    bad = !c[0] || !c[1];
+    if (bad)
+        printf("s4: CPU %d: two busy programs got to %lu and %lu\n", n, c[0], c[1]);
+    kill(p[0], 9), kill(p[1], 9);
+    while (wait(0) > 0)
+        ;
+    return bad;
 }
 EOC
 cc -o "$work/oncpu" "$work/oncpu.c" || exit 1
@@ -259,7 +281,8 @@ EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
-  riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;; esac
+  riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;;
+  loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;; esac
 soft=0; [[ $arch == riscv64 ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")

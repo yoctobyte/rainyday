@@ -447,3 +447,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   before a sleep nor set it up after; now both. s4test.sh DEVS=pci|mmio (a network card that answers and keys that come, before and after) ok on
   aarch64, riscv64 and x86-64; x86-64 also GATE, IOMMU, SWAP=3 and 4, FULL and s3test.
   *Left:* a key held down when the machine sleeps stays down for programs until it is pressed again.
+- 2026-12-26: riscv64's other CPUs came back from a hibernation without their timer's interrupt (cpu_init sets what a CPU takes, after the
+  timer was on): nothing took a busy program off such a CPU. Fixed (arch/common/hibernate.c: the timer last); s4test.sh now has two busy programs
+  share each CPU, which stalled before. aarch64 and x86-64 never had it.
