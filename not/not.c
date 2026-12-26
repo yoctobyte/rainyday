@@ -1334,6 +1334,18 @@ static void call(struct call *c)
             peek(c->q.pid, c->q.teb + off + 0x24, &me, 4);
             fprintf(stderr, "not:   thread %#x; loader lock %#x: owner %#x sem %#x count %d rec %d; peb lock %#x: owner %#x "
                     "sem %#x count %d\n", me, ll, a[3], a[4], (int)a[1], (int)a[2], pl, b5[3], b5[4], (int)b5[1]);
+            uint64_t cpu = 0;
+            uint32_t esp = 0, st[256];
+            char line[1600], m[160];
+            size_t o = (size_t)snprintf(line, sizeof line, "not:   32-bit stack:");
+            if (!peek(c->q.pid, c->q.teb + 0x1488, &cpu, 8) && cpu && !peek(c->q.pid, cpu + 4 + 0xC4, &esp, 4) &&
+                !peek(c->q.pid, esp, st, sizeof st))
+                for (int i = 0, k = 0; i < 256 && k < 14 && o < sizeof line - 1; i++) {
+                    nt_where(c, st[i], m, sizeof m);
+                    if (m[0])
+                        o += (size_t)snprintf(line + o, sizeof line - o, " %s", m), k++;
+                }
+            fprintf(stderr, "%s\n", line);
         }
     }
     int w32k = c->q.nr >= 0x1000;
