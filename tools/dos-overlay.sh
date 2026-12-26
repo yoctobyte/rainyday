@@ -47,8 +47,10 @@ dir=$(dirname "$img") prog=$(basename "$img")
 [ -n "$DISPLAY$WAYLAND_DISPLAY" ] || export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 export HOME=${HOME:-/tmp} XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-/tmp/dosrun-$$}
 A=/opt/alp
-exec $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib:$A/usr/lib $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
+exec $A/lib/ld-musl-x86_64.so.1 --library-path @LIBPATH@ $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
   -set "sdl output=surface" -c "mount c \"$dir\"" -c "c:" -c "$prog$rest" -c exit
 W
+lp=$(xargs -n1 dirname < "$R/closure.list" | grep -v '/bin$' | sort -u | sed 's|^|$A|' | paste -sd:)   # (each library's
+sed -i "s|@LIBPATH@|$lp|" "$out/dosrun.sh"                                 #  directory: libpulse's RUNPATH one too)
 chmod 755 "$out/dosrun.sh"
 echo "dos-overlay: $out (alp.tar $(du -h "$out/alp.tar" | cut -f1), dosrun.sh)"
