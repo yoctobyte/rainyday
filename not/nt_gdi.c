@@ -78,6 +78,7 @@ struct gobj {
     struct rset *rs;                    /* complex regions: their rectangles (RGN_ATTR has the bounding box);
                                            DCs: a complex clip region (device coordinates; cliprect its box) */
     struct dcsave *saves;               /* DCs: SaveDC's, the latest first */
+    int arcdir;                         /* DCs: SetArcDirection's (0: AD_COUNTERCLOCKWISE, as 1) */
     int nsaves;
     uint32_t dcx;                       /* window DCs: GetDCEx's flags (0: GetDC's, BeginPaint's: by the style) */
     uint32_t *pe;                       /* palettes: their entries (PALETTEENTRY: R, G, B, flags) */
@@ -4582,6 +4583,15 @@ void nt_gdi_line_to(struct call *c)
     done_value(c, 1);
 }
 
+/* a rounded rectangle's corner test: (x, y) not beyond the w x h ellipse quarter of the corner it is in */
+static int rr_corner(int32_t x, int32_t y, int32_t l, int32_t t, int32_t r, int32_t b, double ax, double ay)
+{
+    double cx = x < l + ax ? l + ax - 0.5 : x >= r - ax ? r - ax - 0.5 : x;
+    double cy = y < t + ay ? t + ay - 0.5 : y >= b - ay ? b - ay - 0.5 : y;
+    double dx = (x - cx) / ax, dy = (y - cy) / ay;
+    return dx * dx + dy * dy <= 1.0;
+}
+
 /* NtGdiRectangle(hdc, l, t, r, b): the brush inside, the pen's outline on its edge (r and b not included) */
 void nt_gdi_rectangle(struct call *c)
 {
@@ -4657,6 +4667,185 @@ void nt_gdi_ellipse(struct call *c)
 #undef IN
     canvas_done(&v);
     done_value(c, 1);
+}
+
+/* NtGdiMaskBlt(hdcDst, x, y, cx, cy, hdcSrc, xs, ys, hbmMask, xm, ym, rop, crBack): MAKEROP4(fore, back): the
+   foreground's ROP where the mask is 1, the background's where 0. No mask, or both the same: a BitBlt. A
+   background that keeps the destination (DSTCOPY, wxWidgets' masked bitmaps): the foreground blitted, then the
+   destination put back where the mask is 0. Other backgrounds: the foreground's alone (said once) */
+void nt_gdi_mask_blt(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *sdc = arg(c, 5) ? gobj_get(arg(c, 5), LO_DC) : 0;
+    struct gobj *mk = arg(c, 8) ? gobj_get(arg(c, 8), LO_BITMAP) : 0;
+    struct img g;
+    struct dcinfo si, di;
+    int32_t ox = 0, oy = 0, x = (int32_t)arg(c, 1), y = (int32_t)arg(c, 2), w = (int32_t)arg(c, 3), h = (int32_t)arg(c, 4);
+    int32_t xm = (int32_t)arg(c, 9), ym = (int32_t)arg(c, 10);
+    uint32_t rop = (uint32_t)arg(c, 11), fore = rop & 0xFFFFFF, back = rop >> 24;
+    int have = sdc && !dc_source(sdc, &g, &ox, &oy, &si);
+    if (!dc || w <= 0 || h <= 0 || w > 16384 || h > 16384) {
+        done_value(c, 0);
+        return;
+    }
+    int masked = mk && mk->bm && back != ((fore >> 16) & 0xFF);
+    if (masked && back != 0xAA) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "not: NtGdiMaskBlt: background ROP %#x: the foreground's used\n", back);
+        masked = 0;
+    }
+    uint32_t *keep = 0;
+    struct canvas v;
+    if (masked && !dc_info(dc, &di) && !canvas_of(dc, &v, &di)) {   /* (the destination as it was) */
+        keep = malloc((size_t)w * (size_t)h * 4);
+        for (int32_t j = 0; keep && j < h; j++)
+            for (int32_t i = 0; i < w; i++) {
+                int32_t sx = x + i + v.ox, sy = y + j + v.oy;
+                keep[(size_t)j * w + i] = sx >= 0 && sy >= 0 && sx < (int32_t)v.t.s->width && sy < (int32_t)v.t.s->height
+                    ? v.t.s->px[(size_t)sy * v.t.s->width + sx] : 0;
+            }
+        canvas_done(&v);
+    }
+    int ok = blit(dc, x, y, w, h, have ? &g : 0, ox + (int32_t)arg(c, 6), oy + (int32_t)arg(c, 7), w, h, fore,
+                  have ? &si : 0);
+    if (keep && !dc_info(dc, &di) && !canvas_of(dc, &v, &di)) {     /* (put back where the mask is 0) */
+        const struct surf *ms = mk->bm;
+        for (int32_t j = 0; j < h; j++)
+            for (int32_t i = 0; i < w; i++) {
+                int32_t mx = xm + i, my = ym + j;
+                int on = mx >= 0 && my >= 0 && mx < (int32_t)ms->width && my < (int32_t)ms->height &&
+                         (ms->px[(size_t)my * ms->width + mx] & 0xFFFFFF);
+                if (on)
+                    continue;
+                int32_t sx = x + i + v.ox, sy = y + j + v.oy;
+                if (sx >= v.t.clip[0] && sy >= v.t.clip[1] && sx < v.t.clip[2] && sy < v.t.clip[3])
+                    v.t.s->px[(size_t)sy * v.t.s->width + sx] = keep[(size_t)j * w + i];
+            }
+        canvas_done(&v);
+    }
+    free(keep);
+    done_value(c, ok);
+}
+
+/* NtGdiRoundRect(hdc, l, t, r, b, w, h): a rectangle whose corners are quarters of a w x h ellipse: the brush
+   inside, the pen's outline (wxWidgets' rounded buttons and panels) */
+void nt_gdi_round_rect(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!dc || dc_tools(dc, &p, &br, &di) || canvas_of(dc, &v, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t l = (int32_t)arg(c, 1), t = (int32_t)arg(c, 2), r = (int32_t)arg(c, 3), b = (int32_t)arg(c, 4);
+    int32_t ew = (int32_t)arg(c, 5), eh = (int32_t)arg(c, 6);
+    if (l > r) { int32_t k = l; l = r; r = k; }
+    if (t > b) { int32_t k = t; t = b; b = k; }
+    if (ew < 0) ew = -ew;
+    if (eh < 0) eh = -eh;
+    if (ew > r - l) ew = r - l;
+    if (eh > b - t) eh = b - t;
+    double ax = ew / 2.0, ay = eh / 2.0;
+    /* (inside: the rectangle, less what lies beyond each corner's ellipse quarter) */
+#define RIN(x, y) ((x) >= l && (x) < r && (y) >= t && (y) < b && \
+                   (ax < 0.5 || ay < 0.5 || rr_corner((x), (y), l, t, r, b, ax, ay)))
+    for (int32_t y = t; y < b; y++)
+        for (int32_t x = l; x < r; x++) {
+            if (!RIN(x, y))
+                continue;
+            int edge = !RIN(x - 1, y) || !RIN(x + 1, y) || !RIN(x, y - 1) || !RIN(x, y + 1);
+            if (edge && p.color != ~0u)
+                plot(&v, x, y, p.color, p.rop2);
+            else if (br != ~0u)
+                plot(&v, x, y, br, p.rop2);
+        }
+#undef RIN
+    canvas_done(&v);
+    done_value(c, 1);
+}
+
+/* NtGdiGradientFill(hdc, TRIVERTEX *, n, mesh, n mesh, mode): mode 0 (GRADIENT_FILL_RECT_H) and 1 (_V): each
+   GRADIENT_RECT { upper left, lower right } from one vertex's colour to the other's; 2 (_TRIANGLE): each
+   GRADIENT_TRIANGLE's colours mixed by where a pixel lies in it. TRIVERTEX: x, y, then 16-bit red, green, blue,
+   alpha (the high byte the colour's) */
+void nt_gdi_gradient_fill(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint32_t nv = (uint32_t)arg(c, 2), nm = (uint32_t)arg(c, 4), mode = (uint32_t)arg(c, 5);
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!dc || !nv || nv > 65536 || !nm || nm > 65536 || mode > 2 || dc_tools(dc, &p, &br, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    size_t per = mode == 2 ? 12 : 8;
+    uint8_t *vx = malloc((size_t)nv * 16), *ms = malloc((size_t)nm * per);
+    if (!vx || !ms || peek(c->q.pid, arg(c, 1), vx, (size_t)nv * 16) || peek(c->q.pid, arg(c, 3), ms, (size_t)nm * per) ||
+        canvas_of(dc, &v, &di)) {
+        free(vx), free(ms);
+        done_value(c, 0);
+        return;
+    }
+#define VX(i) (*(int32_t *)(vx + 16 * (size_t)(i)))
+#define VY(i) (*(int32_t *)(vx + 16 * (size_t)(i) + 4))
+#define VC(i, k) ((double)(*(uint16_t *)(vx + 16 * (size_t)(i) + 8 + 2 * (k)) >> 8))
+#define MIX(cr, cg, cb) (di.mono ? mono_of(((uint32_t)(cr) << 16) | ((uint32_t)(cg) << 8) | (uint32_t)(cb), 0xFFFFFF) : \
+                         ((uint32_t)(cr) << 16) | ((uint32_t)(cg) << 8) | (uint32_t)(cb))
+    int ok = 1;
+    for (uint32_t m = 0; m < nm && ok; m++) {
+        uint32_t *ix = (uint32_t *)(ms + per * m);
+        if (ix[0] >= nv || ix[1] >= nv || (mode == 2 && ix[2] >= nv)) {
+            ok = 0;
+            break;
+        }
+        if (mode < 2) {
+            uint32_t a = ix[0], z = ix[1];
+            int32_t l = VX(a), t = VY(a), r = VX(z), b = VY(z);
+            if (mode == 0 ? l > r : t > b) {    /* (the colours run along the gradient's own axis) */
+                uint32_t q = a; a = z; z = q;
+            }
+            if (l > r) { int32_t k = l; l = r; r = k; }
+            if (t > b) { int32_t k = t; t = b; b = k; }
+            for (int32_t y = t; y < b; y++)
+                for (int32_t x = l; x < r; x++) {
+                    double f = mode == 0 ? (r - l > 1 ? (double)(x - l) / (r - l - 1) : 0)
+                                         : (b - t > 1 ? (double)(y - t) / (b - t - 1) : 0);
+                    plot(&v, x, y, MIX(VC(a, 0) + (VC(z, 0) - VC(a, 0)) * f + 0.5, VC(a, 1) + (VC(z, 1) - VC(a, 1)) * f + 0.5,
+                                       VC(a, 2) + (VC(z, 2) - VC(a, 2)) * f + 0.5), 13);
+                }
+        } else {
+            uint32_t i0 = ix[0], i1 = ix[1], i2 = ix[2];
+            double x0 = VX(i0), y0 = VY(i0), x1 = VX(i1), y1 = VY(i1), x2 = VX(i2), y2 = VY(i2);
+            double den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+            if (den == 0)
+                continue;
+            int32_t xl = (int32_t)fmin(x0, fmin(x1, x2)), xr = (int32_t)fmax(x0, fmax(x1, x2));
+            int32_t yt = (int32_t)fmin(y0, fmin(y1, y2)), yb = (int32_t)fmax(y0, fmax(y1, y2));
+            for (int32_t y = yt; y < yb; y++)
+                for (int32_t x = xl; x < xr; x++) {
+                    double px = x + 0.5, py = y + 0.5;
+                    double w0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / den;
+                    double w1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / den, w2 = 1 - w0 - w1;
+                    if (w0 < 0 || w1 < 0 || w2 < 0)
+                        continue;
+                    plot(&v, x, y, MIX(VC(i0, 0) * w0 + VC(i1, 0) * w1 + VC(i2, 0) * w2 + 0.5,
+                                       VC(i0, 1) * w0 + VC(i1, 1) * w1 + VC(i2, 1) * w2 + 0.5,
+                                       VC(i0, 2) * w0 + VC(i1, 2) * w1 + VC(i2, 2) * w2 + 0.5), 13);
+                }
+        }
+    }
+#undef VX
+#undef VY
+#undef VC
+#undef MIX
+    canvas_done(&v);
+    free(vx), free(ms);
+    done_value(c, ok);
 }
 
 /* polygons' inside (nc of them, counts[i] points each, one after another in pt), the brush, by the fill mode (1
@@ -5678,7 +5867,7 @@ void nt_gdi_get_dc_dword(struct call *c)
     case 1: v = *(uint32_t *)(a + W32K_DC_ATTR_lRelAbs); break;
     case 2: v = *(uint32_t *)(a + W32K_DC_ATTR_lBreakExtra); break;
     case 3: v = *(uint32_t *)(a + W32K_DC_ATTR_cBreak); break;
-    case 4: v = 1; break;                                   /* GdiGetArcDirection: AD_COUNTERCLOCKWISE (no paths) */
+    case 4: v = dc->arcdir ? (uint32_t)dc->arcdir : 1; break;   /* GdiGetArcDirection: SetArcDirection's */
     case 5: v = (uint32_t)dc->nsaves; break;                /* GdiGetEMFRestorDc */
     case 6: v = 0; break;                                   /* GdiGetFontLanguageInfo: nothing special */
     case 7: v = dc->memory ? 1 : 0; break;                  /* GdiGetIsMemDc: DCTYPE_MEMORY */
@@ -5689,6 +5878,58 @@ void nt_gdi_get_dc_dword(struct call *c)
         return;
     }
     done_value(c, !poke(c->q.pid, arg(c, 2), &v, 4));
+}
+
+/* NtGdiGetAndSetDCDword(hdc, which, value, DWORD *previous): one of a DC's numbers set, the old one told
+   (GETSETDCDWORD; ReactOS's gdi32's SetMapMode, SetArcDirection, SetRelAbs: wxWidgets sets them often). A map
+   mode is kept, not applied: NOT draws in MM_TEXT's device units */
+void nt_gdi_get_and_set_dc_dword(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    uint32_t in = (uint32_t)arg(c, 2), v = 0;
+    if (!a || !arg(c, 3)) {
+        done_value(c, 0);
+        return;
+    }
+#define SWAP(off) (v = *(uint32_t *)(a + (off)), *(uint32_t *)(a + (off)) = in)
+    switch ((uint32_t)arg(c, 1)) {
+    case 1: v = 0; break;                                   /* GdiGetSetEPSPrintingEscape: none */
+    case 2: v = 1; break;                                   /* GdiGetSetCopyCount: a display's one copy */
+    case 3: SWAP(W32K_DC_ATTR_lTextAlign); *(uint32_t *)(a + W32K_DC_ATTR_flTextAlign) = in; break;
+    case 4: SWAP(W32K_DC_ATTR_lRelAbs); break;
+    case 5: SWAP(W32K_DC_ATTR_lTextExtra); break;
+    case 6: v = 0; break;                                   /* GdiGetSetSelectFont */
+    case 7:                                                 /* GdiGetSetMapperFlagsInternal */
+        if (in & ~1u) {
+            done_value(c, 0);
+            return;
+        }
+        SWAP(W32K_DC_ATTR_flFontMapper);
+        break;
+    case 8:                                                 /* GdiGetSetMapMode: MM_TEXT .. MM_ANISOTROPIC */
+        if (in < 1 || in > 8) {
+            done_value(c, 0);
+            return;
+        }
+        SWAP(W32K_DC_ATTR_iMapMode);
+        if (!v)
+            v = 1;
+        break;
+    case 9:                                                 /* GdiGetSetArcDirection: 1 AD_COUNTERCLOCKWISE, 2 CLOCKWISE */
+        if (in != 1 && in != 2) {
+            done_value(c, 0);
+            return;
+        }
+        v = dc->arcdir ? (uint32_t)dc->arcdir : 1;
+        dc->arcdir = (int)in;
+        break;
+    default:
+        done_value(c, 0);
+        return;
+    }
+#undef SWAP
+    done_value(c, !poke(c->q.pid, arg(c, 3), &v, 4));
 }
 
 /* NtGdiExtEscape(hdc, driver, its length, escape, in size, in, out size, out): a display driver's own

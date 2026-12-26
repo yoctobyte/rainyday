@@ -363,7 +363,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_get_dc_for_bit
         nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible, nt_gdi_add_font_resource_w, nt_gdi_remove_font_resource_w,
         nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex, nt_gdi_get_font_resource_info_internal_w,
-        nt_gdi_get_dc_dword, nt_gdi_ext_escape, nt_gdi_get_device_gamma_ramp,
+        nt_gdi_get_dc_dword, nt_gdi_get_and_set_dc_dword, nt_gdi_round_rect, nt_gdi_gradient_fill, nt_gdi_mask_blt, nt_gdi_ext_escape, nt_gdi_get_device_gamma_ramp,
         nt_gdi_set_device_gamma_ramp;
 handler nt_gdi_create_dib_section, nt_user_get_control_brush, nt_user_get_control_color, nt_user_set_parent, nt_user_internal_get_window_text, nt_user_invalidate_rgn;
 handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
@@ -476,6 +476,7 @@ void metrics_dpi(void);
 void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
 void nt_user_wait_for_input_idle(struct call *c);
+void nt_user_set_layered_window_attributes(struct call *c);
 void nt_gdi_get_nearest_color(struct call *c);
 void nt_gdi_get_glyph_outline(struct call *c);
 /* \Device\NotGpu (nt_gpu.c, ticket 0120) */

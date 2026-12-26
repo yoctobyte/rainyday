@@ -432,6 +432,45 @@ int main(int argc, char **argv)
     if (l1 == RGB(255, 0, 255) && l2 == RGB(255, 255, 255) && r1 == RGB(255, 0, 255) && r2 == RGB(0, 255, 0) &&
         r3 == RGB(255, 255, 255) && e == RGB(0, 255, 0) && pg == RGB(0, 255, 0) && inv == RGB(255, 255, 255))
         printf("ntpaint: lines, rectangles, ellipses, polygons, DSTINVERT right\n");
+    {   /* in a memory DC (wxWidgets' calls): RoundRect's corners left out; GradientFill blue to red; MaskBlt's
+           source only where the mask is 1 (MAKEROP4(SRCCOPY, DSTCOPY)); SetMapMode, SetArcDirection set and told */
+        HDC m = CreateCompatibleDC(0), s = CreateCompatibleDC(0);
+        HBITMAP mb = CreateBitmap(40, 20, 1, 32, 0), sb = CreateBitmap(4, 1, 1, 32, 0);
+        static const BYTE mbits[2] = { 0xA0, 0 };
+        HBITMAP mask = CreateBitmap(4, 1, 1, 1, mbits);
+        HGDIOBJ om = SelectObject(m, mb), os = SelectObject(s, sb);
+        PatBlt(m, 0, 0, 40, 20, WHITENESS);
+        HBRUSH g = CreateSolidBrush(RGB(0, 255, 0));
+        RECT sr = { 0, 0, 4, 1 };
+        FillRect(s, &sr, g);
+        DeleteObject(g);
+        HGDIOBJ opn = SelectObject(m, GetStockObject(BLACK_PEN)), obr = SelectObject(m, CreateSolidBrush(RGB(255, 0, 0)));
+        BOOL rr = RoundRect(m, 0, 0, 20, 20, 10, 10);
+        COLORREF rc = GetPixel(m, 10, 10), rk = GetPixel(m, 0, 0), re = GetPixel(m, 10, 0);
+        DeleteObject(SelectObject(m, obr));
+        SelectObject(m, opn);
+        TRIVERTEX tv[2] = { { 20, 0, 0, 0, 0xFF00, 0 }, { 40, 10, 0xFF00, 0, 0, 0 } };
+        GRADIENT_RECT gr = { 0, 1 };
+        BOOL (WINAPI *gfill)(HDC, TRIVERTEX *, ULONG, void *, ULONG, ULONG) =   /* (gdi32's, msimg32's GradientFill) */
+            (BOOL (WINAPI *)(HDC, TRIVERTEX *, ULONG, void *, ULONG, ULONG))GetProcAddress(GetModuleHandleA("gdi32.dll"),
+                                                                             "GdiGradientFill");
+        BOOL gf = gfill && gfill(m, tv, 2, &gr, 1, GRADIENT_FILL_RECT_H);
+        COLORREF g0 = GetPixel(m, 20, 5), g1 = GetPixel(m, 39, 5);
+        BOOL mk = MaskBlt(m, 20, 15, 4, 1, s, 0, 0, mask, 0, 0, MAKEROP4(SRCCOPY, 0x00AA0029));
+        COLORREF k0 = GetPixel(m, 20, 15), k1 = GetPixel(m, 21, 15), k2 = GetPixel(m, 22, 15);
+        int mm = SetMapMode(m, MM_TEXT), ad = SetArcDirection(m, AD_CLOCKWISE), ad2 = GetArcDirection(m);
+        SelectObject(m, om);
+        SelectObject(s, os);
+        DeleteObject(mb), DeleteObject(sb), DeleteObject(mask);
+        DeleteDC(m), DeleteDC(s);
+        printf("ntpaint: roundrect %d %06lx %06lx %06lx; gradient %d %06lx %06lx; maskblt %d %06lx %06lx %06lx; "
+               "map mode %d, arc %d %d\n", rr, rc, rk, re, gf, g0, g1, mk, k0, k1, k2, mm, ad, ad2);
+        if (rr && rc == RGB(255, 0, 0) && rk == RGB(255, 255, 255) && re == 0 && gf && GetBValue(g0) > 0xE0 &&
+            GetRValue(g0) < 0x20 && GetRValue(g1) > 0xE0 && GetBValue(g1) < 0x20 && mk && k0 == RGB(0, 255, 0) &&
+            k1 == RGB(255, 255, 255) && k2 == RGB(0, 255, 0) && mm == MM_TEXT && ad == AD_COUNTERCLOCKWISE &&
+            ad2 == AD_CLOCKWISE)
+            printf("ntpaint: RoundRect, GradientFill, MaskBlt, map mode and arc direction right\n");
+    }
     /* DIB sections: 24-bit bottom-up and 8-bit with a palette; the program's writes seen by GDI, GDI's in the bits */
     BITMAPINFO bi24 = { { sizeof(BITMAPINFOHEADER), 4, 4, 1, 24, BI_RGB } };
     BYTE *bits = 0;

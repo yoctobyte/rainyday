@@ -3185,6 +3185,13 @@ void nt_user_peek_message(struct call *c)
 /* NtUserWaitForInputIdle(process, ms, shared wow): answered at once, idle (0): as Windows for a console program or one
    with no message queue; a GUI program's first wait for input is not tracked (otvdm's WinExec of a 32-bit program
    asks, 0218) */
+/* NtUserSetLayeredWindowAttributes(hwnd, colour key, alpha, flags): a layered window's transparency. NOT's
+   windows are composed opaque: taken, as a display without composition (wxWidgets' splash and popups ask) */
+void nt_user_set_layered_window_attributes(struct call *c)
+{
+    done_value(c, live_wnd(arg(c, 0)) ? 1 : 0);
+}
+
 void nt_user_wait_for_input_idle(struct call *c)
 {
     done_value(c, 0);
