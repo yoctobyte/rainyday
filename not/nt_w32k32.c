@@ -1339,8 +1339,9 @@ int w32k32_args_out(struct call *c)
     for (int i = 0; i < NOV; i++)       /* (the thread's deepest at or below this depth: a call ended from a callback's
                                            continuation, a hook's, still counts that callback) */
         if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth <= d &&
-            (best < 0 || ovs[i].depth > ovs[best].depth))
-            best = i;
+            (best < 0 || (ovs[i].nr == c->q.nr) > (ovs[best].nr == c->q.nr) ||
+             ((ovs[i].nr == c->q.nr) == (ovs[best].nr == c->q.nr) && ovs[i].depth > ovs[best].depth)))
+            best = i;                   /* (its own call's first: one made for this call, the deepest of those) */
     if (verbose)
         fprintf(stderr, "not:   32-bit call's end: depth %d, overlay %d (depth %d)\n", d, best, best >= 0 ? ovs[best].depth : -1);
     if (traced("ov"))
