@@ -48,3 +48,12 @@ Done when:
   each reads zeros where discarded, the rest as written; the loop's file
   4 MiB smaller; the refusals; swap: 0 pages hold anything after swapon,
   2048 with a process's pages out, 0 once it is gone. Still: ext2's FITRIM.
+- 2026-12-26: FITRIM (fstrim) on ext2/ext3/ext4: a fs op (trim); each
+  group's free runs under its allocation lock, only blocks a file may
+  hold (data_ok: a damaged bitmap never sends metadata), a never-written
+  group (BLOCK_UNINIT) trimmed without building its bitmap (nothing
+  written); root's (EPERM), EOPNOTSUPP on a disk that cannot, EROFS
+  read-only; the range's len back as the bytes told. discardtest: an
+  ext4 with an 8 MiB file deleted: 11 MiB told, 2107 pages holding
+  anything before, 59 after, the other file as written. Done.
+  Not done (not asked): ext4's -o discard (online, at each free).
