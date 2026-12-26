@@ -907,6 +907,7 @@ fi
   need '^rulsw: ntpipe: process made, waited, its status'
   need '^rulsw: ntpipe: disk space, unique ids'
   need '^rulsw: ntpipe: logical processors right$'
+  need '^rulsw: ntpipe: attribute list.s process made$'
   need '^rulsw: ntpipe: handles inherited, the pipe.s end at the child.s exit'
   need '^rulsw: ntpipe: SMBIOS read'
   need '^rulsw: ntsock: tcp right'

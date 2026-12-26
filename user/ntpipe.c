@@ -307,6 +307,37 @@ int main(int argc, char **argv)
                tw, code, tcode);
         if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
             printf("ntpipe: process made, waited, its status\n");
+        /* STARTUPINFOEX: an attribute list (its size asked first) with a handle list, as Crashpad's (ReactOS 0070) */
+        {
+            SIZE_T asz = 0;
+            BOOL a0 = InitializeProcThreadAttributeList(0, 1, 0, &asz);
+            DWORD ae = GetLastError();
+            STARTUPINFOEXW sx = { { sizeof sx } };
+            sx.lpAttributeList = asz ? HeapAlloc(GetProcessHeap(), 0, asz) : 0;
+            SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE };
+            HANDLE ih = CreateEventW(&sa, TRUE, FALSE, 0);
+            BOOL a1 = sx.lpAttributeList && InitializeProcThreadAttributeList(sx.lpAttributeList, 1, 0, &asz);
+            BOOL a2 = a1 && UpdateProcThreadAttribute(sx.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &ih,
+                                                      sizeof ih, 0, 0);
+            BOOL a3 = a2 && !UpdateProcThreadAttribute(sx.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &ih,
+                                                       sizeof ih, 0, 0);   /* (no room for a second) */
+            PROCESS_INFORMATION xi = { 0 };
+            DWORD xcode = 0;
+            BOOL xok = a2 && CreateProcessW(0, cmd, 0, 0, TRUE, EXTENDED_STARTUPINFO_PRESENT, 0, 0, &sx.StartupInfo, &xi);
+            if (xok) {
+                WaitForSingleObject(xi.hProcess, 10000);
+                GetExitCodeProcess(xi.hProcess, &xcode);
+                CloseHandle(xi.hThread);
+                CloseHandle(xi.hProcess);
+            }
+            if (a1)
+                DeleteProcThreadAttributeList(sx.lpAttributeList);
+            HeapFree(GetProcessHeap(), 0, sx.lpAttributeList);
+            CloseHandle(ih);
+            printf("ntpipe: attribute list %d %lu %d %d %d %d; exit %lu\n", a0, ae, asz > 0, a1, a2, a3, xcode);
+            if (!a0 && ae == ERROR_INSUFFICIENT_BUFFER && a1 && a2 && a3 && xok && xcode == 42)
+                printf("ntpipe: attribute list's process made\n");
+        }
         /* a process whose first thread ends before its other one: that one's files and memory still served */
         wsprintfW(cmd, L"\"%s\" leaderless", me);
         PROCESS_INFORMATION li = { 0 };
