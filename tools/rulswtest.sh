@@ -810,6 +810,8 @@ need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotif
 need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
+  [[ $wow32 == 1 && -f $ROS_SYSWOW64/cmd.exe ]] && need '^rulsw: cmd64to32 status 7$' && need '^rulsw: cmd32to32 status 6$'   # (a 32-bit program
+  #  started by a 64-bit one and by a 32-bit one, its exit status back)
   [[ $wow32 == 1 && -f $ROS_SYSWOW64/notepad.exe ]] && need '^rulsw: notepad32 picture Untitled - Notepad\.ppm: [0-9][0-9]* [0-9][0-9]*$' &&
     need '^rulsw: calc32 picture Calculator\.ppm: [0-9][0-9]* [0-9][0-9]*$'   # (0203: ReactOS's 32-bit notepad and calc, their windows)
   if [[ $wow32 == 1 ]]; then need '^rulsw: nthello32 status 5$'; need '^rulsw: nthello32: hello from 32-bit$'; need '^rulsw: nthello32: thread ok$'; need '^rulsw: nthello32: seh ok$'; need '^rulsw: nthello32: fault seh ok$'; need '^rulsw: nthello32: unwind seh ok$'; need '^rulsw: nthello32: big reserve ok$'; if [[ -f $ROS_SYSWOW64/cmd.exe ]]; then need '^rulsw: cmd32 status 0$'; need '^rulsw: cmd32: cmd from 32-bit'; for k in ' status 7' ': class ok' ': window ok' ': create messages ok' ': message ok' ': extra bytes ok' ': text ok' ': message loop ok' ': dc attributes ok' ': paint ok' ': asking' ': cbt hook ok' ': getmessage hook ok' ': send callback ok' ': painted' ': handle structures ok' ': props ok' ': messagebox ok' ': destroyed' ' ppm 200 100 red ff0000'; do need "^rulsw: ntwin32$k$"; done; fi; fi

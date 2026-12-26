@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Win16 programs through NOT (ticket 0218): otvdm (winevdm v0.9.0, GPL-2.0, fetched and pinned by its hash, never
+# shipped) at C:\otvdm runs them with its own 16-bit CPU, so no kernel LDT is needed. user/ntdos.c starts
+# WIN16OK.EXE (tools/mkne.py's: a minimal NE program that writes "WIN16_OK" to OUT.TXT through INT 21h) with
+# CreateProcess and waits; NOT gives the NE image otvdm's section and puts otvdm's name in front of its command
+# line (nt_file.c's ne_image, nt_spawn.c). In rulswtest's APP mode, with ROS_SYSWOW64 (otvdm is 32-bit: WoW64).
+#   tools/win16-check.sh KERNEL BUSYBOX      (ROS_SYSWOW64 and WOW32 as for the 32-bit checks)
+#   OTVDM_ZIP=file (default: fetched to /scratch/rainyday/us/otvdm/)   WIN16_LOG=file: the run's output kept
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ros-default.sh"
+[[ -n ${ROS_SYSWOW64:-} && -n ${WOW32:-} ]] || { echo "win16-check: needs ROS_SYSWOW64 and WOW32 (otvdm is a 32-bit program)"; exit 1; }
+sum=842b11aed5fa81f3e1d4272e0ee7d37f1a5a8f936de825309dda672835e16fd4
+zip=${OTVDM_ZIP:-/scratch/rainyday/us/otvdm/otvdm-v0.9.0.zip}
+if [[ ! -f $zip ]]; then
+  mkdir -p "$(dirname "$zip")"
+  curl -fsSL -o "$zip.part" https://github.com/otya128/winevdm/releases/download/v0.9.0/otvdm-v0.9.0.zip && mv "$zip.part" "$zip" || exit 1
+fi
+[[ $(sha256sum < "$zip" | cut -c1-64) == "$sum" ]] || { echo "win16-check: $zip is not otvdm v0.9.0 ($sum)"; exit 1; }
+w=$(mktemp -d /tmp/win16-check.XXXXXX)
+trap 'rm -rf "$w"' EXIT
+python3 -I - "$zip" "$w/otvdm.tar" <<'PY' || exit 1
+import sys, tarfile, zipfile, io
+z = zipfile.ZipFile(sys.argv[1]); t = tarfile.open(sys.argv[2], 'w')
+for i in z.infolist():
+    n = i.filename.split('/', 1)[1] if '/' in i.filename else ''
+    if not n or i.is_dir() or '..' in n.split('/'):
+        continue
+    d = z.read(i); ti = tarfile.TarInfo(n); ti.size = len(d); ti.mode = 0o644; t.addfile(ti, io.BytesIO(d))
+t.close()
+PY
+python3 -I "$here/mkne.py" "$w/WIN16OK.EXE" > /dev/null || exit 1
+x86_64-w64-mingw32-gcc -O2 -Wall -o "$w/ntdos.exe" "$here/../user/ntdos.c" || exit 1   # (64-bit: it starts 32-bit otvdm)
+a32="kernel32.dll user32.dll gdi32.dll advapi32.dll ole32.dll shell32.dll oleaut32.dll winspool.drv version.dll winmm.dll
+  shlwapi.dll lz32.dll comdlg32.dll comctl32.dll ws2_32.dll uxtheme.dll imm32.dll msacm32.dll msvfw32.dll mpr.dll
+  imagehlp.dll olesvr32.dll olecli32.dll"   # (otvdm's imports: its PE files'; its MSVC runtime: APPWINRT's 32-bit one)
+a32=$(echo $a32)
+files="otvdm.tar=$w/otvdm.tar ntdos.exe=$w/ntdos.exe WIN16OK.EXE=$w/WIN16OK.EXE"
+pre='mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar
+cp /tmp/ntdos.exe /tmp/WIN16OK.EXE .; cp /tmp/WIN16OK.EXE ../syswow64/'
+flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe WIN16OK.EXE WIN16_OK" APPFILES="$files" APPPRE="$pre" \
+  "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+ok=1
+for l in 'rulsw: app> ntdos: ok' 'rulsw: app status 0'; do
+  grep -aqxF "$l" "$w/out" || { echo "win16-check: missing: $l"; ok=0; }
+done
+grep -a 'ntdos:\|otvdm\|not implemented\|unhandled' "$w/out" | head -30
+[[ -n ${WIN16_LOG:-} ]] && cp "$w/out" "$WIN16_LOG"
+if ((ok)); then echo "win16-check: PASS"; else echo "win16-check: FAILED"; exit 1; fi

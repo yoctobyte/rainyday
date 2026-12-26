@@ -1,13 +1,17 @@
 /* A DOS program started by a Windows one (ticket 0218): CreateProcess of DOSOK.COM (tools/dos-check.sh's: it
    writes "DOS OK:" and its command tail to OUT.TXT) with arguments, waited for; NOT runs it through its DOS runner
-   (DOSBox), as 64-bit Windows has no NTVDM. Prints what OUT.TXT holds; "ntdos: ok" when it is the arguments'. */
+   (DOSBox), as 64-bit Windows has no NTVDM. Prints what OUT.TXT holds; "ntdos: ok" when it is the arguments'.
+   ntdos CMDLINE EXPECTED: another program the same way (tools/win16-check.sh: a Win16 one, through otvdm). */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
-    char cmd[] = "DOSOK.COM hello dos";
+    char cmd[512] = "DOSOK.COM hello dos";
+    const char *want = "DOS OK: hello dos";
+    if (argc > 2)
+        snprintf(cmd, sizeof cmd, "%s", argv[1]), want = argv[2];
     STARTUPINFOA si = { sizeof si };
     PROCESS_INFORMATION pi;
     DeleteFileA("OUT.TXT");
@@ -28,7 +32,7 @@ int main(void)
     ReadFile(f, buf, sizeof buf - 1, &got, NULL);
     CloseHandle(f);
     printf("ntdos: OUT.TXT \"%s\"\n", buf);
-    if (strcmp(buf, "DOS OK: hello dos")) {
+    if (strcmp(buf, want)) {
         printf("ntdos: wrong\n");
         return 3;
     }
