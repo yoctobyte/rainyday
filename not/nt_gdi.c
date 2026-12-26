@@ -4100,6 +4100,94 @@ void nt_gdi_create_bitmap(struct call *c)
     done_value(c, hb);
 }
 
+/* a bitmap's bits as GetBitmapBits and SetBitmapBits have them: rows WORD-aligned, top-down, in its own depth (a DIB
+   section's: 1, 16 as 5-5-5, 24 or 32; others 32) */
+static int bitmap_bits_bpp(const struct gobj *b)
+{
+    int bpp = b->dib ? b->dib->g.bpp : b->bpp;
+    return bpp == 1 || bpp == 16 || bpp == 24 ? bpp : 32;
+}
+
+/* NtGdiGetBitmapBits(hbm, cb, bits): up to cb bytes of its bits (bits 0: their size) */
+void nt_gdi_get_bitmap_bits(struct call *c)
+{
+    struct gobj *b = gobj_get(arg(c, 0), LO_BITMAP);
+    if (!b || !b->bm) {
+        done_value(c, 0);
+        return;
+    }
+    int bpp = bitmap_bits_bpp(b);
+    int32_t w = b->bm->width, h = b->bm->height;
+    size_t stride = (((size_t)w * (size_t)bpp + 15) / 16) * 2, total = stride * (size_t)h;
+    uint32_t cb = (uint32_t)arg(c, 1);
+    if (!arg(c, 2)) {
+        done_value(c, total);
+        return;
+    }
+    size_t n = cb < total ? cb : total;
+    uint8_t *out = calloc(1, total ? total : 1);
+    if (!out) {
+        done_value(c, 0);
+        return;
+    }
+    for (int32_t y = 0; y < h; y++) {
+        uint8_t *row = out + (size_t)y * stride;
+        const uint32_t *px = b->bm->px + (size_t)y * (size_t)w;
+        for (int32_t x = 0; x < w; x++) {
+            uint32_t v = px[x] & 0xFFFFFF, r = v >> 16, g = v >> 8 & 0xFF, bl = v & 0xFF;
+            switch (bpp) {
+            case 1:
+                if (r + g + bl >= 384)  /* (white: 1, as a monochrome bitmap's background) */
+                    row[x >> 3] |= (uint8_t)(0x80 >> (x & 7));
+                break;
+            case 16: {
+                uint32_t q = (r >> 3) << 10 | (g >> 3) << 5 | bl >> 3;
+                row[2 * x] = (uint8_t)q, row[2 * x + 1] = (uint8_t)(q >> 8);
+                break;
+            }
+            case 24:
+                row[3 * x] = (uint8_t)bl, row[3 * x + 1] = (uint8_t)g, row[3 * x + 2] = (uint8_t)r;
+                break;
+            default:
+                row[4 * x] = (uint8_t)bl, row[4 * x + 1] = (uint8_t)g, row[4 * x + 2] = (uint8_t)r;
+            }
+        }
+    }
+    int bad = poke(c->q.pid, arg(c, 2), out, n);
+    free(out);
+    done_value(c, bad ? 0 : n);
+}
+
+/* NtGdiSetBitmapBits(hbm, cb, bits): its bits from cb bytes (whole rows), as GetBitmapBits gives them */
+void nt_gdi_set_bitmap_bits(struct call *c)
+{
+    struct gobj *b = gobj_get(arg(c, 0), LO_BITMAP);
+    if (!b || !b->bm || !arg(c, 2)) {
+        done_value(c, 0);
+        return;
+    }
+    struct img g;
+    memset(&g, 0, sizeof g);
+    g.bpp = bitmap_bits_bpp(b);
+    g.w = b->bm->width, g.topdown = 1;
+    g.stride = (((size_t)g.w * (size_t)g.bpp + 15) / 16) * 2;
+    g.pal[0] = 0, g.pal[1] = 0xFFFFFF;
+    size_t cb = (uint32_t)arg(c, 1), rows = g.stride ? cb / g.stride : 0;
+    g.h = (int32_t)(rows < (size_t)b->bm->height ? rows : (size_t)b->bm->height);
+    uint8_t *bits = g.h > 0 ? malloc(g.stride * (size_t)g.h) : 0;
+    if (!bits || peek(c->q.pid, arg(c, 2), bits, g.stride * (size_t)g.h)) {
+        free(bits);
+        done_value(c, 0);
+        return;
+    }
+    g.bits = bits;
+    for (int32_t y = 0; y < g.h; y++)
+        for (int32_t x = 0; x < g.w; x++)
+            b->bm->px[(size_t)y * (size_t)g.w + (size_t)x] = img_px(&g, x, y);
+    free(bits);
+    done_value(c, g.stride * (size_t)g.h);
+}
+
 /* NtGdiCreateCompatibleBitmap(hdc, cx, cy): as the DC's (a memory DC with a monochrome bitmap in it: monochrome) */
 void nt_gdi_create_compatible_bitmap(struct call *c)
 {

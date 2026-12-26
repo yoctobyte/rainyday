@@ -9,6 +9,7 @@
      x86_64-w64-mingw32-gcc -O2 -o ntpaint.exe ntpaint.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 
 static int paints, erases;
 
@@ -391,6 +392,22 @@ int main(int argc, char **argv)
     if (blue == RGB(0, 0, 255) && black == 0 && info.bmWidth == 20 && info.bmBitsPixel == 32 && q[0] == RGB(255, 0, 0) &&
         q[1] == RGB(0, 255, 0) && q[2] == RGB(0, 0, 255) && q[3] == RGB(255, 255, 255) && fg == RGB(0, 128, 0))
         printf("ntpaint: memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right\n");
+    {   /* SetBitmapBits, GetBitmapBits: a 32-bit 3x2 bitmap's BGRX rows and a monochrome 8x2's WORD rows round */
+        static const DWORD in32[6] = { 0x0000FF, 0x00FF00, 0xFF0000, 0x123456, 0xFFFFFF, 0 };
+        static const BYTE in1[4] = { 0xA5, 0, 0x0F, 0 };
+        DWORD out32[6] = { 0 };
+        BYTE out1[4] = { 0 };
+        HBITMAP b32 = CreateBitmap(3, 2, 1, 32, 0), b1 = CreateBitmap(8, 2, 1, 1, 0);
+        LONG s32 = SetBitmapBits(b32, sizeof in32, in32), g32 = GetBitmapBits(b32, sizeof out32, out32);
+        LONG s1 = SetBitmapBits(b1, sizeof in1, in1), g1 = GetBitmapBits(b1, sizeof out1, out1);
+        printf("ntpaint: bitmap bits set %ld got %ld: %06lx %06lx; mono set %ld got %ld: %02x %02x\n", s32, g32,
+               out32[0], out32[3], s1, g1, out1[0], out1[2]);
+        if (s32 == 24 && g32 == 24 && !memcmp(in32, out32, sizeof in32) && s1 == 4 && g1 == 4 && out1[0] == 0xA5 &&
+            out1[2] == 0x0F)
+            printf("ntpaint: SetBitmapBits, GetBitmapBits right\n");
+        DeleteObject(b32);
+        DeleteObject(b1);
+    }
     /* lines and shapes: a magenta pen, a green brush; the line's last point not drawn; DSTINVERT */
     dc = GetDC(h);
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 0, 255));
