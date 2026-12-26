@@ -7,6 +7,7 @@
 #include "asm/smp.h"
 #include "../../proc.h"
 #include "../../panic.h"
+#include "../../vdso.h"
 #include "../../kprintf.h"
 #include "common.h"
 
@@ -28,6 +29,15 @@ uint64_t clock_ns(void)
         return 0;
     uint64_t d = cycles() - base;
     return d / hz * 1000000000 + d % hz * 1000000000 / hz;      /* (hz < 2^34: no overflow) */
+}
+
+/* the machine was off: on from where the clock stood (unless the counter went on) */
+void clock_resume(uint64_t ns)
+{
+    uint64_t c = cycles();
+    if ((int64_t)(c - base) < 0 || clock_ns() < ns)
+        base = c - (ns / 1000000000 * hz + ns % 1000000000 * hz / 1000000000);
+    vdso_update();
 }
 
 int clock_fine(void)

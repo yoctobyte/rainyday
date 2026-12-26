@@ -23,7 +23,8 @@ int arch_suspend(void);         /* 0: slept and woke; -errno (on CPU 0 only) */
 int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
 int arch_can_hibernate(void);   /* hibernation (an image to disk, then off) is there */
 int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it did not go */
-void arch_hib_resume(struct blkdev *d); /* at boot: an image on d taken back (no return), else nothing */
+void hib_load(struct blkdev *d);        /* (hibimage.c) */
+static inline void arch_hib_resume(struct blkdev *d) { hib_load(d); }   /* at boot: an image on d taken back (no return), else nothing */
 void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
 #else                                   /* (i686: suspend.c is 64-bit) */
 static inline int arch_can_suspend(void) { return 0; }

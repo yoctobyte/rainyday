@@ -79,11 +79,26 @@ uint64_t smp_stack(void);               /* the top of a stack for one; 0: no mem
 void ipi_send(int cpu, int what);       /* the arch's */
 void timer_cpu_init(void);              /* this CPU's timer, ticking */
 
+/* hibernation (an arch with ARCH_HIBERNATE): the others wait here, at the
+   lock the boot CPU holds, until the machine is off; and come back there */
+#ifdef ARCH_HIBERNATE
+extern volatile int smp_parking;
+void smp_park_here(void);
+static inline void smp_park_poll(void) { if (smp_parking) smp_park_here(); }
+void smp_unparked(void);                /* a CPU just started: back to there, if it was parked (no return) */
+#else
+static inline void smp_park_poll(void) { }
+static inline void smp_unparked(void) { }
+#endif
+
 /* ---- timer.c: cycles() (asm/clock.h) is the arch's counter ---- */
 void clock_start(uint64_t hz, const char *what);        /* it runs at hz */
+void clock_resume(uint64_t ns);          /* the machine was off since clock_ns() was ns */
 void timer_irq(int user);               /* this CPU's timer came */
 void timer_set(uint64_t at);            /* the arch's: the interrupt when cycles() reaches at */
 void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this CPU */
+
+void rtc_resume(void);                  /* rtc.c: and the time of day from its chip again */
 
 /* ---- pci.c ---- */
 /* the host bridge and its devices' configuration space: ecam.c, or the arch's */

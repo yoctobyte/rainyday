@@ -478,7 +478,9 @@ read back by the next boot), with several CPUs and with VT-d. Each kernel
 driver has suspend and resume hooks; a driver process says through the
 gate that it handles sleep and is asked to quiet its device first, and
 a suspend is called off, never forced, when a driver does not
-(`kernel/power.c`, `arch/x86_64/suspend.c`; ticket 0067).
+(`kernel/power.c`, `kernel/hibimage.c`, `arch/x86_64/suspend.c`; ticket
+0067). On aarch64 hibernation only (`arch/aarch64/hibernate.c`; PSCI turns
+the CPUs and the machine off; ticket 0167).
 
 **Hotplug.** PCI functions added and removed through ACPI (QEMU's PIIX4
 and q35's root ports) and PCIe native hotplug (`dev/hotplug.c`); a

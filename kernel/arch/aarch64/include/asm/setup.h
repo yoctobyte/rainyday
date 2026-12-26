@@ -3,6 +3,7 @@
 #define RAINYDAY_ASM_SETUP_H
 
 #include <stdint.h>
+#include "asm/layout.h"
 
 void arch_init_early(void);     /* after the loader's information: the CPU */
 void arch_init_clock(void);     /* before random_init: the clocks run */
@@ -24,12 +25,21 @@ static inline int arch_smbios(const void **ep, uint32_t *eplen, const void **tab
 }
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }
-static inline int arch_suspend_cpu(void) { return 0; }
 struct blkdev;
+#ifdef ARCH_HIBERNATE
+int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
+int arch_can_hibernate(void);   /* hibernate.c: an image to disk, then off */
+int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it did not go */
+void hib_load(struct blkdev *d);        /* (hibimage.c) */
+static inline void arch_hib_resume(struct blkdev *d) { hib_load(d); }   /* at boot: an image on d taken back (no return), else nothing */
+void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
+#else                                   /* (32-bit ARM has this file too) */
+static inline int arch_suspend_cpu(void) { return 0; }
 static inline int arch_can_hibernate(void) { return 0; }
 static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
 static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
 static inline void arch_hib_mark(void) {}
+#endif
 static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
 { (void)i; (void)name; (void)p; (void)len; return -1; }
 #ifdef ARCH_NO_KTEST

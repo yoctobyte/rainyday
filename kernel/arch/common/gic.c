@@ -158,6 +158,31 @@ static uint64_t v2m_pa;
 static int msi_first, msi_count;        /* the interrupts messages can raise: a v2m frame's, or LPIs */
 static void v2m_init(void);
 
+/* the distributor, every shared interrupt off, and the boot CPU's part */
+static void dist_init(void)
+{
+    dw32(GICD_CTLR, 0);
+    dist_wait();
+    for (int i = 32; i < nirq; i += 32) {
+        dw32(GICD_ICENABLER + (uint32_t)i / 8, 0xFFFFFFFF);
+        dw32(GICD_ICPENDR + (uint32_t)i / 8, 0xFFFFFFFF);
+        dw32(GICD_ICACTIVER + (uint32_t)i / 8, 0xFFFFFFFF);
+        if (version == 3)
+            dw32(GICD_IGROUPR + (uint32_t)i / 8, 0xFFFFFFFF);
+    }
+    for (int i = 32; i < nirq; i += 4)
+        dw32(GICD_IPRIORITYR + (uint32_t)i, PRIORITY * 0x01010101u);
+    dist_wait();
+    dw32(GICD_CTLR, version == 3 ? 0x12 : 1);   /* (version 3: affinity routing, group 1) */
+    dist_wait();
+    gic_cpu_init();
+    for (int i = 32; i < nirq; i++)
+        if (version == 3)
+            writeq(gic_mpidr() & 0xFF00FFFFFFULL, dist + GICD_IROUTER + 8 * i);
+        else
+            writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
+}
+
 int gic_init(void)
 {
     static const char *const v2[] = { "arm,cortex-a15-gic", "arm,gic-400", "arm,cortex-a7-gic", "arm,cortex-a9-gic" };
@@ -181,26 +206,7 @@ int gic_init(void)
     nirq = (int)((d32(GICD_TYPER) & 31) + 1) * 32;
     if (nirq > NIRQ)
         nirq = NIRQ;
-    dw32(GICD_CTLR, 0);
-    dist_wait();
-    for (int i = 32; i < nirq; i += 32) {
-        dw32(GICD_ICENABLER + (uint32_t)i / 8, 0xFFFFFFFF);
-        dw32(GICD_ICPENDR + (uint32_t)i / 8, 0xFFFFFFFF);
-        dw32(GICD_ICACTIVER + (uint32_t)i / 8, 0xFFFFFFFF);
-        if (version == 3)
-            dw32(GICD_IGROUPR + (uint32_t)i / 8, 0xFFFFFFFF);
-    }
-    for (int i = 32; i < nirq; i += 4)
-        dw32(GICD_IPRIORITYR + (uint32_t)i, PRIORITY * 0x01010101u);
-    dist_wait();
-    dw32(GICD_CTLR, version == 3 ? 0x12 : 1);   /* (version 3: affinity routing, group 1) */
-    dist_wait();
-    gic_cpu_init();
-    for (int i = 32; i < nirq; i++)
-        if (version == 3)
-            writeq(gic_mpidr() & 0xFF00FFFFFFULL, dist + GICD_IROUTER + 8 * i);
-        else
-            writeb(v2_mask[cpu_index()], dist + GICD_ITARGETSR + i);
+    dist_init();
     uint64_t size;
     if (version == 3 && redist[cpu_index()] && fdt_reg(node, 1, &redist_pa, &size) == 0 &&
         its_init(redist[cpu_index()], redist_pa + (uint64_t)(redist[cpu_index()] - redists)) == 0) {
@@ -212,6 +218,34 @@ int gic_init(void)
     kprintf("rainyday: GICv%d, %d interrupts, %d for messages%s\n", version, nirq, msi_count,
             is_lpi(msi_first) ? " (ITS)" : "");
     return 0;
+}
+
+/* ---- the machine off and on again (hibernation) ---- */
+
+static uint32_t kept_on[NIRQ / 32 + 1], kept_edge[NIRQ / 16 + 1];
+
+/* what is on, kept; then nothing comes any more, nor does the controller
+   write to memory. -1: it cannot be stopped */
+int gic_suspend(void)
+{
+    for (int i = 32; i < nirq; i += 32)
+        kept_on[i / 32] = d32(GICD_ISENABLER + (uint32_t)i / 8);
+    for (int i = 32; i < nirq; i += 16)
+        kept_edge[i / 16] = d32(GICD_ICFGR + (uint32_t)i / 4);
+    dw32(GICD_CTLR, 0);
+    dist_wait();
+    return is_lpi(msi_first) ? its_stop() : 0;
+}
+
+void gic_resume(void)
+{
+    dist_init();
+    for (int i = 32; i < nirq; i += 16)
+        dw32(GICD_ICFGR + (uint32_t)i / 4, kept_edge[i / 16]);
+    if (is_lpi(msi_first))
+        its_resume();
+    for (int i = 32; i < nirq; i += 32)
+        dw32(GICD_ISENABLER + (uint32_t)i / 8, kept_on[i / 32]);
 }
 
 /* ---- lines ---- */

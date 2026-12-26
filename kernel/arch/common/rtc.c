@@ -52,6 +52,25 @@ static int goldfish;
 #define LS7A_CTRL 0x40                  /* bit 8 the oscillator, 11 this clock, 13 the other counter */
 static int ls7a;
 
+/* base from the chip (0: none, as it was) */
+static void rtc_read(volatile uint8_t *r)
+{
+    if (r)
+        base = -(int64_t)(clock_ns() / 1000000000u);
+    if (r && ls7a) {
+        writel(readl(r + LS7A_CTRL) | 1u << 8 | 1u << 11 | 1u << 13, r + LS7A_CTRL);
+        uint32_t d = readl(r + LS7A_GET0), y = readl(r + LS7A_GET1);
+        if (d >> 26 && (d >> 21 & 31))      /* (else never set) */
+            base += days_from_civil_k(1900 + (int64_t)y, d >> 26, d >> 21 & 31) * 86400 +
+                    (int64_t)((d >> 16 & 31) * 3600 + (d >> 10 & 63) * 60 + (d >> 4 & 63));
+    } else if (r && goldfish) {
+        uint64_t low = readl(r + GOLDFISH_LOW);
+        base += (int64_t)(((uint64_t)readl(r + GOLDFISH_HIGH) << 32 | low) / 1000000000u);
+    } else if (r) {
+        base += (int64_t)readl(r + PL031_DR);
+    }
+}
+
 static volatile uint8_t *chip(void)
 {
     static volatile uint8_t *r;
@@ -79,22 +98,15 @@ static volatile uint8_t *chip(void)
         const void *was = fdt_prop(fdt_path("/chosen"), "rainyday,epoch", &l);
         if (!r && was && l == 8)        /* (UEFI keeps the chip to itself: its time when it let go, efi_stub.c) */
             base = (int64_t)fdt_cells(was, 2);
-        if (r)
-            base = -(int64_t)(clock_ns() / 1000000000u);
-        if (r && ls7a) {
-            writel(readl(r + LS7A_CTRL) | 1u << 8 | 1u << 11 | 1u << 13, r + LS7A_CTRL);
-            uint32_t d = readl(r + LS7A_GET0), y = readl(r + LS7A_GET1);
-            if (d >> 26 && (d >> 21 & 31))      /* (else never set) */
-                base += days_from_civil_k(1900 + (int64_t)y, d >> 26, d >> 21 & 31) * 86400 +
-                        (int64_t)((d >> 16 & 31) * 3600 + (d >> 10 & 63) * 60 + (d >> 4 & 63));
-        } else if (r && goldfish) {
-            uint64_t low = readl(r + GOLDFISH_LOW);
-            base += (int64_t)(((uint64_t)readl(r + GOLDFISH_HIGH) << 32 | low) / 1000000000u);
-        } else if (r) {
-            base += (int64_t)readl(r + PL031_DR);
-        }
+        rtc_read(r);
     }
     return r;
+}
+
+/* the machine was off: the time from the chip again (clock_ns stood still) */
+void rtc_resume(void)
+{
+    rtc_read(chip());
 }
 
 uint64_t rtc_epoch(void)

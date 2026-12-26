@@ -25,10 +25,14 @@ extern int cpu_has_pan;                 /* cpu.c */
 int its_init(volatile uint8_t *redist, uint64_t redist_pa);
 int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data);
 void its_unmap(int lpi);
+int its_stop(void);                     /* no more message interrupts, nor writes to memory; -1: it goes on */
+void its_resume(void);                  /* again as they were, after its_stop or a reset */
 
 /* setup.c */
 long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c);    /* -1 (not supported) without PSCI */
+#define PSCI_CPU_OFF    0x84000002u
 #define PSCI_CPU_ON     0xC4000003u
+#define PSCI_AFFINITY_INFO 0xC4000004u      /* 0 on, 1 off, 2 on its way */
 #define PSCI_SYSTEM_OFF 0x84000008u
 #define PSCI_SYSTEM_RESET 0x84000009u
 #define PSCI_FEATURES   0x8400000Au

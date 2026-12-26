@@ -15,6 +15,7 @@ uint64_t secondary_stack;
 void secondary_main(void);
 void secondary_main(void)
 {
+    smp_unparked();
     cpu_init();
     vm_leave_idmap();
     gic_cpu_init();

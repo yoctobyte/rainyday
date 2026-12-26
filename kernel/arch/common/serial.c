@@ -36,7 +36,7 @@ static const struct { const char *name; int kind; } known[] = {
 };
 #define NKNOWN ((int)(sizeof known / sizeof known[0]))
 
-static struct { volatile uint8_t *r; int node, stuck, kind, shift, width; } ports[NSERIAL];
+static struct { volatile uint8_t *r; int node, stuck, kind, shift, width, irq_on; } ports[NSERIAL];
 static int nports;
 
 static uint32_t get8250(int k, int reg)
@@ -83,6 +83,21 @@ static int get(int k)
     return s & 1 << 4 ? 0x100 : (int)c;
 }
 
+static void line_up(int k)
+{
+    volatile uint8_t *r = ports[k].r;
+    if (ports[k].kind == PL011) {
+        writel(0, r + IMSC);
+        writel(3 << 5 | 1 << 4, r + LCRH);      /* 8 bits, FIFOs */
+        writel(1 << 9 | 1 << 8 | 1, r + CR);    /* receive, transmit, on */
+    } else {
+        put8250(k, IER, 0);
+        put8250(k, LCR8, 3);                    /* 8 bits */
+        put8250(k, IIR, 7);                     /* the FIFOs on, empty */
+        put8250(k, MCR, 0xB);                   /* DTR, RTS, its interrupt let out */
+    }
+}
+
 static void add(int node)
 {
     uint64_t a, n;
@@ -105,16 +120,7 @@ static void add(int node)
     int words = fdt_is(node, "brcm,bcm2835-aux-uart");  /* (a Raspberry Pi's small one: its node does not say) */
     ports[k].shift = (int)fdt_u32(node, "reg-shift", words ? 2 : 0);
     ports[k].width = (int)fdt_u32(node, "reg-io-width", words ? 4 : 1);
-    if (kind == PL011) {
-        writel(0, r + IMSC);
-        writel(3 << 5 | 1 << 4, r + LCRH);      /* 8 bits, FIFOs */
-        writel(1 << 9 | 1 << 8 | 1, r + CR);    /* receive, transmit, on */
-    } else {
-        put8250(k, IER, 0);
-        put8250(k, LCR8, 3);                    /* 8 bits */
-        put8250(k, IIR, 7);                     /* the FIFOs on, empty */
-        put8250(k, MCR, 0xB);                   /* DTR, RTS, its interrupt let out */
-    }
+    line_up(k);
 }
 
 void console_init(void)
@@ -196,16 +202,22 @@ static void port_input(void *arg)
     }
 }
 
+static void input_on(int k)
+{
+    if (ports[k].kind == PL011)
+        writel(1 << 4 | 1 << 6, ports[k].r + IMSC); /* received, and received a while ago */
+    else
+        put8250(k, IER, 1);
+}
+
 void console_irq_enable(void)
 {
     for (int k = 0; k < nports; k++) {
         int level, irq = fdt_irq(ports[k].node, 0, &level);
         if (irq < 0 || irq_register_arg(irq, port_input, (void *)(uintptr_t)k) != 0)
             continue;
-        if (ports[k].kind == PL011)
-            writel(1 << 4 | 1 << 6, ports[k].r + IMSC); /* received, and received a while ago */
-        else
-            put8250(k, IER, 1);
+        ports[k].irq_on = 1;
+        input_on(k);
     }
 }
 
@@ -213,6 +225,12 @@ void console_irq(void)
 {
 }
 
+/* the machine was off (the speed is as the firmware, or the reset, left it) */
 void serial_resume(void)
 {
+    for (int k = 0; k < nports; k++) {
+        line_up(k);
+        if (ports[k].irq_on)
+            input_on(k);
+    }
 }

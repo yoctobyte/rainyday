@@ -24,19 +24,91 @@
 #   SWAP=3: as SWAP=1, the swap area a file on the resume disk's ext2
 #   (resume=/dev/vda resume_offset=its header's page, as Linux);
 #   SWAP=4: that swap file, but resume_offset= one page off, then left
-#   out: both refused, the mounted ext2 not written over (e2fsck clean))
+#   out: both refused, the mounted ext2 not written over (e2fsck clean);
+#   FULL=1: a resume disk of 1 MiB, too small: refused half way, with the
+#   other CPUs off and the devices quiet: all goes on as before;
+#   TLS32=1: (x86-64) a program on the last CPU busy with a segment of its own
+#   (%gs, as NOT's 32-bit code has) all the while: it goes on;
+#   TWICE=1: once back, it goes a second time, and the third boot brings it back;
+#   ARCH=aarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
+#   or 2; CPU=cortex-a57), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
-bb=${2:?busybox}
+arch=${ARCH:-x86_64}
+payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
+bb=${2:-$payload/busybox}
+cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$here/arch-cc.sh" -O2 -w "$@"; fi; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
-truncate -s 256M "$work/resume.img"
+truncate -s "$([[ -n ${FULL:-} ]] && echo 1M || echo 256M)" "$work/resume.img"
 mkdir "$work/fs"; head -c 300000 /dev/urandom > "$work/fs/data"; sum=$(md5sum < "$work/fs/data" | cut -c1-32)
 truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.img"
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
-gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
-extra=(); gate=()
+cc -o "$work/poweroff" "$work/off.c" || exit 1
+cat > "$work/oncpu.c" <<'EOC'
+/* oncpu N: 0 if this process runs on CPU N when it asks to, for 50 ms */
+#define _GNU_SOURCE
+#include <sched.h>
+#include <stdlib.h>
+#include <time.h>
+int main(int argc, char **argv)
+{
+    cpu_set_t s;
+    int n = argc > 1 ? atoi(argv[1]) : 0;
+    CPU_ZERO(&s);
+    CPU_SET(n, &s);
+    struct timespec t = { 0, 50000000 };
+    return sched_setaffinity(0, sizeof s, &s) || sched_getcpu() != n || nanosleep(&t, 0) || sched_getcpu() != n;
+}
+EOC
+cc -o "$work/oncpu" "$work/oncpu.c" || exit 1
+extra=("bin/oncpu=$work/oncpu"); gate=()
+if [[ -n ${TLS32:-} ]]; then
+  cat > "$work/tls32.c" <<'EOC'
+/* tls32 N: on CPU N, a descriptor of its own (set_thread_area, as a 32-bit
+   program's thread data and NOT's 32-bit code) in %gs: is it still there,
+   can it be loaded again, does it lead to its data; now and then the count
+   written to /tmp/tls32 */
+#define _GNU_SOURCE
+#include <asm/ldt.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int main(int argc, char **argv)
+{
+    cpu_set_t s;
+    CPU_ZERO(&s);
+    CPU_SET(argc > 1 ? atoi(argv[1]) : 1, &s);
+    sched_setaffinity(0, sizeof s, &s);
+    unsigned *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    *p = 0x5AFE;
+    struct user_desc d = { .entry_number = -1, .base_addr = (unsigned)(unsigned long)p, .limit = 0xFFFFF, .seg_32bit = 1,
+                           .limit_in_pages = 1, .useable = 1 };
+    if (syscall(SYS_set_thread_area, &d))
+        return perror("set_thread_area"), 1;
+    unsigned sel = d.entry_number << 3 | 3, now, got;
+    __asm__ volatile ("movl %0, %%gs" : : "r"(sel));
+    for (unsigned long n = 1; ; n++) {
+        for (int i = 0; i < 10000000; i++) {
+            __asm__ volatile ("movl %%gs, %0\n\tmovl %2, %%gs\n\tmovl %%gs:0, %1" : "=&r"(now), "=&r"(got) : "r"(sel));
+            if (now != sel || got != 0x5AFE)
+                return printf("s4: FAIL %%gs is %#x (not %#x), its data %#x\n", now, sel, got), 1;
+        }
+        char b[24];
+        int k = snprintf(b, sizeof b, "%lu\n", n), f = open("/tmp/tls32", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        write(f, b, k);
+        close(f);
+    }
+}
+EOC
+  cc -o "$work/tls32" "$work/tls32.c" || exit 1
+  extra+=("bin/tls32=$work/tls32")
+fi
 offset=
 if [[ ${SWAP:-} == [34] ]]; then           # (an ext2 with a swap file: 160 MiB of 'Z's, no holes; its header written here)
   mkdir "$work/swf" && head -c $((160 << 20)) /dev/zero | tr '\0' Z > "$work/swf/swapfile" &&
@@ -87,13 +159,13 @@ int main(int argc, char **argv)
     return 0;
 }
 EOC
-  gcc -O2 -static -o "$work/swapctl" "$work/swapctl.c" || exit 1
+  cc -o "$work/swapctl" "$work/swapctl.c" || exit 1
   extra+=("bin/swapctl=$work/swapctl")
   [[ -e $work/swapmode ]] && extra+=("swapmode=$work/swapmode")
 fi
 if [[ -n ${GATE:-} ]]; then
-  gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
-  extra=("bin/gatepm=$work/gatepm")
+  cc -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
+  extra+=("bin/gatepm=$work/gatepm")
   truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
   gate=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
 fi
@@ -123,6 +195,7 @@ if [ -x /bin/swapctl ]; then
 fi
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
 ( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
+[ -x /bin/tls32 ] && { /bin/tls32 $(($(grep -c ^processor /proc/cpuinfo) - 1)) & tls=$!; }
 sleep 2
 a=$(cat /tmp/count)
 if echo disk > /sys/power/state; then
@@ -132,6 +205,20 @@ if echo disk > /sys/power/state; then
   echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
   echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
   [ "$b" -gt "$a" ] && echo "s4: the counter went on"
+  n=$(grep -c ^processor /proc/cpuinfo); i=0; ok=0
+  while [ $i -lt $n ]; do /bin/oncpu $i && ok=$((ok + 1)); i=$((i + 1)); done
+  echo "s4: $ok of $n CPUs run programs"; [ $ok = $n ] || echo "s4: FAIL a CPU does not"
+  if [ -x /bin/tls32 ]; then
+    i=$(cat /tmp/tls32); sleep 3
+    if kill -0 $tls && [ "$(cat /tmp/tls32)" -gt "$i" ]; then echo "s4: the segment is still there"; else echo "s4: FAIL the program with a segment: $i, $(cat /tmp/tls32)"; fi
+  fi
+  if grep -q s4twice /proc/cmdline; then
+    s=$(date +%s); up=$(cut -d. -f1 /proc/uptime)
+    echo disk > /sys/power/state || echo "s4: FAIL the second time"
+    a=$(cat /tmp/count); sleep 2; echo 3 > /proc/sys/vm/drop_caches
+    echo "s4: back again, mark '$(cat /tmp/mark)', $(md5sum < /mnt/data | cut -c1-32), date $(($(date +%s) - s)) s on, uptime $(($(cut -d. -f1 /proc/uptime) - up))"
+    [ "$(cat /tmp/count)" -gt $a ] || echo "s4: FAIL the counter stands"
+  fi
   if [ -x /bin/swapctl ]; then
     echo "s4: swap after: $(grep $sw /proc/swaps | tr -s ' \t' ' ')"
     touch /tmp/check; wait $hog
@@ -142,19 +229,27 @@ if echo disk > /sys/power/state; then
     if [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" = 1 ] && kill -0 $gate 2>/dev/null; then echo "s4: the gated driver set its device up again"
     else echo "s4: FAIL the gated device's driver: resumed [$(cat /tmp/gatepm.resumed 2>/dev/null)]"; fi
   fi
+elif grep -q s4full /proc/cmdline; then
+  b=$(cat /tmp/count); sleep 2; [ "$(cat /tmp/count)" -gt $b ] && echo "s4: the counter goes on"
+  echo 3 > /proc/sys/vm/drop_caches; echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
+  n=$(grep -c ^processor /proc/cpuinfo); i=0; ok=0
+  while [ $i -lt $n ]; do /bin/oncpu $i && ok=$((ok + 1)); i=$((i + 1)); done
+  echo "s4: $ok of $n CPUs run programs"; [ $ok = $n ] && echo "s4: refused, and all goes on"
 else
   echo "s4: FAIL the write to /sys/power/state failed"
 fi
 echo S4-DONE
 /bin/off
 EOS
+[[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-$arch
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
-machine=(-machine "${MACHINE:-pc}")
-[[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+machine=(-enable-kvm -machine "${MACHINE:-pc}")
+case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;; esac
+[[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
-  timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
-    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
+  timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 ]] && echo 120 || echo 400)}" "qemu-system-$arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${APPEND:+ $APPEND}" -display none -no-reboot -nic none \
+    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: never the raw image over the ext2)
   ro=" resume_offset=$((offset + 1))" qemu w; ro= qemu m
@@ -168,6 +263,13 @@ if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: ne
   echo "s4test: FAIL"; exit 1
 fi
 qemu 1; rc1=$?
+if [[ -n ${FULL:-} ]]; then
+  echo "== boot 1"; grep -a '^s4:\|hibernat\|image\|panic\|S4-DONE' "$work/console1"
+  if (( rc1 == 0 )) && grep -aq 'does not fit' "$work/console1" && grep -aq '^s4: the counter goes on' "$work/console1" &&
+     grep -aq "^s4: the disk after: $sum" "$work/console1" && grep -aq '^s4: refused, and all goes on' "$work/console1" &&
+     ! grep -aq 'FAIL\|panic' "$work/console1"; then echo "s4test: ok (no room: refused)"; exit 0; fi
+  echo "s4test: FAIL (no room)"; exit 1
+fi
 if [[ ${SWAP:-} == 2 ]]; then           # (a boot without resume=: its swapon must drop the image)
   qemu 1b; qemu 2
   for i in 1 1b 2; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic' "$work/console$i"; done
@@ -191,6 +293,13 @@ if [[ -n ${DAMAGE:-} ]]; then           # (a byte in the page stream, 64 KiB on:
 fi
 qemu 2; rc2=$?
 qemu 3; rc3=$?
+if [[ -n ${TWICE:-} ]]; then
+  for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE' "$work/console$i"; done
+  grep -aq '^s4: start' "$work/console2" "$work/console3" || grep -aq 'FAIL\|panic' "$work"/console[123] ||
+    ! grep -aq '^s4: back, ' "$work/console2" || ! grep -aq "^s4: back again, mark 'made before', $sum" "$work/console3" ||
+    { echo "s4test: ok (twice)"; exit 0; }
+  echo "s4test: FAIL (twice)"; exit 1
+fi
 for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE\|DMAR\|VT-d\|iommu' "$work/console$i"; done
 ok=1
 grep -aq 'the image is written' "$work/console1" || { echo "s4test: no image written"; ok=0; }

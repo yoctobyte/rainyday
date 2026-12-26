@@ -5,7 +5,7 @@ ARCH_SRCS := lib/lz.c arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/uaccess
         $(call unit,SCREEN,arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/efi.c arch/x86_64/vm.c \
         $(call unit,PCI,arch/x86_64/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c arch/x86_64/thread.c arch/x86_64/signal.c $(call unit,PTRACE,arch/x86_64/ptrace_regs.c) \
         $(call unit,KVM,arch/x86_64/kvm.c arch/x86_64/kvm_emul.c arch/x86_64/kvm_lapic.c arch/x86_64/kvm_irqchip.c arch/x86_64/vmx_entry.S) \
-        $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_power.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c)
+        $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_power.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c hibimage.c)
 MEM_SRCS := arch/x86_64/memcpy.S
 
 ifeq ($(TOOLCHAIN),gcc)

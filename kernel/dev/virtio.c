@@ -314,6 +314,16 @@ int vio_open_mmio(struct vio *v, int type, int nth)
     return -1;
 }
 
+/* one of them has a driver (none of which can set its device up again after
+   the machine was off: they are not on power.c's list, PCI's) */
+int virtio_mmio_driven(void)
+{
+    for (int i = 0; i < nmmio; i++)
+        if (mmio_devs[i].usable && readl(mmio_devs[i].regs + M_STATUS))
+            return 1;
+    return 0;
+}
+
 int64_t vio_negotiate(struct vio *v, uint64_t want)
 {
     if (v->mmio) {

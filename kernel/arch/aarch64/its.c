@@ -15,6 +15,7 @@
 #include "../../kprintf.h"
 #include "../../errno.h"
 #include "../../lib/fdt.h"
+#include "../../lib/string.h"
 #include "arm64.h"
 
 #define GITS_CTLR       0x0000          /* 0 on, 31 quiescent */
@@ -46,7 +47,7 @@ static uint64_t *queue;                 /* a page of commands, 32 bytes each */
 static uint32_t tail;
 static int dead;                        /* the ITS stopped taking commands */
 static int device_bits;
-static struct { int used; uint32_t id; } devs[64];     /* the devices with a table of events */
+static struct { int used; uint32_t id; uint64_t itt; } devs[64];      /* the devices with a table of events */
 static struct { int mapped; uint32_t dev; } events[NLPI];
 
 static void clean(const void *p, uint64_t n)    /* out to memory */
@@ -97,7 +98,11 @@ static int command(uint64_t a, uint64_t b, uint64_t c)
 
 static int sync(void) { return command(0x05, 0, rdbase); }
 
-/* the ITS's own tables: of devices, of collections */
+static struct { uint64_t pa, bytes; } tabs[8];
+static volatile uint8_t *rd;            /* the boot CPU's redistributor */
+static uint64_t props, pend, queue_pa;
+
+/* the ITS's own tables: of devices, of collections (again after a reset: the same memory, empty) */
 static int tables(void)
 {
     for (int i = 0; i < 8; i++) {
@@ -117,14 +122,74 @@ static int tables(void)
         uint64_t page = 4096UL << (2 * ps), n = (bytes + page - 1) / page;
         if (n > 256)
             return -1;
-        uint64_t pa = frames_alloc_contig(n * page / PAGE_SIZE, 65536);
-        if (!pa || pa >> 48)
+        uint64_t pa = tabs[i].pa ? tabs[i].pa : frames_alloc_contig(n * page / PAGE_SIZE, 65536);
+        if (!pa || pa >> 48 || (tabs[i].pa && tabs[i].bytes != n * page))
             return -1;
+        tabs[i].pa = pa;
+        tabs[i].bytes = n * page;
+        memset(P2V(pa), 0, n * page);
         clean(P2V(pa), n * page);
         if (!(set_base(r, VALID | pa | (uint64_t)ps << 8 | (n - 1), 59) & VALID))
             return -1;
     }
     return 0;
+}
+
+/* both on, with their memory: no LPI pending, no device known */
+static int start(void)
+{
+    clean(prop, (1u << LPI_BITS) - LPI_FIRST);
+    memset(P2V(pend), 0, 65536);
+    clean(P2V(pend), 65536);
+    set_base(rd + GICR_PROPBASER, props | (LPI_BITS - 1), 7);
+    set_base(rd + GICR_PENDBASER, pend | 1UL << 62, 7);
+    writel(readl(rd + GICR_CTLR) | 1, rd + GICR_CTLR);
+    dsb_sy();
+    if (tables() < 0)
+        return -1;
+    set_base(its + GITS_CBASER, VALID | queue_pa, 59);
+    writeq(0, its + GITS_CWRITER);
+    tail = 0;
+    writel(readl(its + GITS_CTLR) | 1, its + GITS_CTLR);
+    return command(0x09, 0, VALID | rdbase) < 0 || command(0x0D, 0, 0) < 0 || sync() < 0 ? -1 : 0;     /* MAPC 0, INVALL */
+}
+
+/* both off: neither reads or writes its tables after this. A redistributor
+   may refuse (the architecture lets it) */
+int its_stop(void)
+{
+    writel(readl(its + GITS_CTLR) & ~1u, its + GITS_CTLR);
+    for (int i = 0; i < 10000000 && !(readl(its + GITS_CTLR) >> 31); i++)
+        __asm__ volatile ("yield");
+    writel(readl(rd + GICR_CTLR) & ~1u, rd + GICR_CTLR);
+    dsb_sy();
+    for (int i = 0; i < 10000000 && (readl(rd + GICR_CTLR) >> 3 & 1); i++)     /* RWP: done writing */
+        __asm__ volatile ("yield");
+    return !(readl(its + GITS_CTLR) >> 31) || (readl(rd + GICR_CTLR) & 1) ? -1 : 0;
+}
+
+static int map_dev(int k)               /* MAPD: its events' table, empty */
+{
+    memset(P2V(devs[k].itt), 0, PAGE_SIZE);
+    clean(P2V(devs[k].itt), PAGE_SIZE);
+    return command(0x08 | (uint64_t)devs[k].id << 32, EVENT_BITS - 1, VALID | devs[k].itt);
+}
+
+static int map_event(int i)             /* MAPTI, collection 0 */
+{
+    return command(0x0A | (uint64_t)events[i].dev << 32, (uint64_t)i | (uint64_t)(LPI_FIRST + i) << 32, 0);
+}
+
+void its_resume(void)
+{
+    dead = 0;
+    int r = its_stop() < 0 ? -1 : start();
+    for (int k = 0; r == 0 && k < (int)(sizeof devs / sizeof devs[0]); k++)
+        r = devs[k].used ? map_dev(k) : 0;
+    for (int i = 0; r == 0 && i < NLPI; i++)
+        r = events[i].mapped ? map_event(i) : 0;
+    if (r < 0 || command(0x0D, 0, 0) < 0 || sync() < 0)
+        kprintf("rainyday: GIC ITS: not back: no message interrupts\n");
 }
 
 /* found, set up, with redist the boot CPU's redistributor (at redist_pa);
@@ -135,13 +200,8 @@ int its_init(volatile uint8_t *redist, uint64_t redist_pa)
     uint64_t size, type = readq(redist + GICR_TYPER);
     if (node < 0 || !(type & 1) || fdt_reg(node, 0, &its_pa, &size) < 0 || !(its = ioremap(its_pa, size)))
         return -1;
-    /* off, should the loader have used them; a redistributor may refuse */
-    writel(readl(its + GITS_CTLR) & ~1u, its + GITS_CTLR);
-    for (int i = 0; i < 10000000 && !(readl(its + GITS_CTLR) >> 31); i++)
-        __asm__ volatile ("yield");
-    writel(readl(redist + GICR_CTLR) & ~1u, redist + GICR_CTLR);
-    dsb_sy();
-    if (!(readl(its + GITS_CTLR) >> 31) || (readl(redist + GICR_CTLR) & 1)) {
+    rd = redist;
+    if (its_stop() < 0) {               /* (should the loader have used them) */
         kprintf("rainyday: GIC ITS: in use by the loader, left alone\n");
         return -1;
     }
@@ -153,31 +213,17 @@ int its_init(volatile uint8_t *redist, uint64_t redist_pa)
         return -1;
 
     /* the LPIs' settings and the boot CPU's pending bits */
-    uint64_t props = frames_alloc_contig(((1u << LPI_BITS) - LPI_FIRST) / PAGE_SIZE, PAGE_SIZE);
-    uint64_t pend = frames_alloc_contig(65536 / PAGE_SIZE, 65536), q = frames_alloc_contig(1, 65536);
-    if (!props || !pend || !q)
+    props = frames_alloc_contig(((1u << LPI_BITS) - LPI_FIRST) / PAGE_SIZE, PAGE_SIZE);
+    pend = frames_alloc_contig(65536 / PAGE_SIZE, 65536);
+    queue_pa = frames_alloc_contig(1, 65536);
+    if (!props || !pend || !queue_pa)
         return -1;
     prop = P2V(props);
-    queue = P2V(q);
+    queue = P2V(queue_pa);
     for (int i = 0; i < NLPI; i++)
         prop[i] = PRIORITY | 2;
-    clean(prop, (1u << LPI_BITS) - LPI_FIRST);
-    clean(P2V(pend), 65536);
-    set_base(redist + GICR_PROPBASER, props | (LPI_BITS - 1), 7);
-    set_base(redist + GICR_PENDBASER, pend | 1UL << 62, 7);
-    writel(readl(redist + GICR_CTLR) | 1, redist + GICR_CTLR);
-    dsb_sy();
-
-    if (tables() < 0)
-        return -1;
-    set_base(its + GITS_CBASER, VALID | q, 59);
-    writeq(0, its + GITS_CWRITER);
-    tail = 0;
-    writel(readl(its + GITS_CTLR) | 1, its + GITS_CTLR);
     rdbase = t >> 19 & 1 ? redist_pa : (type >> 8 & 0xFFFF) << 16;
-    if (command(0x09, 0, VALID | rdbase) < 0 || command(0x0D, 0, 0) < 0 || sync() < 0)     /* MAPC 0, INVALL */
-        return -1;
-    return 0;
+    return start();
 }
 
 /* the LPI's setting, read again by the redistributor */
@@ -217,16 +263,16 @@ int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data)
         uint64_t itt = slot >= 0 ? frames_alloc_contig(1, PAGE_SIZE) : 0;
         if (!itt)
             return -ENOMEM;
-        clean(P2V(itt), PAGE_SIZE);
-        if (command(0x08 | (uint64_t)dev << 32, EVENT_BITS - 1, VALID | itt) < 0)      /* MAPD */
+        devs[slot].id = dev;
+        devs[slot].itt = itt;
+        if (map_dev(slot) < 0)
             return -EIO;
         devs[slot].used = 1;
-        devs[slot].id = dev;
     }
-    if (command(0x0A | (uint64_t)dev << 32, (uint64_t)i | (uint64_t)lpi << 32, 0) < 0)  /* MAPTI, collection 0 */
+    events[i].dev = dev;
+    if (map_event(i) < 0)
         return -EIO;
     events[i].mapped = 1;
-    events[i].dev = dev;
     if (enable(i, 1) < 0 || sync() < 0)
         return -EIO;
     *address = its_pa + GITS_TRANSLATER;

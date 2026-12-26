@@ -423,3 +423,14 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   without a hub first. *QEMU's own:* it aborts (`usb_ep_get: dev != NULL`) when the driver starts again after a network adapter was in use, as it seems to go on
   asking for a cancelled channel; about 120 KB/s from the adapter, 1.3 MB/s from a disk, the time spent on the controller's channels.
   *Not there:* isochronous (sound, cameras), the adapters that are not CDC-ECM (a Pi 1 B's own).
+- 2026-12-26: **aarch64 hibernates** (`resume=`, a swap partition or a swap file too), as x86-64. The image's format, its writer and
+  its reader are now kernel/hibimage.c, shared; x86-64's suspend.c keeps what is the CPU's. An arch gives the memory its boot.mmap
+  leaves out (here the kernel, the device tree, UEFI's leavings), the frames its last step needs (asked for before the image is marked
+  used: with no memory for them the image now stays), and that step. aarch64's (hibernate.c, hibstub.S): the other CPUs park where they wait
+  for the big lock and turn themselves off by PSCI, and the boot CPU sees that they are (AFFINITY_INFO); the GIC's lines, the ITS's
+  tables, devices and events, the timers, the clock, the time of day and the serial ports are set up again. An image comes back only
+  into the same kernel at the same place, with the tree at the same place.
+  s4test.sh has ARCH=aarch64, TWICE=1 (a second time, from the machine that came back), APPEND, QEMU_EXTRA, and runs a program on every CPU after.
+  *Left:* a virtio-mmio device in use refuses it (its drivers are not on the list of what to set up again); drivers without a resume
+  refuse it, as on x86-64 (the network cards'); no suspend to RAM (PSCI SYSTEM_SUSPEND); the other arches. A GIC whose
+  LPIs cannot be turned off refuses it (the architecture allows such). No hardware seen.

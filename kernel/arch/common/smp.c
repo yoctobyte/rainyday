@@ -35,6 +35,7 @@ static int bkl_owner = -1;              /* the CPU holding it */
 static void leave(struct cpu *c)
 {
     tlb_poll();
+    smp_park_poll();
     if (!c->flush)
         return;
     if (c->cr3 == c->flush_pml4)        /* (else on another process's by now: those stay) */

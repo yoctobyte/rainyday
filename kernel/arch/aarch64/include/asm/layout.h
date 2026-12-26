@@ -26,6 +26,7 @@
 #define ARCH_GENERIC_STAT                    /* struct stat, semid64_ds: asm-generic's */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM, by UEFI near its end: dtb.c */
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_ACPI_LINES                      /* acpi_aml.c, with CONFIG_AML */
 #define ACPI_GSI_BASE 0                      /* (ACPI's number of a line is the GIC's; shared ones from 32) */
 #define ACPI_GSI_FIRST 32

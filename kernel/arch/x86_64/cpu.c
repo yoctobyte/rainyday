@@ -119,6 +119,9 @@ static void load_gdt(int cpu)
 {
     uint16_t tsel = (uint16_t)(TSS_SEL + 16 * cpu);
     struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)kpti_tables.gdts[cpu] };
+    /* its TSS not busy (ltr faults on a busy one): a CPU started a second
+       time, after a suspend or a hibernation that did not go through */
+    kpti_tables.gdts[cpu][8 + 2 * cpu] &= ~(2ULL << 40);
     __asm__ volatile ("lgdt %0" : : "m"(ptr));
     /* reload CS through a far return, then the data segments and TR */
     __asm__ volatile (

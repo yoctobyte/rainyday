@@ -41,6 +41,8 @@ static inline int its_init(volatile uint8_t *redist, uint64_t redist_pa) { (void
 static inline int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data)
 { (void)dev; (void)lpi; (void)address; (void)data; return -1; }
 static inline void its_unmap(int lpi) { (void)lpi; }
+static inline int its_stop(void) { return 0; }
+static inline void its_resume(void) { }
 
 /* setup.c */
 uint64_t boot_noise(void);              /* before anything is set up: a number that differs from boot to boot */

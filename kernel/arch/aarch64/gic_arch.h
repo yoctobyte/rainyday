@@ -5,7 +5,7 @@
 
 #include "arm64.h"
 
-static inline uint64_t gic_mpidr(void) { return read_sysreg(mpidr_el1); }
+static inline uint64_t gic_mpidr(void) { return read_sysreg(mpidr_el1) & 0xFF00FFFFFFUL; }  /* (without the flag bits: as the tree names it) */
 
 static inline void gicc_on(void)
 {
