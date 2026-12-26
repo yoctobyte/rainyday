@@ -363,7 +363,9 @@ static void fault_saved(struct call *c, int64_t r)
     *(uint32_t *)(rec + 0x18) = np;
     if (verbose || traced("exception")) {   /* (each one's registers: the first of a cascade is the one that tells) */
         static uint8_t ctx[CTX_SIZE];
-        fprintf(stderr, "not:   %d/%d: exception %#x at %#llx\n", c->q.pid, c->q.tid, code, (unsigned long long)rip);
+        char wm[160];
+        nt_where(c, rip, wm, sizeof wm);   /* (its module: a 32-bit one's too, 0218) */
+        fprintf(stderr, "not:   %d/%d: exception %#x at %#llx %s\n", c->q.pid, c->q.tid, code, (unsigned long long)rip, wm);
         if (np >= 2) {                  /* (the mapping the address is in, as Linux has it) */
             char mp[64], l[256];
             snprintf(mp, sizeof mp, "/proc/%d/maps", c->q.pid);
