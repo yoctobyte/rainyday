@@ -32,6 +32,7 @@
 #   DEVS=pci or mmio: a virtio network card and a keyboard too (mmio: they and
 #   the disks over virtio-mmio): a ping answered and keys read before and after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
+#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
 #   ARCH=aarch64, riscv64, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57), its busybox and programs as units.sh's)
 set -uo pipefail
@@ -278,6 +279,7 @@ echo S4-DONE
 /bin/off
 EOS
 [[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-$arch
+[[ $arch == i686 ]] && export BUSYBOX_RUN=env       # (this PC runs it)
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
@@ -300,7 +302,7 @@ if [[ -n ${DEVS:-} ]]; then
 fi
 keys() { [[ -z ${DEVS:-} ]] || while sleep 1; do echo "sendkey a"; done; }
 qemu() {
-  timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 ]] && echo 120 || echo 400)}" "qemu-system-$arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
+  timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 || $arch == i686 ]] && echo 120 || echo 400)}" "qemu-system-${arch/i686/i386}" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
     -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
     "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys) >/dev/null 2>&1
 }

@@ -32,6 +32,9 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s3test.sh KERNEL BUSYBOX}
 bb=${2:?busybox}
+arch=${ARCH:-x86_64}                    # (ARCH=i686: KERNEL that one's rainyday.elf, BUSYBOX too)
+cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$here/arch-cc.sh" -O2 -w "$@"; fi; }
+[[ $arch == i686 ]] && export BUSYBOX_RUN=env
 rounds=${ROUNDS:-2}
 smp=${SMP:-1}
 port=$((20000 + RANDOM % 20000))
@@ -53,7 +56,7 @@ for d in ${DISK:-}; do       # (several: "nvme ahci virtio")
   n=$((n + 1))
 done
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
-gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+cc -o "$work/poweroff" "$work/off.c" || exit 1
 cat > "$work/cpus.c" <<'EOC'
 #define _GNU_SOURCE
 #include <sched.h>
@@ -86,10 +89,10 @@ int main(int argc, char **argv)
     return bad;
 }
 EOC
-gcc -O2 -static -o "$work/cpus" "$work/cpus.c" || exit 1
+cc -o "$work/cpus" "$work/cpus.c" || exit 1
 extra=()
 if [[ -n ${GATE:-} ]]; then
-  gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
+  cc -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
   extra=("bin/gatepm=$work/gatepm")
   truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
   drive+=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
@@ -203,7 +206,7 @@ if [[ -n ${NIC:-} ]]; then
   web=$!
   trap 'kill $web 2>/dev/null; rm -r -f "$work"' EXIT
 fi
-timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
+timeout 180 "qemu-system-${arch/i686/i386}" -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
   -display none -no-reboot "${nic[@]}" "${drive[@]}" \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${GATE:+vfio-pci.ids=1b36:0010 }${CMDLINE:-}" </dev/null >/dev/null 2>&1 &

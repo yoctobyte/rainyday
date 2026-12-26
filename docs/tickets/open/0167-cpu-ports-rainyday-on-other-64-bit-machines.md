@@ -457,3 +457,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-26: a transitional virtio device is driven by its modern structures where I/O ports are only a window in memory (x86 as before). By UEFI on
   loongarch64 such a disk was not found, without a word: QEMU's ACPI tables put the ports 0x4000 beside where they are. archtest again on
   armv7, ppc64le, riscv32. *Left:* that window itself is still taken as the tables have it.
+- 2026-12-26: **i686 sleeps**: suspend to RAM (ACPI S3) and hibernation, by x86-64's suspend.c, now for both; each has a hibmap.c (the registers
+  with its page tables, the tables of the last step) and an s3ctx.S. A CPU's task segment, made again after a wake, gets back the stack
+  its process's traps arrive on. RAM past a 32-bit kernel's reach is no part of an image. s4test.sh ARCH=i686 ok: 1 and 3 CPUs, TWICE
+  with 4, FULL, DAMAGE, SWAP=1, DEVS=pci, 4 GB, pti=on; s3test.sh ARCH=i686 ok: 1 and 3 CPUs, virtio-net and e1000; archtest i686.
+  x86-64 again: TWICE, FULL, TLS32, IOMMU, SWAP=1, s3test with 3. All in QEMU (KVM): no hardware seen.

@@ -52,6 +52,7 @@ static inline void tf_no_step(struct trapframe *tf) { tf->eflags &= ~0x100u; }
 
 void cpu_init(void);
 void cpu_init_ap(int cpu);      /* another CPU: its GDT, TSS and IDT */
+void cpu_resume(void);          /* the boot CPU after a sleep: the same, but SMEP and SMAP */
 void cpu_protect(void);         /* SMEP and SMAP on, where the CPU has them (ticket 0030) */
 int cpu_protect_param(const char *w);   /* nosmep, nosmap: 1 */
 void cpu_set_kernel_stack(uint64_t top);

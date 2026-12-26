@@ -1,4 +1,4 @@
-/* Rainyday x86-64: suspend to RAM (ACPI S3, ticket 0067). The machine
+/* Rainyday x86-64 and i686: suspend to RAM (ACPI S3, ticket 0067). The machine
    loses everything but its memory: the CPU's registers and every device's
    (QEMU resets the machine on wake, as a PC's firmware does). So before:
    the I/O APIC's entries, every PCI function's configuration and the ACPI
@@ -30,6 +30,7 @@
 #include "asm/io.h"
 #include "asm/setup.h"
 #include "asm/trap.h"
+#include "asm/hib.h"
 #include "../../proc.h"
 #include "../../lib/string.h"
 #include "../../errno.h"
@@ -41,23 +42,15 @@
 #include "../../acpi/acpi.h"
 
 #define WAKE_VECTOR 0x7000              /* the trampoline (smp.c's TRAMP) */
-#define MSR_FS_BASE 0xC0000100
-#define MSR_GS_BASE 0xC0000101
-#define MSR_KERNEL_GS_BASE 0xC0000102
-
-struct ctx { uint64_t rbx, rbp, r12, r13, r14, r15, rsp, rip; };
-void vm_direct_exec(uint64_t pa);       /* (vm.c) */
-int suspend_save(struct ctx *c);
-void suspend_jump(struct ctx *c) __attribute__((noreturn));
 
 static struct ctx ctx;
 /* the other CPUs, parked: each's context, page tables, FS and GS */
 static struct ctx apctx[MAXCPU];
-static uint64_t ap_cr3[MAXCPU], ap_fs[MAXCPU], ap_gs[MAXCPU], ap_kgs[MAXCPU];
+static struct sleep_regs kept, ap_kept[MAXCPU];
 static uint8_t ap_stack[MAXCPU][4096] __attribute__((aligned(16)));
 volatile int smp_parking;
 static volatile int nparked, ap_waking = -1;
-static uint64_t kept_cr3, kept_cr4, kept_fs, kept_gs, kept_kgs;
+static uint64_t kept_cr4;
 static uint8_t wake_stack[16384] __attribute__((aligned(16)));
 
 /* from the trampoline, in long mode on wake_stack, the kernel's mapping
@@ -69,10 +62,7 @@ static void s3_wake(void)
     kvm_cpu_lost();                     /* (VMX root operation gone with the sleep: VMXON again when a guest runs) */
     if (fpu_xfeatures)
         xsetbv(0, fpu_xfeatures);
-    write_cr3(kept_cr3);
-    wrmsr(MSR_FS_BASE, kept_fs);
-    wrmsr(MSR_GS_BASE, kept_gs);
-    wrmsr(MSR_KERNEL_GS_BASE, kept_kgs);
+    sleep_regs_set(&kept);
     suspend_jump(&ctx);
 }
 
@@ -84,10 +74,7 @@ void smp_park_here(void)
     struct proc *cur = cpus[i].cur;
     if (cur)
         arch_switch_out(cur);         /* (its registers are cur's: eager switching) */
-    ap_cr3[i] = read_cr3();
-    ap_fs[i] = rdmsr(MSR_FS_BASE);
-    ap_gs[i] = rdmsr(MSR_GS_BASE);
-    ap_kgs[i] = rdmsr(MSR_KERNEL_GS_BASE);
+    sleep_regs_keep(&ap_kept[i]);
     if (suspend_save(&apctx[i]) == 0) {
         cpus[i].online = 0;             /* (no TLB message waits on it now) */
         __asm__ volatile ("wbinvd" ::: "memory");
@@ -108,10 +95,7 @@ static void s3_ap_wake(void)
     cpu_init_ap(i);
     if (fpu_xfeatures)
         xsetbv(0, fpu_xfeatures);
-    write_cr3(ap_cr3[i]);
-    wrmsr(MSR_FS_BASE, ap_fs[i]);
-    wrmsr(MSR_GS_BASE, ap_gs[i]);
-    wrmsr(MSR_KERNEL_GS_BASE, ap_kgs[i]);
+    sleep_regs_set(&ap_kept[i]);
     apic_ap_init();
     cpus[i].online = 1;
     suspend_jump(&apctx[i]);
@@ -122,8 +106,7 @@ static int park_others(void)
     if (ncpu <= 1)
         return 0;
     nparked = 0;
-    smp_parking = 1;
-    __asm__ volatile ("mfence" ::: "memory");
+    __atomic_store_n(&smp_parking, 1, __ATOMIC_SEQ_CST);
     apic_send_nmi_others();
     for (uint64_t until = clock_ns() + 1000000000ULL; nparked < ncpu - 1 && clock_ns() < until; )
         __asm__ volatile ("pause");
@@ -140,11 +123,11 @@ static void wake_others(void)
     for (int i = 1; i < MAXCPU; i++) {
         if (!cpus[i].apic_id && i >= ncpu)
             continue;
-        if (cpus[i].online || !apctx[i].rip)
+        if (cpus[i].online || !apctx[i].pc)
             continue;
         if (tramp_setup(s3_ap_wake) < 0)
             return;
-        tramp_stack((uint64_t)(ap_stack[i] + sizeof ap_stack[i]));
+        tramp_stack((uintptr_t)(ap_stack[i] + sizeof ap_stack[i]));
         ap_waking = i;
         apic_start_cpu(cpus[i].apic_id, WAKE_VECTOR);
         uint64_t until = clock_ns() + 1000000000ULL;
@@ -174,7 +157,7 @@ int arch_suspend(void)
         return -EAGAIN;                 /* (power.c moves the call to the boot CPU) */
     if (tramp_setup(s3_wake) < 0)
         return -ENOMEM;
-    tramp_stack((uint64_t)(wake_stack + sizeof wake_stack));
+    tramp_stack((uintptr_t)(wake_stack + sizeof wake_stack));
     uint8_t a, b;
     if (acpi_aml_sleep(3, &a, &b) < 0)  /* _PTS(3) */
         return -ENODEV;
@@ -191,11 +174,8 @@ int arch_suspend(void)
     apic_suspend();
     pci_suspend_all();
     acpi_aml_suspend();
-    kept_cr3 = read_cr3();
+    sleep_regs_keep(&kept);
     kept_cr4 = read_cr4();
-    kept_fs = rdmsr(MSR_FS_BASE);
-    kept_gs = rdmsr(MSR_GS_BASE);
-    kept_kgs = rdmsr(MSR_KERNEL_GS_BASE);
     int failed = 0;
     if (suspend_save(&ctx) == 0)
         failed = acpi_suspend_s3(WAKE_VECTOR, a, b) < 0;    /* (returns only if it did not sleep) */
@@ -223,15 +203,12 @@ int arch_suspend(void)
    tables of its own, and jumps into s3_wake: the image comes back as from
    S3 (its drivers set their devices up again), and pmm_rebuild makes its
    free list again (free frames are not in the image). The stub's tables
-   cover the RAM to its top (2 MiB pages, one table of 1 GiB directories:
-   to 512 GiB; past that refused). */
+   (hib_tables, hibmap.c) cover the RAM to ARCH_HIB_TOP; past that refused. */
 #include "../../dev/blk.h"
 #include "../../mm.h"
 #include "../../hibimage.h"
-#include "asm/hib.h"
 
 extern char __executable_start[], _edata[];
-extern char hib_stub[], hib_stub_end[];
 
 /* the kernel as loaded (its code, read-only data and data at the start):
    an image comes back only into the kernel that wrote it */
@@ -273,11 +250,8 @@ int arch_hibernate(struct blkdev *d)
     apic_suspend();
     pci_suspend_all();
     acpi_aml_suspend();
-    kept_cr3 = read_cr3();
+    sleep_regs_keep(&kept);
     kept_cr4 = read_cr4();
-    kept_fs = rdmsr(MSR_FS_BASE);
-    kept_gs = rdmsr(MSR_GS_BASE);
-    kept_kgs = rdmsr(MSR_KERNEL_GS_BASE);
     int r, back = 0;
     hib_skip_make();                    /* (before the save: the image's side frees it) */
     if (suspend_save(&ctx) == 0) {
@@ -310,36 +284,13 @@ int arch_hibernate(struct blkdev *d)
     return r;
 }
 
-/* page tables of the stub's own: 2 MiB pages over the RAM (the first 4 GiB
-   at least: the devices' holes are harmless), at 0, in the direct map, and
-   the kernel's mapping (its first GiB) */
 static uint64_t hib_cr3, hib_code;
 
 int arch_hib_prepare(void)
 {
-    uint64_t pml4 = frame_alloc(), pdpt = frame_alloc(), kpdpt = frame_alloc(), stub = frame_alloc();
-    if (!pml4 || !pdpt || !kpdpt || !stub)
+    if (!(hib_cr3 = hib_tables()) || !(hib_code = frame_alloc()))
         return -1;
-    uint64_t gibs = (hib_ram_top() + (1ull << 30) - 1) >> 30, pd0 = 0;
-    if (gibs < 4)
-        gibs = 4;
-    for (uint64_t i = 0; i < gibs && i < 512; i++) {
-        uint64_t pd = frame_alloc();
-        if (!pd)
-            return -1;
-        uint64_t *t = P2V(pd);
-        for (int k = 0; k < 512; k++)
-            t[k] = ((i << 30) + ((uint64_t)k << 21)) | 0x83;   /* present, writable, 2 MiB */
-        ((uint64_t *)P2V(pdpt))[i] = pd | 3;
-        if (i == 0)
-            pd0 = pd;
-    }
-    ((uint64_t *)P2V(kpdpt))[510] = pd0 | 3;
-    ((uint64_t *)P2V(pml4))[0] = pdpt | 3;
-    ((uint64_t *)P2V(pml4))[256] = pdpt | 3;   /* (DIRECT_MAP: slot 256) */
-    ((uint64_t *)P2V(pml4))[511] = kpdpt | 3;  /* (KERNEL_VMA: slot 511, then 510) */
-    memcpy(P2V(stub), hib_stub, (size_t)(hib_stub_end - hib_stub));
-    hib_cr3 = pml4, hib_code = stub;
+    memcpy(P2V(hib_code), hib_stub, (size_t)(hib_stub_end - hib_stub));
     return 0;
 }
 

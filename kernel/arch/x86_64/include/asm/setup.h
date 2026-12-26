@@ -17,7 +17,7 @@ void machine_restart(void);     /* returns if it could not */
 void machine_stop_others(void); /* power off, restart, panic: the other CPUs halted */
 #include "config.h"
 struct blkdev;
-#if defined CONFIG_AML && !defined __i386__
+#ifdef CONFIG_AML
 int arch_can_suspend(void);     /* suspend to RAM (ACPI S3) is there */
 int arch_suspend(void);         /* 0: slept and woke; -errno (on CPU 0 only) */
 int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
@@ -26,7 +26,7 @@ int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it di
 void hib_load(struct blkdev *d);        /* (hibimage.c) */
 static inline void arch_hib_resume(struct blkdev *d) { hib_load(d); }   /* at boot: an image on d taken back (no return), else nothing */
 void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
-#else                                   /* (i686: suspend.c is 64-bit) */
+#else
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }
 static inline int arch_suspend_cpu(void) { return 0; }

@@ -102,6 +102,8 @@ static int next_region(uint64_t from, uint64_t *lo, uint64_t *hi)
                 continue;
             a = PAGE_ROUND_UP(boot.mmap[i].addr);
             e = PAGE_ROUND_DOWN(boot.mmap[i].addr + boot.mmap[i].len);
+            if (e > RAM_BASE + RAM_SIZE)        /* (past the kernel's reach: nothing of its there) */
+                e = RAM_BASE + RAM_SIZE;
         }
         if (a < from)
             a = from;

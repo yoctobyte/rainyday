@@ -130,6 +130,8 @@ static void load_tables(int cpu)
         "ltr %w[tss]"
         : : [g] "m"(g), [i] "m"(i), [cs] "i"(KERNEL_CS), [ds] "r"(KERNEL_DS), [none] "r"(0), [tss] "r"(tsel)
         : "memory");
+    /* (after a sleep: where the running process's traps arrive, as before) */
+    c->tss.esp0 = kpti_on ? kpti_stack() : entry_area[cpu].kstack;
 }
 
 void cpu_load_tls(const uint64_t *d)
@@ -234,6 +236,15 @@ void cpu_init_ap(int cpu)
         wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 << 11);
     load_tables(cpu);
     cpu_protect();
+}
+
+void cpu_resume(void)                   /* the first CPU, after a sleep (its CR4 is back already) */
+{
+    if (pat_wc)
+        wrmsr(MSR_PAT, PAT_LINUX);
+    if (nx_supported)
+        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 << 11);
+    load_tables(0);
 }
 
 static __attribute__((noinline)) void smash(volatile uint64_t n)
@@ -368,6 +379,10 @@ void trap(struct trapframe *tf)
     uint32_t vec = tf->vector, va = vec == 14 ? read_cr2() : 0;
     if (vec == 2 && smp_stopping)
         smp_stopped_here();             /* (smp_stop_others: power off, restart, panic) */
+    if (vec == 2 && smp_parking) {
+        smp_park_here();                /* (a sleep: kept, halted, and back after the wake) */
+        return;
+    }
     if (vec == 2 || vec == 18) {
         dump(tf);
         panic(vec == 2 ? "NMI" : "machine check");
