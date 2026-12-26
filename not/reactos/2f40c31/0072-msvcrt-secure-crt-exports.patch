@@ -1,0 +1,76 @@
+# Rainyday (0200): msvcrt exports eight of its Vista secure-CRT functions, implemented and built but kept back by
+# DLL_EXPORT_VERSION 0x502: VLC 3.0 imports them (wcscat_s from vlc.exe; the rest from its plugins).
+--- a/dll/win32/msvcrt/msvcrt.spec
++++ b/dll/win32/msvcrt/msvcrt.spec
+@@ -1074,7 +1074,7 @@
+ @ cdecl -version=0x600+ _vsnprintf_c(ptr long str ptr)
+ @ cdecl -version=0x600+ _vsnprintf_c_l(ptr long str ptr ptr)
+ @ cdecl -version=0x600+ _vsnprintf_l(ptr long str ptr ptr)
+-@ cdecl -version=0x600+ _vsnprintf_s(ptr long long str ptr)
++@ cdecl _vsnprintf_s(ptr long long str ptr)
+ @ cdecl -version=0x600+ _vsnprintf_s_l(ptr long long str ptr ptr)
+ @ cdecl _vsnwprintf(ptr long wstr ptr)
+ @ cdecl -version=0x600+ _vsnwprintf_l(ptr long wstr ptr ptr)
+@@ -1172,7 +1172,7 @@
+ @ cdecl _wfindnext64i32(long ptr)
+ @ cdecl _wfindnexti64(long ptr)
+ @ cdecl _wfopen(wstr wstr)
+-@ cdecl -version=0x600+ _wfopen_s(ptr wstr wstr)
++@ cdecl _wfopen_s(ptr wstr wstr)
+ @ cdecl _wfreopen(wstr wstr ptr)
+ @ cdecl -version=0x600+ _wfreopen_s(ptr wstr wstr ptr)
+ @ cdecl _wfsopen(wstr wstr long)
+@@ -1304,7 +1304,7 @@
+ @ cdecl fmod(double double)
+ @ cdecl -arch=!i386 fmodf(float float)
+ @ cdecl fopen(str str)
+-@ cdecl -version=0x600+ fopen_s(ptr str str)
++@ cdecl fopen_s(ptr str str)
+ @ varargs fprintf(ptr str)
+ @ varargs -version=0x600+ fprintf_s(ptr str)
+ @ cdecl fputc(long ptr)
+@@ -1429,7 +1429,7 @@
+ @ cdecl -arch=!i386 sqrtf(float)
+ @ cdecl srand(long)
+ @ varargs sscanf(str str)
+-@ varargs -version=0x600+ sscanf_s(str str)
++@ varargs sscanf_s(str str)
+ @ cdecl strcat(str str)
+ @ cdecl -version=0x600+ strcat_s(str long str)
+ @ cdecl strchr(str long)
+@@ -1454,7 +1454,7 @@
+ @ cdecl strstr(str str)
+ @ cdecl strtod(str ptr)
+ @ cdecl strtok(str str)
+-@ cdecl -version=0x600+ strtok_s(ptr str ptr)
++@ cdecl strtok_s(ptr str ptr)
+ @ cdecl strtol(str ptr long)
+ @ cdecl -impsym strtoll(str ptr long) _strtoi64
+ @ cdecl strtoul(str ptr long)
+@@ -1463,7 +1463,7 @@
+ @ varargs swprintf(ptr wstr) _swprintf # Non-conforming swprintf
+ @ varargs -version=0x600+ swprintf_s(ptr long wstr)
+ @ varargs swscanf(wstr wstr)
+-@ varargs -version=0x600+ swscanf_s(wstr wstr)
++@ varargs swscanf_s(wstr wstr)
+ @ cdecl system(str)
+ @ cdecl tan(double)
+ @ cdecl tanh(double)
+@@ -1499,7 +1499,7 @@
+ @ cdecl -version=0x600+ wcrtomb(ptr long ptr)
+ @ cdecl -version=0x600+ wcrtomb_s(ptr ptr long long ptr)
+ @ cdecl wcscat(wstr wstr)
+-@ cdecl -version=0x600+ wcscat_s(wstr long wstr)
++@ cdecl wcscat_s(wstr long wstr)
+ @ cdecl wcschr(wstr long)
+ @ cdecl wcscmp(wstr wstr)
+ @ cdecl wcscoll(wstr wstr)
+@@ -1525,7 +1525,7 @@
+ @ cdecl -version=0x600+ wcstok_s(ptr wstr ptr)
+ @ cdecl wcstol(wstr ptr long)
+ @ cdecl wcstombs(ptr ptr long)
+-@ cdecl -version=0x600+ wcstombs_s(ptr ptr long wstr long)
++@ cdecl wcstombs_s(ptr ptr long wstr long)
+ @ cdecl wcstoul(wstr ptr long)
+ @ cdecl wcsxfrm(ptr wstr long)
+ @ cdecl -version=0x600+ wctob(long)
