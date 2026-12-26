@@ -1,0 +1,237 @@
+/* Rainyday: hibernation for the arches of arch/common/common.h (tickets
+   0067, 0167; the image itself: hibimage.c; asm/hib.h and the arch's
+   hibernate.c: the CPU's registers, how one is turned off and on, the last
+   step). Nothing but the memory comes through, so what the machine holds
+   elsewhere is kept there first and set up again after: each CPU's
+   registers, the interrupt controller's lines and message tables, the
+   timers and the clock (on from where it stood), the serial ports, PCI's
+   configuration space. The call runs on CPU 0 (power.c moves it).
+
+   The other CPUs all end up waiting for the big lock, which this one holds
+   (smp.c's leave looks at smp_parking there): each keeps its context and
+   turns itself off. Afterwards they are started as at boot and go back into
+   that wait. */
+#include <stdint.h>
+#include "asm/setup.h"
+#include "asm/smp.h"
+#include "asm/io.h"
+#include "asm/trap.h"
+#include "asm/thread.h"
+#include "asm/clock.h"
+#include "asm/cpu.h"
+#include "asm/hib.h"
+#include "../../proc.h"
+#include "../../mm.h"
+#include "../../mm/vm.h"
+#include "../../hibimage.h"
+#include "../../console.h"
+#include "../../kprintf.h"
+#include "../../errno.h"
+#include "../../dev/pci.h"
+#include "../../dev/virtio.h"
+#include "../../lib/fdt.h"
+#include "../../multiboot.h"
+#include "common.h"
+
+extern char _start[], __data_start[], _end[];
+extern uint64_t secondary_stack;        /* boot.S's secondary_start takes it */
+
+static struct cpu_state {
+    struct hib_cpu cpu;
+    uint64_t cr3;
+    int parked;
+} state[MAXCPU];
+static uint8_t wake_stack[MAXCPU][8192] __attribute__((aligned(16)));
+
+static void state_keep(struct cpu_state *s)
+{
+    if (current)
+        arch_switch_out(current);
+    s->cr3 = this_cpu->cr3;
+    hib_cpu_keep(&s->cpu);
+}
+
+/* on a CPU as boot.S leaves it: back into its suspend_save */
+static void __attribute__((noreturn)) state_back(struct cpu_state *s)
+{
+    hib_cpu_set(&s->cpu);
+    vm_switch(s->cr3);
+    suspend_jump(&s->cpu.ctx);
+}
+
+uint64_t hib_stack(int cpu) { return (uint64_t)(unsigned long)(wake_stack[cpu] + sizeof wake_stack[cpu]); }
+
+void hib_wake(void) { state_back(&state[0]); }
+
+/* ---- the other CPUs ---- */
+
+volatile int smp_parking;
+
+void smp_park_here(void)
+{
+    struct cpu_state *s = &state[cpu_index()];
+    state_keep(s);
+    if (suspend_save(&s->cpu.ctx) == 0) {
+        this_cpu->online = 0;           /* (no message waits on it now) */
+        __atomic_store_n(&s->parked, 1, __ATOMIC_SEQ_CST);
+        hib_cpu_off();
+        for (;;)                        /* (it could not: park_others sees that) */
+            cpu_halt();
+    }
+    if (current)
+        arch_switch_in(current);
+}
+
+/* secondary_main: a parked CPU, started again */
+void smp_unparked(void)
+{
+    struct cpu_state *s = &state[cpu_index()];
+    if (cpu_index() == 0)               /* (riscv64: the image came back on another CPU than its own first) */
+        hib_wake();
+    if (!s->parked)
+        return;
+    hib_cpu_start();
+    timer_cpu_init();
+    s->parked = 0;
+    __atomic_store_n(&this_cpu->online, 1, __ATOMIC_SEQ_CST);
+    state_back(s);
+}
+
+static int is_off(int cpu)
+{
+    return state[cpu].parked && hib_cpu_is_off(cpu);
+}
+
+/* all of them off, or -EBUSY (those that are stay so until wake_others) */
+static int park_others(void)
+{
+    int me = cpu_index(), left = 0;
+    for (int i = 0; i < MAXCPU; i++)
+        state[i].parked = 0;
+    __atomic_store_n(&smp_parking, 1, __ATOMIC_SEQ_CST);
+    int was[MAXCPU];
+    for (int i = 0; i < MAXCPU; i++)
+        if ((was[i] = i != me && cpus[i].online))
+            ipi_send(i, IPI_RESCHED);
+    uint64_t until = clock_ns() + 1000000000ULL;
+    do {
+        left = 0;
+        for (int i = 0; i < MAXCPU; i++)
+            left += was[i] && !is_off(i);
+    } while (left && clock_ns() < until);
+    __atomic_store_n(&smp_parking, 0, __ATOMIC_SEQ_CST);
+    if (left)
+        kprintf("rainyday: hibernation: %d of %d other CPUs did not turn off\n", left, ncpu - 1);
+    return left ? -EBUSY : 0;
+}
+
+static void wake_others(void)
+{
+    for (int i = 0; i < MAXCPU; i++) {
+        if (!state[i].parked)
+            continue;
+        secondary_stack = hib_stack(i);
+        uint64_t until = clock_ns() + 1000000000ULL;
+        long r;
+        do                              /* (one on its way off still is on) */
+            r = hib_cpu_on(i);
+        while (r != 0 && clock_ns() < until);
+        while (r == 0 && !__atomic_load_n(&cpus[i].online, __ATOMIC_SEQ_CST) && clock_ns() < until)
+            cpu_relax();
+        if (!cpus[i].online)
+            kprintf("rainyday: hibernation: CPU %d did not come back (the firmware: %ld)\n", i, r);
+    }
+}
+
+/* ---- the image written ---- */
+
+int arch_suspend_cpu(void)
+{
+    return cpu_index();
+}
+
+int arch_can_hibernate(void)
+{
+    return hib_firmware() && !virtio_mmio_driven();       /* (their drivers have no way back yet) */
+}
+
+void arch_hib_mark(void)
+{
+    /* the code and constants (the data has changed already: boot.S), and
+       where the loader put them and the device tree */
+    hib_sum_add(_start, (uint64_t)(__data_start - _start));
+    hib_sum_add(&kernel_delta, sizeof kernel_delta);
+    hib_sum_add(&boot_dtb, sizeof boot_dtb);
+}
+
+/* what dtb.c takes out of boot.mmap and the kernel uses */
+int arch_hib_region(int i, uint64_t *lo, uint64_t *hi)
+{
+    if (i == 0) {
+        *lo = image_phys(_start), *hi = image_phys(_end);
+        return 1;
+    }
+    if (i == 1) {
+        *lo = PAGE_ROUND_DOWN(boot_dtb), *hi = PAGE_ROUND_UP(boot_dtb + fdt_size());
+        return 1;
+    }
+    if (i == 2 && boot_beside.keep_hi > boot_beside.keep_lo) {
+        *lo = PAGE_ROUND_DOWN(boot_beside.keep_lo), *hi = PAGE_ROUND_UP(boot_beside.keep_hi);
+        return 1;
+    }
+    return 0;
+}
+
+int arch_hibernate(struct blkdev *d)
+{
+    if (cpu_index() != 0)
+        return -EAGAIN;
+    if (park_others() < 0) {
+        wake_others();
+        return -EBUSY;
+    }
+    uint64_t ns = clock_ns();
+    struct proc *me = current;
+    state_keep(&state[0]);
+    pci_suspend_all();
+    int r = hib_irqs_suspend(), quiet = r == 0;
+    hib_skip_make();                    /* (before the save: the image's side frees it) */
+    if (!quiet) {
+        kprintf("rainyday: hibernation: this interrupt controller cannot be stopped\n");
+        r = -ENODEV;
+    } else if (suspend_save(&state[0].cpu.ctx) == 0) {
+        this_cpu->cur = 0;              /* (its disk polled: nothing may sleep here) */
+        r = hib_write(d);
+        this_cpu->cur = me;
+        if (r == 0) {
+            kprintf("rainyday: the image is written; power off\n");
+            hib_power_off();
+            r = -EIO;                   /* (it is still on) */
+        }
+    } else {
+        this_cpu->cur = me;
+        pmm_rebuild(0);                 /* (its free frames hold the booting kernel's leavings) */
+    }
+    clock_resume(ns);
+    serial_resume();
+    hib_irqs_resume();
+    timer_cpu_init();
+    rtc_resume();
+    pci_resume_all();
+    wake_others();
+    if (me)
+        arch_switch_in(me);
+    return r;
+}
+
+/* ---- and taken back ---- */
+
+void hib_quiet(void)
+{
+    pci_pm_suspend();
+    if (park_others() < 0)
+        kprintf("rainyday: resume: the other CPUs not all off (going on)\n");
+    pci_dma_off_all();
+    if (hib_irqs_suspend() < 0)
+        kprintf("rainyday: resume: the interrupt controller not stopped (going on)\n");
+}

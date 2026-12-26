@@ -28,6 +28,7 @@ void secondary_main(void);
 void secondary_main(void)
 {
     __asm__ volatile ("fence.i");
+    smp_unparked();
     cpu_init();
     vm_switch(vm_kernel_pml4());
     smp_joined();

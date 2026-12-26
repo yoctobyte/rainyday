@@ -19,6 +19,7 @@
 #define  DOMAIN_IE      (1u << 8)
 #define  DOMAIN_MSI     (1u << 2)
 #define SOURCECFG(i)    (4 * (uint32_t)(i))
+#define SETIE           0x1E00
 #define CLRIE           0x1F00
 #define SETIENUM        0x1EDC
 #define CLRIENUM        0x1FDC
@@ -63,6 +64,16 @@ static int id_new(int irq)              /* irq 0: a message's, its interrupt AIA
     return 0;
 }
 
+/* this CPU's IMSIC: all of its numbers on */
+static void imsic_on(void)
+{
+    const int w = __riscv_xlen;
+    for (int i = 0; i <= nid; i += w)   /* (64 a register, the even ones; riscv32: 32, all) */
+        ireg(EIE0 + (reg_t)i / 32, i + w - 1 <= nid ? ~0UL : (1UL << (nid - i + 1)) - 1);
+    ireg(EITHRESHOLD, 0);
+    ireg(EIDELIVERY, 1);
+}
+
 /* the IMSICs of the supervisor's level, and the boot CPU's page there */
 static int imsic_init(void)
 {
@@ -84,12 +95,53 @@ static int imsic_init(void)
     nid = (int)fdt_u32(node, "riscv,num-ids", 0);
     if (nid >= AIA_MSI_MAX)
         nid = AIA_MSI_MAX - 1;
-    const int w = __riscv_xlen;
-    for (int i = 0; i <= nid; i += w)   /* (64 a register, the even ones; riscv32: 32, all) */
-        ireg(EIE0 + (reg_t)i / 32, i + w - 1 <= nid ? ~0UL : (1UL << (nid - i + 1)) - 1);
-    ireg(EITHRESHOLD, 0);
-    ireg(EIDELIVERY, 1);
+    imsic_on();
     return node;
+}
+
+static void aplic_off(void)
+{
+    writel(0, aplic + DOMAINCFG);
+    for (int i = 0; i <= nsource; i += 32)
+        writel(~0u, aplic + CLRIE + i / 8);
+    for (int i = 1; i <= nsource; i++)
+        writel(0, aplic + SOURCECFG(i));
+}
+
+static void aplic_on(void)
+{
+    if (!nid) {
+        writel(0, aplic + IDC(boot_index) + ITHRESHOLD);
+        writel(1, aplic + IDC(boot_index) + IDELIVERY);
+    }
+    writel(DOMAIN_IE | (nid ? DOMAIN_MSI : 0), aplic + DOMAINCFG);
+}
+
+/* hibernation: which lines are on; the rest is known here */
+static uint32_t kept[AIA_MSI / 32];
+
+void aia_suspend(void)
+{
+    for (int i = 0; i <= nsource; i += 32)
+        kept[i / 32] = readl(aplic + SETIE + i / 8);
+    if (!nid)
+        writel(0, aplic + IDC(boot_index) + IDELIVERY);
+    aplic_off();
+    if (nid)
+        ireg(EIDELIVERY, 0);
+}
+
+void aia_resume(void)
+{
+    aplic_off();
+    if (nid)
+        imsic_on();
+    aplic_on();
+    for (int i = 1; i <= nsource; i++)
+        if (kept[i / 32] >> (i % 32) & 1) {
+            aia_unmask(i);
+            aia_done(i);                /* (its line up already: sent) */
+        }
 }
 
 int aia_init(int *lines)
@@ -107,16 +159,8 @@ int aia_init(int *lines)
     nsource = (int)fdt_u32(node, "riscv,num-sources", 0);
     if (nsource >= AIA_MSI)
         nsource = AIA_MSI - 1;
-    writel(0, aplic + DOMAINCFG);
-    for (int i = 0; i <= nsource; i += 32)
-        writel(~0u, aplic + CLRIE + i / 8);
-    for (int i = 1; i <= nsource; i++)
-        writel(0, aplic + SOURCECFG(i));
-    if (imsic < 0) {
-        writel(0, aplic + IDC(boot_index) + ITHRESHOLD);
-        writel(1, aplic + IDC(boot_index) + IDELIVERY);
-    }
-    writel(DOMAIN_IE | (imsic >= 0 ? DOMAIN_MSI : 0), aplic + DOMAINCFG);
+    aplic_off();
+    aplic_on();
     *lines = nsource + 1;
     kprintf("rainyday: APLIC, %d interrupts; ", nsource);
     if (nid)

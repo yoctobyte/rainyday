@@ -434,3 +434,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Left:* a virtio-mmio device in use refuses it (its drivers are not on the list of what to set up again); drivers without a resume
   refuse it, as on x86-64 (the network cards'); no suspend to RAM (PSCI SYSTEM_SUSPEND); the other arches. A GIC whose
   LPIs cannot be turned off refuses it (the architecture allows such). No hardware seen.
+- 2026-12-26: **riscv64 hibernates** too. What aarch64's had for any arch is now arch/common/hibernate.c (the other CPUs parked and
+  started, the order of things off and on); an arch gives asm/hib.h, its hibstub.S and a small hibernate.c. riscv64's: CPUs off and on by SBI
+  HSM, the machine by SRST; the last pages copied with paging off; the PLIC, the APLIC and the IMSIC set up again. The firmware may boot
+  on another hart than the image's CPU 0, which has the interrupts: that one is then started and takes over (QEMU always boots
+  hart 0: tried with a kernel that hands its boot to another at random, 5 of 6 images back on another hart, all well).
+  s4test.sh ARCH=riscv64 ok: 1 and 4 CPUs, PLIC, APLIC, IMSIC, TWICE, DAMAGE, FULL, SWAP=1 and 2, CPU=max with 3 GB; archtest riscv64 ok
+  (its UEFI machine not run: no firmware there); aarch64 again TWICE, FULL, SWAP=3.
+  *Left:* as aarch64's; riscv32 (its RAM is not all in the direct map); no hardware seen.

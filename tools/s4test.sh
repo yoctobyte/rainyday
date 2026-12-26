@@ -30,8 +30,8 @@
 #   TLS32=1: (x86-64) a program on the last CPU busy with a segment of its own
 #   (%gs, as NOT's 32-bit code has) all the while: it goes on;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
-#   ARCH=aarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
-#   or 2; CPU=cortex-a57), its busybox and programs as units.sh's)
+#   ARCH=aarch64, riscv64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
+#   or 2, virt,aia=aplic-imsic; CPU=cortex-a57), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -244,7 +244,9 @@ EOS
 [[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-$arch
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
-case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;; esac
+case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
+  riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;; esac
+soft=0; [[ $arch == riscv64 ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
   timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 ]] && echo 120 || echo 400)}" "qemu-system-$arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
@@ -265,7 +267,7 @@ fi
 qemu 1; rc1=$?
 if [[ -n ${FULL:-} ]]; then
   echo "== boot 1"; grep -a '^s4:\|hibernat\|image\|panic\|S4-DONE' "$work/console1"
-  if (( rc1 == 0 )) && grep -aq 'does not fit' "$work/console1" && grep -aq '^s4: the counter goes on' "$work/console1" &&
+  if (( rc1 == soft )) && grep -aq 'does not fit' "$work/console1" && grep -aq '^s4: the counter goes on' "$work/console1" &&
      grep -aq "^s4: the disk after: $sum" "$work/console1" && grep -aq '^s4: refused, and all goes on' "$work/console1" &&
      ! grep -aq 'FAIL\|panic' "$work/console1"; then echo "s4test: ok (no room: refused)"; exit 0; fi
   echo "s4test: FAIL (no room)"; exit 1
@@ -318,5 +320,5 @@ if [[ -n ${SWAP:-} ]]; then
 fi
 grep -aq '^s4: start' "$work/console3" || { echo "s4test: the third boot did not start afresh (the image used twice?)"; ok=0; }
 grep -aq 'FAIL\|panic' "$work/console1" "$work/console2" && ok=0
-(( rc1 == 0 && rc2 == 0 )) || { echo "s4test: QEMU status $rc1 $rc2 (no soft off)"; ok=0; }
+(( rc1 == 0 && rc2 == soft )) || { echo "s4test: QEMU status $rc1 $rc2 (no soft off)"; ok=0; }
 (( ok )) && echo "s4test: ok" || { echo "s4test: FAIL"; exit 1; }

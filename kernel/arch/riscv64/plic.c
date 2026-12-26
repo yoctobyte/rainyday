@@ -102,6 +102,38 @@ void irq_unmask(int irq)
     writel((uint32_t)irq, plic + CLAIM(ctx));   /* (masked by its handler: that one was not completed) */
 }
 
+/* hibernation: which lines are on is all of its state that matters */
+static uint32_t kept[AIA_MSI / 32];
+
+void plic_suspend(void)
+{
+    if (aia) {
+        aia_suspend();
+        return;
+    }
+    for (int i = 0; i < nirq; i += 32) {
+        kept[i / 32] = readl(plic + ENABLE(ctx) + i / 8);
+        writel(0, plic + ENABLE(ctx) + i / 8);
+    }
+}
+
+void plic_resume(void)
+{
+    if (aia) {
+        aia_resume();
+        return;
+    }
+    for (int i = 1; i < nirq; i++)
+        writel(1, plic + PRIORITY(i));
+    writel(0, plic + THRESHOLD(ctx));
+    for (int i = 0; i < nirq; i += 32)
+        writel(~0u, plic + ENABLE(ctx) + i / 8);
+    for (int i = 1; i < nirq; i++)      /* (one the kernel before had taken and not completed; only an enabled one can be) */
+        writel((uint32_t)i, plic + CLAIM(ctx));
+    for (int i = 0; i < nirq; i += 32)
+        writel(kept[i / 32], plic + ENABLE(ctx) + i / 8);
+}
+
 void irq_edge(int irq)
 {
     if (aia)

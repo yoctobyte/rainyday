@@ -28,6 +28,7 @@
 #define ARCH_ASLR_BITS  23
 
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM: dtb.c */
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_ACPI_LINES                      /* arch/common/acpi_aml.c, with CONFIG_AML */
 #define ACPI_GSI_BASE 0
 #define ACPI_GSI_FIRST 1

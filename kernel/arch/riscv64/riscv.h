@@ -18,6 +18,7 @@ static inline void sfence_va(uint64_t va) { __asm__ volatile ("sfence.vma %0" : 
 
 /* The SBI (its specification 1.0 and up): extension, function, arguments;
    0 or a negative error (its value is not needed here) */
+#define SBI_BASE   0x10
 #define SBI_TIME   0x54494D45
 #define SBI_IPI    0x735049
 #define SBI_RFENCE 0x52464E43
@@ -29,6 +30,13 @@ static inline long sbi(reg_t ext, reg_t fn, reg_t a, reg_t b, reg_t c, reg_t d)
     register reg_t a6 __asm__("a6") = fn, a7 __asm__("a7") = ext;
     __asm__ volatile ("ecall" : "+r"(a0), "+r"(a1) : "r"(a2), "r"(a3), "r"(a6), "r"(a7) : "memory");
     return (long)a0;
+}
+/* the value of a call that has one: a CPU's state, an extension there or not; negative: an error */
+static inline long sbi_value(reg_t ext, reg_t fn, reg_t a)
+{
+    register reg_t a0 __asm__("a0") = a, a1 __asm__("a1") = 0, a6 __asm__("a6") = fn, a7 __asm__("a7") = ext;
+    __asm__ volatile ("ecall" : "+r"(a0), "+r"(a1) : "r"(a6), "r"(a7) : "memory");
+    return (long)a0 < 0 ? (long)a0 : (long)a1;
 }
 
 /* cpuinfo.c */
@@ -44,6 +52,8 @@ void envcfg_init(void);                 /* this CPU: what programs may do to cac
 int plic_init(void);                    /* the interrupt controller the device tree names; -1: none known */
 int riscv_context(int node);            /* which of a controller's contexts is the boot CPU's supervisor one; -1 */
 void plic_handle(void);                 /* the interrupts pending, each to its handler */
+void plic_suspend(void);                /* its state kept, all of it off */
+void plic_resume(void);                 /* and as it was, from nothing (on the boot CPU) */
 /* aia.c: the controllers of newer machines; interrupts from AIA_MSI + 1 on are messages */
 #define AIA_MSI     1024
 #define AIA_MSI_MAX 2048
@@ -52,6 +62,8 @@ int aia_spec(const uint32_t *c, int n, int *level);
 void aia_mask(int irq);
 void aia_edge(int irq);
 void aia_unmask(int irq);
+void aia_suspend(void);
+void aia_resume(void);
 int aia_take(void);
 void aia_done(int irq);
 int aia_msi_new(void);
