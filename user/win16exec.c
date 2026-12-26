@@ -1,5 +1,6 @@
 /* A Win16 program that starts a 32-bit one (ticket 0218: what old installers' 16-bit setup stubs do), built by Open
-   Watcom (tools/win16-check.sh WIN16_EXEC=1): WinExec runs cmd.exe, which writes EXEC.TXT; once that file is there
+   Watcom (tools/win16-check.sh WIN16_EXEC=1): WinExec runs a 32-bit cmd.exe (CMD32.EXE beside it), which writes
+   EXEC.TXT; once that file is there
    (up to 20 s), OUT.TXT in the current directory says "WIN16_EXEC" ("WIN16_NOEXEC n": WinExec's answer n, no file).
    NOT runs it through otvdm. */
 #include <windows.h>
@@ -14,8 +15,8 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     char msg[40];
     OFSTRUCT of;
     (void)inst, (void)prev, (void)cmd, (void)show;
-    r = WinExec("cmd.exe /c echo stub> C:\\w16\\EXEC.TXT", SW_HIDE);   /* (by the search path: otvdm takes
-                                                                         system32 for its own WINDOWS\\SYSTEM) */
+    r = WinExec("C:\\w16\\CMD32.EXE /c echo stub> C:\\w16\\EXEC.TXT", SW_HIDE);   /* (a 32-bit cmd.exe beside it, as a
+                                                         stub's 32-bit setup: win16-check puts it there) */
     t0 = GetTickCount();
     while (r > 31 && GetTickCount() - t0 < 20000) {
         if (OpenFile("C:\\w16\\EXEC.TXT", &of, OF_EXIST) != HFILE_ERROR) {
