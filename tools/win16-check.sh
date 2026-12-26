@@ -40,9 +40,15 @@ files="otvdm.tar=$w/otvdm.tar ntdos.exe=$w/ntdos.exe WIN16OK.EXE=$w/WIN16OK.EXE"
 pre="${WIN16_DEBUG:+export WINEDEBUG=$WIN16_DEBUG; }"'mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar
 cp /tmp/ntdos.exe .; mkdir -p /usr/lib/not/c/w16 && cp /tmp/WIN16OK.EXE /usr/lib/not/c/w16/'   # (not in system32: otvdm
                                                                                        #  takes that for its own)
+if [[ -n ${WIN16_REGEDIT:-} ]]; then   # (WIN16_REGEDIT=1: otvdm's own 16-bit regedit instead, a real NE program: its
+  pre+='                                 #  window looked for, no OUT.TXT)
+cp /usr/lib/not/c/otvdm/dll/regedit.exe16 /usr/lib/not/c/w16/REGEDIT.EXE'
+  app="ntdos.exe C:/w16/REGEDIT.EXE none C:/w16"
+fi
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
-  APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="ntdos.exe C:/w16/WIN16OK.EXE WIN16_OK C:/w16" APPFILES="$files" APPPRE="$pre" \
-  "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+  APPSECS=150 APPWINRT=1 APP32DLLS="$a32" APP="${app:-ntdos.exe C:/w16/WIN16OK.EXE WIN16_OK C:/w16}" APPFILES="$files" APPPRE="$pre" \
+  APPSHOT="$w" "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
+[[ -n ${WIN16_REGEDIT:-} ]] && echo "win16-check: pictures: $(cd "$w" && ls *.ppm 2>/dev/null | tr '\n' ' ')"
 ok=1
 for l in 'rulsw: app> ntdos: ok' 'rulsw: app status 0'; do
   grep -aqxF "$l" "$w/out" || { echo "win16-check: missing: $l"; ok=0; }
