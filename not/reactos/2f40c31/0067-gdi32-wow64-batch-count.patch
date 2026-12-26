@@ -1,0 +1,74 @@
+--- a/win32ss/gdi/gdi32/include/gdi32p.h
++++ b/win32ss/gdi/gdi32/include/gdi32p.h
+@@ -402,6 +402,20 @@
+ BOOL FASTCALL EndPagePrinterEx(PVOID,HANDLE);
+ BOOL FASTCALL LoadTheSpoolerDrv(VOID);
+ 
++/* The thread's batch count. Under WoW64 (a WowTebOffset in the TEB) as on 64-bit Windows: in the 64-bit TEB, the
++   32-bit TEB's GdiBatchCount holding that TEB's address instead (Rainyday, otvdm reads it) */
++FORCEINLINE
++PULONG
++GdiBatchCountOf(PTEB pTeb)
++{
++#ifdef _M_IX86
++    LONG WowTebOffset = *(LONG *)((PUCHAR)pTeb + 0xFDC);
++    if (WowTebOffset)
++        return (PULONG)((PUCHAR)pTeb + WowTebOffset + 0x1740);
++#endif
++    return &pTeb->GdiBatchCount;
++}
++
+ FORCEINLINE
+ PVOID
+ GdiAllocBatchCommand(
+@@ -444,7 +458,7 @@
+     }
+ 
+     /* Check if the buffer is full */
+-    if ((pTeb->GdiBatchCount >= GDI_BatchLimit) ||
++    if ((*GdiBatchCountOf(pTeb) >= GDI_BatchLimit) ||
+         ((pTeb->GdiTebBatch.Offset + cjSize) > GDIBATCHBUFSIZE))
+     {
+         /* Call win32k, the kernel will call NtGdiFlushUserBatch to flush
+@@ -463,7 +477,7 @@
+ 
+     /* Update Offset and batch count */
+     pTeb->GdiTebBatch.Offset += cjSize;
+-    pTeb->GdiBatchCount++;
++    (*GdiBatchCountOf(pTeb))++;
+ 
+     /* Fill in the core fields */
+     pHdr->Cmd = Cmd;
+--- a/win32ss/gdi/gdi32/objects/text.c
++++ b/win32ss/gdi/gdi32/objects/text.c
+@@ -638,7 +638,7 @@
+                 }
+                 // Reset offset and count then fall through
+                 pTeb->GdiTebBatch.Offset -= sizeof(GDIBSTEXTOUT);
+-                pTeb->GdiBatchCount--;
++                (*GdiBatchCountOf(pTeb))--;
+             }
+         }
+     }
+--- a/win32ss/gdi/gdi32/objects/painting.c
++++ b/win32ss/gdi/gdi32/objects/painting.c
+@@ -673,7 +673,7 @@
+             }
+             // Reset offset and count then fall through
+             pTeb->GdiTebBatch.Offset -= sizeof(GDIBSPPATBLT);
+-            pTeb->GdiBatchCount--;
++            (*GdiBatchCountOf(pTeb))--;
+         }
+     }
+     return NtGdiPolyPatBlt(hdc, dwRop, pPoly, nCount, dwMode);
+--- a/win32ss/gdi/gdi32/main/dllmain.c
++++ b/win32ss/gdi/gdi32/main/dllmain.c
+@@ -101,7 +101,7 @@
+         case DLL_THREAD_ATTACH:
+         {
+             NtCurrentTeb()->GdiTebBatch.Offset = 0;
+-            NtCurrentTeb()->GdiBatchCount = 0;
++            *GdiBatchCountOf(NtCurrentTeb()) = 0;
+             break;
+         }
+ 

@@ -1357,7 +1357,9 @@ int w32k32_batch(int pid, uint64_t teb, uint64_t *hdc, uint8_t *out, uint32_t ca
     uint64_t t32 = teb + W32K_TEB32_OFFSET;
     uint32_t count = 0, hd[2];
     uint8_t in[W32K32_GDI_TEB_BATCH_SIZE];
-    if (peek(pid, t32 + W32K32_TEB_GdiBatchCount, &count, 4) || !count || peek(pid, t32 + W32K32_TEB_GdiTebBatch, hd, 8))
+    /* (the count in the 64-bit TEB, as on Windows' WoW64: the 32-bit one's GdiBatchCount is that TEB's address, which
+       otvdm reads; ReactOS patch 0067's gdi32 counts there; the batch itself in the 32-bit TEB) */
+    if (peek(pid, teb + W32K_TEB_GdiBatchCount, &count, 4) || !count || peek(pid, t32 + W32K32_TEB_GdiTebBatch, hd, 8))
         return 0;
     uint32_t n = hd[0] < sizeof in - 8 ? hd[0] : sizeof in - 8, o = 0;
     if (n && peek(pid, t32 + W32K32_TEB_GdiTebBatch + W32K32_GDI_TEB_BATCH_Buffer, in, n))
@@ -1404,6 +1406,6 @@ int w32k32_batch(int pid, uint64_t teb, uint64_t *hdc, uint8_t *out, uint32_t ca
                 hd[1], (unsigned long long)*hdc, o);
     uint32_t zero[2] = { 0, 0 };
     poke(pid, t32 + W32K32_TEB_GdiTebBatch, zero, 8);
-    poke(pid, t32 + W32K32_TEB_GdiBatchCount, zero, 4);
+    poke(pid, teb + W32K_TEB_GdiBatchCount, zero, 4);
     return (int)o;
 }
