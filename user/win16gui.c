@@ -1,9 +1,10 @@
 /* A Win16 GUI program (ticket 0218), built by Open Watcom (tools/win16-check.sh WIN16_GUI=1): a window with text,
-   closed by its own timer after 4 s; OUT.TXT in its current directory then says "WIN16_GUI" once it was painted,
-   "WIN16_NOPAINT" if not. NOT runs it through otvdm. */
+   closed by its own timer after 4 s; OUT.TXT in its current directory then says "WIN16_GUI" once it was painted
+   and the rectangle's border reads back black ("WIN16_NOPIXEL colour": not; "WIN16_NOPAINT": no WM_PAINT). NOT runs it through otvdm. */
 #include <windows.h>
 
 static int painted;
+static DWORD border = 0xFFFFFFFFUL;      /* (the rectangle's border, read back after the paint: black) */
 
 long FAR PASCAL WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -17,6 +18,9 @@ long FAR PASCAL WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         Rectangle(dc, 20, 50, 220, 120);
         EndPaint(w, &ps);
         painted = 1;
+        dc = GetDC(w);
+        border = GetPixel(dc, 20, 80);
+        ReleaseDC(w, dc);
         return 0;
     case WM_TIMER:
         KillTimer(w, 1);
@@ -61,10 +65,14 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     }
     f = _lcreat("OUT.TXT", 0);
     if (f != HFILE_ERROR) {
-        if (painted)
-            _lwrite(f, "WIN16_GUI", 9);
+        char m[40];
+        if (painted && border == 0)
+            lstrcpy(m, "WIN16_GUI");
+        else if (painted)
+            wsprintf(m, "WIN16_NOPIXEL %08lx", border);
         else
-            _lwrite(f, "WIN16_NOPAINT", 13);
+            lstrcpy(m, "WIN16_NOPAINT");
+        _lwrite(f, m, lstrlen(m));
         _lclose(f);
     }
     return 0;
