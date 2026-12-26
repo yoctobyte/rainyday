@@ -25,6 +25,11 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         }
         Yield();
     }
+    t0 = GetTickCount();                /* (3 s more: otvdm's WINOLDAP task, which watched cmd.exe, ends first. Its
+                                           ExitThread holds the Win16 lock; this task's exit at the same moment holds
+                                           the loader lock and waits for that: otvdm's own race, ticket 0220) */
+    while (seen && GetTickCount() - t0 < 3000)
+        Yield();
     if (seen)
         lstrcpy(msg, "WIN16_EXEC");
     else
