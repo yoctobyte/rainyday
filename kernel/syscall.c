@@ -830,18 +830,20 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
     uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX
                   : f->kind == FILE_BLOCK ? BLK_RAW_MAX : RW_BOUNCE;     /* (a disk: its large requests) */
     uint64_t room = total < most ? total : most;
-    if (!write && f->kind == FILE_USBHOST) {
-        /* its next message's size, not the most one may be (a megabyte) */
+    if (!write && (f->kind == FILE_USBHOST || f->kind == FILE_FUSE)) {
+        /* its next message's size, not the most one may be (a megabyte; a
+           FUSE server's buffer takes 128 KiB of data and most requests are
+           100 bytes: a mapping made and undone for each) */
         for (int tries = 0;; tries++) {
-            long need = usbhost_next_len(f);
+            long need = f->kind == FILE_FUSE ? fuse_dev_next_len(f) : usbhost_next_len(f);
             if (need < 0)
                 return need;
             if ((uint64_t)need > total)
-                break;                  /* (too small a buffer: usbhost_read says EINVAL) */
+                break;                  /* (too small a buffer: the read says EINVAL) */
             char *k = kmalloc((uint64_t)need);
             if (!k)
                 return -ENOMEM;
-            long r = usbhost_read(f, k, (uint64_t)need);
+            long r = file_read(f, k, (uint64_t)need, off);
             if (r > 0 && seg_copy(v, cnt, 0, k, (uint64_t)r, 1))
                 r = -EFAULT;
             kfree(k);

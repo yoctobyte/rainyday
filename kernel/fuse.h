@@ -12,6 +12,7 @@ struct inode;
 #ifdef CONFIG_FUSE
 int fuse_open(struct file **out, int flags);    /* /dev/fuse: a new connection */
 long fuse_dev_read(struct file *f, void *buf, uint64_t n);
+long fuse_dev_next_len(struct file *f); /* the next request's size, waited for (as a read) */
 long fuse_dev_write(struct file *f, const void *buf, uint64_t n);
 int fuse_dev_poll(struct file *f);
 void fuse_dev_close(struct file *f);
@@ -24,6 +25,7 @@ int fuse_statfs(struct inode *root, uint64_t *bsize, uint64_t *blocks, uint64_t 
 #else
 static inline int fuse_open(struct file **out, int flags) { (void)out; (void)flags; return -19; }
 static inline long fuse_dev_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -22; }
+static inline long fuse_dev_next_len(struct file *f) { (void)f; return -19; }
 static inline long fuse_dev_write(struct file *f, const void *buf, uint64_t n)
 { (void)f; (void)buf; (void)n; return -22; }
 static inline int fuse_dev_poll(struct file *f) { (void)f; return 0; }

@@ -334,7 +334,8 @@ int fuse_open(struct file **out, int flags)
     return 0;
 }
 
-long fuse_dev_read(struct file *f, void *buf, uint64_t n)
+/* the next request's size, waited for (O_NONBLOCK: -EAGAIN) */
+long fuse_dev_next_len(struct file *f)
 {
     struct fconn *c = f->priv;
     c->server_tgid = current->tgid;
@@ -346,12 +347,20 @@ long fuse_dev_read(struct file *f, void *buf, uint64_t n)
         if (sleep_on(c) < 0)
             return -EINTR;
     }
+    return c->queue->inlen;
+}
+
+long fuse_dev_read(struct file *f, void *buf, uint64_t n)
+{
+    struct fconn *c = f->priv;
+    long len = fuse_dev_next_len(f);
+    if (len < 0)
+        return len;
     struct freq *r = c->queue;
     if (n < r->inlen)
         return -EINVAL;                 /* (a buffer smaller than a request: the server's mistake) */
     unlink_req(&c->queue, &c->queue_tail, r);
     memcpy(buf, r->in, r->inlen);
-    long len = r->inlen;
     r->state = R_SENT;
     r->next = c->sent;
     c->sent = r;

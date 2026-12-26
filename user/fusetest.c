@@ -123,7 +123,12 @@ static void serve(int fd)
     nodes[1].used = 1;
     nodes[1].mode = S_IFDIR | 0755;
     nodes[1].nlink = 2;
-    for (;;) {
+    for (int turn = 0;; turn++) {
+        /* a buffer no request fits: refused, and the request still there for the next read */
+        if (turn % 16 == 0 && (read(fd, in, 16) != -1 || (errno != EINVAL && errno != ENODEV))) {
+            printf("fusetest: FAIL server: a read of 16 bytes (errno %d)\n", errno);
+            _exit(1);
+        }
         ssize_t got = read(fd, in, sizeof in);
         if (got < 0 && errno == ENODEV)
             _exit(0);                   /* unmounted */
