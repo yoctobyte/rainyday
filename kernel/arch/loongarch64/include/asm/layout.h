@@ -8,6 +8,7 @@
 #define DIRECT_MAP      0x9000000000000000
 #define ARCH_TLB_STALE_PAIRS                 /* (boot.S: "not valid" pages go into the TLB: tlb.c) */
 #define ARCH_IMAGE_OFFSET 0
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_ACPI_LINES                     /* arch/common/acpi_aml.c, with CONFIG_AML */
 #define ACPI_GSI_BASE 64                    /* (ACPI's number of the bridge's line 0) */
 #define ACPI_GSI_FIRST 64

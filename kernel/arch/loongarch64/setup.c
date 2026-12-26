@@ -73,12 +73,19 @@ static void turn(const struct knob *k)
         writel(k->value, k->r);
 }
 
-void machine_halt(int code)
+int machine_can_off(void) { return off_knob.r != 0; }
+
+void machine_off(void)
 {
     if (acpi_s5_type >= 0)              /* (the DSDT's word: SLP_TYP, SLP_EN) */
         off_knob.value = (uint32_t)acpi_s5_type << 2 | 1 << 5;
+    turn(&off_knob);
+}
+
+void machine_halt(int code)
+{
     if (code == 0x10) {                 /* shut down (after a panic the machine stays, to be read) */
-        turn(&off_knob);
+        machine_off();
         kprintf("rainyday: the machine did not turn off: it is safe to turn it off now\n");
     }
     for (;;)

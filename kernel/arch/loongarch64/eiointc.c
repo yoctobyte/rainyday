@@ -73,15 +73,8 @@ static void line_mask(int irq, int masked)
     writel(masked ? was | bit : was & ~bit, pic + PIC_MASK);
 }
 
-int eiointc_init(void)
+static void set_up(void)                /* nothing on yet */
 {
-    uint64_t a, n;
-    int node = fdt_find(0, "loongson,pch-pic-1.0");
-    if ((fdt_find(0, "loongson,ls2k2000-eiointc") < 0 && fdt_find(0, "loongson,ls2k0500-eiointc") < 0) ||
-        node < 0 || fdt_u32(node, "loongson,pic-base-vec", 0) != 0 || fdt_reg(node, 0, &a, &n) < 0 ||
-        !(pic = ioremap(a, n)))
-        return -1;
-
     iocsr_write64(MISC_FUNC, iocsr_read64(MISC_FUNC) | 1UL << 48);
     for (uint32_t i = 0; i < 8; i += 2)
         iocsr_write(NODEMAP + i * 2, (1u << (i + 1)) << 16 | 1u << i);
@@ -104,7 +97,40 @@ int eiointc_init(void)
         writeb((uint8_t)i, pic + PIC_VECTOR + i);
     }
     writel(0xFFFFFFFFu, pic + PIC_CLEAR);
+}
 
+/* hibernation: which vectors and lines are on; the rest is known here */
+static uint32_t kept[NVEC / 32], kept_mask;
+
+void eiointc_suspend(void)
+{
+    kept_mask = readl(pic + PIC_MASK);
+    writel(0xFFFFFFFFu, pic + PIC_MASK);
+    for (uint32_t i = 0; i < NVEC / 32; i++) {
+        kept[i] = iocsr_read(ENABLE + i * 4);
+        iocsr_write(ENABLE + i * 4, 0);
+    }
+}
+
+void eiointc_resume(void)
+{
+    set_up();
+    writel(edges, pic + PIC_EDGE);
+    for (uint32_t i = 0; i < NVEC / 32; i++)
+        iocsr_write(ENABLE + i * 4, kept[i]);
+    writel(kept_mask, pic + PIC_MASK);
+}
+
+int eiointc_init(void)
+{
+    uint64_t a, n;
+    int node = fdt_find(0, "loongson,pch-pic-1.0");
+    if ((fdt_find(0, "loongson,ls2k2000-eiointc") < 0 && fdt_find(0, "loongson,ls2k0500-eiointc") < 0) ||
+        node < 0 || fdt_u32(node, "loongson,pic-base-vec", 0) != 0 || fdt_reg(node, 0, &a, &n) < 0 ||
+        !(pic = ioremap(a, n)))
+        return -1;
+
+    set_up();
     node = fdt_find(0, "loongson,pch-msi-1.0");
     if (node >= 0 && fdt_reg(node, 0, &a, &n) == 0) {
         msi_at = a;

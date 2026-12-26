@@ -38,6 +38,7 @@ void ipi_handle(void)
 void secondary_main(void);
 void secondary_main(void)
 {
+    smp_unparked();
     cpu_init();
     vm_switch(vm_kernel_pml4());
     smp_joined();
@@ -45,7 +46,7 @@ void secondary_main(void)
 
 /* a core in its firmware waits for a message, then goes to the address in
    its mailbox 0 (written a half at a time, the upper first) */
-static void wake(uint64_t id, uint64_t entry)
+void core_wake(uint64_t id, uint64_t entry)
 {
     uint64_t to = 1UL << 31 | id << 16;
     iocsr_write64(IOCSR_MBUF_SEND, (entry >> 32) << 32 | to | 1 << 2);
@@ -70,7 +71,7 @@ void smp_start(void)
             break;
         secondary_index = (uint64_t)next;
         cpus[next].id = id;
-        wake(id, image_phys(secondary_start));
+        core_wake(id, image_phys(secondary_start));
         if (smp_wait_for(next) < 0) {
             kprintf("rainyday: core %llu did not come up\n", (unsigned long long)id);
             break;                      /* (its stack and number stay its own) */

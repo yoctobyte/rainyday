@@ -36,6 +36,7 @@
 #define IOCSR_IPI_STATUS 0x1000
 #define IOCSR_IPI_EN     0x1004
 #define IOCSR_IPI_CLEAR  0x100c
+#define IOCSR_MBUF0      0x1020
 #define IOCSR_IPI_SEND   0x1040
 #define IOCSR_MBUF_SEND  0x1048
 
@@ -82,6 +83,11 @@ void boot_tables(void);                 /* setup.c: the device tree out of what 
 void ipi_handle(void);                  /* smp.c */
 int eiointc_init(void);                 /* the interrupt controllers; -1: none known */
 void eiointc_handle(void);
+void eiointc_suspend(void);             /* hibernation: its state kept, all of it off */
+void eiointc_resume(void);              /* and as it was, from nothing (on the boot CPU) */
+void core_wake(uint64_t id, uint64_t entry);    /* smp.c: a core that waits in its firmware, or in hib_wait */
+int machine_can_off(void);              /* setup.c */
+void machine_off(void);                 /* (returns: it takes a moment, or did not) */
 void irq_count(int line);               /* one of the CPU's own: for /proc/interrupts */
 #endif
 #endif

@@ -450,3 +450,10 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-26: riscv64's other CPUs came back from a hibernation without their timer's interrupt (cpu_init sets what a CPU takes, after the
   timer was on): nothing took a busy program off such a CPU. Fixed (arch/common/hibernate.c: the timer last); s4test.sh now has two busy programs
   share each CPU, which stalled before. aarch64 and x86-64 never had it.
+- 2026-12-26: **loongarch64 hibernates.** Nothing there turns a core off, so the others wait in a loop of the kernel's own code (hib_wait) for
+  the message by which a core leaves its firmware too. The kernel is always at one place and runs by the CPU's window: the last pages are
+  copied from its own code, which is the same in the image, without tables or a page outside. The EIOINTC and the PCH-PIC are set up again.
+  s4test.sh ARCH=loongarch64 ok: 1, 3 and 4 CPUs, TWICE (also 3 GB), DAMAGE, FULL, SWAP=1, DEVS=pci, and by UEFI with ACPI; archtest ok.
+- 2026-12-26: a transitional virtio device is driven by its modern structures where I/O ports are only a window in memory (x86 as before). By UEFI on
+  loongarch64 such a disk was not found, without a word: QEMU's ACPI tables put the ports 0x4000 beside where they are. archtest again on
+  armv7, ppc64le, riscv32. *Left:* that window itself is still taken as the tables have it.
