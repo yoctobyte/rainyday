@@ -33,7 +33,7 @@ python3 -I "$here/mkne.py" "$w/WIN16OK.EXE" > /dev/null || exit 1
 x86_64-w64-mingw32-gcc -O2 -Wall -o "$w/ntdos.exe" "$here/../user/ntdos.c" || exit 1   # (64-bit: it starts 32-bit otvdm)
 a32="kernel32.dll user32.dll gdi32.dll advapi32.dll ole32.dll shell32.dll oleaut32.dll winspool.drv version.dll winmm.dll
   shlwapi.dll lz32.dll comdlg32.dll comctl32.dll ws2_32.dll uxtheme.dll imm32.dll msacm32.dll msvfw32.dll mpr.dll
-  imagehlp.dll olesvr32.dll olecli32.dll"   # (otvdm's imports: its PE files'; its MSVC runtime: APPWINRT's 32-bit one)
+  imagehlp.dll olesvr32.dll olecli32.dll avifil32.dll dsound.dll"   # (otvdm's imports: its PE files'; its MSVC runtime: APPWINRT's 32-bit one)
 a32=$(echo $a32)
 files="otvdm.tar=$w/otvdm.tar ntdos.exe=$w/ntdos.exe WIN16OK.EXE=$w/WIN16OK.EXE"
 pre='mkdir -p /usr/lib/not/c/otvdm && tar -xf /tmp/otvdm.tar -C /usr/lib/not/c/otvdm && rm /tmp/otvdm.tar

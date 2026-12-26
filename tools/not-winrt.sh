@@ -9,7 +9,8 @@
 #   tools/not-winrt.sh OUTDIR
 #   ROS_SYSTEM32=dir  ReactOS's system32 (ucrtbase)
 #   WINRT_ARCH=i386   the 32-bit set (WoW64, 0200): i686-w64-mingw32-gcc, ROS_SYSTEM32 the i386 system32 (syswow64);
-#                     no vcruntime140/msvcp140 (no 32-bit Wine PE build: a 32-bit program carries its own, as Python does)
+#                     Wine's i386 vcruntime140/msvcp140 with WINE32=dir (tools/wine-build.sh WINE_ARCH=i386; otvdm needs
+#                     them, 0218), else none (a 32-bit program carries its own, as Python does)
 #   WINE_PE=dir       Wine's 64-bit PE DLLs (default tools/wine-build.sh's: Wine at not/upstream.conf's WINE_TAG, built
 #                     first if not yet; until 0145 the host's wine package's)
 set -euo pipefail
@@ -27,8 +28,12 @@ b=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-winrt.XXXXXX")
 trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
 ucrt=$s32/$(ls "$s32" | grep -ix ucrtbase.dll | head -1)
-((i386)) && wrt= || wrt="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
+wrt="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
  msvcp140_codecvt_ids.dll"
+if ((i386)); then                       # (vcruntime140_1: x64's alone)
+  wrt=; [[ -n ${WINE32:-} ]] && wine=$WINE32 wrt="vcruntime140.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll
+ msvcp140_atomic_wait.dll msvcp140_codecvt_ids.dll"
+fi
 for f in $wrt; do
   [[ -f $wine/$f ]] || { echo "not-winrt: no $f in $wine" >&2; continue; }
   cp "$wine/$f" "$out/$f"

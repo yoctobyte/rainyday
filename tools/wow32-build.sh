@@ -72,7 +72,7 @@ mkdir -p "$out/d3d" && "$CC" -O2 -w -o "$out/d3d/ntd3d9.exe" "$here/../user/ntd3
 "$CC" -O2 -w -o "$out/d3d/d2drect.exe" "$here/../user/d2drect.c" -ld2d1 -ld3d11 -ldxguid -lgdi32   # (its NOTGPU=1 one)
 "$CC" -O2 -w -o "$out/ntdos.exe" "$here/../user/ntdos.c"   # (dos-check.sh's, WOW32=dir: 0218)
 if [[ -n ${ROS_SYSWOW64:-} ]]; then
-  WINRT_ARCH=i386 MINGW_CC=$CC ROS_SYSTEM32=$ROS_SYSWOW64 "$here/not-winrt.sh" "$out/winrt" > /dev/null
+  WINRT_ARCH=i386 MINGW_CC=$CC ROS_SYSTEM32=$ROS_SYSWOW64 WINE32=${WINE32:-} "$here/not-winrt.sh" "$out/winrt" > /dev/null
 else
   echo "wow32-build: no ROS_SYSWOW64: no winrt/" >&2
 fi
