@@ -9,6 +9,19 @@
 #include <dirent.h>
 #include "not.h"
 
+/* a small /sys file's first line, its newline dropped (0: none) */
+static int read_small(const char *path, char *v, size_t room)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    int ok = fgets(v, (int)room, f) != 0;
+    fclose(f);
+    if (ok)
+        v[strcspn(v, "\n")] = 0;
+    return ok;
+}
+
 static uint64_t status_kb(int pid, const char *key);
 
 /* NtQueryInformationProcess(handle, class, info, length, retlen) */
@@ -710,6 +723,69 @@ void nt_query_system_information(struct call *c)
     case 0x32: {                        /* SystemRangeStartInformation */
         uint64_t v = 0xFFFF080000000000ull;
         done(c, out(c, info, len, &v, 8, retlen));
+        return;
+    }
+    case 0x49: {                        /* SystemLogicalProcessorInformation (GetLogicalProcessorInformation; Inno
+                                           Setup's .tmp asks): 32-byte entries { mask, relationship, 16 bytes }: a
+                                           core per CPU, one package, one NUMA node, and the caches /sys tells */
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpu < 1)
+            ncpu = 1;
+        if (ncpu > 64)
+            ncpu = 64;
+        uint64_t all = ncpu == 64 ? ~0ull : (1ull << ncpu) - 1, n = 0;
+        uint8_t b[32 * 96];
+        memset(b, 0, sizeof b);
+#define SLPI(mask, rel) (memcpy(b + 32 * n, &(uint64_t){ mask }, 8), memcpy(b + 32 * n + 8, &(uint32_t){ rel }, 4), b + 32 * n++ + 16)
+        for (long i = 0; i < ncpu; i++)
+            SLPI(1ull << i, 0);          /* RelationProcessorCore, Flags 0 (no SMT told) */
+        SLPI(all, 3);                   /* RelationProcessorPackage */
+        SLPI(all, 1);                   /* RelationNumaNode, node 0 */
+        for (int x = 0; x < 8 && n < 96; x++) {     /* caches: cpu0's, shared by all as /sys says, else each its own */
+            char pth[96], v[64];
+            unsigned lvl = 0, kb = 0, line = 64, ways = 0;
+            char type[16] = "";
+            uint64_t shared = 0;
+#define RD(name) (snprintf(pth, sizeof pth, "/sys/devices/system/cpu/cpu0/cache/index%d/" name, x), read_small(pth, v, sizeof v))
+            if (!RD("level"))
+                break;
+            lvl = (unsigned)atoi(v);
+            if (RD("size"))
+                kb = (unsigned)atoi(v);
+            if (RD("coherency_line_size"))
+                line = (unsigned)atoi(v);
+            if (RD("ways_of_associativity"))
+                ways = (unsigned)atoi(v);
+            if (RD("type"))
+                snprintf(type, sizeof type, "%s", v);
+            if (RD("shared_cpu_list")) {
+                for (char *q = v; *q;) {
+                    long lo = strtol(q, &q, 10), hi = lo;
+                    if (*q == '-')
+                        hi = strtol(q + 1, &q, 10);
+                    for (long k = lo; k <= hi && k < 64; k++)
+                        shared |= 1ull << k;
+                    if (*q != ',')
+                        break;
+                    q++;
+                }
+            }
+#undef RD
+            if (!lvl || !kb)
+                continue;
+            uint32_t t = !strncmp(type, "Instruction", 11) ? 1 : !strncmp(type, "Data", 4) ? 2 : 0;   /* Cache{Unified,Instruction,Data} */
+            int each = !shared || shared == 1;
+            for (long i = 0; i < (each ? ncpu : 1) && n < 96; i++) {
+                uint8_t *d = SLPI(each ? 1ull << i : (shared & all), 2);   /* RelationCache: Level, Associativity, LineSize, Size, Type */
+                d[0] = (uint8_t)lvl;
+                d[1] = (uint8_t)ways;
+                memcpy(d + 2, &(uint16_t){ (uint16_t)line }, 2);
+                memcpy(d + 4, &(uint32_t){ kb * 1024 }, 4);
+                memcpy(d + 8, &t, 4);
+            }
+        }
+#undef SLPI
+        done(c, out(c, info, len, b, 32 * n, retlen));
         return;
     }
     case 1: case 0x3F: {                /* SystemProcessorInformation; SystemEmulationProcessorInformation (a 32-bit

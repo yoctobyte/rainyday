@@ -493,6 +493,22 @@ int main(int argc, char **argv)
             l1.QuadPart != l2.QuadPart)
             printf("ntpipe: disk space, unique ids\n");
     }
+    {   /* GetLogicalProcessorInformation (SystemLogicalProcessorInformation, 0x49: Inno Setup asks): a core per
+           CPU GetSystemInfo tells, one package; a short buffer: the size told */
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        DWORD need = 0, cores = 0, pkgs = 0;
+        BOOL s0 = GetLogicalProcessorInformation(0, &need);
+        DWORD e0 = GetLastError();
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION *lp = need ? malloc(need) : 0;
+        BOOL s1 = lp && GetLogicalProcessorInformation(lp, &need);
+        for (DWORD i = 0; s1 && i < need / sizeof *lp; i++)
+            cores += lp[i].Relationship == RelationProcessorCore, pkgs += lp[i].Relationship == RelationProcessorPackage;
+        free(lp);
+        printf("ntpipe: logical processors %d %lu %d %lu %lu of %lu\n", s0, e0, s1, pkgs, cores, si.dwNumberOfProcessors);
+        if (!s0 && e0 == ERROR_INSUFFICIENT_BUFFER && s1 && pkgs == 1 && cores == si.dwNumberOfProcessors)
+            printf("ntpipe: logical processors right\n");
+    }
     {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
            thread pool's work item run */
         iocp_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);

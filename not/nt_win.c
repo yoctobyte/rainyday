@@ -2640,6 +2640,11 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
         done_value(c, r);
         return 1;
     }
+    if (routine == 0xfffe000d) {        /* ONEPARAM_ROUTINE_ENABLEPROCWNDGHSTING (DisableProcessWindowsGhosting:
+                                           Inno Setup's): no ghost windows here, nothing to turn off */
+        done_value(c, 1);
+        return 1;
+    }
     if (routine == 0x35) {              /* ONEPARAM_ROUTINE_REALIZEPALETTE (after POSTQUITMESSAGE 51, PREPAREFORLOGOFF) */
         done_value(c, gdi_realize_palette(param));
         return 1;
