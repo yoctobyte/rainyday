@@ -442,6 +442,11 @@ if [ -e /bin/nthello.exe ]; then
       [ -n "@WOWCMDTRACE@" ] && kill -USR1 $notpid && sleep 1
       timeout -k 5 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c echo cmd from 32-bit > /tmp/c32.out 2>&1
       echo "rulsw: cmd32 status $?"; sed "s/^/rulsw: cmd32: /" /tmp/c32.out | head -20
+      # (a 32-bit program started by a 64-bit one, and by a 32-bit one: CreateProcess's image section, its status back)
+      timeout -k 5 30 /usr/lib/not/c/ReactOS/system32/cmd.exe /c "C:\ReactOS\syswow64\cmd.exe /c exit 7" > /tmp/c64.out 2>&1
+      echo "rulsw: cmd64to32 status $?"; sed "s/^/rulsw: cmd64to32: /" /tmp/c64.out | head -5
+      timeout -k 5 30 /usr/lib/not/c/ReactOS/syswow64/cmd.exe /c "C:\ReactOS\syswow64\cmd.exe /c exit 6" > /tmp/c3232.out 2>&1
+      echo "rulsw: cmd32to32 status $?"; sed "s/^/rulsw: cmd32to32: /" /tmp/c3232.out | head -5
       [ -n "@WOWCMDTRACE@" ] && sleep 1 && kill -USR1 $notpid
       timeout -k 5 30 ntsock32.exe > /tmp/s32.out 2>&1; echo "rulsw: ntsock32 status $?"; sed "s/^/rulsw: /" /tmp/s32.out   # (0200: 32-bit sockets)
       [ -n "@WOWWINTRACE@" ] && kill -USR1 $notpid && sleep 1   # (0203: a 32-bit window program)
