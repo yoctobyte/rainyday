@@ -104,6 +104,8 @@ size_t utf8(uint32_t ch, char *o);              /* a character as UTF-8: its len
 uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n);
 const char *dos_runner(void);           /* (0218: nt_file.c: the DOS runner installed, else 0) */
 int dos_image(const char *path, const uint8_t *hdr, long n);
+const char *win16_runner(void);         /* (0218: otvdm.exe at C:\otvdm, its Linux path; else 0) */
+int ne_image(const uint8_t *hdr, long n);
 /* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 

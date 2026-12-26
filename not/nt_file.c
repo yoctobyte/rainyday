@@ -884,6 +884,24 @@ int dos_image(const char *path, const uint8_t *hdr, long n)
            memcmp(hdr + e, "LX", 2);
 }
 
+/* a Win16 program (0218): an NE image. Run by otvdm (winevdm: its own 16-bit CPU, no LDT), a 32-bit Windows
+   program, when it is at C:\otvdm\otvdm.exe: the section is otvdm's image (kind 3), and the process's command line
+   gets otvdm's name in front (nt_spawn.c) */
+const char *win16_runner(void)
+{
+    static char p[600];
+    snprintf(p, sizeof p, "%s/c/otvdm/otvdm.exe", root());
+    return access(p, R_OK) == 0 ? p : 0;
+}
+
+int ne_image(const uint8_t *hdr, long n)
+{
+    if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z')
+        return 0;
+    uint32_t e = *(const uint32_t *)(hdr + 0x3C);
+    return *(const uint16_t *)(hdr + 0x18) >= 0x40 && e >= 0x40 && e + 2 <= (uint32_t)n && !memcmp(hdr + e, "NE", 2);
+}
+
 /* NtCreateSection(handle*, access, oa, maxsize*, protect, attributes, file) */
 static void section_fd(struct call *c, int64_t r)
 {
@@ -922,9 +940,17 @@ void nt_create_section(struct call *c)
         return;
     }
     int dos = 0;
+    const char *ipath = f ? f->path : 0;    /* (the image's file: otvdm's for a Win16 program) */
     if (f && (attrs & SEC_IMAGE)) {
         uint8_t hdr[4096];
         int fd = open(f->path, O_RDONLY | O_CLOEXEC);
+        ssize_t n0 = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+        if (n0 > 0 && ne_image(hdr, n0) && win16_runner()) {
+            close(fd);
+            ipath = win16_runner();
+            dos = 3;
+            fd = open(ipath, O_RDONLY | O_CLOEXEC);
+        }
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
         int wow = wow_process(c);      /* (a WoW64 process's: PE32 images as they are, 0200) */
         int isdos = n > 0 && dos_image(f->path, hdr, n);   /* (before the .NET look: its header none) */
@@ -934,11 +960,13 @@ void nt_create_section(struct call *c)
         if (il < 0)
             n = -1;
         uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
-        if (isdos && dos_runner())
+        if (dos != 3 && isdos && dos_runner())
             dos = 1;                    /* (a DOS program's: run by the DOS runner, 0218) */
         else if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
             memcmp(hdr + pe, "PE\0\0", 4) ||
-            (*(uint16_t *)(hdr + pe + 0x18) != 0x20B && !(wow && *(uint16_t *)(hdr + pe + 0x18) == 0x10B))) {
+            (*(uint16_t *)(hdr + pe + 0x18) != 0x20B && *(uint16_t *)(hdr + pe + 0x18) != 0x10B)) {
+            /* (a PE32 image from a 64-bit caller too: a 32-bit program it starts, as Windows; its view in a
+               64-bit process is refused at the mapping) */
             /* (no MZ at all: kernel32 then runs a .bat or .cmd through cmd.exe, as make's recipes, 0161) */
             done(c, n >= 0 && (n < 2 || hdr[0] != 'M' || hdr[1] != 'Z') ? STATUS_INVALID_IMAGE_NOT_MZ
                                                                    : STATUS_INVALID_IMAGE_FORMAT);
@@ -959,11 +987,11 @@ void nt_create_section(struct call *c)
         return;
     }
     h->fd = -1;
-    h->x[0] = dos ? 2 : (attrs & SEC_IMAGE) != 0;
+    h->x[0] = dos == 3 ? 3 : dos ? 2 : (attrs & SEC_IMAGE) != 0;
     h->x[1] = size;
     h->x[2] = prot;
     h->x[3] = (uint64_t)-1;             /* (a data view maps this fd: the section's own, x[3] and fd) */
-    h->path = f ? strdup(f->path) : 0;
+    h->path = ipath ? strdup(ipath) : 0;
     if (f && !(attrs & SEC_IMAGE) && f->fd >= 0) {     /* (the section keeps the file: its fd duplicated in the
                                                            process, so closing the file's handle leaves it) */
         c->v[5] = hv;

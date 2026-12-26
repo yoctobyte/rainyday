@@ -53,6 +53,7 @@ struct nproc {
     uint64_t next_at;
     int wow;                            /* (made by a 32-bit program's kernel32, 0200: its PEB32 at PEB32_AT, the
                                            parameters it writes in i386's layout) */
+    int win16;                          /* (a Win16 program's, 0218: otvdm's image, its name put in front) */
 };
 static struct nproc *procs;
 
@@ -318,6 +319,7 @@ static void create(struct call *c, int inherit)
     p->code = STATUS_PENDING;
     p->next_at = MEM_AT;
     p->wow = wow_process(c);
+    p->win16 = s->x[0] == 3;
     peb->base = PEB_AT, peb->size = p->wow ? 0x2000 : 0x1000;
     p->mem = peb;
     p->next = procs;
@@ -602,12 +604,48 @@ static uint32_t params_file(struct nproc *p, char *path, size_t n)
     }
     uint32_t eoff = (len + 7) & ~7u;
     *(uint64_t *)(b + 0x80) = elen ? eoff : 0;
+    /* a Win16 program's (0218): run by otvdm, so its command line "C:\otvdm\otvdm.exe" "the program" its arguments,
+       its image otvdm's; the strings after the environment */
+    static uint16_t ncmd[4096], nimg[64];
+    uint32_t ncl = 0, nil = 0;
+    if (p->win16) {
+        static const char ov[] = "C:\\otvdm\\otvdm.exe";
+        const uint16_t *img = (const uint16_t *)(b + *(uint64_t *)(b + 0x68)), *cmd = (const uint16_t *)(b + *(uint64_t *)(b + 0x78));
+        uint32_t il = *(uint64_t *)(b + 0x68) ? *(uint16_t *)(b + 0x60) / 2 : 0, cl = *(uint64_t *)(b + 0x78) ? *(uint16_t *)(b + 0x70) / 2 : 0, i = 0;
+        if (cl && cmd[0] == '"') {      /* (its arguments: after the first word, quoted or not) */
+            for (i = 1; i < cl && cmd[i] != '"'; i++)
+                ;
+            if (i < cl)
+                i++;
+        } else
+            while (i < cl && cmd[i] != ' ' && cmd[i] != '\t')
+                i++;
+        for (const char *q = ov; *q; q++)
+            nimg[nil++] = (uint8_t)*q;
+        ncmd[ncl++] = '"';
+        for (uint32_t k = 0; k < nil; k++)
+            ncmd[ncl++] = nimg[k];
+        ncmd[ncl++] = '"', ncmd[ncl++] = ' ', ncmd[ncl++] = '"';
+        for (uint32_t k = 0; k < il && ncl < 2000; k++)
+            ncmd[ncl++] = img[k];
+        ncmd[ncl++] = '"';
+        for (; i < cl && ncl < 4000; i++)
+            ncmd[ncl++] = cmd[i];
+        uint64_t at = eoff + elen;
+        *(uint16_t *)(b + 0x70) = (uint16_t)(ncl * 2), *(uint16_t *)(b + 0x72) = (uint16_t)(ncl * 2 + 2);
+        *(uint64_t *)(b + 0x78) = at;
+        *(uint16_t *)(b + 0x60) = (uint16_t)(nil * 2), *(uint16_t *)(b + 0x62) = (uint16_t)(nil * 2 + 2);
+        *(uint64_t *)(b + 0x68) = at + ncl * 2 + 2;
+        ncmd[ncl] = 0, nimg[nil] = 0;
+    }
     static unsigned seq;
     snprintf(path, n, "/tmp/not-params-%d-%u", (int)getpid(), ++seq);
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     static const uint8_t zero[8];
     int bad = fd < 0 || write(fd, b, len) != (ssize_t)len || write(fd, zero, eoff - len) != (ssize_t)(eoff - len) ||
-              (elen && write(fd, er->data + (ea - er->base), elen) != (ssize_t)elen);
+              (elen && write(fd, er->data + (ea - er->base), elen) != (ssize_t)elen) ||
+              (ncl && (write(fd, ncmd, ncl * 2 + 2) != (ssize_t)(ncl * 2 + 2) ||
+                       write(fd, nimg, nil * 2 + 2) != (ssize_t)(nil * 2 + 2)));
     if (fd >= 0)
         close(fd);
     free(b);
