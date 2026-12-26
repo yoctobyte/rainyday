@@ -49,8 +49,22 @@ dir=$(dirname "$img") prog=$(basename "$img")
 [ -n "$DISPLAY$WAYLAND_DISPLAY" ] || export SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy   # (dosbox-staging needs a window: dummy has none)
 export HOME=${HOME:-/tmp} XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-/tmp/dosrun-$$}
 A=/opt/alp
-exec $A/lib/ld-musl-x86_64.so.1 --library-path @LIBPATH@ $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
-  -set "sdl output=texture" -set "mouse_capture=nomouse" -c "mount c \"$dir\"" -c "c:" -c "$prog$rest" -exit
+# (the program's exit code, its ERRORLEVEL, out through a batch file on D: (DOSBox itself exits 0): an IF ERRORLEVEL
+#  chain writes it to D:\RC, which the runner exits with)
+t=/tmp/dosrun-rc-$$
+mkdir -p "$t" || exit 127
+{ printf '@echo off\r\nc:\r\n%s\r\n' "$prog$rest"
+  i=255; while [ $i -gt 0 ]; do printf 'if errorlevel %d goto e%d\r\n' $i $i; i=$((i - 1)); done
+  printf 'echo 0 >d:\\rc\r\ngoto end\r\n'
+  i=255; while [ $i -gt 0 ]; do printf ':e%d\r\necho %d >d:\\rc\r\ngoto end\r\n' $i $i; i=$((i - 1)); done
+  printf ':end\r\n'; } > "$t/RUN.BAT"
+$A/lib/ld-musl-x86_64.so.1 --library-path @LIBPATH@ $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
+  -set "sdl output=texture" -set "mouse_capture=nomouse" -c "mount c \"$dir\"" -c "mount d \"$t\"" -c "d:\\run.bat" -exit
+st=$?
+rc=$(tr -dc 0-9 < "$t/rc" 2>/dev/null)
+rm -rf "$t"
+[ -n "$rc" ] && exit "$rc"
+exit $((st ? st : 127))
 W
 lp=$(xargs -n1 dirname < "$R/closure.list" | grep -v '/bin$' | sort -u | sed 's|^|$A|' | paste -sd:)   # (each library's
 sed -i "s|@LIBPATH@|$lp|" "$out/dosrun.sh"                                 #  directory: libpulse's RUNPATH one too)
