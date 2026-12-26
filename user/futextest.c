@@ -149,6 +149,20 @@ int main(void)
     pthread_join(a, 0);
     pthread_join(b, 0);
 
+    /* requeue onto the same futex (glibc's broadcast passes INT_MAX): each
+       waiter counted once and left where it is, the call returns (it once
+       went round its own list for ever, the big lock held) */
+    done = 0;
+    f1 = 0;
+    pthread_create(&a, 0, waiter, &f1);
+    pthread_create(&b, 0, waiter, &f1);
+    wait_sleepers();
+    check("requeue onto itself: both counted once", fx(&f1, FUTEX_CMP_REQUEUE_PRIVATE, 0, (void *)(long)0x7fffffff, &f1, 0) == 2);
+    check("requeue onto itself: still waiting there", done == 0 && fx(&f1, FUTEX_WAKE_PRIVATE, 2, 0, 0, 0) == 2);
+    pthread_join(a, 0);
+    pthread_join(b, 0);
+    check("shared requeue onto itself", fx(&f1, FUTEX_CMP_REQUEUE, 0, (void *)(long)0x7fffffff, &f1, 0) == 0);
+
     /* WAKE_OP: *f2 = 5 (it was 0, so == 0 holds): both woken */
     done = 0;
     f1 = 0, f2 = 0;

@@ -367,9 +367,14 @@ static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int priva
     if ((r = key_of(current, uaddr, private, &k1)) < 0 || (r = key_of(current, uaddr2, private, &k2)) < 0)
         return r;
     long woken = wake_key(&k1, n, ALL);
-    int moved = 0;
+    int moved = 0, onto_itself = same(&k1, &k2);
     spin_lock(&fw_lock);
-    for (struct proc *q = fw_head[fw_index(&k1)], *nx; q && moved < n2; q = nx) {
+    /* (onto itself: counted, left where they are, as Linux; moved to the
+       end of the list it walks, each would come round again for ever) */
+    struct proc *last = 0;
+    for (struct proc *q = fw_head[fw_index(&k1)]; q; q = q->fw_next)
+        last = q;
+    for (struct proc *q = fw_head[fw_index(&k1)], *nx, *end = last; q && moved < n2; q = q == end ? 0 : nx) {
         nx = q->fw_next;
         /* (a waiter on the list, asleep or not yet: CONFIG_BIGLOCK=n has
            waiters on it still running, a lock-free wait or one spinning
@@ -377,11 +382,13 @@ static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int priva
            with nobody to wake it) */
         if (q->nfq != 1 || q->futex_woken || !same(&q->fq[0], &k1))
             continue;
+        moved++;
+        if (onto_itself)
+            continue;
         fw_unlink_locked(q);            /* (to its new key's list, at the end) */
         q->fq[0].mm = k2.mm;
         q->fq[0].addr = k2.addr;
         fw_link_locked(q);
-        moved++;
     }
     spin_unlock(&fw_lock);
     return woken + moved;
