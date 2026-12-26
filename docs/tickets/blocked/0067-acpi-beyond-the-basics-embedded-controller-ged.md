@@ -4,7 +4,7 @@ type: feature
 area: acpi
 prio: 3
 parent: 
-blocked-by:
+blocked-by: hardware (a laptop; S3/S4 on a real PC)
 owner:
 created: 2026-11-26
 summary: what 0012's interpreter does not drive yet: laptops' EC, hardware-reduced ACPI, hotplug, unset links, suspend
@@ -85,3 +85,14 @@ a hardware-reduced machine's GED powers off (microvm: done).
   and a program running on another CPU when the machine slept lost its segment registers and TLS descriptors (NOT's 32-bit code: the
   next load of %fs faulted), as only its FPU state was kept: now all arch_switch_out keeps. s4test.sh FULL=1 (a resume disk too
   small: refused, all goes on) and TLS32=1 fail on the kernel before, pass after; plain, SWAP=1, DAMAGE=1, TWICE=1 and s3test ok.
+- 2026-12-27: What is left, checked against the code: every item QEMU can
+  test is done. AHCI's release and hot add (dcae78be, diskhotplugtest
+  DISK=ahci); S4 with the IOMMU on, RAM past 4 GiB, a compressed image
+  (lib/lz.c, LZ4's block format; zero pages 2 bytes), swap as the resume
+  place (0216: partition and file, resume_offset=), and hibernation on
+  aarch64, riscv64 and loongarch64 (0167). On head (4570e265 and after):
+  s4test plain, SWAP=1..4, SMP=4 SWAP=1 and 3 pass; swapstresstest
+  (zram, then a disk with discard, -smp 4 and 1, BIGLOCK=n) no page lost.
+  Left, real hardware only: a laptop's EC values (battery, thermal), the
+  lid's _Qxx notify, S3 and S4 on a real PC, pciehp on a real
+  Thunderbolt or dock. Blocked on a laptop: on the owner's hardware list.
