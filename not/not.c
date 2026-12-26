@@ -1322,6 +1322,20 @@ static void call(struct call *c)
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
                 (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5));   /* (| the stack's: maybe not args) */
+    if (c->traced && traced("locks") && !strncmp(name, "NtWait", 6) && c->q.teb) {
+        /* (NOT_TRACE=...,locks: with each traced wait, a WoW64 process's loader lock and PEB lock: owner, semaphore,
+           lock count, its TEB32's thread id) */
+        int32_t off = 0;
+        uint32_t peb32 = 0, ll = 0, pl = 0, a[5] = { 0 }, b5[5] = { 0 }, me = 0;
+        if (!peek(c->q.pid, c->q.teb + 0x180C, &off, 4) && off && !peek(c->q.pid, c->q.teb + off + 0x30, &peb32, 4) &&
+            !peek(c->q.pid, peb32 + 0xA0, &ll, 4) && !peek(c->q.pid, peb32 + 0x1C, &pl, 4)) {
+            peek(c->q.pid, ll, a, 20);
+            peek(c->q.pid, pl, b5, 20);
+            peek(c->q.pid, c->q.teb + off + 0x24, &me, 4);
+            fprintf(stderr, "not:   thread %#x; loader lock %#x: owner %#x sem %#x count %d rec %d; peb lock %#x: owner %#x "
+                    "sem %#x count %d\n", me, ll, a[3], a[4], (int)a[1], (int)a[2], pl, b5[3], b5[4], (int)b5[1]);
+        }
+    }
     int w32k = c->q.nr >= 0x1000;
     if (w32k)
         gdi_batch_flush(c);             /* (what gdi32 batched in the TEB runs first, in order) */
