@@ -134,8 +134,13 @@ void nt_open_process(struct call *c)
         done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
-    if (cid[0] == NT_ID(c->q.pid)) {
-        uint64_t h = (uint64_t)-1;
+    if (cid[0] == NT_ID(c->q.pid)) {    /* (itself: a real handle, not the pseudo-handle -1, which means the
+                                           holder's own process: Crashpad hands it to its handler process) */
+        uint64_t h = proc_self_handle(c->q.pid, (uint32_t)arg(c, 1), 0);
+        if (!h) {
+            done(c, STATUS_INSUFFICIENT_RESOURCES);
+            return;
+        }
         done(c, poke(c->q.pid, arg(c, 0), &h, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
         return;
     }

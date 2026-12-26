@@ -440,6 +440,16 @@ void nt_duplicate_object(struct call *c)
         return;
     }
     struct handle tmp = { .kind = H_THREAD, .fd = -1, .x = { (uint64_t)c->q.tid } }, *s = &tmp, *h;
+    struct handle *self = 0;
+    uint64_t selfv = 0;
+    if (src == (uint64_t)-1) {          /* (its own process, the pseudo-handle: a real handle made, then duplicated as
+                                           any, and let go) */
+        if (!(selfv = proc_self_handle(pid, 0x1fffff, &self))) {
+            done(c, STATUS_INSUFFICIENT_RESOURCES);
+            return;
+        }
+        src = selfv, opts |= 1;         /* (DUPLICATE_CLOSE_SOURCE: the made one goes) */
+    }
     if (src != (uint64_t)-2 && !(s = handle_get(pid, src, -1))) {
         done(c, STATUS_INVALID_HANDLE);
         return;
@@ -502,6 +512,7 @@ void process_gone(int pid)
     afds_process_gone(pid);
     con_process_gone(pid);
     token_process_gone(pid);
+    procs_process_gone(pid);
     file_locks_process_gone(pid);
     dirwatch_drop(pid, ~0ull);
     views_process_gone(pid);
@@ -1359,6 +1370,27 @@ static void call(struct call *c)
         uint64_t oa = arg(c, strstr(name, "Port") ? 1 : 2);
         uint32_t attrs = 0;
         c->inherit = oa && !peek(c->q.pid, oa + 0x18, &attrs, 4) && (attrs & 2 /* OBJ_INHERIT */);
+    }
+    if (!w32k && name[0] == 'N' && (strstr(name, "Process") || strstr(name, "VirtualMemory") ||
+                                    strstr(name, "Section") || strstr(name, "Duplicate") || strstr(name, "CreateThread") ||
+                                    !strcmp(name, "NtFlushInstructionCache"))) {
+        /* (a real handle to its own process, OpenProcess's of itself, as the pseudo-handle -1 for the calls that
+           take a process: the process argument's index (NtMapViewOfSection's second, NtCreateThread(Ex)'s fourth,
+           NtDuplicateObject's first and third) */
+        int at[2] = { 0, -1 };
+        if (!strcmp(name, "NtMapViewOfSection") || !strcmp(name, "NtMapViewOfSectionEx"))
+            at[0] = 1;
+        else if (!strncmp(name, "NtCreateThread", 14))
+            at[0] = 3;
+        else if (!strcmp(name, "NtDuplicateObject"))
+            at[1] = 2;
+        else if (!strcmp(name, "NtOpenProcess") || !strncmp(name, "NtCreateProcess", 15) ||
+                 !strcmp(name, "NtCreateUserProcess") || !strcmp(name, "NtCreateSection") ||
+                 !strcmp(name, "NtOpenSection") || !strcmp(name, "NtQuerySection") || !strcmp(name, "NtExtendSection"))
+            at[0] = -1;
+        for (int k = 0; k < 2; k++)
+            if (at[k] >= 0 && c->q.arg[at[k]] != (uint64_t)-1 && proc_handle_is_self(c->q.pid, c->q.arg[at[k]]))
+                c->q.arg[at[k]] = (uint64_t)-1;
     }
     serving = c;
     struct prof *pf = prof_enabled() ? prof_of(c->q.nr) : 0;

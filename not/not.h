@@ -216,6 +216,9 @@ void proc_handle_close(struct handle *h);
 void proc_handle_dup(struct handle *h);
 int proc_handle_signaled(struct handle *h);
 int proc_handle_pid(int pid, uint64_t h);
+uint64_t proc_self_handle(int pid, uint32_t access, struct handle **out);
+void procs_process_gone(int pid);
+int proc_handle_is_self(int pid, uint64_t h);
 int proc_is_pending(int pid);                   /* made, not started yet */
 void proc_exiting(int pid, uint32_t code);
 void procs_tick(void);

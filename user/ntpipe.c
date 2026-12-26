@@ -524,6 +524,28 @@ int main(int argc, char **argv)
             l1.QuadPart != l2.QuadPart)
             printf("ntpipe: disk space, unique ids\n");
     }
+    {   /* a real handle to itself: OpenProcess of its own id, the pseudo-handle duplicated (Crashpad hands one to
+           its handler): not -1, its id, not signalled, its memory read through it */
+        HANDLE o = OpenProcess(PROCESS_ALL_ACCESS, FALSE, GetCurrentProcessId()), d = 0;
+        BOOL dd = DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &d, 0, FALSE,
+                                  DUPLICATE_SAME_ACCESS);
+        static const char probe[] = "self";
+        char got[8] = { 0 };
+        SIZE_T rd = 0;
+        BOOL rp = o && ReadProcessMemory(o, probe, got, 5, &rd);
+        DWORD w = o ? WaitForSingleObject(o, 0) : WAIT_FAILED, w2 = dd ? WaitForSingleObject(d, 0) : WAIT_FAILED;
+        DWORD i1 = o ? GetProcessId(o) : 0, i2 = dd ? GetProcessId(d) : 0, me = GetCurrentProcessId();
+        printf("ntpipe: own handle %d %d; ids %d %d; waits %lu %lu; read %d %d\n", o && o != INVALID_HANDLE_VALUE,
+               dd && d != INVALID_HANDLE_VALUE && d != GetCurrentProcess(), i1 == me, i2 == me, w, w2, rp,
+               rp && rd == 5 && !strcmp(got, "self"));
+        if (o && o != INVALID_HANDLE_VALUE && dd && d != GetCurrentProcess() && i1 == me && i2 == me &&
+            w == WAIT_TIMEOUT && w2 == WAIT_TIMEOUT && rp && rd == 5 && !strcmp(got, "self"))
+            printf("ntpipe: own process's real handle right\n");
+        if (o)
+            CloseHandle(o);
+        if (dd)
+            CloseHandle(d);
+    }
     {   /* GetLogicalProcessorInformation (SystemLogicalProcessorInformation, 0x49: Inno Setup asks): a core per
            CPU GetSystemInfo tells, one package; a short buffer: the size told */
         SYSTEM_INFO si;

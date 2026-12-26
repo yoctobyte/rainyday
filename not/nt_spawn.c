@@ -54,6 +54,8 @@ struct nproc {
     int wow;                            /* (made by a 32-bit program's kernel32, 0200: its PEB32 at PEB32_AT, the
                                            parameters it writes in i386's layout) */
     int win16;                          /* (a Win16 program's, 0218: otvdm's image, its name put in front) */
+    int adopted;                        /* (a process's record of itself, not one NOT made: its own handle, Crashpad's
+                                           OpenProcess(itself) given to its handler; ended by process_gone) */
 };
 static struct nproc *procs;
 
@@ -135,6 +137,63 @@ int proc_handle_pid(int pid, uint64_t h)
         return pid;
     struct nproc *p = rec_of(handle_get(pid, h, H_PROCESS));
     return p && p->state != PR_GONE ? p->pid : 0;
+}
+
+static void ended(struct nproc *p, uint32_t code);
+
+/* a handle to the caller's own process (a real one: its record's pid its own) */
+int proc_handle_is_self(int pid, uint64_t h)
+{
+    struct handle *hh = h && h < 0x100000000ull ? handle_get(pid, h, H_PROCESS) : 0;
+    struct nproc *p = hh && hh->kind == H_PROCESS ? (struct nproc *)(uintptr_t)hh->x[0] : 0;
+    return p && p->pid == pid && p->state == PR_RUNNING;
+}
+
+/* a real handle to the caller's own process (OpenProcess of itself, the pseudo-handle duplicated): the record NOT
+   made it with, else one of its own; 0: none to give */
+uint64_t proc_self_handle(int pid, uint32_t access, struct handle **out)
+{
+    struct nproc *p = procs;
+    while (p && !(p->pid == pid && p->state == PR_RUNNING))
+        p = p->next;
+    if (!p) {
+        if (!(p = calloc(1, sizeof *p)))
+            return 0;
+        p->pid = pid, p->state = PR_RUNNING, p->go = -1, p->adopted = 1, p->code = STATUS_PENDING;
+        p->next = procs;
+        procs = p;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(pid, H_PROCESS, &h);
+    if (!hv) {
+        if (p->adopted && !p->refs) {
+            p->refs = 1;
+            p->state = PR_GONE;
+            proc_put(p);
+        }
+        return 0;
+    }
+    h->x[0] = (uint64_t)(uintptr_t)p;
+    h->access = access;
+    p->refs++;
+    if (out)
+        *out = h;
+    return hv;
+}
+
+/* a process ended: its own records (adopted) ended with it, its status as its NtTerminateProcess said */
+void procs_process_gone(int pid)
+{
+    for (struct nproc *p = procs, *nx; p; p = nx) {
+        nx = p->next;
+        if (p->pid != pid || !p->adopted || p->state != PR_RUNNING)
+            continue;
+        ended(p, 0);
+        if (p->refs <= 0) {
+            p->refs = 1;
+            proc_put(p);
+        }
+    }
 }
 
 int proc_is_pending(int pid)
