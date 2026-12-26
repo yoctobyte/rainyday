@@ -551,7 +551,9 @@ static void sys_classes(int pid)
         { "Message", CS_GLOBALCLASS, 0, FNID_MESSAGEWND, 5 },
     };
     uint64_t pfn0 = A64(OFF_SI + W32K_SERVERINFO_apfnClientW);
-    if (!pfn0)                          /* (user32 not started yet) */
+    int wow = w32k_wow(pid);
+    if (!pfn0 || (wow && !w32k32_pfn(0, 0)))     /* (user32 not started yet; a 32-bit process's: its own's procedures
+                                           not told yet) */
         return;
     for (int i = 0; i < NCLASS; i++)
         if (classes[i].pid == pid && A32(classes[i].off + W32K_CLS_fnid) == FNID_SCROLLBAR)
@@ -577,7 +579,10 @@ static void sys_classes(int pid)
         A64(o + W32K_CLS_rpdeskParent) = SP(desk_info);
         A64(o + W32K_CLS_pclsBase) = SP(o);
         A32(o + W32K_CLS_style) = sc[j].style;
-        A64(o + W32K_CLS_lpfnWndProc) = A64(OFF_SI + W32K_SERVERINFO_apfnClientW + 8 * sc[j].pfn);
+        A64(o + W32K_CLS_lpfnWndProc) = wow ? w32k32_pfn(0, (int)sc[j].pfn)     /* (a 32-bit process's: its i386
+                                           user32's, not x64's cut to 32 bits: comctl32's theming called ScrollBar's
+                                           procedure so and jumped nowhere, Audacity's 32-bit build) */
+                                            : A64(OFF_SI + W32K_SERVERINFO_apfnClientW + 8 * sc[j].pfn);
         A32(o + W32K_CLS_cbwndExtra) = sc[j].extra;
         A64(o + W32K_CLS_hModule) = user32_hmod;
         A64(o + W32K_CLS_spcur) = cursor_obj(cursor_system(32512));
