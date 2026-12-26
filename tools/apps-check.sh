@@ -143,6 +143,10 @@ for name in "${names[@]}"; do
                 #  (its first run's update notice, modal, holds the file back whatever its settings say: its main
                 #  window, titled Audacity, is what is checked)
                 app='Audacity.exe C:/apps/tone.mp3' title='Audacity' mem=2G secs=90 extra=60 ;;
+    vlc|vlc32)  # (Qt 5 and VLC's own audio output: VLC 3.0.21 plays tone.mp3, its window titled after it; no
+                #  first-run privacy question, no update notice)
+                app="vlc.exe --no-qt-privacy-ask --no-qt-updates-notif C:/apps/tone.mp3" title='tone.mp3 - VLC media player'
+                pre+=" && cp /tmp/tone.mp3 ../../apps/" mem=2G secs=120 extra=60 ;;
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
     python|python32)    # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
