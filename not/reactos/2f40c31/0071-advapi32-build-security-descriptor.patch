@@ -1,0 +1,172 @@
+--- a/dll/win32/advapi32/sec/sec.c
++++ b/dll/win32/advapi32/sec/sec.c
+@@ -428,6 +428,51 @@
+ }
+ 
+ 
++/* Rainyday (0200): a trustee's SID, as Wine's trustee_to_sid: a SID copied; a name looked up, CURRENT_USER the
++   caller's token's user */
++static
++DWORD
++RainydayTrusteeToSid(DWORD Room, PSID Sid, PTRUSTEE_W Trustee)
++{
++    if (Trustee->MultipleTrusteeOperation == TRUSTEE_IS_IMPERSONATE)
++        return ERROR_INVALID_PARAMETER;
++    switch (Trustee->TrusteeForm)
++    {
++    case TRUSTEE_IS_SID:
++        if (!CopySid(Room, Sid, (PSID)Trustee->ptstrName))
++            return GetLastError();
++        return ERROR_SUCCESS;
++    case TRUSTEE_IS_NAME:
++    {
++        DWORD SidSize = Room, DomainSize = 0;
++        WCHAR Domain[MAX_PATH];
++        SID_NAME_USE Use;
++        if (!wcscmp(Trustee->ptstrName, L"CURRENT_USER"))
++        {
++            HANDLE Token;
++            BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++            DWORD Got = 0;
++            BOOL Ok;
++            if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token) &&
++                !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
++                return GetLastError();
++            Ok = GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Got);
++            CloseHandle(Token);
++            if (!Ok || !CopySid(Room, Sid, ((TOKEN_USER *)Buffer)->User.Sid))
++                return GetLastError();
++            return ERROR_SUCCESS;
++        }
++        DomainSize = MAX_PATH;
++        if (!LookupAccountNameW(NULL, Trustee->ptstrName, Sid, &SidSize, Domain, &DomainSize, &Use))
++            return GetLastError();
++        return ERROR_SUCCESS;
++    }
++    default:
++        return ERROR_INVALID_PARAMETER;
++    }
++}
++
++
+ /*
+  * @unimplemented
+  */
+@@ -443,8 +488,106 @@
+                          OUT PULONG pSizeNewSD,
+                          OUT PSECURITY_DESCRIPTOR* pNewSD)
+ {
+-    UNIMPLEMENTED;
+-    return FALSE;
++    /* Rainyday (0200): Wine's (dlls/advapi32/security.c), for ReactOS's stub, which said ERROR_SUCCESS (FALSE)
++       and left *pNewSD unset: Audacity's Crashpad went on with it. Owner and group a SID, a name, CURRENT_USER;
++       the entries through SetEntriesInAclW; the result self-relative, LocalAlloc'd. */
++    SECURITY_DESCRIPTOR desc;
++    NTSTATUS status;
++    DWORD ret = ERROR_SUCCESS;
++
++    if (!pSizeNewSD || !pNewSD)
++        return ERROR_INVALID_PARAMETER;
++    if (pOldSD)
++    {
++        SECURITY_DESCRIPTOR_CONTROL control;
++        DWORD desc_size, dacl_size = 0, sacl_size = 0, owner_size = 0, group_size = 0;
++        PACL dacl = NULL, sacl = NULL;
++        PSID owner = NULL, group = NULL;
++        ULONG revision;
++
++        if ((status = RtlGetControlSecurityDescriptor(pOldSD, &control, &revision)) != STATUS_SUCCESS)
++            return RtlNtStatusToDosError(status);
++        if (!(control & SE_SELF_RELATIVE))
++            return ERROR_INVALID_SECURITY_DESCR;
++        desc_size = sizeof(desc);
++        status = RtlSelfRelativeToAbsoluteSD(pOldSD, &desc, &desc_size, dacl, &dacl_size, sacl, &sacl_size,
++                                             owner, &owner_size, group, &group_size);
++        if (status == STATUS_BUFFER_TOO_SMALL)
++        {
++            if (dacl_size)
++                dacl = LocalAlloc(LMEM_FIXED, dacl_size);
++            if (sacl_size)
++                sacl = LocalAlloc(LMEM_FIXED, sacl_size);
++            if (owner_size)
++                owner = LocalAlloc(LMEM_FIXED, owner_size);
++            if (group_size)
++                group = LocalAlloc(LMEM_FIXED, group_size);
++            desc_size = sizeof(desc);
++            status = RtlSelfRelativeToAbsoluteSD(pOldSD, &desc, &desc_size, dacl, &dacl_size, sacl, &sacl_size,
++                                                 owner, &owner_size, group, &group_size);
++        }
++        if (status != STATUS_SUCCESS)
++        {
++            LocalFree(dacl);
++            LocalFree(sacl);
++            LocalFree(owner);
++            LocalFree(group);
++            return RtlNtStatusToDosError(status);
++        }
++    }
++    else if ((status = RtlCreateSecurityDescriptor(&desc, SECURITY_DESCRIPTOR_REVISION)) != STATUS_SUCCESS)
++        return RtlNtStatusToDosError(status);
++
++    if (pOwner)
++    {
++        LocalFree(desc.Owner);
++        desc.Owner = LocalAlloc(LMEM_FIXED, SECURITY_MAX_SID_SIZE);
++        if ((ret = RainydayTrusteeToSid(SECURITY_MAX_SID_SIZE, desc.Owner, pOwner)))
++            goto done;
++    }
++    if (pGroup)
++    {
++        LocalFree(desc.Group);
++        desc.Group = LocalAlloc(LMEM_FIXED, SECURITY_MAX_SID_SIZE);
++        if ((ret = RainydayTrusteeToSid(SECURITY_MAX_SID_SIZE, desc.Group, pGroup)))
++            goto done;
++    }
++    if (pListOfAccessEntries)
++    {
++        PACL new_dacl;
++        if ((ret = SetEntriesInAclW(cCountOfAccessEntries, pListOfAccessEntries, desc.Dacl, &new_dacl)))
++            goto done;
++        LocalFree(desc.Dacl);
++        desc.Dacl = new_dacl;
++        desc.Control |= SE_DACL_PRESENT;
++    }
++    if (pListOfAuditEntries)
++    {
++        PACL new_sacl;
++        if ((ret = SetEntriesInAclW(cCountOfAuditEntries, pListOfAuditEntries, desc.Sacl, &new_sacl)))
++            goto done;
++        LocalFree(desc.Sacl);
++        desc.Sacl = new_sacl;
++        desc.Control |= SE_SACL_PRESENT;
++    }
++
++    *pSizeNewSD = RtlLengthSecurityDescriptor(&desc);
++    *pNewSD = LocalAlloc(LMEM_FIXED, *pSizeNewSD);
++    if (!*pNewSD)
++        ret = ERROR_NOT_ENOUGH_MEMORY;
++    else if ((status = RtlMakeSelfRelativeSD(&desc, *pNewSD, pSizeNewSD)) != STATUS_SUCCESS)
++    {
++        ret = RtlNtStatusToDosError(status);
++        LocalFree(*pNewSD);
++        *pNewSD = NULL;
++    }
++
++done:
++    LocalFree(desc.Owner);
++    LocalFree(desc.Group);
++    LocalFree(desc.Sacl);
++    LocalFree(desc.Dacl);
++    return ret;
+ }
+ 
+ 
+@@ -464,7 +607,7 @@
+                          OUT PSECURITY_DESCRIPTOR* pNewSD)
+ {
+     UNIMPLEMENTED;
+-    return FALSE;
++    return ERROR_CALL_NOT_IMPLEMENTED;  /* (Rainyday: not FALSE, which is ERROR_SUCCESS) */
+ }
+ 
+ /* EOF */
