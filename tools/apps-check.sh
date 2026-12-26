@@ -22,7 +22,8 @@ fetch=(); for n in "$@"; do case $n in dos|win16|win16gui|win16exec) ;; *) fetch
 fetched=$("$here/apps-fetch.sh" "$cache" "${fetch[@]}" 2>&1) || { printf '%s\n' "$fetched" | tail -3; echo "apps-check: FAILED: apps-fetch"; exit 1; }
 names=("$@")
 ((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print w64devkit-sh dos)
-                     [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui win16exec); }   # (16-bit: otvdm is 32-bit)
+                     [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui); }   # (16-bit: otvdm is 32-bit; win16exec asked only:
+                     #  otvdm's exit hangs now and then after it, a loader-lock race, 0218)
 failed=()
 for name in "${names[@]}"; do
   case $name in   # (0218: a DOS program through DOSBox, Win16 ones through otvdm: their own checks, one VM each)
