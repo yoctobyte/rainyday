@@ -24,7 +24,7 @@ printf '%b' '\xb4\x3c\x31\xc9\xba\x32\x01\xcd\x21\x72\x22\x89\xc3\xb4\x40\xb9\x0
 (( $(wc -c < "$w/DOSOK.COM") == 65 )) || { echo "dos-check: DOSOK.COM is not 65 bytes"; exit 1; }
 files="alp.tar=$ov/alp.tar dosrun.sh=$ov/dosrun.sh ntdos.exe=$w/ntdos.exe DOSOK.COM=$w/DOSOK.COM"
 pre='mkdir -p /opt/alp && tar -xf /tmp/alp.tar -C /opt/alp && rm /tmp/alp.tar; cp /tmp/dosrun.sh /usr/lib/not/dosrun; chmod 755 /usr/lib/not/dosrun
-cp /tmp/ntdos.exe /tmp/DOSOK.COM .'
+cp /tmp/ntdos.exe /tmp/DOSOK.COM .'"${WOW32:+; cp /tmp/DOSOK.COM ../syswow64/}"   # (a 32-bit program's system32: syswow64)
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPEXTRA=300 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
   APPSECS=150 APP32DLLS="$a32" APP="ntdos.exe" APPFILES="$files" APPPRE="$pre" \
   "$here/rulswtest.sh" "$1" "$2" > "$w/out" 2>&1
