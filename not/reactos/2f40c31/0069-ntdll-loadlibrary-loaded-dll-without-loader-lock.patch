@@ -1,0 +1,67 @@
+--- a/dll/ntdll/ldr/ldrapi.c
++++ b/dll/ntdll/ldr/ldrapi.c
+@@ -306,6 +306,47 @@
+ /*
+  * @implemented
+  */
++/* Rainyday: a DLL already loaded and initialised, loaded again without the loader lock while another thread holds
++   it, as Windows 8+'s loaded-DLL fast path (a thread in LdrShutdownThread's DllMain calls waiting on a lock the
++   caller holds: otvdm's Win16 lock deadlocked so). Its counts as the locked way's for a loaded DLL. A name with no
++   extension, or anything else, goes the locked way (FALSE). */
++static
++BOOLEAN
++LdrpLoadDllUnlocked(PWSTR SearchPath, BOOLEAN Redirected, PUNICODE_STRING DllName, PVOID *BaseAddress)
++{
++    PLDR_DATA_TABLE_ENTRY LdrEntry;
++    BOOLEAN Found = FALSE;
++    USHORT i = DllName->Length / sizeof(WCHAR);
++    while (i && DllName->Buffer[i - 1] != L'.' && DllName->Buffer[i - 1] != L'\\' && DllName->Buffer[i - 1] != L'/')
++        i--;
++    if (!i || DllName->Buffer[i - 1] != L'.')
++        return FALSE;
++    _SEH2_TRY
++    {
++        if (LdrpCheckForLoadedDll(SearchPath, DllName, FALSE, Redirected, &LdrEntry) &&
++            (LdrEntry->Flags & LDRP_ENTRY_PROCESSED) && LdrEntry->LoadCount)
++        {
++            if (LdrEntry->LoadCount != 0xFFFF)
++            {
++                InterlockedIncrement16((SHORT *)&LdrEntry->LoadCount);
++                if (LdrEntry->Flags & LDRP_IMAGE_DLL)
++                {
++                    LdrpUpdateLoadCount2(LdrEntry, LDRP_UPDATE_REFCOUNT);
++                    LdrpClearLoadInProgress();
++                }
++            }
++            *BaseAddress = LdrEntry->DllBase;
++            Found = TRUE;
++        }
++    }
++    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++    {
++        Found = FALSE;
++    }
++    _SEH2_END;
++    return Found;
++}
++
+ NTSTATUS
+ NTAPI
+ DECLSPEC_HOTPATCH
+@@ -329,6 +370,16 @@
+ 
+     Status = LdrpApplyFileNameRedirection(DllName, &LdrApiDefaultExtension, &StaticString, &DynamicString, &DllName, &RedirectedDll);
+ 
++    /* Rainyday: the loader lock another thread's, a loaded DLL without it, as Windows */
++    if (!LdrpInLdrInit && LdrpLoaderLock.OwningThread &&
++        LdrpLoaderLock.OwningThread != Teb->ClientId.UniqueThread &&
++        LdrpLoadDllUnlocked(SearchPath, RedirectedDll, DllName, BaseAddress))
++    {
++        if (DynamicString.Buffer)
++            RtlFreeUnicodeString(&DynamicString);
++        return STATUS_SUCCESS;
++    }
++
+     /* Lock the loader lock */
+     LdrLockLoaderLock(LDR_LOCK_LOADER_LOCK_FLAG_RAISE_ON_ERRORS, NULL, &Cookie);
+ 
