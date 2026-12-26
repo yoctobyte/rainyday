@@ -60,6 +60,7 @@
 #define N_FLUSH     0x00
 #define N_WRITE     0x01
 #define N_READ      0x02
+#define N_DSM       0x09                /* Dataset Management: with AD, Deallocate (0222's discard) */
 
 struct sqe {                            /* a submission queue entry (in a queue: little-endian) */
     uint32_t cdw0;                      /* opcode 7:0, command id 31:16 */
@@ -95,6 +96,7 @@ struct ctrl {
     int bus, dev, fn;
     uint32_t max_sect;                  /* per command (MDTS), in 512-byte sectors */
     int vwc;                            /* a volatile write cache: Flush means something */
+    int dsm;                            /* ONCS: it takes Dataset Management */
     uint64_t shutdown_ms;               /* how long it may take (RTD3E) */
     struct pci_dev pci;
     int gone;                           /* let go (an eject): its commands fail, its slot free again */
@@ -305,6 +307,32 @@ static int ns_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     return r;
 }
 
+/* nsect sectors (its LBAs: 512 bytes) at sector deallocated: one range */
+static int ns_discard(struct blkdev *d, uint64_t sector, uint64_t nsect)
+{
+    struct ns *n = d->priv;
+    struct ctrl *c = n->c;
+    while (c->busy)
+        sleep_nointr(&c->busy);
+    if (c->gone)
+        return -EIO;
+    c->busy = 1;
+    struct { uint32_t cattr, nlb; uint64_t slba; } range = { 0, to_le32((uint32_t)nsect), to_le64(sector) };
+    memset(c->bounce, 0, 4096);
+    memcpy(c->bounce, &range, sizeof range);
+    struct sqe e;
+    memset(&e, 0, sizeof e);
+    e.cdw0 = N_DSM;
+    e.nsid = n->nsid;
+    prps(c, &e, 4096);
+    e.cdw10 = 0;                        /* (one range, 0-based) */
+    e.cdw11 = 1u << 2;                  /* AD: deallocate */
+    int r = submit(c, &c->io, &e, 1);
+    c->busy = 0;
+    wakeup(&c->busy);
+    return r;
+}
+
 /* each namespace that is there, as a disk */
 static void namespaces(struct ctrl *c, int ci)
 {
@@ -313,6 +341,7 @@ static void namespaces(struct ctrl *c, int ci)
     uint32_t nn = said32(c, 516);
     uint8_t mdts = c->bounce[77];
     c->vwc = c->bounce[525] & 1;
+    c->dsm = (c->bounce[520] >> 2) & 1;     /* (ONCS bit 2) */
     uint32_t rtd3e = said32(c, 88);  /* (microseconds; 0: not said) */
     c->shutdown_ms = rtd3e ? rtd3e / 1000 + 1 : 5000;
     if (c->shutdown_ms < 1000)
@@ -359,6 +388,10 @@ static void namespaces(struct ctrl *c, int ci)
         b->pm = c;
         if (c->vwc)
             b->flush = ns_flush;
+        if (c->dsm) {
+            b->discard = ns_discard;
+            b->discard_max = 0xFFFFFFFFu;   /* (a range's count: 32 bits) */
+        }
         kprintf("rainyday: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
         if (k == nns)
             nns++;

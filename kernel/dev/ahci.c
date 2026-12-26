@@ -74,6 +74,7 @@
 #define ATA_WRITE_DMA_EXT 0x35
 #define ATA_FLUSH        0xE7           /* FLUSH CACHE */
 #define ATA_FLUSH_EXT    0xEA           /* FLUSH CACHE EXT */
+#define ATA_DSM          0x06           /* DATA SET MANAGEMENT: with TRIM (feature bit 0), 0222's discard */
 #define ATA_PACKET       0xA0           /* an ATAPI drive's SCSI command (MMC), its CDB in the table's acmd */
 
 /* (what follows is little-endian, as the controller reads and writes it) */
@@ -137,6 +138,8 @@ struct sd {
     uint32_t blocks;                    /* the disc's 2048-byte blocks */
     uint32_t last_tfd;                  /* the failed command's task file (its error register: the sense key) */
     uint8_t sk, asc, ascq;              /* the last failure's sense: key, additional code and qualifier */
+    int trim;                           /* IDENTIFY's word 169: it takes DSM's TRIM */
+    uint32_t trim_blocks;               /* ... in that many 512-byte blocks of ranges at once (word 105) */
 };
 #define AHCI_MAX_SECT 1024              /* 512 KiB a request: the per-command cost (~50 us) spread */
 #define RA_NONE   0
@@ -314,7 +317,7 @@ static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int
        slow one queues; given up at 5 s, its data was lost: EIO) */
     /* (a CD's read may spin the disc up first: MMC allows some 20 s) */
     uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT || cmd == ATA_READ_DMA_EXT ||
-                             cmd == ATA_WRITE_DMA_EXT ? 30000000000ULL :
+                             cmd == ATA_WRITE_DMA_EXT || cmd == ATA_DSM ? 30000000000ULL :
                      cmd == ATA_PACKET ? 20000000000ULL : 5000000000ULL;
     for (uint64_t until = clock_ns() + limit; ; ) {
         uint32_t is = rd(s->port, P_IS);
@@ -450,6 +453,45 @@ static int sd_flush(struct blkdev *d)
         r = s->werr;                    /* (a write left in flight failed: said once) */
         s->werr = 0;
     }
+    s->busy = 0;
+    wakeup(&s->busy);
+    return r;
+}
+
+/* nsect sectors at sector trimmed: ranges of at most 65535 sectors, 64 to
+   a 512-byte block, as many blocks as the disk takes at once (blk_discard
+   keeps nsect within that) */
+static int sd_discard(struct blkdev *d, uint64_t sector, uint64_t nsect)
+{
+    struct sd *s = d->priv;
+    while (s->busy)
+        sleep_nointr(&s->busy);
+    if (s->gone)
+        return -EIO;
+    s->busy = 1;
+    ra_settle(s);
+    s->ra = RA_NONE;
+    uint32_t blocks = (uint32_t)((nsect + 64 * 65535ull - 1) / (64 * 65535ull));
+    memset(s->buf, 0, (size_t)blocks * 512);
+    uint64_t *e = (uint64_t *)s->buf;
+    for (uint64_t at = sector, end = sector + nsect; at < end;) {
+        uint64_t k = end - at < 65535 ? end - at : 65535;
+        *e++ = to_le64(at | k << 48);
+        at += k;
+    }
+    struct cmd_table *t = &s->table;
+    memset(t, 0, sizeof *t);
+    uint8_t *f = t->cfis;
+    f[0] = 0x27;
+    f[1] = 0x80;
+    f[2] = ATA_DSM;
+    f[3] = 0x01;                        /* (features: TRIM) */
+    f[7] = 0x40;
+    f[12] = (uint8_t)blocks;
+    f[13] = (uint8_t)(blocks >> 8);
+    int r = slot_go(s, blocks * 512, 1, s->buf, 0);
+    if (r == 0)
+        r = cmd_wait(s, ATA_DSM, 0, blocks * 512, 1);
     s->busy = 0;
     wakeup(&s->busy);
     return r;
@@ -747,8 +789,8 @@ static int identify(struct sd *s)
 {
     if (command(s, ATA_IDENTIFY, 0, 0, 512, 0) < 0)
         return -1;
-    uint16_t w[104];                    /* (the first words: all that is asked below) */
-    for (int i = 0; i < 104; i++)
+    uint16_t w[170];                    /* (the first words: all that is asked below) */
+    for (int i = 0; i < 170; i++)
         w[i] = to_le16(((const uint16_t *)s->buf)[i]);
     if (!(w[83] & (1u << 10)))          /* (no LBA48: not a disk of this century) */
         return -1;
@@ -759,6 +801,10 @@ static int identify(struct sd *s)
     s->sata_en = w[79];
     if (w[82] & (1u << 5))              /* a write cache */
         s->flush_cmd = (w[83] & (1u << 13)) ? ATA_FLUSH_EXT : ATA_FLUSH;
+    s->trim = w[169] & 1;
+    s->trim_blocks = w[105] ? w[105] : 1;
+    if (s->trim_blocks > 8)             /* (s->buf's 4 KiB at least, whatever it says) */
+        s->trim_blocks = 8;
     if (s->sectors > 1ULL << 48)        /* (the FIS carries 48 bits: more would wrap onto the start) */
         s->sectors = 1ULL << 48;
     return s->sectors ? 0 : -1;
@@ -895,6 +941,10 @@ static int controller(const struct pci_dev *d, struct hba *h)
         s->blk = b;
         if (s->flush_cmd)
             b->flush = sd_flush;
+        if (s->trim) {
+            b->discard = sd_discard;
+            b->discard_max = (uint64_t)s->trim_blocks * 64 * 65535;
+        }
         kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB%s\n", name, d->bus, d->dev, d->fn, i,
                 s->sectors / 2048, s->flush_cmd ? ", a write cache" : "");
         /* its link's power management, as the firmware left it: the

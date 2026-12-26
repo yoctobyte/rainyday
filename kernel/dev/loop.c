@@ -115,6 +115,23 @@ static int loop_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect,
     return r;
 }
 
+/* discard (0222): a hole punched in the file (its blocks freed, read as
+   zeros), as Linux's loop; over a disk, the disk told in turn */
+static int loop_discard(struct blkdev *d, uint64_t sector, uint64_t nsect)
+{
+    struct loop *l = d->priv;
+    struct file *f = l->f;
+    if (!f || l->clearing == 2)
+        return -ENXIO;
+    uint64_t off = l->offset + sector * 512, n = nsect * 512;
+    l->busy++;
+    struct blkdev *b = backing_dev(l);
+    int r = b ? (b->gone ? -EIO : blk_discard(b, off / 512, nsect)) : fs_punch(f->inode, off, n, 0);
+    if (--l->busy == 0)
+        wakeup(&l->busy);
+    return r == -EOPNOTSUPP ? 0 : r;    /* (a file or disk that cannot: nothing freed, nothing wrong) */
+}
+
 void loop_init(void)
 {
     for (int i = 0; i < NLOOP; i++) {
@@ -124,6 +141,8 @@ void loop_init(void)
         if (loops[i].d) {               /* loopNpM: 259:(N*16+M), its own minors none */
             loops[i].d->part_rdev = DEV(BLKEXT_MAJOR, i * VD_MINORS);
             loops[i].d->noparts = 1;
+            loops[i].d->discard = loop_discard;
+            loops[i].d->discard_gran = 8;   /* (whole pages of the file: a hole, not zeros written) */
         }
     }
 }

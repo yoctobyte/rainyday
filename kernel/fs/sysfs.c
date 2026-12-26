@@ -354,6 +354,8 @@ static long gen_loop_file(struct inode *ip, char *buf, size_t n)
    there). Its files are made when read, from the device: a partition can
    come and go after boot (BLKRRPART, BLKPG, a loop's partition scan) */
 enum { BK_DEV, BK_UEVENT, BK_PARTITION, BK_START, BK_PARTSCAN, BK_EXT_RANGE, BK_LBSIZE, BK_LOOP };       /* (BK_LOOP + 0 .. 3) */
+#define BK_DISCMAX (BK_LOOP + 4)        /* queue/discard_max_bytes (and _hw_): 0, none */
+#define BK_DISCGRAN (BK_LOOP + 5)       /* queue/discard_granularity */
 static uint64_t uevent_seq;
 static void uev_add(char *b, size_t size, int *k, const char *fmt, const char *s, unsigned long long n);
 
@@ -369,6 +371,17 @@ static long gen_blk(struct inode *ip, char *buf, size_t n)
     case BK_START: k = ksnprintf(buf, n, "%llu\n", (unsigned long long)d->start); break;
     case BK_PARTSCAN: k = ksnprintf(buf, n, "%d\n", !d->noparts); break;     /* (Linux 6.10's, and loop/partscan) */
     case BK_LBSIZE: k = ksnprintf(buf, n, "%u\n", blk_lbsize(d)); break;
+    case BK_DISCMAX: {
+        struct blkdev *w = d->disk;     /* (0 for "any": a byte count that cannot be passed) */
+        uint64_t m = !w->discard ? 0 : w->discard_max ? w->discard_max * 512 : 0xFFFFFFFFull * 512;
+        k = ksnprintf(buf, n, "%llu\n", (unsigned long long)m);
+        break;
+    }
+    case BK_DISCGRAN: {
+        struct blkdev *w = d->disk;
+        k = ksnprintf(buf, n, "%u\n", !w->discard ? 0 : (w->discard_gran ? w->discard_gran : 1) * blk_lbsize(d));
+        break;
+    }
     case BK_LOOP: case BK_LOOP + 1: case BK_LOOP + 2: case BK_LOOP + 3: {
         uint64_t v;
         if (loop_value(d, (int)(ip->arg >> 24) - BK_LOOP, &v) < 0)
@@ -476,6 +489,11 @@ static void block_device(struct blkdev *d)
     }
     ksnprintf(p, sizeof p, "%s/queue/rotational", dir);
     text(p, "0\n");
+    static const char *const dq[] = { "discard_max_bytes", "discard_max_hw_bytes", "discard_granularity" };
+    for (unsigned i = 0; i < 3; i++) {
+        ksnprintf(p, sizeof p, "%s/queue/%s", dir, dq[i]);
+        gen_file(p, gen_blk, (int)((i < 2 ? BK_DISCMAX : BK_DISCGRAN) << 24 | a));
+    }
 }
 
 static void block_uevent(const char *action, struct blkdev *d)

@@ -21,10 +21,17 @@
 
 #define F_RO               (1u << 5)
 #define F_FLUSH            (1u << 9)    /* it has a write cache, and takes T_FLUSH */
+#define F_DISCARD          (1u << 13)   /* it takes T_DISCARD (0222) */
 
 #define T_IN    0
 #define T_OUT   1
 #define T_FLUSH 4
+#define T_DISCARD 11                    /* (a segment: sector, num_sectors, flags) */
+
+/* the configuration's discard limits (with F_DISCARD) */
+#define CFG_MAX_DISCARD_SECTORS 36
+#define CFG_MAX_DISCARD_SEG     40
+#define CFG_DISCARD_ALIGN       44
 
 #define DESC_NEXT  VQ_NEXT
 #define DESC_WRITE VQ_WRITE
@@ -71,12 +78,12 @@ static void blk_irq(void)
             wakeup(&vds[i].done_chan);
 }
 
-/* one request: nsect sectors at sector, to or from buf (any kernel
-   memory); a flush has none */
-static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, uint32_t nsect)
+/* one request: len bytes (nsect sectors at sector; a discard's segment)
+   to or from buf (any kernel memory); a flush has none */
+static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, uint32_t len)
 {
     struct vd *v = d->priv;
-    int write = type == T_OUT;
+    int write = type == T_OUT || type == T_DISCARD;     /* (the device reads it) */
     while (v->busy)
         sleep_nointr(&v->busy);
     if (v->gone)
@@ -87,11 +94,11 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
     v->req.sector = to_le64(sector);
     v->status = 0xFF;
     if (write)
-        memcpy(v->bounce, buf, nsect * 512);
+        memcpy(v->bounce, buf, len);
     vq_set(&v->q, 0, dma_addr(&v->req), sizeof v->req, DESC_NEXT, 1);
-    if (nsect)
-        vq_set(&v->q, 1, dma_addr(v->bounce), nsect * 512, (uint16_t)(DESC_NEXT | (write ? 0 : DESC_WRITE)), 2);
-    vq_set(&v->q, nsect ? 2 : 1, dma_addr((const void *)&v->status), 1, DESC_WRITE, 0);
+    if (len)
+        vq_set(&v->q, 1, dma_addr(v->bounce), len, (uint16_t)(DESC_NEXT | (write ? 0 : DESC_WRITE)), 2);
+    vq_set(&v->q, len ? 2 : 1, dma_addr((const void *)&v->status), 1, DESC_WRITE, 0);
     vq_give(&v->q, 0);
     vio_kick(&v->vio, &v->q);
     while (used_idx(v) == v->q.last_used && !v->gone) {
@@ -109,7 +116,7 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
     v->q.last_used++;
     int r = v->status == 0 ? 0 : -EIO;
     if (r == 0 && type == T_IN)
-        memcpy(buf, v->bounce, nsect * 512);
+        memcpy(buf, v->bounce, len);
     v->busy = 0;
     wakeup(&v->busy);
     return r;
@@ -117,7 +124,13 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
 
 static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
 {
-    return request(d, write ? T_OUT : T_IN, sector, buf, nsect);
+    return request(d, write ? T_OUT : T_IN, sector, buf, nsect * 512);
+}
+
+static int vd_discard(struct blkdev *d, uint64_t sector, uint64_t nsect)
+{
+    struct { uint64_t sector; uint32_t num, flags; } seg = { to_le64(sector), to_le32((uint32_t)nsect), 0 };
+    return request(d, T_DISCARD, 0, &seg, sizeof seg);     /* (blk_discard: nsect within discard_max) */
 }
 
 static int vd_flush(struct blkdev *d)
@@ -152,7 +165,7 @@ static void vd_resume(void *arg)
 /* v->vio opened (on either transport): the disk vd<n> */
 static int vd_init(struct vd *v, int n)
 {
-    v->features = F_RO | F_FLUSH;
+    v->features = F_RO | F_FLUSH | F_DISCARD;
     int64_t features = vio_negotiate(&v->vio, v->features);
     if (features < 0)
         return -1;
@@ -169,6 +182,12 @@ static int vd_init(struct vd *v, int n)
         return -1;
     if (features & F_FLUSH)
         d->flush = vd_flush;
+    uint32_t dmax = (features & F_DISCARD) ? vio_cfg32(&v->vio, CFG_MAX_DISCARD_SECTORS) : 0;
+    if (dmax && vio_cfg32(&v->vio, CFG_MAX_DISCARD_SEG)) {
+        d->discard = vd_discard;        /* (one segment a request) */
+        d->discard_max = dmax;
+        d->discard_gran = vio_cfg32(&v->vio, CFG_DISCARD_ALIGN);
+    }
     v->blk = d;
     char where[24];
     vio_where(&v->vio, where, sizeof where);

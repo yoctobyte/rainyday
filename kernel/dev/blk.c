@@ -120,6 +120,39 @@ int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int wri
     return r;
 }
 
+int blk_discard(struct blkdev *d, uint64_t sector, uint64_t nsect)
+{
+    if (d && d->disk && d->disk->gone)
+        return -EIO;
+    if (!d || !d->disk || !d->disk->discard)
+        return -EOPNOTSUPP;
+    if (sector >= d->sectors || nsect > d->sectors - sector)
+        return -EINVAL;
+    if (d->readonly)
+        return -EROFS;
+    struct blkdev *k = d->disk;
+    uint64_t g = k->discard_gran ? k->discard_gran : 1;
+    uint64_t lo = d->start + sector, hi = lo + nsect;   /* (on the disk) */
+    lo = (lo + g - 1) / g * g;
+    hi = hi / g * g;
+    uint64_t most = k->discard_max ? k->discard_max - k->discard_max % g : 0;
+    if (k->discard_max && !most)
+        most = g;
+    int r = 0;
+    if (current)
+        current->iostall++;
+    while (lo < hi && r == 0) {
+        uint64_t n = hi - lo;
+        if (most && n > most)
+            n = most;
+        r = k->discard(k, lo, n);
+        lo += n;
+    }
+    if (current)
+        current->iostall--;
+    return r;
+}
+
 /* (sync, fsync and power off: what a disk said it wrote is on it) */
 int blk_flush_all(int shutdown)
 {

@@ -53,7 +53,8 @@ void swap_hib_end(void);                /* back (or it failed): those slots free
 int swap_hib_window(struct blkdev *rd, uint64_t hs, struct blkdev *win); /* at boot: 1, an image there, at *win */
 void swap_hib_clear(struct blkdev *rd, uint64_t hs); /* at boot, none taken back: the signature back */
 uint64_t swap_pages_of(struct mm *mm);  /* its pages that are out (VmSwap) */
-void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zswpin, zswpout, zswpwb */                    /* out of memory: pages on their way to a disk written first (1: try again) */
+void swap_zcounts(uint64_t *zin, uint64_t *zout, uint64_t *wb);   /* vmstat's zswpin, zswpout, zswpwb */
+int swap_holds(struct blkdev *d);       /* a swap area on d, on its disk, or on a partition of it */
 #else
 #define SWAP 0
 #define swap_used 0
@@ -66,6 +67,7 @@ static inline void swap_drop_range(uint64_t pml4, uint64_t lo, uint64_t hi) { (v
 static inline void swap_totals(uint64_t *t, uint64_t *f) { *t = *f = 0; }
 static inline void swap_counts(uint64_t *i, uint64_t *o) { *i = *o = 0; }
 static inline void zram_init(void) { }
+static inline int swap_holds(struct blkdev *d) { (void)d; return 0; }
 static inline long swap_on(const char *path, int flags) { (void)path; (void)flags; return -38; }   /* ENOSYS */
 static inline long swap_off(const char *path) { (void)path; return -38; }
 static inline long swap_proc_swaps(char *buf, uint64_t n) { (void)buf; (void)n; return 0; }

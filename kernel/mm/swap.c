@@ -139,7 +139,7 @@ struct zent {
     uint64_t loc;                       /* Z_FILL: the word; Z_BLOB: the blob; Z_RAW: the frame */
     uint32_t refs;                      /* a swap slot's: page table entries naming it (0: free) */
     uint8_t state;                      /* (Z_DISK: on a disk area's disk, in the slot's own place) */
-    uint8_t pad;
+    uint8_t pend;                       /* a disk area's free slot whose old page is still on the disk: to be discarded */
     uint16_t owner;                     /* a swap slot's: the cgroup counted for it (memcg's owner number; 0: none) */
 };
 #define SLOT_BAD 0xFFFFFFFFu            /* refs: a slot never used (a file's page not in one piece) */
@@ -450,6 +450,8 @@ struct area {
     int io;                             /* reads and writes under way (swapoff waits for them) */
     int full;                           /* zram's pool at its mem_limit: the next area takes them (till one goes) */
     int file;
+    int dpages;                         /* swapon's discard (0222): freed slots told to the disk, in runs */
+    uint64_t pend;                      /* slots marked so (zent.pend) */
     char name[64];
 };
 #define NO_SECT (~0ull)
@@ -469,6 +471,7 @@ static struct proc *wb_thread;
 static uint8_t *wb_buf;
 #define WB_BATCH 16
 static int wb_chan, wb_done, wb_running, wb_force, wb_pause;
+#define DISC_BATCH 256                  /* (slots pending before kswapd0 discards: 1 MiB, Linux's cluster) */
 static uint64_t wb_progress;
 
 static uint64_t stage_max(void)
@@ -557,6 +560,11 @@ static void slot_put(struct area *a, struct zent *e)
     if (--e->refs == 0) {
         memcg_swap_uncharge(e->owner);
         e->owner = 0;
+        if (a->dpages && e->state == Z_DISK && !e->pend) {
+            e->pend = 1;                /* (its page on the disk: discarded later, with others) */
+            if (++a->pend >= DISC_BATCH && !wb_running)
+                wakeup(&wb_chan);
+        }
         ent_clear(a, e);
         a->full = 0;
         a->used--;
@@ -708,6 +716,10 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
     z->refs = 1;
     z->owner = (uint16_t)own;
     a->used++;
+    if (z->pend) {                      /* (taken again: its place will be written, never discarded) */
+        z->pend = 0;
+        a->pend--;
+    }
     if (a->z)
         a->z->stored++;
     else if (staged(a, z)) {
@@ -784,8 +796,55 @@ uint64_t swap_reclaim(uint64_t want, struct memcg *of)
 }
 
 /* ---- kswapd0: disk areas' pages out of RAM, onto their disks ---- */
+/* the free slots in [s0, s1) (all, or only those marked) told to the
+   disk, in runs that are one piece on it; held meanwhile (reserved as
+   hibernation's are: nothing takes them), counted as I/O (swapoff and
+   hibernation wait). 0, or the disk's error */
+static int discard_runs(struct area *a, uint64_t s0, uint64_t s1, int marked)
+{
+    int r = 0;
+    for (uint64_t s = s0; s < s1 && r == 0;) {
+        struct zent *z = &a->ents[s];
+        if (z->refs || (marked && !z->pend)) {
+            s++;
+            continue;
+        }
+        uint64_t e = s + 1;
+        while (e < s1 && e - s < (1u << 20) && !a->ents[e].refs && (!marked || a->ents[e].pend) &&
+               slot_sector(a, e) == slot_sector(a, e - 1) + PAGE_SIZE / 512)
+            e++;
+        for (uint64_t k = s; k < e; k++)
+            a->ents[k].refs = SLOT_HIB;
+        a->io++;
+        r = blk_discard(a->bd, slot_sector(a, s), (e - s) * (PAGE_SIZE / 512));    /* (asleep) */
+        for (uint64_t k = s; k < e; k++) {
+            if (a->ents[k].pend) {
+                a->ents[k].pend = 0;
+                a->pend--;
+            }
+            a->ents[k].refs = 0;
+        }
+        if (--a->io == 0)               /* (after: swapoff frees the table once io is 0) */
+            wakeup(&a->io);
+        s = e;
+    }
+    return r;
+}
+
+static int wb_disc_want(void)
+{
+    if (wb_pause)
+        return 0;
+    for (int i = 0; i < SWAP_AREAS; i++)
+        if (areas[i].on && !areas[i].closing && areas[i].dpages && areas[i].pend >= DISC_BATCH)
+            return 1;
+    return 0;
+}
+
 static int wb_want(void)
 {
+    if (wb_disc_want())
+        return 1;
     if (!stage_ents || wb_pause)
         return 0;
     if (wb_force || !zswap_on)
@@ -860,6 +919,19 @@ static void wb_main(void *arg)
         }
         wb_running = 1;
         int did = 0;
+        for (int i = 0; i < SWAP_AREAS; i++) {
+            struct area *a = &areas[i];
+            if (a->on && !a->closing && a->dpages && a->pend >= DISC_BATCH && !wb_pause) {
+                int r = discard_runs(a, 1, a->slots, 1);
+                if (r == -EOPNOTSUPP || r == -EIO) {
+                    a->dpages = 0;      /* (the disk cannot, or failed: no more of it) */
+                    for (uint64_t k = 1; k < a->slots; k++)
+                        a->ents[k].pend = 0;
+                    a->pend = 0;
+                }
+                did++;
+            }
+        }
         for (int i = 0; i < SWAP_AREAS && wb_want(); i++)
             if (areas[i].on && !areas[i].closing && !areas[i].z && areas[i].staged)
                 did += wb_area(&areas[i]);
@@ -947,6 +1019,16 @@ static struct zram *zram_of(struct inode *ip)
 }
 
 extern int vm_soft_ok;                  /* (uvm.c: the arch keeps swap entries) */
+
+int swap_holds(struct blkdev *d)
+{
+    for (int i = 0; i < SWAP_AREAS; i++) {
+        struct blkdev *b = areas[i].on && !areas[i].z ? areas[i].bd : 0;
+        if (b && (b == d || b->disk == d || d->disk == b))
+            return 1;
+    }
+    return 0;
+}
 
 /* Linux's header: "SWAPSPACE2" at the page's end, version 1, last_page:
    the slots (1 .. last_page, within pages), or 0 */
@@ -1173,6 +1255,18 @@ long swap_on(const char *path, int flags)
     struct blkdev *cd = z ? z->d : ar->file ? 0 : ar->bd;
     if (cd)
         bcache_drop_disk(cd);
+    if (!z && (flags & SWAP_FLAG_DISCARD)) {
+        /* as Linux: DISCARD alone is both; with ONCE or PAGES, that one */
+        int once = !(flags & SWAP_FLAG_DISCARD_PAGES) || (flags & SWAP_FLAG_DISCARD_ONCE);
+        ar->dpages = !(flags & SWAP_FLAG_DISCARD_ONCE) || (flags & SWAP_FLAG_DISCARD_PAGES);
+        if (once) {
+            int dr = discard_runs(ar, 1, slots, 0);
+            if (dr < 0 && dr != -EOPNOTSUPP)
+                kprintf("swap: %s: the discard at swapon failed (%d)\n", ar->name, dr);
+        }
+        if (!ar->bd->disk->discard)
+            ar->dpages = 0;             /* (a disk that cannot be told: nothing marked) */
+    }
     ar->on = 1;
     ar->slots = slots;
     ar->next = 1;

@@ -12,6 +12,7 @@
 #include "../proc.h"
 #include "../uaccess.h"
 #include "../fs.h"
+#include "../mm/swap.h"
 
 #define SECTOR 512
 
@@ -144,8 +145,34 @@ long blkdev_file_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int w
 #define BLKALIGNOFF   0x127A
 #define BLKPBSZGET    0x127B
 #define BLKDISCARDZEROES 0x127C
+#define BLKDISCARD    0x1277            /* (u64 start, len: bytes) */
+#define BLKSECDISCARD 0x127D
 #define BLKGETSIZE64  (0x80001272u | UWORD << 16)     /* (_IOR(0x12, 114, size_t): the program's size_t) */
 #define BLKPG         0x1269
+
+/* BLKDISCARD (the file open for writing: syscall.c looks): bytes
+   [start, start + len), in whole logical blocks; not while a filesystem or
+   swap uses the device (as Linux's exclusive holders) */
+long blkdev_discard(struct blkdev *d, unsigned long arg)
+{
+    uint64_t r[2];
+    if (!d)
+        return -ENXIO;
+    if (copy_from_user(r, arg, sizeof r) < 0)
+        return -EFAULT;
+    uint64_t bs = blk_lbsize(d), size = blkdev_size(d);
+    if (r[0] % bs || r[1] % bs || r[0] > size || r[1] > size - r[0])
+        return -EINVAL;
+    if (mount_uses(d) || swap_holds(d) || (!d->partno && blk_parts_held(d)))
+        return -EBUSY;
+    if (!r[1])
+        return 0;
+    long e = bsync_dev(d);              /* (what is cached of it written first, then forgotten) */
+    if (e < 0)
+        return e;
+    bcache_forget(d, r[0] / SECTOR, r[1] / SECTOR);
+    return blk_discard(d, r[0] / SECTOR, r[1] / SECTOR);
+}
 
 long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
 {
@@ -181,6 +208,8 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case BLKROGET:
         i = d->readonly;
         return put_user(i, arg);
+    case BLKSECDISCARD:                 /* (erased for good: no disk here says it can) */
+        return -EOPNOTSUPP;
     case BLKFLSBUF:
         return bsync_dev(d);
     case BLKRRPART:

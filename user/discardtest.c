@@ -1,0 +1,297 @@
+/* discardtest: discard (0222). BLKDISCARD on each kind of disk QEMU gives
+   with discard=unmap (units.sh: virtio-blk 24 MiB, NVMe 20 MiB, AHCI
+   28 MiB, found by their sizes): a pattern written, discarded, read back
+   as zeros (the image's hole), the sysfs limits said; the refusals (a
+   descriptor open for reading, ranges not in whole blocks or past the
+   end, BLKSECDISCARD, a device swapped on); a loop device over a tmpfs
+   file: the file's blocks freed. Swap with SWAP_FLAG_DISCARD on the
+   virtio disk: the area discarded at swapon, and a process's pages,
+   written there, discarded by kswapd0 once it is gone. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <sys/swap.h>
+#include <linux/fs.h>
+#include <linux/loop.h>
+#include <unistd.h>
+
+#define MB (1UL << 20)
+
+static int fails;
+
+static void check(const char *what, int ok)
+{
+    printf("discardtest: %s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok)
+        fails++;
+}
+
+static uint64_t dev_size(const char *dev)
+{
+    int fd = open(dev, O_RDONLY);
+    uint64_t n = 0;
+    if (fd >= 0) {
+        if (ioctl(fd, BLKGETSIZE64, &n) < 0)
+            n = 0;
+        close(fd);
+    }
+    return n;
+}
+
+static long sys_num(const char *dev, const char *file)
+{
+    char p[96], b[32];
+    snprintf(p, sizeof p, "/sys/block/%s/queue/%s", strrchr(dev, '/') + 1, file);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    b[n] = 0;
+    return atol(b);
+}
+
+static int all(const uint8_t *p, size_t n, uint8_t v)
+{
+    for (size_t i = 0; i < n; i++)
+        if (p[i] != v)
+            return 0;
+    return 1;
+}
+
+static uint8_t buf[2 * MB];
+
+/* 2 MiB of 0xA5 at 1 MiB; the second MiB of it discarded: zeros there,
+   the first still as written */
+static void disk(const char *kind, const char *dev)
+{
+    char w[128];
+    long max = sys_num(dev, "discard_max_bytes"), gran = sys_num(dev, "discard_granularity");
+    snprintf(w, sizeof w, "%s %s: discard_max_bytes %ld, granularity %ld", kind, dev, max, gran);
+    check(w, max > 0 && gran > 0);
+    int fd = open(dev, O_RDWR);
+    memset(buf, 0xA5, sizeof buf);
+    snprintf(w, sizeof w, "%s: the pattern written", kind);
+    check(w, fd >= 0 && pwrite(fd, buf, sizeof buf, MB) == (ssize_t)sizeof buf && fsync(fd) == 0);
+    uint64_t r[2] = { 2 * MB, MB };
+    snprintf(w, sizeof w, "%s: BLKDISCARD", kind);
+    int d = ioctl(fd, BLKDISCARD, r);
+    check(w, d == 0);
+    if (d < 0)
+        printf("discardtest: (errno %d)\n", errno);
+    memset(buf, 0x11, sizeof buf);
+    snprintf(w, sizeof w, "%s: read back: the first MiB as written, the discarded one zeros", kind);
+    check(w, pread(fd, buf, sizeof buf, MB) == (ssize_t)sizeof buf && all(buf, MB, 0xA5) && all(buf + MB, MB, 0));
+    close(fd);
+}
+
+static const char *find(uint64_t size, const char *const *names)
+{
+    for (int i = 0; names[i]; i++)
+        if (dev_size(names[i]) == size)
+            return names[i];
+    return 0;
+}
+
+static int loop_attach(const char *file, char *dev, size_t n)
+{
+    int ctl = open("/dev/loop-control", O_RDWR);
+    int k = ctl >= 0 ? ioctl(ctl, LOOP_CTL_GET_FREE) : -1;
+    if (ctl >= 0)
+        close(ctl);
+    if (k < 0)
+        return -1;
+    snprintf(dev, n, "/dev/loop%d", k);
+    int fd = open(dev, O_RDWR), b = open(file, O_RDWR);
+    int r = fd >= 0 && b >= 0 ? ioctl(fd, LOOP_SET_FD, b) : -1;
+    if (b >= 0)
+        close(b);
+    return r < 0 ? -1 : fd;
+}
+
+static int put(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r = write(fd, text, strlen(text)) == (ssize_t)strlen(text) ? 0 : -1;
+    close(fd);
+    return r;
+}
+
+static long vmstat(const char *name)
+{
+    static char b[4096];
+    int fd = open("/proc/vmstat", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        return -1;
+    b[n] = 0;
+    char *p = strstr(b, name);
+    return p ? atol(p + strlen(name) + 1) : -1;
+}
+
+/* the disk's pages after the header that hold anything (read around the
+   cache: O_DIRECT) */
+static long busy_pages(const char *dev, uint64_t size)
+{
+    int fd = open(dev, O_RDONLY | O_DIRECT);
+    uint8_t *p = mmap(0, MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    long busy = 0;
+    for (uint64_t off = 0; fd >= 0 && off < size; off += MB) {
+        if (pread(fd, p, MB, (off_t)off) != (ssize_t)MB)
+            return -1;
+        for (uint64_t k = off ? 0 : 4096; k < MB; k += 4096)
+            busy += !all(p + k, 4096, 0);
+    }
+    if (fd >= 0)
+        close(fd);
+    munmap(p, MB);
+    return fd >= 0 ? busy : -1;
+}
+
+static void swap_tests(const char *dev)
+{
+    uint64_t size = dev_size(dev);
+    int fd = open(dev, O_RDWR);
+    memset(buf, 0xA5, sizeof buf);
+    int ok = fd >= 0;
+    for (uint64_t off = 0; ok && off < size; off += sizeof buf)
+        ok = pwrite(fd, buf, sizeof buf, (off_t)off) == (ssize_t)sizeof buf;
+    static uint8_t h[4096];
+    uint32_t version = 1, last = (uint32_t)(size / 4096 - 1);
+    memcpy(h + 1024, &version, 4);
+    memcpy(h + 1028, &last, 4);
+    memcpy(h + 4096 - 10, "SWAPSPACE2", 10);
+    check("swap: the disk filled, a swap header", ok && pwrite(fd, h, sizeof h, 0) == (ssize_t)sizeof h && fsync(fd) == 0);
+    close(fd);
+    put("/sys/module/zswap/parameters/enabled", "N");  /* (pages straight to the disk) */
+    check("swap: swapon with SWAP_FLAG_DISCARD", swapon(dev, SWAP_FLAG_DISCARD) == 0);
+    long b0 = busy_pages(dev, size);
+    printf("discardtest: (pages holding anything after swapon: %ld)\n", b0);
+    check("swap: the area discarded at swapon", b0 == 0);
+    mkdir("/tmp/dcg", 0755);
+    mount("cgroup2", "/tmp/dcg", "cgroup2", 0, 0);
+    put("/tmp/dcg/cgroup.subtree_control", "+memory");
+    mkdir("/tmp/dcg/f", 0755);
+    check("swap: a cgroup of 8 MiB", put("/tmp/dcg/f/memory.max", "8M") == 0);
+    long wb0 = vmstat("zswpwb");
+    int q[2], q2[2];
+    pipe(q);
+    pipe(q2);
+    pid_t c = fork();
+    if (c == 0) {
+        char me[16], x = 0;
+        snprintf(me, sizeof me, "%d", getpid());
+        put("/tmp/dcg/f/cgroup.procs", me);
+        unsigned long n = 16 * MB / 4096;
+        uint64_t *m = mmap(0, n * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (unsigned long i = 0; i < n * 512; i++)
+            m[i] = i * 0x9E3779B97F4A7C15ull;
+        write(q[1], &x, 1);
+        read(q2[0], &x, 1);
+        _exit(0);
+    }
+    char x;
+    read(q[0], &x, 1);
+    long wb = vmstat("zswpwb") - wb0, b1 = busy_pages(dev, size);
+    printf("discardtest: (pages written to the disk: %ld; holding anything: %ld)\n", wb, b1);
+    check("swap: a process's pages on the disk", wb > 1024 && b1 > 1024);
+    write(q2[1], &x, 1);
+    int st;
+    waitpid(c, &st, 0);
+    sleep(2);                           /* (kswapd0's discard: 256 slots freed wake it) */
+    long b2 = busy_pages(dev, size);
+    printf("discardtest: (holding anything once it is gone: %ld)\n", b2);
+    check("swap: its freed slots discarded", b2 >= 0 && b2 < 256);
+    check("swap: swapoff", swapoff(dev) == 0);
+    put("/sys/module/zswap/parameters/enabled", "Y");
+    rmdir("/tmp/dcg/f");
+    put("/tmp/dcg/cgroup.subtree_control", "-memory");
+    umount("/tmp/dcg");
+}
+
+static void loop_tests(void)
+{
+    mkdir("/tmp/dt", 0755);
+    check("a tmpfs", mount("tmpfs", "/tmp/dt", "tmpfs", 0, "size=64m") == 0);
+    int f = open("/tmp/dt/img", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    memset(buf, 0x5A, sizeof buf);
+    int ok = f >= 0;
+    for (int i = 0; i < 4 && ok; i++)
+        ok = write(f, buf, sizeof buf) == (ssize_t)sizeof buf;
+    close(f);
+    struct stat st0, st1;
+    check("an 8 MiB file, written", ok && stat("/tmp/dt/img", &st0) == 0 && st0.st_blocks >= 16384);
+    char dev[32];
+    int fd = loop_attach("/tmp/dt/img", dev, sizeof dev);
+    check("a loop device on it", fd >= 0);
+    if (fd < 0)
+        return;
+    uint64_t r[2] = { 2 * MB, 4 * MB };
+    check("loop: BLKDISCARD", ioctl(fd, BLKDISCARD, r) == 0);
+    check("loop: the file's blocks freed (4 MiB)",
+          stat("/tmp/dt/img", &st1) == 0 && st0.st_blocks - st1.st_blocks >= 8192);
+    memset(buf, 0x11, sizeof buf);
+    check("loop: zeros there", pread(fd, buf, sizeof buf, 2 * MB) == (ssize_t)sizeof buf && all(buf, sizeof buf, 0));
+    check("loop: the rest as written", pread(fd, buf, MB, 6 * MB) == (ssize_t)MB && all(buf, MB, 0x5A));
+
+    /* the refusals */
+    int ro = open(dev, O_RDONLY);
+    uint64_t one[2] = { 0, 4096 };
+    check("open for reading: EBADF", ro >= 0 && ioctl(ro, BLKDISCARD, one) < 0 && errno == EBADF);
+    close(ro);
+    uint64_t odd[2] = { 100, 4096 }, past[2] = { 4 * MB, 8 * MB };
+    check("not whole blocks: EINVAL", ioctl(fd, BLKDISCARD, odd) < 0 && errno == EINVAL);
+    check("past the end: EINVAL", ioctl(fd, BLKDISCARD, past) < 0 && errno == EINVAL);
+    check("BLKSECDISCARD: EOPNOTSUPP", ioctl(fd, BLKSECDISCARD, one) < 0 && errno == EOPNOTSUPP);
+    static uint8_t h[4096];
+    uint32_t version = 1, last = 2047;
+    memcpy(h + 1024, &version, 4);
+    memcpy(h + 1028, &last, 4);
+    memcpy(h + 4096 - 10, "SWAPSPACE2", 10);
+    check("a swap header", pwrite(fd, h, sizeof h, 0) == (ssize_t)sizeof h && fsync(fd) == 0);
+    if (swapon(dev, 0) == 0) {
+        check("swapped on: EBUSY", ioctl(fd, BLKDISCARD, one) < 0 && errno == EBUSY);
+        check("swapoff", swapoff(dev) == 0);
+    } else
+        check("swapon the loop device", 0);
+    ioctl(fd, LOOP_CLR_FD, 0);
+    close(fd);
+    umount("/tmp/dt");
+}
+
+int main(void)
+{
+    mkdir("/sys", 0755);
+    mount("sysfs", "/sys", "sysfs", 0, 0);      /* (the units VM has none) */
+    static const char *const vd[] = { "/dev/vda", "/dev/vdb", "/dev/vdc", "/dev/vdd", 0 };
+    static const char *const nv[] = { "/dev/nvme0n1", "/dev/nvme1n1", 0 };
+    static const char *const sd[] = { "/dev/sda", "/dev/sdb", "/dev/sdc", 0 };
+    const char *v = find(24 * MB, vd), *n = find(20 * MB, nv), *s = find(28 * MB, sd);
+    if (v)
+        disk("virtio-blk", v);
+    if (n)
+        disk("nvme", n);
+    if (s)
+        disk("ahci", s);
+    check("the three disks there (units.sh gives them on x86-64)", v && n && s);
+    if (v)
+        swap_tests(v);
+    loop_tests();
+    printf("discardtest: %s\n", fails ? "FAIL" : "PASS");
+    return fails != 0;
+}

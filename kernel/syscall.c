@@ -2157,6 +2157,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         int32_t n = (int32_t)inotify_bytes(f);
         return put_user(n, arg);
     }
+    if (f->kind == FILE_BLOCK && req == 0x1277)     /* BLKDISCARD: written, so opened for it */
+        return (f->flags & O_ACCMODE) == 0 ? -EBADF : blkdev_discard(blk_find(f->inode->rdev), arg);
     if (f->kind == FILE_BLOCK)
         return blkdev_ioctl(blk_find(f->inode->rdev), req, arg);
     if (f->kind == FILE_RTC)

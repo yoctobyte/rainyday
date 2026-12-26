@@ -46,6 +46,14 @@ struct blkdev {
        and its own ioctls (-ENOTTY: not one of them) */
     int (*open)(struct blkdev *disk, int flags);
     long (*ioctl)(struct blkdev *disk, uint64_t req, unsigned long arg);
+    /* the disk's driver's, optional (0222): nsect sectors at
+       sector hold nothing any more (TRIM, UNMAP, Deallocate); what they
+       read after is the disk's (zeroes, or the old data). discard_max:
+       the most sectors in one call (0: any); discard_gran: the disk's
+       unit (sectors; 0: one) */
+    int (*discard)(struct blkdev *disk, uint64_t sector, uint64_t nsect);
+    uint64_t discard_max;
+    uint32_t discard_gran;
 };
 
 /* d's logical block size: its disk's (512 unless set) */
@@ -95,7 +103,11 @@ static inline int sdhci_init(void) { return 0; }
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
-int blk_parts_held(struct blkdev *disk);        /* one of its partitions open or mounted */
+int blk_parts_held(struct blkdev *disk);
+/* d's sectors [sector, sector + nsect) hold nothing (blk.c): whole
+   granules of it only, never a sector outside; -EOPNOTSUPP when the disk
+   cannot be told */
+int blk_discard(struct blkdev *d, uint64_t sector, uint64_t nsect);        /* one of its partitions open or mounted */
 void blk_drop_parts(struct blkdev *disk);       /* its partitions gone, held or not (a loop let go) */
 long blk_pg(struct blkdev *disk, unsigned long arg);   /* BLKPG: a partition added, removed or resized */
 void blk_hot_add(struct blkdev *disk);          /* a disk added after boot: its partitions, the nodes */
@@ -153,6 +165,7 @@ long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write)
    (direct: O_DIRECT, always around it) */
 long blkdev_file_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write, int direct);
 long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);
+long blkdev_discard(struct blkdev *d, unsigned long arg);   /* BLKDISCARD */
 uint64_t blkdev_size(struct blkdev *d);
 
 #endif
