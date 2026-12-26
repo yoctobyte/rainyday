@@ -823,6 +823,22 @@ int pipe_query_info(struct call *c, struct handle *h)
                 : write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 8));
         return 1;
     }
+    if (cls == 9) {                     /* FileNameInformation: its name in the pipe file system, "\\NAME" (Crashpad's
+                                           handler asks it of its first pipe); anonymous ones' too, as NT's */
+        const char *n = h->name ? h->name : "", *t = n;
+        for (const char *q = n; *q; q++)    /* (the part after \Device\NamedPipe or \??\pipe) */
+            if (*q == '\\' && (!strncasecmp(q + 1, "NamedPipe\\", 10) || !strncasecmp(q + 1, "pipe\\", 5)))
+                t = q + (q[1] == 'N' || q[1] == 'n' ? 10 : 5);
+        uint16_t w[260];
+        size_t nw = to_utf16(t, w, 259);
+        uint32_t bytes = (uint32_t)(2 * nw), have = len >= 4 ? len - 4 : 0, put = bytes < have ? bytes : have & ~1u;
+        uint8_t o[4 + 520];
+        memcpy(o, &bytes, 4);
+        memcpy(o + 4, w, put);
+        done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, buf, o, 4 + put) ? STATUS_ACCESS_VIOLATION
+                : write_iosb(c->q.pid, iosb, put < bytes ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, 4 + put));
+        return 1;
+    }
     if (cls == 5) {                     /* FileStandardInformation: what there is to read as its size */
         uint64_t b[3] = { 0, in ? (uint64_t)data_bytes(in, e, 0, 0) : 0, 1 };
         b[0] = b[1];
