@@ -19,3 +19,4 @@ Done when:
 ## Log
 
 - 2026-12-26: opened.
+- 2026-12-26: 12-26: the crash: a NULL read at wxmsw313u_core+0x130a72 (called from core+0x453edb, wxbase+0x100dc1, Audacity.exe+0x41ad7f), after a window's WM_SIZE 400x485 and WM_MOVE (job b1b9, NOT_TRACE=NtUser,NtGdi,result). The 45 calls before it all answer as expected: GetDC, NtGdiHfontCreate, GetTextExtent, GetCharABCWidthsW (fl 1), ReleaseDC, in a text-measuring loop. The 64-bit build runs the same code. Next: wxWidgets 3.1.3's symbols (Audacity's build: vc_custom) or a debugger's look at what was NULL; compare its calls with the 64-bit run's at the same place.
