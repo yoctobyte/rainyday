@@ -6,6 +6,7 @@
 # line (nt_file.c's ne_image, nt_spawn.c). In rulswtest's APP mode, with ROS_SYSWOW64 (otvdm is 32-bit: WoW64).
 #   tools/win16-check.sh KERNEL BUSYBOX      (ROS_SYSWOW64 and WOW32 as for the 32-bit checks)
 #   WIN16_DEBUG=channels: otvdm's Wine debug channels (WINEDEBUG: +module,+file, say)
+#   WIN16_EXE=file: the Win16 program (default: user/win16ok.c by Open Watcom at OW_DIR, else tools/mkne.py's)
 #   OTVDM_ZIP=file (default: fetched to /scratch/rainyday/us/otvdm/)   WIN16_LOG=file: the run's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +31,14 @@ for i in z.infolist():
     d = z.read(i); ti = tarfile.TarInfo(n); ti.size = len(d); ti.mode = 0o644; t.addfile(ti, io.BytesIO(d))
 t.close()
 PY
-python3 -I "$here/mkne.py" "$w/WIN16OK.EXE" > /dev/null || exit 1
+if [[ -n ${WIN16_EXE:-} ]]; then          # (user/win16ok.c built by Open Watcom: wcl -bt=windows -l=windows)
+  cp "$WIN16_EXE" "$w/WIN16OK.EXE" || exit 1
+elif [[ -x ${OW_DIR:=/scratch/rainyday/us/owc/ow}/binl64/wcl ]]; then
+  (cd "$w" && WATCOM=$OW_DIR PATH=$OW_DIR/binl64:$PATH INCLUDE=$OW_DIR/h:$OW_DIR/h/win wcl -q -bt=windows -l=windows \
+    -fe=WIN16OK.EXE "$here/../user/win16ok.c" > /dev/null) || exit 1
+else
+  python3 -I "$here/mkne.py" "$w/WIN16OK.EXE" > /dev/null || exit 1   # (no 16-bit compiler: the hand-made one)
+fi
 x86_64-w64-mingw32-gcc -O2 -Wall -o "$w/ntdos.exe" "$here/../user/ntdos.c" || exit 1   # (64-bit: it starts 32-bit otvdm)
 a32="kernel32.dll user32.dll gdi32.dll advapi32.dll ole32.dll shell32.dll oleaut32.dll winspool.drv version.dll winmm.dll
   shlwapi.dll lz32.dll comdlg32.dll comctl32.dll ws2_32.dll uxtheme.dll imm32.dll msacm32.dll msvfw32.dll mpr.dll
