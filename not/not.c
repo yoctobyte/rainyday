@@ -610,9 +610,7 @@ void done(struct call *c, uint32_t status)
    asking: UpdateWindow's hrgnUpdate) */
 void wow_call_end(struct call *c)
 {
-    if ((w32k32_novs && c->q.nr >= 0x1000 && w32k32_args_out(c)) || c->wow) {   /* (a kernel call ended in a 32-bit
-        win32k call's callback (otvdm's NtResetEvent in WM_NCPAINT's) gave that call's overlay back: BeginPaint's
-        PAINTSTRUCT then had no DC, 0218) */
+    if ((w32k32_novs && w32k32_args_out(c)) || c->wow) {
         if (c->wow) {
             extern uint64_t w32k32_prof_gdi;
             uint64_t w32k32_ns(void), t0 = w32k32_ns();

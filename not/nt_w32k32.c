@@ -1340,8 +1340,12 @@ int w32k32_args_out(struct call *c)
                                            continuation, a hook's, still counts that callback) */
         if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth <= d &&
             ovs[i].nr == c->q.nr && (best < 0 || ovs[i].depth > ovs[best].depth))
-            best = i;                   /* (one made for this call only: its number is set once, before it, in
-                                           wow64_w32k; another's end, one with none, took BeginPaint's: 0218) */
+            best = i;                   /* (one made for this call first) */
+    for (int i = 0; i < NOV && best < 0; i++)   /* (else one at its own depth, never a shallower one: a kernel call
+                                           ended in a callback (otvdm's NtResetEvent in WM_NCPAINT's) took the
+                                           BeginPaint's under it, whose PAINTSTRUCT then had no DC: 0218) */
+        if (ovs[i].used && ovs[i].pid == c->q.pid && ovs[i].tid == c->q.tid && ovs[i].depth == d)
+            best = i;
     if (verbose)
         fprintf(stderr, "not:   32-bit call's end: depth %d, overlay %d (depth %d)\n", d, best, best >= 0 ? ovs[best].depth : -1);
     if (traced("ov"))
