@@ -717,7 +717,82 @@ static void vma_sort(struct vma **a, uint64_t n)
     }
 }
 
+/* smaps' counts of one region (0216): its pages present and out. procfs
+   is every port's, so no arch's dirty or accessed bits: a region's own
+   pages (anonymous, or private copies) count dirty, a file's clean, and
+   Referenced is Rss. Shared: the frame mapped more than once (pins of
+   DMA not counted); Pss each page over its mappings, as Linux */
+struct smaps_c { uint64_t size, rss, pss, sh_clean, sh_dirty, pr_clean, pr_dirty, anon, swap, locked; };
+
+static void smaps_count(struct proc *p, struct vma *v, struct smaps_c *c)
+{
+    c->size += v->end - v->start;
+    if (v->flags & VMA_IO)
+        return;                         /* (device memory: no frames of RAM) */
+    uint64_t pml4 = p->mm->pml4;
+    for (uint64_t va = vm_next(pml4, v->start, v->end); va < v->end; va = vm_next(pml4, va + PAGE_SIZE, v->end)) {
+        uint64_t pa = PAGE_ROUND_DOWN(vm_lookup(pml4, va));
+        if (!pa)
+            continue;
+        int refs = frame_refs(pa) - frame_pins(pa);
+        if (refs < 1)
+            refs = 1;
+        int own = !v->ip || !v->shared;         /* (anonymous, or a private mapping's) */
+        int dirty = !v->ip || (own && refs == 1);
+        c->rss += PAGE_SIZE;
+        c->pss += ((uint64_t)PAGE_SIZE << 12) / (uint64_t)refs;
+        if (refs > 1)
+            *(dirty ? &c->sh_dirty : &c->sh_clean) += PAGE_SIZE;
+        else
+            *(dirty ? &c->pr_dirty : &c->pr_clean) += PAGE_SIZE;
+        if (!v->ip)
+            c->anon += PAGE_SIZE;
+        if (v->flags & VMA_LOCKED)
+            c->locked += PAGE_SIZE;
+    }
+    if (SWAP && swap_used)
+        for (uint64_t va = vm_next_soft(pml4, v->start, v->end); va < v->end;
+             va = vm_next_soft(pml4, va + PAGE_SIZE, v->end))
+            c->swap += PAGE_SIZE;
+}
+
+static long smaps_lines(char *buf, size_t n, long len, const struct smaps_c *c)
+{
+    APPEND("Size:           %8llu kB\nKernelPageSize: %8llu kB\nMMUPageSize:    %8llu kB\n"
+           "Rss:            %8llu kB\nPss:            %8llu kB\nPss_Dirty:      %8llu kB\n"
+           "Shared_Clean:   %8llu kB\nShared_Dirty:   %8llu kB\nPrivate_Clean:  %8llu kB\n"
+           "Private_Dirty:  %8llu kB\nReferenced:     %8llu kB\nAnonymous:      %8llu kB\n"
+           "KSM:                   0 kB\nLazyFree:              0 kB\nAnonHugePages:         0 kB\n"
+           "ShmemPmdMapped:        0 kB\nFilePmdMapped:         0 kB\nShared_Hugetlb:        0 kB\n"
+           "Private_Hugetlb:       0 kB\nSwap:           %8llu kB\nSwapPss:        %8llu kB\n"
+           "Locked:         %8llu kB\n",
+           c->size >> 10, (unsigned long long)(PAGE_SIZE >> 10), (unsigned long long)(PAGE_SIZE >> 10),
+           c->rss >> 10, c->pss >> 22, (c->sh_dirty + c->pr_dirty) >> 10, c->sh_clean >> 10, c->sh_dirty >> 10,
+           c->pr_clean >> 10, c->pr_dirty >> 10, c->rss >> 10, c->anon >> 10, c->swap >> 10, c->swap >> 10,
+           c->locked >> 10);
+    return len;
+}
+
+/* mode 0: maps; 1: smaps (each region's counts after its line); 2:
+   smaps_rollup (one line for all, then the sums) */
+static long gen_maps_mode(struct inode *ip, char *buf, size_t n, int mode);
+
 static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
+{
+    return gen_maps_mode(ip, buf, n, 0);
+}
+
+static long gen_pid_smaps(struct inode *ip, char *buf, size_t n)
+{
+    return gen_maps_mode(ip, buf, n, 1);
+}
+
+static long gen_pid_smaps_rollup(struct inode *ip, char *buf, size_t n)
+{
+    return gen_maps_mode(ip, buf, n, 2);
+}
+
+static long gen_maps_mode(struct inode *ip, char *buf, size_t n, int mode)
 {
     struct proc *p = proc_find(ip->arg);
     if (!p || !p->mm)
@@ -739,6 +814,17 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             vs[k++] = w;
     vma_sort(vs, nv);
     long len = 0;
+    struct smaps_c sum;
+    memset(&sum, 0, sizeof sum);
+    if (mode == 2) {
+        for (k = 0; k < nv; k++)
+            smaps_count(p, vs[k], &sum);
+        APPEND("%012llx-%012llx ---p 00000000 00:00 0                          [rollup]\n",
+               nv ? vs[0]->start : 0, nv ? vs[nv - 1]->end : 0);
+        len = smaps_lines(buf, n, len, &sum);
+        kfree(vs);
+        return len;
+    }
     for (k = 0; k < nv && len < (long)n; k++) {      /* (past n: fs_gen asks again, larger) */
         struct vma *v = vs[k];
         char name[128] = "";
@@ -758,6 +844,15 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
                (v->prot & PROT_READ) ? 'r' : '-', (v->prot & PROT_WRITE) ? 'w' : '-',
                (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip && !vn ? v->off : 0,
                dev >> 8, dev & 0xFF, v->ip && !vn ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
+        if (mode == 1) {
+            struct smaps_c c;
+            memset(&c, 0, sizeof c);
+            smaps_count(p, v, &c);
+            len = smaps_lines(buf, n, len, &c);
+            APPEND("THPeligible:    0\nVmFlags:%s%s%s%s mr mw me%s%s\n", (v->prot & PROT_READ) ? " rd" : "",
+                   (v->prot & PROT_WRITE) ? " wr" : "", (v->prot & PROT_EXEC) ? " ex" : "", v->shared ? " sh" : "",
+                   (v->flags & VMA_LOCKED) ? " lo" : "", (v->flags & VMA_IO) ? " io pf dd" : "");
+        }
     }
     kfree(vs);
     return len;
@@ -2621,6 +2716,10 @@ static void add_entries(struct proc *p)
         if (g && gens[i] == gen_pid_exe)
             g->magic = exe_magic;
     }
+    ksnprintf(path, sizeof path, "%d/smaps", p->pid);
+    mkgen(path, S_IFREG | 0444, gen_pid_smaps, p->pid);
+    ksnprintf(path, sizeof path, "%d/smaps_rollup", p->pid);
+    mkgen(path, S_IFREG | 0444, gen_pid_smaps_rollup, p->pid);
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fd_lookup;

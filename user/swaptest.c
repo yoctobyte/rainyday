@@ -496,16 +496,19 @@ static void cg_swap(void)
         close(pm);
         long vmswap = get("/proc/self/status", "VmSwap");
         long cur = get(CG "/f/memory.swap.current", 0) / 1024;
+        long roll = get("/proc/self/smaps_rollup", "Swap");
         char line[160];
-        int n = snprintf(line, sizeof line, "%ld %ld %ld %ld %ld\n", out, both, offs, vmswap, cur);
+        int n = snprintf(line, sizeof line, "%ld %ld %ld %ld %ld %ld\n", out, both, offs, vmswap, cur, roll);
         write(q[1], line, (size_t)n);
         read(q2[0], &x, 1);
         _exit(0);
     }
     char line[160] = "";
     read(q[0], line, sizeof line - 1);
-    long out = -1, both = -1, offs = -1, vmswap = -1, cur = -1;
-    sscanf(line, "%ld %ld %ld %ld %ld", &out, &both, &offs, &vmswap, &cur);
+    long out = -1, both = -1, offs = -1, vmswap = -1, cur = -1, roll = -1;
+    sscanf(line, "%ld %ld %ld %ld %ld %ld", &out, &both, &offs, &vmswap, &cur, &roll);
+    printf("swaptest: smaps_rollup's Swap %ld kB\n", roll);
+    check("smaps_rollup: Swap as VmSwap", roll >= 0 && roll >= vmswap - 64 && roll <= vmswap + 64);
     printf("swaptest: pagemap %ld out (%ld present too, %ld with a slot), VmSwap %ld kB, memory.swap.current %ld kB\n",
            out, both, offs, vmswap, cur);
     check("pagemap: pages out have bit 62", out > (long)sp / 4);

@@ -172,3 +172,11 @@ and (compressed) swap on the fly.
   zeroed and flushed before the mark, so an older image in the same slots
   never looks whole under a new mark. s4test.sh SWAP=4: an offset one page
   off, then none: both refused, e2fsck clean; SWAP=1..3 and plain pass.
+- 2026-12-26: /proc/PID/smaps and smaps_rollup (were missing): per region
+  Size, Rss, Pss (each page over its mappings), Shared/Private
+  Clean/Dirty, Anonymous, Swap, SwapPss, Locked, VmFlags; procfs is every
+  port's, so no dirty or accessed bits: a region's own pages count dirty,
+  a file's clean, Referenced is Rss. smapstest (gcc and pxx built): 1 MiB
+  touched of 4: Rss, Anonymous, Private_Dirty 1024; forked: Shared_Dirty
+  1024, Pss 512; rollup's Rss = VmRSS; a block per maps line. swaptest:
+  rollup's Swap = VmSwap (17408 kB). Discard: done apart, 0222.
