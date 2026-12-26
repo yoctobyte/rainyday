@@ -58,6 +58,7 @@ struct call {
     void *p;
     int busy;                                   /* a pending wait asked something of: not answered meanwhile */
     int inherit;                                /* its OBJECT_ATTRIBUTES ask OBJ_INHERIT: the handles it makes */
+    int traced;                                 /* NOT_TRACE logged it: with "result" too, its answer logged */
     int sa_n;                                   /* (arg's cache of the stack's arguments 4..: how many read, -1 none) */
     uint64_t sa[12];
     int wow;                                    /* a 32-bit caller's (WoW64, 0200: nt_csr.c's NtWow64Call): its

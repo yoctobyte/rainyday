@@ -631,6 +631,8 @@ void done_value(struct call *c, uint64_t value)
     }
     if (verbose && value)
         fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
+    else if (c->traced && traced("result"))   /* (NOT_TRACE=...,result: the traced calls' answers, a wait's when it ends) */
+        fprintf(stderr, "not: %d/%d %s -> %#llx\n", c->q.pid, c->q.tid, call_name(c->q.nr), (unsigned long long)value);
     uint64_t pt0 = prof_on > 0 ? mono_ns(CLOCK_MONOTONIC) : 0;
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
@@ -1308,7 +1310,7 @@ static void call(struct call *c)
         again++;
     else if (verbose)
         last = c->q;
-    if ((verbose && !same) || (!verbose && traced(name)))
+    if ((verbose && !same) || (!verbose && (c->traced = traced(name))))
         fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
