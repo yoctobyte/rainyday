@@ -25,9 +25,10 @@ if [[ ! -x $R/usr/bin/dosbox ]]; then
 fi
 [[ -x $R/usr/bin/dosbox ]] || { echo "dos-overlay: no dosbox in $R (dosbox-staging, Alpine $rel community)"; exit 1; }
 bwrap --bind "$R" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --die-with-parent /bin/sh -c '
-  sdl3=; [ -e /usr/lib/libSDL3.so.0 ] && sdl3=/usr/lib/libSDL3.so.0   # (Alpine'"'"'s SDL2 is sdl2-compat: it opens SDL3 by name)
+  sdl3=   # (opened by name: SDL3 (Alpine'"'"'s SDL2 is sdl2-compat), EGL (SDL'"'"'s offscreen video), Mesa'"'"'s drivers)
+  for f in /usr/lib/libSDL3.so.0 /usr/lib/libEGL.so.1 /usr/lib/dri/*.so /usr/lib/gbm/*.so; do [ -e $f ] && sdl3="$sdl3 $f"; done
   for f in /usr/bin/dosbox $sdl3; do /lib/ld-musl-x86_64.so.1 --list $f; done 2>/dev/null | awk "{print \$3}" | grep "^/" | sort -u > /tmp/list
-  echo /lib/ld-musl-x86_64.so.1 >> /tmp/list; echo /usr/bin/dosbox >> /tmp/list; [ -n "$sdl3" ] && echo $sdl3 >> /tmp/list
+  echo /lib/ld-musl-x86_64.so.1 >> /tmp/list; echo /usr/bin/dosbox >> /tmp/list; for f in $sdl3; do echo $f >> /tmp/list; done
   cp /tmp/list /closure.list'
 (( $(wc -l < "$R/closure.list") > 5 )) || { echo "dos-overlay: dosbox's libraries not found"; exit 1; }
 rm -rf "$out/root" && mkdir -p "$out/root"
