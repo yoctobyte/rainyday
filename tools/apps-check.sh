@@ -136,8 +136,9 @@ for name in "${names[@]}"; do
                 app='dosbox-x.exe -nopromptfolder -set "sdl videodriver=windib" -set "sdl output=direct3d" -c "mount c C:/apps" -c "c:" -c "redblue.com"'
                 title='DOSBox-X*REDBLUE*' colours='red blue' gl=1 mem=2G secs=40 dlls+=" d3d9.dll" ;;
     audacity|audacity32)    # (wxWidgets and PortAudio: Audacity 3.7 opens tone.mp3 (its own libmpg123), its project
-                #  window titled after it)
-                pre+=" && cp /tmp/tone.mp3 ../../apps/"
+                #  window titled after it; its settings in the program's own Portable Settings: in English, no
+                #  file-association question, splash screen or update check at its first run)
+                pre+=" && cp /tmp/tone.mp3 ../../apps/ && mkdir -p '../../apps/$name/Portable Settings' && printf 'WantAssociateFiles=0\\nLocale=en\\n[GUI]\\nShowSplashScreen=0\\n[Update]\\nDefaultUpdatesChecking=0\\nUpdatesChecking=0\\n' > '../../apps/$name/Portable Settings/audacity.cfg'"
                 app='Audacity.exe C:/apps/tone.mp3' title='*tone*' mem=2G secs=90 extra=60 ;;
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
