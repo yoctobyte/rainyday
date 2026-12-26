@@ -897,6 +897,7 @@ void w32k32_cb_result(uint32_t api, uint64_t tag, const uint8_t *r, uint32_t len
 struct ovout { uint64_t to; uint32_t from, kind; };    /* (an output: the program's own structure, the copy's offset) */
 static struct ov {
     int pid, tid, depth, used;
+    uint64_t nr;                        /* (the call it is for: NOT_TRACE=ov's) */
     uint32_t len;
     int nout;
     struct ovout out[4];
@@ -1265,7 +1266,11 @@ int w32k32_args_in(struct call *c)
     }
     memset(o, 0, offsetof(struct ov, buf));
     o->used = 1, o->pid = c->q.pid, o->tid = c->q.tid, o->depth = callback_depth(c->q.pid, c->q.tid);
+    o->nr = c->q.nr;
     w32k32_novs++;
+    if (traced("ov"))
+        fprintf(stderr, "not: %d/%d ov %d in: %s depth %d\n", c->q.pid, c->q.tid, (int)(o - ovs), nt_call_name(c->q.nr),
+                o->depth);
     uint64_t t0 = w32k32_ns();
     gdi_wow_in(c->q.pid);               /* (what its gdi32 changed in its attributes: NOT's copy) */
     w32k32_prof_gdi += w32k32_ns() - t0;
@@ -1338,6 +1343,9 @@ int w32k32_args_out(struct call *c)
             best = i;
     if (verbose)
         fprintf(stderr, "not:   32-bit call's end: depth %d, overlay %d (depth %d)\n", d, best, best >= 0 ? ovs[best].depth : -1);
+    if (traced("ov"))
+        fprintf(stderr, "not: %d/%d ov %d out: %s depth %d, the overlay's %s depth %d\n", c->q.pid, c->q.tid, best,
+                nt_call_name(c->q.nr), d, best >= 0 ? nt_call_name(ovs[best].nr) : "-", best >= 0 ? ovs[best].depth : -1);
     if (best < 0)
         return 0;
     struct ov *o = &ovs[best];
