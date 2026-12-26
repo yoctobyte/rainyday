@@ -140,13 +140,38 @@ static void run(struct vi *v)
     vio_kick(&v->vio, &v->q);
 }
 
+static void vi_suspend(void *arg)
+{
+    struct vi *v = arg;
+    vio_stop(&v->vio);
+}
+
+static void vi_resume(void *arg)
+{
+    struct vi *v = arg;
+    vio_restart(&v->vio);
+    if (vio_negotiate(&v->vio, 0) < 0 || vio_queue(&v->vio, 0, qmem[v - vis], NEV, &v->q) < 0)
+        kprintf("virtio-input: not back after the wake\n");
+    else
+        run(v);
+}
+
+static void take(void)                  /* the next one, started: it counts */
+{
+    struct vi *v = &vis[nvi++];
+    if (!v->vio.mmio)
+        pci_claim(&v->vio.pci, "virtio-pci");
+    vio_set_pm(&v->vio, vi_suspend, vi_resume, v);
+    run(v);
+}
+
 void virtio_input_init(void)
 {
     struct pci_dev d;
     for (int i = 0; nvi < NVI && vio_find(VI_TYPE, i, &d) == 0; i++)
         if (vio_open(&vis[nvi].vio, &d) == 0 && start(&vis[nvi], qmem[nvi]) == 0)
-            run(&vis[nvi++]);
+            take();
     for (int i = 0; nvi < NVI && vio_open_mmio(&vis[nvi].vio, VI_TYPE, i) == 0; i++)
         if (start(&vis[nvi], qmem[nvi]) == 0)
-            run(&vis[nvi++]);
+            take();
 }

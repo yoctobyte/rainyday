@@ -186,6 +186,9 @@ int vio_find(int type, int nth, struct pci_dev *out) { (void)type; (void)nth; (v
 int vio_open(struct vio *v, const struct pci_dev *d) { (void)v; (void)d; return -1; }
 int virtio_mmio_param(const char *s) { (void)s; return -1; }
 void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi) { (void)base; (void)size; (void)gsi; }
+void virtio_mmio_suspend(void *keep) { (void)keep; }    /* (no sleep here) */
+void virtio_mmio_resume(void) { }
+void vio_set_pm(struct vio *v, void (*s)(void *), void (*r)(void *), void *arg) { (void)v; (void)s; (void)r; (void)arg; }
 
 int vio_open_mmio(struct vio *v, int type, int nth)
 {

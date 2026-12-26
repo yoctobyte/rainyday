@@ -189,6 +189,7 @@ static int vd_init(struct vd *v, int n)
         d->discard_gran = vio_cfg32(&v->vio, CFG_DISCARD_ALIGN);
     }
     v->blk = d;
+    d->pm = v;
     char where[24];
     vio_where(&v->vio, where, sizeof where);
     kprintf("rainyday: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,
@@ -235,8 +236,7 @@ static int vd_take(const struct pci_dev *d, int n)
         return -1;
     }
     pci_claim(d, "virtio-pci");
-    pci_set_pm(d, vd_suspend, vd_resume, &vds[n]);
-    vds[n].blk->pm = &vds[n];
+    vio_set_pm(&vds[n].vio, vd_suspend, vd_resume, &vds[n]);
     pci_set_release(d, vd_release, &vds[n]);
     return 0;
 }
@@ -266,7 +266,9 @@ int virtio_blk_init(void)
             taken++;
     nvd = taken;                        /* (one that failed: its slot not counted) */
     for (int i = 0; nvd < NVD && vio_open_mmio(&vds[nvd].vio, 2, i) == 0; i++)
-        if (vd_init(&vds[nvd], nvd) == 0)
+        if (vd_init(&vds[nvd], nvd) == 0) {
+            vio_set_pm(&vds[nvd].vio, vd_suspend, vd_resume, &vds[nvd]);
             nvd++;
+        }
     return nvd;
 }

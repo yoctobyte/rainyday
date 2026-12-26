@@ -431,7 +431,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   tables, devices and events, the timers, the clock, the time of day and the serial ports are set up again. An image comes back only
   into the same kernel at the same place, with the tree at the same place.
   s4test.sh has ARCH=aarch64, TWICE=1 (a second time, from the machine that came back), APPEND, QEMU_EXTRA, and runs a program on every CPU after.
-  *Left:* a virtio-mmio device in use refuses it (its drivers are not on the list of what to set up again); drivers without a resume
+  *Left:* drivers without a resume
   refuse it, as on x86-64 (the network cards'); no suspend to RAM (PSCI SYSTEM_SUSPEND); the other arches. A GIC whose
   LPIs cannot be turned off refuses it (the architecture allows such). No hardware seen.
 - 2026-12-26: **riscv64 hibernates** too. What aarch64's had for any arch is now arch/common/hibernate.c (the other CPUs parked and
@@ -442,3 +442,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   s4test.sh ARCH=riscv64 ok: 1 and 4 CPUs, PLIC, APLIC, IMSIC, TWICE, DAMAGE, FULL, SWAP=1 and 2, CPU=max with 3 GB; archtest riscv64 ok
   (its UEFI machine not run: no firmware there); aarch64 again TWICE, FULL, SWAP=3.
   *Left:* as aarch64's; riscv32 (its RAM is not all in the direct map); no hardware seen.
+- 2026-12-26: **virtio-mmio devices over a hibernation** (aarch64, riscv64): disk, network card and input device are stopped and set up again as
+  on PCI (vio_set_pm; power.c asks both lists), so they no longer refuse it. On every arch a virtio input device on PCI was on no list: nobody stopped it
+  before a sleep nor set it up after; now both. s4test.sh DEVS=pci|mmio (a network card that answers and keys that come, before and after) ok on
+  aarch64, riscv64 and x86-64; x86-64 also GATE, IOMMU, SWAP=3 and 4, FULL and s3test.
+  *Left:* a key held down when the machine sleeps stays down for programs until it is pressed again.

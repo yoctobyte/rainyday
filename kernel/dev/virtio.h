@@ -87,15 +87,18 @@ int vio_open_mmio(struct vio *v, int type, int nth);
 /* suspend to RAM: reset (quiet); after the wake, as vio_open left it */
 void vio_stop(struct vio *v);
 void vio_restart(struct vio *v);
+void vio_set_pm(struct vio *v, void (*suspend)(void *), void (*resume)(void *), void *arg);      /* (on PCI: claimed already) */
 /* virtio_mmio.device=SIZE@BASE:IRQ[:ID] from the command line (as
    Linux's); -1: not understood */
 #ifdef CONFIG_VIRTIO
 int virtio_mmio_param(const char *s);
 void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi);       /* one the firmware's tables name */
-int virtio_mmio_driven(void);           /* one of them is in use */
+void virtio_mmio_suspend(void *keep);   /* before a sleep: each quiet, but the one whose driver's argument is keep */
+void virtio_mmio_resume(void);          /* after: each set up again */
 #else
 static inline void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi) { (void)base; (void)size; (void)gsi; }
-static inline int virtio_mmio_driven(void) { return 0; }
+static inline void virtio_mmio_suspend(void *keep) { (void)keep; }
+static inline void virtio_mmio_resume(void) { }
 static inline int virtio_mmio_param(const char *s) { (void)s; return -1; }
 #endif
 /* where it is, for messages: "0:3.0" or "mmio 0xd0000000" */

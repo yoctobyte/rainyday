@@ -28,7 +28,7 @@
 #include "../../kprintf.h"
 #include "../../errno.h"
 #include "../../dev/pci.h"
-#include "../../dev/virtio.h"
+#include "../../power.h"
 #include "../../lib/fdt.h"
 #include "../../multiboot.h"
 #include "common.h"
@@ -152,7 +152,7 @@ int arch_suspend_cpu(void)
 
 int arch_can_hibernate(void)
 {
-    return hib_firmware() && !virtio_mmio_driven();       /* (their drivers have no way back yet) */
+    return hib_firmware();
 }
 
 void arch_hib_mark(void)
@@ -228,7 +228,7 @@ int arch_hibernate(struct blkdev *d)
 
 void hib_quiet(void)
 {
-    pci_pm_suspend();
+    pm_devices_suspend(0);
     if (park_others() < 0)
         kprintf("rainyday: resume: the other CPUs not all off (going on)\n");
     pci_dma_off_all();

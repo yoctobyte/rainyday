@@ -36,6 +36,7 @@
 #include "../../kprintf.h"
 #include "../../console.h"
 #include "../../dev/pci.h"
+#include "../../power.h"
 #include "../../dev/iommu.h"
 #include "../../acpi/acpi.h"
 
@@ -345,7 +346,7 @@ int arch_hib_prepare(void)
 /* everything quiet: the devices (DMA off), the other CPUs, interrupts; then the stub */
 void arch_hib_go(struct hib_node *list)
 {
-    pci_pm_suspend();
+    pm_devices_suspend(0);
     __asm__ volatile ("cli");
     if (park_others() < 0)
         kprintf("rainyday: resume: the other CPUs not all parked (going on)\n");

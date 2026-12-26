@@ -29,6 +29,8 @@
 #   other CPUs off and the devices quiet: all goes on as before;
 #   TLS32=1: (x86-64) a program on the last CPU busy with a segment of its own
 #   (%gs, as NOT's 32-bit code has) all the while: it goes on;
+#   DEVS=pci or mmio: a virtio network card and a keyboard too (mmio: they and
+#   the disks over virtio-mmio): a ping answered and keys read before and after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=aarch64, riscv64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57), its busybox and programs as units.sh's)
@@ -196,6 +198,17 @@ fi
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
 ( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
 [ -x /bin/tls32 ] && { /bin/tls32 $(($(grep -c ^processor /proc/cpuinfo) - 1)) & tls=$!; }
+devs() {        # (keys are pressed all the time, outside)
+  local k=$(wc -c < /tmp/keys) i=0
+  ping -c 1 -W 10 10.0.2.2 > /dev/null 2>&1 && echo "s4: $1: the network answers" || echo "s4: FAIL $1: no answer from the network"
+  while [ "$(wc -c < /tmp/keys)" -le "$k" ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+  [ "$(wc -c < /tmp/keys)" -gt "$k" ] && echo "s4: $1: keys come" || echo "s4: FAIL $1: no keys"
+}
+if grep -q s4devs /proc/cmdline; then
+  ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
+  for e in /dev/input/event*; do grep -q -i virtio "/sys/class/input/${e##*/}/device/name" && cat $e >> /tmp/keys & done
+  sleep 1; devs before
+fi
 sleep 2
 a=$(cat /tmp/count)
 if echo disk > /sys/power/state; then
@@ -208,6 +221,7 @@ if echo disk > /sys/power/state; then
   n=$(grep -c ^processor /proc/cpuinfo); i=0; ok=0
   while [ $i -lt $n ]; do /bin/oncpu $i && ok=$((ok + 1)); i=$((i + 1)); done
   echo "s4: $ok of $n CPUs run programs"; [ $ok = $n ] || echo "s4: FAIL a CPU does not"
+  grep -q s4devs /proc/cmdline && devs after
   if [ -x /bin/tls32 ]; then
     i=$(cat /tmp/tls32); sleep 3
     if kill -0 $tls && [ "$(cat /tmp/tls32)" -gt "$i" ]; then echo "s4: the segment is still there"; else echo "s4: FAIL the program with a segment: $i, $(cat /tmp/tls32)"; fi
@@ -248,10 +262,24 @@ case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "
   riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;; esac
 soft=0; [[ $arch == riscv64 ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")
+if [[ -n ${DEVS:-} ]]; then
+  kind=pci
+  if [[ $DEVS == mmio ]]; then
+    kind=device
+    # (QEMU fills the slots from the last on; aarch64's tree has them in order, riscv64's the other way)
+    resume=(-drive "file=$work/resume.img,format=raw,if=none,id=resume" -device virtio-blk-device,drive=resume)
+    data=(-drive "file=$work/data.img,format=raw,if=none,id=data" -device virtio-blk-device,drive=data)
+    drives=(-global virtio-mmio.force-legacy=false)
+    if [[ $arch == riscv64 ]]; then drives+=("${resume[@]}" "${data[@]}"); else drives+=("${data[@]}" "${resume[@]}"); fi
+  fi
+  drives+=(-netdev user,id=net -device "virtio-net-$kind,netdev=net" -device "virtio-keyboard-$kind" -monitor stdio)
+fi
+keys() { [[ -z ${DEVS:-} ]] || while sleep 1; do echo "sendkey a"; done; }
 qemu() {
   timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 ]] && echo 120 || echo 400)}" "qemu-system-$arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${APPEND:+ $APPEND}" -display none -no-reboot -nic none \
-    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
+    "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys) >/dev/null 2>&1
 }
 if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: never the raw image over the ext2)
   ro=" resume_offset=$((offset + 1))" qemu w; ro= qemu m
@@ -310,6 +338,7 @@ grep -aq "^s4: back, mark 'made before'" "$work/console2" || { echo "s4test: not
 grep -aq '^s4: the counter went on' "$work/console2" || ok=0
 grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }
 grep -aq 'new process' "$work/console2" || ok=0
+[[ -n ${DEVS:-} ]] && { grep -aq '^s4: after: the network answers' "$work/console2" && grep -aq '^s4: after: keys come' "$work/console2" || ok=0; }
 [[ -n ${GATE:-} ]] && { grep -aq '^s4: the gated driver set its device up again' "$work/console2" || ok=0; }
 if [[ -n ${SWAP:-} ]]; then
   grep -aq 'the image into vda.s free swap slots' "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }

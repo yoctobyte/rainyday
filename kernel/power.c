@@ -14,6 +14,7 @@
 #include "kprintf.h"
 #include "dev/pci.h"
 #include "dev/vfio.h"
+#include "dev/virtio.h"
 #include "dev/rtc.h"
 #include "asm/setup.h"
 #include "asm/rtc.h"
@@ -76,6 +77,22 @@ void pm_try_resume(void)
         arch_hib_resume(d);
 }
 
+/* every kernel driver's device quiet (its DMA and interrupts off), but the
+   one whose driver's suspend argument is keep; -EBUSY: one could not be put back, none was */
+int pm_devices_suspend(void *keep)
+{
+    int r = pci_pm_suspend_except(keep);
+    if (r == 0)
+        virtio_mmio_suspend(keep);
+    return r;
+}
+
+static void pm_devices_resume(void)     /* slept or not */
+{
+    pci_pm_resume();
+    virtio_mmio_resume();
+}
+
 /* "disk": the machine's state to the resume disk, then off; the call
    returns in the machine that boots from it (0), or when it could not go */
 long pm_hibernate(void)
@@ -103,7 +120,7 @@ long pm_hibernate(void)
     bsync();                            /* (the block cache written, and its clean blocks let go: not in the image) */
     bcache_drop_idle();
     blk_flush_all(0);                   /* (what the disks hold in their caches: out first) */
-    r = pci_pm_suspend_except(d->disk->pm);   /* (the resume disk's driver goes on: the image goes through it) */
+    r = pm_devices_suspend(d->disk->pm);  /* (the resume disk's driver goes on: the image goes through it) */
     if (r < 0) {
         current->cpus_allowed = allowed;
         vfio_pm_resume(0);
@@ -114,7 +131,7 @@ long pm_hibernate(void)
     uint64_t t0 = rtc_epoch();
     r = arch_hibernate(to);
     current->cpus_allowed = allowed;
-    pci_pm_resume();
+    pm_devices_resume();
     if (r == 0)
         vfio_pm_reset_slept();
     vfio_pm_resume(r == 0);
@@ -147,7 +164,7 @@ long pm_suspend(void)
     current->cpus_allowed = 1;
     for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
         yield();
-    r = pci_pm_suspend();               /* (every driver able to resume: each quiet) */
+    r = pm_devices_suspend(0);             /* (every driver able to resume: each quiet) */
     if (r < 0) {
         current->cpus_allowed = allowed;
         vfio_pm_resume(0);
@@ -157,7 +174,7 @@ long pm_suspend(void)
     uint64_t t0 = rtc_epoch();
     r = arch_suspend();
     current->cpus_allowed = allowed;
-    pci_pm_resume();                    /* (slept or not: each driver sets its device up again) */
+    pm_devices_resume();                /* (slept or not: each driver sets its device up again) */
     vfio_pm_resume(r == 0);             /* (then the driver processes, theirs) */
     rtc_wake_armed();                   /* (an alarm that woke it: no longer armed) */
     if (r < 0) {

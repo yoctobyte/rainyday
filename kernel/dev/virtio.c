@@ -84,6 +84,8 @@ static struct {
     volatile uint8_t *regs;             /* mapped on the first look (0: not yet) */
     int quiet;                          /* a slot the firmware told of: empty is no news */
     int usable;                         /* a version 2 device was there */
+    void (*suspend)(void *), (*resume)(void *);         /* (vio_set_pm) */
+    void *arg;
 } mmio_devs[NMMIO];
 static int nmmio;
 
@@ -314,14 +316,32 @@ int vio_open_mmio(struct vio *v, int type, int nth)
     return -1;
 }
 
-/* one of them has a driver (none of which can set its device up again after
-   the machine was off: they are not on power.c's list, PCI's) */
-int virtio_mmio_driven(void)
+/* what its driver does before a sleep and after: PCI's on PCI's list, the
+   others here */
+void vio_set_pm(struct vio *v, void (*suspend)(void *), void (*resume)(void *), void *arg)
+{
+    if (!v->mmio)
+        pci_set_pm(&v->pci, suspend, resume, arg);
+    for (int i = 0; v->mmio && i < nmmio; i++)
+        if (mmio_devs[i].regs == v->mmio) {
+            mmio_devs[i].suspend = suspend;
+            mmio_devs[i].resume = resume;
+            mmio_devs[i].arg = arg;
+        }
+}
+
+void virtio_mmio_suspend(void *keep)
+{
+    for (int i = nmmio - 1; i >= 0; i--)
+        if (mmio_devs[i].suspend && (!keep || mmio_devs[i].arg != keep))
+            mmio_devs[i].suspend(mmio_devs[i].arg);
+}
+
+void virtio_mmio_resume(void)
 {
     for (int i = 0; i < nmmio; i++)
-        if (mmio_devs[i].usable && readl(mmio_devs[i].regs + M_STATUS))
-            return 1;
-    return 0;
+        if (mmio_devs[i].resume)
+            mmio_devs[i].resume(mmio_devs[i].arg);
 }
 
 int64_t vio_negotiate(struct vio *v, uint64_t want)
