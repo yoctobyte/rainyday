@@ -359,6 +359,12 @@ void nt_allocate_virtual_memory(struct call *c)
         done(c, lp < 0 ? STATUS_INVALID_PAGE_PROTECTION : STATUS_INVALID_PARAMETER);
         return;
     }
+    if (base && base < GRAN) {          /* (an address in the first 64 KiB: refused, as Windows 8 and later do; the
+                                           null page's old trick, base 1 (otvdm's DOS memory at 0, 0218): it then
+                                           takes memory elsewhere) */
+        done(c, 0xC00000F0u);           /* STATUS_INVALID_PARAMETER_2 */
+        return;
+    }
     if (type & MEM_RESERVE) {           /* (a reservation starts on 64 KiB) */
         uint64_t end = base + size;
         base &= ~(GRAN - 1);
