@@ -180,3 +180,9 @@ and (compressed) swap on the fly.
   touched of 4: Rss, Anonymous, Private_Dirty 1024; forked: Shared_Dirty
   1024, Pss 512; rollup's Rss = VmRSS; a block per maps line. swaptest:
   rollup's Swap = VmSwap (17408 kB). Discard: done apart, 0222.
+- 2026-12-26: done. Not done, on purpose: zram's own backing_dev and
+  writeback (a cold page from zram0 on to a disk): a disk area's staging
+  (compressed in RAM, the coldest to the disk) is that tier already, so a
+  zram in front of a disk is not needed for it; pages written to the disk
+  compressed: a packed layout of its own for little (Linux's zswap writes
+  them whole too). Either can come as its own ticket if a use shows up.
