@@ -9,8 +9,8 @@
 # Services run (APPSTART), as on Windows: COM waits for the service manager when a class is not in-process.
 # The windows' pictures are kept in CACHE/shot/NAME.
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all, and sumatrapdf-print: NAME-print, NAME's program printing;
-#   dos, win16, win16gui: tools/dos-check.sh's and win16-check.sh's, 0218: win16 ones with ROS_SYSWOW64 and WOW32;
-#   WIN16_EXE, WIN16_GUI_EXE: their programs prebuilt, else Open Watcom's)
+#   dos, win16, win16gui, win16exec: tools/dos-check.sh's and win16-check.sh's, 0218: win16 ones with ROS_SYSWOW64 and WOW32;
+#   WIN16_EXE, WIN16_GUI_EXE, WIN16_EXEC_EXE: their programs prebuilt, else Open Watcom's)
 #   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SHOT=dir: the pictures and logs there, not CACHE/shot (jobs at once); APPS_SECS=N: each program's time; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
@@ -18,20 +18,21 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ros-default.sh"   # (ROS_SYSTEM32, ROS_PATCHED: the one-commit tree by default, 0149)
 kernel=$1 bb=$2; shift 2
 cache=${APPS_CACHE:-/scratch/rainyday/us/apps}
-fetch=(); for n in "$@"; do case $n in dos|win16|win16gui) ;; *) fetch+=("${n%-*}") ;; esac; done   # (0218's: no fetch)
+fetch=(); for n in "$@"; do case $n in dos|win16|win16gui|win16exec) ;; *) fetch+=("${n%-*}") ;; esac; done   # (0218's: no fetch)
 fetched=$("$here/apps-fetch.sh" "$cache" "${fetch[@]}" 2>&1) || { printf '%s\n' "$fetched" | tail -3; echo "apps-check: FAILED: apps-fetch"; exit 1; }
 names=("$@")
 ((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep .); names+=(sumatrapdf-print w64devkit-sh dos)
-                     [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui); }   # (16-bit: otvdm is 32-bit)
+                     [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui win16exec); }   # (16-bit: otvdm is 32-bit)
 failed=()
 for name in "${names[@]}"; do
   case $name in   # (0218: a DOS program through DOSBox, Win16 ones through otvdm: their own checks, one VM each)
-    dos|win16|win16gui)
+    dos|win16|win16gui|win16exec)
       l=${APPS_SHOT:-$cache/shot}/$name.log; mkdir -p "$(dirname "$l")"
       case $name in
         dos) "$here/dos-check.sh" "$kernel" "$bb" > "$l" 2>&1 ;;
         win16) "$here/win16-check.sh" "$kernel" "$bb" > "$l" 2>&1 ;;
         win16gui) WIN16_GUI=1 WIN16_EXE=${WIN16_GUI_EXE:-} "$here/win16-check.sh" "$kernel" "$bb" > "$l" 2>&1 ;;
+        win16exec) WIN16_EXEC=1 WIN16_EXE=${WIN16_EXEC_EXE:-} "$here/win16-check.sh" "$kernel" "$bb" > "$l" 2>&1 ;;
       esac
       if (($?)); then failed+=("$name"); echo "apps-check: $name: FAIL: $(grep -a 'missing\|FAILED' "$l" | head -3 | tr '\n' ';')"
       else echo "apps-check: $name: PASS"; fi

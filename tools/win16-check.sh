@@ -9,7 +9,8 @@
 #   WIN16_DEBUG=channels: otvdm's Wine debug channels (WINEDEBUG: +module,+file, say)
 #   WIN16_EXE=file: the Win16 program (default: user/win16ok.c by Open Watcom at OW_DIR, else tools/mkne.py's)
 #   WIN16_GUI=1: user/win16gui.c instead (a window, painted, closed by its timer: "WIN16_GUI"; pictures taken;
-#   with WIN16_EXE its build)
+#   with WIN16_EXE its build); WIN16_EXEC=1: user/win16exec.c (WinExec of a 32-bit cmd.exe, as old installers' 16-bit
+#   stubs start their 32-bit setup: "WIN16_EXEC")
 #   OTVDM_ZIP=file (default: fetched to /scratch/rainyday/us/otvdm/)   WIN16_LOG=file: the run's output kept
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,13 +37,14 @@ t.close()
 PY
 src=win16ok expect=WIN16_OK
 [[ -n ${WIN16_GUI:-} ]] && src=win16gui expect=WIN16_GUI
+[[ -n ${WIN16_EXEC:-} ]] && src=win16exec expect=WIN16_EXEC
 if [[ -n ${WIN16_EXE:-} ]]; then          # (user/win16ok.c built by Open Watcom: wcl -bt=windows -l=windows)
   cp "$WIN16_EXE" "$w/WIN16OK.EXE" || exit 1
 elif [[ -x ${OW_DIR:=/scratch/rainyday/us/owc/ow}/binl64/wcl ]]; then
   (cd "$w" && WATCOM=$OW_DIR PATH=$OW_DIR/binl64:$PATH INCLUDE=$OW_DIR/h:$OW_DIR/h/win wcl -q -bt=windows -l=windows \
     -fe=WIN16OK.EXE "$here/../user/$src.c" > /dev/null) || exit 1
-elif [[ -n ${WIN16_GUI:-} ]]; then
-  echo "win16-check: WIN16_GUI needs Open Watcom (OW_DIR) or WIN16_EXE"; exit 1
+elif [[ -n ${WIN16_GUI:-}${WIN16_EXEC:-} ]]; then
+  echo "win16-check: WIN16_GUI and WIN16_EXEC need Open Watcom (OW_DIR) or WIN16_EXE"; exit 1
 else
   python3 -I "$here/mkne.py" "$w/WIN16OK.EXE" > /dev/null || exit 1   # (no 16-bit compiler: the hand-made one)
 fi
