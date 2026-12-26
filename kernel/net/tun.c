@@ -31,7 +31,7 @@
 #define IFF_TUN_EXCL  0x8000          /* a new one, never one there already */
 #define IFF_PERSIST   0x0800          /* (told by TUNGETIFF and sysfs, not asked for) */
 #define TUN_PI     4
-#define TUN_QUEUE  64                   /* frames waiting to be read; more are dropped */
+#define TUN_QUEUE  512                  /* frames waiting to be read (a power of two; Linux's 500); more are dropped */
 
 #define TUNSETIFF      0x400454caUL     /* _IOW('T', 202, int) */
 #define TUNSETPERSIST  0x400454cbUL     /* _IOW('T', 203, int) */

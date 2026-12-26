@@ -128,6 +128,7 @@ int netdev_name(const char *want, char out[16])
         if (want[i] == '/' || want[i] == ':' || want[i] == ' ' || want[i] == '\t' ||
             want[i] == '\n' || (want[i] == '%' && !(pct && i == n - 2)))
             return -EINVAL;
+    memset(out, 0, 16);                 /* (all 16 are copied, compared by nft's iifname and oifname, told by TUNGETIFF) */
     if (!pct) {
         memcpy(out, want, n + 1);
         return 0;
@@ -442,7 +443,6 @@ static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, con
 /* ---- ARP ---- */
 
 #define ARP_ENTRIES 16
-#define ARP_PENDING CONFIG_ARP_PENDING  /* the profile's (Makefile default 8) */
 
 static struct {
     int index;                          /* the interface it was learnt on */
@@ -452,15 +452,67 @@ static struct {
     uint64_t when;
 } arp_cache[ARP_ENTRIES];
 
-/* IP packets waiting for an address */
-static struct {
-    int index;
-    uint32_t next_hop;
-    uint64_t when;
-    size_t len;
-    uint8_t data[ETH_MTU];
-} pending[ARP_PENDING];
-static int pending_used[ARP_PENDING];
+/* Packets waiting for an address, oldest first: PARK_EACH for one
+   neighbour (a datagram of 64 KiB is 45 fragments; the oldest goes for a
+   new one, as on Linux), PARK_ALL in all. */
+#define PARK_EACH CONFIG_ARP_PENDING    /* the profile's (Makefile default 64) */
+#define PARK_ALL  (8 * PARK_EACH)
+static struct parked *parked;
+static int nparked;
+
+static int parked_for(const struct parked *p, int index, int v6, const uint8_t *hop)
+{
+    return p->index == index && p->v6 == v6 && !memcmp(p->hop, hop, v6 ? 16 : 4);
+}
+
+/* *at off the list */
+static struct parked *park_take(struct parked **at)
+{
+    struct parked *p = *at;
+    *at = p->next;
+    nparked--;
+    return p;
+}
+
+struct parked *net_unpark(int index, int v6, const uint8_t *hop)
+{
+    for (struct parked **a = &parked; *a; a = &(*a)->next)
+        if (parked_for(*a, index, v6, hop))
+            return park_take(a);
+    return 0;
+}
+
+int net_park(int index, int v6, const uint8_t *hop, const uint8_t *pkt, size_t len)
+{
+    int same = 0, asked = 0;
+    uint64_t last = 0;
+    for (struct parked *p = parked; p; p = p->next)
+        if (parked_for(p, index, v6, hop))
+            same++, asked = 1, last = p->asked;
+    int ask = !asked || ticks - last >= HZ;
+    if (same >= PARK_EACH)
+        kfree(net_unpark(index, v6, hop));
+    else if (nparked >= PARK_ALL)
+        kfree(park_take(&parked));
+    struct parked *n = kmalloc(sizeof *n + len);
+    if (!n)
+        return ask;                     /* (dropped; the address will be there for the next) */
+    n->next = 0;
+    n->index = index;
+    n->v6 = v6;
+    memset(n->hop, 0, sizeof n->hop);
+    memcpy(n->hop, hop, v6 ? 16 : 4);
+    n->when = ticks;
+    n->asked = ask ? ticks : last;
+    n->len = len;
+    memcpy(n->data, pkt, len);
+    struct parked **a = &parked;
+    while (*a)
+        a = &(*a)->next;
+    *a = n;
+    nparked++;
+    return ask;
+}
 
 struct arp_pkt {
     uint16_t htype, ptype;
@@ -534,11 +586,10 @@ static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int cre
     memcpy(arp_cache[slot].mac, mac, 6);
     arp_cache[slot].when = ticks + 1;
     /* send what was waiting for this address */
-    for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && pending[i].next_hop == ip && pending[i].index == d->index) {
-            pending_used[i] = 0;
-            eth_send(d, mac, ETH_P_IP, pending[i].data, pending[i].len);
-        }
+    uint8_t hop[4];
+    put32(hop, ip);
+    for (struct parked *p; (p = net_unpark(d->index, 0, hop)); kfree(p))
+        eth_send(d, mac, ETH_P_IP, p->data, p->len);
 }
 
 static int arp_slot(const struct netdev *d, uint32_t ip)
@@ -605,8 +656,10 @@ void net_arp_notify(struct netdev *d)
 /* a packet waits for ip's MAC on d: we asked */
 static int arp_asked(const struct netdev *d, uint32_t ip)
 {
-    for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && pending[i].next_hop == ip && pending[i].index == d->index)
+    uint8_t hop[4];
+    put32(hop, ip);
+    for (const struct parked *p = parked; p; p = p->next)
+        if (parked_for(p, d->index, 0, hop))
             return 1;
     return 0;
 }
@@ -660,14 +713,18 @@ static uint16_t ip_ident(uint32_t src, uint32_t dst, uint8_t proto)
 
 /* to ourselves: queued, and handled by the outermost sender (no recursion
    through the stack, which a reply to a reply would otherwise be) */
-#define LOOP_SLOTS CONFIG_NET_LOOP       /* the profile's (Makefile default 32) */
+#define LOOP_OWN   CONFIG_NET_LOOP       /* frames with room kept for them: the profile's (Makefile default 32) */
+#define LOOP_SLOTS (LOOP_OWN >= 32 ? 1024 : LOOP_OWN)   /* more, each in a buffer of its own, as Linux's backlog of 1000
+                                           (a datagram of 64 KiB is 45 frames for a veth's other end) */
+#define LOOP_BIG   (4u << 20)           /* bytes of those at most */
 static struct {
-    size_t len;
+    size_t len, size;                   /* (size: big's; len is 0 once its device went) */
     struct ns *net;                     /* the namespace it was sent in (held) */
-    uint8_t *big;                       /* past data's size: its own buffer (lo takes 64 KiB, as Linux's) */
+    uint8_t *big;                       /* its own buffer (one of more than a frame: lo takes 64 KiB, as Linux's; or many waiting) */
     struct netdev *dev;                 /* a frame for this one (net_dev_queue), or 0: a packet of ours, on lo */
-    uint8_t data[ETH_HLEN + VLAN_HLEN + ETH_MTU];
 } loopq[LOOP_SLOTS];
+static uint8_t loop_own[LOOP_OWN][ETH_HLEN + VLAN_HLEN + ETH_MTU];     /* slot s's: s % LOOP_OWN (free while fewer wait than there are) */
+static size_t loop_big;                 /* bytes in big buffers */
 static unsigned loop_head, loop_tail;
 static int loop_busy;
 
@@ -692,9 +749,10 @@ static void loop_run(void)
         size_t n = loopq[s].len;
         struct ns *net = loopq[s].net, *was = net_ctx;
         uint8_t *big = loopq[s].big, *p = big ? big : copy;
+        size_t size = loopq[s].size;
         loopq[s].big = 0;
         if (!big)
-            memcpy(copy, loopq[s].data, n);
+            memcpy(copy, loop_own[s % LOOP_OWN], n);
         net_ctx = net;                  /* (received in the namespace it was sent in, or its device's) */
         if (loopq[s].dev)
             net_rx(loopq[s].dev, p, n);
@@ -704,7 +762,10 @@ static void loop_run(void)
             ip6_rx_local(0, p, n, 1);
         else
             net_rx_ip_local(p, n, 1);   /* (in on lo) */
-        kfree(big);
+        if (big) {
+            loop_big -= size;
+            kfree(big);
+        }
         net_ctx = was;
         net_put(net);
     }
@@ -729,15 +790,18 @@ static int loop_put(struct ns *net, struct netdev *dev, const uint8_t *pkt, size
     if (loop_tail - loop_head >= LOOP_SLOTS)
         return -1;
     uint8_t *big = 0;
-    if (len > sizeof loopq[0].data && !(big = kmalloc(len)))
-        return -1;
+    if (len > sizeof loop_own[0] || loop_tail - loop_head >= LOOP_OWN) {
+        if (loop_big + len > LOOP_BIG || !(big = kmalloc(len)))
+            return -1;
+        loop_big += len;
+    }
     unsigned slot = loop_tail++ % LOOP_SLOTS;
     loopq[slot].big = big;
     if (big)
         memcpy(big, pkt, len);
     else
-        memcpy(loopq[slot].data, pkt, len);
-    loopq[slot].len = len;
+        memcpy(loop_own[slot % LOOP_OWN], pkt, len);
+    loopq[slot].len = loopq[slot].size = len;
     loopq[slot].net = net;
     loopq[slot].dev = dev;
     net_hold(net);
@@ -984,24 +1048,10 @@ static int xmit4(struct netdev *d, uint32_t hop, int bcast, const uint8_t *pkt, 
     if (mac)
         return eth_send(d, mac, ETH_P_IP, pkt, total);
     /* park it and ask */
-    int slot = -1;
-    for (int i = 0; i < ARP_PENDING; i++)
-        if (!pending_used[i]) {
-            slot = i;
-            break;
-        }
-    if (slot < 0) {
-        slot = 0;                       /* drop the oldest-ish */
-        for (int i = 1; i < ARP_PENDING; i++)
-            if (pending[i].when < pending[slot].when)
-                slot = i;
-    }
-    pending_used[slot] = 1;
-    pending[slot].index = d->index;
-    pending[slot].next_hop = hop;
-    pending[slot].when = ticks;
-    pending[slot].len = total;
-    memcpy(pending[slot].data, pkt, total);
+    uint8_t h4[4];
+    put32(h4, hop);
+    if (!net_park(d->index, 0, h4, pkt, total))
+        return 0;                       /* (asked just now) */
     static const uint8_t zero[6];
     uint32_t from = get32(((const struct ip_hdr *)pkt)->src);
     arp_send(d, 1, ip4_has(d, from) ? from : ip4_src(d, hop), zero, hop, broadcast);
@@ -1019,8 +1069,6 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
     if (len < 8 || inet_checksum(msg, len, 0) != 0)
         return;
     if (msg[0] == 8) {                  /* echo request: answer it */
-        if (len > ETH_MTU)
-            return;
         /* not one to a broadcast or multicast address: one packet would
            bring an answer from every host (a smurf amplifier; the audit's
            low list) */
@@ -1036,7 +1084,7 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
         reply[2] = reply[3] = 0;
         uint16_t sum = inet_checksum(reply, len, 0);
         memcpy(reply + 2, &sum, 2);
-        ip_send(0, src, IPPROTO_ICMP, reply, len);
+        ip_send(dst, src, IPPROTO_ICMP, reply, len);        /* (from the address asked, as Linux; a big one in fragments) */
         kfree(reply);
     } else if (msg[0] == 0) {
         icmp_rx_reply(src, msg, len);
@@ -1274,9 +1322,11 @@ static void ip_rx_wire(const uint8_t *p, size_t len, int iif)
 static void forget_dev(int index)
 {
     arp_flush(index);
-    for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && pending[i].index == index)
-            pending_used[i] = 0;
+    for (struct parked **a = &parked; *a;)
+        if ((*a)->index == index)
+            kfree(park_take(a));
+        else
+            a = &(*a)->next;
     for (unsigned q = loop_head; q != loop_tail; q++)
         if (loopq[q % LOOP_SLOTS].dev && loopq[q % LOOP_SLOTS].dev->index == index) {
             loopq[q % LOOP_SLOTS].dev = 0;
@@ -1357,12 +1407,21 @@ void net_timer(void)
     ip4_timer();
     if (!any_up(1))
         return;
-    /* parked packets older than three seconds: give up */
-    for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && ticks - pending[i].when > 3 * HZ) {
-            pending_used[i] = 0;
-            arp_failed(netdev_any(pending[i].index), pending[i].data, pending[i].len);
+    /* parked packets older than three seconds: give up (IPv6's neighbours
+       are asked and given up by ip6_timer: here, later, only what one that
+       was pushed out of its table left). From the start again after each:
+       telling its sender may park or free others. */
+    for (struct parked **a = &parked; *a;) {
+        if (ticks - (*a)->when <= (uint64_t)((*a)->v6 ? 6 : 3) * HZ) {
+            a = &(*a)->next;
+            continue;
         }
+        struct parked *p = park_take(a);
+        if (!p->v6)
+            arp_failed(netdev_any(p->index), p->data, p->len);
+        kfree(p);
+        a = &parked;
+    }
     tcp_timer();
     ip6_timer();
     br_timer();
@@ -1424,6 +1483,7 @@ static void reap(void *arg)
             ip6_ns_gone(n);
             nh_ns_gone(n);
             frag_ns_gone(n);
+            tcp_ns_gone(n);
             nft_ns_gone(n->net.nif, n);
             kfree(n->net.nif);
             kfree(n);

@@ -168,6 +168,18 @@ void veth_link(struct netdev *d);
 /* tell rtnetlink's listeners in d's namespace what d is now, or that it goes (netlink.c) */
 void nl_link_notice(struct netdev *d, int gone);
 /* a frame for d, received at the next chance (the loop queue, net.c) */
+/* packets waiting for a neighbour's MAC, IPv4 and IPv6 (net.c); hop: 16 bytes, an IPv4 one in its first four */
+struct parked {
+    struct parked *next;
+    int index;                          /* the interface it goes out of */
+    int v6;
+    uint8_t hop[16];
+    uint64_t when, asked;               /* asked: when the neighbour was last asked for */
+    size_t len;
+    uint8_t data[];
+};
+int net_park(int index, int v6, const uint8_t *hop, const uint8_t *pkt, size_t len);     /* 1: ask for it now (not within the last second) */
+struct parked *net_unpark(int index, int v6, const uint8_t *hop);      /* the first one waiting for hop, the caller's to free */
 int net_dev_queue(struct netdev *d, const uint8_t *frame, size_t len);
 /* a namespace's own: made with it, and what is left of it cleared away */
 struct netif *net_nif(void);     /* the namespace's at hand */
@@ -175,6 +187,7 @@ int net_ns_new(struct ns *n);
 void net_ns_dying(struct ns *n);  /* nobody is in it any more: gone soon (ns.c) */
 void fib_ns_gone(struct netif *f, struct ns *n);
 void frag_ns_gone(struct ns *n);
+void tcp_ns_gone(struct ns *n);
 void ip6_ns_gone(struct ns *n);
 /* bridges (net/bridge.c): a new one named name; 0 or a negative errno */
 int br_add(const char *name, struct netdev **out);

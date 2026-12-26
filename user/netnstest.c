@@ -179,25 +179,36 @@ static socklen_t sa_of(struct sockaddr_storage *ss, int fam, const char *a, int 
     return sizeof *s;
 }
 
-static int ping(const char *a)
+/* an echo request of n bytes answered, by a itself, its data back */
+static int ping_n(const char *a, int n)
 {
-    int s = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP), ok = 0;
-    uint8_t p[16] = { 8, 0, 0, 0, 0x12, 0x34, 0, 1 }, r[128];
+    static uint8_t p[65536], r[65536 + 64];
+    int s = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP), ok = 0, room = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
+    memset(p, 0, 16);
+    p[0] = 8, p[4] = 0x12, p[5] = 0x34, p[7] = 1;
+    for (int i = 16; i < n; i++)
+        p[i] = (uint8_t)(i * 7 + (i >> 8));
     uint32_t sum = 0;
-    for (int i = 0; i < 16; i += 2)
-        sum += (uint32_t)(p[i] << 8 | p[i + 1]);
-    sum = ~((sum & 0xFFFF) + (sum >> 16));
+    for (int i = 0; i < n; i += 2)
+        sum += (uint32_t)(p[i] << 8 | (i + 1 < n ? p[i + 1] : 0));
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = ~sum;
     p[2] = (uint8_t)(sum >> 8), p[3] = (uint8_t)sum;
     struct sockaddr_storage ss;
     socklen_t l = sa_of(&ss, AF_INET, a, 0);
-    if (sendto(s, p, sizeof p, 0, (void *)&ss, l) == sizeof p)
+    if (sendto(s, p, (size_t)n, 0, (void *)&ss, l) == n)
         while (!ok && readable(s, 1000)) {
-            long n = recv(s, r, sizeof r, 0);
-            ok = n >= 28 && r[20] == 0 && r[24] == 0x12 && r[25] == 0x34;
+            long k = recv(s, r, sizeof r, 0);
+            ok = k == 20 + n && r[20] == 0 && r[24] == 0x12 && r[25] == 0x34 && memcmp(r + 28, p + 8, (size_t)n - 8) == 0 &&
+                 memcmp(r + 12, &((struct sockaddr_in *)&ss)->sin_addr, 4) == 0;
         }
     close(s);
     return ok;
 }
+
+static int ping(const char *a) { return ping_n(a, 16) || ping_n(a, 16); }    /* (Linux loses one sent as the link comes up) */
 
 /* type's traffic from namespace a to address in namespace b, and an answer */
 static int talk(int a, int b, int fam, int type, const char *to, int port)
@@ -328,6 +339,14 @@ int main(void)
     check("home: 10.91.0.1/24", addr("nv0", AF_INET, "10.91.0.1", 24) == 0 && up("nv0") == 0);
     check("home: fd91::1/64", addr("nv0", AF_INET6, "fd91::1", 64) == 0);
     check("ping A from home", ping("10.91.0.2"));
+    check("... of 4000 bytes: fragments", ping_n("10.91.0.2", 4000));
+    check("... of 60000", ping_n("10.91.0.2", 60000));
+    check("... of 4000 to ourselves", ping_n("10.91.0.1", 4000));
+    in(a);
+    check("A: a second address", addr("nv1", AF_INET, "10.91.0.5", 24) == 0);
+    in(home);
+    check("60000 bytes to an address not asked for yet: all wait for its MAC", ping_n("10.91.0.5", 60000));
+    check("the one asked answers", ping("10.91.0.5") && ping("10.91.0.2"));
     in(a);
     check("ping home from A", ping("10.91.0.1"));
     in(home);
@@ -430,6 +449,29 @@ int main(void)
         in(home);
         close(n);
         check("... gone with it", gone("nl0"));
+    }
+
+    /* a connection its program closed, the other side not: it waits for that one's FIN, and holds nothing */
+    {
+        int n = new_ns(), one = 1;
+        struct sockaddr_storage ss;
+        socklen_t l = sa_of(&ss, AF_INET, "10.93.0.1", 9300);
+        check("a pair, for a connection", veth("nl0", "nl1", n) == 0 && addr("nl0", AF_INET, "10.93.0.1", 24) == 0 && up("nl0") == 0);
+        int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        check("listen", bind(srv, (void *)&ss, l) == 0 && listen(srv, 1) == 0);
+        in(n);
+        check("its end", addr("nl1", AF_INET, "10.93.0.2", 24) == 0 && up("nl1") == 0);
+        int c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        check("connect", connect(c, (void *)&ss, l) == 0);
+        in(home);
+        int c2 = accept(srv, 0, 0);
+        close(c);
+        check("the FIN here", readable(c2, 1000));
+        close(n);
+        check("the namespace gone, its connection half closed", gone("nl0"));
+        close(c2);
+        close(srv);
     }
 
     /* ip netns add: the namespace held by its file, bound to another */

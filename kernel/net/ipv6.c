@@ -496,15 +496,11 @@ uint32_t pseudo6_sum(const uint8_t *src, const uint8_t *dst, uint8_t nh, uint32_
 /* ---- neighbours ---- */
 
 #define ND_MAX CONFIG_ND_MAX            /* the profile's (Makefile default 32) */
-#define ND_PENDING CONFIG_ND_PENDING    /* packets waiting for one neighbour (default 4) */
 static struct nd {
     uint8_t used, state, tries, perm;   /* state: 1 asking, 2 known; perm: ip neigh's, kept as set */
     int index;
     uint8_t a[16], mac[6];
     uint64_t when;                      /* asked or learned */
-    int npend;
-    uint16_t plen[ND_PENDING];
-    uint8_t pend[ND_PENDING][ETH_MTU];
 } nds[ND_MAX];
 
 static struct nd *nd_find(int index, const uint8_t *a)
@@ -527,7 +523,7 @@ static struct nd *nd_new(int index, const uint8_t *a)
             if (!nds[i].perm && (n->perm || nds[i].when < n->when))
                 n = &nds[i];            /* (all permanent: the first) */
     }
-    memset(n, 0, offsetof(struct nd, pend));
+    memset(n, 0, sizeof *n);
     n->used = 1;
     n->index = index;
     memcpy(n->a, a, 16);
@@ -677,10 +673,7 @@ static int xmit6(struct netdev *d, const uint8_t *hop, const uint8_t *pkt, size_
         n = nd_new(d->index, hop);
         n->state = 1;
     }
-    if (n->npend < ND_PENDING) {        /* (more: dropped, as a full queue) */
-        memcpy(n->pend[n->npend], pkt, len);
-        n->plen[n->npend++] = (uint16_t)len;
-    }
+    net_park(d->index, 1, hop, pkt, len);       /* (asked for below, and by ip6_timer) */
     if (n->tries == 0) {
         n->tries = 1;
         n->when = ticks;
@@ -827,9 +820,11 @@ static void nd_learn(struct netdev *d, const uint8_t *a, const uint8_t *mac, int
     n->state = 2;
     n->when = ticks;
     n->tries = 0;
-    for (int i = 0; i < n->npend; i++)
-        frame_out(d, mac, n->pend[i], n->plen[i]);
-    n->npend = 0;
+    uint8_t to[16], m[6];               /* (a and mac may be in a frame that goes meanwhile) */
+    memcpy(to, a, 16);
+    memcpy(m, mac, 6);
+    for (struct parked *p; (p = net_unpark(d->index, 1, to)); kfree(p))
+        frame_out(d, m, p->data, p->len);
 }
 
 int ip6_neigh_drop(struct netdev *d, const uint8_t *a)
@@ -1219,8 +1214,8 @@ void ip6_timer(void)
         net_ctx = d ? d->net : was;
         if (n->state == 1 && ticks - n->when >= HZ) {       /* asked: again each second, three times */
             if (!d || n->tries >= 3) {
-                for (int k = 0; k < n->npend; k++)          /* gone: address unreachable to its senders */
-                    icmp6_error(n->pend[k], n->plen[k], n->index, 1, 3, 0);
+                for (struct parked *p; (p = net_unpark(n->index, 1, n->a)); kfree(p))   /* gone: address unreachable to its senders */
+                    icmp6_error(p->data, p->len, n->index, 1, 3, 0);
                 n->used = 0;
                 continue;
             }

@@ -104,6 +104,10 @@ static uint16_t mss_to(uint32_t rip)
 }
 #define MAX_WINDOW 65535                /* the largest window field */
 
+#define AHEAD_MAX 16
+#define LOSS_FAST 1
+#define LOSS_TIMEOUT 2
+
 struct tcb {
     int state;
     /* IPv6 (0165): v6, the connection is over IPv6: lip6/rip6 are its
@@ -129,8 +133,12 @@ struct tcb {
     uint8_t ws_offer;                   /* our SYN or SYN-ACK carries the window scale option */
     uint8_t snd_wscale, rcv_wscale;     /* the peer's windows << snd_wscale; ours >> rcv_wscale */
     uint32_t cwnd, ssthresh;            /* Reno's congestion window (0: not started) and threshold */
+    int loss;                           /* being made good (NewReno, RFC 6582): LOSS_FAST, by duplicate ACKs; LOSS_TIMEOUT */
+    uint32_t recover;                   /* ... until all sent when it was seen is acknowledged */
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
+    struct { uint32_t from, to; } ahead[AHEAD_MAX];     /* received past a gap, in rbuf at their places: sorted, apart */
+    int nahead;
     int fin_wanted, fin_sent, fin_rcvd;
     uint64_t rto_at;                    /* retransmission deadline, 0: idle */
     uint32_t rto;
@@ -157,7 +165,8 @@ struct tcb {
     uint64_t stuck_since;               /* the oldest byte not acknowledged waits since then, or since the last progress */
     uint64_t heard_at, probed_at;       /* SO_KEEPALIVE: the peer last heard, the last probe */
     int probes;
-    struct ns *net;                     /* its network namespace (held) */
+    struct ns *net;                     /* its network namespace (held, unless loose) */
+    int loose;                          /* over but for a wait, its program gone: does not hold it (as Linux's timewait sockets) */
     struct cgroup *cg;                  /* its socket's or listener's cgroup (held; 0206) */
     int closing;                        /* its program is in close, waiting (tcp_linger): nobody reads it any more */
     /* what TCP_INFO tells (tcp_info) */
@@ -533,9 +542,20 @@ static void tcb_free(struct tcb *t)
         }
     kfree(t->sbuf);
     kfree(t->rbuf);
-    net_put(t->net);
+    if (!t->loose)
+        net_put(t->net);
     cgroup_put(t->cg);
     kfree(t);
+}
+
+/* a namespace gone: the connections that did not hold it */
+void tcp_ns_gone(struct ns *n)
+{
+    for (struct tcb *t = tcbs, *next; t; t = next) {
+        next = t->next;
+        if (t->net == n)
+            tcb_free(t);
+    }
 }
 
 /* gone to CLOSED: free it if nobody holds it */
@@ -819,18 +839,17 @@ static void rtt_us_sample(struct tcb *t, uint64_t since)
     t->rttvar_us = (uint32_t)((int32_t)t->rttvar_us + (a - (int32_t)t->rttvar_us) / 4);
 }
 
-/* the third duplicate ACK: the segment at snd_una was lost; it alone again
-   (the peer keeps what came after it: its next ACK jumps ahead) */
-static void fast_retransmit(struct tcb *t)
+/* the segment at snd_una was lost: it alone again (the peer keeps what
+   came after it: its next ACK jumps ahead). 0: there is none */
+static int resend_first(struct tcb *t)
 {
     uint32_t inflight = t->snd_nxt - t->snd_una;
     uint32_t n = inflight < t->slen ? inflight : t->slen;
     if (n > t->mss)
         n = t->mss;
     if (!n)
-        return;
+        return 0;
     t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
-    cwnd_loss(t, 0);
     uint8_t *d = kmalloc(n);
     if (d) {
         sbuf_get(t, 0, d, n);
@@ -839,6 +858,62 @@ static void fast_retransmit(struct tcb *t)
         kfree(d);
     }
     t->rto_at = ticks + t->rto;
+    return 1;
+}
+
+/* Data past a gap, seq not rcv_nxt: kept at its place in rbuf (which the
+   window offered: none of it is another's), given with what fills the
+   gap. 0: not in the window, or not one to keep (its FIN is not: the
+   peer sends that again) */
+static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *data, size_t dlen)
+{
+    uint32_t off = seq - t->rcv_nxt, room = rbuf_free(t);
+    if (!dlen || off >= room || !t->rbuf || (!t->sock && !t->listener) || t->closing || seq_lt(t->snd_max, ack) ||
+        seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale)) ||
+        (t->state != ESTABLISHED && t->state != FIN_WAIT_1 && t->state != FIN_WAIT_2))
+        return 0;
+    uint32_t n = room - off < dlen ? room - off : (uint32_t)dlen, from = seq, to = seq + n;
+    int i = 0, j;
+    while (i < t->nahead && seq_lt(t->ahead[i].to, from))
+        i++;
+    for (j = i; j < t->nahead && seq_le(t->ahead[j].from, to); j++) {   /* those it touches: one with it */
+        if (seq_lt(t->ahead[j].from, from))
+            from = t->ahead[j].from;
+        if (seq_lt(to, t->ahead[j].to))
+            to = t->ahead[j].to;
+    }
+    if (i == j && t->nahead == AHEAD_MAX)
+        return 1;                       /* (too many gaps: dropped, and told where we are) */
+    uint32_t at = (t->rhead + t->rlen + off) % RBUF, k = RBUF - at < n ? RBUF - at : n;
+    memcpy(t->rbuf + at, data, k);
+    memcpy(t->rbuf, data + k, n - k);
+    if (i == j)
+        for (int m = t->nahead++; m > i; m--)
+            t->ahead[m] = t->ahead[m - 1];
+    else if (j > i + 1) {
+        for (int m = j; m < t->nahead; m++)
+            t->ahead[m - (j - i - 1)] = t->ahead[m];
+        t->nahead -= j - i - 1;
+    }
+    t->ahead[i].from = from;
+    t->ahead[i].to = to;
+    return 1;
+}
+
+/* rcv_nxt moved on: what was kept and now follows it is received */
+static void take_ahead(struct tcb *t)
+{
+    int i = 0;
+    for (; i < t->nahead && seq_le(t->ahead[i].from, t->rcv_nxt); i++)
+        if (seq_lt(t->rcv_nxt, t->ahead[i].to)) {
+            uint32_t n = t->ahead[i].to - t->rcv_nxt;
+            t->rlen += n;
+            t->rcv_nxt += n;
+            t->bytes_in += n;
+        }
+    for (int m = i; i && m < t->nahead; m++)
+        t->ahead[m - i] = t->ahead[m];
+    t->nahead -= i;
 }
 
 /* our sent data acknowledged up to ack; pure: the segment had no data,
@@ -846,11 +921,34 @@ static void fast_retransmit(struct tcb *t)
 static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
 {
     if (pure && ack == t->snd_una && t->snd_nxt != t->snd_una && wnd == t->snd_wnd) {
-        if (++t->dupacks == 3)
-            fast_retransmit(t);
+        t->dupacks++;
+        if (t->loss == LOSS_FAST) {
+            t->cwnd += t->mss;          /* (one more has left the network: room for a new one) */
+        } else if (t->dupacks == 3 && !t->loss) {       /* (after a timeout they may be answers to what was sent twice) */
+            t->recover = t->snd_max;
+            cwnd_loss(t, 0);
+            if (resend_first(t)) {
+                t->loss = LOSS_FAST;
+                t->cwnd += 3u * t->mss;
+            }
+        }
     }
-    if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_nxt)) {
+    if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_max)) {
         uint32_t acked = ack - t->snd_una;
+        int next_gap = 0;
+        if (seq_lt(t->snd_nxt, ack)) {
+            /* past what went again since a timeout: the peer had kept the
+               rest (ignored, it was sent again and again until the
+               connection was given up) */
+            if (acked > t->slen && t->fin_wanted && !t->fin_sent) {     /* (the FIN too) */
+                t->fin_sent = 1;
+                if (t->state == ESTABLISHED)
+                    t->state = FIN_WAIT_1;
+                else if (t->state == CLOSE_WAIT)
+                    t->state = LAST_ACK;
+            }
+            t->snd_nxt = ack;
+        }
         uint32_t data = acked;
         if (t->fin_sent && ack == t->snd_nxt)
             data--;                     /* the FIN takes a sequence number */
@@ -861,7 +959,15 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
             t->slen -= data;
             t->bytes_acked += data;
         }
-        if (t->cwnd) {                  /* Reno: slow start, then a segment a round trip */
+        if (t->loss == LOSS_FAST) {
+            if (seq_le(t->recover, ack)) {
+                t->loss = 0;
+                t->cwnd = t->ssthresh;
+            } else {                    /* up to the next one lost: that one now, not at the timeout */
+                next_gap = 1;
+                t->cwnd = (t->cwnd > acked ? t->cwnd - acked : 0) + t->mss;
+            }
+        } else if (t->cwnd) {           /* Reno: slow start, then a segment a round trip */
             if (t->cwnd < t->ssthresh)
                 t->cwnd += acked < t->mss ? acked : t->mss;
             else
@@ -869,6 +975,8 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
             if (t->cwnd > 4u * SBUF)
                 t->cwnd = 4u * SBUF;
         }
+        if (t->loss == LOSS_TIMEOUT && seq_le(t->recover, ack))
+            t->loss = 0;
         t->snd_una = ack;
         t->stuck_since = ticks;
         t->retries = 0, t->soft_err = 0;
@@ -880,6 +988,8 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
         }
         t->rto = t->rto_base;
         t->rto_at = t->snd_una == t->snd_nxt ? 0 : ticks + t->rto;
+        if (next_gap)
+            resend_first(t);
         wake(t);
     }
     if (seq_le(t->snd_una, ack))
@@ -942,6 +1052,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
     size_t dlen = len - hl;
 
     uint32_t swnd;                      /* the peer's window, scaled (synchronized states) */
+    int again = 0;
     struct tcb *t = find(src, sport, dst, dport);
     if (t && !cg_in(t->cg))
         return;                         /* (its cgroup's packet programs) */
@@ -1115,17 +1226,25 @@ synchronized:
     if (seq_lt(seq, t->rcv_nxt)) {
         uint32_t dup = t->rcv_nxt - seq;
         if (dup > dlen) {
-            /* entirely old: a retransmission. ACK it. */
-            oow_ack(t);
+            /* entirely old: a retransmission. ACK it (with data at once,
+               as Linux: no loop of ACKs answering ACKs) */
+            if (dlen)
+                send_seg(t, t->snd_nxt, F_ACK, 0, 0);
+            else
+                oow_ack(t);
             return;
         }
+        again = dlen && dup == dlen;    /* (our ACK of the last one lost: that ACK again, below) */
         data += dup;
         dlen -= dup;
         seq += dup;
     }
-    if (seq != t->rcv_nxt) {            /* ahead of us: out of order, dropped */
+    if (seq != t->rcv_nxt) {            /* ahead of us: one before it is late, or lost */
         t->ooo++;
-        oow_ack(t);
+        if (keep_ahead(t, seq, ack, data, dlen))
+            send_seg(t, t->snd_nxt, F_ACK, 0, 0);       /* (at once, each time: three tell the sender) */
+        else
+            oow_ack(t);
         return;
     }
     t->heard_at = ticks;
@@ -1195,7 +1314,7 @@ synchronized:
         to_closed(t);
         return;
     }
-    int need_ack = 0;
+    int need_ack = again;
     if (dlen && (t->state == ESTABLISHED || t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
         uint32_t n = rbuf_free(t);
         if (n > dlen)
@@ -1208,6 +1327,7 @@ synchronized:
         t->bytes_in += n;
         if (n < dlen)
             flags &= (uint8_t)~F_FIN;   /* the FIN comes after what we dropped */
+        take_ahead(t);
         need_ack = 1;
         wake(t);
     } else if (dlen) {
@@ -1293,6 +1413,10 @@ static void tcp_timer_held(void)
     while (t) {
         struct tcb *next = t->next;
         net_ctx = t->net;               /* (its segments go out in its namespace) */
+        if (!t->sock && !t->listener && !t->loose && (t->state == TIME_WAIT || t->state == FIN_WAIT_2)) {
+            t->loose = 1;               /* (deleted, the namespace took a minute to go, its interfaces with it) */
+            net_put(t->net);
+        }
         if (t->dead_at && ticks >= t->dead_at &&
             (t->state == TIME_WAIT || (t->state == FIN_WAIT_2 && !t->sock))) {
             to_closed(t);
@@ -1322,6 +1446,8 @@ static void tcp_timer_held(void)
                     /* go back to the oldest unacknowledged byte */
                     if (t->cwnd)
                         cwnd_loss(t, 1);
+                    t->loss = LOSS_TIMEOUT;
+                    t->recover = t->snd_max;
                     t->snd_nxt = t->snd_una;
                     t->rtt_on = 0;              /* (Karn) */
                     t->dupacks = 0;

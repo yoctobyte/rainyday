@@ -115,6 +115,8 @@ int main(void)
     CHECK(ifr(SIOCGIFHWADDR, "keep0", &b) == 0 && !memcmp(a.ifr_hwaddr.sa_data, b.ifr_hwaddr.sa_data, 6), "the same MAC");
     memset(&r, 0, sizeof r);
     CHECK(ioctl(fd, TUNGETIFF, &r) == 0 && (r.ifr_flags & 0x0800), "TUNGETIFF: IFF_PERSIST");
+    static const char none[IFNAMSIZ];
+    CHECK(memcmp(r.ifr_name + strlen(r.ifr_name), none, IFNAMSIZ - strlen(r.ifr_name)) == 0, "TUNGETIFF: nothing after the name");
     char junk[2048];
     while (read(fd, junk, sizeof junk) > 0) {
     }
