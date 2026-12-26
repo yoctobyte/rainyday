@@ -2067,6 +2067,25 @@ struct fiemap_extent_k {
     uint32_t flags, reserved[3];
 };
 
+/* FITRIM (fstrim): root's; the range's len comes back as the bytes told */
+static long file_trim(struct inode *ip, unsigned long arg)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (!ip->ops || !ip->ops->trim)
+        return -EOPNOTSUPP;
+    uint64_t r[3];
+    if (copy_from_user(r, arg, sizeof r) < 0)
+        return -EFAULT;
+    if (r[1] < 512)
+        return -EINVAL;
+    long n = ip->ops->trim(ip, r[0], r[1], r[2]);
+    if (n < 0)
+        return n;
+    r[1] = (uint64_t)n;
+    return copy_to_user(arg, r, sizeof r) < 0 ? -EFAULT : 0;
+}
+
 static long file_fiemap(struct inode *ip, uint64_t req, unsigned long arg)
 {
     if (req == FIBMAP)
@@ -2201,6 +2220,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_INODE && (req == FS_IOC_FIEMAP || req == FIBMAP))
         return file_fiemap(f->inode, req, arg);
+    if (f->kind == FILE_INODE && req == 0xC0185879u)    /* FITRIM: struct fstrim_range { start, len, minlen } */
+        return file_trim(f->inode, arg);
     if (f->kind == FILE_SOCKET)
         current->net_use = f->sock->net;    /* (its namespace's interfaces) */
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)

@@ -224,6 +224,42 @@ static void swap_tests(const char *dev)
     umount("/tmp/dcg");
 }
 
+/* FITRIM: the ext4 image units.sh made, on the disk; its big file gone,
+   the free blocks told; the other file as it was */
+static void trim_tests(const char *dev)
+{
+    int img = open("/dtfs.img", O_RDONLY), fd = open(dev, O_WRONLY);
+    int ok = img >= 0 && fd >= 0;
+    ssize_t n;
+    while (ok && (n = read(img, buf, sizeof buf)) > 0)
+        ok = write(fd, buf, (size_t)n) == n;
+    check("fitrim: the ext4 image on the disk", ok && fsync(fd) == 0);
+    close(img);
+    close(fd);
+    mkdir("/tmp/dtm", 0755);
+    check("fitrim: mounted", mount(dev, "/tmp/dtm", "ext4", 0, 0) == 0);
+    check("fitrim: its big file deleted", unlink("/tmp/dtm/big") == 0);
+    sync();
+    long b0 = busy_pages(dev, 16 * MB);
+    int d = open("/tmp/dtm", O_RDONLY | O_DIRECTORY);
+    struct fstrim_range r = { 0, ~0ull, 0 };
+    int t = ioctl(d, FITRIM, &r);
+    if (t < 0)
+        printf("discardtest: (FITRIM: errno %d)\n", errno);
+    printf("discardtest: (FITRIM told %llu bytes)\n", (unsigned long long)r.len);
+    check("fitrim: FITRIM, the freed 8 MiB at least", t == 0 && r.len >= 8 * MB);
+    close(d);
+    check("fitrim: umount", umount("/tmp/dtm") == 0);
+    long b1 = busy_pages(dev, 16 * MB);
+    printf("discardtest: (pages holding anything: %ld with the file deleted, %ld after FITRIM)\n", b0, b1);
+    check("fitrim: the freed blocks hold nothing now", b0 > 2048 && b1 < b0 - 2000);
+    check("fitrim: mounted again", mount(dev, "/tmp/dtm", "ext4", 0, 0) == 0);
+    int k = open("/tmp/dtm/keep", O_RDONLY);
+    check("fitrim: the other file as written", k >= 0 && read(k, buf, 65536) == 65536 && all(buf, 65536, 'K'));
+    close(k);
+    umount("/tmp/dtm");
+}
+
 static void loop_tests(void)
 {
     mkdir("/tmp/dt", 0755);
@@ -291,6 +327,10 @@ int main(void)
     check("the three disks there (units.sh gives them on x86-64)", v && n && s);
     if (v)
         swap_tests(v);
+    if (v && access("/dtfs.img", R_OK) == 0)
+        trim_tests(v);
+    else
+        check("fitrim: the image there (units.sh needs the host's mke2fs)", 0);
     loop_tests();
     printf("discardtest: %s\n", fails ? "FAIL" : "PASS");
     return fails != 0;

@@ -3440,6 +3440,76 @@ static int64_t ext2_seek_data(struct inode *ip, uint64_t off, int hole)
 
 /* the extents mapped in [start, start + len): runs of blocks next to
    each other in the file and on the disk */
+/* FITRIM: each group's free runs, under the allocation lock (nothing is
+   handed out of the group while its disk is told, as ext4). Only blocks
+   a file may hold (data_ok): a damaged bitmap never sends metadata to the
+   disk. A group whose bitmap was never written (BLOCK_UNINIT) has nothing
+   in it but its system zone: every other block of it is free, and it is
+   not built (nothing is written to trim) */
+static long ext2_trim(struct inode *ip, uint64_t start, uint64_t len, uint64_t minlen)
+{
+    struct ext2_fs *fs = ip->sb;
+    if (fs->readonly)
+        return -EROFS;
+    if (!fs->bdev->disk->discard)
+        return -EOPNOTSUPP;
+    uint64_t bs = fs->bsize, spb = bs / 512;
+    uint64_t lo = start / bs, hi = len > (uint64_t)fs->blocks_count * bs ? fs->blocks_count : (start + len) / bs;
+    uint64_t minb = minlen ? (minlen + bs - 1) / bs : 1;
+    if (hi > fs->blocks_count)
+        hi = fs->blocks_count;
+    if (lo < fs->first_data_block)
+        lo = fs->first_data_block;
+    uint64_t told = 0;
+    long err = 0;
+    for (uint32_t g = 0; g < fs->ngroups && !err; g++) {
+        uint64_t first = fs->first_data_block + (uint64_t)g * fs->bpg, n = group_blocks(fs, g);
+        if (first + n <= lo || first >= hi)
+            continue;
+        elock(&fs->alloc);
+        struct ext2_gd *gd;
+        struct buf *gb = gd_get(fs, g, &gd);
+        if (!gb) {
+            eunlock(&fs->alloc);
+            err = -EIO;
+            break;
+        }
+        struct buf *bm = (ld16(gd->flags) & BG_BLOCK_UNINIT) ? 0 : fsread(fs, ld32(gd->block_bitmap));
+        if (!bm && !(ld16(gd->flags) & BG_BLOCK_UNINIT)) {
+            brelse(gb);
+            eunlock(&fs->alloc);
+            err = -EIO;
+            break;
+        }
+        for (uint64_t bit = 0; bit < n && !err;) {
+            uint64_t b = first + bit;
+#define TRIM_FREE(k) ((!bm || !(bm->data[(k) / 8] & (1 << ((k) % 8)))) && data_ok(fs, first + (k)) && \
+                      first + (k) >= lo && first + (k) < hi)
+            if (!TRIM_FREE(bit)) {
+                bit++;
+                continue;
+            }
+            uint64_t e = bit + 1;
+            while (e < n && TRIM_FREE(e))
+                e++;
+#undef TRIM_FREE
+            if (e - bit >= minb) {
+                int r = blk_discard(fs->bdev, b * spb, (e - bit) * spb);      /* (asleep, the group held) */
+                if (r < 0)
+                    err = r;
+                else
+                    told += (e - bit) * bs;
+            }
+            bit = e;
+        }
+        if (bm)
+            brelse(bm);
+        brelse(gb);
+        eunlock(&fs->alloc);
+    }
+    return err && !told ? err : (long)told;
+}
+
 static long ext2_fiemap(struct inode *ip, uint64_t start, uint64_t len, struct fs_extent *out, uint32_t max,
                         int *last)
 {
@@ -3551,6 +3621,7 @@ static struct fs_ops ext2_ops = {
     .accessed = ext2_accessed,
     .seek_data = ext2_seek_data,
     .fiemap = ext2_fiemap,
+    .trim = ext2_trim,
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,

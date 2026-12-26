@@ -122,6 +122,13 @@ if [[ $arch == x86_64 && " ${tests[*]} " == *" discardtest "* ]]; then
   QEMU_EXTRA+=" -drive file=$work/dtn.img,format=raw,if=none,id=dtn,discard=unmap -device nvme,drive=dtn,serial=dt0"
   QEMU_EXTRA+=" -drive file=$work/dts.img,format=raw,if=none,id=dts,discard=unmap -device ahci,id=dtahci"
   QEMU_EXTRA+=" -device ide-hd,drive=dts,bus=dtahci.0,discard_granularity=512"
+  # (FITRIM's: an ext4 of 16 MiB, an 8 MiB file to delete, one to keep)
+  if PATH=$PATH:/sbin:/usr/sbin command -v mke2fs >/dev/null; then
+    mkdir -p "$work/dtfs" && head -c $((8 << 20)) /dev/zero | tr '\0' Q > "$work/dtfs/big" &&
+      head -c 65536 /dev/zero | tr '\0' K > "$work/dtfs/keep" &&
+      PATH=$PATH:/sbin:/usr/sbin mke2fs -q -F -t ext4 -b 4096 -d "$work/dtfs" "$work/dtfs.img" 16M &&
+      extra+=("dtfs.img=$work/dtfs.img")
+  fi
 fi
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 init=$work/run.sh

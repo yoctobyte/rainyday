@@ -60,6 +60,10 @@ struct fs_ops {
     long (*fiemap)(struct inode *ip, uint64_t start, uint64_t len, struct fs_extent *out, uint32_t max,
                    int *last);
     int tmpfile;                /* O_TMPFILE can be made here (else EOPNOTSUPP) */
+    /* FITRIM (fstrim, 0222): the filesystem's free blocks in bytes
+       [start, start + len), in free runs of at least minlen bytes, told to
+       its disk; the bytes told (or -EOPNOTSUPP, -EROFS ...) */
+    long (*trim)(struct inode *ip, uint64_t start, uint64_t len, uint64_t minlen);
 };
 
 #define MAGIC_TEXT 1
