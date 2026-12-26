@@ -57,3 +57,13 @@ Done when:
   ext4 with an 8 MiB file deleted: 11 MiB told, 2107 pages holding
   anything before, 59 after, the other file as written. Done.
   Not done (not asked): ext4's -o discard (online, at each free).
+- 2026-12-26: ext2/ext4 -o discard (online; nodiscard): a freed block
+  joins one run under the allocation lock, told when the run breaks, at
+  the end of a truncate, delete or punch, at FITRIM and umount, and before
+  any block of it is handed out again (so a block is never told once it
+  has a new owner); a disk that cannot be told: the mount fails
+  (EOPNOTSUPP); /proc/mounts and mountinfo say discard. discardtest: a
+  deleted 4 MiB file's blocks hold nothing at once (1083 pages to 59); 200
+  files made and 180 deleted at once, a file over just-freed blocks: all
+  as written after a remount; nodiscard. Not done: remount -o discard
+  (only at mount).

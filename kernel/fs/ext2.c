@@ -183,6 +183,12 @@ struct ext2_fs {
     struct zone { uint32_t lo, hi; } *zones;    /* the system zone: [lo, hi), sorted, apart */
     uint32_t nzones;
     struct elock alloc;                 /* the bitmaps and the descriptors' counts: one allocation at a time */
+    /* -o discard (0222): freed blocks told to the disk, gathered in one
+       run [dstart, dstart + dlen) under alloc; told when the run breaks,
+       at the end of a truncate, delete or punch, at FITRIM and umount, and
+       before any block of it is handed out again (never told once used) */
+    int discard;
+    uint32_t dstart, dlen;
     struct elock renames;               /* renames between directories (dirs_lock) */
 };
 
@@ -566,6 +572,40 @@ static struct buf *init_block_bitmap(struct ext2_fs *fs, uint32_t g, struct ext2
     return bm;
 }
 
+static void discard_flush_held(struct ext2_fs *fs)
+{
+    if (!fs->dlen)
+        return;
+    uint64_t spb = fs->bsize / 512, s = fs->dstart, n = fs->dlen;
+    fs->dlen = 0;
+    int r = blk_discard(fs->bdev, s * spb, n * spb);    /* (asleep, alloc held: none of it handed out) */
+    if (r == -EOPNOTSUPP)
+        fs->discard = 0;
+}
+
+static void discard_flush(struct ext2_fs *fs)
+{
+    if (!fs->dlen)
+        return;
+    elock(&fs->alloc);
+    discard_flush_held(fs);
+    eunlock(&fs->alloc);
+}
+
+/* blk freed: into the run, or the run told and a new one begun */
+static void discard_add_held(struct ext2_fs *fs, uint32_t blk)
+{
+    if (fs->dlen && blk == fs->dstart + fs->dlen && fs->dlen < 65536)
+        fs->dlen++;
+    else if (fs->dlen && blk + 1 == fs->dstart && fs->dlen < 65536)
+        fs->dstart--, fs->dlen++;
+    else {
+        discard_flush_held(fs);
+        fs->dstart = blk;
+        fs->dlen = 1;
+    }
+}
+
 /* a free block, preferring goal itself, then the blocks after it in its
    group, then the other groups */
 static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
@@ -605,7 +645,10 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
             gd_dirty(fs, gb, g, gd);
             brelse(gb);
             sb_add(fs, -1, 0);
-            return fs->first_data_block + g * fs->bpg + bit;
+            uint32_t got = fs->first_data_block + g * fs->bpg + bit;
+            if (fs->dlen && got >= fs->dstart && got - fs->dstart < fs->dlen)
+                discard_flush_held(fs);         /* (its run told first: then it is the new owner's) */
+            return got;
         }
         if (fresh) {                    /* keep the bitmap just built */
             bitmap_csum(fs, gd, bm, 0);
@@ -649,6 +692,8 @@ static void free_block_held(struct ext2_fs *fs, uint32_t blk)
             gd->free_blocks = dsk16(ld16(gd->free_blocks) + 1);
             gd_dirty(fs, gb, g, gd);
             sb_add(fs, 1, 0);
+            if (fs->discard)
+                discard_add_held(fs, blk);
         }
         brelse(bm);
     }
@@ -1842,6 +1887,7 @@ static void free_from(struct inode *ip, uint32_t keep)
         ext_free_from(ip, keep);
     else
         free_range(ip, keep, ~0ULL);
+    discard_flush(ip->sb);
 }
 
 /* ---- file data ---- */
@@ -2109,6 +2155,7 @@ static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero
         } else {
             free_range(ip, first, last);
         }
+        discard_flush(ip->sb);
     }
     for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++)
         if (ip->pages[pg]) {
@@ -3453,6 +3500,7 @@ static long ext2_trim(struct inode *ip, uint64_t start, uint64_t len, uint64_t m
         return -EROFS;
     if (!fs->bdev->disk->discard)
         return -EOPNOTSUPP;
+    discard_flush(fs);
     uint64_t bs = fs->bsize, spb = bs / 512;
     uint64_t lo = start / bs, hi = len > (uint64_t)fs->blocks_count * bs ? fs->blocks_count : (start + len) / bs;
     uint64_t minb = minlen ? (minlen + bs - 1) / bs : 1;
@@ -3885,6 +3933,23 @@ const char *ext2_kind(struct ext2_fs *fs)
     return fs->kind;
 }
 
+/* -o discard, nodiscard: only on a disk that can be told (else EOPNOTSUPP, as
+   ext4 warns and goes on: here the mount fails, so nobody thinks it is on) */
+int ext2_set_discard(struct ext2_fs *fs, int on)
+{
+    if (on && !fs->bdev->disk->discard)
+        return -EOPNOTSUPP;
+    if (!on)
+        discard_flush(fs);
+    fs->discard = on;
+    return 0;
+}
+
+int ext2_discard(struct ext2_fs *fs)
+{
+    return fs->discard;
+}
+
 int ext2_readonly(struct ext2_fs *fs)
 {
     return fs->readonly;
@@ -3909,6 +3974,7 @@ int ext2_umount(struct ext2_fs *fs, int force)
                                                (procs[i].root.ip && procs[i].root.ip->sb == fs)))
                 return -EBUSY;
     }
+    discard_flush(fs);
     sb_state(fs, 1);
     int r = bsync_dev(fs->bdev);
     if (r < 0) {                        /* (unmounted all the same, as Linux: a half-gone mount would hold its

@@ -59,6 +59,8 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
 int ext2_umount(struct ext2_fs *fs, int force);
 const char *ext2_kind(struct ext2_fs *fs);
 int ext2_readonly(struct ext2_fs *fs);
+int ext2_set_discard(struct ext2_fs *fs, int on);
+int ext2_discard(struct ext2_fs *fs);
 struct blkdev *ext2_bdev(struct ext2_fs *fs);
 struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
@@ -1021,6 +1023,26 @@ static uint32_t opt_num(const char *data, const char *key, uint32_t base, uint32
    -EBUSY instead), else mounted now and *fresh set (to unmount should
    nothing come to show it); *ro is or-ed with the disk's own. tmpfs: a
    new one, its root's mode from opts. The kernel's own: the one there is. */
+/* a bare word in a mount's options ("discard"): the last of word and its
+   "no" form counts; -1 neither given */
+static int opt_word(const char *opts, const char *word)
+{
+    int v = -1;
+    size_t wl = strlen(word);
+    for (const char *o = opts; o && *o;) {
+        const char *e = o;
+        while (*e && *e != ',')
+            e++;
+        size_t l = (size_t)(e - o);
+        if (l == wl && !strncmp(o, word, wl))
+            v = 1;
+        else if (l == wl + 2 && !strncmp(o, "no", 2) && !strncmp(o + 2, word, wl))
+            v = 0;
+        o = *e ? e + 1 : e;
+    }
+    return v;
+}
+
 static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int excl, struct inode **root,
                      struct ext2_fs **fresh)
 {
@@ -1052,6 +1074,11 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
         int r = ext2_mount(d, *ro, &e, root);
         if (r < 0)
             return r;
+        int dc = opt_word(opts, "discard");
+        if (dc >= 0 && (r = ext2_set_discard(e, dc && !*ro && !ext2_readonly(e))) < 0) {
+            ext2_umount(e, 1);
+            return r;
+        }
         *ro = *ro || ext2_readonly(e);
         *t = type_of(ext2_kind(e));
         *fresh = e;
@@ -1362,6 +1389,8 @@ int mount_describe(struct proc *p, char *buf, size_t n)
         char dir[256], opts[64], md[400], ms[400];
         mount_point(m, dir, sizeof dir);
         mnt_opts(m->flags, opts, sizeof opts);
+        if (ext2_of(m) && ext2_discard(ext2_of(m)) && strlen(opts) + 9 < sizeof opts)
+            memcpy(opts + strlen(opts), ",discard", 9);
         len += ksnprintf(buf + len, n - (size_t)len, "%s %s %s %s 0 0\n", mangle(m->src, ms, sizeof ms),
                          mangle(dir, md, sizeof md), types[m->type].name, opts);
     }
@@ -1392,7 +1421,8 @@ int mount_describe_info(struct proc *p, char *buf, size_t n)
         /* the filesystem's own options: a tmpfs's mode, uid and gid where
            they are not the defaults (1777, 0, 0), as Linux shows them */
         char sopt[64];
-        ksnprintf(sopt, sizeof sopt, "%s", sbro ? "ro" : "rw");
+        ksnprintf(sopt, sizeof sopt, "%s%s", sbro ? "ro" : "rw",
+                  ext2_of(m) && ext2_discard(ext2_of(m)) ? ",discard" : "");
         if (types[m->type].kind == K_TMPFS) {
             struct inode *top = m->root;
             for (int i = 0; i < 4096 && top->parent && top->parent != top && top->parent->dev == top->dev; i++)

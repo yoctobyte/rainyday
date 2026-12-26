@@ -224,6 +224,89 @@ static void swap_tests(const char *dev)
     umount("/tmp/dcg");
 }
 
+static int put_file(const char *path, uint8_t v, size_t n)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    memset(buf, v, sizeof buf);
+    int ok = fd >= 0;
+    for (size_t at = 0; ok && at < n; at += sizeof buf)
+        ok = write(fd, buf, n - at < sizeof buf ? n - at : sizeof buf) > 0;
+    ok = ok && fsync(fd) == 0;
+    if (fd >= 0)
+        close(fd);
+    return ok;
+}
+
+static int file_is(const char *path, uint8_t v, size_t n)
+{
+    int fd = open(path, O_RDONLY);
+    int ok = fd >= 0;
+    for (size_t at = 0; ok && at < n; at += sizeof buf) {
+        size_t k = n - at < sizeof buf ? n - at : sizeof buf;
+        ok = read(fd, buf, k) == (ssize_t)k && all(buf, k, v);
+    }
+    if (fd >= 0)
+        close(fd);
+    return ok;
+}
+
+static int mounts_say(const char *what)
+{
+    static char b[8192];
+    int fd = open("/proc/mounts", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        return 0;
+    b[n] = 0;
+    char *l = strstr(b, " /tmp/dtm ");
+    char *e = l ? strchr(l, '\n') : 0;
+    if (!l || !e)
+        return 0;
+    *e = 0;
+    return strstr(l, what) != 0;
+}
+
+/* -o discard: a deleted file's blocks told at once (no FITRIM); blocks
+   freed and taken again at once never lose the new data (a run told after
+   its block was reused would); nodiscard: not told */
+static void online_tests(const char *dev)
+{
+    check("online: mounted -o discard", mount(dev, "/tmp/dtm", "ext4", 0, "discard") == 0);
+    check("online: /proc/mounts says discard", mounts_say(",discard"));
+    check("online: a 4 MiB file", put_file("/tmp/dtm/a", 'A', 4 * MB));
+    long b0 = busy_pages(dev, 16 * MB);
+    check("online: deleted", unlink("/tmp/dtm/a") == 0);
+    long b1 = busy_pages(dev, 16 * MB);
+    printf("discardtest: (pages holding anything: %ld with the file, %ld once deleted)\n", b0, b1);
+    check("online: its blocks told at once", b1 >= 0 && b1 < b0 - 900);
+    /* freed and taken again straight away, many times */
+    int ok = 1;
+    char p[64];
+    for (int i = 0; i < 200 && ok; i++) {
+        snprintf(p, sizeof p, "/tmp/dtm/t%d", i);
+        ok = put_file(p, (uint8_t)('a' + i % 26), 64 * 1024 + (size_t)(i % 7) * 4096);
+        if (ok && i % 10 != 9)
+            ok = unlink(p) == 0;
+    }
+    check("online: 200 files made, 180 deleted at once", ok);
+    check("online: a file over freed blocks", put_file("/tmp/dtm/b", 'B', 4 * MB) && unlink("/tmp/dtm/b") == 0 &&
+                                              put_file("/tmp/dtm/c", 'C', 4 * MB));
+    check("online: umount", umount("/tmp/dtm") == 0);
+    check("online: mounted again", mount(dev, "/tmp/dtm", "ext4", 0, 0) == 0);
+    ok = file_is("/tmp/dtm/c", 'C', 4 * MB) && file_is("/tmp/dtm/keep", 'K', 65536);
+    for (int i = 9; i < 200 && ok; i += 10) {
+        snprintf(p, sizeof p, "/tmp/dtm/t%d", i);
+        ok = file_is(p, (uint8_t)('a' + i % 26), 64 * 1024 + (size_t)(i % 7) * 4096);
+    }
+    check("online: every file kept as written (nothing told once reused)", ok);
+    check("online: without discard, /proc/mounts says nothing of it", !mounts_say("discard"));
+    umount("/tmp/dtm");
+    check("online: nodiscard", mount(dev, "/tmp/dtm", "ext4", 0, "nodiscard") == 0 && !mounts_say("discard"));
+    umount("/tmp/dtm");
+}
+
 /* FITRIM: the ext4 image units.sh made, on the disk; its big file gone,
    the free blocks told; the other file as it was */
 static void trim_tests(const char *dev)
@@ -258,6 +341,7 @@ static void trim_tests(const char *dev)
     check("fitrim: the other file as written", k >= 0 && read(k, buf, 65536) == 65536 && all(buf, 65536, 'K'));
     close(k);
     umount("/tmp/dtm");
+    online_tests(dev);
 }
 
 static void loop_tests(void)
