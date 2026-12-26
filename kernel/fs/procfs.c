@@ -729,9 +729,8 @@ static void smaps_count(struct proc *p, struct vma *v, struct smaps_c *c)
     c->size += v->end - v->start;
     if (v->flags & VMA_IO)
         return;                         /* (device memory: no frames of RAM) */
-    uint64_t pml4 = p->mm->pml4;
-    for (uint64_t va = vm_next(pml4, v->start, v->end); va < v->end; va = vm_next(pml4, va + PAGE_SIZE, v->end)) {
-        uint64_t pa = PAGE_ROUND_DOWN(vm_lookup(pml4, va));
+    for (uint64_t va = uvm_next(p, v->start, v->end); va < v->end; va = uvm_next(p, va + PAGE_SIZE, v->end)) {
+        uint64_t pa = PAGE_ROUND_DOWN(uvm_lookup(p, va));     /* (uvm's: nommu.c has them too) */
         if (!pa)
             continue;
         int refs = frame_refs(pa) - frame_pins(pa);
@@ -751,8 +750,8 @@ static void smaps_count(struct proc *p, struct vma *v, struct smaps_c *c)
             c->locked += PAGE_SIZE;
     }
     if (SWAP && swap_used)
-        for (uint64_t va = vm_next_soft(pml4, v->start, v->end); va < v->end;
-             va = vm_next_soft(pml4, va + PAGE_SIZE, v->end))
+        for (uint64_t va = vm_next_soft(p->mm->pml4, v->start, v->end); va < v->end;
+             va = vm_next_soft(p->mm->pml4, va + PAGE_SIZE, v->end))
             c->swap += PAGE_SIZE;
 }
 
