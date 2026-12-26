@@ -14,7 +14,8 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     char msg[40];
     OFSTRUCT of;
     (void)inst, (void)prev, (void)cmd, (void)show;
-    r = WinExec("C:\\ReactOS\\system32\\cmd.exe /c echo stub> C:\\w16\\EXEC.TXT", SW_HIDE);
+    r = WinExec("cmd.exe /c echo stub> C:\\w16\\EXEC.TXT", SW_HIDE);   /* (by the search path: otvdm takes
+                                                                         system32 for its own WINDOWS\\SYSTEM) */
     t0 = GetTickCount();
     while (r > 31 && GetTickCount() - t0 < 20000) {
         if (OpenFile("C:\\w16\\EXEC.TXT", &of, OF_EXIST) != HFILE_ERROR) {
