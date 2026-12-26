@@ -186,7 +186,50 @@ void procs_tick(void)
 /* ---- NtCreateProcessEx(handle*, access, oa, parent, flags, section, debug port, exception port, in job);
    NtCreateProcess(handle*, access, oa, parent, inherit handles, section, debug port, exception port) ---- */
 
-static void child_wait(int rfd, const char *image)
+/* a UNICODE_STRING of the parameters' file (x64's, offsets) as UTF-8 */
+static void params_str(const uint8_t *b, size_t len, unsigned at, char *out, size_t n)
+{
+    uint16_t l = *(const uint16_t *)(b + at);
+    uint64_t o = *(const uint64_t *)(b + at + 8);
+    size_t k = 0;
+    if (o && o + l <= len)
+        for (const uint16_t *w = (const uint16_t *)(b + o); l >= 2 && k + 4 < n; w++, l -= 2) {
+            unsigned u = *w;
+            if (u < 0x80)
+                out[k++] = (char)u;
+            else if (u < 0x800)
+                out[k++] = (char)(0xC0 | u >> 6), out[k++] = (char)(0x80 | (u & 0x3F));
+            else
+                out[k++] = (char)(0xE0 | u >> 12), out[k++] = (char)(0x80 | (u >> 6 & 0x3F)),
+                out[k++] = (char)(0x80 | (u & 0x3F));
+        }
+    out[k] = 0;
+}
+
+/* a DOS program's process (0218): the runner, given the program's Linux path, its command line and the current
+   directory (both Windows'), from its parameters */
+static void dos_exec(const char *image, const char *params)
+{
+    static uint8_t b[0x10000];
+    static char cmd[8192], cwd[2048];
+    int fd = open(params, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, b, sizeof b);
+    if (fd >= 0)
+        close(fd);
+    unlink(params);
+    if (n < 0x100)
+        _exit(127);
+    params_str(b, (size_t)n, 0x70, cmd, sizeof cmd);    /* CommandLine */
+    params_str(b, (size_t)n, 0x38, cwd, sizeof cwd);    /* CurrentDirectory.DosPath */
+    const char *r = dos_runner();
+    if (!r)
+        _exit(127);
+    char *argv[] = { (char *)r, (char *)image, cmd, cwd, 0 };
+    execv(r, argv);
+    _exit(127);
+}
+
+static void child_wait(int rfd, const char *image, int dos)
 {
     struct go g;
     size_t got = 0;
@@ -225,6 +268,8 @@ static void child_wait(int rfd, const char *image)
     signal(SIGCHLD, SIG_DFL);
     signal(SIGHUP, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
+    if (dos)
+        dos_exec(image, g.params);
     setenv("PELOAD_PARAMS", g.params, 1);
     char *argv[] = { (char *)image, 0 };
     execv(image, argv);
@@ -264,7 +309,7 @@ static void create(struct call *c, int inherit)
     }
     if (pid == 0) {
         close(pf[1]);
-        child_wait(pf[0], p->image);
+        child_wait(pf[0], p->image, s->x[0] == 2);
     }
     close(pf[0]);
     if (inherit)                        /* (bInheritHandles: its inheritable handles, at their values) */

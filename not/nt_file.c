@@ -858,6 +858,32 @@ void nt_query_volume_information_file(struct call *c)
 
 #define SEC_IMAGE 0x1000000
 
+/* a DOS program (0218): an MZ image with no newer header after it (PE, NE, LE, LX), or a .COM file; only when a DOS
+   runner is installed (NOT_DOSRUN, default /usr/lib/not/dosrun: DOSBox behind a script). Its image section is then
+   of a kind of its own (x[0] 2), and its process runs the runner (nt_spawn.c), as 64-bit Windows has no NTVDM */
+const char *dos_runner(void)
+{
+    const char *r = getenv("NOT_DOSRUN") ? getenv("NOT_DOSRUN") : "/usr/lib/not/dosrun";
+    return access(r, X_OK) == 0 ? r : 0;
+}
+
+int dos_image(const char *path, const uint8_t *hdr, ssize_t n)
+{
+    if (n < 2)
+        return 0;
+    if (hdr[0] != 'M' || hdr[1] != 'Z') {   /* (a .COM: any bytes, by its name) */
+        size_t l = strlen(path);
+        return n > 0 && l > 4 && !strcasecmp(path + l - 4, ".com");
+    }
+    if (n < 0x40)
+        return 1;                       /* (a DOS header only) */
+    uint32_t e = *(const uint32_t *)(hdr + 0x3C);
+    if (*(const uint16_t *)(hdr + 0x18) < 0x40 || e < 0x40 || e + 4 > (uint32_t)n)
+        return 1;                       /* (e_lfarlc under 0x40: no new header, by the old rule) */
+    return memcmp(hdr + e, "PE\0\0", 4) && memcmp(hdr + e, "NE", 2) && memcmp(hdr + e, "LE", 2) &&
+           memcmp(hdr + e, "LX", 2);
+}
+
 /* NtCreateSection(handle*, access, oa, maxsize*, protect, attributes, file) */
 static void section_fd(struct call *c, int64_t r)
 {
@@ -895,18 +921,22 @@ void nt_create_section(struct call *c)
         done(c, STATUS_INVALID_PARAMETER);
         return;
     }
+    int dos = 0;
     if (f && (attrs & SEC_IMAGE)) {
         uint8_t hdr[4096];
         int fd = open(f->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
         int wow = wow_process(c);      /* (a WoW64 process's: PE32 images as they are, 0200) */
-        int il = n > 0 && !wow ? pe_il64(hdr, (size_t)n, fd, 0, 0) : 0;   /* (a .NET image: seen as PE32+) */
+        int isdos = n > 0 && dos_image(f->path, hdr, n);   /* (before the .NET look: its header none) */
+        int il = n > 0 && !wow && !isdos ? pe_il64(hdr, (size_t)n, fd, 0, 0) : 0;   /* (a .NET image: seen as PE32+) */
         if (fd >= 0)
             close(fd);
         if (il < 0)
             n = -1;
         uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
-        if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
+        if (isdos && dos_runner())
+            dos = 1;                    /* (a DOS program's: run by the DOS runner, 0218) */
+        else if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
             memcmp(hdr + pe, "PE\0\0", 4) ||
             (*(uint16_t *)(hdr + pe + 0x18) != 0x20B && !(wow && *(uint16_t *)(hdr + pe + 0x18) == 0x10B))) {
             /* (no MZ at all: kernel32 then runs a .bat or .cmd through cmd.exe, as make's recipes, 0161) */
@@ -929,7 +959,7 @@ void nt_create_section(struct call *c)
         return;
     }
     h->fd = -1;
-    h->x[0] = (attrs & SEC_IMAGE) != 0;
+    h->x[0] = dos ? 2 : (attrs & SEC_IMAGE) != 0;
     h->x[1] = size;
     h->x[2] = prot;
     h->x[3] = (uint64_t)-1;             /* (a data view maps this fd: the section's own, x[3] and fd) */
@@ -1269,6 +1299,21 @@ void nt_query_section(struct call *c)
     }
     if ((uint32_t)arg(c, 1) == 0) {               /* SectionBasicInformation: BaseAddress, Attributes, Size */
         uint64_t b[3] = { 0, s->x[0] ? SEC_IMAGE : 0x8000000 /* SEC_COMMIT */, s->x[1] };
+        done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
+        return;
+    }
+    if ((uint32_t)arg(c, 1) == 1 && s->x[0] == 2) {   /* (a DOS program's, 0218: a console program of the caller's
+                                                           machine, as the runner it becomes) */
+        uint8_t b[0x40] = { 0 };
+        *(uint64_t *)(b + 0x00) = 0x1000;               /* TransferAddress (unused: the runner is exec'd) */
+        *(uint64_t *)(b + 0x10) = 0x100000;             /* MaximumStackSize */
+        *(uint64_t *)(b + 0x18) = 0x10000;              /* CommittedStackSize */
+        *(uint32_t *)(b + 0x20) = 3;                    /* SubSystemType: IMAGE_SUBSYSTEM_WINDOWS_CUI */
+        *(uint16_t *)(b + 0x26) = 4;                    /* SubSystemMajorVersion */
+        *(uint16_t *)(b + 0x2C) = 0x22;                 /* ImageCharacteristics: executable, large addresses */
+        *(uint16_t *)(b + 0x30) = wow_process(c) ? 0x14C : 0x8664;   /* Machine */
+        b[0x32] = 1;                                    /* ImageContainsCode */
+        *(uint32_t *)(b + 0x38) = (uint32_t)s->x[1];    /* ImageFileSize */
         done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
         return;
     }

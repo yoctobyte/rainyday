@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# A test-only overlay with a DOS runner for NOT (ticket 0218): Alpine's dosbox-staging with the libraries it loads,
+# as one tar to unpack at /opt/alp (alp.tar), and dosrun.sh for /usr/lib/not/dosrun. Rainyday's real image is not
+# touched (whether DOSBox goes in: the owner's). Made rootless as notgpu-overlay.sh: Alpine's apk.static into a root.
+#   tools/dos-overlay.sh [OUTDIR]   (default /scratch/rainyday/us/dos-overlay)
+#   ALPINE=v3.24  DOS_ROOT=DIR (the root; default /scratch/rainyday/us/alpine-dos)
+# NOT runs the runner for a DOS program's process (nt_file.c's dos_image, nt_spawn.c's dos_exec):
+#   dosrun PROGRAM(Linux path) COMMANDLINE(Windows') CURDIR(Windows')
+# It mounts the program's directory as C: and runs it there with the command line's arguments; with no display
+# (DISPLAY, WAYLAND_DISPLAY) SDL's dummy video and audio.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-/scratch/rainyday/us/dos-overlay}
+R=${DOS_ROOT:-/scratch/rainyday/us/alpine-dos}
+rel=${ALPINE:-v3.24}
+G=$HOME/.cache/rainyday-gfx
+[[ -x $G/apkt/sbin/apk.static ]] || "$here/gfxroot.sh" > /dev/null     # (it fetches apk.static, and Alpine's keys)
+if [[ ! -x $R/usr/bin/dosbox ]]; then
+  mkdir -p "$R/etc/apk/keys"
+  cp "$G"/root/etc/apk/keys/*.pub "$R/etc/apk/keys/"
+  printf 'https://dl-cdn.alpinelinux.org/alpine/%s/main\nhttps://dl-cdn.alpinelinux.org/alpine/%s/community\n' "$rel" "$rel" > "$R/etc/apk/repositories"
+  "$G/apkt/sbin/apk.static" --root "$R" --initdb --usermode --arch x86_64 --update-cache add alpine-baselayout busybox \
+    dosbox-staging > /dev/null 2>&1 || true   # (the triggers' errors: busybox's links, below)
+  for a in sh awk sort grep cp cat; do [[ -e $R/bin/$a ]] || ln -s busybox "$R/bin/$a"; done
+fi
+[[ -x $R/usr/bin/dosbox ]] || { echo "dos-overlay: no dosbox in $R (dosbox-staging, Alpine $rel community)"; exit 1; }
+bwrap --bind "$R" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --die-with-parent /bin/sh -c '
+  /lib/ld-musl-x86_64.so.1 --list /usr/bin/dosbox 2>/dev/null | awk "{print \$3}" | grep "^/" | sort -u > /tmp/list
+  echo /lib/ld-musl-x86_64.so.1 >> /tmp/list; echo /usr/bin/dosbox >> /tmp/list
+  cp /tmp/list /closure.list'
+(( $(wc -l < "$R/closure.list") > 5 )) || { echo "dos-overlay: dosbox's libraries not found"; exit 1; }
+rm -rf "$out/root" && mkdir -p "$out/root"
+while read -r f; do mkdir -p "$out/root$(dirname "$f")"; cp -L "$R$f" "$out/root$f"; done < "$R/closure.list"
+[[ -d $R/usr/share/dosbox-staging ]] && mkdir -p "$out/root/usr/share" && cp -a "$R/usr/share/dosbox-staging" "$out/root/usr/share/"
+tar -C "$out/root" -cf "$out/alp.tar" .
+cat > "$out/dosrun.sh" <<'W'
+#!/bin/sh
+# NOT's DOS runner (0218), test-only: dosbox-staging from the Alpine overlay at /opt/alp.
+#   $1 the DOS program (Linux path), $2 its Windows command line, $3 the current directory (Windows')
+img=$1 cmd=$2
+case $cmd in
+  \"*) rest=${cmd#\"*\"} ;;
+  *) rest=${cmd#* }; [ "$rest" = "$cmd" ] && rest= ;;
+esac
+case $rest in ''|' '*) ;; *) rest=" $rest" ;; esac
+dir=$(dirname "$img") prog=$(basename "$img")
+[ -n "$DISPLAY$WAYLAND_DISPLAY" ] || export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+export HOME=${HOME:-/tmp} XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-/tmp/dosrun-$$}
+A=/opt/alp
+exec $A/lib/ld-musl-x86_64.so.1 --library-path $A/lib:$A/usr/lib $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
+  -set "sdl output=surface" -c "mount c \"$dir\"" -c "c:" -c "$prog$rest" -c exit
+W
+chmod 755 "$out/dosrun.sh"
+echo "dos-overlay: $out (alp.tar $(du -h "$out/alp.tar" | cut -f1), dosrun.sh)"
