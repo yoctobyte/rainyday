@@ -1,0 +1,92 @@
+--- a/dll/ntdll/ldr/ldrutils.c
++++ b/dll/ntdll/ldr/ldrutils.c
+@@ -2226,6 +2226,69 @@
+     return FALSE;
+ }
+ 
++/* Rainyday: an export looked up without the loader lock, as Windows since Vista (its GetProcAddress takes no loader
++   lock): only while another thread holds it (a thread in LdrShutdownThread's DllMain calls waiting on a lock the caller
++   holds: otvdm's Win16 lock deadlocked so). A plain export only: a forwarder (which may load a DLL) and anything odd
++   go the locked way, STATUS_RETRY. */
++static
++NTSTATUS
++LdrpGetExportUnlocked(PVOID BaseAddress, PANSI_STRING Name, ULONG Ordinal, PVOID *ProcedureAddress)
++{
++    NTSTATUS Status = STATUS_RETRY;
++    _SEH2_TRY
++    {
++        PIMAGE_EXPORT_DIRECTORY ExportDir;
++        ULONG ExportDirSize, Index = MAXULONG, Rva;
++        PULONG Functions, Names;
++        PUSHORT Ordinals;
++        if ((ULONG_PTR)BaseAddress & 3 || !RtlImageNtHeader(BaseAddress))
++            _SEH2_YIELD(return STATUS_RETRY;)
++        ExportDir = RtlImageDirectoryEntryToData(BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &ExportDirSize);
++        if (!ExportDir)
++            _SEH2_YIELD(return STATUS_RETRY;)
++        Functions = (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfFunctions);
++        Names = (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNames);
++        Ordinals = (PUSHORT)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNameOrdinals);
++        if (Name)
++        {
++            LONG Lo = 0, Hi = (LONG)ExportDir->NumberOfNames - 1;
++            while (Lo <= Hi)
++            {
++                LONG Mid = (Lo + Hi) / 2, Cmp;
++                PCSTR Cand = (PCSTR)((ULONG_PTR)BaseAddress + Names[Mid]);
++                Cmp = strncmp(Name->Buffer, Cand, Name->Length);
++                if (!Cmp && Cand[Name->Length])
++                    Cmp = -1;
++                if (!Cmp)
++                {
++                    Index = Ordinals[Mid];
++                    break;
++                }
++                if (Cmp < 0) Hi = Mid - 1;
++                else Lo = Mid + 1;
++            }
++        }
++        else if (Ordinal >= ExportDir->Base)
++        {
++            Index = Ordinal - ExportDir->Base;
++        }
++        if (Index >= ExportDir->NumberOfFunctions)
++            _SEH2_YIELD(return STATUS_RETRY;)
++        Rva = Functions[Index];
++        if (!Rva || (Rva >= (ULONG)((ULONG_PTR)ExportDir - (ULONG_PTR)BaseAddress) &&
++                     Rva < (ULONG)((ULONG_PTR)ExportDir - (ULONG_PTR)BaseAddress) + ExportDirSize))
++            _SEH2_YIELD(return STATUS_RETRY;)       /* (a forwarder) */
++        *ProcedureAddress = (PVOID)((ULONG_PTR)BaseAddress + Rva);
++        Status = STATUS_SUCCESS;
++    }
++    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++    {
++        Status = STATUS_RETRY;
++    }
++    _SEH2_END;
++    return Status;
++}
++
+ NTSTATUS
+ NTAPI
+ LdrpGetProcedureAddress(
+@@ -2314,8 +2377,17 @@
+         Thunk.u1.Ordinal = Ordinal | IMAGE_ORDINAL_FLAG;
+     }
+ 
+-    /* Acquire lock unless we are initting */
+-    if (!LdrpInLdrInit) RtlEnterCriticalSection(&LdrpLoaderLock);
++    /* Acquire lock unless we are initting (Rainyday: held by another thread, a plain export without it, as Windows) */
++    if (!LdrpInLdrInit && !RtlTryEnterCriticalSection(&LdrpLoaderLock))
++    {
++        if (NT_SUCCESS(LdrpGetExportUnlocked(BaseAddress, Name, Ordinal, ProcedureAddress)))
++        {
++            if (ImportName && (ImportName != (PIMAGE_IMPORT_BY_NAME)ImportBuffer))
++                RtlFreeHeap(RtlGetProcessHeap(), 0, ImportName);
++            return STATUS_SUCCESS;
++        }
++        RtlEnterCriticalSection(&LdrpLoaderLock);
++    }
+ 
+     _SEH2_TRY
+     {
