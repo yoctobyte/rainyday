@@ -3177,6 +3177,14 @@ void nt_user_peek_message(struct call *c)
     retrieve(c, &r);
 }
 
+/* NtUserWaitForInputIdle(process, ms, shared wow): answered at once, idle (0): as Windows for a console program or one
+   with no message queue; a GUI program's first wait for input is not tracked (otvdm's WinExec of a 32-bit program
+   asks, 0218) */
+void nt_user_wait_for_input_idle(struct call *c)
+{
+    done_value(c, 0);
+}
+
 /* NtUserWaitMessage(): till a message is in the thread's queue (sent ones run meanwhile), as GetMessage waits; none
    taken */
 void nt_user_wait_message(struct call *c)

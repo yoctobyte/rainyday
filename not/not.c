@@ -882,6 +882,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserPeekMessage", nt_user_peek_message },
     { "NtUserGetMessage", nt_user_get_message },
     { "NtUserWaitMessage", nt_user_wait_message },
+    { "NtUserWaitForInputIdle", nt_user_wait_for_input_idle },
     { "NtUserMessageCall", nt_user_message_call },
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },

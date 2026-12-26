@@ -472,6 +472,7 @@ static inline int32_t dpi_px(int32_t v) { return (v * host_dpi + (v < 0 ? -48 : 
 void metrics_dpi(void);
 void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
+void nt_user_wait_for_input_idle(struct call *c);
 void nt_gdi_get_nearest_color(struct call *c);
 void nt_gdi_get_glyph_outline(struct call *c);
 /* \Device\NotGpu (nt_gpu.c, ticket 0120) */
