@@ -13,9 +13,12 @@ ov=${DOS_OVERLAY:-/scratch/rainyday/us/dos-overlay}
 [[ -f $ov/alp.tar ]] || "$here/dos-overlay.sh" "$ov" || exit 1
 w=$(mktemp -d /tmp/dos-check.XXXXXX)
 trap 'rm -rf "$w"' EXIT
-cc=x86_64-w64-mingw32-gcc a32=
-[[ -n ${WOW32:-} ]] && cc=i686-w64-mingw32-gcc a32='kernel32.dll'
-$cc -O2 -Wall -o "$w/ntdos.exe" "$here/../user/ntdos.c" || exit 1
+a32=
+if [[ -n ${WOW32:-} ]]; then          # (its i386 build: tools/wow32-build.sh's)
+  cp "$WOW32/ntdos.exe" "$w/" || exit 1
+else
+  x86_64-w64-mingw32-gcc -O2 -Wall -o "$w/ntdos.exe" "$here/../user/ntdos.c" || exit 1
+fi
 # DOSOK.COM: create OUT.TXT, write "DOS OK:" then PSP 0x81's tail (length at 0x80), close, exit 0 (1: no file)
 printf '%b' '\xb4\x3c\x31\xc9\xba\x32\x01\xcd\x21\x72\x22\x89\xc3\xb4\x40\xb9\x07\x00\xba\x3a\x01\xcd\x21\xb4\x40\x30\xed\x8a\x0e\x80\x00\xba\x81\x00\xcd\x21\xb4\x3e\xcd\x21\xb8\x00\x4c\xcd\x21\xb8\x01\x4c\xcd\x21OUT.TXT\x00DOS OK:' > "$w/DOSOK.COM"
 (( $(wc -c < "$w/DOSOK.COM") == 65 )) || { echo "dos-check: DOSOK.COM is not 65 bytes"; exit 1; }
