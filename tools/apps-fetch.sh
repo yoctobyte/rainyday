@@ -19,7 +19,7 @@ while IFS=$'\t' read -r name sha url lic; do
   if [[ ! -f $cache/x/$name/.done ]]; then
     rm -rf "$cache/x/$name"; mkdir -p "$cache/x/$name"
     case $f in
-      *mpg123-*.zip|*curl-*-win64-mingw.zip|*aria2-*-win-64bit-*.zip|*winmerge-*-x64-exe.zip|*KeePassXC-*-x64.zip|*teeworlds-*-win64.zip|*teeworlds-*-win32.zip|*ripgrep-*-windows-msvc.zip|*OpenJDK*-jre_x64_windows_*.zip|*node-v*-win-x64.zip)   # (their files below one folder: lifted out of it)
+      *mpg123-*.zip|*curl-*-win64-mingw.zip|*aria2-*-win-64bit-*.zip|*winmerge-*-x64-exe.zip|*KeePassXC-*-x64.zip|*teeworlds-*-win64.zip|*teeworlds-*-win32.zip|*ripgrep-*-windows-msvc.zip|*OpenJDK*-jre_x64_windows_*.zip|*node-v*-win-x64.zip|*audacity-win-*.zip)   # (their files below one folder: lifted out of it)
         7z x -y -o"$cache/x/$name" "$f" > /dev/null
         d=("$cache/x/$name"/*/); mv "$d"/* "$cache/x/$name/"; mv "$d"/.[!.]* "$cache/x/$name/" 2>/dev/null || true; rmdir "$d" ;;   # (KeePassXC: its .portable too)
       *dosbox-x-vsbuild-win64-*.zip)     # (DOSBox-X: its SDL 1 build, which has SDL's DirectDraw driver, lifted out)
