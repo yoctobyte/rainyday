@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int paints, erases;
+static int paints, erases, ps_hdc_bad;   /* (ps_hdc_bad: PAINTSTRUCT.hdc not BeginPaint's answer) */
 
 static int xt_back;
 static int hk_create, hk_create_old, hk_destroy, hk_cwp, hk_msgfilter;
@@ -95,6 +95,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
+        if (ps.hdc != dc || !dc)
+            ps_hdc_bad++;
         HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
         RECT r = { 10, 10, 50, 30 };
         FillRect(dc, &r, red);
@@ -343,6 +345,7 @@ int main(int argc, char **argv)
         printf("ntpaint: WM_PAINT and WM_ERASEBKGND once each\n");
     else
         printf("ntpaint: %d paints, %d erases\n", paints, erases);
+    printf("ntpaint: PAINTSTRUCT's hdc %s\n", ps_hdc_bad ? "wrong" : "BeginPaint's");
     UpdateWindow(h);
     if (paints == 1)
         printf("ntpaint: painted, so no second WM_PAINT\n");

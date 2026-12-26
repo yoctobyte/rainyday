@@ -827,6 +827,7 @@ fi
   done
   need '^rulsw: ntpaint status 0$'
   need '^rulsw: ntpaint: SetBitmapBits, GetBitmapBits right$'
+  need "^rulsw: ntpaint: PAINTSTRUCT's hdc BeginPaint's$"
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
