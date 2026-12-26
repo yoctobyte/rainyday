@@ -61,7 +61,7 @@ mkdir -p "$t" || exit 127
 $A/lib/ld-musl-x86_64.so.1 --library-path @LIBPATH@ $A/usr/bin/dosbox -noprimaryconf -nolocalconf \
   -set "sdl output=texture" -set "mouse_capture=nomouse" -c "mount c \"$dir\"" -c "mount d \"$t\"" -c "d:\\run.bat" -exit
 st=$?
-rc=$(tr -dc 0-9 < "$t/rc" 2>/dev/null)
+rc=$(cat "$t"/[Rr][Cc] 2>/dev/null | tr -dc 0-9)   # (DOSBox makes new files' names upper case)
 rm -rf "$t"
 [ -n "$rc" ] && exit "$rc"
 exit $((st ? st : 127))
