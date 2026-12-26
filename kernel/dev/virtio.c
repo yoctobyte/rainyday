@@ -225,22 +225,34 @@ static int modern(struct vio *v, const struct pci_dev *d)
     return v->common && v->notify && v->isr ? 0 : -1;
 }
 
+/* A transitional device by its I/O ports first, where they are the CPU's own.
+   Elsewhere they are a bridge's window in memory, of which the firmware may
+   be wrong (QEMU's ACPI tables for LoongArch are, by 0x4000): by its modern
+   structures, if it has them */
+#ifdef ARCH_HAS_PORTS
+#define PORTS_FIRST 1
+#else
+#define PORTS_FIRST 0
+#endif
+
 int vio_open(struct vio *v, const struct pci_dev *d)
 {
     memset(v, 0, sizeof *v);
     v->pci = *d;
     uint32_t bar0 = pci_bar(d, 0);
-    if (!CPU_BIG_ENDIAN && d->device < 0x1040 && (bar0 & 1) && (bar0 & ~3u)) {   /* (an I/O BAR given no address: behind a
-                                                                bridge without an I/O window; a transitional
-                                                                device then driven by its modern structures) */
-        v->io = (uint16_t)(bar0 & ~3u);
-        pci_enable_io_and_dma(d);
-    } else {
+    /* (an I/O BAR given no address: behind a bridge without an I/O window) */
+    int ports = !CPU_BIG_ENDIAN && d->device < 0x1040 && (bar0 & 1) && (bar0 & ~3u), found = 0;
+    if (!ports || !PORTS_FIRST) {
         pci_enable_mem_and_dma(d);
-        if (modern(v, d) < 0) {
+        found = modern(v, d) == 0;
+        if (!found && !ports) {
             kprintf("virtio: %d:%d.%d: no structures to drive it by\n", d->bus, d->dev, d->fn);
             return -1;
         }
+    }
+    if (!found) {
+        v->io = (uint16_t)(bar0 & ~3u);
+        pci_enable_io_and_dma(d);
     }
     set_status(v, 0);                                  /* reset */
     if (!v->io)

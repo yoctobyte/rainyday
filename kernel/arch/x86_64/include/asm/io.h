@@ -5,6 +5,8 @@
 #ifndef RAINYDAY_ASM_IO_H
 #define RAINYDAY_ASM_IO_H
 
+#define ARCH_HAS_PORTS                  /* I/O ports are the CPU's own, not a window in memory */
+
 #include <stdint.h>
 
 static inline void outb(uint16_t port, uint8_t value)
