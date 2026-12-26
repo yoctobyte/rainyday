@@ -803,7 +803,7 @@ uint64_t swap_reclaim(uint64_t want, struct memcg *of)
 static int discard_runs(struct area *a, uint64_t s0, uint64_t s1, int marked)
 {
     int r = 0;
-    for (uint64_t s = s0; s < s1 && r == 0;) {
+    for (uint64_t s = s0; s < s1 && r == 0 && !(marked && a->closing);) {   /* (a swapoff waits for no more) */
         struct zent *z = &a->ents[s];
         if (z->refs || (marked && !z->pend)) {
             s++;
