@@ -491,8 +491,8 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
                                            Node opens it for a standard handle that is not there, 0195) */
     else if (!st)
         st = nt_to_linux(nm->nt, nm->lin, sizeof nm->lin);
-    if (verbose)
-        fprintf(stderr, "not:   %s -> %s\n", nm->nt, st ? "?" : nm->lin);
+    if (verbose || traced("open"))       /* (NOT_TRACE=open: every file a program opens, and what it became) */
+        fprintf(stderr, "not:   %s -> %s%s\n", nm->nt, st ? "?" : nm->lin, st || !access(nm->lin, F_OK) ? "" : " (none)");
     if (st) {
         free(nm);
         done(c, iosb(c, arg(c, 3), st, 0));
