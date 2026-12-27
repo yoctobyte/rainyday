@@ -1545,6 +1545,9 @@ void nt_query_directory_file(struct call *c)
         st = STATUS_BUFFER_OVERFLOW;
     else if (!count)
         st = first || restart ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+    if (traced("open"))
+        fprintf(stderr, "not:   list %s \"%s\" class %u: %d entries, %#x\n", h->path, h->name ? h->name : "*", (unsigned)cls,
+                count, st);
     if (used && poke(c->q.pid, info, buf, used)) {
         free(buf);
         done(c, STATUS_ACCESS_VIOLATION);
