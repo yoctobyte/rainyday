@@ -470,3 +470,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-27: **riscv32 hibernates**: riscv64's hibernate.c and hibstub.S, now for both widths. s4test.sh ARCH=riscv32 ok: 1 CPU,
   TWICE with 4, FULL with 3, DAMAGE, SWAP=1, DEVS=mmio and pci, 2 GB with CPU=max; archtest riscv32. It showed the image's own bug
   (0067). QEMU only.
+- 2026-12-27: **ARMv7 hibernates** (arch/arm/hibernate.c, hibstub.S): as aarch64, but the stub's page is at an address of a program's
+  (TTBR0 has only the lower half, RAM may be in the upper). s4test.sh ARCH=armv7 ok: 1 CPU, TWICE with 4, FULL with 3, DAMAGE, SWAP=1,
+  DEVS=mmio and pci, 3 GB, GICv3, a Cortex-A7 entered in hypervisor mode; six more runs with 2 CPUs; archtest armv7. QEMU only.

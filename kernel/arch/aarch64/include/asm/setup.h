@@ -33,7 +33,7 @@ int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it di
 void hib_load(struct blkdev *d);        /* (hibimage.c) */
 static inline void arch_hib_resume(struct blkdev *d) { hib_load(d); }   /* at boot: an image on d taken back (no return), else nothing */
 void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
-#else                                   /* (32-bit ARM has this file too) */
+#else                                   /* (ARMv6 has this file too) */
 static inline int arch_suspend_cpu(void) { return 0; }
 static inline int arch_can_hibernate(void) { return 0; }
 static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }

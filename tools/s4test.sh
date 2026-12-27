@@ -34,7 +34,7 @@
 #   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
-#   ARCH=aarch64, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
+#   ARCH=aarch64, armv7, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -310,16 +310,17 @@ fi
 echo S4-DONE
 /bin/off
 EOS
-[[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-$arch
+[[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-${arch/armv7/arm}
 [[ $arch == i686 ]] && export BUSYBOX_RUN=env       # (this PC runs it)
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
   riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;;
+  armv7) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-cortex-a15}") ;;
   riscv32) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv32}") ;;
   loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
   ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
-qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}
+qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}; qemu_arch=${qemu_arch/armv7/arm}
 soft=0; [[ $arch == riscv* ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")

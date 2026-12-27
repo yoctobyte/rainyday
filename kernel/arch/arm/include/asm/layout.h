@@ -37,6 +37,7 @@ extern unsigned long long ram_base;
 
 #ifndef ARCH_MACHINE                         /* (armv6 has its own) */
 #define ARCH_MACHINE "armv7l"                /* uname's machine */
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_PLATFORM "v7l"                  /* AT_PLATFORM: musl chooses its atomics by it */
 #endif
 #define ELF_MACHINE 40                       /* EM_ARM */

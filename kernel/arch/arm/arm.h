@@ -47,9 +47,12 @@ static inline void its_resume(void) { }
 /* setup.c */
 uint64_t boot_noise(void);              /* before anything is set up: a number that differs from boot to boot */
 long psci(uint32_t fn, uint32_t a, uint32_t b, uint32_t c);    /* -1 (not supported) without PSCI */
+#define PSCI_CPU_OFF    0x84000002u
 #define PSCI_CPU_ON     0x84000003u
+#define PSCI_AFFINITY_INFO 0x84000004u      /* 0 on, 1 off, 2 on its way */
 #define PSCI_SYSTEM_OFF 0x84000008u
 #define PSCI_SYSTEM_RESET 0x84000009u
+#define PSCI_FEATURES   0x8400000Au
 
 /* signal.c */
 struct trapframe;
