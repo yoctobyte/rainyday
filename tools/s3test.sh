@@ -40,7 +40,7 @@ cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$he
 rounds=${ROUNDS:-2}
 smp=${SMP:-1}
 port=$((20000 + RANDOM % 20000))
-work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX") || exit 1
 trap 'rm -r -f "$work"' EXIT
 devs=; drive=()
 n=0; nvd=0; letters=abcd

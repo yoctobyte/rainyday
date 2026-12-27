@@ -100,3 +100,8 @@ a hardware-reduced machine's GED powers off (microvm: done).
   shift state too): every key is let go before both sleeps now, as Linux does (input_sleep). **The PS/2 mouse** was dead after each
   suspend to RAM (only the keyboard's port was set up again): reset and reporting again now. s3test.sh INPUT=1 (both failed before,
   x86-64 and i686; ok now with 1 and 3 CPUs), s4test.sh DEVS= holds a key too (x86-64, aarch64 ok).
+- 2026-12-27: **a hibernation image could come back with wrong bytes** (every arch, since images are compressed): the page with the
+  stack the writer itself runs on was packed while it changed, and a match against bytes that were no longer what had been put out
+  gave the reader something else in a part of the page that had not changed. The stream's check cannot see it. Seen on riscv32 as
+  write(2) returning 1 instead of 5 after the wake, 18 of 28 runs; followed with a watchpoint through QEMU's gdb port. Each page is
+  packed from a copy now: 28 runs, none. (Swap's packing was right: its page is unmapped everywhere first.)

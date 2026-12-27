@@ -146,11 +146,12 @@ static int hib_extents(uint64_t *next, uint64_t *npages)
 #define HIB_IO      (BLK_MAX_SECTORS * 512)
 static struct {
     uint8_t io[HIB_IO];
-    uint8_t page[PAGE_SIZE];
+    uint8_t page[PAGE_SIZE], still[PAGE_SIZE];
     struct lz_state lz;
 } hib_scratch __attribute__((aligned(4096)));
 #define hib_io   hib_scratch.io
 #define hib_page hib_scratch.page
+#define hib_still hib_scratch.still
 #define hib_lz   hib_scratch.lz
 static uint32_t hib_fill;               /* bytes in hib_io: to write, or (reading) the next to take */
 static uint64_t hib_sect, hib_end;      /* the next sector of the stream; the disk's end */
@@ -158,7 +159,8 @@ static struct blkdev *hib_dev;
 /* the stream's check: its bytes as they go to the disk and come back
    (FNV-1a). Not the pages': some change while the image is written (the
    writer's stack, these counters, the disk's rings), harmless as they are
-   not used after a resume, but never the same twice. */
+   not used after a resume, but never the same twice. (Harmless only as
+   each byte is read once: put_page.) */
 static uint64_t hib_check;
 
 static void stream_check(const uint8_t *b, uint32_t n)
@@ -204,8 +206,12 @@ static int put_flush(void)
     return 0;
 }
 
-static int put_page(const uint8_t *pg)
+/* packed from a copy: the stack this runs on is in one of the pages. A page
+   that changes under the compressor (what was put out as it stood, then
+   matched as it is now) comes back wrong where it did not change, too */
+static int put_page(const uint8_t *live)
 {
+    const uint8_t *pg = memcpy(hib_still, live, PAGE_SIZE);
     const uint64_t *w = (const uint64_t *)pg;
     int zero = 1;
     for (unsigned i = 0; i < PAGE_SIZE / 8; i++)
