@@ -56,6 +56,10 @@ struct fs_ops {
     int (*writeback)(struct inode *ip);
     /* write one cached page back (bdflush: a page a shared mapping wrote) */
     int (*writepage)(struct inode *ip, uint64_t index);
+    /* the inode whose cached pages these are, where they can be written (an
+       overlay's upper file; 0: its own): a mapping's write is marked there,
+       so reclaim on that filesystem sees it */
+    struct inode *(*backing)(struct inode *ip);
     /* FS_IOC_FIEMAP, FIBMAP: the file's extents from byte start (at most
        max, in order; written back first), how many; *last: the file has
        none after them (0: none mapped / no such op: EOPNOTSUPP) */

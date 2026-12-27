@@ -861,6 +861,14 @@ static int ovl_writepage(struct inode *ip, uint64_t index)
     return up ? fs_writepage(up, index) : 0;
 }
 
+/* a mapping's write marked on the upper file, whose pages they are (never
+   a lower one: nothing may write a lower layer; none yet: on this inode) */
+static struct inode *ovl_backing(struct inode *ip)
+{
+    struct onode *n = node(ip);
+    return n->up;                       /* (real() is the upper whenever there is one) */
+}
+
 static int ovl_fsync(struct inode *ip, int datasync)
 {
     struct inode *up = node(ip)->up;
@@ -939,6 +947,7 @@ static struct fs_ops ovl_ops = {
     .getpage = ovl_getpage,
     .writeback = ovl_writeback,
     .writepage = ovl_writepage,
+    .backing = ovl_backing,
     .fiemap = ovl_fiemap,
     .tmpfile = 1,
 };

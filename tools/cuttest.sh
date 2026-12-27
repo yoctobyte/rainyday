@@ -32,6 +32,7 @@ for ((r = 1; r <= rounds; r++)); do
   con=$work/u/console
   tr -d '\r' < "$con" | grep -a '^cutchurntest: kept ' | awk '{print $3, $4, "keep"}' >> "$kept"
   tr -d '\r' < "$con" | grep -a '^cutchurntest: shrinkable ' | awk '{print $3, $4, "shr"}' >> "$kept"
+  tr -d '\r' < "$con" | grep -a '^cutchurntest: cutting ' | awk '{print $3, $4, $5}' >> "$work/cuts.txt"
   n=$(tr -d '\r' < "$con" | grep -ac '^cutchurntest: kept ')
   echo "cuttest: round $r cut at ${cut}s: $n keep files fsynced; $(tr -d '\r' < "$con" | grep -a 'keep files read back\|no swap file\|swap file on it' | sed 's/^cutchurntest: //' | tr '\n' ' ')"
   if tr -d '\r' < "$con" | grep -aq 'FAIL\|panic\|trap'; then
@@ -56,13 +57,19 @@ for ((r = 1; r <= rounds; r++)); do
   cp "$work/fsck2.txt" "$work/fsck2-$r.txt"     # (each round's repairs kept: what a FAIL's file went through)
   e2fsck -fn "$img" > "$work/fsck3.txt" 2>&1 || { echo "cuttest: FAIL round $r: still not clean after e2fsck -fy"; tail -5 "$work/fsck3.txt"; fails=$((fails + 1)); }
   # every keep file fsynced so far: there, byte for byte
-  python3 - "$img" "$kept" > "$work/check.txt" <<'EOF' || fails=$((fails + 1))
+  touch "$work/cuts.txt"
+  python3 - "$img" "$kept" "$work/cuts.txt" > "$work/check.txt" <<'EOF' || fails=$((fails + 1))
 import subprocess, sys
 img, kept = sys.argv[1], sys.argv[2]
 def size(r, n): return 4096 * (1 + (n * 7 + r) % 37) + (n * 13 + r) % 123
 def body(r, n):
     return bytes((r * 131 + n * 7 + i + (i >> 12) * 29) & 0xff for i in range(size(r, n)))
 bad = 0; pairs = [l.split() for l in open(kept) if l.strip()]
+cuts = {}                               # (r, n): the smallest length a shrink was told to cut it to
+for l in open(sys.argv[3]):
+    f = l.split()
+    if len(f) == 3:
+        k = (int(f[0]), int(f[1])); cuts[k] = min(cuts.get(k, 1 << 40), int(f[2]))
 shr = 0
 for r, n, kind in pairs:
     r, n = int(r), int(n)
@@ -72,7 +79,11 @@ for r, n, kind in pairs:
     want = body(r, n)
     if kind == "shr":
         shr += 1
-        ok = "Inode:" in st and len(got) <= len(want) and got == want[:len(got)]
+        c = cuts.get((r, n))
+        # (a cut caught halfway: the old size over the new end's zeros, bytes
+        # asked away; the block with the new end may be its old self or zeroed)
+        ok = "Inode:" in st and len(got) <= len(want) and (got == want[:len(got)] or (
+             c is not None and got[:c] == want[:c] and all(g == 0 or g == w for g, w in zip(got[c:], want[c:]))))
     else:
         ok = got == want
     if not ok:

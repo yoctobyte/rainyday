@@ -136,6 +136,17 @@ static int check_keeps(void)
         struct stat st;
         size_t sz = keep_size(r, n);
         int ok = fd >= 0 && fstat(fd, &st) == 0 && (shr ? (size_t)st.st_size <= sz : (size_t)st.st_size == sz);
+        long cut_at = -1;               /* (the smallest cut told: zeros from it on are allowed) */
+        if (shr) {
+            char c[300];
+            snprintf(c, sizeof c, M "/cut-%d-%d", r, n);
+            FILE *cf = fopen(c, "r");
+            if (cf) {
+                if (fscanf(cf, "%ld", &cut_at) != 1)
+                    cut_at = -1;
+                fclose(cf);
+            }
+        }
         if (shr && ok)
             sz = (size_t)st.st_size;    /* (truncated or not: what is left as written) */
         char why[160] = "";
@@ -153,7 +164,7 @@ static int check_keeps(void)
             }
             shorts += got != (ssize_t)k;
             for (size_t i = 0; ok && i < (size_t)got; i++)
-                if (buf[i] != keep_byte(r, n, at + i)) {
+                if (buf[i] != keep_byte(r, n, at + i) && !(cut_at >= 0 && at + i >= (size_t)cut_at && buf[i] == 0)) {     /* (past the cut: as written, or zeros) */
                     size_t j = i;
                     while (j < (size_t)got && buf[j] != keep_byte(r, n, at + j))
                         j++;
@@ -327,8 +338,33 @@ int main(void)
                 snprintf(q, sizeof q, M "/shr-%d-%d", round, k);
                 struct stat qs;         /* (only ever shorter: a longer length is a hole, zeros) */
                 off_t to = (off_t)(rnd() % (keep_size(round, k) + 1));
-                if (stat(q, &qs) == 0 && to < qs.st_size)
-                    truncate(q, to);
+                if (stat(q, &qs) == 0 && to < qs.st_size) {
+                    /* the cut told first (and kept on the disk): a power cut in
+                       the middle of it may leave the old size over the new
+                       end's zeros (inode and extent leaf are separate blocks,
+                       written in either order), bytes the program asked away */
+                    char c[64], v[32];
+                    snprintf(c, sizeof c, M "/cut-%d-%d", round, k);
+                    long had = -1;
+                    FILE *cf = fopen(c, "r");
+                    if (cf) {
+                        if (fscanf(cf, "%ld", &had) != 1)
+                            had = -1;
+                        fclose(cf);
+                    }
+                    if (had < 0 || to < had) {
+                        int cfd = open(c, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        snprintf(v, sizeof v, "%ld\n", (long)to);
+                        int ok = cfd >= 0 && write(cfd, v, strlen(v)) == (ssize_t)strlen(v) && fsync(cfd) == 0;
+                        if (cfd >= 0)
+                            close(cfd);
+                        if (!ok || !dir_sync())
+                            break;
+                        printf("cutchurntest: cutting %d %d %ld\n", round, k, (long)to);
+                    }
+                    if (truncate(q, to) < 0)
+                        break;
+                }
             }
             break;
         default:

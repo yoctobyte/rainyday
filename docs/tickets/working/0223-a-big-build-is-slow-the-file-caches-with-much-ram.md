@@ -50,3 +50,14 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   extents and each round's e2fsck lines on its inode.
 - 2026-12-27: the kernel session's cuttest find (shr-7-21, fsynced data lost) explained: not a stale cached page. The inode on the disk was the old one (72 sectors: all 8 blocks and a leaf), the leaf and tail block the new: cutchurntest's own truncate to 7134, never synced, cut between its blocks' writes. Its generator replayed for round 7 cuts that file to exactly 7134. The other case of the two was not looked at. The test is to say what it cuts (kernel session)
 - 2026-12-27: fsync, msync and a mapping's end wrote every cached page of the file again, since a1304738 all that read() had cached too (a big file read, then one byte fsynced: all of it written). Now only the pages getpage ever handed out (a range in ext2_info), which a mapping may have written; the others are the same as their blocks. readcachetest changes a cached page's block on the disk behind the kernel and sees the fsync leave it alone
+- 2026-12-27 (kernel session): both cuttest failures were the test's own
+  unsynced shrink caught halfway (rainyday-2's replay for shr-7-21; for
+  shr-4-3 the generator cuts it to 39398, and with the tail block not yet
+  zeroed on the disk the zeros start at the next block, 40960). The test
+  now tells each shrink first (a synced cut-R-N file and a "cutting" line)
+  and takes, past the smallest cut, a byte as written or zero; anything
+  else still fails. Also: a page written through an overlay is marked on
+  the upper file (fs op backing; never a lower one), so ext2_reclaim sees
+  it (rainyday-2's find, from reading). At 044237a7: quick list 182/182,
+  overlaytest flushtest readcachetest mmaptest shmsharetest memcgtest,
+  cuttest seed 34 12 cuts (891 keep files) ok; i686 aarch64 riscv64 esp32s3.

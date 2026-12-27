@@ -881,6 +881,12 @@ struct inode *fs_mdirty_take(void)
 
 void fs_page_dirtied(struct inode *ip, uint64_t index)
 {
+    for (int depth = 0; depth < 4 && ip->ops && ip->ops->backing; depth++) {   /* (overlays over overlays) */
+        struct inode *b = ip->ops->backing(ip);
+        if (!b)
+            break;
+        ip = b;
+    }
     if (!ip->ops || !ip->ops->writepage)
         return;
     if (!ip->mdirty_any) {              /* (first since the last time: on the list, held) */
