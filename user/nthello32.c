@@ -15,6 +15,7 @@ __declspec(dllimport) void __stdcall RtlUnwind(void *, void *, void *, void *);
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, DWORD, DWORD, DWORD);
 __declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char *);
 __declspec(dllimport) void *__stdcall GetProcAddress(HANDLE, const char *);
+__declspec(dllimport) DWORD __stdcall GetLogicalDrives(void);
 
 static void say_n(const char *m, DWORD l)
 {
@@ -227,6 +228,8 @@ void start(void)
         else
             say("nthello32: big reserve failed\n");
     }
+    if (GetLogicalDrives() & 1u << 2)   /* (C:: ProcessDeviceMap, which Wine's wow64 leaves out: notext's, 0226) */
+        say("nthello32: drives ok\n");
     {
         static struct reg *volatile urg;
         struct reg rg = { 0, (void *)uhandler, 0 };

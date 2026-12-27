@@ -1129,6 +1129,21 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
         return notext_NtWow64Call(6 | id << 8, args);
     if (table != 0 || id >= WOW64MAP_N || wow64map[id] == 0xFFFF)
         return NOTEXT_STATUS_INVALID_SYSTEM_SERVICE;
+    if (id == 161 && args[1] == 0x17) { /* NtQueryInformationProcess(ProcessDeviceMap): Wine's wow64 has no case for it
+                                           (its kernelbase asks mountmgr), ReactOS's kernel32 asks it for GetLogicalDrives:
+                                           the Query part (DriveMap, DriveType[32]) the same 36 bytes in both (0226) */
+        BYTE b[36];
+        ULONG got = 0;
+        if (args[3] != 36)
+            return 0xC0000004;          /* STATUS_INFO_LENGTH_MISMATCH */
+        NTSTATUS st = NtQueryInformationProcess((HANDLE)(LONG_PTR)(LONG)args[0], 0x17, b, 36, &got);
+        if (st >= 0) {
+            memcpy((void *)(ULONG_PTR)args[2], b, 36);
+            if (args[4])
+                *(ULONG *)(ULONG_PTR)args[4] = got;
+        }
+        return st;
+    }
     switch (id) {                       /* (the file calls that name a path: system32's redirected, above) */
     case 39: return notext_wow64_redirect(real, wow64map[id], args, 2, 11);    /* NtCreateFile */
     case 122: return notext_wow64_redirect(real, wow64map[id], args, 2, 6);    /* NtOpenFile */
