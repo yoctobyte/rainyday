@@ -471,7 +471,9 @@ if [ -e /bin/nthello.exe ]; then
       if [ -f /bin/x86/ntcon.exe ]; then   # (0225: NOT's console for a 32-bit program, on a terminal: its requests
         #  in i386's layout; Ctrl+C: kernel32's i386 control routine on a WoW64 thread)
         printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > /tmp/con32.in   # (the 64-bit run's)
+        (sleep 20; kill -USR2 $notpid 2>/dev/null) & dw=$!   # (still not done by then: NOT's waiting calls and consoles dumped, 0127)
         PTYRUN_WAIT_MS=25000 timeout 60 ptyrun /tmp/con32.raw /tmp/con32.in 45 /bin/x86/ntcon.exe /tmp/ntcon32.out 2> /tmp/pty32.err
+        kill $dw 2>/dev/null
         echo "rulsw: x86 app ntcon: status $?"; sed "s|^|rulsw: x86 app |" /tmp/ntcon32.out; sed "s|^|rulsw: x86 app ntcon ptyrun> |" /tmp/pty32.err
       fi
       prev='^$'   # (the app before's window: its last picture comes at its destruction, maybe after the clean-up below)
