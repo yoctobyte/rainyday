@@ -346,9 +346,11 @@ static int ext2_last(struct mount *m, int force)
     for (struct mount *c = mounts; c; c = c->next)
         if (c != m && ext2_of(c) == f)
             return 0;
+    /* (pages mapped and written, unmapped since: written now; first, as a
+       file waiting for it is held, and an overlay's holds its layers) */
+    uvm_flush_mapped();
     if (ovl_uses(f))                    /* (a layer of an overlay: busy; lazily: it stays mounted, unseen) */
         return force ? 0 : -EBUSY;
-    uvm_flush_mapped();                 /* (pages mapped and written, unmapped since: theirs too) */
     return ext2_umount(f, force);
 }
 
@@ -791,6 +793,7 @@ struct mount *mount_ns_copy(struct ns *from, struct ns *to)
 /* a namespace gone: its mounts go (open files keep theirs) */
 void mount_ns_free(struct ns *ns)
 {
+    uvm_flush_mapped();                 /* (as sys_umount: a container's overlay goes with it) */
     if (ns->mnt.root)
         detach_tree(ns->mnt.root);
     ns->mnt.root = 0;
@@ -1201,6 +1204,10 @@ long sys_umount(unsigned long target, int flags)
         return -EPERM;
     if (!(target = ustr(target, 4096, 0)))
         return -EFAULT;
+    /* (a file a mapping wrote is held till it is written, unmapped since or
+       not: written now, or an overlay it is on would stay for good, and
+       with it its layers' disk) */
+    uvm_flush_mapped();
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)target, &p);
     if (r < 0)

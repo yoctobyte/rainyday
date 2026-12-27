@@ -217,6 +217,8 @@ struct ext2_info {
     struct elock lock;                  /* the file's block map, or the directory's entries (ilock) */
     uint64_t ncached;                   /* its pages in the page cache */
     int used;                           /* its cached pages found again since the reclaim's hand passed (ext2_reclaim) */
+    uint64_t given, given_end;          /* pages [given, given_end) of it were handed out by getpage: a mapping may
+                                           have written them. The others are read()'s, the same as their blocks */
 };
 
 static struct fs_ops ext2_ops;
@@ -2130,9 +2132,16 @@ static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 
 static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
 {
+    struct ext2_info *in = info(ip);
     *pa = 0;
     if (index * PAGE_SIZE >= ip->size)
         return 0;
+    if (in->given == in->given_end)
+        in->given = index, in->given_end = index + 1;
+    else if (index < in->given)
+        in->given = index;
+    else if (index >= in->given_end)
+        in->given_end = index + 1;
     if (index < ip->npages && ip->pages[index]) {
         *pa = ip->pages[index];
         info(ip)->used = 1;
@@ -2199,13 +2208,15 @@ static long ext2_write(struct inode *ip, uint64_t off, const void *buf, uint64_t
     return write_range(ip, off, buf, n, 1);
 }
 
-/* shared writable mappings changed cached pages: put them on the disk */
+/* shared writable mappings changed cached pages: put them on the disk
+   (only those ever handed out: an fsync does not write again all that
+   read() left in the cache, ticket 0223) */
 static int ext2_writeback_unl(struct inode *ip)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->gone || fs->readonly)
         return 0;
-    for (uint64_t i = 0; i < ip->npages && i * PAGE_SIZE < ip->size; i++) {
+    for (uint64_t i = info(ip)->given; i < info(ip)->given_end && i < ip->npages && i * PAGE_SIZE < ip->size; i++) {
         if (!ip->pages[i])
             continue;
         uint64_t n = ip->size - i * PAGE_SIZE < PAGE_SIZE ? ip->size - i * PAGE_SIZE : PAGE_SIZE;

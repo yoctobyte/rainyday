@@ -4,13 +4,14 @@
    mount of the same layers shows), renames (a lower directory's is EXDEV),
    an unlinked open file, a mapped one, a program run from it, a tmpfile,
    layers never written, read-only without an upper, statfs, the new mount
-   API, busy and unmounted. Layers on a tmpfs, and on ext2 where a loop device
+   API, busy and unmounted, one in a namespace that ends. Layers on a tmpfs, and on ext2 where a loop device
    and mke2fs are there. Runs on Linux too (as root, or in
    "unshare -Urm" with OVL_USERX=1). Prints "overlaytest: ok". */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -296,6 +297,34 @@ static void more(void)
     close(fs);
 }
 
+/* a namespace of its own (a container) with an overlay in it, a file there
+   written through a mapping, and the process gone with both: the write is in
+   the upper layer, and the layers' filesystem is free again (main unmounts) */
+static void container(void)
+{
+    mkdir("cu", 0755), mkdir("cw", 0755), mkdir("cm", 0755);
+    pid_t c = fork();
+    if (c == 0) {
+        char o[100];
+        snprintf(o, sizeof o, "lowerdir=l1,upperdir=cu,workdir=cw%s", extra);
+        if (unshare(CLONE_NEWNS) < 0 || mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) < 0 ||
+            mount("overlay", "cm", "overlay", 0, o) < 0)
+            _exit(1);
+        int fd = open("cm/f", O_RDWR | O_CREAT, 0644);
+        if (fd < 0 || write(fd, "boxed", 5) != 5)
+            _exit(2);
+        char *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED)
+            _exit(3);
+        p[0] = 'B';
+        _exit(0);
+    }
+    int st = -1;
+    waitpid(c, &st, 0);
+    CHECK(st == 0, "an overlay in a namespace of its own");
+    CHECK(is("cu/f", "Boxed"), "what a mapping there wrote, the process gone");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "child"))
@@ -309,6 +338,7 @@ int main(int argc, char **argv)
     }
     layers();
     more();
+    container();
     CHECK(chdir("/tmp") == 0 && umount("/tmp/ovl") == 0, "the layers' tmpfs unmounted");
     if (!*extra && system("d=/tmp/ovl.img; dd if=/dev/zero of=$d bs=1M count=24 2>/dev/null && "
                           "mke2fs -F $d >/dev/null 2>&1 && mount -o loop -t ext2 $d /tmp/ovl 2>/dev/null") == 0 &&
@@ -316,6 +346,7 @@ int main(int argc, char **argv)
         where = "ext2";
         layers();
         more();
+        container();
         printf("overlaytest: on ext2 too\n");
         CHECK(chdir("/tmp") == 0 && umount("/tmp/ovl") == 0, "the layers' disk unmounted");
     } else {

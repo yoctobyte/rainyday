@@ -4,10 +4,13 @@
    where there is no such image): files read, written, cut, lengthened, punched, mapped and
    reopened at random, each read compared with a copy kept in memory,
    while a child takes and gives back most of the free memory, so that the
-   cache is reclaimed under it. And: a file read shows in Cached. */
+   cache is reclaimed under it. And: a file read shows in Cached, and an
+   fsync leaves the pages read() cached alone. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fiemap.h>
+#include <linux/fs.h>
 #include <linux/loop.h>
 #include <signal.h>
 #include <stdint.h>
@@ -51,6 +54,34 @@ static long meminfo(const char *key)
     if (f)
         fclose(f);
     return v;
+}
+
+/* the byte of the disk under fd's byte at off (0: not found) */
+static uint64_t where(int fd, uint64_t off)
+{
+    static union { struct fiemap m; char room[sizeof(struct fiemap) + sizeof(struct fiemap_extent)]; } u;
+    memset(&u, 0, sizeof u);
+    u.m.fm_start = off & ~4095ull;
+    u.m.fm_length = 4096;
+    u.m.fm_extent_count = 1;
+    if (ioctl(fd, FS_IOC_FIEMAP, &u.m) < 0 || u.m.fm_mapped_extents != 1)
+        return 0;
+    return u.m.fm_extents[0].fe_physical + (off - u.m.fm_extents[0].fe_logical);
+}
+
+/* a page of big changed on the disk behind the kernel's back: still so
+   after an fsync that had another byte to write? (then put right) */
+static int left_alone(int big, uint64_t page, uint64_t other)
+{
+    int d = open("/tmp/rc/disk", O_RDWR);
+    uint64_t at = where(big, page);
+    char c = 0;
+    int ok = d >= 0 && at && fsync(big) == 0 && pwrite(d, "x", 1, (off_t)at) == 1 &&
+             pwrite(big, "K", 1, (off_t)other) == 1 && fsync(big) == 0 && pread(d, &c, 1, (off_t)at) == 1;
+    if (ok)
+        pwrite(d, "K", 1, (off_t)at);
+    close(d);
+    return ok ? c == 'x' : -1;
 }
 
 static int disk(void)
@@ -118,6 +149,8 @@ int main(int argc, char **argv)
     printf("readcachetest: Cached %ld kB, after reading 1500 kB %ld kB\n", c0, c1);
     if (own)                       /* (on Linux its writes cached it) */
         check("what read() read is in the page cache", whole && c1 - c0 >= 1400);
+    if (own)
+        check("an fsync does not write again what read() cached", left_alone(big, 409600, 700000) == 1);
     char *m = mmap(0, FMAX, PROT_READ, MAP_SHARED, big, 0);
     int tail = m != MAP_FAILED && m[FMAX - 6] == 'K';
     for (int i = FMAX - 5; tail && i % 4096; i++)

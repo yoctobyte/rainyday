@@ -132,3 +132,4 @@ Done when:
   2a0fcdd5: ok. Not explained: one earlier run (before the rename) had an
   announced shr- file at its full length with 47684 zero bytes, seen by
   the host; not seen again in 16 cuts since (the sequence differs now).
+- 2026-12-27: a file written through a mapping on an overlay is held till bdflush has written it (6110c229): the overlay's umount found it open and stayed in memory for good, and its layers' disk could never be unmounted (EBUSY; overlaytest on ext2 failed on main). umount and the end of a mount namespace write the list first; overlaytest: an overlay in a namespace that ends
