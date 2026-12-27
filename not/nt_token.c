@@ -675,3 +675,54 @@ void nt_access_check(struct call *c)
     }
     done(c, STATUS_SUCCESS);
 }
+
+/* NtQuerySecurityObject(handle, SECURITY_INFORMATION, SECURITY_DESCRIPTOR *, length, ULONG *needed): every object's
+   the same, as NT's for what this user made: its owner the token's user, its group the machine's None, its DACL
+   Everyone's full access (NOT keeps no per-object security; NtAccessCheck allows what this one allows). Self-
+   relative, so the same for a 32-bit caller. (Git for Windows refuses a repository whose owner it cannot read as
+   its own user: "dubious ownership") */
+void nt_query_security_object(struct call *c)
+{
+    sids_init();
+    uint32_t want = (uint32_t)arg(c, 1), room = (uint32_t)arg(c, 3);
+    uint8_t b[256] = { 1, 0 };          /* (Revision 1) */
+    uint16_t ctl = 0x8000;              /* SE_SELF_RELATIVE */
+    size_t n = 20;
+    uint32_t off;
+    if (want & 1) {                     /* OWNER_SECURITY_INFORMATION */
+        off = (uint32_t)n;
+        memcpy(b + 4, &off, 4);
+        memcpy(b + n, sids[S_USER], sidlen[S_USER]), n += sidlen[S_USER];
+    }
+    if (want & 2) {                     /* GROUP_SECURITY_INFORMATION */
+        off = (uint32_t)n;
+        memcpy(b + 8, &off, 4);
+        memcpy(b + n, sids[S_NONE], sidlen[S_NONE]), n += sidlen[S_NONE];
+    }
+    if (want & 4) {                     /* DACL_SECURITY_INFORMATION: one ACCESS_ALLOWED_ACE, Everyone, GENERIC_ALL's */
+        uint16_t acesz = (uint16_t)(8 + sidlen[S_EVERYONE]), aclsz = (uint16_t)(8 + acesz), one = 1;
+        uint32_t mask = 0x1F01FF;       /* (FILE_ALL_ACCESS) */
+        off = (uint32_t)n;
+        memcpy(b + 16, &off, 4);
+        ctl |= 0x4;                     /* SE_DACL_PRESENT */
+        b[n] = 2, b[n + 1] = 0;         /* ACL: AclRevision 2 */
+        memcpy(b + n + 2, &aclsz, 2), memcpy(b + n + 4, &one, 2), memset(b + n + 6, 0, 2);
+        uint8_t *a = b + n + 8;
+        a[0] = 0, a[1] = 0;             /* ACCESS_ALLOWED_ACE_TYPE, no flags */
+        memcpy(a + 2, &acesz, 2), memcpy(a + 4, &mask, 4), memcpy(a + 8, sids[S_EVERYONE], sidlen[S_EVERYONE]);
+        n += aclsz;
+    }
+    memcpy(b + 2, &ctl, 2);
+    if (arg(c, 4)) {
+        uint32_t l = (uint32_t)n;
+        if (poke(c->q.pid, arg(c, 4), &l, 4)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+    }
+    if (room < n) {
+        done(c, 0xC0000023u);           /* STATUS_BUFFER_TOO_SMALL */
+        return;
+    }
+    done(c, poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}

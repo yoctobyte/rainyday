@@ -340,7 +340,7 @@ handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_li
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
 /* access tokens (nt_token.c) */
 handler nt_open_process_token_ex, nt_duplicate_token, nt_query_information_token, nt_set_information_token,
-    nt_adjust_privileges_token, nt_privilege_check, nt_access_check;
+    nt_adjust_privileges_token, nt_privilege_check, nt_access_check, nt_query_security_object;
 const char *token_user_sid(void);
 void token_domain_sid(uint8_t *d);               /* S-1-5-21-...: the one user's SID */
 void token_process_gone(int pid);

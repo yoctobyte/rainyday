@@ -17,7 +17,7 @@
    thread still spinning. "crash":
    an access violation nobody handles: the process ends with 0xC0000005.
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
-       -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
+       -lkernel32 -ladvapi32 -lgcc   (libgcc: ___chkstk_ms, the stack probe of the big array) */
 #include <windows.h>
 #include <winternl.h>
 #include "../not/kusd_clock.h"
@@ -394,6 +394,21 @@ void start(void)
         say("ntm3: counter mapping moves with the clock\n");
     else
         say_num("ntm3: counter mapping moved (us)", (c1 - c0) / 1000);
+    {   /* a file's security: its owner the token's user (NtQuerySecurityObject; Git's "dubious ownership" check) */
+        static BYTE sd[512], tu[128];
+        DWORD need = 0, tl = 0;
+        PSID owner = 0;
+        BOOL def = 0, dacl = 0, dd = 0;
+        PACL acl = 0;
+        HANDLE tok = 0;
+        BOOL ok = GetFileSecurityW(L"C:\\", OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                   DACL_SECURITY_INFORMATION, sd, sizeof sd, &need) &&
+                  GetSecurityDescriptorOwner(sd, &owner, &def) && owner &&
+                  GetSecurityDescriptorDacl(sd, &dacl, &acl, &dd) && dacl &&
+                  OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok) &&
+                  GetTokenInformation(tok, TokenUser, tu, sizeof tu, &tl) && EqualSid(owner, ((TOKEN_USER *)tu)->User.Sid);
+        say(ok ? "ntm3: a file's owner is the token's user\n" : "ntm3: a file's owner is not the token's user\n");
+    }
     /* drives and volumes: ProcessDeviceMap, FileFsAttributeInformation; no job */
     DWORD drives = GetLogicalDrives();
     WCHAR fsname[16] = { 0 };

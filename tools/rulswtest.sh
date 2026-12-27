@@ -74,7 +74,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute
   -Wl,--subsystem,console -o "$work/ntraw.exe" "$here/../user/ntraw.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -nostdlib -e start \
-  -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
+  -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -ladvapi32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenutext.exe" "$here/../user/ntmenutext.c" || exit 1   # (0154: menu text set, read back)
@@ -800,7 +800,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' 'tagged handle bits ignored' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'mapped files the same, or not' 'file information by handle, its index' 'temp file names unique' 'byte-range locks right' 'a lock waits till the range is let go' 'files and sections duplicated' 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' "a file's owner is the token's user" 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'mapped files the same, or not' 'file information by handle, its index' 'temp file names unique' 'byte-range locks right' 'a lock waits till the range is let go' 'files and sections duplicated' 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
