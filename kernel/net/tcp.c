@@ -755,7 +755,10 @@ static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dpo
                 pick_listener(&p, t, t->lip != 0);
             continue;
         }
-        if (t->rip == src && t->rport == sport && (!t->lip || t->lip == dst))
+        /* (a CLOSED one waits only for its socket to let it go: a new
+           connection on the same ports is the listener's, as Linux's
+           closed sockets are out of its hash; found, its SYN was refused) */
+        if (t->rip == src && t->rport == sport && (!t->lip || t->lip == dst) && t->state != CLOSED)
             return t;
     }
     return p.best;
