@@ -1,0 +1,36 @@
+---
+id: 0223
+type: bug
+area: fs
+prio: 75
+parent: 
+blocked-by:
+owner:
+created: 2026-12-27
+summary: A gcc 14.3 build on a 24 GB, 4-CPU KVM guest did not end in 6 hours (1297a0c3, reported by the Nodisx session); 63 min on Linux.
+---
+
+# 0223 A big build is slow: the file caches with much RAM
+
+The same guest built gcc 4.7.4 and 4.8.5 in 74 and 72 min, 2.2 times Linux's
+time; 14.3 (three jobs, a compile of up to 6.8 GB) was not done after 6 h.
+
+Known causes:
+1. The block cache's hash had 4096 buckets whatever its size: 190 blocks to a
+   bucket with 24 GB, walked for every block with the big lock held. Fixed.
+2. read() uses the block cache only (an eighth of RAM); the page cache, which
+   takes all that is free, is filled by mmap alone. A build that reads more
+   than that eighth reads the disk again and again, with RAM free.
+3. Page faults cost more than Linux's: three cc1plus 19 s of kernel time
+   each, Linux 1.1 s (170 s against 153 s in all).
+
+Not a cause, as measured: memory nearly all in use (three cc1plus and a memory
+hog: 33-35 s, Linux 7.3 44-46 s).
+
+Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
+
+## Log
+
+- 2026-12-27: opened.
+- 2026-12-27: open -> working.
+- 2026-12-27: the block cache's hash is as large as the cache. 8 GB guest, chains as long as 24 GB's (192): read() 460 us a call to 118, 1.1 GB written in 13.4 s to 4.4, a sync's kernel time 5.7 s to 2.4. Whether this alone ends the 14.3 build in time: not known, the Nodisx session reruns that rung before and after

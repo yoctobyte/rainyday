@@ -27,7 +27,6 @@ CONFIG_TTY_RING ?= 4096     # a terminal's input and output rings, bytes each
 CONFIG_PIPE_SIZE ?= 65536   # a pipe's buffer, bytes (a power of two, at least 4096: PIPE_BUF)
 CONFIG_NCONS    ?= 12       # consoles (/dev/tty1..N), each made when first used
 CONFIG_PTIMERS  ?= 128      # POSIX timers, all processes together
-CONFIG_BCACHE_HASH ?= 4096  # the block cache's hash buckets
 CONFIG_NET_LOOP ?= 32       # frames to ourselves, queued
 CONFIG_ARP_PENDING ?= 64    # packets waiting for one neighbour's address (IPv4's and IPv6's)
 CONFIG_ND_MAX ?= 32         # IPv6 neighbours known

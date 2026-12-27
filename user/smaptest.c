@@ -74,7 +74,7 @@ static void one(const char *what, const char *kind, void *addr, int ac)
     if (WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV)
         return;
     if (WIFEXITED(st) && WEXITSTATUS(st) == 3) {
-        snprintf(note + strlen(note), sizeof note - strlen(note), "%s%s off", note[0] ? ", " : "; ", kind);
+        snprintf(note + strlen(note), sizeof note - strlen(note), "%s%s off", note[0] ? ", " : " (", kind);
         return;
     }
     printf("smaptest: FAIL %s: the kernel touched user memory unstopped (status %#x)\n", what, st);
@@ -118,6 +118,6 @@ int main(void)
     one("smep", "smep", code, 0);
     if (bad)
         return 1;
-    printf("smaptest: ok%s\n", note);
+    printf("smaptest: ok%s%s\n", note, note[0] ? ")" : "");
     return 0;
 }

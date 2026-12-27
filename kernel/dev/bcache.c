@@ -26,14 +26,16 @@
 #include "../lib/string.h"
 
 #define NBUF_MIN 2048
-#define NHASH  CONFIG_BCACHE_HASH        /* the profile's (Makefile default 4096) */
 #define RUN    128                      /* blocks per request at most (and the disk's blk_max) */
 
 #define BMAX   4096                     /* the largest block */
 
 static struct buf *bufs;
 static int nbuf;
-static struct buf *hash[NHASH];
+static struct buf **hash;               /* nhash buckets, a power of two, one or two per buffer: with a
+                                           fixed 4096 a 24 GiB machine's 786k buffers were 190 to a bucket,
+                                           walked for every block with the big lock held */
+static uint64_t nhash;
 static struct buf lru;                  /* the list head: lru.next is the most recent */
 static uint8_t *pool;
 static uint8_t *staging;                /* one request's worth of several blocks (RUN * BMAX) */
@@ -90,7 +92,7 @@ static uint32_t spb(struct blkdev *d)   /* sectors per block */
 
 static unsigned slot(struct blkdev *d, uint64_t blockno)
 {
-    return (unsigned)((blockno + d->rdev * 31u) % NHASH);
+    return (unsigned)((blockno + d->rdev * 31u) & (nhash - 1));
 }
 
 static void forget(struct buf *b);
@@ -144,8 +146,15 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
         bufs = kmalloc((uint64_t)nbuf * sizeof *bufs);
         pool = kpages_alloc((uint64_t)nbuf * BMAX / PAGE_SIZE);   /* (page-aligned: hibernation leaves empty ones out by page) */
         staging = kmalloc((uint64_t)RUN * BMAX);
-        if (!bufs || !pool || !staging) {
+        for (nhash = NBUF_MIN; nhash < (uint64_t)nbuf; nhash *= 2)
+            ;
+        uint64_t hpages = (nhash * sizeof *hash + PAGE_SIZE - 1) / PAGE_SIZE;
+        hash = kpages_alloc(hpages);
+        if (!bufs || !pool || !staging || !hash) {
             kfree(bufs);
+            if (hash)
+                kpages_free(hash, hpages);
+            hash = 0;
             if (pool)
                 kpages_free(pool, (uint64_t)nbuf * BMAX / PAGE_SIZE);
             kfree(staging);
@@ -153,6 +162,7 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
             pool = staging = 0;
             return -ENOMEM;
         }
+        memset(hash, 0, nhash * sizeof *hash);
         lru.next = lru.prev = &lru;
         for (int i = 0; i < nbuf; i++) {
             struct buf *b = &bufs[i];
