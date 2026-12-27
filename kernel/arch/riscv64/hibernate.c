@@ -1,4 +1,4 @@
-/* Rainyday riscv64: hibernation's own part (the rest: arch/common/hibernate.c,
+/* Rainyday riscv64 and riscv32: hibernation's own part (the rest: arch/common/hibernate.c,
    hibimage.c). The CPUs are turned off and on by the firmware (SBI HSM), as
    is the machine (SRST).
 
@@ -80,26 +80,34 @@ void hib_landed(uint64_t hart)
         for (;;)
             hib_cpu_off();
     }
-    __asm__ volatile ("mv sp, %0\n\tcall hib_wake" : : "r"(hib_stack(0)) : "memory");
+    __asm__ volatile ("mv sp, %0\n\tcall hib_wake" : : "r"((reg_t)hib_stack(0)) : "memory");
     __builtin_unreachable();
 }
 
 static uint64_t stub_pa, stub_root;
 
+/* the kernel's tables, but for one page: the stub's, where it is. (On riscv32
+   that may be where the direct map has other RAM: arch_hib_go uses none from
+   when it loads them) */
 int arch_hib_prepare(void)
 {
-    uint64_t t[2];
-    if (!(stub_pa = frame_alloc()) || !(stub_root = frame_alloc()) || !(t[0] = frame_alloc()) || !(t[1] = frame_alloc()))
+    if (!(stub_pa = frame_alloc()) || !(stub_root = frame_alloc()))
         return -1;
-    uint64_t *root = P2V(stub_root);
-    memset(P2V(t[0]), 0, PAGE_SIZE);
-    memset(P2V(t[1]), 0, PAGE_SIZE);
-    for (int i = 0; i < 512; i++)
-        root[i] = i < PT_USER_SLOTS ? 0 : boot_pgd[i];
-    /* the stub's page, where it is (RAM ends within the lower half) */
-    root[stub_pa >> 30 & 511] = pt_table(t[0]);
-    ((uint64_t *)P2V(t[0]))[stub_pa >> 21 & 511] = pt_table(t[1]);
-    ((uint64_t *)P2V(t[1]))[stub_pa >> 12 & 511] = pt_leaf(stub_pa, 0, 0);
+    pte_t *t = P2V(stub_root);
+    for (int i = 0; i < PT_ENTRIES; i++)
+        t[i] = i < PT_USER_SLOTS ? 0 : boot_pgd[i];
+    for (int shift = PT_TOP_SHIFT; ; ) {
+        uint64_t next = frame_alloc();
+        if (!next)
+            return -1;
+        memset(P2V(next), 0, PAGE_SIZE);
+        t[stub_pa >> shift & (PT_ENTRIES - 1)] = pt_table(next);
+        t = P2V(next);
+        shift -= __builtin_ctz(PT_ENTRIES);
+        if (shift == 12)
+            break;
+    }
+    t[stub_pa >> 12 & (PT_ENTRIES - 1)] = pt_leaf(stub_pa, 0, 0);
     memcpy(P2V(stub_pa), hib_stub, (size_t)(hib_stub_end - hib_stub));
     return 0;
 }
@@ -109,13 +117,10 @@ void arch_hib_go(struct hib_node *list)
     uint64_t hart = cpus[0].hart;
     hib_quiet();
     csr_write(sie, 0);
-    csr_write(satp, SATP_MODE | stub_root >> 12);
-    sfence_all();
-    __asm__ volatile ("fence.i" : : : "memory");
-    void (*go)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) =
-        (void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))stub_pa;
-    go((uint64_t)list, (uint64_t)P2V(0), SATP_MODE | image_phys(boot_pgd) >> 12, (uint64_t)hib_woken,
-       (uint64_t)(landing + sizeof landing), hart);
-    for (;;)                            /* (it does not return) */
-        cpu_halt();
+    register reg_t a0 __asm__("a0") = (reg_t)list, a1 __asm__("a1") = (reg_t)DIRECT_MAP;
+    register reg_t a2 __asm__("a2") = (reg_t)(SATP_MODE | image_phys(boot_pgd) >> 12), a3 __asm__("a3") = (reg_t)hib_woken;
+    register reg_t a4 __asm__("a4") = (reg_t)(landing + sizeof landing), a5 __asm__("a5") = (reg_t)hart;
+    __asm__ volatile ("csrw satp, %0\n\tsfence.vma\n\tfence.i\n\tjr %1" : : "r"((reg_t)(SATP_MODE | stub_root >> 12)),
+                      "r"((reg_t)stub_pa), "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory");
+    __builtin_unreachable();
 }

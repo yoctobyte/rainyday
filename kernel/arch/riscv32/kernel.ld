@@ -8,6 +8,7 @@ SECTIONS
     .text : { *(.head.text) *(.text .text.*) } :text
     .rodata : { *(.rodata .rodata.*) *(.srodata .srodata.*) } :text
     . = ALIGN(4096);
+    __data_start = .;
     .data : { *(.data .data.*) *(.sdata .sdata.*) *(.got .got.*) . = ALIGN(4096); } :data
     __bss_start = .;
     .bss : { *(.bss.pages) *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(4096); } :data

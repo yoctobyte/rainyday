@@ -34,7 +34,7 @@
 #   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
-#   ARCH=aarch64, riscv64, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
+#   ARCH=aarch64, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -43,7 +43,7 @@ arch=${ARCH:-x86_64}
 payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
 bb=${2:-$payload/busybox}
 cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$here/arch-cc.sh" -O2 -w "$@"; fi; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX") || exit 1
 trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
 truncate -s "$([[ -n ${FULL:-} ]] && echo 1M || echo 256M)" "$work/resume.img"
 mkdir "$work/fs"; head -c 300000 /dev/urandom > "$work/fs/data"; sum=$(md5sum < "$work/fs/data" | cut -c1-32)
@@ -247,7 +247,7 @@ if [ -x /bin/swapctl ]; then
   echo "s4: swap before: $(grep $sw /proc/swaps | tr -s ' \t' ' '), written to it $(grep zswpwb /proc/vmstat)"
 fi
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
-( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
+( i=0; while true; do i=$((i+1)); echo $i > /tmp/count.new; mv /tmp/count.new /tmp/count; sleep 1; done ) &
 [ -x /bin/tls32 ] && { /bin/tls32 $(($(grep -c ^processor /proc/cpuinfo) - 1)) & tls=$!; }
 devs() {        # (keys are pressed all the time, outside)
   local k=$(wc -c < /tmp/keys) i=0
@@ -316,10 +316,11 @@ EOS
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
   riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;;
+  riscv32) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv32}") ;;
   loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
   ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
 qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}
-soft=0; [[ $arch == riscv64 ]] && soft=33          # (its machine_halt ends by QEMU's test device)
+soft=0; [[ $arch == riscv* ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")
 if [[ -n ${DEVS:-} ]]; then
@@ -330,7 +331,7 @@ if [[ -n ${DEVS:-} ]]; then
     resume=(-drive "file=$work/resume.img,format=raw,if=none,id=resume" -device virtio-blk-device,drive=resume)
     data=(-drive "file=$work/data.img,format=raw,if=none,id=data" -device virtio-blk-device,drive=data)
     drives=(-global virtio-mmio.force-legacy=false)
-    if [[ $arch == riscv64 ]]; then drives+=("${resume[@]}" "${data[@]}"); else drives+=("${data[@]}" "${resume[@]}"); fi
+    if [[ $arch == riscv* ]]; then drives+=("${resume[@]}" "${data[@]}"); else drives+=("${data[@]}" "${resume[@]}"); fi
   fi
   drives+=(-netdev user,id=net -device "virtio-net-$kind,netdev=net" -device "virtio-keyboard-$kind" -qmp stdio)
 fi

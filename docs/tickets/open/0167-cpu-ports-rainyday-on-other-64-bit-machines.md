@@ -467,3 +467,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   the firmware's to give and may be another after: asked for again once PCI's configuration is back (a throwaway kernel that asked
   in the other order got other numbers for all four devices: network, keys and disks went on). s4test.sh ARCH=ppc64le ok: 1 CPU,
   TWICE with 4, FULL with 3, DAMAGE, SWAP=1, DEVS=pci, POWER10, 4 GB; archtest ppc64le. QEMU (TCG) only.
+- 2026-12-27: **riscv32 hibernates**: riscv64's hibernate.c and hibstub.S, now for both widths. s4test.sh ARCH=riscv32 ok: 1 CPU,
+  TWICE with 4, FULL with 3, DAMAGE, SWAP=1, DEVS=mmio and pci, 2 GB with CPU=max; archtest riscv32. It showed the image's own bug
+  (0067). QEMU only.

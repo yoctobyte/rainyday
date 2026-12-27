@@ -7,6 +7,7 @@ ARCH_SRCS := lib/lz.c arch/riscv32/boot.S arch/riscv64/entry.S arch/riscv64/uacc
         arch/mips/div.c arch/riscv32/atomic64.c arch/riscv32/ram.c \
         arch/riscv64/cpu.c arch/riscv64/vm.c arch/riscv64/plic.c arch/riscv64/aia.c arch/riscv64/timer.c arch/riscv64/smp.c \
         arch/riscv64/setup.c arch/riscv64/thread.c arch/riscv64/signal.c arch/riscv64/cpuinfo.c \
+        arch/riscv64/hibstub.S arch/riscv64/hibernate.c arch/common/hibernate.c hibimage.c \
         $(call unit,PTRACE,arch/riscv64/ptrace_regs.c) $(call unit,VDSO,arch/riscv32/vdso.S)
 include arch/common/common.mk
 
