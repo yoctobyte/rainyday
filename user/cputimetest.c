@@ -52,10 +52,11 @@ static void usage(double *u, double *s)
 
 static volatile unsigned long sink;
 
+/* (of its own CPU time: a virtual machine's host may take as much again) */
 static void spin_user(double secs)
 {
-    double end = now(CLOCK_MONOTONIC) + secs;
-    while (now(CLOCK_MONOTONIC) < end)          /* (the vDSO-less clock is a syscall: */
+    double end = now(CLOCK_PROCESS_CPUTIME_ID) + secs;
+    while (now(CLOCK_PROCESS_CPUTIME_ID) < end)          /* (the vDSO-less clock is a syscall: */
         for (int i = 0; i < 2000000; i++)       /*  call it rarely) */
             sink += (unsigned long)i * 7;
 }
@@ -64,8 +65,8 @@ static void spin_kernel(double secs)
 {
     static char buf[1 << 20];
     int fd = open("/dev/zero", O_RDONLY);
-    double end = now(CLOCK_MONOTONIC) + secs;
-    while (now(CLOCK_MONOTONIC) < end)
+    double end = now(CLOCK_PROCESS_CPUTIME_ID) + secs;
+    while (now(CLOCK_PROCESS_CPUTIME_ID) < end)
         for (int i = 0; i < 20; i++)
             if (read(fd, buf, sizeof buf) <= 0)
                 break;
@@ -194,7 +195,7 @@ int main(void)
     spin_kernel(0.35);
     int fired = prof;
     double cpu1 = now(CLOCK_PROCESS_CPUTIME_ID), wall1 = now(CLOCK_MONOTONIC);
-    int most = (int)((cpu1 - cpu0) / 0.1) + 2;     /* (a slow host: the loop runs past its 0.35 s) */
+    int most = (int)((cpu1 - cpu0) / 0.1) + 2;     /* (a slow machine: the loop runs past its 0.35 s) */
     if (fired < 2 || fired > most)
         printf("cputimetest: %d signals in %.3f s of CPU time, %.3f s\n", fired, cpu1 - cpu0, wall1 - wall0);
     check("prof fires with system time", fired >= 2 && fired <= most);
@@ -222,17 +223,19 @@ int main(void)
         _exit(7);
     }
     close(pfd[1]);
-    double t0 = now(CLOCK_MONOTONIC);
+    getrusage(RUSAGE_CHILDREN, &c);
+    double t0 = tv(c.ru_utime) + tv(c.ru_stime);
     char xs[16];
     int nx = 0, k;
     while ((k = (int)read(pfd[0], xs, sizeof xs)) > 0)
         nx += k;
     close(pfd[0]);
     waitpid(pid, &st, 0);
-    double took = now(CLOCK_MONOTONIC) - t0;
+    getrusage(RUSAGE_CHILDREN, &c);
+    double took = tv(c.ru_utime) + tv(c.ru_stime) - t0;  /* (its CPU time) */
     check("rlimit cpu", nx == 1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && took > 1.5 &&
-                        took < 4);
-    if (!(nx == 1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL))
+                        took < 2.6);
+    if (!(nx == 1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && took > 1.5 && took < 2.6))
         printf("cputimetest: xcpu %d status %#x took %.2f\n", nx, st, took);
 
     if (!bad)

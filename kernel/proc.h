@@ -424,8 +424,8 @@ int proc_any_runnable(uint64_t cpu_mask);   /* one runnable that may run on thos
 void futex_forget(struct proc *p);      /* futex.c: off its waiters' lists */
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
 /* CPU cpu's time (-1: all of them, added up) in user mode, the kernel,
-   and idle, in ns */
-void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle);
+   idle, and stolen by a virtual machine's host, in ns */
+void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle, uint64_t *steal);
 #define HZ 100
 extern int idle_deep_us;          /* proc.c: an idle CPU's spells longer than this (average): a deep C-state */
 

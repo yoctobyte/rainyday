@@ -622,6 +622,7 @@ void cpu_resume(void)
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
     init_syscall(0);
+    steal_init(0);
     cpu_perf();                         /* (the reset forgot the clock asked for) */
 }
 
@@ -634,6 +635,7 @@ void cpu_init_ap(int cpu)
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
     init_syscall(cpu);
+    steal_init(cpu);
     cpu_protect();
 }
 

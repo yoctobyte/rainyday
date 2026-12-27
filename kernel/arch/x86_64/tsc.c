@@ -107,7 +107,7 @@ static struct {
     uint8_t flags, pad[2];
 } __attribute__((aligned(64))) kvmclock;
 
-static int kvm_clock2(void)             /* KVM, with kvmclock's MSRs? */
+static int kvm_feature(int bit)         /* KVM, with this of its features (leaf 0x40000001)? */
 {
     uint32_t r[4];
     cpuid(1, 0, r);
@@ -117,7 +117,40 @@ static int kvm_clock2(void)             /* KVM, with kvmclock's MSRs? */
     if (r[1] != 0x4B4D564B || r[2] != 0x564B4D56 || r[3] != 0x4D || r[0] < 0x40000001)
         return 0;                               /* "KVMKVMKVM\0\0\0" */
     cpuid(0x40000001, 0, r);
-    return (r[0] & (1u << 3)) != 0;             /* KVM_FEATURE_CLOCKSOURCE2 */
+    return (r[0] >> bit & 1) != 0;
+}
+
+static int kvm_clock2(void) { return kvm_feature(3); }  /* KVM_FEATURE_CLOCKSOURCE2: kvmclock's MSRs */
+
+/* struct kvm_steal_time: KVM writes it as the CPU gets to run again,
+   version odd meanwhile */
+static struct kvm_steal {
+    uint64_t steal;
+    uint32_t version, flags, pad[12];
+} __attribute__((aligned(64))) stolen[MAXCPU];
+static int steal_on;
+
+void steal_init(int cpu)
+{
+    if (!kvm_feature(5))                        /* KVM_FEATURE_STEAL_TIME */
+        return;
+    wrmsr(0x4B564D03, image_phys(&stolen[cpu]) | 1);    /* MSR_KVM_STEAL_TIME, on */
+    steal_on = 1;
+}
+
+uint64_t arch_steal_ns(int cpu)
+{
+    if (!steal_on)
+        return 0;
+    volatile struct kvm_steal *s = &stolen[cpu];
+    for (;;) {
+        uint32_t v = s->version;
+        __asm__ volatile ("" : : : "memory");
+        uint64_t ns = s->steal;
+        __asm__ volatile ("" : : : "memory");
+        if (!(v & 1) && v == s->version)
+            return ns;
+    }
 }
 
 static uint64_t kvm_rate(void)
@@ -234,6 +267,7 @@ void tsc_init(void)
     tsc_hz = best;
     tsc_base = rdtsc() - ticks * (best / HZ);
     kprintf("rainyday: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
+    steal_init(0);
 }
 
 /* after S3 the counter starts again from about 0: the clock goes on from

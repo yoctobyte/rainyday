@@ -39,6 +39,8 @@ extern const char *trace_name;     /* syscall.c */
 #include "rulsw.h"
 #include "spin.h"
 
+static void idle_stolen(void);
+
 struct proc procs[NPROC];
 volatile uint64_t ticks;
 int idle_deep_us = 200;               /* (/proc/sys/kernel/idle_deep_us) */
@@ -715,6 +717,7 @@ void scheduler(void)
         uvm_switch(p->mm);
         cpu_set_kernel_stack(p->kstack_top);
         arch_switch_in(p);
+        idle_stolen();
         p->acct_since = clock_ns();
         kprof_hold(p, (int64_t)p->orig_nr >= 0 ? KPROF_HOLD_SYS + (int)p->orig_nr : KPROF_HOLD_TRAP + 255);
         swtch(&c->sched_ctx, p->ctx);
@@ -995,9 +998,43 @@ int poll_sleep(uint64_t deadline)
    time. The timer's interrupts cannot sample it, as they do not come while
    the kernel runs. */
 
+#ifndef ARCH_STEAL_NS
+static uint64_t arch_steal_ns(int cpu) { (void)cpu; return 0; }
+#endif
+/* each CPU's: the host's count when last looked at, and all since the start */
+static struct { uint64_t seen, sum; } steal[MAXCPU];
+
+/* of the d ns past on this CPU, those that were its own: without what the
+   host took of them (which went as the program's before: twice its time
+   and more on a full host). look: only asked, nothing noted */
+static uint64_t own_time(uint64_t d, int look)
+{
+    int cpu = cpu_index();
+    uint64_t at = arch_steal_ns(cpu), took = at - steal[cpu].seen;
+    if ((int64_t)took < 0)              /* (counted from 0 again: another host) */
+        steal[cpu].seen = at, took = 0;
+    if (took > d && !look)              /* (taken since the clock was read: the next interval's) */
+        took = d;
+    if (!look) {
+        steal[cpu].seen += took;
+        *(volatile uint64_t *)&steal[cpu].sum += took;
+    }
+    return d > took ? d - took : 0;
+}
+
+/* a process switched to: what was taken before is not its */
+static void idle_stolen(void)
+{
+    int cpu = cpu_index();
+    uint64_t at = arch_steal_ns(cpu), took = at - steal[cpu].seen;
+    steal[cpu].seen = at;
+    if ((int64_t)took > 0)
+        *(volatile uint64_t *)&steal[cpu].sum += took;
+}
+
 void acct_enter(struct proc *p)
 {
-    uint64_t now = clock_ns(), d = now - p->acct_since;
+    uint64_t now = clock_ns(), d = own_time(now - p->acct_since, 0);
     /* (not under the lock: volatile, so that a 32-bit CPU too writes each
        at once, never a half that another CPU reads) */
     *(volatile uint64_t *)&p->utime += d;
@@ -1007,7 +1044,7 @@ void acct_enter(struct proc *p)
 
 void acct_kernel(struct proc *p)
 {
-    uint64_t now = clock_ns(), d = now - p->acct_since;
+    uint64_t now = clock_ns(), d = own_time(now - p->acct_since, 0);
     p->stime += d;
     this_cpu->sys_ns += d;
     p->acct_since = now;
@@ -1071,17 +1108,21 @@ static void cpu_limits(struct proc *p)
     }
 }
 
-void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle)
+void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle, uint64_t *stolen)
 {
     uint64_t now = clock_ns();
-    *user = *sys = *idle = 0;
+    *user = *sys = *idle = *stolen = 0;
     for (int i = 0; i < MAXCPU; i++) {
         struct cpu *c = &cpus[i];
         if (!c->online || (cpu >= 0 && i != cpu))
             continue;
-        uint64_t up = now - c->since, busy = c->user_ns + c->sys_ns;
+        uint64_t up = now - c->since, took = arch_steal_ns(i) - *(volatile uint64_t *)&steal[i].seen;
+        /* (and what an idle one has not looked at yet) */
+        took = steal[i].sum + ((int64_t)took > 0 ? took : 0);
+        uint64_t busy = c->user_ns + c->sys_ns + took;
         *user += c->user_ns;
         *sys += c->sys_ns;
+        *stolen += took;
         *idle += up > busy ? up - busy : 0;
     }
 }
@@ -1487,7 +1528,7 @@ void thread_times(struct proc *q, uint64_t *utime, uint64_t *stime)
     *utime = q->utime;
     *stime = q->stime;
     if (q == current)
-        *stime += clock_ns() - q->acct_since;
+        *stime += own_time(clock_ns() - q->acct_since, 1);
 }
 
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime)

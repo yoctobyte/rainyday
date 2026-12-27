@@ -106,16 +106,36 @@ static void end(pid_t p)
     CHECK(now() - t < 1, "killed at once (%.2f s)", now() - t);
 }
 
+/* what a virtual machine's host took of CPU cpu (-1: of all) since the start, in seconds */
+static double stolen(int cpu)
+{
+    char l[256], name[16];
+    double v = 0;
+    snprintf(name, sizeof name, cpu < 0 ? "cpu " : "cpu%d ", cpu);
+    FILE *f = fopen("/proc/stat", "r");
+    while (f && fgets(l, sizeof l, f)) {
+        unsigned long long x;
+        if (!strncmp(l, name, strlen(name)) && sscanf(l + strlen(name), "%*u %*u %*u %*u %*u %*u %*u %llu", &x) == 1)
+            v = (double)x / (double)sysconf(_SC_CLK_TCK);
+    }
+    if (f)
+        fclose(f);
+    return v;
+}
+
+static double lost;                     /* taken by the host meanwhile, of one CPU: it may be missing from a share */
 /* the share of one CPU that cg used in the next s seconds */
 static double share(const char *cg, double s)
 {
     char f[128];
     snprintf(f, sizeof f, "%s/cpu.stat", cg);
-    double t = now();
+    double t = now(), st = stolen(-1);
     long u = stat_of(f, "usage_usec ");
     nap(s);
     long d = stat_of(f, "usage_usec ") - u;
-    return (double)d / 1e6 / (now() - t);
+    t = now() - t;
+    lost = (stolen(-1) - st) / t;
+    return (double)d / 1e6 / t;
 }
 
 int main(void)
@@ -144,23 +164,24 @@ int main(void)
         CHECK(put(CG "/a/cpu.max", no[i]) == -1 && errno == EINVAL, "%s refused", no[i]);
 
     CHECK(put(CG "/a/cpu.max", "50000 100000") == 0, "half");
+    double st0 = stolen(-1);
     pid_t p = busy(CG "/a/b", 0);
     nap(0.2);
     double s = share(CG "/a", 2);
-    CHECK(s > 0.42 && s < 0.58, "one busy, half a CPU: %.2f", s);
+    CHECK(s + lost > 0.42 && s < 0.58, "one busy, half a CPU: %.2f", s);
     CHECK(stat_of(CG "/a/cpu.stat", "nr_periods ") >= 15, "nr_periods %ld", stat_of(CG "/a/cpu.stat", "nr_periods "));
     CHECK(stat_of(CG "/a/cpu.stat", "nr_throttled ") >= 15, "nr_throttled %ld", stat_of(CG "/a/cpu.stat", "nr_throttled "));
-    CHECK(stat_of(CG "/a/cpu.stat", "throttled_usec ") > 600000, "throttled_usec %ld", stat_of(CG "/a/cpu.stat", "throttled_usec "));
+    CHECK((double)stat_of(CG "/a/cpu.stat", "throttled_usec ") + (stolen(-1) - st0) * 1e6 > 600000, "throttled_usec %ld", stat_of(CG "/a/cpu.stat", "throttled_usec "));
     CHECK(put(CG "/a/b/cpu.max", "90000 100000") == 0, "more below");
     pid_t q = busy(CG "/a/b", 0);
     nap(0.2);
     s = share(CG "/a", 2);
-    CHECK(s > 0.42 && s < 0.58, "two busy, the parent's half: %.2f", s);
+    CHECK(s + lost > 0.42 && s < 0.58, "two busy, the parent's half: %.2f", s);
     end(q);
     CHECK(put(CG "/a/b/cpu.max", "20000 100000") == 0, "less below");
     nap(0.2);
     s = share(CG "/a/b", 2);
-    CHECK(s > 0.14 && s < 0.26, "a fifth below: %.2f", s);
+    CHECK(s + lost > 0.14 && s < 0.26, "a fifth below: %.2f", s);
 
     /* held for long: killed at once; and let go when the limit goes, or by a move */
     CHECK(put(CG "/a/b/cpu.max", "1000 1000000") == 0, "a thousandth");
@@ -170,7 +191,7 @@ int main(void)
     end(q);
     CHECK(put(CG "/a/b/cpu.max", "max") == 0 && put(CG "/a/cpu.max", "max") == 0, "no limits");
     s = share(CG "/a/b", 0.5);
-    CHECK(s > 0.7, "runs on without: %.2f", s);
+    CHECK(s + lost > 0.7, "runs on without: %.2f", s);
     CHECK(put(CG "/a/b/cpu.max", "1000 1000000") == 0, "again");
     nap(0.3);
     char v[16];
@@ -179,17 +200,19 @@ int main(void)
     struct timespec c0, c1;
     clockid_t cl;
     CHECK(clock_getcpuclockid(p, &cl) == 0 && clock_gettime(cl, &c0) == 0, "its clock");
+    lost = stolen(-1);
     nap(0.5);
     clock_gettime(cl, &c1);
+    lost = (stolen(-1) - lost) / 0.5;
     s = ((double)(c1.tv_sec - c0.tv_sec) + (double)(c1.tv_nsec - c0.tv_nsec) / 1e9) / 0.5;
-    CHECK(s > 0.7, "runs on outside: %.2f", s);
+    CHECK(s + lost > 0.7, "runs on outside: %.2f", s);
     end(p);
 
     CHECK(put(CG "/a/b/cpu.max", "30000 100000") == 0, "30%%");
     p = busy(CG "/a/b", 1);
     nap(0.2);
     s = share(CG "/a/b", 2);
-    CHECK(s > 0.2 && s < 0.4, "short processes counted: %.2f", s);
+    CHECK(s + lost > 0.2 && s < 0.4, "short processes counted: %.2f", s);
     CHECK(put(CG "/a/b/cgroup.kill", "1") == 0, "cgroup.kill");
     waitpid(p, 0, 0);
     nap(0.1);
@@ -207,7 +230,7 @@ int main(void)
     long nb = stat_of(CG "/a/b/cpu.stat", "nr_bursts ") - b0, bu = stat_of(CG "/a/b/cpu.stat", "burst_usec ");
     printf("cpumaxtest: 20%% with a burst of 20 ms: %.2f, %ld bursts, %ld us\n", s, nb, bu);
     CHECK(nb >= 1 && bu >= 5000 && bu <= 25000, "the bank drawn on once idle: %ld bursts, %ld us", nb, bu);
-    CHECK(s > 0.15 && s < 0.32, "no more than quota and bank: %.2f", s);
+    CHECK(s + lost > 0.15 && s < 0.32, "no more than quota and bank: %.2f", s);
     end(p);
 
     CHECK(put(CG "/a/cgroup.subtree_control", "-cpu") == 0, "-cpu");

@@ -104,16 +104,34 @@ static void end(pid_t p)
     waitpid(p, 0, 0);
 }
 
-/* the shares of a CPU that a and b used in the next s seconds */
+/* what a virtual machine's host took of CPU cpu (-1: of all) since the start, in seconds */
+static double stolen(int cpu)
+{
+    char l[256], name[16];
+    double v = 0;
+    snprintf(name, sizeof name, cpu < 0 ? "cpu " : "cpu%d ", cpu);
+    FILE *f = fopen("/proc/stat", "r");
+    while (f && fgets(l, sizeof l, f)) {
+        unsigned long long x;
+        if (!strncmp(l, name, strlen(name)) && sscanf(l + strlen(name), "%*u %*u %*u %*u %*u %*u %*u %llu", &x) == 1)
+            v = (double)x / (double)sysconf(_SC_CLK_TCK);
+    }
+    if (f)
+        fclose(f);
+    return v;
+}
+
+static int bcpu;                        /* b's CPU (a's is 0) */
+/* the shares that a and b used of what there was of their CPUs in the next s seconds */
 static void shares(double s, double *a, double *b)
 {
     nap(0.3);                           /* (settled) */
-    double t = now();
+    double t = now(), sa = stolen(0), sb = stolen(bcpu);
     long ua = usage(CG "/a"), ub = usage(CG "/b");
     nap(s);
     double d = now() - t;
-    *a = (double)(usage(CG "/a") - ua) / 1e6 / d;
-    *b = (double)(usage(CG "/b") - ub) / 1e6 / d;
+    *a = (double)(usage(CG "/a") - ua) / 1e6 / (d - (stolen(0) - sa));
+    *b = (double)(usage(CG "/b") - ub) / 1e6 / (d - (stolen(bcpu) - sb));
 }
 
 int main(void)
@@ -183,6 +201,7 @@ int main(void)
     if (sysconf(_SC_NPROCESSORS_ONLN) >= 2) {
         pa = busy(CG "/a", 0);
         pb = busy(CG "/b", 1);
+        bcpu = 1;
         shares(2, &a, &b);
         printf("cpuweighttest: 1/300 on two CPUs: %.2f %.2f\n", a, b);
         CHECK(a > 0.9 && b > 0.9, "a CPU each, weights aside: %.2f %.2f", a, b);
