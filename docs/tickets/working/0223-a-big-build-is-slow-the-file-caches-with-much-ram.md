@@ -61,3 +61,4 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   it (rainyday-2's find, from reading). At 044237a7: quick list 182/182,
   overlaytest flushtest readcachetest mmaptest shmsharetest memcgtest,
   cuttest seed 34 12 cuts (891 keep files) ok; i686 aarch64 riscv64 esp32s3.
+- 2026-12-27: the Nodisx session's run B: 1297a0c3 again, the block cache filled first (a 4 GB file written and synced, kept): 14.3 passes in 160 min, not slower than the 177 of the fresh boot. So a full block cache is not what made the run of over 6 h: cause 1 and 2 above are real costs, measured, but not its explanation, which is open. Not known either: whether that run was slow or stuck (asked). (Cached in /proc/meminfo is the page cache only, never the block cache.) Next: 4.8.5 then 14.3 in one boot on main, with a fixed probe timed every 10 minutes
