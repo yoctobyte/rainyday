@@ -50,6 +50,7 @@ ntgl -lopengl32 -lgdi32
 ntsock -lws2_32 -luser32
 nttext -luser32 -lgdi32
 ntpath -luser32 -lgdi32
+ntcon
 LIST
 # Direct3D for 32-bit programs: Wine's i386 DLLs (tools/wine-build.sh WINE_ARCH=i386: WINE32=dir) in syswow64 in
 # ReactOS's ones' place, as the 64-bit side's (0145); Mesa's i386 GL (tools/mesa-build.sh MESA_ARCH=i386: MESA32=dir)

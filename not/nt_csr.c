@@ -276,8 +276,10 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
         if (size >= o_ctrl + 2 * P(c))  /* (its CtrlRoutine: run on Ctrl+C) */
             peek(c->q.pid, info + o_ctrl, &ctrl, P(c));
         uint64_t h[7] = { 0, 0, 4, 8, 12, 0, 0 };
-        if (c->wow || !con_connect(c->q.pid, had, app, ctrl, h))    /* (a terminal's console, nt_con.c; else none:
-                                                                       Linux's fds. WoW64: none yet) */
+        if (!con_connect(c->q.pid, had, app, c->wow ? 0 : ctrl, h))  /* (a terminal's console, nt_con.c; else none:
+                                                                       Linux's fds. A 32-bit program's too (0225),
+                                                                       its Ctrl+C the default's: kernel32's i386
+                                                                       control routine is not run on a 64-bit thread) */
             h[0] = had ? had : event_new(c->q.pid, 0, 1);
         h[5] = event_new(c->q.pid, 1, 1), h[6] = event_new(c->q.pid, 0, 1);    /* InitEvents: success set */
         uint32_t h32[7];
@@ -310,9 +312,9 @@ void nt_request_wait_reply_port(struct call *c)
         st = client_connect(c, m);
     else if (api == (BASESRV << 16 | 0)) {      /* BasepCreateProcess: NOT made it already (nt_spawn.c); its
                                                    process group noted (ClientId's process, CreationFlags) */
-        uint64_t child = *(uint64_t *)(m + MSG_DATA + 16);
-        uint32_t flags = *(uint32_t *)(m + MSG_DATA + 32);
-        if (child && !c->wow)           /* (a 32-bit parent's: its layout later, 0200) */
+        uint64_t child = c->wow ? *(uint32_t *)(m + M_DATA(c) + 8) : *(uint64_t *)(m + MSG_DATA + 16);
+        uint32_t flags = *(uint32_t *)(m + M_DATA(c) + (c->wow ? 16 : 32));   /* (i386's: two handles, ClientId, flags) */
+        if (child)
             con_new_process((int)(child >> 2), c->q.pid, (flags & 0x200 /* CREATE_NEW_PROCESS_GROUP */) != 0);
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 1)) {      /* BasepCreateThread: NOT made it already */
@@ -348,7 +350,7 @@ void nt_request_wait_reply_port(struct call *c)
             }
         } else
             st = poke(c->q.pid, reply + M_DATA(c), v, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
-    } else if ((api >> 16) == CONSRV && !c->wow && con_call(c, api) > 0) {
+    } else if ((api >> 16) == CONSRV && con_call(c, api) > 0) {
         return;                         /* (one of NOT's consoles: answered there, now or later) */
     } else if (api == (CONSRV << 16 | 575) || api == (CONSRV << 16 | 576)) {
         /* ConsolepGetCP (575) / ConsolepSetCP (576): ConsoleHandle, CodePage (Data + 8), OutputCP (Data + 12).
@@ -368,7 +370,7 @@ void nt_request_wait_reply_port(struct call *c)
             else
                 st = poke(c->q.pid, reply + M_DATA(c) + P(c), cp, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
         }
-    } else if (api == (CONSRV << 16 | 596)) {   /* ConsolepGetSelectionInfo: ConsoleHandle, Info (Data + 8): flags 0,
+    } else if (api == (CONSRV << 16 | 595)) {   /* ConsolepGetSelectionInfo: ConsoleHandle, Info (Data + 8): flags 0,
                                                    CONSOLE_NO_SELECTION (NOT's consoles: the terminal's own selection, 0161) */
         uint8_t info[12] = { 0 };
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);

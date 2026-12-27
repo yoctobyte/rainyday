@@ -29,12 +29,15 @@
 #include <time.h>
 #include <unistd.h>
 #include "not.h"
+#include "con32.h"
 
 #define MSG_API     0x30
 #define MSG_STATUS  0x34
 #define MSG_DATA    0x40
 #define MSG_SIZE    0x178
 #define DATA_BACK   0x90                /* (the largest request, 136 bytes: what goes back) */
+#define M32_STATUS  0x20                /* (a 32-bit program's message, i386's CSR_API_MESSAGE: 0200) */
+#define M32_DATA    0x28
 
 #define NCON 8
 #define NREC 512
@@ -72,6 +75,8 @@ struct pend {                           /* a call answered later (or now) */
     int pid;
     uint64_t req, rep;
     uint8_t m[MSG_SIZE];
+    const struct con32_api *a;          /* (a 32-bit program's call: its request's layouts, con32.h; m in x64's) */
+    uint8_t h32[M32_DATA];              /* (and its message's header, i386's) */
 };
 
 struct sbuf {                           /* a screen buffer (CreateConsoleScreenBuffer's: more than one a console) */
@@ -721,18 +726,65 @@ static void decode(struct con *k, int force)
 
 /* ---- calls answered: the message's buffers (in it, or the client's memory) ---- */
 
+/* a 32-bit program's request: a field's offset in its i386 layout as x64's (the field it is in), -1: none */
+static long c32_off(const struct con32_api *a, uint64_t o32)
+{
+    for (int i = a->first; i < a->first + a->n; i++) {
+        const struct con32_field *f = &con32_f[i];
+        if (o32 >= f->o32 && o32 < (uint64_t)f->o32 + f->s32)
+            return f->o64 + (long)(o32 - f->o32);
+    }
+    return -1;
+}
+
+/* the message's own bytes (a buffer in it: WriteConsole's StaticBuffer), as an offset in m; 0: not in it */
+static int in_msg(struct pend *p, uint64_t a, size_t n, size_t *off)
+{
+    if (!p->a) {
+        if (a >= p->req && a + n <= p->req + MSG_SIZE)
+            return *off = a - p->req, 1;
+        return 0;
+    }
+    if (a < p->req + M32_DATA || a + n > p->req + M32_DATA + p->a->size32)
+        return 0;
+    long o = c32_off(p->a, a - p->req - M32_DATA), e = c32_off(p->a, a + n - 1 - p->req - M32_DATA);
+    if (o < 0 || e != o + (long)n - 1)  /* (within one field: a buffer, not across a widened one) */
+        return 0;
+    return *off = MSG_DATA + (size_t)o, 1;
+}
+
+/* a 32-bit program's request in x64's layout (in), back in its own (out): handles widened with their sign */
+static void c32_conv(const struct con32_api *a, uint8_t *m64, uint8_t *m32, int out)
+{
+    for (int i = a->first; i < a->first + a->n; i++) {
+        const struct con32_field *f = &con32_f[i];
+        if (f->s64 == f->s32)
+            out ? memcpy(m32 + f->o32, m64 + f->o64, f->s32) : memcpy(m64 + f->o64, m32 + f->o32, f->s64);
+        else if (out)
+            memcpy(m32 + f->o32, m64 + f->o64, 4);
+        else {
+            uint32_t v;
+            memcpy(&v, m32 + f->o32, 4);
+            uint64_t w = f->sx ? (uint64_t)(int64_t)(int32_t)v : v;
+            memcpy(m64 + f->o64, &w, 8);
+        }
+    }
+}
+
 static void cput(struct pend *p, uint64_t a, const void *d, size_t n)
 {
-    if (a >= p->req && a + n <= p->req + MSG_SIZE)
-        memcpy(p->m + (a - p->req), d, n);
+    size_t o;
+    if (in_msg(p, a, n, &o))
+        memcpy(p->m + o, d, n);
     else
         poke(p->pid, a, d, n);
 }
 
 static int cget(struct pend *p, uint64_t a, void *d, size_t n)
 {
-    if (a >= p->req && a + n <= p->req + MSG_SIZE) {
-        memcpy(d, p->m + (a - p->req), n);
+    size_t o;
+    if (in_msg(p, a, n, &o)) {
+        memcpy(d, p->m + o, n);
         return 0;
     }
     return peek(p->pid, a, d, n);
@@ -741,7 +793,19 @@ static int cget(struct pend *p, uint64_t a, void *d, size_t n)
 static void reply(struct pend *p, uint32_t st)
 {
     *(uint32_t *)(p->m + MSG_STATUS) = st;
-    if (poke(p->pid, p->rep, p->m, MSG_DATA + DATA_BACK))
+    int bad;
+    if (p->a) {                         /* (a 32-bit program's: its header, the request in its layout again) */
+        uint8_t m32[M32_DATA + 256] = { 0 };
+        memcpy(m32, p->h32, M32_DATA);
+        *(uint32_t *)(m32 + M32_STATUS) = st;
+        size_t n = p->a->size32 < 256 ? p->a->size32 : 256;
+        if (peek(p->pid, p->req + M32_DATA, m32 + M32_DATA, n))   /* (its own bytes where no field is converted) */
+            memset(m32 + M32_DATA, 0, n);
+        c32_conv(p->a, p->m + MSG_DATA, m32 + M32_DATA, 1);
+        bad = poke(p->pid, p->rep, m32, M32_DATA + n);
+    } else
+        bad = poke(p->pid, p->rep, p->m, MSG_DATA + DATA_BACK);
+    if (bad)
         done(p->c, STATUS_ACCESS_VIOLATION);
     else
         done(p->c, STATUS_SUCCESS);
@@ -1232,7 +1296,19 @@ static int con_call_(struct call *c, uint32_t api)
     if (!p)
         return -1;
     p->c = c, p->api = api, p->pid = c->q.pid, p->req = arg(c, 1), p->rep = arg(c, 2) ? arg(c, 2) : arg(c, 1);
-    if (peek(p->pid, p->req, p->m, MSG_SIZE)) {
+    if (c->wow) {                       /* (a 32-bit program's, 0225: its request made x64's, con32.h) */
+        for (size_t j = 0; j < sizeof con32_a / sizeof con32_a[0] && !p->a; j++)
+            if (con32_a[j].api == api)
+                p->a = &con32_a[j];
+        uint8_t m32[M32_DATA + 256];
+        if (!p->a || p->a->size32 > 256 || p->a->size64 > MSG_SIZE - MSG_DATA ||
+            peek(p->pid, p->req, m32, M32_DATA + p->a->size32)) {
+            free(p);
+            return -1;
+        }
+        memcpy(p->h32, m32, M32_DATA);
+        c32_conv(p->a, p->m + MSG_DATA, m32 + M32_DATA, 0);
+    } else if (peek(p->pid, p->req, p->m, MSG_SIZE)) {
         free(p);
         return -1;
     }

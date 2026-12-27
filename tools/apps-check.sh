@@ -59,7 +59,7 @@ for name in "${names[@]}"; do
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
     far|far32)  # (Far Manager's viewer, a full-screen console program, on a terminal (ptyrun's): NOT's console, its
                 #  screen buffer drawn there; F10 leaves it)
-                pre+=" && printf 'wait Second line\nsleep 5000\nsend \\\\e[21~\nsleep 5000\nkill\n' > /tmp/far.in && { timeout -s KILL 90 ptyrun /tmp/far.raw /tmp/far.in 60 ../../apps/$name/Far.exe -v C:/apps/hello.txt > /tmp/bg-far.out 2>&1; echo \"far status \$?\" >> /tmp/bg-far.out; tr '\\033' '~' < /tmp/far.raw | sed 's/~\\[[0-9;?]*[A-Za-z]/ /g; s/~][^~]*//g' | fold -w 160 | grep -v '^ *\$' | tail -30 >> /tmp/bg-far.out; }"
+                pre+=" && printf 'wait Second line\nsleep 5000\nsend \\\\e[21~\nsleep 5000\nkill\n' > /tmp/far.in && { (i=0; while [ \$i -lt 600 ] && ! grep -q 'Second line' /tmp/far.raw 2>/dev/null; do usleep 100000; i=\$((i+1)); done; sleep 3; cp /tmp/far.raw /tmp/far1.raw) & timeout -s KILL 90 ptyrun /tmp/far.raw /tmp/far.in 60 ../../apps/$name/Far.exe -v C:/apps/hello.txt > /tmp/bg-far.out 2>&1; echo \"far status \$?\" >> /tmp/bg-far.out; for f in far1 far; do base64 /tmp/\$f.raw 2>/dev/null | sed \"s/^/\$f-raw /\" >> /tmp/bg-far.out; done; }"
                 app='Far.exe -?' status=0 reg=0 secs=30 extra=100 mem=2G
                 out=('rulsw: bg-far.out> far status 0') ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
@@ -268,6 +268,14 @@ for name in "${names[@]}"; do
   grep -aq "^rulsw: app status $status\$" "$shot/out" || why+=("status $(grep -a -o '^rulsw: app status [0-9]*' "$shot/out" | grep -o '[0-9]*$'), not $status")
   grep -aq 'unhandled exception' "$shot/out" && why+=("$(grep -a -m1 -o 'unhandled exception .*' "$shot/out")")
   for l in "${out[@]}"; do grep -aq -- "^$l" "$shot/out" || why+=("no line: $l"); done
+  if [[ $name == far || $name == far32 ]]; then   # (Far's screens, its terminal's: the viewer's, then the last)
+    for f in far1 far; do
+      sed -n "s/^rulsw: bg-far.out> $f-raw //p" "$shot/out" | base64 -d > "$shot/$f.raw" 2>/dev/null
+      python3 -I "$here/vt-render.py" "$shot/$f.raw" > "$shot/$f.txt" 2>/dev/null
+      grep -v '^ *$' "$shot/$f.txt" | sed "s/^/apps-check: $name: $f screen| /"
+    done
+    grep -q 'Second line' "$shot/far1.txt" || why+=("its viewer not drawn: no hello.txt on its screen")
+  fi
   if ((print)); then   # (the printed PDF: its first page has the file's red box and its text)
     sed -n 's/^rulsw: bg-post.out> //; /^pdf-begin/,/^pdf-end/p' "$shot/out" | grep -v '^pdf-' | base64 -d > "$shot/print.pdf" 2>/dev/null
     if pdftoppm -r 30 -f 1 -l 1 "$shot/print.pdf" "$shot/print" 2>/dev/null; then
