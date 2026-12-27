@@ -35,7 +35,9 @@ _Static_assert(sizeof(struct cpu_entry) == 1 << CE_SHIFT && __builtin_offsetof(s
 #define GCR_CL_CONFIG 0x2010            /* 9:0 this core's processors, less one */
 #define GCR_CL_OTHER  0x2018
 #define GCR_CO_RESET  0x4020            /* where that one starts */
+#define CPC_CL_VP_STOP 0x2020
 #define CPC_CL_VP_RUN 0x2028
+#define CPC_CL_VP_RUNNING 0x2030
 
 #define GIC_CONFIG    0x0000            /* 23:16 the interrupts / 8, less one */
 #define GIC_POL       0x0100            /* a bit each: active high */
@@ -149,7 +151,7 @@ static void counter_match(void)
     sync();
 }
 
-static int counter_tell(void)           /* the first CPU's side; -1: nobody asked */
+static int counter_tell(void)           /* the first CPU's side; -1: nobody asks (for a second) */
 {
     uint32_t done = 0;
     for (uint64_t until = clock_ns() + 1000000000; clock_ns() < until; ) {
@@ -163,6 +165,7 @@ static int counter_tell(void)           /* the first CPU's side; -1: nobody aske
         sync();
         answered = done = i;
         sync();
+        until = clock_ns() + 1000000000;
     }
     return -1;
 }
@@ -170,17 +173,47 @@ static int counter_tell(void)           /* the first CPU's side; -1: nobody aske
 /* ---- starting them ---- */
 
 extern char secondary_start[];          /* boot.S, page-aligned */
-uint32_t secondary_stack, secondary_index, secondary_config;
+uint64_t secondary_stack;
+uint32_t secondary_index, secondary_config;
 
-void secondary_main(void);
-void secondary_main(void)
+void secondary_setup(void)
 {
     cpu_init();
     vm_switch(vm_kernel_pml4());
     counter_match();
+}
+
+void secondary_main(void);
+void secondary_main(void)
+{
+    smp_unparked();
+    secondary_setup();
     write_c0(read_c0(12, 0) | ST_IM_PIC | ST_IM_IPI, 12, 0);     /* (as the first's: a thread's mask goes with it) */
     smp_joined();
 }
+
+/* the CPU next, whose stack is in secondary_stack; -1: it did not ask */
+static int start(int next)
+{
+    uint32_t vp = (uint32_t)cpus[next].id;
+    secondary_index = (uint32_t)next;
+    asked = answered = 0;
+    wr(cm + GCR_CL_OTHER, vp);
+    sync();
+    wr(cm + GCR_CO_RESET, (uint32_t)(unsigned long)secondary_start - KSEG0 + KSEG1);
+    sync();
+    wr(KSEG1 + CPC_PA + CPC_CL_VP_RUN, 1u << vp);
+    return counter_tell();
+}
+
+/* hibernation (arch/common/hibernate.c) */
+long hib_cpu_on(int cpu) { return start(cpu); }
+void hib_cpu_off(void)
+{
+    sync();
+    wr(KSEG1 + CPC_PA + CPC_CL_VP_STOP, 1u << cpus[cpu_index()].id);
+}
+int hib_cpu_is_off(int cpu) { return !(rd(KSEG1 + CPC_PA + CPC_CL_VP_RUNNING) >> cpus[cpu].id & 1); }
 
 void smp_start(void)
 {
@@ -196,19 +229,12 @@ void smp_start(void)
     secondary_config = read_c0(16, 0);
     for (int next = 1; next < n && next < MAXCPU; next++) {
         uint32_t vp = (uint32_t)cpus[0].id + (uint32_t)next;
-        secondary_stack = (uint32_t)smp_stack();
+        secondary_stack = smp_stack();
         if (!secondary_stack)
             break;
-        secondary_index = (uint32_t)next;
         cpus[next].id = vp;
-        asked = answered = 0;
         route(message(next), 3, vp, 1);
-        wr(cm + GCR_CL_OTHER, vp);
-        sync();
-        wr(cm + GCR_CO_RESET, (uint32_t)(unsigned long)secondary_start - KSEG0 + KSEG1);
-        sync();
-        wr(KSEG1 + CPC_PA + CPC_CL_VP_RUN, 1u << vp);
-        if (counter_tell() < 0 || smp_wait_for(next) < 0) {
+        if (start(next) < 0 || smp_wait_for(next) < 0) {
             kprintf("rainyday: CPU %u did not come up\n", (unsigned)vp);
             break;                      /* (its stack and number stay its own) */
         }

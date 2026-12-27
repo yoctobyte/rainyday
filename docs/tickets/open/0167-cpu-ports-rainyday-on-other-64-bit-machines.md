@@ -473,3 +473,10 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-27: **ARMv7 hibernates** (arch/arm/hibernate.c, hibstub.S): as aarch64, but the stub's page is at an address of a program's
   (TTBR0 has only the lower half, RAM may be in the upper). s4test.sh ARCH=armv7 ok: 1 CPU, TWICE with 4, FULL with 3, DAMAGE, SWAP=1,
   DEVS=mmio and pci, 3 GB, GICv3, a Cortex-A7 entered in hypervisor mode; six more runs with 2 CPUs; archtest armv7. QEMU only.
+- 2026-12-27: **MIPS hibernates** (arch/mips/hibernate.c, hibstub.S), the first big-endian one. The stub needs no tables: it runs in KSEG0.
+  Count starts again at 0 in the next boot, and counted on to 64 bits here that was up to 43 s ahead: CPU 0 sets it to where it stood.
+  s4test.sh ARCH=mips ok: 1 CPU, TWICE, FULL, DAMAGE, SWAP=1, DEVS=pci on a 74Kf, cachecolours=8; archtest mips. With 2 and 4 CPUs (P5600: no
+  MIPS16, so not OpenWrt's busybox) by a program of its own as /init, two sleeps each: every CPU back. (That program is not in the tree.)
+  *Found by it:* a new CPU matching its Count was given up after a second in all, on a busy host with the questions half done: now after a
+  second without one. And after a hibernation the wall clock was not read again where the firmware has it (ppc64le too, since it hibernates):
+  the date stayed behind by as long as the machine was off (arch/common/rtc.c). s4test.sh now waits 5 s between and compares the date. QEMU only.

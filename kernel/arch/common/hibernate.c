@@ -136,6 +136,7 @@ static void wake_others(void)
         do                              /* (one on its way off still is on) */
             r = hib_cpu_on(i);
         while (r != 0 && clock_ns() < until);
+        until = clock_ns() + 1000000000ULL;     /* (starting it may have taken long: mips) */
         while (r == 0 && !__atomic_load_n(&cpus[i].online, __ATOMIC_SEQ_CST) && clock_ns() < until)
             cpu_relax();
         if (!cpus[i].online)

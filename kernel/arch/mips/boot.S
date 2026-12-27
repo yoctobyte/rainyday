@@ -218,7 +218,7 @@ secondary_start:
         jal     cpu_regs
          lw     $a0, %lo(secondary_index)($a0)
         lui     $sp, %hi(secondary_stack)
-        lw      $sp, %lo(secondary_stack)($sp)
+        lw      $sp, %lo(secondary_stack + 4)($sp)      /* (64 bits) */
         addiu   $sp, $sp, -32
         jal     secondary_main
          move   $fp, $zero

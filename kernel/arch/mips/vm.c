@@ -74,6 +74,15 @@ void code_here(void)
     __asm__ volatile ("sync\n\tehb");
 }
 
+void caches_all(void)
+{
+    uint32_t line, size = cache_size(7, &line);
+    for (uint32_t a = KSEG0; size && a < KSEG0 + size; a += line)
+        cache(0x01, a);                 /* by its place, written back and gone */
+    __asm__ volatile ("sync");
+    code_here();
+}
+
 /* bytes at pa about to be run as code: out of the data cache, and the
    instruction cache emptied (a program's address for them may be in another
    place of it than the kernel's) */

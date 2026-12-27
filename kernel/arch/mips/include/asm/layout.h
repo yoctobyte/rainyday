@@ -29,6 +29,7 @@
 #define ARCH_STACK_BITS 11                  /* 8 MiB */
 #define USER_ILP32      1                   /* programs' long and pointers: 32 bits */
 
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_MACHINE "mips"                  /* uname's machine */
 #define ELF_MACHINE 8                        /* EM_MIPS */
 #define ARCH_AUDIT 0x00000008                /* AUDIT_ARCH_MIPS */

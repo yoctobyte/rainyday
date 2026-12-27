@@ -56,6 +56,12 @@ int malta_irq_init(void)
     return 0;
 }
 
+void malta_irq_off(void)                /* (until malta_irq_init) */
+{
+    writeb(0xFF, ISA(0x21));
+    writeb(0xFF, ISA(0xA1));
+}
+
 void irq_unmask(int irq)
 {
     if (irq > 0 && irq < NIRQ)

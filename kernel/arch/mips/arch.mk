@@ -5,6 +5,7 @@
 ARCH_SRCS := lib/lz.c arch/mips/boot.S arch/mips/entry.S arch/mips/uaccess.S arch/mips/malta_dtb.S arch/mips/canary.c arch/mips/div.c arch/riscv32/atomic64.c \
         arch/mips/cpu.c arch/mips/smp.c arch/mips/insn.c arch/mips/fpemu.c arch/common/softfp.c arch/mips/vm.c arch/mips/timer.c arch/mips/malta.c \
         arch/mips/setup.c arch/mips/thread.c arch/mips/signal.c arch/mips/abi.c arch/mips/cpuinfo.c \
+        arch/mips/hibstub.S arch/mips/hibernate.c arch/common/hibernate.c hibimage.c \
         $(call unit,PTRACE,arch/mips/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c)
 ARCH_PCI_HOST := arch/mips/malta.c
 ARCH_SRCS += arch/common/tlb.c

@@ -33,7 +33,7 @@
 #   the disks over virtio-mmio): a ping answered and keys read before and after,
 #   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
-#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
+#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=mips: that file too, on a Malta;
 #   ARCH=aarch64, armv7, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
@@ -41,7 +41,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
 arch=${ARCH:-x86_64}
 payload=${RAINYDAY_ARCHES:-/scratch/rainyday}/$arch
-bb=${2:-$payload/busybox}
+bb=${2:-$payload/busybox}; libs=()
+[[ $arch == x86_64 && -z ${2:-} ]] && bb=${BUSYBOX:-/usr/bin/busybox}
+if [[ $arch == mips ]]; then            # (OpenWrt's busybox, with its libc; QEMU for it unpacked there, if it is not installed)
+  bb=${2:-$payload/root/bin/busybox}; export BUSYBOX_LIST=$payload/applets MEM=${MEM:-256}
+  libs=("lib/ld-musl-mips-sf.so.1=$payload/root/lib/libc.so" "lib/libgcc_s.so.1=$payload/root/lib/libgcc_s.so.1")
+  if [[ -x $payload/qemu/usr/bin/qemu-system-mips ]]; then
+    export QEMU_MODULE_DIR=$payload/qemu/usr/lib/x86_64-linux-gnu/qemu; PATH=$payload/qemu/usr/bin:$PATH; QEMU_EXTRA="-L /usr/share/qemu ${QEMU_EXTRA:-}"
+  fi
+fi
 cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$here/arch-cc.sh" -O2 -w "$@"; fi; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX") || exit 1
 trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
@@ -89,7 +97,7 @@ int main(int argc, char **argv)
 }
 EOC
 cc -o "$work/oncpu" "$work/oncpu.c" || exit 1
-extra=("bin/oncpu=$work/oncpu"); gate=()
+extra=("bin/oncpu=$work/oncpu" "${libs[@]}"); gate=()
 if [[ -n ${TLS32:-} ]]; then
   cat > "$work/tls32.c" <<'EOC'
 /* tls32 N: on CPU N, a descriptor of its own (set_thread_area, as a 32-bit
@@ -149,10 +157,10 @@ int main(int argc, char **argv)
     int code = argc > 1 ? atoi(argv[1]) : 0;
     for (int i = 0; i < 16; i++) {
         char n[32];
-        unsigned char k[KEY_MAX / 8 + 1] = { 0 };
+        unsigned long k[KEY_MAX / (8 * sizeof(long)) + 1] = { 0 };
         snprintf(n, sizeof n, "/dev/input/event%d", i);
         int f = open(n, O_RDONLY);
-        if (f >= 0 && ioctl(f, EVIOCGKEY(sizeof k), k) >= 0 && k[code / 8] >> code % 8 & 1)
+        if (f >= 0 && ioctl(f, EVIOCGKEY(sizeof k), k) >= 0 && k[code / (8 * sizeof(long))] >> code % (8 * sizeof(long)) & 1)
             return 0;
         close(f);
     }
@@ -176,7 +184,13 @@ f.seek(at); f.write(h)
 EOP
   printf '/sw/swapfile' > "$work/swapmode"
 elif [[ -n ${SWAP:-} ]]; then
-  PATH=$PATH:/sbin:/usr/sbin mkswap -q "$work/resume.img" >/dev/null || exit 1
+  # (mkswap's header, for a big-endian CPU too)
+  python3 -I - "$work/resume.img" "$([[ $arch == mips || $arch == s390x ]] && echo '>' || echo '<')" <<'EOP' || exit 1
+import os, struct, sys
+f = open(sys.argv[1], 'r+b'); pages = os.path.getsize(sys.argv[1]) // 4096
+h = bytearray(4096); h[1024:1032] = struct.pack(sys.argv[2] + 'II', 1, pages - 1); h[4086:4096] = b'SWAPSPACE2'
+f.write(h)
+EOP
 fi
 if [[ -n ${SWAP:-} ]]; then
   cat > "$work/swapctl.c" <<'EOC'
@@ -268,6 +282,7 @@ if echo disk > /sys/power/state; then
   b=$(cat /tmp/count)
   echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
   echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
+  echo "s4: date $(date +%s)"
   echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
   [ "$b" -gt "$a" ] && echo "s4: the counter went on"
   n=$(grep -c ^processor /proc/cpuinfo); i=0; ok=0
@@ -312,12 +327,13 @@ echo S4-DONE
 EOS
 [[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-${arch/armv7/arm}
 [[ $arch == i686 ]] && export BUSYBOX_RUN=env       # (this PC runs it)
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null || { echo "s4test: no initramfs (busybox: $bb)"; exit 1; }
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
   riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;;
   armv7) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-cortex-a15}") ;;
   riscv32) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv32}") ;;
+  mips) machine=(-machine "${MACHINE:-malta}" -cpu "${CPU:-24Kf}") ;;
   loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
   ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
 qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}; qemu_arch=${qemu_arch/armv7/arm}
@@ -387,8 +403,11 @@ if [[ -n ${DAMAGE:-} ]]; then           # (a byte in the page stream, 64 KiB on:
   fi
   echo "s4test: FAIL (damaged image)"; exit 1
 fi
-qemu 2; rc2=$?
+sleep 5                                 # (off long enough to be seen: the date after)
+began=$(date +%s); qemu 2; rc2=$?; ended=$(date +%s)
 qemu 3; rc3=$?
+date=$(tr -d '\r' < "$work/console2" | sed -n 's/^s4: date //p' | head -1)
+[[ -z $date ]] || (( date >= began && date <= ended + 1 )) || { echo "s4test: the date after is $date, not $began to $ended"; echo "s4: FAIL the date" >> "$work/console2"; }
 if [[ -n ${TWICE:-} ]]; then
   for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE' "$work/console$i"; done
   grep -aq '^s4: start' "$work/console2" "$work/console3" || grep -aq 'FAIL\|panic' "$work"/console[123] ||

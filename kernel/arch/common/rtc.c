@@ -52,9 +52,14 @@ static int goldfish;
 #define LS7A_CTRL 0x40                  /* bit 8 the oscillator, 11 this clock, 13 the other counter */
 static int ls7a;
 
-/* base from the chip (0: none, as it was) */
+/* base from the chip (0: none, as it was), or the firmware (ARCH_RTC, asm/rtc.h) */
 static void rtc_read(volatile uint8_t *r)
 {
+#ifdef ARCH_RTC
+    int64_t now = rtc_fw_get();
+    if (now > 0)
+        base = now - (int64_t)(clock_ns() / 1000000000u);
+#endif
     if (r)
         base = -(int64_t)(clock_ns() / 1000000000u);
     if (r && ls7a) {
@@ -77,10 +82,8 @@ static volatile uint8_t *chip(void)
     static int looked;
     uint64_t a, n;
     if (!looked++) {
-#ifdef ARCH_RTC                         /* (the firmware's: asm/rtc.h) */
-        int64_t now = rtc_fw_get();
-        if (now > 0)
-            base = now - (int64_t)(clock_ns() / 1000000000u);
+#ifdef ARCH_RTC
+        rtc_read(0);
         return 0;
 #endif
         int node = fdt_find(0, "arm,pl031");
