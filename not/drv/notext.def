@@ -55,6 +55,13 @@ EXPORTS
     SHGetPropertyStoreFromParsingName = notext_SHGetPropertyStoreFromParsingName
     AdjustWindowRectExForDpi = notext_AdjustWindowRectExForDpi
     GetSystemMetricsForDpi = notext_GetSystemMetricsForDpi
+    SystemParametersInfoForDpi = notext_SystemParametersInfoForDpi
+    SetProcessPreferredUILanguages = notext_SetProcessPreferredUILanguages
+    SHGetPropertyStoreForWindow = notext_SHGetPropertyStoreForWindow
+    StrFormatByteSizeEx = notext_StrFormatByteSizeEx
+    AddClipboardFormatListener = notext_AddClipboardFormatListener
+    RemoveClipboardFormatListener = notext_RemoveClipboardFormatListener
+    SetWindowCompositionAttribute = notext_SetWindowCompositionAttribute
     RegisterTouchWindow = notext_RegisterTouchWindow
     UnregisterTouchWindow = notext_UnregisterTouchWindow
     GetTouchInputInfo = notext_GetTouchInputInfo

@@ -809,6 +809,44 @@ int WINAPI notext_GetSystemMetricsForDpi(int i, UINT dpi)
     (void)dpi;
     return f ? f(i) : 0;
 }
+BOOL WINAPI notext_SystemParametersInfoForDpi(UINT action, UINT param, void *pv, UINT winini, UINT dpi)
+{                                       /* (Windows 10's: one DPI, as above; Notepad3's) */
+    BOOL (WINAPI *f)(UINT, UINT, void *, UINT) = (void *)late("user32.dll", "SystemParametersInfoW");
+    (void)dpi;
+    return f ? f(action, param, pv, winini) : FALSE;
+}
+
+/* Notepad3's other Vista-to-10 imports ReactOS lacks (as Windows answers where it has nothing to do) */
+BOOL WINAPI notext_SetProcessPreferredUILanguages(DWORD flags, PCZZWSTR langs, ULONG *n)
+{                                       /* (NOT's resources: one language; the list taken, nothing to change) */
+    (void)flags; (void)langs;
+    if (n)
+        *n = 0;
+    return TRUE;
+}
+HRESULT WINAPI notext_SHGetPropertyStoreForWindow(HWND w, REFIID iid, void **out)
+{                                       /* (a window's shell properties, its taskbar AppID: none, as above) */
+    (void)w; (void)iid;
+    if (out)
+        *out = 0;
+    return E_NOTIMPL;
+}
+HRESULT WINAPI notext_StrFormatByteSizeEx(ULONGLONG n, int flags, WCHAR *buf, UINT len)
+{                                       /* (Vista's: StrFormatByteSizeW's, rounding as it does) */
+    WCHAR *(WINAPI *f)(LONGLONG, WCHAR *, UINT) = (void *)late("shlwapi.dll", "StrFormatByteSizeW");
+    (void)flags;
+    if (!buf || !len)
+        return E_INVALIDARG;
+    return f && f((LONGLONG)n, buf, len) ? S_OK : E_FAIL;
+}
+BOOL WINAPI notext_AddClipboardFormatListener(HWND w) { (void)w; return TRUE; }   /* (accepted: no WM_CLIPBOARDUPDATE sent) */
+BOOL WINAPI notext_RemoveClipboardFormatListener(HWND w) { (void)w; return TRUE; }
+BOOL WINAPI notext_SetWindowCompositionAttribute(HWND w, void *data)
+{                                       /* (undocumented, Windows 10's blur and dark frame: no compositor here) */
+    (void)w; (void)data;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
 
 /* touch input (Windows 7): no touch screen; a window registered for it gets none */
 BOOL WINAPI notext_RegisterTouchWindow(HWND w, ULONG flags) { (void)w; (void)flags; return TRUE; }
