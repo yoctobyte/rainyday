@@ -916,6 +916,18 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
     return r;
 }
 
+/* ip_send of a payload already behind room for the header (the 20 bytes
+   before seg are the caller's scratch): one copy less */
+int ip_send_in(uint32_t src, uint32_t dst, uint8_t proto, uint8_t *seg, size_t len)
+{
+    net_loop_defer(1);
+    int r = len + sizeof(struct ip_hdr) > NET_DGRAM ? -EMSGSIZE
+          : ip_send_now(src, dst, proto, seg, len, seg - sizeof(struct ip_hdr));
+    net_tx_mark = 0, net_mc_noloop = 0, net_tx_opt = (struct net_tx_opt){ 0 }, net_fl = (struct net_flow){ 0 };
+    net_loop_defer(0);
+    return r;
+}
+
 static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uint8_t proto, const void *payload,
                                                  size_t len, uint8_t *pkt)
 {
@@ -946,7 +958,8 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
     put32(h->src, src);
     put32(h->dst, dst);
     h->sum = inet_checksum(h, sizeof *h, 0);
-    memcpy(pkt + sizeof *h, payload, len);
+    if (payload != pkt + sizeof *h)     /* (ip_send_in's: in place already) */
+        memcpy(pkt + sizeof *h, payload, len);
     return ip_route(pkt, sizeof *h + len, src, dst, local);
 }
 

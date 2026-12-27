@@ -305,7 +305,9 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     size_t ulen = ntohs(h->len);
     if (ulen < sizeof *h || ulen > len)
         return 1;
-    if (h->sum && inet_checksum(seg, ulen, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)ulen)) != 0)
+    /* (not on lo: our own, summed a moment ago; Linux's loopback marks its
+       packets CHECKSUM_UNNECESSARY the same way) */
+    if (h->sum && net_rx_pkt.iif != 1 && inet_checksum(seg, ulen, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)ulen)) != 0)
         return 1;
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
     /* to the most specific socket: connected to the sender, then bound
@@ -412,8 +414,8 @@ int udp6_rx(const uint8_t *pkt, const uint8_t *seg, size_t len, int iif)
     size_t ulen = ntohs(h->len);
     if (ulen < sizeof *h || ulen > len)
         return 1;
-    if (!h->sum || inet_checksum(seg, ulen, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)ulen)) != 0)
-        return 1;                       /* (IPv6: a checksum always, RFC 8200) */
+    if (!h->sum || (iif != 1 && inet_checksum(seg, ulen, pseudo6_sum(src, dst, IPPROTO_UDP, (uint32_t)ulen)) != 0))
+        return 1;                       /* (IPv6: a checksum always, RFC 8200; lo's: ours, unchecked as udp_rx's) */
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
     if (in6_is_mc(dst)) {               /* to every socket on the port that joined the group */
         for (struct socket *s = sockets; s; s = s->next)
@@ -816,11 +818,11 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
         return -EACCES;                 /* (as Linux: SO_BROADCAST first, the second audit's low list) */
     if (autoport(s) < 0)
         return -EAGAIN;
-    uint8_t small[ETH_MTU];
-    static uint8_t large[NET_DGRAM];    /* (ip_send copies it before anything can send again) */
-    if (n + sizeof(struct udp_hdr) > sizeof large)
+    uint8_t small[ETH_MTU];             /* (behind room for the IP header: ip_send_in) */
+    static uint8_t large[NET_DGRAM];    /* (sent on before anything can send again) */
+    if (n + sizeof(struct udp_hdr) + 20 > sizeof large)
         return -EMSGSIZE;
-    uint8_t *seg = n + sizeof(struct udp_hdr) <= ETH_MTU ? small : large;
+    uint8_t *seg = (n + sizeof(struct udp_hdr) + 20 <= ETH_MTU ? small : large) + 20;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
     h->dport = htons(dport);
@@ -832,7 +834,7 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     uint32_t src = tx_to(s, dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
-    int sent = ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
+    int sent = ip_send_in(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
     tx_end();
     if (sent < 0)
         return sent == IP_FILTERED ? -EPERM : sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;  /* (filtered: EPERM, as Linux) */

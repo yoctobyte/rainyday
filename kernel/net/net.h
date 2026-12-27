@@ -370,6 +370,7 @@ int ping_group_ok(void);                /* the caller's groups in it: may open a
 void net_rx_ip_local(const uint8_t *pkt, size_t len, int iif);   /* an IPv4 packet for us, in on interface iif (lo: 1) */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
+int ip_send_in(uint32_t src, uint32_t dst, uint8_t proto, uint8_t *seg, size_t len);     /* (20 bytes' room before seg) */
 /* a keyed hash (SipHash, a secret made at boot) of three words */
 uint64_t net_hash(uint64_t a, uint64_t b, uint64_t c);
 /* a token bucket: per_sec a second, at most burst at once; 1: go ahead */
