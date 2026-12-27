@@ -818,7 +818,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)
   need '^rulsw: ntclip status 0$'; need '^rulsw: ntclip: ok$'   # (0152)
 need '^rulsw: ntdirwatch status 0$'; need '^rulsw: ntdirwatch: ok$'   # (NtNotifyChangeDirectoryFile)
-need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'   # (job objects: 0195)
+need '^rulsw: ntjob status 0$'; need '^rulsw: ntjob: ok$'; need '^rulsw: ntjob: opened by its id, the same process$'   # (job objects: 0195)
 if [[ -f ${wowdir:-/nonexistent}/wow64.dll ]]; then   # (with Wine's WoW64 DLLs built: 0200)
   need '^rulsw: ntwow64 status 0$'; need '^rulsw: ntwow64: ok$'
   [[ $wow32 == 1 && -f $ROS_SYSWOW64/cmd.exe ]] && need '^rulsw: cmd64to32 status 7$' && need '^rulsw: cmd32to32 status 6$'   # (a 32-bit program

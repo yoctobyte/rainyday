@@ -24,6 +24,7 @@ int main(int argc, char **argv)
     PROCESS_INFORMATION pi;
     BOOL made = CreateProcessA(0, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi);
     BOOL in = made && AssignProcessToJobObject(job, pi.hProcess);
+    HANDLE byid = made ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, pi.dwProcessId) : 0;   /* (Git's waitpid) */
     DWORD before = made ? WaitForSingleObject(pi.hProcess, 300) : 0;
     if (job)
         CloseHandle(job);
@@ -37,6 +38,13 @@ int main(int argc, char **argv)
     int ok = job && set && made && in && before == WAIT_TIMEOUT && after == WAIT_OBJECT_0 && code != 7;
     if (made && after != WAIT_OBJECT_0)
         TerminateProcess(pi.hProcess, 1);
+    DWORD code2 = 0;
+    if (byid && WaitForSingleObject(byid, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(byid, &code2) && code2 == code)
+        printf("ntjob: opened by its id, the same process\n");
+    else
+        printf("ntjob: opened by its id: %p, code %lu\n", byid, (unsigned long)code2);
+    if (byid)
+        CloseHandle(byid);
     printf("ntjob: %s\n", ok ? "ok" : "differs");
     return ok ? 0 : 1;
 }

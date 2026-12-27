@@ -125,8 +125,8 @@ void nt_query_information_process(struct call *c)
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
-/* NtOpenProcess(HANDLE *, access, OBJECT_ATTRIBUTES *, CLIENT_ID *): the caller's own process (as the current
-   process's handle, -1, which every call takes); others' not yet: no process handles in NOT (access denied) */
+/* NtOpenProcess(HANDLE *, access, OBJECT_ATTRIBUTES *, CLIENT_ID *): the caller's own process (a real handle), or
+   one NOT started and still knows (running, or a handle to it held); others: access denied */
 void nt_open_process(struct call *c)
 {
     uint64_t cid[2] = { 0, 0 };
@@ -144,9 +144,14 @@ void nt_open_process(struct call *c)
         done(c, poke(c->q.pid, arg(c, 0), &h, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
         return;
     }
+    uint64_t h = proc_open_handle(c->q.pid, cid[0], (uint32_t)arg(c, 1));
+    if (h) {                            /* (one NOT started: its record's handle) */
+        done(c, poke(c->q.pid, arg(c, 0), &h, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return;
+    }
     static int said;
     if (!said++)
-        fprintf(stderr, "not: NtOpenProcess: another process (%#llx): no process handles yet, access denied\n",
+        fprintf(stderr, "not: NtOpenProcess: another process (%#llx): not one NOT started, access denied\n",
                 (unsigned long long)cid[0]);
     done(c, STATUS_ACCESS_DENIED);
 }

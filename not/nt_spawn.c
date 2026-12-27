@@ -149,6 +149,25 @@ int proc_handle_is_self(int pid, uint64_t h)
     return p && p->pid == pid && p->state == PR_RUNNING;
 }
 
+/* a handle to another process NOT has a record of (one it started, kept while it runs or a handle to it is held:
+   OpenProcess by its id, as Git's waitpid does for a child it started); 0: none such */
+uint64_t proc_open_handle(int pid, uint64_t ntid, uint32_t access)
+{
+    struct nproc *p = procs;
+    while (p && !(NT_ID(p->pid) == ntid && (p->state == PR_RUNNING || p->refs > 0)))
+        p = p->next;
+    if (!p)
+        return 0;
+    struct handle *h;
+    uint64_t hv = handle_new(pid, H_PROCESS, &h);
+    if (!hv)
+        return 0;
+    h->x[0] = (uint64_t)(uintptr_t)p;
+    h->access = access;
+    p->refs++;
+    return hv;
+}
+
 /* a real handle to the caller's own process (OpenProcess of itself, the pseudo-handle duplicated): the record NOT
    made it with, else one of its own; 0: none to give */
 uint64_t proc_self_handle(int pid, uint32_t access, struct handle **out)
