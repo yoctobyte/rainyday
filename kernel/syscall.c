@@ -5402,6 +5402,8 @@ static long sys_advise(long fd, int64_t off, int64_t len, int advice)
    and the disks' caches. Not sync(2): the other processes' mappings are
    not this file's (and a FUSE server syncing its disk would otherwise
    write a mapping of its own filesystem into itself, and wait on itself). */
+void ext2_discard_commit_all(void);      /* (fs/ext2.c) */
+
 static long sys_fsync(long fd, int datasync)
 {
     struct file *f = fd_get(fd);
@@ -5415,6 +5417,7 @@ static long sys_fsync(long fd, int datasync)
         w = ip->ops->fsync(ip, datasync);       /* (fuse: the server writes its own out) */
     int r = bsync();
     int fl = blk_flush_all(0);
+    ext2_discard_commit_all();          /* (-o discard: what was freed, told now that it is written) */
     return w ? w : r ? r : fl;
 }
 
@@ -6820,7 +6823,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_chroot:             return sys_chroot(a0);
     case __NR_mount:              return sys_mount(a0, a1, a2, a3, a4);
     case __NR_umount2:            return sys_umount(a0, (int)a1);
-    case __NR_sync:
+    case __NR_sync:               sys_sync(); return 0;         /* (no argument: whatever a0 holds is not an fd) */
     case __NR_syncfs:             return fd_get((long)a0) ? sys_sync() : -EBADF;
     case __NR_fsync:              return sys_fsync((long)a0, 0);
     case __NR_fdatasync:          return sys_fsync((long)a0, 1);

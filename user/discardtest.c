@@ -22,6 +22,7 @@
 #include <sys/swap.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define MB (1UL << 20)
@@ -268,19 +269,82 @@ static int mounts_say(const char *what)
     return strstr(l, what) != 0;
 }
 
+static uint8_t tbyte(int n, size_t i)
+{
+    return (uint8_t)(n * 7 + i + (i >> 12) * 29);
+}
+
+/* files written and synced, cut short at random (no sync), the disk
+   unmounted and mounted again: every byte left as written (with
+   discard and without: a truncate must never touch what it keeps) */
+static int trunc_tests(const char *dev, const char *opts)
+{
+    int bad = 0;
+    char p[64];
+    size_t len[24];
+    if (mount(dev, "/tmp/dtm", "ext4", 0, opts) < 0)
+        return -1;
+    for (int n = 0; n < 24; n++) {
+        size_t sz = 4096 * (size_t)(1 + (n * 7) % 37) + (size_t)((n * 13) % 123);
+        snprintf(p, sizeof p, "/tmp/dtm/tr%d", n);
+        int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        for (size_t i = 0; i < sz; i++)
+            buf[i] = tbyte(n, i);
+        if (fd < 0 || write(fd, buf, sz) != (ssize_t)sz || fsync(fd) < 0)
+            bad++;
+        if (fd >= 0)
+            close(fd);
+        len[n] = n % 3 == 0 ? sz : (size_t)((n * 2654435761u) % sz);
+    }
+    for (int n = 0; n < 24; n++) {
+        snprintf(p, sizeof p, "/tmp/dtm/tr%d", n);
+        if (len[n] != 4096 * (size_t)(1 + (n * 7) % 37) + (size_t)((n * 13) % 123) && truncate(p, (off_t)len[n]) < 0)
+            bad++;
+    }
+    umount("/tmp/dtm");
+    if (mount(dev, "/tmp/dtm", "ext4", 0, opts) < 0)
+        return -1;
+    for (int n = 0; n < 24; n++) {
+        snprintf(p, sizeof p, "/tmp/dtm/tr%d", n);
+        int fd = open(p, O_RDONLY);
+        ssize_t k = fd >= 0 ? read(fd, buf, sizeof buf) : -1;
+        int wrong = k != (ssize_t)len[n];
+        for (ssize_t i = 0; !wrong && i < k; i++)
+            wrong = buf[i] != tbyte(n, (size_t)i);
+        if (wrong) {
+            int z = 0;
+            for (ssize_t i = 0; i < k; i++)
+                z += buf[i] != tbyte(n, (size_t)i);
+            printf("discardtest: (tr%d: %zd bytes, %zu wanted, %d wrong)\n", n, k, len[n], z);
+            bad++;
+        }
+        if (fd >= 0)
+            close(fd);
+        unlink(p);
+    }
+    umount("/tmp/dtm");
+    return bad;
+}
+
 /* -o discard: a deleted file's blocks told at once (no FITRIM); blocks
    freed and taken again at once never lose the new data (a run told after
    its block was reused would); nodiscard: not told */
 static void online_tests(const char *dev)
 {
+    check("sync() whatever its first register holds (it once took it for syncfs's fd)", syscall(SYS_sync, -1L) == 0);
+    check("truncated after their fsync, remounted: what is left as written (nodiscard)", trunc_tests(dev, "nodiscard") == 0);
+    check("truncated after their fsync, remounted: what is left as written (discard)", trunc_tests(dev, "discard") == 0);
     check("online: mounted -o discard", mount(dev, "/tmp/dtm", "ext4", 0, "discard") == 0);
     check("online: /proc/mounts says discard", mounts_say(",discard"));
     check("online: a 4 MiB file", put_file("/tmp/dtm/a", 'A', 4 * MB));
     long b0 = busy_pages(dev, 16 * MB);
     check("online: deleted", unlink("/tmp/dtm/a") == 0);
+    long bq = busy_pages(dev, 16 * MB);
+    sync();                             /* (told once what let them go is written: at a sync) */
     long b1 = busy_pages(dev, 16 * MB);
+    printf("discardtest: (before the sync: %ld pages holding anything)\n", bq);
     printf("discardtest: (pages holding anything: %ld with the file, %ld once deleted)\n", b0, b1);
-    check("online: its blocks told at once", b1 >= 0 && b1 < b0 - 900);
+    check("online: its blocks told after the sync, no FITRIM", b1 >= 0 && b1 < b0 - 900);
     /* freed and taken again straight away, many times */
     int ok = 1;
     char p[64];

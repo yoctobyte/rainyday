@@ -61,6 +61,7 @@ const char *ext2_kind(struct ext2_fs *fs);
 int ext2_readonly(struct ext2_fs *fs);
 int ext2_set_discard(struct ext2_fs *fs, int on);
 int ext2_discard(struct ext2_fs *fs);
+void ext2_discard_commit_all(void);
 struct blkdev *ext2_bdev(struct ext2_fs *fs);
 struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
@@ -1313,6 +1314,7 @@ long sys_sync(void)
             uvm_writeback(procs[i].mm, 0, USER_TOP);
     int r = bsync();
     int f = blk_flush_all(0);           /* (and the disks' write caches) */
+    ext2_discard_commit_all();
     return r ? r : f;
 }
 

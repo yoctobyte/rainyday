@@ -67,3 +67,17 @@ Done when:
   files made and 180 deleted at once, a file over just-freed blocks: all
   as written after a remount; nodiscard. Not done: remount -o discard
   (only at mount).
+- 2026-12-27: -o discard told a freed block at once, while what let it go
+  (the inode, extent and bitmap blocks: written only at fsync, sync and
+  umount) was still old on the disk: after a power cut a file pointed at
+  blocks the disk had dropped (tools/cuttest.sh, not landed yet: "invalid
+  extent node" in 3 cuts of 6). Now the runs are queued and told by
+  discard_commit once no truncate, delete or punch is half way: the
+  disk's dirty blocks written, its cache flushed, then the queue (those
+  blocks not handed out meanwhile); a queued block handed out again
+  leaves the queue. Committed at fsync, sync, FITRIM, umount and when the
+  queue is long. On the way: sync(2) shared syncfs's case and took its
+  first register for an fd (EBADF, nothing synced, whenever it was not
+  one: glibc's sync() ignores it). discardtest: the deleted file's blocks
+  told after the sync, not before; truncated after fsync and remounted,
+  with and without discard; sync() with -1 there.

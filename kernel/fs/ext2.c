@@ -183,12 +183,22 @@ struct ext2_fs {
     struct zone { uint32_t lo, hi; } *zones;    /* the system zone: [lo, hi), sorted, apart */
     uint32_t nzones;
     struct elock alloc;                 /* the bitmaps and the descriptors' counts: one allocation at a time */
-    /* -o discard (0222): freed blocks told to the disk, gathered in one
-       run [dstart, dstart + dlen) under alloc; told when the run breaks,
-       at the end of a truncate, delete or punch, at FITRIM and umount, and
-       before any block of it is handed out again (never told once used) */
+    /* -o discard (0222): freed blocks told to the disk, but only once what
+       let them go is on it (as Linux tells them after the journal's
+       commit): else a cut before the inode, extent or bitmap blocks are
+       written leaves a file whose blocks read back as zeros. Gathered in
+       the run [dstart, dstart + dlen) under alloc, queued (dq) when it
+       breaks; discard_commit, when no truncate, delete or punch is half
+       way (dops), writes the disk's dirty blocks, flushes its cache and
+       tells the queue (dfly meanwhile: those never handed out). A queued
+       block handed out again leaves the queue (never told once used).
+       Committed at fsync, sync, FITRIM, umount, and when the queue is long. */
     int discard;
     uint32_t dstart, dlen;
+#define DQ 64
+    struct drun { uint32_t start, len; } dq[DQ], dfly[DQ];
+    int dqn, dflyn, dops;
+    uint32_t dqblocks;
     struct elock renames;               /* renames between directories (dirs_lock) */
 };
 
@@ -572,27 +582,24 @@ static struct buf *init_block_bitmap(struct ext2_fs *fs, uint32_t g, struct ext2
     return bm;
 }
 
-static void discard_flush_held(struct ext2_fs *fs)
+/* the run being gathered into the queue (full: let go; FITRIM finds it) */
+static void dq_push_held(struct ext2_fs *fs, uint32_t start, uint32_t len)
 {
-    if (!fs->dlen)
+    if (!len || fs->dqn >= DQ)
         return;
-    uint64_t spb = fs->bsize / 512, s = fs->dstart, n = fs->dlen;
+    fs->dq[fs->dqn].start = start;
+    fs->dq[fs->dqn].len = len;
+    fs->dqn++;
+    fs->dqblocks += len;
+}
+
+static void discard_close_held(struct ext2_fs *fs)
+{
+    dq_push_held(fs, fs->dstart, fs->dlen);
     fs->dlen = 0;
-    int r = blk_discard(fs->bdev, s * spb, n * spb);    /* (asleep, alloc held: none of it handed out) */
-    if (r == -EOPNOTSUPP)
-        fs->discard = 0;
 }
 
-static void discard_flush(struct ext2_fs *fs)
-{
-    if (!fs->dlen)
-        return;
-    elock(&fs->alloc);
-    discard_flush_held(fs);
-    eunlock(&fs->alloc);
-}
-
-/* blk freed: into the run, or the run told and a new one begun */
+/* blk freed: into the run, or the run queued and a new one begun */
 static void discard_add_held(struct ext2_fs *fs, uint32_t blk)
 {
     if (fs->dlen && blk == fs->dstart + fs->dlen && fs->dlen < 65536)
@@ -600,10 +607,111 @@ static void discard_add_held(struct ext2_fs *fs, uint32_t blk)
     else if (fs->dlen && blk + 1 == fs->dstart && fs->dlen < 65536)
         fs->dstart--, fs->dlen++;
     else {
-        discard_flush_held(fs);
+        discard_close_held(fs);
         fs->dstart = blk;
         fs->dlen = 1;
     }
+}
+
+/* run r without blk (inside it): split in two; the second half queued (or let go) */
+static void run_cut(struct ext2_fs *fs, uint32_t *start, uint32_t *len, uint32_t blk)
+{
+    uint32_t s0 = *start, e0 = *start + *len;
+    *len = blk - s0;
+    if (blk + 1 < e0)
+        dq_push_held(fs, blk + 1, e0 - blk - 1);
+    (void)start;
+}
+
+/* blk handed out again: out of the run and the queue (it has a new owner) */
+static void discard_unqueue_held(struct ext2_fs *fs, uint32_t blk)
+{
+    if (fs->dlen && blk >= fs->dstart && blk - fs->dstart < fs->dlen) {
+        uint32_t st = fs->dstart, ln = fs->dlen;
+        fs->dlen = 0;
+        run_cut(fs, &st, &ln, blk);
+        dq_push_held(fs, st, ln);
+    }
+    for (int i = 0; i < fs->dqn; i++) {
+        struct drun *r = &fs->dq[i];
+        if (blk < r->start || blk - r->start >= r->len)
+            continue;
+        fs->dqblocks -= r->len;
+        uint32_t st = r->start, ln = r->len;
+        *r = fs->dq[--fs->dqn];         /* (out; its two halves back in) */
+        run_cut(fs, &st, &ln, blk);
+        dq_push_held(fs, st, ln);
+        return;
+    }
+}
+
+/* being told right now: not to be handed out till it is done */
+static int discard_flying_held(const struct ext2_fs *fs, uint32_t blk)
+{
+    for (int i = 0; i < fs->dflyn; i++)
+        if (blk >= fs->dfly[i].start && blk - fs->dfly[i].start < fs->dfly[i].len)
+            return 1;
+    return 0;
+}
+
+/* the queue told, once the blocks that let it go are on the disk */
+static void discard_commit(struct ext2_fs *fs)
+{
+    if (!fs->discard && !fs->dqn && !fs->dlen)
+        return;
+    elock(&fs->alloc);
+    if (fs->dops || fs->dflyn) {        /* (one half way: its inode not yet written; or a commit under way) */
+        eunlock(&fs->alloc);
+        return;
+    }
+    discard_close_held(fs);
+    int n = fs->dqn;
+    memcpy(fs->dfly, fs->dq, (size_t)n * sizeof fs->dq[0]);
+    fs->dflyn = n;
+    fs->dqn = 0;
+    fs->dqblocks = 0;
+    eunlock(&fs->alloc);
+    if (!n)
+        return;
+    struct blkdev *d = fs->bdev->disk;
+    int ok = bsync_dev(fs->bdev) == 0;
+    if (ok && d->flush) {
+        d->unflushed = 0;
+        if (d->flush(d) < 0) {
+            d->unflushed = 1;
+            ok = 0;
+        }
+    }
+    uint64_t spb = fs->bsize / 512;
+    for (int i = 0; ok && fs->discard && i < n; i++)    /* (not written: not told; FITRIM later) */
+        if (blk_discard(fs->bdev, fs->dfly[i].start * spb, fs->dfly[i].len * spb) == -EOPNOTSUPP)
+            fs->discard = 0;
+    elock(&fs->alloc);
+    fs->dflyn = 0;
+    eunlock(&fs->alloc);
+}
+
+/* a truncate, delete or punch: begun (its blocks queued, not told, till it ends) */
+static void discard_op_begin(struct ext2_fs *fs)
+{
+    elock(&fs->alloc);
+    fs->dops++;
+    eunlock(&fs->alloc);
+}
+
+static void inode_flush(struct inode *ip);
+
+/* ... and ended: its inode written into its block first; a long queue committed */
+static void discard_op_end(struct inode *ip)
+{
+    struct ext2_fs *fs = ip->sb;
+    inode_flush(ip);
+    elock(&fs->alloc);
+    fs->dops--;
+    int want = fs->discard && (fs->dqn >= DQ / 2 || fs->dqblocks >= 8192);
+    eunlock(&fs->alloc);
+    if (want)
+        discard_commit(fs);
 }
 
 /* a free block, preferring goal itself, then the blocks after it in its
@@ -637,6 +745,8 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
             if (bm->data[bit / 8] & (1 << (bit % 8)) ||
                 !data_ok(fs, fs->first_data_block + g * fs->bpg + bit))
                 continue;               /* (a damaged bitmap: the system zone's, free) */
+            if (fs->dflyn && discard_flying_held(fs, fs->first_data_block + g * fs->bpg + bit))
+                continue;               /* (being told: free, but not yet) */
             bm->data[bit / 8] |= (uint8_t)(1 << (bit % 8));
             bitmap_csum(fs, gd, bm, 0);
             bdirty(bm);
@@ -646,8 +756,8 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
             brelse(gb);
             sb_add(fs, -1, 0);
             uint32_t got = fs->first_data_block + g * fs->bpg + bit;
-            if (fs->dlen && got >= fs->dstart && got - fs->dstart < fs->dlen)
-                discard_flush_held(fs);         /* (its run told first: then it is the new owner's) */
+            if (fs->dlen || fs->dqn)
+                discard_unqueue_held(fs, got);  /* (the new owner's: never told) */
             return got;
         }
         if (fresh) {                    /* keep the bitmap just built */
@@ -1883,11 +1993,12 @@ static void free_range(struct inode *ip, uint64_t from, uint64_t to)
 /* drop the file's blocks from block keep on */
 static void free_from(struct inode *ip, uint32_t keep)
 {
+    discard_op_begin(ip->sb);
     if (info(ip)->raw.flags & EXTENTS_FL)
         ext_free_from(ip, keep);
     else
         free_range(ip, keep, ~0ULL);
-    discard_flush(ip->sb);
+    discard_op_end(ip);
 }
 
 /* ---- file data ---- */
@@ -2148,14 +2259,14 @@ static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero
         }
     }
     if (first < last) {
-        if (extents) {
+        discard_op_begin(ip->sb);
+        if (extents)
             r = ext_punch(ip, (uint32_t)first, (uint32_t)last);
-            if (r < 0)
-                return r;
-        } else {
+        else
             free_range(ip, first, last);
-        }
-        discard_flush(ip->sb);
+        discard_op_end(ip);
+        if (r < 0)
+            return r;
     }
     for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++)
         if (ip->pages[pg]) {
@@ -3500,7 +3611,7 @@ static long ext2_trim(struct inode *ip, uint64_t start, uint64_t len, uint64_t m
         return -EROFS;
     if (!fs->bdev->disk->discard)
         return -EOPNOTSUPP;
-    discard_flush(fs);
+    discard_commit(fs);              /* (what was freed before: told first, written first) */
     uint64_t bs = fs->bsize, spb = bs / 512;
     uint64_t lo = start / bs, hi = len > (uint64_t)fs->blocks_count * bs ? fs->blocks_count : (start + len) / bs;
     uint64_t minb = minlen ? (minlen + bs - 1) / bs : 1;
@@ -3940,7 +4051,7 @@ int ext2_set_discard(struct ext2_fs *fs, int on)
     if (on && !fs->bdev->disk->discard)
         return -EOPNOTSUPP;
     if (!on)
-        discard_flush(fs);
+        discard_commit(fs);
     fs->discard = on;
     return 0;
 }
@@ -3948,6 +4059,14 @@ int ext2_set_discard(struct ext2_fs *fs, int on)
 int ext2_discard(struct ext2_fs *fs)
 {
     return fs->discard;
+}
+
+/* fsync's and sync's: every mount's queue told (its blocks are written now) */
+void ext2_discard_commit_all(void)
+{
+    for (int m = 0; m < EXT2_MOUNTS; m++)
+        if (mounted[m] && !mounted[m]->gone && (mounted[m]->dqn || mounted[m]->dlen))
+            discard_commit(mounted[m]);
 }
 
 int ext2_readonly(struct ext2_fs *fs)
@@ -3974,7 +4093,7 @@ int ext2_umount(struct ext2_fs *fs, int force)
                                                (procs[i].root.ip && procs[i].root.ip->sb == fs)))
                 return -EBUSY;
     }
-    discard_flush(fs);
+    discard_commit(fs);
     sb_state(fs, 1);
     int r = bsync_dev(fs->bdev);
     if (r < 0) {                        /* (unmounted all the same, as Linux: a half-gone mount would hold its
