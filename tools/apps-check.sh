@@ -57,6 +57,7 @@ for name in "${names[@]}"; do
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
+    far32)      app='Far.exe -v C:/apps/hello.txt' ;;   # (Far Manager's viewer, 32-bit: a full-screen console program's console calls)
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
                 app='7z.exe l C:/apps/t.7z' status=0 out=('rulsw: app> .*hello.txt') ;;   # (listed: the archive made first)
     7zipmsi)    # (an installer: ReactOS's msiexec installs the MSI unattended, then the installed 7z.exe works)
