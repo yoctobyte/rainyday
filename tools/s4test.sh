@@ -29,11 +29,11 @@
 #   other CPUs off and the devices quiet: all goes on as before;
 #   TLS32=1: (x86-64) a program on the last CPU busy with a segment of its own
 #   (%gs, as NOT's 32-bit code has) all the while: it goes on;
-#   DEVS=pci or mmio: a virtio network card and a keyboard too (mmio: they and
+#   DEVS=pci, mmio or (s390x) ccw: a virtio network card and a keyboard too (mmio: they and
 #   the disks over virtio-mmio): a ping answered and keys read before and after,
 #   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
-#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=mips: that file too, on a Malta;
+#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=mips, s390x: that file too, on a Malta, on s390-ccw-virtio;
 #   ARCH=aarch64, armv7, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
@@ -334,6 +334,7 @@ case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "
   armv7) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-cortex-a15}") ;;
   riscv32) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv32}") ;;
   mips) machine=(-machine "${MACHINE:-malta}" -cpu "${CPU:-24Kf}") ;;
+  s390x) machine=(-machine "${MACHINE:-s390-ccw-virtio}" -cpu "${CPU:-qemu}") ;;
   loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
   ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
 qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}; qemu_arch=${qemu_arch/armv7/arm}
@@ -341,7 +342,7 @@ soft=0; [[ $arch == riscv* ]] && soft=33          # (its machine_halt ends by QE
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")
 if [[ -n ${DEVS:-} ]]; then
-  kind=pci
+  kind=pci; [[ $arch == s390x ]] && kind=ccw
   if [[ $DEVS == mmio ]]; then
     kind=device
     # (QEMU fills the slots from the last on; aarch64's tree has them in order, riscv64's the other way)

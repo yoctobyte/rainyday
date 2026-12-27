@@ -480,3 +480,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Found by it:* a new CPU matching its Count was given up after a second in all, on a busy host with the questions half done: now after a
   second without one. And after a hibernation the wall clock was not read again where the firmware has it (ppc64le too, since it hibernates):
   the date stayed behind by as long as the machine was off (arch/common/rtc.c). s4test.sh now waits 5 s between and compares the date. QEMU only.
+- 2026-12-27: **s390x hibernates** (arch/s390x/hibernate.c, hibstub.S): a CPU stops itself by SIGP and is given its prefix area again when it is
+  started; the stub runs without translation, as page 0, CPU 0's own, is among what it copies. The channel devices' drivers are asked to
+  sleep now too (vio_set_pm in virtio_ccw.c). The TOD clock goes on while the machine is off, so after a hibernation clock_ns is always set to go on
+  from where it stood (arch/common/timer.c): the wall clock would have counted that time twice.
+  s4test.sh ARCH=s390x ok: 1 CPU, TWICE with 4, FULL with 3, DAMAGE, SWAP=1, DEVS=ccw, 3 GB, CPU=max with 5 GB; archtest s390x; TWICE again on
+  the seven other arches here. QEMU only.
+  *Found by it:* a virtio keyboard on s390x had no keys at all: the configuration can only be written from its start, and the bytes before were
+  written as they read, which for virtio-input is 0 between the question's two halves (virtio_ccw.c, vio_cfg8_set).

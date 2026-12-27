@@ -215,7 +215,8 @@ int arch_hibernate(struct blkdev *d)
         this_cpu->cur = me;
         pmm_rebuild(0);                 /* (its free frames hold the booting kernel's leavings) */
     }
-    clock_resume(ns);
+    if (r == 0)
+        clock_resume(ns);               /* (else it never stood still) */
     serial_resume();
     hib_irqs_resume();
     timer_cpu_init();

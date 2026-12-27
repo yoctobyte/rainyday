@@ -30,6 +30,7 @@
 #define ARCH_ASLR_BITS  26
 
 #define ARCH_KSTACK_SIZE (32 * 1024)         /* (each call takes 160 bytes for the registers) */
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_MACHINE "s390x"                 /* uname's machine, AT_PLATFORM */
 #define ELF_MACHINE 22                       /* EM_S390 */
 #define ARCH_GENERIC_STAT                    /* semid64_ds and the like: asm-generic's */

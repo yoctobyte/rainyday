@@ -14,6 +14,8 @@
 #include "s390.h"
 
 struct bootinfo boot;
+uint64_t boot_dtb;                      /* (no tree, and nothing beside one: arch/common/hibernate.c asks) */
+struct boot_beside boot_beside;
 extern uint64_t boot_params[];          /* boot.S: +8 the initrd, +16 its size, +0x80 the command line */
 
 int boot_read(uint32_t magic, uint64_t info)

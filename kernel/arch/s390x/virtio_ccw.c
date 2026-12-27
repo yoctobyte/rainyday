@@ -111,7 +111,13 @@ static int run(uint32_t sch, uint8_t cmd, void *data, uint32_t n)
 #define S_FEATURES_OK 8
 
 #define NCCW 32
-static struct { uint16_t sch, dev; uint8_t type; } found[NCCW];
+static struct {
+    uint16_t sch, dev;
+    uint8_t type;
+    uint8_t cfg[8], cfg_set;            /* what was written to the configuration's first bytes, a bit each */
+    void (*suspend)(void *), (*resume)(void *);         /* (vio_set_pm) */
+    void *arg;
+} found[NCCW];
 static int nfound = -1;
 
 static union {                          /* what commands read and write */
@@ -186,9 +192,27 @@ int vio_find(int type, int nth, struct pci_dev *out) { (void)type; (void)nth; (v
 int vio_open(struct vio *v, const struct pci_dev *d) { (void)v; (void)d; return -1; }
 int virtio_mmio_param(const char *s) { (void)s; return -1; }
 void virtio_mmio_add(uint64_t base, uint64_t size, uint32_t gsi) { (void)base; (void)size; (void)gsi; }
-void virtio_mmio_suspend(void *keep) { (void)keep; }    /* (no sleep here) */
-void virtio_mmio_resume(void) { }
-void vio_set_pm(struct vio *v, void (*s)(void *), void (*r)(void *), void *arg) { (void)v; (void)s; (void)r; (void)arg; }
+
+void vio_set_pm(struct vio *v, void (*suspend)(void *), void (*resume)(void *), void *arg)
+{
+    found[v->msix_vec].suspend = suspend;
+    found[v->msix_vec].resume = resume;
+    found[v->msix_vec].arg = arg;
+}
+
+void virtio_mmio_suspend(void *keep)    /* (dev/virtio.h; "mmio": what is not on PCI) */
+{
+    for (int i = 0; i < nfound; i++)
+        if (found[i].suspend && (!keep || found[i].arg != keep))
+            found[i].suspend(found[i].arg);
+}
+
+void virtio_mmio_resume(void)
+{
+    for (int i = 0; i < nfound; i++)
+        if (found[i].resume)
+            found[i].resume(found[i].arg);
+}
 
 int vio_open_mmio(struct vio *v, int type, int nth)
 {
@@ -316,11 +340,22 @@ uint32_t vio_cfg32(struct vio *v, int off)
     return off <= (int)sizeof buf - 4 ? to_le32(buf.w[off / 4]) : 0;
 }
 
+/* (and written so: the bytes before it again. As they were written, not as
+   they read: virtio-input's question reads 0 while it has no answer, as
+   between its two halves) */
 void vio_cfg8_set(struct vio *v, int off, uint8_t x)
 {
+    int f = v->msix_vec;
     config(v, off + 1);
     if (off < (int)sizeof buf) {
+        for (int i = 0; i < off && i < 8; i++)
+            if (found[f].cfg_set >> i & 1)
+                buf.b[i] = found[f].cfg[i];
         buf.b[off] = x;
+        if (off < 8) {
+            found[f].cfg[off] = x;
+            found[f].cfg_set |= (uint8_t)(1 << off);
+        }
         run(v->gsi, C_WRITE_CONF, buf.b, (uint32_t)off + 1);
     }
 }

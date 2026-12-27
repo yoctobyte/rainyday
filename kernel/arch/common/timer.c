@@ -31,12 +31,12 @@ uint64_t clock_ns(void)
     return d / hz * 1000000000 + d % hz * 1000000000 / hz;      /* (hz < 2^34: no overflow) */
 }
 
-/* the machine was off: on from where the clock stood (unless the counter went on) */
+/* the machine was off: on from where the clock stood, wherever the counter
+   is now (some go on meanwhile: s390x's; pm_hibernate adds the time it was
+   off to the wall clock) */
 void clock_resume(uint64_t ns)
 {
-    uint64_t c = cycles();
-    if ((int64_t)(c - base) < 0 || clock_ns() < ns)
-        base = c - (ns / 1000000000 * hz + ns % 1000000000 * hz / 1000000000);
+    base = cycles() - (ns / 1000000000 * hz + ns % 1000000000 * hz / 1000000000);
     vdso_update();
 }
 

@@ -12,14 +12,19 @@
 
 #define SIGP_SENSE      1
 #define SIGP_EMERGENCY  3
+#define SIGP_STOP       5
 #define SIGP_RESTART    6
 #define SIGP_SET_PREFIX 13
 
+#define STOPPED 0x40                    /* in SENSE's status */
+static uint32_t status;                 /* the last sigp's, if it returned 1 */
 static int sigp(uint64_t cpu, uint64_t order, uint64_t param)   /* 0 done, 1 its status, 2 busy, 3 no such CPU */
 {
     register uint64_t p __asm__("1") = param;
     int cc;
     __asm__ volatile ("sigp %1, %2, 0(%3)\n\tipm %0\n\tsrl %0, 28" : "=d"(cc), "+d"(p) : "d"(cpu), "a"(order) : "cc", "memory");
+    if (cc == 1)
+        status = (uint32_t)p;
     return cc;
 }
 
@@ -40,11 +45,30 @@ void smp_message(uint32_t code)
 void secondary_main(void);
 void secondary_main(void)
 {
+    smp_unparked();
     vm_switch(vm_kernel_pml4());
     smp_joined();
 }
 
 void lowcore_fill(struct lowcore *lc, uint64_t index);
+
+uint64_t secondary_stack;
+static uint64_t prefix[MAXCPU];         /* each one's prefix area; 0: CPU 0's */
+
+/* a stopped CPU, at secondary_start on secondary_stack: 0 */
+static int start(int cpu)
+{
+    struct lowcore *lc = P2V(prefix[cpu]);
+    lc->ksp = secondary_stack;
+    __asm__ volatile ("bcr 14, %%r0" : : : "memory");
+    int r = sigp(cpus[cpu].id, SIGP_SET_PREFIX, prefix[cpu]);
+    return r ? r : sigp(cpus[cpu].id, SIGP_RESTART, 0);
+}
+
+/* hibernation (arch/common/hibernate.c) */
+long hib_cpu_on(int cpu) { return start(cpu); }
+void hib_cpu_off(void) { sigp(cpus[cpu_index()].id, SIGP_STOP, 0); }
+int hib_cpu_is_off(int cpu) { return sigp(cpus[cpu].id, SIGP_SENSE, 0) == 1 && (status & STOPPED); }
 
 void smp_start(void)
 {
@@ -62,10 +86,10 @@ void smp_start(void)
         lowcore_fill(lc, (uint64_t)next);
         /* (the C code gave its symbols' places in the direct map already) */
         lc->restart_new[1] = image_phys((void *)(lc->restart_new[1] | DIRECT_MAP));
-        lc->ksp = stack;
         cpus[next].id = id;
-        __asm__ volatile ("bcr 14, %%r0" : : : "memory");
-        if (sigp(id, SIGP_SET_PREFIX, page) || sigp(id, SIGP_RESTART, 0) || smp_wait_for(next) < 0) {
+        prefix[next] = page;
+        secondary_stack = stack;
+        if (start(next) || smp_wait_for(next) < 0) {
             kprintf("rainyday: CPU %llu did not come up\n", (unsigned long long)id);
             break;                      /* (its stack and page stay its own) */
         }
