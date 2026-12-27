@@ -57,6 +57,7 @@ for name in "${names[@]}"; do
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
+    doublecmd|doublecmd32) app='doublecmd.exe' title='Double Commander*' mem=2G secs=90 ;;   # (Free Pascal's LCL, its own Win32 widgets: a two-panel file manager)
     far|far32)  # (Far Manager's viewer, a full-screen console program, on a terminal (ptyrun's): NOT's console, its
                 #  screen buffer drawn there; F10 leaves it)
                 pre+=" && printf 'wait Second line\nsleep 5000\nsend \\\\e[21~\nsleep 20000\nkill\n' > /tmp/far.in && { (i=0; while [ \$i -lt 600 ] && ! grep -q 'Second line' /tmp/far.raw 2>/dev/null; do usleep 100000; i=\$((i+1)); done; sleep 3; cp /tmp/far.raw /tmp/far1.raw; sleep 18; kill -USR2 \$(pidof not)) & timeout -s KILL 90 ptyrun /tmp/far.raw /tmp/far.in 60 ../../apps/$name/Far.exe -v C:/apps/hello.txt > /tmp/bg-far.out 2>&1; echo \"far status \$?\" >> /tmp/bg-far.out; for f in far1 far; do base64 /tmp/\$f.raw 2>/dev/null | sed \"s/^/\$f-raw /\" >> /tmp/bg-far.out; done; }"
