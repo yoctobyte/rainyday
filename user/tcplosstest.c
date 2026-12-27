@@ -9,7 +9,9 @@
    everything is taken, the FIN's too. Selective acknowledgement (RFC
    2018): offered to a peer that offers it, what is here past a gap told,
    the newest first; what the peer says it has is not sent again, and all
-   it misses goes in one round trip. Root. "tcplosstest: ok". The same on
+   it misses goes in one round trip. Before the timer, a probe: the last
+   segments lost, one that arrived after a gap, what was sent again lost
+   again. A FIN past a gap is kept. Root. "tcplosstest: ok". The same on
    Linux. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -47,7 +49,7 @@ static void fail(const char *what)
 }
 static void check(const char *what, int ok) { if (!ok) fail(what); }
 
-static __attribute__((unused)) void nap(long ms)
+static void nap(long ms)
 {
     struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
     nanosleep(&t, 0);
@@ -530,6 +532,88 @@ static void sacking(void)
     close(c.fd);
 }
 
+/* sooner than the timer (200 ms at least): a probe */
+static void probing(void)
+{
+    struct conn c;
+    struct seg s;
+    offer_sack = 1;
+    /* the first segment ever lost: the timer from the handshake's round trip, not a second */
+    if (up(&c) < 0)
+        return;
+    put(&c, 0, MSS);
+    check("the first segment", sent_at(&c, 0, 500));
+    check("... again well before a second", sent_at(&c, 0, 600));
+    ack(&c, MSS);
+    quiet(&c);
+    /* the last two of four lost, then all four */
+    uint32_t at = grow(&c, MSS);
+    put(&c, at, 4 * MSS);
+    check("four sent", all_sent(&c, at + 4 * MSS));
+    ack(&c, at + 2 * MSS);
+    check("the last two lost: the last again, before the timer", sent_at(&c, at + 3 * MSS, 120));
+    sack(&c, at / MSS + 2, 1, at / MSS + 3, at / MSS + 4, 0, 0);
+    check("... the one before it too", sent_at(&c, at + 2 * MSS, 120));
+    ack(&c, at + 4 * MSS);
+    at = grow(&c, at + 4 * MSS);
+    put(&c, at, 4 * MSS);
+    check("four more", all_sent(&c, at + 4 * MSS));
+    int first = tcp_in(c.lport, PEER, c.pport, &s, 120);
+    check("all lost: one probe", first && s.dlen && s.seq - c.us == at + 3 * MSS);
+    check("... only one", !tcp_in(c.lport, PEER, c.pport, &s, 60));
+    ack(&c, at + 4 * MSS);
+    quiet(&c);
+    /* one after a gap: too few to say lost by their number */
+    at = grow(&c, at + 4 * MSS);
+    put(&c, at, 2 * MSS);
+    check("two", all_sent(&c, at + 2 * MSS));
+    sack(&c, at / MSS, 1, at / MSS + 1, at / MSS + 2, 0, 0);
+    check("the first of two lost: again, before the timer", sent_at(&c, at, 120));
+    ack(&c, at + 2 * MSS);
+    /* the first and the third of eight lost, the first's second copy too */
+    close(c.fd);
+    quiet(&c);
+    if (up(&c) < 0)
+        return;                         /* (a new one: its window is not a loss's) */
+    const uint32_t a = 0;
+    at = 0;
+    put(&c, at, 8 * MSS);
+    check("eight", all_sent(&c, at + 8 * MSS));
+    sack(&c, a, 1, a + 1, a + 2, 0, 0);
+    sack(&c, a, 2, a + 3, a + 8, a + 1, a + 2);
+    int one = 0, three = 0;
+    while (!(one && three) && tcp_in(c.lport, PEER, c.pport, &s, 120))
+        one |= s.seq - c.us == at, three |= s.seq - c.us == at + 2 * MSS;
+    check("both again", one && three);
+    nap(5);                             /* (sooner than a round trip, Linux takes it for the first copy's) */
+    sack(&c, a, 1, a + 1, a + 8, 0, 0);
+    check("lost again: again, before the timer", sent_at(&c, at, 150));
+    ack(&c, at + 8 * MSS);
+    close(c.fd);
+    quiet(&c);
+
+    /* a FIN past a gap is kept: the gap filled, it is acknowledged */
+    if (up(&c) < 0)
+        return;
+    out(c.pport, c.lport, c.peer + 500, c.us, F_ACK | F_FIN, 500, 500);
+    quiet(&c);
+    data(&c, 0, 500);
+    check("a FIN past a gap, kept", last_ack(&c, 60) == 1001 && got(&c, 0, 1000));
+    char x;
+    check("... the end", read(c.fd, &x, 1) == 0);
+    close(c.fd);
+    quiet(&c);
+    if (up(&c) < 0)
+        return;
+    out(c.pport, c.lport, c.peer + 1000, c.us, F_ACK | F_FIN, 0, 0);     /* (alone) */
+    data(&c, 500, 500);
+    quiet(&c);
+    check("not before its turn", poll(&(struct pollfd){ c.fd, POLLIN, 0 }, 1, 20) == 0);
+    data(&c, 0, 500);
+    check("a FIN alone past a gap", last_ack(&c, 60) == 1001 && got(&c, 0, 1000) && read(c.fd, &x, 1) == 0);
+    close(c.fd);
+}
+
 int main(void)
 {
     if ((tun = tun_make("tl0", IFF_TUN_)) < 0 || if_up("tl0", US, 0xffffff00u) < 0) {
@@ -547,6 +631,7 @@ int main(void)
     receiving();
     sending();
     sacking();
+    probing();
     printf("tcplosstest: %s\n", bad ? "FAILED" : "ok");
     return bad;
 }

@@ -170,13 +170,18 @@ static void *serve(void *arg)
     return 0;
 }
 
-static void server(void)
+static int listener(void)
 {
     int l = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(SRV) };
     if (bind(l, (struct sockaddr *)&a, sizeof a) < 0 || listen(l, 64) < 0)
         _exit(2);
+    return l;
+}
+
+static void server(int l)
+{
     for (;;) {
         int c = accept(l, 0, 0);
         if (c < 0)
@@ -269,10 +274,11 @@ static pid_t side(int sock, const char *name, uint32_t addr, int role)
     int t = tun_make(name);
     if (t < 0 || if_up(name, addr, 0xffffff00u) < 0)
         _exit(4);
+    int l = role == 0 ? listener() : -1;       /* (before the parent hears of us: no client comes too early) */
     send_fd(sock, t);
     close(t);
     if (role == 0)
-        server();
+        server(l);
     char c;
     if (read(sock, &c, 1) != 1)         /* (the parent says go once both are up) */
         _exit(5);

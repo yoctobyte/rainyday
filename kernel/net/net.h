@@ -116,6 +116,7 @@ struct netif {
     int ip_promote[2];           /* net.ipv4.conf.{all,default}.promote_secondaries */
     struct ip4a *lo4;            /* lo's addresses beside 127.0.0.1 (net/addr4.c) */
     int tcp_rfc1337;             /* net.ipv4.tcp_rfc1337: a RST in TIME_WAIT ignored (RFC 1337) */
+    int tcp_early_retrans;       /* net.ipv4.tcp_early_retrans: 3, a probe before the timer (tcp.c's probe); 0, none */
     int tcp_sack;                /* net.ipv4.tcp_sack: selective acknowledgement offered and taken (RFC 2018) */
     uint32_t ping_group_lo, ping_group_hi;   /* net.ipv4.ping_group_range */
     int port_lo, port_hi;        /* net.ipv4.ip_local_port_range: what a socket without a port gets (ephemeral_port) */
@@ -133,7 +134,7 @@ extern struct netif netif;
 #define SOMAXCONN_MAX 128                /* (each connection not yet accepted has its buffers: more would be a peer's to fill) */
 #define NETIF_DEFAULTS                                                                                   \
     { .hlim6 = { 64, 64, 64 }, .ping_group_hi = PING_GROUP_ALL, .port_lo = 49152, .port_hi = 65535, .port_free = 1024,           \
-      .tcp_sack = 1, .keepalive = { 7200, 75, 9 }, .somaxconn = SOMAXCONN_MAX }
+      .tcp_sack = 1, .tcp_early_retrans = 3, .keepalive = { 7200, 75, 9 }, .somaxconn = SOMAXCONN_MAX }
 extern struct netdev netdevs[NETDEV_MAX];
 
 /* a new interface, named prefix and the lowest number free (eth0, eth1),

@@ -1,7 +1,7 @@
 /* Rainyday: TCP. A plain RFC 793 state machine: the three-way handshake both
-   ways, in-order receive (out-of-order segments are dropped and re-ACKed),
-   go-back-N retransmission on a timer with exponential backoff, zero-window
-   probes, FIN in both directions and TIME-WAIT. The timer from the measured
+   ways, what comes past a gap kept (a FIN too) and each such segment
+   ACKed at once, go-back-N retransmission on a timer with exponential
+   backoff, zero-window probes, FIN in both directions and TIME-WAIT. The timer from the measured
    round trip (RFC 6298, Karn's rule; 200 ms at least, as Linux), a fast
    retransmit of the first lost segment on the third duplicate ACK, the
    sender's side of silly window avoidance (RFC 1122: no segment smaller
@@ -11,8 +11,10 @@
    with 256 KiB buffers each way, and Reno's congestion control (RFC 5681:
    slow start from ten segments, halved on a fast retransmit, one segment
    after a timeout): a 64 KiB window held a gigabit sender back as soon as
-   the round trip grew past half a millisecond (ticket 0081). No SACK, no
-   timestamps.
+   the round trip grew past half a millisecond (ticket 0081). Selective
+   acknowledgement (RFC 2018, 6675) and a probe before the timer (as RFC
+   8985's; ticket 0164): with losses most of the time went by waiting for
+   it. No timestamps, no RACK, no telling of duplicates (RFC 2883).
 
    Against a peer that is not one (ticket 0025): initial sequence numbers
    are RFC 6528's (a keyed hash of the address pair plus a clock); a RST
@@ -148,6 +150,13 @@ struct tcb {
     uint32_t high_rxt;                  /* LOSS_FAST: sent again up to here */
     uint32_t rxt_mark;                  /* snd_max when snd_una's segment went again: later data arrived, that was lost too */
     int fin_wanted, fin_sent, fin_rcvd;
+    uint8_t fin_ahead;                  /* the peer's FIN came past a gap: it is at fin_at */
+    uint32_t fin_at;
+    /* a probe before the timer (probe; RFC 8985's PTO) */
+    uint8_t probed;                     /* one went, and nothing was heard since */
+    uint8_t tlp;                        /* it was of the last segment, snd_max then tlp_end: did it make a loss good? */
+    uint32_t tlp_end;
+    uint64_t moved_at;                  /* an ACK last told something new (ticks) */
     uint64_t rto_at;                    /* retransmission deadline, 0: idle */
     uint32_t rto;
     uint32_t rto_base;                  /* the timer from the round trip, before backoff */
@@ -780,7 +789,8 @@ static uint32_t resend(struct tcb *t, uint32_t seq, uint32_t n)
     if (!d)
         return 0;
     sbuf_get(t, off, d, n);
-    int r = send_seg(t, seq, F_ACK | F_PSH, d, n);
+    int fin = t->fin_sent && off + n == t->slen;        /* (the FIN sent after it again too) */
+    int r = send_seg(t, seq, (uint8_t)(F_ACK | F_PSH | (fin ? F_FIN : 0)), d, n);
     kfree(d);
     if (r < 0 && r != IP_FILTERED)
         return 0;
@@ -807,6 +817,17 @@ static int resend_first(struct tcb *t)
     t->rxt_mark = t->snd_max;
     t->rto_at = ticks + t->rto;
     return 1;
+}
+
+/* a loss: made good (RFC 6675), the rest by output */
+static void recover(struct tcb *t)
+{
+    t->recover = t->snd_max;
+    cwnd_loss(t, 0);
+    t->high_rxt = t->snd_una;
+    t->tlp = 0;
+    if (resend_first(t))
+        t->loss = LOSS_FAST;
 }
 
 /* Send what the window allows, then a FIN if one is wanted. */
@@ -1091,6 +1112,17 @@ static void rtt_us_sample(struct tcb *t, uint64_t since)
     t->rttvar_us = (uint32_t)((int32_t)t->rttvar_us + (a - (int32_t)t->rttvar_us) / 4);
 }
 
+/* the handshake's round trip, unless a SYN went twice: the first timer
+   is from it (one second without) */
+static void rtt_handshake(struct tcb *t)
+{
+    if (t->retries)
+        return;
+    rtt_us_sample(t, t->syn_ns);
+    rtt_sample(t, t->srtt_us / (1000000 / HZ));
+    t->rto = t->rto_base;
+}
+
 /* a segment's ACK where the connection is up: 0, one to drop (RFC 5961's
    check: of nothing we sent, or older than any window could have been) */
 static int ack_ok(struct tcb *t, uint32_t ack)
@@ -1120,6 +1152,27 @@ static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *
     return 1;
 }
 
+/* a FIN past a gap, after dlen bytes at seq that were all kept: noted,
+   its turn comes (before, it was dropped, and the peer's timer sent it
+   again) */
+static int fin_past_gap(struct tcb *t, uint32_t seq, uint32_t ack, size_t dlen)
+{
+    uint32_t at = seq + (uint32_t)dlen;
+    if (at - t->rcv_nxt > rbuf_free(t) || !ack_ok(t, ack) ||
+        (t->state != ESTABLISHED && t->state != FIN_WAIT_1 && t->state != FIN_WAIT_2))
+        return 0;
+    if (dlen) {
+        int i = 0;
+        while (i < t->nahead && t->ahead[i].to != at)
+            i++;
+        if (i == t->nahead)
+            return 0;
+    }
+    t->fin_ahead = 1;
+    t->fin_at = at;
+    return 1;
+}
+
 /* rcv_nxt moved on: what was kept and now follows it is received */
 static void take_ahead(struct tcb *t)
 {
@@ -1142,6 +1195,19 @@ static void take_ahead(struct tcb *t)
    whatever else the segment is, makes it a duplicate ACK) */
 static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32_t news)
 {
+    if (news || (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_max))) {
+        t->moved_at = ticks;
+        t->probed = 0;
+    }
+    if (t->tlp && seq_lt(t->tlp_end, ack) && seq_le(ack, t->snd_max)) {
+        /* on past the probe, and no second ACK of it: the first had been
+           lost, and nobody else has told (as Linux's tcp_process_tlp_ack) */
+        t->tlp = 0;
+        if (!t->loss)
+            t->cwnd = t->ssthresh = t->cwnd / 2 > 2u * t->mss ? t->cwnd / 2 : 2u * t->mss;
+    } else if (t->tlp && pure && !news && ack == t->snd_una && ack == t->tlp_end) {
+        t->tlp = 0;                     /* (both arrived: nothing lost) */
+    }
     if (t->sack_ok) {
         if (news && ack == t->snd_una)
             t->dupacks++;
@@ -1224,15 +1290,10 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32
         t->snd_wnd = wnd;
     if (!t->nsacked)
         return;
-    if (!t->loss && (t->dupacks >= 3 || hole_lost(t, 0))) {     /* a loss: made good (RFC 6675), the rest by output */
-        t->recover = t->snd_max;
-        cwnd_loss(t, 0);
-        t->high_rxt = t->snd_una;
-        if (resend_first(t))
-            t->loss = LOSS_FAST;
-    } else if (t->loss == LOSS_FAST && seq_lt(t->rxt_mark + 2u * t->mss, t->sacked[t->nsacked - 1].to)) {
+    if (!t->loss && (t->dupacks >= 3 || hole_lost(t, 0)))
+        recover(t);
+    if (t->loss == LOSS_FAST && seq_lt(t->rxt_mark + 2u * t->mss, t->sacked[t->nsacked - 1].to))
         resend_first(t);                /* what was sent after it arrived: it was lost again */
-    }
 }
 
 /* established: onto its listener's accept queue (there is one: callers
@@ -1411,8 +1472,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         set_wscale(t, parse_mss(t, seg + sizeof *h, hl - sizeof *h));
         t->sack_ok = t->sack_ok && t->sack_offer;
         if (flags & F_ACK) {
-            if (!t->retries)
-                rtt_us_sample(t, t->syn_ns);
+            rtt_handshake(t);
             t->snd_una = ack;
             t->snd_wnd = wnd;
             t->rto_at = 0;
@@ -1483,7 +1543,10 @@ synchronized:
     }
     if (seq != t->rcv_nxt) {            /* ahead of us: one before it is late, or lost */
         t->ooo++;
-        if (keep_ahead(t, seq, ack, data, dlen))
+        int kept = keep_ahead(t, seq, ack, data, dlen);
+        if ((flags & F_FIN) && fin_past_gap(t, seq, ack, dlen))
+            kept = 1;
+        if (kept)
             send_seg(t, t->snd_nxt, F_ACK, 0, 0);       /* (at once, each time: three tell the sender) */
         else
             oow_ack(t);
@@ -1510,8 +1573,7 @@ synchronized:
         if (t->listener->nq >= t->listener->backlog)
             return;                     /* the accept queue full: the peer will send it again */
         half_open_uncount(t);
-        if (!t->retries)
-            rtt_us_sample(t, t->syn_ns);
+        rtt_handshake(t);
         t->snd_una = ack;
         t->snd_wnd = swnd;
         t->rto_at = 0;
@@ -1580,7 +1642,9 @@ synchronized:
     } else if (dlen) {
         need_ack = 1;
     }
-    if ((flags & F_FIN) && seq + (uint32_t)dlen == t->rcv_nxt - 0) {
+    if (((flags & F_FIN) && seq + (uint32_t)dlen == t->rcv_nxt) || (t->fin_ahead && t->fin_at == t->rcv_nxt)) {
+        t->fin_ahead = 0;
+        t->nahead = 0;                  /* (nothing comes after a FIN) */
         t->rcv_nxt++;
         t->fin_rcvd = 1;
         need_ack = 1;
@@ -1628,6 +1692,43 @@ void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
     tcp_rx_held(fold6(src), fold6(dst), l4, len);
     rx6.on = 0;
     net_loop_defer(0);
+}
+
+/* nothing sent and nothing heard for two round trips and a little, with
+   something under way: a probe, rather than the timer's 200 ms at least
+   and one segment a round trip after it. Not where the peer may be
+   holding back its ACK: of a single segment, with nothing known to be
+   missing. One, until something is heard; then the timer */
+static int probe_due(const struct tcb *t)
+{
+    if (!net_nif()->tcp_early_retrans || !t->sack_ok || t->probed || !t->rto_at || !t->srtt_us ||
+        t->loss == LOSS_TIMEOUT || !t->slen || !t->snd_wnd || t->snd_una == t->snd_max)
+        return 0;
+    if (!t->nsacked && !t->loss && !t->fin_sent && t->snd_max - t->snd_una <= t->mss)
+        return 0;
+    uint64_t since = t->moved_at > t->data_out_at ? t->moved_at : t->data_out_at;
+    return ticks >= since + 2 + t->srtt_us / (1000000 / HZ / 2);
+}
+
+static void probe(struct tcb *t)
+{
+    t->probed = 1;
+    if (t->loss == LOSS_FAST) {         /* what went again was lost again: all of it once more */
+        t->high_rxt = t->snd_una;
+        resend_first(t);
+    } else if (t->nsacked) {            /* a gap, and too little after it to say so: it was lost */
+        recover(t);
+    } else {
+        /* the last segment (a tail loss probe): what the peer says to it tells what it lacks */
+        uint32_t out = t->snd_max - t->snd_una < t->slen ? t->snd_max - t->snd_una : t->slen;
+        uint32_t n = out < t->mss ? out : t->mss;
+        if (resend(t, t->snd_una + out - n, n)) {
+            t->tlp = 1;
+            t->tlp_end = t->snd_max;
+        }
+        t->rto_at = ticks + t->rto;
+    }
+    output(t);
 }
 
 /* SO_KEEPALIVE: nothing heard for TCP_KEEPIDLE seconds: a segment from
@@ -1699,6 +1800,7 @@ static void tcp_timer_held(void)
                     if (t->retries > 1)
                         t->nsacked = 0;         /* (the peer may let go of what it had: RFC 2018) */
                     t->rtt_on = 0;              /* (Karn) */
+                    t->tlp = 0;
                     t->dupacks = 0;
                     if (t->fin_sent) {
                         t->fin_sent = 0;
@@ -1717,6 +1819,8 @@ static void tcp_timer_held(void)
                     arm(t);
                 }
             }
+        } else if (probe_due(t)) {
+            probe(t);
         } else if (t->out_blocked) {
             t->out_blocked = 0;
             output(t);                  /* (what the card had no room for) */

@@ -68,3 +68,4 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   as its checks" (seed 31, at 1275382c) did not come back at 4cf74a11: seed 31
   twice, 12 cuts each (890 and 832 keep files), ok. The cut times are random,
   so a seed doesn't replay exactly; left as a watch item, not a known bug.
+- 2026-12-27: Run C (8a7ee6e7, seven 20261227-121534-23f5; 3 jobs, 24 GB, 4 vCPUs, a full host): 4.8.5 80 min, 14.3 200 min in the same boot, no stall, 17-21 GB free throughout. vCPUs: 4.8.5 ran 154 min and waited 87; 14.3 ran 344 and waited 272 (56 % of what they wanted). As A (180 min, 58 %): the >6 h run not seen again. Next: the same rung on Linux (20261227-130622-baa7, started 27 Dec about 17:55 UTC); then the full install

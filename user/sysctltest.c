@@ -278,6 +278,10 @@ int main(int argc, char **argv)
         fail("net/ipv4/tcp_sack is not 1 by default");
     check("net/ipv4/tcp_sack", "0", 1);
     check("net/ipv4/tcp_sack", "1", 1);
+    if (get("net/ipv4/tcp_early_retrans", sk, sizeof sk) < 0 || sk[0] != '3')
+        fail("net/ipv4/tcp_early_retrans is not 3 by default");
+    check("net/ipv4/tcp_early_retrans", "0", 1);
+    check("net/ipv4/tcp_early_retrans", "3", 1);
     check("net/ipv4/conf/all/rp_filter", "1", 1);
     check("net/ipv4/conf/default/rp_filter", "1", 1);
     check("net/ipv4/conf/all/rp_filter", "3", 0);
