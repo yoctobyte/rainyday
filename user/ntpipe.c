@@ -2,6 +2,7 @@
    WaitNamedPipe, TransactNamedPipe, message bounds, DisconnectNamedPipe); overlapped ConnectNamedPipe and
    ReadFile. Prints "ntpipe: ... right" for each part that behaves as Windows does. */
 #include <windows.h>
+#include <shellapi.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -570,6 +571,18 @@ int main(int argc, char **argv)
         printf("ntpipe: logical processors %d %lu %d %lu %lu of %lu\n", s0, e0, s1, pkgs, cores, si.dwNumberOfProcessors);
         if (!s0 && e0 == ERROR_INSUFFICIENT_BUFFER && s1 && pkgs == 1 && cores == si.dwNumberOfProcessors)
             printf("ntpipe: logical processors right\n");
+    }
+    if (argc > 2 && !strncmp(argv[1], "--", 2)) {   /* (0224: run as from a shell, --opt-a C:/apps/x.mp3: what VLC 3.0
+           gets, GetCommandLineW split by shell32's CommandLineToArgvW, as the CRT's argv) */
+        int wn = 0;
+        LPWSTR *wv = CommandLineToArgvW(GetCommandLineW(), &wn);
+        char last[260] = "";
+        if (wv && wn > 0)
+            WideCharToMultiByte(CP_UTF8, 0, wv[wn - 1], -1, last, sizeof last, 0, 0);
+        printf("ntpipe: command line %d %d %s\n", argc, wn, last);
+        if (wv && wn == argc && !strcmp(last, argv[argc - 1]) && !strcmp(last, "C:/apps/x.mp3"))
+            printf("ntpipe: command line split right\n");
+        LocalFree(wv);
     }
     {   /* a new thread's FP state at NT's defaults, every exception masked (0200: kernel32 gives CONTEXT_FULL
            with FltSave zero; VLC's Qt thread died of a 0xc0000090): x87 control word 0x27F, MXCSR 0x1F80 */

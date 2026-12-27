@@ -44,7 +44,7 @@ ntjob
 nttoolbar -lcomctl32
 ntwin -luser32 -lgdi32
 ntpaint -luser32 -lgdi32
-ntpipe -ladvapi32
+ntpipe -ladvapi32 -lshell32
 ntfonts -lgdi32
 ntgl -lopengl32 -lgdi32
 ntsock -lws2_32 -luser32

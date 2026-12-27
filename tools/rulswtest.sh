@@ -112,7 +112,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttoolbar.exe" "$here/../use
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lshell32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntsock.exe" "$here/../user/ntsock.c" -lws2_32 -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntcon.exe" "$here/../user/ntcon.c" -lkernel32 || exit 1
 $CC -o "$work/ptyrun" "$here/ptyrun.c" || exit 1          # (a terminal for the console's tests)
@@ -457,7 +457,7 @@ if [ -e /bin/nthello.exe ]; then
       # (its window in the host's picture: 200x100, the client area at 4,22, red at client 20,20)
       ls /tmp/disp | tr "\n" " " | sed "s/^/rulsw: ntwin32 disp: /"; echo; echo "rulsw: ntwin32 ppm $(sed -n 2p /tmp/disp/hello32.ppm) red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/hello32.ppm | tr -d ' ')"
       echo "rulsw: x86: $(ls /bin/x86 2>&1 | tr '\n' ' ')"
-      for t in "ntmenutext 30" "ntclip 30" "ntdirwatch 30" "ntjob 30" "nttoolbar 30 0" "ntwin 30" "ntpaint 30" "ntpipe 30" \
+      for t in "ntmenutext 30" "ntclip 30" "ntdirwatch 30" "ntjob 30" "nttoolbar 30 0" "ntwin 30" "ntpaint 30" "ntpipe 30 --opt-a C:/apps/x.mp3" \
                "ntfonts 60 Z:/etc/rainyday-fonts/priv.ttf" "ntgl 60" "ntsock 60" "nttext 60" "ntpath 30"; do   # (0200: the suite's
         set -- $t; p=$1 s=$2; shift 2   #  programs built i386, WOW32's x86/, run as their 64-bit ones: 'rulsw: x86 ' lines)
         [ -f /bin/x86/$p.exe ] || { echo "rulsw: x86 $p not in /bin/x86"; continue; }
@@ -497,7 +497,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntxproc.exe client "$(sed -n 's/^ntxproc: server \([0-9a-f]*\).*/\1/p' /tmp/xps.out)" > /tmp/xpc.out 2>&1; echo "rulsw: ntxproc client status $?"
   i=0; while kill -0 $xps 2>/dev/null && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
   sed "s/^/rulsw: /" /tmp/xps.out /tmp/xpc.out
-  timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
+  timeout 30 ntpipe.exe --opt-a C:/apps/x.mp3 > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
   timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   NOT_AUDIO=file:/tmp/audio /usr/lib/not/not-audio > /tmp/na.out 2>&1 & sleep 1   # (0101: sound, kept by the helper)
   timeout -s KILL 60 ntaudio.exe $ds > /tmp/au.out 2>&1; echo "rulsw: ntaudio status $?"; for i in 1 2 3 4 5; do [ "$(grep -c "^close" /tmp/audio/audio.log 2>/dev/null)" -ge 2 ] && break; sleep 1; done; sed "s/^/rulsw: /" /tmp/au.out; sed "s/^/rulsw: audio: /" /tmp/audio/audio.log /tmp/na.out
@@ -909,6 +909,7 @@ fi
   need '^rulsw: ntpipe: disk space, unique ids'
   need '^rulsw: ntpipe: logical processors right$'
   need '^rulsw: ntpipe: thread fp state right$'
+  need '^rulsw: ntpipe: command line split right$'
   need '^rulsw: ntpipe: attribute list.s process made$'
   need '^rulsw: ntpipe: own process.s real handle right$'
   need '^rulsw: ntpipe: handles inherited, the pipe.s end at the child.s exit'
