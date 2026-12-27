@@ -151,7 +151,8 @@ for name in "${names[@]}"; do
                 #  first-run privacy question, no update notice)
                 app="vlc.exe --no-qt-privacy-ask --no-qt-updates-notif file:///C:/apps/tone.mp3"   # (a URL: VLC 3.0 takes a drive path only with a backslash after C:, 0224)
                 title='tone.mp3 - VLC media player'
-                pre+=" && cp /tmp/tone.mp3 ../../apps/" mem=2G secs=120 extra=60 ;;
+                pre+=" && cp /tmp/tone.mp3 ../../apps/" mem=2G secs=120 extra=60
+                [[ $name == vlc ]] && secs=240 ;;   # (the 64-bit one slower: its plugin scan, no plugins.dat, then the stream probe)
     winmerge)   # (a Win32/GDI program: the two files compared, the changed line in its yellow; its frame titled 'WinMerge')
                 app='WinMergeU.exe /noprefs C:/apps/hello.txt C:/apps/hello2.txt' title='WinMerge' colours=yellow ;;
     python|python32)    # (a scripting runtime, 0161: CPython 3.12's embeddable build runs user/apps/pyhello.py: files, json,
