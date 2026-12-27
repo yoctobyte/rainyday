@@ -51,10 +51,12 @@ for ((r = 1; r <= rounds; r++)); do
     fails=$((fails + 1))
   fi
   echo "cuttest:   e2fsck -fn: $(grep -cE '^(Block bitmap|Free blocks|Free inodes|Inode bitmap)' "$work/fsck.txt") count/bitmap lines; $(grep -ciE 'orphan|unattached|deleted' "$work/fsck.txt") orphan/unattached; $(grep -ciE 'i_size|i_blocks' "$work/fsck.txt") size; other: $(grep -vE '^(Pass|Block bitmap|Free blocks|Free inodes|Inode bitmap|Fix|Padding|Directories count|e2fsck|/|$| )' "$work/fsck.txt" | grep -viE 'orphan|unattached|deleted|i_size|i_blocks|differences|count wrong' | head -3 | tr '\n' '|')"
+  cp "$work/fsck.txt" "$work/fsck-$r.txt"
   e2fsck -fy "$img" > "$work/fsck2.txt" 2>&1
+  cp "$work/fsck2.txt" "$work/fsck2-$r.txt"     # (each round's repairs kept: what a FAIL's file went through)
   e2fsck -fn "$img" > "$work/fsck3.txt" 2>&1 || { echo "cuttest: FAIL round $r: still not clean after e2fsck -fy"; tail -5 "$work/fsck3.txt"; fails=$((fails + 1)); }
   # every keep file fsynced so far: there, byte for byte
-  python3 - "$img" "$kept" <<'EOF' || fails=$((fails + 1))
+  python3 - "$img" "$kept" > "$work/check.txt" <<'EOF' || fails=$((fails + 1))
 import subprocess, sys
 img, kept = sys.argv[1], sys.argv[2]
 def size(r, n): return 4096 * (1 + (n * 7 + r) % 37) + (n * 13 + r) % 123
@@ -82,6 +84,15 @@ for r, n, kind in pairs:
 print("cuttest:   %d files checked from the host (%d of them cut short after their fsync), %d wrong" % (len(pairs), shr, bad))
 sys.exit(1 if bad else 0)
 EOF
+  cat "$work/check.txt"
+  # a wrong file: its extents and what e2fsck said of its inode, every round so far
+  for f in $(grep -ao 'FAIL /[a-z]*-[0-9]*-[0-9]*' "$work/check.txt" | awk '{print $2}' | sort -u | head -3); do
+    ino=$(debugfs -R "stat $f" "$img" 2>/dev/null | grep -ao 'Inode: [0-9]*' | awk '{print $2}')
+    echo "cuttest: (the FAIL $f, inode $ino: its extents)"; debugfs -R "ex $f" "$img" 2>/dev/null | head -24 | sed 's/^/cuttest:   /'
+    for x in "$work"/fsck-*.txt "$work"/fsck2-*.txt; do
+      grep -aiE "inode $ino([^0-9]|\$)" "$x" | head -4 | sed "s|^|cuttest:   $(basename "$x"): |"
+    done
+  done
 done
 total=$(wc -l < "$kept")
 [[ $total -gt 0 ]] || { echo "cuttest: FAIL no keep file was ever fsynced"; fails=$((fails + 1)); }

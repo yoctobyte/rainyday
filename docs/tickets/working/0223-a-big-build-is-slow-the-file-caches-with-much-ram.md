@@ -36,3 +36,15 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
 - 2026-12-27: read() fills the page cache (1/16 of the RAM stays free: kcached; reclaim is a clock). 2 GB guest: 2500 files of 64 KiB read again 2.24 s to 0.21; three programs reading 6000 files for the first time 7.6 s to 2.2-3.2. readcachetest: random reads, writes, cuts, holes and mappings against a copy, memory taken away meanwhile (Linux 6.18 passes too; a planted bug is found in 1000 operations). Open: with the cache in most of the RAM fewer huge pages are free, so a program taking 400 MB at once now and then needs 0.5 s, not 0.1 (no compaction here)
 - 2026-12-27: kprof's table, full after some 24 processes, was searched whole at every event: the same work took twice as long from then on (seen as a slowdown of the machine; without kprof 25 rounds take the same). It looks at 16 places now and says what it left out
 - 2026-12-27: the Nodisx session's baseline on 1297a0c3: the 14.3 rung alone, on a fresh boot, passes in 177 min with 3 jobs (Linux 63 min with 4), 18-21 GB free throughout, no OOM. So the run of over 6 h needs what came before it in the same boot (3.5 h of building and writing). A full block cache fits that, but is not shown: this run did not fill the cache first. To come: the same rung on a1304738, then the full install
+- 2026-12-27 (kernel session): cuttest (power cuts, -smp 4, nodiscard)
+  lost fsynced data twice in 132 cuts at 2a0fcdd5 (passed 16 at a8d9bd3e,
+  before today's cache changes). shr-7-21: written, fsynced, renamed,
+  directory synced; after the cut at its full 28706 bytes but zeros from
+  byte 7134 (block 1 half right, blocks 2..7 zero); e2fsck: extent tree
+  (level 1) could be shorter, i_blocks 72 should be 24: the inode on the
+  disk final, the leaf and data an early snapshot. Not explained yet.
+  Suspect: fsync's fs_writeback rewrites every cached page over its
+  blocks, and read() now caches pages too: a cached page older than its
+  blocks (getpage filling while a write goes by?) overwrites good data.
+  Asked rainyday-2 (read/getpage). cuttest now prints a failing file's
+  extents and each round's e2fsck lines on its inode.
