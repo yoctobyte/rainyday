@@ -118,3 +118,14 @@ QEMU's.
   (twice): no wrong byte, no wrong fd, no fd left over. Open: loopback UDP
   loses 33..47% with 4 CPUs (receive queue full) against 7% on one CPU
   and 6% on Linux: allowed, but the receivers fall behind; worth a look.
+- 2026-12-27: the UDP loss with 4 CPUs: not the queue. units.sh's
+  kmalloc.poison=1 costs ~7 ns a byte (measure with APPEND=""); without
+  it, recvfrom held the big lock 145..200 us a call on -smp 4 (4.5 us on
+  one CPU): kmalloc kept only 4 freed large blocks of a size, so with
+  hundreds alive (a datagram over 2 KiB each, recvfrom's bounce buffer)
+  most frees unmapped, a TLB shootdown of every CPU with the big lock
+  held. Now 64 of up to 4 pages are kept (2.6 MiB at most): udpbenchtest
+  (new, 4 to 4 on loopback under kprof) arrives 9527/s on -smp 4 (was
+  2847), 9202/s BIGLOCK=n (was 4027); sockstresstest's UDP loss 38% ->
+  17%. What is left is the big lock itself (sendto holds it ~20 us for
+  4 KB): the network stack under its own locks, later.

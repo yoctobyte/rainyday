@@ -92,10 +92,14 @@ static void *alloc_small(int cls)
    (Without an MMU there is no flush to save, and memory is short: none.) */
 #ifdef CONFIG_MMU   /* unit-ifdef-ok: two cache sizes, no code */
 #define CACHE_PAGES 17                  /* (64 KiB and the header: sendmsg/recvmsg's most) */
-#define CACHE_KEEP  4
+#define CACHE_KEEP  64                  /* (of up to 4 pages: datagrams and their bounce buffers, many
+                                           alive at once; with 4 kept, a loaded UDP socket's frees each
+                                           cost every CPU a flush, with the big lock held: 0164) */
+#define KEEP(pages) ((pages) <= 4 ? CACHE_KEEP : 4)     /* (at most 2.6 MiB of the small, 0.6 of the rest) */
 #else
 #define CACHE_PAGES 0
 #define CACHE_KEEP  1
+#define KEEP(pages) 1
 #endif
 static struct header *large_cache[CACHE_PAGES + 1][CACHE_KEEP];
 static int large_cached[CACHE_PAGES + 1];
@@ -178,7 +182,7 @@ void kfree(void *p)
     if (h->cls == LARGE) {
         uint32_t pages = h->pages;
         vmalloc_pages -= pages;
-        if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages] < CACHE_KEEP) {
+        if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages] < KEEP(pages)) {
             if (kmalloc_poison)
                 poison_fill(p, pages * PAGE_SIZE - HEADER, __builtin_return_address(0));
             large_cache[pages][large_cached[pages]++] = h;
