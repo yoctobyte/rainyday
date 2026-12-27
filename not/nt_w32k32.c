@@ -1301,7 +1301,7 @@ int w32k32_args_in(struct call *c)
         return 0;
     }
     if (!strcmp(name, "NtUserBuildPropList") && a_get(c, 1) && a_get(c, 2)) {   /* (doublecmd32's heap, 0226) */
-        uint32_t n = (uint32_t)a_get(c, 2), cap = (OV_SLOT - 64) / 16;
+        uint32_t n = (uint32_t)a_get(c, 2) / 8, cap = (OV_SLOT - 64) / 16;   /* (its size in bytes: 8 an item) */
         if (n > cap)
             n = cap;
         if (n > 512)
@@ -1310,7 +1310,7 @@ int w32k32_args_in(struct call *c)
         if (at != (uint32_t)-1 && o->nout < 4) {
             memset(o->buf + at, 0, 16 * n);
             o->out[o->nout++] = (struct ovout){ a_get(c, 1), at, (uint32_t)K_PROPS | n << 8 };
-            a_set(c, 2, n);
+            a_set(c, 2, 16 * n);
             a_set(c, 1, ov_addr(o, at));
         }
         return 0;

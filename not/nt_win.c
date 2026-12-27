@@ -846,7 +846,10 @@ void nt_user_remove_prop(struct call *c)
     done_value(c, data);
 }
 
-/* NtUserBuildPropList(hwnd, PROPLISTITEM { ATOM; HANDLE } *, count, DWORD *count): (no buffer: how many) */
+/* NtUserBuildPropList(hwnd, PROPLISTITEM { ATOM; HANDLE } *, size in bytes, DWORD *count), as ReactOS's win32k: no
+   buffer, the bytes all its properties take (its count times the item's size: 8 bytes for a 32-bit caller, whose
+   items nt_w32k32.c's overlay makes 16 here); a buffer, the items in it (system ones left out). (Was taken as a
+   count, so user32's buffer of "count" bytes was overrun: doublecmd32's heap, 0226) */
 void nt_user_build_prop_list(struct call *c)
 {
     uint32_t w = live_wnd(arg(c, 0));
@@ -854,25 +857,32 @@ void nt_user_build_prop_list(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    uint32_t n = A32(WND(w, PropListItems)), room = (uint32_t)arg(c, 2), k = 0;
+    uint32_t n = A32(WND(w, PropListItems)), size = (uint32_t)arg(c, 2), k = 0;
     uint64_t buf = arg(c, 1);
     if (buf) {
+        if (!size || size % 16) {
+            done(c, STATUS_INVALID_PARAMETER);
+            return;
+        }
         uint32_t head = WND(w, PropListHead);
         uint64_t e = A64(head);
-        for (uint32_t i = 0; e && OFF(e) != head && i < n && k < room; i++, e = A64(OFF(e))) {
+        for (uint32_t i = 0; e && OFF(e) != head && i < n && size >= 16; i++, e = A64(OFF(e))) {
+            if (*(uint16_t *)AREA(OFF(e) + 26) & 1)     /* (PROPERTY_FLAG_SYSTEM) */
+                continue;
             uint64_t item[2] = { *(uint16_t *)AREA(OFF(e) + 24), A64(OFF(e) + 16) };
             if (poke(c->q.pid, buf + 16 * (uint64_t)k++, item, 16)) {
                 done(c, STATUS_ACCESS_VIOLATION);
                 return;
             }
+            size -= 16;
         }
     }
-    uint32_t cnt = buf ? k : n;
+    uint32_t cnt = buf ? k : n * (c->wow ? 8 : 16);
     if (arg(c, 3) && poke(c->q.pid, arg(c, 3), &cnt, 4)) {
         done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
-    done(c, buf && k < n ? STATUS_BUFFER_TOO_SMALL : 0);
+    done(c, 0);
 }
 
 static void desktop_init(void)

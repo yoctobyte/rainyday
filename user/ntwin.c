@@ -132,6 +132,13 @@ static INT_PTR CALLBACK ansi_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
     return m == WM_INITDIALOG;
 }
 
+static BOOL CALLBACK prop_seen(HWND w, LPWSTR name, HANDLE data, ULONG_PTR seen)
+{
+    (void)w, (void)name;
+    *(ULONG_PTR *)seen |= data == (HANDLE)0x1234 ? 1 : data == (HANDLE)0x5678 ? 2 : 0x10;
+    return TRUE;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -379,6 +386,13 @@ int main(void)
     }
     if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
         printf("ntwin: context help id kept\n");
+    {   /* EnumProps: NtUserBuildPropList's sizes in bytes, the system property (the help id's) left out (0226) */
+        ULONG_PTR seen = 0;
+        SetPropW(h, L"rdA", (HANDLE)0x1234);
+        SetPropW(h, L"rdB", (HANDLE)0x5678);
+        int r = EnumPropsExW(h, prop_seen, (LPARAM)&seen);
+        printf("ntwin: enumprops %d %llx heap %d\n", r, (unsigned long long)seen, HeapValidate(GetProcessHeap(), 0, 0));
+    }
     {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */
         DWORD seq0 = GetClipboardSequenceNumber();
         UINT mine = RegisterClipboardFormatW(L"NtwinPrivate");
