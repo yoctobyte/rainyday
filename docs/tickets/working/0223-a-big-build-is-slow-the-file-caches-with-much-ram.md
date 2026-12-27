@@ -21,11 +21,10 @@ Known causes:
 2. read() uses the block cache only (an eighth of RAM); the page cache, which
    takes all that is free, is filled by mmap alone. A build that reads more
    than that eighth reads the disk again and again, with RAM free. Fixed.
-3. Page faults cost more than Linux's: three cc1plus 19 s of kernel time
-   each, Linux 1.1 s (170 s against 153 s in all).
 
 Not a cause, as measured: memory nearly all in use (three cc1plus and a memory
-hog: 33-35 s, Linux 7.3 44-46 s).
+hog: 33-35 s, Linux 7.3 44-46 s); the compiler itself (three cc1plus -O2 -g at
+once: 19-20 s, Linux 20-22 s).
 
 Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
 
