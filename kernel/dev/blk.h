@@ -153,6 +153,7 @@ struct buf *bread(struct blkdev *d, uint64_t blockno);      /* pinned; 0 on an I
 struct buf *bget_zero(struct blkdev *d, uint64_t blockno);  /* pinned, zeroed, not read */
 struct buf *bget_whole(struct blkdev *d, uint64_t blockno); /* pinned, not read: to be overwritten whole */
 void bdirty(struct buf *b);
+int bwrite_held(struct buf *b);
 void brelse(struct buf *b);
 int bsync(void);                        /* write every dirty block */
 int bsync_dev(struct blkdev *d);        /* d's, and those of what shares its disk */

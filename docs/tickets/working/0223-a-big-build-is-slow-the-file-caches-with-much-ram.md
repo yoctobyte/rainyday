@@ -69,3 +69,16 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   twice, 12 cuts each (890 and 832 keep files), ok. The cut times are random,
   so a seed doesn't replay exactly; left as a watch item, not a known bug.
 - 2026-12-27: Run C (8a7ee6e7, seven 20261227-121534-23f5; 3 jobs, 24 GB, 4 vCPUs, a full host): 4.8.5 80 min, 14.3 200 min in the same boot, no stall, 17-21 GB free throughout. vCPUs: 4.8.5 ran 154 min and waited 87; 14.3 ran 344 and waited 272 (56 % of what they wanted). As A (180 min, 58 %): the >6 h run not seen again. Next: the same rung on Linux (20261227-130622-baa7, started 27 Dec about 17:55 UTC); then the full install
+- 2026-12-27 (kernel session): an extent tree's new node is on the disk
+  before what points to it, and a split's parent before the old node gives
+  up what moved (bwrite_held; the root's parent: the inode, written now).
+  Before, a cut could leave the tree through a block never written: e2fsck
+  "invalid extent node (lblk 0)" in about one round of 30, the file's
+  extents (fsynced ones too) cleared with it. Soak at 751e3c34 with it:
+  120 cuts (seeds 65-72, 66 and 68 twice), 0 wrong, 0 rounds with an
+  invalid extent node in 48 counted; quick list 182/182, s4test ok.
+  The rare "the guest never got as far as its checks" (3 in ~250 cuts,
+  with and without this) is still open: the guest had already written
+  keep files when it was cut, so the "round R checked" line was looked for
+  and not seen; cuttest now prints the cut time, the console's last lines
+  and its round lines when it happens.

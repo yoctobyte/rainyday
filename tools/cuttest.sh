@@ -30,6 +30,7 @@ for ((r = 1; r <= rounds; r++)); do
   WORK=$work/u KEEP=1 TIMEOUT=$cut QEMU_EXTRA="${QEMU_EXTRA:-} -drive file=$img,format=raw,if=virtio,discard=unmap" \
     "$here/units.sh" "$kernel" cutchurntest > "$work/u.log" 2>&1
   con=$work/u/console
+  cp "$con" "$work/console-$r" 2>/dev/null     # (each round's, for a FAIL's look back)
   tr -d '\r' < "$con" | grep -a '^cutchurntest: kept ' | awk '{print $3, $4, "keep"}' >> "$kept"
   tr -d '\r' < "$con" | grep -a '^cutchurntest: shrinkable ' | awk '{print $3, $4, "shr"}' >> "$kept"
   tr -d '\r' < "$con" | grep -a '^cutchurntest: cutting ' | awk '{print $3, $4, $5}' >> "$work/cuts.txt"
@@ -40,7 +41,10 @@ for ((r = 1; r <= rounds; r++)); do
     fails=$((fails + 1))
   fi
   if ! tr -d '\r' < "$con" | grep -aq "round $r checked"; then
-    echo "cuttest: FAIL round $r: the guest never got as far as its checks"; fails=$((fails + 1))
+    echo "cuttest: FAIL round $r: the guest never got as far as its checks (cut at ${cut}s); its console's last lines:"
+    tr -d '\r' < "$con" | tail -6 | sed 's/^/cuttest:   /'
+    echo "cuttest:   (its lines naming a round:)"; tr -d '\r' < "$con" | grep -a 'round' | head -4 | sed 's/^/cuttest:   /'
+    fails=$((fails + 1))
   fi
   e2fsck -fn "$img" > "$work/fsck.txt" 2>&1
   # what a cut may leave, and what it must never

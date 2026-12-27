@@ -466,6 +466,12 @@ struct buf *bget_zero(struct blkdev *d, uint64_t blockno)
     return b;
 }
 
+/* b (held, dirty) on the disk now: what points to it may be written after */
+int bwrite_held(struct buf *b)
+{
+    return bwrite(b);
+}
+
 void bdirty(struct buf *b)
 {
     set_dirty(b);

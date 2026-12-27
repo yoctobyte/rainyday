@@ -1399,6 +1399,22 @@ static struct buf *ext_new_node(struct inode *ip, uint32_t goal, int depth, uint
     return nb;
 }
 
+/* ip's inode on the disk now (a tree's root changed: what it points to
+   is there already, and what it no longer covers waits for it) */
+static void inode_write_now(struct inode *ip)
+{
+    struct ext2_fs *fs = ip->sb;
+    inode_flush(ip);
+    uint32_t blk, off;
+    if (fs->readonly || info(ip)->gone || inode_loc(fs, info(ip)->ino, &blk, &off) < 0)
+        return;
+    struct buf *b = fsread(fs, blk);
+    if (b) {
+        bwrite_held(b);
+        brelse(b);
+    }
+}
+
 /* a node ext_new_node made, not used after all */
 static void ext_new_node_drop(struct inode *ip, struct buf *nb, uint32_t blk)
 {
@@ -1434,6 +1450,9 @@ static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int d
         h->entries = dsk16(ld16(root->entries));
         memcpy(h + 1, root + 1, (size_t)ld16(root->entries) * sizeof(struct ext_leaf));
         ext_dirty(ip, nb);
+        bwrite_held(nb);                /* (on the disk before the root points to it: a cut
+                                           between them would leave a tree through an unwritten
+                                           block, every extent of the file lost with it) */
         brelse(nb);
         uint32_t key = ld16(root->depth) ? ld32(ext_index(root)[0].block) : ld32(ext_leaves(root)[0].block);
         root->depth = dsk16(ld16(root->depth) + 1);
@@ -1473,10 +1492,12 @@ static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int d
     memcpy(nh + 1, (struct ext_leaf *)(h + 1) + (ld16(h->entries) - move),
            (size_t)move * sizeof(struct ext_leaf));
     nh->entries = dsk16(move);
-    h->entries = dsk16((ld16(h->entries) - move));
     ext_dirty(ip, nb);
+    /* on the disk in this order, so a cut anywhere leaves every extent
+       reachable: the new node, then the parent pointing to it, and only
+       then the old node without what moved (until then both have it) */
+    bwrite_held(nb);
     brelse(nb);
-    ext_node_dirty(ip, p, l);
     struct ext_hdr *ph = p[l - 1].h;
     struct ext_idx *px = ext_index(ph);
     int at = p[l - 1].pick + 1;
@@ -1486,6 +1507,14 @@ static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int d
     px[at].leaf_lo = dsk32(blk);
     ph->entries = dsk16(ld16(ph->entries) + 1);
     ext_node_dirty(ip, p, l - 1);
+    if (move) {
+        if (p[l - 1].b)
+            bwrite_held(p[l - 1].b);
+        else
+            inode_write_now(ip);        /* (the parent is the root, in the inode) */
+        h->entries = dsk16((ld16(h->entries) - move));
+        ext_node_dirty(ip, p, l);
+    }
     return 0;
 }
 
