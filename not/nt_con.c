@@ -995,6 +995,17 @@ static void con_free(struct con *k)
 static int attach(struct con *k, int pid, uint64_t ctrl, uint64_t *ev)
 {
     for (int i = 0; i < NATT; i++)
+        if (k->att[i].pid == pid) {     /* (connected again: a 32-bit program's i386 kernel32 after its 64-bit
+                                           side's, 0225: its wait event and control routine the ones kept) */
+            *ev = event_new(pid, k->nrec > 0 || k->nready > 0, 1);
+            if (k->att[i].ev)
+                obj_put(k->att[i].ev);
+            k->att[i].ev = *ev ? event_ref(pid, *ev) : 0;
+            if (ctrl)
+                k->att[i].ctrl = ctrl;
+            return 1;
+        }
+    for (int i = 0; i < NATT; i++)
         if (!k->att[i].pid) {
             *ev = event_new(pid, k->nrec > 0 || k->nready > 0, 1);
             k->att[i].pid = pid, k->att[i].ctrl = ctrl;
@@ -1092,6 +1103,10 @@ static void cursor_ask(struct con *k)
    handles (ConsoleHandle, InputWaitHandle, input, output, error) filled; 0: no console of NOT's (the old way) */
 int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5])
 {
+    for (int c = 0; c < NCON && !had; c++)     /* (a process connecting again: the console it has, 0225) */
+        for (int i = 0; cons[c].used && i < NATT && !had; i++)
+            if (cons[c].att[i].pid == pid)
+                had = CON_MAGIC + (uint64_t)c;
     struct con *k = con_of_console(had);
     if (had && !k)
         return 0;
