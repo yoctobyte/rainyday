@@ -580,8 +580,8 @@ static void query_attributes(struct call *c, int full)
         s = nt_to_linux(nt, lin, sizeof lin);
     if (!s && stat(lin, &st) < 0)
         s = STATUS_OBJECT_NAME_NOT_FOUND;
-    if (verbose)
-        fprintf(stderr, "not:   %s -> %s\n", nt, s ? "?" : lin);
+    if (verbose || traced("open"))
+        fprintf(stderr, "not:   attributes %s -> %s\n", nt, s ? "?" : lin);
     if (s) {
         done(c, s);
         return;
