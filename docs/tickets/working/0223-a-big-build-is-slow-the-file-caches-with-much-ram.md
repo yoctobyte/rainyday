@@ -84,3 +84,10 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   and its round lines when it happens.
 - 2026-12-27: Linux against Rainyday, the same gcc 14.3 rung (3 jobs, 24 GB, 4 vCPUs; Linux 6.18.70, seven 20261227-130622-baa7; run C on 8a7ee6e7): the vCPUs ran 261 min on Linux, 344 on Rainyday: 1.32 times, the target was 2.5 at most. By the clock 147 and 200 min, on a full host that gave them 62 and 56 % of what they wanted. Measured by the Nodisx session from the host's schedstat; both last readings 1-2 min before the end. What made the first build take over 6 h was never seen again nor explained. Left: the full install, with a kernel from 077d8890 on (the extent tree's order of writes). Seen on the way: our /proc/stat tells steal as 0 and counts the host's wait as user and system (532 min for the 344)
 - 2026-12-27: Stolen time: a KVM guest is told how long each CPU was ready and the host ran something else (MSR_KVM_STEAL_TIME); it is no process's time now, and /proc/stat tells it. stealtest: four CPUs kept busy on one of the host's: 2.4 s busy, 9.6 stolen, 0.01 idle of 12.05; before, 12 busy. cputimetest's loops go by CPU time now. System calls cost the same within the noise. x86 with KVM only: aarch64's (PV time), ppc64le's and s390x's not done; pressure (PSI), cpu.max and the time slices still go by the clock
+- 2026-12-28 (kernel session): soak tally since the cut-aware check
+  (472d205b): about 330 cuts checked clean, 0 fsynced bytes wrong; with the
+  extent ordering (077d8890) 212 of them, and 0 of 144 counted rounds with
+  an invalid extent node (about 5 expected at the old one in 30). The
+  "never got as far as its checks" stall: 3 in ~380 cuts, none in the last
+  144; open, with cuttest's new diagnostics waiting for the next one.
+  s3test and s4test ok at 3b1ecbff.
