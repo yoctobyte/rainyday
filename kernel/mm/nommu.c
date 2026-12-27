@@ -265,3 +265,7 @@ uint64_t kpages_span(void)
 {
     return 0;                           /* no address range of their own */
 }
+
+void uvm_flush_mapped(void)             /* (no page tables: nothing marks a page) */
+{
+}

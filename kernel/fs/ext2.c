@@ -3783,6 +3783,20 @@ static int ext2_writeback(struct inode *ip)
     return r;
 }
 
+/* bdflush's: one page a shared mapping wrote */
+static int ext2_writepage(struct inode *ip, uint64_t i)
+{
+    struct ext2_fs *fs = ip->sb;
+    if (fs->gone || fs->readonly)
+        return 0;
+    long r = 0;
+    if (i < ip->npages && ip->pages[i] && i * PAGE_SIZE < ip->size) {     /* (write_range takes the inode's lock) */
+        uint64_t n = ip->size - i * PAGE_SIZE < PAGE_SIZE ? ip->size - i * PAGE_SIZE : PAGE_SIZE;
+        r = write_range(ip, i * PAGE_SIZE, P2V(ip->pages[i]), n, 0);
+    }
+    return r < 0 ? (int)r : 0;
+}
+
 static int ext2_truncate(struct inode *ip, uint64_t size)
 {
     ilock(ip);
@@ -3820,6 +3834,7 @@ static struct fs_ops ext2_ops = {
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,
+    .writepage = ext2_writepage,
 };
 
 /* ---- mounting ---- */
@@ -3933,7 +3948,8 @@ uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
             if (!ip || !ip->pages || (info(ip)->lock.holder && info(ip)->lock.holder != current))
                 continue;
             for (uint64_t k = 0; k < ip->npages && n < want; k++)
-                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && (!MEMCG ? !of : memcg_reclaimable(of, ip->pages[k], pass))) {
+                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && !fs_page_mdirty(ip, k) &&
+                    (!MEMCG ? !of : memcg_reclaimable(of, ip->pages[k], pass))) {    /* (a mapping's write not yet out: kept) */
                     frame_free(ip->pages[k]);
                     ip->pages[k] = 0;
                     ext2_cached--;

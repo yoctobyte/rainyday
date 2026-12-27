@@ -3,7 +3,8 @@
    (/dtfs.img) copied into a tmpfs file, a loop device on it, mounted; a
    file with a marker written and a directory made, nothing synced; the
    tmpfs file itself (what the "disk" holds) searched for both: there
-   within 45 s. Before bdflush nothing reached the disk but at sync,
+   within 50 s. Then a shared mapping's writes, never msynced: within 80 s,
+   twice to the same page. Before bdflush nothing reached the disk but at sync,
    fsync or umount, so a power cut took everything since. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,6 +35,21 @@ static void check(const char *what, int ok)
 
 static const char marker[] = "rainyday-flushtest-marker-7f3a91";
 static const char dname[] = "flushtest-dir-e5c2";
+static const char mmark1[] = "rainyday-flushtest-mapped-one-b81d";
+static const char mmark2[] = "rainyday-flushtest-mapped-two-44ac";
+
+static int on_disk(const char *img, const char *what);
+
+/* every second up to limit s: what is on the disk yet */
+static int wait_disk(const char *img, const char *what, int limit)
+{
+    for (int t = 0; t < limit; t++) {
+        if (on_disk(img, what) == 1)
+            return t;
+        sleep(1);
+    }
+    return -1;
+}
 
 /* is it in the disk's file (read past any cache of the loop device) */
 static int on_disk(const char *img, const char *what)
@@ -93,6 +110,51 @@ int main(void)
     printf("flushtest: (on the disk after %d s)\n", at);
     check("the file's data on the disk by itself, within 50 s", data);
     check("the directory's entry on the disk by itself, within 50 s", dir);
+    /* a shared mapping's writes, no msync: written by themselves too, and
+       a second write to the same page after the first went (the page
+       write-protected again, its next write marked anew) */
+    int mf = open("/tmp/ftm/m", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    memset(b, 'm', 3 * 4096);
+    int mok = mf >= 0 && write(mf, b, 3 * 4096) == 3 * 4096 && fsync(mf) == 0;
+    char *m = mok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0) : MAP_FAILED;
+    check("a file mapped shared", m != MAP_FAILED);
+    if (m != MAP_FAILED) {
+        volatile char c = m[4096];      /* (read first: mapped read-only, the write faults to be known) */
+        (void)c;
+        memcpy(m + 4096 + 100, mmark1, sizeof mmark1 - 1);
+        int t1 = wait_disk("/tmp/ft/disk", mmark1, 80);
+        printf("flushtest: (the mapping's first write on the disk after %d s)\n", t1);
+        check("a shared mapping's write on the disk by itself (no msync), within 80 s", t1 >= 0);
+        memcpy(m + 4096 + 200, mmark2, sizeof mmark2 - 1);
+        int t2 = wait_disk("/tmp/ft/disk", mmark2, 80);
+        printf("flushtest: (its second write, to the same page, after %d s)\n", t2);
+        check("the same page written again after that: on the disk too", t2 >= 0);
+        check("the mapping reads what it wrote", !memcmp(m + 4096 + 100, mmark1, sizeof mmark1 - 1) &&
+                                                 !memcmp(m + 4096 + 200, mmark2, sizeof mmark2 - 1) && m[0] == 'm');
+        /* the region cut short (its last page unmapped, nothing written
+           then) and a process gone (its page tables freed first): those
+           pages reach the disk all the same */
+        static const char mmark3[] = "rainyday-flushtest-cut-short-90e1";
+        static const char mmark4[] = "rainyday-flushtest-child-gone-3c7d";
+        memcpy(m + 2 * 4096 + 300, mmark3, sizeof mmark3 - 1);
+        munmap(m + 2 * 4096, 4096);
+        pid_t kid = fork();
+        if (kid == 0) {
+            char *cm = mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0);
+            if (cm != MAP_FAILED)
+                memcpy(cm + 400, mmark4, sizeof mmark4 - 1);
+            _exit(0);
+        }
+        int st = 0;
+        waitpid(kid, &st, 0);
+        int t3 = wait_disk("/tmp/ft/disk", mmark3, 80), t4 = wait_disk("/tmp/ft/disk", mmark4, 80);
+        printf("flushtest: (cut short: on the disk after %d s; the gone child's: %d s more)\n", t3, t4);
+        check("a page written, then unmapped (the region cut short): on the disk by itself", t3 >= 0);
+        check("a page written by a process that exited: on the disk by itself", t4 >= 0);
+        munmap(m, 2 * 4096);
+    }
+    if (mf >= 0)
+        close(mf);
     check("umount", umount("/tmp/ftm") == 0);
     ioctl(lf, LOOP_CLR_FD, 0);
     close(lf);

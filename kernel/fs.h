@@ -54,6 +54,8 @@ struct fs_ops {
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
     /* write the cached pages back (shared writable mappings change them) */
     int (*writeback)(struct inode *ip);
+    /* write one cached page back (bdflush: a page a shared mapping wrote) */
+    int (*writepage)(struct inode *ip, uint64_t index);
     /* FS_IOC_FIEMAP, FIBMAP: the file's extents from byte start (at most
        max, in order; written back first), how many; *last: the file has
        none after them (0: none mapped / no such op: EOPNOTSUPP) */
@@ -84,6 +86,11 @@ struct inode {
        on a disk filesystem, the pages read so far (the page cache) */
     uint64_t *pages;
     uint64_t npages, cap;
+    /* pages a shared writable mapping wrote since bdflush last wrote them
+       (a bit each; mdirty_all: the table could not grow, all of them) */
+    uint8_t *mdirty;
+    uint64_t mdirty_n;
+    uint8_t mdirty_any, mdirty_all;
     uint8_t rom;                /* its pages are read-only memory (an initramfs left in
                                    flash): copied to RAM before anything changes them */
     /* directory: its entries; parent for ".." */
@@ -385,7 +392,13 @@ int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size);   /* contents in
 int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size);   /* a boot module's pages its own (page-aligned data) */
 /* a file page's frame (0: a hole); create: give a RAM file's hole a page */
 int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
-int fs_writeback(struct inode *ip);             /* mapped changes to the disk */
+int fs_writeback(struct inode *ip);
+void fs_page_dirtied(struct inode *ip, uint64_t index);        /* (a shared mapping's write fault) */
+int fs_page_mdirty(const struct inode *ip, uint64_t index);   /* written through a mapping, not yet to the disk:
+                                                                  never to be dropped from the cache (reclaim) */
+struct inode *fs_mdirty_take(void);     /* bdflush's: a file with such pages (held; 0: none) */
+int fs_mdirty_files(void);              /* how many such files now */
+int fs_writepage(struct inode *ip, uint64_t index);             /* mapped changes to the disk */
 /* fs/mount.c: crossing mounts */
 struct mount *mount_on(struct mount *m, struct inode *ip);     /* the top one mounted at (m, ip) */
 struct path mount_down(struct path p);          /* through what is mounted there */

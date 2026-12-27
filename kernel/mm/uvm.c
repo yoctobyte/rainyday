@@ -299,6 +299,8 @@ again:;
             return 0;                   /* already fine (another thread got here first, or vm_young's asking) */
         }
         if (v->shared) {                /* shared memory is written in place */
+            if (v->ip)                  /* (a file's: written back by bdflush) */
+                fs_page_dirtied(v->ip, (va - v->start + v->off) / PAGE_SIZE);
             vm_protect(p->mm->pml4, va, PTE_U | PTE_W | nx(v));
             return 0;
         }
@@ -386,7 +388,12 @@ again:;
         }
         /* (a private page of another colour than its address: a copy, as if written) */
         if (fpa && (v->shared || (!write && same_colour(va, fpa)))) {
-            if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : user) < 0)
+            /* a shared mapping's page writable only once written (the
+               write faults again here first): so bdflush knows it */
+            uint64_t fl = v->shared && write ? flags : user;
+            if (v->shared && write)
+                fs_page_dirtied(v->ip, index);
+            if (vm_map(p->mm->pml4, va, fpa, fl) < 0)
                 return -ENOMEM;
             frame_ref(fpa);
             return 0;
@@ -522,6 +529,8 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
             continue;
         }
         uint64_t fl = pte_flags(prot);
+        if (v && v->ip && v->shared)
+            fl &= ~PTE_W;               /* (writable at its next write: a fault, so bdflush knows) */
         if (v && (v->flags & VMA_IO))   /* device memory stays uncached or write-combining, and never
                                            code (it became cacheable: the second audit) */
             fl = (fl & ~(uint64_t)(PTE_PCD | PTE_PWT)) | pte_device(v->flags & VMA_WC) | PTE_NX;
@@ -564,7 +573,9 @@ static int copy_regions(struct proc *dst, struct proc *src)
            faulted in again by the child */
         if (v->flags & (VMA_DONTFORK | VMA_WIPEONFORK | VMA_IO))
             continue;
-        uint64_t flags = v->shared ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
+        /* (a file's shared page read-only in the child: its first write
+           there faults, and bdflush hears of it) */
+        uint64_t flags = v->shared && !v->ip ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
         for (uint64_t va = vm_next(src->mm->pml4, v->start, v->end); va < v->end;
              va = vm_next(src->mm->pml4, va + PAGE_SIZE, v->end)) {
             uint64_t pa = vm_lookup(src->mm->pml4, va);
@@ -658,6 +669,86 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
          va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
         n++;
     return n;
+}
+
+/* bdflush's, every 30 s: the pages shared mappings wrote, written to
+   their files (write-protected again first, in every mapping: a write
+   meanwhile faults and marks the page anew, for the next time). Before,
+   only msync, fsync, munmap and sync wrote them. */
+static void reprotect(struct inode *ip, uint64_t index)
+{
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED || !p->mm)
+            continue;
+        for (struct vma *v = p->mm->vmas; v; v = v->next) {
+            if (v->ip != ip || !v->shared || v->off / PAGE_SIZE > index ||
+                index - v->off / PAGE_SIZE >= (v->end - v->start) / PAGE_SIZE)
+                continue;
+            uint64_t va = v->start + index * PAGE_SIZE - v->off;
+            if (vm_entry(p->mm->pml4, va) & PTE_P)
+                vm_protect(p->mm->pml4, va, uvm_page_flags(v) & ~PTE_W);
+        }
+    }
+}
+
+/* ip taken off the list (held): its marked pages written. Each frame held
+   meanwhile (ext2_reclaim drops only a page nobody else holds), the marks
+   cleared and the pages write-protected first: a write meanwhile faults
+   and marks it anew, for the next time */
+static void flush_one(struct inode *ip)
+{
+    uint64_t n = ip->mdirty_all ? (ip->npages + 7) / 8 : ip->mdirty_n;
+    uint8_t *bits = n ? kmalloc(n) : 0;
+    uint64_t *held = n ? kmalloc(n * 8 * sizeof *held) : 0;
+    if (n && (!bits || !held)) {
+        kfree(bits);
+        kfree(held);
+        fs_writeback(ip);               /* (no memory for the list: all of it, the old way) */
+        if (ip->mdirty)
+            memset(ip->mdirty, 0, ip->mdirty_n);
+        ip->mdirty_any = ip->mdirty_all = 0;
+        inode_drop(ip);
+        return;
+    }
+    if (ip->mdirty_all)
+        memset(bits, 0xff, n);
+    else if (n)
+        memcpy(bits, ip->mdirty, n);
+    for (uint64_t k = 0; k < n * 8; k++) {
+        held[k] = 0;
+        if ((bits[k / 8] & (1 << (k % 8))) && k < ip->npages && ip->pages[k]) {
+            held[k] = ip->pages[k];
+            frame_ref(held[k]);
+        }
+    }
+    if (ip->mdirty)
+        memset(ip->mdirty, 0, ip->mdirty_n);
+    ip->mdirty_any = ip->mdirty_all = 0;
+    tlb_defer_begin();
+    for (uint64_t k = 0; k < n * 8; k++)
+        if (held[k])
+            reprotect(ip, k);
+    tlb_defer_end();                    /* (no write through an old translation from here on) */
+    for (uint64_t k = 0; k < n * 8; k++)
+        if (held[k]) {
+            fs_writepage(ip, k);        /* (may sleep) */
+            frame_free(held[k]);
+        }
+    kfree(bits);
+    kfree(held);
+    inode_drop(ip);
+}
+
+void uvm_flush_mapped(void)
+{
+    /* (those there now: a file written again meanwhile is back on the list, for the next time) */
+    for (int n = fs_mdirty_files(); n-- > 0;) {
+        struct inode *ip = fs_mdirty_take();
+        if (!ip)
+            break;
+        flush_one(ip);
+    }
 }
 
 /* A file cut short: every mapping's pages of it from the new end on go,

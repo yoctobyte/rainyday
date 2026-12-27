@@ -108,6 +108,7 @@ static void forget(struct buf *b);
 #define FLUSH_EVERY (5 * HZ)
 #define FLUSH_AGE (30 * HZ)
 void ext2_discard_commit_all(void);
+void uvm_flush_mapped(void);
 static int bwrite(struct buf *b);
 static struct proc *flusher;
 static int flush_chan;
@@ -129,6 +130,7 @@ static void flush_main(void *arg)
         }
         if (now - committed >= FLUSH_AGE) {
             committed = now;
+            uvm_flush_mapped();         /* (shared mappings' pages: into these buffers, written next time round) */
             ext2_discard_commit_all();
         }
     }

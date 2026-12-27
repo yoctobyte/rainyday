@@ -855,6 +855,12 @@ static int ovl_writeback(struct inode *ip)
     return up ? fs_writeback(up) : 0;
 }
 
+static int ovl_writepage(struct inode *ip, uint64_t index)
+{
+    struct inode *up = node(ip)->up;
+    return up ? fs_writepage(up, index) : 0;
+}
+
 static int ovl_fsync(struct inode *ip, int datasync)
 {
     struct inode *up = node(ip)->up;
@@ -932,6 +938,7 @@ static struct fs_ops ovl_ops = {
     .fsync = ovl_fsync,
     .getpage = ovl_getpage,
     .writeback = ovl_writeback,
+    .writepage = ovl_writepage,
     .fiemap = ovl_fiemap,
     .tmpfile = 1,
 };

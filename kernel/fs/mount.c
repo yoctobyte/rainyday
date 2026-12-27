@@ -62,6 +62,7 @@ int ext2_readonly(struct ext2_fs *fs);
 int ext2_set_discard(struct ext2_fs *fs, int on);
 int ext2_discard(struct ext2_fs *fs);
 void ext2_discard_commit_all(void);
+void uvm_flush_mapped(void);
 struct blkdev *ext2_bdev(struct ext2_fs *fs);
 struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
@@ -347,6 +348,7 @@ static int ext2_last(struct mount *m, int force)
             return 0;
     if (ovl_uses(f))                    /* (a layer of an overlay: busy; lazily: it stays mounted, unseen) */
         return force ? 0 : -EBUSY;
+    uvm_flush_mapped();                 /* (pages mapped and written, unmapped since: theirs too) */
     return ext2_umount(f, force);
 }
 
@@ -1308,7 +1310,8 @@ long sys_chroot(unsigned long path)
 
 long sys_sync(void)
 {
-    /* what shared mappings changed, then every dirty block */
+    /* what shared mappings changed (and those unmapped since), then every dirty block */
+    uvm_flush_mapped();
     for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].mm)
             uvm_writeback(procs[i].mm, 0, USER_TOP);

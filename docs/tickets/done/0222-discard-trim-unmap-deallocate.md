@@ -106,3 +106,18 @@ Done when:
   Quick list 180/181 (smaptest's "ok;" line, as before), fs units 11/11,
   cuttest 6 cuts ok, i686 aarch64 riscv64 esp32s3 build. Not yet: the
   pages of shared mappings (written at sync, fsync and munmap only).
+- 2026-12-27: shared mappings' pages written by bdflush too (before: only
+  at msync, fsync, munmap and sync). A file's shared page is mapped
+  read-only till written: the write fault marks it (fs_page_dirtied: a
+  bit per page, the file on a list, held); fork and mprotect give no
+  write access to such a page without that fault. Every 30 s bdflush
+  takes each listed file: its marked frames held, the marks cleared, the
+  pages write-protected in every mapping (a write meanwhile marks them
+  anew), then written one by one (fs op writepage: ext2, overlay). A file
+  unmapped meanwhile (a region cut short, which wrote nothing; a process
+  gone, whose page tables go before its regions are written) is on the
+  list all the same; sync and umount flush the list first. ext2_reclaim
+  never drops a marked page (fs_page_mdirty; rainyday-2's kcached will
+  test it too). flushtest: a mapping's write on the disk by itself (54 s),
+  the same page again (57 s), a page cut short and a gone process's page
+  (34 s). Quick list 181/181, mm/fs units, i686 aarch64 riscv64 esp32s3.

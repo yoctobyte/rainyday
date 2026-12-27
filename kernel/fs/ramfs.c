@@ -852,6 +852,66 @@ int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
     return 0;
 }
 
+/* page index of ip written through a shared mapping: bdflush writes it
+   (only a file with a disk behind it, one that has writepage) */
+/* the files with such pages, each held (unmapped since, maybe: a process
+   gone, a region cut short; bdflush finds them all the same) */
+#define MDIRTY_FILES 256
+static struct inode *mdirty_files[MDIRTY_FILES];
+static int mdirty_nfiles;
+
+int fs_page_mdirty(const struct inode *ip, uint64_t index)
+{
+    return ip->mdirty_all || (index / 8 < ip->mdirty_n && (ip->mdirty[index / 8] & (1 << (index % 8))));
+}
+
+int fs_mdirty_files(void)
+{
+    return mdirty_nfiles;
+}
+
+struct inode *fs_mdirty_take(void)
+{
+    if (!mdirty_nfiles)
+        return 0;
+    struct inode *ip = mdirty_files[0];         /* (the oldest first: one written again goes behind) */
+    memmove(mdirty_files, mdirty_files + 1, (size_t)--mdirty_nfiles * sizeof mdirty_files[0]);
+    return ip;
+}
+
+void fs_page_dirtied(struct inode *ip, uint64_t index)
+{
+    if (!ip->ops || !ip->ops->writepage)
+        return;
+    if (!ip->mdirty_any) {              /* (first since the last time: on the list, held) */
+        if (mdirty_nfiles >= MDIRTY_FILES) {
+            fs_writeback(ip);           /* (a full list: written now, the old way) */
+            return;
+        }
+        inode_hold(ip);
+        mdirty_files[mdirty_nfiles++] = ip;
+        ip->mdirty_any = 1;
+    }
+    uint64_t need = index / 8 + 1;
+    if (need > ip->mdirty_n) {
+        uint64_t n = need * 2 < 64 ? 64 : need * 2;
+        uint8_t *m = krealloc(ip->mdirty, n);
+        if (!m) {
+            ip->mdirty_all = 1;
+            return;
+        }
+        memset(m + ip->mdirty_n, 0, n - ip->mdirty_n);
+        ip->mdirty = m;
+        ip->mdirty_n = n;
+    }
+    ip->mdirty[index / 8] |= (uint8_t)(1 << (index % 8));
+}
+
+int fs_writepage(struct inode *ip, uint64_t index)
+{
+    return ip->ops && ip->ops->writepage ? ip->ops->writepage(ip, index) : 0;
+}
+
 int fs_writeback(struct inode *ip)
 {
     return ip->ops && ip->ops->writeback ? ip->ops->writeback(ip) : 0;
@@ -1678,6 +1738,7 @@ void fs_inode_free(struct inode *ip)
     if (!ip->ops)
         drop_pages(ip, 0);
     kfree(ip->pages);
+    kfree(ip->mdirty);
     kfree(ip->fsdata);
     kfree(ip->link);
     kfree(ip->dname);
