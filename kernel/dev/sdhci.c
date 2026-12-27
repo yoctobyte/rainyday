@@ -253,6 +253,7 @@ static uint64_t card(int *ro)
     if (clock_set(400000) < 0)
         return 0;
     command(CMD(0) | NONE, 0);
+    sd.rca = 0;                         /* (it has none again) */
     int v2 = command(CMD(8) | SHORT, 0x1AA) == 0 && (get(R_RESP) & 0xFFF) == 0x1AA;
     uint64_t until = clock_ns() + 1500000000;
     uint32_t ocr;
@@ -289,6 +290,17 @@ static uint64_t card(int *ro)
     return clock_set(25000000) < 0 ? 0 : sectors;
 }
 
+static uint64_t sectors_were;
+
+/* after a sleep: the controller and the card as after sdhci_init. (Nothing to
+   do before one: no command is under way) */
+void sdhci_resume(void)
+{
+    int ro;
+    if (sectors_were && card(&ro) != sectors_were)
+        kprintf("mmcblk0: not back after the sleep, or another card\n");
+}
+
 int sdhci_init(void)
 {
     if (arch_sdhci(&sd.regs, &sd.irq, &sd.hz) < 0)
@@ -304,6 +316,7 @@ int sdhci_init(void)
     struct blkdev *d = blk_add("mmcblk0", DEV(MMC_MAJOR, 0), n, ro, sd_rw, 0);
     if (!d)
         return 0;
+    sectors_were = n;
     kprintf("rainyday: SD card mmcblk0, %llu MiB%s\n", (unsigned long long)n / 2048, ro ? ", read-only" : "");
     return 1;
 }

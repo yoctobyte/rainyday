@@ -5,5 +5,7 @@
 int bcm2835_irq_init(void);             /* -1: the device tree has none */
 void bcm2835_timer_ack(void);
 void bcm2835_reset(int off);
+void bcm2835_irqs_off(void);            /* all of them, and as they were again (hibernation) */
+void bcm2835_irqs_on(void);
 
 #endif

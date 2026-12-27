@@ -35,6 +35,7 @@ static volatile uint8_t *ic;
 static struct line { int irq; void (*fn)(void); void (*fn_arg)(void *); void *arg; } lines[NLINE];
 static uint32_t counts[NIRQ];
 static int timer_line = -1;
+static uint32_t on[3];                  /* what is let through */
 
 int irq_spec(const uint32_t *c, int n, int *level)
 {
@@ -52,14 +53,31 @@ int bcm2835_irq_init(void)
 
 void irq_unmask(int irq)
 {
-    if (ic && irq > 0 && irq < NIRQ)
+    if (ic && irq > 0 && irq < NIRQ) {
+        on[irq / 32] |= 1u << irq % 32;
         writel(1u << irq % 32, ic + enable[irq / 32]);
+    }
 }
 
 void irq_mask(int irq)
 {
-    if (ic && irq > 0 && irq < NIRQ)
+    if (ic && irq > 0 && irq < NIRQ) {
+        on[irq / 32] &= ~(1u << irq % 32);
         writel(1u << irq % 32, ic + disable[irq / 32]);
+    }
+}
+
+void bcm2835_irqs_off(void)
+{
+    for (int b = 0; ic && b < 3; b++)
+        writel(0xFFFFFFFF, ic + disable[b]);
+}
+
+void bcm2835_irqs_on(void)
+{
+    bcm2835_irqs_off();
+    for (int b = 0; ic && b < 3; b++)
+        writel(on[b], ic + enable[b]);
 }
 
 void irq_edge(int irq) { (void)irq; }   /* (all of them levels) */

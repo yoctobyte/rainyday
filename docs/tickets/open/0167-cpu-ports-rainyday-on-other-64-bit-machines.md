@@ -488,3 +488,10 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   the seven other arches here. QEMU only.
   *Found by it:* a virtio keyboard on s390x had no keys at all: the configuration can only be written from its start, and the bytes before were
   written as they read, which for virtio-input is 0 between the question's two halves (virtio_ccw.c, vio_cfg8_set).
+- 2026-12-27: **ARMv6 hibernates** (arch/armv6/hibernate.c, hibstub.S): with that every port does. The stub runs in the direct map, where nothing may
+  be run, by the kernel's domain made a manager's for the moment. The image goes to a partition of the SD card (`resume=/dev/mmcblk0p2`); dev/sdhci.c
+  sets the controller and the card up again after (sdhci_resume). A Raspberry Pi stays off until its power is taken away and given again, and has
+  no clock that goes on: the date stands still while it is off. A USB driver process that does not say it can sleep has the call refused, as elsewhere.
+  s4test.sh ARCH=armv6 ok: plain and FULL and SWAP=1 twice each, TWICE, DAMAGE; archtest armv6. QEMU only: no board has run it.
+  *QEMU 10.2.1's raspi0* sometimes sleeps through its own timers and the power off after SD writes: 3 of 34 boots stood still, and the two asked
+  something by the monitor then went on by themselves. s4test.sh asks once a second there.

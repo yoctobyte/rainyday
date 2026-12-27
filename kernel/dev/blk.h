@@ -97,8 +97,10 @@ static inline void nvme_shutdown(void) { }
 #endif
 #ifdef CONFIG_SDHCI
 int sdhci_init(void);                           /* the SD card in the slot: mmcblk0 */
+void sdhci_resume(void);
 #else
 static inline int sdhci_init(void) { return 0; }
+static inline void sdhci_resume(void) { }
 #endif
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */

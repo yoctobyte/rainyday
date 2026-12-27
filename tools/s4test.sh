@@ -33,7 +33,7 @@
 #   the disks over virtio-mmio): a ping answered and keys read before and after,
 #   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
-#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=mips, s390x: that file too, on a Malta, on s390-ccw-virtio;
+#   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=armv6: on a raspi0, its SD card for both disks; ARCH=mips, s390x: that file too, on a Malta, on s390-ccw-virtio;
 #   ARCH=aarch64, armv7, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
 #   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
@@ -54,6 +54,7 @@ cc() { if [[ $arch == x86_64 ]]; then gcc -O2 -static "$@"; else ARCH=$arch "$he
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX") || exit 1
 trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
 truncate -s "$([[ -n ${FULL:-} ]] && echo 1M || echo 256M)" "$work/resume.img"
+rdev=vda ddev=vdb; [[ $arch == armv6 ]] && rdev=mmcblk0p1 ddev=mmcblk0p2         # (a Raspberry Pi: its SD card)
 mkdir "$work/fs"; head -c 300000 /dev/urandom > "$work/fs/data"; sum=$(md5sum < "$work/fs/data" | cut -c1-32)
 truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.img"
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
@@ -325,8 +326,9 @@ fi
 echo S4-DONE
 /bin/off
 EOS
-[[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-${arch/armv7/arm}
+[[ $arch == x86_64 ]] || export BUSYBOX_RUN=qemu-${arch/armv[67]/arm}
 [[ $arch == i686 ]] && export BUSYBOX_RUN=env       # (this PC runs it)
+sed -i "s|/dev/vda|/dev/$rdev|g; s|/dev/vdb|/dev/$ddev|g" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null || { echo "s4test: no initramfs (busybox: $bb)"; exit 1; }
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
@@ -334,13 +336,24 @@ case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "
   armv7) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-cortex-a15}") ;;
   riscv32) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv32}") ;;
   mips) machine=(-machine "${MACHINE:-malta}" -cpu "${CPU:-24Kf}") ;;
+  armv6) machine=(-machine "${MACHINE:-raspi0}" -dtb "$payload/dtb/bcm2708-rpi-zero.dtb") ;;
   s390x) machine=(-machine "${MACHINE:-s390-ccw-virtio}" -cpu "${CPU:-qemu}") ;;
   loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
   ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
-qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}; qemu_arch=${qemu_arch/armv7/arm}
+qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}; qemu_arch=${qemu_arch/armv[67]/arm}
 soft=0; [[ $arch == riscv* ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")
+if [[ $arch == armv6 ]]; then            # (partition 1 the resume disk, 2 the data disk; a card's size is a power of 2)
+  truncate -s 512M "$work/sd.img"
+  printf 'label: dos\nstart=2048,size=%d,type=82\nstart=591872,size=32768,type=83\n' $(($(stat -c %s "$work/resume.img") / 512)) |
+    PATH=$PATH:/sbin:/usr/sbin sfdisk -q "$work/sd.img" || exit 1
+  dd if="$work/resume.img" of="$work/sd.img" bs=1M seek=1 conv=notrunc,sparse status=none
+  dd if="$work/data.img" of="$work/sd.img" bs=1M seek=289 conv=notrunc,sparse status=none
+  # (QEMU 10.2.1's raspi0 now and then sleeps through its own timers and the
+  # power off, until something asks it: keys does, every second)
+  drives=(-drive "file=$work/sd.img,format=raw,if=sd" -qmp stdio)
+fi
 if [[ -n ${DEVS:-} ]]; then
   kind=pci; [[ $arch == s390x ]] && kind=ccw
   if [[ $DEVS == mmio ]]; then
@@ -354,6 +367,10 @@ if [[ -n ${DEVS:-} ]]; then
   drives+=(-netdev user,id=net -device "virtio-net-$kind,netdev=net" -device "virtio-keyboard-$kind" -qmp stdio)
 fi
 keys() {        # (a pressed every second; in the first boot b too, and never let go)
+  if [[ $arch == armv6 ]]; then
+    echo '{"execute":"qmp_capabilities"}'
+    while sleep 1; do echo '{"execute":"query-status"}'; done
+  fi
   [[ -z ${DEVS:-} ]] && return
   ev() { echo '{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":'"$2"',"key":{"type":"qcode","data":"'"$1"'"}}}]}}'; }
   echo '{"execute":"qmp_capabilities"}'
@@ -361,7 +378,7 @@ keys() {        # (a pressed every second; in the first boot b too, and never le
 }
 qemu() {
   timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 || $arch == i686 ]] && echo 120 || echo 400)}" "qemu-system-$qemu_arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/$rdev${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
     "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys "$1") >/dev/null 2>&1
 }
 if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: never the raw image over the ext2)
@@ -387,7 +404,7 @@ if [[ ${SWAP:-} == 2 ]]; then           # (a boot without resume=: its swapon mu
   qemu 1b; qemu 2
   for i in 1 1b 2; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic' "$work/console$i"; done
   ok=1
-  grep -aq 'the image into vda.s free swap slots' "$work/console1" || ok=0
+  grep -aq "the image into $rdev.s free swap slots" "$work/console1" || ok=0
   grep -aq 'a hibernation image nobody resumed from: dropped' "$work/console1b" || { echo "s4test: the swapon did not drop it"; ok=0; }
   grep -aq '^s4: start' "$work/console2" || { echo "s4test: the boot with resume= took a stale image back"; ok=0; }
   grep -aq 'resuming from' "$work/console2" && ok=0
@@ -396,7 +413,8 @@ if [[ ${SWAP:-} == 2 ]]; then           # (a boot without resume=: its swapon mu
   echo "s4test: FAIL"; exit 1
 fi
 if [[ -n ${DAMAGE:-} ]]; then           # (a byte in the page stream, 64 KiB on: past the header and extent list)
-  python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(65536+777); b=f.read(1); f.seek(65536+777); f.write(bytes([b[0]^0x10]))" "$work/resume.img"
+  python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); at=65536+777+int(sys.argv[2]); f.seek(at); b=f.read(1); f.seek(at); f.write(bytes([b[0]^0x10]))" \
+    "$work/$([[ $arch == armv6 ]] && echo sd || echo resume).img" "$([[ $arch == armv6 ]] && echo 1048576 || echo 0)"
   qemu 2; rc2=$?
   for i in 1 2; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic' "$work/console$i"; done
   if grep -aq 'the image is damaged' "$work/console2" && grep -aq '^s4: start' "$work/console2" && ! grep -aq panic "$work/console2"; then
@@ -407,8 +425,9 @@ fi
 sleep 5                                 # (off long enough to be seen: the date after)
 began=$(date +%s); qemu 2; rc2=$?; ended=$(date +%s)
 qemu 3; rc3=$?
+# (a Raspberry Pi has no clock that goes on)
 date=$(tr -d '\r' < "$work/console2" | sed -n 's/^s4: date //p' | head -1)
-[[ -z $date ]] || (( date >= began && date <= ended + 1 )) || { echo "s4test: the date after is $date, not $began to $ended"; echo "s4: FAIL the date" >> "$work/console2"; }
+[[ -z $date || $arch == armv6 ]] || (( date >= began && date <= ended + 1 )) || { echo "s4test: the date after is $date, not $began to $ended"; echo "s4: FAIL the date" >> "$work/console2"; }
 if [[ -n ${TWICE:-} ]]; then
   for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE' "$work/console$i"; done
   grep -aq '^s4: start' "$work/console2" "$work/console3" || grep -aq 'FAIL\|panic' "$work"/console[123] ||
@@ -428,7 +447,7 @@ grep -aq 'new process' "$work/console2" || ok=0
 [[ -n ${DEVS:-} ]] && ! grep -aq '^s4: a key is held' "$work/console1" && { echo "s4test: the held key was not seen down"; ok=0; }
 [[ -n ${GATE:-} ]] && { grep -aq '^s4: the gated driver set its device up again' "$work/console2" || ok=0; }
 if [[ -n ${SWAP:-} ]]; then
-  grep -aq 'the image into vda.s free swap slots' "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }
+  grep -aq "the image into $rdev.s free swap slots" "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }
   grep -aq '^s4: the swapped process.s pages as written' "$work/console2" || ok=0
   grep -aq '^s4: swap after: /' "$work/console2" || { echo "s4test: swap not on after"; ok=0; }
   grep -aq '^s4: its signature back' "$work/console2" || ok=0

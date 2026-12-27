@@ -92,6 +92,7 @@ static void pm_devices_resume(void)     /* slept or not */
 {
     pci_pm_resume();
     virtio_mmio_resume();
+    sdhci_resume();
 }
 
 /* "disk": the machine's state to the resume disk, then off; the call
