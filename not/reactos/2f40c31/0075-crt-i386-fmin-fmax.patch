@@ -1,0 +1,50 @@
+# Rainyday (0200): fmin/fmax/fminf/fmaxf in msvcrtex for i386: gdiplus.dll and the d3dx9 DLLs failed to link
+# there (clang-cl calls them; on amd64 it inlines them). Without gdiplus, 32-bit wxWidgets (Audacity) had no graphics.
+--- a/sdk/lib/crt/msvcrtex.cmake
++++ b/sdk/lib/crt/msvcrtex.cmake
+@@ -43,6 +43,8 @@
+         math/i386/alldiv_asm.s
+         math/i386/aulldiv_asm.s
+         )
++    list(APPEND MSVCRTEX_SOURCE
++        math/fminmax.c)   # (Rainyday 0200: gdiplus and d3dx9 call them on i386: clang-cl inlines them on amd64)
+     if (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT MSVC)
+         list(APPEND MSVCRTEX_ASM_SOURCE
+             math/i386/ceilf.S
+--- /dev/null
++++ b/sdk/lib/crt/math/fminmax.c
+@@ -0,0 +1,34 @@
++/*
++ * Rainyday (0200): C99's fmin/fmax and their float forms for the DLLs msvcrt serves on i386 (gdiplus, d3dx9):
++ * msvcrt's header declares them, nothing gave them, and clang-cl calls them there (on amd64 it inlines them).
++ * A NaN gives way to the other argument, as C99 has it.
++ */
++#include <math.h>
++
++double __cdecl fmax(double x, double y)
++{
++    if (x != x) return y;
++    if (y != y) return x;
++    return x > y ? x : y;
++}
++
++double __cdecl fmin(double x, double y)
++{
++    if (x != x) return y;
++    if (y != y) return x;
++    return x < y ? x : y;
++}
++
++float __cdecl fmaxf(float x, float y)
++{
++    if (x != x) return y;
++    if (y != y) return x;
++    return x > y ? x : y;
++}
++
++float __cdecl fminf(float x, float y)
++{
++    if (x != x) return y;
++    if (y != y) return x;
++    return x < y ? x : y;
++}
