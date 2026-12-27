@@ -830,6 +830,7 @@ fi
   need "^rulsw: ntpaint: PAINTSTRUCT's hdc BeginPaint's$"
   need '^rulsw: ntpaint: RoundRect, GradientFill, MaskBlt, map mode and arc direction right$'
   need '^rulsw: ntpaint: text into a DIB section there at once$'
+  need '^rulsw: ntpaint: queue status, font smoothing, console window right$'
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \

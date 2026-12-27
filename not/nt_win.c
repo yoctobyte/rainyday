@@ -2704,6 +2704,27 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
         done_value(c, (uint64_t)(int64_t)sc[i].n);
         return 1;
     }
+    if (routine == 43) {                /* ONEPARAM_ROUTINE_GETQUEUESTATUS (between GETWINSTAINFO's 44 and
+                                           GETPROCDEFLAYOUT's 42): win32k's IntGetQueueStatus, the kinds asked:
+                                           new ones low, all waiting high, the new ones reported cleared (Qt's
+                                           event loop asks on every pass) */
+        struct gthr *t = gui_thread(c);
+        if (!t || !t->cti) {
+            done_value(c, 0);
+            return 1;
+        }
+        uint16_t ask = (uint16_t)(param & (0x04FF /* QS_ALLINPUT */ | 0x0100 /* QS_ALLPOSTMESSAGE */ | 0x8000 /* QS_SMRESULT */));
+        uint16_t *wake = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
+        uint16_t *change = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
+        uint16_t w0 = *wake, c0 = *change;
+        queue_bits(t);                  /* (what waits now; new: only kinds not waiting before, queue_bits sets the
+                                           change bits of all that waits) */
+        *change = (uint16_t)(c0 | (*wake & ~w0)) & *wake;
+        uint32_t r = (uint32_t)(*change & ask) | (uint32_t)(*wake & ask) << 16;
+        *change &= (uint16_t)~ask;
+        done_value(c, r);
+        return 1;
+    }
     if (routine == W32K_ONEPARAM_ROUTINE_MESSAGEBEEP) {    /* (no sound yet: done) */
         done_value(c, 1);
         return 1;
@@ -8461,6 +8482,12 @@ void nt_user_system_parameters_info(struct call *c)
     case 0x0042: {                      /* SPI_GETHIGHCONTRAST: off */
         uint32_t cb = 0, fl = 0;
         done_value(c, pv && !peek(c->q.pid, pv, &cb, 4) && cb >= 16 && !poke(c->q.pid, pv + 4, &fl, 4));
+        return;
+    }
+    case 0x200A: case 0x200C: {         /* SPI_GETFONTSMOOTHINGTYPE: FE_FONTSMOOTHINGSTANDARD (NOT's glyphs are grey,
+                                           no ClearType); SPI_GETFONTSMOOTHINGCONTRAST: Windows' default 1400 */
+        uint32_t v = act == 0x200A ? 1 : 1400;
+        done_value(c, pv && !poke(c->q.pid, pv, &v, 4));
         return;
     }
     case 0x0073: {                      /* SPI_GETDESKWALLPAPER: none */

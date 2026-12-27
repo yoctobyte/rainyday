@@ -393,6 +393,10 @@ void nt_request_wait_reply_port(struct call *c)
         uint32_t no = 0;
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
         st = poke(c->q.pid, reply + M_DATA(c), &no, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    } else if (api == (CONSRV << 16 | 582)) {   /* ConsolepGetConsoleWindow: ConsoleHandle, WindowHandle (Data + a
+                                                   pointer): none, no console (Qt's GUI programs ask, VLC) */
+        uint64_t none = 0, reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + M_DATA(c) + P(c), &none, P(c)) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (CONSRV << 16 | 549)) {   /* ConsolepFree (FreeConsole): nothing kept for it */
         st = STATUS_SUCCESS;
     } else if (api == (USERSRV << 16 | 1029)) {        /* UserpGetThreadConsoleDesktop: ThreadId, ConsoleDesktop

@@ -471,6 +471,25 @@ int main(int argc, char **argv)
             ad2 == AD_CLOCKWISE)
             printf("ntpaint: RoundRect, GradientFill, MaskBlt, map mode and arc direction right\n");
     }
+    {   /* GetQueueStatus (Qt's event loop asks on every pass): a posted message new and waiting, then waiting only;
+           the font-smoothing parameters; GetConsoleWindow with no console: none */
+        MSG qm;
+        PeekMessageW(&qm, 0, 0, 0, PM_NOREMOVE);   /* (a queue for the thread) */
+        while (PeekMessageW(&qm, 0, 0, 0, PM_REMOVE))
+            ;
+        PostThreadMessageW(GetCurrentThreadId(), WM_APP + 7, 0, 0);
+        DWORD q1 = GetQueueStatus(QS_POSTMESSAGE), q2 = GetQueueStatus(QS_POSTMESSAGE);
+        while (PeekMessageW(&qm, 0, 0, 0, PM_REMOVE))
+            ;
+        UINT st = 0, sc = 0;
+        BOOL s1 = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &st, 0);
+        BOOL s2 = SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0, &sc, 0);
+        HWND cw = GetConsoleWindow();
+        printf("ntpaint: queue status %#lx %#lx; smoothing %d %u %d %u; console window %p\n", q1, q2, s1, st, s2, sc, (void *)cw);
+        if (q1 == ((QS_POSTMESSAGE << 16) | QS_POSTMESSAGE) && q2 == (QS_POSTMESSAGE << 16) && s1 && st == 1 && s2 &&
+            sc >= 1000 && sc <= 2200 && !cw)
+            printf("ntpaint: queue status, font smoothing, console window right\n");
+    }
     {   /* text into a DIB section, its bits read straight after, no GDI call between (Qt 5's glyphs: 0200): gdi32
            batches no text for such a DC (DC_DIBSECTION) */
         BITMAPINFO bt = { { sizeof(BITMAPINFOHEADER), 64, -32, 1, 32, BI_RGB } };
