@@ -198,7 +198,7 @@ for name in "${names[@]}"; do
     mingit|mingit32)    # (Git for Windows' MinGit: cmd/git.exe starts mingw*/bin/git.exe (a child, its handles
                 #  inherited); a repository made, a file added, a commit, the log read back)
                 pre+=" && find ../../apps/$name -iname '*.exe' | xargs chmod +x"   # (its programs below cmd/, mingw*/bin, libexec: the zip has no modes)
-                pre+=" && mkdir -p ../../apps/gt && echo hi > ../../apps/gt/a.txt && { G=../../apps/$name/cmd/git.exe; c='-c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false';"
+                pre+=" && mkdir -p ../../apps/gt && echo hi > ../../apps/gt/a.txt && { export GIT_TEST_DEBUG_UNSAFE_DIRECTORIES=true; G=../../apps/$name/cmd/git.exe; c='-c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false';"
                 pre+=" timeout -s KILL 60 \$G -C C:/apps/gt init -q > /tmp/bg-git.out 2>&1 && timeout -s KILL 60 \$G -C C:/apps/gt \$c add a.txt >> /tmp/bg-git.out 2>&1 &&"
                 pre+=" timeout -s KILL 60 \$G -C C:/apps/gt \$c commit -q -m first >> /tmp/bg-git.out 2>&1 && timeout -s KILL 60 \$G -C C:/apps/gt --no-pager log --format=%s >> /tmp/bg-git.out 2>&1; echo \"git status \$?\" >> /tmp/bg-git.out; }"
                 app='cmd/git.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
