@@ -276,10 +276,9 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
         if (size >= o_ctrl + 2 * P(c))  /* (its CtrlRoutine: run on Ctrl+C) */
             peek(c->q.pid, info + o_ctrl, &ctrl, P(c));
         uint64_t h[7] = { 0, 0, 4, 8, 12, 0, 0 };
-        if (!con_connect(c->q.pid, had, app, c->wow ? 0 : ctrl, h))  /* (a terminal's console, nt_con.c; else none:
-                                                                       Linux's fds. A 32-bit program's too (0225),
-                                                                       its Ctrl+C the default's: kernel32's i386
-                                                                       control routine is not run on a 64-bit thread) */
+        if (!con_connect(c->q.pid, had, app, ctrl, h))   /* (a terminal's console, nt_con.c; else none: Linux's fds.
+                                                           A 32-bit program's too, its control routine i386's: run
+                                                           on a WoW64 thread, thread_inject's, 0225) */
             h[0] = had ? had : event_new(c->q.pid, 0, 1);
         h[5] = event_new(c->q.pid, 1, 1), h[6] = event_new(c->q.pid, 0, 1);    /* InitEvents: success set */
         uint32_t h32[7];

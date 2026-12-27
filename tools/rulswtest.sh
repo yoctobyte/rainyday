@@ -469,8 +469,8 @@ if [ -e /bin/nthello.exe ]; then
         [ "$p" = "@X86TRACE@" ] && kill -USR1 $notpid && sleep 1
       done
       if [ -f /bin/x86/ntcon.exe ]; then   # (0225: NOT's console for a 32-bit program, on a terminal: its requests
-        #  in i386's layout; up to the line read: its Ctrl+C is the default's (no 32-bit control routine run yet))
-        printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nkill\n' > /tmp/con32.in
+        #  in i386's layout; Ctrl+C: kernel32's i386 control routine on a WoW64 thread)
+        printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > /tmp/con32.in   # (the 64-bit run's)
         PTYRUN_WAIT_MS=25000 timeout 60 ptyrun /tmp/con32.raw /tmp/con32.in 45 /bin/x86/ntcon.exe /tmp/ntcon32.out 2> /tmp/pty32.err
         echo "rulsw: x86 app ntcon: status $?"; sed "s|^|rulsw: x86 app |" /tmp/ntcon32.out; sed "s|^|rulsw: x86 app ntcon ptyrun> |" /tmp/pty32.err
       fi
@@ -1050,11 +1050,12 @@ fi
 grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtAddBootEntry (9)$' && { echo "rulswtest: calls not implemented"; ok=0; }
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
-if [[ " ${x86:-} " == *" ntcon "* ]]; then   # (0225: the 32-bit console's, up to its line read)
+if [[ " ${x86:-} " == *" ntcon "* ]]; then   # (0225: the 32-bit console's, as the 64-bit one's but its close)
   for w in "a console, the terminal's size and cursor right" "written, read back with its attribute right" \
            "filled, a block written and read right" "scrolled right" "title right" "a second screen buffer right" \
            "a buffer taller than the window right" "keys right (a letter, an arrow, F1), the input waited on" \
-           "a line read right (echoed, backspace taken)"; do
+           "a line read right (echoed, backspace taken)" "process groups right" "Ctrl+C handler ran right" \
+           "GenerateConsoleCtrlEvent's Ctrl+Break handled right" "status 58$"; do
     need "^rulsw: x86 app ntcon: $w"
   done
 fi

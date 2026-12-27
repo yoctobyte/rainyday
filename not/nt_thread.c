@@ -1043,6 +1043,7 @@ static void remote_thread_go(struct call *c, struct call *held)
    Ctrl+C): on one of its threads, a stack mapped, then as NtCreateThread with entry(param) as its CONTEXT;
    the routine ends with ExitThread (it must: its return address is 0) */
 #define INJ_STACK (256 * 1024)
+#define WOW_STACK64 (256 * 1024)
 static void inj_stack(struct call *c, int64_t r)
 {
     if (r < 0 && r > -4096) {
@@ -1069,14 +1070,52 @@ static void inj_stack(struct call *c, int64_t r)
     delegate(c, teb_mapped, L_mmap, 0, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
+/* a 32-bit program's (0225): kernel32's i386 routine on a WoW64 thread, as nt_wow64_create_thread's: its I386
+   CONTEXT and INITIAL_TEB32, a 32-bit stack below 4 GiB with the routine's parameter (stdcall) and a 0 return */
+static void wow_stack_mapped(struct call *c, int64_t r);
+static void inj32_stack(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        ct_done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    struct call *rq = remote_req(c);
+    uint8_t *ctx = calloc(1, WOW_CTX32 + 0x2CC + 20);
+    if (!ctx) {
+        ct_done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint32_t base = (uint32_t)r, top = base + INJ_STACK, sp = top - 0x1000, frame[2] = { 0, (uint32_t)rq->v[1] };
+    if (poke(c->q.pid, sp, frame, sizeof frame)) {
+        free(ctx);
+        ct_done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint8_t *x = ctx + WOW_CTX32;       /* (i386's CONTEXT) */
+    *(uint32_t *)x = 0x10007;           /* CONTEXT_i386 | CONTROL | INTEGER | SEGMENTS */
+    *(uint32_t *)(x + 0x8C) = 0x2B, *(uint32_t *)(x + 0x90) = 0x53;     /* SegGs, SegFs */
+    *(uint32_t *)(x + 0x94) = 0x2B, *(uint32_t *)(x + 0x98) = 0x2B;     /* SegEs, SegDs */
+    *(uint32_t *)(x + 0xB8) = (uint32_t)rq->v[0], *(uint32_t *)(x + 0xBC) = 0x23;   /* Eip, SegCs */
+    *(uint32_t *)(x + 0xC0) = 0x202, *(uint32_t *)(x + 0xC4) = sp, *(uint32_t *)(x + 0xC8) = 0x2B; /* EFlags, Esp, SegSs */
+    uint32_t it[5] = { 0, 0, top, base, base };     /* INITIAL_TEB32 */
+    memcpy(x + 0x2CC, it, sizeof it);
+    c->p = ctx;
+    c->v[7] = 1;
+    delegate(c, wow_stack_mapped, L_mmap, 0, WOW_STACK64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             (uint64_t)-1, 0);
+}
+
 static void inj_go(struct call *req, struct call *held)
 {
     (void)req;
+    int32_t wo = 0;                     /* (TEB's WowTebOffset: a 32-bit program's thread) */
+    int wow = held->q.teb && !peek(held->q.pid, held->q.teb + 0x180C, &wo, 4) && wo;
     held->p = 0;
     held->v[3] = 0;
     held->v[6] = 2;
     held->v[7] = 0;
-    delegate(held, inj_stack, L_mmap, 0, INJ_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+    delegate(held, wow ? inj32_stack : inj_stack, L_mmap, 0, INJ_STACK, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | (wow ? MAP_32BIT : 0), (uint64_t)-1, 0);
 }
 
 int thread_inject(int pid, uint64_t entry, uint64_t param)
@@ -1093,7 +1132,6 @@ int thread_inject(int pid, uint64_t entry, uint64_t param)
    ClientId, the I386 CONTEXT, INITIAL_TEB32, suspended). As Windows' kernel for WoW64: the thread's 64-bit side
    (wow64's) its own stack and TEB, below 4 GiB with the TEB32 and CPU area (wow_teb32); it starts as any (ntdll's
    LdrInitializeThunk, whose LdrpInit hands it to Wow64LdrpInitialize: ReactOS patch 0051) */
-#define WOW_STACK64 (256 * 1024)
 static void wow_stack_mapped(struct call *c, int64_t r)
 {
     uint8_t *ctx = c->p;
