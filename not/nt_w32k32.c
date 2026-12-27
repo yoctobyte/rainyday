@@ -945,7 +945,7 @@ static uint32_t ov_take(struct ov *o, uint32_t n)       /* (n bytes of it, 16-al
     return at;
 }
 
-enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII, K_MBI, K_GCD };
+enum { K_US = 1, K_LS, K_WCEX, K_CLSMENU, K_MSG, K_PAINT, K_CURSORDATA, K_ICONINFO, K_PTR, K_CBINFO, K_HWNDS, K_GUITI, K_CURINFO, K_WINPOS, K_LAYOUT, K_MII, K_MBI, K_GCD, K_PROPS };
 
 static void a_set(struct call *c, int i, uint64_t v)
 {
@@ -1155,6 +1155,13 @@ static void conv_out(struct ov *o, const struct ovout *u)
         poke(o->pid, u->to, h, 4 * (n < 512 ? n : 512));
         break;
     }
+    case K_PROPS: {                     /* (PROPLISTITEM { ATOM; HANDLE }[n]: 16 bytes each to 8) */
+        uint32_t n = u->kind >> 8, p[1024];
+        for (uint32_t i = 0; i < n && i < 512; i++)
+            p[2 * i] = *(const uint16_t *)(b + 16 * i), p[2 * i + 1] = (uint32_t)*(const uint64_t *)(b + 16 * i + 8);
+        poke(o->pid, u->to, p, 8 * (n < 512 ? n : 512));
+        break;
+    }
     case K_US: {                        /* (its Length and MaximumLength: what the call made of it; its Buffer too, as
                                            NtUserGetIconInfo leaves a resource's ID or NULL there: 32-bit as it is) */
         uint64_t buf = *(const uint64_t *)(b + 8);
@@ -1290,6 +1297,21 @@ int w32k32_args_in(struct call *c)
             o->out[o->nout++] = (struct ovout){ a_get(c, hc + 1), at, (uint32_t)K_HWNDS | n << 8 };
             a_set(c, hc, n);
             a_set(c, hc + 1, ov_addr(o, at));
+        }
+        return 0;
+    }
+    if (!strcmp(name, "NtUserBuildPropList") && a_get(c, 1) && a_get(c, 2)) {   /* (doublecmd32's heap, 0226) */
+        uint32_t n = (uint32_t)a_get(c, 2), cap = (OV_SLOT - 64) / 16;
+        if (n > cap)
+            n = cap;
+        if (n > 512)
+            n = 512;
+        uint32_t at = ov_take(o, 16 * n);
+        if (at != (uint32_t)-1 && o->nout < 4) {
+            memset(o->buf + at, 0, 16 * n);
+            o->out[o->nout++] = (struct ovout){ a_get(c, 1), at, (uint32_t)K_PROPS | n << 8 };
+            a_set(c, 2, n);
+            a_set(c, 1, ov_addr(o, at));
         }
         return 0;
     }

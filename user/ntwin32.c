@@ -61,6 +61,10 @@ __declspec(dllimport) int __stdcall GetCursorInfo(CURSORINFO *);
 __declspec(dllimport) int __stdcall GetKeyboardLayoutList(int, HANDLE *);
 __declspec(dllimport) int __stdcall SetPropW(HANDLE, const WCHAR *, HANDLE);
 __declspec(dllimport) HANDLE __stdcall GetPropW(HANDLE, const WCHAR *);
+typedef int (__stdcall *PROPENUMPROCEXW)(HANDLE, WCHAR *, HANDLE, unsigned long);
+__declspec(dllimport) int __stdcall EnumPropsExW(HANDLE, PROPENUMPROCEXW, unsigned long);
+__declspec(dllimport) HANDLE __stdcall GetProcessHeap(void);
+__declspec(dllimport) int __stdcall HeapValidate(HANDLE, DWORD, const void *);
 typedef void (__stdcall *SENDASYNCPROC)(HANDLE, unsigned, DWORD, LRESULT);
 __declspec(dllimport) int __stdcall SendMessageCallbackW(HANDLE, unsigned, unsigned, long, SENDASYNCPROC, DWORD);
 __declspec(dllimport) int __stdcall PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
@@ -88,6 +92,13 @@ static void hex(const char *what, DWORD v)    /* (a diagnosis line: what=0x...) 
         b[n++] = "0123456789abcdef"[v >> (4 * i) & 15];
     b[n++] = '\n';
     say_n(b, (DWORD)n);
+}
+
+static int __stdcall prop_seen(HANDLE w, WCHAR *name, HANDLE data, unsigned long seen)
+{
+    (void)w, (void)name;
+    *(unsigned long *)seen |= data == (HANDLE)0x1234 ? 1 : data == (HANDLE)0x5678 ? 2 : 0x10;
+    return 1;
 }
 
 static int nccreate, create, posted, painted, cbt_seen, getmsg_seen, async_seen;
@@ -278,6 +289,14 @@ void __stdcall start(void)
             say("ntwin32: props ok\n");
         else
             hex("ntwin32: props", (DWORD)GetPropW(w, p1));
+    }
+    {   /* EnumProps: user32's PROPLISTITEMs are 8 bytes here, not 16 (doublecmd32's heap, 0226) */
+        unsigned long seen = 0;
+        int r = EnumPropsExW(w, prop_seen, (unsigned long)&seen);
+        if (r && (seen & 3) == 3 && HeapValidate(GetProcessHeap(), 0, 0))
+            say("ntwin32: enumprops ok\n");
+        else
+            hex("ntwin32: enumprops", (DWORD)seen | (DWORD)r << 8);
     }
     {
         static const WCHAR text[] = { 'h', 'i', 0 };
