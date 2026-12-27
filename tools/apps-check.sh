@@ -124,6 +124,7 @@ for name in "${names[@]}"; do
                      "rulsw: log: ros: [0-9]*: \(err:([^)]*) \)\{0,1\}the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
                      'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
+    notepad3|notepad3x86) app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' ;;   # (Scintilla's Direct2D/GDI editor, its own ini beside it)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++*' ;;   # (its title: the file's whole path, and ' [Administrator]' from Windows 6 on)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     sumatrapdf-print)   # (a program's printing, 0137: SumatraPDF prints hello.pdf to File Printer, C:\print.prn;
