@@ -798,6 +798,21 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, b, 32 * n, retlen));
         return;
     }
+    case 0x37: {                        /* SystemNumaProcessorMap: one node (HighestNodeNumber 0), every processor in
+                                           it (GetNumaHighestNodeNumber, GetNumaNodeProcessorMask: Git's) */
+        uint8_t b[8 + 8 * 64] = { 0 };
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        uint64_t m = ncpu >= 64 ? ~0ull : (1ull << ncpu) - 1;
+        memcpy(b + 8, &m, 8);
+        done(c, out(c, info, len, b, len < sizeof b && len >= 16 ? len : sizeof b, retlen));
+        return;
+    }
+    case 0x40: {                        /* SystemExtendedHandleInformation: no handles listed (NumberOfHandles 0: NOT
+                                           keeps no system-wide handle table; programs look in it for who holds a file) */
+        uint64_t b[2] = { 0, 0 };
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
     case 1: case 0x3F: {                /* SystemProcessorInformation; SystemEmulationProcessorInformation (a 32-bit
                                            kernel32's GetSystemInfo, 0200: Inno Setup's .tmp ended 1 without it): i386 */
         uint16_t b[6] = { (uint32_t)arg(c, 0) == 0x3F ? 0 /* INTEL */ : 9 /* AMD64 */, 6, 0, 0, 0, 0 };
