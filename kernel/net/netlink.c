@@ -324,7 +324,7 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     i->change = 0xFFFFFFFFu;
     attr(o, IFLA_IFNAME, name, (uint32_t)strlen(name) + 1);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
-    uint8_t operstate = lo ? (LO_UP ? 0 /* unknown */ : 2) : d->up ? 6 /* up */ : 2 /* down */;
+    uint8_t operstate = lo ? (LO_UP ? 0 /* unknown */ : 2) : (uint8_t)netdev_operstate(d);
     attr(o, IFLA_OPERSTATE, &operstate, 1);
     uint8_t linkmode = 0;
     attr(o, IFLA_LINKMODE, &linkmode, 1);

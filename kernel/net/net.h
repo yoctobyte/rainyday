@@ -167,6 +167,7 @@ void ip6_neigh_flush(int index);
 void veth_link(struct netdev *d);
 /* tell rtnetlink's listeners in d's namespace what d is now, or that it goes (netlink.c) */
 void nl_link_notice(struct netdev *d, int gone);
+int netdev_operstate(const struct netdev *d);    /* IF_OPER_*: 6 up, 2 down, 3 up but what is below it down */
 /* a frame for d, received at the next chance (the loop queue, net.c) */
 /* packets waiting for a neighbour's MAC, IPv4 and IPv6 (net.c); hop: 16 bytes, an IPv4 one in its first four */
 struct parked {

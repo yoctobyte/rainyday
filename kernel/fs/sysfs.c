@@ -300,7 +300,8 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
         k = ksnprintf(buf, n, "INTERFACE=%s\nIFINDEX=%d\n", lo ? "lo" : d->name, index);
         break;
     case NA_OPERSTATE:
-        k = ksnprintf(buf, n, "%s", !up || !carrier ? "down\n" : lo ? "unknown\n" : "up\n");
+        k = lo ? up ? 0 : 2 : netdev_operstate(d);
+        k = ksnprintf(buf, n, "%s", k == 0 ? "unknown\n" : k == 6 ? "up\n" : k == 3 ? "lowerlayerdown\n" : "down\n");
         break;
     case NA_CARRIER:                    /* (as Linux: not while it is down) */
         return up ? put(buf, n, "%llu\n", (uint64_t)carrier) : -EINVAL;

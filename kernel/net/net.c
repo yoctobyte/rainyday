@@ -224,6 +224,17 @@ void netdev_set_up(struct netdev *d, int up)
     }
 }
 
+int netdev_operstate(const struct netdev *d)
+{
+    if (!d->up)
+        return 2;
+    if (!d->nocarrier)
+        return 6;
+    /* (Linux's default_operstate: below is a device of the same namespace, itself without a link) */
+    const struct netdev *b = d->veth ? d->priv : d->lower ? netdev_any(d->lower) : 0;
+    return b && b->net == d->net && (!b->up || b->nocarrier) ? 3 : 2;
+}
+
 struct netdev *netdev_any(int index)
 {
     int i = index - NETDEV_INDEX0;

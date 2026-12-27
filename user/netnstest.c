@@ -122,6 +122,56 @@ static int bridge(const char *name)
 static int up(const char *name) { return ask(msg, link_begin(name, 1), RTM_NEWLINK, 0); }
 static int del(const char *name) { return ask(msg, link_begin(name, -1), RTM_DELLINK, 0); }
 
+/* ip link add link LOWER name NAME type vlan id ID */
+static int vlan(const char *name, const char *lower, uint16_t id)
+{
+    uint32_t under = if_nametoindex(lower);
+    int at = add(msg, link_begin(name, -1), IFLA_LINK, &under, 4), li = at, inf;
+    at = add(msg, at, IFLA_LINKINFO | NLA_F_NESTED, 0, 0);
+    at = add(msg, at, IFLA_INFO_KIND, "vlan", 4);
+    inf = at;
+    at = add(msg, at, IFLA_INFO_DATA | NLA_F_NESTED, 0, 0);
+    at = add(msg, at, IFLA_VLAN_ID, &id, 2);
+    ((struct rtattr *)(msg + inf))->rta_len = (unsigned short)(at - inf);
+    ((struct rtattr *)(msg + li))->rta_len = (unsigned short)(at - li);
+    return ask(msg, at, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
+}
+
+/* the link's state, as RTM_GETLINK tells it (IFLA_OPERSTATE) and /sys, comes to be this (waited for: Linux's comes later) */
+static int state(const char *name, int want, const char *word)
+{
+    for (int tries = 0; tries < 60; tries++, usleep(50000)) {
+        int len = link_begin(name, -1), got = -1, sysok = 1;
+        struct nlmsghdr *h = (void *)msg;
+        h->nlmsg_len = (unsigned)len, h->nlmsg_type = RTM_GETLINK, h->nlmsg_flags = NLM_F_REQUEST;
+        static char r[16384] __attribute__((aligned(4)));
+        int nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+        long n = send(nl, msg, (size_t)len, 0) == len ? recv(nl, r, sizeof r, 0) : -1;
+        close(nl);
+        struct nlmsghdr *rh = (void *)r;
+        if (n > 0 && rh->nlmsg_type == RTM_NEWLINK) {
+            int left = (int)IFLA_PAYLOAD(rh);
+            for (struct rtattr *a = IFLA_RTA(NLMSG_DATA(rh)); RTA_OK(a, left); a = RTA_NEXT(a, left))
+                if (a->rta_type == IFLA_OPERSTATE)
+                    got = *(uint8_t *)RTA_DATA(a);
+        }
+        char path[80], w[40] = "";
+        snprintf(path, sizeof path, "/sys/class/net/%s/operstate", name);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            sysok = fscanf(f, "%39s", w) == 1 && !strcmp(w, word);
+            fclose(f);
+        }
+        if (got == want && sysok)
+            return 1;
+        if (tries == 59)
+            printf("netnstest: %s is %d, %s\n", name, got, w);
+    }
+    return 0;
+}
+
+static int down(const char *name) { return ask(msg, link_begin(name, 0), RTM_NEWLINK, 0); }
+
 static int set_u32(const char *name, int attr, uint32_t v)
 {
     int at = link_begin(name, -1);
@@ -324,6 +374,16 @@ int main(void)
     home = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
     int a = new_ns(), b = new_ns();
     check("two namespaces", home >= 0 && a >= 0 && b >= 0);
+
+    /* a pair's link: up with both ends up */
+    check("a pair nw0, nw1", veth("nw0", "nw1", -1) == 0 && state("nw0", 2, "down") && state("nw1", 2, "down"));
+    check("nw0 up alone: lowerlayerdown", up("nw0") == 0 && state("nw0", 3, "lowerlayerdown") && state("nw1", 2, "down"));
+    check("a VLAN on it: the same", vlan("nw0.5", "nw0", 5) == 0 && up("nw0.5") == 0 && state("nw0.5", 3, "lowerlayerdown"));
+    check("both up: up", up("nw1") == 0 && state("nw0", 6, "up") && state("nw1", 6, "up"));
+    check("... and the VLAN", state("nw0.5", 6, "up"));
+    check("nw1 down again: seen from nw0 and its VLAN", down("nw1") == 0 && state("nw1", 2, "down") &&
+          state("nw0", 3, "lowerlayerdown") && state("nw0.5", 3, "lowerlayerdown"));
+    check("ip link del nw0", del("nw0") == 0 && !if_nametoindex("nw1") && !if_nametoindex("nw0.5"));
 
     /* a pair, one end moved */
     check("ip link add nv0 type veth peer name nv1", veth("nv0", "nv1", -1) == 0);

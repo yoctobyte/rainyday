@@ -129,3 +129,4 @@ QEMU's.
   2847), 9202/s BIGLOCK=n (was 4027); sockstresstest's UDP loss 38% ->
   17%. What is left is the big lock itself (sendto holds it ~20 us for
   4 KB): the network stack under its own locks, later.
+- 2026-12-27: /proc/net/tcp and tcp6 list the connections without a program too (not accepted yet, closed and finishing, TIME_WAIT: inode 0), the bytes queued and the maker's uid; one reset is not listed any more. A veth, or a VLAN, whose link below is down is lowerlayerdown (ip link, /sys), not UP; a VLAN on a veth follows its link. proctcptest and netnstest's link checks pass on Linux 6.18 too

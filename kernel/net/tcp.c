@@ -161,6 +161,7 @@ struct tcb {
     uint8_t ttl, tos;                   /* (0: the default) */
     int oif, maxseg, syncnt;            /* SO_BINDTODEVICE, TCP_MAXSEG, TCP_SYNCNT */
     uint32_t uid;                       /* its socket's maker (ip rule uidrange) */
+    uint8_t sock6;                      /* its socket is (was) AF_INET6: in /proc/net/tcp6 */
     uint32_t user_timeout;              /* TCP_USER_TIMEOUT, in ticks */
     uint64_t stuck_since;               /* the oldest byte not acknowledged waits since then, or since the last progress */
     uint64_t heard_at, probed_at;       /* SO_KEEPALIVE: the peer last heard, the last probe */
@@ -387,6 +388,7 @@ static void opts_from(struct tcb *t, const struct socket *s)
     t->oif = s->o.bindif == 1 /* lo */ ? 0 : s->o.bindif;
     t->maxseg = s->o.maxseg;
     t->uid = s->uid;
+    t->sock6 = s->v6;
     if (t->maxseg && t->mss > t->maxseg)
         t->mss = (uint16_t)t->maxseg;
     t->syncnt = s->o.syncnt;
@@ -1783,6 +1785,27 @@ int tcp_state_code(struct tcb *t)
         [LAST_ACK] = 9, [TIME_WAIT] = 6,
     };
     return t->state >= 0 && t->state <= TIME_WAIT ? code[t->state] : 7;
+}
+
+/* /proc/net/tcp: the bytes sent and not acknowledged (with those not sent yet), and those not read */
+void tcp_proc_queues(struct tcb *t, uint32_t *tx, uint32_t *rx)
+{
+    *tx = t->slen;
+    *rx = t->rlen;
+}
+
+uint32_t tcp_uid(struct tcb *t)
+{
+    return t->uid;
+}
+
+/* net's connections without a socket, one after another (at 0: the first) */
+struct tcb *tcp_unowned(struct tcb *at, struct ns *net, int six)
+{
+    for (at = at ? at->next : tcbs; at; at = at->next)
+        if (!at->sock && at->net == net && (at->sock6 != 0) == six)
+            break;
+    return at;
 }
 
 /* an IPv6 connection's addresses (1), or 0: IPv4's (tcp_endpoints) */

@@ -41,8 +41,11 @@ void veth_link(struct netdev *d)
     int was = p->nocarrier;
     d->nocarrier = !p->up;
     p->nocarrier = !d->up;
-    if (p->up && p->nocarrier != was)
-        nl_link_notice(p, 0);
+    if (p->nocarrier != was) {
+        if (p->up)
+            nl_link_notice(p, 0);
+        vlan_link(p, 0);                /* (its VLANs' link too) */
+    }
 }
 
 static struct netdev *end_new(struct ns *net, const char *want, int *err)

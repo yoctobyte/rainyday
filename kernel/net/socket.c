@@ -1037,6 +1037,45 @@ static void mapped(uint8_t *a, uint32_t ip)
     a[12] = (uint8_t)(ip >> 24), a[13] = (uint8_t)(ip >> 16), a[14] = (uint8_t)(ip >> 8), a[15] = (uint8_t)ip;
 }
 
+/* a line of them */
+struct row {
+    uint8_t l6[16], r6[16];             /* (tcp6, udp6) */
+    uint32_t lip, rip;
+    uint16_t lport, rport;
+    int st;
+    uint32_t tx, rx, uid;
+    uint64_t ino;
+};
+
+static long row_put(char *buf, size_t n, int sl, int six, const struct row *r)
+{
+    char la[40], ra[40];
+    if (six) {
+        hex6(la, sizeof la, r->l6);
+        hex6(ra, sizeof ra, r->r6);
+    } else {
+        ksnprintf(la, sizeof la, "%08X", htonl(r->lip));
+        ksnprintf(ra, sizeof ra, "%08X", htonl(r->rip));
+    }
+    return ksnprintf(buf, n, "%4d: %s:%04X %s:%04X %02X %08X:%08X 00:00000000 00000000 %5u        0 %llu 1 0000000000000000\n",
+                     sl, la, r->lport, ra, r->rport, r->st, r->tx, r->rx, r->uid, r->ino);
+}
+
+/* a connection's part of it: 0, not one Linux lists (over) */
+static int row_tcb(struct row *r, struct tcb *t)
+{
+    r->st = tcp_state_code(t);
+    if (r->st == 7)
+        return 0;
+    tcp_endpoints(t, &r->lip, &r->lport, &r->rip, &r->rport);
+    if (!tcp_endpoints6(t, r->l6, r->r6))
+        mapped(r->l6, r->lip), mapped(r->r6, r->rip);
+    tcp_proc_queues(t, &r->tx, &r->rx);
+    if (r->st == 6)
+        r->uid = 0, r->ino = 0;         /* (TIME_WAIT: no socket's any more) */
+    return 1;
+}
+
 /* proto | 0x100: /proc/net/tcp6, udp6 (the AF_INET6 sockets; the others: AF_INET's) */
 long net_proc_sockets(char *buf, size_t n, int proto)
 {
@@ -1050,76 +1089,47 @@ long net_proc_sockets(char *buf, size_t n, int proto)
     for (struct socket *s = sockets; s && len < (long)n; s = s->next) {
         if (s->domain != AF_INET || s->proto != proto || s->net != net_now() || (s->v6 != 0) != six)
             continue;                   /* (the reader's namespace's: the second audit) */
-        if (six) {
-            uint8_t l6[16], r6[16];
-            int st;
-            uint16_t lport = s->lport, rport = 0;
-            if (s->in6 || s->ghost) {
-                memcpy(l6, s->lip6, 16);
-                memset(r6, 0, 16);
-            } else {
-                mapped(l6, s->lip);
-                memset(r6, 0, 16);
-            }
-            if (proto == IPPROTO_TCP) {
-                if (s->listening) {
-                    st = 10;
-                } else if (s->tcb) {
-                    uint32_t li, ri;
-                    tcp_endpoints(s->tcb, &li, &lport, &ri, &rport);
-                    if (!tcp_endpoints6(s->tcb, l6, r6))
-                        mapped(l6, li), mapped(r6, ri);
-                    st = tcp_state_code(s->tcb);
-                } else {
-                    continue;
-                }
-            } else {
-                if (!lport)
-                    continue;
-                st = s->connected ? 1 : 7;
-                if (s->connected) {
-                    if (s->in6)
-                        memcpy(r6, s->rip6, 16);
-                    else
-                        mapped(r6, s->rip);
-                    rport = s->rport;
-                }
-            }
-            char la[40], ra[40];
-            hex6(la, sizeof la, l6);
-            hex6(ra, sizeof ra, r6);
-            len += ksnprintf(buf + len, n - (size_t)len,
-                             "%4d: %s:%04X %s:%04X %02X %08X:%08X 00:00000000 00000000 "
-                             "%5d        0 %llu 1 0000000000000000\n",
-                             sl++, la, lport, ra, rport, st, 0, s->rq_count, 0, s->id);
-            continue;
-        }
-        uint32_t lip = s->lip, rip = 0;
-        uint16_t lport = s->lport, rport = 0;
-        int st;
+        struct row r;
+        memset(&r, 0, sizeof r);
+        r.lip = s->lip;
+        r.lport = s->lport;
+        r.uid = s->uid;
+        r.ino = s->id;
+        if (s->in6 || s->ghost)
+            memcpy(r.l6, s->lip6, 16);
+        else
+            mapped(r.l6, s->lip);
         if (proto == IPPROTO_TCP) {
             if (s->listening) {
-                st = 10;
-            } else if (s->tcb) {
-                tcp_endpoints(s->tcb, &lip, &lport, &rip, &rport);
-                st = tcp_state_code(s->tcb);
-            } else {
-                continue;               /* not bound to anything yet */
+                r.st = 10;
+                r.rx = (uint32_t)s->nq;
+            } else if (!s->tcb || !row_tcb(&r, s->tcb)) {
+                continue;               /* (not bound to anything yet, or over) */
             }
         } else {
-            if (!lport)
+            if (!s->lport)
                 continue;
-            st = s->connected ? 1 : 7;
+            r.st = s->connected ? 1 : 7;
+            r.rx = (uint32_t)s->rq_count;
             if (s->connected) {
-                rip = s->rip;
-                rport = s->rport;
+                r.rip = s->rip;
+                r.rport = s->rport;
+                if (s->in6)
+                    memcpy(r.r6, s->rip6, 16);
+                else
+                    mapped(r.r6, s->rip);
             }
         }
-        len += ksnprintf(buf + len, n - (size_t)len,
-                         "%4d: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 00000000 "
-                         "%5d        0 %llu 1 0000000000000000\n",
-                         sl++, htonl(lip), lport, htonl(rip), rport, st, 0,
-                         s->rq_count, 0, s->id);
+        len += row_put(buf + len, n - (size_t)len, sl++, six, &r);
+    }
+    /* the connections no program has: closed and finishing, or not accepted yet (inode 0, as Linux) */
+    for (struct tcb *t = proto == IPPROTO_TCP ? tcp_unowned(0, net_now(), six) : 0; t && len < (long)n;
+         t = tcp_unowned(t, net_now(), six)) {
+        struct row r;
+        memset(&r, 0, sizeof r);
+        r.uid = tcp_uid(t);
+        if (row_tcb(&r, t))
+            len += row_put(buf + len, n - (size_t)len, sl++, six, &r);
     }
     return len < (long)n ? len : (long)n;
 }

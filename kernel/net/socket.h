@@ -263,6 +263,9 @@ int tcp_poll(struct socket *s);
 int tcp_error(struct socket *s);    /* the pending error, cleared */
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport);
 int tcp_state_code(struct tcb *t);
+void tcp_proc_queues(struct tcb *t, uint32_t *tx, uint32_t *rx);
+uint32_t tcp_uid(struct tcb *t);
+struct tcb *tcp_unowned(struct tcb *at, struct ns *net, int six);
 uint16_t ephemeral_port(int type);
 
 /* AF_UNIX (unix.c) */
