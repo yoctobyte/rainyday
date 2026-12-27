@@ -174,7 +174,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
   [[ ${APPWINRT:-0} == 1 ]] && APPDLLS="${APPDLLS:-} ucrtbase.dll"
   APPDLLS="${APPDLLS:-} winmm.dll msacm32.dll msacm32.drv"      # (sound: winmm, its wave mapper; NOT's driver: 0101)
   [[ " ${APPBG:-} " == *" services.exe "* || ${APPSTART:-0} == 1 ]] && APPDLLS="${APPDLLS:-} $("$here/not-service-files.sh")"   # (its services' files: 0099)
-  todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
+  todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ntmarta.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
   peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
     x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
@@ -304,7 +304,7 @@ if [[ -n $ros ]]; then
       x86dlls+=" $("$llb/llvm-readobj" --coff-imports "$f" 2>/dev/null | sed -n 's/^ *Name: \(.*\.[A-Za-z]*\)$/\1/p' | tr '\n' ' ')"
     done
     if [[ -f $ROS_SYSWOW64/notepad.exe || -n ${APP32DLLS:-}$x86dlls ]]; then   # (0203: ReactOS's 32-bit notepad and calc, a 32-bit
-      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ucrtbase.dll ${APP32DLLS:-} $x86dlls" seen=" "   # (ucrtbase: nthello32's log probe)
+      todo="notepad.exe calc.exe lpk.dll comctl32.dll rsaenh.dll ntmarta.dll ws2_32.dll msafd.dll mswsock.dll wshtcpip.dll ucrtbase.dll ${APP32DLLS:-} $x86dlls" seen=" "   # (ucrtbase: nthello32's log probe)
       [[ ${APPWINRT:-0} == 1 && -n ${APP32DLLS:-} ]] && todo+=" ucrtbase.dll"   # (the 32-bit UCRT's base: WINRT32's API sets over it)   #  APP's DLLs (apps-check): by their imports; lpk: user32 loads it, rsaenh CryptAcquireContext
       while [[ -n $todo ]]; do
         set -- $todo; f=${1,,}; shift; todo="$*"
