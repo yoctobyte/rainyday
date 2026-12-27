@@ -493,5 +493,5 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   sets the controller and the card up again after (sdhci_resume). A Raspberry Pi stays off until its power is taken away and given again, and has
   no clock that goes on: the date stands still while it is off. A USB driver process that does not say it can sleep has the call refused, as elsewhere.
   s4test.sh ARCH=armv6 ok: plain and FULL and SWAP=1 twice each, TWICE, DAMAGE; archtest armv6. QEMU only: no board has run it.
-  *QEMU 10.2.1's raspi0* sometimes sleeps through its own timers and the power off after SD writes: 3 of 34 boots stood still, and the two asked
+  *QEMU 10.2.1's raspi0* sometimes sleeps through its own timers and the power off after SD writes: 4 of 45 boots stood still, and the two of them asked
   something by the monitor then went on by themselves. s4test.sh asks once a second there.
