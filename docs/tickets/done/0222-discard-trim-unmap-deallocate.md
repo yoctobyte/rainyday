@@ -133,3 +133,4 @@ Done when:
   announced shr- file at its full length with 47684 zero bytes, seen by
   the host; not seen again in 16 cuts since (the sequence differs now).
 - 2026-12-27: a file written through a mapping on an overlay is held till bdflush has written it (6110c229): the overlay's umount found it open and stayed in memory for good, and its layers' disk could never be unmounted (EBUSY; overlaytest on ext2 failed on main). umount and the end of a mount namespace write the list first; overlaytest: an overlay in a namespace that ends
+- 2026-12-27: an overlay page's second mapped write was never marked (472d205b: the upper file is listed, reprotect looked for mappings of that inode, and they hold the overlay's): the page stayed writable after bdflush's first write, and only fsync, msync or munmap wrote what came later. reprotect follows fs_backing; flushtest: two writes through an overlay (the second failed before)

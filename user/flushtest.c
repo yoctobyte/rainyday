@@ -4,7 +4,8 @@
    file with a marker written and a directory made, nothing synced; the
    tmpfs file itself (what the "disk" holds) searched for both: there
    within 50 s. Then a shared mapping's writes, never msynced: within 80 s,
-   twice to the same page. Before bdflush nothing reached the disk but at sync,
+   twice to the same page; and the same through an overlay on it (the pages
+   are the upper file's, the mapping the overlay's). Before bdflush nothing reached the disk but at sync,
    fsync or umount, so a power cut took everything since. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -99,6 +100,21 @@ int main(void)
     int mok = mf >= 0 && write(mf, b, 3 * 4096) == 3 * 4096 && fsync(mf) == 0;
     char *m = mok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0) : MAP_FAILED;
     check("a file mapped shared", m != MAP_FAILED);
+    static const char mmark5[] = "rainyday-flushtest-overlay-one-5e02";
+    static const char mmark6[] = "rainyday-flushtest-overlay-two-d94b";
+    mkdir("/tmp/fto", 0755);
+    mkdir("/tmp/ftm/l", 0755), mkdir("/tmp/ftm/u", 0755), mkdir("/tmp/ftm/w", 0755);
+    int ov = mount("overlay", "/tmp/fto", "overlay", 0, "lowerdir=/tmp/ftm/l,upperdir=/tmp/ftm/u,workdir=/tmp/ftm/w") == 0;
+    int of = -1;
+    char *om = MAP_FAILED;
+    if (ov) {
+        of = open("/tmp/fto/m", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (of >= 0 && write(of, b, 4096) == 4096 && fsync(of) == 0)
+            om = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, of, 0);
+        check("a file on an overlay mapped shared", om != MAP_FAILED);
+    } else {
+        printf("flushtest: (no overlay here: errno %d)\n", errno);
+    }
     /* all at once, none synced (one flush period for all of them, not
        one each): a file's data; a directory; a shared mapping's write
        (read first: mapped read-only, the write faults to be known); a
@@ -129,17 +145,20 @@ int main(void)
         int st = 0;
         waitpid(kid, &st, 0);
     }
+    if (om != MAP_FAILED)
+        memcpy(om + 100, mmark5, sizeof mmark5 - 1);
     sleep(8);
     printf("flushtest: (after 8 s: the data %s, the directory %s on the disk)\n",
            on_disk("/tmp/ft/disk", marker) ? "already" : "not yet", on_disk("/tmp/ft/disk", dname) ? "already" : "not yet");
-    int data = 0, dir = 0, m1 = 0, m3 = 0, m4 = 0, at = 0;
-    for (at = 8; at < 80 && !(data && dir && m1 && m3 && m4); at++) {
+    int data = 0, dir = 0, m1 = 0, m3 = 0, m4 = 0, m5 = om == MAP_FAILED, at = 0;
+    for (at = 8; at < 80 && !(data && dir && m1 && m3 && m4 && m5); at++) {
         sleep(1);
         data = on_disk("/tmp/ft/disk", marker) == 1;
         dir = on_disk("/tmp/ft/disk", dname) == 1;
         m1 = on_disk("/tmp/ft/disk", mmark1) == 1;
         m3 = on_disk("/tmp/ft/disk", mmark3) == 1;
         m4 = on_disk("/tmp/ft/disk", mmark4) == 1;
+        m5 = om == MAP_FAILED || on_disk("/tmp/ft/disk", mmark5) == 1;
     }
     printf("flushtest: (on the disk after %d s)\n", at);
     check("the file's data on the disk by itself, within 80 s", data);
@@ -147,6 +166,10 @@ int main(void)
     check("a shared mapping's write on the disk by itself (no msync)", m1);
     check("a page written, then unmapped (the region cut short): on the disk by itself", m3);
     check("a page written by a process that exited: on the disk by itself", m4);
+    if (om != MAP_FAILED) {
+        check("a mapping's write through the overlay on the disk by itself", m5);
+        memcpy(om + 200, mmark6, sizeof mmark6 - 1);    /* (the second write, as below) */
+    }
     if (m != MAP_FAILED) {
         /* a second write to the same page after the first went: the page
            write-protected again, its next write marked anew */
@@ -156,8 +179,16 @@ int main(void)
         check("the same page written again after that: on the disk too", t2 >= 0);
         check("the mapping reads what it wrote", !memcmp(m + 4096 + 100, mmark1, sizeof mmark1 - 1) &&
                                                  !memcmp(m + 4096 + 200, mmark2, sizeof mmark2 - 1) && m[0] == 'm');
+        if (om != MAP_FAILED)
+            check("the overlay's page written again: on the disk too", wait_disk("/tmp/ft/disk", mmark6, 40) >= 0);
         munmap(m, 2 * 4096);
     }
+    if (om != MAP_FAILED)
+        munmap(om, 4096);
+    if (of >= 0)
+        close(of);
+    if (ov)
+        check("the overlay unmounted", umount("/tmp/fto") == 0);
     if (mf >= 0)
         close(mf);
     check("umount", umount("/tmp/ftm") == 0);

@@ -671,6 +671,15 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
     return n;
 }
 
+/* are the pages a mapping of m shows ip's? (an overlay's file mapped, its
+   upper file marked and listed: fs_page_dirtied) */
+static int shows(struct inode *m, const struct inode *ip)
+{
+    while (m && m != ip)
+        m = fs_backing(m);
+    return m != 0;
+}
+
 /* bdflush's, every 30 s: the pages shared mappings wrote, written to
    their files (write-protected again first, in every mapping: a write
    meanwhile faults and marks the page anew, for the next time). Before,
@@ -682,7 +691,7 @@ static void reprotect(struct inode *ip, uint64_t index)
         if (p->state == P_UNUSED || !p->mm)
             continue;
         for (struct vma *v = p->mm->vmas; v; v = v->next) {
-            if (v->ip != ip || !v->shared || v->off / PAGE_SIZE > index ||
+            if (!v->shared || !shows(v->ip, ip) || v->off / PAGE_SIZE > index ||
                 index - v->off / PAGE_SIZE >= (v->end - v->start) / PAGE_SIZE)
                 continue;
             uint64_t va = v->start + index * PAGE_SIZE - v->off;

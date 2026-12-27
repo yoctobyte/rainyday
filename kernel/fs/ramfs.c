@@ -879,14 +879,17 @@ struct inode *fs_mdirty_take(void)
     return ip;
 }
 
+/* the inode under ip that has its pages (an overlay's upper file; that may
+   be an overlay's too), or 0: ip has them itself */
+struct inode *fs_backing(struct inode *ip)
+{
+    return ip->ops && ip->ops->backing ? ip->ops->backing(ip) : 0;
+}
+
 void fs_page_dirtied(struct inode *ip, uint64_t index)
 {
-    for (int depth = 0; depth < 4 && ip->ops && ip->ops->backing; depth++) {   /* (overlays over overlays) */
-        struct inode *b = ip->ops->backing(ip);
-        if (!b)
-            break;
+    for (struct inode *b; (b = fs_backing(ip));)
         ip = b;
-    }
     if (!ip->ops || !ip->ops->writepage)
         return;
     if (!ip->mdirty_any) {              /* (first since the last time: on the list, held) */

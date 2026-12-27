@@ -397,6 +397,7 @@ int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size);   /* a bo
 /* a file page's frame (0: a hole); create: give a RAM file's hole a page */
 int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
 int fs_writeback(struct inode *ip);
+struct inode *fs_backing(struct inode *ip);     /* the inode under ip that has its pages (0: itself) */
 void fs_page_dirtied(struct inode *ip, uint64_t index);        /* (a shared mapping's write fault) */
 int fs_page_mdirty(const struct inode *ip, uint64_t index);   /* written through a mapping, not yet to the disk:
                                                                   never to be dropped from the cache (reclaim) */
