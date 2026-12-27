@@ -90,6 +90,21 @@ int main(void)
     mkdir("/tmp/ftm", 0755);
     check("mounted", mount(dev, "/tmp/ftm", "ext4", 0, 0) == 0);
     check("not there before", on_disk("/tmp/ft/disk", marker) == 0 && on_disk("/tmp/ft/disk", dname) == 0);
+    /* the file to map, made and synced first (an fsync may write more
+       than its own file: before the rest is written) */
+    static const char mmark3[] = "rainyday-flushtest-cut-short-90e1";
+    static const char mmark4[] = "rainyday-flushtest-child-gone-3c7d";
+    int mf = open("/tmp/ftm/m", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    memset(b, 'm', 3 * 4096);
+    int mok = mf >= 0 && write(mf, b, 3 * 4096) == 3 * 4096 && fsync(mf) == 0;
+    char *m = mok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0) : MAP_FAILED;
+    check("a file mapped shared", m != MAP_FAILED);
+    /* all at once, none synced (one flush period for all of them, not
+       one each): a file's data; a directory; a shared mapping's write
+       (read first: mapped read-only, the write faults to be known); a
+       page written, then its part of the region cut short (nothing
+       written then); a page written by a process that exits (its page
+       tables freed before its regions) */
     int fd = open("/tmp/ftm/f", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     for (int i = 0; i < 64; i++)
         memcpy(b + i * 64, marker, sizeof marker - 1);
@@ -98,44 +113,10 @@ int main(void)
     char p[64];
     snprintf(p, sizeof p, "/tmp/ftm/%s", dname);
     check("a directory made (no sync)", mkdir(p, 0755) == 0);
-    sleep(8);
-    printf("flushtest: (after 8 s: the data %s, the directory %s on the disk)\n",
-           on_disk("/tmp/ft/disk", marker) ? "already" : "not yet", on_disk("/tmp/ft/disk", dname) ? "already" : "not yet");
-    int data = 0, dir = 0, at = 0;
-    for (at = 8; at < 50 && !(data && dir); at++) {
-        sleep(1);
-        data = on_disk("/tmp/ft/disk", marker) == 1;
-        dir = on_disk("/tmp/ft/disk", dname) == 1;
-    }
-    printf("flushtest: (on the disk after %d s)\n", at);
-    check("the file's data on the disk by itself, within 50 s", data);
-    check("the directory's entry on the disk by itself, within 50 s", dir);
-    /* a shared mapping's writes, no msync: written by themselves too, and
-       a second write to the same page after the first went (the page
-       write-protected again, its next write marked anew) */
-    int mf = open("/tmp/ftm/m", O_RDWR | O_CREAT | O_TRUNC, 0644);
-    memset(b, 'm', 3 * 4096);
-    int mok = mf >= 0 && write(mf, b, 3 * 4096) == 3 * 4096 && fsync(mf) == 0;
-    char *m = mok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0) : MAP_FAILED;
-    check("a file mapped shared", m != MAP_FAILED);
     if (m != MAP_FAILED) {
-        volatile char c = m[4096];      /* (read first: mapped read-only, the write faults to be known) */
+        volatile char c = m[4096];
         (void)c;
         memcpy(m + 4096 + 100, mmark1, sizeof mmark1 - 1);
-        int t1 = wait_disk("/tmp/ft/disk", mmark1, 80);
-        printf("flushtest: (the mapping's first write on the disk after %d s)\n", t1);
-        check("a shared mapping's write on the disk by itself (no msync), within 80 s", t1 >= 0);
-        memcpy(m + 4096 + 200, mmark2, sizeof mmark2 - 1);
-        int t2 = wait_disk("/tmp/ft/disk", mmark2, 80);
-        printf("flushtest: (its second write, to the same page, after %d s)\n", t2);
-        check("the same page written again after that: on the disk too", t2 >= 0);
-        check("the mapping reads what it wrote", !memcmp(m + 4096 + 100, mmark1, sizeof mmark1 - 1) &&
-                                                 !memcmp(m + 4096 + 200, mmark2, sizeof mmark2 - 1) && m[0] == 'm');
-        /* the region cut short (its last page unmapped, nothing written
-           then) and a process gone (its page tables freed first): those
-           pages reach the disk all the same */
-        static const char mmark3[] = "rainyday-flushtest-cut-short-90e1";
-        static const char mmark4[] = "rainyday-flushtest-child-gone-3c7d";
         memcpy(m + 2 * 4096 + 300, mmark3, sizeof mmark3 - 1);
         munmap(m + 2 * 4096, 4096);
         pid_t kid = fork();
@@ -147,10 +128,34 @@ int main(void)
         }
         int st = 0;
         waitpid(kid, &st, 0);
-        int t3 = wait_disk("/tmp/ft/disk", mmark3, 80), t4 = wait_disk("/tmp/ft/disk", mmark4, 80);
-        printf("flushtest: (cut short: on the disk after %d s; the gone child's: %d s more)\n", t3, t4);
-        check("a page written, then unmapped (the region cut short): on the disk by itself", t3 >= 0);
-        check("a page written by a process that exited: on the disk by itself", t4 >= 0);
+    }
+    sleep(8);
+    printf("flushtest: (after 8 s: the data %s, the directory %s on the disk)\n",
+           on_disk("/tmp/ft/disk", marker) ? "already" : "not yet", on_disk("/tmp/ft/disk", dname) ? "already" : "not yet");
+    int data = 0, dir = 0, m1 = 0, m3 = 0, m4 = 0, at = 0;
+    for (at = 8; at < 80 && !(data && dir && m1 && m3 && m4); at++) {
+        sleep(1);
+        data = on_disk("/tmp/ft/disk", marker) == 1;
+        dir = on_disk("/tmp/ft/disk", dname) == 1;
+        m1 = on_disk("/tmp/ft/disk", mmark1) == 1;
+        m3 = on_disk("/tmp/ft/disk", mmark3) == 1;
+        m4 = on_disk("/tmp/ft/disk", mmark4) == 1;
+    }
+    printf("flushtest: (on the disk after %d s)\n", at);
+    check("the file's data on the disk by itself, within 80 s", data);
+    check("the directory's entry on the disk by itself, within 80 s", dir);
+    check("a shared mapping's write on the disk by itself (no msync)", m1);
+    check("a page written, then unmapped (the region cut short): on the disk by itself", m3);
+    check("a page written by a process that exited: on the disk by itself", m4);
+    if (m != MAP_FAILED) {
+        /* a second write to the same page after the first went: the page
+           write-protected again, its next write marked anew */
+        memcpy(m + 4096 + 200, mmark2, sizeof mmark2 - 1);
+        int t2 = wait_disk("/tmp/ft/disk", mmark2, 80);
+        printf("flushtest: (its second write, to the same page, after %d s)\n", t2);
+        check("the same page written again after that: on the disk too", t2 >= 0);
+        check("the mapping reads what it wrote", !memcmp(m + 4096 + 100, mmark1, sizeof mmark1 - 1) &&
+                                                 !memcmp(m + 4096 + 200, mmark2, sizeof mmark2 - 1) && m[0] == 'm');
         munmap(m, 2 * 4096);
     }
     if (mf >= 0)
