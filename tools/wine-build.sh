@@ -22,6 +22,7 @@ case $arch in                               #  directory; no wow64, wow64cpu: th
   i386) sfx=-i386 strip=i686-w64-mingw32-strip; dlls=$(echo $dlls | tr ' ' '\n' | grep -vx 'wow64\|wow64cpu\|vcruntime140_1' | tr '\n' ' ') ;;
   *) echo "wine-build: WINE_ARCH is x86_64 or i386" >&2; exit 1 ;;
 esac
+command -v $strip > /dev/null || strip=x86_64-w64-mingw32-strip   # (its binutils read pe-i386 too: a box without i686's)
 out=${1:-$work/out$sfx}
 mkdir -p "$work" "$out"
 tar=$work/${url##*/}
