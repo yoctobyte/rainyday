@@ -112,3 +112,9 @@ QEMU's.
   the listener, and the SYN got a RST. A CLOSED one is no longer matched
   (as Linux keeps closed sockets out of its hash); three runs since, none
   refused (once in ~800 before: not proof, but the path is plainly wrong).
+- 2026-12-27: sockstresstest (new): 12 threads of unix stream, seqpacket
+  and datagram pairs (random sizes, fds passed, one end closed early) and
+  UDP 4 to 4 on loopback, a minute. -smp 1, -smp 4, BIGLOCK=n -smp 4
+  (twice): no wrong byte, no wrong fd, no fd left over. Open: loopback UDP
+  loses 33..47% with 4 CPUs (receive queue full) against 7% on one CPU
+  and 6% on Linux: allowed, but the receivers fall behind; worth a look.
