@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Rainyday: power cuts in the middle of discard and swap-file writes (ext4,
+# no journal: we write in place). One 96 MiB ext4 image, ROUNDS boots of
+# user/cutchurntest (through tools/units.sh) each killed at a random second
+# (QEMU killed: whatever the guest had not written is lost, as at a power
+# cut). After each: e2fsck -fn may find what a cut leaves without a
+# journal (counts and bitmaps, orphans, sizes; shown), never a block
+# claimed by two files; every keep file the guest said it had
+# fsynced must be there, byte for byte (debugfs); then e2fsck -fy and the
+# next round, which reads every keep file back from inside too.
+#   tools/cuttest.sh KERNEL.elf
+# ROUNDS=N (default 6), SEED=N, CUT_MIN/CUT_MAX seconds after the boot
+# starts (default 18, 40), QEMU_EXTRA=... as units.sh's ("-smp 4").
+# Needs mke2fs, e2fsck, debugfs, python3. Prints "cuttest: ok" when all passed.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$(realpath "$1")
+rounds=${ROUNDS:-6}
+RANDOM=${SEED:-1}
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-cut.XXXXXX")
+img=$work/cut.img
+truncate -s 96M "$img"
+mke2fs -q -F -t ext4 -O ^has_journal -E nodiscard "$img" || { echo "cuttest: no mke2fs"; exit 1; }
+fails=0
+kept=$work/kept.txt
+: > "$kept"
+for ((r = 1; r <= rounds; r++)); do
+  cut=$(( ${CUT_MIN:-18} + RANDOM % (${CUT_MAX:-40} - ${CUT_MIN:-18} + 1) ))
+  rm -rf "$work/u"; mkdir -p "$work/u"
+  WORK=$work/u KEEP=1 TIMEOUT=$cut QEMU_EXTRA="${QEMU_EXTRA:-} -drive file=$img,format=raw,if=virtio,discard=unmap" \
+    "$here/units.sh" "$kernel" cutchurntest > "$work/u.log" 2>&1
+  con=$work/u/console
+  tr -d '\r' < "$con" | grep -a '^cutchurntest: kept ' | awk '{print $3, $4, "keep"}' >> "$kept"
+  tr -d '\r' < "$con" | grep -a '^cutchurntest: shrinkable ' | awk '{print $3, $4, "shr"}' >> "$kept"
+  n=$(tr -d '\r' < "$con" | grep -ac '^cutchurntest: kept ')
+  echo "cuttest: round $r cut at ${cut}s: $n keep files fsynced; $(tr -d '\r' < "$con" | grep -a 'keep files read back\|no swap file\|swap file on it' | sed 's/^cutchurntest: //' | tr '\n' ' ')"
+  if tr -d '\r' < "$con" | grep -aq 'FAIL\|panic\|trap'; then
+    echo "cuttest: FAIL round $r, from the guest:"; tr -d '\r' < "$con" | grep -a 'FAIL\|panic\|trap' | head -5
+    fails=$((fails + 1))
+  fi
+  if ! tr -d '\r' < "$con" | grep -aq "round $r checked"; then
+    echo "cuttest: FAIL round $r: the guest never got as far as its checks"; fails=$((fails + 1))
+  fi
+  e2fsck -fn "$img" > "$work/fsck.txt" 2>&1
+  # what a cut may leave, and what it must never
+  # (no journal: a cut may leave counts, bitmaps, orphans, sizes and entries
+  # to inodes never written; never one block in two files)
+  if grep -qiE 'multiply-claimed|shared with [0-9]+ file' "$work/fsck.txt"; then
+    echo "cuttest: FAIL round $r: e2fsck found blocks claimed twice:"
+    grep -iE 'multiply-claimed|shared with' "$work/fsck.txt" | head -8
+    fails=$((fails + 1))
+  fi
+  echo "cuttest:   e2fsck -fn: $(grep -cE '^(Block bitmap|Free blocks|Free inodes|Inode bitmap)' "$work/fsck.txt") count/bitmap lines; $(grep -ciE 'orphan|unattached|deleted' "$work/fsck.txt") orphan/unattached; $(grep -ciE 'i_size|i_blocks' "$work/fsck.txt") size; other: $(grep -vE '^(Pass|Block bitmap|Free blocks|Free inodes|Inode bitmap|Fix|Padding|Directories count|e2fsck|/|$| )' "$work/fsck.txt" | grep -viE 'orphan|unattached|deleted|i_size|i_blocks|differences|count wrong' | head -3 | tr '\n' '|')"
+  e2fsck -fy "$img" > "$work/fsck2.txt" 2>&1
+  e2fsck -fn "$img" > "$work/fsck3.txt" 2>&1 || { echo "cuttest: FAIL round $r: still not clean after e2fsck -fy"; tail -5 "$work/fsck3.txt"; fails=$((fails + 1)); }
+  # every keep file fsynced so far: there, byte for byte
+  python3 - "$img" "$kept" <<'EOF' || fails=$((fails + 1))
+import subprocess, sys
+img, kept = sys.argv[1], sys.argv[2]
+def size(r, n): return 4096 * (1 + (n * 7 + r) % 37) + (n * 13 + r) % 123
+def body(r, n):
+    return bytes((r * 131 + n * 7 + i + (i >> 12) * 29) & 0xff for i in range(size(r, n)))
+bad = 0; pairs = [l.split() for l in open(kept) if l.strip()]
+shr = 0
+for r, n, kind in pairs:
+    r, n = int(r), int(n)
+    name = "/%s-%d-%d" % (kind, r, n)
+    st = subprocess.run(["debugfs", "-R", "stat " + name, img], capture_output=True, text=True).stdout
+    got = subprocess.run(["debugfs", "-R", "cat " + name, img], capture_output=True).stdout
+    want = body(r, n)
+    if kind == "shr":
+        shr += 1
+        ok = "Inode:" in st and len(got) <= len(want) and got == want[:len(got)]
+    else:
+        ok = got == want
+    if not ok:
+        bad += 1
+        if bad <= 5:
+            z = sum(1 for i in range(min(len(got), len(want))) if got[i] != want[i])
+            print("cuttest: FAIL %s: %s" % (name, "missing" if "Inode:" not in st else
+                  "%d bytes (of %d), %d of them wrong%s" % (len(got), len(want), z, ", zeros" if z and got.count(0) >= z else "")))
+print("cuttest:   %d files checked from the host (%d of them cut short after their fsync), %d wrong" % (len(pairs), shr, bad))
+sys.exit(1 if bad else 0)
+EOF
+done
+total=$(wc -l < "$kept")
+[[ $total -gt 0 ]] || { echo "cuttest: FAIL no keep file was ever fsynced"; fails=$((fails + 1)); }
+if [[ $fails == 0 ]]; then echo "cuttest: ok ($rounds cuts, $total keep files)"; chmod -R u+rwX "$work"; rm -rf -- "${work:?}"
+else echo "cuttest: FAIL ($fails; the work dir kept: $work)"; exit 1; fi

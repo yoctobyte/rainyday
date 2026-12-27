@@ -22,6 +22,7 @@
 #include <sys/swap.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -329,8 +330,28 @@ static int trunc_tests(const char *dev, const char *opts)
 /* -o discard: a deleted file's blocks told at once (no FITRIM); blocks
    freed and taken again at once never lose the new data (a run told after
    its block was reused would); nodiscard: not told */
+/* the disk filled, the file deleted and the disk filled again at once,
+   with no sync between: freed blocks are held back till what let them go
+   is written, but never so that a write says ENOSPC with room there */
+static int refill_test(const char *dev, const char *opts)
+{
+    if (mount(dev, "/tmp/dtm", "ext4", 0, opts) < 0)
+        return 0;
+    struct statvfs v;
+    int ok = statvfs("/tmp/dtm", &v) == 0;
+    size_t room = ok ? (size_t)v.f_bavail * v.f_frsize : 0;
+    size_t n = room > 2 * MB ? room - 2 * MB : 0;
+    ok = ok && n > 4 * MB && put_file("/tmp/dtm/fill1", 'F', n) && unlink("/tmp/dtm/fill1") == 0 &&
+         put_file("/tmp/dtm/fill2", 'G', n) && file_is("/tmp/dtm/fill2", 'G', n) && unlink("/tmp/dtm/fill2") == 0;
+    printf("discardtest: (refilled %zu bytes of %zu free, -o %s)\n", n, room, opts);
+    umount("/tmp/dtm");
+    return ok;
+}
+
 static void online_tests(const char *dev)
 {
+    check("filled, emptied, filled again at once (nodiscard)", refill_test(dev, "nodiscard"));
+    check("filled, emptied, filled again at once (discard)", refill_test(dev, "discard"));
     check("sync() whatever its first register holds (it once took it for syncfs's fd)", syscall(SYS_sync, -1L) == 0);
     check("truncated after their fsync, remounted: what is left as written (nodiscard)", trunc_tests(dev, "nodiscard") == 0);
     check("truncated after their fsync, remounted: what is left as written (discard)", trunc_tests(dev, "discard") == 0);

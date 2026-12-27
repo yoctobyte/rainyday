@@ -81,3 +81,18 @@ Done when:
   one: glibc's sync() ignores it). discardtest: the deleted file's blocks
   told after the sync, not before; truncated after fsync and remounted,
   with and without discard; sync() with -1 there.
+- 2026-12-27: tools/cuttest.sh (user/cutchurntest.c): power cuts in the
+  middle of discard and swap-file writes, ext4 with no journal, 8 rounds;
+  e2fsck must find no block in two files, every file fsynced must read
+  back as written (those cut short after their fsync: any length, every
+  byte left right). It found, with and without -o discard: a block a
+  truncate let go of handed to another file at once and written before
+  the truncated inode, so after the cut that file held the other's bytes
+  (2 files of 726; once two files claimed one block). Now every freed
+  block (not only with -o discard) waits in the queue till a commit has
+  written what let it go; the allocator passes them by; with only queued
+  blocks left it commits, or if it cannot then takes them all the same
+  (no ENOSPC with room: discardtest fills, empties and refills at once).
+  cuttest: 8 cuts with and without discard, 0 wrong of 464 and 317. The
+  churn makes fewer files in the time (a commit writes the metadata
+  first). Left: no periodic writeback (bdflush, next).

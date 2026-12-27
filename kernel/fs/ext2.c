@@ -183,19 +183,24 @@ struct ext2_fs {
     struct zone { uint32_t lo, hi; } *zones;    /* the system zone: [lo, hi), sorted, apart */
     uint32_t nzones;
     struct elock alloc;                 /* the bitmaps and the descriptors' counts: one allocation at a time */
-    /* -o discard (0222): freed blocks told to the disk, but only once what
-       let them go is on it (as Linux tells them after the journal's
-       commit): else a cut before the inode, extent or bitmap blocks are
-       written leaves a file whose blocks read back as zeros. Gathered in
-       the run [dstart, dstart + dlen) under alloc, queued (dq) when it
-       breaks; discard_commit, when no truncate, delete or punch is half
-       way (dops), writes the disk's dirty blocks, flushes its cache and
-       tells the queue (dfly meanwhile: those never handed out). A queued
-       block handed out again leaves the queue (never told once used).
-       Committed at fsync, sync, FITRIM, umount, and when the queue is long. */
+    /* Freed blocks are not handed out again till what let them go is on
+       the disk (we write in place, with no journal: a block of a truncated
+       file's given to another, written before the truncated inode, left
+       that file with the other's bytes after a power cut; cuttest.sh), and
+       with -o discard (0222) only then told to the disk (as Linux tells
+       them after the journal's commit; else a file pointed at blocks the
+       disk had dropped). Gathered in the run [dstart, dstart + dlen) under
+       alloc, queued (dq) when it breaks; discard_commit, when no truncate,
+       delete or punch is half way (dops), writes the disk's dirty blocks,
+       flushes its cache, tells the queue (-o discard) and frees it for use
+       (dfly meanwhile). Committed at fsync, sync, FITRIM, umount, when the
+       queue is long, and when only queued blocks are left (alloc_block;
+       if a commit cannot be had then, queued blocks are taken all the
+       same: a full disk never says ENOSPC with room on it). A full queue
+       lets the next runs go unguarded. */
     int discard;
     uint32_t dstart, dlen;
-#define DQ 64
+#define DQ 256
     struct drun { uint32_t start, len; } dq[DQ], dfly[DQ];
     int dqn, dflyn, dops;
     uint32_t dqblocks;
@@ -654,10 +659,22 @@ static int discard_flying_held(const struct ext2_fs *fs, uint32_t blk)
     return 0;
 }
 
+/* queued, or in the run: let go of, but not yet on the disk as such.
+   0, or how many blocks from blk on are (to the end of its run) */
+static uint32_t discard_pending_held(const struct ext2_fs *fs, uint32_t blk)
+{
+    if (fs->dlen && blk >= fs->dstart && blk - fs->dstart < fs->dlen)
+        return fs->dstart + fs->dlen - blk;
+    for (int i = 0; i < fs->dqn; i++)
+        if (blk >= fs->dq[i].start && blk - fs->dq[i].start < fs->dq[i].len)
+            return fs->dq[i].start + fs->dq[i].len - blk;
+    return 0;
+}
+
 /* the queue told, once the blocks that let it go are on the disk */
 static void discard_commit(struct ext2_fs *fs)
 {
-    if (!fs->discard && !fs->dqn && !fs->dlen)
+    if (!fs->dqn && !fs->dlen)
         return;
     elock(&fs->alloc);
     if (fs->dops || fs->dflyn) {        /* (one half way: its inode not yet written; or a commit under way) */
@@ -708,7 +725,7 @@ static void discard_op_end(struct inode *ip)
     inode_flush(ip);
     elock(&fs->alloc);
     fs->dops--;
-    int want = fs->discard && (fs->dqn >= DQ / 2 || fs->dqblocks >= 8192);
+    int want = fs->dqn >= DQ / 2 || fs->dqblocks >= 8192;
     eunlock(&fs->alloc);
     if (want)
         discard_commit(fs);
@@ -716,7 +733,9 @@ static void discard_op_end(struct inode *ip)
 
 /* a free block, preferring goal itself, then the blocks after it in its
    group, then the other groups */
-static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
+static uint32_t discard_pending_held(const struct ext2_fs *fs, uint32_t blk);
+
+static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal, int strict)
 {
     if (goal < fs->first_data_block || goal >= fs->blocks_count)
         goal = fs->first_data_block;
@@ -747,6 +766,12 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
                 continue;               /* (a damaged bitmap: the system zone's, free) */
             if (fs->dflyn && discard_flying_held(fs, fs->first_data_block + g * fs->bpg + bit))
                 continue;               /* (being told: free, but not yet) */
+            uint32_t pend = strict && (fs->dlen || fs->dqn) ?
+                            discard_pending_held(fs, fs->first_data_block + g * fs->bpg + bit) : 0;
+            if (pend) {                 /* (what let it go is not on the disk yet: past its run) */
+                k += pend - 1 < n - bit ? pend - 1 : n - bit - 1;
+                continue;
+            }
             bm->data[bit / 8] |= (uint8_t)(1 << (bit % 8));
             bitmap_csum(fs, gd, bm, 0);
             bdirty(bm);
@@ -756,8 +781,8 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
             brelse(gb);
             sb_add(fs, -1, 0);
             uint32_t got = fs->first_data_block + g * fs->bpg + bit;
-            if (fs->dlen || fs->dqn)
-                discard_unqueue_held(fs, got);  /* (the new owner's: never told) */
+            if (!strict && (fs->dlen || fs->dqn))
+                discard_unqueue_held(fs, got);  /* (taken all the same: the new owner's, never told) */
             return got;
         }
         if (fresh) {                    /* keep the bitmap just built */
@@ -771,10 +796,21 @@ static uint32_t alloc_block_held(struct ext2_fs *fs, uint32_t goal)
     return 0;
 }
 
+static void discard_commit(struct ext2_fs *fs);
+
 static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
 {
     elock(&fs->alloc);
-    uint32_t r = alloc_block_held(fs, goal);
+    uint32_t r = alloc_block_held(fs, goal, 1);
+    int queued = !r && (fs->dlen || fs->dqn);
+    eunlock(&fs->alloc);
+    if (!queued)
+        return r;
+    discard_commit(fs);                 /* (only queued blocks left: made usable, if it can be now) */
+    elock(&fs->alloc);
+    r = alloc_block_held(fs, goal, 1);
+    if (!r)
+        r = alloc_block_held(fs, goal, 0);      /* (a commit not to be had now: taken all the same) */
     eunlock(&fs->alloc);
     return r;
 }
@@ -802,8 +838,8 @@ static void free_block_held(struct ext2_fs *fs, uint32_t blk)
             gd->free_blocks = dsk16(ld16(gd->free_blocks) + 1);
             gd_dirty(fs, gb, g, gd);
             sb_add(fs, 1, 0);
-            if (fs->discard)
-                discard_add_held(fs, blk);
+            if (!fs->readonly)
+                discard_add_held(fs, blk);      /* (not handed out till it is written; -o discard: told then) */
         }
         brelse(bm);
     }
