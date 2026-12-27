@@ -3059,6 +3059,14 @@ void nt_gdi_select_bitmap(struct call *c)
     uint64_t old = dc->hbm ? dc->hbm : stock[20];
     dc->hbm = arg(c, 1) == stock[20] ? 0 : arg(c, 1);
     dc_vis(dc, b->bm->width, b->bm->height);
+    /* (DC_DIBSECTION in DC_ATTR, as win32k keeps it: gdi32 batches no text and no PatBlt for a DC drawing into a
+       DIB section, whose bits the program reads straight after. Without it Qt 5's glyphs, each drawn by
+       ExtTextOut into a DIB section and read back as its alpha, stayed in the batch: VLC's menus had no text) */
+    uint8_t *a = attr_ptr(dc->pid, dc->attr);
+    if (a) {
+        uint32_t *dirty = (uint32_t *)(a + W32K_DC_ATTR_ulDirty_);
+        *dirty = b->dib ? *dirty | 0x4000u : *dirty & ~0x4000u;
+    }
     bitmap_let_go(c, old, old);
 }
 

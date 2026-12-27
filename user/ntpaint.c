@@ -471,6 +471,29 @@ int main(int argc, char **argv)
             ad2 == AD_CLOCKWISE)
             printf("ntpaint: RoundRect, GradientFill, MaskBlt, map mode and arc direction right\n");
     }
+    {   /* text into a DIB section, its bits read straight after, no GDI call between (Qt 5's glyphs: 0200): gdi32
+           batches no text for such a DC (DC_DIBSECTION) */
+        BITMAPINFO bt = { { sizeof(BITMAPINFOHEADER), 64, -32, 1, 32, BI_RGB } };
+        DWORD *tb = 0;
+        HBITMAP tds = CreateDIBSection(0, &bt, DIB_RGB_COLORS, (void **)&tb, 0, 0);
+        HDC tdc = CreateCompatibleDC(0);
+        HGDIOBJ tob = SelectObject(tdc, tds);
+        HGDIOBJ tof = SelectObject(tdc, GetStockObject(DEFAULT_GUI_FONT));
+        memset(tb, 0, 64 * 32 * 4);
+        SetTextColor(tdc, RGB(255, 255, 255));
+        SetBkMode(tdc, TRANSPARENT);
+        ExtTextOutW(tdc, 2, 2, 0, 0, L"Media", 5, 0);
+        int lit = 0;
+        for (int k = 0; tb && k < 64 * 32; k++)
+            lit += (tb[k] & 0xFFFFFF) != 0;
+        SelectObject(tdc, tof);
+        SelectObject(tdc, tob);
+        DeleteDC(tdc);
+        DeleteObject(tds);
+        printf("ntpaint: dib text %d lit\n", lit);
+        if (lit > 10)
+            printf("ntpaint: text into a DIB section there at once\n");
+    }
     /* DIB sections: 24-bit bottom-up and 8-bit with a palette; the program's writes seen by GDI, GDI's in the bits */
     BITMAPINFO bi24 = { { sizeof(BITMAPINFOHEADER), 4, 4, 1, 24, BI_RGB } };
     BYTE *bits = 0;
