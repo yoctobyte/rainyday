@@ -489,6 +489,16 @@ int main(int argc, char **argv)
         if (q1 == ((QS_POSTMESSAGE << 16) | QS_POSTMESSAGE) && q2 == (QS_POSTMESSAGE << 16) && s1 && st == 1 && s2 &&
             sc >= 1000 && sc <= 2200 && !cw)
             printf("ntpaint: queue status, font smoothing, console window right\n");
+        /* a WM_QUIT posted (not PostQuitMessage's): GetMessage FALSE for it too (Far ends its window thread so) */
+        PostThreadMessageW(GetCurrentThreadId(), WM_QUIT, 7, 0);
+        BOOL g1 = GetMessageW(&qm, 0, 0, 0);
+        UINT m1 = qm.message;
+        WPARAM w1 = qm.wParam;
+        PostThreadMessageW(GetCurrentThreadId(), WM_APP + 8, 0, 0);
+        BOOL g2 = GetMessageW(&qm, 0, 0, 0);
+        printf("ntpaint: posted quit: %d %#x %d, then %d %#x\n", g1, m1, (int)w1, g2, qm.message);
+        if (!g1 && m1 == WM_QUIT && w1 == 7 && g2 == 1 && qm.message == WM_APP + 8)
+            printf("ntpaint: a posted WM_QUIT ends GetMessage right\n");
     }
     {   /* text into a DIB section, its bits read straight after, no GDI call between (Qt 5's glyphs: 0200): gdi32
            batches no text for such a DC (DC_DIBSECTION) */

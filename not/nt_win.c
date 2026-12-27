@@ -3126,11 +3126,12 @@ static void retrieve(struct call *c, const struct rq *r)
         return;
     if (remove && m != &quit && m != &paint && setcursor_first(c, m, r))
         return;
-    int bad = msg_out(c, r->at, m);
+    int bad = msg_out(c, r->at, m), is_quit = m->msg == WM_QUIT;   /* (FALSE for any WM_QUIT, as win32k: a posted
+                                                                        one too, Far's way to end its window thread) */
     if (remove && m != &quit && m != &paint)
         free(m);
     queue_bits(t);
-    getmsg_done(c, r->at, bad, m == &quit && !r->peek ? 0 : 1, bad_v, remove);
+    getmsg_done(c, r->at, bad, is_quit && !r->peek ? 0 : 1, bad_v, remove);
 }
 
 /* a message taken, on its way out (m freed): the mouse's first (WM_NCHITTEST, WM_SETCURSOR), else as it is */

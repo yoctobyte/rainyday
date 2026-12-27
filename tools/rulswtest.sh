@@ -839,6 +839,7 @@ fi
   need '^rulsw: ntpaint: RoundRect, GradientFill, MaskBlt, map mode and arc direction right$'
   need '^rulsw: ntpaint: text into a DIB section there at once$'
   need '^rulsw: ntpaint: queue status, font smoothing, console window right$'
+  need '^rulsw: ntpaint: a posted WM_QUIT ends GetMessage right$'   # (Far's window thread, 0225)
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
