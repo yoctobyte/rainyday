@@ -59,6 +59,16 @@ int poke(int pid, uint64_t addr, const void *buf, size_t n)
         return 0;
     if (w32k32_novs && w32k32_ov_poke(pid, addr, buf, n) >= 0)
         return 0;
+    static uint64_t watch = 1;          /* (NOT_WATCH=hex: every write of ours over that address, said) */
+    if (watch == 1)
+        watch = getenv("NOT_WATCH") ? strtoull(getenv("NOT_WATCH"), 0, 16) : 0;
+    if (watch && addr <= watch + 3 && watch < addr + n) {
+        uint32_t v = 0;
+        size_t o = watch > addr ? watch - addr : 0;
+        memcpy(&v, (const char *)buf + o, n - o < 4 ? n - o : 4);
+        fprintf(stderr, "not: watch: pid %d writes %#llx+%zu (%#x at the watch), from %p (addr2line -e not)\n", pid,
+                (unsigned long long)addr, n, v, __builtin_return_address(0));
+    }
     struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
     ssize_t k = process_vm_writev(pid, &l, 1, &r, 1, 0);
     int t;

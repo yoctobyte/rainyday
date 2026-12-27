@@ -468,6 +468,8 @@ static uint16_t atom_find(const char *name, int add)
         for (int i = 0; i < NATOM; i++)
             if (!atoms[i]) {
                 atoms[i] = strdup(name);
+                if (getenv("NOT_WATCH"))
+                    fprintf(stderr, "not: atom %#x: %s\n", 0xC000 + i, name);
                 return atoms[i] ? (uint16_t)(0xC000 + i) : 0;
             }
     return 0;
