@@ -203,6 +203,14 @@ for name in "${names[@]}"; do
                 pre+=" timeout -s KILL 60 \$G -C C:/apps/gt \$c commit -q -m first >> /tmp/bg-git.out 2>&1 && timeout -s KILL 60 \$G -C C:/apps/gt --no-pager log --format=%s >> /tmp/bg-git.out 2>&1; echo \"git status \$?\" >> /tmp/bg-git.out; }"
                 app='cmd/git.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
                 out=('rulsw: bg-git.out> first' 'rulsw: bg-git.out> git status 0') ;;
+    imagemagick|imagemagick32)  # (ImageMagick 7: a PNG drawn (zlib, its own threads: OpenMP), resized to a JPEG,
+                #  both read back by identify)
+                pre+=" && { M=../../apps/$name/magick.exe; timeout -s KILL 90 \$M -size 64x32 xc:red -fill blue -draw 'rectangle 0,0 31,31' C:/apps/im.png > /tmp/bg-im.out 2>&1 &&"
+                pre+=" timeout -s KILL 90 \$M C:/apps/im.png -resize 200% -quality 90 C:/apps/im.jpg >> /tmp/bg-im.out 2>&1 &&"
+                pre+=" timeout -s KILL 90 \$M identify -format '%w %h %[pixel:p{5,5}] %[pixel:p{50,5}]\\n' C:/apps/im.png >> /tmp/bg-im.out 2>&1 &&"
+                pre+=" timeout -s KILL 90 \$M identify -format '%m %w %h\\n' C:/apps/im.jpg >> /tmp/bg-im.out 2>&1; echo \"magick status \$?\" >> /tmp/bg-im.out; }"
+                app='magick.exe -version' status=0 reg=0 secs=30 extra=200 mem=2G
+                out=('rulsw: bg-im.out> 64 32 (blue|srgb\(0,0,255\)) (red|srgb\(255,0,0\))' 'rulsw: bg-im.out> JPEG 128 64' 'rulsw: bg-im.out> magick status 0') ;;
     fzf)        # (Go, 0193: fzf filters stdin non-interactively: Go's runtime (its own threads, timers, its I/O)
                 pre+=" && { printf 'apple\\nbanana\\ncherry\\n' | timeout -s KILL 60 ../../apps/fzf/fzf.exe --filter=nan > /tmp/bg-fzf.out 2>&1; echo \"fzf status \$?\" >> /tmp/bg-fzf.out; }"
                 app='fzf.exe --version' status=0 reg=0 secs=30 extra=80 mem=2G
