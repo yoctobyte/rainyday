@@ -16,7 +16,7 @@ if [[ -n ${WOW32:-} ]]; then            # (32-bit: WOW32's d3d/ntd3d9.exe and me
   [[ -f $mesa/opengl32.dll && -f $WOW32/d3d/ntd3d9.exe && -f $WOW32/d3d9.dll && -n ${ROS_SYSWOW64:-} ]] ||
     { echo "ntd3d9-check: WOW32 needs mesa/, d3d/ntd3d9.exe, d3d9.dll (tools/wow32-build.sh WINE32, MESA32) and ROS_SYSWOW64"; exit 1; }
   cp "$WOW32/d3d/ntd3d9.exe" "$w/"
-  dlls='' a32='user32.dll gdi32.dll advapi32.dll ole32.dll version.dll setupapi.dll winmm.dll'   # (what Wine's i386 d3d9, wined3d
+  dlls='' a32='user32.dll gdi32.dll advapi32.dll ole32.dll version.dll setupapi.dll winmm.dll d3dx9_43.dll'   # (what Wine's i386 d3d9, wined3d
   extra="d3d9.dll=$WOW32/d3d9.dll wined3d.dll=$WOW32/wined3d.dll"   #  and Mesa import, from syswow64)
   pre="cp /tmp/ntd3d9.exe . && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll /tmp/d3d9.dll /tmp/wined3d.dll ../syswow64/"   # (the
   # program runs in system32, which a 32-bit one sees as syswow64 (Wine's redirection): its DLLs there, Mesa's GL in
@@ -25,7 +25,7 @@ else
   mesa=${MESA_OUT:-/scratch/rainyday/us/mesa/out}
   [[ -f $mesa/opengl32.dll && -f $mesa/libgallium_wgl.dll ]] || "$here/mesa-build.sh" "$mesa" || exit 1
   ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$w/ntd3d9.exe" "$here/../user/ntd3d9.c" -lgdi32 -luuid || exit 1
-  dlls='d3d9.dll' a32='' extra='' pre='cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .'
+  dlls='d3d9.dll d3dx9_43.dll' a32='' extra='' pre='cp /tmp/ntd3d9.exe /tmp/opengl32.dll /tmp/libgallium_wgl.dll .'
 fi
 mkdir -p "$w/shot"
 flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
@@ -35,7 +35,10 @@ flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=2G APPWINRT=1 ROS_SYSTEM32="${R
 ok=1
 for l in 'rulsw: app status 0' 'rulsw: app> ntd3d9: Direct3DCreate9 made' 'rulsw: app> ntd3d9: CreateDevice 00000000' \
          'rulsw: app> ntd3d9: DrawPrimitiveUP 00000000' 'rulsw: app> ntd3d9: Present 00000000' \
-         'rulsw: app> ntd3d9: window at the middle 0000ff, at a corner ff0000' 'rulsw: app> ntd3d9: done'; do
+         'rulsw: app> ntd3d9: window at the middle 0000ff, at a corner ff0000' \
+         'rulsw: app> ntd3d9: D3DXMatrixMultiply right' 'rulsw: app> ntd3d9: D3DXCreateTexture 00000000 16x16' \
+         'rulsw: app> ntd3d9: D3DXCreateFont 00000000' 'rulsw: app> ntd3d9: d3dx9 text there' 'rulsw: app> ntd3d9: done'; do   # (d3dx9:
+         # ReactOS's d3dx9_43, by name: the i386 one since ReactOS 0075)
   grep -aqxF "$l" "$w/out" || { echo "ntd3d9-check: missing: $l"; ok=0; }
 done
 grep -a 'ntd3d9:\|not implemented\|unhandled\|no exception dispatch' "$w/out"
