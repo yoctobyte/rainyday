@@ -121,3 +121,14 @@ Done when:
   test it too). flushtest: a mapping's write on the disk by itself (54 s),
   the same page again (57 s), a page cut short and a gone process's page
   (34 s). Quick list 181/181, mm/fs units, i686 aarch64 riscv64 esp32s3.
+- 2026-12-27: cutchurntest also writes through shared mappings: half the
+  keep files filled in a mapping and msynced, and churn files scribbled
+  in mappings never synced (bdflush and munmap write them, racing the
+  truncates and unlinks). Keep files are now written under another name
+  and renamed once fsynced (the guest's own check read back every keep-*
+  there, those a cut caught halfway too: size 0 after a cut mid-write is
+  right, and the host's check, of the announced ones only, said 0 wrong).
+  8 cuts nodiscard (857 keep files) and 8 discard (648) on 4 CPUs at
+  2a0fcdd5: ok. Not explained: one earlier run (before the rename) had an
+  announced shr- file at its full length with 47684 zero bytes, seen by
+  the host; not seen again in 16 cuts since (the sequence differs now).

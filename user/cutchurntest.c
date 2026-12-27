@@ -77,12 +77,33 @@ static int dir_sync(void)
 
 static void write_keep(int r, int n, const char *kind)
 {
-    char p[64];
-    snprintf(p, sizeof p, M "/%s-%d-%d", kind, r, n);
+    /* written under another name, fsynced, then renamed and the directory
+       synced (as careful programs save): a cut before that leaves only the
+       other name, which no check looks at (once the guest read back every
+       keep-* there, those cut halfway too: not a lost write) */
+    char p[64], q[64];
+    snprintf(p, sizeof p, M "/w-%s-%d-%d", kind, r, n);
+    snprintf(q, sizeof q, M "/%s-%d-%d", kind, r, n);
     size_t sz = keep_size(r, n);
-    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
+    if (sz && rnd() % 2 == 0) {         /* (half of them through a shared mapping, msynced) */
+        uint8_t *m = ftruncate(fd, (off_t)sz) == 0 ? mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+        if (m == MAP_FAILED) {
+            close(fd);
+            return;
+        }
+        for (size_t i = 0; i < sz; i++)
+            m[i] = keep_byte(r, n, i);
+        int ok = msync(m, sz, MS_SYNC) == 0;
+        munmap(m, sz);
+        ok = ok && fsync(fd) == 0;
+        close(fd);
+        if (ok && rename(p, q) == 0 && dir_sync())
+            printf("cutchurntest: %s %d %d\n", kind[0] == 'k' ? "kept" : "shrinkable", r, n);
+        return;
+    }
     for (size_t at = 0; at < sz;) {
         size_t k = sz - at < sizeof buf ? sz - at : sizeof buf;
         for (size_t i = 0; i < k; i++)
@@ -95,7 +116,7 @@ static void write_keep(int r, int n, const char *kind)
     }
     int ok = fsync(fd) == 0;
     close(fd);
-    if (ok && dir_sync())
+    if (ok && rename(p, q) == 0 && dir_sync())
         printf("cutchurntest: %s %d %d\n", kind[0] == 'k' ? "kept" : "shrinkable", r, n);
 }
 
@@ -117,17 +138,37 @@ static int check_keeps(void)
         int ok = fd >= 0 && fstat(fd, &st) == 0 && (shr ? (size_t)st.st_size <= sz : (size_t)st.st_size == sz);
         if (shr && ok)
             sz = (size_t)st.st_size;    /* (truncated or not: what is left as written) */
+        char why[160] = "";
+        if (!ok)
+            snprintf(why, sizeof why, "(open/stat: size %lld, %zu meant)", fd >= 0 ? (long long)st.st_size : -1LL,
+                     keep_size(r, n));
+        int shorts = 0;
         for (size_t at = 0; ok && at < sz;) {
             size_t k = sz - at < sizeof buf ? sz - at : sizeof buf;
-            ok = read(fd, buf, k) == (ssize_t)k;
-            for (size_t i = 0; ok && i < k; i++)
-                ok = buf[i] == keep_byte(r, n, at + i);
-            at += k;
+            ssize_t got = read(fd, buf, k);
+            if (got <= 0) {
+                snprintf(why, sizeof why, "(read at %zu of %zu: %zd, %s)", at, sz, got, got < 0 ? strerror(errno) : "early end");
+                ok = 0;
+                break;
+            }
+            shorts += got != (ssize_t)k;
+            for (size_t i = 0; ok && i < (size_t)got; i++)
+                if (buf[i] != keep_byte(r, n, at + i)) {
+                    size_t j = i;
+                    while (j < (size_t)got && buf[j] != keep_byte(r, n, at + j))
+                        j++;
+                    snprintf(why, sizeof why, "(byte %zu of %zu: %#x, %#x meant; %zu wrong from there, %s)", at + i, sz,
+                             buf[i], keep_byte(r, n, at + i), j - i, buf[i] == 0 ? "zeros?" : "other data");
+                    ok = 0;
+                }
+            at += (size_t)got;
         }
+        if (shorts)
+            printf("cutchurntest: (%s: %d short reads, each went on)\n", e->d_name, shorts);
         if (fd >= 0)
             close(fd);
         if (!ok) {
-            printf("cutchurntest: FAIL %s not as written\n", e->d_name);
+            printf("cutchurntest: FAIL %s not as written %s\n", e->d_name, why);
             bad++;
         }
         seen++;
@@ -253,7 +294,24 @@ int main(void)
             break;
         }
         case 7:
-            if (rnd() % 8 == 0) {
+            if (rnd() % 2 == 0) {       /* a churn file written through a shared mapping, never
+                                           synced: bdflush and munmap write it, racing the
+                                           truncates and unlinks; never into another file's blocks */
+                int fd = open(p, O_RDWR);
+                struct stat st;
+                if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size >= 4096) {
+                    size_t len = (size_t)st.st_size & ~(size_t)4095;
+                    uint8_t *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                    if (m != MAP_FAILED) {
+                        for (int k = 0; k < 16; k++)
+                            m[(rnd() % (len / 4096)) * 4096 + rnd() % 4096] = (uint8_t)op;
+                        if (rnd() % 4)          /* (mostly left mapped a while: unmapped at the next) */
+                            munmap(m, len);
+                    }
+                }
+                if (fd >= 0)
+                    close(fd);
+            } else if (rnd() % 8 == 0) {
                 struct fstrim_range fr = { 0, ~0ULL, 0 };
                 int d = open(M, O_RDONLY | O_DIRECTORY);
                 if (d >= 0) {
