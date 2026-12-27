@@ -128,6 +128,15 @@ static DWORD WINAPI remote_fn(void *p)
     return (DWORD)strlen(s);
 }
 
+static DWORD WINAPI fp_state(void *p)   /* a new thread's x87 control word and MXCSR */
+{
+    unsigned short cw = 0;
+    unsigned mx = 0;
+    __asm__ volatile("fnstcw %0; stmxcsr %1" : "=m"(cw), "=m"(mx));
+    ((unsigned *)p)[0] = cw, ((unsigned *)p)[1] = mx;
+    return 0;
+}
+
 static DWORD WINAPI work_item(void *p)
 {
     SetEvent((HANDLE)p);
@@ -561,6 +570,16 @@ int main(int argc, char **argv)
         printf("ntpipe: logical processors %d %lu %d %lu %lu of %lu\n", s0, e0, s1, pkgs, cores, si.dwNumberOfProcessors);
         if (!s0 && e0 == ERROR_INSUFFICIENT_BUFFER && s1 && pkgs == 1 && cores == si.dwNumberOfProcessors)
             printf("ntpipe: logical processors right\n");
+    }
+    {   /* a new thread's FP state at NT's defaults, every exception masked (0200: kernel32 gives CONTEXT_FULL
+           with FltSave zero; VLC's Qt thread died of a 0xc0000090): x87 control word 0x27F, MXCSR 0x1F80 */
+        unsigned st[2] = { 0, 0 };
+        HANDLE t = CreateThread(0, 0, fp_state, st, 0, 0);
+        WaitForSingleObject(t, 5000);
+        CloseHandle(t);
+        printf("ntpipe: thread fp %#x %#x\n", st[0], st[1]);
+        if ((st[0] & 0x3F) == 0x3F && (st[1] & 0x1F80) == 0x1F80)
+            printf("ntpipe: thread fp state right\n");
     }
     {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
            thread pool's work item run */

@@ -989,6 +989,18 @@ static void teb_mapped(struct call *c, int64_t r)
        0x28 off left the thread's stack 8 bytes off and its first movdqa to a stack slot faulted: spoolsv, 0111) */
     if (!(*(uint64_t *)(ctx + CTX_RSP) & 15))
         *(uint64_t *)(ctx + CTX_RSP) -= 5 * 8;
+    /* (0200: kernel32's BaseInitializeContext gives CONTEXT_FULL, FLOATING_POINT in it, but sets MxCsr only:
+       FltSave's x87 control word and MXCSR stay 0, every exception unmasked on the new thread, and VLC's Qt
+       interface thread died of a 0xc0000090. NT starts a thread's FP state at its defaults; what is 0 here
+       takes them) */
+    if (*(uint32_t *)(ctx + CTX_FLAGS) & 8) {
+        if (!*(uint32_t *)(ctx + 0x34))
+            *(uint32_t *)(ctx + 0x34) = 0x1F80;
+        if (!*(uint16_t *)(ctx + 0x100))
+            *(uint16_t *)(ctx + 0x100) = 0x27F;                       /* FltSave.ControlWord */
+        if (!*(uint32_t *)(ctx + 0x100 + 24))
+            *(uint32_t *)(ctx + 0x100 + 24) = *(uint32_t *)(ctx + 0x34); /* FltSave.MxCsr */
+    }
     uint64_t rsp = *(uint64_t *)(ctx + CTX_RSP), rip = *(uint64_t *)(ctx + CTX_RIP);
     uint64_t f = (rsp - APC_FRAME) & ~15ull;
     *(uint64_t *)(ctx + CTX_P1) = 0;
