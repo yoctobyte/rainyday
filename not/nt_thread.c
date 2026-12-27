@@ -849,8 +849,15 @@ static void created(struct call *c, int64_t r)
         uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
         poke(c->q.pid, c->v[0] + 0x40, id, 16);
         poke(c->q.pid, c->v[0] + 0x7D8, id, 16);
+        if (c->v[7]) {                  /* (a WoW64 one, 0225: its TEB32's ids and segments, as below) */
+            uint32_t id32[2] = { (uint32_t)id[0], (uint32_t)id[1] };
+            t->wow_fs = (uint16_t)c->v[8];
+            t->wow_teb32 = c->v[0] + 0x4000;
+            poke(c->q.pid, c->v[0] + 0x4000 + 0x20, id32, 8);
+            poke(c->q.pid, c->v[0] + 0x4000 + 0x6B4, id32, 8);
+        }
         if (verbose)
-            fprintf(stderr, "not:   thread %d made by NOT\n", tid);
+            fprintf(stderr, "not:   thread %d made by NOT%s\n", tid, c->v[7] ? " (32-bit)" : "");
         ct_done(c, STATUS_SUCCESS);
         return;
     }
