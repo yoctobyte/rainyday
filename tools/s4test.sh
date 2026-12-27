@@ -30,7 +30,8 @@
 #   TLS32=1: (x86-64) a program on the last CPU busy with a segment of its own
 #   (%gs, as NOT's 32-bit code has) all the while: it goes on;
 #   DEVS=pci or mmio: a virtio network card and a keyboard too (mmio: they and
-#   the disks over virtio-mmio): a ping answered and keys read before and after;
+#   the disks over virtio-mmio): a ping answered and keys read before and after,
+#   and a key held as it goes to sleep not down after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
 #   ARCH=aarch64, riscv64, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
@@ -134,6 +135,33 @@ EOC
   cc -o "$work/tls32" "$work/tls32.c" || exit 1
   extra+=("bin/tls32=$work/tls32")
 fi
+if [[ -n ${DEVS:-} ]]; then
+  cat > "$work/keydown.c" <<'EOC'
+/* keydown CODE: 0 if some /dev/input/eventN has that key down now */
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+int main(int argc, char **argv)
+{
+    int code = argc > 1 ? atoi(argv[1]) : 0;
+    for (int i = 0; i < 16; i++) {
+        char n[32];
+        unsigned char k[KEY_MAX / 8 + 1] = { 0 };
+        snprintf(n, sizeof n, "/dev/input/event%d", i);
+        int f = open(n, O_RDONLY);
+        if (f >= 0 && ioctl(f, EVIOCGKEY(sizeof k), k) >= 0 && k[code / 8] >> code % 8 & 1)
+            return 0;
+        close(f);
+    }
+    return 1;
+}
+EOC
+  cc -o "$work/keydown" "$work/keydown.c" || exit 1
+  extra+=("bin/keydown=$work/keydown")
+fi
 offset=
 if [[ ${SWAP:-} == [34] ]]; then           # (an ext2 with a swap file: 160 MiB of 'Z's, no holes; its header written here)
   mkdir "$work/swf" && head -c $((160 << 20)) /dev/zero | tr '\0' Z > "$work/swf/swapfile" &&
@@ -231,6 +259,7 @@ if grep -q s4devs /proc/cmdline; then
   ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
   for e in /dev/input/event*; do grep -q -i virtio "/sys/class/input/${e##*/}/device/name" && cat $e >> /tmp/keys & done
   sleep 1; devs before
+  /bin/keydown 48 && echo "s4: a key is held" || echo "s4: no key is held"
 fi
 sleep 2
 a=$(cat /tmp/count)
@@ -244,7 +273,10 @@ if echo disk > /sys/power/state; then
   n=$(grep -c ^processor /proc/cpuinfo); i=0; ok=0
   while [ $i -lt $n ]; do /bin/oncpu $i && ok=$((ok + 1)); i=$((i + 1)); done
   echo "s4: $ok of $n CPUs run programs"; [ $ok = $n ] || echo "s4: FAIL a CPU does not"
-  grep -q s4devs /proc/cmdline && devs after
+  if grep -q s4devs /proc/cmdline; then
+    /bin/keydown 48 && echo "s4: FAIL the key held before still counts as down"
+    devs after
+  fi
   if [ -x /bin/tls32 ]; then
     i=$(cat /tmp/tls32); sleep 3
     if kill -0 $tls && [ "$(cat /tmp/tls32)" -gt "$i" ]; then echo "s4: the segment is still there"; else echo "s4: FAIL the program with a segment: $i, $(cat /tmp/tls32)"; fi
@@ -300,13 +332,18 @@ if [[ -n ${DEVS:-} ]]; then
     drives=(-global virtio-mmio.force-legacy=false)
     if [[ $arch == riscv64 ]]; then drives+=("${resume[@]}" "${data[@]}"); else drives+=("${data[@]}" "${resume[@]}"); fi
   fi
-  drives+=(-netdev user,id=net -device "virtio-net-$kind,netdev=net" -device "virtio-keyboard-$kind" -monitor stdio)
+  drives+=(-netdev user,id=net -device "virtio-net-$kind,netdev=net" -device "virtio-keyboard-$kind" -qmp stdio)
 fi
-keys() { [[ -z ${DEVS:-} ]] || while sleep 1; do echo "sendkey a"; done; }
+keys() {        # (a pressed every second; in the first boot b too, and never let go)
+  [[ -z ${DEVS:-} ]] && return
+  ev() { echo '{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":'"$2"',"key":{"type":"qcode","data":"'"$1"'"}}}]}}'; }
+  echo '{"execute":"qmp_capabilities"}'
+  while sleep 1; do ev a true; ev a false; [[ $1 == 1 ]] && ev b true; done
+}
 qemu() {
   timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 || $arch == i686 ]] && echo 120 || echo 400)}" "qemu-system-$qemu_arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
     -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
-    "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys) >/dev/null 2>&1
+    "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys "$1") >/dev/null 2>&1
 }
 if [[ ${SWAP:-} == 4 ]]; then           # (a wrong resume_offset=, then none: never the raw image over the ext2)
   ro=" resume_offset=$((offset + 1))" qemu w; ro= qemu m
@@ -366,6 +403,7 @@ grep -aq '^s4: the counter went on' "$work/console2" || ok=0
 grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }
 grep -aq 'new process' "$work/console2" || ok=0
 [[ -n ${DEVS:-} ]] && { grep -aq '^s4: after: the network answers' "$work/console2" && grep -aq '^s4: after: keys come' "$work/console2" || ok=0; }
+[[ -n ${DEVS:-} ]] && ! grep -aq '^s4: a key is held' "$work/console1" && { echo "s4test: the held key was not seen down"; ok=0; }
 [[ -n ${GATE:-} ]] && { grep -aq '^s4: the gated driver set its device up again' "$work/console2" || ok=0; }
 if [[ -n ${SWAP:-} ]]; then
   grep -aq 'the image into vda.s free swap slots' "$work/console1" || { echo "s4test: the image not in the swap area"; ok=0; }

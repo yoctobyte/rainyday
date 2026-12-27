@@ -96,3 +96,7 @@ a hardware-reduced machine's GED powers off (microvm: done).
   Left, real hardware only: a laptop's EC values (battery, thermal), the
   lid's _Qxx notify, S3 and S4 on a real PC, pciehp on a real
   Thunderbolt or dock. Blocked on a laptop: on the owner's hardware list.
+- 2026-12-27: **a key held as the machine goes to sleep** stayed down for good after it (its release was slept through; the console's
+  shift state too): every key is let go before both sleeps now, as Linux does (input_sleep). **The PS/2 mouse** was dead after each
+  suspend to RAM (only the keyboard's port was set up again): reset and reporting again now. s3test.sh INPUT=1 (both failed before,
+  x86-64 and i686; ok now with 1 and 3 CPUs), s4test.sh DEVS= holds a key too (x86-64, aarch64 ok).

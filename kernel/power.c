@@ -15,6 +15,7 @@
 #include "dev/pci.h"
 #include "dev/vfio.h"
 #include "dev/virtio.h"
+#include "dev/input.h"
 #include "dev/rtc.h"
 #include "asm/setup.h"
 #include "asm/rtc.h"
@@ -128,6 +129,7 @@ long pm_hibernate(void)
         swap_hib_end();
         return r;
     }
+    input_sleep();
     kprintf("rainyday: hibernating to %s\n", d->name);
     uint64_t t0 = rtc_epoch();
     r = arch_hibernate(to);
@@ -171,6 +173,7 @@ long pm_suspend(void)
         vfio_pm_resume(0);
         return r;
     }
+    input_sleep();
     kprintf("rainyday: suspending to RAM\n");
     uint64_t t0 = rtc_epoch();
     r = arch_suspend();

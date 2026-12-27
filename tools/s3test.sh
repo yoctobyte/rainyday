@@ -18,6 +18,8 @@
 # finished first) and sets up again; a reader goes on at it all through the
 # sleep, and after each wake its first sector reads back as written and a
 # new word written reads back.
+# INPUT=1: the PS/2 keyboard and mouse: a key held down as it goes to sleep is
+# not down after (its release was slept through); both work after each wake.
 # WAKE=rtc: no system_wakeup; the guest's own clock alarm wakes it (round 0
 # by sysfs's wakealarm, the others by BusyBox's rtcwake: its ioctls); an
 # alarm 2 days ahead refused (QEMU's FADT names no day alarm register).
@@ -97,6 +99,33 @@ if [[ -n ${GATE:-} ]]; then
   truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
   drive+=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
 fi
+if [[ -n ${INPUT:-} ]]; then
+  cat > "$work/keydown.c" <<'EOC'
+/* keydown CODE: 0 if some /dev/input/eventN has that key down now */
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+int main(int argc, char **argv)
+{
+    int code = argc > 1 ? atoi(argv[1]) : 0;
+    for (int i = 0; i < 16; i++) {
+        char n[32];
+        unsigned char k[KEY_MAX / 8 + 1] = { 0 };
+        snprintf(n, sizeof n, "/dev/input/event%d", i);
+        int f = open(n, O_RDONLY);
+        if (f >= 0 && ioctl(f, EVIOCGKEY(sizeof k), k) >= 0 && k[code / 8] >> code % 8 & 1)
+            return 0;
+        close(f);
+    }
+    return 1;
+}
+EOC
+  cc -o "$work/keydown" "$work/keydown.c" || exit 1
+  extra+=("bin/keydown=$work/keydown")
+fi
 cat > "$work/run.sh" <<EOS
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
@@ -137,6 +166,14 @@ if [ -n "${GATE:-}" ]; then
   /bin/gatepm run & gate=\$!
   ready || { echo "s3: gatepm run not ready"; ok=0; }
 fi
+input() {       # (outside, "press" has a key put down, and not let go, and the mouse moved a little)
+  m=\$(wc -c < /tmp/mice); echo "s3: press"; i=0
+  while { ! /bin/keydown 48 || [ "\$(wc -c < /tmp/mice)" -le "\$m" ]; } && [ \$i -lt 10 ]; do sleep 1; i=\$((i + 1)); done
+  /bin/keydown 48 && echo "s3: \$1: the key is down" || { echo "s3: \$1: no key"; ok=0; }
+  [ "\$(wc -c < /tmp/mice)" -gt "\$m" ] && echo "s3: \$1: the mouse moves" || { echo "s3: \$1: the mouse is dead"; ok=0; }
+  sleep 2
+}
+[ -n "${INPUT:-}" ] && { cat /dev/input/mice > /tmp/mice & mice=\$!; input before; }
 while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
   echo "s3: round \$r: sleeping"
@@ -181,6 +218,10 @@ while [ \$r -lt $rounds ]; do
     /bin/cpus check $smp || ok=0
     kill -0 \$spin 2>/dev/null || { echo "s3: the process on CPU 1 is gone"; ok=0; }
   fi
+  if [ -n "${INPUT:-}" ]; then
+    if /bin/keydown 48; then echo "s3: the key still counts as down"; ok=0; fi
+    input "round \$r"
+  fi
   echo "s3: type a line"
   read -t 20 line || line=
   echo "s3: read [\$line]"
@@ -190,6 +231,7 @@ done
 [ $smp -gt 1 ] && kill \$spin
 [ -n "\$readers" ] && kill \$readers
 [ -n "${GATE:-}" ] && kill \$gate
+[ -n "${INPUT:-}" ] && kill \$mice
 [ \$ok = 1 ] && echo "s3test: guest ok"
 echo S3-DONE
 /bin/off
@@ -238,12 +280,25 @@ def reader():
         (events.append(r['event']) if 'event' in r else replies.append(r))
 threading.Thread(target=reader, daemon=True).start()
 def pump(t=0.05): time.sleep(t)
+one = threading.Lock()
 def cmd(c, **a):
-    n = len(replies)
-    f.write(json.dumps({'execute': c, 'arguments': a}) + '\n'); f.flush()
-    while len(replies) <= n: time.sleep(0.02)
-    print(c, replies[n], flush=True); return replies[n]
+    with one:
+        n = len(replies)
+        f.write(json.dumps({'execute': c, 'arguments': a}) + '\n'); f.flush()
+        while len(replies) <= n: time.sleep(0.02)
+        print(c, replies[n], flush=True); return replies[n]
 cmd('qmp_capabilities')
+def hand():                             # (INPUT=1: at each "press" a key put down, the mouse moved for a second)
+    pressed = 0
+    while True:
+        time.sleep(0.1)
+        if log().count(b's3: press') == pressed: continue
+        pressed += 1
+        cmd('input-send-event', events=[{'type': 'key', 'data': {'down': True, 'key': {'type': 'qcode', 'data': 'b'}}}])
+        for _ in range(5):
+            cmd('input-send-event', events=[{'type': 'rel', 'data': {'axis': 'x', 'value': 3}}])
+            time.sleep(0.2)
+threading.Thread(target=hand, daemon=True).start()
 woke = 0
 for r in range(rounds):
     for _ in range(600):

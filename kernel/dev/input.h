@@ -43,6 +43,7 @@ int input_register(struct input_dev *d);                        /* /dev/input/ev
 void input_unregister(struct input_dev *d);                     /* gone; freed when its readers are */
 void input_event(struct input_dev *d, int type, int code, int value);
 static inline void input_sync(struct input_dev *d) { input_event(d, EV_SYN, SYN_REPORT, 0); }
+void input_sleep(void);                         /* power.c: the machine goes to sleep, every key let go */
 void input_make_nodes(void);                    /* main.c, once /dev is there: also /dev/uinput */
 /* sysfs's input files (fs/sysfs.c): device i's attribute what, as Linux's; -ENODEV: no such device */
 enum { INSYS_NAME, INSYS_UEVENT, INSYS_PROPERTIES, INSYS_CAP_EV, INSYS_CAP_KEY, INSYS_CAP_REL, INSYS_CAP_ABS,
@@ -60,6 +61,7 @@ static inline void input_event(struct input_dev *d, int type, int code, int valu
 { (void)d; (void)type; (void)code; (void)value; }
 static inline void input_sync(struct input_dev *d) { (void)d; }
 static inline void input_console(void (*keys)(struct input_dev *d, int code, int value)) { (void)keys; }
+static inline void input_sleep(void) {}
 static inline void input_make_nodes(void) {}
 static inline int input_exists(int i) { (void)i; return 0; }
 #endif

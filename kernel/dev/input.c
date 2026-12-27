@@ -343,6 +343,22 @@ void input_event(struct input_dev *d, int type, int code, int value)
         wakeup(&poll_chan);
 }
 
+/* the machine goes to sleep: every key let go, as Linux does (nobody would
+   see it happen: a key's release is lost meanwhile). One that is still held
+   after comes as pressed again when its keyboard says so */
+void input_sleep(void)
+{
+    for (int i = 0; i < NDEV; i++) {
+        struct input_dev *d = devs[i];
+        if (!d)
+            continue;
+        for (int code = 0; code < KEY_CNT; code++)
+            if (test(d->key, code))
+                input_event(d, EV_KEY, code, 0);
+        input_sync(d);
+    }
+}
+
 /* ---- the files ---- */
 
 int evdev_open(uint32_t rdev, struct file **out, int flags)

@@ -150,9 +150,9 @@ static int mouse_cmd(uint8_t b)
 }
 
 /* the second port: on, its interrupt (IRQ 12) on, reset (0xFF: 0xFA, then
-   0xAA and the id), defaults, reporting. The boot log says which, or why
-   not (ticket 0041) */
-static void mouse_init(void)
+   0xAA and the id), defaults, reporting. 0; -1: no mouse. The log says
+   which, or why not (ticket 0041) */
+static int mouse_setup(void)
 {
     wait_write();
     outb(CTRL, 0xA8);
@@ -160,7 +160,7 @@ static void mouse_init(void)
     outb(CTRL, 0x20);
     if (wait_read() < 0) {
         kprintf("rainyday: ps/2 mouse: none (the controller did not answer)\n");
-        return;
+        return -1;
     }
     uint8_t cfg = (uint8_t)((inb(DATA) | 0x02) & ~0x20);
     wait_write();
@@ -174,19 +174,24 @@ static void mouse_init(void)
         int r = mouse_read(1000000);    /* 0xAA: its self-test passed */
         if (r != 0xAA) {
             kprintf("rainyday: ps/2 mouse: none (reset: %s %#x)\n", r < 0 ? "no answer" : "answered", r);
-            return;
+            return -1;
         }
         id = mouse_read(200000);
     }                                   /* (no acknowledgement of the reset: try without it) */
     if (mouse_cmd(0xF6) < 0 || mouse_cmd(0xF4) < 0) {
         kprintf("rainyday: ps/2 mouse: none (%s)\n", id < 0 ? "nothing on the second port" : "defaults or reporting refused");
-        return;
+        return -1;
     }
     if (id >= 0)
         kprintf("rainyday: ps/2 mouse: found (id %d)\n", id);
     else
         kprintf("rainyday: ps/2 mouse: found (no reset)\n");
-    if (!(mouse_dev = input_new("PS/2 Generic Mouse", BUS_I8042, 2, 1)))
+    return 0;
+}
+
+static void mouse_init(void)
+{
+    if (mouse_setup() < 0 || !(mouse_dev = input_new("PS/2 Generic Mouse", BUS_I8042, 2, 1)))
         return;
     input_set(mouse_dev, EV_KEY, BTN_LEFT);
     input_set(mouse_dev, EV_KEY, BTN_RIGHT);
@@ -225,11 +230,12 @@ static int ctrl_setup(void)
     return 0;
 }
 
-/* after S3: the controller was reset with the machine */
+/* after S3: the controller was reset with the machine, and the mouse */
 void kbd_resume(void)
 {
-    if (kbd_dev)
-        ctrl_setup();
+    e0 = skip = got = 0;                /* (what was half received) */
+    if (kbd_dev && ctrl_setup() == 0 && mouse_dev)
+        mouse_setup();
 }
 
 void kbd_init(void)
