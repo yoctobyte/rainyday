@@ -1,0 +1,23 @@
+# Rainyday (0200): GetProcAddress(kernel32, "WaitOnAddress") and the two wakes fail, as on Windows (they are
+# KernelBase's); imports through api-ms-win-core-synch-l1-2-0 still bind. VLC 3.0 crashed in libvlccore's DllMain.
+--- a/dll/win32/kernel32/client/loader.c
++++ b/dll/win32/kernel32/client/loader.c
+@@ -421,6 +421,18 @@
+     /* Map provided handle */
+     hMapped = BasepMapModuleHandle(hModule, FALSE);
+ 
++    /* Rainyday (0200): Windows' kernel32 has no WaitOnAddress: it is KernelBase's, behind the
++       api-ms-win-core-synch-l1-2-0 set, which ReactOS maps to kernel32. Imports through the set still
++       bind (the loader asks Ldr itself); a by-name lookup on kernel32 fails as on Windows. VLC 3.0
++       finds them there, skips its fallback and calls InitializeConditionVariable it never looked up. */
++    if (ProcNamePtr && hMapped == (PVOID)hCurrentModule &&
++        (!strcmp(lpProcName, "WaitOnAddress") || !strcmp(lpProcName, "WakeByAddressAll") ||
++         !strcmp(lpProcName, "WakeByAddressSingle")))
++    {
++        BaseSetLastNTError(STATUS_PROCEDURE_NOT_FOUND);
++        return NULL;
++    }
++
+     /* Get the proc address */
+     Status = LdrGetProcedureAddress(hMapped,
+                                     ProcNamePtr,

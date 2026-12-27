@@ -11,7 +11,7 @@
 #   tools/apps-check.sh KERNEL BUSYBOX [NAME...]     (default all, and sumatrapdf-print: NAME-print, NAME's program printing;
 #   dos, win16, win16gui, win16exec: tools/dos-check.sh's and win16-check.sh's, 0218: win16 ones with ROS_SYSWOW64 and WOW32;
 #   WIN16_EXE, WIN16_GUI_EXE, WIN16_EXEC_EXE: their programs prebuilt, else Open Watcom's)
-#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SHOT=dir: the pictures and logs there, not CACHE/shot (jobs at once); APPS_SECS=N: each program's time; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
+#   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SHOT=dir: the pictures and logs there, not CACHE/shot (jobs at once); APPS_SECS=N: each program's time; APPS_PART=i/n: every n-th name from the i-th; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,6 +24,10 @@ names=("$@")
 ((${#names[@]})) || { mapfile -t names < <(grep -v '^#' "$here/apps.list" | cut -f1 | grep -v '^audacity32$' | grep .)   # (audacity32: asked only, ticket 0221)
                      names+=(sumatrapdf-print w64devkit-sh dos)
                      [[ -n ${ROS_SYSWOW64:-} ]] && names+=(win16 win16gui win16exec); }   # (16-bit: otvdm is 32-bit)
+if [[ -n ${APPS_PART:-} ]]; then   # (i/n: every n-th name from the i-th: the full set is over 220 minutes, n jobs at once)
+  pi=${APPS_PART%/*} pn=${APPS_PART#*/}; part=()
+  for k in "${!names[@]}"; do (( k % pn == pi - 1 )) && part+=("${names[k]}"); done; names=("${part[@]}")
+fi
 failed=()
 for name in "${names[@]}"; do
   case $name in   # (0218: a DOS program through DOSBox, Win16 ones through otvdm: their own checks, one VM each)

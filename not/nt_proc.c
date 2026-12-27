@@ -762,7 +762,7 @@ void nt_query_system_information(struct call *c)
             if (RD("ways_of_associativity"))
                 ways = (unsigned)atoi(v);
             if (RD("type"))
-                snprintf(type, sizeof type, "%s", v);
+                snprintf(type, sizeof type, "%.15s", v);
             if (RD("shared_cpu_list")) {
                 for (char *q = v; *q;) {
                     long lo = strtol(q, &q, 10), hi = lo;
