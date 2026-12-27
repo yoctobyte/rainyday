@@ -1,0 +1,22 @@
+# FindFirstFileEx: FIND_FIRST_EX_LARGE_FETCH and FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY taken as the hints they are (were
+# ERROR_INVALID_PARAMETER: Double Commander lists no folder at all, its file panels and icon theme empty, 0227)
+--- a/dll/win32/kernel32/client/file/find.c
++++ b/dll/win32/kernel32/client/file/find.c
+@@ -583,7 +583,7 @@
+ 
+     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
+         fSearchOp == FindExSearchLimitToDevices ||
+-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
++        dwAdditionalFlags & ~(FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH | 4 /* FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY */) /* (the last two: hints, as nothing else is supported) */)
+     {
+         SetLastError(fSearchOp == FindExSearchLimitToDevices
+                                 ? ERROR_NOT_SUPPORTED
+@@ -659,7 +659,7 @@
+ 
+     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
+         fSearchOp == FindExSearchLimitToDevices ||
+-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
++        dwAdditionalFlags & ~(FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH | 4 /* FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY */) /* (the last two: hints, as nothing else is supported) */)
+     {
+         SetLastError(fSearchOp == FindExSearchLimitToDevices
+                                 ? ERROR_NOT_SUPPORTED
