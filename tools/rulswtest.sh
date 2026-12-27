@@ -112,7 +112,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttoolbar.exe" "$here/../use
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lshell32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntsock.exe" "$here/../user/ntsock.c" -lws2_32 -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntcon.exe" "$here/../user/ntcon.c" -lkernel32 || exit 1
 $CC -o "$work/ptyrun" "$here/ptyrun.c" || exit 1          # (a terminal for the console's tests)
