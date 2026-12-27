@@ -96,3 +96,13 @@ Done when:
   cuttest: 8 cuts with and without discard, 0 wrong of 464 and 317. The
   churn makes fewer files in the time (a commit writes the metadata
   first). Left: no periodic writeback (bdflush, next).
+- 2026-12-27: bdflush (dev/bcache.c, from rainyday-2's find: a 6 h gcc
+  build's directory entries were never written): nothing reached a disk
+  but at sync, fsync, umount or when the cache wanted the buffer. Now a
+  kernel thread writes what has been dirty 30 s, looking every 5 s (as
+  Linux's dirty_expire 3000 and dirty_writeback 500 centisecs), and
+  commits ext2's freed blocks every 30 s. flushtest: a file's data and a
+  directory's entry on the disk by themselves (33 s), nothing synced.
+  Quick list 180/181 (smaptest's "ok;" line, as before), fs units 11/11,
+  cuttest 6 cuts ok, i686 aarch64 riscv64 esp32s3 build. Not yet: the
+  pages of shared mappings (written at sync, fsync and munmap only).

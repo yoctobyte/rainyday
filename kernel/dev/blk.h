@@ -140,6 +140,7 @@ struct buf {
     int refs, valid, dirty;
     int io, iowait;                     /* being read or written (its reader or writer holds a ref); others wait for that */
     uint32_t seq;                       /* counts bdirty: a change made while it is written keeps it dirty */
+    uint64_t dirtied;                   /* the tick it went dirty (bdflush writes it 30 s on) */
     uint8_t *data;
     struct buf *hnext;                  /* hash chain */
     struct buf *prev, *next;            /* LRU, most recent first */

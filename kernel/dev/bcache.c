@@ -46,8 +46,10 @@ static int ndirty;                      /* buffers dirty: a sync with none walks
 
 static void set_dirty(struct buf *b)
 {
-    if (!b->dirty)
+    if (!b->dirty) {
         ndirty++;
+        b->dirtied = ticks;
+    }
     b->dirty = 1;
     b->seq++;
 }
@@ -95,8 +97,45 @@ static void forget(struct buf *b);
 
 /* d's blocks are block_size bytes from now on (its cached ones, of another
    size, are written and forgotten) */
+/* bdflush: what has been dirty 30 s written, looked at every 5 s (as
+   Linux's dirty_expire_centisecs 3000 and dirty_writeback_centisecs 500);
+   and every 30 s the filesystems' freed blocks committed (ext2.c's
+   queue: written, then usable again, then told with -o discard). Before
+   it nothing was written but at sync, fsync, umount or when the cache
+   wanted the buffer: a day's work could go at a power cut. */
+#define FLUSH_EVERY (5 * HZ)
+#define FLUSH_AGE (30 * HZ)
+void ext2_discard_commit_all(void);
+static int bwrite(struct buf *b);
+static struct proc *flusher;
+static int flush_chan;
+
+static void flush_main(void *arg)
+{
+    (void)arg;
+    uint64_t committed = ticks;
+    for (;;) {
+        sleep_nointr_until(&flush_chan, ticks + FLUSH_EVERY);
+        uint64_t now = ticks;
+        for (int i = 0; pool && ndirty && i < nbuf; i++) {
+            struct buf *b = &bufs[i];
+            if (b->valid && b->dirty && !b->io && now - b->dirtied >= FLUSH_AGE) {
+                b->refs++;
+                bwrite(b);              /* (an error: it stays dirty, tried again later; sync says it) */
+                b->refs--;
+            }
+        }
+        if (now - committed >= FLUSH_AGE) {
+            committed = now;
+            ext2_discard_commit_all();
+        }
+    }
+}
+
 int bcache_init(struct blkdev *d, uint32_t block_size)
 {
+    if (!flusher)
+        flusher = kthread_create(flush_main, 0, "bdflush", 0);
     if (block_size < 512 || block_size > BMAX || (block_size & (block_size - 1)))
         return -EINVAL;
     if (!pool) {
