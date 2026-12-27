@@ -119,6 +119,7 @@ long pm_hibernate(void)
         yield();
     bsync();                            /* (the block cache written, and its clean blocks let go: not in the image) */
     bcache_drop_idle();
+    ext2_reclaim(~0ull, 0);             /* (the page cache's clean pages the same) */
     blk_flush_all(0);                   /* (what the disks hold in their caches: out first) */
     r = pm_devices_suspend(d->disk->pm);  /* (the resume disk's driver goes on: the image goes through it) */
     if (r < 0) {

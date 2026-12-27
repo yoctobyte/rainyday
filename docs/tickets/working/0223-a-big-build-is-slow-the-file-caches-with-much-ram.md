@@ -20,7 +20,7 @@ Known causes:
    bucket with 24 GB, walked for every block with the big lock held. Fixed.
 2. read() uses the block cache only (an eighth of RAM); the page cache, which
    takes all that is free, is filled by mmap alone. A build that reads more
-   than that eighth reads the disk again and again, with RAM free.
+   than that eighth reads the disk again and again, with RAM free. Fixed.
 3. Page faults cost more than Linux's: three cc1plus 19 s of kernel time
    each, Linux 1.1 s (170 s against 153 s in all).
 
@@ -34,3 +34,4 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
 - 2026-12-27: opened.
 - 2026-12-27: open -> working.
 - 2026-12-27: the block cache's hash is as large as the cache. 8 GB guest, chains as long as 24 GB's (192): read() 460 us a call to 118, 1.1 GB written in 13.4 s to 4.4, a sync's kernel time 5.7 s to 2.4. Whether this alone ends the 14.3 build in time: not known, the Nodisx session reruns that rung before and after
+- 2026-12-27: read() fills the page cache (1/16 of the RAM stays free: kcached; reclaim is a clock). 2 GB guest: 2500 files of 64 KiB read again 2.24 s to 0.21; three programs reading 6000 files for the first time 7.6 s to 2.2-3.2. readcachetest: random reads, writes, cuts, holes and mappings against a copy, memory taken away meanwhile (Linux 6.18 passes too; a planted bug is found in 1000 operations). Open: with the cache in most of the RAM fewer huge pages are free, so a program taking 400 MB at once now and then needs 2 s, not 0.3 (no compaction here); rounds of the same work get twice as slow after about 8, before this change as well: not explained

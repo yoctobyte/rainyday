@@ -71,6 +71,8 @@ void frame_own(uint64_t pa, uint16_t owner);    /* whose it is counted as until 
 uint16_t frame_owner(uint64_t pa);
 int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else ROM, devices) */
 uint64_t frames_free(void);
+extern uint64_t frames_low;              /* below it the page cache gives back (0: no keeper) */
+void ext2_cache_low(void);              /* (its keeper woken: ext2.c) */
 /* an arch whose direct map grows (ARCH_DIRECT_MAP_GROWS) maps RAM up to
    top and says how far it reaches; its tables come from pmm_early_alloc */
 uint64_t arch_direct_map(uint64_t top);

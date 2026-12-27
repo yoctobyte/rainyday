@@ -215,6 +215,8 @@ struct ext2_info {
     int gone;                           /* and its number free, perhaps another's: nothing more written there */
     int bad;                            /* damaged on the disk: its operations fail */
     struct elock lock;                  /* the file's block map, or the directory's entries (ilock) */
+    uint64_t ncached;                   /* its pages in the page cache */
+    int used;                           /* its cached pages found again since the reclaim's hand passed (ext2_reclaim) */
 };
 
 static struct fs_ops ext2_ops;
@@ -2039,7 +2041,42 @@ static void free_from(struct inode *ip, uint32_t keep)
 
 /* ---- file data ---- */
 
-static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
+/* What read() read goes into the page cache as well (ticket 0223): the
+   block cache is an eighth of the RAM, the page cache may have all that is
+   free but frames_low, which stays for the kernel's own allocations (tmpfs,
+   page tables, sockets: they do not reclaim). At that mark older pages make
+   room, and none is added if none can go. Never waits, never fails: the
+   reader has its bytes already. */
+uint64_t ext2_cached;                   /* its pages, all filesystems' (/proc/meminfo's Cached) */
+static void cached(struct inode *ip, int by)
+{
+    ext2_cached += (uint64_t)(int64_t)by;
+    info(ip)->ncached += (uint64_t)(int64_t)by;
+}
+
+#define FILL_MIN_RAM (64ull << 20)      /* (a smaller machine's RAM is its programs') */
+
+static void cache_fill(struct inode *ip, uint64_t pg, const void *data)
+{
+    if (!frames_low || (frames_free() <= frames_low && !ext2_reclaim(64, 0)))
+        return;
+    if (fs_ensure_pages(ip, pg + 1) < 0)
+        return;
+    uint64_t frame = frame_alloc_at(pg * PAGE_SIZE);        /* (zeroed: past the end stays 0) */
+    if (!frame)
+        return;
+    if (memcg_charge(current, frame, 1, MEMCG_FILE, MEMCG_TRY) < 0) {
+        frame_free(frame);
+        return;
+    }
+    uint64_t left = ip->size - pg * PAGE_SIZE;
+    memcpy(P2V(frame), data, left < PAGE_SIZE ? left : PAGE_SIZE);
+    ip->pages[pg] = frame;
+    cached(ip, 1);
+}
+
+/* fill: into the page cache too */
+static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n, int fill)
 {
     struct ext2_fs *fs = ip->sb;
     if (info(ip)->bad)
@@ -2058,6 +2095,7 @@ static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
         uint64_t pg = pos / PAGE_SIZE;  /* a cached page is newer (mapped writes) */
         if (pg < ip->npages && ip->pages[pg]) {
             memcpy((char *)buf + done, (char *)P2V(ip->pages[pg]) + pos % PAGE_SIZE, chunk);
+            info(ip)->used = 1;
             done += chunk;
             continue;
         }
@@ -2067,6 +2105,8 @@ static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
             if (!b)
                 return done ? (long)done : -EIO;
             memcpy((char *)buf + done, b->data + in, chunk);
+            if (fill && fs->bsize == PAGE_SIZE)
+                cache_fill(ip, pg, b->data);
             brelse(b);
         } else if (info(ip)->bad) {
             return done ? (long)done : -EUCLEAN;    /* not a hole: damaged */
@@ -2081,14 +2121,12 @@ static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
     ilock(ip);
-    long r = ext2_read_unl(ip, off, buf, n);
+    long r = ext2_read_unl(ip, off, buf, n, 1);
     iunlock(ip);
     return r;
 }
 
 /* ---- the page cache: file pages programs map (the ELF loader) ---- */
-
-uint64_t ext2_cached;                   /* its pages, all filesystems' (/proc/meminfo's Cached) */
 
 static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
 {
@@ -2097,6 +2135,7 @@ static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
         return 0;
     if (index < ip->npages && ip->pages[index]) {
         *pa = ip->pages[index];
+        info(ip)->used = 1;
         return 0;
     }
     if (fs_ensure_pages(ip, index + 1) < 0)
@@ -2111,12 +2150,12 @@ static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
         frame_free(frame);
         return -ENOMEM;
     }
-    if (ext2_read(ip, index * PAGE_SIZE, P2V(frame), PAGE_SIZE) < 0) {
+    if (ext2_read_unl(ip, index * PAGE_SIZE, P2V(frame), PAGE_SIZE, 0) < 0) {   /* (the caller has the lock; the page is put in below) */
         frame_free(frame);
         return -EIO;
     }
     ip->pages[index] = *pa = frame;
-    ext2_cached++;
+    cached(ip, 1);
     return 0;
 }
 
@@ -2127,7 +2166,7 @@ static void cache_drop(struct inode *ip, uint64_t from)
         if (ip->pages[i]) {
             frame_free(ip->pages[i]);
             ip->pages[i] = 0;
-            ext2_cached--;
+            cached(ip, -1);
         }
     if (from < ip->npages)
         ip->npages = from;
@@ -2308,7 +2347,7 @@ static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero
         if (ip->pages[pg]) {
             frame_free(ip->pages[pg]);
             ip->pages[pg] = 0;
-            ext2_cached--;
+            cached(ip, -1);
         }
     touch(ip);
     inode_flush(ip);
@@ -3933,31 +3972,99 @@ int ext2_on_disk(struct blkdev *disk, struct blkdev *d)
     return 0;
 }
 
+/* A clock: the hand goes on where it stopped last, file by file; a file
+   read or mapped again since it passed is passed by once (pass 0), then
+   anyone's (pass 1), then those of cgroups at their memory.low too (pass
+   2; memory.min never). A file read once, a copy's, goes before one that
+   many compilers include. */
+static int hand_m;                      /* mounted[]'s index, */
+static uint32_t hand_i;                 /* the inode, */
+static uint64_t hand_k;                 /* and its page */
+
 uint64_t ext2_reclaim(uint64_t want, struct memcg *of)
 {
     uint64_t n = 0;
+    if (!ext2_cached)
+        return 0;
     memcg_reclaim_start();
-    /* (pass 0 passes cgroups at their memory.low by, pass 1 not; memory.min always) */
-    for (int pass = 0; pass < 2 && n < want; pass++)
-    for (int m = 0; m < EXT2_MOUNTS && n < want; m++) {
-        struct ext2_fs *fs = mounted[m];
-        if (!fs || fs->gone)
-            continue;
-        for (uint32_t i = 0; i < fs->icap && n < want; i++) {
-            struct inode *ip = fs->icache[i];
-            if (!ip || !ip->pages || (info(ip)->lock.holder && info(ip)->lock.holder != current))
+    for (int pass = 0; pass < 3 && n < want; pass++) {
+        int m = hand_m;
+        uint32_t i = hand_i;
+        uint64_t k = hand_k;
+        /* (once round: the hand's filesystem from there, the others, and its beginning) */
+        for (int s = 0; s <= EXT2_MOUNTS; s++, m = (m + 1) % EXT2_MOUNTS, i = 0, k = 0) {
+            struct ext2_fs *fs = mounted[m];
+            if (!fs || fs->gone)
                 continue;
-            for (uint64_t k = 0; k < ip->npages && n < want; k++)
-                if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && !fs_page_mdirty(ip, k) &&
-                    (!MEMCG ? !of : memcg_reclaimable(of, ip->pages[k], pass))) {    /* (a mapping's write not yet out: kept) */
-                    frame_free(ip->pages[k]);
-                    ip->pages[k] = 0;
-                    ext2_cached--;
-                    n++;
+            uint32_t end = s == EXT2_MOUNTS && hand_i < fs->icap ? hand_i + 1 : fs->icap;
+            for (; i < end; i++, k = 0) {
+                struct inode *ip = fs->icache[i];
+                if (!ip || !ip->pages || !info(ip)->ncached || (info(ip)->lock.holder && info(ip)->lock.holder != current))
+                    continue;
+                if (pass == 0 && info(ip)->used) {
+                    info(ip)->used = 0;
+                    continue;
                 }
+                for (; k < ip->npages && info(ip)->ncached; k++) {
+                    if (n >= want) {
+                        hand_m = m;
+                        hand_i = i;
+                        hand_k = k;
+                        return n;
+                    }
+                    if (ip->pages[k] && frame_refs(ip->pages[k]) == 1 && !fs_page_mdirty(ip, k) &&  /* (a mapping's write not yet out: kept) */
+                        (!MEMCG ? !of : memcg_reclaimable(of, ip->pages[k], pass == 2))) {
+                        frame_free(ip->pages[k]);
+                        ip->pages[k] = 0;
+                        cached(ip, -1);
+                        n++;
+                    }
+                }
+            }
         }
     }
     return n;
+}
+
+/* the cache's keeper: woken by the allocator below frames_low (pmm.c), it
+   gives pages back up to a quarter above, so that what cannot reclaim for
+   itself finds memory free */
+static int keeper_on;
+static uint64_t keeper_next;
+
+void ext2_cache_low(void)
+{
+    if (ext2_cached && !keeper_on && ticks >= keeper_next) {
+        keeper_on = 1;
+        wakeup(&keeper_on);
+    }
+}
+
+static void keeper_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        while (!keeper_on)
+            sleep_nointr(&keeper_on);
+        while (frames_free() < frames_low + frames_low / 4) {
+            if (!ext2_reclaim(256, 0)) {
+                keeper_next = ticks + HZ / 4;   /* (all of it mapped: no use asking at every page) */
+                break;
+            }
+            yield();
+        }
+        keeper_on = 0;
+    }
+}
+
+static void keeper_start(void)
+{
+    static struct proc *keeper;
+    if (keeper || frames_total() * PAGE_SIZE < FILL_MIN_RAM)
+        return;
+    keeper = kthread_create(keeper_main, 0, "kcached", 0);
+    if (keeper)
+        frames_low = frames_total() / 16;
 }
 
 int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inode **root)
@@ -4038,6 +4145,7 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
     f->itable_blocks = (f->ipg * f->inode_size + f->bsize - 1) / f->bsize;
     f->bdev = d;
     f->dev = d->rdev;                   /* st_dev: the device's number */
+    keeper_start();
     int r = bcache_init(d, f->bsize);
     if (r < 0) {
         kfree(f);

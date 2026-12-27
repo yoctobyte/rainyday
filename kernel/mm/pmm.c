@@ -35,6 +35,7 @@ static uint8_t *pooled;                 /* each block's: in the pool (its frames
 static uint32_t *pool;                  /* the pool: block numbers, a stack */
 static uint64_t npool, nblocks;
 static uint64_t total_count;
+uint64_t frames_low;                    /* below it the page cache gives back (ext2.c; 0: it is left alone) */
 
 /* users of each frame: a frame shared between a file and the programs
    running it (or parent and child) goes back to the free list with its
@@ -202,6 +203,8 @@ uint64_t frame_alloc_huge(void)
     for (uint64_t i = 0; i < BLOCK_FRAMES; i++)
         refs[b * BLOCK_FRAMES + i] = 1;
     memset(P2V(lo), 0, BLOCK_FRAMES * PAGE_SIZE);
+    if (free_count < frames_low)
+        ext2_cache_low();
     return lo;
 }
 
@@ -380,6 +383,8 @@ static uint64_t alloc(unsigned c)       /* of colour c */
     }
     memset(f, 0, PAGE_SIZE);
     refs[fi(V2P(f))] = 1;
+    if (free_count < frames_low)
+        ext2_cache_low();
     return V2P(f);
 }
 
@@ -406,7 +411,13 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
     uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1;
     if (step <= colour_mask)
         step = colour_mask + 1;         /* (the i-th of the colour of a file's i-th) */
-    for (uint64_t first = step; first + n <= nframes; first += step) {
+    /* (a page table's two pages, at every fork with kpti: on from the last
+       found, not past all that is in use below; once round) */
+    static uint64_t hint;
+    int pair = n == 2 && align == 8192;
+    uint64_t from = pair && hint >= step ? hint / step * step : step;
+again:
+    for (uint64_t first = from; first + n <= nframes; first += step) {
         uint64_t i = 0;
         while (i < n && is_ram(RAM_BASE + (first + i) * PAGE_SIZE) && refs[first + i] == 0)
             i++;
@@ -423,7 +434,13 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
             refs[fi(pa)] = 1;
         }
         memset(P2V(lo), 0, n * PAGE_SIZE);
+        if (pair)
+            hint = first;
         return lo;
+    }
+    if (from != step) {
+        from = step;
+        goto again;
     }
     return 0;
 }

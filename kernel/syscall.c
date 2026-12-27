@@ -2492,6 +2492,8 @@ static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct in
     }
     for (uint64_t at = 0; at < len; at += HUGE_SIZE) {
         uint64_t pa = frames_alloc_contig(HUGE_SIZE / PAGE_SIZE, HUGE_SIZE);
+        if (!pa && ext2_reclaim(~0ull, 0))      /* (the page cache in the way: gone, once more) */
+            pa = frames_alloc_contig(HUGE_SIZE / PAGE_SIZE, HUGE_SIZE);
         if (!pa) {
             uvm_remove(p, va, va + len);
             return -ENOMEM;
@@ -4675,7 +4677,7 @@ static long sys_statfs(struct path p, unsigned long out, int small)
         st->f_flags = 0x20 | mount_flags(p.mnt);    /* (ST_VALID, and the mount's: a read-only clone) */
         st->f_bsize = st->f_frsize = PAGE_SIZE;
         st->f_blocks = frames_total();
-        st->f_bfree = st->f_bavail = frames_free();
+        st->f_bfree = st->f_bavail = frames_free() + ext2_cached;
         st->f_namelen = 255;
     }
 #ifdef USER_ILP32

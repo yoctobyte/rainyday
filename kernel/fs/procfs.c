@@ -60,7 +60,7 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     uint64_t total = frames_total() * 4, free_kb = frames_free() * 4;
     APPEND("MemTotal:       %8llu kB\n", total);
     APPEND("MemFree:        %8llu kB\n", free_kb);
-    APPEND("MemAvailable:   %8llu kB\n", free_kb);
+    APPEND("MemAvailable:   %8llu kB\n", free_kb + (unsigned long long)ext2_cached * 4);
     APPEND("Buffers:        %8lu kB\n", 0UL);
     APPEND("Cached:         %8lu kB\n", (unsigned long)(ext2_cached * 4));
     APPEND("SwapCached:     %8lu kB\n", 0UL);

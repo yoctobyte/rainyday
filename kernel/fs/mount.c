@@ -1502,7 +1502,7 @@ int mount_statfs(struct path p, void *out)
         } else {
             st->f_bsize = st->f_frsize = PAGE_SIZE;
             st->f_blocks = frames_total();
-            st->f_bfree = st->f_bavail = frames_free();
+            st->f_bfree = st->f_bavail = frames_free() + ext2_cached;
         }
     } else if (types[m->type].kind == K_FUSE) {
         uint64_t bsize, blocks, bfree, bavail, files, ffree;
@@ -1518,7 +1518,7 @@ int mount_statfs(struct path p, void *out)
         st->f_bsize = st->f_frsize = PAGE_SIZE;
         if (types[m->type].kind == K_TMPFS || types[m->type].kind == K_DEVTMPFS) {
             st->f_blocks = frames_total();
-            st->f_bfree = st->f_bavail = frames_free();
+            st->f_bfree = st->f_bavail = frames_free() + ext2_cached;
         }
     }
     return 1;
