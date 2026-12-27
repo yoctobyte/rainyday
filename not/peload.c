@@ -350,6 +350,26 @@ static void *map_file(const char *path)
 #define KUSD 0x7FFE0000ull
 #include "kusd.h"
 
+/* a program whose manifest says it supports Windows 10 (its compatibility GUID) is told Windows 10, as Windows tells it
+   (Notepad3 7 refuses less, ERROR_OLD_WIN_VERSION); one without, Windows 7 SP1 still (kusd.h); NOT_WINVER over both */
+static int says_windows10(const char *path)
+{
+    static const char g[] = "8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a";
+    int fd = open(path, O_RDONLY), r = 0;
+    struct stat st;
+    if (fd < 0)
+        return 0;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) {
+            r = memmem(p, (size_t)st.st_size, g, sizeof g - 1) != 0;
+            munmap(p, (size_t)st.st_size);
+        }
+    }
+    close(fd);
+    return r;
+}
+
 /* NOT's shared page (kept current by it), read-only; else a private copy */
 static void shared_user_data(void)
 {
@@ -644,6 +664,8 @@ int main(int argc, char **argv)
     W64(peb, 0xF0, peb + 0x400);                /* ProcessHeaps */
     uint32_t wv[4];
     winver(wv);                                 /* (kusd.h: NOT_WINVER, else 6.1.7601 SP1) */
+    if (!getenv("NOT_WINVER") && says_windows10(argv[1]))
+        wv[0] = 10, wv[1] = 0, wv[2] = 19045, wv[3] = 0;   /* (Windows 10 22H2) */
     W32(peb, 0x118, wv[0]); W32(peb, 0x11C, wv[1]);     /* OSMajorVersion, OSMinorVersion */
     W16(peb, 0x120, (uint16_t)wv[2]);           /* OSBuildNumber */
     W16(peb, 0x122, (uint16_t)(wv[3] << 8));    /* OSCSDVersion: the service pack */
