@@ -963,6 +963,18 @@ void nt_raise_hard_error(struct call *c)
     char name[96] = "?";
     image_name(c->q.pid, name, sizeof name);
     fprintf(stderr, "not: %d: hard error %#x (%s)\n", c->q.pid, (uint32_t)arg(c, 0), name);
+    uint32_t np = (uint32_t)arg(c, 1), mask = (uint32_t)arg(c, 2);
+    for (uint32_t i = 0; i < np && i < 4 && arg(c, 3); i++) {   /* (its strings: c0000139's procedure and DLL, say) */
+        uint64_t p = 0;
+        char s[160];
+        if (peek(c->q.pid, arg(c, 3) + 8 * i, &p, 8) < 0)
+            break;
+        if (mask & 1u << i) {
+            read_ustr(c, p, s, sizeof s);
+            fprintf(stderr, "not: %d:   its %u: %s\n", c->q.pid, i, s);
+        } else
+            fprintf(stderr, "not: %d:   its %u: %#llx\n", c->q.pid, i, (unsigned long long)p);
+    }
     uint32_t response = 6;              /* ResponseOk */
     if (arg(c, 5))
         poke(c->q.pid, arg(c, 5), &response, 4);
