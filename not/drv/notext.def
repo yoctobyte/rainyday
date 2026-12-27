@@ -38,6 +38,8 @@ EXPORTS
     RegDeleteKeyValueW = notext_RegDeleteKeyValueW
     NotifyIpInterfaceChange = notext_NotifyIpInterfaceChange
     CancelMibChangeNotify2 = notext_CancelMibChangeNotify2
+    NotifyRouteChange2 = notext_NotifyRouteChange2
+    GetIpForwardTable2 = notext_GetIpForwardTable2
     _time32 = notext__time32
     AddDllDirectory = notext_AddDllDirectory
     RemoveDllDirectory = notext_RemoveDllDirectory

@@ -416,6 +416,10 @@ DWORD WINAPI notext_NotifyIpInterfaceChange(USHORT family, void *cb, void *ctx, 
     return NO_ERROR;
 }
 DWORD WINAPI notext_CancelMibChangeNotify2(HANDLE h) { (void)h; return NO_ERROR; }
+DWORD WINAPI notext_NotifyRouteChange2(USHORT family, void *cb, void *ctx, BOOLEAN initial, HANDLE *h)
+{                                       /* (the routes' the same way: ImageMagick imports it) */
+    return notext_NotifyIpInterfaceChange(family, cb, ctx, initial, h);
+}
 
 /* ---- Windows 8's, that CPython 3.9+ imports (0161) ---- */
 
@@ -660,6 +664,14 @@ void WINAPI notext_DeleteProcThreadAttributeList(struct notext_attr_list *list) 
 DWORD WINAPI notext_GetIfTable2Ex(int level, void **table)
 {
     (void)level;
+    if (table)
+        *table = 0;
+    return ERROR_NOT_SUPPORTED;
+}
+
+DWORD WINAPI notext_GetIpForwardTable2(USHORT family, void **table)   /* (the route table: the same, ImageMagick's) */
+{
+    (void)family;
     if (table)
         *table = 0;
     return ERROR_NOT_SUPPORTED;
