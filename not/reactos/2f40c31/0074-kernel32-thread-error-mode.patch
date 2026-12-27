@@ -1,0 +1,63 @@
+# Rainyday (0200): Get/SetThreadErrorMode, stubs before, on ntdll's Rtl ones: VLC 3.0 loads a plugin only when
+# SetThreadErrorMode succeeds (its main window never came: no interface plugin).
+--- a/dll/win32/kernel32/client/rainyday_nt6.c
++++ b/dll/win32/kernel32/client/rainyday_nt6.c
+@@ -184,3 +184,38 @@
+ {
+     UNREFERENCED_PARAMETER(List);
+ }
++
++/*
++ * Rainyday (0200): Windows 7's per-thread error mode, on the TEB's HardErrorMode that ntdll keeps (the RTL bits
++ * are the Win32 ones moved up four). VLC 3.0 loads a plugin only when SetThreadErrorMode succeeds. ReactOS has no
++ * open-file error box: SEM_NOOPENFILEERRORBOX is taken and kept nowhere.
++ */
++DWORD
++WINAPI
++GetThreadErrorMode(VOID)
++{
++    return (RtlGetThreadErrorMode() >> 4) & (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOALIGNMENTFAULTEXCEPT);
++}
++
++BOOL
++WINAPI
++SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode)
++{
++    ULONG Old;
++    NTSTATUS Status;
++
++    if (dwNewMode & ~(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX))
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    Status = RtlSetThreadErrorMode((dwNewMode & (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)) << 4, &Old);
++    if (!NT_SUCCESS(Status))
++    {
++        BaseSetLastNTError(Status);
++        return FALSE;
++    }
++    if (lpOldMode)
++        *lpOldMode = (Old >> 4) & (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOALIGNMENTFAULTEXCEPT);
++    return TRUE;
++}
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -635,7 +635,7 @@
+ @ stdcall GetTempPathA(long ptr)
+ @ stdcall GetTempPathW(long ptr)
+ @ stdcall GetThreadContext(long ptr)
+-@ stdcall -stub GetThreadErrorMode()
++@ stdcall GetThreadErrorMode()
+ @ stdcall GetThreadGroupAffinity(ptr ptr)
+ @ stdcall GetThreadIOPendingFlag(long ptr)
+ @ stdcall GetThreadId(ptr)
+@@ -1148,7 +1148,7 @@
+ @ stdcall SetThreadAffinityMask(long long)
+ @ stdcall SetThreadContext(long ptr)
+ @ stdcall -version=0xA00+ SetThreadDescription(ptr wstr)
+-@ stdcall -stub SetThreadErrorMode(long ptr)
++@ stdcall SetThreadErrorMode(long ptr)
+ @ stdcall SetThreadExecutionState(long)
+ @ stdcall SetThreadGroupAffinity(ptr ptr ptr)
+ @ stdcall SetThreadIdealProcessor(long long)
