@@ -59,7 +59,7 @@ for name in "${names[@]}"; do
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
     far|far32)  # (Far Manager's viewer, a full-screen console program, on a terminal (ptyrun's): NOT's console, its
                 #  screen buffer drawn there; F10 leaves it)
-                pre+=" && printf 'wait Second line\nsleep 2000\nsend \\\\e[21~\nsleep 3000\nkill\n' > /tmp/far.in && { timeout -s KILL 90 ptyrun /tmp/far.raw /tmp/far.in 60 ../../apps/$name/Far.exe -v C:/apps/hello.txt > /tmp/bg-far.out 2>&1; echo \"far status \$?\" >> /tmp/bg-far.out; tr -d '\\033' < /tmp/far.raw | tr -c '[:print:]\\n' ' ' | fold -w 160 | grep -v '^ *\$' | tail -30 >> /tmp/bg-far.out; }"
+                pre+=" && printf 'wait Second line\nsleep 5000\nsend \\\\e[21~\nsleep 5000\nkill\n' > /tmp/far.in && { timeout -s KILL 90 ptyrun /tmp/far.raw /tmp/far.in 60 ../../apps/$name/Far.exe -v C:/apps/hello.txt > /tmp/bg-far.out 2>&1; echo \"far status \$?\" >> /tmp/bg-far.out; tr '\\033' '~' < /tmp/far.raw | sed 's/~\\[[0-9;?]*[A-Za-z]/ /g; s/~][^~]*//g' | fold -w 160 | grep -v '^ *\$' | tail -30 >> /tmp/bg-far.out; }"
                 app='Far.exe -?' status=0 reg=0 secs=30 extra=100 mem=2G
                 out=('rulsw: bg-far.out> far status 0') ;;
     7zip)       pre+=" && ../../apps/7zip/7z.exe a C:/apps/t.7z C:/apps/hello.txt > /dev/null 2>&1"
