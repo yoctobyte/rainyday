@@ -2666,6 +2666,11 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
         done_value(c, gdi_realize_palette(param));
         return 1;
     }
+    if (routine == 46) {                /* ONEPARAM_ROUTINE_LOCKFOREGNDWINDOW (GETWINSTAINFO 44, HANDLESYSTHRDCREATFAIL
+                                           45): LockSetForegroundWindow, Notepad3's: taken (no foreground lock to keep) */
+        done_value(c, 1);
+        return 1;
+    }
     if (routine == 41) {                /* ONEPARAM_ROUTINE_GETKEYBOARDTYPE: an enhanced 101/102-key, 12 F keys */
         done_value(c, param == 0 ? 4 : param == 2 ? 12 : 0);
         return 1;
