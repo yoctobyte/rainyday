@@ -27,6 +27,9 @@ struct slot {
 };
 
 static struct slot slots[KPROF_SLOTS];
+static struct slot lost;                /* what found no place (said in the report's last line) */
+#define PROBES 16                       /* looked at for a place: a full table searched whole at every event made
+                                           the machine twice as slow as it was, after some 24 processes (0223) */
 int kprof_on;
 
 /* the big lock's holding, in pieces: each piece is added to what held it
@@ -54,7 +57,7 @@ void kprof_add(struct proc *p, int what, uint64_t ns)
 {
     int tgid = p ? p->tgid : 0;
     uint32_t h = ((uint32_t)tgid * 2654435761u ^ (uint32_t)what * 40503u) % KPROF_SLOTS;
-    for (int i = 0; i < KPROF_SLOTS; i++) {
+    for (int i = 0; i < PROBES; i++) {
         struct slot *s = &slots[(h + (uint32_t)i) % KPROF_SLOTS];
         if (s->n && (s->tgid != tgid || s->what != what))
             continue;
@@ -69,6 +72,8 @@ void kprof_add(struct proc *p, int what, uint64_t ns)
         s->ns += ns;
         return;
     }
+    lost.n++;
+    lost.ns += ns;
 }
 
 void kprof_set(int run)
@@ -78,6 +83,8 @@ void kprof_set(int run)
     if (run)
         for (int i = 0; i < KPROF_SLOTS; i++)
             slots[i].n = 0;
+    if (run)
+        lost.n = lost.ns = 0;
     kprof_on = run;
 }
 
@@ -106,5 +113,7 @@ int kprof_line(int k, char *b, int n)
         return ksnprintf(b, (size_t)n, "%s %d %s %llu %llu\n", s->name[0] ? s->name : "-", s->tgid, what,
                          (unsigned long long)s->n, (unsigned long long)s->ns);
     }
+    if (lost.n && k == 0)
+        return ksnprintf(b, (size_t)n, "- 0 lost %llu %llu\n", (unsigned long long)lost.n, (unsigned long long)lost.ns);
     return 0;
 }

@@ -19,11 +19,14 @@ def where(a):
     hi = int(subprocess.run(['nm', elf], capture_output=True, text=True).stdout.split('\n')[0].split()[0], 16) & ~0x3FFFFFF
     o = subprocess.run(['addr2line', '-f', '-s', '-e', elf, hex(hi | int(a, 16))], capture_output=True, text=True).stdout.split()
     return '%s (%s)' % (o[0], o[1]) if len(o) > 1 else 'at ' + a
-rows = []
+rows, lost = [], ''
 for l in open(rep):
     f = l.split()
     if len(f) != 5: continue
     name, tgid, what, cnt, ns = f[0], f[1], f[2], int(f[3]), int(f[4])
+    if what == 'lost':
+        lost = 'kprof: the table was full: %d events, %.1f ms, not in the lines below\n' % (cnt, ns / 1e6)
+        continue
     if what.startswith('wake'):
         w = 'woke every poller: ' + where(what[4:])
     elif what == 'sched':
@@ -44,6 +47,7 @@ rows = sorted((r for r in rows if not r[3].startswith('woke ')), reverse=True)
 tot = sum(r[0] for r in rows if not r[3].startswith(('lock ', 'woke ')))   # (a lock wait or hold is in its syscall's time)
 held = sum(r[0] for r in rows if r[3].startswith('lock held'))
 print('kprof: %.3f s of kernel time in all%s' % (tot / 1e9, ' (%.1f%% of one CPU)' % (100 * tot / 1e9 / secs) if secs else ''))
+print(lost, end='')
 if held:
     print('kprof: the big lock held %.3f s%s' % (held / 1e9, ' (%.1f%% of the time)' % (100 * held / 1e9 / secs) if secs else ''))
 for ns, name, tgid, w, cnt in rows[:n]:
