@@ -11,7 +11,8 @@
    the newest first; what the peer says it has is not sent again, and all
    it misses goes in one round trip. Before the timer, a probe: the last
    segments lost, one that arrived after a gap, what was sent again lost
-   again. A FIN past a gap is kept. Root. "tcplosstest: ok". The same on
+   again. A FIN past a gap is kept. A stream
+   gets an ACK for every second segment. Root. "tcplosstest: ok". The same on
    Linux. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -344,6 +345,36 @@ static void receiving(void)
     close(c.fd);
 }
 
+/* a stream: an ACK for every second segment, the odd one's a little later */
+static void running(void)
+{
+    struct conn c;
+    if (up(&c) < 0)
+        return;
+    int acks = 0;
+    for (uint32_t i = 0; i < 80; i++) {
+        data(&c, i * 500, 500);
+        check("a stream's data", got(&c, i * 500, 500));
+        long a = acked(&c, 5);
+        if (i >= 40)
+            acks += a >= 0;
+    }
+    if (acks < 15 || acks > 30)
+        printf("tcplosstest: (%d ACKs)\n", acks);
+    check("forty segments, some twenty ACKs", acks >= 15 && acks <= 30);
+    data(&c, 40000, 500);
+    data(&c, 40500, 500);
+    data(&c, 41000, 500);
+    check("the last odd one's comes too", last_ack(&c, 300) == 41500);
+    int one = 1;
+    check("TCP_QUICKACK", setsockopt(c.fd, IPPROTO_TCP, 12, &one, sizeof one) == 0);
+    data(&c, 41500, 500);
+    check("at once then", acked(&c, 25) == 42000);
+    data(&c, 42000, 500);
+    check("... the next too", acked(&c, 25) == 42500);
+    close(c.fd);
+}
+
 static void put(struct conn *c, uint32_t at, size_t n)
 {
     static uint8_t b[65536];
@@ -629,6 +660,7 @@ int main(void)
     }
     lport = ntohs(a.sin_port);
     receiving();
+    running();
     sending();
     sacking();
     probing();

@@ -66,8 +66,8 @@ static const struct opt {
     { 41, 78, O(freebind), A_V6 | A_BOOL, 0, 1, 0 },        /* IPV6_FREEBIND */
     /* IPPROTO_TCP */
     { 6, 1, O(nodelay), A_TCP | A_BOOL, 0, 1, 0 },          /* TCP_NODELAY (output holds a small segment only while */
-    { 6, 3, O(cork), A_TCP | A_BOOL, 0, 1, 0 },             /*   the window is full), TCP_CORK, TCP_QUICKACK (every */
-    { 6, 12, NOWHERE, A_TCP | A_FIXED, 0, 0, 1 },     /*   segment is answered): hints */
+    { 6, 3, O(cork), A_TCP | A_BOOL, 0, 1, 0 },             /*   the window is full), TCP_CORK: hints */
+    { 6, 12, NOWHERE, A_TCP | A_FIXED, 0, 0, 1 },           /* TCP_QUICKACK (tcp_quickack) */
     { 6, 2, O(maxseg), A_TCP, 0, 32767, 536 },              /* TCP_MAXSEG (parse_mss, the SYN's option) */
     { 6, 4, O(keepidle), A_TCP, 1, 32767, 7200 },           /* TCP_KEEPIDLE, _KEEPINTVL, _KEEPCNT */
     { 6, 5, O(keepintvl), A_TCP, 1, 32767, 75 },
@@ -279,6 +279,8 @@ long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t le
             return -EFAULT;
         v = b;
     }
+    if (level == 6 && opt == 12)
+        tcp_quickack(s, v != 0);
     if (o->how & A_FIXED)
         return 0;
     if (o->how & A_BOOL)

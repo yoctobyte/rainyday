@@ -90,6 +90,7 @@ long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t le
 long sockopt_get(struct socket *s, int level, int opt, uint64_t val, uint32_t len, uint64_t lenp);
 int sockopt_num(struct socket *s, int level, int opt);  /* what it is set to, or its default */
 void tcp_opts_changed(struct socket *s);
+void tcp_quickack(struct socket *s, int on);
 void mc4_leave_all(struct socket *s);   /* (at its close) */
 int tcp_mss_now(struct socket *s, int otherwise);
 /* around a send of s's: its mark, cgroup, TTL, TOS and interface */

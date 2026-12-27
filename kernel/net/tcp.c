@@ -1,6 +1,6 @@
 /* Rainyday: TCP. A plain RFC 793 state machine: the three-way handshake both
    ways, what comes past a gap kept (a FIN too) and each such segment
-   ACKed at once, go-back-N retransmission on a timer with exponential
+   ACKed at once (of a stream every second one: ack_now), go-back-N retransmission on a timer with exponential
    backoff, zero-window probes, FIN in both directions and TIME-WAIT. The timer from the measured
    round trip (RFC 6298, Karn's rule; 200 ms at least, as Linux), a fast
    retransmit of the first lost segment on the third duplicate ACK, the
@@ -62,6 +62,8 @@ _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define RTO_MAX (30 * HZ)
 #define RTO_MIN (HZ / 5)                /* 200 ms (Linux's TCP_RTO_MIN) */
 #define MAX_RETRIES 10
+#define DELACK (HZ / 25)                /* 40 ms: an ACK held back goes by then (Linux's TCP_DELACK_MIN) */
+#define QUICK 16                        /* segments answered at once before any is held back (Linux's TCP_MAX_QUICKACKS) */
 #define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
 /* the most a segment to rip may carry: MSS_OURS, less on a device of a
    smaller MTU (a VPN's) */
@@ -126,6 +128,11 @@ struct tcb {
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
     uint32_t snd_max;                   /* the highest snd_nxt has been (go-back-N lowers it) */
     uint32_t irs, rcv_nxt, adv_wnd;
+    /* delayed ACKs (RFC 1122 4.2.3.2; ack_now): told last, up to there;
+       one held back until ack_at; so many segments more are told of at once */
+    uint32_t acked_to;
+    uint64_t ack_at;
+    int quick;
     uint16_t mss;
     int nsyn;                           /* LISTEN: half-open connections (SYN_RCVD) */
     uint64_t orphan_until;              /* closed by its program and still finishing: aborted then */
@@ -466,6 +473,10 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     h->wnd = htons((uint16_t)(w >> shift));
     h->sum = 0;
     h->urg = 0;
+    if (flags & F_ACK) {
+        t->acked_to = t->rcv_nxt;
+        t->ack_at = 0;
+    }
     net_tx_opt = (struct net_tx_opt){ t->ttl, t->tos, t->oif };
     net_tx_mark = t->sock ? t->sock->mark : 0;
     net_fl = (struct net_flow){ .uid = t->uid };
@@ -631,6 +642,7 @@ static struct tcb *tcb_new(int bufs, struct cgroup *cg)
     }
     t->rto = t->rto_base = RTO_INIT;
     t->mss = MSS_DEFAULT;
+    t->quick = QUICK;
     t->data_out_at = t->data_in_at = t->ack_in_at = ticks;
     t->net = net_now();
     net_hold(t->net);
@@ -771,6 +783,7 @@ static void to_closed(struct tcb *t)
 {
     t->state = CLOSED;
     t->rto_at = 0;
+    t->ack_at = 0;
     wake(t);
     if (!t->sock && !t->listener)
         tcb_free(t);
@@ -1261,10 +1274,13 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32
                 t->rxt_mark = t->snd_max;
             }
         } else if (t->cwnd) {           /* Reno: slow start, then a segment a round trip */
+            /* (by the bytes, not the ACKs: one of two segments counts for
+               both, RFC 3465; more only as two, and after a timeout as one) */
+            uint32_t most = t->loss == LOSS_TIMEOUT ? t->mss : 2u * t->mss, by = acked < most ? acked : most;
             if (t->cwnd < t->ssthresh)
-                t->cwnd += acked < t->mss ? acked : t->mss;
+                t->cwnd += by;
             else
-                t->cwnd += t->mss * t->mss / t->cwnd ? t->mss * t->mss / t->cwnd : 1;
+                t->cwnd += t->mss * by / t->cwnd ? t->mss * by / t->cwnd : 1;
             if (t->cwnd > 4u * SBUF)
                 t->cwnd = 4u * SBUF;
         }
@@ -1332,6 +1348,32 @@ static void send_cookie(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dpo
     tmp.rport = sport;
     tmp.rcv_nxt = seq + 1;
     send_seg(&tmp, cookie_make(dst, dport, src, sport, seq, cookie_count(), mi), F_SYN | F_ACK, 0, 0);
+}
+
+/* data taken in order: is its ACK due at once? Not the odd full segment of
+   a stream that runs: the next one's tells of both, or the timer (DELACK).
+   At once: a segment that is not full (the end of what was sent), two, a
+   connection new, idle until now or just out of a gap, and where little of
+   the window is left */
+static int ack_now(struct tcb *t, size_t dlen)
+{
+    uint32_t held = t->rcv_nxt - t->acked_to;
+    if (t->quick > 0) {
+        t->quick--;
+        return 1;
+    }
+    return dlen < t->rcv_mss || held >= 2u * t->rcv_mss || t->adv_wnd < held + 4u * t->rcv_mss;
+}
+
+/* TCP_QUICKACK: at once from here on (and what is held back now), or not */
+void tcp_quickack(struct socket *s, int on)
+{
+    struct tcb *t = s->tcb;
+    if (!t || t->state == LISTEN)
+        return;
+    t->quick = on ? QUICK : 0;
+    if (on && t->ack_at)
+        send_seg(t, t->snd_nxt, F_ACK, 0, 0);
 }
 
 static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
@@ -1447,6 +1489,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         t->ack_in_at = ticks;
     if (dlen) {
         t->data_segs_in++;
+        if (ticks > t->data_in_at + RTO_MIN)
+            t->quick = QUICK;           /* (idle, or its sender's timer: it may send one and wait) */
         t->data_in_at = ticks;
         if (dlen > t->rcv_mss)
             t->rcv_mss = (uint16_t)dlen;
@@ -1543,6 +1587,7 @@ synchronized:
     }
     if (seq != t->rcv_nxt) {            /* ahead of us: one before it is late, or lost */
         t->ooo++;
+        t->quick = QUICK;
         int kept = keep_ahead(t, seq, ack, data, dlen);
         if ((flags & F_FIN) && fin_past_gap(t, seq, ack, dlen))
             kept = 1;
@@ -1623,7 +1668,7 @@ synchronized:
         to_closed(t);
         return;
     }
-    int need_ack = again;
+    int need_ack = again, late = 0;     /* late: may be held back */
     if (dlen && (t->state == ESTABLISHED || t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
         uint32_t n = rbuf_free(t);
         if (n > dlen)
@@ -1636,6 +1681,7 @@ synchronized:
         t->bytes_in += n;
         if (n < dlen)
             flags &= (uint8_t)~F_FIN;   /* the FIN comes after what we dropped */
+        late = !again && !t->nahead && n == dlen;
         take_ahead(t);
         need_ack = 1;
         wake(t);
@@ -1648,6 +1694,7 @@ synchronized:
         t->rcv_nxt++;
         t->fin_rcvd = 1;
         need_ack = 1;
+        late = 0;
         switch (t->state) {
         case ESTABLISHED:
             t->state = CLOSE_WAIT;
@@ -1667,8 +1714,10 @@ synchronized:
         }
         wake(t);
     }
-    if (need_ack)
+    if (need_ack && (!late || ack_now(t, dlen)))
         send_seg(t, t->snd_nxt, F_ACK, 0, 0);
+    else if (need_ack && !t->ack_at)
+        t->ack_at = ticks + DELACK;
     output(t);
 }
 
@@ -1765,6 +1814,8 @@ static void tcp_timer_held(void)
             t->loose = 1;               /* (deleted, the namespace took a minute to go, its interfaces with it) */
             net_put(t->net);
         }
+        if (t->ack_at && ticks >= t->ack_at)
+            send_seg(t, t->snd_nxt, F_ACK, 0, 0);
         if (t->dead_at && ticks >= t->dead_at &&
             (t->state == TIME_WAIT || (t->state == FIN_WAIT_2 && !t->sock))) {
             to_closed(t);
@@ -2260,11 +2311,16 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
     memcpy(buf, t->rbuf + t->rhead, k1);
     memcpy(buf + k1, t->rbuf, k - k1);
     if (!peek) {
-        uint32_t before = t->adv_wnd;
+        uint32_t before = t->adv_wnd - (t->rcv_nxt - t->acked_to);     /* (what of it is left) */
         t->rhead = (t->rhead + k) % RBUF;
         t->rlen -= k;
-        /* the window opened noticeably: tell the peer */
-        if (before < RBUF / 4 && rbuf_free(t) >= RBUF / 2 && t->state != CLOSED)
+        /* the window opened noticeably: tell the peer. Of the most it can
+           be: unscaled that is 65535, always under a quarter of RBUF, and
+           every read sent an ACK */
+        uint32_t most = (uint32_t)MAX_WINDOW << t->rcv_wscale;
+        if (most > RBUF)
+            most = RBUF;
+        if ((int32_t)before < (int32_t)(most / 4) && rbuf_free(t) >= most / 2 && t->state != CLOSED)
             send_seg(t, t->snd_nxt, F_ACK, 0, 0);
     }
     return (long)k;
@@ -2369,6 +2425,7 @@ void tcp_info(struct socket *s, void *out)
         if (t->maxseg && i.advmss > (uint32_t)t->maxseg)
             i.advmss = (uint32_t)t->maxseg;
         i.rtt = t->srtt_us, i.rttvar = t->rttvar_us, i.min_rtt = t->min_rtt_us;
+        i.ato = DELACK * (1000000 / HZ);
         i.total_retrans = t->resent;
         i.bytes_acked = t->bytes_acked, i.bytes_received = t->bytes_in;
         i.bytes_sent = t->bytes_out, i.bytes_retrans = t->bytes_resent;
