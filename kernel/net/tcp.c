@@ -105,6 +105,7 @@ static uint16_t mss_to(uint32_t rip)
 #define MAX_WINDOW 65535                /* the largest window field */
 
 #define AHEAD_MAX 16
+#define SACKED_MAX 32
 #define LOSS_FAST 1
 #define LOSS_TIMEOUT 2
 
@@ -137,8 +138,15 @@ struct tcb {
     uint32_t recover;                   /* ... until all sent when it was seen is acknowledged */
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
-    struct { uint32_t from, to; } ahead[AHEAD_MAX];     /* received past a gap, in rbuf at their places: sorted, apart */
+    struct span { uint32_t from, to; } ahead[AHEAD_MAX];    /* received past a gap, in rbuf at their places: sorted, apart */
     int nahead;
+    /* selective acknowledgement (RFC 2018, 6675): both ends' SYNs offered it */
+    uint8_t sack_offer, sack_ok;        /* ours carries the option; both did */
+    uint32_t late[4];                   /* where the last segments past a gap began, the newest first: told in this order */
+    struct span sacked[SACKED_MAX];     /* sent, and the peer has them past a gap: sorted, apart, all past snd_una */
+    int nsacked;
+    uint32_t high_rxt;                  /* LOSS_FAST: sent again up to here */
+    uint32_t rxt_mark;                  /* snd_max when snd_una's segment went again: later data arrived, that was lost too */
     int fin_wanted, fin_sent, fin_rcvd;
     uint64_t rto_at;                    /* retransmission deadline, 0: idle */
     uint32_t rto;
@@ -215,14 +223,177 @@ static void sbuf_get(struct tcb *t, uint32_t off, uint8_t *dst, uint32_t n)
     memcpy(dst + k, t->sbuf, n - k);
 }
 
-/* the window output may fill: the peer's, and Reno's */
-static uint32_t send_window(struct tcb *t)
+/* from..to into v (n of them, sorted, apart), one with those it touches:
+   its place, or -1: a new one and no room */
+static int span_add(struct span *v, int *n, int max, uint32_t from, uint32_t to)
+{
+    int i = 0, j;
+    while (i < *n && seq_lt(v[i].to, from))
+        i++;
+    for (j = i; j < *n && seq_le(v[j].from, to); j++) {
+        if (seq_lt(v[j].from, from))
+            from = v[j].from;
+        if (seq_lt(to, v[j].to))
+            to = v[j].to;
+    }
+    if (i == j && *n == max)
+        return -1;
+    if (i == j)
+        for (int m = (*n)++; m > i; m--)
+            v[m] = v[m - 1];
+    else if (j > i + 1) {
+        for (int m = j; m < *n; m++)
+            v[m - (j - i - 1)] = v[m];
+        *n -= j - i - 1;
+    }
+    v[i].from = from;
+    v[i].to = to;
+    return i;
+}
+
+/* ---- the sender's side of SACK: what the peer has of what is past
+   snd_una. The holes between: hole i ends where sacked[i] begins ---- */
+
+/* hole i is lost, not late (RFC 6675's IsLost, DupThresh 3): three spans, or more than two segments, arrived after it */
+static int hole_lost(const struct tcb *t, int i)
+{
+    uint32_t n = 0;
+    if (t->nsacked - i >= 3)
+        return 1;
+    for (; i < t->nsacked; i++)
+        n += t->sacked[i].to - t->sacked[i].from;
+    return n > 2u * t->mss;
+}
+
+/* what is thought to be under way (its pipe): sent, not arrived, not lost; and what was sent again */
+static uint32_t pipe_of(const struct tcb *t)
+{
+    uint32_t sum = 0, at = t->snd_una;
+    for (int i = 0; i <= t->nsacked; i++) {
+        uint32_t end = i < t->nsacked ? t->sacked[i].from : t->snd_max;
+        if (i == t->nsacked || !hole_lost(t, i))
+            sum += end - at;
+        if (seq_lt(at, t->high_rxt))
+            sum += (seq_lt(t->high_rxt, end) ? t->high_rxt : end) - at;
+        if (i < t->nsacked)
+            at = t->sacked[i].to;
+    }
+    return sum;
+}
+
+/* the next of the lost to send again: its length, or 0 */
+static uint32_t next_lost(const struct tcb *t, uint32_t *seq)
+{
+    uint32_t at = t->snd_una;
+    for (int i = 0; i < t->nsacked && hole_lost(t, i); i++) {
+        uint32_t end = t->sacked[i].from;
+        if (seq_lt(at, t->high_rxt))
+            at = t->high_rxt;
+        if (seq_lt(at, end)) {
+            *seq = at;
+            return end - at < t->mss ? end - at : t->mss;
+        }
+        at = t->sacked[i].to;
+    }
+    return 0;
+}
+
+/* of the bytes before seq, those the peer has */
+static uint32_t sacked_before(const struct tcb *t, uint32_t seq)
+{
+    uint32_t n = 0;
+    for (int i = 0; i < t->nsacked && seq_lt(t->sacked[i].from, seq); i++)
+        n += (seq_lt(t->sacked[i].to, seq) ? t->sacked[i].to : seq) - t->sacked[i].from;
+    return n;
+}
+
+/* snd_una moved on: what it passed (and a span at it: the peer has let
+   that go again, which it may) is no longer in the list */
+static void sacked_trim(struct tcb *t)
+{
+    int i = 0;
+    while (i < t->nsacked && seq_le(t->sacked[i].from, t->snd_una))
+        i++;
+    for (int m = i; i && m < t->nsacked; m++)
+        t->sacked[m - i] = t->sacked[m];
+    t->nsacked -= i;
+}
+
+/* a segment's options: its SACK blocks into the list; how many bytes are
+   new in it. Those not in what was sent past its ACK are passed over (a
+   duplicate told of, RFC 2883, among them); a FIN is not kept in it */
+static uint32_t sack_rx(struct tcb *t, uint32_t ack, const uint8_t *opt, size_t len)
+{
+    if (!t->sack_ok || seq_lt(ack, t->snd_una) || seq_lt(t->snd_max, ack))
+        return 0;
+    uint32_t was = sacked_before(t, t->snd_max), end = t->snd_una + t->slen;
+    if (seq_lt(t->snd_max, end))
+        end = t->snd_max;
+    for (size_t i = 0; i < len && opt[i];) {
+        if (opt[i] == 1) {
+            i++;
+            continue;
+        }
+        if (i + 1 >= len || opt[i + 1] < 2 || i + opt[i + 1] > len)
+            break;
+        for (size_t k = i + 2; opt[i] == 5 && k + 8 <= i + opt[i + 1]; k += 8) {
+            uint32_t v[2];
+            memcpy(v, opt + k, 8);
+            uint32_t from = ntohl(v[0]), to = ntohl(v[1]);
+            if (!seq_lt(ack, from) || !seq_lt(from, to) || seq_lt(t->snd_max, to))
+                continue;
+            if (seq_lt(end, to))
+                to = end;
+            if (!seq_lt(from, to) || span_add(t->sacked, &t->nsacked, SACKED_MAX, from, to) >= 0)
+                continue;
+            struct span *last = &t->sacked[SACKED_MAX - 1];
+            if (seq_lt(from, last->from)) {     /* (full: the first ones matter most) */
+                t->nsacked--;
+                span_add(t->sacked, &t->nsacked, SACKED_MAX, from, to);
+            }
+        }
+        i += opt[i + 1];
+    }
+    uint32_t now = sacked_before(t, t->snd_max);
+    return now > was ? now - was : 0;
+}
+
+/* the receiver's side: what is here past a gap, as an option (up to four
+   blocks, the newest segment's first, as RFC 2018 wants it) at o; its length */
+static size_t sack_put(const struct tcb *t, uint8_t *o)
+{
+    uint32_t said = 0;
+    int n = 0;
+    for (int k = 0; k < 4 + t->nahead && n < 4; k++) {
+        int i = k - 4;
+        if (k < 4)
+            for (i = 0; i < t->nahead && (seq_lt(t->late[k], t->ahead[i].from) || seq_le(t->ahead[i].to, t->late[k])); i++)
+                ;
+        if (i >= t->nahead || (said & 1u << i))
+            continue;
+        said |= 1u << i;
+        uint32_t v[2] = { htonl(t->ahead[i].from), htonl(t->ahead[i].to) };
+        memcpy(o + 4 + 8 * n++, v, 8);
+    }
+    if (!n)
+        return 0;
+    o[0] = o[1] = 1;
+    o[2] = 5;
+    o[3] = (uint8_t)(2 + 8 * n);
+    return 4 + 8 * (size_t)n;
+}
+
+/* what output may send with inflight bytes past snd_una sent: the peer's window's room, and Reno's */
+static uint32_t send_room(struct tcb *t, uint32_t inflight)
 {
     if (!t->cwnd) {                     /* (from the first data on: RFC 6928's ten segments) */
         t->cwnd = 10u * t->mss;
         t->ssthresh = 0xFFFFFFFFu;
     }
-    return t->snd_wnd < t->cwnd ? t->snd_wnd : t->cwnd;
+    /* (Reno's counts what is under way: what the peer has past a gap is not) */
+    uint32_t way = t->sack_ok && t->loss == LOSS_FAST ? pipe_of(t) : inflight - sacked_before(t, t->snd_nxt);
+    uint32_t room = t->snd_wnd > inflight ? t->snd_wnd - inflight : 0, c = t->cwnd > way ? t->cwnd - way : 0;
+    return room < c ? room : c;
 }
 
 /* a loss: half what is in flight, at least two segments (RFC 5681) */
@@ -243,7 +414,7 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
 {
     /* (off the stack, as every packet on the way out: a segment, its IP
        packet and its frame at once were most of a kernel stack) */
-    uint8_t *seg = kmalloc(sizeof(struct tcp_hdr) + 8 + len);
+    uint8_t *seg = kmalloc(sizeof(struct tcp_hdr) + 40 + len);
     if (!seg)
         return -ENOMEM;
     net_loop_defer(1);
@@ -267,8 +438,10 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
                                                   size_t len, uint8_t *seg)
 {
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
-    int ws = (flags & F_SYN) && t->ws_offer;
-    size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (ws ? 4 : 0);
+    int ws = (flags & F_SYN) && t->ws_offer, sk = (flags & F_SYN) && t->sack_offer;
+    size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (sk ? 4 : 0) + (ws ? 4 : 0);
+    if (t->nahead && t->sack_ok && !len && !(flags & (F_SYN | F_RST | F_FIN)))
+        hl += sack_put(t, seg + sizeof *h);     /* (data goes without: each segment past a gap is answered by itself) */
     t->segs_out++;
     h->sport = htons(t->lport);
     h->dport = htons(t->rport);
@@ -299,11 +472,18 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
             ours = (uint16_t)t->maxseg;
         seg[sizeof *h + 2] = (uint8_t)(ours >> 8);
         seg[sizeof *h + 3] = (uint8_t)ours;
+        uint8_t *o = seg + sizeof *h + 4;
+        if (sk) {                       /* NOP, NOP, SACK permitted */
+            o[0] = o[1] = 1;
+            o[2] = 4;
+            o[3] = 2;
+            o += 4;
+        }
         if (ws) {                       /* NOP, window scale */
-            seg[sizeof *h + 4] = 1;
-            seg[sizeof *h + 5] = 3;
-            seg[sizeof *h + 6] = 3;
-            seg[sizeof *h + 7] = RCV_WSCALE;
+            o[0] = 1;
+            o[1] = 3;
+            o[2] = 3;
+            o[3] = RCV_WSCALE;
         }
     }
     if (len)
@@ -587,13 +767,73 @@ static void to_closed(struct tcb *t)
         tcb_free(t);
 }
 
+/* n bytes at seq again, no further than what was sent; 0: nothing sent */
+static uint32_t resend(struct tcb *t, uint32_t seq, uint32_t n)
+{
+    uint32_t off = seq - t->snd_una, most = t->snd_max - t->snd_una < t->slen ? t->snd_max - t->snd_una : t->slen;
+    if (off >= most)
+        return 0;
+    if (n > most - off)
+        n = most - off;
+    t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
+    uint8_t *d = kmalloc(n);
+    if (!d)
+        return 0;
+    sbuf_get(t, off, d, n);
+    int r = send_seg(t, seq, F_ACK | F_PSH, d, n);
+    kfree(d);
+    if (r < 0 && r != IP_FILTERED)
+        return 0;
+    sent(t, n, 1);
+    return n;
+}
+
+/* the segment at snd_una was lost: it alone again (the peer keeps what
+   came after it: its next ACK jumps ahead). 0: there is none */
+static int resend_first(struct tcb *t)
+{
+    uint32_t inflight = t->snd_nxt - t->snd_una;
+    uint32_t n = inflight < t->slen ? inflight : t->slen;
+    if (n > t->mss)
+        n = t->mss;
+    if (t->nsacked && n > t->sacked[0].from - t->snd_una)
+        n = t->sacked[0].from - t->snd_una;
+    if (!n)
+        return 0;
+    if (!resend(t, t->snd_una, n))
+        t->out_blocked = 1;
+    else if (seq_lt(t->high_rxt, t->snd_una + n))
+        t->high_rxt = t->snd_una + n;
+    t->rxt_mark = t->snd_max;
+    t->rto_at = ticks + t->rto;
+    return 1;
+}
+
 /* Send what the window allows, then a FIN if one is wanted. */
 static void output(struct tcb *t)
 {
+    int fast = t->sack_ok && t->loss == LOSS_FAST;
+    int left = fast ? 3 : 0x7FFFFFFF;   /* (much lost at once leaves much room: not all of it in one burst) */
     if (t->state != ESTABLISHED && t->state != CLOSE_WAIT && t->state != FIN_WAIT_1 &&
         t->state != CLOSING && t->state != LAST_ACK)
         return;
-    for (;;) {
+    while (fast && left) {              /* what was lost first */
+        uint32_t seq, n = next_lost(t, &seq);
+        if (!n || pipe_of(t) + n > t->cwnd)
+            break;
+        if (!(n = resend(t, seq, n))) {
+            t->out_blocked = 1;
+            break;
+        }
+        t->high_rxt = seq + n;
+        arm(t);
+        left--;
+    }
+    for (; left; left--) {
+        /* (after a timeout: not what the peer has) */
+        for (int i = 0; i < t->nsacked && seq_le(t->sacked[i].from, t->snd_nxt); i++)
+            if (seq_lt(t->snd_nxt, t->sacked[i].to))
+                t->snd_nxt = t->sacked[i].to;
         uint32_t inflight = t->snd_nxt - t->snd_una;
         if (t->fin_sent)
             break;
@@ -602,8 +842,7 @@ static void output(struct tcb *t)
         uint32_t unsent = t->slen - inflight;
         if (!unsent)
             break;
-        uint32_t wnd = send_window(t);
-        uint32_t room = wnd > inflight ? wnd - inflight : 0;
+        uint32_t room = send_room(t, inflight);
         uint32_t n = unsent < room ? unsent : room;
         if (n > t->mss)
             n = t->mss;
@@ -611,6 +850,12 @@ static void output(struct tcb *t)
             break;
         if (n < t->mss && n < unsent && inflight)
             break;                      /* the window's fault, not the data's: wait for more of it */
+        for (int i = 0; i < t->nsacked; i++)
+            if (seq_lt(t->snd_nxt, t->sacked[i].from)) {
+                if (n > t->sacked[i].from - t->snd_nxt)
+                    n = t->sacked[i].from - t->snd_nxt;
+                break;
+            }
         uint32_t seq = t->snd_nxt, max_was = t->snd_max;
         t->snd_nxt += n;
         if (seq_lt(t->snd_max, t->snd_nxt))
@@ -619,7 +864,7 @@ static void output(struct tcb *t)
         /* new data: time it. Set before it goes: to ourselves its ACK comes
            back inside send_seg (set after, the next write's ACK ended it,
            however much later: the program's pauses were in the round trip) */
-        int timed = !t->rtt_on && seq_le(max_was, seq);
+        int timed = !t->rtt_on && !fast && seq_le(max_was, seq);     /* (in a recovery its ACK waits for the gap) */
         if (timed) {
             t->rtt_on = 1;
             t->rtt_seq = seq + n;
@@ -766,7 +1011,7 @@ static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dpo
     return p.best;
 }
 
-/* a SYN's options: the MSS into t; the window scale it offers, or -1 */
+/* a SYN's options: the MSS into t, and sack_ok; the window scale it offers, or -1 */
 static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
 {
     size_t i = 0;
@@ -791,6 +1036,8 @@ static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
         }
         if (kind == 3 && opt[i + 1] == 3 && i + 2 < len)
             ws = opt[i + 2] > 14 ? 14 : opt[i + 2];     /* (RFC 7323: 14 at most) */
+        if (kind == 4 && opt[i + 1] == 2)
+            t->sack_ok = 1;             /* (the peer's half: the caller asks for ours) */
         i += opt[i + 1];
     }
     return ws;
@@ -844,26 +1091,11 @@ static void rtt_us_sample(struct tcb *t, uint64_t since)
     t->rttvar_us = (uint32_t)((int32_t)t->rttvar_us + (a - (int32_t)t->rttvar_us) / 4);
 }
 
-/* the segment at snd_una was lost: it alone again (the peer keeps what
-   came after it: its next ACK jumps ahead). 0: there is none */
-static int resend_first(struct tcb *t)
+/* a segment's ACK where the connection is up: 0, one to drop (RFC 5961's
+   check: of nothing we sent, or older than any window could have been) */
+static int ack_ok(struct tcb *t, uint32_t ack)
 {
-    uint32_t inflight = t->snd_nxt - t->snd_una;
-    uint32_t n = inflight < t->slen ? inflight : t->slen;
-    if (n > t->mss)
-        n = t->mss;
-    if (!n)
-        return 0;
-    t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
-    uint8_t *d = kmalloc(n);
-    if (d) {
-        sbuf_get(t, 0, d, n);
-        if (send_seg(t, t->snd_una, F_ACK | F_PSH, d, n) >= 0)
-            sent(t, n, 1);
-        kfree(d);
-    }
-    t->rto_at = ticks + t->rto;
-    return 1;
+    return !seq_lt(t->snd_max, ack) && !seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale));
 }
 
 /* Data past a gap, seq not rcv_nxt: kept at its place in rbuf (which the
@@ -873,35 +1105,18 @@ static int resend_first(struct tcb *t)
 static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *data, size_t dlen)
 {
     uint32_t off = seq - t->rcv_nxt, room = rbuf_free(t);
-    if (!dlen || off >= room || !t->rbuf || (!t->sock && !t->listener) || t->closing || seq_lt(t->snd_max, ack) ||
-        seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale)) ||
+    if (!dlen || off >= room || !t->rbuf || (!t->sock && !t->listener) || t->closing || !ack_ok(t, ack) ||
         (t->state != ESTABLISHED && t->state != FIN_WAIT_1 && t->state != FIN_WAIT_2))
         return 0;
-    uint32_t n = room - off < dlen ? room - off : (uint32_t)dlen, from = seq, to = seq + n;
-    int i = 0, j;
-    while (i < t->nahead && seq_lt(t->ahead[i].to, from))
-        i++;
-    for (j = i; j < t->nahead && seq_le(t->ahead[j].from, to); j++) {   /* those it touches: one with it */
-        if (seq_lt(t->ahead[j].from, from))
-            from = t->ahead[j].from;
-        if (seq_lt(to, t->ahead[j].to))
-            to = t->ahead[j].to;
-    }
-    if (i == j && t->nahead == AHEAD_MAX)
+    uint32_t n = room - off < dlen ? room - off : (uint32_t)dlen;
+    if (span_add(t->ahead, &t->nahead, AHEAD_MAX, seq, seq + n) < 0)
         return 1;                       /* (too many gaps: dropped, and told where we are) */
     uint32_t at = (t->rhead + t->rlen + off) % RBUF, k = RBUF - at < n ? RBUF - at : n;
     memcpy(t->rbuf + at, data, k);
     memcpy(t->rbuf, data + k, n - k);
-    if (i == j)
-        for (int m = t->nahead++; m > i; m--)
-            t->ahead[m] = t->ahead[m - 1];
-    else if (j > i + 1) {
-        for (int m = j; m < t->nahead; m++)
-            t->ahead[m - (j - i - 1)] = t->ahead[m];
-        t->nahead -= j - i - 1;
-    }
-    t->ahead[i].from = from;
-    t->ahead[i].to = to;
+    for (int m = 3; m > 0; m--)
+        t->late[m] = t->late[m - 1];
+    t->late[0] = seq;
     return 1;
 }
 
@@ -922,10 +1137,15 @@ static void take_ahead(struct tcb *t)
 }
 
 /* our sent data acknowledged up to ack; pure: the segment had no data,
-   SYN or FIN (a duplicate ACK if it acknowledges nothing new) */
-static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
+   SYN or FIN (a duplicate ACK if it acknowledges nothing new); news:
+   the bytes its SACK blocks told of for the first time (with SACK that,
+   whatever else the segment is, makes it a duplicate ACK) */
+static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32_t news)
 {
-    if (pure && ack == t->snd_una && t->snd_nxt != t->snd_una && wnd == t->snd_wnd) {
+    if (t->sack_ok) {
+        if (news && ack == t->snd_una)
+            t->dupacks++;
+    } else if (pure && ack == t->snd_una && t->snd_nxt != t->snd_una && wnd == t->snd_wnd) {
         t->dupacks++;
         if (t->loss == LOSS_FAST) {
             t->cwnd += t->mss;          /* (one more has left the network: room for a new one) */
@@ -969,8 +1189,10 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
                 t->loss = 0;
                 t->cwnd = t->ssthresh;
             } else {                    /* up to the next one lost: that one now, not at the timeout */
-                next_gap = 1;
-                t->cwnd = (t->cwnd > acked ? t->cwnd - acked : 0) + t->mss;
+                next_gap = !t->sack_ok || seq_le(t->high_rxt, ack);     /* (SACK: unless it went already) */
+                if (!t->sack_ok)
+                    t->cwnd = (t->cwnd > acked ? t->cwnd - acked : 0) + t->mss;
+                t->rxt_mark = t->snd_max;
             }
         } else if (t->cwnd) {           /* Reno: slow start, then a segment a round trip */
             if (t->cwnd < t->ssthresh)
@@ -983,6 +1205,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
         if (t->loss == LOSS_TIMEOUT && seq_le(t->recover, ack))
             t->loss = 0;
         t->snd_una = ack;
+        sacked_trim(t);
         t->stuck_since = ticks;
         t->retries = 0, t->soft_err = 0;
         t->dupacks = 0;
@@ -999,6 +1222,17 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
     }
     if (seq_le(t->snd_una, ack))
         t->snd_wnd = wnd;
+    if (!t->nsacked)
+        return;
+    if (!t->loss && (t->dupacks >= 3 || hole_lost(t, 0))) {     /* a loss: made good (RFC 6675), the rest by output */
+        t->recover = t->snd_max;
+        cwnd_loss(t, 0);
+        t->high_rxt = t->snd_una;
+        if (resend_first(t))
+            t->loss = LOSS_FAST;
+    } else if (t->loss == LOSS_FAST && seq_lt(t->rxt_mark + 2u * t->mss, t->sacked[t->nsacked - 1].to)) {
+        resend_first(t);                /* what was sent after it arrived: it was lost again */
+    }
 }
 
 /* established: onto its listener's accept queue (there is one: callers
@@ -1139,6 +1373,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         t->nsyn++;
         int pws = parse_mss(c, seg + sizeof *h, hl - sizeof *h);
         c->ws_offer = pws >= 0;         /* (our SYN-ACK offers one only if the SYN did) */
+        c->sack_offer = c->sack_ok = c->sack_ok && net_nif()->tcp_sack != 0;
         set_wscale(c, pws);
         set_iss(c);
         arm(c);
@@ -1172,7 +1407,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             return;
         t->irs = seq;
         t->rcv_nxt = seq + 1;
+        t->sack_ok = 0;
         set_wscale(t, parse_mss(t, seg + sizeof *h, hl - sizeof *h));
+        t->sack_ok = t->sack_ok && t->sack_offer;
         if (flags & F_ACK) {
             if (!t->retries)
                 rtt_us_sample(t, t->syn_ns);
@@ -1250,6 +1487,11 @@ synchronized:
             send_seg(t, t->snd_nxt, F_ACK, 0, 0);       /* (at once, each time: three tell the sender) */
         else
             oow_ack(t);
+        /* its ACK counts all the same (both ends sending, one's loss kept the other's recovery waiting) */
+        if ((t->state == ESTABLISHED || t->state == CLOSE_WAIT) && seq - t->rcv_nxt < rbuf_free(t) && ack_ok(t, ack)) {
+            take_ack(t, ack, swnd, dlen == 0 && !(flags & F_FIN), sack_rx(t, ack, seg + sizeof *h, hl - sizeof *h));
+            output(t);
+        }
         return;
     }
     t->heard_at = ticks;
@@ -1280,12 +1522,12 @@ synchronized:
     /* RFC 5961's ACK check: of nothing we sent, or older than any window
        could have been: an ACK back, and the segment dropped (before, its
        data was taken whatever the ACK said) */
-    if (seq_lt(t->snd_max, ack) || seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale))) {
+    if (!ack_ok(t, ack)) {
         oow_ack(t);
         return;
     }
 
-    take_ack(t, ack, swnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)));
+    take_ack(t, ack, swnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)), sack_rx(t, ack, seg + sizeof *h, hl - sizeof *h));
     int fin_acked = t->fin_sent && t->snd_una == t->snd_nxt;
     if (fin_acked)
         orphan_slim(t);
@@ -1454,6 +1696,8 @@ static void tcp_timer_held(void)
                     t->loss = LOSS_TIMEOUT;
                     t->recover = t->snd_max;
                     t->snd_nxt = t->snd_una;
+                    if (t->retries > 1)
+                        t->nsacked = 0;         /* (the peer may let go of what it had: RFC 2018) */
                     t->rtt_on = 0;              /* (Karn) */
                     t->dupacks = 0;
                     if (t->fin_sent) {
@@ -1576,6 +1820,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     opts_from(t, s);
     t->stuck_since = ticks;
     t->ws_offer = 1;                    /* (scaled only if the SYN-ACK has one too) */
+    t->sack_offer = net_nif()->tcp_sack != 0;
     s->tcb = t;
     s->lip = t->lip;
     s->rip = ip;
@@ -1650,6 +1895,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     opts_from(t, s);
     t->stuck_since = ticks;
     t->ws_offer = 1;
+    t->sack_offer = net_nif()->tcp_sack != 0;
     s->tcb = t;
     s->in6 = 1;
     memcpy(s->lip6, src6, 16);
@@ -1958,7 +2204,7 @@ void tcp_linger(struct socket *s)
 /* TCP_INFO: struct tcp_info as of Linux 5.19 (to tcpi_rehash; a reader
    sees by the length what a kernel knows). In segments where Linux has
    segments. 0: what is not measured here (delivery rate, busy times,
-   the receiver's round trip; no SACK, no ECN) */
+   the receiver's round trip; no ECN) */
 struct tcp_info_k {
     uint8_t state, ca_state, retransmits, probes, backoff, options, wscale, app_limited;
     uint32_t rto, ato, snd_mss, rcv_mss, unacked, sacked, lost, retrans, fackets;
@@ -1995,10 +2241,11 @@ void tcp_info(struct socket *s, void *out)
     i.rcv_ssthresh = i.rcv_space = RBUF;
     if (t) {
         uint32_t out_now = t->snd_nxt - t->snd_una, data = t->fin_sent && out_now ? out_now - 1 : out_now;
-        i.ca_state = t->retries && t->state != SYN_SENT && t->state != SYN_RCVD ? 4 : 0;       /* TCP_CA_Loss, _Open */
+        i.ca_state = t->retries && t->state != SYN_SENT && t->state != SYN_RCVD ? 4 : t->loss == LOSS_FAST ? 3 : 0;       /* TCP_CA_Loss, _Recovery, _Open */
         i.retransmits = i.backoff = (uint8_t)t->retries;
         i.probes = (uint8_t)t->probes;
-        i.options = t->rcv_wscale ? 4 : 0;              /* TCPI_OPT_WSCALE */
+        i.options = (uint8_t)((t->rcv_wscale ? 4 : 0) | (t->sack_ok ? 2 : 0));     /* TCPI_OPT_WSCALE, _SACK */
+        i.sacked = (sacked_before(t, t->snd_max) + t->mss - 1) / t->mss;
 #if defined __BYTE_ORDER__ && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
         i.wscale = (uint8_t)(t->snd_wscale << 4 | t->rcv_wscale);      /* (two bit fields: the first is the high one) */
 #else

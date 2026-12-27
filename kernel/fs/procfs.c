@@ -1858,6 +1858,7 @@ static const struct {
 } sc_ints[] = {
     { "sys/net/ipv4/tcp_syncookies", &sc_syncookies, 1u << 1 },
     { "sys/net/ipv4/tcp_rfc1337", &netif.tcp_rfc1337, 3 },
+    { "sys/net/ipv4/tcp_sack", &netif.tcp_sack, 3 },
     { "sys/net/ipv4/conf/all/rp_filter", &netif.ip_rp_filter[0], 7 },
     { "sys/net/ipv4/conf/default/rp_filter", &netif.ip_rp_filter[1], 7 },
     { "sys/net/ipv4/conf/all/promote_secondaries", &netif.ip_promote[0], 3 },
@@ -1896,6 +1897,8 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     }
     if (at == &netif.tcp_rfc1337)
         at = &net_nif()->tcp_rfc1337;
+    if (at == &netif.tcp_sack)
+        at = &net_nif()->tcp_sack;
     int v = *at;
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)

@@ -6,7 +6,10 @@
    because our ACK was lost is acknowledged again. Sending: the third
    duplicate ACK brings the lost segment, an ACK up to the next one lost
    that one, neither waiting for the timer; after a timeout an ACK of
-   everything is taken, the FIN's too. Root. "tcplosstest: ok". The same on
+   everything is taken, the FIN's too. Selective acknowledgement (RFC
+   2018): offered to a peer that offers it, what is here past a gap told,
+   the newest first; what the peer says it has is not sent again, and all
+   it misses goes in one round trip. Root. "tcplosstest: ok". The same on
    Linux. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -82,10 +85,14 @@ static void ip_hdr(uint8_t *p, uint32_t src, uint32_t dst, int proto, size_t len
 static uint8_t pat(uint32_t i) { return (uint8_t)(i * 7 + (i >> 8) * 3); }
 
 /* a segment from the peer; n bytes of the pattern from place at on */
+static int offer_sack;                  /* our SYN: SACK permitted */
+static uint32_t blk[8];                 /* the next segment's SACK blocks: from, to; nblk of them */
+static int nblk;
+
 static void out(int sport, int dport, uint32_t seq, uint32_t ack, int flags, uint32_t at, size_t n)
 {
     static uint8_t p[2048], ph[2048];
-    size_t hl = flags & F_SYN ? 24 : 20;
+    size_t hl = flags & F_SYN ? offer_sack ? 28 : 24 : nblk ? 24 + 8 * (size_t)nblk : 20;
     uint8_t *t = p + 20;
     memset(t, 0, hl);
     put16(t, (uint32_t)sport);
@@ -97,6 +104,14 @@ static void out(int sport, int dport, uint32_t seq, uint32_t ack, int flags, uin
     put16(t + 14, 65535);
     if (flags & F_SYN)
         t[20] = 2, t[21] = 4, put16(t + 22, MSS);
+    if ((flags & F_SYN) && offer_sack)
+        t[24] = t[25] = 1, t[26] = 4, t[27] = 2;
+    if (!(flags & F_SYN) && nblk) {
+        t[20] = t[21] = 1, t[22] = 5, t[23] = (uint8_t)(2 + 8 * nblk);
+        for (int i = 0; i < 2 * nblk; i++)
+            put32(t + 24 + 4 * i, blk[i]);
+        nblk = 0;
+    }
     for (size_t i = 0; i < n; i++)
         t[hl + i] = pat(at + (uint32_t)i);
     put32(ph, PEER);
@@ -114,6 +129,8 @@ struct seg {
     uint32_t seq, ack;
     int flags;
     size_t dlen;
+    int sackok, n;                      /* SACK permitted; blocks */
+    uint32_t b[8];
 };
 
 /* the next packet out of the TUN within ms: 1 and its bytes, or 0 */
@@ -152,6 +169,20 @@ static int tcp_in(int sport, uint32_t dst, int dport, struct seg *s, int ms)
         s->ack = get32(t + 8);
         s->flags = t[13];
         s->dlen = n - ihl - (size_t)(t[12] >> 4) * 4;
+        s->sackok = s->n = 0;
+        for (int o = 20, end = (t[12] >> 4) * 4; o < end && t[o];) {
+            if (t[o] == 1) {
+                o++;
+                continue;
+            }
+            if (t[o] == 4)
+                s->sackok = 1;
+            if (t[o] == 5)
+                for (s->n = 0; s->n < (t[o + 1] - 2) / 4; s->n++)
+                    s->b[s->n] = get32(t + o + 2 + 4 * s->n);
+            o += t[o + 1];
+        }
+        s->n /= 2;
         return 1;
     }
 }
@@ -213,6 +244,7 @@ static int up(struct conn *c)
         return -1;
     }
     c->us = s.seq + 1;
+    check("SACK in the SYN-ACK if the SYN had it", s.sackok == offer_sack);
     out(c->pport, lport, c->peer, c->us, F_ACK, 0, 0);
     c->fd = accept(lfd, 0, 0);
     return c->fd < 0 ? -1 : 0;
@@ -402,6 +434,102 @@ static void sending(void)
     close(c.fd);
 }
 
+/* the last ACK that comes says upto and these blocks (from, to; n of them) */
+static int says(struct conn *c, uint32_t upto, int n, uint32_t f0, uint32_t t0, uint32_t f1, uint32_t t1)
+{
+    struct seg s, l;
+    int any = 0;
+    while (tcp_in(c->lport, PEER, c->pport, &s, 60))
+        l = s, any = 1;
+    return any && l.ack - c->peer == upto && l.n == n && (n < 1 || (l.b[0] - c->peer == f0 && l.b[1] - c->peer == t0)) &&
+           (n < 2 || (l.b[2] - c->peer == f1 && l.b[3] - c->peer == t1));
+}
+
+static void sack(struct conn *c, uint32_t upto, int n, uint32_t f0, uint32_t t0, uint32_t f1, uint32_t t1)
+{
+    uint32_t v[4] = { f0, t0, f1, t1 };
+    for (int i = 0; i < 2 * n; i++)
+        blk[i] = c->us + v[i] * MSS;
+    nblk = n;
+    ack(c, upto * MSS);
+}
+
+static void sacking(void)
+{
+    struct conn c;
+    struct seg s;
+    offer_sack = 1;
+    if (up(&c) < 0)
+        return;
+    uint8_t ti[104] = { 0 };
+    socklen_t tl = sizeof ti;
+    check("TCP_INFO: TCPI_OPT_SACK", getsockopt(c.fd, IPPROTO_TCP, 11, ti, &tl) == 0 && (ti[5] & 2));
+    /* receiving */
+    data(&c, 0, 500);
+    check("in order: no blocks", says(&c, 500, 0, 0, 0, 0, 0));
+    data(&c, 1000, 500);
+    check("a gap: a block", says(&c, 500, 1, 1000, 1500, 0, 0));
+    data(&c, 1500, 500);
+    check("it grows", says(&c, 500, 1, 1000, 2000, 0, 0));
+    data(&c, 3000, 500);
+    check("a second gap: the newest first", says(&c, 500, 2, 3000, 3500, 1000, 2000));
+    data(&c, 2000, 100);
+    check("the first grows: it first", says(&c, 500, 2, 1000, 2100, 3000, 3500));
+    data(&c, 500, 500);
+    check("the first gap filled: the other left", says(&c, 2100, 1, 3000, 3500, 0, 0));
+    data(&c, 2100, 900);
+    check("all here: none", says(&c, 3500, 0, 0, 0, 0, 0) && got(&c, 0, 3500));
+    close(c.fd);
+    quiet(&c);
+
+    /* sending: of ten, the first, the third and the fifth lost */
+    if (up(&c) < 0)
+        return;
+    put(&c, 0, 10 * MSS);
+    check("ten segments", all_sent(&c, 10 * MSS));
+    sack(&c, 0, 1, 1, 2, 0, 0);
+    sack(&c, 0, 2, 3, 4, 1, 2);
+    for (uint32_t k = 6; k <= 10; k++) {
+        blk[4] = c.us + 1 * MSS, blk[5] = c.us + 2 * MSS;
+        blk[0] = c.us + 5 * MSS, blk[1] = c.us + k * MSS, blk[2] = c.us + 3 * MSS, blk[3] = c.us + 4 * MSS;
+        nblk = 3;
+        ack(&c, 0);
+    }
+    int seen[10] = { 0 };
+    while (tcp_in(c.lport, PEER, c.pport, &s, 120))
+        if (s.dlen && (s.seq - c.us) / MSS < 10)
+            seen[(s.seq - c.us) / MSS]++;
+    check("all three again, before any is acknowledged", seen[0] && seen[2] && seen[4]);
+    check("... and nothing the peer has", !(seen[1] + seen[3] + seen[5] + seen[6] + seen[7] + seen[8] + seen[9]));
+    ack(&c, 10 * MSS);
+    quiet(&c);
+    /* a timeout: of four the peer has the second */
+    uint32_t at = grow(&c, 10 * MSS), a = at / MSS;
+    put(&c, at, 4 * MSS);
+    check("four", all_sent(&c, at + 4 * MSS));
+    sack(&c, a, 1, a + 1, a + 2, 0, 0);
+    check("the first again", sent_at(&c, at, 2000));
+    int second = 0, third = 0;
+    ack(&c, at + 2 * MSS);
+    while (!third && tcp_in(c.lport, PEER, c.pport, &s, 2000)) {
+        second += s.dlen && s.seq - c.us == at + MSS;
+        third += s.dlen && s.seq - c.us == at + 2 * MSS;
+    }
+    check("then the third, not the second", third && !second);
+    ack(&c, at + 4 * MSS);
+    quiet(&c);
+    /* nonsense in the blocks: passed over */
+    put(&c, at + 4 * MSS, MSS);
+    check("one more", sent_at(&c, at + 4 * MSS, 1000));
+    sack(&c, a + 4, 2, a + 90, a + 95, a + 1, a - 3);
+    sack(&c, a + 4, 2, a + 5, a + 4, 0, a + 200);
+    ack(&c, at + 5 * MSS);
+    put(&c, at + 5 * MSS, MSS);
+    check("and it goes on", sent_at(&c, at + 5 * MSS, 1000));
+    ack(&c, at + 6 * MSS);
+    close(c.fd);
+}
+
 int main(void)
 {
     if ((tun = tun_make("tl0", IFF_TUN_)) < 0 || if_up("tl0", US, 0xffffff00u) < 0) {
@@ -418,6 +546,7 @@ int main(void)
     lport = ntohs(a.sin_port);
     receiving();
     sending();
+    sacking();
     printf("tcplosstest: %s\n", bad ? "FAILED" : "ok");
     return bad;
 }
