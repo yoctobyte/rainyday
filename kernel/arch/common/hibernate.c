@@ -221,6 +221,7 @@ int arch_hibernate(struct blkdev *d)
     wake_others();
     rtc_resume();
     pci_resume_all();
+    hib_pci_resumed();
     if (me)
         arch_switch_in(me);
     return r;

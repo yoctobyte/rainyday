@@ -462,3 +462,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   its process's traps arrive on. RAM past a 32-bit kernel's reach is no part of an image. s4test.sh ARCH=i686 ok: 1 and 3 CPUs, TWICE
   with 4, FULL, DAMAGE, SWAP=1, DEVS=pci, 4 GB, pti=on; s3test.sh ARCH=i686 ok: 1 and 3 CPUs, virtio-net and e1000; archtest i686.
   x86-64 again: TWICE, FULL, TLS32, IOMMU, SWAP=1, s3test with 3. All in QEMU (KVM): no hardware seen.
+- 2026-12-27: **ppc64le hibernates**: arch/common/hibernate.c with a small part of its own (hibernate.c, hibstub.S). RTAS turns the
+  other CPUs off (stop-self) and on; the last step copies with translation off, from the kernel's own code. An MSI's source number is
+  the firmware's to give and may be another after: asked for again once PCI's configuration is back (a throwaway kernel that asked
+  in the other order got other numbers for all four devices: network, keys and disks went on). s4test.sh ARCH=ppc64le ok: 1 CPU,
+  TWICE with 4, FULL with 3, DAMAGE, SWAP=1, DEVS=pci, POWER10, 4 GB; archtest ppc64le. QEMU (TCG) only.

@@ -27,6 +27,7 @@ void ipi_handle(void)
 void secondary_main(void);
 void secondary_main(void)
 {
+    smp_unparked();
     cpu_init();
     mmu_cpu_init();
     xics_cpu_init();

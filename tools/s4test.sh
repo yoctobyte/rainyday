@@ -34,7 +34,7 @@
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=i686: as x86-64 (KERNEL its rainyday.elf);
 #   ARCH=aarch64, riscv64, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
-#   or 2, virt,aia=aplic-imsic; CPU=cortex-a57), its busybox and programs as units.sh's)
+#   or 2, virt,aia=aplic-imsic; CPU=cortex-a57; ARCH=ppc64le: on pseries), its busybox and programs as units.sh's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -284,7 +284,9 @@ EOS
 machine=(-enable-kvm -machine "${MACHINE:-pc}")
 case $arch in aarch64) machine=(-machine "${MACHINE:-virt,gic-version=3}" -cpu "${CPU:-cortex-a57}") ;;
   riscv64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-rv64}") ;;
-  loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;; esac
+  loongarch64) machine=(-machine "${MACHINE:-virt}" -cpu "${CPU:-la464}") ;;
+  ppc64le) machine=(-machine "${MACHINE:-pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off}" -cpu "${CPU:-power9}") ;; esac
+qemu_arch=${arch/i686/i386}; qemu_arch=${qemu_arch%le}
 soft=0; [[ $arch == riscv64 ]] && soft=33          # (its machine_halt ends by QEMU's test device)
 [[ -n ${IOMMU:-} ]] && machine=(-enable-kvm -machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 drives=(-drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio")
@@ -302,7 +304,7 @@ if [[ -n ${DEVS:-} ]]; then
 fi
 keys() { [[ -z ${DEVS:-} ]] || while sleep 1; do echo "sendkey a"; done; }
 qemu() {
-  timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 || $arch == i686 ]] && echo 120 || echo 400)}" "qemu-system-${arch/i686/i386}" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
+  timeout -k 5 "${TIMEOUT:-$([[ $arch == x86_64 || $arch == i686 ]] && echo 120 || echo 400)}" "qemu-system-$qemu_arch" "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
     -kernel "$kernel" -initrd "$work/root.cpio" -append "$([[ $1 == 1b ]] || echo resume=/dev/vda${ro-${offset:+ resume_offset=$offset}})${GATE:+ vfio-pci.ids=1b36:0010}${TWICE:+ s4twice}${FULL:+ s4full}${DEVS:+ s4devs}${APPEND:+ $APPEND}" -display none -no-reboot $([[ -n ${DEVS:-} ]] || echo -nic none) \
     "${drives[@]}" "${gate[@]}" ${QEMU_EXTRA:-} -serial "file:$work/console$1" < <(keys) >/dev/null 2>&1
 }

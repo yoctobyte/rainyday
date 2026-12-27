@@ -162,6 +162,19 @@ void msi_free(int line)
     msi_of[line] = 0;
 }
 
+/* a source for the line, the function's first message */
+static int msi_ask(uint32_t rid, int line, int msix)
+{
+    uint32_t got, src[2];               /* (the source, whether it is a level) */
+    if (ask_msi(rid, msix ? 4 : 3, 1, &got) != 0 || got < 1)
+        return -1;
+    msi_of[line] = rid + 1;
+    if (rtas_call(query_source, 4, 3, src, rid << 8, pci_buid_hi, pci_buid_lo, 0u) != 0)
+        return -1;
+    source[line] = src[0];
+    return 0;
+}
+
 /* RTAS has written the message into the device: read it there, for a caller
    that writes it itself. Which kind is wanted: dev/pci.c turns MSI-X's
    "all masked" on before it asks. */
@@ -170,13 +183,9 @@ int msi_message(uint32_t rid, int line, uint64_t *address, uint32_t *data)
     struct pci_dev d = { .bus = (uint8_t)(rid >> 8), .dev = (uint8_t)(rid >> 3 & 31), .fn = (uint8_t)(rid & 7) };
     int cap = pci_cap(&d, 0x05), x = pci_cap(&d, 0x11);
     int msix = x && (pci_read32(&d, (uint8_t)x) >> 30 & 1);
-    uint32_t got, src[2];               /* (the source, whether it is a level) */
     if (line < 1 || line >= NLINES || source[line] != NO_SOURCE || (!msix && !cap))
         return -EINVAL;
-    if (ask_msi(rid, msix ? 4 : 3, 1, &got) != 0 || got < 1)
-        return -EIO;
-    msi_of[line] = rid + 1;
-    if (rtas_call(query_source, 4, 3, src, rid << 8, pci_buid_hi, pci_buid_lo, 0u) != 0)
+    if (msi_ask(rid, line, msix) < 0)
         return -EIO;
     if (msix) {
         uint32_t table = pci_read32(&d, (uint8_t)(x + 4));
@@ -190,8 +199,43 @@ int msi_message(uint32_t rid, int line, uint64_t *address, uint32_t *data)
         *address = pci_read32(&d, (uint8_t)(cap + 4)) | (wide ? (uint64_t)pci_read32(&d, (uint8_t)(cap + 8)) << 32 : 0);
         *data = pci_read32(&d, (uint8_t)(cap + (wide ? 12 : 8))) & 0xFFFF;
     }
-    source[line] = src[0];
     return turn(line, 1) == 0 ? 0 : -EIO;
+}
+
+/* ---- hibernation ---- */
+
+void xics_suspend(void)
+{
+    for (int i = 1; i < NLINES; i++)
+        if (on[i])
+            rtas_call(int_off, 1, 1, 0, source[i]);
+}
+
+void xics_resume(void)
+{
+    for (int i = 1; i < NLINES; i++)
+        if (on[i] && !msi_of[i])
+            turn(i, 1);
+}
+
+/* the sources of messages are the firmware's to give, and the kernel that
+   booted meanwhile had some for these devices: given back, and new ones
+   asked for, which may have other numbers */
+void xics_msi_resume(void)
+{
+    uint32_t got;
+    for (int i = 1; i < NLINES; i++)
+        if (msi_of[i])
+            ask_msi(msi_of[i] - 1, 1, 0, &got);
+    for (int i = 1; i < NLINES; i++) {
+        if (!msi_of[i])
+            continue;
+        uint32_t rid = msi_of[i] - 1;
+        struct pci_dev d = { .bus = (uint8_t)(rid >> 8), .dev = (uint8_t)(rid >> 3 & 31), .fn = (uint8_t)(rid & 7) };
+        int x = pci_cap(&d, 0x11), was = on[i];
+        if (msi_ask(rid, i, x && (pci_read32(&d, (uint8_t)x) >> 30 & 3)) < 0 || (was && turn(i, 1) < 0))
+            kprintf("rainyday: hibernation: no messages from %02x:%02x.%x any more\n", d.bus, d.dev, d.fn);
+    }
 }
 
 /* ---- one came ---- */

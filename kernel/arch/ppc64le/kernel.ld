@@ -14,7 +14,7 @@ SECTIONS
                                            initramfs behind the segments' sizes, added up) */
     } :text
     _etext = .;
-    .data : AT(ADDR(.data) - 0xC000000000400000) { *(.data .data.*) *(.sdata .sdata.*) . = ALIGN(256); } :data
+    .data : AT(ADDR(.data) - 0xC000000000400000) { __data_start = .; *(.data .data.*) *(.sdata .sdata.*) . = ALIGN(256); } :data
     .got : AT(ADDR(.got) - 0xC000000000400000) { *(.got .toc .got.*) . = ALIGN(4096); } :data
     __bss_start = .;
     .bss : AT(ADDR(.bss) - 0xC000000000400000) { *(.bss.pages) *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(4096); } :data

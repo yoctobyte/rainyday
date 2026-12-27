@@ -7,6 +7,7 @@
 
 #define DIRECT_MAP      0xC000000000000000
 #define ARCH_IMAGE_OFFSET 0
+#define ARCH_HIBERNATE                       /* hibernate.c */
 #define ARCH_KERNEL_DELTA                   /* (boot.S's kernel_delta: 0x400000 always) */
 #define KERNEL_VMA      0xC000000000400000  /* the image, where firmware puts it */
 #define RAM_BASE        0x0

@@ -66,6 +66,9 @@ extern uint32_t pci_buid_hi, pci_buid_lo;               /* rtas.c: the PCI host 
 int xics_init(void);
 void xics_cpu_init(void);
 void xics_handle(void);
+void xics_suspend(void);                /* hibernation: every source off; */
+void xics_resume(void);                 /* those on before again; */
+void xics_msi_resume(void);             /* and the devices' messages, once their configuration is back */
 void ipi_handle(void);                  /* smp.c */
 void mmu_cpu_init(void);                /* vm.c */
 int cpu_flaws_param(const char *w);     /* cpuinfo.c: no_rfi_flush, rfi_flush=ori: 1 */

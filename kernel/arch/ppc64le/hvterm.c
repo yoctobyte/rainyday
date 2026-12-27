@@ -114,4 +114,6 @@ void console_irq(void)
 
 void serial_resume(void)
 {
+    for (int k = 0; k < nports; k++)
+        hcall(H_VIO_SIGNAL, ports[k].unit, 1, 0, 0, 0);
 }

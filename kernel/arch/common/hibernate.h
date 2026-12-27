@@ -20,6 +20,12 @@ void hib_power_off(void);               /* (returns: it could not) */
 int hib_irqs_suspend(void);             /* the interrupt controller's state kept, all of it off; -1: it cannot be */
 void hib_irqs_resume(void);             /* as it was, from nothing (on CPU 0) */
 
+#ifdef ARCH_HIB_PCI_RESUMED
+void hib_pci_resumed(void);             /* PCI's configuration is back, the drivers are still asleep */
+#else
+static inline void hib_pci_resumed(void) { }
+#endif
+
 /* hibernate.c's, for arch_hib_go: */
 void hib_quiet(void);                   /* the devices, the other CPUs and the interrupts off */
 uint64_t hib_stack(int cpu);            /* the top of a stack to come back on */

@@ -8,6 +8,7 @@ ARCH_SRCS := lib/lz.c arch/ppc64le/boot.S arch/ppc64le/entry.S arch/ppc64le/uacc
         arch/ppc64le/prom.c arch/ppc64le/rtas.c arch/ppc64le/cpu.c arch/ppc64le/vm.c arch/ppc64le/xics.c arch/ppc64le/timer.c \
         arch/ppc64le/smp.c arch/ppc64le/setup.c arch/ppc64le/thread.c arch/ppc64le/signal.c arch/ppc64le/cpuinfo.c \
         arch/ppc64le/hvterm.c arch/ppc64le/abi.c arch/common/tlb.c \
+        arch/ppc64le/hibstub.S arch/ppc64le/hibernate.c arch/common/hibernate.c hibimage.c \
         $(call unit,PTRACE,arch/ppc64le/ptrace_regs.c) $(call unit,VDSO,arch/ppc64le/vdso.S)
 ARCH_CONSOLE := hvterm
 ARCH_PCI_HOST := rtas
