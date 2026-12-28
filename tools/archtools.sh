@@ -49,6 +49,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C TERM=dumb
 mount -t proc proc /proc 2>/dev/null; mount -t sysfs sysfs /sys 2>/dev/null; mount -t tmpfs tmpfs /tmp
 [ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd; mkdir -p /dev/shm /dev/pts /run; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /dev/shm 2>/dev/null; mount -t devpts devpts /dev/pts 2>/dev/null
 cd /tmp; ip link set lo up
+echo                                    # (after what the kernel or the firmware left on the line)
 EOS
   while IFS= read -r c; do [[ -z $c || $c == '#'* ]] && continue
     printf 'echo %q\ntimeout 60 sh -c %q > /tmp/.o 2>&1 < /dev/null; r=$?; head -c 6000 /tmp/.o | tr -d "\\r"; [ -s /tmp/.o ] && [ "$(tail -c 1 /tmp/.o | wc -l)" = 0 ] && echo; [ $r = 0 ] || echo "(status $r)"\n' "# $c" "$c" | sed "s/^echo \\$'/echo '/"
@@ -75,9 +76,10 @@ if [[ $linux == 1 ]]; then              # (its modules in the tree; those for th
     echo '/bin/busybox mount -t ext4 /dev/vda /new && exec /bin/busybox switch_root /new /init'; } > "$work/ir/init"
   chmod +x "$work/ir/init"; (cd "$work/ir" && find . | cpio -o -H newc -R 0:0 --quiet) > "$work/ir.cpio"
   more+=(-initrd "$work/ir.cpio")
+  [[ $arch == loongarch64 ]] && more+=(-bios "$arches/$arch/QEMU_EFI.fd")          # (its PCI bus is in ACPI's tables)
   [[ $arch == riscv64 ]] && { gzip -dc "$kernel" > "$work/Image"; kernel=$work/Image; }        # (QEMU unpacks others')
 fi
-con=; [[ $linux == 1 ]] && case $arch in aarch64|armv7) con=console=ttyAMA0 ;; ppc64le) con=console=hvc0 ;; s390x) con=console=ttysclp0 ;; *) con=console=ttyS0 ;; esac
+con=; [[ $linux == 1 ]] && case $arch in aarch64|armv7) con=console=ttyAMA0 ;; ppc64le) con=console=hvc0 ;; s390x) con=console=ttysclp0 ;; loongarch64) con="console=ttyS0 initcall_blacklist=i8042_init" ;; *) con=console=ttyS0 ;; esac
 printf '#!/bin/sh\nmount -t devtmpfs dev /dev 2>/dev/null\nsh /run.sh\nsync; mount -o remount,ro /; echo o > /proc/sysrq-trigger; exec /bin/busybox.static sleep 20\n' > "$work/init"
 cp -a "$t" "$work/tree"; cp "$work/run.sh" "$work/tree/run.sh"; cp "$work/init" "$work/tree/init"; chmod +x "$work/tree/init"
 [[ $linux == 1 ]] && { mkdir -p "$work/tree/lib/modules"; cp -a "$l/lib/modules/$v" "$work/tree/lib/modules/"; }

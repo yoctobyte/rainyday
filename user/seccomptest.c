@@ -191,6 +191,8 @@ static void trace_changes(void)
 {
 #if defined __aarch64__ || defined __arm__
 #define SKIPPED(r) ((r) == 1234)
+#elif defined __powerpc64__             /* (Linux 7.3 says 0 there, whatever the tracer sets) */
+#define SKIPPED(r) (((r) == -1 && errno == ENOSYS) || (r) == 0)
 #else
 #define SKIPPED(r) ((r) == -1 && errno == ENOSYS)
 #endif

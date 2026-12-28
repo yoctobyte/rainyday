@@ -538,3 +538,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   was up): what fails there on a port and not on x86-64 is an option its kernel lacks, timing under load, or our own layout of memory in the test, but for one: /proc/PID/maps
   gave addresses 12 digits wide where Linux gives 8 at least (every port of 32 bits, and low addresses anywhere). Now as Linux, names in their
   column too; mapsbigtest and smapstest had asked for our form.
+- 2026-12-28: real Linux on all eight ports Alpine has a kernel for (now ppc64le and loongarch64 too, the latter by its UEFI firmware), and the unit
+  tests on each: 164 on ARMv7, ppc64le and loongarch64, 144 of 163 on s390x before the time was up. Nothing of the kernel's to mend: what differs from
+  x86-64's Linux is the page size there (16 and 64 KiB; ours 4), short waits on a slow machine, options left out. bpf() from 32-bit programs is read
+  as Linux reads it (bpfskbtest's maps, programs and refusals; its two larger filters the 32-bit JITs there do not take: errno 524). *Seen, left as it is:*
+  personality() on ARM begins at PER_LINUX_32BIT on Linux, 0 here. ppc64le: a call a tracer takes away at seccomp's stop gives 0 on Linux 7.3
+  whatever the tracer sets; ENOSYS here, as at the entry stop.
