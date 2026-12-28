@@ -582,6 +582,63 @@ static void sacking(void)
     close(c.fd);
 }
 
+static uint32_t info(struct conn *c, int off)
+{
+    uint8_t ti[256] = { 0 };
+    uint32_t v;
+    socklen_t tl = sizeof ti;
+    getsockopt(c->fd, IPPROTO_TCP, 11, ti, &tl);
+    memcpy(&v, ti + off, 4);
+    return v;
+}
+#define SSTHRESH 76
+#define CWND 80
+#define DSACKS 216
+
+/* eight segments, the first `lost` late, so that they go again; then all
+   acknowledged, and `told` of those told of as come twice: is the smaller
+   window taken back? */
+static void undoing(int lost, int told)
+{
+    struct conn c;
+    struct seg s;
+    char what[80];
+    if (up(&c) < 0)
+        return;
+    uint32_t at = grow(&c, 0), a = at / MSS;
+    put(&c, at, 8 * MSS);
+    snprintf(what, sizeof what, "undo %d of %d: ", told, lost);
+    size_t w = strlen(what);
+    strcpy(what + w, "eight");
+    check(what, all_sent(&c, at + 8 * MSS));
+    uint32_t cw = info(&c, CWND), st = info(&c, SSTHRESH);
+    sack(&c, a, 1, a + lost, a + 8, 0, 0);
+    int again = 0;
+    while (again != (1 << lost) - 1 && tcp_in(c.lport, PEER, c.pport, &s, 300))
+        if (s.dlen && (s.seq - c.us) / MSS - a < (uint32_t)lost)
+            again |= 1 << ((s.seq - c.us) / MSS - a);
+    strcpy(what + w, "sent again");
+    check(what, again == (1 << lost) - 1);
+    ack(&c, at + 8 * MSS);
+    nap(20);
+    uint32_t cw1 = info(&c, CWND), st1 = info(&c, SSTHRESH);
+    strcpy(what + w, "a smaller window");
+    check(what, cw1 < cw && st1 < st);
+    for (int i = 0; i < told; i++)
+        sack(&c, a + 8, 1, a + i, a + i + 1, 0, 0);
+    nap(20);
+    strcpy(what + w, "counted");
+    check(what, info(&c, DSACKS) == (uint32_t)told);
+    uint32_t cw2 = info(&c, CWND), st2 = info(&c, SSTHRESH);
+    strcpy(what + w, told == lost ? "the window back" : "not back");
+    check(what, told == lost ? cw2 >= cw && st2 >= st : cw2 < cw && st2 < st);
+    if (bad)
+        printf("tcplosstest: (undo %d of %d: window %u, %u, %u; threshold %u, %u, %u)\n", told, lost, cw, cw1, cw2,
+               st, st1, st2);
+    close(c.fd);
+    quiet(&c);
+}
+
 /* sooner than the timer (200 ms at least): a probe */
 static void probing(void)
 {
@@ -767,6 +824,10 @@ int main(void)
     running();
     sending();
     sacking();
+    undoing(1, 1);
+    undoing(2, 2);
+    undoing(2, 1);
+    undoing(1, 0);
     probing();
     crossing();
     printf("tcplosstest: %s\n", bad ? "FAILED" : "ok");

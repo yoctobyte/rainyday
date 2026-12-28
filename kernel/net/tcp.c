@@ -117,6 +117,8 @@ static uint16_t mss_to(uint32_t rip)
 #define SACKED_MAX 32
 #define LOSS_FAST 1
 #define LOSS_TIMEOUT 2
+#define UNDO_ARMED 1
+#define UNDO_SENT 2
 
 struct tcb {
     int state;
@@ -162,6 +164,12 @@ struct tcb {
     int nsacked;
     uint32_t high_rxt;                  /* LOSS_FAST: sent again up to here */
     uint32_t rxt_mark;                  /* snd_max when snd_una's segment went again: later data arrived, that was lost too */
+    /* a loss that was none (undo): the window as it was before; so many
+       bytes sent again since that the peer has not told it had already */
+    uint8_t undo;                       /* 0: nothing to take back; UNDO_ARMED; UNDO_SENT: something went again */
+    uint32_t undo_from, undo_cwnd, undo_ssthresh;
+    int64_t undo_left;
+    uint32_t dsacks;                    /* blocks heard of what came twice */
     int fin_wanted, fin_sent, fin_rcvd;
     uint8_t fin_ahead;                  /* the peer's FIN came past a gap: it is at fin_at */
     uint32_t fin_at;
@@ -342,8 +350,9 @@ static void sacked_trim(struct tcb *t)
 }
 
 /* a segment's options: its SACK blocks into the list; how many bytes are
-   new in it. Those not in what was sent past its ACK are passed over (a
-   duplicate told of, RFC 2883, among them); a FIN is not kept in it */
+   new in it. Those not in what was sent past its ACK are passed over; a
+   FIN is not kept in it. The first may be of what came twice (RFC 2883):
+   up to its ACK, or in the second */
 static uint32_t sack_rx(struct tcb *t, uint32_t ack, const uint8_t *opt, size_t len)
 {
     if (!t->sack_ok || seq_lt(ack, t->snd_una) || seq_lt(t->snd_max, ack))
@@ -358,6 +367,18 @@ static uint32_t sack_rx(struct tcb *t, uint32_t ack, const uint8_t *opt, size_t 
         }
         if (i + 1 >= len || opt[i + 1] < 2 || i + opt[i + 1] > len)
             break;
+        if (opt[i] == 5 && opt[i + 1] >= 10) {
+            uint32_t v[4] = { 0 };
+            memcpy(v, opt + i + 2, opt[i + 1] >= 18 ? 16 : 8);
+            for (int k = 0; k < 4; k++)
+                v[k] = ntohl(v[k]);
+            if (seq_lt(v[0], v[1]) && (seq_le(v[1], ack) ||
+                (opt[i + 1] >= 18 && seq_lt(ack, v[0]) && seq_le(v[2], v[0]) && seq_le(v[1], v[3])))) {
+                t->dsacks++;
+                if (t->undo && seq_le(t->undo_from, v[0]) && seq_le(v[1], t->snd_max))
+                    t->undo_left -= v[1] - v[0];
+            }
+        }
         for (size_t k = i + 2; opt[i] == 5 && k + 8 <= i + opt[i + 1]; k += 8) {
             uint32_t v[2];
             memcpy(v, opt + k, 8);
@@ -425,12 +446,33 @@ static uint32_t send_room(struct tcb *t, uint32_t inflight)
     return room < c ? room : c;
 }
 
-/* a loss: half what is in flight, at least two segments (RFC 5681) */
+/* a loss: half what is in flight, at least two segments (RFC 5681). What
+   it was is kept, the first time of several in a row: undo */
 static void cwnd_loss(struct tcb *t, int timeout)
 {
+    if (!t->loss) {
+        t->undo = t->sack_ok ? UNDO_ARMED : 0;
+        t->undo_from = t->snd_una;
+        t->undo_cwnd = t->cwnd;
+        t->undo_ssthresh = t->ssthresh;
+        t->undo_left = t->tlp ? t->mss : 0;     /* (a probe under way: its second copy may be told of too) */
+    }
     uint32_t flight = t->snd_max - t->snd_una, half = flight / 2;
     t->ssthresh = half > 2u * t->mss ? half : 2u * t->mss;
     t->cwnd = timeout ? t->mss : t->ssthresh;
+}
+
+/* the peer had all that went again since the loss: it was late, not lost
+   (RFC 3708; Linux's tcp_try_undo_dsack). The window as it was before */
+static void undo(struct tcb *t)
+{
+    if (t->loss || t->undo != UNDO_SENT || t->undo_left > 0)
+        return;
+    t->undo = 0;
+    if (t->cwnd < t->undo_cwnd)
+        t->cwnd = t->undo_cwnd;
+    if (t->ssthresh < t->undo_ssthresh)
+        t->ssthresh = t->undo_ssthresh;
 }
 
 #define IP_ROOM 20                      /* (before a segment: its IPv4 header, ip_send_in) */
@@ -468,8 +510,13 @@ static void sent(struct tcb *t, size_t n, int again)
     t->data_segs_out++;
     t->bytes_out += n;
     t->data_out_at = ticks;
-    if (again)
+    if (again) {
         t->resent++, t->bytes_resent += n;
+        if (t->undo) {
+            t->undo = UNDO_SENT;
+            t->undo_left += (int64_t)n;
+        }
+    }
 }
 
 static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off,
@@ -1257,6 +1304,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32
         /* on past the probe, and no second ACK of it: the first had been
            lost, and nobody else has told (as Linux's tcp_process_tlp_ack) */
         t->tlp = 0;
+        t->undo = 0;                    /* (a loss of its own: an older one's window is not to come back) */
         if (!t->loss)
             t->cwnd = t->ssthresh = t->cwnd / 2 > 2u * t->mss ? t->cwnd / 2 : 2u * t->mss;
     } else if (t->tlp && pure && !news && ack == t->snd_una && ack == t->tlp_end) {
@@ -1345,6 +1393,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32
     }
     if (seq_le(t->snd_una, ack))
         t->snd_wnd = wnd;
+    undo(t);
     if (!t->nsacked)
         return;
     if (!t->loss && (t->dupacks >= 3 || hole_lost(t, 0)))
@@ -2488,6 +2537,7 @@ void tcp_info(struct socket *s, void *out)
         i.segs_out = t->segs_out, i.segs_in = t->segs_in;
         i.data_segs_out = t->data_segs_out, i.data_segs_in = t->data_segs_in;
         i.notsent_bytes = t->slen > data ? t->slen - data : 0;
+        i.dsack_dups = t->dsacks;
         i.rcv_ooopack = t->ooo;
         i.snd_wnd = t->snd_wnd, i.rcv_wnd = t->adv_wnd;
     }
