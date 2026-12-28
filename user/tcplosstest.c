@@ -646,6 +646,91 @@ static void probing(void)
     close(c.fd);
 }
 
+/* connect to the peer, its SYN heard: us */
+static int calling(struct conn *c)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(PEER) };
+    socklen_t l = sizeof a;
+    struct seg s;
+    c->pport = nextport++;
+    c->peer = 1000000u * (uint32_t)(c->pport - 39999) + 1;
+    a.sin_port = htons((uint16_t)c->pport);
+    c->fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (connect(c->fd, (void *)&a, sizeof a) == 0 || errno != EINPROGRESS || getsockname(c->fd, (void *)&a, &l) < 0) {
+        fail("connect");
+        return -1;
+    }
+    c->lport = ntohs(a.sin_port);
+    if (!tcp_in(c->lport, PEER, c->pport, &s, 2000) || (s.flags & (F_SYN | F_ACK)) != F_SYN) {
+        fail("our SYN");
+        return -1;
+    }
+    c->us = s.seq + 1;
+    return 0;
+}
+
+/* writable within ms: connected (0), its error, or -1: neither */
+static int opened(struct conn *c, int ms)
+{
+    struct pollfd p = { c->fd, POLLOUT, 0 };
+    int e = -1;
+    socklen_t l = sizeof e;
+    if (poll(&p, 1, ms) == 1)
+        getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &e, &l);
+    return e;
+}
+
+/* both ends connect at once: their SYNs cross */
+static void crossing(void)
+{
+    struct conn c;
+    struct seg s;
+    for (int how = 0; how < 3; how++) {
+        if (calling(&c) < 0)
+            return;
+        out(c.pport, c.lport, c.peer - 1, 0, F_SYN, 0, 0);
+        check("a SYN for our SYN: a SYN-ACK", tcp_in(c.lport, PEER, c.pport, &s, 900) &&
+              (s.flags & (F_SYN | F_ACK)) == (F_SYN | F_ACK) && s.seq == c.us - 1 && s.ack == c.peer);
+        check("not connected by that", opened(&c, 20) == -1);
+        if (how == 1) {                 /* it was lost: the SYN again */
+            out(c.pport, c.lport, c.peer - 1, 0, F_SYN, 0, 0);
+            int again = 0;              /* (Linux: a bare ACK now, that when its timer says) */
+            while (!again && tcp_in(c.lport, PEER, c.pport, &s, 3000))
+                again = (s.flags & F_SYN) && s.ack == c.peer;
+            check("... again", again);
+        }
+        if (how == 2) {
+            out(c.pport, c.lport, c.peer, c.us, F_RST | F_ACK, 0, 0);
+            check("a RST ends it", opened(&c, 1000) > 0);
+            close(c.fd);
+            quiet(&c);
+            continue;
+        }
+        out(c.pport, c.lport, c.peer - 1 + (uint32_t)how, c.us, how ? F_ACK : F_SYN | F_ACK, 0, 0);
+        check(how ? "connected by an ACK" : "connected by its SYN-ACK", opened(&c, 1000) == 0);
+        quiet(&c);
+        data(&c, 0, 700);
+        check("its data", got(&c, 0, 700));
+        put(&c, 0, 900);
+        check("ours", all_sent(&c, 900));
+        ack(&c, 900);
+        close(c.fd);
+        quiet(&c);
+    }
+    /* a program that connects to its own port: one socket, both ends */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(US) };
+    socklen_t l = sizeof a;
+    struct timeval tv = { 5, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    char b[8] = "";
+    check("a port bound", bind(fd, (void *)&a, sizeof a) == 0 && getsockname(fd, (void *)&a, &l) == 0);
+    check("connected to itself", connect(fd, (void *)&a, sizeof a) == 0);
+    check("what it says it hears", write(fd, "hello", 5) == 5 && read(fd, b, sizeof b) == 5 && !memcmp(b, "hello", 5));
+    close(fd);
+}
+
 int main(void)
 {
     if ((tun = tun_make("tl0", IFF_TUN_)) < 0 || if_up("tl0", US, 0xffffff00u) < 0) {
@@ -665,6 +750,7 @@ int main(void)
     sending();
     sacking();
     probing();
+    crossing();
     printf("tcplosstest: %s\n", bad ? "FAILED" : "ok");
     return bad;
 }

@@ -733,6 +733,18 @@ static void half_open_gone(struct tcb *t)
     t->listener = 0;
 }
 
+/* simultaneous open (RFC 9293 3.5): our connect's SYN crossed the peer's.
+   SYN_RCVD, but with a socket and no listener */
+static int crossed(const struct tcb *t)
+{
+    return t->state == SYN_RCVD && t->sock;
+}
+
+static int connecting(const struct tcb *t)
+{
+    return t->state == SYN_SENT || crossed(t);
+}
+
 /* A connection its program closed: nothing is read from it any more (data
    that comes is answered with a RST, or only acknowledged), and with all
    it sent acknowledged nothing is sent again either: its buffers go. In
@@ -1503,7 +1515,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         if (dlen > t->rcv_mss)
             t->rcv_mss = (uint16_t)dlen;
     }
-    if (t->state == SYN_SENT) {
+    /* (crossed: its SYN-ACK as if its SYN had not come. It knows our number:
+       should that SYN have been another's, forged, this one counts) */
+    if (t->state == SYN_SENT || (crossed(t) && (flags & (F_SYN | F_ACK | F_RST)) == (F_SYN | F_ACK) && ack == t->iss + 1)) {
         if ((flags & F_ACK) && ack != t->iss + 1) {
             if (!(flags & F_RST))
                 send_rst_for(src, dst, h, dlen);
@@ -1533,6 +1547,13 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             send_seg(t, t->snd_nxt, F_ACK, 0, 0);
             wake(t);
             output(t);
+        } else {                        /* its SYN alone: it is connecting to us too */
+            t->state = SYN_RCVD;
+            t->snd_wnd = wnd;
+            t->rto_at = 0;
+            t->retries = 0;
+            arm(t);
+            send_seg(t, t->iss, F_SYN | F_ACK, 0, 0);
         }
         return;
     }
@@ -1554,6 +1575,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             return;
         }
         if (t->state == SYN_RCVD) {
+            if (crossed(t))
+                t->err = ECONNRESET;
             half_open_gone(t);
             to_closed(t);
             return;
@@ -1612,6 +1635,19 @@ synchronized:
     }
     t->heard_at = ticks;
     t->probes = 0;
+    if (crossed(t)) {
+        if (ack != t->iss + 1) {        /* (nothing that guesses ends what the program asked for) */
+            send_rst_for(src, dst, h, dlen);
+            return;
+        }
+        rtt_handshake(t);
+        t->snd_una = ack;
+        t->snd_wnd = swnd;
+        t->rto_at = 0;
+        t->retries = 0, t->soft_err = 0;
+        t->state = ESTABLISHED;
+        wake(t);
+    }
     if (t->state == SYN_RCVD) {
         /* not the ACK of our SYN, or no listener left to take it (it was
            closed: the audit's H4, a fault on a null listener): the
@@ -1833,7 +1869,7 @@ static void tcp_timer_held(void)
             to_closed(t);
         } else if (t->rto_at && ticks >= t->rto_at) {
             t->rto_at = 0;
-            if (++t->retries > (t->state == SYN_SENT && t->syncnt ? t->syncnt : MAX_RETRIES) ||
+            if (++t->retries > (connecting(t) && t->syncnt ? t->syncnt : MAX_RETRIES) ||
                 (t->user_timeout && ticks >= t->stuck_since + t->user_timeout)) {
                 t->err = t->soft_err ? t->soft_err : ETIMEDOUT;
                 if (t->state == SYN_RCVD)
@@ -1935,7 +1971,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
 {
     if (s->tcb) {
         struct tcb *o = s->tcb;
-        if (o->state == SYN_SENT)
+        if (connecting(o))
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
@@ -1994,7 +2030,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     if (nonblock)
         return -EINPROGRESS;
     uint64_t until = 0;
-    while (t->state == SYN_SENT) {
+    while (connecting(t)) {
         int w = sock_wait(s, t, &until, 1);
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
@@ -2013,7 +2049,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
 {
     if (s->tcb) {
         struct tcb *o = s->tcb;
-        if (o->state == SYN_SENT)
+        if (connecting(o))
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
@@ -2071,7 +2107,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     if (nonblock)
         return -EINPROGRESS;
     uint64_t until = 0;
-    while (t->state == SYN_SENT) {
+    while (connecting(t)) {
         int w = sock_wait(s, t, &until, 1);
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
@@ -2238,8 +2274,8 @@ void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip,
 long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
 {
     struct tcb *t = s->tcb;
-    if (!t || t->state == SYN_SENT || t->state == LISTEN)
-        return t && t->state == SYN_SENT ? -EAGAIN : -ENOTCONN;
+    if (!t || connecting(t) || t->state == LISTEN)
+        return t && connecting(t) ? -EAGAIN : -ENOTCONN;
     uint64_t done = 0, until = 0;
     while (done < n) {
         if (t->err) {
@@ -2304,8 +2340,6 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
         }
         if (t->fin_rcvd || t->state == CLOSED || s->shut_rd)
             return 0;
-        if (t->state == SYN_SENT && nonblock)
-            return -EAGAIN;
         if (nonblock)
             return -EAGAIN;
         int w = sock_wait(s, t, &until, 0);
@@ -2504,6 +2538,10 @@ static void tcp_close_held(struct socket *s)
         t->orphan_until = ticks + ORPHAN_TIME;
         orphan_slim(t);
         output(t);
+        return;
+    case SYN_RCVD:                      /* (crossed: not yet a connection) */
+        send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+        to_closed(t);
         return;
     case FIN_WAIT_2:
         t->dead_at = ticks + 60 * HZ;

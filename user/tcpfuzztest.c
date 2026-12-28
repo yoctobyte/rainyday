@@ -7,7 +7,8 @@
    is the pattern, in order, never a byte past what was sent; what the kernel
    sends is the pattern at its place, each time; a connection made well
    afterwards works. Over IPv4 and IPv6, connections made to the program and
-   by it (junk answers to its SYN before the true one). SECONDS (5), SEED. Root. "tcpfuzztest: ok". The same on
+   by it (junk answers to its SYN before the true one; some with a
+   SYN of the peer's crossing it). SECONDS (5), SEED. Root. "tcpfuzztest: ok". The same on
    Linux. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -372,7 +373,11 @@ static void round_one(int port, int nice)
             close(fd);
             return;
         }
-        out(port, lport, c.me - 1, c.us, F_SYN | F_ACK, 0, 0, so, sl, 65535);
+        int cross = nice ? 0 : (int)rnd(3);     /* its SYN crosses ours; what ends that: a SYN-ACK, or an ACK */
+        if (cross)
+            out(port, lport, c.me - 1, 0, F_SYN, 0, 0, so, sl, 65535);
+        out(port, lport, cross == 2 ? c.me : c.me - 1, c.us, cross == 2 ? F_ACK : F_SYN | F_ACK, 0, 0, so,
+            cross == 2 ? 0 : sl, 65535);
     } else {
         out(port, lport, c.me, c.us, F_ACK, 0, 0, so, 0, 65535);
     }
