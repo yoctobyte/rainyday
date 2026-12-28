@@ -327,6 +327,8 @@ static int size_in(const char *s, uint64_t *out)
     uint64_t v = 0;
     int any = 0;
     while (*s >= '0' && *s <= '9') {
+        if (v > (UINT64_MAX - 9) / 10)
+            return -1;                  /* (more digits than 64 bits hold: not wrapped round to a small size) */
         v = v * 10 + (uint64_t)(*s++ - '0');
         any = 1;
     }
@@ -422,7 +424,7 @@ long zram_attr(struct blkdev *d, int which, uint64_t off, void *buf, uint64_t n,
     case ZA_MEM_LIMIT:
         if (size_in(t, &v) < 0)
             return -EINVAL;
-        z->limit = (v + PAGE_SIZE - 1) / PAGE_SIZE;
+        z->limit = v / PAGE_SIZE + (v % PAGE_SIZE != 0);     /* (rounded up, never wrapped round to small) */
         return (long)n;
     case ZA_MAX_STREAMS:
         return (long)n;                 /* (a hint: one here) */

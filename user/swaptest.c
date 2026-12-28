@@ -554,6 +554,7 @@ int main(void)
     put("/sys/block/zram0/reset", "1");
     check("comp_algorithm lz4", put("/sys/block/zram0/comp_algorithm", "lz4") == 0);
     check("comp_algorithm zstd refused", put("/sys/block/zram0/comp_algorithm", "zstd") < 0 && errno == EINVAL);
+    check("a disksize past 64 bits refused", put("/sys/block/zram0/disksize", "18446744073977987072") < 0 && errno == EINVAL);   /* (2^64 + 256M: wrapped, it was 256M) */
     check("disksize", put("/sys/block/zram0/disksize", "256M") == 0);
     check("disksize twice: EBUSY", put("/sys/block/zram0/disksize", "128M") < 0 && errno == EBUSY);
     check("initstate 1", get("/sys/block/zram0/initstate", 0) == 1);
