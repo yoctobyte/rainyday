@@ -895,8 +895,8 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
 #define MSG_TRUNC 0x20
 
 /* peek: MSG_PEEK and/or MSG_TRUNC (then the whole length is returned) */
-static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
-                       struct dgram *from)
+/* until a datagram waits: 0, or what ends the wait (0 with none: shut down) */
+static long dgram_wait(struct socket *s, int nonblock)
 {
     uint64_t until = 0;
     while (!s->rq_head) {
@@ -913,6 +913,32 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
         if (w < 0)
             return w;
     }
+    return 0;
+}
+
+/* the first datagram off the queue, the caller's now (recvfrom copies it
+   to the user from there: no bounce buffer) */
+static long dgram_take(struct socket *s, int nonblock, struct dgram **out)
+{
+    *out = 0;
+    long w = dgram_wait(s, nonblock);
+    if (w < 0 || !s->rq_head)
+        return w;
+    struct dgram *d = s->rq_head;
+    s->rq_head = d->next;
+    if (!s->rq_head)
+        s->rq_tail = 0;
+    s->rq_count--;
+    *out = d;
+    return 0;
+}
+
+static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
+                       struct dgram *from)
+{
+    long w = dgram_wait(s, nonblock);
+    if (w < 0 || !s->rq_head)
+        return w;
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;
     if (from)
@@ -1827,13 +1853,29 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     if (!uvm_range_ok(current, buf, n) && n)
         return -EFAULT;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
-    uint64_t room = n < UBOUNCE ? n : UBOUNCE;
-    char *tmp = kmalloc(room ? room : 1);
-    if (!tmp)
-        return -ENOMEM;
     struct dgram from;
     memset(&from, 0, sizeof from);     /* (a recv that ends early fills none of it: kernel stack otherwise) */
     long r;
+    char *tmp = 0;
+    uint64_t room = n < UBOUNCE ? n : UBOUNCE;
+    if (s->domain != AF_UNIX && s->type != SOCK_STREAM && !(flags & MSG_PEEK)) {
+        /* a datagram: to the user straight from its queue entry, taken off
+           first (ours then: the copy may sleep) */
+        struct dgram *d;
+        r = dgram_take(s, nb, &d);
+        if (d) {
+            uint64_t k = n < d->len ? n : d->len;
+            memcpy(&from, d, sizeof from);
+            r = (flags & MSG_TRUNC) ? (long)d->len : (long)k;
+            if (k && copy_to_user(buf, d->data, k))
+                r = -EFAULT;
+            kfree(d);
+        }
+        goto got;
+    }
+    tmp = kmalloc(room ? room : 1);
+    if (!tmp)
+        return -ENOMEM;
     if (s->domain == AF_UNIX)
         r = unix_recv(s, tmp, room, nb, flags & (MSG_PEEK | MSG_TRUNC));
     else if (s->type == SOCK_STREAM)
@@ -1854,6 +1896,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
                 r += more;
         }
     kfree(tmp);
+got:
     if (r < 0 || !addr)
         return r;
     if (s->domain == AF_UNIX) {
@@ -2317,11 +2360,22 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         from.src = s->rip;
         from.sport = s->rport;
         struct urights *rights = 0;
+        struct dgram *took = 0;
+        const char *data = tmp;
         if (s->domain == AF_UNIX)
             r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights);  /* (cut: msg_flags says) */
         else if (s->type == SOCK_STREAM)
             r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
-        else
+        else if (!(flags & MSG_PEEK)) {
+            /* a datagram: scattered to the user straight from its queue
+               entry, taken off first (ours then: the copies may sleep) */
+            r = dgram_take(s, nb, &took);
+            if (took) {
+                memcpy(&from, took, sizeof from);
+                r = (long)took->len;    /* (its whole length: msg_flags' MSG_TRUNC below, as before) */
+                data = took->data;
+            }
+        } else
             r = dgram_recv(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &from);
         if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && s->type == SOCK_STREAM && !nb)
             while (r > 0 && (uint64_t)r < total && !rights) {
@@ -2338,12 +2392,14 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             uint64_t k = iov[i * 2 + 1];
             if (k > got - off)
                 k = got - off;
-            if (copy_to_user(iov[i * 2], tmp + off, k)) {
+            if (copy_to_user(iov[i * 2], data + off, k)) {
                 r = -EFAULT;
                 break;
             }
             off += k;
         }
+        kfree(took);
+        took = 0;
         int named = r >= 0 && m->name;
         if (named && s->domain == AF_UNIX) {
             m->namelen = unix_sender(s, m->name, m->namelen);

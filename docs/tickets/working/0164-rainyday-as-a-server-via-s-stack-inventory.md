@@ -173,3 +173,12 @@ QEMU's.
   each block keeps its guard page. Quick list 183/184 (sigtest's "cpu time
   accounting" once, on seven at load 30-60; 1 of 6 runs, base 0 of 3).
 - 2026-12-28: TCP to ourselves in segments of 32640 bytes (an eighth of the ring; Linux 65483), smaller again if one does not go out; a segment built in place behind room for its IPv4 header (two copies fewer). memcpy, memset, the user copy: up to 128 bytes by words, more by rep movsq where the CPU has no fast strings: seven's Xeon E5645 took 36 us for 32 KiB not aligned alike, now 6.5; portable C the same by shifted words. tcpspeedtest (new), one CPU, writes of 64 KiB, three runs each: 170-202 MiB a CPU second before, 367-506 now. tools/memcpy-host-test.sh (new). sigtest spins by CPU time (stolen time, 3b1ecbff: it failed half the time on a full host)
+- 2026-12-28 (kernel session): recvfrom and recvmsg on a datagram socket
+  (not MSG_PEEK) copy to the user straight from the queue entry, taken off
+  the queue first, instead of through a bounce buffer the user buffer's size
+  (up to 64 KiB). udpbenchtest A/B on seven at load ~40, 4 senders to 4
+  receivers: 15546 / 13610 datagrams a second arrived -> 20672 / 17727;
+  8 threads asleep in 64 KiB recvs: 28 / 52 us a datagram -> 16 / 12. Net
+  units 11/11, sockstresstest/inet6test without the big lock on smp4 ok.
+  Quick list: cpumaxtest, cpuweighttest and kproftest failed, and failed on
+  base as well at that load (2 of 3 runs each).
