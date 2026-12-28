@@ -212,6 +212,14 @@ for name in "${names[@]}"; do
                 pre+=" timeout -s KILL 60 \$F/ffprobe.exe -v error -show_entries stream=codec_name,sample_rate -of csv=p=0 C:/apps/t.mp3 >> /tmp/bg-ff.out 2>&1; echo \"ffmpeg status \$?\" >> /tmp/bg-ff.out; }"
                 app='bin/ffmpeg.exe -version' status=0 reg=0 secs=30 extra=240 mem=2G
                 out=('rulsw: bg-ff.out> h264,64,48,10' 'rulsw: bg-ff.out> mp3,44100' 'rulsw: bg-ff.out> ffmpeg status 0') ;;
+    neovim)     # (Neovim headless: libuv's loop, threads and pipes, LuaJIT; hello.txt's first line deleted, the rest written;
+                #  a Lua script's print)
+                pre+=" && chmod +x ../../apps/$name/bin/*.exe && echo 'print(6 * 7, vim.fn.has([[win32]]))' > ../../apps/nvlua.lua"
+                pre+=" && { N=../../apps/$name/bin/nvim.exe; timeout -s KILL 90 \$N --headless -u NONE -i NONE -c 'normal ggdd' -c 'w! C:/apps/nv.txt' -c 'qa!' C:/apps/hello.txt > /tmp/bg-nv.out 2>&1;"
+                pre+=" echo \"nvim status \$?\" >> /tmp/bg-nv.out; cat ../../apps/nv.txt >> /tmp/bg-nv.out 2>&1;"
+                pre+=" timeout -s KILL 60 \$N --headless -u NONE -i NONE -l C:/apps/nvlua.lua >> /tmp/bg-nv.out 2>&1; }"
+                app='bin/nvim.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
+                out=('rulsw: bg-nv.out> nvim status 0' 'rulsw: bg-nv.out> Second line.' 'rulsw: bg-nv.out> 42.1') ;;
     dbbrowser|dbbrowser32) app='dbbrowser.exe' title='DB Browser for SQLite' secs=90 gl=1 ;;   # (Qt 5 widgets, its plugins, OpenSSL 1.1; Mesa's GL: Qt asks the GPU through Direct3D, wined3d needs more than ReactOS's GL 1.1)
     peazip|peazip32) app='peazip.exe' title="Computer's root" secs=90 ;;   # (Lazarus/LCL as Double Commander: its browser at the drives, sizes and filesystems)
     imagemagick|imagemagick32)  # (ImageMagick 7: a PNG drawn (zlib, its own threads: OpenMP), resized to a JPEG,
