@@ -10,6 +10,9 @@
 # memory; two programs on each CPU share it (its timer ticks); floating point
 # on the last CPU right all the while; a disk read back and written, the
 # network answered.
+# WAKE=button (aarch64, armv7): the machine's power button wakes it, no alarm: pressed
+#   by the host. That press is not told to programs; one while awake is, before
+# WAKE=serial: input on the serial port, which the tree given says is a wakeup-source
 #   ARCH=aarch64 tools/suspendtest.sh IMAGE [BUSYBOX]    (MACHINE=, CPU=, SMP=n,
 #   MEM=MiB, ROUNDS=n, DEVS=pci|mmio; default 1 CPU, 2 rounds, pci)
 set -uo pipefail
@@ -64,6 +67,7 @@ int main(int argc, char **argv)
 }
 EOC
 cc -o "$work/cpus" "$work/cpus.c" || exit 1
+evsize=24; [[ $arch == armv7 || $arch == riscv32 ]] && evsize=16           # (struct input_event)
 cat > "$work/run.sh" <<EOS
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
@@ -74,10 +78,17 @@ echo mark > /tmp/mark
 ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
 net() { ping -c 1 -W 10 10.0.2.2 > /dev/null 2>&1 && echo "sus: \$1: the network answers" || echo "sus: FAIL \$1: no network"; }
 net before
+if [ "${WAKE:-}" = button ]; then
+  cat /dev/input/event0 > /tmp/ev & sleep 1
+  echo "sus: press the button"; i=0
+  while [ \$(wc -c < /tmp/ev) -lt $((4 * evsize)) ] && [ \$i -lt 20 ]; do sleep 1; i=\$((i + 1)); done
+  sleep 1; [ \$(wc -c < /tmp/ev) = $((4 * evsize)) ] && echo "sus: pressed and let go" || echo "sus: FAIL the button: \$(wc -c < /tmp/ev) bytes of events"
+fi
 r=0
 while [ \$r -lt $rounds ]; do
   echo "word \$r" > /tmp/w; dd if=/tmp/w of=/dev/vda bs=512 conv=sync 2>/dev/null; sync
-  echo +12 > /sys/class/rtc/rtc0/wakealarm || echo "sus: FAIL no alarm"
+  [ -n "${WAKE:-}" ] || echo +12 > /sys/class/rtc/rtc0/wakealarm || echo "sus: FAIL no alarm"
+  echo "sus: to sleep"
   d=\$(date +%s); u=\$(cut -d. -f1 /proc/uptime)
   echo mem > /sys/power/state || echo "sus: FAIL the write to /sys/power/state"
   d=\$((\$(date +%s) - d)); u=\$((\$(cut -d. -f1 /proc/uptime) - u))
@@ -88,6 +99,7 @@ while [ \$r -lt $rounds ]; do
   echo 3 > /proc/sys/vm/drop_caches
   [ "\$(cat /tmp/mark) \$(dd if=/dev/vda bs=6 count=1 2>/dev/null)" = "mark word \$r" ] || echo "sus: FAIL the mark or the disk"
   kill -0 \$spin || echo "sus: FAIL the program on the last CPU is gone"
+  [ "${WAKE:-}" != button ] || [ \$(wc -c < /tmp/ev) = $((4 * evsize)) ] || echo "sus: FAIL the press that woke it was told"
   net "round \$r"
   /bin/cpus check $smp
   r=\$((r + 1))
@@ -149,8 +161,39 @@ EOP
     m+=(-dtb "$work/tree") ;;
   *) echo "suspendtest: ARCH=aarch64, armv7, riscv64 or riscv32"; exit 2 ;;
 esac
+if [[ ${WAKE:-} == serial ]]; then      # the tree, its serial port a wakeup-source
+  [[ $arch == riscv* ]] || { qemu-system-${arch/armv7/arm} -machine "${m[1]},dumpdtb=$work/tree" "${m[@]:2}" "${common[@]}" > /dev/null 2>&1; m+=(-dtb "$work/tree"); }
+  python3 -I - "$work/tree" <<'EOP' || exit 1
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+h = list(struct.unpack('>10I', b[:40])); s, st = b[h[2]:h[2] + h[9]], b[h[3]:h[3] + h[8]]
+at = min(i for i in (s.find(b'\0\0\0\1pl011@'), s.find(b'\0\0\0\1serial@')) if i >= 0)
+at = (s.index(b'\0', at + 4) + 4) & ~3
+w = lambda *v: struct.pack('>%dI' % len(v), *v)
+s = s[:at] + w(3, 0, len(st)) + s[at:]
+st += b'wakeup-source\0'
+rsv = b[h[4]:h[2]] if h[4] < h[2] else bytes(16)
+o = 40 + len(rsv); h[1] = o + len(s) + len(st); h[2], h[3], h[4], h[8], h[9] = o, o + len(s), 40, len(st), len(s)
+open(sys.argv[1], 'wb').write(w(*h) + rsv + s + st)
+EOP
+fi
+# the host's part: seconds after each sleep began, the button or a key
+mkfifo "$work/in"; exec 3<> "$work/in"
+said() { grep -ac "$1" "$work/console" 2> /dev/null; }
+press() { python3 -Ic 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b"system_powerdown\n"); time.sleep(1)' "$work/mon"; }
+if [[ ${WAKE:-} ]]; then
+  ( [[ $WAKE == button ]] && { until [[ $(said "sus: press the button") -gt 0 ]]; do sleep 0.5; done; press; }
+    for ((i = 1; i <= rounds; i++)); do
+      until [[ $(said "sus: to sleep") -ge $i ]]; do sleep 0.5; done
+      sleep 12
+      [[ $(said "rainyday: resumed") -lt $i ]] || echo "sus: FAIL woken before anything was pressed" >> "$work/host"
+      if [[ $WAKE == button ]]; then press; else printf 'x' >&3; fi
+    done ) & host=$!
+fi
 timeout -k 5 "${TIMEOUT:-300}" "qemu-system-${arch/armv7/arm}" "${m[@]}" "${common[@]}" "${devs[@]}" -kernel "$kernel" -initrd "$work/root.cpio" \
-  ${APPEND:+-append "$APPEND"} -serial "file:$work/console" < /dev/null > "$work/err" 2>&1; rc=$?
+  ${APPEND:+-append "$APPEND"} -serial stdio -monitor "unix:$work/mon,server=on,wait=off" <&3 > "$work/console" 2> "$work/err"; rc=$?
+[[ ${host:-} ]] && kill "$host" 2> /dev/null
+[[ -s $work/host ]] && cat "$work/host" >> "$work/console"
 if [[ ${VERBOSE:-} ]]; then cat "$work/console"; else grep -a '^sus:\|suspend\|resumed\|asleep\|did not\|alarm\|panic\|^[Ss!]\r*$' "$work/console"; fi
 if (( rc == soft )) && grep -aq SUS-DONE "$work/console" && [[ $(grep -ac 'CPUs run' "$work/console") == "$rounds" ]] &&
    [[ $(grep -ac 'rainyday: resumed' "$work/console") == "$rounds" ]] && ! grep -aq 'FAIL\|panic\|did not come back' "$work/console"; then

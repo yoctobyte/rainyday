@@ -53,7 +53,7 @@ void envcfg_init(void);                 /* this CPU: what programs may do to cac
 int plic_init(void);                    /* the interrupt controller the device tree names; -1: none known */
 int riscv_context(int node);            /* which of a controller's contexts is the boot CPU's supervisor one; -1 */
 void plic_handle(void);                 /* the interrupts pending, each to its handler */
-void plic_wake(int irq);                /* after it: this one alone on, to wake the machine */
+void plic_wake(const int *irq, int n);  /* after it: these alone on, to wake the machine */
 void plic_suspend(void);                /* its state kept, all of it off */
 void plic_resume(void);                 /* and as it was, from nothing (on the boot CPU) */
 /* aia.c: the controllers of newer machines; interrupts from AIA_MSI + 1 on are messages */
@@ -65,7 +65,7 @@ void aia_mask(int irq);
 void aia_edge(int irq);
 void aia_unmask(int irq);
 void aia_suspend(void);
-void aia_wake(int irq);
+void aia_wake(const int *irq, int n);
 void aia_resume(void);
 int aia_take(void);
 void aia_done(int irq);

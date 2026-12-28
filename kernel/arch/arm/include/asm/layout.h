@@ -38,6 +38,7 @@ extern unsigned long long ram_base;
 #ifndef ARCH_MACHINE                         /* (armv6 has its own) */
 #define ARCH_MACHINE "armv7l"                /* uname's machine */
 #define ARCH_HIBERNATE                       /* hibernate.c */
+#define ARCH_GPIO_KEYS                       /* common/gpio_keys.c: a power button on a PL061 */
 #define ARCH_SUSPEND                         /* and suspend to RAM, if the firmware can */
 #define ARCH_PLATFORM "v7l"                  /* AT_PLATFORM: musl chooses its atomics by it */
 #endif

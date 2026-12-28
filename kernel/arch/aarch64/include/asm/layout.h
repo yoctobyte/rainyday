@@ -27,6 +27,7 @@
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM, by UEFI near its end: dtb.c */
 #define ARCH_HIBERNATE                       /* hibernate.c */
+#define ARCH_GPIO_KEYS                       /* common/gpio_keys.c: a power button on a PL061 */
 #define ARCH_SUSPEND                         /* and suspend to RAM, if the firmware can */
 #define ARCH_ACPI_LINES                      /* acpi_aml.c, with CONFIG_AML */
 #define ACPI_GSI_BASE 0                      /* (ACPI's number of a line is the GIC's; shared ones from 32) */

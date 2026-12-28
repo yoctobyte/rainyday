@@ -7,7 +7,7 @@
 ARCH_SRCS := lib/lz.c arch/arm/boot.S arch/arm/entry.S arch/arm/psci.S arch/arm/kuser.S arch/arm/uaccess.S arch/arm/fpu.S arch/arm/aeabi.S arch/arm/div.c arch/arm/canary.c \
         arch/arm/cpu.c arch/arm/vm.c arch/common/gic.c arch/arm/timer.c arch/common/smp_psci.c \
         arch/arm/setup.c arch/arm/thread.c arch/arm/signal.c arch/arm/cpuinfo.c arch/arm/flaws.c \
-        arch/arm/hibstub.S arch/arm/hibernate.c arch/common/hibernate.c hibimage.c \
+        arch/arm/hibstub.S arch/arm/hibernate.c arch/common/hibernate.c hibimage.c arch/common/gpio_keys.c \
         $(call unit,PTRACE,arch/arm/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c)
 include arch/common/common.mk
 

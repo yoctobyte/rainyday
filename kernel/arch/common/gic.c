@@ -237,14 +237,18 @@ int gic_suspend(void)
     return is_lpi(msi_first) ? its_stop() : 0;
 }
 
-/* asleep: this line only (none: -1), as CPUs' messages have nobody to send them */
-void gic_wake(int irq)
+/* asleep: these lines only, as CPUs' messages have nobody to send them */
+void gic_wake(const int *irq, int n)
 {
-    if (irq < 32 || irq >= nirq)
+    if (!n)
         return;
     dist_init();
-    dw32(GICD_ICFGR + (uint32_t)irq / 16 * 4, kept_edge[irq / 16]);
-    dw32(GICD_ISENABLER + (uint32_t)irq / 32 * 4, 1u << (irq % 32));
+    for (int i = 0; i < n; i++) {
+        if (irq[i] < 32 || irq[i] >= nirq)
+            continue;
+        dw32(GICD_ICFGR + (uint32_t)irq[i] / 16 * 4, kept_edge[irq[i] / 16]);
+        dw32(GICD_ISENABLER + (uint32_t)irq[i] / 32 * 4, 1u << (irq[i] % 32));
+    }
     dist_wait();
 }
 

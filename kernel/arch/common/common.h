@@ -101,6 +101,18 @@ void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this
 void rtc_resume(void);                  /* rtc.c: and the time of day from its chip again */
 int rtc_wake_at(uint64_t epoch);        /* its alarm set for then (0: off); the interrupt it comes by, -1: none */
 
+/* ---- what wakes a machine suspended to RAM, beside the clock ----
+   the interrupts of it into irq[] (at most max); how many */
+int serial_wake(int *irq, int max);     /* serial.c: the ports the tree calls a "wakeup-source" */
+#ifdef ARCH_GPIO_KEYS                   /* gpio_keys.c */
+void gpio_keys_init(void);
+int gpio_keys_wake(int *irq, int max);
+void gpio_keys_resume(void);
+#else
+static inline int gpio_keys_wake(int *irq, int max) { (void)irq; (void)max; return 0; }
+static inline void gpio_keys_resume(void) { }
+#endif
+
 /* ---- pci.c ---- */
 /* the host bridge and its devices' configuration space: ecam.c, or the arch's */
 /* ACPI's word (an arch with ARCH_ACPI_LINES): the line of a root device's pin 0-3; -1 none */

@@ -131,12 +131,16 @@ void aia_suspend(void)
         ireg(EIDELIVERY, 0);
 }
 
-void aia_wake(int irq)
+void aia_wake(const int *irq, int n)
 {
     if (nid)
         imsic_on();
     aplic_on();
-    aia_unmask(irq);
+    for (int i = 0; i < n; i++)
+        if (irq[i] > 0 && irq[i] <= nsource) {
+            aia_unmask(irq[i]);
+            aia_done(irq[i]);           /* (its line up already: sent) */
+        }
 }
 
 void aia_resume(void)

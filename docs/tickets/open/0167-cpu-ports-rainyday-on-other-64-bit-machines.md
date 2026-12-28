@@ -544,3 +544,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   as Linux reads it (bpfskbtest's maps, programs and refusals; its two larger filters the 32-bit JITs there do not take: errno 524). *Seen, left as it is:*
   personality() on ARM begins at PER_LINUX_32BIT on Linux, 0 here. ppc64le: a call a tracer takes away at seccomp's stop gives 0 on Linux 7.3
   whatever the tracer sets; ENOSYS here, as at the entry stop.
+- 2026-12-28: **a machine suspended to RAM woken by more than its clock:** the power button (aarch64, ARMv7) and a serial port the device tree calls a
+  `wakeup-source` (these and RISC-V). New: arch/common/gpio_keys.c, the tree's "gpio-keys" on a PL061, an input device: so on a machine with a
+  device tree the power button is there awake too (Alpine's acpid turns it off by it: `BUTTON=1 archalpine.sh`). A power button always wakes, other keys
+  if marked, as Linux; the press that woke it is not told to programs (Linux tells it; acpid would then turn the machine off). suspendtest.sh WAKE=button and
+  WAKE=serial: GICv2 and v3, PLIC, APLIC, IMSIC, 1 to 4 CPUs; without the mark a key typed does not wake it. QEMU only.
+  *Not there:* other GPIO chips (a Raspberry Pi's), bounce filtered, the button of an ACPI machine as what wakes it, sysfs's power/wakeup files, the network.

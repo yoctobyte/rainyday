@@ -87,6 +87,7 @@ void arch_init_devices(void)
         machine_halt(0x11);
     }
     console_irq_enable();
+    gpio_keys_init();
     timer_cpu_init();
     smp_start();                        /* the other CPUs: idle until there is work */
     virtio_mmio_scan();

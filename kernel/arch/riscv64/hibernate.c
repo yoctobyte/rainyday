@@ -66,7 +66,7 @@ int hib_irqs_suspend(void)
 void hib_irqs_resume(void) { plic_resume(); }
 
 int hib_can_suspend(void) { return sbi_value(SBI_BASE, 3, SBI_SUSP) > 0; }
-void hib_irqs_wake(int irq) { plic_wake(irq); }
+void hib_irqs_wake(const int *irq, int n) { plic_wake(irq, n); }
 
 long hib_suspend(void)
 {

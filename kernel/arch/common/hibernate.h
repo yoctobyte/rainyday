@@ -22,7 +22,7 @@ void hib_irqs_resume(void);             /* as it was, from nothing (on CPU 0) */
 #ifdef ARCH_SUSPEND
 int hib_can_suspend(void);              /* the firmware can suspend to RAM */
 long hib_suspend(void);                 /* so do, and wake at secondary_start on secondary_stack, as CPU 0 (returns: its error) */
-void hib_irqs_wake(int irq);            /* after hib_irqs_suspend: this one on, to wake the machine; -1: none */
+void hib_irqs_wake(const int *irq, int n);      /* after hib_irqs_suspend: these on, to wake the machine */
 #endif
 
 #ifdef ARCH_HIB_PCI_RESUMED

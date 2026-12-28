@@ -212,6 +212,7 @@ static void up(int r, uint64_t ns)
     if (r == 0)
         clock_resume(ns);               /* (else it never stood still) */
     serial_resume();
+    gpio_keys_resume();
     hib_irqs_resume();
     timer_cpu_init();
     wake_others();
@@ -254,7 +255,9 @@ int arch_hibernate(struct blkdev *d)
    The memory stays, all else goes as above; the firmware starts this CPU
    again at secondary_start, as if it had been one of the others, and
    smp_unparked leads back here. What wakes the machine is an interrupt left
-   on: the clock's alarm. (Or what the firmware has of its own, as a button.) */
+   on: the clock's alarm, a key, a serial port. (Or what the firmware has of its own, as a button.) */
+
+#define NWAKE 16
 
 int arch_can_suspend(void)
 {
@@ -268,9 +271,13 @@ int arch_suspend(void)
     if (r == -EAGAIN || r == -EBUSY)
         return r;
     if (r == 0) {
-        int irq = rtc_wake_at(at);
-        hib_irqs_wake(at ? irq : -1);
-        if (!at)
+        int irq[NWAKE], n = 0;
+        irq[0] = rtc_wake_at(at);
+        n += at && irq[0] >= 0;
+        n += gpio_keys_wake(irq + n, NWAKE - n);
+        n += serial_wake(irq + n, NWAKE - n);
+        hib_irqs_wake(irq, n);
+        if (!n)
             kprintf("rainyday: no alarm is set: a button of the machine's wakes it, if it has one\n");
         if (suspend_save(&state[0].cpu.ctx) == 0) {
             secondary_stack = hib_stack(0);

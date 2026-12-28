@@ -69,7 +69,7 @@ int hib_irqs_suspend(void) { return gic_suspend(); }
 void hib_irqs_resume(void) { gic_resume(); }
 
 int hib_can_suspend(void) { return psci(PSCI_FEATURES, PSCI_SYSTEM_SUSPEND, 0, 0) >= 0; }
-void hib_irqs_wake(int irq) { gic_wake(irq); }
+void hib_irqs_wake(const int *irq, int n) { gic_wake(irq, n); }
 
 long hib_suspend(void)
 {

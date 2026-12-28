@@ -228,6 +228,16 @@ void console_irq(void)
 {
 }
 
+/* (what wakes it is lost: serial_resume sets the port up anew) */
+int serial_wake(int *irq, int max)
+{
+    int n = 0, len, level;
+    for (int k = 0; k < nports && n < max; k++)
+        if (ports[k].irq_on && fdt_prop(ports[k].node, "wakeup-source", &len))
+            irq[n++] = fdt_irq(ports[k].node, 0, &level);
+    return n;
+}
+
 /* the machine was off (the speed is as the firmware, or the reset, left it) */
 void serial_resume(void)
 {

@@ -117,15 +117,16 @@ void plic_suspend(void)
     }
 }
 
-/* asleep: this line only, to wake the machine; -1: none */
-void plic_wake(int irq)
+/* asleep: these lines only, to wake the machine */
+void plic_wake(const int *irq, int n)
 {
-    if (irq < 1 || irq >= nirq)
-        return;
-    if (aia)
-        aia_wake(irq);
-    else
-        writel(1u << (irq % 32), plic + ENABLE(ctx) + irq / 32 * 4);
+    if (aia && n)
+        aia_wake(irq, n);
+    for (int i = 0; !aia && i < n; i++) {
+        volatile uint8_t *r = plic + ENABLE(ctx) + irq[i] / 32 * 4;
+        if (irq[i] > 0 && irq[i] < nirq)
+            writel(readl(r) | 1u << (irq[i] % 32), r);
+    }
 }
 
 void plic_resume(void)
