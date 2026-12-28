@@ -1360,11 +1360,15 @@ LONG WINAPI notext_RegRenameKey(HKEY k, LPCWSTR sub, LPCWSTR to) { (void)k; (voi
 int WSAAPI notext_WSASendMsg(SOCKET s, LPWSAMSG m, DWORD fl, LPDWORD sent, LPWSAOVERLAPPED ov,
                              LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    if (!m) {
-        WSASetLastError(WSAEFAULT);
+    int (WSAAPI *to)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, const struct sockaddr *, int, LPWSAOVERLAPPED,
+                     LPWSAOVERLAPPED_COMPLETION_ROUTINE) = (void *)late("ws2_32.dll", "WSASendTo");
+    void (WSAAPI *err)(int) = (void *)late("ws2_32.dll", "WSASetLastError");
+    if (!m || !to) {
+        if (err)
+            err(WSAEFAULT);
         return SOCKET_ERROR;
     }
-    return WSASendTo(s, m->lpBuffers, m->dwBufferCount, sent, fl, m->name, m->namelen, ov, cr);
+    return to(s, m->lpBuffers, m->dwBufferCount, sent, fl, m->name, m->namelen, ov, cr);
 }
 /* WSCGetProviderInfo (a provider's LSP category): none */
 int WSAAPI notext_WSCGetProviderInfo(LPGUID id, int type, PBYTE info, size_t *size, DWORD fl, LPINT err)
