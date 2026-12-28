@@ -29,6 +29,7 @@
 #include "../../errno.h"
 #include "../../dev/pci.h"
 #include "../../power.h"
+#include "../../dev/rtc.h"
 #include "../../lib/fdt.h"
 #include "../../multiboot.h"
 #include "common.h"
@@ -185,7 +186,9 @@ int arch_hib_region(int i, uint64_t *lo, uint64_t *hi)
     return 0;
 }
 
-int arch_hibernate(struct blkdev *d)
+/* all that would be lost kept, and quiet: -errno, or 0 and since when (up() either way
+   but for -EAGAIN and -EBUSY) */
+static int down(uint64_t *ns)
 {
     if (cpu_index() != 0)
         return -EAGAIN;
@@ -193,15 +196,42 @@ int arch_hibernate(struct blkdev *d)
         wake_others();
         return -EBUSY;
     }
-    uint64_t ns = clock_ns();
-    struct proc *me = current;
+    *ns = clock_ns();
     state_keep(&state[0]);
     pci_suspend_all();
-    int r = hib_irqs_suspend(), quiet = r == 0;
+    if (hib_irqs_suspend() < 0) {
+        kprintf("rainyday: sleep: this interrupt controller cannot be stopped\n");
+        return -ENODEV;
+    }
+    return 0;
+}
+
+/* and set up again; r: 0, the machine was off (else it never went) */
+static void up(int r, uint64_t ns)
+{
+    if (r == 0)
+        clock_resume(ns);               /* (else it never stood still) */
+    serial_resume();
+    hib_irqs_resume();
+    timer_cpu_init();
+    wake_others();
+    rtc_resume();
+    pci_resume_all();
+    hib_pci_resumed();
+    if (current)
+        arch_switch_in(current);
+}
+
+int arch_hibernate(struct blkdev *d)
+{
+    uint64_t ns;
+    struct proc *me = current;
+    int r = down(&ns);
+    if (r == -EAGAIN || r == -EBUSY)
+        return r;
     hib_skip_make();                    /* (before the save: the image's side frees it) */
-    if (!quiet) {
-        kprintf("rainyday: hibernation: this interrupt controller cannot be stopped\n");
-        r = -ENODEV;
+    if (r < 0) {
+        ;                               /* (as it was) */
     } else if (suspend_save(&state[0].cpu.ctx) == 0) {
         this_cpu->cur = 0;              /* (its disk polled: nothing may sleep here) */
         r = hib_write(d);
@@ -215,19 +245,45 @@ int arch_hibernate(struct blkdev *d)
         this_cpu->cur = me;
         pmm_rebuild(0);                 /* (its free frames hold the booting kernel's leavings) */
     }
-    if (r == 0)
-        clock_resume(ns);               /* (else it never stood still) */
-    serial_resume();
-    hib_irqs_resume();
-    timer_cpu_init();
-    wake_others();
-    rtc_resume();
-    pci_resume_all();
-    hib_pci_resumed();
-    if (me)
-        arch_switch_in(me);
+    up(r, ns);
     return r;
 }
+
+#ifdef ARCH_SUSPEND
+/* ---- suspend to RAM ----
+   The memory stays, all else goes as above; the firmware starts this CPU
+   again at secondary_start, as if it had been one of the others, and
+   smp_unparked leads back here. What wakes the machine is an interrupt left
+   on: the clock's alarm. (Or what the firmware has of its own, as a button.) */
+
+int arch_can_suspend(void)
+{
+    return hib_firmware() && hib_can_suspend();
+}
+
+int arch_suspend(void)
+{
+    uint64_t ns, at = rtc_wake_time();
+    int r = down(&ns);
+    if (r == -EAGAIN || r == -EBUSY)
+        return r;
+    if (r == 0) {
+        int irq = rtc_wake_at(at);
+        hib_irqs_wake(at ? irq : -1);
+        if (!at)
+            kprintf("rainyday: no alarm is set: a button of the machine's wakes it, if it has one\n");
+        if (suspend_save(&state[0].cpu.ctx) == 0) {
+            secondary_stack = hib_stack(0);
+            long e = hib_suspend();     /* (returns: it did not go) */
+            kprintf("rainyday: suspend: the firmware says %ld\n", e);
+            r = -EIO;
+        }
+        rtc_wake_at(0);
+    }
+    up(r, ns);
+    return r;
+}
+#endif
 
 /* ---- and taken back ---- */
 

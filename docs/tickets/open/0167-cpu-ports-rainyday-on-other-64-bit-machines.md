@@ -495,3 +495,12 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   s4test.sh ARCH=armv6 ok: plain and FULL and SWAP=1 twice each, TWICE, DAMAGE; archtest armv6. QEMU only: no board has run it.
   *QEMU 10.2.1's raspi0* sometimes sleeps through its own timers and the power off after SD writes: 4 of 45 boots stood still, and the two of them asked
   something by the monitor then went on by themselves. s4test.sh asks once a second there.
+- 2026-12-28: **suspend to RAM on aarch64, ARMv7, riscv64 and riscv32** (`echo mem > /sys/power/state`), where the firmware can: PSCI's SYSTEM_SUSPEND,
+  SBI's SUSP. arch/common/hibernate.c's arch_suspend: all is kept and set up again as for hibernation, but the memory stays; the firmware starts
+  CPU 0 at secondary_start. What wakes it is the clock chip's alarm (`rtcwake`, `/sys/class/rtc/rtc0/wakealarm`; PL031 and goldfish, whose alarm was
+  accepted before but never set), the one interrupt left on; without an alarm, only what the firmware has itself (a button): the kernel says so.
+  A device tree's `wakeup-source` interrupts are not looked at yet. An alarm on a port without one is now refused (EINVAL).
+  tools/suspendtest.sh, on QEMU: OpenSBI has a test of its call (five seconds, then until an interrupt). QEMU's PSCI has no SYSTEM_SUSPEND: a stand-in
+  under the kernel (smccc-shim.S -DSLEEP, psci-shim32.S) does it, and overwrites the registers, the interrupt controller and the serial port's setup.
+  So the way back is tested, but no real firmware's: which interrupts such a one lets wake it, a board has to show. ok: aarch64 with 1 to 8 CPUs, GICv2,
+  v3 and ITS, virtio-mmio; ARMv7 A15, A7 with 4 CPUs, GICv3; riscv64 PLIC, APLIC, IMSIC, 1 to 8 CPUs; riscv32 PLIC, IMSIC.

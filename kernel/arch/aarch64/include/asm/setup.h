@@ -23,8 +23,13 @@ static inline int arch_smbios(const void **ep, uint32_t *eplen, const void **tab
     (void)ep, (void)eplen, (void)table, (void)tlen;
     return -1;
 }
+#ifdef ARCH_SUSPEND
+int arch_can_suspend(void);     /* arch/common/hibernate.c: the firmware can */
+int arch_suspend(void);         /* 0: slept and woke */
+#else
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }
+#endif
 struct blkdev;
 int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
 int arch_can_hibernate(void);   /* hibernate.c: an image to disk, then off */

@@ -63,6 +63,15 @@ void hib_power_off(void) { psci(PSCI_SYSTEM_OFF, 0, 0, 0); }
 int hib_irqs_suspend(void) { return gic_suspend(); }
 void hib_irqs_resume(void) { gic_resume(); }
 
+int hib_can_suspend(void) { return psci(PSCI_FEATURES, PSCI_SYSTEM_SUSPEND, 0, 0) >= 0; }
+void hib_irqs_wake(int irq) { gic_wake(irq); }
+
+long hib_suspend(void)
+{
+    dsb_sy();
+    return psci(PSCI_SYSTEM_SUSPEND, (uint32_t)image_phys(secondary_start), 0, 0);
+}
+
 /* ---- the last step ---- */
 
 static uint64_t stub_ttbr0, stub_ttbr1, stub_empty;

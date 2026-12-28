@@ -479,8 +479,10 @@ driver has suspend and resume hooks; a driver process says through the
 gate that it handles sleep and is asked to quiet its device first, and
 a suspend is called off, never forced, when a driver does not
 (`kernel/power.c`, `kernel/hibimage.c`, `arch/x86_64/suspend.c`; ticket
-0067), on i686 as on x86-64. On the other ports hibernation only
-(`arch/common/hibernate.c` and each one's own `hibernate.c`; ticket 0167).
+0067), on i686 as on x86-64. On the other ports hibernation, and
+suspend to RAM on ARM (but ARMv6) and RISC-V where the firmware has it, woken
+by the clock's alarm (`arch/common/hibernate.c` and each one's own
+`hibernate.c`; ticket 0167).
 
 **Hotplug.** PCI functions added and removed through ACPI (QEMU's PIIX4
 and q35's root ports) and PCIe native hotplug (`dev/hotplug.c`); a

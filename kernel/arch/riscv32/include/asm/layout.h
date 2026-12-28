@@ -36,6 +36,7 @@ extern unsigned long long ram_base;
 #define USER_ILP32      1                   /* programs' long and pointers: 32 bits */
 
 #define ARCH_HIBERNATE                       /* arch/riscv64/hibernate.c */
+#define ARCH_SUSPEND                         /* and suspend to RAM, if the firmware can */
 #define ARCH_PTE32                           /* page table entries of 32 bits (arch/common/vm.c) */
 #define ARCH_IMAGE_TAKEN_OUT                 /* RAM below the image is used too: dtb.c */
 #define ARCH_MACHINE "riscv32"               /* uname's machine, AT_PLATFORM */

@@ -117,6 +117,17 @@ void plic_suspend(void)
     }
 }
 
+/* asleep: this line only, to wake the machine; -1: none */
+void plic_wake(int irq)
+{
+    if (irq < 1 || irq >= nirq)
+        return;
+    if (aia)
+        aia_wake(irq);
+    else
+        writel(1u << (irq % 32), plic + ENABLE(ctx) + irq / 32 * 4);
+}
+
 void plic_resume(void)
 {
     if (aia) {

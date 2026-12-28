@@ -4,7 +4,12 @@
    that follows it (2 MiB on) at EL1, and gets the kernel's SMCs (HCR_EL2.TSC).
    It answers SMCCC_VERSION, SMCCC_ARCH_FEATURES and workarounds 1 and 3 itself,
    and passes the others on to QEMU. Of workaround 1's calls the first
-   and each 256th is a "W" on the serial port. */
+   and each 256th is a "W" on the serial port.
+   With -DSLEEP (tools/suspendtest.sh) it has PSCI's SYSTEM_SUSPEND too, which
+   QEMU has not either: refused while another CPU is on; then it waits for an
+   interrupt that the controller lets through, and starts the kernel again
+   where that asked, with what a machine loses by then overwritten: this CPU's
+   registers, the interrupt controller, the serial port's setup. */
         .text
         .globl _start
 _start: b       start
@@ -56,7 +61,15 @@ start:  msr     daifset, #15
         sub     x1, x1, x2
         add     x1, x1, x21
         br      x1
-4:      adr     x1, vectors
+4:      mov     x23, x22                /* the kernel, with the tree */
+        mov     x24, x20
+        b       to_el1
+        /* another CPU, which the kernel started by CPU_ON: x0 its number */
+second: msr     daifset, #15
+        adr     x1, starts
+        add     x1, x1, x0, lsl #4
+        ldp     x23, x24, [x1]
+to_el1: adr     x1, vectors
         msr     vbar_el2, x1
         ldr     x1, =0x80080000         /* RW: EL1 is AArch64; TSC: its SMCs come here */
         msr     hcr_el2, x1
@@ -78,8 +91,8 @@ start:  msr     daifset, #15
         msr     sctlr_el1, x1
         mov     x1, #0x3C5
         msr     spsr_el2, x1
-        msr     elr_el2, x22
-        mov     x0, x20
+        msr     elr_el2, x23
+        mov     x0, x24
         isb
         eret
 
@@ -117,16 +130,38 @@ smc:    mov     w18, #0x80000000
         movk    w18, #0x8000, lsl #16
         cmp     w0, w18
         b.eq    history
+#ifdef SLEEP
+        mov     w18, #0x000E
+        movk    w18, #0xC400, lsl #16
+        cmp     w0, w18
+        b.eq    sleep
+#endif
         mov     w18, #0x000A
         movk    w18, #0x8400, lsl #16
         cmp     w0, w18
         b.ne    pass
         mov     w18, #0x80000000        /* PSCI_FEATURES: of SMCCC_VERSION */
         cmp     w1, w18
+#ifdef SLEEP
+        mov     w18, #0x000E            /* and of SYSTEM_SUSPEND */
+        movk    w18, #0xC400, lsl #16
+        ccmp    w1, w18, #4, ne
+#endif
         b.ne    pass
         mov     x0, #0
         eret
-pass:   smc     #0
+pass:   mov     w18, #0x0003            /* CPU_ON: where to and its x0 kept, and by way of here */
+        movk    w18, #0xC400, lsl #16
+        cmp     w0, w18
+        b.ne    1f
+        and     x9, x1, #7
+        adr     x10, starts
+        add     x10, x10, x9, lsl #4
+        stp     x2, x3, [x10]
+        dsb     sy
+        adr     x2, second
+        mov     x3, x9
+1:      smc     #0
         eret
 version:
         mov     w0, #0x10001
@@ -141,6 +176,9 @@ features:
         csetm   x0, ne
         eret
 workaround:
+#ifdef SLEEP                            /* (no marks in that test's lines) */
+        eret
+#endif
         adr     x1, count
         ldr     w2, [x1]
         add     w3, w2, #1
@@ -163,5 +201,106 @@ history:                                /* WORKAROUND_3: the first is a "~" and 
         mov     w2, #'\n'
         str     w2, [x1]
 1:      eret
+#ifdef SLEEP
+        .macro SAY c
+        mov     x9, #0x09000000
+        mov     w10, #\c
+        str     w10, [x9]
+        .endm
+sleep:  mov     x20, x1                 /* where to, and its x0 */
+        mov     x21, x2
+        mov     x22, #1                 /* the others (QEMU's CPUs 1 to 7) */
+1:      mov     w0, #4                  /* AFFINITY_INFO */
+        movk    w0, #0xC400, lsl #16
+        mov     x1, x22
+        mov     x2, #0
+        smc     #0
+        cbnz    w0, 2f                  /* (1 off; less than 0: there is none) */
+        SAY     '!'
+        mov     x0, #-3                 /* DENIED */
+        eret
+2:      add     x22, x22, #1
+        cmp     x22, #8
+        b.lo    1b
+        SAY     'S'
+        SAY     '\n'
+3:      wfi
+        mrs     x0, isr_el1             /* (what is pending; the timer of EL1's, if left on, is too) */
+        tbz     x0, #7, 3b
+        SAY     's'
+        SAY     '\n'
+        /* the interrupt controller: all of it off, no priorities, no targets */
+        mov     x1, #0x08000000
+        mov     w2, #-1
+        str     wzr, [x1]
+        add     x3, x1, #0x180
+        add     x4, x1, #0x400
+        add     x5, x1, #0x800
+        add     x6, x1, #0xC00
+        mov     x8, #0
+4:      str     wzr, [x4, x8, lsl #2]
+        str     wzr, [x5, x8, lsl #2]
+      cmp     x8, #9
+        b.hs    6f
+        str     w2, [x3, x8, lsl #2]
+6:      cmp     x8, #18
+        b.hs    7f
+        str     wzr, [x6, x8, lsl #2]
+7:      add     x8, x8, #1
+        cmp     x8, #72
+        b.lo    4b
+        mrs     x0, id_aa64pfr0_el1
+        ubfx    x0, x0, #24, #4
+        cbz     x0, 8f
+        mov     x1, #0x080A0000         /* version 3: CPU 0's own part */
+        add     x1, x1, #0x10000
+        str     w2, [x1, #0x180]
+        b       9f
+8:      mov     x1, #0x08010000         /* version 2: the CPU interface */
+        str     wzr, [x1]
+        str     wzr, [x1, #4]
+9:      mov     x1, #0x09000000         /* the serial port: no interrupts */
+        str     wzr, [x1, #0x38]
+        /* the CPU */
+        ldr     x0, =0x30D00800
+        msr     sctlr_el1, x0
+        ldr     x0, =0xDEADBEEF0000
+        msr     ttbr0_el1, x0
+        msr     ttbr1_el1, x0
+        msr     tpidr_el1, x0
+        msr     tpidr_el0, x0
+        msr     tpidrro_el0, x0
+        msr     sp_el0, x0
+        msr     sp_el1, x0
+        msr     elr_el1, x0
+        msr     vbar_el1, xzr
+        msr     mair_el1, xzr
+        msr     tcr_el1, xzr
+        msr     cpacr_el1, xzr
+        msr     cntkctl_el1, xzr
+        msr     cntv_ctl_el0, xzr
+        msr     cntp_ctl_el0, xzr
+        msr     contextidr_el1, xzr
+        .irp    n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+        dup     v\n\().2d, x0
+        .endr
+        msr     fpcr, xzr
+        dsb     sy
+        tlbi    alle1
+        ic      iallu
+        dsb     sy
+        isb
+        msr     elr_el2, x20
+        mov     x1, #0x3C5
+        msr     spsr_el2, x1
+        mov     x0, x21
+        ldr     x1, =0xDEADBEEF0000
+        .irp    n, 2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
+        mov     x\n, x1
+        .endr
+        eret
+#endif
         .balign 8
 count:  .quad   0
+        .balign 16
+starts: .skip   8 * 16

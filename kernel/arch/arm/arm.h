@@ -53,6 +53,7 @@ long psci(uint32_t fn, uint32_t a, uint32_t b, uint32_t c);    /* -1 (not suppor
 #define PSCI_SYSTEM_OFF 0x84000008u
 #define PSCI_SYSTEM_RESET 0x84000009u
 #define PSCI_FEATURES   0x8400000Au
+#define PSCI_SYSTEM_SUSPEND 0x8400000Eu
 
 /* signal.c */
 struct trapframe;

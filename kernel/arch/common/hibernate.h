@@ -19,6 +19,11 @@ int hib_firmware(void);                 /* it can do these, and turn the machine
 void hib_power_off(void);               /* (returns: it could not) */
 int hib_irqs_suspend(void);             /* the interrupt controller's state kept, all of it off; -1: it cannot be */
 void hib_irqs_resume(void);             /* as it was, from nothing (on CPU 0) */
+#ifdef ARCH_SUSPEND
+int hib_can_suspend(void);              /* the firmware can suspend to RAM */
+long hib_suspend(void);                 /* so do, and wake at secondary_start on secondary_stack, as CPU 0 (returns: its error) */
+void hib_irqs_wake(int irq);            /* after hib_irqs_suspend: this one on, to wake the machine; -1: none */
+#endif
 
 #ifdef ARCH_HIB_PCI_RESUMED
 void hib_pci_resumed(void);             /* PCI's configuration is back, the drivers are still asleep */

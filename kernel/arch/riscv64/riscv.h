@@ -24,6 +24,7 @@ static inline void sfence_va(uint64_t va) { __asm__ volatile ("sfence.vma %0" : 
 #define SBI_RFENCE 0x52464E43
 #define SBI_HSM    0x48534D
 #define SBI_SRST   0x53525354
+#define SBI_SUSP   0x53555350
 static inline long sbi(reg_t ext, reg_t fn, reg_t a, reg_t b, reg_t c, reg_t d)
 {
     register reg_t a0 __asm__("a0") = a, a1 __asm__("a1") = b, a2 __asm__("a2") = c, a3 __asm__("a3") = d;
@@ -52,6 +53,7 @@ void envcfg_init(void);                 /* this CPU: what programs may do to cac
 int plic_init(void);                    /* the interrupt controller the device tree names; -1: none known */
 int riscv_context(int node);            /* which of a controller's contexts is the boot CPU's supervisor one; -1 */
 void plic_handle(void);                 /* the interrupts pending, each to its handler */
+void plic_wake(int irq);                /* after it: this one alone on, to wake the machine */
 void plic_suspend(void);                /* its state kept, all of it off */
 void plic_resume(void);                 /* and as it was, from nothing (on the boot CPU) */
 /* aia.c: the controllers of newer machines; interrupts from AIA_MSI + 1 on are messages */
@@ -63,6 +65,7 @@ void aia_mask(int irq);
 void aia_edge(int irq);
 void aia_unmask(int irq);
 void aia_suspend(void);
+void aia_wake(int irq);
 void aia_resume(void);
 int aia_take(void);
 void aia_done(int irq);

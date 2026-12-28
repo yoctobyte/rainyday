@@ -99,6 +99,7 @@ void timer_set(uint64_t at);            /* the arch's: the interrupt when cycles
 void timer_cpu_setup(void);             /* the arch's: the interrupt on, on this CPU */
 
 void rtc_resume(void);                  /* rtc.c: and the time of day from its chip again */
+int rtc_wake_at(uint64_t epoch);        /* its alarm set for then (0: off); the interrupt it comes by, -1: none */
 
 /* ---- pci.c ---- */
 /* the host bridge and its devices' configuration space: ecam.c, or the arch's */

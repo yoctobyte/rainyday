@@ -36,6 +36,7 @@ long psci(uint32_t fn, uint64_t a, uint64_t b, uint64_t c);    /* -1 (not suppor
 #define PSCI_SYSTEM_OFF 0x84000008u
 #define PSCI_SYSTEM_RESET 0x84000009u
 #define PSCI_FEATURES   0x8400000Au
+#define PSCI_SYSTEM_SUSPEND 0xC400000Eu
 /* the SMC Calling Convention's own calls (ARM DEN 0028), made the same way */
 #define SMCCC_VERSION   0x80000000u
 #define SMCCC_FEATURES  0x80000001u

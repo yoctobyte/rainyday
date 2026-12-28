@@ -131,6 +131,14 @@ void aia_suspend(void)
         ireg(EIDELIVERY, 0);
 }
 
+void aia_wake(int irq)
+{
+    if (nid)
+        imsic_on();
+    aplic_on();
+    aia_unmask(irq);
+}
+
 void aia_resume(void)
 {
     aplic_off();

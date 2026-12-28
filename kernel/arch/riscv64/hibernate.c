@@ -65,6 +65,19 @@ int hib_irqs_suspend(void)
 
 void hib_irqs_resume(void) { plic_resume(); }
 
+int hib_can_suspend(void) { return sbi_value(SBI_BASE, 3, SBI_SUSP) > 0; }
+void hib_irqs_wake(int irq) { plic_wake(irq); }
+
+long hib_suspend(void)
+{
+    reg_t was = csr_read(sie);
+    csr_write(sie, 1 << IRQ_EXTERNAL);  /* (not the timer) */
+    fence();
+    long r = sbi(SBI_SUSP, 0, 0, (reg_t)image_phys(secondary_start), 0, 0);
+    csr_write(sie, was);
+    return r;
+}
+
 /* ---- the last step ---- */
 
 static uint8_t landing[4096] __attribute__((aligned(16)));      /* a stack, till it is known who goes on */

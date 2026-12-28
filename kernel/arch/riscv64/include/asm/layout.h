@@ -29,6 +29,7 @@
 
 #define ARCH_IMAGE_TAKEN_OUT                 /* the image anywhere in RAM: dtb.c */
 #define ARCH_HIBERNATE                       /* hibernate.c */
+#define ARCH_SUSPEND                         /* and suspend to RAM, if the firmware can */
 #define ARCH_ACPI_LINES                      /* arch/common/acpi_aml.c, with CONFIG_AML */
 #define ACPI_GSI_BASE 0
 #define ACPI_GSI_FIRST 1

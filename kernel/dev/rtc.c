@@ -92,6 +92,12 @@ int rtc_wake_armed(void)
     return alarm_on;
 }
 
+/* when that is; 0: none */
+uint64_t rtc_wake_time(void)
+{
+    return rtc_wake_armed() ? alarm_at : 0;
+}
+
 /* sysfs's wakealarm: read, when (or nothing); written: seconds since 1970,
    "+N" from now, 0 to clear. A new time while one is armed: EBUSY */
 long rtc_wakealarm(const char *s, int write, char *out, size_t n)
