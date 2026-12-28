@@ -11,7 +11,9 @@
    way, whether the DLL has it or not (notext.dll itself: not changed, its callers' DLL its own).
    An API set's descriptor (api-ms-*, ext-ms-*) that no DLL of system32 is named after (ReactOS's loader maps only
    some sets, and to kernel32 when the functions are advapi32's, shcore's or version's: Firefox's mozglue.dll,
-   Neovim's DbgHelp.dll) becomes kernel32.dll's, its functions kernel32 lacks each where one of imf_hosts has it.
+   Neovim's DbgHelp.dll), or one that is (ReactOS's loader maps its table's names first, often to a DLL without the
+   function: the WinRT sets to ole32, KeePassXC's), becomes kernel32.dll's, its functions kernel32 lacks each where
+   one of imf_hosts has it, else the set's own file (the crt sets: left as they are).
    A 32-bit image (PE32, WoW64's: 0200) the same, its DLLs syswow64's (SYS32 the caller's), 4-byte entries.
    imp_fix(fd, hdr, hn, sys32, f): hdr the PE32+ or PE32 headers (changed: the import directory, no bound imports, SizeOfImage);
    f: the page and the import entries to change. Returns 1: changed; 0: nothing to do. */
@@ -198,16 +200,21 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
         uint32_t oft = *(uint32_t *)desc[i], ft = *(uint32_t *)(desc[i] + 16);
         if (imf_off(s, ns, *(uint32_t *)(desc[i] + 12), &off) || pread(fd, dn, sizeof dn - 1, off) <= 0 || !oft)
             continue;
-        struct imf_dll *d = imf_load(sys32, dn);
+        struct imf_dll *d = imf_load(sys32, dn), *self = 0;
+        char selfn[64] = "";
         int aps = 0;
-        if ((!d || !d->found) && (!strncasecmp(dn, "api-ms-", 7) || !strncasecmp(dn, "ext-ms-", 7))) {
+        if ((!strncasecmp(dn, "api-ms-", 7) && strncasecmp(dn, "api-ms-win-crt-", 15)) || !strncasecmp(dn, "ext-ms-", 7)) {   /* (an API set, a file of its name or
+                                           not: ReactOS's loader maps the names its table has before it looks for one,
+                                           to kernel32 or ole32 often without the function: KeePassXC's winrt set) */
+            if (d && d->found && d->n)
+                self = d, snprintf(selfn, sizeof selfn, "%s", dn);   /* (the file: the last resort, NOT's own sets) */
             d = imf_load(sys32, "kernel32.dll");
             aps = 1;
             snprintf(dn, sizeof dn, "kernel32.dll");
         }
         if (!d || !d->found || !d->n)
             continue;
-        if (aps)
+        if (aps)                        /* (the crt sets: not-winrt's forwarders, ucrtbase's hundreds: as they are) */
             ren[i] = 1, nren++;
         char vn[64];
         const char *dot = strrchr(dn, '.');
@@ -236,6 +243,8 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
             for (int q = 0; aps && !alt && imf_hosts[q]; q++)
                 if (imf_has(imf_load(sys32, imf_hosts[q]), fn))
                     alt = imf_hosts[q];
+            if (aps && !alt && imf_has(self, fn))
+                alt = selfn;
             if (!alt)
                 continue;
             snprintf(ovr[nnew], sizeof ovr[0], "%s", over ? on : "");
