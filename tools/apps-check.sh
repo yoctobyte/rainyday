@@ -226,6 +226,9 @@ for name in "${names[@]}"; do
                 pre+=" timeout -s KILL 60 \$N --headless -u NONE -i NONE -l C:/apps/nvlua.lua >> /tmp/bg-nv.out 2>&1; }"
                 app='bin/nvim.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
                 out=('rulsw: bg-nv.out> nvim status 0' 'rulsw: bg-nv.out> Second line.' 'rulsw: bg-nv.out> 42.1') ;;
+    keepassxc)  # (KeePassXC 2.8: Qt 6 (the WinRT sets, Windows 10's DPI calls, its ICU converters: not-winrt's icuuc.dll),
+                #  its main window)
+                app='KeePassXC.exe' title='KeePassXC' secs=90 winver=manifest ;;
     dbbrowser|dbbrowser32) app='dbbrowser.exe' title='DB Browser for SQLite' secs=90 gl=1 ;;   # (Qt 5 widgets, its plugins, OpenSSL 1.1; Mesa's GL: Qt asks the GPU through Direct3D, wined3d needs more than ReactOS's GL 1.1)
     peazip|peazip32) app='peazip.exe' title="Computer's root" secs=90 ;;   # (Lazarus/LCL as Double Commander: its browser at the drives, sizes and filesystems)
     imagemagick|imagemagick32)  # (ImageMagick 7: a PNG drawn (zlib, its own threads: OpenMP), resized to a JPEG,

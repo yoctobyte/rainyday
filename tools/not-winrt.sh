@@ -117,6 +117,42 @@ if [[ -n $cb ]]; then
     $CC -shared -nostdlib -Wl,--entry,$entry -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
   done
 fi
+# icuuc.dll (Windows 10's system ICU, 1703's: Qt 6's Qt6Core.dll imports its converters, ucnv_*): no converters
+# (ucnv_open fails, U_FILE_ACCESS_ERROR; none available), so Qt keeps to its own UTF-8, UTF-16 and Latin-1 (KeePassXC)
+cat > "$b/icuuc.c" <<'C'
+#include <stddef.h>
+typedef int UErr;
+#define SETERR(e, v) do { if ((e) && *(e) <= 0) *(e) = (v); } while (0)
+void *ucnv_open(const char *n, UErr *e) { (void)n; SETERR(e, 4); return 0; }   /* U_FILE_ACCESS_ERROR */
+void ucnv_close(void *c) { (void)c; }
+int ucnv_countAvailable(void) { return 0; }
+const char *ucnv_getAvailableName(int n) { (void)n; return 0; }
+const char *ucnv_getStandardName(const char *n, const char *s, UErr *e) { (void)n; (void)s; SETERR(e, 1); return 0; }
+const char *ucnv_getName(const void *c, UErr *e) { (void)c; SETERR(e, 1); return 0; }
+signed char ucnv_getMaxCharSize(const void *c) { (void)c; return 1; }
+void ucnv_reset(void *c) { (void)c; }
+void ucnv_fromUnicode(void *c, char **t, const char *tl, const unsigned short **s, const unsigned short *sl, int *o, signed char f, UErr *e)
+{ (void)c; (void)t; (void)tl; (void)s; (void)sl; (void)o; (void)f; SETERR(e, 1); }
+void ucnv_toUnicode(void *c, unsigned short **t, const unsigned short *tl, const char **s, const char *sl, int *o, signed char f, UErr *e)
+{ (void)c; (void)t; (void)tl; (void)s; (void)sl; (void)o; (void)f; SETERR(e, 1); }
+void ucnv_setFromUCallBack(void *c, void *cb, const void *x, void **ocb, const void **ox, UErr *e)
+{ (void)c; (void)cb; (void)x; if (ocb) *ocb = 0; if (ox) *ox = 0; SETERR(e, 1); }
+void ucnv_setToUCallBack(void *c, void *cb, const void *x, void **ocb, const void **ox, UErr *e)
+{ (void)c; (void)cb; (void)x; if (ocb) *ocb = 0; if (ox) *ox = 0; SETERR(e, 1); }
+void ucnv_getFromUCallBack(const void *c, void **cb, const void **x) { (void)c; if (cb) *cb = 0; if (x) *x = 0; }
+void ucnv_getToUCallBack(const void *c, void **cb, const void **x) { (void)c; if (cb) *cb = 0; if (x) *x = 0; }
+int ucnv_fromUCountPending(const void *c, UErr *e) { (void)c; SETERR(e, 1); return 0; }
+int ucnv_toUCountPending(const void *c, UErr *e) { (void)c; SETERR(e, 1); return 0; }
+void ucnv_cbFromUWriteUChars(void *a, const unsigned short **s, const unsigned short *sl, int i, UErr *e)
+{ (void)a; (void)s; (void)sl; (void)i; SETERR(e, 1); }
+void ucnv_cbToUWriteUChars(void *a, const unsigned short *s, int n, int i, UErr *e) { (void)a; (void)s; (void)n; (void)i; SETERR(e, 1); }
+void UCNV_FROM_U_CALLBACK_SUBSTITUTE(const void *x, void *a, const unsigned short *u, int n, int cp, int r, UErr *e)
+{ (void)x; (void)a; (void)u; (void)n; (void)cp; (void)r; SETERR(e, 1); }
+void UCNV_TO_U_CALLBACK_SUBSTITUTE(const void *x, void *a, const char *u, int n, int r, UErr *e)
+{ (void)x; (void)a; (void)u; (void)n; (void)r; SETERR(e, 1); }
+C
+{ echo "LIBRARY icuuc.dll"; echo EXPORTS; grep -oE '^[a-z]+[^(]* \**(ucnv_[A-Za-z]+|UCNV_[A-Z_]+)\(' "$b/icuuc.c" | grep -oE '(ucnv_[A-Za-z]+|UCNV_[A-Z_]+)'; } > "$b/icuuc.def"
+$CC -O2 -shared $kill -o "$out/icuuc.dll" "$b/icuuc.c" "$b/icuuc.def"
 # cryptbase.dll (RtlGenRandom's own DLL since Windows 7: Firefox imports SystemFunction036 from it): forwarded to
 # advapi32's
 printf 'LIBRARY cryptbase.dll\nEXPORTS\nSystemFunction036=advapi32.SystemFunction036\n' > "$b/cryptbase.def"
