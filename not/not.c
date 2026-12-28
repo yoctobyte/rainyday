@@ -1013,6 +1013,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserOpenInputDesktop", nt_user_open_input_desktop },
     { "NtUserOpenDesktop", nt_user_open_desktop },
     { "NtUserOpenWindowStation", nt_user_open_window_station },
+    { "NtUserCreateWindowStation", nt_user_create_window_station },
+    { "NtUserCreateDesktop", nt_user_create_desktop },
     { "NtUserCloseDesktop", nt_user_desktop_true },
     { "NtUserCloseWindowStation", nt_user_desktop_true },
     { "NtUserSetThreadDesktop", nt_user_desktop_true },

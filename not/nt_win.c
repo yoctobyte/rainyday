@@ -11667,6 +11667,10 @@ void nt_user_get_process_window_station(struct call *c) { done_value(c, WINSTA_H
 void nt_user_open_input_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }
 void nt_user_open_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }        /* (whichever name: Default) */
 void nt_user_open_window_station(struct call *c) { done_value(c, WINSTA_HANDLE); }  /* (WinSta0) */
+/* NtUserCreateWindowStation, NtUserCreateDesktop (a sandbox's own: Firefox's): NOT has one of each, WinSta0 and its
+   Default desktop; the "new" one is that one (its windows then on the one desktop there is) */
+void nt_user_create_window_station(struct call *c) { done_value(c, WINSTA_HANDLE); }
+void nt_user_create_desktop(struct call *c) { done_value(c, DESKTOP_HANDLE); }
 
 /* NtUserCloseDesktop, NtUserCloseWindowStation, NtUserSetThreadDesktop, NtUserSetProcessWindowStation,
    NtUserSwitchDesktop (handle): TRUE for ours */
