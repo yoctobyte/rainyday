@@ -2373,7 +2373,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             if (took) {
                 memcpy(&from, took, sizeof from);
                 r = (long)took->len;    /* (its whole length: msg_flags' MSG_TRUNC below, as before) */
-                data = took->data;
+                data = (const char *)took->data;
             }
         } else
             r = dgram_recv(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &from);

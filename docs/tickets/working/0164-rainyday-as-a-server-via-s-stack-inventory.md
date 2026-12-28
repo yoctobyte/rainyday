@@ -182,3 +182,6 @@ QEMU's.
   units 11/11, sockstresstest/inet6test without the big lock on smp4 ok.
   Quick list: cpumaxtest, cpuweighttest and kproftest failed, and failed on
   base as well at that load (2 of 3 runs each).
+- 2026-12-28 (kernel session): correction to the entry above: base failed
+  cpumaxtest/kproftest in 3 of 3 runs (new 2 of 3); rainyday-2 fixed them in
+  491d78ae. And recvmsg's datagram pointer cast (a gcc signedness warning).
