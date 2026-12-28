@@ -53,7 +53,7 @@ for name in "${names[@]}"; do
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
   [[ -n ${APPS_GFLAGS:-} ]] && pre+=" && export NOT_GFLAG32=$APPS_GFLAGS"   # (APPS_GFLAGS=0xF0: 32-bit ntdll's heap checks, its PEB's NtGlobalFlag)
-  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0 winver=     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
@@ -124,7 +124,7 @@ for name in "${names[@]}"; do
                      "rulsw: log: ros: [0-9]*: \(err:([^)]*) \)\{0,1\}the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
                      'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
-    notepad3|notepad3x86) app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' ;;   # (Scintilla's Direct2D/GDI editor, its own ini beside it)
+    notepad3|notepad3x86) app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' winver=manifest ;;   # (Scintilla's Direct2D/GDI editor, its own ini beside it)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++*' ;;   # (its title: the file's whole path, and ' [Administrator]' from Windows 6 on)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     sumatrapdf-print)   # (a program's printing, 0137: SumatraPDF prints hello.pdf to File Printer, C:\print.prn;
@@ -278,7 +278,7 @@ for name in "${names[@]}"; do
     app32=$dlls dlls=
   fi
   shot=${APPS_SHOT:-$cache/shot}/$name; rm -rf "$shot"; mkdir -p "$shot"
-  flock /tmp/rainyday-vm.lock nice -n 10 env VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  flock /tmp/rainyday-vm.lock nice -n 10 env ${winver:+NOT_WINVER=$winver} VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APP32DLLS="$app32" APPLOG="$shot/not.log" \
     APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py pymath.py=$here/../user/apps/pymath.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
