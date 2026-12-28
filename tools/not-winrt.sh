@@ -102,4 +102,30 @@ BOOL WINAPI ProcessPrng(PBYTE p, SIZE_T n)
 C
 printf 'LIBRARY bcryptprimitives.dll\nEXPORTS\nProcessPrng\n' > "$b/bcp.def"
 $CC -O2 -shared $kill -o "$out/bcryptprimitives.dll" "$b/bcp.c" "$b/bcp.def" -lbcrypt -ladvapi32
+# cryptbase.dll (RtlGenRandom's own DLL since Windows 7: Firefox imports SystemFunction036 from it): forwarded to
+# advapi32's
+printf 'LIBRARY cryptbase.dll\nEXPORTS\nSystemFunction036=advapi32.SystemFunction036\n' > "$b/cryptbase.def"
+$CC -shared -nostdlib -Wl,--entry,$entry -o "$out/cryptbase.dll" "$b/fw.o" "$b/cryptbase.def"
+# ktmw32.dll (the Kernel Transaction Manager's calls: Firefox's updater imports CreateTransaction and
+# CommitTransaction): no transaction manager, so they fail as Windows' do without one (ERROR_CALL_NOT_IMPLEMENTED)
+cat > "$b/ktm.c" <<'C'
+#include <windows.h>
+HANDLE WINAPI CreateTransaction(LPSECURITY_ATTRIBUTES a, LPGUID u, DWORD o, DWORD l, DWORD f, DWORD t, LPWSTR d)
+{ (void)a; (void)u; (void)o; (void)l; (void)f; (void)t; (void)d; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return INVALID_HANDLE_VALUE; }
+BOOL WINAPI CommitTransaction(HANDLE h) { (void)h; SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+BOOL WINAPI RollbackTransaction(HANDLE h) { (void)h; SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+C
+printf 'LIBRARY ktmw32.dll\nEXPORTS\nCreateTransaction\nCommitTransaction\nRollbackTransaction\n' > "$b/ktm.def"
+$CC -O2 -shared $kill -o "$out/ktmw32.dll" "$b/ktm.c" "$b/ktm.def"
+# dbgcore.dll (Windows 8's minidump half of dbghelp: the DbgHelp.dll programs ship, Neovim's, forwards
+# MiniDumpWriteDump and MiniDumpReadDumpStream there): no minidumps, both fail
+cat > "$b/dbgcore.c" <<'C'
+#include <windows.h>
+BOOL WINAPI MiniDumpWriteDump(HANDLE p, DWORD id, HANDLE f, DWORD t, PVOID e, PVOID u, PVOID c)
+{ (void)p; (void)id; (void)f; (void)t; (void)e; (void)u; (void)c; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+BOOL WINAPI MiniDumpReadDumpStream(PVOID b, ULONG n, PVOID *d, PVOID *p, ULONG *s)
+{ (void)b; (void)n; if (d) *d = 0; if (p) *p = 0; if (s) *s = 0; return FALSE; }
+C
+printf 'LIBRARY dbgcore.dll\nEXPORTS\nMiniDumpWriteDump\nMiniDumpReadDumpStream\n' > "$b/dbgcore.def"
+$CC -O2 -shared $kill -o "$out/dbgcore.dll" "$b/dbgcore.c" "$b/dbgcore.def"
 echo "not-winrt: $out: $(ls "$out" | wc -l) DLLs"
