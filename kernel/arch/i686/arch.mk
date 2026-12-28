@@ -18,7 +18,7 @@ endif
 # as programs have them)
 CFLAGS  := -m32 -march=i686 -mtune=generic -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fstack-protector-strong \
            -mstack-protector-guard=global -mgeneral-regs-only -mpreferred-stack-boundary=2 -fno-omit-frame-pointer \
-           -fno-asynchronous-unwind-tables -fno-builtin $(INCLUDES)
+           -fno-asynchronous-unwind-tables -fno-builtin -DRAINYDAY_INLINE_STRING $(INCLUDES)
 COMPILE  = $(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/arch/x86_64/canary.o: CFLAGS += -fno-stack-protector   # (its frame is open while the guard changes)
 LINK     = $(CC) -m32 -nostdlib -static -no-pie -Wl,--build-id=none \

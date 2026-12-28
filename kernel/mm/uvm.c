@@ -772,8 +772,8 @@ void uvm_file_shrunk(struct inode *ip, uint64_t size)
         if (p->state == P_UNUSED || !p->mm)
             continue;
         for (struct vma *v = p->mm->vmas; v; v = v->next) {
-            if (v->ip != ip || v->off + (v->end - v->start) <= from)
-                continue;
+            if (!shows(v->ip, ip) || v->off + (v->end - v->start) <= from)
+                continue;               /* (an overlay's mapping of it too: a cut made under it) */
             uvm_discard(p, from > v->off ? v->start + (from - v->off) : v->start, v->end);
         }
     }

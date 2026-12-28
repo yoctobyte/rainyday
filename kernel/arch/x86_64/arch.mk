@@ -12,7 +12,7 @@ ifeq ($(TOOLCHAIN),gcc)
 # -fstack-protector-strong with the global guard: canary.c (ticket 0030)
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fstack-protector-strong -mstack-protector-guard=global \
            -mno-red-zone -mcmodel=kernel -mgeneral-regs-only \
-           -fno-asynchronous-unwind-tables -fno-builtin $(INCLUDES)
+           -fno-asynchronous-unwind-tables -fno-builtin -DRAINYDAY_INLINE_STRING $(INCLUDES)
 # retpolines (0163: Spectre v2): indirect branches as calls to retpoline.S's thunks
 RETPOLINE := $(if $(shell $(CC) --version 2>/dev/null | grep -i clang),-mretpoline-external-thunk,-mindirect-branch=thunk-extern -mindirect-branch-register)
 CFLAGS  += $(RETPOLINE)

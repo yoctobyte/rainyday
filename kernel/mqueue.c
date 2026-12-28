@@ -472,7 +472,7 @@ long sys_mq_notify(int fd, unsigned long usev)
 
 long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
 {
-    struct mq_attr_k a;
+    struct mq_attr_k a = { 0 };         /* (read only with unew: attr_in filled it; gcc cannot tell) */
     if (unew && attr_in(&a, unew))     /* (in first, as Linux) */
         return -EFAULT;
     struct file *f;
