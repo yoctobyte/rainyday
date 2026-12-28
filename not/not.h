@@ -243,7 +243,7 @@ handler nt_query_information_process, nt_open_process, nt_open_thread, nt_create
         nt_query_install_ui_language;
 handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_memory,
         nt_query_virtual_memory, nt_flush_instruction_cache,
-    nt_flush_virtual_memory;
+    nt_flush_virtual_memory, nt_lock_virtual_memory, nt_unlock_virtual_memory;
 handler nt_create_named_pipe_file, nt_fs_control_file;
 handler nt_read_file, nt_write_file, nt_close, nt_query_object, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_full_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,

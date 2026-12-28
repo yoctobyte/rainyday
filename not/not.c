@@ -1189,6 +1189,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQueryVirtualMemory", nt_query_virtual_memory },
     { "NtFlushInstructionCache", nt_flush_instruction_cache },
     { "NtFlushVirtualMemory", nt_flush_virtual_memory },
+    { "NtLockVirtualMemory", nt_lock_virtual_memory },
+    { "NtUnlockVirtualMemory", nt_unlock_virtual_memory },
     { "NtReadFile", nt_read_file },
     { "NtWriteFile", nt_write_file },
     { "NtClose", nt_close },

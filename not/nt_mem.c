@@ -635,6 +635,40 @@ void nt_flush_instruction_cache(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtLockVirtualMemory / NtUnlockVirtualMemory(process, *base, *size, type): VirtualLock's, a range kept in memory
+   (KeePassXC's and Botan's secrets). NOT, another process, cannot pin the caller's pages; a lock's only promise is
+   that the pages stay resident while it runs, which a host that does not swap them out keeps: success, the range
+   rounded to its pages and given back as Windows does */
+static void nt_lock_range(struct call *c)
+{
+    uint64_t base = 0, size = 0;
+    if (!arg(c, 1) || !arg(c, 2) || peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 2), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (!size) {
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    uint64_t lo = base & ~0xfffull, hi = (base + size + 0xfff) & ~0xfffull;
+    size = hi - lo;
+    if (poke(c->q.pid, arg(c, 1), &lo, 8) || poke(c->q.pid, arg(c, 2), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+void nt_lock_virtual_memory(struct call *c)
+{
+    nt_lock_range(c);
+}
+
+void nt_unlock_virtual_memory(struct call *c)
+{
+    nt_lock_range(c);
+}
+
 /* NtFlushVirtualMemory(process, *base, *size, iosb): a file view's pages to its file. NOT's views of files
    write through the host's page cache, which reaches the file by itself: success, the range as asked */
 void nt_flush_virtual_memory(struct call *c)
