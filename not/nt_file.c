@@ -294,6 +294,11 @@ static void rw(struct call *c, int write)
         done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
+    if (!len) {                         /* (none asked: done, its buffer never touched, a NULL one too, as Windows;
+                                           Notepad3 32-bit's ReadFile of 0 bytes at the end of a file) */
+        done(c, iosb(c, arg(c, 4), STATUS_SUCCESS, 0));
+        return;
+    }
     c->v[1] = len;
     if (verbose)
         fprintf(stderr, "not:   %s fd %d, %llu bytes\n", write ? "write" : "read", h->fd, (unsigned long long)len);
