@@ -151,9 +151,11 @@ static int wait_csts(struct ctrl *c, uint32_t mask, uint32_t want)
 }
 
 /* (a line stays raised until the completion is taken: masked here, and
-   unmasked by the next submission. Masked by the handler while nobody
-   waited, as after the admin commands of the boot, it would otherwise
-   stay masked through the first request's wait: that request was lost.) */
+   unmasked by whoever sleeps for one, right before each sleep. Not at the
+   submission alone: the interrupt of a command that was done before its
+   submitter slept can still be on its way, latched by the interrupt
+   controller (a RISC-V PLIC), come during the next command and mask that
+   one's: it then waited for ever.) */
 static void nvme_irq(void)
 {
     for (int i = 0; i < nctrl; i++) {
@@ -189,8 +191,6 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % QSIZE);
     dma_wmb();
     wr(c, DOORBELLS + (2 * q->qid) * (int)c->dstrd, q->sq_tail);
-    if (c->pin)                         /* (its line: unmasked once the command is in) */
-        wr(c, R_INTMC, 1);
     uint64_t until = clock_ns() + c->timeout_ms * 1000000;
     while (!cq_ready(q)) {
         if (c->gone)
@@ -200,10 +200,13 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
                     e->cdw0 & 0xFF);
             return -EIO;
         }
-        if (may_sleep && c->irq && current && current->state == P_RUNNING)
+        if (may_sleep && c->irq && current && current->state == P_RUNNING) {
+            if (c->pin)
+                wr(c, R_INTMC, 1);      /* (each time: nvme_irq) */
             sleep_nointr(&c->done_chan);        /* the interrupt wakes us */
-        else
+        } else {
             cpu_relax();
+        }
     }
     dma_rmb();
     struct cqe done = q->cq[q->cq_head];
