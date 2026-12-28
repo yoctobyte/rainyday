@@ -1,0 +1,51 @@
+# GetDpiForMonitor was a spec stub: S_OK with x and y never written (Notepad++ told Windows 10 failed its WM_CREATE,
+# 0229). The screen's DPI, both ways (one monitor; ReactOS has no per-monitor DPI).
+--- a/dll/win32/shcore/CMakeLists.txt
++++ b/dll/win32/shcore/CMakeLists.txt
+@@ -18,7 +18,7 @@
+     target_compile_options(shcore PRIVATE /wd4267) # warning C4267: '=': conversion from 'size_t' to 'ULONG', possible loss of data
+ endif()
+ target_link_libraries(shcore crtheap wine wine_dll_canunload)
+-add_importlibs(shcore combase advapi32 advapi32_vista kernel32 ntdll)
++add_importlibs(shcore combase user32 gdi32 advapi32 advapi32_vista kernel32 ntdll)
+ add_dependencies(shcore psdk)
+ add_cd_file(TARGET shcore DESTINATION reactos/system32 FOR all)
+ set_wine_module(shcore)
+--- a/dll/win32/shcore/main.c
++++ b/dll/win32/shcore/main.c
+@@ -78,6 +78,24 @@
+     if (GetDpiForMonitorInternal( monitor, type, x, y )) return S_OK;
+     return HRESULT_FROM_WIN32( GetLastError() );
+ }
++#else /* __REACTOS__ */
++/* (a spec stub before: S_OK with x and y never written, the caller reading what its stack held: Notepad++ told
++   Windows 10 failed its WM_CREATE) the screen's DPI, both ways (one monitor; ReactOS has no per-monitor DPI) */
++HRESULT WINAPI GetDpiForMonitor(HMONITOR monitor, MONITOR_DPI_TYPE type, UINT *x, UINT *y)
++{
++    HDC dc;
++    int dpi = 0;
++    if (!x || !y)
++        return E_INVALIDARG;
++    dc = GetDC(NULL);
++    if (dc)
++    {
++        dpi = GetDeviceCaps(dc, LOGPIXELSX);
++        ReleaseDC(NULL, dc);
++    }
++    *x = *y = dpi > 0 ? dpi : USER_DEFAULT_SCREEN_DPI;
++    return S_OK;
++}
+ #endif /* __REACTOS__ */
+ 
+ HRESULT WINAPI GetScaleFactorForMonitor(HMONITOR monitor, DEVICE_SCALE_FACTOR *scale)
+--- a/dll/win32/shcore/shcore.spec
++++ b/dll/win32/shcore/shcore.spec
+@@ -7,7 +7,7 @@
+ @ stub DllGetActivationFactory
+ @ stub -private DllGetClassObject
+ @ stdcall GetCurrentProcessExplicitAppUserModelID(ptr)
+-@ stdcall -stub GetDpiForMonitor(long long ptr ptr)
++@ stdcall GetDpiForMonitor(long long ptr ptr)
+ @ stub GetDpiForShellUIComponent
+ @ stdcall GetFeatureEnabledState(long long)
+ # @ stub GetFeatureVariant
