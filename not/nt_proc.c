@@ -23,6 +23,7 @@ static int read_small(const char *path, char *v, size_t room)
 }
 
 static uint64_t status_kb(int pid, const char *key);
+static int process_times(int pid, uint64_t b[4]);
 
 /* NtQueryInformationProcess(handle, class, info, length, retlen) */
 void nt_query_information_process(struct call *c)
@@ -39,6 +40,16 @@ void nt_query_information_process(struct call *c)
     switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ProcessBasicInformation */
         uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, NT_ID(c->q.pid), NT_ID(getppid()) };
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 4: {                           /* ProcessTimes: KERNEL_USER_TIMES (creation, exit, kernel, user), the host's
+                                           process's own as /proc tells them, its threads' together (FFmpeg's) */
+        uint64_t b[4];
+        if (process_times(c->q.pid, b)) {
+            done(c, STATUS_INVALID_HANDLE);
+            return;
+        }
         done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }
@@ -348,6 +359,17 @@ static int pstat_read(const char *path, struct pstat *p)
         return -1;
     p->state = st, p->ppid = (int)v[4], p->utime = v[14], p->stime = v[15], p->threads = (int)v[20];
     p->start = v[22], p->vsize = v[23], p->rss = v[0];
+    return 0;
+}
+
+static int process_times(int pid, uint64_t b[4])      /* (ProcessTimes: creation, exit, kernel, user) */
+{
+    char path[64];
+    struct pstat ps = { 0 };
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    if (pstat_read(path, &ps))
+        return -1;
+    b[0] = boot_nt() + ps.start * TICK100NS, b[1] = 0, b[2] = ps.stime * TICK100NS, b[3] = ps.utime * TICK100NS;
     return 0;
 }
 
@@ -796,6 +818,12 @@ void nt_query_system_information(struct call *c)
         }
 #undef SLPI
         done(c, out(c, info, len, b, 32 * n, retlen));
+        return;
+    }
+    case 0x1C: {                        /* SystemTimeAdjustmentInformation (GetSystemTimeAdjustment): no adjustment
+                                           (Enable: TRUE, the clock disciplined by the host), the 15.625 ms tick */
+        uint32_t b[3] = { 156250, 156250, 1 };
+        done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }
     case 0x37: {                        /* SystemNumaProcessorMap: one node (HighestNodeNumber 0), every processor in

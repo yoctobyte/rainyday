@@ -409,6 +409,16 @@ void start(void)
                   GetTokenInformation(tok, TokenUser, tu, sizeof tu, &tl) && EqualSid(owner, ((TOKEN_USER *)tu)->User.Sid);
         say(ok ? "ntm3: a file's owner is the token's user\n" : "ntm3: a file's owner is not the token's user\n");
     }
+    {   /* its own times (ProcessTimes: FFmpeg's) and the clock's adjustment (SystemTimeAdjustmentInformation) */
+        FILETIME cr, ex, k, u, now;
+        DWORD adj = 0, inc = 0;
+        BOOL off = 0;
+        GetSystemTimeAsFileTime(&now);
+        BOOL ok = GetProcessTimes(GetCurrentProcess(), &cr, &ex, &k, &u) &&
+                  CompareFileTime(&cr, &now) <= 0 && (cr.dwHighDateTime || cr.dwLowDateTime) &&
+                  GetSystemTimeAdjustment(&adj, &inc, &off) && inc;
+        say(ok ? "ntm3: process times and the clock's adjustment\n" : "ntm3: process times or the clock's adjustment wrong\n");
+    }
     /* drives and volumes: ProcessDeviceMap, FileFsAttributeInformation; no job */
     DWORD drives = GetLogicalDrives();
     WCHAR fsname[16] = { 0 };
