@@ -57,8 +57,9 @@ static void poison_check(const struct header *h, size_t n)
 static void poison_fill(void *p, size_t n, void *by)
 {
     memset(p, POISON, n);
+    uint64_t from = (unsigned long)by;          /* (8 bytes on 32 bits too: poison_check reads as many) */
     if (n >= 8)
-        memcpy(p, &by, 8);
+        memcpy(p, &from, 8);
 }
 
 static void *alloc_small(int cls)

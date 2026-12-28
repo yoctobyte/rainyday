@@ -765,7 +765,8 @@ long sys_semctl(int id, int num, int cmd, unsigned long arg)
     cmd &= ~IPC_64;
     void *buf = (void *)arg;
     if (cmd == IPC_INFO || cmd == SEM_INFO) {
-        int32_t info[10] = { 0, 0, NSEM, NSEM * SEMMSL, NSEM * SEMMSL, 0, SEMMSL, SEMOPM, SEMVMX, SEMVMX };
+        /* struct seminfo: semmap, semmni, semmns, semmnu, semmsl, semopm, semume, semusz, semvmx, semaem */
+        int32_t info[10] = { 0, NSEM, NSEM * SEMMSL, NSEM * SEMMSL, SEMMSL, SEMOPM, SEMOPM, 0, SEMVMX, SEMVMX };
         int top = 0, used = 0, total = 0;
         for (int i = 0; i < NSEM; i++)
             if (ipc()->sems[i].p.used) {
@@ -774,8 +775,8 @@ long sys_semctl(int id, int num, int cmd, unsigned long arg)
                 total += ipc()->sems[i].nsems;
             }
         if (cmd == SEM_INFO) {
-            info[5] = used;             /* semusz */
-            info[7] = total;            /* semaem */
+            info[7] = used;             /* semusz */
+            info[9] = total;            /* semaem */
         }
         memcpy(buf, info, sizeof info);
         return top;

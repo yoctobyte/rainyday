@@ -515,3 +515,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   **How it starts there:** tools/mkpi.sh puts the files together, for an SD card or rpiboot. Booted in QEMU as the firmware would (the kernel at
   0x8000, tree and initramfs high, 448 MiB, console on the small port). `CONFIG_EARLY_SERIAL=y`: a letter on both ports for each first step.
   *Not known until a board runs it:* timing of the SD card and USB (split transactions), the caches as the firmware leaves them.
+- 2026-12-28: **real programs on the 32-bit ports** (tools/archtools.sh, its commands in archtools.cmds): nft, ip, iptables, keyctl, FUSE, overlayfs,
+  strace, tcpdump, bwrap, python, fio and others from Alpine, their answers next to those of another port or of a Linux PC. i686 and ARMv7 answer as
+  x86-64 does (but for sizes that are a word's), so the 32-bit reading of netlink, nft, keys and FUSE holds for what these programs send; landlock and
+  bpf() are not in it. Found and mended, both on every port: semctl's IPC_INFO and SEM_INFO had their fields one place off (ipcs -l said 0
+  semaphore sets; ipctest); and only on 32 bits, kmalloc.poison's note of who freed a block was read 8 bytes long from a 4-byte pointer.
+  *Not there on any CPU, seen on the way* (Linux has them): routes with several next hops, `ip neigh add`, VLAN links by `ip link`, nft's maps and
+  sets with timeouts, io_uring, the most memory a program had (getrusage's ru_maxrss: 0). On Linux itself most network commands did not run (no rights
+  in its namespace), so there the comparison is with x86-64 only.

@@ -335,8 +335,29 @@ static void test_msg(void)
     msgctl(k1, IPC_RMID, 0);
 }
 
+/* the limits (ipcs -l) and what is in use (ipcs -u), each in its field */
+static void test_seminfo(void)
+{
+    struct seminfo a, b, c;
+    union { int val; struct seminfo *info; } arg;
+    memset(&a, 0, sizeof a);
+    arg.info = &a;
+    check("IPC_INFO", semctl(0, 0, IPC_INFO, arg) >= 0 && a.semmni > 0 && a.semmsl > 0 &&
+                      a.semmns >= a.semmsl && a.semopm > 0 && a.semvmx == 32767);
+    int id = semget(IPC_PRIVATE, a.semmsl, IPC_CREAT | 0600);
+    check("a set of semmsl", id >= 0);
+    errno = 0;
+    check("none of one more", semget(IPC_PRIVATE, a.semmsl + 1, IPC_CREAT | 0600) == -1 && errno == EINVAL);
+    arg.info = &b;
+    check("SEM_INFO", semctl(0, 0, SEM_INFO, arg) >= 0 && b.semusz >= 1 && b.semaem >= a.semmsl);
+    semctl(id, 0, IPC_RMID);
+    arg.info = &c;
+    check("SEM_INFO less", semctl(0, 0, SEM_INFO, arg) >= 0 && c.semusz == b.semusz - 1 && c.semaem == b.semaem - a.semmsl);
+}
+
 int main(void)
 {
+    test_seminfo();
     test_shm();
     test_sem();
     test_msg();

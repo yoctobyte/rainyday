@@ -1,0 +1,74 @@
+# netlink: links, addresses, routes, rules, neighbours, statistics
+ip link add d0 type dummy && ip link set d0 mtu 1400 up && ip addr add 10.9.0.1/24 dev d0 && ip -o addr show d0 | sed 's/^[0-9]*://'
+ip addr add 10.9.0.2/24 dev d0 valid_lft 300 preferred_lft 200 && ip addr show d0 | grep valid_lft
+ip route add 10.10.0.0/16 via 10.9.0.77 dev d0 metric 5 mtu 1300 && ip route show 10.10.0.0/16
+ip -j route show 10.10.0.0/16 | jq -c .
+ip route add 10.11.0.0/16 nexthop via 10.9.0.5 weight 2 nexthop via 10.9.0.6 weight 3 && ip route show 10.11.0.0/16
+ip route get 10.10.1.1 | sed 's/uid.*//'
+ip rule add from 10.9.0.0/24 table 77 priority 100 && ip rule show
+ip neigh add 10.9.0.77 lladdr 02:00:00:00:00:07 dev d0 && ip neigh show dev d0
+ip link add v0 type veth peer name v1 && ip link set v0 up && ip link set v1 up && ip -br link | awk '{print $1}' | sort
+ip link add b0 type bridge && ip link set v1 master b0 && ip -o link show v1 | grep -o 'master b0'
+ip link add link d0 name d0.5 type vlan id 5 && ip -d link show d0.5 | grep -o 'vlan protocol 802.1Q id 5'
+ip netns add n1 && ip netns list && ip netns exec n1 ip -br link
+ip -s link show d0 | awk 'NR==3||NR==5{$1=$1;print}'
+ip -6 addr add fd00::1/64 dev d0 nodad && ip -6 addr show dev d0 | grep -o 'fd00::1/64 scope global'
+ss -tlnH; ss -xaH | wc -l | awk '{print ($1 >= 0)}'
+nc -l 127.0.0.1 7000 & sleep 1; ss -tlnH 'sport = 7000' | awk '{print $1, $2, $3, $4}'; ss -tlnip 'sport = 7000' | grep -c nc; kill %1
+ethtool -i d0 | head -1; ethtool v0 | grep -i 'link detected'
+ipcs -l
+# nftables, iptables (its nft form), sets, counters, conntrack
+nft add table inet t && nft add chain inet t c '{ type filter hook input priority 0; policy accept; }' && nft add rule inet t c tcp dport 81 counter drop && nft list ruleset
+nft add set inet t s '{ type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 192.168.1.1-192.168.1.9 } }' && nft add rule inet t c ip saddr @s accept && nft list set inet t s
+nft add map inet t m '{ type inet_service : verdict; elements = { 22 : accept, 23 : drop } }' && nft add rule inet t c tcp dport vmap @m && nft list table inet t
+nft add rule inet t c limit rate 10/second burst 5 packets log prefix '"x "' && nft -j list ruleset | jq -c '.nftables | length'
+nft add set inet t e '{ type ipv4_addr; timeout 5m; }' && nft add element inet t e '{ 1.2.3.4 timeout 1h }' && nft list set inet t e | sed 's/expires [^ ,}]*/expires X/'
+ping -c 2 -i 0.2 127.0.0.1 > /dev/null; nft add rule inet t c ip protocol icmp counter && ping -c 2 -i 0.2 127.0.0.1 > /dev/null; nft list chain inet t c | grep icmp
+nft flush ruleset; nft list ruleset
+iptables -A INPUT -p tcp --dport 80 -j DROP && iptables -A INPUT -m comment --comment hello -j ACCEPT && iptables -S
+iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -j MASQUERADE && iptables -t nat -L -n | tail -2
+iptables-save | grep -v '^#' | sed 's/\[.*\]//'
+# keys
+keyctl new_session > /dev/null; keyctl add user a hello @u > /dev/null; keyctl print %user:a; keyctl search @u user a | grep -c '^[0-9]'
+k=$(keyctl newring r @u); keyctl add user b x $k > /dev/null; keyctl list $k | sed 's/^ *[0-9]*:/N:/'; keyctl rlist $k | wc -w
+k=$(keyctl add user c 123456 @u); keyctl describe $k | sed 's/^ *-*[0-9]*:/N:/'; keyctl timeout $k 100; keyctl setperm $k 0x3f3f0000; keyctl revoke $k; keyctl print $k
+printf '\001\002\003' | keyctl padd user bin @u | grep -c '^[0-9]'; keyctl pipe %user:bin | od -An -tx1
+# files
+mkdir x; setfattr -n user.a -v b x; getfattr -d x; setfacl -m u:5:rx x; getfacl -c x
+touch f; setcap cap_net_raw+ep f; getcap f; setcap -r f; getcap f
+truncate -s 5G big; stat -c '%s %b' big; fallocate -o 4500M -l 4096 big; stat -c '%s %b' big; filefrag big | sed 's/:.*//' ; rm big
+touch -d '2100-01-02 03:04:05.123456789 UTC' f; stat -c '%y %Y' f; touch -d '1901-12-14 UTC' f; stat -c %Y f
+flock f sh -c 'flock -n f true; echo $?'; lslocks -n -o TYPE,MODE | sort -u | wc -l | awk '{print ($1 >= 0)}'
+df -h /tmp | tail -1 | awk '{print $1, $6}'; stat -f -c '%T %l' /tmp
+findmnt -n -o TARGET,FSTYPE /tmp; mount --bind /tmp/x /tmp/x && findmnt -n -o TARGET /tmp/x; umount /tmp/x
+mkdir l u w m; echo low > l/a; mount -t overlay o -o lowerdir=l,upperdir=u,workdir=w m && cat m/a && echo up > m/a && cat l/a u/a; umount m
+# FUSE (as root, or in the namespace)
+mkdir sq m2; echo hi > sq/a; mksquashfs sq sq.img -quiet -no-progress > /dev/null; squashfuse sq.img m2; cat m2/a; stat -f -c %t m2; ls -la m2 | tail -1 | awk '{print $5, $9}'; fusermount3 -u m2; ls m2
+mkdir l2 u2 w2 m3; echo low > l2/a; fuse-overlayfs -o lowerdir=l2,upperdir=u2,workdir=w2 m3; echo new > m3/b; cat m3/a u2/b; mv m3/b m3/c; ls m3; fusermount3 -u m3
+# programs under others: ptrace, seccomp, namespaces, bpf
+strace -f -e trace=openat,execve -o tr sh -c 'cat /etc/hostname' ; grep -c execve tr; grep -o 'hostname", O_RDONLY[^)]*)' tr | tail -1
+strace -c -o tr true; tail -1 tr | awk '{print $NF}'; strace -e trace=uname -o tr uname -s; grep -o 'sysname="[A-Za-z]*"' tr | wc -l
+strace -e inject=getpid:retval=77 -o /dev/null python3 -c 'import os; print(os.getpid())'
+bwrap --ro-bind / / --tmpfs /tmp --unshare-pid --proc /proc sh -c 'echo $$; ls /tmp | wc -l; ps | wc -l'
+unshare -Urm sh -c 'id -u; mount -t tmpfs t /mnt && df /mnt | tail -1 | cut -c1-5'; unshare -u sh -c 'hostname zz; hostname'
+setpriv --no-new-privs --reuid 5 --clear-groups sh -c 'id -u; grep NoNewPrivs /proc/self/status'
+lsns -n -t net -o NPROCS | wc -l | awk '{print ($1 > 0)}'; prlimit --nofile=77:88 sh -c 'ulimit -n; ulimit -Hn'; prlimit --fsize=5000000000 sh -c 'ulimit -f'
+# packets: rings and filters (their structures have longs in them)
+tcpdump -i lo -c 2 -w cap icmp 2> /dev/null & sleep 2; ping -c 3 -i 0.2 127.0.0.1 > /dev/null; sleep 1; tcpdump -nr cap 2> /dev/null | sed 's/^[^ ]* //; s/id [0-9]*/id N/'
+tcpdump -d 'tcp port 80 and host 10.0.0.1' | tail -3
+# python: ctypes' own view, sockets, time
+python3 -c 'import socket,struct; a,b=socket.socketpair(); a.sendmsg([b"x"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,struct.pack("i",0))]); print(b.recvmsg(9,99)[0], len(b.recvmsg.__doc__)>0)'
+python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(1,29,1); s.bind(("127.0.0.1",0)); s.sendto(b"q",s.getsockname()); m=s.recvmsg(9,99); print(m[0],[(x[0],x[1],len(x[2])) for x in m[1]])'
+python3 -c 'import socket; s=socket.socket(); s.settimeout(0.5); s.setsockopt(1,20,(5).to_bytes(4,"little")+bytes(4)); print(s.getsockopt(1,20,8).hex(), s.getsockopt(6,11,300)[:1].hex())'
+python3 -c 'import time,os; t=time.clock_gettime(0); print(t>1.7e9, time.clock_getres(1)); os.utime("f",ns=(5*10**18,-10**18)); s=os.stat("f"); print(s.st_atime_ns,s.st_mtime_ns)'
+python3 -c 'import select,os,time; e=select.epoll(); r,w=os.pipe(); e.register(r,1|1<<31); os.write(w,b"x"); print(e.poll(1),e.poll(0)); print(select.select([r],[w],[],1)==([r],[w],[]))'
+python3 -c 'import mmap,os; f=open("mm","w+b"); f.truncate(3<<31); m=mmap.mmap(f.fileno(),4096,offset=(3<<31)-4096); m[0]=65; m.flush(); f.seek(-4096,2); print(f.read(1), f.tell()); os.unlink("mm")'
+python3 -c 'import resource; r=resource.getrusage(0); print(r.ru_maxrss>1000, resource.getrlimit(7)); resource.setrlimit(1,(3<<32,3<<32)); print(resource.getrlimit(1))'
+python3 -c 'import multiprocessing as m; q=m.Queue(); p=m.Process(target=q.put,args=("hi",)); p.start(); print(q.get()); p.join(); l=m.Lock(); print(l.acquire(timeout=1), l.acquire(timeout=0.2)); s=m.shared_memory' ; python3 -c 'from multiprocessing import shared_memory as s; a=s.SharedMemory(create=True,size=99); a.buf[0]=7; print(a.size>=99, a.buf[0]); a.close(); a.unlink()'
+python3 -c 'import signal,os,time; signal.setitimer(0,0.2,0); signal.signal(14,lambda *a: print("alarm")); time.sleep(0.5); signal.pthread_sigmask(0,[10]); os.kill(os.getpid(),10); i=signal.sigtimedwait([10],1); print(i.si_signo,i.si_code,i.si_pid==os.getpid())'
+python3 -c 'import os; print(os.sysconf("SC_PAGESIZE"), os.statvfs("/tmp").f_frsize, os.uname().sysname); fd=os.memfd_create("a"); os.write(fd,b"12345"); r,w=os.pipe(); print(os.splice(fd,w,5,offset_src=0), os.read(r,9)); print(os.copy_file_range(fd,os.open("cf",66),5,0,0))'
+fio --name=a --size=4M --rw=randrw --ioengine=io_uring --verify=crc32c --verify_fatal=1 --filename=fa --output-format=json --iodepth=8 | jq -c '.jobs[0] | [.error, .read.io_bytes > 0]'
+fio --name=a --size=4M --rw=randrw --ioengine=libaio --verify=crc32c --verify_fatal=1 --filename=fa --output-format=json --iodepth=8 | jq -c '.jobs[0] | [.error, .read.io_bytes > 0]'
+lsof -p $$ -a -d cwd -Fn | tail -1; pstree -p 1 | wc -l | awk '{print ($1 > 0)}'; fuser . 2>&1 | wc -c | awk '{print ($1 > 0)}'; ps -o pid,comm -p $$ | wc -l; free | head -1 | wc -w; vmstat | wc -l; uptime | grep -c load
+iperf3 -s -1 > /dev/null & sleep 1; iperf3 -c 127.0.0.1 -t 1 -J | jq -c '[.error, .end.sum_received.bytes > 1000000]'
+sleep 9 | ncat -lU sock > got & sleep 1; echo unix | ncat -U sock; sleep 1; cat got; socat -u OPEN:/etc/hostname,rdonly EXEC:cat; socat - PTY,link=pt,raw,echo=0 < /dev/null; echo $?
