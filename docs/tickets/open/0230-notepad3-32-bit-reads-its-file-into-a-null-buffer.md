@@ -1,0 +1,22 @@
+---
+id: 0230
+type: bug
+area: proc
+prio: 3
+parent: 0200
+blocked-by:
+owner:
+created: 2026-12-28
+summary: Notepad3 7.26 32-bit (Windows 10 told): Error loading hello.txt, ERROR_NOACCESS: a 31-byte NtReadFile with a NULL buffer
+---
+
+# 0230 Notepad3 32-bit reads its file into a NULL buffer
+
+What and why.
+
+Done when: 
+
+## Log
+
+- 2026-12-28: opened.
+- 2026-12-28: Jobs 9c5c, ce9f (sys-ab/sys32-y, wow32-ai, NOT_WINVER=manifest): after a FilePositionInformation seek (NtSetInformationFile class 0xe) on the file's handle, NtReadFile(h, 0,0,0 | iosb, buffer 0, len 0x1f = hello.txt's 31 bytes, 0) -> c0000005; the 64-bit one the same sequence with a heap buffer, PASS. Wine's wow64_NtReadFile passes the 32-bit buffer through as it is and notext does not intercept NtReadFile: the program's own 32-bit code passed NULL. All of its 5862 NtAllocateVirtualMemory calls succeeded (no failed allocation behind it). Notepad3 master's FileJob.cpp _ReadFileData checks AllocMem's NULL before ReadFileXL and has no seek there, so the path is another (7.26.602.1's own; crypto's?). Next: the i386 caller's return address at that NtReadFile (a NOT_TRACE stack option), or the 32-bit binary disassembled around its ReadFile calls. Zero-length reads and writes now done without touching the buffer (nt_file.c), as Windows: not this.
