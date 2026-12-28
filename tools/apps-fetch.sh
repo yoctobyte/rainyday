@@ -40,6 +40,8 @@ while IFS=$'\t' read -r name sha url lic; do
          tar -cf - -T - | tar -C "$cache/x/$name" -xf -)
         mv "$cache/x/$name.t/w64devkit/bin/sh.exe" "$cache/x/$name/bin/sh-unabashed.exe"   # (unabashed: apps-check w64devkit-sh, 0162)
         rm -rf "$cache/x/$name.t" ;;
+      *Firefox%20Setup%20*.exe)          # (Firefox: its installer's core/ lifted out, the program as installed)
+        7z x -y -o"$cache/x/$name.t" "$f" > /dev/null; mv "$cache/x/$name.t/core"/* "$cache/x/$name/"; rm -rf "$cache/x/$name.t" ;;
       *DB.Browser.for.SQLite-*.zip)      # (its program's name has spaces: a copy without them, apps-check's command line)
         7z x -y -o"$cache/x/$name" "$f" > /dev/null; cp "$cache/x/$name/DB Browser for SQLite.exe" "$cache/x/$name/dbbrowser.exe" ;;
       *.zip|*.7z|*7z*-x64.exe) 7z x -y -o"$cache/x/$name" "$f" > /dev/null ;;
