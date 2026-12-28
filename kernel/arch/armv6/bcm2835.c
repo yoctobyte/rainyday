@@ -48,6 +48,8 @@ int bcm2835_irq_init(void)
     ic = regs_of("brcm,bcm2835-armctrl-ic");
     for (int b = 0; ic && b < 3; b++)
         writel(0xFFFFFFFF, ic + disable[b]);
+    if (ic)
+        writel(0, ic + 0x0C);           /* (and no FIQ, should the firmware have used one) */
     return ic ? 0 : -1;
 }
 
@@ -292,7 +294,7 @@ int arch_random_word(uint64_t *v)
 #define MB_EMPTY   (1u << 30)
 #define MB_PROPS   8
 
-static uint32_t props[36] __attribute__((aligned(64)));  /* (lines of their own: nothing else is in them) */
+static uint32_t props[40] __attribute__((aligned(32)));  /* (lines of 32 bytes of their own: nothing else is in them) */
 
 static void props_to_memory(void)       /* written back and forgotten, what of it the cache has */
 {
@@ -404,7 +406,15 @@ int arch_sdhci(volatile uint8_t **regs, int *irq, uint32_t *hz)
     *irq = fdt_irq(node, 0, &level);
     if (*irq < 0)
         *irq = 0;
-    *hz = mailbox(tag(0, 0x30002, 2, 1, 0)) == 0 ? props[6] : 0;       /* (its clock is number 1) */
+    /* its clock, number 1: on (the firmware reads the card by the other one,
+       and a board without Wi-Fi may have it off), and how fast */
+    mailbox(tag(0, 0x38001, 2, 1, 1));
+    *hz = mailbox(tag(0, 0x30002, 2, 1, 0)) == 0 ? props[6] : 0;
+    if (!*hz) {
+        int n = tag(0, 0x38002, 3, 1, 100000000);
+        props[7] = 0;                   /* (the rest of the chip not made faster for it) */
+        *hz = mailbox(n) == 0 ? props[6] : 0;
+    }
     if (!*hz)
         *hz = 250000000;                /* (the fastest it is run at: slower than thought does no harm) */
     return 0;

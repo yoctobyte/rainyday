@@ -205,6 +205,8 @@ void trap(struct trapframe *tf)
         irq_handle(user);
         goto out;
     }
+    if (tf->vector == VEC_UNDEF && user && current && fpu_trap(tf))
+        goto out;                       /* (the floating point unit's: done) */
     int pf = -1;                        /* a user address's page fault: uvm_fault's answer */
     int user_page = is_page_fault(tf) && tf->far < USER_TOP;
     if (user_page && current && !stray_user_access(tf) &&

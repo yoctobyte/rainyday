@@ -22,7 +22,7 @@
 
 /* the 8250's, each 1 << shift bytes from the last, read and written width bytes at a time */
 #define RBR     0                       /* received; written: to transmit */
-#define IER     1                       /* interrupts: bit 0 received */
+#define IER     1                       /* interrupts: bit 0 received, 2 errors */
 #define IIR     2                       /* which; written: the FIFOs */
 #define LCR8    3                       /* the line: 3 is 8 bits; bit 7 the divisor's access */
 #define MCR     4
@@ -88,6 +88,9 @@ static void line_up(int k)
     volatile uint8_t *r = ports[k].r;
     if (ports[k].kind == PL011) {
         writel(0, r + IMSC);
+        for (int i = 0; i < 1000000 && (readl(r + FR) & 1 << 3); i++)
+            ;                                   /* (what the firmware said, out first) */
+        writel(0, r + CR);                      /* (the line is set up while it is off) */
         writel(3 << 5 | 1 << 4, r + LCRH);      /* 8 bits, FIFOs */
         writel(1 << 9 | 1 << 8 | 1, r + CR);    /* receive, transmit, on */
     } else {
@@ -207,7 +210,7 @@ static void input_on(int k)
     if (ports[k].kind == PL011)
         writel(1 << 4 | 1 << 6, ports[k].r + IMSC); /* received, and received a while ago */
     else
-        put8250(k, IER, 1);
+        put8250(k, IER, 5);             /* (without bit 2 a BCM2835's small port says nothing of what it receives) */
 }
 
 void console_irq_enable(void)

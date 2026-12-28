@@ -504,3 +504,14 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   under the kernel (smccc-shim.S -DSLEEP, psci-shim32.S) does it, and overwrites the registers, the interrupt controller and the serial port's setup.
   So the way back is tested, but no real firmware's: which interrupts such a one lets wake it, a board has to show. ok: aarch64 with 1 to 8 CPUs, GICv2,
   v3 and ITS, virtio-mmio; ARMv7 A15, A7 with 4 CPUs, GICv3; riscv64 PLIC, APLIC, IMSIC, 1 to 8 CPUs; riscv32 PLIC, IMSIC.
+- 2026-12-28: **ARMv6 made ready for a real Raspberry Pi 1 or Zero** (still only QEMU has run it). What a board does and QEMU does not:
+  *the floating point unit* (VFP11) leaves an operand that is subnormal or a NaN, and a result that may be subnormal, to software: the program would
+  have got a SIGILL, or the kernel's own save of the registers have faulted (a panic). Now arch/armv6/vfp11.c finishes such instructions, before
+  anything looks at the registers; the enabled ones raise SIGFPE. tools/vfptest.sh: its arithmetic next to a CPU's that does all of it, 9 million
+  random instructions alike, registers and flags; `ktest=vfp11`: on the kernel's own registers. How the unit hands them over (FPEXC.EX, FPINST)
+  no QEMU shows. No short vectors (FPSCR.LEN).
+  *The SD controller's clock* may be off, as the firmware reads the card by the other controller: asked for by the mailbox. *The small serial port*
+  receives only with its error interrupt on too. *The mailbox's memory* shared a cache line. No FIQ is left on; the PL011 is off while set up.
+  **How it starts there:** tools/mkpi.sh puts the files together, for an SD card or rpiboot. Booted in QEMU as the firmware would (the kernel at
+  0x8000, tree and initramfs high, 448 MiB, console on the small port). `CONFIG_EARLY_SERIAL=y`: a letter on both ports for each first step.
+  *Not known until a board runs it:* timing of the SD card and USB (split transactions), the caches as the firmware leaves them.

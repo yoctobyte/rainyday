@@ -15,6 +15,7 @@
  *   and the image (vm.c adds the rest of RAM)
  */
 
+#include "config.h"
 #include "asm/layout.h"
 
 /* C, B: write-back; AP and APX: the kernel's alone */
@@ -31,6 +32,22 @@
         ldr     \rd, =\sym
         add     \rd, \rd, r7
         .endm
+
+/* CONFIG_EARLY_SERIAL=y (make's command line; not for use): for a board that says
+   nothing at all, a letter on both serial ports at each step (their speed
+   as the firmware set it): R started, T the tables are made, M the MMU is
+   on, K into the kernel proper, whose own lines follow */
+#ifdef CONFIG_EARLY_SERIAL
+        .macro  EARLY c
+        mov     r11, r0
+        mov     r0, #\c
+        bl      early
+        mov     r0, r11
+        .endm
+#else
+        .macro  EARLY c
+        .endm
+#endif
 
         .section .head.text, "ax"
         .globl _start
@@ -50,6 +67,7 @@ start:
         adr     r8, _start              /* where the image is */
         ldr     r7, =_start
         sub     r7, r8, r7
+        EARLY   'R'
 
         PA      r0, __bss_start
         PA      r1, _end
@@ -101,6 +119,11 @@ start:
         cmp     r4, r6
         blo     4b
 
+        EARLY   'T'
+#ifdef CONFIG_EARLY_SERIAL
+        ldr     r2, =0x20200416         /* (the MiB with the ports where it is, till vm_init: a device's) */
+        str     r2, [r0, #0x202 * 4]
+#endif
         /* the MMU on */
         mov     r1, #0
         mcr     p15, 0, r1, c7, c7, 0   /* both caches: nothing in them is ours */
@@ -132,6 +155,27 @@ start:
         ldr     pc, =high
         .ltorg
 
+#ifdef CONFIG_EARLY_SERIAL
+/* r0 to the PL011 and the small port. Uses r1-r3 */
+early:  ldr     r1, =0x20201000
+        mov     r2, #0x100000
+1:      ldr     r3, [r1, #0x18]
+        tst     r3, #1 << 5             /* full */
+        subsne  r2, r2, #1
+        bne     1b
+        str     r0, [r1]
+        ldr     r1, =0x20215040
+        mov     r2, #0x100000
+2:      ldr     r3, [r1, #0x14]
+        tst     r3, #1 << 5             /* room */
+        bne     3f
+        subs    r2, r2, #1
+        bne     2b
+3:      str     r0, [r1]
+        bx      lr
+        .ltorg
+#endif
+
 /* the MiB with physical address r4 into the direct map (r0 boot_l1, r9
    where RAM begins), outside its reach: left out. Uses r2, r3, r12 */
 map_piece:
@@ -151,6 +195,7 @@ map_piece:
 
         .text
 high:
+        EARLY   'M'
         ldr     r0, =kernel_delta
         str     r8, [r0]
         ldr     r0, =boot_dtb
@@ -163,6 +208,8 @@ high:
         mov     r11, #0
         mov     lr, #0
         bl      stack_canary_init
+        EARLY   'K'
+        mov     r11, #0
         mov     r0, #0
         mov     r2, #0
         mov     r3, #0

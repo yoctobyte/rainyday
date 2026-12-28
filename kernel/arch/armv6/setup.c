@@ -10,6 +10,8 @@
 #include "../../lib/fdt.h"
 #include "../arm/arm.h"
 #include "bcm2835.h"
+#include "vfp11.h"
+#include "../../lib/string.h"
 
 volatile uint8_t *pci_io;               /* (no PCI, no I/O ports) */
 
@@ -45,6 +47,14 @@ void machine_restart(void)
 }
 
 void machine_stop_others(void) { }
+
+int arch_ktest(const char *name)
+{
+    if (strcmp(name, "vfp11") != 0)
+        return 0;
+    kprintf("ktest: vfp11 %s\n", vfp11_ktest() ? "ok" : "FAILED (an instruction the unit left over is not finished as it should)");
+    return 1;
+}
 
 void arch_init_early(void)
 {

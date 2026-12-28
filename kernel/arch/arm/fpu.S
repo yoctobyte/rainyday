@@ -4,8 +4,8 @@
         .fpu    neon
         .arm
         .text
-        .globl  fpu_save, fpu_restore
-fpu_save:
+        .globl  fpu_save_regs, fpu_restore_regs
+fpu_save_regs:
         ldr     r1, =fpu_d32
         ldr     r1, [r1]
         vstmia  r0!, {d0-d15}
@@ -14,7 +14,7 @@ fpu_save:
         vmrs    r2, fpscr
         str     r2, [r0, #128]
         bx      lr
-fpu_restore:
+fpu_restore_regs:
         ldr     r1, =fpu_d32
         ldr     r1, [r1]
         vldmia  r0!, {d0-d15}
