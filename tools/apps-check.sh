@@ -205,13 +205,14 @@ for name in "${names[@]}"; do
                 app='cmd/git.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
                 out=('rulsw: bg-git.out> first' 'rulsw: bg-git.out> git status 0') ;;
     ffmpeg)     # (FFmpeg: a test picture encoded to H.264 in MP4 (x264's threads), a tone to MP3, both probed back)
+                pre+=" && chmod +x ../../apps/$name/bin/*.exe"   # (the zip has no modes)
                 pre+=" && { F=../../apps/$name/bin; timeout -s KILL 120 \$F/ffmpeg.exe -hide_banner -loglevel error -f lavfi -i testsrc=size=64x48:rate=10 -t 1 -c:v libx264 -pix_fmt yuv420p C:/apps/t.mp4 > /tmp/bg-ff.out 2>&1 &&"
                 pre+=" timeout -s KILL 120 \$F/ffmpeg.exe -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame C:/apps/t.mp3 >> /tmp/bg-ff.out 2>&1 &&"
                 pre+=" timeout -s KILL 60 \$F/ffprobe.exe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 C:/apps/t.mp4 >> /tmp/bg-ff.out 2>&1 &&"
                 pre+=" timeout -s KILL 60 \$F/ffprobe.exe -v error -show_entries stream=codec_name,sample_rate -of csv=p=0 C:/apps/t.mp3 >> /tmp/bg-ff.out 2>&1; echo \"ffmpeg status \$?\" >> /tmp/bg-ff.out; }"
                 app='bin/ffmpeg.exe -version' status=0 reg=0 secs=30 extra=240 mem=2G
                 out=('rulsw: bg-ff.out> h264,64,48,10' 'rulsw: bg-ff.out> mp3,44100' 'rulsw: bg-ff.out> ffmpeg status 0') ;;
-    peazip|peazip32) app='peazip.exe' title='PeaZip*' ;;   # (Lazarus/LCL as Double Commander; its own 7z.exe beside it)
+    peazip|peazip32) app='peazip.exe' title="Computer's root" ;;   # (Lazarus/LCL as Double Commander: its browser at the drives, sizes and filesystems)
     imagemagick|imagemagick32)  # (ImageMagick 7: a PNG drawn (zlib, its own threads: OpenMP), resized to a JPEG,
                 #  both read back by identify)
                 pre+=" && { M=../../apps/$name/magick.exe; timeout -s KILL 90 \$M -size 64x32 xc:red -fill blue -draw 'rectangle 0,0 31,31' C:/apps/im.png > /tmp/bg-im.out 2>&1 &&"
