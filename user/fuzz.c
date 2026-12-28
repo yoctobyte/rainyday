@@ -74,6 +74,15 @@ static const char *const paths[] = {
     "/dev/null", "/dev/zero", "/tmp/fz", "/proc/self/fd/0", "/tmp/fz/l", "", "/nonexistent/x",
 };
 
+static uint64_t arg_path(void)          /* a path, in the buffer (it may be scribbled on: so be it) */
+{
+    const char *p = paths[rnd() % (sizeof paths / sizeof *paths)];
+    char *at = buf + BUF - 512 + (rnd() % 8) * 64;
+    strncpy(at, p, 63);
+    at[63] = 0;
+    return (uint64_t)(uintptr_t)at;
+}
+
 static uint64_t arg(void)
 {
     switch (rnd() % 17) {
@@ -85,13 +94,7 @@ static uint64_t arg(void)
     case 5: return 1ULL << (32 + rnd() % 16);
     case 6: return rnd();
     case 7: return (uint64_t)(uintptr_t)(buf + (rnd() % (BUF / 8)) * 8);
-    case 8: {                           /* a path, in the buffer (it may be scribbled on: so be it) */
-        const char *p = paths[rnd() % (sizeof paths / sizeof *paths)];
-        char *at = buf + BUF - 512 + (rnd() % 8) * 64;
-        strncpy(at, p, 63);
-        at[63] = 0;
-        return (uint64_t)(uintptr_t)at;
-    }
+    case 8: return arg_path();
     case 9: return (uint64_t)(uintptr_t)(ro + (rnd() % 512) * 8);
     case 10: return 0x1000 + (rnd() % 256) * 4096;
     case 11: return 0xffff800000000000ULL + (rnd() % 4096) * 4096;
@@ -100,6 +103,43 @@ static uint64_t arg(void)
     case 14: return 1ULL << (rnd() % 32);
     case 15: return (uint64_t)(uintptr_t)(buf + BUF - 1 - rnd() % 64);     /* runs into the guard page */
     default: return (uint64_t)(rnd() % 4) - 1;                             /* -1 .. 2 */
+    }
+}
+
+/* calls whose first argument is a descriptor (x86-64 numbers): given one
+   most of the time, AT_FDCWD at times for the *at ones, or they all end
+   at EBADF (ticket 0055: 9% of calls did) */
+static const unsigned short fd_first[] = {
+    0, 1, 3, 5, 8, 16, 17, 18, 19, 20, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54, 55,
+    72, 73, 74, 75, 77, 78, 81, 91, 93, 138, 187, 190, 193, 196, 199, 217, 221, 232, 233, 254,
+    257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 275, 276, 277, 278, 280,
+    281, 282, 285, 286, 287, 288, 295, 296, 299, 303, 304, 306, 307, 308, 316, 322, 326, 327,
+    328, 332, 424, 426, 428, 429, 431, 432, 433, 438, 439, 440, 441, 442, 443, 445, 446,
+};
+
+static int is_fd_first(long nr)
+{
+    for (unsigned i = 0; i < sizeof fd_first / sizeof *fd_first; i++)
+        if (fd_first[i] == nr)
+            return 1;
+    return 0;
+}
+
+/* a shaped argument: one a call may take (a descriptor, a buffer, a path,
+   a small length, a few flags): half the calls get these only, so they
+   go past the first check */
+static uint64_t shaped(int k, long nr)
+{
+    if (k == 0 && is_fd_first(nr) && nfds)
+        return rnd() % 8 == 0 && nr >= 257 ? (uint64_t)-100 : (uint64_t)fds[rnd() % nfds];
+    switch (rnd() % 8) {
+    case 0: return 0;
+    case 1: return (uint64_t)1 << (rnd() % 13);         /* 1 .. 4096 */
+    case 2: return (uint64_t)(uintptr_t)(buf + (rnd() % (BUF / 8)) * 8);
+    case 3: case 4: return arg_path();
+    case 5: return nfds ? (uint64_t)fds[rnd() % nfds] : 0;
+    case 6: return rnd() % 16;
+    default: return (uint64_t)(uintptr_t)buf;
     }
 }
 
@@ -207,10 +247,12 @@ static void generation(uint64_t seed, uint64_t g, volatile uint64_t *count)
         long nr;
         do
             nr = (long)(rnd() % NSYS);
-        while (nr == SYS_exit || nr == SYS_exit_group || nr == SYS_rt_sigreturn || nr == SYS_vfork);
+        while ((nr > 334 && nr < 424) ||       /* (none there on x86-64: ENOSYS, 30% of calls were) */
+               nr == SYS_exit || nr == SYS_exit_group || nr == SYS_rt_sigreturn || nr == SYS_vfork);
         uint64_t a[6];
+        int shape = rnd() % 2;
         for (int k = 0; k < 6; k++)
-            a[k] = arg();
+            a[k] = shape ? shaped(k, nr) : arg();
         if (trace) {
             char line[200];
             int n = snprintf(line, sizeof line, "fz %lu.%d: %ld(%lx, %lx, %lx, %lx, %lx, %lx)\n", (unsigned long)g, i,
@@ -224,8 +266,9 @@ static void generation(uint64_t seed, uint64_t g, volatile uint64_t *count)
         slot[0] = (uint64_t)i, slot[1] = (uint64_t)nr;
         for (int k = 0; k < 6; k++)
             slot[2 + k] = a[k];
+        errno = 0;
         long r = syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
-        int e = r < 0 && r > -4096 ? (int)-r : 0;
+        int e = r == -1 && errno ? errno : 0;   /* (libc's syscall(): -1 and errno, not -errno) */
         if (i < DIFF && syscall(SYS_gettid) == getpgid(0))
             count[512 + i] = (uint64_t)nr << 16 | (uint64_t)e;
         if (r == 0 && (nr == SYS_fork || nr == SYS_clone || nr == SYS_clone3) && syscall(SYS_gettid) != getpgid(0))

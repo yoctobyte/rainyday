@@ -39,3 +39,14 @@ finds nothing new (or its findings are tickets).
   each, about 8 million calls in all, invariants on. Alongside, a read of
   the entry points (setsockopt, bpf, ioctl's common part, every function
   reading one user address twice): nothing to fix.
+- 2026-12-28 (kernel session): fz-res recorded every failure as EPERM:
+  libc's syscall() returns -1 with errno, and -r was taken as the errno, so
+  fuzzdiff.py compared success against failure only. Fixed. With real
+  errnos, the reach over 125000 calls (3 seeds, a minute each): 7.3%
+  succeeded, 215 of 456 numbers never did; ENOSYS 30% (numbers 335-423,
+  none on x86-64), EINVAL 22%, EFAULT 18%, EBADF 9%. Now the gap is skipped,
+  and half the calls get shaped arguments only (a descriptor first for the
+  97 calls that take one, AT_FDCWD at times for the *at ones; buffers,
+  paths, lengths 1-4096, small flags): 10.5% succeed, 197 numbers do at
+  least once (was 154), never-ok 170. The 3 runs passed. Generations of
+  earlier seeds replay differently from here on.
