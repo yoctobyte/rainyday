@@ -424,6 +424,8 @@ void file_put(struct file *f)
     if (f->psi_trig)
         psi_trig_free(f);
     lock_close_file(f);                 /* (before the inode may go) */
+    if (f->leased)
+        lease_close_file(f);
     if (f->kind == FILE_INODE && f->inode) {
         if (file_writes(f))
             f->inode->writers--;

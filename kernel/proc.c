@@ -1726,6 +1726,8 @@ long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rus
         return -EFAULT;
     if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | 0xE0000000))  /* __WALL and kin */
         return -EINVAL;
+    if (pid == (int)0x80000000)
+        return -ESRCH;                  /* (INT_MIN: no group -INT_MIN, as Linux's kernel_wait4) */
     /* the rusage filled in here, copied out after: a write to the user
        may sleep, and a sibling thread reap the same child meanwhile */
     struct waited w;

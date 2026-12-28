@@ -300,6 +300,8 @@ static long open_found(struct path at, int flags, int created)
         if ((r = may(ip, want)) < 0)
             return r;
     }
+    if ((flags & 01000000) && current->fsuid != ip->uid && !capable(CAP_FOWNER))
+        return -EPERM;                  /* O_NOATIME: the owner's (Linux's may_open) */
     at.ip = ip;
     if (!at.mnt)
         at.mnt = mount_find(ip);
@@ -324,6 +326,9 @@ static long open_found(struct path at, int flags, int created)
         return r;                       /* written through a read-only mount */
     if (type == S_IFREG && (flags & O_ACCMODE) != 0 && ip->execs > 0)
         return -ETXTBSY;                /* a program that is running */
+    if (type == S_IFREG && !created &&
+        (r = lease_break(ip, (flags & O_ACCMODE) != 0 || (flags & O_TRUNC), (flags & O_NONBLOCK) != 0)) < 0)
+        return r;                       /* (a lease's holder told first, as Linux's break_lease) */
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
         if (!created)
             file_kill_privs(ip, 0);
@@ -448,6 +453,8 @@ create:
             ip = at.ip;
             if ((flags & O_NOFOLLOW) && (ip->mode & S_IFMT) == S_IFLNK)
                 return -ELOOP;
+            if ((ip->mode & S_IFMT) == S_IFDIR)
+                return -EISDIR;         /* (O_CREAT through a symlink to a directory, as to one) */
         }
         /* made: found again for its mount (a file has no parent to find
            it by: move_mount onto the descriptor, statx's mount id) */
@@ -1006,6 +1013,17 @@ static struct seg *iov_segs(unsigned long iov, long count, long *err)
     else
         *err = -ENOMEM;
     kfree((void *)kiov);
+    /* a length that is negative as a ssize_t, or lengths whose sum is:
+       EINVAL (Linux's import_iovec) */
+    uint64_t total = 0, top = UWORD == 4 ? 0x7FFFFFFFull : 0x7FFFFFFFFFFFFFFFull;
+    for (long i = 0; v && i < count; i++) {
+        if (v[i].len > top || total + v[i].len > top) {
+            kfree(v);
+            *err = -EINVAL;
+            return 0;
+        }
+        total += v[i].len;
+    }
     return v;
 }
 
@@ -1950,6 +1968,14 @@ static long sys_dup2(long oldfd, long newfd)
     return newfd;
 }
 
+/* a pipe end's O_ASYNC, owner and signal, told to the pipe (it sends
+   SIGIO itself: pipe.c) */
+static void pipe_async_of(struct file *f)
+{
+    if (f->kind == FILE_PIPE && f->pipe)
+        pipe_async(f->pipe, (f->flags & 3) != 0, (f->flags & O_ASYNC) ? f->owner : 0, f->sigio);
+}
+
 static long sys_fcntl(long fd, int cmd, uint64_t arg)
 {
     struct file *f = fd_get_raw(fd);
@@ -1976,14 +2002,15 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
         /* the boot console is one open file shared by init's descendants,
            as on Linux, so this reaches all of them */
         f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK | O_ASYNC)) | ((int)arg & (O_APPEND | O_NONBLOCK | O_ASYNC));
-        if (f->sock)                    /* (SIGIO for sockets only: elsewhere the flag is kept, no signal) */
+        if (f->sock)                    /* (SIGIO for sockets and pipes: elsewhere the flag is kept, no signal) */
             f->sock->async = !!(f->flags & O_ASYNC);
+        pipe_async_of(f);
         return 0;
     case 8:                             /* F_SETOWN: a pid, or minus a process group */
     case 9:                             /* F_GETOWN */
         if (cmd == 9)
             return f->owner > 0 ? pid_vnr(f->owner) : f->owner;
-        if ((long)arg > 0) {
+        if ((int)arg > 0) {             /* (an int: a libc may not sign-extend it) */
             struct proc *o = proc_find_user((int)arg);
             if (!o)
                 return -ESRCH;
@@ -1992,6 +2019,7 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
             f->owner = (int)arg;
         if (f->sock)
             f->sock->owner = f->owner;
+        pipe_async_of(f);
         return 0;
     case 10:                            /* F_SETSIG: the signal O_ASYNC sends (0: SIGIO) */
         if (arg > 64)
@@ -1999,6 +2027,7 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
         f->sigio = (int)arg;
         if (f->sock)
             f->sock->sigio = f->sigio;
+        pipe_async_of(f);
         return 0;
     case 11:                            /* F_GETSIG */
         return f->sigio;
@@ -2019,6 +2048,10 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
             return sys_fcntl(fd, 8, (uint64_t)(int64_t)-ex[1]);
         return sys_fcntl(fd, 8, (uint64_t)ex[1]);
     }
+    case 1024:                          /* F_SETLEASE (fs/lock.c) */
+        return lease_set(f, (long)(int)arg);
+    case 1025:                          /* F_GETLEASE */
+        return lease_get(f);
     case 1031:                          /* F_SETPIPE_SZ */
     case 1032:                          /* F_GETPIPE_SZ */
         if (f->kind != FILE_PIPE)
@@ -2174,6 +2207,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         f->flags = on ? (f->flags | O_ASYNC) : (f->flags & ~O_ASYNC);
         if (f->sock)
             f->sock->async = !!on;
+        pipe_async_of(f);
         return 0;
     }
     }
@@ -2181,6 +2215,10 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return -EACCES;                 /* (Landlock ABI 5: the device's own ioctls; those above always go) */
     if (f->kind == FILE_INODE && ns_of_inode(f->inode))
         return ns_ioctl(f, req, arg);
+    if (f->kind == FILE_PIPE && f->pipe && req == FIONREAD) {
+        int32_t n = (int32_t)pipe_fill(f->pipe);    /* (either end, as Linux's pipe_ioctl) */
+        return put_user(n, arg);
+    }
     if (f->kind == FILE_INOTIFY && req == FIONREAD) {
         int32_t n = (int32_t)inotify_bytes(f);
         return put_user(n, arg);
@@ -2338,9 +2376,17 @@ static long sys_brk(uint64_t addr)
    fork shares them; MAP_PRIVATE: a write copies the page. */
 static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip);
 
-static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
+static long lock_range(struct proc *p, uint64_t start, uint64_t end, int lock, int populate);
+static uint64_t locked_bytes(struct proc *p);
+
+static long mmap_inner(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
     struct inode *ip = 0;
+    int zero_nowrite = 0;
+#ifdef MAP_KNOWN
+    if ((flags & 3) == 3 && ((unsigned)flags & ~(unsigned)MAP_KNOWN))
+        return -EOPNOTSUPP;             /* MAP_SHARED_VALIDATE with a flag not known */
+#endif
     if (!(flags & (MAP_SHARED | MAP_PRIVATE)))      /* neither: Linux's EINVAL (after a bad fd's EBADF) */
         return !(flags & MAP_ANONYMOUS) && !fd_get(fd) ? -EBADF : -EINVAL;
     int implied = !(prot & PROT_EXEC) && (prot & PROT_READ) &&
@@ -2351,6 +2397,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
+        if (!len)
+            return -EINVAL;             /* (before the file's mode: Linux's do_mmap) */
         if (f->kind == FILE_VFIO_DEV || f->kind == FILE_VFIO_PLAT || f->kind == FILE_FB) {
             /* a gated device's registers, or the framebuffer: shared, and
                writable only through a descriptor open for writing */
@@ -2430,9 +2478,15 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
             return va;
         }
-        if (f->kind == FILE_ZERO)
+        if (f->kind == FILE_ZERO) {
             flags |= MAP_ANONYMOUS;
-        else if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG)
+            /* (shared and not open for writing: never writable, as a file's) */
+            if ((flags & MAP_SHARED) && (f->flags & O_ACCMODE) != O_RDWR) {
+                if (prot & PROT_WRITE)
+                    return -EACCES;
+                zero_nowrite = 1;
+            }
+        } else if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG)
             return -ENODEV;
         else
             ip = f->inode;
@@ -2454,6 +2508,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
     if (flags & MAP_HUGETLB)
         return map_huge(addr, len, prot, flags, ip);
     long va = map_region(addr, len, prot, flags, ip, off);
+    if (va >= 0 && zero_nowrite)
+        uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;
     if (va >= 0 && ip) {
         /* what mprotect may never add (a file's region is never merged,
            so the region at va is this one, whole) */
@@ -2620,6 +2676,10 @@ static long sys_msync(uint64_t addr, uint64_t len, int flags)
     len = end - addr;
     if (!range_mapped(current, addr, len))
         return -ENOMEM;
+    if (flags & 2)                      /* MS_INVALIDATE of locked pages: EBUSY, as Linux */
+        for (struct vma *v = current->mm->vmas; v; v = v->next)
+            if ((v->flags & VMA_LOCKED) && v->start < addr + len && v->end > addr)
+                return -EBUSY;
     uvm_writeback(current->mm, addr, addr + len);
     return 0;
 }
@@ -3018,10 +3078,10 @@ uint64_t realtime_deadline(int64_t sec, int64_t nsec)
 /* setting the time of day (root): the boot time moves */
 static long set_realtime(int64_t sec, int64_t nsec)
 {
+    if (sec < 0 || nsec < 0 || nsec >= 1000000000)
+        return -EINVAL;                 /* (before the capability: Linux's do_sys_settimeofday64) */
     if (!capable(CAP_SYS_TIME))
         return -EPERM;
-    if (sec < 0 || nsec < 0 || nsec >= 1000000000)
-        return -EINVAL;
     uint64_t up = clock_ns();
     int64_t s = sec - (int64_t)(up / 1000000000), n = nsec - (int64_t)(up % 1000000000);
     if (n < 0) {
@@ -3052,8 +3112,8 @@ static long sys_settimeofday(unsigned long tv)
     if (copy_from_user(t, tv, sizeof t))
         return -EFAULT;
     int64_t usec = t[1];
-    if (usec < 0 || usec >= 1000000)
-        return -EINVAL;
+    if (usec < 0 || usec >= 1000000 || t[0] < 0)
+        return -EINVAL;                 /* (a time before 1970 too: Linux's timespec64_valid_settod) */
     return set_realtime(t[0], usec * 1000);
 }
 
@@ -3294,7 +3354,12 @@ static long sys_shmctl_u(int id, int cmd, unsigned long buf)
     int c = cmd & ~0x100;
     if (c == 0 || c == 11 || c == 12)   /* RMID, LOCK, UNLOCK: no buffer */
         return sys_shmctl(id, cmd, 0);
-    return ipc_bounced(shmctl_k, id, cmd, buf, SHMID_SIZE, 0);
+    /* (IPC_INFO's struct shminfo64 is 9 words, SHM_INFO's struct shm_info
+       an int and 5 words: only those are written back, as Linux; the
+       whole shmid_ds wrote past a caller's smaller struct: LTP's msgctl12
+       was killed so) */
+    uint64_t len = c == 3 ? 9 * UWORD : c == 14 ? 6 * UWORD : SHMID_SIZE;
+    return ipc_bounced(shmctl_k, id, cmd, buf, len, 0);
 }
 
 /* words32: the timeout is two 32-bit words (ipc's from a 32-bit program) */
@@ -3380,7 +3445,8 @@ static long sys_msgctl_u(int id, int cmd, unsigned long buf)
 {
     if ((cmd & ~0x100) == 0)            /* IPC_RMID */
         return sys_msgctl(id, cmd, 0);
-    return ipc_bounced(msgctl_k, id, cmd, buf, MSQID_SIZE, 0);
+    int c = cmd & ~0x100;               /* (IPC_INFO, MSG_INFO: struct msginfo, 8 ints, only) */
+    return ipc_bounced(msgctl_k, id, cmd, buf, c == 3 || c == 12 ? 32 : MSQID_SIZE, 0);
 }
 
 #ifdef __NR_socketcall
@@ -3517,9 +3583,17 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
     int32_t u[32];                      /* the siginfo, copied in before the lookup */
     if (uinfo && copy_from_user(u, uinfo, sizeof u))
         return -EFAULT;
-    int thread;
-    long err;
-    struct proc *t = pidfd_proc(fd, &thread, &err);
+    int thread = 0;
+    long err = -ESRCH;
+    struct file *pf = fd_get(fd);
+    int ppid = pf && pf->kind == FILE_INODE ? procfs_dir_pid(pf->inode) : -1;
+    struct proc *t = 0;
+    if (ppid > 0) {                     /* (an open /proc/<pid> serves as one: Linux's pidfd_send_signal) */
+        for (int i = 0; i < proc_hi && !t; i++)
+            if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].tgid == ppid)
+                t = &procs[i];
+    } else
+        t = pidfd_proc(fd, &thread, &err);
     if (!t)
         return err;
     if (flags & 1)                      /* PIDFD_SIGNAL_THREAD */
@@ -3722,7 +3796,7 @@ static long sys_syslog(int type, unsigned long buf, int len)
         return 0;
     case 2:                             /* read, waiting for something new */
     case 3: case 4:                     /* read all (and clear) */
-        if (len < 0 || !user_ok(buf, (uint64_t)len))
+        if (!buf || len < 0 || !user_ok(buf, (uint64_t)len))
             return -EINVAL;
         if (type == 4 && !capable(CAP_SYSLOG))
             return -EPERM;
@@ -3745,6 +3819,8 @@ static long sys_syslog(int type, unsigned long buf, int len)
         klog_clear();
         return 0;
     case 6: case 7: case 8:             /* console logging off, on, level */
+        if (type == 8 && (len < 1 || len > 8))
+            return -EINVAL;             /* (a level 1 to 8, as Linux's) */
         return capable(CAP_SYSLOG) ? 0 : -EPERM;
     case 9:                             /* bytes unread */
         return (long)klog_unread();
@@ -3771,8 +3847,8 @@ static long sys_clock_nanosleep(int clock, int flags, unsigned long req, uint64_
     int64_t ts[2];
     if (copy_from_user(ts, req, sizeof ts))
         return -EFAULT;
-    if (ts[1] < 0 || ts[1] >= 1000000000)
-        return -EINVAL;
+    if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
+        return -EINVAL;                 /* (a negative second too: Linux's timespec64_valid) */
     if (flags & 1) {                    /* TIMER_ABSTIME */
         struct timespec_k t;
         now(clock, &t);
@@ -3856,18 +3932,27 @@ static long sys_execve(unsigned long path, uint64_t argv, uint64_t envp)
     return proc_execve((const char *)path, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
 }
 
-static long sys_setpgid(long pid, long pgid)
+static long sys_setpgid(long pid_, long pgid_)
 {
+    int pid = (int)pid_, pgid = (int)pgid_;     /* (pid_t: ints, a libc may not sign-extend them) */
+    if (pgid < 0)
+        return -EINVAL;                 /* (first, as Linux's) */
     struct proc *p = pid ? proc_find_user((int)pid) : current;
     if (!p || p->state == P_ZOMBIE)
         return -ESRCH;
     if (p != current && p->parent != current)
         return -ESRCH;
-    if (pgid < 0)
-        return -EINVAL;
     int g = pgid ? pid_global((int)pgid) : p->pid;
     if (!g)
         return -EPERM;                  /* (no such group to join here) */
+    if (g != p->pid) {                  /* (a group not its own: one there is, in its session: Linux's EPERM) */
+        int found = 0;
+        for (int i = 0; i < proc_hi && !found; i++)
+            found = procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE &&
+                    procs[i].pgid == g && procs[i].sid == p->sid;
+        if (!found)
+            return -EPERM;
+    }
     p->pgid = g;
     return 0;
 }
@@ -4302,9 +4387,11 @@ static long select_in(uint64_t *set, long words, long nfds, unsigned long rset, 
         want_r[fd / 64] &= ~(1ULL << (fd % 64));
         want_w[fd / 64] &= ~(1ULL << (fd % 64));
     }
+    for (int i = 0; i < words; i++)
+        want_e[i] = ubits(want_e[i]);
     for (long fd = 0; fd < nfds; fd++)
-        if ((sel_bit(want_r, fd) || sel_bit(want_w, fd)) && !fd_peek(fd))
-            return -EBADF;
+        if ((sel_bit(want_r, fd) || sel_bit(want_w, fd) || sel_bit(want_e, fd)) && !fd_peek(fd))
+            return -EBADF;              /* (a closed one in exceptfds too, as Linux) */
     uint64_t deadline = timeout_ticks > 0 ? ticks + (uint64_t)timeout_ticks : 0;
     for (;;) {
         memset(got_r, 0, 2 * all);
@@ -4339,6 +4426,7 @@ static long select_in(uint64_t *set, long words, long nfds, unsigned long rset, 
 
 static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigned long eset, int64_t timeout_ticks)
 {
+    nfds = (int)nfds;                   /* (an int: a libc may not sign-extend it) */
     if (nfds < 0)
         return -EINVAL;
     long most = current->fdt->max > 1024 ? current->fdt->max : 1024;
@@ -4495,6 +4583,8 @@ static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
 
 static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, uint64_t n)
 {
+    if ((int)n <= 0)
+        return -EINVAL;                 /* (an int bufsiz: Linux's do_readlinkat) */
     if (!(path = user_path(path, 0)))
         return upath_err();
     struct path dir;
@@ -4609,6 +4699,8 @@ static long sys_truncate(unsigned long path, int64_t size)
         return -ETXTBSY;
     if ((uint64_t)size > ip->size && !fsize_ok((uint64_t)size))
         return -EFBIG;
+    if ((r = lease_break(ip, 1, 0)) < 0)
+        return r;
     file_kill_privs(ip, 0);
     if ((r = fs_truncate(ip, (uint64_t)size)) == 0)
         fsn_inode(ip, FSN_MODIFY);
@@ -4846,6 +4938,8 @@ static long sched_set(int pid, int policy, int prio)
 static long sys_sched_set(int pid, int policy, unsigned long param)
 {
     int32_t prio;
+    if (!param || pid < 0)
+        return -EINVAL;                 /* (before the copy, as Linux's do_sched_setscheduler) */
     if (get_user(prio, param))
         return -EFAULT;
     return sched_set(pid, policy, prio);
@@ -4853,6 +4947,8 @@ static long sys_sched_set(int pid, int policy, unsigned long param)
 
 static long sys_sched_getparam(int pid, unsigned long param)
 {
+    if (!param || pid < 0)
+        return -EINVAL;
     long err;
     struct proc *q = sched_target(pid, 0, &err);
     if (!q)
@@ -4882,7 +4978,7 @@ static long sys_sched_rr_get_interval(int pid, unsigned long ts)
 /* struct sched_attr: size, policy, flags, nice, priority (and deadline fields) */
 static long sys_sched_setattr(int pid, unsigned long attr, unsigned flags)
 {
-    if (flags)
+    if (flags || !attr || pid < 0)
         return -EINVAL;
     uint8_t a[48];
     if (copy_from_user(a, attr, sizeof a))
@@ -4914,7 +5010,7 @@ static long sys_sched_setattr(int pid, unsigned long attr, unsigned flags)
 
 static long sys_sched_getattr(int pid, unsigned long attr, unsigned size, unsigned flags)
 {
-    if (flags || size < 48)
+    if (flags || size < 48 || size > 4096 || !attr || pid < 0)
         return -EINVAL;
     long err;
     struct proc *q = sched_target(pid, 0, &err);
@@ -4953,6 +5049,23 @@ static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
    MCL_ONFAULT: as they are touched) ---- */
 
 /* [start, end) marked locked (lock) or not; populate: its pages in now */
+/* mmap; MAP_LOCKED: the region locked and its pages brought in, as
+   mlock's (RLIMIT_MEMLOCK first: EAGAIN, Linux's mlock_future_ok) */
+static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
+{
+#ifdef MAP_LOCKED
+    if ((flags & MAP_LOCKED) && len && !capable(CAP_IPC_LOCK) &&
+        locked_bytes(current) + PAGE_ROUND_UP(len) > current->rlim[8].cur)
+        return -EAGAIN;
+#endif
+    long va = mmap_inner(addr, len, prot, flags, fd, off);
+#ifdef MAP_LOCKED
+    if (va >= 0 && (flags & MAP_LOCKED))
+        lock_range(current, (uint64_t)va, (uint64_t)va + PAGE_ROUND_UP(len), 1, 1);  /* (a page not brought in: not an error, as Linux) */
+#endif
+    return va;
+}
+
 static long lock_range(struct proc *p, uint64_t start, uint64_t end, int lock, int populate)
 {
     if (start == end)
@@ -4991,6 +5104,8 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags, int lock)
         return -EINVAL;
     if (user_range(start, len + (addr - start), &end) < 0)
         return -ENOMEM;
+    if (lock && !capable(CAP_IPC_LOCK) && !current->rlim[8].cur)
+        return -EPERM;                  /* (a limit of 0: Linux's can_do_mlock) */
     if (lock && !capable(CAP_IPC_LOCK) && locked_bytes(current) + (end - start) > current->rlim[8].cur)
         return -ENOMEM;                 /* RLIMIT_MEMLOCK (what is locked already counted, roughly) */
     return lock_range(current, start, end, lock, lock && !(flags & 1));
@@ -5008,6 +5123,13 @@ static long sys_mlockall(int flags)
     if (!capable(CAP_IPC_LOCK) && current->rlim[8].cur == 0)
         return -EPERM;
     struct proc *p = current;
+    if ((flags & 1) && !capable(CAP_IPC_LOCK)) {    /* (all of it past RLIMIT_MEMLOCK: ENOMEM, Linux's mlockall) */
+        uint64_t all = 0;
+        for (struct vma *v = p->mm->vmas; v; v = v->next)
+            all += v->end - v->start;
+        if (all > p->rlim[8].cur)
+            return -ENOMEM;
+    }
     if (flags & 2)
         p->mm->lock_future = 1;
     if (flags & 1)
@@ -5478,11 +5600,12 @@ static long sys_sync_file_range(long fd, int64_t off, int64_t n, unsigned flags)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind == FILE_PIPE || f->kind == FILE_SOCKET)
+    if (f->kind == FILE_PIPE || f->kind == FILE_SOCKET ||
+        (f->inode && (f->inode->mode & S_IFMT) == S_IFIFO))
         return -ESPIPE;
     if (f->kind != FILE_INODE || ((f->inode->mode & S_IFMT) != S_IFREG &&
                                   (f->inode->mode & S_IFMT) != S_IFDIR))
-        return -EINVAL;
+        return -ESPIPE;                 /* (a device too, /dev/null: Linux's ksys_sync_file_range) */
     if (flags & 2)                      /* SYNC_FILE_RANGE_WRITE */
         fs_writeback(f->inode);
     return 0;
@@ -5580,8 +5703,9 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
     case 1: x = a->mm; y = b->mm; break;            /* KCMP_VM */
     case 2: x = a->fdt; y = b->fdt; break;          /* KCMP_FILES */
     case 4: x = a->sighand; y = b->sighand; break;  /* KCMP_SIGHAND */
-    case 3:                             /* KCMP_FS, KCMP_IO: never shared here */
-    case 5: x = a; y = b; break;
+    case 3:                             /* KCMP_FS: cwd, root and umask shared (CLONE_FS) */
+        x = (const void *)(unsigned long)a->fs_group; y = (const void *)(unsigned long)b->fs_group; break;
+    case 5: x = a; y = b; break;        /* KCMP_IO: never shared here */
     case 6: x = (const void *)(unsigned long)(uint64_t)a->tgid; y = (const void *)(unsigned long)(uint64_t)b->tgid; break;
     default: return -EINVAL;
     }
@@ -6677,8 +6801,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_wait4:              return proc_wait4((int)a0, a1, (int)a2, a3);
     case __NR_waitid:             return proc_waitid((int)a0, (int)a1, a2, (int)a3, a4);
     case __NR_kill:               return sys_kill((int)a0, (int)a1);
-    case __NR_tkill:              return sys_tkill(-1, (int)a0, (int)a1);
-    case __NR_tgkill:             return sys_tkill((int)a0, (int)a1, (int)a2);
+    case __NR_tkill:              return (int)a0 <= 0 ? -EINVAL : sys_tkill(-1, (int)a0, (int)a1);
+    case __NR_tgkill:             return (int)a0 <= 0 || (int)a1 <= 0 ? -EINVAL : sys_tkill((int)a0, (int)a1, (int)a2);
     case __NR_rt_sigqueueinfo:    return sys_sigqueueinfo((int)a0, 0, (int)a1, a2);
     case __NR_rt_tgsigqueueinfo:  return sys_sigqueueinfo((int)a0, (int)a1, (int)a2, a3);
     case __NR_rt_sigaction:       return sys_rt_sigaction((int)a0, a1, a2, a3);
@@ -6731,8 +6855,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_splice:             return sys_splice((long)(int)a0, a1, (long)(int)a2, a3, a4, (unsigned)a5);
     case __NR_tee:                return sys_tee((long)(int)a0, (long)(int)a1, a2, (unsigned)a3);
     case __NR_vmsplice:           return sys_vmsplice((long)(int)a0, a1, a2, (unsigned)a3);
-    case __NR_preadv:             return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 0);
-    case __NR_pwritev:            return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 1);
+    case __NR_preadv:             return pos_lo_hi(a3, a4) < 0 ? -EINVAL : sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 0);
+    case __NR_pwritev:            return pos_lo_hi(a3, a4) < 0 ? -EINVAL : sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 1);
     case __NR_preadv2:            return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), (int)a5, 0);
     case __NR_pwritev2:           return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), (int)a5, 1);
     case __NR_copy_file_range:    return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);

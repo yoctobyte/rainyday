@@ -1,12 +1,16 @@
 /* Rainyday: advisory file locks. POSIX record locks (ranges, conflicts between
    processes, F_GETLK, release on close and on exit, F_SETLKW waiting), OFD
-   locks and flock (held by the open file, kept across fork).
+   locks and flock (held by the open file, kept across fork); F_SETLKW that
+   would close a circle of waiters is EDEADLK (LTP's fcntl17); leases
+   (F_SETLEASE): the holder told by SIGIO, a nonblocking opener refused
+   while it holds on, a downgrade for a reader (LTP's fcntl23-33).
    Prints "locktest: ok".   locktest [DIR] (default /tmp) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -46,6 +50,56 @@ static int child_try(int cmd, short type, off_t start, off_t len)
     int st;
     waitpid(pid, &st, 0);
     return WIFEXITED(st) ? WEXITSTATUS(st) : 3;
+}
+
+static volatile sig_atomic_t leaseios;
+static void on_leaseio(int s) { (void)s; leaseios++; }
+
+static char lpath[280];
+
+/* in a child: open lpath nonblocking with flags; 0 opened, 1 EWOULDBLOCK */
+static int child_open(int flags)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open(lpath, flags | O_NONBLOCK);
+        _exit(fd >= 0 ? 0 : errno == EWOULDBLOCK ? 1 : 2);
+    }
+    int st;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 3;
+}
+
+static void test_leases(void)
+{
+    signal(SIGIO, on_leaseio);
+    snprintf(lpath, sizeof lpath, "%s.lease", path);     /* (a file no other descriptor has open) */
+    int w = open(lpath, O_RDWR | O_CREAT, 0644);
+    check("F_SETLEASE F_RDLCK on a descriptor open for writing: EAGAIN",
+          fcntl(w, F_SETLEASE, F_RDLCK) == -1 && errno == EAGAIN);
+    close(w);
+    int fd = open(lpath, O_RDONLY);
+    check("F_SETLEASE F_WRLCK, the only open", fcntl(fd, F_SETLEASE, F_WRLCK) == 0);
+    check("F_GETLEASE F_WRLCK", fcntl(fd, F_GETLEASE) == F_WRLCK);
+    check("a reader's nonblocking open: EWOULDBLOCK", child_open(O_RDONLY) == 1);
+    for (int i = 0; i < 100 && !leaseios; i++)
+        usleep(10000);
+    check("the holder told by SIGIO", leaseios >= 1);
+    check("F_GETLEASE while broken for a reader: F_RDLCK", fcntl(fd, F_GETLEASE) == F_RDLCK);
+    check("downgraded to F_RDLCK", fcntl(fd, F_SETLEASE, F_RDLCK) == 0);
+    check("the reader opens then", child_open(O_RDONLY) == 0);
+    int before = leaseios;
+    check("a writer's nonblocking open: EWOULDBLOCK", child_open(O_WRONLY) == 1);
+    for (int i = 0; i < 100 && leaseios == before; i++)
+        usleep(10000);
+    check("told again", leaseios > before);
+    check("F_GETLEASE while broken for a writer: F_UNLCK", fcntl(fd, F_GETLEASE) == F_UNLCK);
+    check("F_SETLEASE F_UNLCK", fcntl(fd, F_SETLEASE, F_UNLCK) == 0);
+    check("the writer opens then", child_open(O_WRONLY) == 0);
+    check("F_UNLCK with no lease: EAGAIN", fcntl(fd, F_SETLEASE, F_UNLCK) == -1 && errno == EAGAIN);
+    close(fd);
+    unlink(lpath);
+    signal(SIGIO, SIG_DFL);
 }
 
 static double now(void)
@@ -143,6 +197,29 @@ int main(int argc, char **argv)
     close(a);
     check("flock b EX after a's close", flock(b, LOCK_EX | LOCK_NB) == 0);
     close(b);
+
+    /* a deadlock: we hold byte 10, a child holds byte 20 and waits for 10;
+       our wait for 20 would close the circle: EDEADLK, as Linux */
+    check("lock byte 10", lk(fd, F_SETLK, F_WRLCK, 10, 1) == 0);
+    int go[2];
+    if (pipe(go) < 0) bad = 1;
+    pid = fork();
+    if (pid == 0) {
+        int cf = open(path, O_RDWR);
+        if (lk(cf, F_SETLK, F_WRLCK, 20, 1) < 0) _exit(2);
+        if (write(go[1], "g", 1) != 1) _exit(2);
+        _exit(lk(cf, F_SETLKW, F_WRLCK, 10, 1) == 0 ? 0 : 3);  /* (waits until we unlock) */
+    }
+    char g;
+    if (read(go[0], &g, 1) != 1) bad = 1;
+    usleep(100000);                     /* (the child asleep in F_SETLKW) */
+    check("F_SETLKW closing a circle is EDEADLK", lk(fd, F_SETLKW, F_WRLCK, 20, 1) == -1 && errno == EDEADLK);
+    check("unlock byte 10", lk(fd, F_SETLK, F_UNLCK, 10, 1) == 0);
+    waitpid(pid, &st, 0);
+    check("the child got byte 10 then", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(go[0]), close(go[1]);
+
+    test_leases();
 
     /* a lock needs the right access mode */
     a = open(path, O_RDONLY);

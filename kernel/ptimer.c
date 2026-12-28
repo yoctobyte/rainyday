@@ -158,8 +158,10 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp)
             thread = proc_find_user(tid);
             if (!thread || !live_proc(thread) || thread->tgid != l->tgid)
                 return -EINVAL;
+        } else if (notify == 2) {       /* SIGEV_THREAD: a signal, as Linux's good_sigevent (the C library's thread its business) */
+            notify = SIGEV_SIGNAL;
         } else if (notify != SIGEV_SIGNAL && notify != SIGEV_NONE) {
-            return -EINVAL;             /* SIGEV_THREAD is the C library's */
+            return -EINVAL;
         }
         if (notify != SIGEV_NONE && (signo < 1 || signo > NSIG))
             return -EINVAL;
@@ -201,7 +203,14 @@ static void get(struct ptimer *t, int64_t *its)
 {
     uint64_t now = clock_now(t);
     from_ticks(its, t->interval);
-    from_ticks(its + 2, t->next ? (t->next > now ? t->next - now : 1) : 0);
+    /* the time left, without the tick added for never early (a 50 ms
+       timer read back as 60: timer_settime01); 1 ns while it is due */
+    uint64_t left = t->next > now ? t->next - now : 0;
+    if (left && !t->cpu)
+        left--;
+    from_ticks(its + 2, left);
+    if (t->next && !left)
+        its[2] = 0, its[3] = 1;
 }
 
 long ptimer_gettime(int id, int64_t *its)
@@ -235,11 +244,14 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
     if (flags & TIMER_ABSTIME) {
         int64_t sec = its[2], nsec = its[3];
         timens_apply(t->clock, &sec, &nsec, -1);        /* (a time in the caller's time namespace: the host's) */
-        if (t->clock == CLOCK_REALTIME)
-            sec -= (int64_t)boot_epoch;
-        uint64_t at = to_ticks(sec, nsec);
-        if (!t->cpu)
-            at++;                       /* the clock reads finer than the tick */
+        uint64_t at;
+        if (!t->cpu) {                  /* (by the clock as it reads now: it runs finer than the tick) */
+            int64_t s_, ns_;
+            clock_read_host(t->clock, &s_, &ns_);
+            int64_t d = (sec - s_) * 1000000000 + (nsec - ns_);
+            at = d > 0 ? now + to_ticks(d / 1000000000, d % 1000000000) + 1 : now;
+        } else
+            at = to_ticks(sec, nsec);
         t->next = at > now ? at : now;
     } else {
         t->next = now + to_ticks(its[2], its[3]) + (t->cpu ? 0 : 1);

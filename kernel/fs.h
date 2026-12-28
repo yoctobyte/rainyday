@@ -265,6 +265,7 @@ struct file {
     uint64_t gen_len;
     int owner;                  /* F_SETOWN: a pid, or minus a process group (SIGIO's, for a socket) */
     int sigio;                  /* F_SETSIG: the signal sent in SIGIO's place (0: SIGIO) */
+    uint8_t leased;             /* F_SETLEASE gave it a lease (fs/lock.c) */
     struct psi_trig *psi_trig;  /* a pressure file's trigger (psi.c) */
 };
 
@@ -577,6 +578,12 @@ int pipe_poll(struct pipe *pp, int write_end, uint64_t waited);  /* POLL* bits *
 long pipe_wait_data(struct pipe *pp, int nonblock);
 long pipe_wait_room(struct pipe *pp, int nonblock);
 long pipe_size(struct pipe *pp, int set, uint64_t want);  /* F_GETPIPE_SZ, F_SETPIPE_SZ */
+int procfs_dir_pid(struct inode *ip);
+long ipc_proc(int which, char *buf, size_t n);     /* ipc.c: /proc/sysvipc/shm, msg, sem */
+long ipc_sysctl(int which, char *buf, size_t n);
+long ipc_sysctl_rw(int which, uint64_t off, void *buf, uint64_t n, int write);   /* ipc.c: /proc/sys/kernel/shm*, msg*, sem */
+uint64_t pipe_fill(struct pipe *pp);
+void pipe_async(struct pipe *pp, int end, int owner, int sig);  /* O_ASYNC on an end: who is told, by what */
 uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n);
 long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock);
 struct file *fifo_open(struct inode *ip, int flags, int *err);
@@ -685,6 +692,11 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg);
 long lock_flock(struct file *f, int op);
 void lock_close_fd(struct file *f);
 void lock_close_file(struct file *f);
+long lease_set(struct file *f, long type);  /* F_SETLEASE */
+long lease_get(struct file *f);             /* F_GETLEASE */
+long lease_break(struct inode *ip, int write, int nonblock);  /* an open or truncate: leases broken, waited out */
+void lease_close_file(struct file *f);
+int lease_break_time(int secs);            /* set (>= 0) or read (-1) */
 void lock_socket_gone(struct inode *ip);    /* (a socket's lock inode, and its locks) */
 int lock_describe(char *buf, size_t n);
 

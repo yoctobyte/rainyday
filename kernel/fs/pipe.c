@@ -30,7 +30,30 @@ struct pipe {
     uint64_t id;                /* its name in /proc (pipe:[id]) and fstat's st_ino */
     int polled;                 /* pipe_poll looked at it since the last poll wakeup */
     uint64_t cap;               /* what it holds at most: PIPE_SIZE, or less (F_SETPIPE_SZ) */
+    int async_owner[2], async_sig[2];   /* O_ASYNC on its read end (0), write end (1): F_SETOWN's, F_SETSIG's */
 };
+
+/* O_ASYNC: the owner of the end told (SIGIO, or F_SETSIG's signal), as
+   Linux's kill_fasync: the read end's when data comes, the write end's
+   when room does */
+static void pipe_sigio(struct pipe *pp, int end)
+{
+    int o = pp->async_owner[end];
+    if (!o)
+        return;
+    int sig = pp->async_sig[end] ? pp->async_sig[end] : SIGIO;
+    struct proc *p = o > 0 ? proc_find(o) : 0;
+    if (p)
+        signal_send_process(p, sig);
+    else if (o < 0)
+        signal_send_group(-o, sig);
+}
+
+void pipe_async(struct pipe *pp, int end, int owner, int sig)
+{
+    pp->async_owner[end & 1] = owner;
+    pp->async_sig[end & 1] = sig;
+}
 
 int poll_chan;
 
@@ -167,6 +190,7 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
     pp->r += done;
     wakeup(pp);
     poll_wake(pp);
+    pipe_sigio(pp, 1);
     return (long)done;
 }
 
@@ -194,6 +218,7 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
     }
     wakeup(pp);
     poll_wake(pp);
+    pipe_sigio(pp, 0);
     return (long)done;
 }
 
@@ -411,6 +436,12 @@ int pipe_poll(struct pipe *pp, int write_end, uint64_t waited)
    a power of two of pages, as Linux's; up to the ring's own (PIPE_SIZE):
    more is EPERM, as Linux's past pipe-max-size for a user (its ring is
    fixed here); less than it holds now is EBUSY. Its new size returned. */
+/* what waits in it to be read (FIONREAD) */
+uint64_t pipe_fill(struct pipe *pp)
+{
+    return pp->w - pp->r;
+}
+
 long pipe_size(struct pipe *pp, int set, uint64_t want)
 {
     if (!set)

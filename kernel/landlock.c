@@ -124,6 +124,8 @@ long sys_landlock_create_ruleset(unsigned long uattr, uint64_t size, uint32_t fl
     uint64_t a[3] = { 0, 0, 0 };        /* handled_access_fs, _net, scoped */
     if (size < 8)
         return -EINVAL;
+    if (size > 4096)
+        return -E2BIG;                  /* (Linux's copy_min_struct_from_user) */
     uint64_t n = size < sizeof a ? size : sizeof a;
     if (copy_from_user(a, uattr, n))
         return -EFAULT;

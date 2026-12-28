@@ -1,9 +1,10 @@
-/* Rainyday: O_ASYNC on sockets. FIOASYNC or F_SETFL O_ASYNC, with
+/* Rainyday: O_ASYNC on sockets and pipes. FIOASYNC or F_SETFL O_ASYNC, with
    F_SETOWN, makes a socket send SIGIO to its owner when data comes
    (nginx sets it on the socketpair to each worker and fails to spawn
    the worker without it). A unix socketpair and TCP on loopback; F_GETOWN;
-   no signal once the flag is off; F_SETFL reports the flag. Runs on Linux
-   the same. Prints "sigiotest: ok". */
+   no signal once the flag is off; F_SETFL reports the flag; a pipe's read
+   end with F_SETSIG's signal in SIGIO's place, its write end told of room
+   (LTP's fcntl31). Runs on Linux the same. Prints "sigiotest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +22,8 @@ static volatile sig_atomic_t ios;
 #define CHECK(c, ...) do { if (!(c)) { int e_ = errno; printf("sigiotest: FAIL " __VA_ARGS__); printf(" (errno %d)\n", e_); bad = 1; } } while (0)
 
 static void on_io(int s) { (void)s; ios++; }
+static volatile sig_atomic_t usr1s;
+static void on_usr1(int s) { (void)s; usr1s++; }
 
 static void wait_io(int want)
 {
@@ -74,6 +77,25 @@ int main(void)
     CHECK(ios > before, "SIGIO for data on a TCP socket");
     long r9 = fcntl(s, F_SETOWN, 999999);
     CHECK(r9 == -1 && errno == ESRCH, "F_SETOWN to no process (%ld)", r9);
+
+    /* a pipe: the read end told of data by F_SETSIG's SIGUSR1, the write end of room by SIGIO */
+    signal(SIGUSR1, on_usr1);
+    int pf[2];
+    CHECK(pipe(pf) == 0, "pipe");
+    CHECK(fcntl(pf[0], F_SETFL, O_ASYNC) == 0 && fcntl(pf[0], F_SETOWN, getpid()) == 0, "pipe O_ASYNC, F_SETOWN");
+    CHECK(fcntl(pf[0], F_SETSIG, SIGUSR1) == 0 && fcntl(pf[0], F_GETSIG) == SIGUSR1, "F_SETSIG/F_GETSIG");
+    CHECK(fcntl(pf[0], F_SETSIG, 65) == -1 && errno == EINVAL, "F_SETSIG past the last signal");
+    if (write(pf[1], "p", 1) != 1) bad = 1;
+    for (int i = 0; i < 200 && !usr1s; i++)
+        usleep(5000);
+    CHECK(usr1s >= 1, "F_SETSIG's signal for data in a pipe");
+    int inq = -1;
+    CHECK(ioctl(pf[0], FIONREAD, &inq) == 0 && inq == 1, "FIONREAD on a pipe (%d)", inq);
+    CHECK(fcntl(pf[1], F_SETFL, O_ASYNC) == 0 && fcntl(pf[1], F_SETOWN, getpid()) == 0, "write end O_ASYNC");
+    before = ios;
+    if (read(pf[0], &c, 1) != 1) bad = 1;
+    wait_io(before + 1);
+    CHECK(ios > before, "SIGIO for room in a pipe");
 
     if (!bad)
         printf("sigiotest: ok\n");

@@ -524,7 +524,12 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     for (int g = 0; g < p->ngroups && g < 32; g++)
         APPEND("%u ", p->groups[g]);
     APPEND("\n");
-    APPEND("VmSize:\t%8llu kB\nVmRSS:\t%8llu kB\n", vsize >> 10, rss * 4);
+    uint64_t lck = 0;                   /* (mlock's: LTP reads VmLck) */
+    for (struct vma *v = p->mm ? p->mm->vmas : 0; v; v = v->next)
+        if (v->flags & VMA_LOCKED)
+            lck += v->end - v->start;
+    APPEND("VmSize:\t%8llu kB\nVmLck:\t%8llu kB\nVmRSS:\t%8llu kB\n", vsize >> 10,
+           (unsigned long long)lck >> 10, rss * 4);
     if (SWAP)
         APPEND("VmSwap:\t%8llu kB\n", (unsigned long long)swap_pages_of(p->mm) * 4);
     APPEND("Threads:\t%d\n", threads ? threads : 1);
@@ -1364,6 +1369,20 @@ static int numeric(const char *name, size_t len, int *v)
     return 1;
 }
 
+/* the process an inode is the /proc/<pid> directory of (its global
+   pid), or -1: pidfd_send_signal takes one for a pidfd, as Linux */
+int procfs_dir_pid(struct inode *ip)
+{
+    if (!ip || (ip->mode & S_IFMT) != S_IFDIR || ip->hidden)
+        return -1;                      /* (a thread's: not a process's) */
+    for (struct dentry *d = mount_procroot()->children; d; d = d->next) {
+        int v;
+        if (d->inode == ip)
+            return numeric(d->name, strlen(d->name), &v) && v > 0 ? v : -1;
+    }
+    return -1;
+}
+
 static int translating(struct inode *dir)
 {
     return dir == mount_procroot() && current && !cred_is_kernel() && pidns_active(current)->pid.level > 0;
@@ -1828,6 +1847,21 @@ static long sysctl_pid_max(struct inode *ip, uint64_t off, void *buf, uint64_t n
     return r;
 }
 
+/* /proc/sys/fs/lease-break-time: how many seconds an opener waits for a
+   lease's holder (fs/lock.c); root sets it */
+static long sysctl_lease_time(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    int v = lease_break_time(-1);
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0)
+        return -EINVAL;
+    lease_break_time(v);
+    return r;
+}
+
 /* /proc/sys/kernel/threads-max: processes and threads together, at most
    the table's size; root may lower it (20 at least, as Linux) */
 static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
@@ -2191,6 +2225,35 @@ static long gen_pipe_max(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%u\n", (unsigned)CONFIG_PIPE_SIZE);
 }
 
+/* /proc/sys/fs/pipe-user-pages-soft, -hard: 0, Linux's "no limit": a
+   user's pipes are not cut down to a page past some count here */
+static long gen_zero(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "0\n");
+}
+
+static long gen_sysvipc(struct inode *ip, char *buf, size_t n)
+{
+    return ipc_proc((int)ip->arg, buf, n);
+}
+
+static long sysctl_ipc_limit(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    return ipc_sysctl_rw((int)ip->arg, off, buf, n, write);
+}
+
+static long gen_ipc_limit(struct inode *ip, char *buf, size_t n)
+{
+    return ipc_sysctl((int)ip->arg, buf, n);
+}
+
+/* /proc/sys/kernel/osrelease (0), version (1): uname's release and version */
+static long gen_osrelease(struct inode *ip, char *buf, size_t n)
+{
+    return ksnprintf(buf, n, "%s\n", ip->arg ? "#1 Rainyday" : "6.0.0-rainyday");
+}
+
 /* /proc/sys/kernel/tainted: 0, nothing taints this kernel (no modules, no
    forced loads; a kernel warning is a panic here). Tests (LTP's) read it
    before and after to see a warning */
@@ -2323,6 +2386,23 @@ void procfs_init(void)
         ip->rw = sysctl_idle_deep;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
     mkgen("sys/kernel/tainted", S_IFREG | 0444, gen_tainted, 0);
+    mkgen("sys/kernel/osrelease", S_IFREG | 0444, gen_osrelease, 0);
+    {
+        static const char *const ipcs[] = { "shmmax", "shmmni", "shmall", "msgmax", "msgmnb", "msgmni", "sem" };
+        for (int i = 0; i < 7; i++) {
+            char path[32];
+            ksnprintf(path, sizeof path, "sys/kernel/%s", ipcs[i]);
+            if (i == 6)                 /* (sem: read only, its four numbers fixed) */
+                mkgen(path, S_IFREG | 0444, gen_ipc_limit, i);
+            else if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0)
+                ip->rw = sysctl_ipc_limit, ip->arg = i;
+        }
+        fs_create(fs_ipath(mount_procroot()), "sysvipc", S_IFDIR | 0555, &ip);
+        mkgen("sysvipc/shm", S_IFREG | 0444, gen_sysvipc, 0);
+        mkgen("sysvipc/msg", S_IFREG | 0444, gen_sysvipc, 1);
+        mkgen("sysvipc/sem", S_IFREG | 0444, gen_sysvipc, 2);
+    }
+    mkgen("sys/kernel/version", S_IFREG | 0444, gen_osrelease, 1);
     if (keys_on() && fs_create(fs_ipath(mount_procroot()), "sys/kernel/keys", S_IFDIR | 0555, &ip) == 0) {
         static const char *const kl[4] = { "sys/kernel/keys/maxkeys", "sys/kernel/keys/maxbytes",
                                            "sys/kernel/keys/root_maxkeys", "sys/kernel/keys/root_maxbytes" };
@@ -2348,6 +2428,10 @@ void procfs_init(void)
         ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     mkgen("sys/fs/pipe-max-size", S_IFREG | 0444, gen_pipe_max, 0);
+    mkgen("sys/fs/pipe-user-pages-soft", S_IFREG | 0444, gen_zero, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/lease-break-time", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_lease_time;
+    mkgen("sys/fs/pipe-user-pages-hard", S_IFREG | 0444, gen_zero, 0);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/inotify", S_IFDIR | 0555, &ip);
     inotify_defaults();

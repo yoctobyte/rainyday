@@ -18,6 +18,7 @@
 #include "../uaccess.h"
 #include "../uabi.h"
 #include "../net/socket.h"
+#include "../cred.h"
 
 #define F_RDLCK 0
 #define F_WRLCK 1
@@ -132,14 +133,54 @@ static int carve(struct inode *ip, int family, uint64_t owner, uint64_t start, u
     return 0;
 }
 
+/* F_SETLKW's waiters, POSIX ones: who waits for whom (Linux's
+   blocked_hash), for the deadlock check */
+#define WAITERS 64
+static struct { uint64_t owner, blocker; } waiting[WAITERS];
+
+static uint64_t blocker_of(uint64_t owner)
+{
+    for (int i = 0; i < WAITERS; i++)
+        if (waiting[i].owner == owner)
+            return waiting[i].blocker;
+    return 0;
+}
+
+/* would owner waiting for blocker close a circle: blocker waits, through
+   others, for owner (Linux's posix_locks_deadlock: EDEADLK, at most
+   10 steps looked through) */
+static int would_deadlock(uint64_t owner, uint64_t blocker)
+{
+    for (int i = 0; i < 10 && blocker; i++) {
+        if (blocker == owner)
+            return 1;
+        blocker = blocker_of(blocker);
+    }
+    return 0;
+}
+
 static int set_lock(struct inode *ip, int family, uint64_t owner, int type, uint64_t start,
                     uint64_t end, int wait)
 {
     if (type != F_UNLCK) {
-        while (conflict(ip, family, owner, type, start, end)) {
+        struct lock *c;
+        while ((c = conflict(ip, family, owner, type, start, end))) {
             if (!wait)
                 return family == FLOCK ? -EWOULDBLOCK : -EAGAIN;
-            if (sleep_on(&lock_chan) < 0)
+            int slot = -1;
+            if (family == POSIX && c->family == POSIX) {
+                if (would_deadlock(owner, c->owner))
+                    return -EDEADLK;
+                for (int i = 0; i < WAITERS && slot < 0; i++)
+                    if (!waiting[i].owner)
+                        slot = i;
+                if (slot >= 0)          /* (all taken: waits unchecked, as before) */
+                    waiting[slot].owner = owner, waiting[slot].blocker = c->owner;
+            }
+            int r = sleep_on(&lock_chan);
+            if (slot >= 0)
+                waiting[slot].owner = waiting[slot].blocker = 0;
+            if (r < 0)
                 return -EINTR;
         }
     }
@@ -291,6 +332,185 @@ void lock_close_file(struct file *f)
         carve(ip, FLOCK, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
         wakeup(&lock_chan);
     }
+}
+
+/* ---- leases (F_SETLEASE): a holder told, by SIGIO or F_SETSIG's signal,
+   that another opens the file (a read lease: for writing; a write lease:
+   at all) or truncates it; the opener waits until the holder lets go or
+   lease-break-time (45 s) passes, then the lease goes (or becomes a read
+   lease, for a reader). Linux's fs/locks.c, without its delegations. */
+
+static int lease_secs = 45;             /* /proc/sys/fs/lease-break-time */
+
+struct lease {
+    struct file *f;
+    struct inode *ip;
+    int type;                           /* F_RDLCK or F_WRLCK */
+    int target;                         /* while broken: F_RDLCK or F_UNLCK; else -1 */
+    uint64_t deadline;                  /* the tick it goes by force */
+    struct lease *next;
+};
+static struct lease *leases;
+static int lease_chan;
+
+/* openers asleep in lease_break: they count as opens (and writers) of the
+   file, as Linux's, whose opener has the file open already */
+#define LEASE_WAITERS 32
+static struct { struct inode *ip; int write; } lease_waiting[LEASE_WAITERS];
+
+static void lease_waiters(struct inode *ip, int *opens, int *writers)
+{
+    for (int i = 0; i < LEASE_WAITERS; i++)
+        if (lease_waiting[i].ip == ip) {
+            (*opens)++;
+            if (lease_waiting[i].write)
+                (*writers)++;
+        }
+}
+
+static struct lease *lease_of(struct file *f)
+{
+    for (struct lease *l = leases; l; l = l->next)
+        if (l->f == f)
+            return l;
+    return 0;
+}
+
+static void lease_drop(struct lease *g)
+{
+    for (struct lease **pp = &leases; *pp; pp = &(*pp)->next)
+        if (*pp == g) {
+            *pp = g->next;
+            g->f->leased = 0;
+            kfree(g);
+            break;
+        }
+    wakeup(&lease_chan);
+}
+
+long lease_get(struct file *f)
+{
+    struct lease *l = lease_of(f);
+    return !l ? F_UNLCK : l->target >= 0 ? l->target : l->type;
+}
+
+long lease_set(struct file *f, long type)
+{
+    if (type != F_RDLCK && type != F_WRLCK && type != F_UNLCK)
+        return -EINVAL;
+    struct inode *ip = f->inode;
+    if (f->kind != FILE_INODE || !ip || (ip->mode & S_IFMT) != S_IFREG)
+        return -EINVAL;
+    if (current->fsuid != ip->uid && !capable(CAP_LEASE))
+        return -EACCES;
+    struct lease *mine = lease_of(f);
+    if (type == F_UNLCK) {
+        if (!mine)
+            return -EAGAIN;             /* (none to take away: Linux's generic_delete_lease) */
+        lease_drop(mine);
+        return 0;
+    }
+    /* the other opens: a write lease wants none, a read lease no writer
+       (Linux's check_conflicting_open; this file's own write counts, and
+       the openers waiting for a break) */
+    int writers = ip->writers, opens = ip->opens;
+    lease_waiters(ip, &opens, &writers);
+    if (type == F_WRLCK ? opens > 1 : writers > 0)
+        return -EAGAIN;
+    for (struct lease *l = leases; l; l = l->next)
+        if (l != mine && l->ip == ip && (type == F_WRLCK || l->type == F_WRLCK || l->target == F_UNLCK))
+            return -EAGAIN;
+    if (!mine) {
+        mine = kmalloc(sizeof *mine);
+        if (!mine)
+            return -ENOMEM;
+        memset(mine, 0, sizeof *mine);
+        mine->f = f;
+        mine->ip = ip;
+        mine->target = -1;
+        mine->next = leases;
+        leases = mine;
+        f->leased = 1;
+    }
+    mine->type = (int)type;
+    if (type == F_RDLCK)
+        mine->target = -1;              /* (a read lease and no writer: what a break wanted) */
+    if (!f->owner)
+        f->owner = current->tgid;       /* (told by its signal: the setter, as Linux's) */
+    wakeup(&lease_chan);
+    return 0;
+}
+
+/* an open of ip (write: for writing, or a truncate) by another file: the
+   leases in its way broken and waited out; -EWOULDBLOCK (nonblock: the
+   break begun) or -EINTR */
+long lease_break(struct inode *ip, int write, int nonblock)
+{
+    if (!leases)
+        return 0;
+    for (;;) {
+        struct lease *in_way = 0;
+        for (struct lease *l = leases; l; l = l->next) {
+            if (l->ip != ip || (!write && l->type == F_RDLCK && l->target != F_UNLCK))
+                continue;
+            if (l->target < 0 || (write && l->target == F_RDLCK)) {     /* begin (or widen) its break */
+                l->target = write ? F_UNLCK : F_RDLCK;
+                l->deadline = ticks + (uint64_t)lease_secs * HZ;
+                int o = l->f->owner, sig = l->f->sigio ? l->f->sigio : SIGIO;
+                struct proc *p = o > 0 ? proc_find(o) : 0;
+                if (p)
+                    signal_send_process(p, sig);
+                else if (o < 0)
+                    signal_send_group(-o, sig);
+            }
+            if ((int64_t)(ticks - l->deadline) >= 0) {   /* waited out: taken away (or made a read lease) */
+                if (l->target == F_RDLCK) {
+                    l->type = F_RDLCK;
+                    l->target = -1;
+                } else
+                    lease_drop(l);
+                in_way = (struct lease *)1;     /* (the list changed: look again) */
+                break;
+            }
+            if (!in_way || (int64_t)(l->deadline - in_way->deadline) < 0)
+                in_way = l;
+        }
+        if (!in_way)
+            return 0;
+        if (in_way == (struct lease *)1)
+            continue;
+        if (nonblock)
+            return -EWOULDBLOCK;
+        inode_hold(ip);                 /* (not freed while the caller sleeps on it) */
+        int slot = -1;
+        for (int i = 0; i < LEASE_WAITERS && slot < 0; i++)
+            if (!lease_waiting[i].ip)
+                slot = i;
+        if (slot >= 0)
+            lease_waiting[slot].ip = ip, lease_waiting[slot].write = write;
+        int r = sleep_until(&lease_chan, in_way->deadline);
+        if (slot >= 0)
+            lease_waiting[slot].ip = 0;
+        inode_drop(ip);
+        if (r < 0)
+            return -EINTR;
+    }
+}
+
+/* a file's last close: its lease goes */
+void lease_close_file(struct file *f)
+{
+    struct lease *l = f->leased ? lease_of(f) : 0;
+    if (l)
+        lease_drop(l);
+}
+
+/* /proc/sys/fs/lease-break-time: set (secs >= 0) or read (-1) */
+int lease_break_time(int secs)
+{
+    if (secs >= 0 && secs < 1000000)
+        lease_secs = secs;
+    return lease_secs;
 }
 
 /* /proc/locks */

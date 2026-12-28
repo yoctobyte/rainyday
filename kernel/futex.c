@@ -671,7 +671,7 @@ static long timeout2(unsigned long uts, int clock, uint64_t *tick)
 long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts, int clock)
 {
     struct proc *p = current;
-    if (flags || n == 0 || n > FUTEX_WAITV_MAX)
+    if (flags || n == 0 || n > FUTEX_WAITV_MAX || !uw)   /* (NULL waiters: EINVAL, as Linux) */
         return -EINVAL;
     struct futex_waitv_k *w = kmalloc(n * sizeof *w);
     if (!w)

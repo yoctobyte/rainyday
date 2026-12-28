@@ -9,5 +9,11 @@
 #define MAP_ANONYMOUS       0x20
 #define MAP_HUGETLB         0x40000
 #define MAP_FIXED_NOREPLACE 0x100000
+#define MAP_LOCKED          0x2000
+/* what MAP_SHARED_VALIDATE (3) knows; another flag with it is EOPNOTSUPP
+   (Linux's LEGACY_MAP_MASK and the huge page size bits; MAP_SYNC left out:
+   no DAX file here, so EOPNOTSUPP too, as Linux for one not DAX) */
+#define MAP_KNOWN           (0x03 | 0x10 | 0x20 | 0x100 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000 | \
+                             0x10000 | 0x20000 | 0x40000 | 0x100000 | 0x4000000 | 0xFC000000u)
 
 #endif

@@ -60,17 +60,117 @@ Fixed (two batches):
 - bpf: hash maps (bpf_map01), and the programs LTP's bpf_prog01 loads
   (bpfdev.c has array and LPM maps and a small verifier: 0206)
 - EPOLLEXCLUSIVE: one event wakes one of the waiters (epoll_wait16)
-- fcntl F_SETLKW deadlock detection, EDEADLK (fcntl17)
-- leases: F_SETLEASE/F_GETLEASE, lease-break-time (fcntl23, 27, 33)
-- O_ASYNC/F_SETSIG for pipes (fcntl31): SIGIO is sent for sockets only
 - request_key's negative keys (keyctl07)
 - inotify12 (an event told twice)
 - NS_GET_USERNS from a child user namespace (ioctl_ns06): 0070, no real
   user namespaces (owner's decision)
 - /proc/sys/net/ipv4/conf/lo/tag (clone09)
+- mq_notify's SIGEV_THREAD (the libc's netlink socket; mq_notify01, 03)
+- process_vm_readv/writev's checks (process_vm_readv01, writev01)
+- ptrace: PTRACE_POKEUSER of the debug registers, PTRACE_GETSIGINFO on a
+  stopped child (ptrace08-11)
+- mseal (mseal01), MAP_GROWSDOWN (mmap18), mincore of a child's locked
+  pages (mincore04), MAP_LOCKED (mmap14), MADV_REMOVE (madvise02)
+- prctl: PR_SET_TSC (prctl10), timer slack inherited (prctl08), the
+  checks prctl02 makes
+- name_to_handle_at/open_by_handle_at's argument checks (02 of each)
+- KEYCTL_RESTRICT_KEYRING (keyctl22)
+- writing read-only sysctls fails at close with EIO, Linux at the write
+  (mq_open01, fcntl35, keyctl02): one change in procfs
+- realpath01 (getcwd's search permission), mount08 (mounting a
+  /proc/PID/fd link), nice05 (scheduler: nice shares on one CPU)
 - tests TCONF here that pass on Linux: mostly a loop device and mkfs
   (access04, chmod06, chown04, creat06...): look at once the rest is done
 
+## 2026-12-28: runtest lines 601-1000 (chunks 06-09; 10 halted at reboot01)
+
+Rainyday 252 pass, Linux 359 (Linux's 87 broken: modules, tools).
+Rainyday passes 14 Linux breaks on (mount, open_tree, move_mount ...).
+
+Fixed (batch 3):
+- O_ASYNC and F_SETSIG on pipes: the read end's owner told of data, the
+  write end's of room (fcntl31); FIONREAD on a pipe (pipe12)
+- F_SETLKW that would close a circle of POSIX lock waiters: EDEADLK, ten
+  steps followed, as Linux (fcntl17)
+- msgctl/shmctl IPC_INFO, MSG_INFO, SHM_INFO wrote a whole msqid_ds or
+  shmid_ds back over the caller's smaller struct (msgctl12 killed so)
+- readv family: a length negative as ssize_t, or a sum that is, EINVAL
+  (preadv02, pwritev02); readlink with bufsiz <= 0 EINVAL (readlink03,
+  readlinkat02); clock_nanosleep took a negative second (nanosleep04)
+- mlock with RLIMIT_MEMLOCK 0 EPERM; mlockall past the limit ENOMEM;
+  VmLck in /proc/PID/status (mlock02, mlock202, mlockall03, mlock201,
+  mlock203, munlockall01)
+- msync MS_INVALIDATE of locked pages EBUSY (msync03); mmap of length 0
+  EINVAL before the file's mode (mmap06); a shared /dev/zero map from a
+  read-only descriptor could be made writable by mprotect (mprotect01);
+  MAP_SHARED_VALIDATE with an unknown flag EOPNOTSUPP (mmap20)
+- landlock_create_ruleset with a size over a page E2BIG (landlock01)
+- pidfd_send_signal takes an open /proc/PID (pidfd_send_signal01, 02)
+- mq_notify checks the sigevent before the descriptor (mq_notify02)
+- O_NOATIME on a file not one's own EPERM (open02); O_CREAT through a
+  symlink to a directory EISDIR (open11)
+- kcmp KCMP_FS tells CLONE_FS's sharing (kcmp03)
+- /proc/sys/kernel/osrelease, version (newuname01); fs/pipe-user-pages-
+  soft, -hard 0, no limit (pipe15)
+- leases: F_SETLEASE, F_GETLEASE; an open for writing (or any, for a write
+  lease) or a truncate tells the holder by SIGIO or F_SETSIG's signal and
+  waits for it to let go or downgrade, or lease-break-time (45 s, root
+  sets it); O_NONBLOCK opens EWOULDBLOCK; waiting openers count as opens,
+  as Linux's (fcntl23-27, fcntl33; locktest)
+- a namespace's first SysV IPC object is id 0, as Linux's (msgctl06 took
+  a first id for an index)
+
+## 2026-12-28: runtest lines 1001-1552 (chunks 10-15)
+
+Rainyday 330 pass of 552, Linux 380 (Linux's 99 broken: modules,
+tools); Rainyday passes 24 Linux breaks on (rename, statfs, utime ...).
+Batch 3's tests rerun: 52 of the 60 pass.
+
+Fixed (batch 4):
+- preadv, pwritev with a negative offset EINVAL (-1 is the file's own
+  offset for the v2 calls only: preadv02, pwritev02)
+- pidfd_send_signal on an open /proc/PID (its directory knew no pid)
+- MAP_LOCKED: locked and brought in, as mlock (mmap14, msync03)
+- F_SETOWN's process group (-pgid) read as an int (fcntl31)
+- sched_getparam, setparam, setscheduler, getattr, setattr: NULL or a
+  negative pid EINVAL before the copy (sched_getparam03 ...)
+- tkill, tgkill with an id <= 0 EINVAL; setpgid's negative group first,
+  as an int; settimeofday before 1970 EINVAL; syslog's NULL buffer
+  EINVAL; sync_file_range on a FIFO ESPIPE; wait4(INT_MIN) ESRCH;
+  futex_waitv's NULL waiters EINVAL; select checks exceptfds' descriptors
+- SA_RESETHAND resets the handler only, its flags stay (sigaction01)
+- timer_create takes SIGEV_THREAD as a signal, as Linux (timer_create01)
+- timerfd's absolute times by the clock as it reads now, not as ticks
+  since boot (timerfd01)
+- SHM_LOCK sets SHM_LOCKED in the mode (shmctl07); IPC times from the
+  realtime clock with its part second (shmctl01)
+- /proc/sysvipc/shm, msg, sem; /proc/sys/kernel/shmmax, shmmni, shmall,
+  msgmax, msgmnb, msgmni, sem, read only (shmctl03, shmget03)
+
+Left to rainyday-2 (net/socket.c, theirs now): send on a never connected
+TCP socket EPIPE, shutdown of one ENOTCONN, socketpair01's errno.
+
+Too big or open: request_key's negative and revoked keys (request_key02,
+04, 06), SCHED_DEADLINE, setgroups past 32 groups, splice's checks
+(splice03, 06, 07), vmsplice (01, 04 time out), statx03, memfd_create01's
+reopen through /proc, unshare03 (nr_open), tgkill02 (the RT queue
+limit), timer_settime02, 03 (overrun), futex_cmp_requeue02, realpath01,
+unlinkat01, setxattr03 (FS_IOC_SETFLAGS immutable), /proc/sys/kernel/printk
+(syslog11).
+
+- (batch 4, after js73) select's nfds an int; setpgid to a group that
+  is not there EPERM; settime checks the time before the capability;
+  sync_file_range on a device ESPIPE; syslog's console level 1 to 8;
+  POSIX timers' absolute times by the clock as it reads now, and
+  timer_gettime, timerfd_gettime without the tick added for never early;
+  /proc/sys/kernel/shmmax, shmmni, shmall, msgmax, msgmnb, msgmni
+  written by root, per IPC namespace, taken (ENOSPC, EINVAL past them;
+  ipctest). Checked on seven (js74): 4 arch builds, quick list 187/187,
+  units 14/14, the batch's LTP tests pass but CPU-time timers firing
+  early (timer_settime01) and timer_settime02, 03.
+
 ## Next
 
-Chunks 06-15 (lines 601-1552) on both kernels, then the next batch.
+All 1552 lines once more on both kernels (once, the daily full run),
+then what is left: CPU-time timers, timer_settime02/03, and the list
+above.

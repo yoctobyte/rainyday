@@ -449,6 +449,17 @@ long sys_mq_notify(int fd, unsigned long usev)
     uint8_t sev[64];
     if (usev && copy_from_user(sev, usev, sizeof sev))
         return -EFAULT;
+    uint64_t value = 0;
+    int32_t signo = 0, how = 0;
+    if (usev) {                         /* (checked before the descriptor, as Linux) */
+        value = get_word(sev);
+        memcpy(&signo, sev + UWORD, 4);
+        memcpy(&how, sev + UWORD + 4, 4);
+        if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
+            return -EINVAL;             /* (SIGEV_THREAD's netlink socket: not here) */
+        if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
+            return -EINVAL;
+    }
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
     if (!q)
@@ -459,14 +470,6 @@ long sys_mq_notify(int fd, unsigned long usev)
             q->notify_tgid = 0;
         return 0;
     }
-    uint64_t value = get_word(sev);
-    int32_t signo, how;
-    memcpy(&signo, sev + UWORD, 4);
-    memcpy(&how, sev + UWORD + 4, 4);
-    if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
-        return -EINVAL;
-    if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
-        return -EINVAL;
     if (q->notify_tgid) {
         struct proc *t = proc_find(q->notify_tgid);
         if (t && t->state != P_UNUSED && t->state != P_ZOMBIE)

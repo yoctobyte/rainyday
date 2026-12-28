@@ -335,6 +335,66 @@ static void test_msg(void)
     msgctl(k1, IPC_RMID, 0);
 }
 
+/* IPC_INFO and MSG_INFO write their struct, nothing past it (the whole
+   msqid_ds/shmid_ds was written: LTP's msgctl12 killed by the overrun) */
+static void test_info_sizes(void)
+{
+    unsigned char b[256];
+    memset(b, 0xAA, sizeof b);
+    int ok = msgctl(0, IPC_INFO, (struct msqid_ds *)b) >= 0;
+    for (size_t i = sizeof(struct msginfo); i < sizeof b; i++)
+        ok &= b[i] == 0xAA;
+    check("msgctl IPC_INFO writes a msginfo only", ok);
+    memset(b, 0xAA, sizeof b);
+    ok = shmctl(0, IPC_INFO, (struct shmid_ds *)b) >= 0;
+    for (size_t i = 9 * sizeof(unsigned long); i < sizeof b; i++)
+        ok &= b[i] == 0xAA;
+    check("shmctl IPC_INFO writes a shminfo only", ok);
+    memset(b, 0xAA, sizeof b);
+    ok = shmctl(0, SHM_INFO, (struct shmid_ds *)b) >= 0;
+    for (size_t i = sizeof(struct shm_info); i < sizeof b; i++)
+        ok &= b[i] == 0xAA;
+    check("shmctl SHM_INFO writes a shm_info only", ok);
+}
+
+/* /proc/sys/kernel/msgmni taken (root): no queue past it, ENOSPC;
+   /proc/sysvipc/msg lists a queue by its id (LTP's msgget03, msgctl06) */
+static void test_msgmni(void)
+{
+    int q = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+    char line[256], want[32];
+    int listed = 0;
+    FILE *f = fopen("/proc/sysvipc/msg", "r");
+    snprintf(want, sizeof want, " %d ", q);
+    while (f && fgets(line, sizeof line, f))
+        listed |= strstr(line, want) != 0;
+    if (f)
+        fclose(f);
+    check("/proc/sysvipc/msg lists the queue", q >= 0 && listed);
+    f = fopen("/proc/sys/kernel/msgmni", "r");
+    int old = -1;
+    if (f && fscanf(f, "%d", &old) != 1)
+        old = -1;
+    if (f)
+        fclose(f);
+    f = old > 0 ? fopen("/proc/sys/kernel/msgmni", "w") : 0;
+    if (f) {                            /* (not root, as on a Linux host: left out) */
+        int ok = fprintf(f, "1\n") > 0;
+        ok &= fclose(f) == 0;
+        errno = 0;
+        check("msgmni 1: a second queue ENOSPC", ok && msgget(IPC_PRIVATE, IPC_CREAT | 0600) == -1 && errno == ENOSPC);
+        f = fopen("/proc/sys/kernel/msgmni", "w");
+        if (f) {
+            fprintf(f, "%d\n", old);
+            fclose(f);
+        }
+        int q2 = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+        check("msgmni back: a second queue", q2 >= 0);
+        msgctl(q2, IPC_RMID, 0);
+    }
+    msgctl(q, IPC_RMID, 0);
+}
+
 /* the limits (ipcs -l) and what is in use (ipcs -u), each in its field */
 static void test_seminfo(void)
 {
@@ -357,6 +417,8 @@ static void test_seminfo(void)
 
 int main(void)
 {
+    test_info_sizes();
+    test_msgmni();
     test_seminfo();
     test_shm();
     test_sem();

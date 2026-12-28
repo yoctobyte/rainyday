@@ -37,6 +37,7 @@ struct proc;
 #define CAP_SYS_TIME         25
 #define CAP_SYS_TTY_CONFIG   26
 #define CAP_MKNOD            27
+#define CAP_LEASE            28
 #define CAP_MAC_OVERRIDE     32
 #define CAP_SYSLOG           34
 #define CAP_LAST_CAP         40

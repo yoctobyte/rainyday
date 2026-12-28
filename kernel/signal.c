@@ -535,7 +535,7 @@ void signal_deliver(struct trapframe *tf)
             p->sig_blocked |= SIGBIT(sig);
         p->sig_blocked &= ~UNBLOCKABLE;
         if (a->flags & SA_RESETHAND)
-            memset(a, 0, sizeof *a);
+            a->handler = 0;             /* SIG_DFL; its flags kept, as Linux's (SA_SIGINFO: sigaction01) */
         return;                         /* one at a time; the rest after sigreturn */
     }
 }

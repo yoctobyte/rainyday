@@ -139,8 +139,15 @@ struct ipc_space {
     struct semset sems[NSEM];
     struct msq msqs[NMSQ];
     struct undo *undos;
+    uint64_t lim[6];                    /* shmmax, shmmni, shmall, msgmax, msgmnb, msgmni as set ... */
+    uint8_t lim_set;                    /* ... by root, a bit each (else the defaults: IPC_LIM) */
 };
 static struct ipc_space first_space;    /* the first namespace's */
+
+/* the limits' defaults and largest values (the tables' sizes) */
+enum { L_SHMMAX, L_SHMMNI, L_SHMALL, L_MSGMAX, L_MSGMNB, L_MSGMNI };
+static const uint64_t lim_default[6] = { SHMMAX, NSHM, SHMMAX / PAGE_SIZE, MSGMAX, MSGMNB, NMSQ };
+static const uint64_t lim_top[6] = { SHMMAX, NSHM, SHMMAX / PAGE_SIZE, MSGMAX, 0x7FFFFFFF, NMSQ };
 
 /* the current process's IPC namespace's */
 static struct ipc_space *ipc(void)
@@ -148,11 +155,21 @@ static struct ipc_space *ipc(void)
     struct ipc_space *sp = ns_of(current, NS_IPC)->ipc.space;
     return sp ? sp : &first_space;
 }
+
+/* a limit in this IPC namespace (/proc/sys/kernel/shmmax ...) */
+static uint64_t lim(int k)
+{
+    struct ipc_space *sp = ipc();
+    return (sp->lim_set >> k) & 1 ? sp->lim[k] : lim_default[k];
+}
 static int ipc_chan;                    /* every change wakes this */
 
 static int64_t wall(void)
 {
-    return (int64_t)(boot_epoch + clock_ns() / 1000000000);
+    int64_t sec, ns;                    /* (the realtime clock's seconds: boot_epoch alone lost its
+                                           part second, a time() could be a second ahead: shmctl01) */
+    clock_read_host(0, &sec, &ns);
+    return sec;
 }
 
 static int pid_of(void)
@@ -162,9 +179,11 @@ static int pid_of(void)
 
 /* ---- the common part: keys, ids, permissions ---- */
 
+/* (seq runs 1..0x3FFF, the id's part 0..: a namespace's first object is
+   id 0, as Linux's; LTP's msgctl06 takes a first id for an index) */
 static int make_id(struct kperm *p, int index, int n)
 {
-    return (int)p->seq * n + index;
+    return ((int)p->seq - 1) * n + index;
 }
 
 /* does the caller have want (4 read, 2 write) */
@@ -229,7 +248,7 @@ static void perm_out(struct kperm *p, struct ipc_perm_k *o)
     o->cuid = p->cuid;
     o->cgid = p->cgid;
     o->mode = p->mode & 0xFFFF;
-    o->seq = p->seq;
+    o->seq = p->seq - 1;               /* (as the id has it) */
 }
 
 /* the 32-bit programs' ipc64_perm, nine words (what perm_set reads is where it
@@ -274,7 +293,7 @@ static struct shm *shm_get(int id)
 {
     shm_sweep();
     int i = id < 0 ? -1 : id % NSHM;
-    if (i < 0 || !ipc()->shms[i].p.used || ipc()->shms[i].p.seq != id / NSHM)
+    if (i < 0 || !ipc()->shms[i].p.used || ipc()->shms[i].p.seq != id / NSHM + 1)
         return 0;
     return &ipc()->shms[i];
 }
@@ -317,8 +336,16 @@ long sys_shmget(int32_t key, uint64_t size, int flag)
         }
     if (key != IPC_PRIVATE && !(flag & IPC_CREAT))
         return -ENOENT;
-    if (size < 1 || size > SHMMAX)
+    if (size < 1 || size > lim(L_SHMMAX))
         return -EINVAL;
+    {                                   /* shmmni segments, shmall pages in all (ENOSPC, as Linux) */
+        uint64_t segs = 0, pages = 0;
+        for (int i = 0; i < NSHM; i++)
+            if (ipc()->shms[i].p.used)
+                segs++, pages += PAGE_ROUND_UP(ipc()->shms[i].size) / PAGE_SIZE;
+        if (segs >= lim(L_SHMMNI) || pages + PAGE_ROUND_UP(size) / PAGE_SIZE > lim(L_SHMALL))
+            return -ENOSPC;
+    }
     for (int i = 0; i < NSHM; i++) {
         struct shm *s = &ipc()->shms[i];
         if (s->p.used)
@@ -456,12 +483,109 @@ static void put_longs(void *buf, const uint64_t *v, int n)
         put_word((char *)buf + i * UWORD, UWORD == 4 && v[i] > 0xFFFFFFFF ? 0xFFFFFFFF : v[i]);
 }
 
+/* /proc/sys/kernel/shmmax .. msgmni written (root: the file's mode):
+   this IPC namespace's limit, at most what the tables hold; read too */
+long ipc_sysctl_rw(int which, uint64_t off, void *buf, uint64_t n, int write)
+{
+    if (which < 0 || which > 5)
+        return -EINVAL;
+    char text[32];
+    if (write) {
+        const char *t = buf;
+        uint64_t i = 0, v = 0, digits;
+        while (i < n && (t[i] == ' ' || t[i] == '\t'))
+            i++;
+        digits = i;
+        while (i < n && t[i] >= '0' && t[i] <= '9' && v <= 0xFFFFFFFFFFFFFFFull)
+            v = v * 10 + (uint64_t)(t[i++] - '0');
+        if (off || i == digits)
+            return -EINVAL;
+        while (i < n && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n'))
+            i++;
+        if (i < n || v > lim_top[which])
+            return -EINVAL;             /* (more than the tables hold: not taken) */
+        struct ipc_space *sp = ipc();
+        sp->lim[which] = v;
+        sp->lim_set |= (uint8_t)(1u << which);
+        return (long)n;
+    }
+    long len = ipc_sysctl(which, text, sizeof text);
+    if (off >= (uint64_t)len)
+        return 0;
+    uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
+    memcpy(buf, text + off, k);
+    return (long)k;
+}
+
+/* /proc/sysvipc/shm (0), msg (1), sem (2): the objects of the reader's
+   IPC namespace, in Linux's columns (ipcs reads them; LTP compares) */
+#define IPC_APPEND(...) do { if (len < (long)n) len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); } while (0)
+long ipc_proc(int which, char *buf, size_t n)
+{
+    long len = 0;
+    struct ipc_space *sp = ipc();
+    if (which == 0) {
+        shm_sweep();
+        IPC_APPEND("       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid"
+                   "      atime      dtime      ctime                   rss                  swap\n");
+        for (int i = 0; i < NSHM; i++) {
+            struct shm *s = &sp->shms[i];
+            if (!s->p.used)
+                continue;
+            uint64_t pages = PAGE_ROUND_UP(s->size) / PAGE_SIZE;
+            IPC_APPEND("%10d %10d  %4o %21llu %5d %5d  %5d %5u %5u %5u %5u %10lld %10lld %10lld %21llu %21llu\n",
+                       s->p.key, make_id(&s->p, i, NSHM), s->p.mode & 01777, (unsigned long long)s->size,
+                       pid_vnr(s->cpid), pid_vnr(s->lpid), shm_nattch(s), s->p.uid, s->p.gid, s->p.cuid, s->p.cgid,
+                       (long long)s->atime, (long long)s->dtime, (long long)s->ctime,
+                       (unsigned long long)pages * PAGE_SIZE, 0ull);
+        }
+    } else if (which == 1) {
+        IPC_APPEND("       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid"
+                   "      stime      rtime      ctime\n");
+        for (int i = 0; i < NMSQ; i++) {
+            struct msq *q = &sp->msqs[i];
+            if (!q->p.used)
+                continue;
+            IPC_APPEND("%10d %10d  %4o  %10llu %10llu %5d %5d %5u %5u %5u %5u %10lld %10lld %10lld\n",
+                       q->p.key, make_id(&q->p, i, NMSQ), q->p.mode & 0777, (unsigned long long)q->cbytes,
+                       (unsigned long long)q->qnum, pid_vnr(q->lspid), pid_vnr(q->lrpid), q->p.uid, q->p.gid,
+                       q->p.cuid, q->p.cgid, (long long)q->stime, (long long)q->rtime, (long long)q->ctime);
+        }
+    } else {
+        IPC_APPEND("       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n");
+        for (int i = 0; i < NSEM; i++) {
+            struct semset *e = &sp->sems[i];
+            if (!e->p.used)
+                continue;
+            IPC_APPEND("%10d %10d  %4o %10d %5u %5u %5u %5u %10lld %10lld\n",
+                       e->p.key, make_id(&e->p, i, NSEM), e->p.mode & 0777, e->nsems, e->p.uid, e->p.gid,
+                       e->p.cuid, e->p.cgid, (long long)e->otime, (long long)e->ctime);
+        }
+    }
+    return len;
+}
+
+/* /proc/sys/kernel/shmmax (0), shmmni, shmall, msgmax, msgmnb, msgmni,
+   sem (6): the limits, read only (fixed here), as IPC_INFO tells them */
+long ipc_sysctl(int which, char *buf, size_t n)
+{
+    uint64_t top = UWORD == 4 ? 0xFFFFFFFFull : ~0ull;
+    uint64_t v[6];
+    for (int k = 0; k < 6; k++)
+        v[k] = lim(k);
+    if (which == 6)
+        return ksnprintf(buf, n, "%d\t%d\t%d\t%d\n", SEMMSL, NSEM * SEMMSL, SEMOPM, NSEM);
+    if (which < 0 || which > 5)
+        return 0;
+    return ksnprintf(buf, n, "%llu\n", (unsigned long long)(v[which] > top ? top : v[which]));
+}
+
 /* buf checked by the caller for SHMID_SIZE bytes */
 long sys_shmctl(int id, int cmd, void *buf)
 {
     cmd &= ~IPC_64;
     if (cmd == IPC_INFO) {
-        uint64_t info[9] = { SHMMAX, 1, NSHM, NSHM, SHMMAX / PAGE_SIZE, 0, 0, 0, 0 };
+        uint64_t info[9] = { lim(L_SHMMAX), 1, lim(L_SHMMNI), NSHM, lim(L_SHMALL), 0, 0, 0, 0 };
         put_longs(buf, info, 9);
         int top = 0;
         for (int i = 0; i < NSHM; i++)
@@ -518,7 +642,13 @@ long sys_shmctl(int id, int cmd, void *buf)
         return 0;
     case SHM_LOCK:
     case SHM_UNLOCK:
-        return capable(CAP_IPC_LOCK) ? 0 : -EPERM;  /* nothing is swapped here anyway */
+        if (!capable(CAP_IPC_LOCK))
+            return -EPERM;              /* (its pages are never swapped here anyway) */
+        if (cmd == SHM_LOCK)
+            s->p.mode |= 02000;         /* SHM_LOCKED, told by IPC_STAT as Linux's (shmctl07) */
+        else
+            s->p.mode &= ~02000u;
+        return 0;
     }
     return -EINVAL;
 }
@@ -528,7 +658,7 @@ long sys_shmctl(int id, int cmd, void *buf)
 static struct semset *sem_get(int id)
 {
     int i = id < 0 ? -1 : id % NSEM;
-    if (i < 0 || !ipc()->sems[i].p.used || ipc()->sems[i].p.seq != id / NSEM)
+    if (i < 0 || !ipc()->sems[i].p.used || ipc()->sems[i].p.seq != id / NSEM + 1)
         return 0;
     return &ipc()->sems[i];
 }
@@ -892,7 +1022,7 @@ void ipc_exit(int tgid)
 static struct msq *msq_get(int id)
 {
     int i = id < 0 ? -1 : id % NMSQ;
-    if (i < 0 || !ipc()->msqs[i].p.used || ipc()->msqs[i].p.seq != id / NMSQ)
+    if (i < 0 || !ipc()->msqs[i].p.used || ipc()->msqs[i].p.seq != id / NMSQ + 1)
         return 0;
     return &ipc()->msqs[i];
 }
@@ -912,6 +1042,11 @@ long sys_msgget(int32_t key, int flag)
         }
     if (key != IPC_PRIVATE && !(flag & IPC_CREAT))
         return -ENOENT;
+    uint64_t queues = 0;
+    for (int i = 0; i < NMSQ; i++)
+        queues += ipc()->msqs[i].p.used != 0;
+    if (queues >= lim(L_MSGMNI))
+        return -ENOSPC;                 /* (msgmni, as Linux's) */
     for (int i = 0; i < NMSQ; i++) {
         struct msq *q = &ipc()->msqs[i];
         if (q->p.used)
@@ -919,7 +1054,7 @@ long sys_msgget(int32_t key, int flag)
         perm_init(&q->p, key, flag);
         q->head = q->tail = 0;
         q->cbytes = q->qnum = 0;
-        q->qbytes = MSGMNB;
+        q->qbytes = lim(L_MSGMNB);
         q->stime = q->rtime = 0;
         q->ctime = wall();
         q->lspid = q->lrpid = 0;
@@ -934,7 +1069,7 @@ long sys_msgsnd(int id, const void *msgp, uint64_t size, int flag)
     struct msq *q = msq_get(id);
     if (!q)
         return -EINVAL;
-    if (size > MSGMAX)
+    if (size > lim(L_MSGMAX))
         return -EINVAL;
     int64_t type = *(const int64_t *)msgp;
     if (type < 1)
@@ -1071,7 +1206,7 @@ long sys_msgctl(int id, int cmd, void *buf)
 {
     cmd &= ~IPC_64;
     if (cmd == IPC_INFO || cmd == MSG_INFO) {
-        int32_t info[8] = { 0, 0, MSGMAX, MSGMNB, NMSQ, 0, 0, 0 };
+        int32_t info[8] = { 0, 0, (int32_t)lim(L_MSGMAX), (int32_t)lim(L_MSGMNB), (int32_t)lim(L_MSGMNI), 0, 0, 0 };
         int top = 0;
         for (int i = 0; i < NMSQ; i++)
             if (ipc()->msqs[i].p.used) {
@@ -1106,7 +1241,7 @@ long sys_msgctl(int id, int cmd, void *buf)
         if (!owner(&q->p))
             return -EPERM;
         uint64_t qbytes = UWORD == 4 ? ((const uint32_t *)buf)[17] : ((struct msqid_ds_k *)buf)->qbytes;
-        if (qbytes > MSGMNB && qbytes > q->qbytes && !capable(CAP_SYS_RESOURCE))
+        if (qbytes > lim(L_MSGMNB) && qbytes > q->qbytes && !capable(CAP_SYS_RESOURCE))
             return -EPERM;
         perm_set(&q->p, buf);
         q->qbytes = qbytes;

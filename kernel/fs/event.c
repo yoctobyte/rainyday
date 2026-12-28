@@ -343,7 +343,11 @@ static void timer_get(struct timerfd *t, int64_t *its)
 {
     timer_update(t);
     from_ticks(its, t->interval);
-    from_ticks(its + 2, t->next ? t->next - ticks : 0);
+    /* the time left without the tick added for never early; 1 ns while due */
+    uint64_t left = t->next > ticks ? t->next - ticks - 1 : 0;
+    from_ticks(its + 2, left);
+    if (t->next && !left)
+        its[2] = 0, its[3] = 1;
 }
 
 /* its: interval, value (two timespecs), checked by the caller */
@@ -372,10 +376,13 @@ long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old)
                counter, so one more */
             int64_t sec = its[2], nsec = its[3];
             timens_apply(t->clock, &sec, &nsec, -1);    /* (the caller's time namespace's: the host's) */
-            if (t->clock == 0)
-                sec -= (int64_t)boot_epoch;
-            uint64_t at = to_ticks(sec, nsec) + 1;
-            t->next = at > ticks ? at : ticks;
+            /* how far off by the clock as it reads now: the clocks run
+               finer than the tick (a monotonic time taken as ticks since
+               boot was late by the difference: LTP's timerfd01) */
+            int64_t ns_, s_;
+            clock_read_host(t->clock, &s_, &ns_);
+            int64_t d = (sec - s_) * 1000000000 + (nsec - ns_);
+            t->next = d > 0 ? ticks + to_ticks(d / 1000000000, d % 1000000000) + 1 : ticks;
         } else {
             t->next = ticks + to_ticks(its[2], its[3]) + 1;     /* never early */
         }
