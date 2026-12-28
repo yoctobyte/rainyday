@@ -99,3 +99,8 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   count (a file on the image) gone back. The guest now says it twice and
   cuttest takes either (saying when only the second came), and shows the
   round lines on a stall. 48 more cuts with it (nodiscard): ok, no stall.
+- 2026-12-28 (kernel session): 180 more cuts (15 seeds x 12, three VMs side
+  by side, nodiscard) at f10cd857: all ok, no stall, no broken line. With
+  the extent ordering: 440 cuts clean, 0 fsynced bytes wrong. The stall:
+  3 in the ~380 cuts before, 0 in the 372 since (and 0 in 513 fresh
+  boots); not caught again, the diagnostics stay in.
