@@ -1111,6 +1111,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiRectVisible", nt_gdi_rect_visible },
     { "NtGdiGetTextCharsetInfo", nt_gdi_get_text_charset_info },
     { "NtGdiGetFontRealizationInfo", nt_gdi_get_font_realization_info },
+    { "NtGdiGetFontFileInfo", nt_gdi_get_font_file_info },
+    { "NtGdiGetFontFileData", nt_gdi_get_font_file_info },
     { "NtGdiGetCharWidthInfo", nt_gdi_get_char_width_info },
     { "NtUserRemoveProp", nt_user_remove_prop },
     { "NtUserBuildPropList", nt_user_build_prop_list },

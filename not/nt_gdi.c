@@ -5639,6 +5639,17 @@ void nt_gdi_get_font_realization_info(struct call *c)
     done_value(c, poke(c->q.pid, arg(c, 1), b, size) ? 0 : 1);
 }
 
+/* NtGdiGetFontFileInfo(instance, file index, info, size, needed*), NtGdiGetFontFileData: no font file to name (NOT's
+   text through the host's fonts): they fail, as notext.dll's (DirectWrite's GDI interop: its other way to a face) */
+void nt_gdi_get_font_file_info(struct call *c)
+{
+    if (arg(c, 4)) {
+        uint64_t z = 0;
+        poke(c->q.pid, arg(c, 4), &z, c->wow ? 4 : 8);
+    }
+    done_value(c, 0);
+}
+
 /* NtGdiGetCharWidthInfo(hdc, CHWIDTHINFO *): (fails: the caller's defaults, edit controls' margins) */
 void nt_gdi_get_char_width_info(struct call *c)
 {
