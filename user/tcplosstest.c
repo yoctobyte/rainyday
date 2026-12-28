@@ -533,7 +533,8 @@ static void sacking(void)
         if (s.dlen && (s.seq - c.us) / MSS < 10)
             seen[(s.seq - c.us) / MSS]++;
     check("all three again, before any is acknowledged", seen[0] && seen[2] && seen[4]);
-    check("... and nothing the peer has", !(seen[1] + seen[3] + seen[5] + seen[6] + seen[7] + seen[8] + seen[9]));
+    check("... and nothing the peer has", !(seen[1] + seen[3] + seen[5] + seen[6] + seen[7] + seen[8]) &&
+          seen[9] <= 1);                /* (the last once: a tail loss probe, before a slow machine's SACKs came) */
     ack(&c, 10 * MSS);
     quiet(&c);
     /* a timeout: of four the peer has the second */

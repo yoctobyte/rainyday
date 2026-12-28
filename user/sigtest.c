@@ -31,6 +31,22 @@ static int fail(const char *what)
     return 1;
 }
 
+/* computes for ms of CPU time, by the process's clock (a virtual machine's
+   host may take as much again of the time that passes); 20 s at most */
+static void spin_cpu(long ms)
+{
+    struct timespec t0, t1, c0, c1;
+    volatile unsigned long x = 0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+    do {
+        for (int i = 0; i < 100000; i++)
+            x += (unsigned long)i;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
+    } while ((c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000 < ms && t1.tv_sec - t0.tv_sec < 20);
+}
+
 int main(void)
 {
     struct sigaction sa;
@@ -81,14 +97,7 @@ int main(void)
     sigprocmask(SIG_UNBLOCK, &set, 0);
     pid = fork();
     if (pid == 0) {
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
-        volatile unsigned long x = 0;
-        do {
-            for (int i = 0; i < 100000; i++)
-                x += (unsigned long)i;
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-        } while ((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 < 300);
+        spin_cpu(300);
         _exit(0);
     }
     struct rusage ru;
@@ -141,13 +150,7 @@ int main(void)
     long slept_cpu = (c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000;
     if (slept_cpu > 50)
         return fail("CLOCK_PROCESS_CPUTIME_ID stands still in a sleep");
-    clock_gettime(CLOCK_MONOTONIC, &c0);
-    volatile unsigned long spin = 0;
-    do {
-        for (int i = 0; i < 100000; i++)
-            spin += (unsigned long)i;
-        clock_gettime(CLOCK_MONOTONIC, &c1);
-    } while ((c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000 < 300);
+    spin_cpu(300);
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
     if (c1.tv_sec * 1000 + c1.tv_nsec / 1000000 < 200)
         return fail("CLOCK_THREAD_CPUTIME_ID counts a spin");

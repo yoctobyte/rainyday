@@ -23,8 +23,59 @@ copy_to_user_raw:
     cmpb $0, uaccess_smap(%rip)
     je 1f
     stac
-1:  rep movsb
-    cmpb $0, uaccess_smap(%rip)
+1:  cmp $16, %rdx                       /* (as memcpy.S does it) */
+    ja 14f
+    cmp $8, %edx
+    jb 12f
+    mov (%rsi), %rcx
+    mov -8(%rsi,%rdx), %r8
+    mov %rcx, (%rdi)
+    mov %r8, -8(%rdi,%rdx)
+    jmp 19f
+12: cmp $4, %edx
+    jb 13f
+    mov (%rsi), %ecx
+    mov -4(%rsi,%rdx), %r8d
+    mov %ecx, (%rdi)
+    mov %r8d, -4(%rdi,%rdx)
+    jmp 19f
+13: rep movsb
+    jmp 19f
+14: cmp $128, %rdx
+    ja 16f
+    mov -16(%rsi,%rdx), %r8
+    mov -8(%rsi,%rdx), %r9
+    lea -16(%rdi,%rdx), %r10
+15: mov (%rsi), %rcx
+    mov 8(%rsi), %r11
+    mov %rcx, (%rdi)
+    mov %r11, 8(%rdi)
+    add $16, %rsi
+    add $16, %rdi
+    sub $16, %rdx
+    cmp $16, %rdx
+    ja 15b
+    mov %r8, (%r10)
+    mov %r9, 8(%r10)
+    jmp 19f
+16: cmpb $0, mem_erms(%rip)
+    je 17f
+    rep movsb
+    jmp 19f
+17: mov (%rsi), %r9
+    mov -8(%rsi,%rdx), %r8
+    lea -8(%rdi,%rdx), %r10
+    mov %r9, (%rdi)
+    mov %edi, %ecx
+    and $7, %ecx
+    sub $8, %rcx
+    sub %rcx, %rdi
+    sub %rcx, %rsi
+    add %rdx, %rcx
+    shr $3, %rcx
+    rep movsq
+    mov %r8, (%r10)
+19: cmpb $0, uaccess_smap(%rip)
     je 2f
     clac
 2:  xor %eax, %eax

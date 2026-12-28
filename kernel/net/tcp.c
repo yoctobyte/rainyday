@@ -58,6 +58,9 @@ enum {
 _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define MSS_DEFAULT 536
 #define MSS_OURS 1460
+/* ...and to ourselves (Linux: 65483): an eighth of the ring, so that the
+   window holds a few, and a datagram's room (the profile's) */
+#define MSS_LOCAL (SBUF / 8 - 128 < NET_DGRAM - 128 ? SBUF / 8 - 128 : NET_DGRAM - 128)
 #define RTO_INIT (HZ)                   /* one second */
 #define RTO_MAX (30 * HZ)
 #define RTO_MIN (HZ / 5)                /* 200 ms (Linux's TCP_RTO_MIN) */
@@ -76,7 +79,7 @@ static uint16_t mss_to6(const uint8_t *rip6, int scope)
     int err;
     int m = route_mtu(ip6_route(rip6, scope, hop, &err)) - 60;
     if (in6_eq(rip6, in6_loopback) || ip6_is_ours(rip6))
-        m = ETH_MTU - 60;
+        return MSS_LOCAL > MSS_OURS ? MSS_LOCAL : MSS_OURS;
     int pm = ip6_pmtu(rip6);
     if (pm && pm - 60 < m)
         m = pm - 60;
@@ -104,6 +107,8 @@ static uint16_t mss_to(uint32_t rip)
 {
     uint32_t hop;
     int m = route_mtu(net_route(rip, &hop)) - 40;
+    if ((rip >> 24) == 127 || net_is_ours(rip))
+        return MSS_LOCAL > MSS_OURS ? MSS_LOCAL : MSS_OURS;
     return (uint16_t)(m < MSS_OURS ? m : MSS_OURS);
 }
 #define MAX_WINDOW 65535                /* the largest window field */
@@ -420,24 +425,33 @@ static void cwnd_loss(struct tcb *t, int timeout)
     t->cwnd = timeout ? t->mss : t->ssthresh;
 }
 
-static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len, uint8_t *seg);
+#define IP_ROOM 20                      /* (before a segment: its IPv4 header, ip_send_in) */
+static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, size_t len, uint8_t *seg);
 
-/* a segment out; what it sends to ourselves is handled after its frame
+/* a segment out, with len bytes of the send ring from off; what it sends to ourselves is handled after its frame
    (and ip_send's, each with a packet's copy) is gone: a reply to it,
    sent from inside, nests one send less deep (the kernel stack: TCP
    over lo came near 16 KiB on ppc64le) */
-static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
+static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, size_t len)
 {
     /* (off the stack, as every packet on the way out: a segment, its IP
        packet and its frame at once were most of a kernel stack) */
-    uint8_t *seg = kmalloc(sizeof(struct tcp_hdr) + 40 + len);
-    if (!seg)
+    uint8_t *pkt = kmalloc(IP_ROOM + sizeof(struct tcp_hdr) + 40 + len);
+    if (!pkt)
         return -ENOMEM;
     net_loop_defer(1);
-    int r = send_seg_now(t, seq, flags, data, len, seg);
-    kfree(seg);
+    int r = send_seg_now(t, seq, flags, off, len, pkt + IP_ROOM);
+    kfree(pkt);
     net_loop_defer(0);
     return r;
+}
+
+/* a segment did not go out. A big one, to ourselves: perhaps for want of
+   memory in one piece, or the address is no longer ours: smaller from here on */
+static void not_sent(struct tcb *t)
+{
+    if (t->mss > MSS_OURS)
+        t->mss = t->mss / 2 > MSS_OURS ? t->mss / 2 : MSS_OURS;
 }
 
 /* a segment that went out, counted; again: it was sent before */
@@ -450,7 +464,7 @@ static void sent(struct tcb *t, size_t n, int again)
         t->resent++, t->bytes_resent += n;
 }
 
-static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data,
+static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off,
                                                   size_t len, uint8_t *seg)
 {
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
@@ -507,7 +521,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
         }
     }
     if (len)
-        memcpy(seg + hl, data, len);
+        sbuf_get(t, off, seg + hl, (uint32_t)len);
     if (t->v6) {
         uint8_t src6[16];
         if (!in6_is_any(t->lip6))
@@ -529,7 +543,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
     net_tx_cg = t->cg;
-    int r = ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
+    int r = ip_send_in(src, t->rip, IPPROTO_TCP, seg, hl + len);
     net_tx_opt = (struct net_tx_opt){ 0 };
     net_tx_mark = 0;
     net_tx_cg = 0;
@@ -798,15 +812,12 @@ static uint32_t resend(struct tcb *t, uint32_t seq, uint32_t n)
     if (n > most - off)
         n = most - off;
     t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
-    uint8_t *d = kmalloc(n);
-    if (!d)
-        return 0;
-    sbuf_get(t, off, d, n);
     int fin = t->fin_sent && off + n == t->slen;        /* (the FIN sent after it again too) */
-    int r = send_seg(t, seq, (uint8_t)(F_ACK | F_PSH | (fin ? F_FIN : 0)), d, n);
-    kfree(d);
-    if (r < 0 && r != IP_FILTERED)
+    int r = send_seg(t, seq, (uint8_t)(F_ACK | F_PSH | (fin ? F_FIN : 0)), off, n);
+    if (r < 0 && r != IP_FILTERED) {
+        not_sent(t);
         return 0;
+    }
     sent(t, n, 1);
     return n;
 }
@@ -905,17 +916,14 @@ static void output(struct tcb *t)
             t->rtt_at = ticks;
             t->rtt_ns = clock_ns();
         }
-        uint8_t *d = kmalloc(n);
-        if (d)
-            sbuf_get(t, inflight, d, n);
-        int r = d ? send_seg(t, seq, F_ACK | F_PSH, d, n) : -ENOMEM;
-        kfree(d);
+        int r = send_seg(t, seq, F_ACK | F_PSH, inflight, n);
         if (r < 0 && r != IP_FILTERED) {        /* (the card's ring full): not sent; again next tick */
             if (timed)
                 t->rtt_on = 0;
             t->snd_nxt = seq;
             t->snd_max = max_was;
             t->out_blocked = 1;
+            not_sent(t);
             break;
         }
         sent(t, n, seq_lt(seq, max_was));

@@ -202,6 +202,7 @@ static void init_syscall(int cpu)
    on a CPU without SMAP they would be invalid opcodes.)
    On every CPU: the trampoline does not carry these CR4 bits. */
 extern uint8_t uaccess_smap;
+extern uint8_t mem_erms;                /* memcpy.S, uaccess.S: rep movsb is fast (CPUID 7: EBX bit 9) */
 #define CR4_SMEP (1UL << 20)
 #define CR4_SMAP (1UL << 21)
 static int no_smep, no_smap;
@@ -508,6 +509,7 @@ void cpu_protect(void)
         cr4 |= CR4_SMAP;
         uaccess_smap = 1;
     }
+    mem_erms = r[1] >> 9 & 1;
     write_cr4(cr4);
     if (force_mds || ((r[3] & (1u << 10)) && !no_mds && !strncmp(cpu_vulnerability("mds"), "Vulnerable", 10)))
         cpu_mds_clear = 1;              /* (the boot CPU decides; the others follow it) */

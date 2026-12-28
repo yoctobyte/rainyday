@@ -10,6 +10,15 @@
    so they are among the kernel's busiest code. The word type may alias
    anything, as in musl. */
 typedef uint64_t __attribute__((__may_alias__)) word;
+typedef unsigned long __attribute__((__may_alias__)) uword;
+#define W sizeof(uword)
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define FIRST(w, bits) ((w) << (bits))
+#define LAST(w, bits)  ((w) >> (bits))
+#else
+#define FIRST(w, bits) ((w) >> (bits))
+#define LAST(w, bits)  ((w) << (bits))
+#endif
 
 void *memset(void *dst, int c, size_t n)
 {
@@ -50,6 +59,22 @@ static void copy_forward(unsigned char *d, const unsigned char *s, size_t n)
             *q++ = *r++;
         d = (unsigned char *)q;
         s = (const unsigned char *)r;
+    } else if (n >= 32) {               /* (a packet's seldom can) dst aligned, each word put together of src's two */
+        for (; (uintptr_t)d & (W - 1); n--)
+            *d++ = *s++;
+        unsigned at = (uintptr_t)s & (W - 1);
+        if (!at) {
+            for (; n >= W; n -= W, d += W, s += W)
+                *(uword *)d = *(const uword *)s;
+        } else {
+            const uword *r = (const uword *)(s - at);
+            unsigned long w = *r++;
+            for (; n >= W; n -= W, d += W, s += W) {
+                unsigned long x = *r++;         /* (it holds s's byte W - 1: none past what is asked) */
+                *(uword *)d = FIRST(w, at * 8) | LAST(x, (W - at) * 8);
+                w = x;
+            }
+        }
     }
     while (n--)
         *d++ = *s++;

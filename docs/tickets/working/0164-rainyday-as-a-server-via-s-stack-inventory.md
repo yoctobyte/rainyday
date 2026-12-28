@@ -172,3 +172,4 @@ QEMU's.
   uncached large frees before, fewer than 250 after. At most 3 MiB kept;
   each block keeps its guard page. Quick list 183/184 (sigtest's "cpu time
   accounting" once, on seven at load 30-60; 1 of 6 runs, base 0 of 3).
+- 2026-12-28: TCP to ourselves in segments of 32640 bytes (an eighth of the ring; Linux 65483), smaller again if one does not go out; a segment built in place behind room for its IPv4 header (two copies fewer). memcpy, memset, the user copy: up to 128 bytes by words, more by rep movsq where the CPU has no fast strings: seven's Xeon E5645 took 36 us for 32 KiB not aligned alike, now 6.5; portable C the same by shifted words. tcpspeedtest (new), one CPU, writes of 64 KiB, three runs each: 170-202 MiB a CPU second before, 367-506 now. tools/memcpy-host-test.sh (new). sigtest spins by CPU time (stolen time, 3b1ecbff: it failed half the time on a full host)
