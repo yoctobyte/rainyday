@@ -43,9 +43,9 @@ extern uint64_t boot_epoch;
 
 static struct inode *mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
 {
-    struct inode *ip;
+    struct inode *ip = 0;
     if (fs_create(fs_ipath(mount_procroot()), path, mode, &ip) < 0 && !ip)
-        return 0;
+        return 0;                       /* (no memory) */
     ip->gen = gen;
     ip->arg = arg;
     return ip;
@@ -1685,7 +1685,8 @@ static long sysctl_idle_deep(struct inode *ip, uint64_t off, void *buf, uint64_t
 /* /proc/sys/debug/probe (selftest.probe=1 only; uaccess.h): "smap ADDR",
    "smep ADDR", ADDR in hex; "smash": a kernel stack buffer overflows (the
    stack protector's panic), "doublefault": one, on a stack of its own
-   (both end the boot: ticket 0030) */
+   (both end the boot: ticket 0030); "kmalloc N": one kmalloc in N finds no
+   memory from here on, 0: as usual (0015) */
 static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
@@ -1697,6 +1698,16 @@ static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     if ((n >= 5 && memcmp(s, "smash", 5) == 0) || (n >= 11 && memcmp(s, "doublefault", 11) == 0)) {
         long r = arch_probe(s[1] == 'm' ? 2 : 3, 0);
         return r < 0 ? r : (long)n;
+    }
+    if (n > 8 && n < 18 && memcmp(s, "kmalloc ", 8) == 0) {
+        uint32_t v = 0;
+        for (uint64_t k = 8; k < n && s[k] != '\n'; k++) {
+            if (s[k] < '0' || s[k] > '9')
+                return -EINVAL;
+            v = v * 10 + (uint32_t)(s[k] - '0');
+        }
+        kmalloc_fail = v;
+        return (long)n;
     }
     if (n < 6 || (memcmp(s, "smap ", 5) != 0 && memcmp(s, "smep ", 5) != 0))
         return -EINVAL;
@@ -2153,7 +2164,7 @@ static long gen_ostype(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "Linux\n");
 }
 
-static void add_entries(struct proc *p);
+static int add_entries(struct proc *p);
 static void remove_entries(int pid);
 
 void procfs_init(void)
@@ -2581,12 +2592,13 @@ long procfs_pagemap_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int 
 
 #define FIRST_LINK 7                    /* exe and cwd are symlinks */
 
-void procfs_add(struct proc *p)
+int procfs_add(struct proc *p)
 {
     cred_kernel(1);
-    add_entries(p);
+    int r = add_entries(p);
     cred_kernel(0);
     procfs_owner(p);
+    return r;
 }
 
 /* /proc/<pid> and what is in it belong to the process's effective ids */
@@ -2624,8 +2636,9 @@ void procfs_owner(struct proc *p)
     cred_kernel(0);
 }
 
-static void add_entries(struct proc *p)
+static int add_entries(struct proc *p)
 {
+    int bad = 0;                        /* one was not made: the rest no matter */
     char path[48];
     struct inode *ip;
     ksnprintf(path, sizeof path, "%d", p->pid);
@@ -2635,7 +2648,7 @@ static void add_entries(struct proc *p)
         r = fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip);
     }
     if (r < 0)
-        return;
+        return r;
     ip->hidden = p->pid != p->tgid;
     long (*gens[])(struct inode *, char *, size_t) = {
         gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
@@ -2644,40 +2657,40 @@ static void add_entries(struct proc *p)
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
         if (i == MEM_FILE) {
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0600, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0600, &ip) < 0)) {
                 ip->rw = pid_mem;
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == AUXV_FILE) {
-            mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
+            bad |= !mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
             continue;
         }
         if (i == ENVIRON_FILE) {
-            mkgen(path, S_IFREG | 0400, gen_pid_environ, p->pid);
+            bad |= !mkgen(path, S_IFREG | 0400, gen_pid_environ, p->pid);
             continue;
         }
         if (i == CORE_FILTER_FILE) {
-            if (COREDUMP && fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+            if (COREDUMP && !(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) < 0)) {
                 ip->rw = pid_core_filter;
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == OOM_ADJ_FILE) {
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) < 0)) {
                 ip->rw = pid_oom_adj;
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == ROOT_FILE) {
-            mkgen(path, S_IFLNK | 0777, gen_pid_root, p->pid);
+            bad |= !mkgen(path, S_IFLNK | 0777, gen_pid_root, p->pid);
             continue;
         }
         if (i == TIMENS_FILE) {
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) < 0)) {
                 ip->rw = pid_timens_offsets;
                 ip->arg = p->pid;
             }
@@ -2687,60 +2700,62 @@ static void add_entries(struct proc *p)
             static long (*const maps[])(struct inode *, uint64_t, void *, uint64_t, int) = {
                 pid_uid_map, pid_gid_map, pid_setgroups,
             };
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) < 0)) {
                 ip->rw = maps[i - UID_MAP_FILE];
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == 4) {                   /* comm */
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) < 0)) {
                 ip->rw = pid_comm;
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == PAGEMAP_FILE) {
-            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0400, &ip) == 0) {
+            if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0400, &ip) < 0)) {
                 ip->rw = pid_pagemap;
                 ip->arg = p->pid;
             }
             continue;
         }
         if (i == CGROUP_FILE) {
-            mkgen(path, S_IFREG | 0444, gen_pid_cgroup, p->pid);
+            bad |= !mkgen(path, S_IFREG | 0444, gen_pid_cgroup, p->pid);
             continue;
         }
         if (i >= MOUNTS_FILE) {         /* (a change of the mounts is told: libmount's monitor) */
             struct inode *mi = mkgen(path, S_IFREG | 0444, i == MOUNTS_FILE ? gen_mounts : gen_mountinfo, p->pid);
             if (mi)
                 mi->changes = &mount_changes;
+            bad |= !mi;
             continue;
         }
         struct inode *g = mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
         if (g && gens[i] == gen_pid_exe)
             g->magic = exe_magic;
+        bad |= !g;
     }
     ksnprintf(path, sizeof path, "%d/smaps", p->pid);
-    mkgen(path, S_IFREG | 0444, gen_pid_smaps, p->pid);
+    bad |= !mkgen(path, S_IFREG | 0444, gen_pid_smaps, p->pid);
     ksnprintf(path, sizeof path, "%d/smaps_rollup", p->pid);
-    mkgen(path, S_IFREG | 0444, gen_pid_smaps_rollup, p->pid);
+    bad |= !mkgen(path, S_IFREG | 0444, gen_pid_smaps_rollup, p->pid);
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
-    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
+    if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) < 0)) {
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
         ip->dyn_next = fd_next;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/fdinfo", p->pid);
-    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
+    if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) < 0)) {
         ip->dyn_lookup = fdinfo_lookup;
         ip->dyn_list = fdinfo_list;
         ip->dyn_next = fdinfo_next;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/task", p->pid);
-    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) == 0) {
+    if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) < 0)) {
         ip->dyn_lookup = task_lookup;
         ip->dyn_list = task_list;
         ip->dyn_next = task_next;
@@ -2748,11 +2763,12 @@ static void add_entries(struct proc *p)
         ip->arg = p->tgid;
     }
     ksnprintf(path, sizeof path, "%d/ns", p->pid);
-    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0511, &ip) == 0) {
+    if (!(bad |= fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0511, &ip) < 0)) {
         ip->dyn_lookup = ns_lookup;
         ip->dyn_list = ns_list;
         ip->arg = p->pid;
     }
+    return bad ? -ENOMEM : 0;
 }
 
 /* still reached: open, run, mounted on, or some process's directory */

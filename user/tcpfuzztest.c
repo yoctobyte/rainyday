@@ -8,7 +8,10 @@
    sends is the pattern at its place, each time; a connection made well
    afterwards works. Over IPv4 and IPv6, connections made to the program and
    by it (junk answers to its SYN before the true one; some with a
-   SYN of the peer's crossing it). SECONDS (5), SEED. Root. "tcpfuzztest: ok". The same on
+   SYN of the peer's crossing it). Half of
+   the time, on a kernel booted with selftest.probe=1, some of its
+   allocations fail: anything may be lost then, nothing may be wrong, and the
+   connections made well (without failures) still work. SECONDS (5), SEED. Root. "tcpfuzztest: ok". The same on
    Linux. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -41,6 +44,20 @@
 #define F_ACK 0x10
 
 static int bad, tun;
+static int tight;                       /* one kmalloc in so many fails while a connection is fuzzed (0: none) */
+
+/* Rainyday booted with selftest.probe=1: one kernel allocation in n finds no memory (0: as usual). 0, or -1: no such thing */
+static int fail_one_in(int n)
+{
+    static int fd = -2;                 /* (kept: opening it may be what fails) */
+    char v[32];
+    int k = snprintf(v, sizeof v, "kmalloc %d", n), r = -1;
+    if (fd == -2)
+        fd = open("/proc/sys/debug/probe", O_WRONLY | O_CLOEXEC);
+    for (int i = 0; fd >= 0 && i < 1000 && r < 0; i++)  /* (so may the write that ends it) */
+        r = pwrite(fd, v, (size_t)k, 0) == k ? 0 : -1;
+    return r;
+}
 static void fail(const char *what)
 {
     printf("tcpfuzztest: FAIL %s (errno %d)\n", what, errno);
@@ -227,7 +244,7 @@ static void out(int sport, int dport, uint32_t seq, uint32_t ack, int flags, uin
     }
     memcpy(ph + pl, t, hl + n);
     put16(t + 16, csum(ph, pl + hl + n, 0));
-    if (write(tun, p, ip + hl + n) != (ssize_t)(ip + hl + n))
+    if (write(tun, p, ip + hl + n) != (ssize_t)(ip + hl + n) && !tight)     /* (tight: lost on the way) */
         fail("write to the TUN");
 }
 
@@ -240,10 +257,12 @@ struct peer {
     uint32_t need;                      /* ours acknowledged: it waits for this */
     uint32_t got, put;                  /* the program's: read, written */
     int reset, eof;
-    uint32_t junk;                      /* what our false SYN-ACKs acknowledged */
+    uint32_t junk[4];                   /* what our false SYN-ACKs acknowledged */
+    int njunk;
 };
 
 static int lport, have6;
+static int tried, came;                 /* connections with failures: begun, made */
 static int made[2][2];                 /* connections: over IPv6, by the program */
 static unsigned nin;
 static unsigned long long nread, nheard;
@@ -261,8 +280,11 @@ static void hear(struct peer *c)
             continue;
         if ((int)get16(t) != lport || (int)get16(t + 2) != c->port)
             continue;
-        if ((t[13] & F_RST) && c->junk && get32(t + 4) == c->junk)
-            continue;                   /* (its answer to a false SYN-ACK) */
+        int to_junk = 0;                /* (its answer to a false SYN-ACK) */
+        for (int i = 0; i < c->njunk; i++)
+            to_junk |= (t[13] & F_RST) && get32(t + 4) == c->junk[i];
+        if (to_junk)
+            continue;
         if (t[13] & F_RST) {
             c->reset = 1;
             continue;
@@ -319,7 +341,7 @@ static size_t options(struct peer *c, uint8_t *o, uint32_t ack)
     return n;
 }
 
-static void round_one(int port, int nice)
+static void round_made(int port, int nice)
 {
     static uint8_t b[32768];
     struct peer c = { .port = port, .me = (uint32_t)rs | 1 };
@@ -336,7 +358,8 @@ static void round_one(int port, int nice)
     socklen_t l = (socklen_t)sa_of(&a, active, active ? port : 0);
     if (active ? connect(fd, (void *)&a, l) == 0 || errno != EINPROGRESS
                : bind(fd, (void *)&a, l) < 0 || listen(fd, 8) < 0 || getsockname(fd, (void *)&a, &l) < 0) {
-        fail(active ? "connect" : "listen");
+        if (!tight)
+            fail(active ? "connect" : "listen");
         close(fd);
         return;
     }
@@ -356,15 +379,16 @@ static void round_one(int port, int nice)
         }
     }
     if (!up) {
-        fail(active ? "a SYN" : "a SYN-ACK");
+        if (!tight)
+            fail(active ? "a SYN" : "a SYN-ACK");
         close(fd);
         return;
     }
     if (active) {
         for (int i = nice ? 0 : (int)rnd(4); i > 0; i--) {      /* answers to something else: no connection by them */
             uint8_t o[64];
-            c.junk = c.us + 1 + rnd(100000);
-            out(port, lport, (uint32_t)rs, c.junk, rnd(2) ? F_SYN | F_ACK : rnd(2) ? F_ACK : F_RST | F_ACK, 0, 0, o,
+            uint32_t j = c.junk[c.njunk++] = c.us + 1 + rnd(100000);
+            out(port, lport, (uint32_t)rs, j, rnd(2) ? F_SYN | F_ACK : rnd(2) ? F_ACK : F_RST | F_ACK, 0, 0, o,
                 options(&c, o, 0), rnd(65536));
             hear(&c);
         }
@@ -388,12 +412,14 @@ static void round_one(int port, int nice)
     if (poll(&pf, 1, 2000) <= 0 || (active && (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &el) < 0 || e)) ||
         (c.fd = active ? fd : accept4(fd, 0, 0, SOCK_NONBLOCK)) < 0) {
         errno = e ? e : errno;
-        fail(active ? "connected" : "accept");
+        if (!tight)
+            fail(active ? "connected" : "accept");
         close(fd);
         return;
     }
     if (!active)
         close(fd);
+    came += tight && !nice;
     int steps = nice ? 60 : 20 + (int)rnd(400), shut = 0;
     for (int i = 0; i < steps && !c.reset && !bad; i++) {
         if (!shut && rnd(3) == 0) {
@@ -486,6 +512,15 @@ static void round_one(int port, int nice)
         out(port, lport, c.me + c.got, c.us + c.top, F_RST | F_ACK, 0, 0, so, 0, 0);
 }
 
+static void round_one(int port, int nice)
+{
+    if (tight && !nice)
+        fail_one_in(tight), tried++;
+    round_made(port, nice);
+    if (tight && !nice && fail_one_in(0) < 0)
+        fail("the failures' end");
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -499,7 +534,9 @@ int main(void)
     have6 = addr6("tz0") == 0;
     if (!have6)
         printf("tcpfuzztest: (no IPv6 address: errno %d)\n", errno);
-    for (time_t end = time(0) + secs; time(0) < end && !bad; n++) {
+    int can = fail_one_in(0) == 0;
+    for (time_t start = time(0); time(0) < start + secs && !bad; n++) {
+        tight = can && time(0) >= start + secs / 2 ? 3 + (int)rnd(rnd(2) ? 20 : 300) : 0;       /* (the second half) */
         round_one(20000 + n % 40000, 0);
         if (n % 20 == 19 && !bad)
             round_one(61000 + n / 20 % 4000, 1);
@@ -507,6 +544,8 @@ int main(void)
     printf("tcpfuzztest: (%d connections, %u segments sent, %u heard; %llu KiB read, %llu sent to the end)\n", n, nout, nin,
            nread >> 10, nheard >> 10);
     printf("tcpfuzztest: (IPv4: %d to the program, %d by it; IPv6: %d, %d)\n", made[0][0], made[0][1], made[1][0], made[1][1]);
+    if (can)
+        printf("tcpfuzztest: (%d of them with allocations failing, %d of those made)\n", tried, came);
     check("streams get on", bad || nread > 20000);
     printf("tcpfuzztest: %s\n", bad ? "FAILED" : "ok");
     return bad;

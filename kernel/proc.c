@@ -1895,20 +1895,24 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
                 if (c->sighand->act[s].handler != SIG_IGN)
                     memset(&c->sighand->act[s], 0, sizeof c->sighand->act[s]);
     }
-    if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0 || pidns_assign(c) < 0) {
+    int whole = c->fdt && c->sighand && ns_fork(c, p, flags) >= 0 && pidns_assign(c) >= 0;
+    if (whole) {
+        if (flags & CLONE_THREAD)
+            c->tgid = p->tgid;
+        else
+            c->parent = (flags & CLONE_PARENT) ? l->parent : l;
+        whole = procfs_add(c) == 0;     /* (a thread's /proc/<tid>: there but not listed) */
+    }
+    if (!whole) {
+        c->tgid = c->pid;
+        c->parent = 0;
         uvm_switch(p->mm);
         mm_put(c->mm);
         proc_free(c);
         return -ENOMEM;
     }
-    if (flags & CLONE_THREAD) {
-        c->tgid = p->tgid;
+    if (flags & CLONE_THREAD)
         c->parent = 0;                  /* threads are not waited for */
-        procfs_add(c);                  /* /proc/<tid>, there but not listed */
-    } else {
-        c->parent = (flags & CLONE_PARENT) ? l->parent : l;
-        procfs_add(c);
-    }
     c->cwd = p->cwd;
     c->root = p->root_lent ? p->real_root : p->root;
     if (flags & ns_flag(NS_MNT)) {      /* in the copy of the mounts */

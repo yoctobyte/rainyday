@@ -659,7 +659,7 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
 /* /proc (procfs.c) */
 struct proc;
 void procfs_init(void);
-void procfs_add(struct proc *p);
+int procfs_add(struct proc *p);         /* /proc/<pid>; -ENOMEM: not whole */
 void procfs_owner(struct proc *p);              /* after its effective ids changed */
 int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and bound to its memory */
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);

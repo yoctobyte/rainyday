@@ -882,7 +882,7 @@ static long serial_console(struct inode *ip, uint64_t off, void *buf, uint64_t n
 static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint64_t, void *, uint64_t, int),
                     int arg)
 {
-    struct inode *ip;
+    struct inode *ip = 0;
     if (fs_create(fs_ipath(sysroot), path, S_IFREG | (uint32_t)mode, &ip) < 0 && !ip)
         return;
     ip->rw = rw;

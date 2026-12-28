@@ -23,5 +23,6 @@ struct kmalloc_stats {
 void kmalloc_stats(struct kmalloc_stats *s);
 extern int kmalloc_poison;              /* kmalloc.poison=1: freed blocks filled, checked on reuse */
 void kmalloc_poison_on(void);
+extern uint32_t kmalloc_fail;           /* one kmalloc in so many finds no memory (0: none by design); a test's: /proc/sys/debug/probe */
 
 #endif

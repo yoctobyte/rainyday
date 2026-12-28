@@ -143,8 +143,21 @@ static void *alloc_large(size_t total)
     return h;
 }
 
+uint32_t kmalloc_fail;
+
+/* one in kmalloc_fail, at random (what a caller does without memory is
+   seldom seen otherwise; ticket 0015) */
+static int fail_now(void)
+{
+    static uint32_t x = 2463534242u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x % kmalloc_fail == 0;
+}
+
 void *kmalloc(uint64_t n)
 {
+    if (kmalloc_fail && fail_now())     /* (before anything is taken) */
+        return 0;
     /* no more than fits: n + HEADER, rounded up to a page, does not wrap,
        and its page count fits the header's 32 bits (audit: no caller was
        found that asks more, but such a size came back as a small block) */
