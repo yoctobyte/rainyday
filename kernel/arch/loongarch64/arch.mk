@@ -32,4 +32,4 @@ LINK_DEPS := arch/loongarch64/kernel.ld
 # what boots: Linux's Image for this architecture, by UEFI or QEMU's -kernel (from 10.0 on; the ELF file with any)
 all: $(BUILD)/Image
 $(BUILD)/Image: $(BUILD)/rainyday.elf
-	$(OBJCOPY) -O binary --pad-to 0x9000000000400000 $< $@
+	$(OBJCOPY) -O binary --pad-to 0x9000000000900000 $< $@

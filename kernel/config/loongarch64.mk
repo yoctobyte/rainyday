@@ -28,3 +28,4 @@ CONFIG_SECCOMP  := y
 CONFIG_NBD      := y
 CONFIG_NFTABLES := y
 CONFIG_INVARIANTS := y
+CONFIG_NPROC    := 4096     # the process table, threads included, as on a PC (19.5 MB)

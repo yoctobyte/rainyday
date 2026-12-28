@@ -26,3 +26,4 @@ CONFIG_PTRACE   := y
 CONFIG_COREDUMP := y    # core dumps: core_pattern, a file or a program (coredump.c; needs MMU and PTRACE)
 CONFIG_VDSO     := y
 CONFIG_INVARIANTS := y
+CONFIG_NPROC    := 1024     # the process table, threads included (5 MB)

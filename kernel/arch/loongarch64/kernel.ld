@@ -16,7 +16,7 @@ SECTIONS
     _end = .;
     _image_size = _end - _start;
     /* (QEMU loads the initramfs five times the file's size on, whatever the header says of the .bss: arch.mk pads it) */
-    ASSERT(_image_size <= 5 * 0x200000, "arch.mk: pad the Image to more")
+    ASSERT(_image_size <= 5 * 0x700000, "arch.mk: pad the Image to more")
     _pe_entry = efi_entry - _start;     /* (boot.S's PE headers) */
     _pe_data = __data_start - _start;
     _pe_text_size = _pe_data - 0x1000;
