@@ -165,3 +165,10 @@ QEMU's.
   throwaway probe: uncached large frees over a run 4000 -> 2000 (counted in
   steps of 2000). Small and cheap (1.1 MiB at most), kept for that reason;
   the time it saves is not shown.
+- 2026-12-28 (kernel session): and 256 of the 1-2 page blocks: a waiting
+  4000-byte datagram is 2 pages with its header, four full queues (RQ_MAX)
+  hold 256, and only 64 were kept, so under load most frees unmapped. Counted
+  over one udpbenchtest run (throwaway probe, steps of 250): 13750 and 10500
+  uncached large frees before, fewer than 250 after. At most 3 MiB kept;
+  each block keeps its guard page. Quick list 183/184 (sigtest's "cpu time
+  accounting" once, on seven at load 30-60; 1 of 6 runs, base 0 of 3).

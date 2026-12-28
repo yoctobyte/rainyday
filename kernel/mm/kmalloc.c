@@ -98,13 +98,18 @@ static void *alloc_small(int cls)
 /* (and 16 of the 64 KiB bounce buffers, CACHE_PAGES' own: each thread
    asleep in a recv with a 64 KiB buffer holds one, so with more than 4
    such the frees unmapped again; 1.1 MiB at most) */
-#define KEEP(pages) ((pages) <= 4 ? CACHE_KEEP : (pages) == CACHE_PAGES ? 16 : 4)     /* (at most 2.6 MiB of the small, 1.6 of the rest) */
+/* (and 256 of up to 2 pages: a 4000-byte datagram waiting is one such,
+   with its header; four sockets' queues full (RQ_MAX) hold 256) */
+#define KEEP_MOST   256
+#define KEEP(pages) ((pages) <= 2 ? KEEP_MOST : (pages) <= 4 ? 64 : (pages) == CACHE_PAGES ? 16 : 4)     /* (at most 3 MiB of the
+                                           1-2 page ones, 1.8 of 3-4, 1.6 of the rest) */
 #else
 #define CACHE_PAGES 0
 #define CACHE_KEEP  1
+#define KEEP_MOST   1
 #define KEEP(pages) 1
 #endif
-static struct header *large_cache[CACHE_PAGES + 1][CACHE_KEEP];
+static struct header *large_cache[CACHE_PAGES + 1][KEEP_MOST];
 static int large_cached[CACHE_PAGES + 1];
 
 /* poisoning on: the blocks free now are filled first */
