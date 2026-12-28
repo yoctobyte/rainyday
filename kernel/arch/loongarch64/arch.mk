@@ -6,7 +6,7 @@
 ARCH_SRCS := lib/lz.c arch/loongarch64/boot.S arch/loongarch64/entry.S arch/loongarch64/uaccess.S arch/loongarch64/fpu.S arch/loongarch64/canary.c \
         arch/loongarch64/cpu.c arch/loongarch64/vm.c arch/loongarch64/eiointc.c arch/loongarch64/timer.c arch/loongarch64/smp.c \
         arch/loongarch64/setup.c arch/loongarch64/thread.c arch/loongarch64/signal.c arch/loongarch64/cpuinfo.c \
-        arch/common/efi_stub.c arch/loongarch64/efi_acpi.c $(call unit,AML,arch/common/acpi_aml.c) \
+        arch/common/efi_stub.c arch/common/firmware.c arch/loongarch64/efi_acpi.c $(call unit,AML,arch/common/acpi_aml.c) \
         $(call unit,PTRACE,arch/loongarch64/ptrace_regs.c) $(call unit,VDSO,arch/loongarch64/vdso.S)
 ARCH_SRCS += arch/common/tlb.c arch/loongarch64/hibstub.S arch/loongarch64/hibernate.c arch/common/hibernate.c hibimage.c
 include arch/common/common.mk

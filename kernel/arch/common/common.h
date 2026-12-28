@@ -114,6 +114,10 @@ static inline void gpio_keys_resume(void) { }
 #endif
 
 /* ---- pci.c ---- */
+/* firmware.c: UEFI's tables */
+int firmware_ram(uint64_t pa, uint64_t len);
+const uint8_t *firmware_root(const char *name, uint64_t len);
+
 /* the host bridge and its devices' configuration space: ecam.c, or the arch's */
 /* ACPI's word (an arch with ARCH_ACPI_LINES): the line of a root device's pin 0-3; -1 none */
 #if defined ARCH_ACPI_LINES && defined CONFIG_AML

@@ -48,24 +48,13 @@ static uint64_t le(const uint8_t *p, int n)
     return v;
 }
 
-/* RAM, the firmware's part too: all of it is in the direct map */
-static int is_ram(uint64_t pa, uint64_t len)
-{
-    uint64_t a, s;
-    int n = fdt_path("/memory");
-    for (int i = 0; fdt_reg(n, i, &a, &s) == 0; i++)
-        if (pa >= a && pa - a < s && len <= s - (pa - a))
-            return a + s <= DIRECT_MAP_SIZE;
-    return 0;
-}
-
 const void *aml_os_map_table(uint64_t addr)
 {
-    if (!is_ram(addr, 36))
+    if (!firmware_ram(addr, 36))
         return 0;
     const uint8_t *t = P2V(addr);
     uint64_t len = le(t + 4, 4);
-    return len >= 36 && is_ram(addr, len) ? t : 0;
+    return len >= 36 && firmware_ram(addr, len) ? t : 0;
 }
 
 /* the i-th table with this signature */
@@ -274,12 +263,11 @@ static void events_init(void)
 
 void acpi_aml_init(void)
 {
-    int l, n = 0, tables = 1, bus_max;
-    const void *p = fdt_prop(fdt_path("/chosen"), "rainyday,rsdp", &l);
-    uint64_t rsdp = p && l == 8 ? fdt_cells(p, 2) : 0;
-    if (disabled || !rsdp || !is_ram(rsdp, 36))
+    int n = 0, tables = 1, bus_max;
+    const uint8_t *rsdp = firmware_root("rainyday,rsdp", 36);
+    if (disabled || !rsdp)
         return;
-    xsdt = le((const uint8_t *)P2V(rsdp) + 24, 8);
+    xsdt = le(rsdp + 24, 8);
     const uint8_t *fadt = table("FACP", 0);
     if (!fadt)
         return;
@@ -348,7 +336,7 @@ int aml_os_mem(int write, uint64_t addr, int width, uint64_t *v)
     int bytes = width / 8;
     if (addr + (uint64_t)bytes < addr)
         return -1;
-    if (is_ram(addr, (uint64_t)bytes)) {
+    if (firmware_ram(addr, (uint64_t)bytes)) {
         if (write)
             memcpy(P2V(addr), v, (size_t)bytes);
         else

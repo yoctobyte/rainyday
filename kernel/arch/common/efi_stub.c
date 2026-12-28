@@ -90,6 +90,7 @@ struct boot_facts {
     const char *args;                   /* 0: the tree's own */
     uint64_t initrd, initrd_size;
     int64_t epoch;                      /* the firmware's clock; 0: none */
+    uint64_t smbios;                    /* SMBIOS 3's entry point; 0: none */
     uint32_t fb[7];                     /* its screen, as bootfb.c takes it (big-endian); [2] 0: none */
 };
 
@@ -131,8 +132,8 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
     *r++ = 0;
 
     /* the names added, behind its own */
-    static const char added[] = "bootargs\0linux,initrd-start\0linux,initrd-end\0device_type\0reg\0rainyday,epoch\0rainyday,framebuffer";
-    uint32_t n_args = nstr, n_start = nstr + 9, n_end = nstr + 28, n_type = nstr + 45, n_reg = nstr + 57, n_epoch = nstr + 61, n_fb = nstr + 76;
+    static const char added[] = "bootargs\0linux,initrd-start\0linux,initrd-end\0device_type\0reg\0rainyday,epoch\0rainyday,framebuffer\0rainyday,smbios";
+    uint32_t n_args = nstr, n_start = nstr + 9, n_end = nstr + 28, n_type = nstr + 45, n_reg = nstr + 57, n_epoch = nstr + 61, n_fb = nstr + 76, n_smbios = nstr + 97;
     const char *names = (const char *)(base + be(old[3]));
     struct out o = { (uint32_t *)r };
     uint32_t *first = o.p, acells = 2, scells = 1;
@@ -165,6 +166,8 @@ static int write_tree(const uint32_t *old, uint32_t *out, const struct boot_fact
                 }
                 if (b->epoch)
                     prop64(&o, n_epoch, (uint64_t)b->epoch);
+                if (b->smbios)
+                    prop64(&o, n_smbios, b->smbios);
                 if (b->fb[2])
                     prop(&o, n_fb, b->fb, sizeof b->fb);
                 if (b->initrd_size) {
@@ -339,6 +342,7 @@ status efi_entry(void *image, struct system_table *st)
     static const struct guid g_image = { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0x3F, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
     static const struct guid g_dtb = { 0xB1B621D5, 0xF19C, 0x41A5, { 0x83, 0x0B, 0xD9, 0x15, 0x2C, 0x69, 0xAA, 0xE0 } };
     static const struct guid g_file2 = { 0x4006C0C1, 0xFCB3, 0x403E, { 0x99, 0x6D, 0x4A, 0x6C, 0x87, 0x24, 0xE0, 0x6D } };
+    static const struct guid g_smbios = { 0xF2FD1544, 0x9794, 0x4A2C, { 0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94 } };
     /* a device path: the vendor's media node Linux named for its initramfs, and the end */
     static const struct { uint8_t type, sub; uint16_t len; struct guid g; uint8_t end[4]; } initrd_path = {
         4, 3, 20, { 0x5568E427, 0x68FC, 0x4F3D, { 0xAC, 0x74, 0xCA, 0x55, 0x52, 0x31, 0xCC, 0x68 } }, { 0x7F, 0xFF, 4, 0 } };
@@ -351,6 +355,8 @@ status efi_entry(void *image, struct system_table *st)
     for (uint64_t i = 0; i < st->ntables; i++)
         if (efi_same(&st->tables[i].g, &g_dtb, sizeof g_dtb))
             tree = st->tables[i].table;
+        else if (efi_same(&st->tables[i].g, &g_smbios, sizeof g_smbios))
+            b.smbios = (uint64_t)st->tables[i].table;
 #ifdef EFI_ACPI_TREE                    /* (asm/layout.h) */
     if (!tree)
         tree = efi_acpi_tree(st);

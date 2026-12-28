@@ -576,8 +576,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   | single step for debuggers | yes | yes | no (2) | no (2) | yes | yes | no | no (2) | no (2) | no (2) |
   | power button | yes | yes | yes | ACPI | no | - | ACPI | no | no | no |
   | PCI hotplug by ACPI, batteries, the lid | no | yes | - | no | - | - | no | - | - | - |
-  | /sys/firmware: ACPI tables, SMBIOS (dmidecode) | no | yes | - | no | - | - | no | - | - | - |
+  | /sys/firmware: ACPI tables, SMBIOS (dmidecode) | yes | yes | - | yes | - | - | yes | - | - | - |
   | processes and threads at most (x86-64: 4096) | 4096 | 1024 | 1024 | 4096 | 4096 | 4096 | 4096 | 512 | 512 | 512 |
 
   (1) the kernel lies in a window of the CPU's that has no such rights, Linux's too. (2) the CPU has none; Linux's gdb puts breakpoints there.
-  Order: the firmware's tables, then hotplug by ACPI's Generic Event Device on aarch64, then an SMMU and with it VFIO; KVM last.
+  Order: hotplug by ACPI's Generic Event Device on aarch64, then an SMMU and with it VFIO; KVM last.
+- 2026-12-28: **the firmware's tables on aarch64, riscv64, loongarch64** (started by UEFI): /sys/firmware/acpi/tables and /sys/firmware/dmi, as on x86-64;
+  SMBIOS also where the machine has a device tree. arch/common/firmware.c; efi_stub.c passes SMBIOS 3's entry point on in the tree ("rainyday,smbios").
+  archtest's UEFI machines check each ACPI table's length and sum, and SMBIOS's maker. *Not there:* SMBIOS 2's entry point, tables after another kernel's
+  start (no kexec), and dmidecode and acpidump themselves have not been run. RISC-V's machines under UEFI ran with the W^X image too.
+  Seen once: riscv64's pci-lines machine did not end in 300 s (then 12 times out of 12 it did, in 43 to 111 s): being looked for.

@@ -75,6 +75,16 @@ if [ -n "$r" ]; then
     sleep 1
   done
 fi
+# the firmware's tables (UEFI): each ACPI table by its name, its length and sum right; SMBIOS's entry point and structures
+tables=$(sed 's/.*tables=\([a-z,]*\).*/\1/' /proc/cmdline); T=/sys/firmware/acpi/tables; D=/sys/firmware/dmi/tables
+case $tables in *acpi*)
+  bad=; for f in $T/*; do n=${f##*/}; [ "$n" = FACS ] && continue
+    od -An -v -tu1 "$f" | awk -v n="$n" '{ for (i = 1; i <= NF; i++) { if (c < 4) s = s sprintf("%c", $i); else if (c < 8) l += $i * 256 ^ (c - 4); t += $i; c++ } }
+      END { exit !(c && l == c && t % 256 == 0 && substr(n, 1, 4) == s) }' || bad="$bad $n"; done
+  t "ACPI tables" "$bad$([ -e $T/DSDT ] && [ -e $T/FACP ] && [ -e $T/APIC ] && echo there)" there ;; esac
+case $tables in *smbios*)
+  t "SMBIOS entry point" "$(head -c 5 $D/smbios_entry_point)" _SM3_
+  t "SMBIOS maker" "$(cat /sys/class/dmi/id/sys_vendor)" QEMU ;; esac
 t cpus "$(grep -c ^processor /proc/cpuinfo)" "$(sed 's/.*cpus=\([0-9]*\).*/\1/' /proc/cmdline)"
 echo ARCH-DONE
 EOF
@@ -87,6 +97,7 @@ fi
 "$here/mkcpio.py" "$work/r.cpio" "=$payload/root/" "init=$work/init" "${files[@]}" || exit 1
 kernel=$(realpath "$kernel")
 run() {                         # run NAME CPUS QEMU-ARGS...: in its own directory, its verdict in "verdict"
+  local tables=; case $1 in uefi-acpi*) tables=acpi,smbios ;; uefi*) tables=smbios ;; esac
   local name=$1 n=$2 w=$work/$1 rc hot seeded cold written now more=(); shift 2
   [[ -z ${ONLY:-} || $ONLY == "$name" ]] || return 0
   mkdir "$w"; cd "$w" || exit 1
@@ -103,7 +114,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
     -qmp unix:qmp,server=on,wait=off ${serial:-} -serial stdio $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") \
     -netdev user,id=n0 -drive file=disk0,format=raw,${disk0:-if=none,id=d0} -kernel "$kernel" -initrd "$work/r.cpio" \
-    -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot ${kargs:-}" < /dev/null >> log 2>&1
+    -append "uaccess.strict=1 kmalloc.poison=1 arch=$arch cpus=$n disks=$disks msi=$msi hot=$hot tables=$tables ${kargs:-}" < /dev/null >> log 2>&1
   rc=$?
   # what the guest read before it wrote is what was there; what it wrote is there now
   cold=$(tr -d '\r' < log | sed -n 's/^cold: //p' | sort)
