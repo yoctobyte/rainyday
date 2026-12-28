@@ -936,7 +936,8 @@ fi
   need '^rulsw: ntsock: udp right'
   need '^rulsw: ntsock: event select right'
   need '^rulsw: ntsock: async select right'
-  need '^rulsw: ntsock: names right'
+  [[ -n $pfeat ]] && need '^rulsw: ntsock: names right'   # (the live CD's ws2_32 garbles getaddrinfo's canonical name: a
+  #  patched or one-commit tree's is right)
   need '^rulsw: ntxproc: server done, its text from the client$'
   need '^rulsw: ntinput: char b$'
   need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'
@@ -1002,7 +1003,9 @@ fi
   need '^rulsw: app whoami> rainyday.administrator *S-1-5-21-[0-9]*-[0-9]*-[0-9]*-500'   # (GetUserName: lsass's SAM, the token's SID)
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
-  need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004)
+  [[ -n $pfeat ]] && need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004;
+  #  the live CD's: bytes=20 TTL=3)
+  [[ -z $pfeat ]] && need '^rulsw: app ping> Reply from 127.0.0.1: '
   need '^rulsw: app ping unreachable> Reply from 10.9.9.9: Destination network unreachable'       # (an error told as a reply's status)
   need '^rulsw: app ping no-arp> Reply from 10.0.2.15: Destination host unreachable'      # (the kernel's ARP failure, 0093)
   need '^rulsw: app ipconfig.exe> Ethernet Adapter: eth0$'           # (iphlpapi's TDI queries, the adapters' keys: 0091)

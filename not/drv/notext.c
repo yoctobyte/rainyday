@@ -769,6 +769,18 @@ int WINAPI notext_ResolveLocaleName(const WCHAR *name, WCHAR *out, int len)
 {
     WCHAR buf[LOCALE_NAME_MAX_LENGTH];
     LCID id;
+    /* (looked up when called: the live CD's kernel32 has neither, and an import of them kept notext.dll from
+       loading there, every program that needs it with it) */
+    LCID (WINAPI *LocaleNameToLCID)(LPCWSTR, DWORD) = (void *)late("kernel32.dll", "LocaleNameToLCID");
+    int (WINAPI *LCIDToLocaleName)(LCID, LPWSTR, int, DWORD) = (void *)late("kernel32.dll", "LCIDToLocaleName");
+    if (!LocaleNameToLCID)
+        LocaleNameToLCID = (void *)late("kernel32_vista.dll", "LocaleNameToLCID");
+    if (!LCIDToLocaleName)
+        LCIDToLocaleName = (void *)late("kernel32_vista.dll", "LCIDToLocaleName");
+    if (!LocaleNameToLCID || !LCIDToLocaleName) {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return 0;
+    }
     if (!name)
         id = GetUserDefaultLCID();
     else if (!(id = LocaleNameToLCID(name, 0))) {

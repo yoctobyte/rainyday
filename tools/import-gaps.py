@@ -15,11 +15,13 @@ OBJDUMP = os.environ.get('OBJDUMP', 'x86_64-w64-mingw32-objdump')
 HOSTS = ['advapi32.dll', 'advapi32_vista.dll', 'ntdll.dll', 'user32.dll', 'gdi32.dll', 'shcore.dll', 'shell32.dll',
          'shlwapi.dll', 'version.dll', 'ole32.dll', 'oleaut32.dll', 'ucrtbase.dll', 'ws2_32.dll', 'bcrypt.dll',
          'crypt32.dll', 'secur32.dll', 'cfgmgr32.dll', 'setupapi.dll', 'psapi.dll', 'userenv.dll', 'rpcrt4.dll',
-         'powrprof.dll', 'uxtheme.dll', 'dwmapi.dll', 'imm32.dll', 'winmm.dll', 'wtsapi32.dll', 'dbghelp.dll']
+         'powrprof.dll', 'uxtheme.dll', 'dwmapi.dll', 'imm32.dll', 'winmm.dll', 'wtsapi32.dll', 'dbghelp.dll',
+         'combase.dll', 'wintypes.dll']   # (as not/impfix.h's imf_hosts)
 # not-winrt.sh's own DLLs (made at each run): what they export
 NOTWRT = {'cryptbase.dll': {'SystemFunction036'}, 'ktmw32.dll': {'CreateTransaction', 'CommitTransaction',
           'RollbackTransaction'}, 'dbgcore.dll': {'MiniDumpWriteDump', 'MiniDumpReadDumpStream'},
           'bcryptprimitives.dll': {'ProcessPrng'}}
+NOTWRT_ALL = {'api-ms-win-core-path-l1-1-0.dll', 'api-ms-win-core-synch-l1-2-0.dll'}   # (Wine's path.c, kernel32's: taken as whole)
 
 
 def pe(path):
@@ -95,6 +97,8 @@ def main():
             sysd, extra = (sys64, extra64) if bits == 64 else (sys32, extra32)
             for dll, fns in imps.items():
                 if dll in own:
+                    continue
+                if dll in NOTWRT_ALL:
                     continue
                 if dll in NOTWRT:
                     have = set(NOTWRT[dll])

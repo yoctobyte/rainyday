@@ -153,7 +153,8 @@ static int imf_has(const struct imf_dll *d, const char *fn)
 static const char *const imf_hosts[] = { "advapi32.dll", "advapi32_vista.dll", "ntdll.dll", "user32.dll", "gdi32.dll",
     "shcore.dll", "shell32.dll", "shlwapi.dll", "version.dll", "ole32.dll", "oleaut32.dll", "ucrtbase.dll", "ws2_32.dll",
     "bcrypt.dll", "crypt32.dll", "secur32.dll", "cfgmgr32.dll", "setupapi.dll", "psapi.dll", "userenv.dll", "rpcrt4.dll",
-    "powrprof.dll", "uxtheme.dll", "dwmapi.dll", "imm32.dll", "winmm.dll", "wtsapi32.dll", "dbghelp.dll", 0 };
+    "powrprof.dll", "uxtheme.dll", "dwmapi.dll", "imm32.dll", "winmm.dll", "wtsapi32.dll", "dbghelp.dll",
+    "combase.dll", "wintypes.dll", 0 };   /* (combase: the WinRT sets', which ReactOS maps to ole32: Qt 6's, mpv's) */
 
 static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impfix *f)
 {
