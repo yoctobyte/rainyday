@@ -46,6 +46,23 @@ long copy_to_user(uint64_t dst, const void *src, uint64_t n)
     return copy_to_user_raw((void *)(unsigned long)user_mask(dst), src, n);
 }
 
+long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64_t n, int out)
+{
+    for (long i = 0; i < cnt && n; i++) {
+        if (at >= v[i].len) {
+            at -= v[i].len;
+            continue;
+        }
+        uint64_t m = v[i].len - at < n ? v[i].len - at : n;
+        if (out ? copy_to_user(v[i].base + at, k, m) : copy_from_user(k, v[i].base + at, m))
+            return -EFAULT;
+        k += m;
+        n -= m;
+        at = 0;
+    }
+    return 0;
+}
+
 long strncpy_from_user(char *dst, uint64_t src, uint64_t max)
 {
     if (!max)

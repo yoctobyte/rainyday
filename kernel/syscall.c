@@ -754,30 +754,6 @@ static int seekable(struct file *f)
 #define RW_BOUNCE   65536
 #define MAX_RW      0x7FFFF000ull       /* (Linux's most for one call) */
 
-struct seg {
-    uint64_t base, len;
-};
-
-#if !UACCESS_DIRECT
-/* n bytes between k and the segments, starting at byte at of them */
-static long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64_t n, int out)
-{
-    for (long i = 0; i < cnt && n; i++) {
-        if (at >= v[i].len) {
-            at -= v[i].len;
-            continue;
-        }
-        uint64_t m = v[i].len - at < n ? v[i].len - at : n;
-        if (out ? copy_to_user(v[i].base + at, k, m) : copy_from_user(k, v[i].base + at, m))
-            return -EFAULT;
-        k += m;
-        n -= m;
-        at = 0;
-    }
-    return 0;
-}
-#endif
-
 static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off, int write)
 {
     /* an offset is a loff_t: past INT64_MAX ("negative") refused, as Linux
@@ -835,6 +811,11 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
             }
             return (long)done;
         }
+    }
+    if (!write && total && f->kind == FILE_SOCKET && sock_tcp(f->sock)) {
+        /* a TCP stream's: straight from its ring */
+        current->net_use = f->sock->net;
+        return tcp_recv_user(f->sock, v, cnt, 0, total, (f->flags & O_NONBLOCK) != 0, 0);
     }
     /* (/dev/fuse and /dev/usb-host move one message a call, however big:
        in one piece) */

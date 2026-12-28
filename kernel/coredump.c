@@ -47,7 +47,7 @@ static int piping;                      /* cores being given to programs */
 #define THREADS_WAIT (5 * HZ)           /* a thread that does not come by then is left out */
 
 /* the segments: one a region */
-struct seg {
+struct core_seg {
     uint64_t start, end, dump;          /* dump: how much of it is in the file */
     int prot, file;                     /* file: a page not in memory is the file's, not zeros */
 };
@@ -302,11 +302,11 @@ static uint64_t dump_size(struct proc *p, const struct vma *v, unsigned filter)
 
 /* the regions, lowest first, into *segs; and NT_FILE's descriptor (which
    file is where) into *files. The number of regions, or -1 */
-static int regions(struct proc *p, struct seg **segs, uint8_t **files, uint64_t *nfiles)
+static int regions(struct proc *p, struct core_seg **segs, uint8_t **files, uint64_t *nfiles)
 {
     int n = 0, max = p->mm->nvmas, nf = 0;
     uint64_t names = 0, cap = 0;
-    struct seg *s = kzalloc((size_t)(max + 1) * sizeof *s);
+    struct core_seg *s = kzalloc((size_t)(max + 1) * sizeof *s);
     char *text = 0;
     uint64_t *where = kmalloc((size_t)(max + 1) * 3 * sizeof *where);
     unsigned filter = CORE_FILTER ^ p->mm->core_filter;
@@ -365,7 +365,7 @@ fail:
     return -1;
 }
 
-static void memory(struct core *c, struct proc *p, const struct seg *s)
+static void memory(struct core *c, struct proc *p, const struct core_seg *s)
 {
     uint64_t end = s->start + s->dump;
     int pages = 0;
@@ -455,7 +455,7 @@ static void phdr(struct core *c, uint32_t type, uint32_t flags, uint64_t off, ui
 
 static int elf_core(struct core *c, struct proc *p, int sig)
 {
-    struct seg *s = 0;
+    struct core_seg *s = 0;
     uint8_t *files = 0;
     uint64_t nfiles = 0;
     struct notes o = { 0, 0 };

@@ -256,6 +256,10 @@ void tcp_attach(struct tcb *t, struct socket *s);
 void tcp_abandon(struct tcb *t);       /* an accepted one no socket was made for */
 long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock);
 long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
+/* the same to the user's pieces, from byte at of them on: from the ring, no buffer between */
+struct seg;
+long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at, uint64_t n, int nonblock, int peek);
+int sock_tcp(const struct socket *s);
 void tcp_close(struct socket *s);
 void tcp_linger(struct socket *s);      /* close's wait (SO_LINGER) */
 #define TCP_INFO_SIZE 240

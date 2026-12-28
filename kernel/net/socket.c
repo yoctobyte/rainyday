@@ -966,6 +966,11 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
 
 /* ---- read, write, poll ---- */
 
+int sock_tcp(const struct socket *s)    /* (over IPv6 too: domain is AF_INET, v6 says the rest) */
+{
+    return s->type == SOCK_STREAM && s->domain == AF_INET;
+}
+
 long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock)
 {
     if (s->domain == AF_UNIX)
@@ -1884,6 +1889,18 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
         }
         goto got;
     }
+    if (n && sock_tcp(s)) {             /* a TCP stream's: straight from its ring */
+        struct seg v = { buf, n };
+        r = tcp_recv_user(s, &v, 1, 0, n, nb, flags & MSG_PEEK);
+        if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && !nb)
+            while (r > 0 && (uint64_t)r < n) {
+                long more = tcp_recv_user(s, &v, 1, (uint64_t)r, n - (uint64_t)r, 0, 0);
+                if (more <= 0)
+                    break;
+                r += more;
+            }
+        goto got;
+    }
     tmp = kmalloc(room ? room : 1);
     if (!tmp)
         return -ENOMEM;
@@ -2375,8 +2392,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         const char *data = tmp;
         if (s->domain == AF_UNIX)
             r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights);  /* (cut: msg_flags says) */
-        else if (s->type == SOCK_STREAM)
-            r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
+        else if (s->type == SOCK_STREAM)        /* (straight from its ring) */
+            r = tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen, 0, total, nb, flags & MSG_PEEK);
         else if (!(flags & MSG_PEEK)) {
             /* a datagram: scattered to the user straight from its queue
                entry, taken off first (ours then: the copies may sleep) */
@@ -2391,7 +2408,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && s->type == SOCK_STREAM && !nb)
             while (r > 0 && (uint64_t)r < total && !rights) {
                 long more = s->domain == AF_UNIX ? unix_recvmsg(s, tmp + r, total - (uint64_t)r, 0, 0, &rights)
-                                                 : tcp_recv(s, tmp + r, total - (uint64_t)r, 0, 0);
+                                                 : tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen,
+                                                                 (uint64_t)r, total - (uint64_t)r, 0, 0);
                 if (more <= 0)
                     break;
                 r += more;
@@ -2399,7 +2417,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         uint32_t src = from.src;
         uint16_t sport = from.sport;
         uint64_t off = 0, got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
-        for (uint64_t i = 0; got && i < m->iovlen && off < got; i++) {
+        for (uint64_t i = 0; !sock_tcp(s) && i < m->iovlen && off < got; i++) {
             uint64_t k = iov[i * 2 + 1];
             if (k > got - off)
                 k = got - off;

@@ -13,6 +13,12 @@
 
 long copy_from_user(void *dst, uint64_t src, uint64_t n);          /* 0, or -EFAULT */
 long copy_to_user(uint64_t dst, const void *src, uint64_t n);      /* 0, or -EFAULT */
+/* user memory in pieces (readv, recvmsg); n bytes between k and them,
+   starting at byte at of them; out: to them. 0, or -EFAULT */
+struct seg {
+    uint64_t base, len;
+};
+long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64_t n, int out);
 /* a string of at most max bytes with its NUL, into dst: its length, or
    -ENAMETOOLONG (no NUL within max), or -EFAULT */
 long strncpy_from_user(char *dst, uint64_t src, uint64_t max);

@@ -25,6 +25,7 @@
    in for it; RSTs to other hosts are rate limited. */
 #include <stdint.h>
 #include "net.h"
+#include "../uaccess.h"
 #include "socket.h"
 #include "../cgroup.h"
 #include "../proc.h"
@@ -154,6 +155,8 @@ struct tcb {
     uint32_t recover;                   /* ... until all sent when it was seen is acknowledged */
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
+    uint64_t taken;                     /* bytes read so far, and */
+    int readers;                        /* who copies from rbuf to a user now: it stays (tcp_recv_user) */
     struct span { uint32_t from, to; } ahead[AHEAD_MAX];    /* received past a gap, in rbuf at their places: sorted, apart */
     int nahead;
     /* selective acknowledgement (RFC 2018, 6675): both ends' SYNs offered it */
@@ -2047,6 +2050,8 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
+        if (o->readers)
+            return -EISCONN;            /* (what it had is being read still) */
         /* a connect that failed (refused, timed out): its error once, if
            not taken yet (SO_ERROR, a nonblocking connect's), then the
            socket is closed again and may try anew, as Linux's TCP_CLOSE
@@ -2125,6 +2130,8 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
+        if (o->readers)
+            return -EISCONN;            /* (what it had is being read still) */
         if (o->err) {
             int e = o->err;
             o->err = 0;
@@ -2385,7 +2392,8 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
     return (long)done;
 }
 
-long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+/* until there is something for a read of n bytes: 1; 0 at the end; or an error */
+static int rx_wait(struct socket *s, uint64_t n, int nonblock)
 {
     struct tcb *t = s->tcb;
     if (!t || t->state == LISTEN)
@@ -2412,24 +2420,68 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
         if (w < 0)
             return w;
     }
+    return 1;
+}
+
+/* k bytes read: their room is free */
+static void rx_took(struct tcb *t, uint32_t k)
+{
+    uint32_t before = t->adv_wnd - (t->rcv_nxt - t->acked_to);     /* (what of it is left) */
+    t->rhead = (t->rhead + k) % RBUF;
+    t->rlen -= k;
+    t->taken += k;
+    /* the window opened noticeably: tell the peer. Of the most it can
+       be: unscaled that is 65535, always under a quarter of RBUF, and
+       every read sent an ACK */
+    uint32_t most = (uint32_t)MAX_WINDOW << t->rcv_wscale;
+    if (most > RBUF)
+        most = RBUF;
+    if ((int32_t)before < (int32_t)(most / 4) && rbuf_free(t) >= most / 2 && t->state != CLOSED)
+        send_seg(t, t->snd_nxt, F_ACK, 0, 0);
+}
+
+long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+{
+    int w = rx_wait(s, n, nonblock);
+    if (w <= 0)
+        return w;
+    struct tcb *t = s->tcb;
     uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
     uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
     memcpy(buf, t->rbuf + t->rhead, k1);
     memcpy(buf + k1, t->rbuf, k - k1);
-    if (!peek) {
-        uint32_t before = t->adv_wnd - (t->rcv_nxt - t->acked_to);     /* (what of it is left) */
-        t->rhead = (t->rhead + k) % RBUF;
-        t->rlen -= k;
-        /* the window opened noticeably: tell the peer. Of the most it can
-           be: unscaled that is 65535, always under a quarter of RBUF, and
-           every read sent an ACK */
-        uint32_t most = (uint32_t)MAX_WINDOW << t->rcv_wscale;
-        if (most > RBUF)
-            most = RBUF;
-        if ((int32_t)before < (int32_t)(most / 4) && rbuf_free(t) >= most / 2 && t->state != CLOSED)
-            send_seg(t, t->snd_nxt, F_ACK, 0, 0);
-    }
+    if (!peek)
+        rx_took(t, k);
     return (long)k;
+}
+
+/* The copy may sleep (a page not there yet). What is unread keeps its
+   place in the ring meanwhile, whatever comes in; only another reader can
+   take it: then what was copied is not ours, and it starts over. A bad
+   address: nothing is taken */
+long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at, uint64_t n, int nonblock, int peek)
+{
+    for (;;) {
+        int w = rx_wait(s, n, nonblock);
+        if (w <= 0)
+            return w;
+        struct tcb *t = s->tcb;
+        uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
+        uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
+        uint64_t was = t->taken;
+        t->readers++;
+        long e = seg_copy(v, cnt, at, (char *)t->rbuf + t->rhead, k1, 1);
+        if (!e)
+            e = seg_copy(v, cnt, at + k1, (char *)t->rbuf, k - k1, 1);
+        t->readers--;
+        if (t->taken != was)
+            continue;
+        if (e)
+            return e;
+        if (!peek)
+            rx_took(t, k);
+        return (long)k;
+    }
 }
 
 void tcp_shutdown(struct socket *s, int how)
