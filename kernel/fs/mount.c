@@ -991,7 +991,15 @@ int mount_root(const char *src, int ro)
 /* a user string copied in (user_string's slot): the copy, or 0 */
 static uint64_t ustr(uint64_t va, size_t max, int slot)
 {
+    if (!va)
+        current->ustr_err = -EFAULT;
     return va ? user_string(va, max, slot) : 0;
+}
+
+/* why ustr gave 0: -EFAULT, or -ENAMETOOLONG (no terminator within max) */
+static long path_err(void)
+{
+    return current->ustr_err ? current->ustr_err : -EFAULT;
 }
 
 /* something on m in use: a working directory, a root, an open file, or
@@ -1399,16 +1407,20 @@ long sys_chroot(unsigned long path)
 {
     /* (in a sandbox-only user namespace too, 0209: no_new_privs is set
        there, so a set-uid program cannot be fooled by the new root) */
-    if (!capable(CAP_SYS_CHROOT) && !(userns_sandboxed(current) && current->no_new_privs))
-        return -EPERM;
+    /* (Linux's order: the path, then search permission on it, then the
+       capability: EFAULT, ENAMETOOLONG, ENOENT, ENOTDIR, EACCES before EPERM) */
     if (!(path = ustr(path, 4096, 0)))
-        return -EFAULT;
+        return path_err();
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
     if (r < 0)
         return r;
     if ((p.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
+    if ((r = may(p.ip, 1)) < 0)
+        return r;
+    if (!capable(CAP_SYS_CHROOT) && !(userns_sandboxed(current) && current->no_new_privs))
+        return -EPERM;
     fs_set_root(p);
     return 0;
 }

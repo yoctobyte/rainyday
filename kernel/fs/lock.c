@@ -80,19 +80,23 @@ static int same_owner(const struct lock *l, int family, uint64_t owner)
     return l->owner == owner && (l->family == FLOCK) == (family == FLOCK);
 }
 
+/* the conflicting lock that starts first (what F_GETLK reports: Linux
+   keeps a file's locks in order and gives the first; the list here is
+   newest first, so the lowest start is looked for) */
 static struct lock *conflict(struct inode *ip, int family, uint64_t owner, int type,
                              uint64_t start, uint64_t end)
 {
+    struct lock *first = 0;
     for (struct lock *l = locks; l; l = l->next) {
         if (l->ip != ip || (l->family == FLOCK) != (family == FLOCK) ||
             same_owner(l, family, owner))
             continue;
         if (l->end < start || l->start > end)
             continue;
-        if (l->type == F_WRLCK || type == F_WRLCK)
-            return l;
+        if ((l->type == F_WRLCK || type == F_WRLCK) && (!first || l->start < first->start))
+            first = l;
     }
-    return 0;
+    return first;
 }
 
 /* drop owner's locks on [start, end], keeping the parts outside it */

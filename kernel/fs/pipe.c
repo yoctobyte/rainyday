@@ -415,6 +415,9 @@ long pipe_size(struct pipe *pp, int set, uint64_t want)
 {
     if (!set)
         return (long)pp->cap;
+    want = (uint32_t)want;              /* (an unsigned int, as Linux's) */
+    if (want > (1ull << 31))
+        return -EINVAL;                 /* (Linux's round_pipe_size: none so big) */
     uint64_t n = PIPE_BUF;
     while (n < want && n < PIPE_SIZE * 2)
         n <<= 1;

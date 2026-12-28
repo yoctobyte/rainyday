@@ -1018,10 +1018,11 @@ void sock_poll_wake(struct socket *s)
 {
     if (s && s->async && s->owner) {    /* O_ASYNC: SIGIO to the owner at each change, as Linux's */
         struct proc *p = s->owner > 0 ? proc_find(s->owner) : 0;
+        int sig = s->sigio ? s->sigio : SIGIO;
         if (p)
-            signal_send_process(p, SIGIO);
+            signal_send_process(p, sig);
         else if (s->owner < 0)
-            signal_send_group(-s->owner, SIGIO);
+            signal_send_group(-s->owner, sig);
     }
     if (s && s->polled) {
         s->polled = 0;
@@ -1710,6 +1711,16 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
+    /* the length, as Linux's move_addr_to_user: readable, not negative;
+       with room for a name, the name's place must be writable (a null one
+       too: EFAULT, the helpers below took no address as no copy) */
+    int32_t ulen;
+    if (get_user(ulen, lenp))
+        return -EFAULT;
+    if (ulen < 0)
+        return -EINVAL;
+    if (!addr && ulen > 0)
+        return -EFAULT;
     if (s->domain == AF_UNIX)
         return unix_getname(s, addr, lenp, peer);
     if (s->domain == AF_NETLINK)
@@ -2836,6 +2847,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     uint32_t len;
     if (get_user(len, lenp))
         return -EFAULT;
+    if ((int32_t)len < 0)
+        return -EINVAL;                 /* (an int: Linux's do_sock_getsockopt) */
     int wide;
     uint64_t *timeo = level == SOL_SOCKET ? timeo_opt(s, opt, &wide) : 0;
     if (timeo) {

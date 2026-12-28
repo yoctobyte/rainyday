@@ -245,6 +245,7 @@ struct proc {
     /* kernel side */
     uint8_t *kstack;            /* KSTACK_SIZE bytes, kmalloc'd */
     char *ustr[4];              /* the syscall's user strings, copied in (user_string); made on first use */
+    int ustr_err;                        /* (why the last one failed: -EFAULT, -ENAMETOOLONG) */
     struct file **held;         /* the files this syscall looked up (fd_get): referenced until it returns */
     int nheld, held_max;
     uint64_t kstack_top;

@@ -21,6 +21,7 @@ void keys_exec(struct proc *p);         /* the thread and process keyrings dropp
 void keys_exit(struct proc *p);
 long keys_proc_keys(char *buf, size_t n);       /* /proc/keys: what the reader may view */
 long keys_proc_users(char *buf, size_t n);      /* /proc/key-users */
+long keys_limit(int which);     /* /proc/sys/kernel/keys: 0 maxkeys, 1 maxbytes, 2 root_maxkeys, 3 root_maxbytes */
 static inline int keys_on(void) { return 1; }
 #else
 #include "errno.h"
@@ -44,6 +45,7 @@ static inline void keys_exec(struct proc *p) { (void)p; }
 static inline void keys_exit(struct proc *p) { (void)p; }
 static inline long keys_proc_keys(char *buf, size_t n) { (void)buf; (void)n; return 0; }
 static inline long keys_proc_users(char *buf, size_t n) { (void)buf; (void)n; return 0; }
+static inline long keys_limit(int which) { (void)which; return 0; }
 static inline int keys_on(void) { return 0; }      /* (no /proc/keys, as Linux without CONFIG_KEYS) */
 #endif
 

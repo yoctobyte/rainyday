@@ -120,6 +120,7 @@ struct socket {
     int csum6;                  /* IPV6_CHECKSUM: a raw socket's checksum offset (-1: none) */
     int mcif6, mchops6;         /* IPV6_MULTICAST_IF, IPV6_MULTICAST_HOPS (-1 then: 1, the default) */
     int async, owner;           /* O_ASYNC (FIOASYNC) on a file of it; F_SETOWN's: SIGIO at a wakeup */
+    int sigio;                  /* F_SETSIG's signal in its place (0: SIGIO) */
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
     struct ns *net;             /* its network namespace (held): where it was made */

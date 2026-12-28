@@ -103,6 +103,8 @@ _Static_assert(sizeof(struct timex_old) == 128, "old struct timex");
 static long adjust(struct timex_k *t)
 {
     uint32_t m = t->modes;
+    if ((m & 0x8000) && (m & ADJ_OFFSET_SINGLESHOT) != ADJ_OFFSET_SINGLESHOT)
+        return -EINVAL;                 /* (ADJ_ADJTIME alone: Linux's timekeeping_validate_timex) */
     if (m && m != ADJ_OFFSET_SS_READ && !capable(CAP_SYS_TIME))
         return -EPERM;
     if ((m & ADJ_TICK) && (t->tick < 900000 / HZ || t->tick > 1100000 / HZ))

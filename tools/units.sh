@@ -10,7 +10,8 @@
 #                 memory outside uaccess; smaptest gets its probe)
 # QEMU_CPU=...    (default "-enable-kvm -cpu host"; "-accel tcg -cpu max" emulates SMAP,
 #                 which this machine's CPU lacks: every stray user access then shows)
-# TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
+# TIMEOUT=...     seconds for the whole run (default 900: the full list takes
+#                 7 minutes on a loaded machine; TCG wants more)
 # BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
 # ISO=1           booted from an ISO by GRUB (a framebuffer: fbtest maps /dev/fb0)
 # UEFI=1          that ISO under UEFI (OVMF): GRUB's EFI way in (boot.S efi_start64), which
@@ -155,12 +156,12 @@ else
 fi
 if [[ $arch != x86_64 ]]; then
   # shellcheck disable=SC2086
-  timeout -k 5 "${TIMEOUT:-300}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
+  timeout -k 5 "${TIMEOUT:-900}" nice "qemu-system-$( case $arch in armv[67]) echo arm ;; i686) echo i386 ;; *) echo "${arch%le}" ;; esac)" -machine "${MACHINE:-virt}" ${QEMU_CPU:-} -m "${mem:-1G}" ${QEMU_EXTRA:-} \
     ${SERIAL:--serial file:$work/console} -display none -no-reboot $([[ $arch == aarch64 || $arch == armv[67] ]] && echo "-semihosting-config enable=on,target=native") \
     $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") $([[ $arch == armv6 ]] || echo "-netdev user,id=n0 -device virtio-net-$([[ $arch == loongarch64 || $arch == ppc64le || $arch == i686 || $arch == mips ]] && echo pci || { [[ $arch == s390x ]] && echo ccw || echo device; }),netdev=n0") "${boot[@]}" </dev/null >/dev/null 2>&1
 else
 # shellcheck disable=SC2086
-timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \
+timeout "${TIMEOUT:-900}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \
   ${SERIAL:--serial file:$work/console} -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${boot[@]}" </dev/null >/dev/null 2>&1
 fi

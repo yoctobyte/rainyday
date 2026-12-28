@@ -624,10 +624,12 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
     if (ef->kind != FILE_EPOLL || ef == f)
         return -EINVAL;
     if ((f->kind == FILE_INODE && !(f->inode && (f->inode->changes || f->inode->psi_res ||
-                                                  cgroup_pressure_file(f->inode, 0, 0, 0)))) || f->kind == FILE_BLOCK)
+                                                  cgroup_pressure_file(f->inode, 0, 0, 0)))) || f->kind == FILE_BLOCK ||
+        f->kind == FILE_NULL || f->kind == FILE_ZERO || f->kind == FILE_FSCTX)
         return -EPERM;                  /* regular files and directories, as on Linux (but
                                            the /proc files whose changes are told, and the
-                                           pressure files: their triggers, psi.c) */
+                                           pressure files: their triggers, psi.c); and what
+                                           has no poll there: /dev/null, /dev/zero, fsopen's */
     struct epoll *ep = ef->priv;
     struct epitem **pp = &ep->items;
     while (*pp && !((*pp)->fd == fd && (*pp)->file == f))
@@ -759,6 +761,7 @@ static int ep_above(struct epoll *ep, int lvl)
 static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
 {
     int got = 0;
+    struct epitem *last = 0;            /* (the one that filled out) */
     if (!ep_active++)
         ep_gen++;                       /* (a check begins: epoll_wait) */
     ep->depth++;
@@ -821,6 +824,19 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
                 it->disabled = 1;
         }
         got++;
+        last = it;
+    }
+    if (out && got == max && last && last->next) {
+        /* out was filled before the list's end: the entries looked at go to
+           its end, so the next wait starts with those not yet told (Linux
+           rotates its ready list: none starved when more are ready than
+           maxevents) */
+        struct epitem *head = ep->items, *tail = last->next;
+        while (tail->next)
+            tail = tail->next;
+        ep->items = last->next;
+        last->next = 0;
+        tail->next = head;
     }
     ep->depth--;
     ep_active--;

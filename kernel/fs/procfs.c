@@ -201,6 +201,13 @@ static long gen_key_users(struct inode *ip, char *buf, size_t n)
     return keys_proc_users(buf, n);
 }
 
+/* /proc/sys/kernel/keys/maxkeys, maxbytes, root_maxkeys, root_maxbytes:
+   the quotas keys.c keeps (fixed: read only) */
+static long gen_key_limit(struct inode *ip, char *buf, size_t n)
+{
+    return ksnprintf(buf, n, "%ld\n", keys_limit((int)ip->arg));
+}
+
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = ip->arg > 0 ? proc_find(ip->arg) : 0;
@@ -2176,6 +2183,23 @@ static long gen_ostype(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "Linux\n");
 }
 
+/* /proc/sys/fs/pipe-max-size: what F_SETPIPE_SZ gives at most, the ring's
+   own size (fixed here: read only, a lower limit could not be kept) */
+static long gen_pipe_max(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%u\n", (unsigned)CONFIG_PIPE_SIZE);
+}
+
+/* /proc/sys/kernel/tainted: 0, nothing taints this kernel (no modules, no
+   forced loads; a kernel warning is a panic here). Tests (LTP's) read it
+   before and after to see a warning */
+static long gen_tainted(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "0\n");
+}
+
 static int add_entries(struct proc *p);
 static void remove_entries(int pid);
 
@@ -2298,6 +2322,13 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/idle_deep_us", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_idle_deep;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
+    mkgen("sys/kernel/tainted", S_IFREG | 0444, gen_tainted, 0);
+    if (keys_on() && fs_create(fs_ipath(mount_procroot()), "sys/kernel/keys", S_IFDIR | 0555, &ip) == 0) {
+        static const char *const kl[4] = { "sys/kernel/keys/maxkeys", "sys/kernel/keys/maxbytes",
+                                           "sys/kernel/keys/root_maxkeys", "sys/kernel/keys/root_maxbytes" };
+        for (int i = 0; i < 4; i++)
+            mkgen(kl[i], S_IFREG | 0444, gen_key_limit, i);
+    }
     if (selftest_probe && fs_create(fs_ipath(mount_procroot()), "sys/debug", S_IFDIR | 0555, &ip) == 0 &&
         fs_create(fs_ipath(mount_procroot()), "sys/debug/probe", S_IFREG | 0200, &ip) == 0)
         ip->rw = sysctl_probe;
@@ -2316,6 +2347,7 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
+    mkgen("sys/fs/pipe-max-size", S_IFREG | 0444, gen_pipe_max, 0);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/inotify", S_IFDIR | 0555, &ip);
     inotify_defaults();

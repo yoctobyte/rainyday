@@ -615,8 +615,8 @@ long sys_add_key(uint64_t utype, uint64_t udesc, uint64_t upayload, uint64_t ple
     }
     uint8_t *data = 0;
     if (type == KT_KEYRING) {
-        if (upayload || plen)
-            return -EINVAL;
+        if (plen)
+            return -EINVAL;             /* (a pointer with plen 0 is fine: Linux's keyring_preparse looks at the length) */
     } else {
         if (plen == 0)
             return -EINVAL;             /* (Linux's user keys hold at least a byte) */
@@ -738,6 +738,15 @@ static long give(uint64_t ubuf, uint64_t len, const void *src, uint64_t n)
     return (long)n;
 }
 
+/* the whole of it or nothing (DESCRIBE, GET_SECURITY: Linux copies only
+   into a buffer with room for all of it, its length returned either way) */
+static long give_whole(uint64_t ubuf, uint64_t len, const void *src, uint64_t n)
+{
+    if (ubuf && len >= n && copy_to_user(ubuf, src, n))
+        return -EFAULT;
+    return (long)n;
+}
+
 static long kc_join(uint64_t uname)
 {
     struct proc *p = current;
@@ -750,6 +759,8 @@ static long kc_join(uint64_t uname)
         long r = user_str(uname, d, sizeof d, 0);
         if (r < 0)
             return r;
+        if (d[0] == '.')
+            return -EPERM;              /* (names from '.' are the kernel's own keyrings: CVE-2016-9604) */
         for (struct key *x = keys; x; x = x->next)
             if (x->type == KT_KEYRING && strcmp(x->desc, d) == 0 && !usable(x) && !(x->flags & KF_INVALID) &&
                 (rights(x, 0) & KP_SEARCH)) {
@@ -889,11 +900,11 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
         if (!(k = lookup((int32_t)a2, 0, &err)))
             return err;
         if ((r = check(k, KP_VIEW)) < 0)
-            break;
+            break;                      /* (EACCES: LTP's keyctl14; GET_SECURITY's is ENOKEY) */
         char b[DESC_MAX + 64];
         int n = ksnprintf(b, sizeof b, "%s;%d;%d;%08x;%s", type_name(k->type), (int)k->uid, (int)k->gid,
                           k->perm, k->desc);
-        r = give(a3, a4, b, (uint64_t)n + 1);
+        r = give_whole(a3, a4, b, (uint64_t)n + 1);
         break;
     }
     case 7:                             /* KEYCTL_CLEAR (ring) */
@@ -969,7 +980,9 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
         if (!(k = lookup((int32_t)a2, 0, &err)))
             return err;
         if ((r = check(k, KP_VIEW)) == 0)
-            r = give(a3, a4, "", 1);
+            r = give_whole(a3, a4, "", 1);
+        else if (r == -EACCES)
+            r = -ENOKEY;                /* (Linux: no view, no authorisation key to view it by; LTP's keyctl17) */
         break;
     case 18:                            /* KEYCTL_SESSION_TO_PARENT */
         return kc_session_to_parent();
@@ -1019,8 +1032,50 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
             r = u->persistent->serial;
         break;
     }
+    case 30: {                          /* KEYCTL_MOVE (id, from, to, flags): as Linux's keyctl_keyring_move */
+        if (a5 & ~1ull)
+            return -EINVAL;             /* (KEYCTL_MOVE_EXCL the only flag) */
+        if (!(k = lookup((int32_t)a2, 0, &err)))
+            return err;
+        struct key *from = 0;
+        if ((r = check(k, KP_LINK)) < 0 || (r = usable(k)) < 0)
+            break;
+        if (!(from = lookup((int32_t)a3, 0, &err))) {
+            r = err;
+            break;
+        }
+        if ((r = check(from, KP_WRITE)) < 0 || (r = usable(from)) < 0 ||
+            !(ring = lookup((int32_t)a4, 1, &err))) {
+            r = r < 0 ? r : err;
+            key_put(from);
+            break;
+        }
+        if ((r = check(ring, KP_WRITE)) == 0 && (r = usable(ring)) == 0) {
+            if (from->type != KT_KEYRING || ring->type != KT_KEYRING)
+                r = -ENOTDIR;
+            else if (from != ring) {
+                struct key **l = (struct key **)from->data;
+                uint32_t i = 0;
+                while (i < from->len && l[i] != k)
+                    i++;
+                struct key **t = (struct key **)ring->data;
+                uint32_t j = 0;
+                while (j < ring->len && !(t[j]->type == k->type && strcmp(t[j]->desc, k->desc) == 0))
+                    j++;
+                if (i == from->len)
+                    r = -ENOENT;        /* (not in from) */
+                else if ((a5 & 1) && j < ring->len)
+                    r = -EEXIST;        /* (KEYCTL_MOVE_EXCL: one of its type and name there) */
+                else if ((r = ring_link(ring, k)) == 0)
+                    ring_unlink(from, k);
+            }
+        }
+        key_put(from);
+        break;
+    }
     case 31: {                          /* KEYCTL_CAPABILITIES (buf, len) */
-        uint8_t caps[2] = { 0x01 | 0x02, 0 };  /* KEYCTL_CAPS0_CAPABILITIES, _PERSISTENT_KEYRINGS */
+        uint8_t caps[2] = { 0x01 | 0x02 | 0x20 | 0x80, 0 };   /* KEYCTL_CAPS0_CAPABILITIES, _PERSISTENT_KEYRINGS,
+                                                                 _INVALIDATE, _MOVE */
         return give(a2, a3, caps, sizeof caps);
     }
     default:                            /* (instantiation, DH, public keys, persistent, watches...) */
@@ -1097,6 +1152,12 @@ long keys_proc_keys(char *buf, size_t n)
 }
 
 /* each uid holding keys: uid, usage, keys/instantiated, keys/quota, bytes/quota */
+long keys_limit(int which)
+{
+    static const long l[4] = { USER_KEYS, USER_BYTES, 1000000, 25000000 };   /* (root's: as in /proc/key-users) */
+    return which >= 0 && which < 4 ? l[which] : 0;
+}
+
 long keys_proc_users(char *buf, size_t n)
 {
     long len = 0;

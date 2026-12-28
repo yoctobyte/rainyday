@@ -1192,6 +1192,16 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (!master)
             return -ENOTTY;
         return host_alias(t, arg);
+#ifndef ARCH_OWN_ABI
+    case 0x5405: {                      /* TCGETA: the old struct termio (shorts, 8 c_cc): read only */
+        struct { uint16_t i, o, c, l; uint8_t line, cc[8]; } __attribute__((packed)) o;
+        o.i = (uint16_t)t->tio.c_iflag, o.o = (uint16_t)t->tio.c_oflag;
+        o.c = (uint16_t)t->tio.c_cflag, o.l = (uint16_t)t->tio.c_lflag;
+        o.line = t->tio.c_line;
+        memcpy(o.cc, t->tio.c_cc, 8);
+        return copy_to_user(arg, &o, sizeof o) ? -EFAULT : 0;
+    }
+#endif
     case TCGETS: case TCGETS2: {
         struct { struct ktermios tio; uint8_t pad[ARCH_TERMIOS_PAD]; uint32_t ispeed, ospeed; } out;
         memset(&out, 0, sizeof out);

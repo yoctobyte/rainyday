@@ -521,7 +521,8 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
 
 /* A user string copied to dst, reading each byte once: at most max bytes
    with the terminator. Returns its length (without the terminator), or
-   -1: not in the process's memory, or no terminator within max. Use this,
+   -EFAULT: not in the process's memory, -ENAMETOOLONG: no terminator
+   within max (callers that test < 0 see both as before). Use this,
    not a check and the string in place: another thread can change a
    string between a check and a later read (ticket 0020). Only the
    calling process's memory is reachable (every caller's): through
@@ -529,9 +530,8 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
 long uvm_strncpy(struct proc *p, char *dst, unsigned long va, uint64_t max)
 {
     if (p != current)
-        return -1;
-    long n = strncpy_from_user(dst, va, max);
-    return n < 0 ? -1 : n;
+        return -EFAULT;
+    return strncpy_from_user(dst, va, max);
 }
 
 /* Remove [lo, hi) from the regions, freeing its pages; splits a region that

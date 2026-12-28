@@ -140,6 +140,10 @@ static long sys_arch_prctl(int code, unsigned long addr)
         uint64_t v = cpu_gs_base();
         return put_user(v, addr);
     }
+    case 0x1011:                        /* ARCH_GET_CPUID: cpuid allowed (always: no faulting) */
+        return 1;
+    case 0x1012:                        /* ARCH_SET_CPUID: needs CPUID faulting, not used here */
+        return -ENODEV;
     }
     return -EINVAL;
 }

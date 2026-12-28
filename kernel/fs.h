@@ -264,6 +264,7 @@ struct file {
                                    pieces sees one whole text; ticket 0151) */
     uint64_t gen_len;
     int owner;                  /* F_SETOWN: a pid, or minus a process group (SIGIO's, for a socket) */
+    int sigio;                  /* F_SETSIG: the signal sent in SIGIO's place (0: SIGIO) */
     struct psi_trig *psi_trig;  /* a pressure file's trigger (psi.c) */
 };
 
