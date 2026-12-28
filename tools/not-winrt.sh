@@ -102,6 +102,21 @@ BOOL WINAPI ProcessPrng(PBYTE p, SIZE_T n)
 C
 printf 'LIBRARY bcryptprimitives.dll\nEXPORTS\nProcessPrng\n' > "$b/bcp.def"
 $CC -O2 -shared $kill -o "$out/bcryptprimitives.dll" "$b/bcp.c" "$b/bcp.def" -lbcrypt -ladvapi32
+# the WinRT API sets as files (Firefox's xul.dll delay-loads api-ms-win-core-winrt-string-l1-1-0 and
+# api-ms-win-core-winrt-l1-1-0, which ReactOS's loader left unmapped there: 0xc06d007e, 0232): each of the set's
+# names combase.dll exports, forwarded there (amd64's: the i386 tree has no combase)
+cb=$(ls "$s32" | grep -ix combase.dll | head -1)
+if [[ -n $cb ]]; then
+  $pt exports "$s32/$cb" | awk '{print $1}' | sort -u > "$b/cb.exp"
+  for set in "winrt-l1-1-0:^Ro(ActivateInstance|GetActivationFactory|GetApartmentIdentifier|Initialize|RegisterActivationFactories|RegisterForApartmentShutdown|RevokeActivationFactories|Uninitialize|UnregisterForApartmentShutdown)$" \
+             "winrt-string-l1-1-0:^Windows[A-Z]" "winrt-string-l1-1-1:^Windows[A-Z]" \
+             "winrt-error-l1-1-0:^(GetRestrictedErrorInfo|SetRestrictedErrorInfo|RoGetErrorReportingFlags|RoSetErrorReportingFlags|RoOriginateError|RoOriginateErrorW|RoResolveRestrictedErrorInfoReference|RoTransformError|RoTransformErrorW|RoFailFastWithErrorContext|RoCaptureErrorContext)$" \
+             "winrt-error-l1-1-1:^(GetRestrictedErrorInfo|SetRestrictedErrorInfo|RoGetErrorReportingFlags|RoSetErrorReportingFlags|RoOriginateError|RoOriginateErrorW|RoResolveRestrictedErrorInfoReference|RoTransformError|RoTransformErrorW|RoFailFastWithErrorContext|RoCaptureErrorContext|RoOriginateLanguageException|RoClearError|RoReportUnhandledError|RoInspectCapturedStackBackTrace|RoGetMatchingRestrictedErrorInfo|RoReportFailedDelegate|IsErrorPropagationEnabled)$"; do
+    n=api-ms-win-core-${set%%:*}
+    { echo "LIBRARY $n.dll"; echo EXPORTS; grep -E "${set#*:}" "$b/cb.exp" | sed "s/.*/&=combase.&/"; } > "$b/$n.def"
+    $CC -shared -nostdlib -Wl,--entry,$entry -o "$out/$n.dll" "$b/fw.o" "$b/$n.def"
+  done
+fi
 # cryptbase.dll (RtlGenRandom's own DLL since Windows 7: Firefox imports SystemFunction036 from it): forwarded to
 # advapi32's
 printf 'LIBRARY cryptbase.dll\nEXPORTS\nSystemFunction036=advapi32.SystemFunction036\n' > "$b/cryptbase.def"
