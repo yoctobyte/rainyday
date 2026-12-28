@@ -602,3 +602,10 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   With a PLIC or an APLIC alone a device has only its line, and any owner may have it; with an IMSIC a device can raise any message interrupt: CAP_SYS_RAWIO.
   tools/vfiotest.sh ARCH=riscv64: IOMMU=1, IOMMU=imsic, with ARGS=intx, and none; archtest's imsic-iommu; hibernation and suspend with it on. QEMU only.
   *Not there:* an IOMMU that is a PCI function, ACPI's RIMT, a guest interrupt file for each gated device (which would confine its messages), riscv32.
+- 2026-12-28: **the drivers' library on aarch64 and riscv64** (paused here): drivers/lib/confine.c gives its system call filter on every port's CPU (it had x86-64,
+  aarch64 and ARM; on another a driver was not confined by calls, and said so); usbhid, vfiodev_test and confine_test build with tools/arch-cc.sh (OUT=build-ARCH).
+  QEMU: vfiotest.sh LIB=1 ok on aarch64 (IOMMU=1, v2m) and riscv64 (IOMMU=imsic); usbtest.sh ARCH=aarch64 IOMMU=1 and ARCH=riscv64 IOMMU=imsic pass.
+  *Open:* vfiotest.sh ARCH=riscv64 IOMMU=1 LIB=1 ARGS=intx fails in vfiodev_test ("the first driver could not take the device", "interrupt 0"): not looked into;
+  that machine has no message interrupts, which the test asks for, so perhaps the test's; usbhid there is not tried either.
+  *Not run:* usbtest.sh and vfiotest.sh LIB=1 on x86-64 after these changes; the filter on riscv32, loongarch64, ppc64le, s390x, MIPS and i686 (not even built).
+  *Next:* those, then land; then hotplug by ACPI's Generic Event Device on aarch64; KVM last.

@@ -55,7 +55,28 @@ int confine_user_ids(const char *user, uid_t *uid, gid_t *gid)
 #define OUR_ARCH AUDIT_ARCH_AARCH64
 #elif defined __arm__ && defined __ARM_EABI__ && !defined __ARMEB__
 #define OUR_ARCH AUDIT_ARCH_ARM
+#elif defined __riscv && __riscv_xlen == 64
+#define OUR_ARCH AUDIT_ARCH_RISCV64
+#elif defined __riscv
+#define OUR_ARCH AUDIT_ARCH_RISCV32
+#elif defined __loongarch64
+#define OUR_ARCH AUDIT_ARCH_LOONGARCH64
+#elif defined __powerpc64__ && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define OUR_ARCH AUDIT_ARCH_PPC64LE
+#elif defined __s390x__
+#define OUR_ARCH AUDIT_ARCH_S390X
+#elif defined __mips__ && !defined __mips64 && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define OUR_ARCH AUDIT_ARCH_MIPS
+#elif defined __i386__
+#define OUR_ARCH AUDIT_ARCH_I386
 #endif                                  /* (another: not confined by calls, and says so) */
+
+/* a call's first argument as the filter loads it, 32 bits: the lower half */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define ARG0 (offsetof(struct seccomp_data, args[0]) + 4)
+#else
+#define ARG0 offsetof(struct seccomp_data, args[0])
+#endif
 
 int confine_syscalls(const int *allowed, int n)
 {
@@ -89,7 +110,7 @@ int confine_syscalls(const int *allowed, int n)
         f[k] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)calls[i], (unsigned char)(allow - k - 1), 0);
     f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
     if (tgkill) {
-        f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
+        f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG0);
         f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)getpid(), 1, 0);
         f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
     }
@@ -105,7 +126,7 @@ int confine_syscalls(const int *allowed, int n)
     (void)allowed;
     (void)n;
     errno = ENOSYS;
-    return -1;                          /* (the callers' lists are x86-64's) */
+    return -1;
 #endif
 }
 

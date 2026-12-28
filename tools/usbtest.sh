@@ -8,6 +8,8 @@
 # make -C drivers first. BUSYBOX needs kill and sleep.
 #   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory);
 #   IOMMU=ir   the same with interrupt remapping (its interrupts checked too)
+#   ARCH=aarch64, riscv64: KERNEL.elf the port's Image on QEMU's virt, BUSYBOX a static one of its own, the driver in
+#              drivers/build-ARCH (or DRIVERS=); IOMMU=1: SMMUv3 with an ITS, the RISC-V IOMMU; IOMMU=v2m (GICv2), imsic
 #   HUB=1      the keyboard and tablet behind a hub
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
 #   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
@@ -30,11 +32,13 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=$2
 shift 2
-drv=$here/../drivers/${DRIVERS:-build}/usbhid
+arch=${ARCH:-}
+drv=$here/../drivers/${DRIVERS:-build${arch:+-$arch}}/usbhid
 [[ -f $drv && -x $drv ]] || { echo "usbtest: no $drv (make -C drivers)"; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-usb.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
-gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
+cc=(gcc -static); [[ -n $arch ]] && cc=("$here/arch-cc.sh")
+"${cc[@]}" -O2 -Wall -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
 extra=()
 if [[ -n ${LINUX:-} ]]; then
   kernel=$(realpath "${LINUX%%:*}") mods=${LINUX#*:}
@@ -88,7 +92,7 @@ EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
 [[ ${HC:-} == companion ]] && sed -i "s|^true # SECOND-DRIVER|/bin/usbhid -v ${DRIVER_ARGS:-} \& D2=\$!|" "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
+${arch:+env BUSYBOX_RUN=qemu-$arch} "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
 hc=(-device qemu-xhci,id=hc)
 [[ ${HC:-} == ehci ]] && hc=(-device usb-ehci,id=hc)
 [[ ${HC:-} == uhci ]] && hc=(-device piix3-usb-uhci,id=hc)
@@ -103,8 +107,16 @@ machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
 # (Linux refuses type1 without interrupt remapping, so that a device cannot forge interrupts)
 [[ -n ${LINUX:-} ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
 mem=512M; [[ -n ${LINUX:-} ]] && mem=1G     # (Linux unpacks the initramfs: room for it)
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m "$mem" \
-  -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+qemu=(qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+if [[ $arch == aarch64 ]]; then
+  gic=3; [[ ${IOMMU:-} == v2m ]] && gic=2
+  qemu=(qemu-system-aarch64 -machine "virt,gic-version=$gic${IOMMU:+,iommu=smmuv3}" -cpu cortex-a57 -smp 2)
+elif [[ $arch == riscv64 ]]; then
+  aia=; [[ ${IOMMU:-} == imsic ]] && aia=,aia=aplic-imsic
+  qemu=(qemu-system-riscv64 -machine "virt$aia${IOMMU:+,iommu-sys=on}" -cpu rv64 -smp 2)
+fi
+timeout -k 5 "${TIMEOUT:-120}" nice "${qemu[@]}" -kernel "$kernel" -m "$mem" \
+  -serial "file:$work/console" -display none -no-reboot \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   "${hc[@]}" "${usb[@]}" \
   -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd,8086:7020,106b:003f,8086:293a,8086:2934} ${CMDLINE:-}" "$@" </dev/null >/dev/null 2>&1 &
@@ -114,7 +126,7 @@ w = sys.argv[1]
 def log():
     try: return open(w + '/console', 'rb').read()
     except FileNotFoundError: return b''
-for _ in range(100):
+for _ in range(300):
     try:
         s = socket.socket(socket.AF_UNIX); s.connect(w + '/qmp'); break
     except OSError: time.sleep(0.1)
@@ -129,7 +141,7 @@ def cmd(c, **a):
 cmd('qmp_capabilities')
 def ev(*e): cmd('input-send-event', events=list(e))
 for rnd in (1, 2):
-    for _ in range(600):
+    for _ in range(1500):
         if log().count(b'inputtest: ready') >= rnd or b'USB-DONE' in log(): break
         time.sleep(0.1)
     time.sleep(0.3)

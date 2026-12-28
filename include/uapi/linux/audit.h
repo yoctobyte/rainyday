@@ -13,6 +13,12 @@
 #define AUDIT_ARCH_AARCH64 (183 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)    /* EM_AARCH64 */
 #define AUDIT_ARCH_ARM     (40 | __AUDIT_ARCH_LE)                          /* EM_ARM */
 #define AUDIT_ARCH_RISCV64 (243 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)    /* EM_RISCV */
+#define AUDIT_ARCH_RISCV32 (243 | __AUDIT_ARCH_LE)                         /* EM_RISCV */
+#define AUDIT_ARCH_LOONGARCH64 (258 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)        /* EM_LOONGARCH */
+#define AUDIT_ARCH_PPC64LE (21 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)     /* EM_PPC64 */
+#define AUDIT_ARCH_S390X   (22 | __AUDIT_ARCH_64BIT)                       /* EM_S390 */
+#define AUDIT_ARCH_MIPS    8                                               /* EM_MIPS */
+#define AUDIT_ARCH_I386    (3 | __AUDIT_ARCH_LE)                           /* EM_386 */
 #define AUDIT_ARCH_XTENSA  94                                              /* EM_XTENSA */
 
 #endif

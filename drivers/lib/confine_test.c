@@ -32,6 +32,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef SYS_open                        /* (the newer 64-bit CPUs' have only openat, ppoll) */
+#define SYS_poll  SYS_ppoll
+#define SYS_pause SYS_ppoll
+#endif
+
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { printf("confine_test: FAIL " __VA_ARGS__); printf(" (errno %d)\n", errno); fails++; } } while (0)
 
@@ -87,8 +92,10 @@ static void attacker(pid_t sib)
     CHECK(openat(AT_FDCWD, "/dev/vfio/vfio", O_RDWR) < 0 && errno == ENOENT, "/dev/vfio/vfio opened");
     errno = 0;
     CHECK(openat(AT_FDCWD, "../../etc/passwd", O_RDONLY) < 0 && errno == ENOENT, "../../etc/passwd opened");
+#ifdef SYS_open
     errno = 0;
     CHECK(syscall(SYS_open, "/etc/passwd", O_RDONLY) < 0 && errno == EPERM, "open(2) allowed");
+#endif
     errno = 0;
     CHECK(openat(AT_FDCWD, "/x", O_RDWR | O_CREAT, 0600) < 0, "a file made in the empty root");
     int root = openat(AT_FDCWD, "/", O_RDONLY | O_DIRECTORY);

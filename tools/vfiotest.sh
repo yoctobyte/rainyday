@@ -31,9 +31,9 @@ cc=(gcc -static)
 extra=("bin/vfiotest=$work/vfiotest" "bin/dmaforktest=$work/dmaforktest")
 printf '#!/bin/ash\ncd /\n/bin/vfiotest %s\n/bin/dmaforktest\n' "${ARGS:-}" > "$work/run.sh"
 if [[ -n ${LIB:-} ]]; then
-  t=$here/../drivers/${DRIVERS:-build}/vfiodev_test
+  t=$here/../drivers/${DRIVERS:-build${ARCH:+-$ARCH}}/vfiodev_test
   [[ -x $t ]] || { echo "vfiotest: make -C drivers first"; exit 1; }
-  c=$here/../drivers/${DRIVERS:-build}/confine_test
+  c=$here/../drivers/${DRIVERS:-build${ARCH:+-$ARCH}}/confine_test
   [[ -x $c ]] || { echo "vfiotest: make -C drivers first (no confine_test)"; exit 1; }
   extra+=("bin/vfiodev_test=$t" "bin/confine_test=$c")
   printf '/bin/vfiodev_test\n/bin/confine_test\n' >> "$work/run.sh"
