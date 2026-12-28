@@ -142,3 +142,16 @@ QEMU's.
   4000 B 22.4 -> 13.4 us, 16000 B 81 -> 51 us, 1472 B ~12 -> ~8.5 us;
   sendto + recv of 4000 B 26.2 -> 20.4 us (smp1 alike). Quick list 182/182,
   inet6test netnstest sockopttest sockstresstest tunvnettest socktimeotest ok.
+- 2026-12-28 (kernel session): the kernel is built -fno-builtin, so every
+  memcpy was a call, even of 4 bytes: inet_checksum took 1.85 ns a byte
+  (8.2 us of a 4000-byte sendto's 20, found with a throwaway clock probe at
+  each step). lib/string.h now maps memcpy and memset to the compiler's
+  builtins, as Linux's string.h: a known small size inline, all else still
+  a call to ours (checked in the assembly). udpbenchtest -smp 4, APPEND="",
+  old and new twice each in one job: sendto 4000 B 13.5/15.7 -> 6.7/5.4 us,
+  1472 B 8.7/8.2 -> 4.7/5.7, 16 B 4.7/4.9 -> 3.6/3.7; sendto + recv of 4000 B
+  16.6/16.8 -> 8.2/8.8 us. speedtest too noisy here to say more (getppid
+  278..1210 ns within one build). Quick list 184/184; clang units ok; pxx
+  builds and passes stringtest tcptest mmaptest udpbenchtest (it does not
+  take the builtins); i686 aarch64 riscv64 esp32s3 s390x ppc64le loongarch64
+  build.

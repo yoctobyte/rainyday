@@ -1,6 +1,7 @@
 /* Rainyday: memset and memcpy, portable: a word at a time where they can.
    An arch may bring its own instead (MEM_SRCS in its arch.mk: x86-64's
    arch/x86_64/memcpy.S, the CPU's string instructions). */
+#define RAINYDAY_STRING_IMPL           /* (the functions themselves, not the builtins) */
 #include "string.h"
 #include <stdint.h>
 
