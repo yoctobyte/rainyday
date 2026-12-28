@@ -1398,3 +1398,146 @@ DWORD WINAPI notext_CM_Register_Notification(PVOID filter, PVOID ctx, PVOID cb, 
     return 0x34;                        /* CR_CALL_NOT_IMPLEMENTED */
 }
 DWORD WINAPI notext_CM_Unregister_Notification(PVOID n) { (void)n; return 0; }
+
+/* ---- the apps' import gaps (tools/import-gaps.py, 12-28): Windows 10's calls the most programs need ---- */
+/* DPI awareness contexts (Windows 10 1607; Qt 6's, Firefox's): every thread and window DPI-unaware ((HANDLE)-1),
+   as NOT's 96 dpi desktop is; set calls taken; the contexts compared and told apart as Windows' */
+#define NX_DPI_UNAWARE ((HANDLE)(LONG_PTR)-1)
+HANDLE WINAPI notext_GetThreadDpiAwarenessContext(void) { return NX_DPI_UNAWARE; }
+HANDLE WINAPI notext_GetWindowDpiAwarenessContext(HWND w) { (void)w; return NX_DPI_UNAWARE; }
+HANDLE WINAPI notext_SetThreadDpiAwarenessContext(HANDLE c) { (void)c; return NX_DPI_UNAWARE; }
+BOOL WINAPI notext_SetProcessDpiAwarenessContext(HANDLE c) { (void)c; return TRUE; }
+BOOL WINAPI notext_IsValidDpiAwarenessContext(HANDLE c) { LONG_PTR v = (LONG_PTR)c; return v <= -1 && v >= -5; }
+BOOL WINAPI notext_AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b) { return a == b; }
+int WINAPI notext_GetAwarenessFromDpiAwarenessContext(HANDLE c)
+{
+    switch ((LONG_PTR)c) {
+    case -1: case -5: return 0;         /* DPI_AWARENESS_UNAWARE (gdi-scaled too) */
+    case -2: return 1;                  /* SYSTEM_AWARE */
+    case -3: case -4: return 2;         /* PER_MONITOR_AWARE (v2 too) */
+    }
+    return -1;                          /* DPI_AWARENESS_INVALID */
+}
+BOOL WINAPI notext_EnableNonClientDpiScaling(HWND w) { (void)w; return TRUE; }
+/* ChangeWindowMessageFilter (Vista's, the process-wide one): no UIPI, taken */
+BOOL WINAPI notext_ChangeWindowMessageFilter(UINT msg, DWORD fl) { (void)msg; (void)fl; return TRUE; }
+/* SetCoalescableTimer (Windows 8): SetTimer, its tolerance a hint */
+UINT_PTR WINAPI notext_SetCoalescableTimer(HWND w, UINT_PTR id, UINT ms, TIMERPROC fn, ULONG tol)
+{
+    (void)tol;
+    UINT_PTR (WINAPI *f)(HWND, UINT_PTR, UINT, TIMERPROC) = (void *)late("user32.dll", "SetTimer");
+    return f ? f(w, id, ms, fn) : 0;
+}
+BOOL WINAPI notext_SetDisplayAutoRotationPreferences(int o) { (void)o; return TRUE; }
+/* pointer input (Windows 8's WM_POINTER): no pointer devices, so no pointer is ever asked of a known id */
+BOOL WINAPI notext_GetPointerFail(UINT32 id, PVOID a, PVOID b) { (void)id; (void)a; (void)b; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+BOOL WINAPI notext_GetPointerHistoryFail(UINT32 id, UINT32 *n, UINT32 *m, PVOID a)
+{
+    (void)id; (void)a;
+    if (n) *n = 0;
+    if (m) *m = 0;
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+BOOL WINAPI notext_SkipPointerFrameMessages(UINT32 id) { (void)id; return TRUE; }
+BOOL WINAPI notext_EvaluateProximity(PVOID a, PVOID b, PVOID c) { (void)a; (void)b; (void)c; return FALSE; }
+/* GetCurrentConsoleFontEx (Vista): the terminal's font told as Windows' default console font, 8x16 Consolas */
+typedef struct { ULONG cbSize; DWORD nFont; COORD dwFontSize; UINT FontFamily, FontWeight; WCHAR FaceName[32]; } nx_cfi;
+BOOL WINAPI notext_GetCurrentConsoleFontEx(HANDLE h, BOOL max, nx_cfi *f)
+{
+    (void)h; (void)max;
+    if (!f || f->cbSize != sizeof *f) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    static const WCHAR face[] = L"Consolas";
+    f->nFont = 0, f->dwFontSize.X = 8, f->dwFontSize.Y = 16, f->FontFamily = 0x36, f->FontWeight = 400;
+    memcpy(f->FaceName, face, sizeof face);
+    return TRUE;
+}
+/* IsWow64Process2 (Windows 10): the process's machine (none: native, x86 under WoW64) and the host's, x64 */
+BOOL WINAPI notext_IsWow64Process2(HANDLE p, USHORT *pm, USHORT *nm)
+{
+    BOOL wow = FALSE;
+    if (!IsWow64Process(p, &wow))
+        return FALSE;
+    if (pm) *pm = wow ? 0x14c : 0;
+    if (nm) *nm = 0x8664;
+    return TRUE;
+}
+BOOL WINAPI notext_PrefetchVirtualMemory(HANDLE p, ULONG_PTR n, PVOID a, ULONG fl) { (void)p; (void)n; (void)a; (void)fl; return TRUE; }
+/* SetThreadpoolWaitEx (Windows 8): SetThreadpoolWait, its reserved argument none; TRUE: set */
+BOOL WINAPI notext_SetThreadpoolWaitEx(PVOID w, HANDLE h, PFILETIME t, PVOID r)
+{
+    (void)r;
+    void (WINAPI *f)(PVOID, HANDLE, PFILETIME) = (void *)late("kernel32.dll", "SetThreadpoolWait");
+    if (!f)
+        f = (void *)late("kernel32_vista.dll", "SetThreadpoolWait");
+    if (!f) {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return FALSE;
+    }
+    f(w, h, t);
+    return TRUE;
+}
+/* packages (the Store's): this program is none, and none is installed */
+LONG WINAPI notext_NoPackage2(PVOID a, PVOID b) { (void)a; (void)b; return 15700; }                    /* APPMODEL_ERROR_NO_PACKAGE */
+LONG WINAPI notext_NoPackage3(PVOID a, PVOID b, PVOID c) { (void)a; (void)b; (void)c; return 15700; }
+LONG WINAPI notext_NoPackage4(PVOID a, PVOID b, PVOID c, PVOID d) { (void)a; (void)b; (void)c; (void)d; return 15700; }
+LONG WINAPI notext_PackageNotFound3(PVOID a, PVOID b, PVOID c) { (void)a; (void)b; (void)c; return ERROR_NOT_FOUND; }
+LONG WINAPI notext_PackageNotFound4(PVOID a, PVOID b, PVOID c, PVOID d) { (void)a; (void)b; (void)c; (void)d; return ERROR_NOT_FOUND; }
+LONG WINAPI notext_PackageNotFound5(PVOID a, PVOID b, PVOID c, PVOID d, PVOID e) { (void)a; (void)b; (void)c; (void)d; (void)e; return ERROR_NOT_FOUND; }
+LONG WINAPI notext_ClosePackageInfo(PVOID r) { (void)r; return ERROR_SUCCESS; }
+LONG WINAPI notext_FindPackagesByPackageFamily(PCWSTR fam, UINT32 fl, UINT32 *n, PWSTR *names, UINT32 *len, PWSTR buf, UINT32 *props)
+{
+    (void)fam; (void)fl; (void)names; (void)buf; (void)props;
+    if (n) *n = 0;
+    if (len) *len = 0;
+    return ERROR_SUCCESS;
+}
+LONG WINAPI notext_AppPolicyGetWindowingModel(HANDLE t, int *pol) { (void)t; if (pol) *pol = 1; return ERROR_SUCCESS; }   /* ClassicDesktop */
+/* the current transaction (TxF): none, and setting one taken */
+HANDLE WINAPI notext_RtlGetCurrentTransaction(void) { return 0; }
+ULONG WINAPI notext_RtlSetCurrentTransaction(HANDLE t) { (void)t; return TRUE; }
+BOOLEAN WINAPI notext_RtlIsMultiSessionSku(void) { return FALSE; }
+/* RtlGetDeviceFamilyInfoEnum: a desktop (DEVICEFAMILYINFOENUM_DESKTOP 3, form factor unknown), its version from the PEB */
+void WINAPI notext_RtlGetDeviceFamilyInfoEnum(ULONGLONG *ver, ULONG *fam, ULONG *form)
+{
+    OSVERSIONINFOW v = { sizeof v };
+    if (ver) *ver = GetVersionExW(&v) ? (ULONGLONG)v.dwMajorVersion << 48 | (ULONGLONG)v.dwMinorVersion << 32 |
+                                         (ULONGLONG)v.dwBuildNumber << 16 : 0;
+    if (fam) *fam = 3;
+    if (form) *form = 0;
+}
+/* WNF (Windows Notification Facility) and ALPC: not there; their callers (Firefox's) go without */
+LONG WINAPI notext_RtlSubscribeWnf(PVOID a, PVOID b, PVOID c, PVOID d, PVOID e, PVOID f)
+{ (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return (LONG)0xC0000002u; }
+LONG WINAPI notext_RtlUnsubscribeWnf(PVOID a) { (void)a; return (LONG)0xC0000002u; }
+PVOID WINAPI notext_AlpcGetMessageAttribute(PVOID a, ULONG k) { (void)a; (void)k; return 0; }
+LONG WINAPI notext_AlpcInitializeMessageAttribute(ULONG k, PVOID buf, SIZE_T len, PSIZE_T need)
+{ (void)k; (void)buf; (void)len; if (need) *need = 0; return (LONG)0xC0000002u; }
+/* strcpy_s (ntdll's own): the C11 one */
+int __cdecl notext_strcpy_s(char *d, size_t n, const char *s)
+{
+    if (!d || !n)
+        return 22;                      /* EINVAL */
+    if (!s) {
+        *d = 0;
+        return 22;
+    }
+    size_t l = strlen(s);
+    if (l >= n) {
+        *d = 0;
+        return 34;                      /* ERANGE */
+    }
+    memcpy(d, s, l + 1);
+    return 0;
+}
+/* SetupDiGetDevicePropertyW (Vista): no such property (no device information sets NOT fills) */
+BOOL WINAPI notext_SetupDiGetDevicePropertyW(HANDLE s, PVOID d, PVOID key, PULONG t, PBYTE b, DWORD n, PDWORD need, DWORD fl)
+{ (void)s; (void)d; (void)key; (void)t; (void)b; (void)n; (void)fl; if (need) *need = 0; SetLastError(ERROR_NOT_FOUND); return FALSE; }
+/* AddMandatoryAce (an integrity label): no integrity levels in NOT, taken (the ACL as it was) */
+BOOL WINAPI notext_AddMandatoryAce(PACL acl, DWORD rev, DWORD fl, DWORD pol, PSID sid)
+{ (void)rev; (void)fl; (void)pol; (void)sid; return acl != 0; }
+/* EventActivityIdControl: no ETW activity ids: GET and the rest give the null id */
+ULONG WINAPI notext_EventActivityIdControl(ULONG code, GUID *id) { (void)code; if (id) memset(id, 0, sizeof *id); return ERROR_SUCCESS; }
