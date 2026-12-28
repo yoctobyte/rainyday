@@ -40,7 +40,7 @@ static long slurp(const char *path)
 static long field(uintptr_t start, const char *name)
 {
     char head[32];
-    snprintf(head, sizeof head, "%012lx-", (unsigned long)start);
+    snprintf(head, sizeof head, "%08lx-", (unsigned long)start);
     char *b = start ? strstr(text, head) : text;
     if (!b)
         return -1;

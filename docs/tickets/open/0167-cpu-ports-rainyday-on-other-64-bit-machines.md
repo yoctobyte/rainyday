@@ -528,8 +528,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   far enough yet; MIPS, ARMv6 and riscv32 have no such kernel). archtools on aarch64, riscv64, s390x (big-endian), ppc64le and loongarch64 answers as
   x86-64. Found by it, and mended:
   *a tracer at seccomp's stop* (strace --seccomp-bpf, sandboxes with a tracer) could not change or take away the call on riscv64, riscv32, MIPS,
-  LoongArch, ppc64le and s390x: only the syscall-entry stop looked at the number's register. There and on ARM the stop also showed -ENOSYS where
-  Linux has the first argument, or (MIPS, s390x) the call's number. seccomptest: the kernels before fail it on all ports but i686, Linux passes.
+  LoongArch, ppc64le and s390x: only the syscall-entry stop looked at the number's register. On ARM the stop also showed -ENOSYS where
+  Linux has the first argument, on MIPS and s390x where it has the call's number. seccomptest: the kernels before fail it on eight ports (not i686;
+  ARMv6 not run), Linux passes it on the six above.
   *s390x:* register 2 is the call's number at both stops and what is written there is the call (`strace -e inject`); NT_S390_SYSTEM_CALL changes
   nothing. ptracetest had been written to our mistake and failed on Linux; now both pass it.
   `strace -c` crashes on riscv64: on Linux too, strace's own.
+- 2026-12-28: **the unit tests on real Linux** (Alpine's kernels: x86-64, i686, aarch64 and riscv64 nearly all, ARMv7 115 and s390x 70 before the time
+  was up): what fails there on a port and not on x86-64 is an option its kernel lacks, timing under load, or our own layout of memory in the test, but for one: /proc/PID/maps
+  gave addresses 12 digits wide where Linux gives 8 at least (every port of 32 bits, and low addresses anywhere). Now as Linux, names in their
+  column too; mapsbigtest and smapstest had asked for our form.

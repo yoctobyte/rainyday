@@ -791,6 +791,9 @@ static long gen_pid_smaps_rollup(struct inode *ip, char *buf, size_t n)
     return gen_maps_mode(ip, buf, n, 2);
 }
 
+/* the column a region's name begins at (Linux's: 73, or 49 with 32 bits) */
+#define MAPS_NAME ((long)(25 + 6 * sizeof(void *)))
+
 static long gen_maps_mode(struct inode *ip, char *buf, size_t n, int mode)
 {
     struct proc *p = proc_find(ip->arg);
@@ -818,8 +821,10 @@ static long gen_maps_mode(struct inode *ip, char *buf, size_t n, int mode)
     if (mode == 2) {
         for (k = 0; k < nv; k++)
             smaps_count(p, vs[k], &sum);
-        APPEND("%012llx-%012llx ---p 00000000 00:00 0                          [rollup]\n",
-               nv ? vs[0]->start : 0, nv ? vs[nv - 1]->end : 0);
+        APPEND("%08llx-%08llx ---p 00000000 00:00 0 ", nv ? vs[0]->start : 0, nv ? vs[nv - 1]->end : 0);
+        while (len < MAPS_NAME && len < (long)n)
+            APPEND(" ");
+        APPEND("[rollup]\n");
         len = smaps_lines(buf, n, len, &sum);
         kfree(vs);
         return len;
@@ -839,10 +844,14 @@ static long gen_maps_mode(struct inode *ip, char *buf, size_t n, int mode)
         else if (v->file && (v->file->kind == FILE_VFIO_DEV || v->file->kind == FILE_VFIO_PLAT))
             ksnprintf(name, sizeof name, "anon_inode:[vfio-device]");   /* (as Linux names it) */
         uint32_t dev = v->ip && !vn ? (v->ip->dev ? v->ip->dev : 1) : 0;
-        APPEND("%012llx-%012llx %c%c%c%c %08llx %02x:%02x %llu%s%s\n", v->start, v->end,
+        long line = len;                /* (as Linux: 8 digits at least, a space, the names in a column) */
+        APPEND("%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ", v->start, v->end,
                (v->prot & PROT_READ) ? 'r' : '-', (v->prot & PROT_WRITE) ? 'w' : '-',
                (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip && !vn ? v->off : 0,
-               dev >> 8, dev & 0xFF, v->ip && !vn ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
+               dev >> 8, dev & 0xFF, v->ip && !vn ? v->ip->ino : 0UL);
+        while (name[0] && len - line < MAPS_NAME && len < (long)n)
+            APPEND(" ");
+        APPEND("%s\n", name);
         if (mode == 1) {
             struct smaps_c c;
             memset(&c, 0, sizeof c);

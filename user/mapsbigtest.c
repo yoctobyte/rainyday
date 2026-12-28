@@ -92,9 +92,9 @@ int main(void)
     if (len < 0 || !ordered(&lines))
         return 1;
     char want[64];
-    snprintf(want, sizeof want, "%012llx-", (unsigned long long)(uintptr_t)(base + (size_t)(2 * N - 1) * pg));
+    snprintf(want, sizeof want, "%08llx-", (unsigned long long)(uintptr_t)(base + (size_t)(2 * N - 1) * pg));
     char last[64];
-    snprintf(last, sizeof last, "%012llx-", (unsigned long long)(uintptr_t)(base + (size_t)(2 * N - 2) * pg));
+    snprintf(last, sizeof last, "%08llx-", (unsigned long long)(uintptr_t)(base + (size_t)(2 * N - 2) * pg));
     if (len <= 32768 || !strstr(text, want) || !strstr(text, last) || !strstr(text, "[stack]")) {
         printf("mapsbigtest: FAIL maps %ld bytes, %d lines: the highest regions missing (%s %s, [stack])\n",
                len, lines, strstr(text, last) ? "" : last, strstr(text, want) ? "" : want);
