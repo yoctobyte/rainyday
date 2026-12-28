@@ -9,6 +9,9 @@
    Nothing changes for an image whose imports all resolve, or one with an import found nowhere (it fails as before).
    An import notext.dll overrides (its export ovr_DLL_NAME: ReactOS has it, but wrong for NOT) goes there the same
    way, whether the DLL has it or not (notext.dll itself: not changed, its callers' DLL its own).
+   An API set's descriptor (api-ms-*, ext-ms-*) that no DLL of system32 is named after (ReactOS's loader maps only
+   some sets, and to kernel32 when the functions are advapi32's, shcore's or version's: Firefox's mozglue.dll,
+   Neovim's DbgHelp.dll) becomes kernel32.dll's, its functions kernel32 lacks each where one of imf_hosts has it.
    A 32-bit image (PE32, WoW64's: 0200) the same, its DLLs syswow64's (SYS32 the caller's), 4-byte entries.
    imp_fix(fd, hdr, hn, sys32, f): hdr the PE32+ or PE32 headers (changed: the import directory, no bound imports, SizeOfImage);
    f: the page and the import entries to change. Returns 1: changed; 0: nothing to do. */
@@ -146,6 +149,12 @@ static int imf_has(const struct imf_dll *d, const char *fn)
     return d && d->n && bsearch(&fn, d->names, (size_t)d->n, sizeof *d->names, imf_cmp);
 }
 
+/* where an API set's functions are (Windows 10's sets: kernelbase's split over ReactOS's DLLs; kernel32 first) */
+static const char *const imf_hosts[] = { "advapi32.dll", "advapi32_vista.dll", "ntdll.dll", "user32.dll", "gdi32.dll",
+    "shcore.dll", "shell32.dll", "shlwapi.dll", "version.dll", "ole32.dll", "oleaut32.dll", "ucrtbase.dll", "ws2_32.dll",
+    "bcrypt.dll", "crypt32.dll", "secur32.dll", "cfgmgr32.dll", "setupapi.dll", "psapi.dll", "userenv.dll", "rpcrt4.dll",
+    "powrprof.dll", "uxtheme.dll", "dwmapi.dll", "imm32.dll", "winmm.dll", "wtsapi32.dll", "dbghelp.dll", 0 };
+
 static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impfix *f)
 {
     f->rva = 0, f->n = 0;
@@ -182,14 +191,23 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
     uint8_t add[96][20];
     uint64_t lists[96];
     char alts[96][64], ovr[96][96];     /* (an override's: its name in notext.dll, else "") */
+    int ren[64] = { 0 }, nren = 0;      /* (an API set's descriptor, kernel32's now) */
     for (int i = 0; i < nd; i++) {
         char dn[64] = "";
         uint32_t oft = *(uint32_t *)desc[i], ft = *(uint32_t *)(desc[i] + 16);
         if (imf_off(s, ns, *(uint32_t *)(desc[i] + 12), &off) || pread(fd, dn, sizeof dn - 1, off) <= 0 || !oft)
             continue;
         struct imf_dll *d = imf_load(sys32, dn);
+        int aps = 0;
+        if ((!d || !d->found) && (!strncasecmp(dn, "api-ms-", 7) || !strncasecmp(dn, "ext-ms-", 7))) {
+            d = imf_load(sys32, "kernel32.dll");
+            aps = 1;
+            snprintf(dn, sizeof dn, "kernel32.dll");
+        }
         if (!d || !d->found || !d->n)
             continue;
+        if (aps)
+            ren[i] = 1, nren++;
         char vn[64];
         const char *dot = strrchr(dn, '.');
         snprintf(vn, sizeof vn, "%.*s_vista.dll", dot ? (int)(dot - dn) : (int)strlen(dn), dn);
@@ -214,6 +232,9 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
             if (!over && imf_has(d, fn))
                 continue;
             const char *alt = over ? "notext.dll" : imf_has(v, fn) ? vn : imf_has(x, fn) ? "notext.dll" : 0;
+            for (int q = 0; aps && !alt && imf_hosts[q]; q++)
+                if (imf_has(imf_load(sys32, imf_hosts[q]), fn))
+                    alt = imf_hosts[q];
             if (!alt)
                 continue;
             snprintf(ovr[nnew], sizeof ovr[0], "%s", over ? on : "");
@@ -225,10 +246,10 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
             snprintf(alts[nnew++], 64, "%s", alt);
         }
     }
-    if (!nnew)
+    if (!nnew && !nren)
         return 0;
     uint32_t dsz = (uint32_t)(nd + nnew + 1) * 20, lo = (dsz + 15) & ~15u, no = lo + 16 * (uint32_t)nnew;
-    uint32_t need = no;
+    uint32_t need = no + (nren ? sizeof "kernel32.dll" : 0);
     for (int j = 0; j < nnew; j++)
         need += (uint32_t)strlen(alts[j]) + 1 + (ovr[j][0] ? 4 + (uint32_t)strlen(ovr[j]) : 0);
     if (need > sizeof f->page) {
@@ -237,6 +258,13 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
     }
     uint32_t size = *(uint32_t *)(oh + 56), rva = (size + 0xFFF) & ~0xFFFu;
     memset(f->page, 0, sizeof f->page);
+    if (nren) {                         /* (the API sets' new name) */
+        memcpy(f->page + no, "kernel32.dll", sizeof "kernel32.dll");
+        for (int i = 0; i < nd; i++)
+            if (ren[i])
+                *(uint32_t *)(desc[i] + 12) = rva + no;
+        no += sizeof "kernel32.dll";
+    }
     for (int i = 0; i < nd; i++) {
         memcpy(f->page + 20 * i, desc[i], 20);
         *(uint32_t *)(f->page + 20 * i + 4) = 0;            /* (not bound: snapped) */

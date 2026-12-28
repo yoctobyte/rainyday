@@ -48,6 +48,8 @@ EXPORTS
     PssQuerySnapshot = notext_PssQuerySnapshot
     PssFreeSnapshot = notext_PssFreeSnapshot
     SetWaitableTimerEx = notext_SetWaitableTimerEx
+    QueryUnbiasedInterruptTime = notext_QueryUnbiasedInterruptTime
+    QueryUnbiasedInterruptTimePrecise = notext_QueryUnbiasedInterruptTimePrecise
     GetIfTable2Ex = notext_GetIfTable2Ex
     ConvertInterfaceLuidToNameW = notext_ConvertInterfaceLuidToNameW
     ChangeWindowMessageFilterEx = notext_ChangeWindowMessageFilterEx

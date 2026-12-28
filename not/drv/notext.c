@@ -574,6 +574,27 @@ DWORD WINAPI notext_PssFreeSnapshot(HANDLE process, HANDLE snapshot)
     return ERROR_SUCCESS;
 }
 
+/* QueryUnbiasedInterruptTime (Windows 7), QueryUnbiasedInterruptTimePrecise (Windows 10): the time since boot in
+   100 ns units, sleep left out: the performance counter's (NOT's: the host's monotonic clock; Firefox's TimeStamp) */
+static ULONGLONG notext_uit(void)
+{
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart ? (ULONGLONG)(c.QuadPart / f.QuadPart) * 10000000ull +
+                        (ULONGLONG)(c.QuadPart % f.QuadPart) * 10000000ull / (ULONGLONG)f.QuadPart : 0;
+}
+BOOL WINAPI notext_QueryUnbiasedInterruptTime(PULONGLONG t)
+{
+    if (!t) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *t = notext_uit();
+    return TRUE;
+}
+void WINAPI notext_QueryUnbiasedInterruptTimePrecise(PULONGLONG t) { if (t) *t = notext_uit(); }
+
 /* SetWaitableTimerEx: SetWaitableTimer, its tolerable delay a hint only (none: on time) and no wake context
    (resuming from sleep: NOT's machine does not suspend under its programs) */
 BOOL WINAPI notext_SetWaitableTimerEx(HANDLE timer, const LARGE_INTEGER *due, LONG period, PTIMERAPCROUTINE fn,
