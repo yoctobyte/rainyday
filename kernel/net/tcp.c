@@ -1470,7 +1470,8 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
 {
     if (len < sizeof(struct tcp_hdr))
         return;
-    if (!rx6.on && inet_checksum(seg, len, pseudo_sum(src, dst, IPPROTO_TCP, (uint16_t)len)) != 0)
+    /* (not on lo: our own, summed a moment ago, as udp_rx) */
+    if (!rx6.on && net_rx_pkt.iif != 1 && inet_checksum(seg, len, pseudo_sum(src, dst, IPPROTO_TCP, (uint16_t)len)) != 0)
         return;                         /* (IPv6's: checked by tcp6_rx) */
     const struct tcp_hdr *h = (const struct tcp_hdr *)seg;
     size_t hl = (size_t)(h->off >> 4) * 4;
@@ -1849,7 +1850,7 @@ void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif)
 {
     const uint8_t *src = pkt + 8, *dst = pkt + 24;
     if (len < sizeof(struct tcp_hdr) || in6_is_mc(dst) ||
-        inet_checksum(l4, len, pseudo6_sum(src, dst, IPPROTO_TCP, (uint32_t)len)) != 0)
+        (iif != 1 && inet_checksum(l4, len, pseudo6_sum(src, dst, IPPROTO_TCP, (uint32_t)len)) != 0))
         return;
     rx6.on = 1, rx6.iif = iif, rx6.src = src, rx6.dst = dst;
     net_loop_defer(1);

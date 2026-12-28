@@ -91,6 +91,7 @@ static uint8_t pat(uint32_t i) { return (uint8_t)(i * 7 + (i >> 8) * 3); }
 static int offer_sack;                  /* our SYN: SACK permitted */
 static uint32_t blk[8];                 /* the next segment's SACK blocks: from, to; nblk of them */
 static int nblk;
+static int spoil;                       /* the next segment: its checksum wrong */
 
 static void out(int sport, int dport, uint32_t seq, uint32_t ack, int flags, uint32_t at, size_t n)
 {
@@ -123,6 +124,8 @@ static void out(int sport, int dport, uint32_t seq, uint32_t ack, int flags, uin
     put16(ph + 10, (uint32_t)(hl + n));
     memcpy(ph + 12, t, hl + n);
     put16(t + 16, csum(ph, 12 + hl + n, 0));
+    t[17] ^= (uint8_t)spoil;
+    spoil = 0;
     ip_hdr(p, PEER, US, 6, hl + n);
     if (write(tun, p, 20 + hl + n) != (ssize_t)(20 + hl + n))
         fail("write to the TUN");
@@ -498,6 +501,9 @@ static void sacking(void)
     socklen_t tl = sizeof ti;
     check("TCP_INFO: TCPI_OPT_SACK", getsockopt(c.fd, IPPROTO_TCP, 11, ti, &tl) == 0 && (ti[5] & 2));
     /* receiving */
+    spoil = 1;
+    data(&c, 0, 500);
+    check("a wrong checksum: not taken, not answered", !tcp_in(c.lport, PEER, c.pport, &s, 100));
     data(&c, 0, 500);
     check("in order: no blocks", says(&c, 500, 0, 0, 0, 0, 0));
     data(&c, 1000, 500);
