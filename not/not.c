@@ -1348,10 +1348,11 @@ static void call(struct call *c)
     else if (verbose)
         last = c->q;
     if ((verbose && !same) || (!verbose && (c->traced = traced(name))))
-        fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
+        fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx, %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
-                (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5));   /* (| the stack's: maybe not args) */
+                (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5),
+                (unsigned long long)arg(c, 6), (unsigned long long)arg(c, 7));   /* (| the stack's: maybe not args) */
     if (c->traced && traced("locks") && !strncmp(name, "NtWait", 6) && c->q.teb) {
         /* (NOT_TRACE=...,locks: with each traced wait, a WoW64 process's loader lock and PEB lock: owner, semaphore,
            lock count, its TEB32's thread id) */
