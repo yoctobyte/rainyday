@@ -29,10 +29,10 @@ trap 'rm -rf -- "$b"' EXIT
 mkdir -p "$out"
 ucrt=$s32/$(ls "$s32" | grep -ix ucrtbase.dll | head -1)
 wrt="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
- msvcp140_codecvt_ids.dll vcomp140.dll"   # (vcomp140: VS 2015+'s OpenMP runtime, ImageMagick's)
+ msvcp140_codecvt_ids.dll vcomp140.dll ncrypt.dll"   # (vcomp140: VS 2015+'s OpenMP runtime, ImageMagick's; ncrypt: CNG key storage, which ReactOS lacks: FFmpeg's)
 if ((i386)); then                       # (vcruntime140_1: x64's alone)
   wrt=; [[ -n ${WINE32:-} ]] && wine=$WINE32 wrt="vcruntime140.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll
- msvcp140_atomic_wait.dll msvcp140_codecvt_ids.dll vcomp140.dll"
+ msvcp140_atomic_wait.dll msvcp140_codecvt_ids.dll vcomp140.dll ncrypt.dll"
 fi
 for f in $wrt; do
   [[ -f $wine/$f ]] || { echo "not-winrt: no $f in $wine" >&2; continue; }
