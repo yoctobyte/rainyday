@@ -1541,3 +1541,110 @@ BOOL WINAPI notext_AddMandatoryAce(PACL acl, DWORD rev, DWORD fl, DWORD pol, PSI
 { (void)rev; (void)fl; (void)pol; (void)sid; return acl != 0; }
 /* EventActivityIdControl: no ETW activity ids: GET and the rest give the null id */
 ULONG WINAPI notext_EventActivityIdControl(ULONG code, GUID *id) { (void)code; if (id) memset(id, 0, sizeof *id); return ERROR_SUCCESS; }
+/* msvcrt's secure wide-string functions (VS 2005's, which ReactOS's msvcrt.dll has not got: MinGit's) */
+#include <stdarg.h>
+#define NX_TRUNCATE ((size_t)-1)
+int __cdecl notext_wcscpy_s(WCHAR *d, size_t n, const WCHAR *s)
+{
+    if (!d || !n)
+        return 22;
+    if (!s) {
+        *d = 0;
+        return 22;
+    }
+    size_t l = 0;
+    while (s[l]) l++;
+    if (l >= n) {
+        *d = 0;
+        return 34;
+    }
+    memcpy(d, s, (l + 1) * sizeof *d);
+    return 0;
+}
+int __cdecl notext_wcsncpy_s(WCHAR *d, size_t n, const WCHAR *s, size_t count)
+{
+    if (!d || !n)
+        return 22;
+    if (!s) {
+        *d = 0;
+        return count ? 22 : 0;
+    }
+    size_t l = 0;
+    while (l < count && s[l]) l++;
+    if (l >= n) {
+        if (count == NX_TRUNCATE) {
+            memcpy(d, s, (n - 1) * sizeof *d);
+            d[n - 1] = 0;
+            return 80;                  /* STRUNCATE */
+        }
+        *d = 0;
+        return 34;
+    }
+    memcpy(d, s, l * sizeof *d);
+    d[l] = 0;
+    return 0;
+}
+WCHAR *__cdecl notext_wcstok_s(WCHAR *str, const WCHAR *delim, WCHAR **ctx)
+{
+    if (!delim || !ctx || (!str && !*ctx))
+        return 0;
+    WCHAR *p = str ? str : *ctx;
+    for (;; p++) {                      /* (the delimiters before the token skipped) */
+        const WCHAR *q = delim;
+        while (*q && *q != *p) q++;
+        if (!*p || !*q) break;
+    }
+    if (!*p) {
+        *ctx = p;
+        return 0;
+    }
+    WCHAR *t = p;
+    for (; *p; p++) {
+        const WCHAR *q = delim;
+        while (*q && *q != *p) q++;
+        if (*q) {
+            *p++ = 0;
+            break;
+        }
+    }
+    *ctx = p;
+    return t;
+}
+static int nx_vsnw(WCHAR *b, size_t n, const WCHAR *f, va_list ap)
+{
+    int (__cdecl *v)(WCHAR *, size_t, const WCHAR *, va_list) = (void *)late("msvcrt.dll", "_vsnwprintf");
+    return v ? v(b, n, f, ap) : -1;
+}
+int __cdecl notext_swprintf_s(WCHAR *b, size_t n, const WCHAR *f, ...)
+{
+    if (!b || !n || !f)
+        return -1;
+    va_list ap;
+    va_start(ap, f);
+    int r = nx_vsnw(b, n, f, ap);
+    va_end(ap);
+    if (r < 0 || (size_t)r >= n) {      /* (too long: an empty string, -1, as the _s ones) */
+        b[0] = 0;
+        return -1;
+    }
+    return r;
+}
+int __cdecl notext__snwprintf_s(WCHAR *b, size_t n, size_t count, const WCHAR *f, ...)
+{
+    if (!b || !n || !f)
+        return -1;
+    size_t lim = count == NX_TRUNCATE || count >= n ? n : count + 1;
+    va_list ap;
+    va_start(ap, f);
+    int r = nx_vsnw(b, lim, f, ap);
+    va_end(ap);
+    if (r < 0 || (size_t)r >= lim) {
+        if (count == NX_TRUNCATE || count < n) {
+            b[lim - 1] = 0;             /* (truncated: what fitted) */
+            return count == NX_TRUNCATE ? -1 : (int)(lim - 1);
+        }
+        b[0] = 0;
+        return -1;
+    }
+    return r;
+}

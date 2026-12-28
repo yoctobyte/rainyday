@@ -226,3 +226,8 @@ EXPORTS
     NtCancelWaitCompletionPacket = notext_NtNotImplemented
     NtCreateWaitCompletionPacket = notext_NtNotImplemented
     NtQueryWnfStateData = notext_NtNotImplemented
+    wcscpy_s = notext_wcscpy_s
+    wcsncpy_s = notext_wcsncpy_s
+    wcstok_s = notext_wcstok_s
+    swprintf_s = notext_swprintf_s
+    _snwprintf_s = notext__snwprintf_s
