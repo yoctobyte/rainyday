@@ -33,3 +33,9 @@ finds nothing new (or its findings are tickets).
 - 2026-11-26: found and fixed (6): link and rename took "." and ".." as new names (seed 7, generation 1068: a regular file named "." in the generation's directory, unlisted as an entry of its own and never removable; the supervisor's fresh directory then failed). Now EEXIST (link) and EBUSY (rename), as Linux. (7) renameat2 dropped its flags: RENAME_NOREPLACE replaced the target, RENAME_EXCHANGE was a plain rename. Now NOREPLACE is EEXIST when the name is taken, EXCHANGE swaps the two names on the in-memory filesystem (EINVAL on disk ones, as Linux's without support), WHITEOUT and unknown flags EINVAL. user/dotnametest.c (each call that makes a name, given . .. ./ ../ /tmp/.; the flags): ok on Linux, fails on the old kernel, ok now; in the quick list. The supervisor now reports what root cannot remove (fz-left, with a raw getdents of it).
 - 2026-11-26: The hour, gcc kernel (seed 8, 3c19d4e's code): 11,681 generations, 20.6 M calls, nothing found. The pxx kernel's hour next (current code, pxx latest).
 - 2026-11-26: open -> done. done-when met: seed 8, an hour on each kernel (current code): gcc 11,681 generations / 20.6 M calls, pxx 8,383 / 14.6 M, nothing new. Seven findings before that, each fixed with a test (docs/assurance.md); fuzz in regress (3 min a kernel).
+- 2026-12-28 (kernel session): 16 one-minute runs on head c24964ee, on
+  seven: seeds 2801-2808 (smp2), 2811-2814 (smp4), 2821-2824 (smp4,
+  CONFIG_BIGLOCK=n). All PASS: 242-323 generations and 436000-585000 calls
+  each, about 8 million calls in all, invariants on. Alongside, a read of
+  the entry points (setsockopt, bpf, ioctl's common part, every function
+  reading one user address twice): nothing to fix.
