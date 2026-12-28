@@ -185,3 +185,4 @@ QEMU's.
 - 2026-12-28 (kernel session): correction to the entry above: base failed
   cpumaxtest/kproftest in 3 of 3 runs (new 2 of 3); rainyday-2 fixed them in
   491d78ae. And recvmsg's datagram pointer cast (a gcc signedness warning).
+- 2026-12-28: tcp_send: the copy through a 1 KiB stack buffer is gone (every caller gives it a kernel buffer since user memory is only read by copy_from_user). Not a measurable gain: tcpspeedtest, one CPU, eight runs each in balanced order, MiB per CPU second: 4 KiB writes 333 -> 358, 64 KiB 381 -> 405, 256 KiB 399 -> 408, spread (sd) 24-48. Kept for less code and 1 KiB less kernel stack. (Three runs each had shown -10 % for large writes: noise; compare with eight.)

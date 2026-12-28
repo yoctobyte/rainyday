@@ -2299,25 +2299,17 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
                 return done ? (long)done : w;
             continue;
         }
-        /* the user's bytes into the kernel first: the read may sleep, and
-           another sender fill the buffer, or acks drain it, meanwhile; the
-           room is looked at again after (ticket 0023) */
-        char tmp[1024];
+        /* (buf is the kernel's: nothing sleeps from the look at the room on) */
         uint32_t k = n - done < room ? (uint32_t)(n - done) : room;
-        if (k > sizeof tmp)
-            k = sizeof tmp;
-        memcpy(tmp, buf + done, k);
-        if (SBUF - t->slen < k || (t->state != ESTABLISHED && t->state != CLOSE_WAIT) || t->err)
-            continue;
         uint32_t at = (t->shead + t->slen) % SBUF, k1 = SBUF - at < k ? SBUF - at : k;
-        memcpy(t->sbuf + at, tmp, k1);
-        memcpy(t->sbuf, tmp + k1, k - k1);
+        memcpy(t->sbuf + at, buf + done, k1);
+        memcpy(t->sbuf, buf + done + k1, k - k1);
         if (!t->slen)
             t->stuck_since = ticks;
         t->slen += k;
         done += k;
     }
-    output(t);                          /* once for the whole write: segments of an MSS, not of the copy's 1 KiB */
+    output(t);                          /* once for the whole write: segments of an MSS, whatever the pieces copied */
     return (long)done;
 }
 
