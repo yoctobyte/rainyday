@@ -46,7 +46,8 @@ static struct dwatch {
 static int ifd = -1;
 
 /* files bound to a completion port (FileCompletionInformation): theirs, by process and handle */
-static struct fport { struct fport *next; int pid; uint64_t h, key; struct iocp *q; } *fports;
+static struct fport { struct fport *next; int pid; uint64_t h, key; struct iocp *q; uint32_t fl; } *fports;   /* (fl:
+                                           SetFileCompletionNotificationModes' flags) */
 
 static struct fport *fport_of(int pid, uint64_t h)
 {
@@ -79,6 +80,26 @@ static int port_post(int pid, uint64_t h, uint64_t apc, uint64_t ctx, uint32_t s
 {
     struct fport *p = apc ? 0 : fport_of(pid, h);
     return p && !iocp_post(p->q, p->key, ctx, st, info);
+}
+
+/* SetFileCompletionNotificationModes on a handle (FileIoCompletionNotificationInformation): kept with its port
+   binding (libuv binds first, then sets them); with none bound, there are no packets to skip */
+uint32_t file_port_modes(int pid, uint64_t h, uint32_t fl)
+{
+    struct fport *p = fport_of(pid, h);
+    if (p)
+        p->fl = fl;
+    return STATUS_SUCCESS;
+}
+
+/* an operation's end at once (not pending): its packet, unless FILE_SKIP_COMPLETION_PORT_ON_SUCCESS (1) is set
+   and it succeeded (NT's I/O manager: then the caller has its result already) */
+int file_port_post_now(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info)
+{
+    struct fport *p = fport_of(pid, h);
+    if (p && p->fl & 1 && st >> 30 != 3 && st >> 30 != 2)
+        return 0;
+    return port_post(pid, h, 0, ctx, st, info);
 }
 
 /* the same for another kind of handle bound here (pipes, 0195): 1 if a packet went */

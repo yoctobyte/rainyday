@@ -1377,3 +1377,12 @@ int WSAAPI notext_WSCGetProviderInfo(LPGUID id, int type, PBYTE info, size_t *si
     if (err) *err = WSAEINVAL;
     return SOCKET_ERROR;
 }
+/* CM_Register_Notification (Windows 8's device arrival and removal callbacks, Firefox's audio and gamepad
+   devices): not supported (CR_CALL_NOT_IMPLEMENTED: callers then poll or go without); unregistering: done */
+DWORD WINAPI notext_CM_Register_Notification(PVOID filter, PVOID ctx, PVOID cb, PVOID *out)
+{
+    (void)filter; (void)ctx; (void)cb;
+    if (out) *out = 0;
+    return 0x34;                        /* CR_CALL_NOT_IMPLEMENTED */
+}
+DWORD WINAPI notext_CM_Unregister_Notification(PVOID n) { (void)n; return 0; }

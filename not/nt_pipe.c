@@ -388,7 +388,7 @@ static void done_now(struct call *c, int sync, uint64_t event, uint64_t iosb, ui
         if (arg(c, 2))
             apc_queue(c->q.pid, c->q.tid, arg(c, 2), arg(c, 3), iosb, 0);
         else
-            file_port_post(c->q.pid, arg(c, 0), arg(c, 3), st, info);
+            file_port_post_now(c->q.pid, arg(c, 0), arg(c, 3), st, info);
     }
     done(c, st);
 }
@@ -868,14 +868,15 @@ int pipe_set_info(struct call *c, struct handle *h)
     if (cls == 41) {                            /* FileIoCompletionNotificationInformation {Flags}
                                                    (SetFileCompletionNotificationModes; libuv's pipes, Neovim's):
                                                    FILE_SKIP_SET_EVENT_ON_HANDLE (2) taken, NOT signals no pipe handle
-                                                   on completion; FILE_SKIP_COMPLETION_PORT_ON_SUCCESS (1) refused (its
-                                                   packets always queued: callers then expect them) */
+                                                   on completion; FILE_SKIP_COMPLETION_PORT_ON_SUCCESS (1) kept with the
+                                                   port binding: an at-once success then queues no packet (libuv
+                                                   requires both) */
         uint32_t fl;
         if (len < 4 || peek(c->q.pid, buf, &fl, 4)) {
             done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
             return 1;
         }
-        done(c, write_iosb(c->q.pid, iosb, fl & ~2u ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS, 0));
+        done(c, write_iosb(c->q.pid, iosb, fl & ~3u ? STATUS_INVALID_PARAMETER : file_port_modes(c->q.pid, arg(c, 0), fl), 0));
         return 1;
     }
     if (cls == 14) {                            /* FilePositionInformation: a pipe has none; taken (as NT's I/O manager) */

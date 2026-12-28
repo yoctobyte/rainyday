@@ -1162,6 +1162,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtDuplicateToken", nt_duplicate_token },
     { "NtQueryInformationToken", nt_query_information_token },
     { "NtQuerySecurityObject", nt_query_security_object },
+    { "NtSetSecurityObject", nt_set_security_object },
     { "NtSetInformationToken", nt_set_information_token },
     { "NtAdjustPrivilegesToken", nt_adjust_privileges_token },
     { "NtPrivilegeCheck", nt_privilege_check },

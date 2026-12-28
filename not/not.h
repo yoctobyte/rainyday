@@ -178,6 +178,8 @@ void dirwatch_drop(int pid, uint64_t h);        /* a handle closed (~0: the proc
 int dirwatch_cancel(int pid, uint64_t h);       /* NtCancelIoFile: its waiting calls; how many */
 uint32_t file_bind_port(int pid, uint64_t h, uint64_t port, uint64_t key);   /* FileCompletionInformation on a file */
 int file_port_post(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info);   /* its packet, if bound */
+uint32_t file_port_modes(int pid, uint64_t h, uint32_t fl);   /* SetFileCompletionNotificationModes' flags */
+int file_port_post_now(int pid, uint64_t h, uint64_t ctx, uint32_t st, uint64_t info);   /* an at-once end's packet (or none) */
 void job_handle_dup(struct handle *h);          /* job objects (nt_proc.c) */
 void job_handle_close(struct handle *h);
 int proc_pid_of(int pid, uint64_t h);           /* a process handle's Linux pid (nt_spawn.c), 0: none */
@@ -341,7 +343,7 @@ handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_li
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
 /* access tokens (nt_token.c) */
 handler nt_open_process_token_ex, nt_duplicate_token, nt_query_information_token, nt_set_information_token,
-    nt_adjust_privileges_token, nt_privilege_check, nt_access_check, nt_query_security_object;
+    nt_adjust_privileges_token, nt_privilege_check, nt_access_check, nt_query_security_object, nt_set_security_object;
 const char *token_user_sid(void);
 void token_domain_sid(uint8_t *d);               /* S-1-5-21-...: the one user's SID */
 void token_process_gone(int pid);

@@ -676,6 +676,13 @@ void nt_access_check(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtSetSecurityObject(handle, SECURITY_INFORMATION, descriptor): NOT keeps no object security (its access checks
+   are the handles' own), so a new descriptor is taken and kept nowhere (Firefox's sandbox sets its DACLs) */
+void nt_set_security_object(struct call *c)
+{
+    done(c, arg(c, 2) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER);
+}
+
 /* NtQuerySecurityObject(handle, SECURITY_INFORMATION, SECURITY_DESCRIPTOR *, length, ULONG *needed): every object's
    the same, as NT's for what this user made: its owner the token's user, its group the machine's None, its DACL
    Everyone's full access (NOT keeps no per-object security; NtAccessCheck allows what this one allows). Self-

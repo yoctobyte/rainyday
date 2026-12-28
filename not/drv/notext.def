@@ -163,3 +163,5 @@ EXPORTS
     RegRenameKey = notext_RegRenameKey
     WSASendMsg = notext_WSASendMsg
     WSCGetProviderInfo = notext_WSCGetProviderInfo
+    CM_Register_Notification = notext_CM_Register_Notification
+    CM_Unregister_Notification = notext_CM_Unregister_Notification
