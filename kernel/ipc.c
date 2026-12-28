@@ -329,8 +329,10 @@ long sys_shmget(int32_t key, uint64_t size, int flag)
         if (!ip)
             return -ENOMEM;
         int r = fs_truncate(ip, size);
-        if (r < 0)
+        if (r < 0) {
+            inode_reclaim(ip);
             return r;
+        }
         ip->uid = current->euid;
         ip->gid = current->egid;
         perm_init(&s->p, key, flag);

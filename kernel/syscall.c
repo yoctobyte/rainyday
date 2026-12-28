@@ -4167,8 +4167,10 @@ static long sys_memfd_create(unsigned long uname, unsigned flags)
     ip->uid = current->euid;
     ip->gid = current->egid;
     struct file *f = file_open_inode(ip, O_RDWR);
-    if (!f)
+    if (!f) {
+        inode_reclaim(ip);
         return -ENOMEM;
+    }
     int fd = fd_install(f, 0, flags & MFD_CLOEXEC);
     if (fd < 0)
         file_close(f);

@@ -240,7 +240,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
     if (uattr && attr_in(&a, uattr))     /* (in first, as Linux) */
         return -EFAULT;
     struct inode *ip;
-    int acc = oflag & 3;
+    int acc = oflag & 3, made = 0;
     if (acc == 3)
         return -EINVAL;
     struct inode *dir = root();
@@ -283,18 +283,25 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
         (*q->count)++;
         q->all_next = all_queues;
         all_queues = q;
+        made = 1;
     }
     struct file *f = kzalloc(sizeof *f);
-    if (!f)
+    if (!f) {
+        if (made)                       /* (no queue left that its maker does not know of) */
+            fs_unlink(fs_ipath(dir), name);
         return -ENOMEM;
+    }
     f->kind = FILE_MQUEUE;
     f->refs = 1;
     f->flags = acc | (oflag & O_NONBLOCK);
     f->inode = ip;
     inode_hold(ip);
     int fd = fd_install(f, 0, oflag & O_CLOEXEC);
-    if (fd < 0)
+    if (fd < 0) {
+        if (made)
+            fs_unlink(fs_ipath(dir), name);
         file_close(f);
+    }
     return fd;
 }
 
