@@ -1,0 +1,13 @@
+# OpenThreadToken in kernel32, forwarded to advapi32's (Windows' kernelbase has it): the API set
+# api-ms-win-core-processthreads-l1-1-0, which ReactOS's loader maps to kernel32, names it (Neovim's DbgHelp.dll
+# failed c0000139).
+--- a/dll/win32/kernel32/kernel32.spec
++++ b/dll/win32/kernel32/kernel32.spec
+@@ -916,6 +916,7 @@
+ @ stdcall OpenSemaphoreA(long long str)
+ @ stdcall OpenSemaphoreW(long long wstr)
+ @ stdcall OpenThread(long long long)
++@ stdcall OpenThreadToken(long long long ptr) advapi32.OpenThreadToken
+ @ stdcall OpenWaitableTimerA(long long str)
+ @ stdcall OpenWaitableTimerW(long long wstr)
+ @ stdcall OutputDebugStringA(str)
