@@ -865,6 +865,19 @@ int pipe_set_info(struct call *c, struct handle *h)
         done(c, write_iosb(c->q.pid, iosb, st, 0));
         return 1;
     }
+    if (cls == 41) {                            /* FileIoCompletionNotificationInformation {Flags}
+                                                   (SetFileCompletionNotificationModes; libuv's pipes, Neovim's):
+                                                   FILE_SKIP_SET_EVENT_ON_HANDLE (2) taken, NOT signals no pipe handle
+                                                   on completion; FILE_SKIP_COMPLETION_PORT_ON_SUCCESS (1) refused (its
+                                                   packets always queued: callers then expect them) */
+        uint32_t fl;
+        if (len < 4 || peek(c->q.pid, buf, &fl, 4)) {
+            done(c, len < 4 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
+            return 1;
+        }
+        done(c, write_iosb(c->q.pid, iosb, fl & ~2u ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS, 0));
+        return 1;
+    }
     if (cls == 14) {                            /* FilePositionInformation: a pipe has none; taken (as NT's I/O manager) */
         done(c, write_iosb(c->q.pid, iosb, STATUS_SUCCESS, 0));
         return 1;

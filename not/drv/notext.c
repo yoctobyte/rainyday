@@ -1278,3 +1278,98 @@ NTSTATUS WINAPI notext_Wow64SystemServiceEx(UINT num, UINT *args)
     return real(wow64map[id], args);
 }
 #endif
+
+/* ---- Firefox's (153 ESR) Windows 8 to 10 calls ReactOS has not got ---- */
+/* the process mitigation policies: none in force (Get: all off), none to set (taken) */
+BOOL WINAPI notext_GetProcessMitigationPolicy(HANDLE p, int policy, PVOID buf, SIZE_T len)
+{
+    (void)p; (void)policy;
+    if (!buf) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    memset(buf, 0, len);
+    return TRUE;
+}
+BOOL WINAPI notext_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len) { (void)policy; (void)buf; (void)len; return TRUE; }
+/* SetDefaultDllDirectories: the loader's search order as it is (a program's own folder, then system32) */
+BOOL WINAPI notext_SetDefaultDllDirectories(DWORD fl) { (void)fl; return TRUE; }
+/* SetThreadInformation (a thread's memory priority, power throttling): hints, taken */
+BOOL WINAPI notext_SetThreadInformation(HANDLE t, int cls, PVOID info, DWORD size) { (void)t; (void)cls; (void)info; (void)size; return TRUE; }
+/* Windows Error Reporting's runtime exception modules: no WER, registered as if */
+HRESULT WINAPI notext_WerRegisterRuntimeExceptionModule(PCWSTR dll, PVOID ctx) { (void)dll; (void)ctx; return S_OK; }
+HRESULT WINAPI notext_WerUnregisterRuntimeExceptionModule(PCWSTR dll, PVOID ctx) { (void)dll; (void)ctx; return S_OK; }
+/* no packaged (Store) application: Windows' answers for a desktop program */
+LONG WINAPI notext_GetCurrentPackageFullName(UINT32 *len, PWSTR name) { (void)name; if (len) *len = 0; return 15700; }   /* APPMODEL_ERROR_NO_PACKAGE */
+LONG WINAPI notext_GetCurrentApplicationUserModelId(UINT32 *len, PWSTR id) { (void)id; if (len) *len = 0; return 15703; } /* APPMODEL_ERROR_NO_APPLICATION */
+/* GetOverlappedResultEx: GetOverlappedResult with a timeout (and alertable): the event (else the handle) waited on */
+BOOL WINAPI notext_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWORD n, DWORD ms, BOOL alertable)
+{
+    if (ov && ov->Internal == STATUS_PENDING) {
+        if (!ms) {
+            SetLastError(ERROR_IO_INCOMPLETE);
+            return FALSE;
+        }
+        DWORD r = WaitForSingleObjectEx(ov->hEvent ? ov->hEvent : h, ms, alertable);
+        if (r == WAIT_TIMEOUT || r == WAIT_IO_COMPLETION) {
+            SetLastError(r);
+            return FALSE;
+        }
+        if (r == WAIT_FAILED)
+            return FALSE;
+    }
+    return GetOverlappedResult(h, ov, n, FALSE);
+}
+/* GetSystemCpuSetInformation (Windows 10's CPU sets): not supported (callers use the processor count) */
+BOOL WINAPI notext_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE p, ULONG fl)
+{
+    (void)info; (void)len; (void)p; (void)fl;
+    if (ret) *ret = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+/* power requests (keep the display or system awake): a handle of its own (an event: CloseHandle's), set and cleared
+   as if (NOT does not sleep the host) */
+HANDLE WINAPI notext_PowerCreateRequest(PVOID ctx) { (void)ctx; return CreateEventW(0, TRUE, FALSE, 0); }
+BOOL WINAPI notext_PowerSetRequest(HANDLE h, int type) { (void)type; return h != 0 && h != INVALID_HANDLE_VALUE; }
+BOOL WINAPI notext_PowerClearRequest(HANDLE h, int type) { (void)type; return h != 0 && h != INVALID_HANDLE_VALUE; }
+/* RtlQueryPerformanceCounter: QueryPerformanceCounter's */
+BOOLEAN WINAPI notext_RtlQueryPerformanceCounter(LARGE_INTEGER *c) { return (BOOLEAN)QueryPerformanceCounter(c); }
+/* RtlAddGrowableFunctionTable (a JIT's unwind data, SpiderMonkey's): not supported (its code then without unwind
+   data, as Firefox takes a failure) */
+LONG WINAPI notext_RtlAddGrowableFunctionTable(PVOID *t, PVOID f, DWORD n, DWORD max, ULONG_PTR lo, ULONG_PTR hi)
+{
+    (void)f; (void)n; (void)max; (void)lo; (void)hi;
+    if (t) *t = 0;
+    return (LONG)0xC00000BBu;           /* STATUS_NOT_SUPPORTED */
+}
+/* event tracing (ETW): no consumer, so writing is done at once; its provider traits not supported */
+ULONG WINAPI notext_EventWrite(ULONGLONG reg, const void *desc, ULONG n, PVOID data) { (void)reg; (void)desc; (void)n; (void)data; return 0; }
+ULONG WINAPI notext_EventSetInformation(ULONGLONG reg, int cls, PVOID info, ULONG size) { (void)reg; (void)cls; (void)info; (void)size; return ERROR_NOT_SUPPORTED; }
+/* RegCreateKeyTransactedW: RegCreateKeyExW, no transaction (ktmw32's are refused); RegRenameKey: not supported */
+LONG WINAPI notext_RegCreateKeyTransactedW(HKEY k, LPCWSTR sub, DWORD res, LPWSTR cls, DWORD opt, REGSAM sam,
+                                           const LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp, HANDLE tr, PVOID ext)
+{
+    (void)tr; (void)ext;
+    LONG (WINAPI *f)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, const LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD) =
+        (void *)late("advapi32.dll", "RegCreateKeyExW");
+    return f ? f(k, sub, res, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED;
+}
+LONG WINAPI notext_RegRenameKey(HKEY k, LPCWSTR sub, LPCWSTR to) { (void)k; (void)sub; (void)to; return ERROR_CALL_NOT_IMPLEMENTED; }
+/* WSASendMsg: WSASendTo of its buffers to its address (its control data, IP_PKTINFO's and the like, left out) */
+int WSAAPI notext_WSASendMsg(SOCKET s, LPWSAMSG m, DWORD fl, LPDWORD sent, LPWSAOVERLAPPED ov,
+                             LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    if (!m) {
+        WSASetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+    return WSASendTo(s, m->lpBuffers, m->dwBufferCount, sent, fl, m->name, m->namelen, ov, cr);
+}
+/* WSCGetProviderInfo (a provider's LSP category): none */
+int WSAAPI notext_WSCGetProviderInfo(LPGUID id, int type, PBYTE info, size_t *size, DWORD fl, LPINT err)
+{
+    (void)id; (void)type; (void)info; (void)size; (void)fl;
+    if (err) *err = WSAEINVAL;
+    return SOCKET_ERROR;
+}
