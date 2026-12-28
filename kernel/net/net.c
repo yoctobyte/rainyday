@@ -828,21 +828,31 @@ void net_loop_defer(int on)
         loop_run();
 }
 
+/* a packet in a buffer of its own (kmalloc's, the packet at its start)
+   that its sender has no use for once it is sent: one to ourselves that is
+   too big for a slot keeps the buffer, and this is 0 then; else it is
+   still the sender's to free */
+uint8_t *net_tx_own;
+
 static int loop_put(struct ns *net, struct netdev *dev, const uint8_t *pkt, size_t len)
 {
     if (loop_tail - loop_head >= LOOP_SLOTS)
         return -1;
     uint8_t *big = 0;
     if (len > sizeof loop_own[0] || loop_tail - loop_head >= LOOP_OWN) {
-        if (loop_big + len > LOOP_BIG || !(big = kmalloc(len)))
+        if (loop_big + len > LOOP_BIG)
+            return -1;
+        if (pkt == net_tx_own && len > sizeof loop_own[0])
+            big = net_tx_own, net_tx_own = 0;
+        else if (!(big = kmalloc(len)))
             return -1;
         loop_big += len;
     }
     unsigned slot = loop_tail++ % LOOP_SLOTS;
     loopq[slot].big = big;
-    if (big)
+    if (big && big != pkt)
         memcpy(big, pkt, len);
-    else
+    else if (!big)
         memcpy(loop_own[slot % LOOP_OWN], pkt, len);
     loopq[slot].len = loopq[slot].size = len;
     loopq[slot].net = net;

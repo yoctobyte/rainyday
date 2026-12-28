@@ -461,6 +461,8 @@ void ip6_disable(struct netdev *d, int off);    /* disable_ipv6 written */
 /* net.c's, for ipv6.c: a frame out (mac 0 on an l3 interface), the loop queue */
 int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len);
 int net_loop_send(const uint8_t *pkt, size_t len);
+extern uint8_t *net_tx_own;             /* the packet being sent may keep its buffer (net.c) */
+int ip6_send_in(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, uint8_t *seg, size_t len);
 /* the upper layers' (socket.c, tcp.c): pkt is the whole packet, l4 its upper-layer part */
 int udp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif);     /* 1: a socket took it */
 void tcp6_rx(const uint8_t *pkt, const uint8_t *l4, size_t len, int iif);

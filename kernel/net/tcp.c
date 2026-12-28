@@ -480,7 +480,7 @@ static void undo(struct tcb *t)
         t->ssthresh = t->undo_ssthresh;
 }
 
-#define IP_ROOM 20                      /* (before a segment: its IPv4 header, ip_send_in) */
+#define IP_ROOM(t) ((t)->v6 ? 40u : 20u)        /* (before a segment: its IP header, ip_send_in and ip6_send_in) */
 static int send_seg_now(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, size_t len, uint8_t *seg);
 
 /* a segment out, with len bytes of the send ring from off; what it sends to ourselves is handled after its frame
@@ -491,12 +491,16 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, si
 {
     /* (off the stack, as every packet on the way out: a segment, its IP
        packet and its frame at once were most of a kernel stack) */
-    uint8_t *pkt = kmalloc(IP_ROOM + sizeof(struct tcp_hdr) + 40 + len);
+    uint8_t *pkt = kmalloc(IP_ROOM(t) + sizeof(struct tcp_hdr) + 40 + len);
     if (!pkt)
         return -ENOMEM;
     net_loop_defer(1);
-    int r = send_seg_now(t, seq, flags, off, len, pkt + IP_ROOM);
-    kfree(pkt);
+    uint8_t *was = net_tx_own;
+    net_tx_own = pkt;                   /* (to ourselves: lo's queue keeps it, no copy) */
+    int r = send_seg_now(t, seq, flags, off, len, pkt + IP_ROOM(t));
+    if (net_tx_own == pkt)
+        kfree(pkt);
+    net_tx_own = was;
     net_loop_defer(0);
     return r;
 }
@@ -594,7 +598,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
         }
         h->sum = inet_checksum(seg, hl + len, pseudo6_sum(src6, t->rip6, IPPROTO_TCP, (uint32_t)(hl + len)));
         net_tx_cg = t->cg;
-        int r6 = ip6_send(src6, t->rip6, t->scope ? t->scope : t->oif, IPPROTO_TCP, 0, seg, hl + len);
+        int r6 = ip6_send_in(src6, t->rip6, t->scope ? t->scope : t->oif, IPPROTO_TCP, 0, seg, hl + len);
         net_tx_opt = (struct net_tx_opt){ 0 };
         net_tx_mark = 0;
         net_tx_cg = 0;

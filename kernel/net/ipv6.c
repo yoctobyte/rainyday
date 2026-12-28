@@ -747,9 +747,9 @@ static int output6(uint8_t *pkt, size_t len, int oif)
     return out_dev(d, hop, pkt, len);
 }
 
-int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload, size_t len)
+static int send_at(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload,
+                   size_t len, uint8_t *pkt)
 {
-    static uint8_t pkt[40 + NET_DGRAM];
     if (len > 65535 || len > NET_DGRAM)
         return -EMSGSIZE;
     uint8_t s[16];
@@ -766,9 +766,22 @@ int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hl
     pkt[7] = (uint8_t)(hlim > 0 ? hlim : net_nif()->hlim6[2]);      /* (output6: its interface's, else lo's) */
     memcpy(pkt + 8, src, 16);
     memcpy(pkt + 24, dst, 16);
-    memcpy(pkt + 40, payload, len);
+    if (payload != pkt + 40)            /* (ip6_send_in's: in place already) */
+        memcpy(pkt + 40, payload, len);
     hops_free = hlim <= 0;
     return ip6_output(pkt, 40 + len, oif);
+}
+
+int ip6_send(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, const void *payload, size_t len)
+{
+    static uint8_t pkt[40 + NET_DGRAM];
+    return send_at(src, dst, oif, nh, hlim, payload, len, pkt);
+}
+
+/* of a payload already behind room for the header, the 40 bytes before seg */
+int ip6_send_in(const uint8_t *src, const uint8_t *dst, int oif, uint8_t nh, int hlim, uint8_t *seg, size_t len)
+{
+    return send_at(src, dst, oif, nh, hlim, seg, len, seg - 40);
 }
 
 static void icmp6_send(int oif, const uint8_t *src, const uint8_t *dst, int hlim, uint8_t *msg, size_t len)
