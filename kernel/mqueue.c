@@ -158,8 +158,10 @@ void mqueue_root_free(struct inode *r)
         if (fs_unlink(fs_ipath(r), r->children->name) < 0)
             break;
     cred_kernel(0);
-    if (!r->children)
-        kfree(r);
+    if (!r->children) {
+        r->nlink = 0;
+        inode_reclaim(r);               /* (after the last open queue, whose directory it is) */
+    }
 }
 
 /* ---- the files ---- */

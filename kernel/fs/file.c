@@ -373,7 +373,7 @@ struct file *file_console(void)
        taker after): so a bind of /dev is not named for it, nor kept busy
        by it (ticket 0125) */
     if (console_file.inode && !console_file.mnt)
-        console_file.mnt = mount_dev();
+        mount_hold(console_file.mnt = mount_dev());
     console_file.refs++;
     return &console_file;
 }
@@ -475,6 +475,7 @@ void file_put(struct file *f)
         mm_drop(f->mm);
     if (f->held)
         inode_drop(f->held);            /* (last: the closes above may look at it) */
+    mount_drop(f->mnt);
     kfree(f);
 }
 
@@ -498,15 +499,49 @@ void inode_drop(struct inode *ip)
         inode_reclaim(ip);
 }
 
+/* the removed directories some process is still in, or on its way through:
+   nothing tells when it leaves, so they are looked at again (fs_sweep) */
+static struct inode *dead_first, *dead_last;
+
+static void dead_add(struct inode *ip)
+{
+    ip->dead = 1;
+    ip->dead_next = 0;
+    *(dead_last ? &dead_last->dead_next : &dead_first) = ip;
+    dead_last = ip;
+}
+
+/* the first of them, some each time (a program may make many) */
+void inode_sweep(void)
+{
+    struct inode *end = dead_last;
+    for (int n = 0; n < 16 && dead_first; n++) {
+        struct inode *ip = dead_first;
+        if (!(dead_first = ip->dead_next))
+            dead_last = 0;
+        ip->dead = 0;
+        inode_reclaim(ip);              /* (back at the end, if still in use) */
+        if (ip == end)
+            break;
+    }
+}
+
 /* An inode with no name left and no one holding it (no open file, no
-   mapping, no program running it, nothing mounted on it) is freed. A
-   directory stays: processes' directories and other inodes' parents
-   point at directories without holding them. */
+   mapping, no program running it, nothing mounted on it) is freed. A RAM
+   directory too, once no inode names it as its directory and no process
+   is in it; a disk filesystem's goes with its filesystem. */
 void inode_reclaim(struct inode *ip)
 {
-    if (!ip->heap || ip->nlink || ip->opens || ip->pins || ip->execs || ip->mountpoint ||
-        (ip->mode & S_IFMT) == S_IFDIR)
+    if (!ip->heap || ip->nlink || ip->opens || ip->pins || ip->execs || ip->mountpoint || ip->dead)
         return;
+    if ((ip->mode & S_IFMT) == S_IFDIR) {
+        if (ip->ops || ip->children || ip->kids || ip->cg || ip->autofs)
+            return;
+        if (procs_at(0, ip)) {
+            dead_add(ip);
+            return;
+        }
+    }
     fsn_self(ip, FSN_DELETE_SELF);      /* (a watch added after its last name went) */
     fs_inode_free(ip);
 }

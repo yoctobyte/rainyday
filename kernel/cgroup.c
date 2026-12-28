@@ -95,6 +95,8 @@ static void put(struct cgroup *cg)
     while (--cg->refs == 0 && cg != &root_cg) {     /* (each holds its parent: a socket's cgroup may be long removed) */
         struct cgroup *up = cg->parent;
         cgdev_drop(cg->progs);
+        cg->dir->pins--;                /* (removed: named by those still in it, till now) */
+        inode_reclaim(cg->dir);
         kfree(cg);
         cg = up;
     }
@@ -228,9 +230,17 @@ static void cpu_roll(struct cgroup *c, uint64_t now)
 #define W_SLACK 2000000ULL              /* (of time at weight 100) */
 #define W_HOLD  1000000ULL
 
+/* the halving goes by the time there was: on a host that took most of it,
+   100 ms by the clock hold a turn of one or two, and who was behind was
+   forgotten before it got its own (3 to 1 came out as 3 to 2) */
+static uint64_t w_clock(void)
+{
+    return clock_ns() - stolen_most();
+}
+
 static void w_decay(struct cgroup *c, uint64_t now)
 {
-    if (now - c->w_at < W_HALF)
+    if ((int64_t)(now - c->w_at) < (int64_t)W_HALF)     /* (stolen time may be noted late: back a little) */
         return;
     uint64_t n = (now - c->w_at) / W_HALF;
     c->wused = n >= 64 ? 0 : c->wused >> n;
@@ -301,7 +311,7 @@ static void cpu_charge(struct proc *p)
             c->used += d;
         }
         if (c->cpu_files) {
-            w_decay(c, now);
+            w_decay(c, w_clock());
             c->wused += d;
         }
     }
@@ -333,7 +343,7 @@ void cgroup_cpu_wait(void)
         }
         if (!until && (p->cpu_wheld || now - p->cpu_wlook >= W_LOOK)) {
             p->cpu_wlook = now;
-            if (w_ahead(p, now))
+            if (w_ahead(p, w_clock()))
                 until = now + W_HOLD;
         }
         p->cpu_wheld = until != 0;
@@ -1575,7 +1585,7 @@ static int cpu_files(struct cgroup *cg, int on)
         cg->weight = 100;
         cg->idle = 0;
         cg->wused = 0;
-        cg->w_at = clock_ns();
+        cg->w_at = w_clock();
         if (!add_file(cg, "cpu.max", F_CPU_MAX, 0644) || !add_file(cg, "cpu.weight", F_CPU_WEIGHT, 0644) ||
             !add_file(cg, "cpu.weight.nice", F_CPU_NICE, 0644) || !add_file(cg, "cpu.idle", F_CPU_IDLE, 0644) ||
             !add_file(cg, "cpu.max.burst", F_CPU_BURST, 0644)) {
@@ -1660,6 +1670,7 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
         return -ENOMEM;
     cg->parent = cgroup_hold(parent);
     cg->dir = ip;
+    ip->pins++;
     cg->refs = 1;
     cg->pids_max = -1;
     if (add_files(cg, 0) < 0 || ((parent->on & C_PIDS) && pids_files(cg, 1) < 0) ||

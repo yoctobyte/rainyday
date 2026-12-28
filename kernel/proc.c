@@ -364,6 +364,8 @@ static void mm_set_exe(struct mm *m, struct inode *ip, struct mount *mnt)
         inode_drop(m->exe);
     }
     m->exe = ip;
+    mount_hold(mnt);
+    mount_drop(m->exe_mnt);
     m->exe_mnt = mnt;
 }
 
@@ -566,6 +568,7 @@ static void proc_free(struct proc *p)
     futex_forget(p);
     p->state = P_UNUSED;
     free_slots[++free_top] = (int)(p - procs);
+    fs_sweep();                         /* (the last in a removed directory, or in a container's mounts?) */
 }
 
 /* a pid from user space, as the caller's pid namespace numbers it */
@@ -1020,6 +1023,17 @@ static uint64_t own_time(uint64_t d, int look)
         *(volatile uint64_t *)&steal[cpu].sum += took;
     }
     return d > took ? d - took : 0;
+}
+
+uint64_t stolen_most(void)
+{
+    uint64_t most = 0;
+    for (int i = 0; i < MAXCPU; i++) {
+        uint64_t s = *(volatile uint64_t *)&steal[i].sum;
+        if (s > most)
+            most = s;
+    }
+    return most;
 }
 
 /* a process switched to: what was taken before is not its */
@@ -2021,12 +2035,39 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     return vpid;
 }
 
+static int place_is(struct path p, struct mount *m, struct inode *ip)
+{
+    return m ? p.mnt == m : p.ip == ip;
+}
+
+/* Is some process's working directory or root on mount m (m 0: is it the
+   directory ip), or has a call under way walked there? They point there
+   without holding it (kernel/fs/file.c: inode_reclaim; fs/mount.c). */
+int procs_at(struct mount *m, struct inode *ip)
+{
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED)
+            continue;
+        if (place_is(p->cwd, m, ip) || place_is(p->root, m, ip) ||
+            (p->root_lent && place_is(p->real_root, m, ip)))
+            return 1;
+        for (int k = 0; k < p->nwalked && k < WALKED; k++)
+            if (place_is(p->walked[k], m, ip)) {
+                p->walk_dead = 1;       /* (looked at again as its call ends) */
+                return 1;
+            }
+    }
+    return 0;
+}
+
 /* the working directory, root and umask: shared by those with one fs_group */
 void fs_set_cwd(struct path d)
 {
     for (int i = 0; i < proc_hi; i++)
         if (live(&procs[i]) && procs[i].fs_group == current->fs_group)
             procs[i].cwd = d;
+    fs_sweep();
 }
 
 void fs_set_root(struct path d)
@@ -2034,6 +2075,7 @@ void fs_set_root(struct path d)
     for (int i = 0; i < proc_hi; i++)
         if (live(&procs[i]) && procs[i].fs_group == current->fs_group)
             *(procs[i].root_lent ? &procs[i].real_root : &procs[i].root) = d;
+    fs_sweep();
 }
 
 void fs_set_umask(uint32_t m)

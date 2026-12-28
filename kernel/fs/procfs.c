@@ -915,7 +915,7 @@ static struct inode *dynlink(struct inode *dir, const char *name, size_t len, ui
     ip->heap = 1;
     ip->nlink = 1;
     ip->dev = dir->dev;
-    ip->dparent = dir;
+    fs_named(ip, dir);
     d->name = copy;
     d->inode = ip;
     d->cookie = dentry_cookie();
@@ -1027,7 +1027,7 @@ static struct inode *fd_target(struct inode *link, struct file *f)
         ip->arg = link->arg;
         ip->priv = link->priv;
         ip->dev = dir->dev;
-        ip->dparent = dir;
+        fs_named(ip, dir);
         d->name = copy;
         d->inode = ip;
         d->cookie = dentry_cookie();
@@ -2771,42 +2771,12 @@ static int add_entries(struct proc *p)
     return bad ? -ENOMEM : 0;
 }
 
-/* still reached: open, run, mounted on, or some process's directory */
-static int held(struct inode *ip)
-{
-    if (ip->opens || ip->execs || ip->mountpoint)
-        return 1;
-    for (int i = 0; i < proc_hi; i++)
-        if (procs[i].state != P_UNUSED && (procs[i].cwd.ip == ip || procs[i].root.ip == ip))
-            return 1;
-    return 0;
-}
-
-/* /proc/<pid> goes. Its files go as any file does (fs_unlink); its
-   directories too, here, unless something in it is still held: that
-   points at them (parent, dparent), so then they stay. */
+/* /proc/<pid> goes. Its files and directories go as any do (fs_unlink,
+   fs_rmdir): what is held or some process is in, once it is not */
 void procfs_remove(int pid)
 {
-    char path[16];
-    struct inode *dir, *dirs[8];
-    int n = 0, any = 0;
-    ksnprintf(path, sizeof path, "%d", pid);
     cred_kernel(1);
-    if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) == 0 && (dir->mode & S_IFMT) == S_IFDIR) {
-        any = held(dir);
-        for (struct dentry *d = dir->children; d; d = d->next) {
-            any |= held(d->inode);
-            if ((d->inode->mode & S_IFMT) == S_IFDIR && n < 7)
-                dirs[n++] = d->inode;
-            for (struct dentry *l = d->inode->dyn_lookup ? d->inode->children : 0; l; l = l->next)
-                any |= held(l->inode);  /* (an fd or ns link: it names its directory) */
-        }
-        dirs[n++] = dir;
-    }
     remove_entries(pid);
-    if (n && !any && fs_lookup(fs_ipath(mount_procroot()), path, &dir) < 0)
-        for (int i = 0; i < n; i++)
-            fs_inode_free(dirs[i]);
     cred_kernel(0);
 }
 

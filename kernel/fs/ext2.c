@@ -2730,6 +2730,8 @@ static int dir_add(struct inode *dir, const char *name, size_t len, uint32_t ino
     struct ext2_fs *fs = dir->sb;
     if (len > 255)
         return -ENAMETOOLONG;
+    if (!dir->nlink)
+        return -ENOENT;                 /* (removed, but someone is still in it: as Linux) */
     dir_prepare(dir);
     struct add_arg a = { name, len, ino, ftype(mode), 0 };
     int r = dir_walk(dir, add_fn, &a);

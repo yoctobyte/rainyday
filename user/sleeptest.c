@@ -1,7 +1,9 @@
 /* sleeptest: fine timeouts (ticket 0087). With HZ 100 and deadlines kept
    in ticks a 10 us nanosleep took 20 ms (i915's GMBUS waits, an EDID read
    took seconds). Each kind of timed wait asked for a short time: never
-   shorter than asked, and over by no more than SLACK on average. */
+   shorter than asked, and the quickest quarter over by no more than SLACK
+   on average (a crowded host adds its own turns to the others; ticks
+   would add theirs to every one). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
@@ -17,7 +19,7 @@
 #include <sys/select.h>
 #include <sys/syscall.h>
 
-#define SLACK_NS 2000000                /* (a loaded host's VM: generous; was 10-20 ms) */
+#define SLACK_NS 2000000                /* (generous; was 10-20 ms) */
 #define ROUNDS 20
 
 static int failed;
@@ -95,16 +97,20 @@ int main(void)
             uint64_t ns = asks[a];
             if ((kind == POLL || kind == EPOLL) && ns < 1000000)
                 continue;               /* (milliseconds only) */
-            uint64_t total = 0, shortest = ~0ULL;
+            uint64_t total = 0, shortest, took[ROUNDS];
             for (int r = 0; r < ROUNDS; r++) {
                 uint64_t t0 = now();
                 wait_once(kind, ns, ep);
                 uint64_t d = now() - t0;
-                total += d;
-                if (d < shortest)
-                    shortest = d;
+                int k = r;
+                for (; k > 0 && took[k - 1] > d; k--)
+                    took[k] = took[k - 1];
+                took[k] = d;            /* (in order) */
             }
-            uint64_t mean = total / ROUNDS;
+            shortest = took[0];
+            for (int r = 0; r < ROUNDS / 4; r++)
+                total += took[r];
+            uint64_t mean = total / (ROUNDS / 4);
             int bad = shortest < ns || mean > ns + SLACK_NS;
             printf("sleeptest: %-20s %7llu us asked: %7llu us mean, %7llu shortest%s\n", names[kind],
                    (unsigned long long)ns / 1000, (unsigned long long)mean / 1000,

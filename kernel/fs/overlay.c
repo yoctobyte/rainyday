@@ -1175,6 +1175,19 @@ int ovl_uses(const void *sb)
     return 0;
 }
 
+/* the same, a RAM filesystem's: they have no sb, but each its st_dev */
+int ovl_uses_dev(uint32_t dev)
+{
+    for (struct ovl *o = ovls; o; o = o->next) {
+        if ((o->upper && !o->upper->ops && o->upper->dev == dev) || (o->work && !o->work->ops && o->work->dev == dev))
+            return 1;
+        for (int i = 0; i < o->nlower; i++)
+            if (!o->lower[i]->ops && o->lower[i]->dev == dev)
+                return 1;
+    }
+    return 0;
+}
+
 const char *ovl_opts(const struct inode *root) { return ((const struct ovl *)root->sb)->opts; }
 
 /* the layer statfs tells of */

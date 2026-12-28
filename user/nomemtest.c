@@ -506,6 +506,20 @@ static int once(size_t k, int n, int seed)
     return -1;
 }
 
+/* the blocks more than before; some go a little later (connections in
+   TIME_WAIT: 2 s) */
+static long left(long before)
+{
+    long n = 0;
+    for (int i = 0; i < 40; i++) {
+        if ((n = blocks() - before) <= 0)
+            break;
+        struct timespec ts = { 0, 100000000 };
+        nanosleep(&ts, 0);
+    }
+    return n;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--exit"))
@@ -537,26 +551,20 @@ int main(int argc, char **argv)
         long before = blocks();
         for (int i = 0; i < PLAIN; i++)
             once(k, 0, i);
-        long plain = blocks() - before;
-        if (before && plain > PLAIN / 2) {
-            printf("nomemtest: FAIL %s leaves %ld blocks behind in %d runs with memory\n", kinds[k].name, plain, PLAIN);
-            bad = 1;
-        }
+        long plain = left(before);
         before = blocks();
         for (int r = 0; can && r < rounds * 9; r++) {
             int v = once(k, rates[r % 9], r);
             n[v < 0 ? 3 : v]++;
         }
-        struct timespec ts = { 0, 300000000 };
-        nanosleep(&ts, 0);
-        long after = blocks() - before;
+        long after = left(before);
         if (once(k, 0, 0)) {
             printf("nomemtest: FAIL %s, with memory again\n", kinds[k].name);
             bad = 1;
         }
         printf("nomemtest: (%s: %d runs whole, %d with calls refused, %d killed; blocks %+ld, without failures %+ld)\n", kinds[k].name,
                n[0], n[1], n[2], after, plain);
-        if (before && after > plain * rounds * 9 / PLAIN + 20) {
+        if (before && (plain > PLAIN / 2 || after > (plain > 0 ? plain : 0) + 20)) {
             printf("nomemtest: FAIL %s leaves blocks behind\n", kinds[k].name);
             bad = 1;
         }

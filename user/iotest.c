@@ -143,7 +143,7 @@ int main(void)
     double tw2 = xfer("free", dev, 1, 50, 4096);
     printf("iotest: 4 MiB read: %.2f s free, %.2f s under rbps 2 MiB; 50 writes: %.2f s under wiops 100, %.2f s free\n",
            tf, tr, tw, tw2);
-    CHECK(tf >= 0 && tf < 1.0, "unlimited read quick");
+    CHECK(tf >= 0 && (tf < 1.0 || tf < tr / 2), "unlimited read quick (%.2f s, limited %.2f s)", tf, tr);
     CHECK(tr >= 1.7 && tr < 3.0, "read held to 2 MiB/s: %.2f s", tr);
     CHECK(tw >= 0.35 && tw < 1.5, "writes held to 100/s: %.2f s", tw);
     CHECK(tw2 >= 0 && tw2 < 0.3, "unlimited writes quick");

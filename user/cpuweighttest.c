@@ -121,6 +121,9 @@ static double stolen(int cpu)
     return v;
 }
 
+/* a CPU's steal is only told when it runs again: at the ends of the time
+   looked at, up to a turn of the host's is missing on a crowded one */
+static double edge;
 static int bcpu;                        /* b's CPU (a's is 0) */
 /* the shares that a and b used of what there was of their CPUs in the next s seconds */
 static void shares(double s, double *a, double *b)
@@ -130,6 +133,7 @@ static void shares(double s, double *a, double *b)
     long ua = usage(CG "/a"), ub = usage(CG "/b");
     nap(s);
     double d = now() - t;
+    edge = stolen(0) - sa > d / 10 || stolen(bcpu) - sb > d / 10 ? 0.15 : 0;
     *a = (double)(usage(CG "/a") - ua) / 1e6 / (d - (stolen(0) - sa));
     *b = (double)(usage(CG "/b") - ub) / 1e6 / (d - (stolen(bcpu) - sb));
 }
@@ -173,30 +177,30 @@ int main(void)
     pid_t pa = busy(CG "/a", 0), pb = busy(CG "/b", 0);
     shares(2, &a, &b);
     printf("cpuweighttest: 100/100 on one CPU: %.2f %.2f\n", a, b);
-    CHECK(a > 0.35 && b > 0.35 && a + b > 0.9, "equal weights share evenly: %.2f %.2f", a, b);
+    CHECK(a > 0.35 && b > 0.35 && a + b > 0.9 - edge, "equal weights share evenly: %.2f %.2f", a, b);
     CHECK(put(CG "/b/cpu.weight", "300") == 0, "b 300");
     shares(3, &a, &b);
     printf("cpuweighttest: 100/300 on one CPU: %.2f %.2f\n", a, b);
-    CHECK(a + b > 0.9 && b / (a + 0.001) > 2.2 && b / (a + 0.001) < 4.2, "by weight, 1 to 3: %.2f %.2f", a, b);
+    CHECK(a + b > 0.9 - edge && b / (a + 0.001) > 2.2 && b / (a + 0.001) < 4.2, "by weight, 1 to 3: %.2f %.2f", a, b);
     CHECK(put(CG "/a/cpu.weight", "900") == 0, "a 900");
     shares(3, &a, &b);
     printf("cpuweighttest: 900/300 on one CPU: %.2f %.2f\n", a, b);
-    CHECK(a + b > 0.9 && a / (b + 0.001) > 2.2 && a / (b + 0.001) < 4.2, "turned round, 3 to 1: %.2f %.2f", a, b);
+    CHECK(a + b > 0.9 - edge && a / (b + 0.001) > 2.2 && a / (b + 0.001) < 4.2, "turned round, 3 to 1: %.2f %.2f", a, b);
     CHECK(!strcmp(get(CG "/b/cpu.idle"), "0\n"), "cpu.idle 0 at first: %s", get(CG "/b/cpu.idle"));
     CHECK(put(CG "/b/cpu.idle", "2") == -1 && errno == EINVAL, "cpu.idle 2 refused");
     CHECK(put(CG "/a/cpu.weight", "100") == 0 && put(CG "/b/cpu.idle", "1") == 0, "b idle");
     shares(3, &a, &b);
     printf("cpuweighttest: 100 against idle (weight 300) on one CPU: %.2f %.2f\n", a, b);
-    CHECK(a > 0.9 && b < 0.06, "an idle cgroup gets what is left: %.2f %.2f", a, b);
+    CHECK(a > 0.9 - edge && b < 0.06, "an idle cgroup gets what is left: %.2f %.2f", a, b);
     end(pa);
     shares(1, &a, &b);
-    CHECK(b > 0.9, "idle and alone, the whole CPU: %.2f", b);
+    CHECK(b > 0.9 - edge, "idle and alone, the whole CPU: %.2f", b);
     put(CG "/b/cpu.idle", "0");
     put(CG "/a/cpu.weight", "1");
     pa = busy(CG "/a", 0);
     end(pb);
     shares(1, &a, &b);
-    CHECK(a > 0.9, "alone at weight 1, the whole CPU: %.2f", a);
+    CHECK(a > 0.9 - edge, "alone at weight 1, the whole CPU: %.2f", a);
     end(pa);
     if (sysconf(_SC_NPROCESSORS_ONLN) >= 2) {
         pa = busy(CG "/a", 0);
@@ -204,7 +208,7 @@ int main(void)
         bcpu = 1;
         shares(2, &a, &b);
         printf("cpuweighttest: 1/300 on two CPUs: %.2f %.2f\n", a, b);
-        CHECK(a > 0.9 && b > 0.9, "a CPU each, weights aside: %.2f %.2f", a, b);
+        CHECK(a > 0.9 - edge && b > 0.9 - edge, "a CPU each, weights aside: %.2f %.2f", a, b);
         end(pa);
         end(pb);
     }

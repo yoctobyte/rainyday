@@ -124,7 +124,10 @@ struct inode {
        1: an entry, 0: no more, or an error */
     int (*dyn_next)(struct file *f, uint64_t *pos, char *name, size_t n, uint64_t *ino, uint32_t *mode);
     uint32_t (*dyn_nlink)(struct inode *ip);   /* its link count now (procfs's task/: 2 + threads), or 0 */
-    struct inode *dparent;      /* the directory of its last link (to name its path) */
+    struct inode *dparent;      /* the directory of its last link (to name its path); a RAM one: by fs_named */
+    int kids;                   /* a RAM directory: the inodes whose dparent it is */
+    struct inode *dead_next;    /* on the list of the dead still in use (inode_reclaim) */
+    uint8_t dead;
     /* a disk filesystem's inode */
     struct fs_ops *ops;
     void *sb;                   /* its filesystem (0: ramfs) */
@@ -321,7 +324,13 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
 int fs_unlink(struct path cwd, const char *path);
 struct inode *fs_kernel_file(struct inode *dir, const char *name, uint32_t mode);  /* a RAM directory's own file, made by the kernel */
 void fs_inode_free(struct inode *ip);   /* an inode nothing reaches: freed */
-void inode_reclaim(struct inode *ip);   /* freed if nothing names or holds it (not a directory) */
+void inode_reclaim(struct inode *ip);   /* freed if nothing names or holds it */
+void fs_named(struct inode *ip, struct inode *dir);     /* dir is now the directory of its name */
+void fs_tree_free(struct inode *top);   /* a RAM filesystem no longer mounted: all of it, but what is held */
+void inode_sweep(void);
+void fs_sweep(void);                    /* removed directories, unmounted mounts: those no longer used freed */
+void mount_hold(struct mount *m);       /* a file's, a program's: m (or 0) stays while held */
+void mount_drop(struct mount *m);
 int fs_symlink(struct path cwd, const char *path, const char *target);
 long fs_gen(struct inode *ip, char **out);    /* a generated file's text (kmalloc'd), its length */
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
@@ -381,6 +390,7 @@ int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range);   /*
 uint64_t fs_resident(struct inode *ip);  /* a RAM file's pages that exist */
 int fs_truncate(struct inode *ip, uint64_t size);
 int fs_path(struct path dir, char *buf, size_t n);     /* the absolute path of a directory */
+int fs_removed(struct path p);          /* a directory with no name left */
 int fs_inner_path(struct inode *ip, char *buf, size_t n);  /* its path in its own filesystem */
 int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n);  /* any inode's path, if it has one */
 int fs_lookup_nofollow(struct path cwd, const char *path, struct inode **out);

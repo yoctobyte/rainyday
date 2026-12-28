@@ -104,3 +104,4 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   the extent ordering: 440 cuts clean, 0 fsynced bytes wrong. The stall:
   3 in the ~380 cuts before, 0 in the 372 since (and 0 in 513 fresh
   boots); not caught again, the diagnostics stay in.
+- 2026-12-28: cpu.weight on a crowded host: the history was halved every 100 ms by the clock, of which the host may leave 40; 3 to 1 came out as 0.59 to 0.41. It goes by the time there was now (stolen_most): cpuweighttest and cpumaxtest 5 of 5 each at load 40 on seven, before 0 of 4 and 3 of 4. kproftest, cpumaxtest, cpuweighttest, sleeptest and iotest allow for stolen time where they compared with the clock.

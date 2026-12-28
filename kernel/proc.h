@@ -281,6 +281,12 @@ struct proc {
     /* files */
     struct fdtable *fdt;        /* descriptors, shared by threads */
     struct ns *ns[8];           /* its namespaces, by NS_* (ns.c); 0: the first one */
+    /* the places its call's path walks started from and came to: they may
+       be removed or unmounted while it sleeps, but not freed */
+#define WALKED 8
+    struct path walked[WALKED];
+    uint8_t nwalked;            /* (of them the last WALKED) */
+    uint8_t walk_dead;          /* one of them was all that kept a dead one: swept as the call ends */
     uint32_t walk_resolve;      /* openat2's RESOLVE_ flags, for the path walk (fs/ramfs.c) while it opens */
     int exec_gains;             /* EXEC_*: in an exec whose image its caller may not see (yet): no ptrace, mem or core */
 #define EXEC_GAINS  1           /* it gains privilege: until its ids are the new ones */
@@ -741,6 +747,7 @@ long proc_execve(const char *path, char *const argv[], char *const envp[]);
 long proc_execveat(struct path dir, struct inode *ip, const char *path, char *const argv[],
                    char *const envp[]);
 long proc_unshare(uint64_t flags);
+int procs_at(struct mount *m, struct inode *ip);    /* is one in mount m, or (m 0) in the directory ip? */
 void fs_set_cwd(struct path p);         /* the working directory, root, umask of current and those it shares them with */
 void fs_set_root(struct path p);
 void fs_set_umask(uint32_t m);
@@ -748,6 +755,7 @@ int fs_is_shared(struct proc *p);       /* another process or thread shares them
 long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rusage_va);
 long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigned long rusage_va);
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ns */
+uint64_t stolen_most(void);              /* ns the host took of the CPU it took most of */
 void thread_times(struct proc *q, uint64_t *utime, uint64_t *stime);
 extern int randomize_va_space;          /* elf.c: ASLR, as the sysctl says */
 void acct_enter(struct proc *p);        /* into the kernel from user mode */

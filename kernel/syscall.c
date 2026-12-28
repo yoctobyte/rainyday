@@ -245,7 +245,7 @@ static long open_path(struct path dir, const char *path, int flags)
     struct file *f = file_open_path(at.ip, flags & (O_DIRECTORY | O_NOFOLLOW));
     if (!f)
         return -ENOMEM;
-    f->mnt = at.mnt ? at.mnt : mount_find(at.ip);
+    mount_hold(f->mnt = at.mnt ? at.mnt : mount_find(at.ip));
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
@@ -352,7 +352,7 @@ static long open_found(struct path at, int flags, int created)
             return r;
         }
     }
-    f->mnt = at.mnt;
+    mount_hold(f->mnt = at.mnt);
     f->ll_notrunc = (uint8_t)ll_notrunc;
     f->ll_noioctl = (uint8_t)ll_noioctl;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
@@ -1396,7 +1396,7 @@ static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags
         struct file *f = file_open_path(ip, flags & (O_DIRECTORY | O_NOFOLLOW));
         if (!f)
             return -ENOMEM;
-        f->mnt = mt;
+        mount_hold(f->mnt = mt);
         int fd = fd_install(f, 0, flags & O_CLOEXEC);
         if (fd < 0)
             file_close(f);
@@ -1884,6 +1884,8 @@ static long sys_ftruncate(long fd, int64_t size)
 
 static long sys_getcwd(unsigned long buf, uint64_t n)
 {
+    if (fs_removed(current->cwd))
+        return -ENOENT;
     uint64_t kn = n < PATH_MAX ? n : PATH_MAX;
     char *k = kmalloc(kn ? kn : 1);
     if (!k)
@@ -2244,7 +2246,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         struct file *s = file_open_dev(node, (int)(arg & (O_ACCMODE | 0400 /* O_NOCTTY */ | O_NONBLOCK | O_APPEND)), &err);
         if (!s)
             return err;
-        s->mnt = mount_find(mount_ptsroot());   /* (on devpts, for fstatfs) */
+        mount_hold(s->mnt = mount_find(mount_ptsroot()));   /* (on devpts, for fstatfs) */
         int fd = fd_install(s, 0, (arg & O_CLOEXEC) != 0);
         if (fd < 0)
             file_close(s);
@@ -6161,6 +6163,16 @@ static long nolock_dispatch(struct proc *me, struct trapframe *tf)
     return -ENOSYS;
 }
 
+/* the call is over: the places it walked to are no longer held for it */
+static void walk_done(struct proc *me)
+{
+    me->nwalked = 0;
+    if (me->walk_dead) {
+        me->walk_dead = 0;
+        fs_sweep();
+    }
+}
+
 static long syscall_dispatch1(struct trapframe *tf)
 {
     struct proc *me = current;
@@ -6195,6 +6207,7 @@ static long syscall_dispatch1(struct trapframe *tf)
             skip = seccomp_enter(tf);
         r = skip ? (long)tf_ret(tf) : dispatch(tf);
         fd_release_held(me);
+        walk_done(me);
         me->net_use = 0;
         kstack_check(me);
         ustack_check(me);
@@ -6214,6 +6227,7 @@ static long syscall_dispatch1(struct trapframe *tf)
     uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
     r = dispatch(tf);
     fd_release_held(me);
+    walk_done(me);
     me->net_use = 0;
     kstack_check(me);
     ustack_check(me);

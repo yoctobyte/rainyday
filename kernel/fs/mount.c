@@ -102,10 +102,14 @@ struct mount {
     int group;                          /* its peer group (0: not shared; ticket 0078) */
     int master;                         /* the peer group it is a slave of (0: none) */
     int unbindable;                     /* MS_UNBINDABLE: no bind of it */
+    int holds;                          /* open files, programs run from it, fspick's descriptors */
+    uint8_t dead;                       /* unmounted: on dead_mounts until nothing names it */
+    uint8_t rooted;                     /* root is pinned (a RAM directory may be removed under a bind of it) */
     char src[64];
 };
 
 static struct mount *mounts;            /* all of them, in every namespace */
+static struct mount *dead_mounts;
 static struct mount *rootmnt;           /* rootfs: the RAM filesystem the kernel started on */
 static uint64_t next_seq = 1;
 static int next_id = 1;
@@ -356,6 +360,17 @@ static int ext2_last(struct mount *m, int force)
 
 /* ---- the table ---- */
 
+/* RAM filesystems whose directories users make and remove: a mount keeps
+   what it shows */
+static void root_pin(struct mount *m)
+{
+    int k = types[m->type].kind;
+    m->rooted = (k == K_TMPFS || k == K_ROOTFS || k == K_DEVTMPFS || k == K_CGROUP) && !m->root->ops &&
+                m->root->heap;
+    if (m->rooted)
+        m->root->pins++;
+}
+
 static struct mount *attach(struct path where, struct inode *root, int type, const char *src, int flags,
                             int *err)
 {
@@ -378,6 +393,7 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
     m->where = where.ip;
     m->root = root;
     m->type = type;
+    root_pin(m);
     m->flags = flags;
     m->ns = where.mnt->ns;
     ksnprintf(m->src, sizeof m->src, "%s", src);
@@ -392,18 +408,81 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
 
 static void group_leave(struct mount *m);
 
-/* m is no longer mounted. Its memory stays: an open file, a working
-   directory or a root may still name it (umount -l, -f); it is then a
-   tree of its own, with nothing above its root. */
+void mount_hold(struct mount *m)
+{
+    if (m)
+        m->holds++;
+}
+
+void mount_drop(struct mount *m)
+{
+    if (m && --m->holds == 0 && m->dead)
+        fs_sweep();
+}
+
+/* does a mount, or one unmounted but in use, show the RAM filesystem dev? */
+static int ram_shown(uint32_t dev)
+{
+    for (int k = 0; k < 2; k++)
+        for (struct mount *c = k ? dead_mounts : mounts; c; c = c->next)
+            if (types[c->type].kind == K_TMPFS && c->root->dev == dev)
+                return 1;
+    return 0;
+}
+
+/* the unmounted mounts nothing names any more: freed, and with the last
+   one of a tmpfs what is in it (not while an overlay has a layer there) */
+static void mounts_sweep(void)
+{
+    static int busy;
+    if (busy)
+        return;                         /* (a file let go of below) */
+    busy = 1;
+    for (struct mount **pp = &dead_mounts; *pp;) {
+        struct mount *m = *pp;
+        int tmp = types[m->type].kind == K_TMPFS;
+        uint32_t dev = tmp ? m->root->dev : 0;
+        if (m->holds || (tmp && ovl_uses_dev(dev)) || procs_at(m, 0)) {
+            pp = &m->next;
+            continue;
+        }
+        *pp = m->next;
+        struct inode *top = m->root;
+        while (tmp && top->parent && top->parent != top)
+            top = top->parent;
+        if (m->rooted)
+            m->root->pins--;
+        if (!tmp)
+            inode_reclaim(m->root);
+        else if (!ram_shown(dev))
+            fs_tree_free(top);
+        kfree(m);
+        pp = &dead_mounts;              /* (the list may have changed meanwhile) */
+    }
+    busy = 0;
+}
+
+void fs_sweep(void)
+{
+    if (dead_mounts)
+        mounts_sweep();
+    inode_sweep();
+}
+
+/* m is no longer mounted. An open file, a working directory or a root may
+   still name it (umount -l, -f): it is then a tree of its own, with
+   nothing above its root, and freed when none does (fs_sweep: called
+   when the work that detached it is done). */
 static int busy(struct mount *m);
 static void detach(struct mount *m)
 {
     int ov = types[m->type].kind == K_OVERLAY, used = ov && busy(m);
     for (struct mount *c = ov ? mounts : 0; c; c = c->next)
         used |= c != m && types[c->type].kind == K_OVERLAY && c->root->sb == m->root->sb;
-    if (m->parent != m)                 /* (a namespace's bottom mount is on nothing: its
+    if (m->parent != m || !m->ns)       /* (a namespace's bottom mount is on nothing: its
                                            "where" is its own root, another's mount point) */
         m->where->mountpoint--;
+    struct inode *where = m->parent != m ? m->where : 0;
     for (struct mount **pp = &mounts; *pp; pp = &(*pp)->next)
         if (*pp == m) {
             *pp = m->next;
@@ -419,6 +498,11 @@ static void detach(struct mount *m)
         inode_drop(m->root);
     if (ov)
         ovl_umount(m->root, !used);     /* (its last mount, and nothing in it used) */
+    m->next = dead_mounts;
+    dead_mounts = m;
+    m->dead = 1;
+    if (where && !where->ops)
+        inode_reclaim(where);           /* (removed in another namespace, this mount on it) */
 }
 
 static int ext2_last(struct mount *m, int force);
@@ -764,6 +848,8 @@ struct mount *mount_ns_copy(struct ns *from, struct ns *to)
     r->parent = r;
     r->ns = to;
     r->copy = 0;
+    r->holds = 0;
+    root_pin(r);
     r->next = mounts;
     mounts = r;
     old->copy = r;
@@ -797,6 +883,7 @@ void mount_ns_free(struct ns *ns)
     if (ns->mnt.root)
         detach_tree(ns->mnt.root);
     ns->mnt.root = 0;
+    fs_sweep();
 }
 
 /* a place in the namespace just copied: the same place in the copy */
@@ -1179,9 +1266,18 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
     struct inode *root;
     struct ext2_fs *fresh;
     int ro = f & MNT_RDONLY;
-    if ((r = make_root(&t, dev, opts, &ro, 0, &root, &fresh)) < 0)
+    /* (an overlay walks to each of its layers: more places than a call
+       holds on to by itself) */
+    where.ip->pins++;
+    mount_hold(where.mnt);
+    r = make_root(&t, dev, opts, &ro, 0, &root, &fresh);
+    where.ip->pins--;
+    if (r < 0) {
+        mount_drop(where.mnt);
         return r;
+    }
     struct mount *made = attach(where, root, t, (const char *)src, f | (ro ? MNT_RDONLY : 0), &r);
+    mount_drop(where.mnt);
     if (!made) {
         if (fresh)
             ext2_umount(fresh, 1);
@@ -1191,6 +1287,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
             autofs_umount(root);
         if (types[t].kind == K_OVERLAY)
             ovl_umount(root, 1);
+        if (types[t].kind == K_TMPFS)
+            fs_tree_free(root);
         return r;
     }
     return propagate_mount(made->parent, made);
@@ -1234,7 +1332,7 @@ long sys_umount(unsigned long target, int flags)
     else
         detach(m);
     loop_released(bd);                  /* (a loop device set to clear itself) */
-    /* a tmpfs's contents go with it; open files keep their inodes */
+    fs_sweep();
     return 0;
 }
 
@@ -1616,6 +1714,7 @@ static struct mount *anon_new(struct inode *root, int type, const char *src, int
     m->where = m->root = root;
     root->mountpoint++;
     m->type = type;
+    root_pin(m);
     m->flags = flags;
     ksnprintf(m->src, sizeof m->src, "%s", src);
     m->next = mounts;
@@ -1638,6 +1737,7 @@ void mount_anon_close(void *pm)
     struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
     detach_tree(m);
     loop_released(bd);
+    fs_sweep();
 }
 
 void mount_ctx_close(void *pc)
@@ -1647,6 +1747,7 @@ void mount_ctx_close(void *pc)
         return;
     if (c->anon)
         mount_anon_close(c->anon);
+    mount_drop(c->pick);
     kfree(c);
 }
 
@@ -1657,11 +1758,13 @@ static long tree_fd(struct mount *m, struct inode *ip, int own, int cloexec)
     struct file *f = file_open_path(ip, 0);
     if (!f)
         return -ENOMEM;
-    f->mnt = m;
+    mount_hold(f->mnt = m);
     f->priv = own ? m : 0;
     int fd = fd_install(f, 0, cloexec);
-    if (fd < 0)
+    if (fd < 0) {
+        f->priv = 0;                    /* (m stays the caller's) */
         file_close(f);
+    }
     return fd;
 }
 
@@ -1721,7 +1824,7 @@ long sys_fspick(long dfd, uint64_t path, unsigned flags)
         return -ENOMEM;
     c->type = p.mnt->type;
     c->phase = CTX_PICKED;
-    c->pick = p.mnt;
+    mount_hold(c->pick = p.mnt);
     c->ro = ext2_of(p.mnt) && ext2_readonly(ext2_of(p.mnt));
     return ctx_fd(c, flags & FSPICK_CLOEXEC);
 }
@@ -1768,6 +1871,8 @@ static int ctx_create(struct fsctx *c, int excl)
             ext2_umount(fresh, 1);
         if (types[t].kind == K_OVERLAY)
             ovl_umount(root, 1);
+        if (types[t].kind == K_TMPFS)
+            fs_tree_free(root);
         return -ENOMEM;
     }
     c->type = t;

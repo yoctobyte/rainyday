@@ -1291,6 +1291,11 @@ static long opt_num(const char *opts, const char *name, int base)
     return -1;
 }
 
+int fuse_inode(const struct inode *ip)
+{
+    return ip->ops == &fuse_ops;
+}
+
 int fuse_mount(const char *opts, struct inode **root)
 {
     long fd = opt_num(opts, "fd", 10), mode = opt_num(opts, "rootmode", 8);

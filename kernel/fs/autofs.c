@@ -286,7 +286,7 @@ long autofs_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         struct file *nf = file_open_path(top.ip, O_DIRECTORY);
         if (!nf)
             return -ENOMEM;
-        nf->mnt = top.mnt;
+        mount_hold(nf->mnt = top.mnt);
         int fd = fd_install(nf, 0, 1);
         if (fd < 0) {
             file_close(nf);

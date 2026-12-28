@@ -12,6 +12,7 @@
 #include "../cgroup.h"
 #include "../bpfdev.h"
 #include "autofs.h"
+#include "../fuse.h"
 
 static int dotname(const char *name, size_t len);
 
@@ -201,6 +202,8 @@ unsigned long dentry_cookie(void)
 
 static int dir_add(struct inode *dir, const char *name, size_t len, struct inode *ip)
 {
+    if (!dir->nlink)
+        return -ENOENT;                 /* (removed, but someone is still in it: as Linux) */
     struct dentry *d = kmalloc(sizeof *d);
     char *copy = kmalloc(len + 1);
     if (!d || !copy) {
@@ -217,8 +220,25 @@ static int dir_add(struct inode *dir, const char *name, size_t len, struct inode
     dir->children = d;
     if ((ip->mode & S_IFMT) == S_IFDIR)
         ip->parent = dir;
-    ip->dparent = dir;
+    fs_named(ip, dir);
     return 0;
+}
+
+/* ip's name is in dir now (0: in none). A RAM directory counts the inodes
+   that point at it: it is not freed before them (an open file's, removed
+   with its directory; a file with a name left elsewhere) */
+void fs_named(struct inode *ip, struct inode *dir)
+{
+    struct inode *old = ip->dparent;
+    ip->dparent = dir;
+    if (ip->ops)
+        return;
+    if (dir)
+        dir->kids++;
+    if (old) {
+        old->kids--;
+        inode_reclaim(old);
+    }
 }
 
 /* A lookup follows at most MAXSYMLINKS links in all (Linux's 40: ELOOP
@@ -300,6 +320,16 @@ static int under(struct path ip, struct path root)
     return 0;
 }
 
+/* the current call holds on to p until it ends */
+static void walked(struct path p)
+{
+    if (!current)
+        return;
+    current->walked[current->nwalked % WALKED] = p;
+    if (++current->nwalked == 2 * WALKED)
+        current->nwalked = WALKED;
+}
+
 static int walk_links(struct path cwd, const char *path, int want_parent, struct linkwalk *lw,
                       struct path *out, const char **last, size_t *last_len)
 {
@@ -309,6 +339,8 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
     struct path ip = (*path == '/') ? proot : cwd;
     if (!ip.mnt)
         ip.mnt = mount_find(ip.ip);     /* (none: no mounts crossed) */
+    if (*path != '/' && (!current || cwd.ip != current->cwd.ip))
+        walked(ip);                     /* (a descriptor's: another thread may close it) */
     const char *p = path;
     /* openat2's flags, checked in this walk, the open's own: a check made
        in a walk of its own before could be raced (a link swapped in, a
@@ -452,6 +484,8 @@ static int walk(struct path cwd, const char *path, int want_parent, struct path 
     lw.count = lw.depth = 0;
     lw.text = 0;
     int r = walk_links(cwd, path, want_parent, &lw, out, last, last_len);
+    if (r == 0)
+        walked(*out);
     linkwalk_end(&lw);
     return r;
 }
@@ -585,7 +619,7 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
         *link = d->next;
         kfree(d->name);
         kfree(d);
-        kfree(ip);
+        fs_inode_free(ip);
         return r;
     }
     if ((mode & S_IFMT) == S_IFDIR)
@@ -614,12 +648,17 @@ int fs_symlink(struct path cwd, const char *path, const char *target)
             owned(dir, ip, name, len);
         return pr;
     }
+    char *text = kstrdup(target);       /* (first: no link without its text) */
+    if (!text)
+        return -ENOMEM;
     int r = fs_create(cwd, path, S_IFLNK | 0777, &ip);
-    if (r < 0)
+    if (r < 0) {
+        kfree(text);
         return r;
-    ip->link = kstrdup(target);
+    }
+    ip->link = text;
     ip->size = strlen(target);
-    return ip->link ? 0 : -ENOMEM;
+    return 0;
 }
 
 int fs_unlink(struct path cwd, const char *path)
@@ -1069,6 +1108,15 @@ uint64_t fs_resident(struct inode *ip)
     return n;
 }
 
+/* a directory with no name left, seen by who is still in it (a FUSE
+   server may say 0 links of any). Not the root of a mount: a bind of it
+   is named by where it is mounted */
+int fs_removed(struct path p)
+{
+    return !p.ip->nlink && (p.ip->mode & S_IFMT) == S_IFDIR && !fuse_inode(p.ip) &&
+           !(p.mnt && mount_root_inode(p.mnt) == p.ip);
+}
+
 /* dir's absolute path, written from the end of buf back to its start:
    the length with the 0, or -ERANGE (buf then holds ""). No depth limit
    but the buffer's. */
@@ -1082,6 +1130,9 @@ int fs_path(struct path dir, char *buf, size_t n)
         p.mnt = mount_find(p.ip);
     size_t pos = n - 1;
     buf[pos] = 0;
+    if (fs_removed(p) && n > 11)        /* (as Linux's d_path) */
+        memcpy(buf + (pos -= 10), " (deleted)", 10);
+    int named = 0;
     for (int guard = 0; !same(p, proot); guard++) {
         if (guard > 65536)
             goto range;                 /* (a loop: never) */
@@ -1100,9 +1151,10 @@ int fs_path(struct path dir, char *buf, size_t n)
         pos -= len;
         memcpy(buf + pos, name, len);
         buf[--pos] = '/';
+        named = 1;
         p.ip = parent;
     }
-    if (pos == n - 1) {                 /* the root */
+    if (!named) {                       /* the root */
         if (n < 2)
             goto range;
         buf[--pos] = '/';
@@ -1279,9 +1331,14 @@ int fs_rmdir(struct path cwd, const char *path)
     *link = d->next;
     dir->nlink--;
     d->inode->nlink = 0;                /* open descriptors keep the inode */
-    removed(dir, name, len, d->inode);
-    kfree(d->name);
+    struct inode *gone = d->inode;
+    removed(dir, name, len, gone);
+    if (!gone->dname)
+        gone->dname = d->name;          /* (a process still in it: "/dir/name (deleted)") */
+    else
+        kfree(d->name);
     kfree(d);
+    inode_reclaim(gone);
     return 0;
 }
 
@@ -1388,7 +1445,7 @@ int fs_rename(struct path obase, const char *oldpath, struct path nbase, const c
         else
             fsn_self(dst, FSN_ATTRIB);
     }
-    src->dparent = ndir;
+    fs_named(src, ndir);
     if (src->dname) {                   /* the name it is now found under */
         char *n = kmalloc(nlen + 1);
         if (n) {
@@ -1408,25 +1465,26 @@ static int ram_rename(struct inode *odir, const char *oname, size_t olen, struct
                       size_t nlen)
 {
     struct dentry **olink = dir_slot(odir, oname, olen);
-    if (!olink)
-        return -ENOENT;
+    if (!olink || !ndir->nlink)
+        return -ENOENT;                 /* (or into a removed directory) */
     struct dentry *d = *olink;
     struct inode *ip = d->inode;
     int isdir = (ip->mode & S_IFMT) == S_IFDIR;
     if (isdir && fs_is_ancestor(ip, ndir))
         return -EINVAL;
+    char *copy = kmalloc(nlen + 1);     /* (before anything is dropped) */
+    if (!copy)
+        return -ENOMEM;
+    memcpy(copy, nname, nlen);
+    copy[nlen] = 0;
     struct dentry **nlink_ = dir_slot(ndir, nname, nlen);
     if (nlink_) {
         struct dentry *t = *nlink_;
-        if (t == d)
-            return 0;
         int tdir = (t->inode->mode & S_IFMT) == S_IFDIR;
-        if (isdir && !tdir)
-            return -ENOTDIR;
-        if (!isdir && tdir)
-            return -EISDIR;
-        if (tdir && t->inode->children)
-            return -ENOTEMPTY;
+        if (t == d || (isdir && !tdir) || (!isdir && tdir) || (tdir && t->inode->children)) {
+            kfree(copy);
+            return t == d ? 0 : isdir && !tdir ? -ENOTDIR : !isdir ? -EISDIR : -ENOTEMPTY;
+        }
         /* drop the target */
         *nlink_ = t->next;
         if (tdir) {
@@ -1443,11 +1501,6 @@ static int ram_rename(struct inode *odir, const char *oname, size_t olen, struct
         d = *olink;
     }
     /* move the entry: new name, new directory */
-    char *copy = kmalloc(nlen + 1);
-    if (!copy)
-        return -ENOMEM;
-    memcpy(copy, nname, nlen);
-    copy[nlen] = 0;
     *olink = d->next;
     kfree(d->name);
     d->name = copy;
@@ -1562,8 +1615,9 @@ int fs_exchange(struct path obase, const char *oldpath, struct path nbase, const
             ndir->nlink--, odir->nlink++;
         }
     }
-    struct inode *ap = a->dparent;
-    a->dparent = b->dparent, b->dparent = ap;
+    struct inode *ap = a->dparent, *bp = b->dparent;
+    fs_named(a, bp);
+    fs_named(b, ap);
     char *an = a->dname;
     a->dname = b->dname, b->dname = an;
     uint32_t cookie = fsn_cookie();
@@ -1637,6 +1691,7 @@ int fs_ll_unlink(struct inode *dir, const char *name, size_t len, int isdir)
     if (isdir) {
         dir->nlink--;
         ip->nlink = 0;
+        inode_reclaim(ip);
         return 0;
     }
     if (--ip->nlink == 0 && !ip->opens)
@@ -1662,7 +1717,7 @@ int fs_ll_rename(struct inode *odir, const char *oname, size_t olen, struct inod
     int r = ram_rename(odir, oname, olen, ndir, nname, nlen);
     struct inode *ip;
     if (r == 0 && dir_lookup(ndir, nname, nlen, &ip) == 0)
-        ip->dparent = ndir;
+        fs_named(ip, ndir);
     return r;
 }
 
@@ -1754,5 +1809,38 @@ void fs_inode_free(struct inode *ip)
     xattr_drop(ip);
     kfree(ip->acl[0]);
     kfree(ip->acl[1]);
+    if (!ip->ops && ip->dparent)
+        fs_named(ip, 0);                /* (its directory, removed before it: that goes too) */
     kfree(ip);
+}
+
+/* A RAM filesystem whose last mount is gone: every name in it goes, and
+   with it what nothing else holds (a file still mapped goes with its last
+   mapping, and then its directory). From the top, its own parent. */
+void fs_tree_free(struct inode *top)
+{
+    struct inode *dir = top;
+    for (;;) {
+        struct dentry *d = dir->children;
+        if (!d) {
+            if (dir == top)
+                break;
+            dir = dir->parent;          /* (dir, now empty, is the first there) */
+            d = dir->children;
+        } else if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->children) {
+            /* it is taken up again as the first of its parent */
+            dir = d->inode;
+            continue;
+        }
+        struct inode *ip = d->inode;
+        dir->children = d->next;
+        kfree(d->name);
+        kfree(d);
+        ip->nlink = (ip->mode & S_IFMT) == S_IFDIR ? 0 : ip->nlink - 1;
+        if (ip->nlink == 0 && !ip->opens && ip->gone)
+            ip->gone(ip);
+        inode_reclaim(ip);
+    }
+    top->nlink = 0;
+    inode_reclaim(top);
 }

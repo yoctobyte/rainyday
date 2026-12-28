@@ -10,6 +10,18 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
+/* what a virtual machine's host took of all CPUs since the start, in ns */
+static unsigned long long stolen(void)
+{
+    unsigned long long x = 0;
+    FILE *f = fopen("/proc/stat", "r");
+    if (f) {
+        if (fscanf(f, "cpu %*u %*u %*u %*u %*u %*u %*u %llu", &x) != 1) x = 0;
+        fclose(f);
+    }
+    return x * (1000000000ULL / (unsigned long long)sysconf(_SC_CLK_TCK));
+}
+
 int main(void)
 {
     int fd = open("/proc/kprof", O_RDWR);
@@ -18,6 +30,7 @@ int main(void)
     /* kernel work for a second: small reads of /dev/zero */
     struct timespec t0, t;
     clock_gettime(CLOCK_MONOTONIC, &t0);
+    unsigned long long host = stolen();
     int z = open("/dev/zero", O_RDONLY);
     char b[64];
     do {
@@ -26,6 +39,7 @@ int main(void)
         clock_gettime(CLOCK_MONOTONIC, &t);
     } while ((t.tv_sec - t0.tv_sec) * 1000000000L + t.tv_nsec - t0.tv_nsec < 1000000000L);
     (void)!write(fd, "0", 1);
+    host = stolen() - host;                 /* (the lock is held over it; it is not the calls' CPU time) */
     /* the report: this process's read(2)s, counted, their time taken */
     static char rep[65536];
     lseek(fd, 0, SEEK_SET);
@@ -45,7 +59,7 @@ int main(void)
     snprintf(key, sizeof key, "kproftest %d hold%d ", getpid(), (int)SYS_read);
     unsigned long long hc = 0, hns = 0;
     l = strstr(rep, key);
-    if (!l || sscanf(l + strlen(key), "%llu %llu", &hc, &hns) != 2 || hc < cnt / 2 || hns == 0 || hns > ns + ns / 2) {
+    if (!l || sscanf(l + strlen(key), "%llu %llu", &hc, &hns) != 2 || hc < cnt / 2 || hns == 0 || hns > ns + ns / 2 + host) {
         printf("kproftest: FAIL no lock-hold line for our reads (%llu, %llu ns; reads %llu ns)\n", hc, hns, ns);
         fails++;
     }
