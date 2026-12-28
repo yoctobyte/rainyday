@@ -1879,6 +1879,7 @@ static const struct {
     { "sys/net/ipv4/tcp_syncookies", &sc_syncookies, 1u << 1 },
     { "sys/net/ipv4/tcp_rfc1337", &netif.tcp_rfc1337, 3 },
     { "sys/net/ipv4/tcp_sack", &netif.tcp_sack, 3 },
+    { "sys/net/ipv4/tcp_dsack", &netif.tcp_dsack, 3 },
     { "sys/net/ipv4/tcp_early_retrans", &netif.tcp_early_retrans, 1u << 0 | 1u << 3 },
     { "sys/net/ipv4/conf/all/rp_filter", &netif.ip_rp_filter[0], 7 },
     { "sys/net/ipv4/conf/default/rp_filter", &netif.ip_rp_filter[1], 7 },
@@ -1920,6 +1921,8 @@ static long sysctl_choice(struct inode *ip, uint64_t off, void *buf, uint64_t n,
         at = &net_nif()->tcp_rfc1337;
     if (at == &netif.tcp_sack)
         at = &net_nif()->tcp_sack;
+    if (at == &netif.tcp_dsack)
+        at = &net_nif()->tcp_dsack;
     if (at == &netif.tcp_early_retrans)
         at = &net_nif()->tcp_early_retrans;
     int v = *at;

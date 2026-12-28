@@ -156,6 +156,7 @@ struct tcb {
     int nahead;
     /* selective acknowledgement (RFC 2018, 6675): both ends' SYNs offered it */
     uint8_t sack_offer, sack_ok;        /* ours carries the option; both did */
+    struct span dup;                    /* came twice: told of in the next ACK, once (RFC 2883); from == to: nothing */
     uint32_t late[4];                   /* where the last segments past a gap began, the newest first: told in this order */
     struct span sacked[SACKED_MAX];     /* sent, and the peer has them past a gap: sorted, apart, all past snd_una */
     int nsacked;
@@ -380,11 +381,18 @@ static uint32_t sack_rx(struct tcb *t, uint32_t ack, const uint8_t *opt, size_t 
 }
 
 /* the receiver's side: what is here past a gap, as an option (up to four
-   blocks, the newest segment's first, as RFC 2018 wants it) at o; its length */
-static size_t sack_put(const struct tcb *t, uint8_t *o)
+   blocks, the newest segment's first, as RFC 2018 wants it) at o; its length.
+   Before them what came twice, so that the peer knows it sent that again
+   for nothing (RFC 2883: Linux's then takes back its smaller window) */
+static size_t sack_put(struct tcb *t, uint8_t *o)
 {
     uint32_t said = 0;
     int n = 0;
+    if (t->dup.from != t->dup.to) {
+        uint32_t v[2] = { htonl(t->dup.from), htonl(t->dup.to) };
+        memcpy(o + 4 + 8 * n++, v, 8);
+        t->dup.from = t->dup.to;
+    }
     for (int k = 0; k < 4 + t->nahead && n < 4; k++) {
         int i = k - 4;
         if (k < 4)
@@ -470,7 +478,7 @@ static __attribute__((noinline)) int send_seg_now(struct tcb *t, uint32_t seq, u
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
     int ws = (flags & F_SYN) && t->ws_offer, sk = (flags & F_SYN) && t->sack_offer;
     size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (sk ? 4 : 0) + (ws ? 4 : 0);
-    if (t->nahead && t->sack_ok && !len && !(flags & (F_SYN | F_RST | F_FIN)))
+    if ((t->nahead || t->dup.from != t->dup.to) && t->sack_ok && !len && !(flags & (F_SYN | F_RST | F_FIN)))
         hl += sack_put(t, seg + sizeof *h);     /* (data goes without: each segment past a gap is answered by itself) */
     t->segs_out++;
     h->sport = htons(t->lport);
@@ -1163,6 +1171,13 @@ static int ack_ok(struct tcb *t, uint32_t ack)
     return !seq_lt(t->snd_max, ack) && !seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale));
 }
 
+/* [from, to) came again */
+static void came_twice(struct tcb *t, uint32_t from, uint32_t to)
+{
+    if (t->sack_ok && net_nif()->tcp_dsack && seq_lt(from, to))
+        t->dup = (struct span){ from, to };
+}
+
 /* Data past a gap, seq not rcv_nxt: kept at its place in rbuf (which the
    window offered: none of it is another's), given with what fills the
    gap. 0: not in the window, or not one to keep (its FIN is not: the
@@ -1174,6 +1189,12 @@ static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *
         (t->state != ESTABLISHED && t->state != FIN_WAIT_1 && t->state != FIN_WAIT_2))
         return 0;
     uint32_t n = room - off < dlen ? room - off : (uint32_t)dlen;
+    for (int i = 0; i < t->nahead; i++) /* (what of it is here already: the first such part) */
+        if (seq_lt(seq, t->ahead[i].to) && seq_lt(t->ahead[i].from, seq + n)) {
+            came_twice(t, seq_lt(seq, t->ahead[i].from) ? t->ahead[i].from : seq,
+                       seq_lt(seq + n, t->ahead[i].to) ? seq + n : t->ahead[i].to);
+            break;
+        }
     if (span_add(t->ahead, &t->nahead, AHEAD_MAX, seq, seq + n) < 0)
         return 1;                       /* (too many gaps: dropped, and told where we are) */
     uint32_t at = (t->rhead + t->rlen + off) % RBUF, k = RBUF - at < n ? RBUF - at : n;
@@ -1602,6 +1623,7 @@ synchronized:
     /* in the window? Trim what we have */
     if (seq_lt(seq, t->rcv_nxt)) {
         uint32_t dup = t->rcv_nxt - seq;
+        came_twice(t, seq, dup < dlen ? t->rcv_nxt : seq + (uint32_t)dlen);
         if (dup > dlen) {
             /* entirely old: a retransmission. ACK it (with data at once,
                as Linux: no loop of ACKs answering ACKs) */

@@ -512,6 +512,24 @@ static void sacking(void)
     check("the first gap filled: the other left", says(&c, 2100, 1, 3000, 3500, 0, 0));
     data(&c, 2100, 900);
     check("all here: none", says(&c, 3500, 0, 0, 0, 0, 0) && got(&c, 0, 3500));
+    /* what comes twice is told of (RFC 2883), once */
+    data(&c, 3000, 500);
+    check("the last again: told of", says(&c, 3500, 1, 3000, 3500, 0, 0));
+    data(&c, 1000, 500);
+    check("an old one again: told of", says(&c, 3500, 1, 1000, 1500, 0, 0));
+    data(&c, 5000, 500);
+    check("a gap after: only its block", says(&c, 3500, 1, 5000, 5500, 0, 0));
+    data(&c, 5000, 500);
+    check("one past a gap again: it, then its block", says(&c, 3500, 2, 5000, 5500, 5000, 5500));
+    data(&c, 5100, 200);
+    check("a part of it again", says(&c, 3500, 2, 5100, 5300, 5000, 5500));
+    data(&c, 1000, 500);
+    check("an old one, with a gap", says(&c, 3500, 2, 1000, 1500, 5000, 5500));
+    data(&c, 3500, 700);
+    data(&c, 4200, 800);
+    check("the gap filled: none left, and nothing twice", says(&c, 5500, 0, 0, 0, 0, 0) && got(&c, 3500, 2000));
+    data(&c, 5300, 400);
+    check("half of it old", says(&c, 5700, 1, 5300, 5500, 0, 0) && got(&c, 5500, 200));
     close(c.fd);
     quiet(&c);
 

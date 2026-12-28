@@ -120,9 +120,10 @@ static void limits(const char *base)
                  sysctl("max_queued_events", 1, 4) == 0);
     fflush(stdout);
     int go[2], full[2], st;
+    pid_t users[2];
     check("pipes", pipe(go) == 0 && pipe(full) == 0);
     for (int u = 0; u < 2; u++) {       /* two users, both at their limits at once */
-        pid_t p = fork();
+        pid_t p = users[u] = fork();
         if (p)
             continue;
         bad = 0;
@@ -186,17 +187,18 @@ static void limits(const char *base)
     check("both full", read(full[0], b, 1) == 1 && read(full[0], b + 1, 1) == 1);
     close(go[1]);
     for (int u = 0; u < 2; u++)
-        check("a user", wait(&st) > 0 && st == 0);
+        check("a user", waitpid(users[u], &st, 0) == users[u] && st == 0);
     /* all given back at exit: the same user starts at none */
     fflush(stdout);
-    if (fork() == 0) {
+    pid_t next = fork();
+    if (next == 0) {
         bad = 0;
         check("setuid", setuid(4001) == 0);
         for (int i = 0; i < 3; i++)
             check("an instance after exit", inotify_init1(0) >= 0);
         _exit(bad);
     }
-    check("given back", wait(&st) > 0 && st == 0);
+    check("given back", waitpid(next, &st, 0) == next && st == 0);
     check("reset", sysctl("max_user_watches", 1, watches) == 0 && sysctl("max_user_instances", 1, instances) == 0 &&
                    sysctl("max_queued_events", 1, queued) == 0);
     for (int i = 0; i < 2 * MANY; i++) {
@@ -317,7 +319,8 @@ int main(int argc, char **argv)
     /* blocking read wakes on an event from a child */
     int bl = inotify_init();
     int bw = inotify_add_watch(bl, dir, IN_CREATE);
-    if (fork() == 0) {
+    pid_t late = fork();
+    if (late == 0) {
         usleep(50000);
         close(open(f1, O_WRONLY | O_CREAT, 0644));
         _exit(0);
@@ -328,6 +331,7 @@ int main(int argc, char **argv)
                            ((struct inotify_event *)eb)->wd == bw &&
                            strcmp(((struct inotify_event *)eb)->name, "a") == 0);
     close(bl);
+    check("its child", waitpid(late, 0, 0) == late);    /* (or limits' waits take it for one of theirs) */
 
     unlink(f1);
     unlink(f2);
