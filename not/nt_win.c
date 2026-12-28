@@ -8435,6 +8435,7 @@ void nt_user_system_parameters_info(struct call *c)
         { 0x200E, 1 },    /* SPI_GETFOCUSBORDERWIDTH */
         { 0x2010, 1 },    /* SPI_GETFOCUSBORDERHEIGHT */
         { 0x2016, 5 },    /* SPI_GETMESSAGEDURATION */
+        { 0x2022, 5000 }, /* SPI_GETCARETTIMEOUT (Windows' default: 5 s; Firefox's) */
     };
     for (size_t i = 0; i < sizeof u32 / sizeof u32[0]; i++)
         if (u32[i].act == act) {
