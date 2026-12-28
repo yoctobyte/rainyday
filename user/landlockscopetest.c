@@ -140,6 +140,12 @@ static void t_signal(void)
     }
     int st;
     CHECK(c > 0 && kill(c, SIGTERM) == 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st), "kill its child");
+    c = fork();
+    if (c == 0)
+        _exit(0);
+    siginfo_t si;
+    CHECK(waitid(P_PID, (id_t)c, &si, WEXITED | WNOWAIT) == 0 && kill(c, SIGKILL) == 0, "kill its child, a zombie");
+    waitpid(c, &st, 0);
 }
 
 int main(void)

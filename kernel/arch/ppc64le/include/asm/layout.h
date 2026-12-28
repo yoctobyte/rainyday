@@ -23,6 +23,7 @@
 #define USER_STACK_TOP  0x00007FFFFFFFF000
 #define USER_STACK_SIZE (8UL << 20)
 
+#define ARCH_OLD_DEV_T uint64_t                /* struct loop_info's devices (dev/loop.c) */
 #define ARCH_MACHINE "ppc64le"               /* uname's machine */
 #define ELF_MACHINE 21                       /* EM_PPC64 */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */

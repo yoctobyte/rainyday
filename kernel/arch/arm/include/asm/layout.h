@@ -46,6 +46,7 @@ extern unsigned long long ram_base;
 #define ARCH_GENERIC_STAT
 #define ARCH_NO_STEP                         /* no single step in the CPU: ptrace(PTRACE_SINGLESTEP) is EIO */
 #define ARCH_TCP_BUF (64 * 1024)             /* each way (tcp.c): the vmalloc area is 256 MiB */
+#define ARCH_OLD_DEV_T uint16_t                /* struct loop_info's devices (dev/loop.c) */
 #define ARCH_STAT64                          /* struct stat64 (syscall.c) */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
 #define ARCH_IMAGE_TAKEN_OUT                 /* RAM below the image is used too: dtb.c */

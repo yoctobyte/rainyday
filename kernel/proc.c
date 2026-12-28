@@ -542,6 +542,7 @@ static void proc_free(struct proc *p)
     }
     while (__atomic_load_n(&p->on_cpu, __ATOMIC_ACQUIRE))
         cpu_relax();                    /* (its last switch away still on its stack, on another CPU: 0192) */
+    landlock_release(p);                /* (a zombie keeps its domain: who may signal it) */
     pidns_release(p);
     procfs_remove(p->pid);
     fdt_put(p->fdt);
@@ -1375,7 +1376,6 @@ static void do_exit(int wstatus, int group)
     ptrace_exit(p, wstatus);
     robust_exit(p);
     seccomp_release(p);
-    landlock_release(p);
     keys_exit(p);
     cgroup_exit(p);
     /* a thread's exit wakes whoever joins it */

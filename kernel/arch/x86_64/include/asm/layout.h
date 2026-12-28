@@ -37,6 +37,7 @@
 #define USER_STACK_TOP  0x00007FFFFFFFF000
 #define USER_STACK_SIZE (8UL << 20)
 
+#define ARCH_OLD_DEV_T uint64_t                /* struct loop_info's devices (dev/loop.c) */
 #define ARCH_MACHINE "x86_64"                /* uname's machine, AT_PLATFORM */
 #define ELF_MACHINE  62                      /* EM_X86_64: what programs must be */
 #define ARCH_AUDIT   0xC000003E              /* AUDIT_ARCH_X86_64 */

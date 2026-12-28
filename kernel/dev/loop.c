@@ -242,18 +242,28 @@ static void info_of(struct loop *l, struct loop_info64 *info)
     memcpy(info->lo_file_name, l->name, sizeof info->lo_file_name);
 }
 
-/* the old LOOP_GET_STATUS / LOOP_SET_STATUS layout (x86-64) */
+/* the old LOOP_GET_STATUS / LOOP_SET_STATUS layout: Linux's __kernel_old_dev_t
+   (asm/layout.h: ARCH_OLD_DEV_T) and longs in it */
+#ifndef ARCH_OLD_DEV_T
+#define ARCH_OLD_DEV_T uint32_t
+#endif
+#ifdef USER_ILP32
+typedef uint32_t ulong_t;
+#else
+typedef uint64_t ulong_t;
+#endif
 struct loop_info {
     int32_t lo_number;
-    uint64_t lo_device;
-    uint64_t lo_inode;
-    uint64_t lo_rdevice;
+    ARCH_OLD_DEV_T lo_device;
+    ulong_t lo_inode;
+    ARCH_OLD_DEV_T lo_rdevice;
     int32_t lo_offset, lo_encrypt_type, lo_encrypt_key_size, lo_flags;
     char lo_name[64];
     uint8_t lo_encrypt_key[32];
-    uint64_t lo_init[2];
+    ulong_t lo_init[2];
     char reserved[4];
 };
+_Static_assert(sizeof(struct loop_info) == (sizeof(ulong_t) == 4 ? 140 : sizeof(ARCH_OLD_DEV_T) == 8 ? 168 : 160), "loop_info");
 
 /* a loop device's own ioctls; -ENOTTY for the others */
 long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
@@ -306,8 +316,8 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
         struct loop_info oi, *o = &oi;
         memset(o, 0, sizeof *o);
         o->lo_number = (int32_t)i.lo_number;
-        o->lo_device = i.lo_device;
-        o->lo_inode = i.lo_inode;
+        o->lo_device = (ARCH_OLD_DEV_T)i.lo_device;
+        o->lo_inode = (ulong_t)i.lo_inode;
         o->lo_offset = (int32_t)i.lo_offset;
         o->lo_flags = (int32_t)i.lo_flags;
         memcpy(o->lo_name, i.lo_file_name, sizeof o->lo_name);

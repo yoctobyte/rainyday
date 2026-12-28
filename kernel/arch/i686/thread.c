@@ -8,6 +8,7 @@
 #include "../../nospec.h"
 #include "../../proc.h"
 #include "../../errno.h"
+#include "../common/old32.h"
 #include "../../lib/string.h"
 #include "../../uaccess.h"
 #include "i686.h"
@@ -159,5 +160,5 @@ long arch_dispatch(struct trapframe *tf)
     case __NR_iopl: case __NR_ioperm:
         return -EPERM;                  /* (as x86-64's) */
     }
-    return -ENOSYS;
+    return old32_call(tf, tf->eax);
 }

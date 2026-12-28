@@ -500,8 +500,8 @@ int main(int argc, char **argv)
     long n = syscall(SYS_getdents, d, buf, sizeof buf);
     int seen_f = 0, seen_sub = 0, seen_dot = 0;
     for (long pos = 0; pos < n;) {
-        unsigned short reclen = *(unsigned short *)(buf + pos + 16);
-        const char *name = buf + pos + 18;
+        unsigned short reclen = *(unsigned short *)(buf + pos + 2 * sizeof(long));
+        const char *name = buf + pos + 2 * sizeof(long) + 2;
         unsigned char type = buf[pos + reclen - 1];
         if (strcmp(name, "f") == 0 && type == DT_REG)
             seen_f = 1;
@@ -513,6 +513,8 @@ int main(int argc, char **argv)
     }
     check("getdents", n > 0 && seen_f && seen_sub && seen_dot);
 #endif
+    /* (it halted the machine) */
+    check("reboot: no such command", syscall(SYS_reboot, 0xfee1dead, 672274793, 100, 0) == -1 && (errno == EINVAL || errno == EPERM));
     close(d);
 
     /* sendmmsg, recvmmsg */

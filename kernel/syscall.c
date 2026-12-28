@@ -1171,7 +1171,7 @@ static long stat_out_old(unsigned long out, const struct linux_stat *s)
     struct stat_old_k k;
     memset(&k, 0, sizeof k);
     k.dev = (uint32_t)s->dev;
-    k.ino = (uint32_t)s->ino;
+    k.ino = (uint32_t)ino_out(s->ino);
     k.mode = (__typeof__(k.mode))s->mode;
     k.nlink = (__typeof__(k.nlink))s->nlink;
     k.uid = (__typeof__(k.uid))s->uid;
@@ -1180,7 +1180,7 @@ static long stat_out_old(unsigned long out, const struct linux_stat *s)
         k.uid = 65534;                  /* (an id of 16 bits: the overflow one, as Linux) */
     if (k.gid != s->gid)
         k.gid = 65534;
-    if (k.ino != s->ino || k.nlink != s->nlink || s->size > 0x7FFFFFFF)
+    if (k.ino != ino_out(s->ino) || k.nlink != s->nlink || s->size > 0x7FFFFFFF)
         return -EOVERFLOW;
     k.rdev = (uint32_t)s->rdev;
     k.size = (uint32_t)s->size;
@@ -1199,9 +1199,9 @@ static long stat_out(unsigned long out, const struct linux_stat *s)
     struct stat64_k k;
     memset(&k, 0, sizeof k);
     k.dev = (__typeof__(k.dev))s->dev;
-    k.ino = s->ino;
+    k.ino = ino_out(s->ino);
 #ifndef ARCH_OWN_STAT64
-    k.ino32 = (uint32_t)s->ino;
+    k.ino32 = (uint32_t)ino_out(s->ino);
 #endif
     k.mode = s->mode;
     k.nlink = (uint32_t)s->nlink;
@@ -1480,7 +1480,7 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     *(uint64_t *)(b + 56) = 0x2000;                  /* stx_attributes_mask: what we can say */
     *(uint64_t *)(b + 144) = (uint64_t)mnt_id;       /* stx_mnt_id */
     *(uint16_t *)(b + 28) = (uint16_t)st.mode;
-    *(uint64_t *)(b + 32) = st.ino;
+    *(uint64_t *)(b + 32) = ino_out(st.ino);
     *(uint64_t *)(b + 40) = (uint64_t)st.size;
     *(uint64_t *)(b + 48) = (uint64_t)st.blocks;
     *(int64_t *)(b + 64) = (int64_t)st.atime;
@@ -1604,7 +1604,7 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
         }
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
         memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
-        e->d_ino = ino;
+        e->d_ino = ino_out(ino);
         e->d_off = (int64_t)next;
         e->d_reclen = (uint16_t)reclen;
         e->d_type = dirent_type(mode);
@@ -1657,7 +1657,7 @@ static long getdents_k(struct file *f, char *buf, uint64_t n)
         }
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
         memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
-        e->d_ino = ip->ino;
+        e->d_ino = ino_out(ip->ino);
         uint64_t next = f->off < 2 ? f->off + 1 : d->cookie;
         e->d_off = (int64_t)next;
         e->d_reclen = (uint16_t)reclen;
@@ -3455,13 +3455,13 @@ static long sys_ipc(uint32_t call, uint64_t first, uint64_t second, uint64_t thi
 #else
     case 4:  return semtimedop_in((int)first, ptr, second, fifth, UWORD == 4);
 #endif
-    case 11: return sys_msgsnd_u((int)first, ptr, second, (int)third);
+    case 11: return sys_msgsnd_u((int)first, ptr, (uint64_t)arg_long(second), (int)third);
     case 12:
         if (call >> 16)
-            return sys_msgrcv_u((int)first, ptr, second, arg_long(fifth), (int)third);
+            return sys_msgrcv_u((int)first, ptr, (uint64_t)arg_long(second), arg_long(fifth), (int)third);
         if (copy_from_user(b, ptr, sizeof b))           /* (the buffer and the type) */
             return -EFAULT;
-        return sys_msgrcv_u((int)first, get_word(b), second, arg_long(get_word(b + UWORD)), (int)third);
+        return sys_msgrcv_u((int)first, get_word(b), (uint64_t)arg_long(second), arg_long(get_word(b + UWORD)), (int)third);
     case 13: return sys_msgget((int32_t)first, (int)second);
     case 14: return sys_msgctl_u((int)first, (int)second, ptr);
     case 21: {
@@ -4156,6 +4156,23 @@ static int wait_mask(unsigned long set, uint64_t size)
     return 0;
 }
 
+/* select, pselect6, ppoll: what is left of the timeout given at start,
+   into its place (Linux's; one in memory only read stays as it is, and a
+   program may ask that it does: STICKY_TIMEOUTS). unit: a nanosecond, or a
+   microsecond's */
+static void time_left(uint64_t at, const int64_t t[2], uint64_t start, int64_t unit)
+{
+    if (!at || (proc_leader(current)->personality & 0x4000000))
+        return;
+    uint64_t gone = clock_ns() - start;
+    int64_t sec = t[0] + t[1] * unit / 1000000000 - (int64_t)(gone / 1000000000);
+    int64_t ns = t[1] * unit % 1000000000 - (int64_t)(gone % 1000000000);
+    if (ns < 0)
+        ns += 1000000000, sec--;
+    int64_t left[2] = { sec < 0 ? 0 : sec, sec < 0 ? 0 : ns / unit };
+    (void)copy_to_user(at, left, sizeof left);
+}
+
 static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint64_t size)
 {
     int64_t ts[2];
@@ -4164,7 +4181,11 @@ static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint
     int r = wait_mask(set, size);
     if (r < 0)
         return r;
-    return do_poll(fds, n, timespec_ticks(tsp ? ts : 0));
+    uint64_t start = clock_ns();
+    long got = do_poll(fds, n, timespec_ticks(tsp ? ts : 0));
+    if (got != -EINVAL)
+        time_left(tsp, ts, start, 1);
+    return got;
 }
 
 /* ---- memfd_create: a RAM file in no directory ---- */
@@ -4356,13 +4377,17 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
 static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, unsigned long tvp)
 {
     int64_t t = -1;
+    int64_t tv[2];
     if (tvp) {
-        int64_t tv[2];
         if (copy_from_user(tv, tvp, sizeof tv))
             return -EFAULT;
         t = (tv[0] == 0 && tv[1] == 0) ? 0 : (int64_t)ticks_for(tv[0], tv[1] * 1000);
     }
-    return do_select(nfds, r, w, e, t);
+    uint64_t start = clock_ns();
+    long got = do_select(nfds, r, w, e, t);
+    if (got != -EINVAL)
+        time_left(tvp, tv, start, 1000);
+    return got;
 }
 
 static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tsp, unsigned long sig)
@@ -4378,7 +4403,11 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
         if (m < 0)
             return m;
     }
-    return do_select(nfds, r, w, e, timespec_ticks(tsp ? ts : 0));
+    uint64_t start = clock_ns();
+    long got = do_select(nfds, r, w, e, timespec_ticks(tsp ? ts : 0));
+    if (got != -EINVAL)
+        time_left(tsp, ts, start, 1);
+    return got;
 }
 
 /* ---- more files ------------------------------------------------------ */
@@ -5394,10 +5423,10 @@ static void dirents_old(char *buf, uint64_t r)
         uint16_t reclen = *(uint16_t *)(e + 16);
         uint8_t type = e[18];
         size_t len = strlen((const char *)e + 19);
-        memmove(e + 18, e + 19, len + 1);
-        *(uint64_t *)e = ino;
-        *(uint64_t *)(e + 8) = off;
-        *(uint16_t *)(e + 16) = reclen;
+        memmove(e + 2 * UWORD + 2, e + 19, len + 1);
+        put_word(e, ino);
+        put_word(e + UWORD, off);
+        *(uint16_t *)(e + 2 * UWORD) = reclen;
         e[reclen - 1] = type;
         pos += reclen;
     }
@@ -5938,7 +5967,7 @@ static long xattr_at(uint64_t which, long dirfd, uint64_t path, unsigned at_flag
 
 static long sys_sched_getaffinity(int pid, uint64_t size, unsigned long mask)
 {
-    if (size < 8 || (size & 7))
+    if (size * 8 < (uint64_t)ncpu || (size & (UWORD - 1)) || !size)
         return -EINVAL;
     long err;
     struct proc *q = sched_target(pid, 0, &err);
@@ -5946,7 +5975,9 @@ static long sys_sched_getaffinity(int pid, uint64_t size, unsigned long mask)
         return err;
     uint64_t online = ncpu >= 64 ? ~0ULL : (1ULL << ncpu) - 1;
     uint64_t m = ubits(q->cpus_allowed ? q->cpus_allowed : online);
-    return put_user(m, mask) ? -EFAULT : 8;   /* (the 8 bytes it returns: the rest is not its) */
+    if (size > 8)
+        size = 8;                       /* (the bytes it returns: the rest is not its) */
+    return copy_to_user(mask, &m, size) ? -EFAULT : (long)size;
 }
 
 #define GRND_NONBLOCK 1
@@ -6817,10 +6848,12 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             return -EINVAL;
         if ((uint32_t)a2 == 0 || (uint32_t)a2 == 0x89abcdef)   /* CAD on/off */
             return 0;
-        if ((uint32_t)a2 == 0x01234567) {                 /* restart */
+        if ((uint32_t)a2 == 0x01234567 || (uint32_t)a2 == 0xa1b2c3d4) {   /* restart (with a word to the firmware: not passed on) */
             kprintf("rainyday: restart\n");
             kernel_restart();
         }
+        if ((uint32_t)a2 != 0x4321fedc && (uint32_t)a2 != 0xcdef0123)
+            return -EINVAL;             /* (it halted the machine) */
         kprintf("rainyday: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
     case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
@@ -6964,8 +6997,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_semtimedop:         return sys_semtimedop_u((int)a0, a1, a2, a3);
     case __NR_semctl:             return sys_semctl_u((int)a0, (int)a1, (int)a2, a3);
     case __NR_msgget:             return sys_msgget((int32_t)a0, (int)a1);
-    case __NR_msgsnd:             return sys_msgsnd_u((int)a0, a1, a2, (int)a3);
-    case __NR_msgrcv:             return sys_msgrcv_u((int)a0, a1, a2, arg_long(a3), (int)a4);
+    case __NR_msgsnd:             return sys_msgsnd_u((int)a0, a1, (uint64_t)arg_long(a2), (int)a3);
+    case __NR_msgrcv:             return sys_msgrcv_u((int)a0, a1, (uint64_t)arg_long(a2), arg_long(a3), (int)a4);
     case __NR_msgctl:             return sys_msgctl_u((int)a0, (int)a1, a2);
     case __NR_inotify_init:       return sys_inotify_init1(0);
     case __NR_inotify_init1:      return sys_inotify_init1((int)a0);

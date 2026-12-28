@@ -50,6 +50,13 @@ static inline uint64_t ubits(uint64_t v)
 
 /* a system call's argument of a signed word type (long, off_t): a 32-bit
    program's comes zero-extended in the frame */
+/* an inode number as programs see it: their ino_t is a long (a 32-bit libc
+   takes a larger one for an error, EOVERFLOW) */
+static inline uint64_t ino_out(uint64_t ino)
+{
+    return UWORD == 4 ? (uint32_t)(ino ^ ino >> 32) : ino;
+}
+
 static inline int64_t arg_long(uint64_t a)
 {
     return UWORD == 4 ? (int64_t)(int32_t)a : (int64_t)a;

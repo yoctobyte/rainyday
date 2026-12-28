@@ -11,6 +11,7 @@
 #include "../../mm/vm.h"
 #include "../../proc.h"
 #include "../../errno.h"
+#include "../common/old32.h"
 #include "../../lib/string.h"
 #include "arm.h"
 
@@ -118,5 +119,5 @@ long arch_dispatch(struct trapframe *tf)
     case __ARM_NR_cacheflush:
         return cacheflush(tf->orig_r0, tf->r[1], tf->r[2]);
     }
-    return -ENOSYS;
+    return old32_call(tf, tf->r[7]);
 }

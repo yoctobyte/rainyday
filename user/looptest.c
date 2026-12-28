@@ -113,6 +113,18 @@ int main(int argc, char **argv)
                     info.lo_offset == 4096 && info.lo_sizelimit == 128 * 1024 &&
                     (info.lo_flags & LO_FLAGS_AUTOCLEAR) && info.lo_inode == st.st_ino &&
                     strcmp((char *)info.lo_file_name, file) == 0);
+    /* the first status call: its size and places are the CPU's own */
+    struct { struct loop_info i; uint8_t past[16]; } o;
+    memset(&o, 0x5A, sizeof o);
+    int whole = ioctl(lfd, LOOP_GET_STATUS, &o.i) == 0;
+    for (int i = 0; i < 16; i++)
+        whole = whole && o.past[i] == 0x5A;
+    check("the first status", whole && o.i.lo_offset == 4096 && (o.i.lo_flags & LO_FLAGS_AUTOCLEAR) &&
+                              o.i.lo_inode == (unsigned long)st.st_ino && strncmp(o.i.lo_name, file, LO_NAME_SIZE - 1) == 0);
+    memset(&o.i, 0, sizeof o.i);
+    o.i.lo_offset = 4096, o.i.lo_flags = LO_FLAGS_AUTOCLEAR;
+    check("the first status, set", ioctl(lfd, LOOP_SET_STATUS, &o.i) == 0 && ioctl(lfd, LOOP_GET_STATUS64, &info) == 0 &&
+                                   info.lo_flags == LO_FLAGS_AUTOCLEAR && info.lo_offset == 4096);
     check("sysfs: autoclear, offset, sizelimit, dio", sysis(dev, "autoclear", 1) && sysis(dev, "offset", 4096) &&
                     sysis(dev, "sizelimit", 128 * 1024) && sysis(dev, "dio", 0));
     int again = open(dev, O_RDONLY);

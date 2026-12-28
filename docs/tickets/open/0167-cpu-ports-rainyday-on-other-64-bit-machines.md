@@ -550,3 +550,34 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   if marked, as Linux; the press that woke it is not told to programs (Linux tells it; acpid would then turn the machine off). suspendtest.sh WAKE=button and
   WAKE=serial: GICv2 and v3, PLIC, APLIC, IMSIC, 1 to 4 CPUs; without the mark a key typed does not wake it. QEMU only.
   *Not there:* other GPIO chips (a Raspberry Pi's), bounce filtered, the button of an ACPI machine as what wakes it, sysfs's power/wakeup files, the network.
+- 2026-12-28: **the Linux Test Project** (LTP 20260930, testcases/kernel/syscalls, runtest/syscalls: 1552 tests) on i686 (KVM) and aarch64 (emulated), against
+  x86-64 with the same sources; only what a port fails and x86-64 passes was looked at. i686 38 such tests, aarch64 33 in the first 900 and 2 more after.
+  Found and mended:
+  the first loop status calls had x86-64's structure on every CPU (on aarch64, RISC-V, s390x, 32 bits: written past the program's); the first getdents gave a
+  32-bit program 64-bit records; inode numbers past 32 bits given to 32-bit programs (a libc's EOVERFLOW: /proc/PID/fd); msgrcv and msgsnd with a negative size,
+  sched_getaffinity with a mask of one word; Linux's oldest calls on i386 and ARM (arch/common/old32.c: 16-bit ids, sigprocmask, which glibc's getcontext on
+  i386 uses, sigaction, sigpending, sigsuspend, and i386's nice, stime, signal, select, getrlimit); 512 processes and threads (now 4096 on the 64-bit ports,
+  1024 on i686 and ARMv7). On every CPU: reboot(2) halted the machine for any command it did not know (LTP's reboot02 ended the run), and for "restart, with a
+  word"; select, pselect6, ppoll did not tell the time left; a zombie lost its Landlock domain, so that its own domain could not signal it.
+  Left, and not a fault of the port: timing under emulation (nanosleep, epoll_wait, futex_wait "slept too long"; all pass on i686 by themselves),
+  fork14 and fcntl14_64 run out of time in emulation, tests for 64 bits or for calls the CPU's Linux has not (MAP_32BIT, futimesat),
+  setgroups03_16 (32 groups at most here, 65536 on Linux: x86-64 too). QEMU only. Not run: the other ports, LTP's other lists.
+- 2026-12-28: riscv64, riscv32: the kernel's image W^X, as x86-64's (0194): it was all writable and could all be run. `ktest=imagewx`.
+- 2026-12-28: **what x86-64 has and a port has not.** The same everywhere, so not in the table: PCI (but armv6, s390x), AHCI, NVMe, e1000, virtio, screen and
+  framebuffer, DRI and USB by a process, core dumps, ptrace, seccomp, vDSO (but armv6), swap, memory cgroups, nftables, keys, FUSE, overlayfs, hibernation.
+  On no CPU: KASLR, perf_event_open, kernel modules.
+
+  | | aarch64 | i686 | armv7 | riscv64 | ppc64le | s390x | loongarch64 | mips | armv6 | riscv32 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | running virtual machines (KVM) | no | no | no | no | no | no | no | no | no | no |
+  | IOMMU, devices handed to a process safely (VFIO) | no | no | no | no | no | - | no | no | by the platform | no |
+  | suspend to RAM | yes | yes | yes | yes | no | - | no | no | no | yes |
+  | kernel's code not writable, data not run | yes | yes | yes | yes | yes | yes | no (1) | no (1) | yes | yes |
+  | single step for debuggers | yes | yes | no (2) | no (2) | yes | yes | no | no (2) | no (2) | no (2) |
+  | power button | yes | yes | yes | ACPI | no | - | ACPI | no | no | no |
+  | PCI hotplug by ACPI, batteries, the lid | no | yes | - | no | - | - | no | - | - | - |
+  | /sys/firmware: ACPI tables, SMBIOS (dmidecode) | no | yes | - | no | - | - | no | - | - | - |
+  | processes and threads at most (x86-64: 4096) | 4096 | 1024 | 1024 | 4096 | 4096 | 4096 | 4096 | 512 | 512 | 512 |
+
+  (1) the kernel lies in a window of the CPU's that has no such rights, Linux's too. (2) the CPU has none; Linux's gdb puts breakpoints there.
+  Order: the firmware's tables, then hotplug by ACPI's Generic Event Device on aarch64, then an SMMU and with it VFIO; KVM last.

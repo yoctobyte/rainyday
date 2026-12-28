@@ -38,6 +38,7 @@
 #define ARCH_STACK_BITS 11                  /* 8 MiB */
 #define USER_ILP32      1                   /* programs' long and pointers: 32 bits; 64-bit fields aligned to 4, as this compiler has them */
 
+#define ARCH_OLD_DEV_T uint16_t                /* struct loop_info's devices (dev/loop.c) */
 #define ARCH_MACHINE "i686"                  /* uname's machine, AT_PLATFORM */
 #define ELF_MACHINE  3                       /* EM_386 */
 #define ARCH_GENERIC_STAT
