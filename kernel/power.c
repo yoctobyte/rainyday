@@ -97,6 +97,8 @@ static void pm_devices_resume(void)     /* slept or not */
 
 /* "disk": the machine's state to the resume disk, then off; the call
    returns in the machine that boots from it (0), or when it could not go */
+void uvm_flush_mapped(void);            /* (mm/uvm.c; nommu.c's does nothing) */
+
 long pm_hibernate(void)
 {
     struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
@@ -119,6 +121,8 @@ long pm_hibernate(void)
     current->cpus_allowed = 1;
     for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
         yield();
+    uvm_flush_mapped();                 /* (what shared mappings wrote, to their files first: should the
+                                           image not be resumed, it is on the disk as write()'s is) */
     bsync();                            /* (the block cache written, and its clean blocks let go: not in the image) */
     bcache_drop_idle();
     ext2_reclaim(~0ull, 0);             /* (the page cache's clean pages the same) */
