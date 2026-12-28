@@ -481,7 +481,8 @@ a suspend is called off, never forced, when a driver does not
 (`kernel/power.c`, `kernel/hibimage.c`, `arch/x86_64/suspend.c`; ticket
 0067), on i686 as on x86-64. On the other ports hibernation, and
 suspend to RAM on ARM (but ARMv6) and RISC-V where the firmware has it, woken
-by the clock's alarm (`arch/common/hibernate.c` and each one's own
+by the clock's alarm, the power button (`arch/common/gpio_keys.c`) or
+a serial port marked `wakeup-source` (`arch/common/hibernate.c` and each one's own
 `hibernate.c`; ticket 0167).
 
 **Hotplug.** PCI functions added and removed through ACPI (QEMU's PIIX4
