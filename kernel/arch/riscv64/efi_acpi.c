@@ -195,6 +195,6 @@ const uint32_t *efi_acpi_tree(struct system_table *st)
             cells(&t, "interrupts", line, entry(madt, 0, APLIC) ? 2 : 1);
         end(&t);
     }
-    pci_host_node(&t, mcfg);
+    pci_host_node(&t, mcfg, 0, 0);
     return tree_end(&t);
 }

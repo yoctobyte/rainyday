@@ -181,7 +181,7 @@ static int tree_begin(struct tree *t, struct system_table *st, const uint8_t *ma
 }
 
 /* PCI's configuration space, by the MCFG */
-static void pci_host_node(struct tree *t, const uint8_t *mcfg)
+static void pci_host_node(struct tree *t, const uint8_t *mcfg, const uint32_t *iommu_map, int cells_n)
 {
     for (uint32_t at = 44; mcfg && at + 16 <= U32(mcfg, 4); at += 16) {
         if (U16(mcfg, at + 8) || mcfg[at + 10])         /* (segment 0, from bus 0) */
@@ -193,6 +193,8 @@ static void pci_host_node(struct tree *t, const uint8_t *mcfg)
         cell(t, "#address-cells", 3);
         cell(t, "#size-cells", 2);
         reg(t, space, 1);
+        if (cells_n)
+            cells(t, "iommu-map", iommu_map, cells_n);
         end(t);
         break;
     }

@@ -230,6 +230,13 @@ int iommu_present(void)
     return on;
 }
 
+/* (taken as so: the DMAR's scopes, which may leave a device out, are not looked at) */
+int iommu_covers(const struct pci_dev *p)
+{
+    (void)p;
+    return on;
+}
+
 uint64_t iommu_iova_limit(void)
 {
     return 1ULL << (12 + 9 * levels);

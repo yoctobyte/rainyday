@@ -570,7 +570,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   | | aarch64 | i686 | armv7 | riscv64 | ppc64le | s390x | loongarch64 | mips | armv6 | riscv32 |
   |---|---|---|---|---|---|---|---|---|---|---|
   | running virtual machines (KVM) | no | no | no | no | no | no | no | no | no | no |
-  | IOMMU, devices handed to a process safely (VFIO) | no | no | no | no | no | - | no | no | by the platform | no |
+  | IOMMU, devices handed to a process safely (VFIO) | yes | no | no | no | no | - | no | no | by the platform | no |
   | suspend to RAM | yes | yes | yes | yes | no | - | no | no | no | yes |
   | kernel's code not writable, data not run | yes | yes | yes | yes | yes | yes | no (1) | no (1) | yes | yes |
   | single step for debuggers | yes | yes | no (2) | no (2) | yes | yes | no | no (2) | no (2) | no (2) |
@@ -580,9 +580,19 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   | processes and threads at most (x86-64: 4096) | 4096 | 1024 | 1024 | 4096 | 4096 | 4096 | 4096 | 512 | 512 | 512 |
 
   (1) the kernel lies in a window of the CPU's that has no such rights, Linux's too. (2) the CPU has none; Linux's gdb puts breakpoints there.
-  Order: hotplug by ACPI's Generic Event Device on aarch64, then an SMMU and with it VFIO; KVM last.
+  Order: the RISC-V IOMMU (as aarch64's), then hotplug by ACPI's Generic Event Device on aarch64; KVM last.
 - 2026-12-28: **the firmware's tables on aarch64, riscv64, loongarch64** (started by UEFI): /sys/firmware/acpi/tables and /sys/firmware/dmi, as on x86-64;
   SMBIOS also where the machine has a device tree. arch/common/firmware.c; efi_stub.c passes SMBIOS 3's entry point on in the tree ("rainyday,smbios").
   archtest's UEFI machines check each ACPI table's length and sum, and SMBIOS's maker. *Not there:* SMBIOS 2's entry point, tables after another kernel's
   start (no kexec), and dmidecode and acpidump themselves have not been run. RISC-V's machines under UEFI ran with the W^X image too.
-  Seen once: riscv64's pci-lines machine did not end in 300 s (then 12 times out of 12 it did, in 43 to 111 s): being looked for.
+- 2026-12-28: **the device gate and its IOMMU on aarch64**: ARM's SMMUv3 (arch/aarch64/smmu.c) behind dev/iommu.h, found by the device tree or ACPI's IORT.
+  Stage 1 tables of 4 KiB pages, a two-level stream table; the kernel's devices pass through, one kept for the gate reaches nothing until it is owned, then
+  only what its owner mapped. A message interrupt is translated too: each domain has the controller's page at 0x8000000 (Linux's place), which the owner can
+  neither map nor unmap. With a GICv3's ITS any owner may have a device, as each message is checked for its sender; with GICv2 messages only one with
+  CAP_SYS_RAWIO. A device the IOMMU does not cover is refused by the gate. Legacy interrupt lines work for the gate on aarch64. `iommu=off`.
+  tools/vfiotest.sh ARCH=aarch64: DMA to a page mapped for reading and to one not mapped refused, message and line interrupts, by device tree and by UEFI
+  with ACPI, with GICv3 and v2, and without an IOMMU; hibernation, suspend and hotplug (archtest's pci-its-smmu) with the SMMU on. QEMU only.
+  *Not there:* the IORT's reserved ranges (RMR), a unit that does not snoop the caches is written for but not tried, SMMUv1 and v2, linear stream tables,
+  64 KiB pages, the drivers' own library (drivers/) on aarch64, the reserved window in VFIO_IOMMU_GET_INFO, a forged interrupt tried on the ITS.
+- 2026-12-28: **an NVMe disk on an interrupt line could stop for ever** (any CPU; seen on riscv64's pci-lines machine, 5 runs of 60): the interrupt of a
+  command that was done before its submitter slept came during the next one and masked the line, which was unmasked only at a submission. Now before each sleep.

@@ -50,14 +50,6 @@ static int device_bits;
 static struct { int used; uint32_t id; uint64_t itt; } devs[64];      /* the devices with a table of events */
 static struct { int mapped; uint32_t dev; } events[NLPI];
 
-static void clean(const void *p, uint64_t n)    /* out to memory */
-{
-    uint64_t line = 4UL << (read_sysreg(ctr_el0) >> 16 & 0xF);
-    for (uint64_t a = (uint64_t)p & ~(line - 1); a < (uint64_t)p + n; a += line)
-        __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
-    dsb_sy();
-}
-
 /* a table's address register: write-back and shared if it can be, else
    not cached (inner attribute's shift differs by register) */
 static uint64_t set_base(volatile uint8_t *r, uint64_t v, int inner)
@@ -80,7 +72,7 @@ static int command(uint64_t a, uint64_t b, uint64_t c)
     q[1] = b;
     q[2] = c;
     q[3] = 0;
-    clean(q, 32);
+    dc_clean(q, 32);
     tail = (tail + 32) % PAGE_SIZE;
     writeq(tail, its + GITS_CWRITER);
     for (int i = 0; i < 10000000; i++) {        /* (one at a time: they are rare) */
@@ -128,7 +120,7 @@ static int tables(void)
         tabs[i].pa = pa;
         tabs[i].bytes = n * page;
         memset(P2V(pa), 0, n * page);
-        clean(P2V(pa), n * page);
+        dc_clean(P2V(pa), n * page);
         if (!(set_base(r, VALID | pa | (uint64_t)ps << 8 | (n - 1), 59) & VALID))
             return -1;
     }
@@ -138,9 +130,9 @@ static int tables(void)
 /* both on, with their memory: no LPI pending, no device known */
 static int start(void)
 {
-    clean(prop, (1u << LPI_BITS) - LPI_FIRST);
+    dc_clean(prop, (1u << LPI_BITS) - LPI_FIRST);
     memset(P2V(pend), 0, 65536);
-    clean(P2V(pend), 65536);
+    dc_clean(P2V(pend), 65536);
     set_base(rd + GICR_PROPBASER, props | (LPI_BITS - 1), 7);
     set_base(rd + GICR_PENDBASER, pend | 1UL << 62, 7);
     writel(readl(rd + GICR_CTLR) | 1, rd + GICR_CTLR);
@@ -171,7 +163,7 @@ int its_stop(void)
 static int map_dev(int k)               /* MAPD: its events' table, empty */
 {
     memset(P2V(devs[k].itt), 0, PAGE_SIZE);
-    clean(P2V(devs[k].itt), PAGE_SIZE);
+    dc_clean(P2V(devs[k].itt), PAGE_SIZE);
     return command(0x08 | (uint64_t)devs[k].id << 32, EVENT_BITS - 1, VALID | devs[k].itt);
 }
 
@@ -230,7 +222,7 @@ int its_init(volatile uint8_t *redist, uint64_t redist_pa)
 static int enable(int i, int on)
 {
     prop[i] = (uint8_t)(PRIORITY | 2 | on);
-    clean(&prop[i], 1);
+    dc_clean(&prop[i], 1);
     return command(0x0C | (uint64_t)events[i].dev << 32, (uint64_t)i, 0);      /* INV */
 }
 
@@ -244,6 +236,8 @@ void its_unmap(int lpi)
     sync();
     events[i].mapped = 0;
 }
+
+uint64_t its_doorbell(void) { return its_pa + GITS_TRANSLATER; }
 
 /* lpi for device dev alone; the message that raises it */
 int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data)

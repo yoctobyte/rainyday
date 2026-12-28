@@ -409,6 +409,11 @@ static int gate_add(const struct pci_dev *dp)
                 d.bus, d.dev, d.fn, d.vendor, d.device);
         return -EINVAL;
     }
+    if (iommu_present() && !iommu_covers(&d)) {
+        kprintf("rainyday: vfio: %02x:%02x.%x (%04x:%04x) does not go through the IOMMU: refused\n",
+                d.bus, d.dev, d.fn, d.vendor, d.device);
+        return -EINVAL;
+    }
     uint32_t cls = pci_read32(&d, 0x08) >> 16;     /* (class, subclass) */
     if ((cls >> 8) == 0x06 || cls == 0x0806) {
         /* the chipset's: host and ISA/LPC bridges (the firmware's flash,
@@ -788,6 +793,10 @@ static void intx_mask(struct gate *g, int masked)
     pci_write32(&g->pci, 0x04, masked ? cmd | (1u << 10) : cmd & ~(1u << 10));
 }
 
+#ifndef PCI_LINES                       /* (asm/pci.h: the line register's numbers, where they are not the PICs') */
+#define PCI_LINES 16
+#endif
+
 /* the device's INTx line: ACPI's GSI for its pin, else the line the
    firmware wrote (an ISA line) */
 static uint32_t intx_gsi(struct gate *g)
@@ -796,7 +805,7 @@ static uint32_t intx_gsi(struct gate *g)
     uint8_t pin = (uint8_t)(pci_read32(&g->pci, 0x3C) >> 8);
     if (acpi_pci_gsi(g->pci.bus, g->pci.dev, pin, &gsi) == 0)
         return gsi;
-    return g->pci.irq && g->pci.irq < 16 ? g->pci.irq : 0;
+    return g->pci.irq && g->pci.irq < PCI_LINES ? g->pci.irq : 0;
 }
 
 static void irqs_off(struct gate *g)

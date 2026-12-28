@@ -3,6 +3,7 @@
    efi_stub.c left in the tree's /chosen where they begin: "rainyday,rsdp"
    (ACPI), "rainyday,smbios" (SMBIOS 3's entry point). They stay in memory the
    firmware keeps, which the direct map has. */
+#include "../../acpi/acpi.h"
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
@@ -53,6 +54,18 @@ static const uint8_t *listed(int i, int *end)
     const uint8_t *root = firmware_root("rainyday,rsdp", 36), *x = root ? table_at(le(root + 24, 8)) : 0;
     *end = !x || 36 + 8 * ((uint64_t)i + 1) > le(x + 4, 4);
     return *end ? 0 : table_at(le(x + 36 + 8 * i, 8));
+}
+
+/* the nth of those with this signature (acpi/acpi.h; not the DSDT) */
+const void *acpi_find_table(const char sig[4], int nth)
+{
+    int end = 0;
+    for (int i = 0; !end; i++) {
+        const uint8_t *t = listed(i, &end);
+        if (t && memcmp(t, sig, 4) == 0 && nth-- == 0)
+            return t;
+    }
+    return 0;
 }
 
 /* the FADT's pointer: 64 bits at wide if it has them, else 32 at old */

@@ -9,8 +9,10 @@
    What only the DSDT's code tells comes later, from acpi_aml.c (the root
    pointer is passed on, "rainyday,rsdp"): virtio devices not on PCI, PCI's
    interrupt lines and I/O ports. PCI's windows are not looked for: the
-   addresses the firmware gave out stay ("linux,pci-probe-only"). Nor is the IORT read: an ITS is taken to know a
-   function by its bus, device and function number, as most do. */
+   addresses the firmware gave out stay ("linux,pci-probe-only").
+   The IORT is read for the IOMMUs (SMMUv3) and which functions go through
+   them; an ITS is taken to know a function by its bus, device and function
+   number, as most do. */
 #include <stdint.h>
 #include "../common/efi_tree.h"
 
@@ -97,6 +99,51 @@ static int gic(struct tree *t, const uint8_t *madt)
     return 0;
 }
 
+/* the IORT's SMMUv3s as nodes (phandle 16 on), and PCI's functions through
+   them (segment 0): the iommu-map's cells into map; how many */
+#define NSMMU 4
+#define NMAPS 8
+static int iort_read(struct tree *t, const uint8_t *iort, uint32_t *map)
+{
+    uint32_t at[NSMMU], len = U32(iort, 4), n = 0;
+    int cells_n = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t o = U32(iort, 40), i = U32(iort, 36); i-- && o + 16 <= len; o += U16(iort, o + 1)) {
+            const uint8_t *e = iort + o;
+            uint32_t size = U16(e, 1);
+            if (size < 16 || o + size > len)
+                break;
+            if (!pass && e[0] == 4 && size >= 60 && n < NSMMU) {
+                uint64_t r[2] = { U64(e, 16), 0x20000 };
+                uint32_t c[6];
+                node(t, "smmu");
+                text(t, "compatible", "arm,smmu-v3");
+                cell(t, "phandle", 16 + n);
+                reg(t, r, 1);
+                if (U32(e, 44) && U32(e, 52)) {         /* (lines, that is: else messages, not asked for) */
+                    line(c, U32(e, 44), 1);
+                    line(c + 3, U32(e, 52), 1);
+                    cells(t, "interrupts", c, 6);
+                    bytes(t, "interrupt-names", "eventq\0gerror", 14);
+                }
+                end(t);
+                at[n++] = o;
+            }
+            if (!pass || e[0] != 2 || size < 32 || U32(e, 28))
+                continue;
+            uint32_t k = U32(e, 8), m = U32(e, 12);
+            for (; k-- && m + 20 <= size && cells_n < NMAPS * 4; m += 20)
+                for (uint32_t s = 0; s < n; s++)
+                    if (U32(e, m + 12) == at[s]) {
+                        map[cells_n++] = U32(e, m);
+                        map[cells_n++] = 16 + s;
+                        map[cells_n++] = U32(e, m + 8);
+                        map[cells_n++] = U32(e, m + 4) + 1;
+                    }
+        }
+    return cells_n;
+}
+
 const uint32_t *efi_acpi_tree(struct system_table *st)
 {
     const uint8_t *rsdp, *xsdt = find_xsdt(st, &rsdp);
@@ -104,7 +151,7 @@ const uint32_t *efi_acpi_tree(struct system_table *st)
         return 0;
     const uint8_t *madt = table(xsdt, SIG('A', 'P', 'I', 'C')), *fadt = table(xsdt, SIG('F', 'A', 'C', 'P')),
                   *gtdt = table(xsdt, SIG('G', 'T', 'D', 'T')), *spcr = table(xsdt, SIG('S', 'P', 'C', 'R')),
-                  *mcfg = table(xsdt, SIG('M', 'C', 'F', 'G'));
+                  *mcfg = table(xsdt, SIG('M', 'C', 'F', 'G')), *iort = table(xsdt, SIG('I', 'O', 'R', 'T'));
     uint32_t psci = fadt && U32(fadt, 4) >= 131 ? U16(fadt, 129) : 0;   /* the boot flags: PSCI is there, by HVC */
     if (!madt || !gtdt || !(psci & 1)) {
         efi_say(st, "rainyday: ACPI without a MADT, a GTDT or PSCI: not a machine this knows\n");
@@ -151,6 +198,8 @@ const uint32_t *efi_acpi_tree(struct system_table *st)
         end(&t);
     }
 
-    pci_host_node(&t, mcfg);
+    uint32_t map[4 * NMAPS];
+    int n = iort ? iort_read(&t, iort, map) : 0;
+    pci_host_node(&t, mcfg, map, n);
     return tree_end(&t);
 }

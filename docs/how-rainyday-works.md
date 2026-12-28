@@ -507,12 +507,13 @@ which in the log; `reboot=acpi|kbd|pci|triple` puts one first, as on
 Linux. `panic=N` restarts N seconds after a panic (negative: at once).
 The QEMU exit port is written only under a hypervisor.
 
-**The IOMMU** (Intel VT-d): devices the kernel drives keep pass-through;
+**The IOMMU** (Intel VT-d; ARM's SMMUv3): devices the kernel drives keep pass-through;
 devices handed to the gate start with DMA blocked until their owner maps
 memory for them, but for the firmware's reserved ranges the DMAR names for
 them (RMRRs, such as Intel graphics' stolen memory), mapped one to one.
 With interrupt remapping on (when every unit supports it) a device can
-only raise the interrupts it was given.
+only raise the interrupts it was given; on ARM the GICv3's ITS sees to
+that, and with an older controller nothing does.
 
 ## 12. Drivers outside the kernel
 

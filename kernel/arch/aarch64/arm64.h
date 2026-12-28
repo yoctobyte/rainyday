@@ -14,6 +14,16 @@ static inline void dsb_ish(void) { __asm__ volatile ("dsb ish" : : : "memory"); 
 static inline void dsb_ishst(void) { __asm__ volatile ("dsb ishst" : : : "memory"); }
 static inline void dsb_sy(void) { __asm__ volatile ("dsb sy" : : : "memory"); }
 
+/* out to memory, for what does not snoop the caches; and forgotten, to read
+   what such a one wrote */
+#define DC_LINES(op, p, n) do { \
+    uint64_t line_ = 4UL << (read_sysreg(ctr_el0) >> 16 & 0xF); \
+    for (uint64_t a_ = (uint64_t)(p) & ~(line_ - 1), e_ = (uint64_t)(p) + (n); a_ < e_; a_ += line_) \
+        __asm__ volatile ("dc " op ", %0" : : "r"(a_) : "memory"); \
+    dsb_sy(); } while (0)
+static inline void dc_clean(const void *p, uint64_t n) { DC_LINES("cvac", p, n); }
+static inline void dc_drop(const void *p, uint64_t n) { DC_LINES("ivac", p, n); }
+
 /* the 4-bit field of an ID register at bit b */
 #define ID_FIELD(r, b) ((read_sysreg(r) >> (b)) & 0xF)
 
@@ -25,6 +35,7 @@ extern int cpu_has_pan;                 /* cpu.c */
 int its_init(volatile uint8_t *redist, uint64_t redist_pa);
 int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data);
 void its_unmap(int lpi);
+uint64_t its_doorbell(void);            /* where devices write */
 int its_stop(void);                     /* no more message interrupts, nor writes to memory; -1: it goes on */
 void its_resume(void);                  /* again as they were, after its_stop or a reset */
 

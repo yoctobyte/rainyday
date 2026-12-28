@@ -1,5 +1,6 @@
 /* Rainyday: the IOMMU, one interface with a backend per arch (x86-64: Intel
-   VT-d, arch/x86_64/vtd.c; the IOMMU unit). Devices the kernel drives go
+   VT-d, arch/x86_64/vtd.c; aarch64: SMMUv3, arch/aarch64/smmu.c; the
+   IOMMU unit). Devices the kernel drives go
    through untranslated; a device kept for the device gate (dev/vfio.c)
    can reach nothing until it is attached to a domain, and then only what
    is mapped there. Without the unit, or without the hardware, there is no
@@ -25,6 +26,7 @@ void iommu_init(void);                  /* after the PCI devices are known */
 void iommu_shutdown(void);              /* power off or restart: translation off */
 void iommu_resume(void);                /* after suspend to RAM: the units set up again */
 int iommu_present(void);
+int iommu_covers(const struct pci_dev *p);     /* p's DMA goes through it (present: not all's must) */
 uint64_t iommu_iova_limit(void);        /* the first address a domain cannot map */
 struct iommu_domain *iommu_domain_new(void);
 void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa));   /* leaf: each page still mapped */
@@ -38,6 +40,8 @@ void iommu_pass(const struct pci_dev *p);      /* untranslated again (a device b
    (0 blocked, 1 d's tables, 2 untranslated, -1 anything else) */
 void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg);
 int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d);
+/* where p writes its message interrupts, if they are translated as its DMA is (ARM: smmu.c) */
+void iommu_msi_address(const struct pci_dev *p, uint64_t *address);
 /* interrupt remapping (where the hardware has it): on once the APICs are,
    before the PCI drivers; then every message and I/O APIC entry is a
    handle into the IOMMU's table, which checks who sent it */
@@ -59,6 +63,7 @@ static inline void iommu_init(void) {}
 static inline void iommu_shutdown(void) {}
 static inline void iommu_resume(void) {}
 static inline int iommu_present(void) { return 0; }
+static inline int iommu_covers(const struct pci_dev *p) { (void)p; return 0; }
 static inline int iommu_rmrr(const struct pci_dev *p, int n, uint64_t *base, uint64_t *limit) { (void)p; (void)n; (void)base; (void)limit; return -1; }
 static inline uint64_t iommu_iova_limit(void) { return 0; }
 static inline struct iommu_domain *iommu_domain_new(void) { return 0; }
@@ -73,6 +78,7 @@ static inline void iommu_pass(const struct pci_dev *p) { (void)p; }
 static inline void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg)
 { (void)d; (void)leaf; (void)arg; }
 static inline int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d) { (void)p; (void)d; return 2; }
+static inline void iommu_msi_address(const struct pci_dev *p, uint64_t *address) { (void)p; (void)address; }
 static inline void iommu_irq_init(void) {}
 static inline int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
 { (void)vec; (void)sid; (void)address; (void)data; return -1; }

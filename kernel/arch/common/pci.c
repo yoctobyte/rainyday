@@ -16,6 +16,7 @@
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../dev/pci.h"
+#include "../../dev/iommu.h"
 #include "common.h"
 
 #define HIGH_FROM (64UL << 20)          /* a BAR this large goes above 4 GiB if it can */
@@ -384,6 +385,7 @@ void pci_msi_message(const struct pci_dev *d, int vec, uint64_t *address, uint32
     *address = 0;
     *data = 0;
     int r = msi_message(dev, vec, address, data);
+    iommu_msi_address(d, address);
     if (r < 0)
         kprintf("pci: %02x:%02x.%x: no message interrupt (%d)\n", d->bus, d->dev, d->fn, r);
 }

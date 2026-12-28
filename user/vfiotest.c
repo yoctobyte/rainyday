@@ -79,12 +79,12 @@ static int find_group(void)
     return -1;
 }
 
-/* the kernel said interrupt remapping is on */
+/* the kernel said the device's interrupts are confined too (VT-d's remapping, ARM's ITS) */
 static int remapped(void)
 {
     static char log[1 << 20];
     int n = klogctl(3, log, sizeof log - 1);    /* SYSLOG_ACTION_READ_ALL */
-    return n > 0 && (log[n] = 0, strstr(log, "interrupt remapping on") != 0);
+    return n > 0 && (log[n] = 0, strstr(log, "confines its DMA and interrupts") != 0);
 }
 
 /* opened by uid 1000 in a child: the error it got */
@@ -539,6 +539,15 @@ int main(int argc, char **argv)
                 printf("vfiotest: a forged interrupt was refused\n");
         }
         free(log);
+#ifdef __aarch64__
+        /* the page the device's own interrupt messages are written to: the kernel's */
+        m = (struct vfio_iommu_type1_dma_map){ .argsz = sizeof m, .flags = VFIO_DMA_MAP_FLAG_READ, .vaddr = (uintptr_t)ro,
+                                               .iova = 0x8000000, .size = 4096 };
+        CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &m) == -1 && errno == EINVAL, "MAP_DMA over the interrupt window");
+        struct vfio_iommu_type1_dma_unmap w = { .argsz = sizeof w, .iova = 0x8000000, .size = 4096 };
+        CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &w) == 0 && w.size == 0, "UNMAP_DMA of the interrupt window (%llu)",
+              (unsigned long long)w.size);
+#endif
         struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = 0x200000, .size = 4096 };
         CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 4096, "UNMAP_DMA (%llu)",
               (unsigned long long)u.size);

@@ -150,8 +150,8 @@ ways, chosen at boot and logged:
 | no IOMMU (default) | only driver users marked trusted | as an in-kernel driver, plus crash isolation |
 | no IOMMU, strict | none that use DMA | no userland drivers in practice |
 
-The IOMMU is one interface with a backend per arch (Intel VT-d first; AMD-Vi,
-ARM SMMU and the RISC-V IOMMU later), or none.
+The IOMMU is one interface with a backend per arch (Intel VT-d, ARM's
+SMMUv3; AMD-Vi and the RISC-V IOMMU later), or none.
 
 ## Acceptance
 

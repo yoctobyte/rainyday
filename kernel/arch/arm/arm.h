@@ -41,6 +41,7 @@ static inline int its_init(volatile uint8_t *redist, uint64_t redist_pa) { (void
 static inline int its_map(uint32_t dev, int lpi, uint64_t *address, uint32_t *data)
 { (void)dev; (void)lpi; (void)address; (void)data; return -1; }
 static inline void its_unmap(int lpi) { (void)lpi; }
+static inline uint64_t its_doorbell(void) { return 0; }
 static inline int its_stop(void) { return 0; }
 static inline void its_resume(void) { }
 

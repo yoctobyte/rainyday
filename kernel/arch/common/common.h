@@ -134,5 +134,9 @@ void pci_host_write(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off, uint32_t
 /* the arch's: the message by which device dev (as the controller knows it)
    raises msi_alloc's interrupt; 0, or an error */
 int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data);
+/* gic.c: where such messages are written (0: nowhere), and whether the
+   controller checks for each who sent it */
+uint64_t msi_doorbell(void);
+int msi_checked(void);
 
 #endif

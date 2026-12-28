@@ -376,6 +376,10 @@ int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
     return 0;
 }
 
+/* where the messages are written; and whether each is checked for who sent it */
+uint64_t msi_doorbell(void) { return is_lpi(msi_first) ? its_doorbell() : msi_count ? v2m_pa + V2M_SETSPI : 0; }
+int msi_checked(void) { return is_lpi(msi_first); }
+
 static int msi(void (*fn)(void), void (*fn_arg)(void *), void *arg)
 {
     for (int irq = msi_first; irq < msi_first + msi_count; irq++) {
