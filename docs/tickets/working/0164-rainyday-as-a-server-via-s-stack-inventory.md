@@ -156,3 +156,12 @@ QEMU's.
   take the builtins); i686 aarch64 riscv64 esp32s3 s390x ppc64le loongarch64
   build.
 - 2026-12-28: TCP after 56fd8e9f (memcpy, memset as builtins), tcpstresstest on a crowded host, eight runs each, same job: 20.9 MiB per CPU second used, 17.0 before (23 % more). By the clock the runs vary tenfold with what the host takes (0.8 to 60 of 70 CPU seconds), so the test now says busy, idle and taken time
+- 2026-12-28 (kernel session): kmalloc keeps 16 (was 4) of the 64 KiB
+  bounce buffers: each thread asleep in a recv with a 64 KiB buffer holds
+  one, and with more than 4 such each free unmapped (a flush of every CPU,
+  the big lock held). udpbenchtest has a phase for it (8 threads asleep in
+  64 KiB recvs, one sender). On seven at load 50-60 the times could not
+  tell (10..44 us a datagram either way); counted instead, with a
+  throwaway probe: uncached large frees over a run 4000 -> 2000 (counted in
+  steps of 2000). Small and cheap (1.1 MiB at most), kept for that reason;
+  the time it saves is not shown.

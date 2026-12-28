@@ -62,6 +62,58 @@ static void kprof(const char *v)
     }
 }
 
+/* 8 threads asleep in recv with 64 KiB buffers (a server's usual), one
+   sender going round them: each recv's kernel bounce buffer is alive while
+   it sleeps, so more of them than the kernel keeps cached meant a TLB
+   shootdown of every CPU at each free (0164) */
+#define WAITERS 8
+static int ws[WAITERS];
+static volatile int w_stop;
+static void *waiter(void *arg)
+{
+    int i = (int)(intptr_t)arg;
+    static char bufs[WAITERS][65536];
+    while (!w_stop)
+        recv(ws[i], bufs[i], sizeof bufs[i], 0);
+    return 0;
+}
+
+static void many_waiting(void)
+{
+    struct sockaddr_in a[WAITERS];
+    for (int i = 0; i < WAITERS; i++) {
+        ws[i] = socket(AF_INET, SOCK_DGRAM, 0);
+        a[i] = (struct sockaddr_in){ .sin_family = AF_INET, .sin_port = htons((uint16_t)(47200 + i)),
+                                     .sin_addr.s_addr = htonl(0x7f000001) };
+        if (bind(ws[i], (struct sockaddr *)&a[i], sizeof a[i]) < 0) {
+            printf("udpbenchtest: FAIL bind (waiters)\n");
+            return;
+        }
+    }
+    pthread_t t[WAITERS];
+    for (int i = 0; i < WAITERS; i++)
+        pthread_create(&t[i], 0, waiter, (void *)(intptr_t)i);
+    usleep(200000);
+    int s1 = socket(AF_INET, SOCK_DGRAM, 0);
+    char b[64] = { 0 };
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int k = 0; k < 20000; k++) {
+        sendto(s1, b, sizeof b, 0, (struct sockaddr *)&a[k % WAITERS], sizeof a[0]);
+        if (k % WAITERS == WAITERS - 1)
+            sched_yield();              /* (the waiters run and sleep again) */
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    printf("udpbenchtest: (64 bytes to %d threads asleep in 64 KiB recvs: %.2f us a datagram)\n", WAITERS,
+           ((double)(t1.tv_sec - t0.tv_sec) * 1e9 + (double)(t1.tv_nsec - t0.tv_nsec)) / 20000 / 1000);
+    w_stop = 1;
+    for (int i = 0; i < WAITERS; i++)
+        sendto(s1, b, sizeof b, 0, (struct sockaddr *)&a[i], sizeof a[0]);
+    for (int i = 0; i < WAITERS; i++)
+        pthread_join(t[i], 0);
+    close(s1);
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -138,6 +190,7 @@ int main(void)
         printf("udpbenchtest: K %s", l);
     if (f)
         fclose(f);
+    many_waiting();
     printf("udpbenchtest: ok\n");
     return 0;
 }

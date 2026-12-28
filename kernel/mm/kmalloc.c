@@ -95,7 +95,10 @@ static void *alloc_small(int cls)
 #define CACHE_KEEP  64                  /* (of up to 4 pages: datagrams and their bounce buffers, many
                                            alive at once; with 4 kept, a loaded UDP socket's frees each
                                            cost every CPU a flush, with the big lock held: 0164) */
-#define KEEP(pages) ((pages) <= 4 ? CACHE_KEEP : 4)     /* (at most 2.6 MiB of the small, 0.6 of the rest) */
+/* (and 16 of the 64 KiB bounce buffers, CACHE_PAGES' own: each thread
+   asleep in a recv with a 64 KiB buffer holds one, so with more than 4
+   such the frees unmapped again; 1.1 MiB at most) */
+#define KEEP(pages) ((pages) <= 4 ? CACHE_KEEP : (pages) == CACHE_PAGES ? 16 : 4)     /* (at most 2.6 MiB of the small, 1.6 of the rest) */
 #else
 #define CACHE_PAGES 0
 #define CACHE_KEEP  1
