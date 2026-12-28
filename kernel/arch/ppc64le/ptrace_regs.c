@@ -98,7 +98,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
             memcpy(&v, x + i * 8, 8);
             put_word(q, i, v);
         }
-        if (q->pt_kind == PTS_SYSCALL_ENTRY) {
+        if (ptrace_at_call(q)) {
             q->orig_nr = (uint64_t)(int64_t)(int32_t)q->tf->x[0];
             q->tf->orig_r3 = q->tf->x[3];       /* (the first argument is where the program put it) */
         }
@@ -152,9 +152,9 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
         if (q->pt_kind == PTS_SYSCALL_EXIT)
             syscall_result(q->tf);
         put_word(q, i, v);
-        if (q->pt_kind == PTS_SYSCALL_ENTRY && i == 0)
+        if (ptrace_at_call(q) && i == 0)
             q->orig_nr = (uint64_t)(int64_t)(int32_t)v;
-        if (q->pt_kind == PTS_SYSCALL_ENTRY && i == 3)
+        if (ptrace_at_call(q) && i == 3)
             q->tf->orig_r3 = v;
     } else if (i == 44) {
         q->arch.fp->dscr = v;

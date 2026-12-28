@@ -4,9 +4,9 @@
 # commands print elsewhere (archtools.cmds: each line a command). Made for the
 # 32-bit ports, where the structures programs hand the kernel differ.
 #   tools/archtools.sh tree ARCH            make $RAINYDAY_ARCHES/ARCH/tools once (by its own apk; network)
-#   tools/archtools.sh linux ARCH           the answers of this PC's own Linux (i686 or x86_64 trees: in namespaces)
+#   tools/archtools.sh linux ARCH           the same machine and disk with Alpine's own Linux kernel (its package, in ARCH/linux)
 #   tools/archtools.sh ARCH [KERNEL]        on Rainyday; both print the answers to stdout
-#   tools/archtools.sh diff ARCH [KERNEL]   both and what differs (REF=: the tree for Linux, i686)
+#   tools/archtools.sh diff ARCH [KERNEL]   both and what differs
 # CMDS=file: other commands. TIMEOUT: 600.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,12 +22,20 @@ if [[ ${1:-} == tree ]]; then
   $emu ${emu:+$([[ $emu == env ]] || echo "-L $t")} "$t/lib/ld-musl-"*.so.1 --library-path "$t/lib:$t/usr/lib" "$t/sbin/apk" --root "$t" --keys-dir "$t/etc/apk/keys" \
     --repositories-file "$t/etc/apk/repositories" --usermode --no-scripts --no-cache add $packages > "$d/tools.log" 2>&1 || { tail -5 "$d/tools.log"; exit 1; }
   chmod -R u+rw "$t"; rm -rf -- "$d/tools"; mv "$t" "$d/tools"
+  # Linux: a root of its own with the kernel and its modules (linux-virt, where there is one)
+  t=$d/linux.new; rm -rf -- "$t"; mkdir -p "$t/etc/apk"; cp -r "$d/root/etc/apk/keys" "$d/root/etc/apk/repositories" "$d/root/etc/apk/arch" "$t/etc/apk/"
+  for k in linux-virt linux-lts; do
+    $emu ${emu:+$([[ $emu == env ]] || echo "-L $d/tools")} "$d/tools/lib/ld-musl-"*.so.1 --library-path "$d/tools/lib:$d/tools/usr/lib" "$d/tools/sbin/apk" --root "$t" --initdb \
+      --usermode --no-scripts --no-cache add $k > "$d/linux.log" 2>&1 && break
+  done
+  compgen -G "$t/boot/vmlinu*" > /dev/null || { tail -3 "$d/linux.log"; echo "archtools: no Linux kernel for $arch"; exit 1; }
+  chmod -R u+rw "$t"; rm -rf -- "$d/linux"; mv "$t" "$d/linux"
   echo "archtools: $d/tools is ready ($(du -sh "$d/tools" | cut -f1))"; exit 0
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-archtools.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 if [[ ${1:-} == diff ]]; then
-  "$0" linux "${REF:-i686}" > "$work/linux" 2> "$work/e1" & "$0" "${@:2}" > "$work/rainyday" 2> "$work/e2"; wait
+  "$0" linux "$2" > "$work/linux" 2> "$work/e1" & "$0" "${@:2}" > "$work/rainyday" 2> "$work/e2"; wait
   cat "$work/e1" "$work/e2"; n=$(grep -c '^# ' "$work/linux")
   diff -U 1000 "$work/linux" "$work/rainyday" > "$work/d" && { echo "archtools: $n commands alike"; exit 0; }
   # (only the commands with a difference, each whole)
@@ -47,12 +55,7 @@ EOS
   done < "$cmds"
   echo 'echo "# TOOLS-DONE"'; } > "$work/run.sh"
 clean() { tr -d '\r' | sed -n '/^# /,$p' | sed '/^# TOOLS-DONE/,$d; /^rainyday: /d; /^ktest: /d'; }
-if [[ $1 == linux ]]; then
-  t=$arches/$2/tools
-  cp "$work/run.sh" "$t/run.sh"
-  timeout "${TIMEOUT:-600}" bwrap --unshare-all --uid 0 --gid 0 --cap-add ALL --bind "$t" / --dev /dev --proc /proc --tmpfs /sys/fs --die-with-parent sh /run.sh 2>&1 | clean
-  exit
-fi
+linux=; [[ $1 == linux ]] && { linux=1; shift; }
 arch=$1 kernel=${2:-$here/../kernel/build/gcc-$1/Image}; t=$arches/$arch/tools
 qemu=${arch%le}; machine=virt; bus=pci; more=()
 case $arch in
@@ -63,13 +66,26 @@ case $arch in
   s390x) kernel=${2:-${kernel%/Image}/rainyday.elf}; machine=s390-ccw-virtio bus=ccw ;;
   ppc64le) more=(-cpu power9 -nodefaults); machine=pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off ;;
 esac
-printf '#!/bin/sh\nmount -t devtmpfs dev /dev 2>/dev/null\nsh /run.sh\nsync; mount -o remount,ro /; echo o > /proc/sysrq-trigger; sleep 20\n' > "$work/init"
+if [[ $linux == 1 ]]; then              # (its modules in the tree; those for the disk in an initramfs that goes on to it)
+  l=$arches/$arch/linux; kernel=$(compgen -G "$l/boot/vmlinu*" | head -1); v=$(ls "$l/lib/modules")
+  mkdir -p "$work/ir/bin" "$work/ir/m" "$work/ir/new" "$work/ir/dev"; cp "$t/bin/busybox.static" "$work/ir/bin/busybox"
+  for m in virtio_pci virtio_mmio virtio_blk ext4; do PATH=$PATH:/sbin:/usr/sbin modprobe -d "$l" -S "$v" --show-depends $m 2>/dev/null; done | awk '/^insmod/ && !seen[$2]++ { print $2 }' > "$work/mods"
+  { echo '#!/bin/busybox sh'; while read -r m; do f=$(basename "$m"); f=${f%.gz}; case $m in *.gz) gzip -dc "$m" > "$work/ir/m/$f" ;; *) cp "$m" "$work/ir/m/$f" ;; esac; echo "/bin/busybox insmod /m/$f"; done < "$work/mods"
+    echo '/bin/busybox mount -t devtmpfs dev /dev; i=0; while [ ! -b /dev/vda ] && [ $i -lt 100 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done'
+    echo '/bin/busybox mount -t ext4 /dev/vda /new && exec /bin/busybox switch_root /new /init'; } > "$work/ir/init"
+  chmod +x "$work/ir/init"; (cd "$work/ir" && find . | cpio -o -H newc -R 0:0 --quiet) > "$work/ir.cpio"
+  more+=(-initrd "$work/ir.cpio")
+  [[ $arch == riscv64 ]] && { gzip -dc "$kernel" > "$work/Image"; kernel=$work/Image; }        # (QEMU unpacks others')
+fi
+con=; [[ $linux == 1 ]] && case $arch in aarch64|armv7) con=console=ttyAMA0 ;; ppc64le) con=console=hvc0 ;; s390x) con=console=ttysclp0 ;; *) con=console=ttyS0 ;; esac
+printf '#!/bin/sh\nmount -t devtmpfs dev /dev 2>/dev/null\nsh /run.sh\nsync; mount -o remount,ro /; echo o > /proc/sysrq-trigger; exec /bin/busybox.static sleep 20\n' > "$work/init"
 cp -a "$t" "$work/tree"; cp "$work/run.sh" "$work/tree/run.sh"; cp "$work/init" "$work/tree/init"; chmod +x "$work/tree/init"
-fakeroot sh -c 'chown -R 0:0 "$1"; mke2fs -q -t ext4 -d "$1" "$2" "$3"' - "$work/tree" "$work/disk" "$(($(du -sm "$t" | cut -f1) + 300))M" || exit 1
+[[ $linux == 1 ]] && { mkdir -p "$work/tree/lib/modules"; cp -a "$l/lib/modules/$v" "$work/tree/lib/modules/"; }
+fakeroot sh -c 'chown -R 0:0 "$1"; mke2fs -q -t ext4 -d "$1" "$2" "$3"' - "$work/tree" "$work/disk" "$(($(du -sm "$work/tree" | cut -f1) + 300))M" || exit 1
 rm -rf -- "$work/tree"
-timeout -k 5 "${TIMEOUT:-600}" nice "qemu-system-$qemu" -machine "$machine" "${more[@]}" -m "${MEM:-1G}" -smp "${SMP:-2}" -kernel "$kernel" -append "root=/dev/vda rw init=/init ${KARGS:-}" \
+timeout -k 5 "${TIMEOUT:-600}" nice "qemu-system-$qemu" -machine "$machine" "${more[@]}" -m "${MEM:-1G}" -smp "${SMP:-2}" -kernel "$kernel" -append "root=/dev/vda rw init=/init ${con:+$con quiet loglevel=1 panic=-1} ${KARGS:-}" \
   -drive "file=$work/disk,format=raw,if=none,id=d0,cache=unsafe" -device "virtio-blk-$bus,drive=d0" -netdev user,id=n0 -device "virtio-net-$bus,netdev=n0" \
   -serial "file:$work/console" -display none -no-reboot < /dev/null > "$work/err" 2>&1
-grep -aq '^# TOOLS-DONE' "$work/console" || { echo "archtools: it did not get to the end" >&2; head -3 "$work/err" >&2; tail -5 "$work/console" >&2; }
+grep -aq '^# TOOLS-DONE' "$work/console" || { echo "archtools: it did not get to the end" >&2; head -3 "$work/err" >&2; tail -"${TAIL:-5}" "$work/console" >&2; }
 grep -aiE 'panic|outside uaccess|: (segmentation|bus error|undefined)' "$work/console" >&2
 clean < "$work/console"

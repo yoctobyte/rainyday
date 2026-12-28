@@ -65,7 +65,7 @@ static long regs_set(struct proc *q, const uint32_t *r)
     memcpy(tf->r, r, 16 * 4);
     tf->cpsr = (r[16] & PSR_USER) | PSR_USR;
     /* (at a call's entry the call takes its first argument from r0) */
-    tf->orig_r0 = q->pt_kind == PTS_SYSCALL_ENTRY ? r[0] : r[17];
+    tf->orig_r0 = ptrace_at_call(q) ? r[0] : r[17];
     return 0;
 }
 

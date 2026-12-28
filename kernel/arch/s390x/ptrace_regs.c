@@ -23,7 +23,16 @@ void arch_ptrace_step(struct proc *q, int on)
     q->tf->mask = on ? q->tf->mask | PSW_PER : q->tf->mask & ~PSW_PER;
 }
 
-void arch_ptrace_syscall(struct trapframe *tf) { tf_set_ret(tf, (uint64_t)-ENOSYS); }
+/* at a system call's entry register 2 is its number, as on Linux here, and
+   one written there is the call made (-1: none); its first argument is
+   orig_gpr2 */
+void arch_ptrace_syscall(struct trapframe *tf) { tf_set_ret(tf, (uint32_t)current->orig_nr); }
+
+static void call_from_r2(struct proc *q)
+{
+    if (ptrace_at_call(q))
+        q->orig_nr = (uint64_t)(int64_t)(int32_t)q->tf->x[2];
+}
 
 long arch_regset_size(uint64_t type)
 {
@@ -82,6 +91,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
         memcpy(all, x, n < REGS ? n : REGS);
         *(uint64_t *)all = mask_of(q, *(uint64_t *)all);
         memcpy(q->tf, all, REGS);
+        call_from_r2(q);
         return 0;
     }
     case NT_PRFPREG:
@@ -94,9 +104,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
         if (n < 4)
             return -EINVAL;
         memcpy(&nr, x, 4);
-        q->tf->code = nr;
-        if (q->pt_kind == PTS_SYSCALL_ENTRY)
-            q->orig_nr = (uint64_t)(int64_t)(int32_t)nr;
+        q->tf->code = nr;               /* (the call stays register 2's, as on Linux) */
         return 0;
     case NT_S390_VXRS_LOW:
         for (uint64_t i = 0; i < 16 && (i + 1) * 8 <= n; i++)
@@ -138,9 +146,11 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
     off = array_index_nospec(off, USER_SIZE);
     if (!off)
         v = mask_of(q, v);
-    if (off < REGS)
+    if (off < REGS) {
         memcpy((uint8_t *)q->tf + off, &v, 8);
-    else if (off == REGS)
+        if (off == offsetof(struct trapframe, x[2]))
+            call_from_r2(q);
+    } else if (off == REGS)
         q->arch.fp->fpc = fpc_clean((uint32_t)(v >> 32));
     else if (off < REGS + FPREGS)
         q->arch.fp->v[(off - REGS - 8) / 8][0] = v;

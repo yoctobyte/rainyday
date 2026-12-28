@@ -69,7 +69,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
         memcpy(r, x, n);
         if (r[33] & 0x3CF)              /* not EL0's, or interrupts masked */
             return -EINVAL;
-        if (q->pt_kind == PTS_SYSCALL_ENTRY)
+        if (ptrace_at_call(q))
             tf->orig_x0 = r[0];         /* (the call takes its first argument there) */
         memcpy(tf, r, 33 * 8);
         tf->pstate = (r[33] & PSR_USER & ~PSR_SS) | (tf->pstate & PSR_SS);

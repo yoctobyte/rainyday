@@ -146,17 +146,12 @@ static long regset(long req, pid_t pid, long type, void *p, size_t n)
 }
 static long getregs(pid_t pid, struct user_regs_struct *r) { return regset(PTRACE_GETREGSET, pid, 1, r, sizeof *r); }
 static long setregs(pid_t pid, struct user_regs_struct *r) { return regset(PTRACE_SETREGSET, pid, 1, r, sizeof *r); }
-static int call_nr(pid_t pid, struct user_regs_struct *r)
-{
-    int nr = -2;
-    (void)r;
-    regset(PTRACE_GETREGSET, pid, 0x307, &nr, sizeof nr);
-    return nr;
-}
+/* (register 2 at the entry stop; NT_S390_SYSTEM_CALL is another thing) */
+static int call_nr(pid_t pid, struct user_regs_struct *r) { (void)pid; return (int)r->gpr[2]; }
 static void set_call_nr(pid_t pid, struct user_regs_struct *r, int nr)
 {
-    (void)r;
-    regset(PTRACE_SETREGSET, pid, 0x307, &nr, sizeof nr);
+    r->gpr[2] = (unsigned long)(long)nr;
+    setregs(pid, r);
 }
 #elif defined __mips__
 struct user_regs { unsigned long long r[32], lo, hi, pc, addr, status, cause; };
@@ -392,10 +387,11 @@ int main(int argc, char **argv)
     unsigned was = fp.fpc;
     int modes = 1;
     for (unsigned m = 0; m < 9; m++) {  /* control words the CPU refuses: the kernel lives, and the child runs */
-        fp.fpc = m < 8 ? m : 0xFFFFFFFF;
+        unsigned asked = fp.fpc = m < 8 ? m : 0xFFFFFFFF;
         regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp);
         usleep(1000);
-        modes = modes && regset(PTRACE_GETREGSET, pid, 2, &fp, sizeof fp) == 0 && ((fp.fpc & 7) < 4 || (fp.fpc & 7) == 7) && !(fp.fpc & 0x03030088);
+        modes = modes && regset(PTRACE_GETREGSET, pid, 2, &fp, sizeof fp) == 0 && 
+                (fp.fpc == asked || (((fp.fpc & 7) < 4 || (fp.fpc & 7) == 7) && !(fp.fpc & 0x03030088)));       /* (Linux: as asked, until it is loaded) */
     }
     fp.fpc = was;
     check("fpc", modes && regset(PTRACE_SETREGSET, pid, 2, &fp, sizeof fp) == 0);

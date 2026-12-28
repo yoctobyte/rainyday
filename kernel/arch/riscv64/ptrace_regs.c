@@ -45,7 +45,7 @@ long arch_regset_set(struct proc *q, uint64_t type, uint8_t *x, uint64_t n)
 {
     if (type == NT_PRSTATUS) {
         memcpy(q->tf->x, x, n);
-        if (q->pt_kind == PTS_SYSCALL_ENTRY)
+        if (ptrace_at_call(q))
             q->orig_nr = (uint64_t)(int64_t)(int32_t)q->tf->x[17];
     } else if (type == NT_PRFPREG) {
         memcpy(q->arch.fp, x, n < 260 ? n : 260);

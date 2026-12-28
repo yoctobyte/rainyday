@@ -21,6 +21,7 @@
 #include "ownabi.h"
 #include "uabi.h"
 #include "proc.h"
+#include "ptrace.h"
 #include "cred.h"
 #include "bpf.h"
 #include "errno.h"
@@ -50,7 +51,6 @@
 #define RET_DATA         SECCOMP_RET_DATA
 #define SYS_SECCOMP 1
 #define MAX_INSNS_PER_PATH 32768
-#define PTRACE_EVENT_SECCOMP 7
 
 struct listener;
 
@@ -425,13 +425,19 @@ int seccomp_enter(struct trapframe *tf)
         return 1;                       /* rax keeps the call's number, as on Linux */
     }
     case RET_TRACE:
-        tf_set_ret(tf, (uint64_t)-ENOSYS);
-        if (!p->tracer || !ptrace_event(PTRACE_EVENT_SECCOMP, data))
-            return 1;                   /* nobody to ask: ENOSYS */
+        arch_ptrace_syscall(tf);
+        if (!p->tracer || !ptrace_event(PTRACE_EVENT_SECCOMP, data)) {
+            tf_set_ret(tf, (uint64_t)-ENOSYS);      /* nobody to ask */
+            return 1;
+        }
         if (p->sig_pending & SIGBIT(SIGKILL))
             return 1;
-        if ((int64_t)p->orig_nr == -1)
-            return 1;                   /* the tracer skipped it */
+        if ((int64_t)p->orig_nr == -1) {            /* the tracer skipped it */
+#ifdef ARCH_SKIP_ENOSYS
+            tf_set_ret(tf, (uint64_t)-ENOSYS);
+#endif
+            return 1;
+        }
         /* the tracer may have changed the call: the filters see it again,
            and this time a TRACE answer lets it through */
         nr = p->orig_nr;

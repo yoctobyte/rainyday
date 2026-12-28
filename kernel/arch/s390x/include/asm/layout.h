@@ -37,6 +37,7 @@
 #define ARCH_S390_ABI                        /* its own struct stat, struct statfs, mmap's arguments, clone's order */
 #define ARCH_HASH64                          /* an ELF hash table's words are 64 bits */
 #define ARCH_EPOLL_PADDED                    /* struct epoll_event not packed */
+#define ARCH_SKIP_ENOSYS                     /* (a call a tracer takes away: register 2 had its number) */
 #define ARCH_AUDIT 0x80000016                /* AUDIT_ARCH_S390X */
 
 #endif

@@ -174,6 +174,11 @@ void ptrace_group_stop(int sig)
     ptrace_stop(PTS_GROUP, status);
 }
 
+int ptrace_at_call(const struct proc *q)
+{
+    return q->pt_kind == PTS_SYSCALL_ENTRY || (q->pt_kind == PTS_EVENT && q->pt_status >> 16 == PTRACE_EVENT_SECCOMP);
+}
+
 /* syscall entry: 1 to skip the call (the tracer set orig_nr to -1) */
 int ptrace_syscall_enter(struct trapframe *tf)
 {

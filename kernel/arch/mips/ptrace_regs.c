@@ -59,7 +59,7 @@ static void regs_set(struct proc *q, const uint32_t *r)         /* (the last thr
         tf->cause &= ~CAUSE_BD;
     memcpy(tf->x + 1, r + 1, 31 * 4);
     tf->lo = r[32], tf->hi = r[33], tf->pc = r[34];
-    if (q->pt_kind == PTS_SYSCALL_ENTRY)        /* (the call takes its number and fourth argument from there) */
+    if (ptrace_at_call(q))        /* (the call takes its number and fourth argument from there) */
         tf->orig_a3 = tf->x[7], q->orig_nr = (uint64_t)(int64_t)(int32_t)tf->x[2];
 }
 

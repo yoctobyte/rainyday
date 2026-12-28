@@ -9,6 +9,7 @@ struct trapframe;
 
 #define NT_PRSTATUS 1
 #define NT_PRFPREG  2
+#define PTRACE_EVENT_SECCOMP 7
 
 /* a register set (NT_*): its size, or -EINVAL, -ENODEV */
 long arch_regset_size(uint64_t type);
@@ -24,7 +25,11 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v);
    tracer's address *at */
 long arch_ptrace(struct proc *q, long req, uint64_t addr, uint64_t data, uint64_t *v, uint64_t *at);
 
+/* is q stopped before a system call (its entry, seccomp's question): what
+   the tracer writes to the number's register is the call made */
+int ptrace_at_call(const struct proc *q);
+
 void arch_ptrace_step(struct proc *q, int on);  /* one instruction, then SIGTRAP */
-void arch_ptrace_syscall(struct trapframe *tf); /* at a call's entry stop: the frame as a tracer expects it */
+void arch_ptrace_syscall(struct trapframe *tf); /* at such a stop: the frame as a tracer expects it */
 
 #endif

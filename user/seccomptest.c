@@ -18,6 +18,7 @@
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -132,6 +133,99 @@ static long status_val(const char *key)
     if (f)
         fclose(f);
     return v;
+}
+
+/* the register a tracer finds a call's number in, and changes it (a word of
+   NT_PRSTATUS's set; none: a request of its own) */
+#if defined __riscv
+#define NR_WORD 17
+#elif defined __loongarch__
+#define NR_WORD 11
+#elif defined __powerpc64__
+#define NR_WORD 0
+#elif defined __s390x__
+#define NR_WORD 4
+#elif defined __mips__
+#define NR_WORD 8
+#elif defined __i386__
+#define NR_WORD 11
+#elif defined __x86_64__
+#define NR_WORD 15
+#endif
+
+/* the number at a stop, and another put there (to: 0, none) */
+static long stop_nr(pid_t pid, long to)
+{
+#if defined __aarch64__
+    int nr = 0;
+    struct iovec io = { &nr, sizeof nr };
+    ptrace(PTRACE_GETREGSET, pid, (void *)0x404, &io);      /* NT_ARM_SYSTEM_CALL */
+    long was = nr;
+    nr = (int)to;
+    if (to)
+        ptrace(PTRACE_SETREGSET, pid, (void *)0x404, &io);
+    return was;
+#elif defined __arm__
+    long r[18];
+    struct iovec io = { r, sizeof r };
+    ptrace(PTRACE_GETREGSET, pid, (void *)1, &io);
+    if (to)
+        ptrace(23, pid, 0, (void *)to);                     /* PTRACE_SET_SYSCALL */
+    return r[7];
+#else
+    long r[64];
+    struct iovec io = { r, sizeof r };
+    ptrace(PTRACE_GETREGSET, pid, (void *)1, &io);
+    long was = r[NR_WORD];
+    r[NR_WORD] = to;
+    if (to)
+        ptrace(PTRACE_SETREGSET, pid, (void *)1, &io);
+    return was;
+#endif
+}
+
+/* at seccomp's stop a tracer sees the call's number and may change it: to
+   another call's, or to -1 for none (what the program then gets: ENOSYS, or
+   on ARM its first argument, still in the result's register) */
+static void trace_changes(void)
+{
+#if defined __aarch64__ || defined __arm__
+#define SKIPPED(r) ((r) == 1234)
+#else
+#define SKIPPED(r) ((r) == -1 && errno == ENOSYS)
+#endif
+    pid_t pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getppid, SECCOMP_RET_TRACE | 6, 0);
+        raise(SIGSTOP);
+        long a = syscall(SYS_getppid, 1234L);
+        errno = 0;
+        long b = syscall(SYS_getppid, 1234L);
+        int no = !SKIPPED(b);
+        if (no)
+            printf("seccomptest: the call taken away gave %ld (errno %d)\n", b, errno), fflush(stdout);
+        _exit((a != getpid()) | no << 1 | (syscall(SYS_getppid, 1234L) != getppid()) << 2);      /* (four of them) */
+    }
+    int st, events = 0;
+    long seen[3] = { 0, 0, 0 };
+    check("changes: stopped", waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st));
+    check("changes: seize", ptrace(PTRACE_SEIZE, pid, 0, (void *)PTRACE_O_TRACESECCOMP) == 0);
+    kill(pid, SIGCONT);
+    while (waitpid(pid, &st, __WALL) == pid && WIFSTOPPED(st)) {
+        int sig = WSTOPSIG(st);
+        if ((st >> 8) == (SIGTRAP | (PTRACE_EVENT_SECCOMP << 8))) {
+            if (events < 3)
+                seen[events] = stop_nr(pid, events == 0 ? SYS_getpid : events == 1 ? -1 : 0);
+            events++;
+            sig = 0;
+        }
+        ptrace(PTRACE_CONT, pid, 0, (void *)(long)(sig == SIGCONT || (st >> 16) ? 0 : sig));
+    }
+    check("changes: the number", events == 4 && seen[0] == SYS_getppid && seen[1] == SYS_getppid && seen[2] == SYS_getppid);
+    check("changes: another call", WIFEXITED(st) && !(WEXITSTATUS(st) & 1));
+    check("changes: no call", WIFEXITED(st) && !(WEXITSTATUS(st) & 2));
+    check("changes: left alone", WIFEXITED(st) && !(WEXITSTATUS(st) & 4));
 }
 
 int main(int argc, char **argv)
@@ -351,6 +445,8 @@ int main(int argc, char **argv)
         }
     }
     check("trace", WIFEXITED(st) && WEXITSTATUS(st) == 0 && events >= 1);
+
+    trace_changes();
 
     /* TSYNC: the other threads get it too */
     pid = fork();

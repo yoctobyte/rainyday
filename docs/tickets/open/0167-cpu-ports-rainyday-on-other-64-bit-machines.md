@@ -523,3 +523,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   *Not there on any CPU, seen on the way* (Linux has them): routes with several next hops, `ip neigh add`, VLAN links by `ip link`, nft's maps and
   sets with timeouts, io_uring, the most memory a program had (getrusage's ru_maxrss: 0). On Linux itself most network commands did not run (no rights
   in its namespace), so there the comparison is with x86-64 only.
+- 2026-12-28: **the same machine with a real Linux** (tools/archtools.sh linux ARCH: Alpine's kernel package on the same disk and commands), so that a
+  port's answers have Linux's own beside them; it starts so on x86-64, i686, aarch64, ARMv7, riscv64 and s390x (ppc64le and loongarch64 do not get
+  far enough yet; MIPS, ARMv6 and riscv32 have no such kernel). archtools on aarch64, riscv64, s390x (big-endian), ppc64le and loongarch64 answers as
+  x86-64. Found by it, and mended:
+  *a tracer at seccomp's stop* (strace --seccomp-bpf, sandboxes with a tracer) could not change or take away the call on riscv64, riscv32, MIPS,
+  LoongArch, ppc64le and s390x: only the syscall-entry stop looked at the number's register. There and on ARM the stop also showed -ENOSYS where
+  Linux has the first argument, or (MIPS, s390x) the call's number. seccomptest: the kernels before fail it on all ports but i686, Linux passes.
+  *s390x:* register 2 is the call's number at both stops and what is written there is the call (`strace -e inject`); NT_S390_SYSTEM_CALL changes
+  nothing. ptracetest had been written to our mistake and failed on Linux; now both pass it.
+  `strace -c` crashes on riscv64: on Linux too, strace's own.
