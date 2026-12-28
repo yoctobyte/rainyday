@@ -295,8 +295,23 @@ static pid_t side(int sock, const char *name, uint32_t addr, int role)
     _exit(e || n < THREADS ? 1 : 0);
 }
 
+/* the machine's time so far, in seconds: busy, idle, taken by a virtual machine's host */
+static void cpu_time(double v[3])
+{
+    unsigned long long x[8] = { 0 };
+    FILE *f = fopen("/proc/stat", "r");
+    if (f && fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7) != 8)
+        x[0] = 0;
+    if (f)
+        fclose(f);
+    double hz = (double)sysconf(_SC_CLK_TCK);
+    v[0] = (double)(x[0] + x[1] + x[2] + x[5] + x[6]) / hz, v[1] = (double)(x[3] + x[4]) / hz, v[2] = (double)x[7] / hz;
+}
+
 int main(void)
 {
+    double c0[3], c1[3];
+    cpu_time(c0);
     setvbuf(stdout, 0, _IONBF, 0);
     int seconds = getenv("DURATION") ? atoi(getenv("DURATION")) : 60;
     int ss[2], cs[2];
@@ -370,6 +385,9 @@ int main(void)
             done = 1;
         }
     }
+    cpu_time(c1);
+    printf("tcpstresstest: (CPU seconds: %.1f busy, %.1f idle, %.1f taken by the host)\n", c1[0] - c0[0], c1[1] - c0[1],
+           c1[2] - c0[2]);
     printf("tcpstresstest: (the wire: %llu packets passed, %llu dropped, %llu twice, %llu late)\n",
            (unsigned long long)moved, (unsigned long long)dropped, (unsigned long long)twice,
            (unsigned long long)late);

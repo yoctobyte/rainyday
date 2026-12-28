@@ -155,3 +155,4 @@ QEMU's.
   builds and passes stringtest tcptest mmaptest udpbenchtest (it does not
   take the builtins); i686 aarch64 riscv64 esp32s3 s390x ppc64le loongarch64
   build.
+- 2026-12-28: TCP after 56fd8e9f (memcpy, memset as builtins), tcpstresstest on a crowded host, eight runs each, same job: 20.9 MiB per CPU second used, 17.0 before (23 % more). By the clock the runs vary tenfold with what the host takes (0.8 to 60 of 70 CPU seconds), so the test now says busy, idle and taken time
