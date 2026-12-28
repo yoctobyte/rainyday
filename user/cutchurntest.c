@@ -248,6 +248,8 @@ int main(void)
     printf("cutchurntest: (round %d)\n", round);
     int bad = check_keeps();
     printf("cutchurntest: round %d checked%s\n", round, bad ? " FAIL" : "");
+    printf("cutchurntest: (checks of round %d done)\n", round);   /* (the same said twice: cuttest's
+                                       stall test, should a kernel line break into one of them) */
     rs = 0x1234567u + (uint64_t)round * 0x9e3779b97f4a7c15ull;
     /* a swap file on it: made anew each boot (the last one's dropped) */
     unlink(M "/swapfile");

@@ -40,10 +40,12 @@ for ((r = 1; r <= rounds; r++)); do
     echo "cuttest: FAIL round $r, from the guest:"; tr -d '\r' < "$con" | grep -a 'FAIL\|panic\|trap' | head -5
     fails=$((fails + 1))
   fi
-  if ! tr -d '\r' < "$con" | grep -aq "round $r checked"; then
+  c1=$(tr -d '\r' < "$con" | grep -ac "round $r checked"); c2=$(tr -d '\r' < "$con" | grep -ac "checks of round $r done")
+  [ "$c1" = 0 ] && [ "$c2" != 0 ] && echo "cuttest: (round $r: its 'checked' line broken, the second one seen)"
+  if [ "$c1" = 0 ] && [ "$c2" = 0 ]; then
     echo "cuttest: FAIL round $r: the guest never got as far as its checks (cut at ${cut}s); its console's last lines:"
     tr -d '\r' < "$con" | tail -6 | sed 's/^/cuttest:   /'
-    echo "cuttest:   (its lines naming a round:)"; tr -d '\r' < "$con" | grep -a 'round' | head -4 | sed 's/^/cuttest:   /'
+    echo "cuttest:   (its lines naming a round:)"; tr -d '\r' < "$con" | grep -a 'round' | head -4 | cat -v | sed 's/^/cuttest:   /'
     fails=$((fails + 1))
   fi
   e2fsck -fn "$img" > "$work/fsck.txt" 2>&1

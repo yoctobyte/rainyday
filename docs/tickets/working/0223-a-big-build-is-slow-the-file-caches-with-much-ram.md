@@ -91,3 +91,11 @@ Done when: gcc 14.3 builds in that guest in at most 2.5 times Linux's time.
   "never got as far as its checks" stall: 3 in ~380 cuts, none in the last
   144; open, with cuttest's new diagnostics waiting for the next one.
   s3test and s4test ok at 3b1ecbff.
+- 2026-12-28 (kernel session): the stall needs no earlier cut and is not a
+  boot that fails: 513 boots of a fresh image (3 VMs side by side on seven,
+  discard and nodiscard), 0 stalls, while seed 70 stalled in its round 1
+  with keep files already written after its checks. Left: a kernel line
+  breaking into "round R checked" on the console, or the guest's round
+  count (a file on the image) gone back. The guest now says it twice and
+  cuttest takes either (saying when only the second came), and shows the
+  round lines on a stall. 48 more cuts with it (nodiscard): ok, no stall.
