@@ -50,6 +50,14 @@ EXPORTS
     SetWaitableTimerEx = notext_SetWaitableTimerEx
     GetIfTable2Ex = notext_GetIfTable2Ex
     ConvertInterfaceLuidToNameW = notext_ConvertInterfaceLuidToNameW
+    ChangeWindowMessageFilterEx = notext_ChangeWindowMessageFilterEx
+    IsTouchWindow = notext_IsTouchWindow
+    Shell_NotifyIconGetRect = notext_Shell_NotifyIconGetRect
+    SHGetStockIconInfo = notext_SHGetStockIconInfo
+    SetWindowThemeAttribute = notext_SetWindowThemeAttribute
+    ConvertInterfaceNameToLuidW = notext_ConvertInterfaceNameToLuidW
+    ConvertInterfaceLuidToIndex = notext_ConvertInterfaceLuidToIndex
+    ConvertInterfaceLuidToGuid = notext_ConvertInterfaceLuidToGuid
     SHGetKnownFolderPath = notext_SHGetKnownFolderPath
     SetCurrentProcessExplicitAppUserModelID = notext_SetCurrentProcessExplicitAppUserModelID
     SHGetPropertyStoreFromParsingName = notext_SHGetPropertyStoreFromParsingName

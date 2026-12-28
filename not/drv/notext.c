@@ -685,6 +685,30 @@ DWORD WINAPI notext_ConvertInterfaceLuidToNameW(const void *luid, WCHAR *name, S
     return ERROR_INVALID_PARAMETER;
 }
 
+/* ConvertInterfaceNameToLuidW, ConvertInterfaceLuidToIndex, ConvertInterfaceLuidToGuid (Vista's iphlpapi, Qt 5's
+   network module): no LUID known (as above), Windows' answers for a name or LUID it does not have */
+DWORD WINAPI notext_ConvertInterfaceNameToLuidW(const WCHAR *name, void *luid)
+{
+    if (!name || !luid)
+        return ERROR_INVALID_PARAMETER;
+    memset(luid, 0, 8);
+    return ERROR_INVALID_NAME;
+}
+DWORD WINAPI notext_ConvertInterfaceLuidToIndex(const void *luid, ULONG *index)
+{
+    if (!luid || !index)
+        return ERROR_INVALID_PARAMETER;
+    *index = 0;
+    return ERROR_FILE_NOT_FOUND;
+}
+DWORD WINAPI notext_ConvertInterfaceLuidToGuid(const void *luid, GUID *guid)
+{
+    if (!luid || !guid)
+        return ERROR_INVALID_PARAMETER;
+    memset(guid, 0, sizeof *guid);
+    return ERROR_FILE_NOT_FOUND;
+}
+
 /* ConvertInterfaceIndexToLuid (Vista's iphlpapi): no LUID known (as above): Windows' answer for an index it does
    not have (Node's libuv, 0195) */
 DWORD WINAPI notext_ConvertInterfaceIndexToLuid(ULONG index, void *luid)
@@ -838,6 +862,36 @@ HRESULT WINAPI notext_StrFormatByteSizeEx(ULONGLONG n, int flags, WCHAR *buf, UI
     if (!buf || !len)
         return E_INVALIDARG;
     return f && f((LONGLONG)n, buf, len) ? S_OK : E_FAIL;
+}
+/* Qt 5's Windows 7 imports ReactOS lacks (DB Browser for SQLite): Windows' answers where it has nothing to do */
+BOOL WINAPI notext_ChangeWindowMessageFilterEx(HWND w, UINT msg, DWORD action, void *info)
+{                                       /* (no integrity levels between windows here: every message gets through) */
+    (void)w; (void)msg; (void)action; (void)info;
+    return TRUE;
+}
+BOOL WINAPI notext_IsTouchWindow(HWND w, ULONG *flags)   /* (no touch input: never registered) */
+{
+    (void)w;
+    if (flags)
+        *flags = 0;
+    return FALSE;
+}
+HRESULT WINAPI notext_Shell_NotifyIconGetRect(const void *id, RECT *r)   /* (no notification area icon found) */
+{
+    (void)id;
+    if (r)
+        memset(r, 0, sizeof *r);
+    return E_FAIL;
+}
+HRESULT WINAPI notext_SHGetStockIconInfo(int id, UINT flags, void *info)   /* (no stock icons: the caller's own) */
+{
+    (void)id; (void)flags; (void)info;
+    return E_NOTIMPL;
+}
+HRESULT WINAPI notext_SetWindowThemeAttribute(HWND w, int type, void *attr, DWORD size)
+{                                       /* (a window's caption theming: ReactOS's classic frame either way) */
+    (void)w; (void)type; (void)attr; (void)size;
+    return S_OK;
 }
 BOOL WINAPI notext_AddClipboardFormatListener(HWND w) { (void)w; return TRUE; }   /* (accepted: no WM_CLIPBOARDUPDATE sent) */
 BOOL WINAPI notext_RemoveClipboardFormatListener(HWND w) { (void)w; return TRUE; }
