@@ -812,9 +812,11 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
             return (long)done;
         }
     }
-    if (!write && total && f->kind == FILE_SOCKET && sock_tcp(f->sock)) {
-        /* a TCP stream's: straight from its ring */
+    if (total && f->kind == FILE_SOCKET && sock_tcp(f->sock)) {
+        /* a TCP stream's: straight from its ring, or into it */
         current->net_use = f->sock->net;
+        if (write)
+            return tcp_send_user(f->sock, v, cnt, total, (f->flags & O_NONBLOCK) != 0);
         return tcp_recv_user(f->sock, v, cnt, 0, total, (f->flags & O_NONBLOCK) != 0, 0);
     }
     /* (/dev/fuse and /dev/usb-host move one message a call, however big:

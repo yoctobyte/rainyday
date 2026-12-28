@@ -1,12 +1,14 @@
-/* Rainyday: TCP's receive copies to the user straight from the ring
-   (ticket 0164). Over lo: a stream read in every way (read, readv, recv,
-   recvmsg, peeked at, MSG_WAITALL) and in odd sizes, many times round the
-   ring, is what was sent; a bad address is EFAULT and loses nothing. Then
+/* Rainyday: TCP copies straight between the user and its rings (ticket
+   0164). Over lo: a stream written in every way (write, writev, send,
+   sendmsg) and read in every way (read, readv, recv, recvmsg, peeked at,
+   MSG_WAITALL), in odd sizes, many times round the ring, is what was sent;
+   a bad address is EFAULT and loses nothing, sends nothing. Then
    where the copy sleeps, in a page a FUSE server (this test) holds back:
    another reader takes the data meanwhile, or more comes in and goes
    round the ring, or the peer resets the connection; each byte is still
-   read once, in its place. (Linux keeps the second reader waiting: there
-   that part is left out.) Prints "tcprecvtest: ok". */
+   read once, in its place. A write asleep so: another writer's bytes come
+   after its own, whole. (Linux keeps the second reader waiting: there
+   that part is left out.) Prints "tcpcopytest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -32,7 +34,7 @@ static int bad;
 static void check(const char *what, int ok)
 {
     if (!ok) {
-        printf("tcprecvtest: FAIL %s (errno %d)\n", what, errno);
+        printf("tcpcopytest: FAIL %s (errno %d)\n", what, errno);
         fflush(stdout);
         bad = 1;
     }
@@ -62,13 +64,19 @@ static void pair(int fd[2])
 /* n bytes of the stream from place at on */
 static void put(int fd, unsigned long at, size_t n)
 {
-    static unsigned char b[65536];
+    static unsigned char b[150000];
     while (n) {
         size_t k = n < sizeof b ? n : sizeof b;
         for (size_t i = 0; i < k; i++)
             b[i] = pat(at + i);
-        ssize_t w = write(fd, b, k);
-        if (w <= 0) {
+        static int turn;
+        size_t cut = k / 3;
+        struct iovec v[3] = { { b, cut }, { b, 0 }, { b + cut, k - cut } };
+        struct msghdr m = { .msg_iov = v, .msg_iovlen = 3 };
+        turn++;
+        ssize_t w = turn % 4 == 0 ? write(fd, b, k) : turn % 4 == 1 ? writev(fd, v, 3) : turn % 4 == 2 ? send(fd, b, k, 0)
+                                                                                      : sendmsg(fd, &m, 0);
+        if (w != (ssize_t)k) {          /* (blocking: all of it) */
             check("write", 0);
             return;
         }
@@ -125,7 +133,7 @@ static void ways(void)
             break;
         }
         if (!same(b, (size_t)r, at)) {
-            printf("tcprecvtest: FAIL what was sent (turn %d, %zd bytes at %lu)\n", turn, r, at);
+            printf("tcpcopytest: FAIL what was sent (turn %d, %zd bytes at %lu)\n", turn, r, at);
             bad = 1;
             break;
         }
@@ -152,6 +160,14 @@ static void addresses(void)
     struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
     check("recvmsg: EFAULT", recvmsg(fd[1], &m, 0) == -1 && errno == EFAULT);
     check("nothing lost", recv(fd[1], b, sizeof b, 0) == 3000 && same(b, 3000, 0));
+    check("write: EFAULT", write(fd[0], no + 4096, 100) == -1 && errno == EFAULT);
+    check("send: EFAULT", send(fd[0], no + 4096, 100, 0) == -1 && errno == EFAULT);
+    struct iovec w = { no + 4096, 100 };
+    m.msg_iov = &w, m.msg_iovlen = 1;
+    check("sendmsg: EFAULT", sendmsg(fd[0], &m, 0) == -1 && errno == EFAULT);
+    put(fd[0], 3000, 100);
+    waits(fd[1], 100);
+    check("nothing sent", recv(fd[1], b, sizeof b, 0) == 100 && same(b, 100, 3000));
     close(fd[0]);
     close(fd[1]);
 }
@@ -159,7 +175,7 @@ static void addresses(void)
 /* ---- a file whose pages come when the test says so ---- */
 
 #define FILES 8
-#define DIR "/tmp/tcprecv.d"
+#define DIR "/tmp/tcpcopy.d"
 static int asked[2], gate[2];           /* the server: a page is wanted; it may go out */
 
 static void answer(int fd, unsigned long long id, int error, const void *p, size_t n)
@@ -170,7 +186,7 @@ static void answer(int fd, unsigned long long id, int error, const void *p, size
     if (n)
         memcpy(o + sizeof h, p, n);
     if (write(fd, o, sizeof h + n) < 0 && errno != ENOENT)
-        printf("tcprecvtest: the server's answer (errno %d)\n", errno);
+        printf("tcpcopytest: the server's answer (errno %d)\n", errno);
 }
 
 static void attr(unsigned long long id, struct fuse_attr *a)
@@ -252,12 +268,13 @@ static unsigned char *held(int i)       /* a page that is not there until the ga
 
 /* a child reads n bytes into a held page: it sleeps in its copy when this returns.
    It leaves 0 if they were the stream's from place at on, 2 for a reset */
-static pid_t sleeper(int fd, int file, size_t n, unsigned long at)
+static pid_t sleeper(int fd, int other, int file, size_t n, unsigned long at)
 {
     unsigned char *p = held(file);
     fflush(stdout);
     pid_t c = fork();
     if (c == 0) {
+        close(other);                   /* (or its close by the test is not the last) */
         ssize_t r = recv(fd, p, n, 0);
         if (r < 0)
             _exit(errno == ECONNRESET ? 2 : 3);
@@ -266,6 +283,24 @@ static pid_t sleeper(int fd, int file, size_t n, unsigned long at)
     struct pollfd w = { asked[0], POLLIN, 0 };
     char b;
     check("it sleeps in the copy", poll(&w, 1, 5000) == 1 && read(asked[0], &b, 1) == 1);
+    munmap(p, 4096);
+    return c;
+}
+
+/* the same with a write of n bytes from it: 0 if all went, 2 told of a reset */
+static pid_t writer(int fd, int other, int file, size_t n)
+{
+    unsigned char *p = held(file);
+    fflush(stdout);
+    pid_t c = fork();
+    if (c == 0) {
+        close(other);                   /* (or its close by the test is not the last) */
+        ssize_t r = send(fd, p, n, MSG_NOSIGNAL);
+        _exit(r == (ssize_t)n ? 0 : r < 0 && (errno == ECONNRESET || errno == EPIPE) ? 2 : 3);
+    }
+    struct pollfd w = { asked[0], POLLIN, 0 };
+    char b;
+    check("the write sleeps in its copy", poll(&w, 1, 5000) == 1 && read(asked[0], &b, 1) == 1);
     munmap(p, 4096);
     return c;
 }
@@ -287,12 +322,12 @@ static void sleeping(void)
     char opt[100];
     int dev = open("/dev/fuse", O_RDWR | O_CLOEXEC);
     if (dev < 0 || pipe(asked) < 0 || pipe(gate) < 0) {
-        printf("tcprecvtest: (no /dev/fuse: the sleeping copy not tested)\n");
+        printf("tcpcopytest: (no /dev/fuse: the sleeping copy not tested)\n");
         return;
     }
     mkdir(DIR, 0755);
     snprintf(opt, sizeof opt, "fd=%d,rootmode=40000,user_id=0,group_id=0", dev);
-    check("mount", mount("tcprecv", DIR, "fuse", MS_NOSUID | MS_NODEV, opt) == 0);
+    check("mount", mount("tcpcopy", DIR, "fuse", MS_NOSUID | MS_NODEV, opt) == 0);
     fflush(stdout);
     pid_t server = fork();
     if (server == 0)
@@ -303,7 +338,7 @@ static void sleeping(void)
     pair(fd);
     put(fd[0], 0, 2000);
     waits(fd[1], 2000);
-    pid_t c = sleeper(fd[1], 0, 1000, 500);
+    pid_t c = sleeper(fd[1], fd[0], 0, 1000, 500);
     check("another reads meanwhile", recv(fd[1], b, 500, MSG_DONTWAIT) == 500 && same(b, 500, 0));
     check("the sleeper: what comes after", (r = woken(c)) == 0);
     check("the rest", recv(fd[1], b, 2000, MSG_DONTWAIT) == 500 && same(b, 500, 1500));
@@ -311,7 +346,7 @@ static void sleeping(void)
     /* all of it: the sleeper waits for more */
     put(fd[0], 2000, 100);
     waits(fd[1], 100);
-    c = sleeper(fd[1], 1, 100, 2100);
+    c = sleeper(fd[1], fd[0], 1, 100, 2100);
     check("another takes all", recv(fd[1], b, 500, MSG_DONTWAIT) == 100 && same(b, 100, 2000));
     char g = 0;
     check("the gate", write(gate[1], &g, 1) == 1);
@@ -324,7 +359,7 @@ static void sleeping(void)
     unsigned long at = 2200;
     put(fd[0], at, 4000);
     waits(fd[1], 4000);
-    c = sleeper(fd[1], 2, 4000, at);
+    c = sleeper(fd[1], fd[0], 2, 4000, at);
     put(fd[0], at + 4000, 40000);
     waits(fd[1], 44000);
     check("more came in", woken(c) == 0);
@@ -334,16 +369,52 @@ static void sleeping(void)
     /* the peer resets: the data read, or the reset told; no more than that */
     put(fd[0], at, 1000);
     waits(fd[1], 1000);
-    c = sleeper(fd[1], 3, 1000, at);
+    c = sleeper(fd[1], fd[0], 3, 1000, at);
     struct linger l = { 1, 0 };
     check("SO_LINGER", setsockopt(fd[0], SOL_SOCKET, SO_LINGER, &l, sizeof l) == 0);
     close(fd[0]);
     usleep(50000);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(1), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     check("no new connection from it", connect(fd[1], (void *)&a, sizeof a) == -1);
+    struct pollfd h = { fd[1], POLLIN, 0 };
+    check("it was reset", poll(&h, 1, 1000) == 1 && (h.revents & POLLHUP));
     r = woken(c);
     check("reset meanwhile", r == 0 || r == 2);
     close(fd[1]);
+
+    /* a write asleep in its copy (of zeros): what was sent before is read
+       and acknowledged; another writer waits for its turn */
+    pair(fd);
+    put(fd[0], 0, 2000);
+    c = writer(fd[0], fd[1], 4, 1000);
+    waits(fd[1], 2000);
+    check("before it", recv(fd[1], b, sizeof b, 0) == 2000 && same(b, 2000, 0));
+    fflush(stdout);
+    pid_t c2 = fork();
+    if (c2 == 0) {
+        bad = 0;
+        put(fd[0], 2000, 500);
+        _exit(bad);
+    }
+    struct pollfd in = { fd[1], POLLIN, 0 };
+    check("nothing until it is there", poll(&in, 1, 60) == 0);
+    check("the write", woken(c) == 0);
+    check("the other", waitpid(c2, &st, 0) == c2 && st == 0);
+    int z = 0;
+    check("both", recv(fd[1], b, 1500, MSG_WAITALL) == 1500 && recv(fd[1], b + 1500, 100, MSG_DONTWAIT) == -1);
+    while (z < 1000 && b[z] == 0)
+        z++;
+    check("each whole, in turn", z == 1000 && same(b + 1000, 500, 2000));
+
+    /* reset while a write sleeps */
+    c = writer(fd[0], fd[1], 5, 1000);
+    check("SO_LINGER", setsockopt(fd[1], SOL_SOCKET, SO_LINGER, &l, sizeof l) == 0);
+    close(fd[1]);
+    usleep(50000);
+    r = woken(c);
+    check("reset meanwhile: the write told", r == 2);
+    check("... and those after", send(fd[0], b, 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+    close(fd[0]);
 
     check("umount", umount(DIR) == 0);
     waitpid(server, 0, 0);
@@ -368,8 +439,8 @@ int main(void)
     if (access("/proc/sys/debug/probe", F_OK) == 0 || strstr(u.version, "ainyday") || strstr(u.release, "ainyday"))
         sleeping();
     else
-        printf("tcprecvtest: (Linux: without the sleeping copy)\n");
+        printf("tcpcopytest: (Linux: without the sleeping copy)\n");
     if (!bad)
-        printf("tcprecvtest: ok\n");
+        printf("tcpcopytest: ok\n");
     return bad;
 }

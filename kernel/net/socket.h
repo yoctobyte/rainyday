@@ -259,6 +259,7 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
 /* the same to the user's pieces, from byte at of them on: from the ring, no buffer between */
 struct seg;
 long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at, uint64_t n, int nonblock, int peek);
+long tcp_send_user(struct socket *s, const struct seg *v, long cnt, uint64_t n, int nonblock);
 int sock_tcp(const struct socket *s);
 void tcp_close(struct socket *s);
 void tcp_linger(struct socket *s);      /* close's wait (SO_LINGER) */

@@ -116,6 +116,7 @@ static uint16_t mss_to(uint32_t rip)
 
 #define AHEAD_MAX 16
 #define SACKED_MAX 32
+#define SEND_PIECE 65536               /* a write goes into the ring in pieces of so much */
 #define LOSS_FAST 1
 #define LOSS_TIMEOUT 2
 #define UNDO_ARMED 1
@@ -156,7 +157,8 @@ struct tcb {
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
     uint64_t taken;                     /* bytes read so far, and */
-    int readers;                        /* who copies from rbuf to a user now: it stays (tcp_recv_user) */
+    int copying;                        /* who copies between a ring and a user now: the rings stay (tcp_recv_user, send_from) */
+    int writing, writers;               /* one copies into sbuf; so many wait for it */
     struct span { uint32_t from, to; } ahead[AHEAD_MAX];    /* received past a gap, in rbuf at their places: sorted, apart */
     int nahead;
     /* selective acknowledgement (RFC 2018, 6675): both ends' SYNs offered it */
@@ -2050,8 +2052,8 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
-        if (o->readers)
-            return -EISCONN;            /* (what it had is being read still) */
+        if (o->copying)
+            return -EISCONN;            /* (what it had is being read still, or a write is not back yet) */
         /* a connect that failed (refused, timed out): its error once, if
            not taken yet (SO_ERROR, a nonblocking connect's), then the
            socket is closed again and may try anew, as Linux's TCP_CLOSE
@@ -2130,8 +2132,8 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
             return -EALREADY;
         if (o->state != CLOSED || s->connected)
             return o->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
-        if (o->readers)
-            return -EISCONN;            /* (what it had is being read still) */
+        if (o->copying)
+            return -EISCONN;            /* (what it had is being read still, or a write is not back yet) */
         if (o->err) {
             int e = o->err;
             o->err = 0;
@@ -2350,13 +2352,28 @@ void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip,
     *rport = t->rport;
 }
 
-long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
+/* n bytes from v, a user's pieces, or from buf, the kernel's. A user's copy
+   may sleep (a page not there yet): its place, after what is in the ring,
+   stays free meanwhile whatever is acknowledged; another writer waits, as
+   Linux's does for the socket's lock, a nonblocking one too (it was told
+   there is room) */
+static long send_from(struct socket *s, const char *buf, const struct seg *v, long cnt, uint64_t n, int nonblock)
 {
     struct tcb *t = s->tcb;
     if (!t || connecting(t) || t->state == LISTEN)
         return t && connecting(t) ? -EAGAIN : -ENOTCONN;
     uint64_t done = 0, until = 0;
     while (done < n) {
+        if (t->writing) {
+            if (buf && nonblock)
+                return done ? (long)done : -EAGAIN;
+            t->writers++;
+            int w = sleep_on(t);
+            t->writers--;
+            if (w < 0)
+                return done ? (long)done : -EINTR;
+            continue;
+        }
         if (t->err) {
             int e = t->err;
             t->err = 0;
@@ -2378,18 +2395,49 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
                 return done ? (long)done : w;
             continue;
         }
-        /* (buf is the kernel's: nothing sleeps from the look at the room on) */
         uint32_t k = n - done < room ? (uint32_t)(n - done) : room;
+        if (k > SEND_PIECE)
+            k = SEND_PIECE;
         uint32_t at = (t->shead + t->slen) % SBUF, k1 = SBUF - at < k ? SBUF - at : k;
-        memcpy(t->sbuf + at, buf + done, k1);
-        memcpy(t->sbuf, buf + done + k1, k - k1);
+        if (buf) {                      /* (nothing sleeps from the look at the room on) */
+            memcpy(t->sbuf + at, buf + done, k1);
+            memcpy(t->sbuf, buf + done + k1, k - k1);
+        } else {
+            t->writing = 1;
+            t->copying++;
+            long e = seg_copy(v, cnt, done, (char *)t->sbuf + at, k1, 0);
+            if (!e)
+                e = seg_copy(v, cnt, done + k1, (char *)t->sbuf, k - k1, 0);
+            t->copying--;
+            t->writing = 0;
+            if (t->writers)
+                wakeup(t);
+            if (e) {
+                output(t);
+                return done ? (long)done : e;
+            }
+            if (t->err || (t->state != ESTABLISHED && t->state != CLOSE_WAIT) || t->fin_wanted || s->shut_wr)
+                continue;               /* (ended meanwhile: said above) */
+        }
         if (!t->slen)
             t->stuck_since = ticks;
         t->slen += k;
         done += k;
+        if (k == SEND_PIECE && done < n)
+            output(t);                  /* (a long write: the peer has work before all of it is copied) */
     }
     output(t);                          /* once for the whole write: segments of an MSS, whatever the pieces copied */
     return (long)done;
+}
+
+long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
+{
+    return send_from(s, buf, 0, 0, n, nonblock);
+}
+
+long tcp_send_user(struct socket *s, const struct seg *v, long cnt, uint64_t n, int nonblock)
+{
+    return send_from(s, 0, v, cnt, n, nonblock);
 }
 
 /* until there is something for a read of n bytes: 1; 0 at the end; or an error */
@@ -2469,11 +2517,11 @@ long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at,
         uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
         uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
         uint64_t was = t->taken;
-        t->readers++;
+        t->copying++;
         long e = seg_copy(v, cnt, at, (char *)t->rbuf + t->rhead, k1, 1);
         if (!e)
             e = seg_copy(v, cnt, at + k1, (char *)t->rbuf, k - k1, 1);
-        t->readers--;
+        t->copying--;
         if (t->taken != was)
             continue;
         if (e)

@@ -1789,6 +1789,7 @@ void sock_sigpipe(void)
         signal_send(current, SIGPIPE);
 }
 
+#define SEND_MOST 0x7ffff000u           /* a call's most, as Linux's MAX_RW_COUNT */
 static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
 
 /* a datagram to get_addr's IPv6 address (ga6) */
@@ -1825,6 +1826,10 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
     if (!stream && n > UBOUNCE)
         return -EMSGSIZE;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+    if (n && sock_tcp(s)) {             /* a TCP stream's: straight into its ring */
+        struct seg v = { buf, n < SEND_MOST ? n : SEND_MOST };
+        return tcp_send_user(s, &v, 1, v.len, nb);
+    }
     char *tmp = kmalloc(n < UBOUNCE ? (n ? n : 1) : UBOUNCE);
     if (!tmp)
         return -ENOMEM;
@@ -2517,6 +2522,13 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (r > 0 && (uint64_t)r > total && !(flags & MSG_TRUNC))
             r = (long)total;            /* (what was read, unless the whole length is asked) */
     } else {
+        int no;
+        struct socket *ts = fd_sock(fd, &no);
+        if (total && ts && sock_tcp(ts)) {      /* a TCP stream's: straight into its ring, all of it */
+            r = tcp_send_user(ts, (const struct seg *)iov, (long)m->iovlen, asked < SEND_MOST ? asked : SEND_MOST,
+                              nonblocking(fd) || (flags & MSG_DONTWAIT));
+            goto out;
+        }
         uint64_t off = 0;
         for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
             uint64_t k = iov[i * 2 + 1];
