@@ -1,0 +1,44 @@
+# uxtheme's named exports (@: numbered on from the last ordinal) fell on 104, 106...: Windows 10's ordinal-only
+# RefreshImmersiveColorPolicyState, GetIsImmersiveColorUsingHighContrast and the dark mode ones (132-139), which
+# programs told Windows 10 fetch by ordinal (Notepad++: GetBufferedPaintBits called in their place, its WM_CREATE
+# failed, 0229). Numbered from 200 instead: those ordinals not there, GetProcAddress NULL, as on a Windows without them.
+--- a/dll/win32/uxtheme/uxtheme.spec
++++ b/dll/win32/uxtheme/uxtheme.spec
+@@ -95,20 +95,20 @@
+ 95 stdcall ThemeInitApiHook(long ptr)
+ 
+ ; Vista: built (buffer.c, draw.c, metric.c, system.c), exported by name (Rainyday)
+-@ stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)
+-@ stdcall BeginBufferedPaint(ptr ptr long ptr ptr)
+-@ stdcall BufferedPaintClear(ptr ptr)
+-@ stdcall BufferedPaintInit()
+-@ stdcall BufferedPaintRenderAnimation(ptr ptr)
+-@ stdcall BufferedPaintSetAlpha(ptr ptr long)
+-@ stdcall BufferedPaintStopAllAnimations(ptr)
+-@ stdcall BufferedPaintUnInit()
+-@ stdcall DrawThemeTextEx(ptr ptr long long wstr long long ptr ptr)
+-@ stdcall EndBufferedAnimation(ptr long)
+-@ stdcall EndBufferedPaint(ptr long)
+-@ stdcall GetBufferedPaintBits(ptr ptr ptr)
+-@ stdcall GetBufferedPaintDC(ptr)
+-@ stdcall GetBufferedPaintTargetDC(ptr)
+-@ stdcall GetBufferedPaintTargetRect(ptr ptr)
+-@ stdcall GetThemeTransitionDuration(ptr long long long long ptr)
+-@ stdcall IsCompositionActive()
++200 stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)
++201 stdcall BeginBufferedPaint(ptr ptr long ptr ptr)
++202 stdcall BufferedPaintClear(ptr ptr)
++203 stdcall BufferedPaintInit()
++204 stdcall BufferedPaintRenderAnimation(ptr ptr)
++205 stdcall BufferedPaintSetAlpha(ptr ptr long)
++206 stdcall BufferedPaintStopAllAnimations(ptr)
++207 stdcall BufferedPaintUnInit()
++208 stdcall DrawThemeTextEx(ptr ptr long long wstr long long ptr ptr)
++209 stdcall EndBufferedAnimation(ptr long)
++210 stdcall EndBufferedPaint(ptr long)
++211 stdcall GetBufferedPaintBits(ptr ptr ptr)
++212 stdcall GetBufferedPaintDC(ptr)
++213 stdcall GetBufferedPaintTargetDC(ptr)
++214 stdcall GetBufferedPaintTargetRect(ptr ptr)
++215 stdcall GetThemeTransitionDuration(ptr long long long long ptr)
++216 stdcall IsCompositionActive()
