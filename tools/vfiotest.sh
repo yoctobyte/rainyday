@@ -9,6 +9,7 @@
 #   IOMMU=ir   the same with interrupt remapping (a forged interrupt refused)
 #   ARCH=aarch64  QEMU's virt; KERNEL its Image, BUSYBOX a static one of its own. IOMMU=1: SMMUv3, GICv3 with an ITS
 #              (each message checked for its sender), IOMMU=v2m: SMMUv3, GICv2 (they are not); UEFI=1: by firmware, with ACPI
+#   ARCH=riscv64  the same: IOMMU=1: the RISC-V IOMMU, a PLIC (no messages at all: ARGS=intx), IOMMU=imsic: with messages
 #   ARGS=intx  vfiotest with the legacy interrupt line instead of MSI-X
 #   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
 #   CMDLINE=.. more for the kernel's command line (e.g. trace=vfiodev_test)
@@ -52,6 +53,11 @@ if [[ ${ARCH:-} == aarch64 ]]; then
   [[ ${IOMMU:-} == v2m ]] && m=virt,gic-version=2
   qemu=(qemu-system-aarch64 -machine "$m${IOMMU:+,iommu=smmuv3}" -cpu cortex-a57 -smp 2)
   [[ -n ${UEFI:-} ]] && qemu+=(-bios "${AAVMF:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}")
+fi
+if [[ ${ARCH:-} == riscv64 ]]; then
+  rmrr='' bars=88000000,bar,20000000 m=virt
+  [[ ${IOMMU:-} == imsic ]] && m=virt,aia=aplic-imsic
+  qemu=(qemu-system-riscv64 -machine "$m${IOMMU:+,iommu-sys=on}" -cpu rv64 -smp 2)
 fi
 timeout -k 5 "${TIMEOUT:-120}" nice "${qemu[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot \

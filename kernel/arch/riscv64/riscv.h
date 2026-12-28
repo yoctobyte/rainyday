@@ -73,6 +73,7 @@ void aia_done(int irq);
 int aia_msi_new(void);
 void aia_msi_free(int irq);
 int aia_message(int irq, uint64_t *address, uint32_t *data);
+uint64_t aia_doorbell(void);            /* where messages are written; 0: no IMSIC */
 void irq_count(int cause);              /* one of the CPU's own: for /proc/interrupts */
 
 #endif

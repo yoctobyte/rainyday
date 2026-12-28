@@ -273,6 +273,7 @@ riscv64)
   run aplic-lines 2 -machine virt,aia=aplic -cpu rv64 "${pci[@]}" -device e1000,netdev=n0
   msi=imsic
   run imsic 2 -machine virt,aia=aplic-imsic -cpu max "${pci[@]}" -device e1000,netdev=n0
+  [[ $arch == riscv32 ]] || run imsic-iommu 2 -machine virt,aia=aplic-imsic,iommu-sys=on -cpu rv64 "${pci[@]}" -device e1000,netdev=n0
   disks=1 msi=none
   run imsic-mmio 4 -machine virt,aia=aplic-imsic,aia-guests=1 -cpu rv64 "${mmio[@]}"
   # with ACPI and no device tree: the three kinds of controller; turned off by the SBI, without a status

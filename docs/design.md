@@ -151,7 +151,7 @@ ways, chosen at boot and logged:
 | no IOMMU, strict | none that use DMA | no userland drivers in practice |
 
 The IOMMU is one interface with a backend per arch (Intel VT-d, ARM's
-SMMUv3; AMD-Vi and the RISC-V IOMMU later), or none.
+SMMUv3, the RISC-V IOMMU; AMD-Vi later), or none.
 
 ## Acceptance
 

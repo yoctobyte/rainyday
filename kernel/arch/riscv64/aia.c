@@ -254,6 +254,8 @@ void aia_msi_free(int irq)
         irq_of[irq - AIA_MSI] = 0;
 }
 
+uint64_t aia_doorbell(void) { return nid ? page : 0; }
+
 int aia_message(int irq, uint64_t *address, uint32_t *data)
 {
     if (irq <= AIA_MSI || irq > AIA_MSI + nid)

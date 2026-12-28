@@ -10,20 +10,15 @@
    second-level table, all "through", until a stream of its is changed: then
    it gets its own.
 
-   A message interrupt is a write, and is translated as any other: each
-   domain has the page of the interrupt controller's register for them at
-   MSI_IOVA (where Linux has it, for the programs that know), which its owner
-   can neither map nor unmap. Who sent a message is checked by the ITS
+   Domains, their page tables and which function is which stream:
+   arch/common/iommu.c. Who sent a message interrupt is checked by the ITS
    (its.c), not here: with a GICv2m frame a gated device can raise any
-   message interrupt, and the gate asks for a trusted owner (vfio.c). */
+   of them, and the gate asks for a trusted owner (vfio.c). */
 #include <stdint.h>
 #include "asm/io.h"
 #include "asm/irq.h"
-#include "asm/pci.h"
-#include "../../dev/iommu.h"
-#include "../../dev/pci.h"
 #include "../../errno.h"
-#include "../../kmalloc.h"
+#include "../common/iommu.h"
 #include "../../kprintf.h"
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
@@ -70,67 +65,28 @@
 #define STE_PASS    (1UL | 4UL << 1)
 #define STE_S1      (1UL | 5UL << 1)
 #define STE_SHARE   (1UL << 44)         /* the second word: shared as the device says */
-
-#define PTE_TABLE   3UL                 /* (a page, at the last level) */
-#define PTE_EL0     (1UL << 6)
-#define PTE_RO      (1UL << 7)
-#define PTE_SH      (3UL << 8)
-#define PTE_AF      (1UL << 10)
-#define PTE_NG      (1UL << 11)
-#define PTE_XN      (3UL << 53)
-#define PTE_DEVICE  (1UL << 2)          /* attribute 1 */
 #define ADDR_MASK   0x0000FFFFFFFFF000UL
 
-#define MSI_IOVA    0x08000000UL
-#define MSI_SIZE    0x00100000UL        /* (Linux keeps as much from its programs) */
-
-#define NUNIT 4
-static struct unit {
+static struct iommu_unit {
     volatile uint8_t *regs;
     int node, sid_bits, coherent, dead;
     int event_irq, error_irq;           /* 0: none */
     uint64_t l1_pa, pass_pa, cmdq_pa, eventq_pa;
     uint32_t prod, cons;                /* what to write next in the one, to read in the other */
-} units[NUNIT];
-static int nunits, on, off_wanted;
+} units[IOMMU_UNITS];
+static int nunits;
 static uint32_t ips = 5;                /* the output addresses' size, as a CD has it: the least of all units' */
-
-struct iommu_domain {
-    uint64_t root, cd;                  /* its tables; a page with its context descriptor */
-    int id;
-};
-static uint8_t ids_used[256 / 8] = { 1 };
-
-int iommu_param(const char *s)
-{
-    if (strcmp(s, "off") != 0)
-        return -1;
-    off_wanted = 1;
-    return 0;
-}
-
-int iommu_present(void) { return on; }
-uint64_t iommu_iova_limit(void) { return 1UL << 48; }
-void iommu_irq_init(void) { }
-int iommu_irq_remapped(void) { return on && msi_checked(); }
-
-/* (the IORT's reserved ranges are not read) */
-int iommu_rmrr(const struct pci_dev *p, int n, uint64_t *base, uint64_t *limit)
-{
-    (void)p; (void)n; (void)base; (void)limit;
-    return -1;
-}
 
 /* out to memory, for a unit that does not snoop */
 static int snooped = 1;
-static void seen(const void *p, uint64_t n)
+void iommu_hw_seen(const void *p, uint64_t n)
 {
     if (!snooped)
         dc_clean(p, n);
     dsb_sy();
 }
 
-static int wait_reg(struct unit *u, uint32_t r, uint32_t mask, uint32_t want)
+static int wait_reg(struct iommu_unit *u, uint32_t r, uint32_t mask, uint32_t want)
 {
     for (int i = 0; i < 10000000; i++) {
         if ((readl(u->regs + r) & mask) == want)
@@ -142,12 +98,12 @@ static int wait_reg(struct unit *u, uint32_t r, uint32_t mask, uint32_t want)
 
 /* ---- commands ---- */
 
-static void command(struct unit *u, uint64_t a, uint64_t b)
+static void command(struct iommu_unit *u, uint64_t a, uint64_t b)
 {
     uint64_t *q = (uint64_t *)P2V(u->cmdq_pa) + 2 * (u->prod & ((1u << CMDQ_BITS) - 1));
     q[0] = a;
     q[1] = b;
-    seen(q, 16);
+    iommu_hw_seen(q, 16);
     u->prod = (u->prod + 1) & ((2u << CMDQ_BITS) - 1);
 }
 
@@ -155,7 +111,7 @@ static void command(struct unit *u, uint64_t a, uint64_t b)
 static void all_do(uint64_t what, uint64_t arg)
 {
     for (int i = 0; i < nunits; i++) {
-        struct unit *u = &units[i];
+        struct iommu_unit *u = &units[i];
         if (u->dead)
             continue;
         command(u, what, arg);
@@ -169,10 +125,8 @@ static void all_do(uint64_t what, uint64_t arg)
     }
 }
 
-void iommu_flush(void)
+void iommu_hw_flush(void)
 {
-    if (!on)
-        return;
     dsb_sy();
     all_do(TLBI_ALL, 0);
 }
@@ -184,79 +138,17 @@ static void config_flush(void)
 
 /* ---- streams ---- */
 
-/* the tree's iommu-map: functions from first on, how many, whose, from which stream */
-#define NMAP 8
-static struct { uint32_t first, count, sid; struct unit *u; } maps[NMAP];
-static int nmap;
-
-/* the place in maps of the function numbered rid (bus, device, function) */
-static int map_of(uint32_t rid)
-{
-    for (int i = 0; i < nmap; i++)
-        if (rid >= maps[i].first && rid - maps[i].first < maps[i].count)
-            return i;
-    return -1;
-}
-
-static int stream(const struct pci_dev *p, struct unit **u, uint32_t *sid)
-{
-    uint32_t rid = (uint32_t)p->bus << 8 | (uint32_t)p->dev << 3 | p->fn;
-    int i = map_of(rid);
-    if (i < 0)
-        return -1;
-    *u = maps[i].u;
-    *sid = rid - maps[i].first + maps[i].sid;
-    return 0;
-}
-
-/* (firmware may name only the buses it found: a function that is in none is
-   not confined, and the gate does not take it: iommu_covers) */
-static int maps_read(void)
-{
-    int n, bus_max, host = pci_host(&bus_max);
-    const uint8_t *m = fdt_prop(host, "iommu-map", &n);
-    if (host < 0 || !m || n > NMAP * 16 || (fdt_u32(host, "iommu-map-mask", ~0u) & 0xFFFF) != 0xFFFF)
-        return -1;
-    for (int i = 0; (i + 1) * 16 <= n; i++, m += 16) {
-        int node = fdt_phandle((uint32_t)fdt_cells(m + 4, 1));
-        uint32_t first = (uint32_t)fdt_cells(m, 1), sid = (uint32_t)fdt_cells(m + 8, 1), count = (uint32_t)fdt_cells(m + 12, 1);
-        struct unit *u = 0;
-        for (int k = 0; k < nunits; k++)
-            if (units[k].node == node)
-                u = &units[k];
-        if (!u || !count || first > 0xFFFF)
-            continue;
-        if (count > 0x10000 - first)
-            count = 0x10000 - first;
-        if (((uint64_t)sid + count - 1) >> u->sid_bits)
-            return -1;
-        maps[nmap].first = first;
-        maps[nmap].count = count;
-        maps[nmap].sid = sid;
-        maps[nmap++].u = u;
-    }
-    return nmap ? 0 : -1;
-}
-
-int iommu_covers(const struct pci_dev *p)
-{
-    struct unit *u;
-    uint32_t sid;
-    return on && stream(p, &u, &sid) == 0;
-}
-
-static uint64_t *ste(struct unit *u, uint32_t sid)
+static uint64_t *ste(struct iommu_unit *u, uint32_t sid)
 {
     uint64_t *l1 = P2V(u->l1_pa);
     return (uint64_t *)P2V(l1[sid >> SPLIT] & ADDR_MASK) + 8 * (sid & ((1u << SPLIT) - 1));
 }
 
-static int set_stream(const struct pci_dev *p, uint64_t a, uint64_t b)
+int iommu_hw_set(struct iommu_unit *u, uint32_t sid, int what, const struct iommu_domain *d)
 {
-    struct unit *u;
-    uint32_t sid;
-    if (stream(p, &u, &sid) < 0)
-        return -ENODEV;
+    /* a domain's: one context; its descriptor and the tables read write-back, shared */
+    uint64_t a = what == IOMMU_PASS ? STE_PASS : what == IOMMU_DOMAIN ? STE_S1 | d->hw : STE_ABORT;
+    uint64_t b = what == IOMMU_DOMAIN ? 1UL << 2 | 1UL << 4 | 3UL << 6 | STE_SHARE : STE_SHARE;
     if (u->dead)
         return -EIO;
     uint64_t *l1 = (uint64_t *)P2V(u->l1_pa) + (sid >> SPLIT);
@@ -265,198 +157,54 @@ static int set_stream(const struct pci_dev *p, uint64_t a, uint64_t b)
         if (!pa)
             return -ENOMEM;
         memcpy(P2V(pa), P2V(u->pass_pa), L2_BYTES);
-        seen(P2V(pa), L2_BYTES);
+        iommu_hw_seen(P2V(pa), L2_BYTES);
         *(volatile uint64_t *)l1 = pa | (SPLIT + 1);
-        seen(l1, 8);
+        iommu_hw_seen(l1, 8);
         config_flush();
     }
     volatile uint64_t *e = ste(u, sid);
     e[0] = STE_ABORT;                   /* (nothing passes while it changes) */
-    seen((void *)e, 64);
+    iommu_hw_seen((void *)e, 64);
     config_flush();
     if (a != STE_ABORT) {
         e[1] = b;
-        seen((void *)e, 64);
+        iommu_hw_seen((void *)e, 64);
         e[0] = a;
-        seen((void *)e, 64);
+        iommu_hw_seen((void *)e, 64);
         config_flush();
     }
-    if (on)
-        iommu_flush();
+    all_do(TLBI_ALL, 0);
     return u->dead ? -EIO : 0;
 }
 
-int iommu_attach(struct iommu_domain *d, const struct pci_dev *p)
+int iommu_hw_is(struct iommu_unit *u, uint32_t sid, const struct iommu_domain *d)
 {
-    /* one context; its descriptor and the tables read write-back, shared */
-    return on ? set_stream(p, STE_S1 | d->cd, 1UL << 2 | 1UL << 4 | 3UL << 6 | STE_SHARE) : -ENODEV;
-}
-
-void iommu_detach(const struct pci_dev *p)
-{
-    if (on && set_stream(p, STE_ABORT, 0) < 0)
-        kprintf("rainyday: iommu: %02x:%02x.%x could not be blocked\n", p->bus, p->dev, p->fn);
-}
-
-void iommu_pass(const struct pci_dev *p)
-{
-    if (on)
-        set_stream(p, STE_PASS, STE_SHARE);
-}
-
-int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d)
-{
-    struct unit *u;
-    uint32_t sid;
-    if (!on)
-        return 2;
-    if (stream(p, &u, &sid) < 0)
-        return -1;
     uint64_t e = ste(u, sid)[0];
-    return e == STE_ABORT ? 0 : e == STE_PASS ? 2 : d && e == (STE_S1 | d->cd) ? 1 : -1;
+    return e == STE_ABORT ? IOMMU_BLOCKED : e == STE_PASS ? IOMMU_PASS : !d || e == (STE_S1 | d->hw) ? IOMMU_DOMAIN : -1;
 }
 
-/* a message's address as p must write it */
-void iommu_msi_address(const struct pci_dev *p, uint64_t *address)
+/* the domain's context descriptor, a page of its own: 48 bits by TTB0,
+   nothing by TTB1; a fault ends the access and is told (R, A) */
+int iommu_hw_domain(struct iommu_domain *d)
 {
-    struct unit *u;
-    uint32_t sid;
-    if (on && stream(p, &u, &sid) == 0 && (ste(u, sid)[0] & 0xF) == STE_S1)
-        *address = MSI_IOVA + (*address & (PAGE_SIZE - 1));
-}
-
-/* ---- domains ---- */
-
-static uint64_t *walk(struct iommu_domain *d, uint64_t iova, int make)
-{
-    uint64_t pa = d->root;
-    for (int shift = 39; shift > 12; shift -= 9) {
-        uint64_t *e = (uint64_t *)P2V(pa) + (iova >> shift & 511);
-        if (!(*e & 1)) {
-            uint64_t n = make ? frame_alloc() : 0;
-            if (!n)
-                return 0;
-            seen(P2V(n), PAGE_SIZE);
-            *e = n | PTE_TABLE;
-            seen(e, 8);
-        }
-        pa = *e & ADDR_MASK;
-    }
-    return (uint64_t *)P2V(pa) + (iova >> 12 & 511);
-}
-
-static int kept_iova(uint64_t iova) { return iova - MSI_IOVA < MSI_SIZE; }
-
-static int map(struct iommu_domain *d, uint64_t iova, uint64_t pa, uint64_t bits)
-{
-    uint64_t *e = walk(d, iova, 1);
-    if (!e)
+    if (!(d->hw = frame_alloc()))
         return -ENOMEM;
-    if (*e & 1)
-        return -EEXIST;
-    *e = pa | PTE_TABLE | PTE_EL0 | PTE_AF | PTE_NG | PTE_XN | bits;
-    seen(e, 8);
+    uint64_t *cd = P2V(d->hw);
+    cd[1] = d->root;
+    cd[3] = 0x04FF;                     /* attribute 0: write-back; 1: a device's (asm/iopte.h) */
+    cd[0] = 16 | 1UL << 8 | 1UL << 10 | 3UL << 12 | 1UL << 30 | 1UL << 31 | (uint64_t)ips << 32 | 1UL << 41 | 1UL << 45 |
+            1UL << 46 | 1UL << 47 | (uint64_t)d->id << 48;
+    iommu_hw_seen(cd, 64);
     return 0;
 }
 
-int iommu_map(struct iommu_domain *d, uint64_t iova, uint64_t pa, int flags)
-{
-    if ((iova | pa) & (PAGE_SIZE - 1) || iova >= iommu_iova_limit() || kept_iova(iova))
-        return -EINVAL;
-    return map(d, iova, pa, PTE_SH | (flags & IOMMU_WRITE ? 0 : PTE_RO));
-}
-
-uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova)
-{
-    uint64_t *e = kept_iova(iova) ? 0 : walk(d, iova, 0);
-    if (!e || !(*e & 1))
-        return 0;
-    uint64_t pa = *e & ADDR_MASK;
-    *e = 0;
-    seen(e, 8);
-    return pa;
-}
-
-/* each page of the owner's; gone: the tables go too */
-static void each(uint64_t pa, int shift, uint64_t iova, void (*leaf)(uint64_t pa, void *arg), void *arg, int gone)
-{
-    uint64_t *t = P2V(pa);
-    for (uint64_t i = 0; i < 512; i++) {
-        uint64_t at = iova + (i << shift);
-        if (!(t[i] & 1))
-            continue;
-        if (shift > 12)
-            each(t[i] & ADDR_MASK, shift - 9, at, leaf, arg, gone);
-        else if (!kept_iova(at))
-            leaf(t[i] & ADDR_MASK, arg);
-    }
-    if (gone)
-        frame_free(pa);
-}
-
-void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg)
-{
-    if (d)
-        each(d->root, 39, 0, leaf, arg, 0);
-}
-
-static void give(uint64_t pa, void *arg)
-{
-    void (*leaf)(uint64_t) = *(void (**)(uint64_t))arg;
-    if (leaf)
-        leaf(pa);
-}
-
-void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa))
-{
-    if (!d)
-        return;
-    iommu_flush();                      /* (no device is on it any more: nothing is walked, or known, after this) */
-    each(d->root, 39, 0, give, &leaf, 1);
-    frame_free(d->cd);
-    ids_used[d->id / 8] &= (uint8_t)~(1 << d->id % 8);
-    kfree(d);
-}
-
-struct iommu_domain *iommu_domain_new(void)
-{
-    int id = 1;
-    while (id < 256 && (ids_used[id / 8] >> id % 8 & 1))
-        id++;
-    struct iommu_domain *d = on && id < 256 ? kzalloc(sizeof *d) : 0;
-    if (!d)
-        return 0;
-    d->id = id;
-    d->root = frame_alloc();
-    d->cd = frame_alloc();
-    ids_used[id / 8] |= (uint8_t)(1 << id % 8);
-    uint64_t door = msi_doorbell();
-    void (*none)(uint64_t) = 0;
-    if (!d->root || !d->cd || (door && map(d, MSI_IOVA, PAGE_ROUND_DOWN(door), PTE_DEVICE) < 0)) {
-        if (d->root)
-            each(d->root, 39, 0, give, &none, 1);
-        if (d->cd)
-            frame_free(d->cd);
-        ids_used[id / 8] &= (uint8_t)~(1 << id % 8);
-        kfree(d);
-        return 0;
-    }
-    /* 48 bits by TTB0, nothing by TTB1; a fault ends the access and is told (R, A) */
-    uint64_t *cd = P2V(d->cd);
-    cd[1] = d->root;
-    cd[3] = 0x04FF;                     /* attribute 0: write-back; 1: a device's */
-    cd[0] = 16 | 1UL << 8 | 1UL << 10 | 3UL << 12 | 1UL << 30 | 1UL << 31 | (uint64_t)ips << 32 | 1UL << 41 | 1UL << 45 |
-            1UL << 46 | 1UL << 47 | (uint64_t)id << 48;
-    seen(cd, 64);
-    seen(P2V(d->root), PAGE_SIZE);
-    return d;
-}
+void iommu_hw_domain_gone(struct iommu_domain *d) { frame_free(d->hw); }
 
 /* ---- what it reports ---- */
 
 static void event_irq(void *arg)
 {
-    struct unit *u = arg;
+    struct iommu_unit *u = arg;
     uint32_t prod = readl(u->regs + EVENTQ_PROD), mask = (2u << EVENTQ_BITS) - 1;
     int said = 0, same = 0;
     uint64_t last[2] = { 0, 0 };
@@ -487,7 +235,7 @@ static void event_irq(void *arg)
 
 static void error_irq(void *arg)
 {
-    struct unit *u = arg;
+    struct iommu_unit *u = arg;
     uint32_t e = readl(u->regs + GERROR), was = readl(u->regs + GERRORN);
     if (e == was)
         return;
@@ -508,14 +256,14 @@ static int irq_named(int node, const char *name)
 
 /* ---- on and off ---- */
 
-static int cr0(struct unit *u, uint32_t v)
+static int cr0(struct iommu_unit *u, uint32_t v)
 {
     writel(v, u->regs + CR0);
     return wait_reg(u, CR0ACK, ON | EVENTQ | CMDQ, v);
 }
 
 /* from any state: off, then with these tables on */
-static int start(struct unit *u)
+static int start(struct iommu_unit *u)
 {
     if (cr0(u, 0) < 0)
         return -1;
@@ -539,15 +287,27 @@ static int start(struct unit *u)
     return cr0(u, CMDQ) < 0 || cr0(u, CMDQ | EVENTQ) < 0 ? -1 : 0;
 }
 
-static int all_on(void)
+int iommu_hw_on(void)
 {
     for (int i = 0; i < nunits; i++)
         if (start(&units[i]) < 0)
             return -1;
     config_flush();
     all_do(TLBI_ALL, 0);
+    static int told;
+    for (int i = 0; !told && i < nunits; i++) {
+        if (units[i].event_irq) {
+            irq_edge(units[i].event_irq);
+            irq_register_arg(units[i].event_irq, event_irq, &units[i]);
+        }
+        if (units[i].error_irq) {
+            irq_edge(units[i].error_irq);
+            irq_register_arg(units[i].error_irq, error_irq, &units[i]);
+        }
+    }
+    told = 1;
     for (int i = 0; i < nunits; i++) {
-        struct unit *u = &units[i];
+        struct iommu_unit *u = &units[i];
         writel((u->error_irq ? 1u : 0) | (u->event_irq ? 4u : 0), u->regs + IRQ_CTRL);
         if (u->dead || cr0(u, ON | CMDQ | EVENTQ) < 0)
             return -1;
@@ -555,22 +315,18 @@ static int all_on(void)
     return 0;
 }
 
-void iommu_shutdown(void)
-{
-    for (int i = 0; on && i < nunits; i++)
-        cr0(&units[i], 0);
-}
+void iommu_hw_early(void) { }           /* (off, it lets everything through) */
 
-void iommu_resume(void)
+void iommu_hw_off(void)
 {
-    if (on && all_on() < 0)
-        kprintf("rainyday: iommu: the SMMU did not come back: no device is given out any more\n");
+    for (int i = 0; i < nunits; i++)
+        cr0(&units[i], 0);
 }
 
 /* a unit this can drive, its tables made; -1: not */
 static int unit_new(int node)
 {
-    struct unit *u = &units[nunits];
+    struct iommu_unit *u = &units[nunits];
     uint64_t at, size;
     if (fdt_reg(node, 0, &at, &size) < 0 || !(u->regs = ioremap(at, REGS)))
         return -1;
@@ -617,41 +373,25 @@ static int unit_new(int node)
     return 0;
 }
 
-void iommu_init(void)
+const char iommu_hw_name[] = "SMMUv3";
+
+int iommu_hw_find(void)
 {
-    if (off_wanted)
-        return;
-    for (int n = -1; nunits < NUNIT && (n = fdt_find(n < 0 ? 0 : n, "arm,smmu-v3")) >= 0; )
+    for (int n = -1; nunits < IOMMU_UNITS && (n = fdt_find(n < 0 ? 0 : n, "arm,smmu-v3")) >= 0; )
         if (unit_new(n) < 0)
-            return;
-    if (!nunits)
-        return;
-    if (maps_read() < 0) {
-        kprintf("rainyday: iommu: an SMMUv3, but PCI does not go through it: not used\n");
-        return;
-    }
-    if (all_on() < 0) {
-        kprintf("rainyday: iommu: the SMMUv3 did not start\n");
-        for (int i = 0; i < nunits; i++)
-            cr0(&units[i], 0);
-        return;
-    }
-    on = 1;
-    pci_groups_init();                  /* ACS on; what it can tell apart (the gate asks) */
-    struct pci_dev d;
-    for (int i = 0; pci_find_reserved(i, &d) == 0; i++)
-        if (iommu_covers(&d))
-            iommu_detach(&d);
-    for (int i = 0; i < nunits; i++) {
-        if (units[i].event_irq) {
-            irq_edge(units[i].event_irq);
-            irq_register_arg(units[i].event_irq, event_irq, &units[i]);
-        }
-        if (units[i].error_irq) {
-            irq_edge(units[i].error_irq);
-            irq_register_arg(units[i].error_irq, error_irq, &units[i]);
-        }
-    }
-    kprintf("rainyday: iommu: SMMUv3, %d unit%s; the kernel's devices pass through, gated ones are confined\n", nunits,
-            nunits > 1 ? "s" : "");
+            return 0;
+    return nunits;
 }
+
+struct iommu_unit *iommu_hw_unit(int node, int *sid_bits)
+{
+    for (int k = 0; k < nunits; k++)
+        if (units[k].node == node) {
+            *sid_bits = units[k].sid_bits;
+            return &units[k];
+        }
+    return 0;
+}
+
+int iommu_hw_levels(void) { return 4; }
+int iommu_hw_iova_bits(void) { return 48; }

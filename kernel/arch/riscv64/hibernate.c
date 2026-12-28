@@ -17,6 +17,7 @@
 #include "asm/io.h"
 #include "asm/trap.h"
 #include "asm/hib.h"
+#include "../../dev/iommu.h"
 #include "../../mm.h"
 #include "../../mm/vm.h"
 #include "../../hibimage.h"
@@ -59,11 +60,16 @@ void hib_power_off(void) { sbi(SBI_SRST, 0, 0, 0, 0, 0); }
 
 int hib_irqs_suspend(void)
 {
+    iommu_shutdown();                   /* (no device's DMA any more) */
     plic_suspend();
     return 0;
 }
 
-void hib_irqs_resume(void) { plic_resume(); }
+void hib_irqs_resume(void)
+{
+    plic_resume();
+    iommu_resume();
+}
 
 int hib_can_suspend(void) { return sbi_value(SBI_BASE, 3, SBI_SUSP) > 0; }
 void hib_irqs_wake(const int *irq, int n) { plic_wake(irq, n); }

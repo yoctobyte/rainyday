@@ -238,6 +238,13 @@ int msi_message(uint32_t dev, int irq, uint64_t *address, uint32_t *data)
     return aia && aia_message(irq, address, data) == 0 ? 0 : -ENOSYS;
 }
 
+/* where messages are written (0: there are none); their sender is not checked */
+uint64_t msi_doorbell(void)
+{
+    return aia ? aia_doorbell() : 0;
+}
+int msi_checked(void) { return 0; }
+
 static int run(int irq)                 /* 0: nobody's */
 {
     counts[irq]++;

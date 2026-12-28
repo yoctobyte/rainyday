@@ -129,16 +129,18 @@ static void msix_kept(int dev, uint64_t cfg_off, uint64_t bar_off)
     if (tbl & 7)
         return;                         /* (not in BAR 0) */
     uint64_t o = bar_off + (tbl & ~7u);
-    uint8_t e[16], ones[16], before[16], after[16];
+    uint8_t e[16], ones[16], before[16] __attribute__((aligned(4))), after[16] __attribute__((aligned(4)));
     memset(ones, 0xFF, 16);
-    memcpy(before, (const void *)(bar + (tbl & ~7u)), 16);
+    for (int i = 0; i < 16; i += 4)     /* (its registers: whole words, never bytes) */
+        *(uint32_t *)(before + i) = *(volatile uint32_t *)(bar + (tbl & ~7u) + i);
     if (pread(dev, e, 16, (off_t)o) != 16 || memcmp(e, ones, 16)) {
         printf("vfiotest: FAIL the MSI-X table read through the region\n");
         fails++;
     }
     uint8_t forged[16] = { 0x00, 0x00, 0xE0, 0xFE, 0, 0, 0, 0, 0x21, 0, 0, 0, 0, 0, 0, 0 };
     pwrite(dev, forged, 16, (off_t)o);
-    memcpy(after, (const void *)(bar + (tbl & ~7u)), 16);
+    for (int i = 0; i < 16; i += 4)
+        *(uint32_t *)(after + i) = *(volatile uint32_t *)(bar + (tbl & ~7u) + i);
     if (memcmp(before, after, 16)) {
         printf("vfiotest: FAIL the MSI-X table written through the region\n");
         fails++;
@@ -539,7 +541,7 @@ int main(int argc, char **argv)
                 printf("vfiotest: a forged interrupt was refused\n");
         }
         free(log);
-#ifdef __aarch64__
+#if defined __aarch64__ || defined __riscv
         /* the page the device's own interrupt messages are written to: the kernel's */
         m = (struct vfio_iommu_type1_dma_map){ .argsz = sizeof m, .flags = VFIO_DMA_MAP_FLAG_READ, .vaddr = (uintptr_t)ro,
                                                .iova = 0x8000000, .size = 4096 };
