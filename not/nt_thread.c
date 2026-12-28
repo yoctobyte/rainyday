@@ -287,6 +287,17 @@ static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ct
     if (code == 0xC0000005u && np >= 2)
         fprintf(stderr, "; %s %#llx", *(const uint64_t *)(rec + 0x20) ? "writing" : "reading",
                 *(const unsigned long long *)(rec + 0x28));
+    if ((code == 0xC06D007Eu || code == 0xC06D007Fu) && np >= 1) {   /* (a delay load's failure: its DelayLoadInfo's
+                                           szDll, and its function's name when by name: x64's layout) */
+        uint64_t dli = *(const uint64_t *)(rec + 0x20), dll = 0, byname = 0, fn = 0;
+        char dn[80] = "", fnn[80] = "";
+        if (!peek(c->q.pid, dli + 24, &dll, 8) && dll && !peek(c->q.pid, dll, dn, sizeof dn - 1))
+            dn[sizeof dn - 1] = 0;
+        if (code == 0xC06D007Fu && !peek(c->q.pid, dli + 32, &byname, 4) && byname &&
+            !peek(c->q.pid, dli + 40, &fn, 8) && fn && !peek(c->q.pid, fn, fnn, sizeof fnn - 1))
+            fnn[sizeof fnn - 1] = 0;
+        fprintf(stderr, "; delay load of %s%s%s", dn[0] ? dn : "?", fnn[0] ? "!" : "", fnn);
+    }
     fprintf(stderr, "\n");
     int w = *(const uint16_t *)(ctx + CTX_SEGCS) == 0x23 ? 4 : 8;   /* (32-bit code's: esp, 4-byte slots; WoW64, 0200) */
     for (int i = 0, k = 0; rsp && i < 1024 && k < most; i++) {  /* (what looks like return addresses on its stack) */
