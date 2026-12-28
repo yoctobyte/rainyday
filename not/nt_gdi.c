@@ -5624,6 +5624,21 @@ void nt_gdi_get_text_charset_info(struct call *c)
     done_value(c, 0);
 }
 
+/* NtGdiGetFontRealizationInfo(hdc, FONT_REALIZATION_INFO *): its size 16 (Vista's) or 24 (Windows 8's, with the
+   file count, face index and simulations); the DC's font as one realization: TrueType, scalable (flags 3), the
+   font's handle its instance, one file, face 0, no simulations (DirectWrite's, Qt's, browsers' font matching) */
+void nt_gdi_get_font_realization_info(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint32_t size = 0;
+    if (!dc || !arg(c, 1) || peek(c->q.pid, arg(c, 1), &size, 4) || (size != 16 && size != 24)) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t b[6] = { size, 3, 0, (uint32_t)arg(c, 0) & 0xFFFFFF, 1, 0 };   /* (face index 0, simulations 0: b[5]) */
+    done_value(c, poke(c->q.pid, arg(c, 1), b, size) ? 0 : 1);
+}
+
 /* NtGdiGetCharWidthInfo(hdc, CHWIDTHINFO *): (fails: the caller's defaults, edit controls' margins) */
 void nt_gdi_get_char_width_info(struct call *c)
 {

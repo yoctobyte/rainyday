@@ -361,7 +361,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_get_dc_for_bit
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
         nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
         nt_gdi_ellipse, nt_gdi_arc_internal, nt_user_disable_thread_ime, nt_user_get_thread_desktop, nt_user_get_process_window_station, nt_user_open_input_desktop, nt_user_open_desktop, nt_user_open_window_station, nt_user_desktop_true, nt_user_get_object_information, nt_gdi_poly_poly_draw, nt_gdi_begin_path, nt_gdi_end_path, nt_gdi_abort_path, nt_gdi_close_figure, nt_gdi_fill_path, nt_gdi_stroke_path, nt_gdi_stroke_and_fill_path, nt_gdi_path_to_region, nt_gdi_select_clip_path, nt_gdi_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
-        nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
+        nt_gdi_get_char_set, nt_gdi_get_font_realization_info, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible, nt_gdi_add_font_resource_w, nt_gdi_remove_font_resource_w,
         nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex, nt_gdi_get_font_resource_info_internal_w,
         nt_gdi_get_dc_dword, nt_gdi_get_and_set_dc_dword, nt_gdi_round_rect, nt_gdi_gradient_fill, nt_gdi_mask_blt, nt_gdi_ext_escape, nt_gdi_get_device_gamma_ramp,
@@ -399,7 +399,7 @@ handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_men
     nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect, nt_user_get_menu_bar_info,
     nt_user_hilite_menu_item, nt_user_get_system_menu;
 void nt_user_create_menu(struct call *c, int popup);
-handler nt_user_show_window, nt_user_defer_window_pos, nt_user_end_defer_window_pos_ex, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
+handler nt_user_show_window, nt_user_show_window_async, nt_user_defer_window_pos, nt_user_end_defer_window_pos_ex, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
         nt_user_redraw_window, nt_user_lock_window_update, nt_user_get_update_rect, nt_user_get_update_rgn, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
 handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_set_pixel, nt_gdi_transform_points, nt_gdi_get_dibits_internal, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,

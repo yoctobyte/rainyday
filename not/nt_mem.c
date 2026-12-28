@@ -589,7 +589,9 @@ void nt_query_virtual_memory(struct call *c)
         return;
     }
     if ((uint32_t)arg(c, 2) != 0) {               /* (MemoryBasicInformation only) */
-        fprintf(stderr, "not: NtQueryVirtualMemory: class %#x not implemented\n", (uint32_t)arg(c, 2));
+        if ((uint32_t)arg(c, 2) < 1000)  /* (1000, 1001: Wine's own MemoryWineUnixFuncs, MemoryWineUnixWow64Funcs, which
+                                               its wow64 asks: none, as Windows answers) */
+            fprintf(stderr, "not: NtQueryVirtualMemory: class %#x not implemented\n", (uint32_t)arg(c, 2));
         done(c, STATUS_INVALID_INFO_CLASS);
         return;
     }

@@ -2242,6 +2242,19 @@ void nt_user_show_window(struct call *c)
     show_cmd(c, w, (uint32_t)arg(c, 1), ~0ull);
 }
 
+/* NtUserShowWindowAsync(hwnd, cmd): ShowWindow's command, its answer "started" (TRUE), not "was it visible" (Windows
+   posts it to the window's thread; NOT carries it out as ShowWindow does, the window's WM_SHOWWINDOW sent to it) */
+void nt_user_show_window_async(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!w || w == desk_wnd) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    show_cmd(c, w, (uint32_t)arg(c, 1), 1);
+}
+
 /* WM_PAINT sent now (UpdateWindow, RedrawWindow's RDW_UPDATENOW); the call then returns value */
 struct paint_now { uint64_t value; };
 
@@ -8429,6 +8442,12 @@ void nt_user_system_parameters_info(struct call *c)
             return;
         }
     switch (act) {
+    case 0x0059: {                      /* SPI_GETDEFAULTINPUTLANG: the first of the host's layouts (an HKL: pointer-sized,
+                                           4 bytes for a 32-bit program; Far's) */
+        uint64_t hkl = kl_hkl[0];
+        done_value(c, pv && !poke(c->q.pid, pv, &hkl, c->wow ? 4 : 8));
+        return;
+    }
     case 0x0003: {                      /* SPI_GETMOUSE: Windows' defaults (thresholds 6 and 10, acceleration 1) */
         int32_t m[3] = { 6, 10, 1 };
         done_value(c, pv && !poke(c->q.pid, pv, m, sizeof m));
