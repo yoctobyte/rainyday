@@ -108,7 +108,7 @@ int arch_hib_prepare(void)
         return -1;
     pte_t *t = P2V(stub_root);
     for (int i = 0; i < PT_ENTRIES; i++)
-        t[i] = i < PT_USER_SLOTS ? 0 : boot_pgd[i];
+        t[i] = i < PT_USER_SLOTS ? 0 : vm_top_whole(i);
     for (int shift = PT_TOP_SHIFT; ; ) {
         uint64_t next = frame_alloc();
         if (!next)

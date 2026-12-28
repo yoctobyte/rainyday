@@ -53,6 +53,7 @@ void envcfg_init(void);                 /* this CPU: what programs may do to cac
 int plic_init(void);                    /* the interrupt controller the device tree names; -1: none known */
 int riscv_context(int node);            /* which of a controller's contexts is the boot CPU's supervisor one; -1 */
 void plic_handle(void);                 /* the interrupts pending, each to its handler */
+int vm_image_wx_ok(void);               /* vm.c */
 void plic_wake(const int *irq, int n);  /* after it: these alone on, to wake the machine */
 void plic_suspend(void);                /* its state kept, all of it off */
 void plic_resume(void);                 /* and as it was, from nothing (on the boot CPU) */

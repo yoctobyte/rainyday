@@ -27,6 +27,7 @@
 #endif
 extern pte_t boot_pgd[PT_ENTRIES];      /* boot.S */
 #define pt_kernel boot_pgd
+pte_t vm_top_whole(int i);              /* vm.c: its entry, as before the image was made W^X */
 
 #define E_V   (1UL << 0)
 #define E_R   (1UL << 1)

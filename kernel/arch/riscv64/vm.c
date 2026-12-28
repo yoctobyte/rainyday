@@ -134,6 +134,100 @@ void sync_code(uint64_t pa, uint64_t n)
             fence_other(i, RF_FENCE_I, 0, 0);
 }
 
+/* ---- the kernel's image W^X (as x86-64's: 0194) ---- */
+
+extern char _start[], _etext[], __data_start[], _end[];
+#ifdef ARCH_PTE32
+#define IMAGE_WINDOW (32UL << 20)
+#else
+#define IMAGE_WINDOW (64UL << 20)
+#endif
+#define BITS __builtin_ctz(PT_ENTRIES)
+static struct { int slot; pte_t was; } split[4];        /* the top table's entries of the direct map that were one leaf */
+static int nsplit;
+
+/* in what maps [from, to): these bits off; a leaf partly in it made a table first */
+static void take(uint64_t from, uint64_t to, pte_t off)
+{
+    for (uint64_t va = from; va < to; ) {
+        pte_t *t = boot_pgd, *e;
+        int shift = PT_TOP_SHIFT;
+        for (;;) {
+            uint64_t size = 1ULL << shift;
+            e = &t[va >> shift & (PT_ENTRIES - 1)];
+            if (pt_there(*e) && pt_is_table(*e)) {
+                t = P2V(pt_pa(*e));
+                shift -= BITS;
+                continue;
+            }
+            if (!pt_there(*e) || ((va & (size - 1)) == 0 && va + size <= to)) {
+                *e &= ~off;             /* (0 stays 0) */
+                va = (va & ~(size - 1)) + size;
+                break;
+            }
+            uint64_t pa = frame_alloc();
+            if (!pa)
+                panic("vm: no memory for the kernel's tables");
+            pte_t *n = P2V(pa);
+            for (int i = 0; i < PT_ENTRIES; i++)
+                n[i] = *e + ((pte_t)i << (shift - BITS - 2));
+            if (t == boot_pgd && va < KERNEL_VMA) {
+                if (nsplit == sizeof split / sizeof split[0])
+                    panic("vm: the image in too many pieces of the direct map");
+                split[nsplit].slot = (int)(e - boot_pgd);
+                split[nsplit++].was = *e;
+            }
+            pt_order();
+            *e = pt_table(pa);
+        }
+    }
+}
+
+/* the direct map's entry i of the top table as one writable leaf (hibernate.c:
+   what puts an image back writes the code's memory too, and over any table) */
+pte_t vm_top_whole(int i)
+{
+    for (int k = 0; k < nsplit; k++)
+        if (split[k].slot == i)
+            return split[k].was;
+    return boot_pgd[i];
+}
+
+/* once, on the boot CPU before the others start: the code read-only, the rest
+   of the image's window not run, and the direct map's alias of the code
+   read-only (the direct map itself is never run: boot.S) */
+static void protect_image(void)
+{
+    uint64_t code = (uint64_t)(uintptr_t)_start, etext = (uint64_t)(uintptr_t)_etext, data = (uint64_t)(uintptr_t)__data_start;
+    uint64_t alias = (uint64_t)(uintptr_t)P2V(image_phys(_start));
+    take(code, etext, E_W);
+    take(etext, data, E_W | E_X);
+    take(data, code + IMAGE_WINDOW, E_X);
+    take(alias, alias + (data - code), E_W);
+    sfence_all();
+}
+
+/* ktest=imagewx: that, as the tables have it */
+static int page_is(uint64_t va, int write, int run)
+{
+    pte_t *t = boot_pgd, e;
+    for (int shift = PT_TOP_SHIFT; ; shift -= BITS) {
+        e = t[va >> shift & (PT_ENTRIES - 1)];
+        if (!pt_there(e) || !pt_is_table(e))
+            break;
+        t = P2V(pt_pa(e));
+    }
+    return pt_there(e) && !!(e & E_W) == write && !!(e & E_X) == run && !(e & E_U);
+}
+
+int vm_image_wx_ok(void)
+{
+    uint64_t code = (uint64_t)(uintptr_t)vm_image_wx_ok, data = (uint64_t)(uintptr_t)__data_start;
+    return page_is(code, 0, 1) && page_is(data - 8, 0, 0) && page_is(data, 1, 0) && page_is((uint64_t)(uintptr_t)_end - 8, 1, 0) &&
+           page_is((uint64_t)(uintptr_t)P2V(image_phys(vm_image_wx_ok)), 0, 0) &&
+           page_is((uint64_t)(uintptr_t)P2V(image_phys(__data_start)), 1, 0);
+}
+
 /* the tables under the kernel's half that may still grow are all made now:
    every space's copy of the half stays right */
 void vm_init(void)
@@ -142,6 +236,7 @@ void vm_init(void)
     if (vm_table_fill(boot_pgd, (VMALLOC_BASE >> PT_TOP_SHIFT) & (PT_ENTRIES - 1), VMALLOC_SIZE >> PT_TOP_SHIFT) < 0 ||
         vm_table_fill(boot_pgd, (IOMAP_BASE >> PT_TOP_SHIFT) & (PT_ENTRIES - 1), IOMAP_SIZE >> PT_TOP_SHIFT) < 0)
         panic("vm: no memory for the kernel's page tables");
+    protect_image();
     vm_switch(vm_kernel_pml4());
 }
 

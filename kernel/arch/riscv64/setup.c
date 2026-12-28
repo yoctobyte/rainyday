@@ -8,6 +8,7 @@
 #include "../../kprintf.h"
 #include "../../console.h"
 #include "../../lib/fdt.h"
+#include "../../lib/string.h"
 #include "riscv.h"
 
 volatile uint8_t *pci_io;               /* PCI's I/O ports (asm/io.h); 0: none */
@@ -74,4 +75,13 @@ void arch_init_devices(void)
     timer_cpu_init();
     smp_start();                        /* the other CPUs: idle until there is work */
     virtio_mmio_scan();
+}
+
+int arch_ktest(const char *name)
+{
+    if (strcmp(name, "imagewx") != 0)
+        return 0;
+    kprintf("ktest: imagewx %s\n", vm_image_wx_ok() ? "ok"
+            : "FAILED (the kernel's code is writable, or its data or the direct map could be run)");
+    return 1;
 }
