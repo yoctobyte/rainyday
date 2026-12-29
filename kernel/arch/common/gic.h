@@ -11,5 +11,6 @@ void gic_resume(void);                  /* as it was, from nothing (on the boot 
 void gic_handle(int user);              /* the interrupts pending, each to its handler */
 void irq_percpu(int irq, void (*fn)(int user));    /* a private interrupt's (PPI's) handler, one for all CPUs */
 void irq_percpu_on(int irq);            /* enabled on this CPU */
+void irq_percpu_active(int irq, int on);        /* (GICv3) as if being handled here: does not come; or not */
 
 #endif

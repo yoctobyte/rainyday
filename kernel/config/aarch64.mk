@@ -8,6 +8,7 @@ CONFIG_NVME     := y
 CONFIG_E1000    := y
 CONFIG_VFIO     := y    # the device gate: PCI devices handed to driver processes (VFIO)
 CONFIG_IOMMU    := y    # ARM SMMUv3: gated devices confined to their owner's memory
+CONFIG_KVM      := y    # /dev/kvm where the machine is entered at EL2 and has a GICv3 (arch/aarch64/kvm.c)
 CONFIG_AML      := y    # ACPI machines: virtio in memory, PCI interrupt lines, I/O ports
 CONFIG_MMU      := y
 CONFIG_VDSO     := y

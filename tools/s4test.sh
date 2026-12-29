@@ -32,6 +32,7 @@
 #   DEVS=pci, mmio or (s390x) ccw: a virtio network card and a keyboard too (mmio: they and
 #   the disks over virtio-mmio): a ping answered and keys read before and after,
 #   and a key held as it goes to sleep not down after;
+#   KVM=1: (aarch64, MACHINE=virt,virtualization=on,gic-version=3) a guest of /dev/kvm run before and after;
 #   TWICE=1: once back, it goes a second time, and the third boot brings it back;
 #   ARCH=i686: as x86-64 (KERNEL its rainyday.elf); ARCH=armv6: on a raspi0, its SD card for both disks; ARCH=mips, s390x: that file too, on a Malta, on s390-ccw-virtio;
 #   ARCH=aarch64, armv7, riscv64, riscv32, loongarch64: KERNEL is its Image, on QEMU's virt (MACHINE=virt,gic-version=3
@@ -237,6 +238,10 @@ if [[ -n ${GATE:-} ]]; then
   truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
   gate=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
 fi
+if [[ -n ${KVM:-} ]]; then
+  cc -static -pthread -o "$work/kvmrun" "$here/../user/kvmarmtest.c" || exit 1
+  extra+=("bin/kvmrun=$work/kvmrun")
+fi
 cat > "$work/run.sh" <<'EOS'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
@@ -276,6 +281,7 @@ if grep -q s4devs /proc/cmdline; then
   sleep 1; devs before
   /bin/keydown 48 && echo "s4: a key is held" || echo "s4: no key is held"
 fi
+[ -x /bin/kvmrun ] && echo "s4: a guest before: $(/bin/kvmrun)"
 sleep 2
 a=$(cat /tmp/count)
 if echo disk > /sys/power/state; then
@@ -293,6 +299,7 @@ if echo disk > /sys/power/state; then
     /bin/keydown 48 && echo "s4: FAIL the key held before still counts as down"
     devs after
   fi
+  [ -x /bin/kvmrun ] && echo "s4: a guest after: $(/bin/kvmrun)"
   if [ -x /bin/tls32 ]; then
     i=$(cat /tmp/tls32); sleep 3
     if kill -0 $tls && [ "$(cat /tmp/tls32)" -gt "$i" ]; then echo "s4: the segment is still there"; else echo "s4: FAIL the program with a segment: $i, $(cat /tmp/tls32)"; fi
@@ -439,6 +446,7 @@ for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|pan
 ok=1
 grep -aq 'the image is written' "$work/console1" || { echo "s4test: no image written"; ok=0; }
 grep -aq '^s4: start' "$work/console2" && { echo "s4test: the second boot started afresh"; ok=0; }
+[[ -z ${KVM:-} ]] || grep -aq '^s4: a guest after: kvmarmtest: ok.\{0,1\}$' "$work/console2" || { echo "s4test: no guest after"; ok=0; }
 grep -aq "^s4: back, mark 'made before'" "$work/console2" || { echo "s4test: not back with the mark"; ok=0; }
 grep -aq '^s4: the counter went on' "$work/console2" || ok=0
 grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }

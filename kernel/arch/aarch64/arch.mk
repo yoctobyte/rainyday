@@ -3,11 +3,11 @@
 # clang and lld (TOOLCHAIN=gcc): any aarch64 GCC does too, with
 # AARCH64_CC=aarch64-linux-gnu-gcc. pxx: from e911a838e4 on (PXX=...).
 # The kernel must not touch the FP/SIMD registers (a program's are in them).
-ARCH_SRCS := lib/lz.c arch/aarch64/boot.S arch/aarch64/entry.S arch/aarch64/uaccess.S arch/aarch64/fpu.S arch/aarch64/canary.c \
+ARCH_SRCS := lib/lz.c arch/aarch64/boot.S arch/aarch64/entry.S arch/aarch64/uaccess.S arch/aarch64/fpu.S arch/aarch64/hyp.S arch/aarch64/canary.c \
         arch/aarch64/cpu.c arch/aarch64/vm.c arch/common/gic.c arch/aarch64/its.c arch/aarch64/timer.c arch/common/smp_psci.c \
         arch/common/efi_stub.c arch/common/firmware.c arch/aarch64/efi_acpi.c arch/aarch64/setup.c arch/aarch64/thread.c arch/aarch64/signal.c arch/aarch64/cpuinfo.c \
         arch/aarch64/hibstub.S arch/aarch64/hibernate.c arch/common/hibernate.c hibimage.c arch/common/gpio_keys.c \
-        $(call unit,AML,arch/common/acpi_aml.c) $(call unit,IOMMU,arch/common/iommu.c arch/aarch64/smmu.c) $(call unit,PTRACE,arch/aarch64/ptrace_regs.c) $(call unit,VDSO,arch/aarch64/vdso.S)
+        $(call unit,AML,arch/common/acpi_aml.c) $(call unit,IOMMU,arch/common/iommu.c arch/aarch64/smmu.c) $(call unit,KVM,arch/aarch64/kvm.c arch/aarch64/vgic.c arch/aarch64/vits.c) $(call unit,PTRACE,arch/aarch64/ptrace_regs.c) $(call unit,VDSO,arch/aarch64/vdso.S)
 include arch/common/common.mk
 MEM_SRCS := arch/aarch64/memcpy.S
 

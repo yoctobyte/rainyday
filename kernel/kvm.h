@@ -1,6 +1,6 @@
-/* Rainyday: /dev/kvm, Linux's KVM interface (the unit CONFIG_KVM; on
-   x86-64 with VT-x: arch/x86_64/kvm.c; ticket 0166). Off, or without
-   VT-x: /dev/kvm is not made and its files never exist. */
+/* Rainyday: /dev/kvm, Linux's KVM interface (the unit CONFIG_KVM: on
+   x86-64 with VT-x, arch/x86_64/kvm.c, on aarch64 entered at EL2,
+   arch/aarch64/kvm.c; tickets 0166, 0167). Off, or without either: /dev/kvm is not made and its files never exist. */
 #ifndef RAINYDAY_KVM_H
 #define RAINYDAY_KVM_H
 #include <stdint.h>

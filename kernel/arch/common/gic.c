@@ -423,6 +423,14 @@ void irq_percpu_on(int irq)
         writel(1u << irq, r + GICD_ISENABLER);
 }
 
+void irq_percpu_active(int irq, int on)
+{
+    if (version == 3) {
+        writel(1u << irq, redist[cpu_index()] + GICR_SGI + (on ? 0x300 : 0x380));       /* GICR_ISACTIVER0, ICACTIVER0 */
+        dsb_sy();
+    }
+}
+
 /* ---- the CPUs' messages ---- */
 
 void ipi_send(int cpu, int sgi)

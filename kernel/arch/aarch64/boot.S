@@ -131,6 +131,7 @@ clean:
 start:
         msr     daifset, #15
         mov     x21, x0                 /* the device tree */
+        mrs     x22, currentel
         bl      to_el1
 
         /* the bss zeroed, with the MMU (so the data cache) off: any stale
@@ -199,6 +200,11 @@ start:
         str     x20, [x0]
         ldr     x0, =boot_dtb
         str     x21, [x0]
+        ubfx    x22, x22, #2, #2
+        cmp     x22, #2
+        cset    w1, eq
+        ldr     x0, =boot_el2
+        str     w1, [x0]
         msr     tpidr_el1, xzr          /* CPU 0 */
         ldr     x0, =boot_stack_top
         mov     sp, x0
@@ -247,6 +253,12 @@ to_el1:
         isb
         ret
 1:      msr     sctlr_el1, x0
+        ldr     x0, =0x30C50830         /* EL2's MMU off, little-endian: its RES1 bits */
+        msr     sctlr_el2, x0
+        adrp    x0, hyp_vectors         /* what stays there: hyp.S */
+        add     x0, x0, #:lo12:hyp_vectors
+        msr     vbar_el2, x0
+        isb
         mov     x0, #(1 << 31)          /* HCR_EL2.RW: EL1 is AArch64 */
         msr     hcr_el2, x0
         mrs     x0, cnthctl_el2
@@ -358,9 +370,10 @@ ttbr1_load:
 
         .section .data
         .balign 8
-        .globl kernel_delta, boot_dtb
+        .globl kernel_delta, boot_dtb, boot_el2
 kernel_delta:   .quad 0
 boot_dtb:       .quad 0
+boot_el2:       .long 0, 0              /* entered at EL2: hyp.S is there, the kernel's timer is the physical one */
 
         .section .bss.pages, "aw", %nobits
         .balign 8192

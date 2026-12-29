@@ -27,6 +27,8 @@ static inline void dc_drop(const void *p, uint64_t n) { DC_LINES("ivac", p, n); 
 /* the 4-bit field of an ID register at bit b */
 #define ID_FIELD(r, b) ((read_sysreg(r) >> (b)) & 0xF)
 
+extern int boot_el2;                    /* boot.S */
+long hyp_call_el1(long what, uint64_t a, uint64_t b, uint64_t c);       /* hyp.S, then (kvm_hyp.h) */
 extern int cpu_has_pan;                 /* cpu.c */
 
 /* its.c: message interrupts of a GICv3 */

@@ -18,6 +18,7 @@
 #include "../../lib/string.h"
 #include "arm64.h"
 #include "pt.h"
+#include "kvm_hyp.h"
 
 extern char secondary_start[], hib_stub[], hib_stub_end[];      /* boot.S, hibstub.S */
 
@@ -143,6 +144,8 @@ int arch_hib_prepare(void)
 void arch_hib_go(struct hib_node *list)
 {
     hib_quiet();
+    if (boot_el2)
+        hyp_call_el1(HYP_OFF, 0, 0, 0);         /* (its tables may lie where the image goes; kvm.c starts it again) */
     vm_switch(vm_kernel_pml4());        /* (no program's tables; nothing of TTBR0 left in the TLB) */
     __asm__ volatile ("dsb ishst\n\ttlbi vmalle1is\n\tdsb ish\n\tisb" : : : "memory");
     write_sysreg(stub_ttbr0, ttbr0_el1);

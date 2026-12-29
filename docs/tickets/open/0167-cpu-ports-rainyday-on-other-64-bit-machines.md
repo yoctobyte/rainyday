@@ -569,7 +569,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 
   | | aarch64 | i686 | armv7 | riscv64 | ppc64le | s390x | loongarch64 | mips | armv6 | riscv32 |
   |---|---|---|---|---|---|---|---|---|---|---|
-  | running virtual machines (KVM) | no | no | no | no | no | no | no | no | no | no |
+  | running virtual machines (KVM) | yes (5) | no | no | no | no | no | no | no | no | no |
   | IOMMU, devices handed to a process safely (VFIO) | yes | no | no | yes (3) | no | - | no | no | by the platform | no |
   | suspend to RAM | yes | yes | yes | yes | no | - | no | no | no | yes |
   | kernel's code not writable, data not run | yes | yes | yes | yes | yes | yes | no (1) | no (1) | yes | yes |
@@ -582,7 +582,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   (1) the kernel lies in a window of the CPU's that has no such rights, Linux's too. (2) the CPU has none; Linux's gdb puts breakpoints there.
   (3) found by the device tree only; with an IMSIC its owner must be trusted, as nothing checks who sent a message.
   (4) the same code, but QEMU has no such slots there to try it on.
-  Order: KVM last.
+  (5) a machine entered at EL2 with a GICv3; not a Raspberry Pi, whose controller is a GICv2.
 - 2026-12-28: **the firmware's tables on aarch64, riscv64, loongarch64** (started by UEFI): /sys/firmware/acpi/tables and /sys/firmware/dmi, as on x86-64;
   SMBIOS also where the machine has a device tree. arch/common/firmware.c; efi_stub.c passes SMBIOS 3's entry point on in the tree ("rainyday,smbios").
   archtest's UEFI machines check each ACPI table's length and sum, and SMBIOS's maker. *Not there:* SMBIOS 2's entry point, tables after another kernel's
@@ -621,3 +621,13 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   archtest's uefi-acpi-pcihp and uefi-acpi-pcihp-lines (a disk put in, read, pulled out, twice); x86-64's hotplugtest (pc, q35, native), diskhotplugtest and
   acpitest POWER=1 as before. QEMU only. *Not tried:* batteries and the lid on a port (QEMU's -acpitable is x86's); a bridge put in on aarch64.
   *Next:* KVM on aarch64.
+- 2026-12-29: **/dev/kvm on aarch64** (ticket 0166's interface, Linux's for arm64), where the machine is entered at EL2 and has a GICv3. The kernel stays at EL1:
+  boot.S leaves a small switcher at EL2 (hyp.S), whose own tables map nothing but itself and the vCPUs' pages; the kernel's tick is the physical timer there,
+  as the virtual one is the guest's. kvm.c: 16 vCPUs of 64 bits, 40 bits of address, memory from the VMM's as it is touched, PSCI, both timers, the ID
+  registers cut to what a guest may use (no SVE, SME, pointer authentication, PMU, breakpoints), the register list, irqfd, ioeventfd. vgic.c and vits.c:
+  a GICv3 with message interrupts. The device gate's rules do not change.
+  user/kvmarmtest.c (in units.sh's list; skipped without /dev/kvm: MACHINE=virt,virtualization=on,gic-version=3) and tools/archkvm.sh: Alpine's QEMU 11 with
+  accel=kvm boots Alpine's Linux 7.3 and Rainyday, two CPUs each, a PCI disk read by message interrupts, the timer, power off. s4test.sh KVM=1: a guest before
+  hibernation and one after. All of it emulated (QEMU's TCG): **no real CPU has run it**, so caches, errata and speed are not known.
+  *Not there:* GICv2 (machines and guests), 32-bit guests, saving a running guest (no access to the controller's registers: QEMU refuses to migrate), huge pages in
+  the second stage, dirty page logging (every page is said dirty, as on x86-64), SVE for guests, guest debugging, KVM on the other ports.
