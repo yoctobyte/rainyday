@@ -90,6 +90,18 @@ int main(void)
     CHECK(WIFEXITED(stv) && WEXITSTATUS(stv) == 0, "without CAP_DAC_READ_SEARCH: EPERM");
     unlink("ht/c");
     rmdir("ht");
+    /* on cgroup2: Linux's kernfs handle, 8 bytes (FILEID_KERNFS, 0xfe), the
+       cgroup's id = its directory's inode number; asked with room for 8 (as
+       systemd's cg_path_get_cgroupid); where cgroup2 is mounted */
+    struct stat cs;
+    if (stat("/sys/fs/cgroup/cgroup.controllers", &cs) == 0 && stat("/sys/fs/cgroup", &cs) == 0) {
+        struct { unsigned int bytes; int type; unsigned long long id; } kh = { 8, 0, 0 };
+        int mid;
+        CHECK(syscall(SYS_name_to_handle_at, AT_FDCWD, "/sys/fs/cgroup", &kh, &mid, 0) == 0, "cgroup handle in 8 bytes: %s",
+              strerror(errno));
+        CHECK(kh.bytes == 8 && kh.type == 0xfe && kh.id == cs.st_ino, "kernfs handle: %u bytes, type %#x, id %llu (ino %llu)",
+              kh.bytes, kh.type, kh.id, (unsigned long long)cs.st_ino);
+    }
     if (!bad)
         printf("handletest: ok\n");
     return bad;

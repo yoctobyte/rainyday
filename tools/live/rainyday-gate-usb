@@ -1,0 +1,22 @@
+#!/bin/sh
+# rainyday-gate-usb: every PCI USB controller (xHCI, EHCI, OHCI, UHCI:
+# class 0c03xx) that no kernel driver took goes to the device gate, for
+# usbhid (one per controller). The live image keeps them from the start
+# instead (vfio-pci.ids= on its command line); this is for a system booted
+# without that (the Debian package, ticket 0234). As rainyday-gate-nics.
+n=0
+for d in /sys/bus/pci/devices/*; do
+  [ -e "$d/uevent" ] || continue
+  cls= drv=
+  while IFS='=' read -r k v; do
+    case $k in PCI_CLASS) cls=$v ;; DRIVER) drv=$v ;; esac
+  done < "$d/uevent"
+  case $cls in [Cc]03??) ;; *) continue ;; esac   # (PCI_CLASS: hex, upper case, no leading zero: C0330)
+  [ -z "$drv" ] || continue
+  slot=${d##*/}
+  if echo vfio-pci > "$d/driver_override" && echo "$slot" > /sys/bus/pci/drivers_probe; then
+    echo "rainyday-gate-usb: $slot ($(cat "$d/vendor"):$(cat "$d/device")) to the gate"
+    n=$((n + 1))
+  fi
+done
+[ "$n" -gt 0 ]

@@ -1292,6 +1292,16 @@ static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int f
    file gone. */
 #define HANDLE_TYPE     0x52            /* (ours; Linux's are its filesystems') */
 #define HANDLE_BYTES    16
+/* on cgroup2, Linux's kernfs handle: 8 bytes, the cgroup's id (its
+   directory's inode number), type FILEID_KERNFS: systemd takes a cgroup's
+   id from it (cg_path_get_cgroupid), and asks with room for 8 only */
+#define HANDLE_KERNFS   0xfe
+
+static int on_cgroupfs(struct inode *ip)
+{
+    struct inode *cr = cgroup_mount_root();
+    return cr && ip->dev == cr->dev;
+}
 #define AT_HANDLE_FID   0x200
 #define AT_HANDLE_MNT_ID_UNIQUE 0x001
 #define AT_SYMLINK_FOLLOW 0x400
@@ -1328,21 +1338,21 @@ static long sys_name_to_handle_at(long dirfd, unsigned long path, unsigned long 
         return -EFAULT;
     if (want > 128)
         return -EINVAL;                 /* (MAX_HANDLE_SZ) */
-    uint32_t hb = HANDLE_BYTES;
-    if (want < HANDLE_BYTES) {
+    uint32_t hb = on_cgroupfs(at.ip) ? 8 : HANDLE_BYTES;
+    if (want < hb) {
         if (copy_to_user(handle, &hb, 4) < 0)
             return -EFAULT;
         return -EOVERFLOW;              /* (the size it needs, told) */
     }
     uint8_t h[8 + HANDLE_BYTES];
-    int32_t type = HANDLE_TYPE;
+    int32_t type = hb == 8 ? HANDLE_KERNFS : HANDLE_TYPE;
     uint64_t ino = at.ip->ino, dev = at.ip->dev;
     memcpy(h, &hb, 4);
     memcpy(h + 4, &type, 4);
     memcpy(h + 8, &ino, 8);
     memcpy(h + 16, &dev, 8);
     int root, id = mount_id_of(at, &root);
-    if (copy_to_user(handle, h, sizeof h) < 0)
+    if (copy_to_user(handle, h, 8 + hb) < 0)
         return -EFAULT;
     if (flags & AT_HANDLE_MNT_ID_UNIQUE) {
         uint64_t u = (uint64_t)id;
@@ -1382,13 +1392,15 @@ static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags
     int32_t type;
     memcpy(&hb, h, 4);
     memcpy(&type, h + 4, 4);
-    if (hb != HANDLE_BYTES || type != HANDLE_TYPE)
+    int kernfs = hb == 8 && type == HANDLE_KERNFS;
+    if (!kernfs && (hb != HANDLE_BYTES || type != HANDLE_TYPE))
         return hb > 128 ? -EINVAL : -ESTALE;
-    if (copy_from_user(h + 8, handle + 8, HANDLE_BYTES) < 0)
+    if (copy_from_user(h + 8, handle + 8, hb) < 0)
         return -EFAULT;
-    uint64_t ino, dev;
+    uint64_t ino, dev = 0;
     memcpy(&ino, h + 8, 8);
-    memcpy(&dev, h + 16, 8);
+    if (!kernfs)
+        memcpy(&dev, h + 16, 8);
     struct path m;
     if (mount_fd == AT_FDCWD) {
         m = current->cwd;
@@ -1402,6 +1414,8 @@ static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags
     }
     struct mount *mt = m.mnt ? m.mnt : mount_find(m.ip);
     struct inode *root = mount_root_inode(mt);
+    if (kernfs && root && on_cgroupfs(root))
+        dev = root->dev;                /* (a cgroup id: the mount's own filesystem) */
     struct inode *ip = root && root->dev == (uint32_t)dev ? find_ino(root, ino, (uint32_t)dev, 0) : 0;
     if (!ip)
         return -ESTALE;

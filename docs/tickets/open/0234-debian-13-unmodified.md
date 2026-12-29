@@ -114,3 +114,18 @@ yardstick, as with any Linux kernel?).
   vfat /boot/efi). Gap seen: no /sys/firmware/efi on Rainyday (efivarfs,
   the EFI system table's variables): grub-install and efibootmgr need
   it; booting does not.
+- 2026-12-29: the package for a real PC (poke's list): usbhid (8 units,
+  rainyday-gate-usb first: USB controllers to the gate, as the live
+  image's vfio-pci.ids=) and rumpnic (rainyday-gate-nics, 2 units; its
+  rump kernel pxx's of 11-27, NOTICE.netbsd in /usr/share/doc), as users
+  drv-usb/drv-net by sysusers.d, every unit ConditionKernelVersion=
+  *rainyday*. Found on the way, kernel: no uevents for interfaces made,
+  gone or renamed (udevd never saw a TAP, networkd never configured it);
+  no RTM_NEWLINK after SIOCSIFNAME (networkd kept "tun0", unmanaged);
+  name_to_handle_at on cgroup2 wanted 16 bytes where systemd gives 8
+  (Linux's kernfs handle: 8, the cgroup id). Seven 20261229-161240-a267:
+  builds of 5 arches, units 9/9 (ueventtest: add/move/remove and the
+  NEWLINK; handletest: kernfs); Debian with only a Realtek 8139C+ (re) and
+  a USB keyboard and mouse on xHCI: eth0 routable by networkd, lookup,
+  apt-get update; the keyboard's "a" read from its event device. On
+  Debian's own kernel the units are skipped (ConditionResult=no, js99).

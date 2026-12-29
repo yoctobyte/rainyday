@@ -7,9 +7,11 @@
 # GRUB_CMDLINE_RAINYDAY from /etc/default/grub), not made the default:
 # Debian's own kernel stays what boots unless one picks it (GRUB_DEFAULT=
 # rainyday-VERSION, or grub-reboot).
+#   [USBHID=drivers/build/usbhid] [RUMPNIC=drivers/build/rumpnic] \
 #   tools/mkdeb.sh KERNEL.elf FATFS OUT_DIR [VERSION]
 # Builds OUT_DIR/rainyday-kernel_VERSION_amd64.deb (dpkg-deb, as user).
 set -euo pipefail
+umask 022
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 fatfs=$2 out=$3
 ver=${4:-$(cd "$here/.." && git log -1 --format=%cd.%h --date=format:%Y%m%d 2>/dev/null || echo 0)}
@@ -19,6 +21,95 @@ install -D -m 644 "$kernel" "$t/boot/rainyday-$ver.elf"
 install -D -m 755 "$fatfs" "$t/usr/sbin/fatfs"
 install -D -m 755 "$here/live/mount.vfat" "$t/usr/sbin/mount.vfat"
 ln -s mount.vfat "$t/usr/sbin/mount.msdos"
+# USB keyboards, mice and disks (USBHID=drivers/build/usbhid) and network
+# cards no kernel driver takes (RUMPNIC=drivers/build/rumpnic: NetBSD's
+# wm, igc, re, rge, pcn), as on the live image: systemd units, each only on
+# Rainyday (ConditionKernelVersion), early, as their own system users
+# (sysusers.d), confined by the drivers themselves
+sd=$t/usr/lib/systemd/system
+install -d "$t/usr/lib/sysusers.d"
+unit_cond='ConditionKernelVersion=*rainyday*'
+if [[ -n ${USBHID:-} ]]; then
+  install -D -m 755 "$USBHID" "$t/usr/sbin/usbhid"
+  install -D -m 755 "$here/live/rainyday-gate-usb" "$t/usr/sbin/rainyday-gate-usb"
+  install -d "$sd/sysinit.target.wants"
+  cat > "$sd/rainyday-gate-usb.service" <<EOF
+[Unit]
+Description=Rainyday: USB controllers no kernel driver took, to the device gate
+$unit_cond
+DefaultDependencies=no
+Before=sysinit.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/rainyday-gate-usb
+# (1: no such controller)
+SuccessExitStatus=1
+EOF
+  ln -s ../rainyday-gate-usb.service "$sd/sysinit.target.wants/rainyday-gate-usb.service"
+  cat > "$sd/rainyday-usbhid@.service" <<EOF
+[Unit]
+Description=Rainyday USB driver %i (keyboards, mice, disks)
+Documentation=https://github.com/yoctobyte/rainyday
+$unit_cond
+DefaultDependencies=no
+After=systemd-sysusers.service rainyday-gate-usb.service
+Wants=rainyday-gate-usb.service
+Before=sysinit.target
+[Service]
+# (each takes the first USB controller nobody holds; -w: waits for one)
+ExecStart=/usr/sbin/usbhid -w -u drv-usb
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=sysinit.target
+EOF
+  for i in 1 2 3 4 5 6 7 8; do ln -s ../rainyday-usbhid@.service "$sd/sysinit.target.wants/rainyday-usbhid@$i.service"; done
+  printf 'u drv-usb - "Rainyday USB driver" /var/empty\n' >> "$t/usr/lib/sysusers.d/rainyday.conf.part"
+fi
+if [[ -n ${RUMPNIC:-} ]]; then
+  install -D -m 755 "$RUMPNIC" "$t/usr/sbin/rumpnic"
+  install -D -m 755 "$here/live/rainyday-gate-nics" "$t/usr/sbin/rainyday-gate-nics"
+  install -D -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/doc/rainyday-kernel/NOTICE.netbsd"
+  install -d "$sd/sysinit.target.wants"
+  cat > "$sd/rainyday-gate-nics.service" <<EOF
+[Unit]
+Description=Rainyday: network cards no kernel driver took, to the device gate
+$unit_cond
+DefaultDependencies=no
+After=systemd-udev-trigger.service
+Before=sysinit.target network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/rainyday-gate-nics
+# (1: no such card)
+SuccessExitStatus=1
+EOF
+  cat > "$sd/rainyday-rumpnic@.service" <<EOF
+[Unit]
+Description=Rainyday network card driver %i (NetBSD's, as a process)
+$unit_cond
+DefaultDependencies=no
+After=rainyday-gate-nics.service systemd-sysusers.service
+Wants=rainyday-gate-nics.service
+Before=network-pre.target
+[Service]
+ExecStart=/usr/sbin/rumpnic -w -u drv-net
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=sysinit.target
+EOF
+  ln -s ../rainyday-gate-nics.service "$sd/sysinit.target.wants/rainyday-gate-nics.service"
+  for i in 1 2; do ln -s ../rainyday-rumpnic@.service "$sd/sysinit.target.wants/rainyday-rumpnic@$i.service"; done
+  printf 'u drv-net - "Rainyday network card driver" /var/empty\n' >> "$t/usr/lib/sysusers.d/rainyday.conf.part"
+fi
+if [[ -e $t/usr/lib/sysusers.d/rainyday.conf.part ]]; then
+  mv "$t/usr/lib/sysusers.d/rainyday.conf.part" "$t/usr/lib/sysusers.d/rainyday.conf"
+else
+  rmdir "$t/usr/lib/sysusers.d"
+fi
 install -d "$t/etc/grub.d" "$t/DEBIAN"
 cat > "$t/etc/grub.d/42_rainyday" <<'EOF'
 #!/bin/sh
@@ -55,7 +146,13 @@ Description: Rainyday kernel, with its user-space FAT driver
  entry; Debian's own kernel stays the default.
 EOF
 for s in postinst postrm; do
-  printf '#!/bin/sh\nset -e\nif command -v update-grub >/dev/null 2>&1 && [ -e /boot/grub/grub.cfg ]; then update-grub || true; fi\n' > "$t/DEBIAN/$s"
+  {
+    echo '#!/bin/sh'
+    echo 'set -e'
+    [[ $s == postinst && -e $t/usr/lib/sysusers.d/rainyday.conf ]] &&
+      echo 'if command -v systemd-sysusers >/dev/null 2>&1; then systemd-sysusers rainyday.conf || true; fi'
+  } > "$t/DEBIAN/$s"
+  printf 'if command -v update-grub >/dev/null 2>&1 && [ -e /boot/grub/grub.cfg ]; then update-grub || true; fi\n' >> "$t/DEBIAN/$s"
   chmod 755 "$t/DEBIAN/$s"
 done
 mkdir -p "$out"

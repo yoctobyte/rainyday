@@ -5,6 +5,11 @@
    EPERM. As root; runs on Linux the same. Prints "ueventtest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <linux/if_tun.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 #include <linux/netlink.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,6 +47,29 @@ static long got(int s, char *b, size_t n, unsigned *port, unsigned *groups)
     *port = f.nl_pid;
     *groups = f.nl_groups;
     return r;
+}
+
+/* a kernel event headed head (and with field, if given) within 2 s */
+static int kernel_event(int s, const char *head, const char *field)
+{
+    char b[2048];
+    for (int i = 0; i < 100; i++) {
+        long r = recv(s, b, sizeof b - 1, 0);
+        if (r <= 0) {
+            usleep(20000);
+            continue;
+        }
+        b[r] = 0;
+        if (strcmp(b, head))
+            continue;
+        if (!field)
+            return 1;
+        for (long o = 0; o < r; o += (long)strlen(b + o) + 1)
+            if (!strcmp(b + o, field))
+                return 1;
+        return 0;
+    }
+    return 0;
 }
 
 int main(void)
@@ -84,6 +112,54 @@ int main(void)
     waitpid(c, &st, 0);
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a unicast without CAP_NET_ADMIN: EPERM");
     CHECK(got(worker, b, sizeof b, &sp, &sg) < 0, "the forged one arrived");
+    /* the kernel's own (group 1) for an interface made, renamed and gone,
+       as Linux's: udevd processes only what it hears of, and networkd
+       manages only links udevd has (a TAP, rumpnic's card) */
+    unsigned pk;
+    int kmon = sock(1, &pk);
+    int tf = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof ifr);
+    strcpy(ifr.ifr_name, "uevt0");
+    ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+    if (kmon >= 0 && tf >= 0 && ioctl(tf, TUNSETIFF, &ifr) == 0) {
+        CHECK(kernel_event(kmon, "add@/devices/virtual/net/uevt0", 0), "no add@ for a TAP made");
+        int rt = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+        struct sockaddr_nl ra = { .nl_family = AF_NETLINK, .nl_groups = 1 /* RTMGRP_LINK */ };
+        CHECK(rt >= 0 && bind(rt, (void *)&ra, sizeof ra) == 0, "rtnetlink link group");
+        int cs = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        struct ifreq rn;
+        memset(&rn, 0, sizeof rn);
+        strcpy(rn.ifr_name, "uevt0");
+        strcpy(rn.ifr_newname, "uevtren");
+        CHECK(cs >= 0 && ioctl(cs, SIOCSIFNAME, &rn) == 0, "rename");
+        CHECK(kernel_event(kmon, "move@/devices/virtual/net/uevtren", "DEVPATH_OLD=/devices/virtual/net/uevt0"),
+              "no move@ with DEVPATH_OLD for a rename");
+        /* and an RTM_NEWLINK with the new name (networkd learns of a rename so) */
+        int seen = 0;
+        for (int i = 0; i < 50 && !seen; i++) {
+            char m[4096];
+            long r = recv(rt, m, sizeof m, 0);
+            if (r <= 0) {
+                usleep(20000);
+                continue;
+            }
+            for (long o = 0; o + 16 <= r && !seen; o += ((*(unsigned *)(m + o)) + 3) & ~3u) {
+                unsigned len = *(unsigned *)(m + o);
+                if (len < 16)
+                    break;
+                if (*(unsigned short *)(m + o + 4) == 16 /* RTM_NEWLINK */)
+                    for (unsigned k = 0; k + 7 < len && !seen; k++)
+                        seen = !memcmp(m + o + k, "uevtren", 8);
+            }
+        }
+        CHECK(seen, "no RTM_NEWLINK with the new name after SIOCSIFNAME");
+        close(rt);
+        close(cs);
+        close(tf);
+        CHECK(kernel_event(kmon, "remove@/devices/virtual/net/uevtren", 0), "no remove@ for the TAP gone");
+    } else
+        CHECK(0, "a TAP for the kernel's events");
     if (!bad)
         printf("ueventtest: ok\n");
     return bad;

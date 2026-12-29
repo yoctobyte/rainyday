@@ -844,10 +844,12 @@ static int rename_dev(int index, const char *want)
         return -EEXIST;
     if (d->up)
         return -EBUSY;
-    sysfs_net_remove(d);
-    memcpy(d->name, name, sizeof d->name);
+    char old[16];
+    memcpy(old, d->name, sizeof old);
+    sysfs_net_rename(d, old, name);
     ip4_renamed(d);
-    sysfs_net_add(d);
+    nl_link_notice(d, 0);               /* (as Linux: an RTM_NEWLINK with the new name; by SIOCSIFNAME,
+                                           rumpnic's, none came: networkd kept "tun0", unmanaged) */
     return 0;
 }
 

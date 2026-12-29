@@ -461,6 +461,7 @@ struct netdev;
 void sysfs_init(void);
 void sysfs_net_add(struct netdev *d);       /* an interface made later (a TUN or TAP) */
 void sysfs_net_remove(struct netdev *d);
+void sysfs_net_rename(struct netdev *d, const char *old, const char *name);   /* (sets d->name) */
 void sysfs_drm_add(uint32_t minor, const char *slot);      /* dev/dri.c: cardN or renderD(128+N); slot: its PCI function, or 0 */
 void sysfs_drm_remove(uint32_t minor, const char *slot);
 void sysfs_drm_change(uint32_t minor, const char *slot);   /* a display plugged or unplugged: the uevent */
@@ -488,6 +489,7 @@ static inline void sysfs_class_remove(int kind, int n, const struct sysfs_usbif 
 static inline void sysfs_input_remove(int num) { (void)num; }
 static inline void sysfs_net_add(struct netdev *d) { (void)d; }
 static inline void sysfs_net_remove(struct netdev *d) { (void)d; }
+#define sysfs_net_rename(d, old, nm) ((void)(old), memcpy((d)->name, (nm), sizeof (d)->name))
 static inline void sysfs_drm_add(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
 static inline void sysfs_drm_remove(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
 static inline void sysfs_drm_change(uint32_t minor, const char *slot) { (void)minor; (void)slot; }

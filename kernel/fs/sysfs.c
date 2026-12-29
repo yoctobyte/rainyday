@@ -614,20 +614,71 @@ static void net_if(const char *name, int index, const char *slot)
     mklink(p, t);
 }
 
+/* an interface's uevent, as Linux's (netdev_uevent): udevd processes it, and
+   networkd manages only links udevd has; one made later (a TAP, rumpnic's
+   card) was never seen, so never configured. old: a rename's old name (move) */
+static void net_uevent(const char *action, struct netdev *nd, const char *old)
+{
+    char dir[96], olddir[96], b[512], head[160];
+    int k = 0;
+    net_dir(dir, sizeof dir, nd->name, nd->slot);
+    ksnprintf(head, sizeof head, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    if (old) {
+        net_dir(olddir, sizeof olddir, old, nd->slot);
+        uev_add(b, sizeof b, &k, "DEVPATH_OLD=/%s", olddir, 0);
+    }
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=%s", "net", 0);
+    uev_add(b, sizeof b, &k, "INTERFACE=%s", nd->name, 0);
+    uev_add(b, sizeof b, &k, "IFINDEX=%llu", 0, (unsigned long long)nd->index);
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        uevent_out(b, (size_t)k);
+}
+
+static void net_add(struct netdev *nd)
+{
+    cred_kernel(1);
+    net_if(nd->name, nd->index, nd->slot);
+    cred_kernel(0);
+}
+
+static void net_remove(struct netdev *nd);
+
 void sysfs_net_add(struct netdev *nd)
 {
     if (!sysroot || nd->net != net_first())
         return;                         /* (sysfs_init makes the boot ones; one tree, so the first
                                            network namespace's interfaces alone) */
-    cred_kernel(1);
-    net_if(nd->name, nd->index, nd->slot);
-    cred_kernel(0);
+    net_add(nd);
+    net_uevent("add", nd, 0);
 }
 
 void sysfs_net_remove(struct netdev *nd)
 {
     if (!sysroot || nd->net != net_first())
         return;
+    net_uevent("remove", nd, 0);
+    net_remove(nd);
+}
+
+/* renamed (only while down): its entries follow it, and one "move" */
+void sysfs_net_rename(struct netdev *nd, const char *old, const char *name)
+{
+    if (!sysroot || nd->net != net_first()) {
+        memcpy(nd->name, name, sizeof nd->name);
+        return;
+    }
+    net_remove(nd);
+    memcpy(nd->name, name, sizeof nd->name);
+    net_add(nd);
+    net_uevent("move", nd, old);
+}
+
+static void net_remove(struct netdev *nd)
+{
     char d[96], p[160];
     net_dir(d, sizeof d, nd->name, nd->slot);
     cred_kernel(1);
