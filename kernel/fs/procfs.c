@@ -1487,11 +1487,19 @@ static long gen_overflow(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "65534\n");
 }
 
-/* /proc/sys/vm/max_map_count: the most regions a process may have */
-static long gen_max_map_count(struct inode *ip, char *buf, size_t n)
+/* /proc/sys/vm/max_map_count: the most regions a process may have (root
+   sets it, 0 up, as Linux's) */
+static long sysctl_max_map_count(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    return ksnprintf(buf, n, "%d\n", MAX_MAP_COUNT);
+    int v = max_map_count;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0)
+        return -EINVAL;
+    max_map_count = v;
+    return r;
 }
 
 static long gen_cap_last_cap(struct inode *ip, char *buf, size_t n)
@@ -1591,9 +1599,21 @@ long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write)
             i++;
         if (i < n && (s[i] == '-' || s[i] == '+'))
             neg = s[i++] == '-';
+        int base = 10;                  /* (as Linux's proc_get_long: base 0, so 0x1b6 and 0666 too;
+                                           systemd's kernel.sysrq = 0x01b6) */
+        if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
+            base = 16, i += 2;
+        else if (i + 1 < n && s[i] == '0' && s[i + 1] >= '0' && s[i + 1] <= '7')
+            base = 8;
         uint64_t digits = i;
-        while (i < n && s[i] >= '0' && s[i] <= '9' && x <= 0x7FFFFFFF)
-            x = x * 10 + (s[i++] - '0');
+        for (; i < n && x <= 0x7FFFFFFF; i++) {
+            int d = s[i] >= '0' && s[i] <= '9' ? s[i] - '0'
+                  : s[i] >= 'a' && s[i] <= 'f' ? s[i] - 'a' + 10
+                  : s[i] >= 'A' && s[i] <= 'F' ? s[i] - 'A' + 10 : 99;
+            if (d >= base)
+                break;
+            x = x * base + d;
+        }
         if (off != 0 || i == digits || x > 0x7FFFFFFF)
             return -EINVAL;
         while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'))
@@ -2217,12 +2237,19 @@ static long gen_ostype(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "Linux\n");
 }
 
-/* /proc/sys/fs/pipe-max-size: what F_SETPIPE_SZ gives at most, the ring's
-   own size (fixed here: read only, a lower limit could not be kept) */
-static long gen_pipe_max(struct inode *ip, char *buf, size_t n)
+/* /proc/sys/fs/pipe-max-size: what an unprivileged F_SETPIPE_SZ gives at
+   most, and its new pipes' size if smaller (fs/pipe.c); root sets it */
+static long sysctl_pipe_max(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    return ksnprintf(buf, n, "%u\n", (unsigned)CONFIG_PIPE_SIZE);
+    int v = (int)pipe_max_size(-1);
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0)
+        return -EINVAL;
+    long m = pipe_max_size(v);
+    return m < 0 ? m : r;
 }
 
 /* /proc/sys/fs/pipe-user-pages-soft, -hard: 0, Linux's "no limit": a
@@ -2331,7 +2358,8 @@ void procfs_init(void)
     mkgen("sys/kernel/random/urandom_min_reseed_secs", S_IFREG | 0444, gen_random, 4);
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
-    mkgen("sys/vm/max_map_count", S_IFREG | 0444, gen_max_map_count, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/vm/max_map_count", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_max_map_count;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/pid_max", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_pid_max;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/threads-max", S_IFREG | 0644, &ip) == 0)
@@ -2427,7 +2455,8 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
-    mkgen("sys/fs/pipe-max-size", S_IFREG | 0444, gen_pipe_max, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/pipe-max-size", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_pipe_max;
     mkgen("sys/fs/pipe-user-pages-soft", S_IFREG | 0444, gen_zero, 0);
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/lease-break-time", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_lease_time;

@@ -251,7 +251,7 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
         if (!t->cpu) {                  /* (by the clock as it reads now: it runs finer than the tick) */
             int64_t s_, ns_;
             clock_read_host(t->clock, &s_, &ns_);
-            int64_t d = (sec - s_) * 1000000000 + (nsec - ns_);
+            int64_t d = ns_until(sec, nsec, s_, ns_);
             at = d > 0 ? now + to_ticks(d / 1000000000, d % 1000000000) + 1 : now;
             int64_t ival = its[0] * 1000000000 + its[1];
             if (d < 0 && ival > 0)      /* (long past: the intervals since, by the interval asked) */

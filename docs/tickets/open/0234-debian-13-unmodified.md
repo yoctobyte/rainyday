@@ -1,0 +1,61 @@
+---
+id: 0234
+type: task
+area: compat
+prio: 70
+parent:
+blocked-by:
+owner: kernel session
+created: 2026-12-29
+summary: Debian 13's unmodified nocloud image on Rainyday: it reaches multi-user, but /boot/efi (vfat), name lookup, systemd-sysctl and growfs fail.
+---
+
+## What was seen (poke, 2026-12-29; faf3a1a5 with a timerfd clamp, q35, 2 CPUs)
+
+Works: systemd 257 to multi-user in 7.8 s, logind, networkd with DHCP,
+ping, TCP to the internet, 291 MB used. Needed: systemd.mask=boot-efi.mount
+and systemd.mask=systemd-firstboot.service.
+
+Fails, in this order:
+1. timerfd/POSIX timers at INT64_MAX s were due at once (f5cd831d's
+   overflow): systemd looped on "Time has been changed". Fixed by
+   ns_until (this ticket's first commit).
+2. /boot/efi: mount -t vfat is "unknown filesystem type" (FAT is the
+   user-space driver's, 0126); Debian's fstab has no nofail, so a UEFI
+   Debian ends in the emergency shell.
+3. Name lookup: getent and apt fail through systemd-resolved and with a
+   nameserver straight in resolv.conf (glibc 2.41); a plain UDP query
+   works, TCP works. Suspects, not checked: connected UDP, sendmmsg,
+   poll, FIONREAD on UDP, IP_RECVERR.
+4. systemd-sysctl: kernel.sysrq = 0x01b6 (hex) EINVAL (fixed: sysctl
+   integers in base 0, as proc_dointvec; sysctltest); vm.max_map_count
+   missing.
+5. systemd-growfs-root: ext4's online resize ioctl ENOTTY.
+Not judged: systemd-firstboot waited for a terminal (no screen there).
+
+Done when: the image boots without the two masks, and apt update works.
+Also: one Arch and one Debian boot in the daily full run.
+
+## /boot/efi: how a stock distribution reaches a user-space driver
+
+Linux mounts vfat from a module the kernel's package ships in
+/lib/modules/$(uname -r); request_module runs modprobe for it. Rainyday's
+FAT is fatfs, a confined program over FUSE (0126/0181), shipped today only
+in our own images (tools/live/mount.vfat). The like-for-like answer: a
+kernel package for Debian (as linux-image-*: the kernel plus its
+user-space drivers, fatfs and the mount.vfat/mount.msdos helpers, under
+/usr/lib/rainyday/$(uname -r)), and mount(2) of a type the kernel lacks
+runs that tree's helper, as request_module runs modprobe. Until then
+ENODEV is Linux's own answer without the module. Proposed, not built:
+owner question queued (is "unmodified Debian + our kernel package" the
+yardstick, as with any Linux kernel?).
+
+## Log
+
+- 2026-12-29: opened from poke's report.
+- 2026-12-29 (seven 20261229-131328-5fd6, main c82eb9e1 + this commit):
+  boots, systemd-sysctl clean, only growfs-root failed (masks as above).
+  With nameserver 10.0.2.3 in resolv.conf, getent answers in every mode
+  (default, single-request, single-request-reopen, use-vc) and apt-get
+  update fetches 28.8 MB. Through systemd-resolved (127.0.0.53) getent
+  still gets nothing: item 3 is resolved's path now, not glibc's.

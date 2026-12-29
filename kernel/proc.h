@@ -79,6 +79,7 @@ struct vma {
 #define VMA_LOCKED  1024        /* mlock: its pages never put out to swap (mm/swap.c) */
 #define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
                                    they are kernel memory, and ways to hold a page (ticket 0018) */
+extern int max_map_count;       /* /proc/sys/vm/max_map_count (root sets it; Debian's systemd: 1048576) */
 
 struct file;
 struct inode;
@@ -544,6 +545,18 @@ long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2);
 /* syscall.c: a clock's time; the tick a relative time from now comes at */
 int clock_read(int clock, int64_t *sec, int64_t *nsec);          /* as current's time namespace shows it */
 int clock_read_host(int clock, int64_t *sec, int64_t *nsec);     /* the host's */
+/* nanoseconds from (s, ns) to (sec, nsec), held to +-4e18 (about 126
+   years): a time at INT64_MAX seconds (systemd's CANCEL_ON_SET timerfd)
+   overflowed the product and came out past, due at once */
+static inline int64_t ns_until(int64_t sec, int64_t nsec, int64_t s, int64_t ns)
+{
+    int64_t ds;
+    if (__builtin_sub_overflow(sec, s, &ds) || ds > 4000000000LL)
+        ds = sec > s ? 4000000000LL : -4000000000LL;
+    else if (ds < -4000000000LL)
+        ds = -4000000000LL;
+    return ds * 1000000000 + (nsec - ns);
+}
 uint64_t ticks_after(int64_t sec, int64_t nsec);
 struct proc *proc_leader(struct proc *p);       /* the first thread of p's process */
 int signal_send_process(struct proc *p, int sig);   /* to some thread of p's process */

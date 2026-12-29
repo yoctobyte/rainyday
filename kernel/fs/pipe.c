@@ -12,10 +12,28 @@
 #include "../errno.h"
 #include "../lib/string.h"
 #include "../spin.h"
+#include "../cred.h"
 #include "asm/clock.h"
 #include "asm/smp.h"
 
 #define PIPE_SIZE CONFIG_PIPE_SIZE
+
+/* /proc/sys/fs/pipe-max-size: an unprivileged user's pipes hold at most
+   this (root sets it, a power of two from a page to the ring's size) */
+static uint64_t pipe_max = PIPE_SIZE;
+
+long pipe_max_size(long set)
+{
+    if (set >= 0) {
+        uint64_t n = 4096;
+        while (n < (uint64_t)set && n < PIPE_SIZE * 2)
+            n <<= 1;
+        if (n > PIPE_SIZE)
+            return -EINVAL;             /* (more than the ring holds: not taken) */
+        pipe_max = n;
+    }
+    return (long)pipe_max;
+}
 #define PIPE_BUF 4096
 _Static_assert((PIPE_SIZE & (PIPE_SIZE - 1)) == 0 && PIPE_SIZE >= PIPE_BUF, "CONFIG_PIPE_SIZE");
 
@@ -119,8 +137,8 @@ static struct pipe *pipe_alloc(void)
     struct pipe *pp = kmalloc(sizeof *pp);
     if (pp)
         memset((char *)pp + sizeof pp->buf, 0, sizeof *pp - sizeof pp->buf);
-    if (pp)
-        pp->cap = PIPE_SIZE;
+    if (pp)                             /* (an unprivileged user's: at most pipe-max-size, as Linux's alloc_pipe_info) */
+        pp->cap = pipe_max < PIPE_SIZE && !capable(CAP_SYS_RESOURCE) ? pipe_max : PIPE_SIZE;
     return pp;
 }
 _Static_assert(__builtin_offsetof(struct pipe, buf) == 0, "the ring first");
@@ -452,7 +470,7 @@ long pipe_size(struct pipe *pp, int set, uint64_t want)
     uint64_t n = PIPE_BUF;
     while (n < want && n < PIPE_SIZE * 2)
         n <<= 1;
-    if (n > PIPE_SIZE)
+    if (n > PIPE_SIZE || (n > pipe_max && !capable(CAP_SYS_RESOURCE)))
         return -EPERM;
     if (pp->w - pp->r > n)
         return -EBUSY;

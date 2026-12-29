@@ -3068,7 +3068,7 @@ uint64_t realtime_deadline(int64_t sec, int64_t nsec)
 {
     struct timespec_k now_ts;
     now(CLOCK_REALTIME, &now_ts);
-    int64_t left = (sec - now_ts.sec) * 1000000000 + (nsec - now_ts.nsec);
+    int64_t left = ns_until(sec, nsec, now_ts.sec, now_ts.nsec);
     if (left <= 0)
         return ticks;
     uint64_t per = 1000000000 / HZ;
@@ -4248,6 +4248,8 @@ static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint
     int64_t ts[2];
     if (tsp && copy_from_user(ts, tsp, sizeof ts))
         return -EFAULT;
+    if (tsp && (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000))
+        return -EINVAL;                 /* (as Linux's poll_select_set_timeout) */
     int r = wait_mask(set, size);
     if (r < 0)
         return r;
@@ -4454,6 +4456,8 @@ static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, unsigned l
     if (tvp) {
         if (copy_from_user(tv, tvp, sizeof tv))
             return -EFAULT;
+        if (tv[0] < 0 || tv[1] < 0)
+            return -EINVAL;             /* (as Linux's kern_select) */
         t = (tv[0] == 0 && tv[1] == 0) ? 0 : (int64_t)ticks_for(tv[0], tv[1] * 1000);
     }
     uint64_t start = clock_ns();
@@ -4468,6 +4472,8 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
     int64_t ts[2];
     if (tsp && copy_from_user(ts, tsp, sizeof ts))
         return -EFAULT;
+    if (tsp && (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000))
+        return -EINVAL;                 /* (a negative time waited for ever: LTP's pselect02) */
     if (sig) {                          /* { const sigset_t *, size_t } */
         uint8_t k[2 * UWORD];
         if (copy_from_user(k, sig, sizeof k))

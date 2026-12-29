@@ -178,6 +178,10 @@ unlinkat01, setxattr03 (FS_IOC_SETFLAGS immutable), /proc/sys/kernel/printk
   bea65107 shutdown02 and socketpair01 pass, sendto01 and sendmsg01 have
   two cases left (invalid flags EOPNOTSUPP, a bad address length EINVAL:
   told rainyday-2); pselect02 times out (to look at).
+- rainyday-2's c82eb9e1: sendto's address length checked, MSG_OOB sent
+  is EOPNOTSUPP everywhere (Linux sends urgent data on TCP and UNIX
+  streams: a gap now refused, not faked). Rerun sendto01, sendmsg01 and
+  the OOB users (recv01, recvfrom01, recvmsg01, send01, sendto02) next.
 
 ## 2026-12-29: all 1552 lines after batches 3-4 (f5cd831d)
 
@@ -186,6 +190,15 @@ of 12-28, the same setup) 1063 pass, 169 conf, 302 broken, 5 fail.
 Rainyday passes 59 tests Linux breaks on or fails; 63 the other way.
 Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
 (Linux breaks on the same for want of modules).
+
+- 2026-12-29: f5cd831d's absolute timers overflowed at INT64_MAX s (due
+  at once: every systemd looped, poke's find); ns_until caps the
+  difference. Also: pselect/ppoll/select with a negative timeout EINVAL
+  (pselect02 waited for ever), /proc/sys/fs/pipe-max-size root-writable
+  and taken for unprivileged users (fcntl35). Checked: js77 (4 arches,
+  189/189, units 15/15, pselect02 fcntl35 pass), js78 (systemdtest PASS),
+  js79 (Debian 13). poll02/pselect01/select02 "slept too long" in js77
+  only, passed in the full run: watch.
 
 ## Next
 

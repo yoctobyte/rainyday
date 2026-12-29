@@ -337,6 +337,22 @@ int main(int argc, char **argv)
     put("net/ipv4/conf/all/rp_filter", "0");
     put("net/ipv4/conf/default/rp_filter", "0");
     put("net/ipv4/tcp_rfc1337", "0");
+    {   /* integers in hex and octal, as Linux's proc_dointvec (systemd's 50-default.conf:
+           kernel.sysrq = 0x01b6) */
+        char old[32], now[32];
+        if (get("kernel/sysrq", old, sizeof old) >= 0) {
+            if (put("kernel/sysrq", "0x01b6\n") || get("kernel/sysrq", now, sizeof now) < 0 || atoi(now) != 438)
+                fail("kernel.sysrq = 0x01b6");
+            if (put("kernel/sysrq", "0666") || get("kernel/sysrq", now, sizeof now) < 0 || atoi(now) != 438)
+                fail("kernel.sysrq = 0666");
+            put("kernel/sysrq", old);
+        }
+        if (get("vm/max_map_count", old, sizeof old) >= 0) {   /* (Debian's systemd sets 1048576) */
+            if (put("vm/max_map_count", "1048576") || get("vm/max_map_count", now, sizeof now) < 0 || atoi(now) != 1048576)
+                fail("vm.max_map_count = 1048576");
+            put("vm/max_map_count", old);
+        }
+    }
     if (fails)
         printf("sysctltest: %d checks failed\n", fails);
     else

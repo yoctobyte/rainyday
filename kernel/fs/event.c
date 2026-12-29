@@ -381,7 +381,7 @@ long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old)
                boot was late by the difference: LTP's timerfd01) */
             int64_t ns_, s_;
             clock_read_host(t->clock, &s_, &ns_);
-            int64_t d = (sec - s_) * 1000000000 + (nsec - ns_);
+            int64_t d = ns_until(sec, nsec, s_, ns_);
             t->next = d > 0 ? ticks + to_ticks(d / 1000000000, d % 1000000000) + 1 : ticks;
         } else {
             t->next = ticks + to_ticks(its[2], its[3]) + 1;     /* never early */

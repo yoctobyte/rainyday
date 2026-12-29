@@ -323,9 +323,11 @@ void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi)
             fs_writeback(v->ip);
 }
 
+int max_map_count = MAX_MAP_COUNT;
+
 static int map_full(struct proc *p)
 {
-    return p->mm->nvmas >= MAX_MAP_COUNT;
+    return p->mm->nvmas >= max_map_count;
 }
 
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)

@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <sys/timerfd.h>
+#include <stdint.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -350,6 +354,37 @@ int main(void)
         check("no new value: EINVAL", syscall(SYS_timer_settime, 0, 0, NULL, NULL) == -1 && errno == EINVAL);
         timer_delete(tm);
         sigprocmask(SIG_UNBLOCK, &ss, 0);
+    }
+    {   /* absolute at INT64_MAX seconds (systemd's CANCEL_ON_SET timerfd): never due; the
+           time left was an overflow once, the timer due at once, systemd in a loop */
+        int tf = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK);
+        struct itimerspec far = { .it_value = { INT64_MAX, 0 } };
+        check("timerfd at INT64_MAX s", tf >= 0 &&
+              timerfd_settime(tf, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &far, 0) == 0);
+        usleep(50000);
+        uint64_t exp;
+        errno = 0;
+        check("not due", read(tf, &exp, sizeof exp) == -1 && errno == EAGAIN);
+        close(tf);
+        sigset_t s2;
+        sigemptyset(&s2);
+        sigaddset(&s2, SIGUSR2);
+        sigprocmask(SIG_BLOCK, &s2, 0);
+        struct sigevent ev2 = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR2 };
+        timer_t t2;
+        check("POSIX timer at INT64_MAX s", timer_create(CLOCK_REALTIME, &ev2, &t2) == 0 &&
+              timer_settime(t2, TIMER_ABSTIME, &far, 0) == 0);
+        struct timespec fifty = { 0, 50000000 };
+        check("not fired", sigtimedwait(&s2, 0, &fifty) == -1 && errno == EAGAIN);
+        timer_delete(t2);
+        sigprocmask(SIG_UNBLOCK, &s2, 0);
+    }
+    {                                   /* a negative timeout: EINVAL, never a wait (LTP's pselect02) */
+        struct timespec neg = { -1, 0 };
+        struct timeval negv = { -1, 0 };
+        check("pselect negative timeout", pselect(0, 0, 0, 0, &neg, 0) == -1 && errno == EINVAL);
+        check("select negative timeout", select(0, 0, 0, 0, &negv) == -1 && errno == EINVAL);
+        check("ppoll negative timeout", ppoll(0, 0, &neg, 0) == -1 && errno == EINVAL);
     }
 
     if (!bad)

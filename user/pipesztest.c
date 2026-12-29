@@ -90,6 +90,42 @@ int main(void)
         waitpid(c, 0, 0);
         close(q[0]);
     }
+    /* /proc/sys/fs/pipe-max-size taken (root): a page, then an
+       unprivileged user's new pipe holds a page and may not grow past it
+       (EPERM), as Linux (LTP's fcntl35); left out where not root */
+    FILE *mf = fopen("/proc/sys/fs/pipe-max-size", "r");
+    int oldmax = 0;
+    if (mf && fscanf(mf, "%d", &oldmax) != 1)
+        oldmax = 0;
+    if (mf)
+        fclose(mf);
+    mf = oldmax > 0 && getuid() == 0 ? fopen("/proc/sys/fs/pipe-max-size", "w") : 0;
+    if (mf) {
+        int ok = fprintf(mf, "4096\n") > 0;
+        ok &= fclose(mf) == 0;
+        pid_t c = fork();
+        if (c == 0) {
+            if (setuid(65534) < 0)
+                _exit(2);
+            int u[2];
+            if (pipe(u) < 0)
+                _exit(3);
+            int sz = fcntl(u[1], F_GETPIPE_SZ);
+            int r = fcntl(u[1], F_SETPIPE_SZ, 65536);
+            _exit(sz == 4096 && r == -1 && errno == EPERM ? 0 : 4);
+        }
+        int st = 0;
+        waitpid(c, &st, 0);
+        mf = fopen("/proc/sys/fs/pipe-max-size", "w");
+        if (mf) {
+            fprintf(mf, "%d\n", oldmax);
+            fclose(mf);
+        }
+        if (!ok || !WIFEXITED(st) || WEXITSTATUS(st)) {
+            printf("pipesztest: FAIL pipe-max-size not taken for an unprivileged user (%d)\n", WEXITSTATUS(st));
+            e = 1;
+        }
+    }
     if (!e)
         printf("pipesztest: ok\n");
     return e;
