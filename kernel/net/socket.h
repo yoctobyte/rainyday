@@ -53,6 +53,7 @@ struct credmark {                /* a stream's bytes from offset at on: written 
 struct sockopts {
     int32_t debug, keepalive, oobinline, no_check, priority, reuseport, rcvlowat, passsec, busy_poll, incoming_cpu;
     int32_t linger, linger_s, bindif, stamp;    /* SO_LINGER; the interface it is bound to; which SO_TIMESTAMP* */
+    int32_t ucif4, ucif6;       /* IP_UNICAST_IF, IPV6_UNICAST_IF: a datagram to one host leaves there, where nothing else says */
     int32_t tos, ttl, pktinfo, recvttl, recvtos, freebind, late_port, retopts;
     int32_t pktinfo6, recvhlim6, recvtclass6, tclass6, autoflow, addrpref;
     int32_t mcttl, mcnoloop, mcnotall, mcnoloop6;   /* (the last three: 1 where the option is 0) */

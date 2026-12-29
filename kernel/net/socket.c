@@ -355,6 +355,12 @@ static int tx_if(const struct socket *s)
     return cm_tx.oif ? cm_tx.oif : s->o.bindif;
 }
 
+static int tx_if6(const struct socket *s, const uint8_t *dst)
+{
+    int i = tx_if(s);
+    return i ? i : in6_is_mc(dst) ? s->mcif6 : s->o.ucif6;
+}
+
 /* the source address of an IPv6 datagram of s's: 0, or an error */
 static long src6_for(struct socket *s, const uint8_t *dst, uint32_t scope, uint8_t *src)
 {
@@ -460,7 +466,7 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
     if (!dport)
         return -EINVAL;
     uint8_t src[16];
-    scope = scope ? scope : (uint32_t)tx_if(s);
+    scope = scope ? scope : (uint32_t)tx_if6(s, dst);
     long bad = src6_for(s, dst, scope, src);
     if (bad < 0)
         return bad;
@@ -499,7 +505,7 @@ static long icmp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, con
     if (s->type == SOCK_DGRAM && (n < 8 || (uint8_t)buf[0] != 128 || buf[1] != 0))
         return -EINVAL;
     uint8_t src[16];
-    scope = scope ? scope : (uint32_t)tx_if(s);
+    scope = scope ? scope : (uint32_t)tx_if6(s, dst);
     long bad = src6_for(s, dst, scope, src);
     if (bad < 0)
         return bad;
@@ -551,7 +557,7 @@ static long raw6_send(struct socket *s, const uint8_t *dst, uint32_t scope, cons
     if (n > 65535)
         return -EMSGSIZE;
     uint8_t src[16];
-    scope = scope ? scope : (uint32_t)tx_if(s);
+    scope = scope ? scope : (uint32_t)tx_if6(s, dst);
     long bad = src6_for(s, dst, scope, src);
     if (bad < 0)
         return bad;
@@ -799,6 +805,8 @@ static uint32_t tx_to(struct socket *s, uint32_t dst)
             src = d->ip;
         else if (!src && net_tx_opt.oif == 1)
             src = IP4(127, 0, 0, 1);
+    } else if (!net_tx_opt.oif) {
+        net_tx_opt.oif = s->o.ucif4;
     }
     return src ? src : net_src_for(dst);
 }
@@ -1702,7 +1710,7 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         if (s->type == SOCK_STREAM)
             return tcp_connect6(s, a.a, a.scope, port, nonblocking(fd));
         uint8_t src[16];
-        if (!ip6_src_for(a.a, (int)a.scope, src))
+        if (!ip6_src_for(a.a, a.scope ? (int)a.scope : tx_if6(s, a.a), src))
             return in6_is_ll(a.a) && !a.scope ? -EINVAL : -ENETUNREACH;
         if ((s->proto == IPPROTO_UDP || s->proto == IPPROTO_ICMPV6) && autoport(s) < 0)
             return -EAGAIN;
@@ -1768,7 +1776,7 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
         uint8_t l6[16];
         memcpy(l6, s->lip6, 16);
         if (in6_is_any(l6) && s->connected && s->in6)
-            ip6_src_for(s->rip6, (int)s->scope6, l6);
+            ip6_src_for(s->rip6, s->scope6 ? (int)s->scope6 : tx_if6(s, s->rip6), l6);
         return put_addr6(addr, lenp, l6, s->lport, s->scope6);
     }
     if (peer) {
@@ -1777,8 +1785,10 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
         return put_addr(s, addr, lenp, s->rip, s->rport);
     }
     uint32_t lip = s->lip;
-    if (!lip && s->connected)
-        lip = net_src_for(s->rip);
+    if (!lip && s->connected) {
+        lip = sock_tx_begin(s, s->rip);
+        sock_tx_end();
+    }
     return put_addr(s, addr, lenp, lip, s->lport);
 }
 
@@ -3056,7 +3066,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
             return -ENOTCONN;
         uint32_t hop;
         net_tx_mark = s->mark;
-        net_tx_opt.oif = s->o.bindif;
+        net_tx_opt.oif = s->o.bindif || s->type == SOCK_STREAM ? s->o.bindif : s->o.ucif4;
         struct netdev *d = net_is_ours(s->rip) ? 0 : net_route(s->rip, &hop);
         net_tx_mark = 0;
         net_tx_opt.oif = 0;
@@ -3074,7 +3084,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
             return -ENOTCONN;
         uint8_t hop[16];
         int e6, pm = ip6_pmtu(s->rip6);
-        struct netdev *d = ip6_is_ours(s->rip6) || in6_eq(s->rip6, in6_loopback) ? 0 : ip6_route(s->rip6, s->o.bindif, hop, &e6);
+        struct netdev *d = ip6_is_ours(s->rip6) || in6_eq(s->rip6, in6_loopback) ? 0 : ip6_route(s->rip6, s->type == SOCK_STREAM ? s->o.bindif : tx_if6(s, s->rip6), hop, &e6);
         v = d ? route_mtu(d) : 65536;
         v = pm && pm < v ? pm : v;
     } else if (level == 41 && s->v6 && (opt == 23 || opt == 62)) {

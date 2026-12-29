@@ -243,14 +243,14 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
     memset(route_src, 0, 16);
     net_route_mtu = net_route_advmss = net_route_hops = 0;
     *err = -ENETUNREACH;
-    if (in6_is_ll(dst) || (in6_is_mc(dst) && mc_scope(dst) <= 2)) {
+    if (in6_is_ll(dst) || in6_is_mc(dst)) {     /* (a group of any scope: out of the interface, no router) */
         struct netdev *d = oif ? dev_of(oif) : 0;
-        if (!d && !oif && in6_is_mc(dst))       /* (a link's group, no interface named: the first one up, as Linux's ff00::/8 routes) */
+        if (!d && !oif && in6_is_mc(dst))       /* (a group, no interface named: the first one up, as Linux's ff00::/8 routes) */
             for (int i = 0; i < NETDEV_MAX && !d; i++)
                 if (netdev_here(&netdevs[i]) && dev_ok(&netdevs[i]))
                     d = &netdevs[i];
         if (!d) {
-            *err = -EINVAL;             /* (a link's address needs its interface: Linux's EINVAL) */
+            *err = in6_is_mc(dst) ? -ENETUNREACH : -EINVAL;     /* (a link's address needs its interface: Linux's EINVAL) */
             return 0;
         }
         if (!dev_ok(d))

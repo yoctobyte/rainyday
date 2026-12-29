@@ -246,6 +246,21 @@ long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t le
         tcp_opts_changed(s);
         return 0;
     }
+    /* IP_UNICAST_IF, IPV6_UNICAST_IF: an interface's index, in network order
+       both; 0: none. TCP takes it and does not look at it, as Linux */
+    if ((level == 0 && opt == 50 && s->domain == AF_INET) || (level == 41 && opt == 76 && s->v6)) {
+        if (len != 4)
+            return -EINVAL;
+        if (get_user(v, val))
+            return -EFAULT;
+        v = (int32_t)ntohl((uint32_t)v);
+        if (v && v != 1 && !netdev_by_index(v))
+            return -EADDRNOTAVAIL;
+        if (v && s->o.bindif)
+            return -EINVAL;             /* (bound to one already) */
+        *(level ? &s->o.ucif6 : &s->o.ucif4) = v;
+        return 0;
+    }
     if (level == 1 && (opt == 29 || opt == 35 || opt == 63 || opt == 64)) {     /* SO_TIMESTAMP, _TIMESTAMPNS (_NEW) */
         if (len < 4)
             return -EINVAL;
@@ -306,6 +321,8 @@ long sockopt_get(struct socket *s, int level, int opt, uint64_t val, uint32_t le
         struct netdev *d = netdev_by_index(s->mcif4);
         uint32_t a = s->mcif4 == 1 ? 0x7F000001 : d ? d->ip : 0;
         v[0] = (int32_t)htonl(a);
+    } else if ((level == 0 && opt == 50 && s->domain == AF_INET) || (level == 41 && opt == 76 && s->v6)) {
+        v[0] = (int32_t)htonl((uint32_t)(level ? s->o.ucif6 : s->o.ucif4));
     } else if (level == 1 && opt == 62) {
         v[0] = s->o.bindif;
     } else if ((level == 1 && opt == 25) || (level == 6 && opt == 13 && s->domain == AF_INET && s->type == SOCK_STREAM)) {
