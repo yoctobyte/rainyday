@@ -92,4 +92,17 @@ yardstick, as with any Linux kernel?).
 - 2026-12-29: systemd-firstboot with a screen (VGA, no console= given):
   still "activating" after 42 s, its prompt on the screen, not the
   serial line. Debian's own kernel would ask the same on a first boot;
-  not judged a Rainyday fault (not compared on Linux).
+  not judged a Rainyday fault. Since seen on Debian's own kernel 6.12:
+  the same "Please configure your system! Press any key" on the first
+  boot. The image's, not ours.
+- 2026-12-29: tools/mkdeb.sh: rainyday-kernel_VERSION_amd64.deb (the
+  kernel as /boot/rainyday-VERSION.elf, fatfs, mount.vfat/.msdos, and
+  /etc/grub.d/42_rainyday: a multiboot2 entry with root=UUID, plus
+  GRUB_CMDLINE_RAINYDAY; Debian's kernel stays the default). Seven
+  20261229-143549-aba0: on the stock image, booted on Rainyday, dpkg -i
+  and update-grub (grub-probe, grub-mkconfig) worked; with GRUB_DEFAULT=
+  rainyday-0.test the disk then booted by its own GRUB (BIOS) into
+  Rainyday: /boot/efi mounted by boot-efi.mount, name lookup, only
+  growfs-root failed. So: unmodified Debian + this package boots without
+  workarounds (firstboot aside: Linux asks the same on a first boot).
+  Not tried yet: GRUB under UEFI (OVMF).
