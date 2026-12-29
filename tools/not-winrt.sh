@@ -153,6 +153,10 @@ void UCNV_TO_U_CALLBACK_SUBSTITUTE(const void *x, void *a, const char *u, int n,
 C
 { echo "LIBRARY icuuc.dll"; echo EXPORTS; grep -oE '^[a-z]+[^(]* \**(ucnv_[A-Za-z]+|UCNV_[A-Z_]+)\(' "$b/icuuc.c" | grep -oE '(ucnv_[A-Za-z]+|UCNV_[A-Z_]+)'; } > "$b/icuuc.def"
 $CC -O2 -shared $kill -o "$out/icuuc.dll" "$b/icuuc.c" "$b/icuuc.def"
+# icu.dll, the same (Windows 10 1903's ICU, one DLL: the icuuc.dll some programs bring along, Windows' own, forwards
+# each function there: Audacity 4's)
+sed 's/^LIBRARY icuuc.dll/LIBRARY icu.dll/' "$b/icuuc.def" > "$b/icu.def"
+$CC -O2 -shared $kill -o "$out/icu.dll" "$b/icuuc.c" "$b/icu.def"
 # cryptbase.dll (RtlGenRandom's own DLL since Windows 7: Firefox imports SystemFunction036 from it): forwarded to
 # advapi32's
 printf 'LIBRARY cryptbase.dll\nEXPORTS\nSystemFunction036=advapi32.SystemFunction036\n' > "$b/cryptbase.def"
