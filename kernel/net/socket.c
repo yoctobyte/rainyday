@@ -350,6 +350,29 @@ int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
    IP_TTL, IP_TOS and IPv6's; tx_cmsg), and else the socket's options */
 static struct { int on; uint32_t src; uint8_t src6[16]; int oif, ttl, tos; } cm_tx;
 
+/* around the send of a packet too big for the stack, in a buffer of its own
+   (0: it is not): one to ourselves goes into lo's queue as it is, no copy;
+   it is handled after the send is through with it */
+static uint8_t *own_begin(uint8_t *own)
+{
+    uint8_t *was = net_tx_own;
+    if (own) {
+        net_loop_defer(1);
+        net_tx_own = own;
+    }
+    return was;
+}
+
+static void own_end(uint8_t *own, uint8_t *was)
+{
+    if (!own)
+        return;
+    if (net_tx_own == own)
+        kfree(own);
+    net_tx_own = was;
+    net_loop_defer(0);
+}
+
 static int tx_if(const struct socket *s)
 {
     return cm_tx.oif ? cm_tx.oif : s->o.bindif;
@@ -472,9 +495,12 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
         return bad;
     if (autoport(s) < 0)
         return -EAGAIN;
-    static uint8_t seg[NET_DGRAM];
-    if (n + sizeof(struct udp_hdr) > sizeof seg)
+    uint8_t small[ETH_MTU], *own = 0;   /* (behind room for the IPv6 header: ip6_send_in) */
+    if (n + sizeof(struct udp_hdr) > NET_DGRAM)
         return -EMSGSIZE;
+    if (n + sizeof(struct udp_hdr) + 40 > ETH_MTU && !(own = kmalloc(n + sizeof(struct udp_hdr) + 40)))
+        return -ENOBUFS;
+    uint8_t *seg = (own ? own : small) + 40;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
     h->dport = htons(dport);
@@ -486,8 +512,10 @@ static long udp6_send(struct socket *s, const uint8_t *dst, uint32_t scope, uint
     tx_begin(s, 1);
     net_mc_noloop = s->o.mcnoloop6;
     int mc = in6_is_mc(dst);            /* (multicast: IPV6_MULTICAST_IF's interface, hop limit 1 by default) */
-    int sent = ip6_send(src, dst, mc && !scope ? s->mcif6 : (int)scope, IPPROTO_UDP,
-                        mc ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6, seg, sizeof *h + n);
+    uint8_t *was = own_begin(own);
+    int sent = ip6_send_in(src, dst, (int)scope, IPPROTO_UDP, mc ? (s->mchops6 ? s->mchops6 : 1) : s->hlim6, seg,
+                           sizeof *h + n);
+    own_end(own, was);
     tx_end();
     if (sent == IP_FILTERED)
         return -EPERM;
@@ -827,10 +855,12 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     if (autoport(s) < 0)
         return -EAGAIN;
     uint8_t small[ETH_MTU];             /* (behind room for the IP header: ip_send_in) */
-    static uint8_t large[NET_DGRAM];    /* (sent on before anything can send again) */
-    if (n + sizeof(struct udp_hdr) + 20 > sizeof large)
+    if (n + sizeof(struct udp_hdr) + 20 > NET_DGRAM)
         return -EMSGSIZE;
-    uint8_t *seg = (n + sizeof(struct udp_hdr) + 20 <= ETH_MTU ? small : large) + 20;
+    uint8_t *own = 0;
+    if (n + sizeof(struct udp_hdr) + 20 > ETH_MTU && !(own = kmalloc(n + sizeof(struct udp_hdr) + 20)))
+        return -ENOBUFS;
+    uint8_t *seg = (own ? own : small) + 20;
     struct udp_hdr *h = (struct udp_hdr *)seg;
     h->sport = htons(s->lport);
     h->dport = htons(dport);
@@ -842,7 +872,9 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     uint32_t src = tx_to(s, dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
+    uint8_t *was = own_begin(own);
     int sent = ip_send_in(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
+    own_end(own, was);
     tx_end();
     if (sent < 0)
         return sent == IP_FILTERED ? -EPERM : sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;  /* (filtered: EPERM, as Linux) */

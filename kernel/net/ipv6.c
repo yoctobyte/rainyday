@@ -723,8 +723,6 @@ static int output6(uint8_t *pkt, size_t len, int oif)
     if (ip6_is_ours(dst) || in6_eq(dst, in6_loopback)) {
         if (in6_eq(dst, in6_loopback) && !loopback_ok())
             return -ENETUNREACH;
-        if (len > 65536)
-            return -EMSGSIZE;
         if (!nft_hook6(NFT_OUTPUT, pkt, len, 0, 1) || !nft_hook6(NFT_POSTROUTING, pkt, len, 0, 1) || !cg_out(pkt, len, 1))
             return IP_FILTERED;
         loop6(pkt, len);
