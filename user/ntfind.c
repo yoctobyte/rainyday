@@ -1,6 +1,7 @@
 /* A folder listed as Qt 6 lists one (KeePassXC's plugin folder): FindFirstFileExW with FindExInfoBasic and
    FIND_FIRST_EX_LARGE_FETCH, then FindNextFileW to ERROR_NO_MORE_FILES; and FindExInfoStandard, as older programs
-   do. The folder made here holds one file, a.dll: each listing must give ".", ".." and a.dll (a file), each name
+   do; and with FindExSearchLimitToDirectories, a hint Windows' file systems ignore (Qt 6 passes it for its plugin
+   folders' files: ReactOS patch 0084, ticket 0234). The folder made here holds one file, a.dll: each listing must give ".", ".." and a.dll (a file), each name
    once, and end with ERROR_NO_MORE_FILES.
      x86_64-w64-mingw32-gcc -O2 -nostdlib -e start -o ntfind.exe ntfind.c -lkernel32 */
 #include <windows.h>
@@ -32,11 +33,11 @@ static int eqw(const WCHAR *a, const WCHAR *b)
 }
 
 /* one listing: 1 if right */
-static int list(const char *what, FINDEX_INFO_LEVELS lvl, DWORD flags)
+static int list(const char *what, FINDEX_INFO_LEVELS lvl, FINDEX_SEARCH_OPS op, DWORD flags)
 {
     WIN32_FIND_DATAW fd;
     int dot = 0, dotdot = 0, file = 0, other = 0, n = 0;
-    HANDLE h = FindFirstFileExW(L"C:\\ntfind\\*", lvl, &fd, FindExSearchNameMatch, 0, flags);
+    HANDLE h = FindFirstFileExW(L"C:\\ntfind\\*", lvl, &fd, op, 0, flags);
     if (h == INVALID_HANDLE_VALUE) {
         say("ntfind: ");
         say(what);
@@ -80,7 +81,9 @@ void start(void)
     DWORD n = 0;
     WriteFile(f, "MZ", 2, &n, 0);
     CloseHandle(f);
-    int ok = list("basic", FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH);
-    ok &= list("standard", FindExInfoStandard, 0);
+    int ok = list("basic", FindExInfoBasic, FindExSearchNameMatch, FIND_FIRST_EX_LARGE_FETCH);
+    ok &= list("standard", FindExInfoStandard, FindExSearchNameMatch, 0);
+    ok &= list("dirs hint", FindExInfoBasic, FindExSearchLimitToDirectories, FIND_FIRST_EX_LARGE_FETCH);   /* (a hint
+                                           Windows' file systems ignore: the file too; Qt 6 passes it for files) */
     ExitProcess(ok ? 0 : 2);
 }

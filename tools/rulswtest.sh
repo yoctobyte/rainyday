@@ -818,7 +818,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntreg: $m\$"
   done
   need '^rulsw: ntreg status 0$'
-  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind status 0$'
+  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind status 0$'
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)
