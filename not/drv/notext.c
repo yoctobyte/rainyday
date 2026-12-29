@@ -1729,3 +1729,133 @@ BOOL WINAPI notext_GetProcessGroupAffinity(HANDLE p, PUSHORT count, PUSHORT grou
     groups[0] = 0;
     return TRUE;
 }
+
+/* ---- Windows.UI.ViewManagement.UISettings, the one WinRT class here (Windows has it in Windows.UI.dll): Qt 6's
+   qwindows reads the theme's colours from it (IUISettings3::GetColorValue; IUISettings::UIElementColor), and
+   Qt 6.10 does not catch the C++/WinRT exception when the class is not registered (Audacity 4: 0xe06d7363,
+   the process ends; 0234). Registered by NOT (nt_reg.c: ActivatableClassId, DllPath notext.dll), so
+   DllGetActivationFactory is only asked for it. Windows 10's light theme, its default blue accent; no
+   changes ever, so ColorValuesChanged is never raised. Free-threaded, static objects: no counts. ---- */
+
+typedef struct { BYTE a, r, g, b; } ui_color;
+typedef struct { float w, h; } ui_size;
+typedef struct ui_obj { const void *vt; } ui_obj;
+
+static const GUID iid_unknown = { 0x00000000, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID iid_inspectable = { 0xaf86e2e0, 0xb12d, 0x4c6a, { 0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90 } };
+static const GUID iid_agile = { 0x94ea2b94, 0xe9cc, 0x49e0, { 0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90 } };
+static const GUID iid_factory = { 0x00000035, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID iid_uisettings = { 0x85361600, 0x1c63, 0x4627, { 0xbc, 0xb1, 0x3a, 0x89, 0xe0, 0xbc, 0x9c, 0x55 } };
+static const GUID iid_uisettings3 = { 0x03021be4, 0x5254, 0x4781, { 0x81, 0x94, 0x51, 0x68, 0xf7, 0xd0, 0x6d, 0x7b } };
+
+static ui_obj ui_factory, ui_settings, ui_settings3;
+
+static HRESULT WINAPI ui_qi(ui_obj *o, REFIID iid, void **out)
+{
+    int fac = o == &ui_factory;
+    if (!out)
+        return E_POINTER;
+    if (IsEqualGUID(iid, &iid_unknown) || IsEqualGUID(iid, &iid_inspectable) || IsEqualGUID(iid, &iid_agile))
+        *out = o;
+    else if (fac && IsEqualGUID(iid, &iid_factory))
+        *out = &ui_factory;
+    else if (!fac && IsEqualGUID(iid, &iid_uisettings))
+        *out = &ui_settings;
+    else if (!fac && IsEqualGUID(iid, &iid_uisettings3))
+        *out = &ui_settings3;
+    else {
+        *out = NULL;
+        return E_NOINTERFACE;
+    }
+    return S_OK;
+}
+static ULONG WINAPI ui_addref(ui_obj *o) { (void)o; return 2; }
+static ULONG WINAPI ui_release(ui_obj *o) { (void)o; return 1; }
+static HRESULT WINAPI ui_iids(ui_obj *o, ULONG *n, GUID **iids)
+{
+    (void)o;
+    if (!n || !iids)
+        return E_POINTER;
+    *n = 0;
+    *iids = NULL;
+    return S_OK;
+}
+static HRESULT WINAPI ui_classname(ui_obj *o, void **name) { (void)o; if (!name) return E_POINTER; *name = NULL; return S_OK; }   /* (the empty HSTRING) */
+static HRESULT WINAPI ui_trust(ui_obj *o, int *level) { (void)o; if (!level) return E_POINTER; *level = 0; return S_OK; }   /* (BaseTrust) */
+
+static HRESULT WINAPI ui_activate(ui_obj *o, ui_obj **out)
+{
+    (void)o;
+    if (!out)
+        return E_POINTER;
+    *out = &ui_settings;
+    return S_OK;
+}
+
+static HRESULT WINAPI ui_hand(ui_obj *o, int *v) { (void)o; if (!v) return E_POINTER; *v = 1; return S_OK; }   /* (RightHanded) */
+#define UI_SIZE(name, sz) static HRESULT WINAPI name(ui_obj *o, ui_size *v) { (void)o; if (!v) return E_POINTER; v->w = v->h = sz; return S_OK; }
+#define UI_U32(name, x) static HRESULT WINAPI name(ui_obj *o, UINT32 *v) { (void)o; if (!v) return E_POINTER; *v = x; return S_OK; }
+#define UI_BOOL(name, x) static HRESULT WINAPI name(ui_obj *o, BYTE *v) { (void)o; if (!v) return E_POINTER; *v = x; return S_OK; }
+UI_SIZE(ui_cursor, 32)
+UI_SIZE(ui_scrollbar, 17)
+UI_SIZE(ui_arrow, 17)
+UI_SIZE(ui_thumb, 17)
+UI_U32(ui_message, 5)
+UI_BOOL(ui_animations, 1)
+UI_BOOL(ui_caretbrowsing, 0)
+UI_U32(ui_blink, 530)
+UI_U32(ui_caretwidth, 1)
+UI_U32(ui_dblclick, 500)
+UI_U32(ui_hover, 400)
+
+static ui_color ui_rgb(UINT32 rgb)
+{
+    ui_color c = { 0xff, (BYTE)(rgb >> 16), (BYTE)(rgb >> 8), (BYTE)rgb };
+    return c;
+}
+
+/* UIElementType: ActiveCaption .. WindowText (0-12) as Windows 10's system colours; AccentColor (1000) and the
+   later ones: the accent, or white (the backgrounds) */
+static HRESULT WINAPI ui_element(ui_obj *o, int type, ui_color *v)
+{
+    static const UINT32 sys[13] = { 0x99b4d1, 0x000000, 0xf0f0f0, 0x000000, 0x000000, 0x6d6d6d, 0x0078d7,
+                                    0xffffff, 0x0066cc, 0xbfcddb, 0x000000, 0xffffff, 0x000000 };
+    (void)o;
+    if (!v)
+        return E_POINTER;
+    *v = ui_rgb(type >= 0 && type < 13 ? sys[type] : type == 1000 ? 0x0078d7 : 0xffffff);
+    return S_OK;
+}
+
+/* UIColorType: Background, Foreground, AccentDark3 .. AccentLight3, Complement (0-9) */
+static HRESULT WINAPI ui_colorvalue(ui_obj *o, int type, ui_color *v)
+{
+    static const UINT32 col[10] = { 0xffffff, 0x000000, 0x002642, 0x004275, 0x005a9e, 0x0078d7,
+                                    0x429ce3, 0x76b9ed, 0xa6d8ff, 0x000000 };
+    (void)o;
+    if (!v)
+        return E_POINTER;
+    if (type < 0 || type > 9)
+        return E_INVALIDARG;
+    *v = ui_rgb(col[type]);
+    return S_OK;
+}
+static HRESULT WINAPI ui_add_changed(ui_obj *o, void *handler, INT64 *token) { (void)o; (void)handler; if (!token) return E_POINTER; *token = 1; return S_OK; }
+static HRESULT WINAPI ui_remove_changed(ui_obj *o, INT64 token) { (void)o; (void)token; return S_OK; }
+
+#define UI_INSPECTABLE (void *)ui_qi, (void *)ui_addref, (void *)ui_release, (void *)ui_iids, (void *)ui_classname, (void *)ui_trust
+static const void *const ui_factory_vt[] = { UI_INSPECTABLE, (void *)ui_activate };
+static const void *const ui_settings_vt[] = { UI_INSPECTABLE, (void *)ui_hand, (void *)ui_cursor, (void *)ui_scrollbar,
+    (void *)ui_arrow, (void *)ui_thumb, (void *)ui_message, (void *)ui_animations, (void *)ui_caretbrowsing,
+    (void *)ui_blink, (void *)ui_caretwidth, (void *)ui_dblclick, (void *)ui_hover, (void *)ui_element };
+static const void *const ui_settings3_vt[] = { UI_INSPECTABLE, (void *)ui_colorvalue, (void *)ui_add_changed, (void *)ui_remove_changed };
+static ui_obj ui_factory = { ui_factory_vt }, ui_settings = { ui_settings_vt }, ui_settings3 = { ui_settings3_vt };
+
+HRESULT WINAPI notext_DllGetActivationFactory(void *classid, ui_obj **factory)
+{
+    (void)classid;
+    if (!factory)
+        return E_POINTER;
+    *factory = &ui_factory;
+    return S_OK;
+}

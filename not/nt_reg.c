@@ -549,6 +549,20 @@ static void shell_dirs(void)
             set_sz(cv, v[i][0], v[i][1]);
 }
 
+/* the WinRT classes NOT has (combase's RoGetActivationFactory: ActivatableClassId\CLASS, DllPath), when a saved
+   registry lacks them: Windows.UI.ViewManagement.UISettings, notext.dll's (Qt 6's theme colours; 0234) */
+static void winrt_classes(void)
+{
+    static const char *cls[] = { "Windows.UI.ViewManagement.UISettings" };
+    char p[256];
+    for (size_t i = 0; i < sizeof cls / sizeof cls[0]; i++) {
+        snprintf(p, sizeof p, "\\Registry\\Machine\\SOFTWARE\\Microsoft\\WindowsRuntime\\ActivatableClassId\\%s", cls[i]);
+        struct rkey *k = walk(p, 2, 0, 0);
+        if (k && !value(k, "DllPath"))
+            set_sz(p, "DllPath", "notext.dll");
+    }
+}
+
 /* the machine's identity, from Linux, in volatile keys (never written:
    the host's, each start): its name (as NetBIOS: upper case, 15 at
    most) and DNS host and domain name */
@@ -1068,6 +1082,7 @@ void reg_init(void)
     user_keys();
     identity();
     shell_dirs();
+    winrt_classes();
     pnp_init();                         /* (before the adapters: their devices) */
     adapters();
     hardware();

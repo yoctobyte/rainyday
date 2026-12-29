@@ -16,6 +16,7 @@ EXPORTS
     ovr_kernel32_HeapCreate = notext_HeapCreate
     ovr_kernel32_SetFileInformationByHandle = notext_SetFileInformationByHandle
     ovr_kernel32_GetProcessGroupAffinity = notext_GetProcessGroupAffinity
+    DllGetActivationFactory = notext_DllGetActivationFactory
     ovr_kernel32_CreateWaitableTimerExW = notext_CreateWaitableTimerExW
     ovr_kernel32_InitializeProcThreadAttributeList = notext_InitializeProcThreadAttributeList
     ovr_kernel32_UpdateProcThreadAttribute = notext_UpdateProcThreadAttribute
