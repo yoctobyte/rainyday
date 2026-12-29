@@ -583,6 +583,7 @@ long ipc_proc(int which, char *buf, size_t n);     /* ipc.c: /proc/sysvipc/shm, 
 long ipc_sysctl(int which, char *buf, size_t n);
 long ipc_sysctl_rw(int which, uint64_t off, void *buf, uint64_t n, int write);   /* ipc.c: /proc/sys/kernel/shm*, msg*, sem */
 uint64_t pipe_fill(struct pipe *pp);
+long pipe_user_pages(int hard, long set);    /* /proc/sys/fs/pipe-user-pages-soft (0), -hard (1): set (>= 0) or read */
 long pipe_max_size(long set);               /* /proc/sys/fs/pipe-max-size: set (>= 0) or read (-1) */
 void pipe_async(struct pipe *pp, int end, int owner, int sig);  /* O_ASYNC on an end: who is told, by what */
 uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n);

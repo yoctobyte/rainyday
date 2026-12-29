@@ -49,7 +49,69 @@ struct pipe {
     int polled;                 /* pipe_poll looked at it since the last poll wakeup */
     uint64_t cap;               /* what it holds at most: PIPE_SIZE, or less (F_SETPIPE_SZ) */
     int async_owner[2], async_sig[2];   /* O_ASYNC on its read end (0), write end (1): F_SETOWN's, F_SETSIG's */
+    struct pipe_user *user;     /* whose pages it counts (pipe-user-pages-*), 0: none */
 };
+
+/* /proc/sys/fs/pipe-user-pages-soft and -hard, as Linux's: the pages of
+   every pipe a user (the real uid of its maker) has. Past the soft limit
+   an unprivileged user's new pipes get 2 pages and none grows; past the
+   hard one (0: none) none is made (ENFILE). CAP_SYS_RESOURCE or
+   CAP_SYS_ADMIN: no limit. The ring itself is always PIPE_SIZE here: what
+   is cut is what a pipe holds, as Linux's */
+struct pipe_user {
+    uint32_t uid;
+    uint64_t pages;
+    struct pipe_user *next;
+};
+static struct pipe_user *pipe_users;
+static uint64_t pipe_soft = 16384, pipe_hard;   /* (Linux's: 16 pages x 1024 files; no hard) */
+
+long pipe_user_pages(int hard, long set)
+{
+    uint64_t *v = hard ? &pipe_hard : &pipe_soft;
+    if (set >= 0)
+        *v = (uint64_t)set;
+    return (long)*v;
+}
+
+static int pipe_unprivileged(void)
+{
+    return !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN);
+}
+
+/* pages from old to new for the user; the user's total after */
+static uint64_t pipe_account(struct pipe *pp, uint64_t old, uint64_t new)
+{
+    struct pipe_user *u = pp->user;
+    if (!u) {
+        uint32_t uid = current ? current->uid : 0;
+        for (u = pipe_users; u && u->uid != uid; u = u->next)
+            ;
+        if (!u && (u = kzalloc(sizeof *u))) {
+            u->uid = uid;
+            u->next = pipe_users;
+            pipe_users = u;
+        }
+        if (!u)
+            return 0;                   /* (no memory for the count: as none past a limit) */
+        pp->user = u;
+    }
+    u->pages += new - old;
+    return u->pages;
+}
+
+static void pipe_free(struct pipe *pp)
+{
+    struct pipe_user *u = pp ? pp->user : 0;
+    if (u && (u->pages -= pp->cap / 4096) == 0) {
+        struct pipe_user **q = &pipe_users;
+        while (*q != u)
+            q = &(*q)->next;
+        *q = u->next;
+        kfree(u);
+    }
+    kfree(pp);
+}
 
 /* O_ASYNC: the owner of the end told (SIGIO, or F_SETSIG's signal), as
    Linux's kill_fasync: the read end's when data comes, the write end's
@@ -137,8 +199,21 @@ static struct pipe *pipe_alloc(void)
     struct pipe *pp = kmalloc(sizeof *pp);
     if (pp)
         memset((char *)pp + sizeof pp->buf, 0, sizeof *pp - sizeof pp->buf);
-    if (pp)                             /* (an unprivileged user's: at most pipe-max-size, as Linux's alloc_pipe_info) */
-        pp->cap = pipe_max < PIPE_SIZE && !capable(CAP_SYS_RESOURCE) ? pipe_max : PIPE_SIZE;
+    if (!pp)
+        return 0;
+    /* (an unprivileged user's: at most pipe-max-size, and past the soft
+       limit 2 pages, as Linux's alloc_pipe_info) */
+    pp->cap = pipe_max < PIPE_SIZE && !capable(CAP_SYS_RESOURCE) ? pipe_max : PIPE_SIZE;
+    uint64_t total = pipe_account(pp, 0, pp->cap / 4096);
+    if (pipe_soft && total > pipe_soft && pipe_unprivileged()) {
+        uint64_t small = PIPE_SIZE < 8192 ? PIPE_SIZE : 8192;
+        total = pipe_account(pp, pp->cap / 4096, small / 4096);
+        pp->cap = small;
+    }
+    if (pipe_hard && total > pipe_hard && pipe_unprivileged()) {
+        pipe_free(pp);
+        return 0;
+    }
     return pp;
 }
 _Static_assert(__builtin_offsetof(struct pipe, buf) == 0, "the ring first");
@@ -149,10 +224,11 @@ int pipe_create(struct file **rd, struct file **wr)
     struct file *a = kzalloc(sizeof *a);
     struct file *b = kzalloc(sizeof *b);
     if (!pp || !a || !b) {
-        kfree(pp);
+        int e = pp ? -ENOMEM : -ENFILE;     /* (no pipe: past the hard limit, Linux's ENFILE) */
+        pipe_free(pp);
         kfree(a);
         kfree(b);
-        return -ENOMEM;
+        return e;
     }
     pp->readers = pp->writers = 1;
     pp->id = anon_ino_next();
@@ -341,7 +417,7 @@ void pipe_close(struct pipe *pp, int write_end)
     if (pp->readers == 0 && pp->writers == 0 && !pp->finishing) {
         if (pp->ip)
             pp->ip->fifo = 0;           /* unread data goes with the last close */
-        kfree(pp);
+        pipe_free(pp);
     }
 }
 
@@ -368,7 +444,7 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
     if (acc == 1 && nonblock && pp->readers == 0) {
         if (pp->writers == 0) {
             ip->fifo = 0;
-            kfree(pp);
+            pipe_free(pp);
         }
         *err = -ENXIO;
         return 0;
@@ -377,7 +453,7 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
     if (!f) {
         if (pp->readers == 0 && pp->writers == 0) {
             ip->fifo = 0;
-            kfree(pp);
+            pipe_free(pp);
         }
         *err = -ENOMEM;
         return 0;
@@ -470,10 +546,15 @@ long pipe_size(struct pipe *pp, int set, uint64_t want)
     uint64_t n = PIPE_BUF;
     while (n < want && n < PIPE_SIZE * 2)
         n <<= 1;
-    if (n > PIPE_SIZE || (n > pipe_max && !capable(CAP_SYS_RESOURCE)))
+    if (n > PIPE_SIZE || (n > pp->cap && n > pipe_max && !capable(CAP_SYS_RESOURCE)))
         return -EPERM;
     if (pp->w - pp->r > n)
         return -EBUSY;
+    uint64_t total = pipe_account(pp, pp->cap / 4096, n / 4096);
+    if (n > pp->cap && ((pipe_hard && total > pipe_hard) || (pipe_soft && total > pipe_soft)) && pipe_unprivileged()) {
+        pipe_account(pp, n / 4096, pp->cap / 4096);
+        return -EPERM;
+    }
     pp->cap = n;
     wakeup(pp);
     wakeup(&poll_chan);

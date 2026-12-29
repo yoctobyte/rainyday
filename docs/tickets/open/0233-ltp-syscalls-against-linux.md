@@ -200,6 +200,13 @@ Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
   js79 (Debian 13). poll02/pselect01/select02 "slept too long" in js77
   only, passed in the full run: watch.
 
+- 2026-12-29: pipe-user-pages-soft and -hard as Linux's (16384 pages, no
+  hard; a user's pipes counted by real uid; past soft an unprivileged
+  user's new pipe holds 2 pages and none grows, past hard ENFILE):
+  pipe15 passes; pipesztest. js83: 4 arches, units 15/15, LTP pipe*,
+  fcntl3x pass. recv01/recvfrom01/recvmsg01/send01 break on connect to
+  0.0.0.0 (ENETUNREACH; Linux: loopback), as in the full run.
+
 ## Next
 
 All 1552 lines once more on both kernels (once, the daily full run),

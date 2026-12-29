@@ -2252,12 +2252,18 @@ static long sysctl_pipe_max(struct inode *ip, uint64_t off, void *buf, uint64_t 
     return m < 0 ? m : r;
 }
 
-/* /proc/sys/fs/pipe-user-pages-soft, -hard: 0, Linux's "no limit": a
-   user's pipes are not cut down to a page past some count here */
-static long gen_zero(struct inode *ip, char *buf, size_t n)
+/* /proc/sys/fs/pipe-user-pages-soft (arg 0), -hard (1): root sets them
+   (fs/pipe.c holds a user's pipes to them) */
+static long sysctl_pipe_pages(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    (void)ip;
-    return ksnprintf(buf, n, "0\n");
+    int v = (int)pipe_user_pages((int)ip->arg, -1);
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 0)
+        return -EINVAL;
+    pipe_user_pages((int)ip->arg, v);
+    return r;
 }
 
 static long gen_sysvipc(struct inode *ip, char *buf, size_t n)
@@ -2457,10 +2463,16 @@ void procfs_init(void)
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/pipe-max-size", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_pipe_max;
-    mkgen("sys/fs/pipe-user-pages-soft", S_IFREG | 0444, gen_zero, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/pipe-user-pages-soft", S_IFREG | 0644, &ip) == 0) {
+        ip->rw = sysctl_pipe_pages;
+        ip->arg = 0;
+    }
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/lease-break-time", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_lease_time;
-    mkgen("sys/fs/pipe-user-pages-hard", S_IFREG | 0444, gen_zero, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/pipe-user-pages-hard", S_IFREG | 0644, &ip) == 0) {
+        ip->rw = sysctl_pipe_pages;
+        ip->arg = 1;
+    }
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/inotify", S_IFDIR | 0555, &ip);
     inotify_defaults();

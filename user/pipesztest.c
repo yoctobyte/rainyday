@@ -126,6 +126,42 @@ int main(void)
             e = 1;
         }
     }
+    /* /proc/sys/fs/pipe-user-pages-soft (root): past it an unprivileged
+       user's new pipe holds 2 pages and may not grow (EPERM), as Linux
+       (LTP's pipe15); left out where not root */
+    mf = getuid() == 0 ? fopen("/proc/sys/fs/pipe-user-pages-soft", "r") : 0;
+    int oldsoft = -1;
+    if (mf && fscanf(mf, "%d", &oldsoft) != 1)
+        oldsoft = -1;
+    if (mf)
+        fclose(mf);
+    if (oldsoft >= 0 && (mf = fopen("/proc/sys/fs/pipe-user-pages-soft", "w"))) {
+        int ok = fprintf(mf, "32\n") > 0;
+        ok &= fclose(mf) == 0;
+        pid_t c = fork();
+        if (c == 0) {
+            if (setuid(65534) < 0)
+                _exit(2);
+            int u[3][2];
+            for (int i = 0; i < 3; i++)
+                if (pipe(u[i]) < 0)
+                    _exit(3);
+            int big = fcntl(u[1][1], F_GETPIPE_SZ), small = fcntl(u[2][1], F_GETPIPE_SZ);
+            int r = fcntl(u[2][1], F_SETPIPE_SZ, 65536);
+            _exit(big == 65536 && small == 8192 && r == -1 && errno == EPERM ? 0 : 4);
+        }
+        int st = 0;
+        waitpid(c, &st, 0);
+        mf = fopen("/proc/sys/fs/pipe-user-pages-soft", "w");
+        if (mf) {
+            fprintf(mf, "%d\n", oldsoft);
+            fclose(mf);
+        }
+        if (!ok || !WIFEXITED(st) || WEXITSTATUS(st)) {
+            printf("pipesztest: FAIL pipe-user-pages-soft not taken (%d)\n", WEXITSTATUS(st));
+            e = 1;
+        }
+    }
     if (!e)
         printf("pipesztest: ok\n");
     return e;
