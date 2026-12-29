@@ -78,7 +78,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -ladvapi32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntfind.exe" "$here/../user/ntfind.c" -lkernel32 || exit 1
-for z in d:,z:-Wl,--image-base,0x140000000; do   # (ntlate's DLL: at its own base, and linked at the exe's: relocated, 0234)
+for z in d: z:-Wl,--image-base,0x140000000; do   # (ntlate's DLL: at its own base, and linked at the exe's: relocated, 0234)
   ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -shared -e DllMainCRTStartup ${z#*:} -o "$work/ntlate${z%%:*}.dll" "$here/../user/ntlated.c" -luser32 || exit 1
 done
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntlate.exe" "$here/../user/ntlate.c" -lkernel32 -luser32 || exit 1
