@@ -28,13 +28,18 @@
 #define O_NONBLOCK 04000
 #define O_CLOEXEC  02000000
 
-#define DFLT_MSG      10
-#define DFLT_MSGSIZE  8192
-#define MSG_MAX       10                /* /proc/sys/fs/mqueue: what an unprivileged caller may ask */
-#define MSGSIZE_MAX   8192
+/* /proc/sys/fs/mqueue (root sets them, in Linux's ranges): what an
+   unprivileged caller may ask (msg_max, msgsize_max), how many queues
+   (queues_max), and a queue's size when none is asked (the defaults,
+   never past the max). One set for the system, not per IPC namespace */
+static int mq_lim[5] = { 10, 8192, 256, 10, 8192 };
+#define MSG_MAX       mq_lim[0]
+#define MSGSIZE_MAX   mq_lim[1]
+#define QUEUES_MAX_V  mq_lim[2]
+#define DFLT_MSG      (mq_lim[3] < mq_lim[0] ? mq_lim[3] : mq_lim[0])
+#define DFLT_MSGSIZE  (mq_lim[4] < mq_lim[1] ? mq_lim[4] : mq_lim[1])
 #define HARD_MSG      65536             /* and anyone */
 #define HARD_MSGSIZE  (16 * 1024 * 1024)
-#define QUEUES_MAX    256
 #define MQ_PRIO_MAX   32768
 #define NAME_MAX      255
 
@@ -262,7 +267,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
             if (a.maxmsg > HARD_MSG || a.msgsize > HARD_MSGSIZE || (big && !capable(CAP_SYS_RESOURCE)))
                 return -EINVAL;
         }
-        if (*queue_count() >= QUEUES_MAX && !capable(CAP_SYS_RESOURCE))
+        if (*queue_count() >= QUEUES_MAX_V && !capable(CAP_SYS_RESOURCE))
             return -ENOSPC;
         if ((r = may(dir, 3)) < 0)
             return r;
@@ -538,8 +543,18 @@ long mqueue_name(struct file *f, char *buf, size_t n)
 }
 
 /* /proc/sys/fs/mqueue */
-long mqueue_sysctl(int which, char *buf, size_t n)
+int *mqueue_limit(int which)
 {
-    static const int v[] = { MSG_MAX, MSGSIZE_MAX, QUEUES_MAX, DFLT_MSG, DFLT_MSGSIZE };
-    return ksnprintf(buf, n, "%d\n", v[which]);
+    return &mq_lim[which];
+}
+
+/* a value root writes: in Linux's ranges (msg 1..65536, sizes 128..16M,
+   queues 0 up), else EINVAL */
+int mqueue_limit_ok(int which, int v)
+{
+    if (which == 0 || which == 3)
+        return v >= 1 && v <= HARD_MSG;
+    if (which == 1 || which == 4)
+        return v >= 128 && v <= HARD_MSGSIZE;
+    return v >= 0;
 }

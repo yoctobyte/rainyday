@@ -2226,9 +2226,16 @@ static long sysctl_net_int(struct inode *ip, uint64_t off, void *buf, uint64_t n
     return r;
 }
 
-static long gen_mqueue(struct inode *ip, char *buf, size_t n)
+static long sysctl_mqueue(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    return mqueue_sysctl(ip->arg, buf, n);
+    int v = *mqueue_limit((int)ip->arg);
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (!mqueue_limit_ok((int)ip->arg, v))
+        return -EINVAL;
+    *mqueue_limit((int)ip->arg) = v;
+    return r;
 }
 
 static long gen_ostype(struct inode *ip, char *buf, size_t n)
@@ -2499,7 +2506,8 @@ void procfs_init(void)
     for (int i = 0; i < 5; i++) {
         char path[64];
         ksnprintf(path, sizeof path, "sys/fs/mqueue/%s", mq[i]);
-        mkgen(path, S_IFREG | 0444, gen_mqueue, i);
+        if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0)
+            ip->rw = sysctl_mqueue, ip->arg = i;
     }
     if (fs_lookup(fs_ipath(fs_rootfs()), "etc", &ip) == 0)
         fs_symlink(fs_ipath(fs_rootfs()), "etc/mtab", "/proc/mounts");

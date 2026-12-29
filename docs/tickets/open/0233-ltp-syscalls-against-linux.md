@@ -207,6 +207,11 @@ Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
   fcntl3x pass. recv01/recvfrom01/recvmsg01/send01 break on connect to
   0.0.0.0 (ENETUNREACH; Linux: loopback), as in the full run.
 
+- 2026-12-29: /proc/sys/fs/mqueue/* root-writable in Linux's ranges (one
+  set for the system); mq_open01 passes, of mq_* only mq_notify01/03 left
+  (SIGEV_THREAD). select02/pselect01/nanosleep01 "slept too long" come
+  and go between runs on seven: load, not a change (watch the full run).
+
 ## Next
 
 All 1552 lines once more on both kernels (once, the daily full run),

@@ -347,6 +347,13 @@ int main(int argc, char **argv)
                 fail("kernel.sysrq = 0666");
             put("kernel/sysrq", old);
         }
+        if (get("fs/mqueue/queues_max", old, sizeof old) >= 0) {   /* (root sets them: LTP's mq_open01) */
+            if (put("fs/mqueue/queues_max", "1") || get("fs/mqueue/queues_max", now, sizeof now) < 0 || atoi(now) != 1)
+                fail("fs.mqueue.queues_max = 1");
+            put("fs/mqueue/queues_max", old);
+            if (put("fs/mqueue/msg_max", "0") != EINVAL)
+                fail("fs.mqueue.msg_max = 0 not EINVAL");
+        }
         if (get("vm/max_map_count", old, sizeof old) >= 0) {   /* (Debian's systemd sets 1048576) */
             if (put("vm/max_map_count", "1048576") || get("vm/max_map_count", now, sizeof now) < 0 || atoi(now) != 1048576)
                 fail("vm.max_map_count = 1048576");

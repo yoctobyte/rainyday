@@ -713,7 +713,8 @@ int mqueue_poll(struct file *f);
 long mqueue_read(struct file *f, void *buf, uint64_t n);
 void mqueue_close(struct file *f);
 long mqueue_name(struct file *f, char *buf, size_t n);
-long mqueue_sysctl(int which, char *buf, size_t n);
+int *mqueue_limit(int which);                /* /proc/sys/fs/mqueue: msg_max, msgsize_max, queues_max, msg_default, msgsize_default */
+int mqueue_limit_ok(int which, int v);
 /* syscall.c: the tick an absolute CLOCK_REALTIME time comes at (now, if past) */
 uint64_t realtime_deadline(int64_t sec, int64_t nsec);
 /* timex.c, and the realtime clock it disciplines (syscall.c) */
