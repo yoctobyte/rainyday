@@ -23,7 +23,7 @@ Fails, in this order:
 2. /boot/efi: mount -t vfat is "unknown filesystem type" (FAT is the
    user-space driver's, 0126); Debian's fstab has no nofail, so a UEFI
    Debian ends in the emergency shell.
-3. Name lookup: getent and apt fail through systemd-resolved and with a
+3. (fixed, 4ca7a195) Name lookup: getent and apt fail through systemd-resolved and with a
    nameserver straight in resolv.conf (glibc 2.41); a plain UDP query
    works, TCP works. Suspects, not checked: connected UDP, sendmmsg,
    poll, FIONREAD on UDP, IP_RECVERR.
@@ -59,3 +59,18 @@ yardstick, as with any Linux kernel?).
   (default, single-request, single-request-reopen, use-vc) and apt-get
   update fetches 28.8 MB. Through systemd-resolved (127.0.0.53) getent
   still gets nothing: item 3 is resolved's path now, not glibc's.
+- 2026-12-29 (seven 20261229-131751-72f5): resolved's cause found: it
+  sets IP_UNICAST_IF on each upstream socket and a failure is fatal there
+  (dns_scope_socket); ours gives ENOPROTOOPT, so every transaction ends
+  attempts-max-reached. SO_BINDTOIFINDEX, IP_PKTINFO, IP_RECVERR,
+  IP_RECVTTL, IP_MTU_DISCOVER work; IP_RECVFRAGSIZE ENOPROTOOPT too
+  (resolved ignores that). IP_UNICAST_IF/IPV6_UNICAST_IF handed to
+  rainyday-2 (sockopt.c/socket.c are theirs today).
+- 2026-12-29: the daily full run (out of the repo) now ends with
+  systemdtest (Arch) and a Debian 13 boot (failed units, getent, apt-get
+  update), so a boot regression shows the next day.
+- 2026-12-29 (seven, main 4ca7a195: rainyday-2's IP_UNICAST_IF): name
+  lookup through systemd-resolved works (getent, resolvectl query), apt-get
+  update fetches 28.8 MB. Only growfs-root fails now. Left: /boot/efi
+  (owner question above), growfs (ext4 online resize), and whether
+  systemd-firstboot's prompt is ours or the image's on a screenless VM.
