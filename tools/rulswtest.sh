@@ -38,6 +38,7 @@
 #   APPWINRT=1: the VS 2015+ runtime (tools/not-winrt.sh, ucrtbase) and Rainyday's patched kernel32 (its Vista and
 #     Windows 7 exports: ROS_PATCHED, tools/ros-build.sh) in system32
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
+#   APPDUMP=1: 3 s before the program's kill, if it still runs, NOT's SIGUSR2 dump (each thread's place, the calls waiting): a hang's where
 #   VMMEM=SIZE: the VM's memory (QEMU's -m; default 512M)
 #   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
@@ -708,6 +709,7 @@ ${APPPRE:-}
 for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-\$b.out 2>&1 & sleep 2; done
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
+[ "${APPDUMP:-0}" = 1 ] && (sleep \$((${APPSECS:-8} - 3)); kill -0 \$ap 2>/dev/null && kill -USR2 \$(pidof not) 2>/dev/null) &   # (APPDUMP=1: a hung program's threads and waiting calls, NOT's SIGUSR2 dump (0127), just before its kill)
 sleep 3
 if [ -f /tmp/appin ]; then   # (its input once a window is there: a loaded host starts programs slowly)
   i=0; while [ \$i -lt 200 ] && ! ls /tmp/disp/*.ppm > /dev/null 2>&1; do usleep 100000; i=\$((i+1)); done; sleep 1
