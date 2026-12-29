@@ -232,7 +232,7 @@ for name in "${names[@]}"; do
                 app='bin/Audacity4.exe' title='*Audacity*' gl=1 mem=4G secs=120 winver=manifest ;;
     keepassxc)  # (KeePassXC 2.8: Qt 6 (the WinRT sets, Windows 10's DPI calls, its ICU converters: not-winrt's icuuc.dll),
                 #  its main window)
-                app='KeePassXC.exe' title='KeePassXC' secs=90 winver=manifest ;;
+                app='KeePassXC.exe' title='KeePassXC' gl=1 mem=2G secs=90 winver=manifest ;;   # (gl=1: Qt's GPU probe, d3d9 by wined3d, wants a GL)
     dbbrowser|dbbrowser32) app='dbbrowser.exe' title='DB Browser for SQLite' secs=90 gl=1 ;;   # (Qt 5 widgets, its plugins, OpenSSL 1.1; Mesa's GL: Qt asks the GPU through Direct3D, wined3d needs more than ReactOS's GL 1.1)
     peazip|peazip32) app='peazip.exe' title="Computer's root" secs=90 ;;   # (Lazarus/LCL as Double Commander: its browser at the drives, sizes and filesystems)
     imagemagick|imagemagick32)  # (ImageMagick 7: a PNG drawn (zlib, its own threads: OpenMP), resized to a JPEG,
