@@ -105,4 +105,12 @@ yardstick, as with any Linux kernel?).
   Rainyday: /boot/efi mounted by boot-efi.mount, name lookup, only
   growfs-root failed. So: unmodified Debian + this package boots without
   workarounds (firstboot aside: Linux asks the same on a first boot).
-  Not tried yet: GRUB under UEFI (OVMF).
+- 2026-12-29 (seven 20261229-145701-24ac): under UEFI (OVMF) too. Installed
+  (dpkg -i, update-grub), grub-reboot rainyday-VERSION: one boot of
+  Rainyday by the image's own UEFI GRUB (/boot/efi mounted, lookup works,
+  powered off cleanly), the next boot Debian's 6.12 again (the default);
+  there apt-get remove rainyday-kernel took the kernel, fatfs, the helpers
+  and the GRUB entry away, and Debian's kernel boots as before (its own
+  vfat /boot/efi). Gap seen: no /sys/firmware/efi on Rainyday (efivarfs,
+  the EFI system table's variables): grub-install and efibootmgr need
+  it; booting does not.
