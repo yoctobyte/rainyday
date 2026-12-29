@@ -12,6 +12,7 @@
 #   dos, win16, win16gui, win16exec: tools/dos-check.sh's and win16-check.sh's, 0218: win16 ones with ROS_SYSWOW64 and WOW32;
 #   WIN16_EXE, WIN16_GUI_EXE, WIN16_EXEC_EXE: their programs prebuilt, else Open Watcom's)
 #   APPS_CACHE=dir (default /scratch/rainyday/us/apps); APPS_SHOT=dir: the pictures and logs there, not CACHE/shot (jobs at once); APPS_SECS=N: each program's time; APPS_PART=i/n: every n-th name from the i-th; APPS_TRACE=1: NOT's call log (verbose) in its not.log (2: from
+#   APPS_PRE=cmd: a shell command run first in each program's guest script (export QT_DEBUG_PLUGINS=1, say: debugging)
 #   the program's own steps before it on, an installer's say); ROS_SYSTEM32 as rulswtest's (default the ISO's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -50,7 +51,7 @@ for name in "${names[@]}"; do
   dlls=$(cd "$dir" && for f in $(find . -maxdepth 2 -iname '*.exe' -o -maxdepth 2 -iname '*.dll'); do
            x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | sed -n 's/.*DLL Name: //p'; "$here/pe-delay-imports.py" "$f"
          done | tr 'A-Z' 'a-z' | sort -u | while read -r d; do find . -maxdepth 2 -iname "$d" | grep -q . || echo "$d"; done | tr '\n' ' ')
-  pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
+  pre="${APPS_PRE:+$APPS_PRE && }mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
   [[ -n ${APPS_GFLAGS:-} ]] && pre+=" && export NOT_GFLAG32=$APPS_GFLAGS"   # (APPS_GFLAGS=0xF0: 32-bit ntdll's heap checks, its PEB's NtGlobalFlag)
   status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0 winver=     # (137: killed at the end, still running: a GUI program's)
