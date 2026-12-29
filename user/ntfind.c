@@ -95,13 +95,19 @@ static int renamed(void)
     DWORD e1, e2;
     int ok = rename1(L"C:\\ntfind\\r1.tmp", L"C:\\ntfind\\r2.tmp", L"C:\\ntfind\\r2.tmp", &e1);
     int lok = rename1(L"C:\\ntfind\\r2.tmp", L"\\\\?\\C:\\ntfind\\r3.tmp", L"C:\\ntfind\\r3.tmp", &e2);
+    HANDLE d = CreateFileW(L"C:\\ntfind\\d1.tmp", GENERIC_WRITE | DELETE, 0, 0, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, 0);   /* (Qt 6's QLockFile lets go so) */
+    int made = d != INVALID_HANDLE_VALUE && GetFileAttributesW(L"C:\\ntfind\\d1.tmp") != INVALID_FILE_ATTRIBUTES;
+    if (d != INVALID_HANDLE_VALUE)
+        CloseHandle(d);
+    int dok = made && GetFileAttributesW(L"C:\\ntfind\\d1.tmp") == INVALID_FILE_ATTRIBUTES;
     USHORT cnt = 4, g[4] = { 9, 9, 9, 9 };
     int gok = GetProcessGroupAffinity(GetCurrentProcess(), &cnt, g) && cnt == 1 && g[0] == 0;
     char b[160];
-    wsprintfA(b, "ntfind: rename by handle: %s (error %lu), long path: %s (error %lu); groups: %s\n", ok ? "right" : "wrong", e1,
-              lok ? "right" : "wrong", e2, gok ? "right" : "wrong");
+    wsprintfA(b, "ntfind: rename by handle: %s (error %lu), long path: %s (error %lu); delete on close: %s; groups: %s\n",
+              ok ? "right" : "wrong", e1, lok ? "right" : "wrong", e2, dok ? "right" : "wrong", gok ? "right" : "wrong");
     say(b);
-    return ok && lok && gok;
+    return ok && lok && dok && gok;
 }
 
 void start(void)

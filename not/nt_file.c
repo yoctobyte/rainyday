@@ -443,7 +443,9 @@ static void open_done(struct call *c, int64_t r)
     }
     h->fd = (int)r;
     h->x[0] = c->v[1];
-    h->x[4] = c->v[3];                  /* (FILE_SYNCHRONOUS_IO_*: NtNotifyChangeDirectoryFile holds the caller) */
+    h->x[4] = c->v[3] & 0x30;           /* (FILE_SYNCHRONOUS_IO_*: NtNotifyChangeDirectoryFile holds the caller) */
+    h->x[1] = (c->v[3] & 0x1000) != 0;  /* (FILE_DELETE_ON_CLOSE: gone at its close, as a disposition's; Qt 6's
+                                           QLockFile lets go of its lock so, and KeePassXC waited for ever on it, 0234) */
     h->name = strdup(nm->nt);
     h->path = strdup(nm->lin);
     free(nm);
@@ -531,7 +533,7 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options, in
         done(c, iosb(c, arg(c, 3), STATUS_NOT_A_DIRECTORY, 0));
         return;
     }
-    c->v[3] = options & 0x30;
+    c->v[3] = options & 0x1030;         /* (FILE_SYNCHRONOUS_IO_*; FILE_DELETE_ON_CLOSE: open_done's) */
     if (isdir || (options & FILE_DIRECTORY_FILE)) {
         flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
         if (!exists && disposition != 2 && disposition != 3) {     /* (only CREATE and OPEN_IF make one) */
