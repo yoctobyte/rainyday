@@ -1,0 +1,48 @@
+# RtlEnterCriticalSection spins its SpinCount before it waits (ReactOS ignored the count), and the heap
+# lock gets Windows' 4000: under Rainyday NOT a wait and its wake are each a call to the NT server, and
+# KeePassXC's main thread and a worker, both allocating, took turns on the heap lock 11000 times (0234)
+diff --git a/dll/ntdll/rtl/libsupp.c b/dll/ntdll/rtl/libsupp.c
+index d8fdaf1ed2f..79b39240c1b 100644
+--- a/dll/ntdll/rtl/libsupp.c
++++ b/dll/ntdll/rtl/libsupp.c
+@@ -138,7 +138,8 @@ NTSTATUS
+ NTAPI
+ RtlInitializeHeapLock(IN OUT PHEAP_LOCK *Lock)
+ {
+-    return RtlInitializeCriticalSection(&(*Lock)->CriticalSection);
++    /* (Windows' heap lock spins 4000 times before it waits) */
++    return RtlInitializeCriticalSectionAndSpinCount(&(*Lock)->CriticalSection, 4000);
+ }
+ 
+ NTSTATUS
+diff --git a/sdk/lib/rtl/critical.c b/sdk/lib/rtl/critical.c
+index c0adb9be507..977c804206c 100644
+--- a/sdk/lib/rtl/critical.c
++++ b/sdk/lib/rtl/critical.c
+@@ -490,6 +490,26 @@ RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
+ {
+     HANDLE Thread = (HANDLE)NtCurrentTeb()->ClientId.UniqueThread;
+ 
++    /* Spin a while first, as Windows does when the section has a spin count (the heap lock's: Rainyday NOT,
++       where a wait and its wake are each a call to the NT server, so a contended heap stalled two threads
++       that both allocate) */
++    if (CriticalSection->SpinCount && CriticalSection->OwningThread != Thread)
++    {
++        ULONG_PTR Spin = CriticalSection->SpinCount;
++        do
++        {
++            if (CriticalSection->LockCount == -1 &&
++                InterlockedCompareExchange(&CriticalSection->LockCount, 0, -1) == -1)
++            {
++                CriticalSection->OwningThread = Thread;
++                CriticalSection->RecursionCount = 1;
++                NtCurrentTeb()->CountOfOwnedCriticalSections++;
++                return STATUS_SUCCESS;
++            }
++            YieldProcessor();
++        } while (--Spin);
++    }
++
+     /* Try to lock it */
+     if (InterlockedIncrement(&CriticalSection->LockCount) != 0)
+     {
