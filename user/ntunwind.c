@@ -1,12 +1,12 @@
 /* ntunwind: RtlVirtualUnwind through chained unwind info (ReactOS patch 0086, 0234: it returned the first unwind
    info's slot as the handler, in a chained one a RUNTIME_FUNCTION, so Audacity 4's C++ exception through Qt6Gui.dll
-   called mid-function). Hand-made tables in a buffer registered with RtlAddFunctionTable: 0x10..0x20 a function
+   called mid-function). Hand-made tables in VirtualAlloc's memory registered with RtlAddFunctionTable: 0x10..0x20 a function
    (push rbx; an exception handler at 0x80), 0x20..0x30 its chained part. Unwound from 0x25: the handler must be
    0x80's, rbx and the return address the stack's. */
 #include <windows.h>
 
 static HANDLE out;
-static __attribute__((aligned(16))) unsigned char mem[0x200];
+static unsigned char *mem;            /* (VirtualAlloc's: outside the exe, whose own .pdata a lookup in it finds first) */
 
 static void say(const char *s)
 {
@@ -17,6 +17,11 @@ static void say(const char *s)
 void start(void)
 {
     out = GetStdHandle(STD_OUTPUT_HANDLE);
+    mem = VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!mem) {
+        say("ntunwind: no memory\n");
+        ExitProcess(1);
+    }
     DWORD64 base = (DWORD64)mem;
     static const unsigned char primary[] = { 0x09, 1, 1, 0,  1, 0x30, 0, 0,  0x80, 0, 0, 0 };   /* (v1, EHANDLER; prolog 1;
                                            one code: at 1, push rbx; the handler's RVA) */
