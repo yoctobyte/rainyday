@@ -1683,7 +1683,10 @@ BOOL WINAPI notext_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_CLAS
         }
         memcpy(name, r->FileName, n);
         name[n / sizeof(WCHAR)] = 0;
-        int dos = !r->RootDirectory && n >= 4 && name[1] == L':';
+        int dos = !r->RootDirectory && n >= 4 && (name[1] == L':' || (name[0] == L'\\' && name[1] == L'\\'));   /* (C:\..., and
+                                           \\?\C:\... (Qt 6's QSaveFile: its long-path form, which NT took for a path
+                                           that is not there: KeePassXC's settings never saved, its lock never let go),
+                                           \\server\...; a bare name stays NT's, the same folder's) */
         if (dos && !RtlDosPathNameToNtPathName_U(name, &u, 0, 0)) {
             HeapFree(GetProcessHeap(), 0, name);
             SetLastError(ERROR_PATH_NOT_FOUND);

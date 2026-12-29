@@ -70,29 +70,38 @@ static int list(const char *what, FINDEX_INFO_LEVELS lvl, FINDEX_SEARCH_OPS op, 
 }
 
 /* a file renamed by its handle, as Qt 6's QSaveFile does (SetFileInformationByHandle, FileRenameInfo with a DOS path:
-   ReactOS's a stub, notext.dll's override, 0234), and GetProcessGroupAffinity's one group */
+   ReactOS's a stub, notext.dll's override, 0234): to C:\..., then to \\?\C:\... (Qt's long-path form: NT took it
+   for a path not there, and KeePassXC's settings never saved); and GetProcessGroupAffinity's one group */
+static int rename1(const WCHAR *from, const WCHAR *to, const WCHAR *check, DWORD *e)
+{
+    HANDLE f = CreateFileW(from, GENERIC_WRITE | DELETE, 0, 0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    union { FILE_RENAME_INFO r; char b[sizeof(FILE_RENAME_INFO) + 128 * sizeof(WCHAR)]; } u;
+    memset(&u, 0, sizeof u);
+    u.r.ReplaceIfExists = TRUE;
+    u.r.FileNameLength = (DWORD)(lstrlenW(to) * sizeof(WCHAR));
+    for (int i = 0; to[i]; i++)        /* (no C runtime here: no memcpy) */
+        u.r.FileName[i] = to[i];
+    BOOL r = f != INVALID_HANDLE_VALUE && SetFileInformationByHandle(f, FileRenameInfo, &u, sizeof u);
+    *e = r ? 0 : GetLastError();
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    return r && GetFileAttributesW(check) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(from) == INVALID_FILE_ATTRIBUTES;
+}
+
 static int renamed(void)
 {
     DeleteFileW(L"C:\\ntfind\\r2.tmp");
-    HANDLE f = CreateFileW(L"C:\\ntfind\\r1.tmp", GENERIC_WRITE | DELETE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    static const WCHAR to[] = L"C:\\ntfind\\r2.tmp";
-    union { FILE_RENAME_INFO r; char b[sizeof(FILE_RENAME_INFO) + sizeof to]; } u;
-    memset(&u, 0, sizeof u);
-    u.r.ReplaceIfExists = TRUE;
-    u.r.FileNameLength = sizeof to - sizeof(WCHAR);
-    memcpy(u.r.FileName, to, sizeof to);
-    BOOL r = f != INVALID_HANDLE_VALUE && SetFileInformationByHandle(f, FileRenameInfo, &u, sizeof u);
-    DWORD e = r ? 0 : GetLastError();
-    if (f != INVALID_HANDLE_VALUE)
-        CloseHandle(f);
-    int ok = r && GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES &&
-             GetFileAttributesW(L"C:\\ntfind\\r1.tmp") == INVALID_FILE_ATTRIBUTES;
+    DeleteFileW(L"C:\\ntfind\\r3.tmp");
+    DWORD e1, e2;
+    int ok = rename1(L"C:\\ntfind\\r1.tmp", L"C:\\ntfind\\r2.tmp", L"C:\\ntfind\\r2.tmp", &e1);
+    int lok = rename1(L"C:\\ntfind\\r2.tmp", L"\\\\?\\C:\\ntfind\\r3.tmp", L"C:\\ntfind\\r3.tmp", &e2);
     USHORT cnt = 4, g[4] = { 9, 9, 9, 9 };
     int gok = GetProcessGroupAffinity(GetCurrentProcess(), &cnt, g) && cnt == 1 && g[0] == 0;
-    char b[120];
-    wsprintfA(b, "ntfind: rename by handle: %s (error %lu); groups: %s\n", ok ? "right" : "wrong", e, gok ? "right" : "wrong");
+    char b[160];
+    wsprintfA(b, "ntfind: rename by handle: %s (error %lu), long path: %s (error %lu); groups: %s\n", ok ? "right" : "wrong", e1,
+              lok ? "right" : "wrong", e2, gok ? "right" : "wrong");
     say(b);
-    return ok && gok;
+    return ok && lok && gok;
 }
 
 void start(void)
