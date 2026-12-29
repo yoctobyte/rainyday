@@ -1,0 +1,25 @@
+# ntdll_vista builds its own copy of sdk/lib/rtl/wine/threadpool.c (rtl_vista), whose timerqueue, waitqueue and
+# ioqueue locks only RtlpInitializeThreadPooling initializes; ntdll's loader calls ntdll's copy only, so in
+# ntdll_vista they stayed zero (LockCount 0: held) and the first TpAllocWait/Timer/IoCompletion waited for good
+# (Audacity 4's QLocalSocket: CreateThreadpoolWait; ticket 0235)
+--- a/dll/ntdll/nt_0600/DllMain.c
++++ b/dll/ntdll/nt_0600/DllMain.c
+@@ -4,6 +4,10 @@
+ NTAPI
+ RtlpInitializeLocaleTable(VOID);
+ 
++VOID
++NTAPI
++RtlpInitializeThreadPooling(VOID);
++
+ BOOL
+ WINAPI
+ DllMain(HANDLE hDll,
+@@ -16,6 +20,7 @@
+     {
+         LdrDisableThreadCalloutsForDll(hDll);
+         RtlpInitializeKeyedEvent();
++        RtlpInitializeThreadPooling();  /* (rtl_vista's own threadpool.c: its queues' locks, else zero: held) */
+         Status = RtlpInitializeLocaleTable();
+         if (!NT_SUCCESS(Status))
+         {
