@@ -1362,6 +1362,19 @@ static void call(struct call *c)
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
                 (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5),
                 (unsigned long long)arg(c, 6), (unsigned long long)arg(c, 7));   /* (| the stack's: maybe not args) */
+    if (c->traced && traced("stack")) {  /* (NOT_TRACE=...,stack: each traced call's first 12 return addresses in
+                                           modules on its stack: who made it, a hang's last call say) */
+        uint64_t st[192];
+        char line[1600], m[160];
+        size_t o = (size_t)snprintf(line, sizeof line, "not:   stack:");
+        if (!peek(c->q.pid, c->q.rsp, st, sizeof st))
+            for (int i = 0, k = 0; i < 192 && k < 12 && o < sizeof line - 1; i++) {
+                nt_where(c, st[i], m, sizeof m);
+                if (m[0])
+                    o += (size_t)snprintf(line + o, sizeof line - o, " %s", m), k++;
+            }
+        fprintf(stderr, "%s\n", line);
+    }
     if (c->traced && traced("locks") && !strncmp(name, "NtWait", 6) && c->q.teb) {
         /* (NOT_TRACE=...,locks: with each traced wait, a WoW64 process's loader lock and PEB lock: owner, semaphore,
            lock count, its TEB32's thread id) */
