@@ -28,10 +28,12 @@
 #include <strings.h>
 #include <unistd.h>
 
+#define IMF_PAGE 8192                  /* (the descriptors' pages: 87 DLLs and 96 new ones fit, Audacity 4's) */
+#define IMF_DESC 160
 struct impfix {
     uint32_t rva;                       /* the page added (0: none) */
     int w;                              /* an import entry's size: 8 (PE32+), 4 (PE32) */
-    uint8_t page[4096];
+    uint8_t page[IMF_PAGE];
     int n;
     struct { uint32_t rva; uint64_t v; } patch[256];
 };
@@ -177,24 +179,24 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
         s[i] = (struct impfix_sec){ *(uint32_t *)(sp + 40 * i + 12), *(uint32_t *)(sp + 40 * i + 8),
                                     *(uint32_t *)(sp + 40 * i + 20), *(uint32_t *)(sp + 40 * i + 16) };
     uint32_t irva = *(uint32_t *)(dd + 8), off;
-    uint8_t desc[64][20];
+    uint8_t desc[IMF_DESC][20];
     int nd = 0;
     if (!irva || imf_off(s, ns, irva, &off))
         return 0;
-    for (; nd < 64; nd++) {
+    for (; nd < IMF_DESC; nd++) {
         if (pread(fd, desc[nd], 20, off + 20 * (uint32_t)nd) != 20)
             return 0;
         if (!*(uint32_t *)(desc[nd] + 12))
             break;
     }
-    if (nd == 64)
+    if (nd == IMF_DESC)
         return 0;
     /* the page: the descriptors (old, then new), each new one's two-entry list, the DLLs' names */
     int nnew = 0;
     uint8_t add[96][20];
     uint64_t lists[96];
     char alts[96][64], ovr[96][96];     /* (an override's: its name in notext.dll, else "") */
-    int ren[64] = { 0 }, nren = 0;      /* (an API set's descriptor, kernel32's now) */
+    int ren[IMF_DESC] = { 0 }, nren = 0;      /* (an API set's descriptor, kernel32's now) */
     for (int i = 0; i < nd; i++) {
         char dn[64] = "";
         uint32_t oft = *(uint32_t *)desc[i], ft = *(uint32_t *)(desc[i] + 16);
@@ -300,7 +302,7 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
     *(uint32_t *)(dd + 8) = rva, *(uint32_t *)(dd + 12) = dsz;
     if (*(uint32_t *)(dd - 4) > 11)
         memset(dd + 11 * 8, 0, 8);                          /* bound imports: none */
-    *(uint32_t *)(oh + 56) = rva + 0x1000;
+    *(uint32_t *)(oh + 56) = rva + IMF_PAGE;
     f->rva = rva;
     return 1;
 }

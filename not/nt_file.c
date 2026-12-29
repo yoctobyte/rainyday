@@ -1114,7 +1114,7 @@ static int img_parse(const char *path, struct img *im, int wow)
         im->nsec++;
     }
     if (im->fixed) {                    /* (the descriptors' page: read only) */
-        im->sec[nsec].va = im->fix.rva, im->sec[nsec].vsize = 0x1000;
+        im->sec[nsec].va = im->fix.rva, im->sec[nsec].vsize = IMF_PAGE;
         im->sec[nsec].raw = im->sec[nsec].rawsize = 0, im->sec[nsec].ch = 0x40000000;
         im->nsec++;
     }

@@ -208,7 +208,7 @@ static void map_image(const char *path, struct image *im, int relocate_anyway)
         if (vsize && mprotect(base + lo, hi - lo, prot) < 0)
             die(path, "mprotect of a section");
     }
-    if (fixed && mprotect(base + fix.rva, 0x1000, PROT_READ) < 0)
+    if (fixed && mprotect(base + fix.rva, IMF_PAGE, PROT_READ) < 0)
         die(path, "mprotect of the imports' page");
     if (il > 0 && ilrva && mprotect(base + ilrva, 0x1000, PROT_READ | PROT_EXEC) < 0)
         die(path, "mprotect of the .NET start");
