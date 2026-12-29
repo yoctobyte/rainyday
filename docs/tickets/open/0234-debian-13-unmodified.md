@@ -129,3 +129,26 @@ yardstick, as with any Linux kernel?).
   a USB keyboard and mouse on xHCI: eth0 routable by networkd, lookup,
   apt-get update; the keyboard's "a" read from its event device. On
   Debian's own kernel the units are skipped (ConditionResult=no, js99).
+- 2026-12-29, item 4 (grub-install from Rainyday): Debian 13's grub
+  postinst (grub-cloud-amd64 here; grub-efi-amd64/grub-pc alike) runs
+  grub-install itself: on Rainyday the BIOS one wrote the boot code to
+  /dev/vda (it "worked"), the EFI one failed ("cannot find EFI directory")
+  and left the package half-configured, so every later apt run errored.
+  The package now diverts grub-install (preinst; postrm takes it back):
+  on Rainyday the call is recorded in /var/lib/rainyday-kernel and exits
+  0; rainyday-grub-install-replay.service (ConditionKernelVersion=
+  !*rainyday*) makes the calls at the next boot of Debian's kernel. Seven
+  20261229-180204: on Rainyday, every grub/shim package reinstalled:
+  apt 0, dpkg --audit clean, ESP and first 2 MiB untouched; then UEFI on
+  Debian's kernel: both grub-install calls made, ESP updated; BIOS: apt
+  remove, the diversion gone, Debian's ELF grub-install back, no Rainyday
+  entry; BIOS boot after: running.
+- 2026-12-29, item 3: /usr/share/doc/rainyday-kernel/copyright (DEP-5):
+  the kernel and our programs MIT; the pxx runtime (zlib) in what pxx
+  built; rumpnic NetBSD's notices (NOTICE.netbsd, per file). The
+  programs must be built by pxx to be published: gcc's static link
+  carries glibc (LGPL-2.1+); mkdeb warns and the copyright says so.
+  rumpnic for the package: the all-pxx one (tools/rump-pxx-build.sh
+  ALLPXX=1) from recorded inputs (NetBSD 6e3f6e42f352, buildrump.sh
+  6cccd46), its source bundle made from what the compiles read (gcc -MD),
+  reproducible at a fixed build path (the path is in the binaries).
