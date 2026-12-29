@@ -1079,8 +1079,9 @@ static int img_parse(const char *path, struct img *im, int wow)
         char sys32[PATH_MAX];
         snprintf(sys32, sizeof sys32, "%s/c/ReactOS/%s", root(), pe32 ? "syswow64" : "system32");
         im->fixed = imp_fix(fd, hdr, (size_t)n, sys32, &im->fix);
-        if (im->fixed && verbose)
-            fprintf(stderr, "not:   %s: %d imports from the _vista DLL or notext.dll\n", path, im->fix.n);
+        if ((im->fixed && verbose) || traced("impfix"))   /* (NOT_TRACE=impfix: each image's, 0 too) */
+            fprintf(stderr, "not:   %s: %d imports from the _vista DLL or notext.dll (fixed %d, at %#x)\n", path,
+                    im->fixed ? im->fix.n : 0, im->fixed, im->fixed ? im->fix.rva : 0);
     }
     if (fd >= 0)
         close(fd);
