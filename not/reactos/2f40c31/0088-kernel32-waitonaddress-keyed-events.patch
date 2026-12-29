@@ -1,0 +1,196 @@
+# WaitOnAddress with keyed events (waiters hashed by address, woken by WakeByAddressSingle/All) instead of
+# a look at the value every millisecond: under Rainyday NOT each look was a call to the NT server, and Qt 6,
+# whose mutexes and semaphores are WaitOnAddress's, painted nothing (KeePassXC, Audacity 4: black windows; 0234)
+diff --git a/dll/win32/kernel32/client/rainyday_nt6.c b/dll/win32/kernel32/client/rainyday_nt6.c
+index ebe9540481e..4954adc5063 100644
+--- a/dll/win32/kernel32/client/rainyday_nt6.c
++++ b/dll/win32/kernel32/client/rainyday_nt6.c
+@@ -1,8 +1,7 @@
+ /*
+  * Rainyday (NOT, ticket 0100): kernel32 calls newer than Vista's that programs built for Windows 7 and 8 import
+  * from kernel32, and ReactOS has nowhere: the try-forms of the SRW lock (as ReactOS's sdk/lib/rtl/srw.c encodes
+- * it), and Windows 8's WaitOnAddress, which may wake for nothing: it looks at the value every millisecond, and
+- * the wakes have nothing to do.
++ * it), and Windows 8's WaitOnAddress (with keyed events, 0234).
+  */
+ 
+ #include <k32.h>
+@@ -42,34 +41,144 @@ TryAcquireSRWLockShared(PRAINYDAY_SRWLOCK Lock)
+     }
+ }
+ 
++/*
++ * WaitOnAddress (0234): waiters in lists hashed by address, each asleep on a keyed event (its key: its own
++ * record), as Windows' does in the kernel. The value is compared under the bucket's lock, so a change made
++ * before a wake is never missed. A waker takes its waiters off the list and releases each; a waiter that timed
++ * out after a waker took it waits once more for that release (a keyed release waits for its waiter). Before,
++ * it looked at the value every millisecond: under Rainyday NOT each look was a call to the NT server, and Qt 6
++ * (its mutexes and semaphores are WaitOnAddress's) painted nothing.
++ */
++typedef struct _RAINYDAY_ADDR_WAITER
++{
++    struct _RAINYDAY_ADDR_WAITER *Next;
++    volatile VOID *Address;
++} RAINYDAY_ADDR_WAITER;
++
++#define RAINYDAY_ADDR_BUCKETS 64
++
++typedef struct
++{
++    volatile LONG Lock;
++    RAINYDAY_ADDR_WAITER *First;
++} RAINYDAY_ADDR_BUCKET;
++
++static RAINYDAY_ADDR_BUCKET RainydayAddrBuckets[RAINYDAY_ADDR_BUCKETS];
++
++static RAINYDAY_ADDR_BUCKET *
++RainydayAddrBucket(volatile VOID *Address)
++{
++    ULONG_PTR a = (ULONG_PTR)Address;
++    return &RainydayAddrBuckets[((a >> 3) ^ (a >> 9)) % RAINYDAY_ADDR_BUCKETS];
++}
++
++static VOID
++RainydayAddrLock(volatile LONG *Lock)
++{
++    ULONG Spin = 0;
++    while (InterlockedExchange(Lock, 1))
++    {
++        while (*Lock)
++        {
++            if (++Spin % 256)
++                YieldProcessor();
++            else
++                NtYieldExecution();     /* (its holder may be off the CPU) */
++        }
++    }
++}
++
++static VOID
++RainydayAddrUnlock(volatile LONG *Lock)
++{
++    InterlockedExchange(Lock, 0);
++}
++
++static BOOL
++RainydayAddrSame(volatile VOID *Address, PVOID CompareAddress, SIZE_T Size)
++{
++    switch (Size)
++    {
++        case 1: return *(volatile BYTE *)Address == *(BYTE *)CompareAddress;
++        case 2: return *(volatile WORD *)Address == *(WORD *)CompareAddress;
++        case 4: return *(volatile DWORD *)Address == *(DWORD *)CompareAddress;
++        default: return *(volatile ULONGLONG *)Address == *(ULONGLONG *)CompareAddress;
++    }
++}
++
+ BOOL
+ WINAPI
+ WaitOnAddress(volatile VOID *Address, PVOID CompareAddress, SIZE_T Size, DWORD Milliseconds)
+ {
+-    DWORD Start = GetTickCount();
++    RAINYDAY_ADDR_BUCKET *b = RainydayAddrBucket(Address);
++    RAINYDAY_ADDR_WAITER Me, **p;
++    LARGE_INTEGER Timeout;
++    NTSTATUS Status;
+ 
+-    for (;;)
++    if (Size != 1 && Size != 2 && Size != 4 && Size != 8)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    RainydayAddrLock(&b->Lock);
++    if (!RainydayAddrSame(Address, CompareAddress, Size))
+     {
+-        BOOL Same;
++        RainydayAddrUnlock(&b->Lock);
++        return TRUE;
++    }
++    Me.Next = NULL;
++    Me.Address = Address;
++    for (p = &b->First; *p; p = &(*p)->Next)
++        ;
++    *p = &Me;                           /* (at the end: WakeByAddressSingle wakes the longest waiting) */
++    RainydayAddrUnlock(&b->Lock);
+ 
+-        switch (Size)
+-        {
+-            case 1: Same = *(volatile BYTE *)Address == *(BYTE *)CompareAddress; break;
+-            case 2: Same = *(volatile WORD *)Address == *(WORD *)CompareAddress; break;
+-            case 4: Same = *(volatile DWORD *)Address == *(DWORD *)CompareAddress; break;
+-            case 8: Same = *(volatile ULONGLONG *)Address == *(ULONGLONG *)CompareAddress; break;
+-            default:
+-                SetLastError(ERROR_INVALID_PARAMETER);
+-                return FALSE;
+-        }
+-        if (!Same)
+-            return TRUE;
+-        if (Milliseconds != INFINITE && GetTickCount() - Start >= Milliseconds)
++    Timeout.QuadPart = -(LONGLONG)Milliseconds * 10000;
++    Status = NtWaitForKeyedEvent(NULL, &Me, FALSE, Milliseconds == INFINITE ? NULL : &Timeout);
++    if (Status == STATUS_TIMEOUT)
++    {
++        RainydayAddrLock(&b->Lock);
++        for (p = &b->First; *p && *p != &Me; p = &(*p)->Next)
++            ;
++        if (*p)
+         {
++            *p = Me.Next;               /* (still listed: no waker took it) */
++            RainydayAddrUnlock(&b->Lock);
+             SetLastError(ERROR_TIMEOUT);
+             return FALSE;
+         }
+-        Sleep(1);
++        RainydayAddrUnlock(&b->Lock);
++        NtWaitForKeyedEvent(NULL, &Me, FALSE, NULL);   /* (a waker took it: its release is on its way) */
++    }
++    return TRUE;
++}
++
++static VOID
++RainydayAddrWake(PVOID Address, BOOL All)
++{
++    RAINYDAY_ADDR_BUCKET *b = RainydayAddrBucket(Address);
++    RAINYDAY_ADDR_WAITER *Woken = NULL, **Tail = &Woken, **p, *w;
++
++    RainydayAddrLock(&b->Lock);
++    for (p = &b->First; (w = *p);)
++    {
++        if (w->Address != Address)
++        {
++            p = &w->Next;
++            continue;
++        }
++        *p = w->Next;
++        w->Next = NULL;
++        *Tail = w;
++        Tail = &w->Next;
++        if (!All)
++            break;
++    }
++    RainydayAddrUnlock(&b->Lock);
++    while ((w = Woken))
++    {
++        Woken = w->Next;                /* (read first: once released, its record is gone) */
++        NtReleaseKeyedEvent(NULL, w, FALSE, NULL);
+     }
+ }
+ 
+@@ -77,14 +186,14 @@ VOID
+ WINAPI
+ WakeByAddressSingle(PVOID Address)
+ {
+-    UNREFERENCED_PARAMETER(Address);
++    RainydayAddrWake(Address, FALSE);
+ }
+ 
+ VOID
+ WINAPI
+ WakeByAddressAll(PVOID Address)
+ {
+-    UNREFERENCED_PARAMETER(Address);
++    RainydayAddrWake(Address, TRUE);
+ }
+ 
+ /*
