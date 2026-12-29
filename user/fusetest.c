@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <linux/fuse.h>
 #include <signal.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -547,6 +548,56 @@ int main(int argc, char **argv)
         errno = 0;
         check("server gone: ENOTCONN", stat("/tmp/fz/e", &st) < 0 && errno == ENOTCONN);
         check("umount after", umount("/tmp/fz") == 0);
+    }
+    /* a copy of the mount in a slave namespace (as each service systemd
+       starts has): umount here takes the copy off too, so the server is
+       told (it ends); with the copy left, fatfs never closed its volume */
+    if (mkdir("/tmp/pz", 0755) == 0 || errno == EEXIST) {
+        check("pz shared", mount("tmpfs", "/tmp/pz", "tmpfs", 0, 0) == 0 && mount(0, "/tmp/pz", 0, MS_SHARED, 0) == 0 &&
+              mkdir("/tmp/pz/m", 0755) == 0);
+        int go[2];
+        check("pipe", pipe(go) == 0);
+        pid_t ns = fork();
+        if (ns == 0) {
+            char c;
+            if (unshare(CLONE_NEWNS) < 0 || mount(0, "/", 0, MS_SLAVE | MS_REC, 0) < 0)
+                _exit(1);
+            close(go[0]);
+            close(go[1]);                   /* (ready) */
+            pause();
+            (void)c;
+            _exit(0);
+        }
+        close(go[1]);
+        char c;
+        (void)read(go[0], &c, 1);
+        close(go[0]);
+        int fd = open("/dev/fuse", O_RDWR);
+        char opts[128];
+        snprintf(opts, sizeof opts, "fd=%d,rootmode=40000,user_id=0,group_id=0", fd);
+        if (fd >= 0 && mount("memfs", "/tmp/pz/m", "fuse.memfs", 0, opts) == 0) {
+            pid_t sv = fork();
+            if (sv == 0)
+                serve(fd);
+            close(fd);
+            check("served (copy in the slave)", stat("/tmp/pz/m", &st) == 0);
+            check("umount with a copy in a slave", umount("/tmp/pz/m") == 0);
+            int ended = 0;
+            for (int i = 0; i < 40 && !ended; i++) {
+                ended = waitpid(sv, &ws, WNOHANG) == sv;
+                if (!ended)
+                    usleep(50000);
+            }
+            check("the server told, its copy in the slave gone too", ended);
+            if (!ended) {
+                kill(sv, SIGKILL);
+                waitpid(sv, 0, 0);
+            }
+        } else
+            check("mount fuse in pz", 0);
+        kill(ns, SIGKILL);
+        waitpid(ns, 0, 0);
+        umount("/tmp/pz");
     }
     if (!bad)
         printf("fusetest: ok\n");

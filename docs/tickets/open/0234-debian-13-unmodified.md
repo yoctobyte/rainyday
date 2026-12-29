@@ -20,7 +20,7 @@ Fails, in this order:
 1. timerfd/POSIX timers at INT64_MAX s were due at once (f5cd831d's
    overflow): systemd looped on "Time has been changed". Fixed by
    ns_until (this ticket's first commit).
-2. /boot/efi: mount -t vfat is "unknown filesystem type" (FAT is the
+2. (user space is enough: fatfs + helpers, see log) /boot/efi: mount -t vfat is "unknown filesystem type" (FAT is the
    user-space driver's, 0126); Debian's fstab has no nofail, so a UEFI
    Debian ends in the emergency shell.
 3. (fixed, 4ca7a195) Name lookup: getent and apt fail through systemd-resolved and with a
@@ -74,3 +74,22 @@ yardstick, as with any Linux kernel?).
   update fetches 28.8 MB. Only growfs-root fails now. Left: /boot/efi
   (owner question above), growfs (ext4 online resize), and whether
   systemd-firstboot's prompt is ours or the image's on a screenless VM.
+- 2026-12-29: owner (via poke): no mount(2) that starts a helper; the
+  user-space way first, an in-kernel FAT only if that is not enough. Tried
+  (seven 20261229-140509-7b81): fatfs, mount.vfat and mount.msdos put in
+  the stock image and nothing else: mount /boot/efi from fstab, mount with
+  no type (blkid finds vfat), mount -t vfat, umount, a 900 KB file written
+  and read back whole, apt-get install hello, and after a reboot with
+  boot-efi.mount unmasked: active, the files there. So user space is
+  enough: no kernel FAT. Next: a small .deb (kernel, fatfs, helpers).
+- 2026-12-29: found on the way: umount left the volume marked dirty, as
+  fatfs was never told to close (no FUSE_DESTROY). Each systemd service
+  has a slave copy of the mounts; umount checked for "the last mount"
+  before taking the copies off, so none was ever the last (ext4 alike:
+  never unmounted). Copies now go first (fs/mount.c); fusetest checks it
+  with a copy in a slave namespace; on Debian the bit is clean after
+  umount and fsck.fat is quiet.
+- 2026-12-29: systemd-firstboot with a screen (VGA, no console= given):
+  still "activating" after 42 s, its prompt on the screen, not the
+  serial line. Debian's own kernel would ask the same on a first boot;
+  not judged a Rainyday fault (not compared on Linux).

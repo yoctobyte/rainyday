@@ -1328,13 +1328,17 @@ long sys_umount(unsigned long target, int flags)
     int force = flags & (MNT_FORCE | MNT_DETACH);
     if (!force && busy(m))
         return -EBUSY;
+    /* its copies on the parent's peers and slaves first (each service
+       systemd starts has a namespace that is a slave of the root's): with
+       them still there no mount was the last, and a FAT's fatfs was never
+       told to close (the volume left marked dirty) nor an ext4 unmounted */
+    propagate_umount(m, (flags & MNT_DETACH) != 0);
     if ((r = ext2_last(m, force)) < 0)  /* the filesystem's last mount: it goes */
-        return r;
+        return r;                       /* (an overlay's layer: busy; its copies are off already) */
     fuse_last(m);
     if (types[m->type].kind == K_AUTOFS)
         autofs_umount(m->root);
     struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
-    propagate_umount(m, (flags & MNT_DETACH) != 0);
     if (flags & MNT_DETACH)
         detach_tree(m);
     else
