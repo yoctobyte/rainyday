@@ -3526,6 +3526,26 @@ void nt_gdi_stretch_blt(struct call *c)
                                        (int32_t)arg(c, 9), (uint32_t)arg(c, 10), have ? &si : 0));
 }
 
+/* UpdateLayeredWindow's picture: hsrc's bits at (sx, sy) onto all of window w, as a SRCCOPY. NOT composes windows
+   opaque, so the alpha and the colour key are not looked at (a premultiplied ARGB DIB's colours are its own); 1 drawn */
+int gdi_layered_blit(struct call *c, uint32_t w, uint64_t hsrc, int32_t sx, int32_t sy)
+{
+    struct gobj *sdc = hsrc ? gobj_get(hsrc, LO_DC) : 0;
+    struct img g;
+    struct dcinfo si;
+    int32_t ox = 0, oy = 0;
+    if (!sdc || dc_source(sdc, &g, &ox, &oy, &si))
+        return 0;
+    uint64_t hdc = gdi_dc_make(c, w, 0);
+    struct gobj *dc = hdc ? gobj_get(hdc, LO_DC) : 0;
+    if (!dc)
+        return 0;
+    int32_t *wr = rc(w, 0), ww = wr[2] - wr[0], wh = wr[3] - wr[1];
+    int r = blit(dc, 0, 0, ww, wh, &g, ox + sx, oy + sy, ww, wh, 0xCC0020 /* SRCCOPY */, &si);
+    gobj_free(hdc);
+    return r;
+}
+
 /* a BITMAPINFO's bytes (n of them, from its header on: masks, colour table) into g, its bits not; *at: where a
    packed DIB's bits start. need: the bytes it takes, as far as the first 40 tell (n < need: -1) */
 static size_t dib_need(const uint8_t *hd)

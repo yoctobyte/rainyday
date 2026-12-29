@@ -480,6 +480,8 @@ void host_settings(const char *body, size_t len);
 void nt_user_wait_message(struct call *c);
 void nt_user_wait_for_input_idle(struct call *c);
 void nt_user_set_layered_window_attributes(struct call *c);
+void nt_user_update_layered_window(struct call *c);
+int gdi_layered_blit(struct call *c, uint32_t w, uint64_t hsrc, int32_t sx, int32_t sy);
 void nt_gdi_get_nearest_color(struct call *c);
 void nt_gdi_get_glyph_outline(struct call *c);
 /* \Device\NotGpu (nt_gpu.c, ticket 0120) */

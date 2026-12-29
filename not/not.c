@@ -905,6 +905,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserWaitMessage", nt_user_wait_message },
     { "NtUserWaitForInputIdle", nt_user_wait_for_input_idle },
     { "NtUserSetLayeredWindowAttributes", nt_user_set_layered_window_attributes },
+    { "NtUserUpdateLayeredWindow", nt_user_update_layered_window },
     { "NtUserMessageCall", nt_user_message_call },
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },

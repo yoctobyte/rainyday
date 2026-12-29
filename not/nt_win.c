@@ -3940,6 +3940,62 @@ void nt_user_defer_window_pos(struct call *c)
     done_value(c, arg(c, 0));
 }
 
+/* ---- NtUserUpdateLayeredWindow(hwnd, hdcDst, pptDst*, psize*, hdcSrc, pptSrc*, crKey, pblend*, flags, prcDirty*):
+   a layered window's whole picture (Qt 6 flushes a frameless or translucent window so: Audacity 4's stayed black,
+   0234). Moved and sized first when pptDst or psize asks (a SetWindowPos), then hdcSrc's bits at pptSrc copied
+   onto the window; composed opaque, as SetLayeredWindowAttributes' ---- */
+
+struct ulw {
+    struct winpos p;                    /* (first: winpos's done gets it) */
+    uint64_t src;
+    int32_t sx, sy;
+};
+
+static void ulw_done(struct call *c, struct winpos *p)
+{
+    struct ulw *u = (struct ulw *)p;
+    if (u->src)
+        gdi_layered_blit(c, u->p.w, u->src, u->sx, u->sy);
+    display_flush();
+    if (callback_state(c) != u)         /* (no callback ran for it: it is not the call's state, which frees its own) */
+        free(u);
+    callback_finish(c, 1);
+}
+
+void nt_user_update_layered_window(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t pt[2], sz[2], sp[2] = { 0, 0 };
+    int have_pt = arg(c, 2) && !peek(c->q.pid, arg(c, 2), pt, 8), have_sz = arg(c, 3) && !peek(c->q.pid, arg(c, 3), sz, 8);
+    if (arg(c, 5))
+        peek(c->q.pid, arg(c, 5), sp, 8);
+    struct ulw *u = w ? calloc(1, sizeof *u) : 0;
+    if (!u) {
+        set_last_error(c, w ? 8 /* ERROR_NOT_ENOUGH_MEMORY */ : ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    u->src = arg(c, 4), u->sx = sp[0], u->sy = sp[1];
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    int move = have_pt && (pt[0] != rw[0] || pt[1] != rw[1]);
+    int size = have_sz && sz[0] > 0 && sz[1] > 0 && (sz[0] != rw[2] - rw[0] || sz[1] != rw[3] - rw[1]);
+    if (!move && !size) {
+        if (u->src)
+            gdi_layered_blit(c, w, u->src, u->sx, u->sy);
+        display_flush();
+        free(u);
+        done_value(c, 1);
+        return;
+    }
+    u->p.w = w;
+    u->p.x = move ? pt[0] : rw[0], u->p.y = move ? pt[1] : rw[1];
+    u->p.cx = size ? sz[0] : rw[2] - rw[0], u->p.cy = size ? sz[1] : rw[3] - rw[1];
+    u->p.flags = 0x4 | 0x10 | (move ? 0 : 0x2) | (size ? 0 : 0x1);   /* SWP_NOZORDER | SWP_NOACTIVATE (NOMOVE, NOSIZE) */
+    u->p.value = 1;
+    u->p.done = ulw_done;
+    winpos_run(c, &u->p);
+}
+
 struct dwprun {
     struct winpos p;                    /* (first: winpos's done gets it) */
     struct dwp *d;
