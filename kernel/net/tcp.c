@@ -1526,7 +1526,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
                 send_rst_for(src, dst, h, dlen);
                 return;
             }
-            if (l->nq >= l->backlog)
+            if (l->nq > l->backlog)
                 return;                 /* the accept queue full: dropped, as Linux */
             struct tcb *c = tcb_new(1, t->cg);
             if (!c)
@@ -1551,9 +1551,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         }
         if (!(flags & F_SYN))
             return;
-        if (!l || l->nq >= l->backlog)
+        if (!l || l->nq > l->backlog)   /* (one more than listen said, as Linux) */
             return;                     /* the accept queue full: the peer will retry */
-        if (t->nsyn >= l->backlog) {    /* too many half-open (a SYN flood?): a cookie */
+        if (t->nsyn > 0 && t->nsyn >= l->backlog) {    /* too many half-open (a SYN flood?): a cookie */
             t->cookie_step = cookie_count() + 1;
             send_cookie(src, dst, sport, dport, seq, seg + sizeof *h, hl - sizeof *h);
             return;
@@ -1740,7 +1740,7 @@ synchronized:
             to_closed(t);
             return;
         }
-        if (t->listener->nq >= t->listener->backlog)
+        if (t->listener->nq > t->listener->backlog)
             return;                     /* the accept queue full: the peer will send it again */
         half_open_uncount(t);
         rtt_handshake(t);
@@ -2117,6 +2117,8 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
         int w = sock_wait(s, t, &until, 1);
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
+        if (s->tcb != t)
+            return -ECONNREFUSED;       /* (it failed, and another thread tried anew: t is freed) */
     }
     if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
         int e = t->err ? t->err : ECONNREFUSED;
@@ -2196,6 +2198,8 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
         int w = sock_wait(s, t, &until, 1);
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
+        if (s->tcb != t)
+            return -ECONNREFUSED;       /* (it failed, and another thread tried anew: t is freed) */
     }
     if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
         int e = t->err ? t->err : ECONNREFUSED;
@@ -2222,9 +2226,7 @@ int tcp_listen(struct socket *s, int backlog)
 {
     if (s->tcb && s->tcb->state != LISTEN)
         return -EINVAL;
-    if (backlog < 1)
-        backlog = 1;
-    if (backlog > net_nif()->somaxconn)
+    if (backlog < 0 || backlog > net_nif()->somaxconn)      /* (a negative one: the most, as Linux) */
         backlog = net_nif()->somaxconn;
     s->backlog = backlog;
     if (s->tcb)
@@ -2269,6 +2271,8 @@ struct tcb *tcp_accept(struct socket *s, int nonblock, int *err)
             return 0;
         }
         int w = sock_wait(s, s, &until, 0);
+        if (w >= 0 && !s->listening)
+            w = -EINVAL;                /* (shut down meanwhile) */
         if (w < 0) {
             *err = -w;
             return 0;
@@ -2363,16 +2367,29 @@ void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip,
    there is room) */
 static long send_from(struct socket *s, const char *buf, const struct seg *v, long cnt, uint64_t n, int nonblock)
 {
-    struct tcb *t = s->tcb;
-    if (!t || connecting(t) || t->state == LISTEN)
-        return t && connecting(t) ? -EAGAIN : -ENOTCONN;
+    struct tcb *t;
     uint64_t done = 0, until = 0;
+    while ((t = s->tcb) && connecting(t)) {     /* (as Linux: a send waits for the connection) */
+        if (nonblock)
+            return -EAGAIN;
+        int w = sock_wait(s, t, &until, 1);
+        if (w < 0)
+            return w;
+    }
+    if (!t || t->state == LISTEN || (!n && t->state != ESTABLISHED && t->state != CLOSE_WAIT)) {
+        sock_sigpipe();
+        return -EPIPE;
+    }
     while (done < n) {
+        if (s->tcb != t)                /* (over a sleep: another thread connected it anew; t is freed) */
+            return done ? (long)done : -EPIPE;
         if (t->writing) {
             if (buf && nonblock)
                 return done ? (long)done : -EAGAIN;
             t->writers++;
+            t->copying++;               /* (t stays) */
             int w = sleep_on(t);
+            t->copying--;
             t->writers--;
             if (w < 0)
                 return done ? (long)done : -EINTR;
@@ -2449,7 +2466,7 @@ static int rx_wait(struct socket *s, uint64_t n, int nonblock)
 {
     struct tcb *t = s->tcb;
     if (!t || t->state == LISTEN)
-        return -ENOTCONN;
+        return !t && s->shut_rd ? 0 : -ENOTCONN;
     uint64_t until = 0;
     uint32_t want = n < 1 ? 1 : n < RBUF / 2 ? (uint32_t)n : RBUF / 2;      /* SO_RCVLOWAT: as much, or what the call asks */
     if (want > (uint32_t)(s->o.rcvlowat ? s->o.rcvlowat : 1))
@@ -2462,11 +2479,15 @@ static int rx_wait(struct socket *s, uint64_t n, int nonblock)
             t->err = 0;
             return -e;
         }
+        if (t->state == CLOSED && t->snd_una == t->iss && !s->shut_rd)
+            return -ENOTCONN;           /* (refused: there never was a connection to end) */
         if (t->fin_rcvd || t->state == CLOSED || s->shut_rd)
             return 0;
         if (nonblock)
             return -EAGAIN;
         int w = sock_wait(s, t, &until, 0);
+        if (s->tcb != t)                /* (another thread connected it anew, or it listens no more: t is freed) */
+            return w < 0 ? w : -ENOTCONN;
         if (w < 0 && t->rlen)
             break;
         if (w < 0)
@@ -2536,9 +2557,27 @@ long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at,
     }
 }
 
-void tcp_shutdown(struct socket *s, int how)
+static void drop_unaccepted(struct socket *s);
+
+/* 0, or ENOTCONN: marked and told of all the same, as Linux */
+int tcp_shutdown(struct socket *s, int how)
 {
     struct tcb *t = s->tcb;
+    if (t && t->state == LISTEN) {
+        if (how == 1)
+            return 0;
+        net_loop_defer(1);              /* it listens no more (Linux's tcp_disconnect); it may again */
+        s->listening = 0;
+        s->tcb = 0;
+        t->sock = 0;
+        drop_unaccepted(s);
+        to_closed(t);
+        wakeup(s);
+        sock_poll_wake(s);
+        net_loop_defer(0);
+        return 0;
+    }
+    int none = !t || t->state == CLOSED || t->state == TIME_WAIT;
     if (how == 0 || how == 2)
         s->shut_rd = 1;
     if ((how == 1 || how == 2) && t && !t->fin_wanted) {
@@ -2548,6 +2587,7 @@ void tcp_shutdown(struct socket *s, int how)
     }
     if (t)
         wake(t);
+    return none ? -ENOTCONN : 0;
 }
 
 /* SO_LINGER with a time, before the last close of s: the FIN goes after
@@ -2649,11 +2689,9 @@ void tcp_info(struct socket *s, void *out)
     memcpy(out, &i, sizeof i);
 }
 
-static void tcp_close_held(struct socket *s)
+/* a listener's connections nobody accepted, or half open */
+static void drop_unaccepted(struct socket *s)
 {
-    struct tcb *t = s->tcb;
-    s->tcb = 0;
-    /* connections nobody accepted */
     while (s->acceptq) {
         struct tcb *c = s->acceptq;
         s->acceptq = c->qnext;
@@ -2677,6 +2715,14 @@ static void tcp_close_held(struct socket *s)
         send_seg(c, c->snd_nxt, F_RST | F_ACK, 0, 0);
         to_closed(c);
     }
+    s->nq = 0;
+}
+
+static void tcp_close_held(struct socket *s)
+{
+    struct tcb *t = s->tcb;
+    s->tcb = 0;
+    drop_unaccepted(s);
     if (!t)
         return;
     t->sock = 0;

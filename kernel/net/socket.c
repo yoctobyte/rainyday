@@ -1260,15 +1260,32 @@ int ping_group_ok(void)
     return 0;
 }
 
+/* socket's and socketpair's: bits of type that say nothing, or a type past Linux's SOCK_MAX */
+static int bad_type(int type)
+{
+    return (type & ~(0xF | SOCK_NONBLOCK | SOCK_CLOEXEC)) || (type & 0xF) > 10;
+}
+
+/* a UNIX socket's: 0 or the errno; SOCK_RAW means SOCK_DGRAM, as on Linux */
+static int unix_args(int *type, int proto)
+{
+    if (proto && proto != AF_UNIX)
+        return -EPROTONOSUPPORT;
+    if (*type == SOCK_RAW)
+        *type = SOCK_DGRAM;
+    return *type == SOCK_STREAM || *type == SOCK_DGRAM || *type == SOCK_SEQPACKET ? 0 : -ESOCKTNOSUPPORT;
+}
+
 long sys_socket(int domain, int type, int proto)
 {
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (bad_type(type))
+        return domain < 0 || domain > 45 ? -EAFNOSUPPORT : -EINVAL;
     type &= 0xF;
     if (domain == AF_UNIX) {
-        if (type != SOCK_STREAM && type != SOCK_DGRAM && type != SOCK_SEQPACKET)
-            return -EINVAL;
-        if (proto)
-            return -EPROTONOSUPPORT;
+        int e = unix_args(&type, proto);
+        if (e)
+            return e;
         struct socket *s = unix_new(type);
         if (!s)
             return -ENOMEM;
@@ -1276,7 +1293,7 @@ long sys_socket(int domain, int type, int proto)
     }
     if (domain == AF_NETLINK) {
         if (type != SOCK_RAW && type != SOCK_DGRAM)
-            return -EINVAL;
+            return -ESOCKTNOSUPPORT;
         if (proto != 0 && proto != NETLINK_USERSOCK && proto != NETLINK_KOBJECT_UEVENT && proto != NETLINK_GENERIC &&
             proto != NETLINK_NETFILTER && proto != 4 /* NETLINK_SOCK_DIAG: unix_diag */)   /* NETLINK_ROUTE; hotplug events; generic (its controller); nftables (netlink.c) */
             return -EPROTONOSUPPORT;
@@ -1321,7 +1338,7 @@ long sys_socket(int domain, int type, int proto)
         if (!capable(CAP_NET_RAW))
             return -EPERM;              /* CAP_NET_RAW */
     } else {
-        return -EINVAL;
+        return -ESOCKTNOSUPPORT;
     }
     struct socket *s = sock_new(type, proto);
     if (!s)
@@ -1334,11 +1351,21 @@ long sys_socket(int domain, int type, int proto)
 long sys_socketpair(int domain, int type, int proto, unsigned long sv)
 {
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (domain != AF_UNIX) {            /* no pairs; but what is wrong with the arguments first, as Linux */
+        long one = sys_socket(domain, type, proto);
+        if (one < 0)
+            return one;
+        struct file *f = fd_get(one);
+        fdtab_clear(current->fdt, (int)one);
+        file_close(f);
+        return -EOPNOTSUPP;
+    }
+    if (bad_type(type))
+        return -EINVAL;
     type &= 0xF;
-    if (domain != AF_UNIX)
-        return -EAFNOSUPPORT;
-    if (proto)
-        return -EPROTONOSUPPORT;
+    int e = unix_args(&type, proto);
+    if (e)
+        return e;
     /* (looked at first: a bad sv is EFAULT with no descriptors made) */
     if (!uvm_range_ok(current, sv, 8))
         return -EFAULT;
@@ -2602,11 +2629,14 @@ long sys_shutdown(long fd, int how)
     if (s->domain == AF_UNIX) {
         unix_shutdown(s, how);
     } else if (s->type == SOCK_STREAM) {
-        tcp_shutdown(s, how);
+        return tcp_shutdown(s, how);
+    } else if (s->domain != AF_INET) {
+        return -EOPNOTSUPP;             /* (netlink, packet) */
     } else {
         if (how != 1)
             s->shut_rd = 1;
         wakeup(s);
+        return s->connected ? 0 : -ENOTCONN;    /* (a sleeping reader is told all the same, as on Linux) */
     }
     return 0;
 }

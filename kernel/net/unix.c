@@ -603,7 +603,7 @@ long unix_listen(struct socket *s, int backlog)
     s->owner_uid = current->euid;
     s->owner_gid = current->egid;
     my_groups(s->owner_groups, &s->owner_ngroups);
-    s->backlog = backlog < 1 ? 1 : backlog > 4096 ? 4096 : backlog;    /* (Linux's somaxconn: 4096) */
+    s->backlog = backlog < 0 || backlog > 4096 ? 4096 : backlog;    /* (Linux's somaxconn: 4096) */
     return 0;
 }
 
@@ -645,7 +645,7 @@ again:
         return -EISCONN;
     if (!t->listening)
         return -ECONNREFUSED;
-    if (t->nq >= t->backlog) {
+    if (t->nq > t->backlog) {           /* (one more than listen said, as Linux) */
         if (nonblock)
             return -EAGAIN;
         r = sock_wait(s, &room_chan, &until, 1);
