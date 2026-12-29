@@ -4,8 +4,8 @@
    memory (LNRO0005), the PCI root's interrupt lines (_PRT) and its window
    to the I/O ports (_CRS). Then what the interpreter reaches the machine
    with (acpi/aml_os.h). Events come from the Generic Event Device (ACPI 6.5
-   §5.6.9): the power button; hotplug by them, batteries and buttons on
-   GPIO lines not yet. */
+   §5.6.9): the power button, PCI hotplug, batteries and the lid; buttons
+   on GPIO lines not yet. */
 #include <stdint.h>
 #include <stdarg.h>
 #include "asm/io.h"
@@ -192,6 +192,8 @@ static void notify(aml_node *n, uint64_t value)
         }
         return;
     }
+    if (acpi_power_notify(n, value) || acpi_hotplug_notify(n, value))
+        return;                         /* (a battery, the adapter, the lid; a PCI slot) */
     char path[64];
     aml_path(n, path, sizeof path);
     kprintf("acpi: Notify(%s, %#llx)\n", path, (unsigned long long)value);
@@ -221,6 +223,7 @@ static void ged_work(void)
         if (ged[i].level)
             irq_unmask(LINE(ged[i].gsi));
     }
+    acpi_hotplug_work();
 }
 
 static int event_device(aml_node *n, void *arg)
@@ -247,6 +250,7 @@ static void events_init(void)
     int has_button = 0;
     aml_walk(0, event_device, &has_button);
     aml_set_notify(notify);
+    acpi_power_init();
     if (has_button && nged && (button = input_new("Power Button", BUS_HOST, 0, 1))) {
         input_set(button, EV_KEY, KEY_POWER);
         if (input_register(button) < 0)
@@ -304,10 +308,6 @@ int acpi_aml_sleep(int state, uint8_t *a, uint8_t *b) { (void)state; (void)a; (v
 int acpi_aml_has_sleep(int state) { (void)state; return 0; }
 void acpi_aml_suspend(void) {}
 void acpi_aml_resume(int state) { (void)state; }
-int acpi_power_count(void) { return 0; }
-const char *acpi_power_name(int i) { (void)i; return 0; }
-int acpi_power_battery(int i) { (void)i; return 0; }
-long acpi_power_attrs(int i, char *buf, size_t n) { (void)i; (void)buf; (void)n; return 0; }
 
 /* ---- the interpreter's machine ---- */
 

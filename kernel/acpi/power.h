@@ -1,5 +1,5 @@
 /* Rainyday: a laptop's batteries, AC adapter and lid through ACPI
-   (arch/x86_64/acpi_power.c), and the sysfs files that show them
+   (power.c), and the sysfs files that show them
    (fs/sysfs.c: /sys/class/power_supply). */
 #ifndef RAINYDAY_ACPI_POWER_H
 #define RAINYDAY_ACPI_POWER_H

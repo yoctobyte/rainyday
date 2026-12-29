@@ -575,13 +575,14 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   | kernel's code not writable, data not run | yes | yes | yes | yes | yes | yes | no (1) | no (1) | yes | yes |
   | single step for debuggers | yes | yes | no (2) | no (2) | yes | yes | no | no (2) | no (2) | no (2) |
   | power button | yes | yes | yes | ACPI | no | - | ACPI | no | no | no |
-  | PCI hotplug by ACPI, batteries, the lid | no | yes | - | no | - | - | no | - | - | - |
+  | PCI hotplug by ACPI, batteries, the lid | yes | yes | - | (4) | - | - | (4) | - | - | - |
   | /sys/firmware: ACPI tables, SMBIOS (dmidecode) | yes | yes | - | yes | - | - | yes | - | - | - |
   | processes and threads at most (x86-64: 4096) | 4096 | 1024 | 1024 | 4096 | 4096 | 4096 | 4096 | 512 | 512 | 512 |
 
   (1) the kernel lies in a window of the CPU's that has no such rights, Linux's too. (2) the CPU has none; Linux's gdb puts breakpoints there.
   (3) found by the device tree only; with an IMSIC its owner must be trusted, as nothing checks who sent a message.
-  Order: hotplug by ACPI's Generic Event Device on aarch64; KVM last.
+  (4) the same code, but QEMU has no such slots there to try it on.
+  Order: KVM last.
 - 2026-12-28: **the firmware's tables on aarch64, riscv64, loongarch64** (started by UEFI): /sys/firmware/acpi/tables and /sys/firmware/dmi, as on x86-64;
   SMBIOS also where the machine has a device tree. arch/common/firmware.c; efi_stub.c passes SMBIOS 3's entry point on in the tree ("rainyday,smbios").
   archtest's UEFI machines check each ACPI table's length and sum, and SMBIOS's maker. *Not there:* SMBIOS 2's entry point, tables after another kernel's
@@ -614,3 +615,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   all three interrupt controllers' machines, usbhid too (IOMMU=1); x86-64's vfiotest and usbtest (IOMMU=ir, as uid 150) ok.
   New unit test user/confinetest.c (the drivers' system call filter): ok on the eight ports beside aarch64 and riscv64, where confine_test ran. QEMU only.
   *Next:* hotplug by ACPI's Generic Event Device on aarch64; KVM last.
+- 2026-12-29: **PCI hotplug by ACPI on aarch64** (the Generic Event Device's Notify, then _EJ0), for riscv64 and loongarch64 built in too: x86-64's slot code is
+  acpi/hotplug.c now, batteries, the adapter and the lid acpi/power.c, on every port with the AML unit. A root bridge named by a string (ARM's tables) is
+  known; a card put in gets its interrupt line written (arch/common/pci.c pci_line_set), so that one without message interrupts works.
+  archtest's uefi-acpi-pcihp and uefi-acpi-pcihp-lines (a disk put in, read, pulled out, twice); x86-64's hotplugtest (pc, q35, native), diskhotplugtest and
+  acpitest POWER=1 as before. QEMU only. *Not tried:* batteries and the lid on a port (QEMU's -acpitable is x86's); a bridge put in on aarch64.
+  *Next:* KVM on aarch64.

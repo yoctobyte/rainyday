@@ -65,11 +65,14 @@ want=$(sed 's/.*msi=\([a-z0-9]*\).*/\1/' /proc/cmdline)
 case $want in v2m) r='^ *(8[0-9]|9[0-9]|1[0-9][0-9]):' ;; its) r='^819[2-9]:|^82[0-9][0-9]:' ;; vec) r='^ *(3[2-9]|[4-9][0-9]|1[0-9][0-9]|2[0-9][0-9]):' ;; xics) r='XICS-MSI' ;; imsic) r='IMSIC' ;; none) r= ;; *) r=; t "msi=" "$want" "v2m, its, vec, xics, imsic or none" ;; esac
 if [ -n "$r" ]; then
   t "message interrupts: 3 disks' or more" "$([ "$(grep -cE "$r" /proc/interrupts)" -ge 3 ] && echo yes)" yes
-  # a disk put in a slot, read, pulled out, twice (the host does it at these words)
-  for i in $([ "$want" = xics ] || echo 1 2); do     # (no slots to put one in there)
+fi
+# a disk put in a slot, read, pulled out, twice (the host does it at these words); a port's own
+# slot needs message interrupts, ACPI's none; ppc64le has no slots
+if { [ -n "$r" ] && [ "$want" != xics ]; } || grep -q 'slots=acpi' /proc/cmdline; then
+  for i in 1 2; do
     echo "HOT-ADD $i"; n=0; while [ ! -e /dev/vdb ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
     echo "hot: waited $n"; t "hot-added $i" "$( { sha256sum < /dev/vdb; } 2>&1)" "$(sed 's/.*hot=\([0-9a-f]*\).*/\1  -/' /proc/cmdline)"
-    grep -E "$r" /proc/interrupts
+    grep -E "${r:-:}" /proc/interrupts
     echo "HOT-DEL $i"; n=0; while [ -e /dev/vdb ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
     t "pulled out $i" "$([ -e /dev/vdb ] || echo gone)" gone
     sleep 1
@@ -110,7 +113,7 @@ run() {                         # run NAME CPUS QEMU-ARGS...: in its own directo
   seeded=$(sums)
   head -c 1048576 /dev/urandom > hot; hot=$(sha256sum < hot | cut -d' ' -f1)
   : > log
-  [[ $msi == none || $msi == xics ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
+  [[ ( $msi == none || $msi == xics ) && ${kargs:-} != *slots=acpi* ]] || "$here/archhot.py" qmp log hot 2>> hotlog &
   timeout -k 5 "${TIMEOUT:-90}" nice "qemu-system-$qemu" "$@" "${more[@]}" -smp "$n" -m "${mem:-512M}" -display none -no-reboot \
     -qmp unix:qmp,server=on,wait=off ${serial:-} -serial stdio $([[ $arch == i686 || $arch == mips || $arch == s390x ]] || echo "-global virtio-mmio.force-legacy=false") \
     -netdev user,id=n0 -drive file=disk0,format=raw,${disk0:-if=none,id=d0} -kernel "$kernel" -initrd "$work/r.cpio" \
@@ -205,10 +208,15 @@ aarch64)
   run uefi-acpi-its 4 -machine virt,gic-version=3 -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   msi=v2m
   run uefi-acpi-v2m 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+  # its slots by ACPI: the Generic Event Device's Notify, _EJ0 (QEMU 10.1 on), not the ports' own
+  run uefi-acpi-pcihp 2 -machine virt -cpu cortex-a57 -bios "$uefi" -global acpi-ged.acpi-pci-hotplug-with-bridge-support=on "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   # what only the DSDT's code tells: virtio in memory; PCI's lines (no ITS)
   disks=1 msi=none
   run uefi-acpi-mmio 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${mmio[@]}"
   disks=3
+  kargs=slots=acpi              # (a card put in: on its slot's line)
+  run uefi-acpi-pcihp-lines 2 -machine virt,gic-version=3,its=off -cpu neoverse-n1 -bios "$uefi" -global acpi-ged.acpi-pci-hotplug-with-bridge-support=on "${pci[@]}" -device e1000,netdev=n0
+  kargs=
   run uefi-acpi-lines 2 -machine virt,gic-version=3,its=off -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device e1000,netdev=n0
   run pci-lines 2 -machine virt,gic-version=3,its=off -cpu max "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3 ;;
 armv7)

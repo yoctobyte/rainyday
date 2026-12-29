@@ -7,7 +7,7 @@ ARCH_SRCS := lib/lz.c arch/i686/boot.S arch/i686/entry.S arch/i686/uaccess.S arc
         arch/i686/thread.c arch/common/old32.c arch/i686/signal.c arch/i686/trampoline.S $(call unit,PTRACE,arch/i686/ptrace_regs.c) $(call unit,VDSO,arch/common/vdso32.c) arch/common/vm.c \
         $X/canary.c $X/serial.c $X/irq.c $X/acpi.c $X/apic.c $X/smp.c $X/tsc.c $X/sp5100_tco.c $X/itco.c $X/setup.c \
         $X/multiboot.c $X/cpuinfo.c $X/fpu.c $(call unit,SCREEN,$X/kbd.c) $(call unit,PCI,$X/pci.c) \
-        $(call unit,AML,$X/acpi_aml.c $X/acpi_power.c $X/acpi_os.c $X/suspend.c arch/i686/hibmap.c arch/i686/s3ctx.S hibimage.c)
+        $(call unit,AML,$X/acpi_aml.c $X/acpi_os.c $X/suspend.c arch/i686/hibmap.c arch/i686/s3ctx.S hibimage.c)
 INCLUDES += -Iarch/i686
 
 ifneq ($(TOOLCHAIN),gcc)

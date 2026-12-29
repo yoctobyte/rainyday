@@ -14,7 +14,6 @@
 #include "../../lib/string.h"
 #include "../../dev/input.h"
 #include "../../dev/pci.h"
-#include "../../dev/vfio.h"
 #include "../../fs.h"
 #include "asm/io.h"
 #include "asm/irq.h"
@@ -69,93 +68,6 @@ static int is_power_button(aml_node *n)
     return yes;
 }
 
-/* ------------------------------------------------------------- hotplug */
-
-/* n's own object name (not one found further up), an integer */
-static int own_int(aml_node *n, const char *name, uint64_t *v)
-{
-    aml_node *h = aml_find(n, name);
-    aml_obj *o = 0;
-    int ok = h && h->parent == n && aml_eval(h, 0, 0, &o) == 0 && o && o->type == AML_INTEGER;
-    if (ok)
-        *v = o->integer;
-    aml_put(o);
-    return ok ? 0 : -1;
-}
-
-/* a PCI root bridge (PNP0A03, PCI Express's PNP0A08): its bus */
-static int root_bus(aml_node *n)
-{
-    uint64_t hid, bbn = 0;
-    if (!n || own_int(n, "_HID", &hid) < 0)
-        return -1;
-    if ((uint32_t)hid != 0x030AD041 && (uint32_t)hid != 0x080AD041) {
-        if (own_int(n, "_CID", &hid) < 0 || ((uint32_t)hid != 0x030AD041 && (uint32_t)hid != 0x080AD041))
-            return -1;
-    }
-    own_int(n, "_BBN", &bbn);
-    return (int)(bbn & 0xFF);
-}
-
-/* the bus the devices under node p are on: a root bridge's, or a
-   PCI-to-PCI bridge's secondary (p a device with _ADR on its parent's) */
-static int node_bus(aml_node *p, int depth)
-{
-    uint64_t adr;
-    int bus = root_bus(p);
-    if (bus >= 0 || !p || depth > 8 || own_int(p, "_ADR", &adr) < 0)
-        return bus;
-    int up = node_bus(p->parent, depth + 1);
-    if (up < 0)
-        return -1;
-    uint8_t dev = (uint8_t)(adr >> 16 & 0x1F), fn = (uint8_t)(adr & 7);
-    if ((pci_cfg_read32((uint8_t)up, dev, fn, 0) & 0xFFFF) == 0xFFFF ||
-        (pci_cfg_read32((uint8_t)up, dev, fn, 0x0C) >> 16 & 0x7F) != 1)
-        return -1;                      /* (not a PCI-to-PCI bridge there) */
-    return (int)(pci_cfg_read32((uint8_t)up, dev, fn, 0x18) >> 8 & 0xFF);
-}
-
-/* a slot's Notify, done after the method that sent it (ACPICA's
-   notify handlers run queued too): device check (1) or bus check (0),
-   the functions new there added, those gone (surprise removal) taken
-   away; eject request (3), each function let go (refused while a kernel
-   driver or a gated device's owner has it), then _EJ0 */
-#define NHOTPLUG 16
-static struct { aml_node *n; uint8_t value; } hotplug_q[NHOTPLUG];
-static int nhotplug;
-
-static void slot_eject(aml_node *n, int bus, int dev)
-{
-    if (pci_hot_remove(bus, dev, 0) > 0) {
-        aml_obj *one = aml_int(1), *r = 0;
-        if (aml_eval_path(n, "_EJ0", &one, 1, &r) < 0)
-            kprintf("pci: %02x:%02x: _EJ0 failed\n", bus, dev);
-        aml_put(r);
-        aml_put(one);
-    }
-}
-
-static void hotplug_work(void)
-{
-    for (int q = 0; q < nhotplug; q++) {
-        aml_node *n = hotplug_q[q].n;
-        uint64_t adr;
-        int bus = node_bus(n->parent, 0);
-        if (bus < 0 || own_int(n, "_ADR", &adr) < 0 || ((adr & 0xFFFF) != 0xFFFF && (adr & 0xFFFF) > 7)) {
-            char path[64];
-            aml_path(n, path, sizeof path);
-            kprintf("acpi: Notify(%s, %#x): not a PCI slot\n", path, hotplug_q[q].value);
-            continue;
-        }
-        int dev = (int)(adr >> 16 & 0x1F);
-        if (hotplug_q[q].value == 3)
-            slot_eject(n, bus, dev);
-        else
-            pci_hot_add(bus, dev);
-    }
-    nhotplug = 0;
-}
-
 static void notify(aml_node *n, uint64_t value)
 {
     char path[64];
@@ -165,16 +77,8 @@ static void notify(aml_node *n, uint64_t value)
     }
     if (acpi_power_notify(n, value))
         return;                         /* (a battery, the adapter, the lid) */
-    if (value <= 1 || value == 3) {
-        for (int q = 0; q < nhotplug; q++)
-            if (hotplug_q[q].n == n && hotplug_q[q].value == value)
-                return;
-        if (nhotplug < NHOTPLUG) {
-            hotplug_q[nhotplug].n = n;
-            hotplug_q[nhotplug++].value = (uint8_t)value;
-            return;
-        }
-    }
+    if (acpi_hotplug_notify(n, value))
+        return;
     aml_path(n, path, sizeof path);
     kprintf("acpi: Notify(%s, %#llx)\n", path, (unsigned long long)value);
 }
@@ -333,7 +237,7 @@ static void acpi_work(void)
             if (bits & 1)
                 run_gpe(32 * w + k);
     }
-    hotplug_work();
+    acpi_hotplug_work();
 }
 
 /* the GPEs that have a method (\_GPE._Lxx or _Exx): cleared, then on */

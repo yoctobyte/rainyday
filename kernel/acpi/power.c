@@ -8,12 +8,12 @@
    Notify(0x80, 0x81) sends the supply's change uevent, the lid's reports
    the switch again. */
 #include <stdint.h>
-#include "../../acpi/acpi.h"
-#include "../../acpi/aml.h"
-#include "../../acpi/power.h"
-#include "../../dev/input.h"
-#include "../../kprintf.h"
-#include "../../lib/string.h"
+#include "acpi.h"
+#include "aml.h"
+#include "power.h"
+#include "../dev/input.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
 #include "asm/clock.h"
 
 #define NSUPPLY 4

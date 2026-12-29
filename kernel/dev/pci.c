@@ -513,6 +513,7 @@ int pci_slot_add(int bus, int dev, int *out, int max)
             struct pci_dev d;
             fill(&d, bus, dev, fn, id);
             assign_bars(&d);
+            pci_line_set(&d);
             funcs[at].cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
             funcs[at].id = id;
             group_of[at] = -1;          /* (with an IOMMU: in no group, so not gated) */

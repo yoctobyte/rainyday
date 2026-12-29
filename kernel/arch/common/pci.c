@@ -166,6 +166,32 @@ static int line_of(int dev, int pin)
     return -1;
 }
 
+/* a function that came after the scan: its pin turned by each bridge above
+   it (the PCI-to-PCI bridge specification), the root's line for that */
+void pci_line_set(const struct pci_dev *d)
+{
+    uint32_t line = pci_cfg_read32(d->bus, d->dev, d->fn, 0x3C);
+    int pin = line >> 8 & 0xFF, bus = d->bus, dev = d->dev, irq = -1;
+    for (int hops = 0; bus && hops < 16; hops++) {
+        int up = -1;
+        pin = pin ? (pin - 1 + dev) % 4 + 1 : 0;
+        for (int b = 0; b < bus && up < 0; b++)
+            for (int s = 0; s < 32 * 8 && up < 0; s++)
+                if ((pci_cfg_read32((uint8_t)b, (uint8_t)(s / 8), (uint8_t)(s % 8), 0) & 0xFFFF) != 0xFFFF &&
+                    (pci_cfg_read32((uint8_t)b, (uint8_t)(s / 8), (uint8_t)(s % 8), 0x0C) >> 16 & 0x7F) == 1 &&
+                    (int)(pci_cfg_read32((uint8_t)b, (uint8_t)(s / 8), (uint8_t)(s % 8), 0x18) >> 8 & 0xFF) == bus) {
+                    up = b;
+                    dev = s / 8;
+                }
+        if (up < 0)
+            return;
+        bus = up;
+    }
+    if (pin >= 1 && pin <= 4 && !bus)
+        irq = line_of(dev, pin);
+    pci_cfg_write32(d->bus, d->dev, d->fn, 0x3C, (line & ~0xFFu) | (irq > 0 && irq < 255 ? (uint32_t)irq : 0xFF));
+}
+
 /* everything on bus; swizzle: what a pin of its devices becomes at the root
    (rdev the device there; -1: this is the root bus) */
 static void setup_bus(uint8_t bus, int rdev, int turn)

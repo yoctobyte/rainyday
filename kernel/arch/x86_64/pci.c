@@ -95,6 +95,8 @@ int pci_cfg_present(void)
     return r;
 }
 
+void pci_line_set(const struct pci_dev *d) { (void)d; }  /* (ACPI routes the pin: acpi_pci_gsi) */
+
 /* to the boot CPU's local APIC: fixed delivery, edge; through the IOMMU's
    interrupt remapping when it is on */
 void pci_msi_message(const struct pci_dev *d, int vec, uint64_t *address, uint32_t *data)

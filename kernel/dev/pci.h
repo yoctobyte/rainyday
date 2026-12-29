@@ -61,6 +61,7 @@ int pci_slot_funcs(int bus, int dev, int *out, int max);  /* the functions known
 void pci_gone(int i);                            /* the function at place i left */
 int pci_hot_add(int bus, int dev);               /* dev/hotplug.c: a slot's new functions found, told to sysfs */
 int pci_hot_remove(int bus, int dev, int forced);    /* its functions let go; -1: a driver holds one */
+void pci_line_set(const struct pci_dev *d);     /* arch: the line of a function that came, in its register (where no firmware writes it) */
 void pciehp_init(void);                          /* PCIe ports' own hotplug slots */
 void pci_suspend_all(void);                      /* S3: every function's configuration kept */
 void pci_resume_all(void);                       /* and put back */

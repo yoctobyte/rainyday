@@ -35,6 +35,11 @@ int acpi_ec_init(void);
 int acpi_ec_gpe(void);
 void acpi_ec_query(void);
 
+/* PCI hotplug (hotplug.c): a slot's device check, bus check or eject request
+   noted (1; 0: not one of these, or too many), and done, outside any method */
+int acpi_hotplug_notify(aml_node *n, uint64_t value);
+void acpi_hotplug_work(void);
+
 /* resource templates (_CRS): the index-th interrupt in it */
 int acpi_res_irq(aml_obj *crs, int index, uint32_t *irq, uint8_t *level, uint8_t *low);
 
