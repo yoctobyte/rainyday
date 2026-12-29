@@ -3277,6 +3277,8 @@ static long sys_timer_create(int clock, unsigned long sev, unsigned long idp)
 static long sys_timer_settime(int id, int flags, unsigned long its, unsigned long old)
 {
     int64_t k[4], o[4];
+    if (!its)
+        return -EINVAL;                 /* (no new value: Linux's do_timer_settime) */
     if (copy_from_user(k, its, sizeof k))
         return -EFAULT;
     if (old && !user_ok(old, sizeof o))

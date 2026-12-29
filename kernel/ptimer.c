@@ -87,6 +87,8 @@ struct ptimer {
     uint64_t next;                      /* the tick (or CPU tick) it fires at; 0: disarmed */
     uint64_t interval;
     int32_t overrun;                    /* the last taken signal's overruns */
+    uint64_t backlog;                   /* intervals already past when an absolute time was set:
+                                           overruns of the first expiry, as Linux counts them */
 };
 
 static struct ptimer timers[NPTIMER];
@@ -206,7 +208,7 @@ static void get(struct ptimer *t, int64_t *its)
     /* the time left, without the tick added for never early (a 50 ms
        timer read back as 60: timer_settime01); 1 ns while it is due */
     uint64_t left = t->next > now ? t->next - now : 0;
-    if (left && !t->cpu)
+    if (left)
         left--;
     from_ticks(its + 2, left);
     if (t->next && !left)
@@ -235,6 +237,7 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
         get(t, old);
     disarm(t);
     t->overrun = 0;
+    t->backlog = 0;
     t->interval = its[0] || its[1] ? to_ticks(its[0], its[1]) : 0;
     if (!t->interval && (its[0] || its[1]))
         t->interval = 1;
@@ -250,11 +253,14 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
             clock_read_host(t->clock, &s_, &ns_);
             int64_t d = (sec - s_) * 1000000000 + (nsec - ns_);
             at = d > 0 ? now + to_ticks(d / 1000000000, d % 1000000000) + 1 : now;
+            int64_t ival = its[0] * 1000000000 + its[1];
+            if (d < 0 && ival > 0)      /* (long past: the intervals since, by the interval asked) */
+                t->backlog = (uint64_t)(-d) / (uint64_t)ival;
         } else
             at = to_ticks(sec, nsec);
         t->next = at > now ? at : now;
     } else {
-        t->next = now + to_ticks(its[2], its[3]) + (t->cpu ? 0 : 1);
+        t->next = now + to_ticks(its[2], its[3]) + 1;   /* (a CPU clock read in whole ticks too: never early) */
     }
     if (!t->next)
         t->next = 1;
@@ -307,11 +313,14 @@ static void fire(struct ptimer *t, uint64_t n)
         return;
     struct ksiginfo *k = &to->siginfo[t->signo];
     int still = (to->sig_pending & SIGBIT(t->signo)) && k->code == SI_TIMER && k->pid == t->id;
-    if (still) {                        /* not taken yet: overruns */
-        k->uid += (int32_t)n;
+    n += t->backlog;
+    t->backlog = 0;
+    if (still) {                        /* not taken yet: overruns (at most INT_MAX, as Linux's) */
+        uint64_t o = (uint64_t)(uint32_t)k->uid + n;
+        k->uid = (int32_t)(o > 0x7FFFFFFF ? 0x7FFFFFFF : o);
         return;
     }
-    struct ksiginfo s = { SI_TIMER, t->id, (int32_t)(n - 1), 0, t->value, 0, 0, 0, 0 };
+    struct ksiginfo s = { SI_TIMER, t->id, (int32_t)(n - 1 > 0x7FFFFFFF ? 0x7FFFFFFF : n - 1), 0, t->value, 0, 0, 0, 0 };
     if (t->notify == SIGEV_THREAD_ID)
         signal_send_info(to, t->signo, &s);
     else

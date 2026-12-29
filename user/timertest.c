@@ -323,6 +323,35 @@ int main(void)
     check("fault address", fault_addr == (void *)FAULT_AT);
     check("SEGV_MAPERR", fault_code == SEGV_MAPERR);
 
+    /* an absolute time long past with a short interval: the intervals
+       since are overruns, at most INT_MAX (LTP's timer_settime03); read
+       back, a 50 ms timer says at most 50 ms (timer_settime01) */
+    {
+        sigset_t ss;
+        sigemptyset(&ss);
+        sigaddset(&ss, SIGUSR2);
+        sigprocmask(SIG_BLOCK, &ss, 0);
+        struct sigevent ev = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR2 };
+        timer_t tm;
+        check("timer for overruns", timer_create(CLOCK_REALTIME, &ev, &tm) == 0);
+        struct itimerspec it = { 0 };
+        clock_gettime(CLOCK_REALTIME, &it.it_value);
+        it.it_value.tv_sec -= 100000;   /* (a day and more ago, an interval of 1 us: 10^11 intervals) */
+        it.it_interval.tv_nsec = 1000;
+        check("absolute, long past", timer_settime(tm, TIMER_ABSTIME, &it, 0) == 0);
+        siginfo_t si;
+        struct timespec two = { 2, 0 };
+        check("its signal", sigtimedwait(&ss, &si, &two) == SIGUSR2);
+        check("overruns capped at INT_MAX", timer_getoverrun(tm) == 0x7FFFFFFF);
+        struct itimerspec one = { .it_value = { 0, 50000000 } }, got;
+        timer_settime(tm, 0, &one, 0);
+        check("read back at most 50 ms", timer_gettime(tm, &got) == 0 && got.it_value.tv_sec == 0 &&
+              got.it_value.tv_nsec > 0 && got.it_value.tv_nsec <= 50000000);
+        check("no new value: EINVAL", syscall(SYS_timer_settime, 0, 0, NULL, NULL) == -1 && errno == EINVAL);
+        timer_delete(tm);
+        sigprocmask(SIG_UNBLOCK, &ss, 0);
+    }
+
     if (!bad)
         printf("timertest: ok\n");
     return bad;

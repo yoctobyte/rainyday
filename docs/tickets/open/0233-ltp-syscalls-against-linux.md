@@ -169,6 +169,24 @@ unlinkat01, setxattr03 (FS_IOC_SETFLAGS immutable), /proc/sys/kernel/printk
   units 14/14, the batch's LTP tests pass but CPU-time timers firing
   early (timer_settime01) and timer_settime02, 03.
 
+- (batch 5, written while the full run of 12-29 ran) timer_settime
+  with no new value EINVAL (timer_settime02); overruns counted from an
+  absolute time long past, at most INT_MAX (timer_settime03); CPU-time
+  timers a tick later, never early (timer_settime01); timertest.
+- checked on seven (js76): 4 arch builds, quick list 189/189, units
+  15/15; timer_settime01-03, timer_gettime01 pass; with rainyday-2's
+  bea65107 shutdown02 and socketpair01 pass, sendto01 and sendmsg01 have
+  two cases left (invalid flags EOPNOTSUPP, a bad address length EINVAL:
+  told rainyday-2); pselect02 times out (to look at).
+
+## 2026-12-29: all 1552 lines after batches 3-4 (f5cd831d)
+
+Rainyday 1001 pass, 318 conf, 173 broken, 47 fail; Linux 6.18 (its runs
+of 12-28, the same setup) 1063 pass, 169 conf, 302 broken, 5 fail.
+Rainyday passes 59 tests Linux breaks on or fails; 63 the other way.
+Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
+(Linux breaks on the same for want of modules).
+
 ## Next
 
 All 1552 lines once more on both kernels (once, the daily full run),
