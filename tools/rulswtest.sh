@@ -40,6 +40,7 @@
 #   APPAUDIO=BACKEND: not-audio's (default file:/tmp/audio: the samples kept, its log printed)
 #   APPDUMP=1: 3 s before the program's kill, if it still runs, NOT's SIGUSR2 dump (each thread's place, the calls waiting): a hang's where
 #   VMMEM=SIZE: the VM's memory (QEMU's -m; default 512M)
+#   APPENV="A=1 B=2": exported for NOT and so the programs (apps-check: an entry's appenv=, or APPENV for a run)
 #   APPSTART=1: NOT runs not-start, as an install does: ReactOS's service manager and lsass (instead of APPBG)
 #   APPREG=1: ReactOS's COM DLLs registered first (not/not-register: syssetup.inf's list)
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
@@ -749,7 +750,8 @@ fi
 [[ ${APPSTART:-0} == 1 ]] && sed -i "s|NOT_START=0 NOT_TEST=1|NOT_REGISTER=0 NOT_TEST=1|" "$work/run.sh"   # (APPSTART=1: NOT runs not-start: the services)
 [[ -n ${NOT_TLS_INFO:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TLS_INFO=$NOT_TLS_INFO not > /tmp/not.log|" "$work/run.sh"   # (0128's fallback)
 [[ -n ${NOT_TRACE:-} ]] && sed -i "s| not > /tmp/not.log| NOT_TRACE=$NOT_TRACE not > /tmp/not.log|" "$work/run.sh"   # (NOT_TRACE=prefixes: those calls logged, not.c)
-[[ -n ${NOT_WINVER:-} ]] && sed -i "2i export NOT_WINVER=$NOT_WINVER" "$work/run.sh"   # (the Windows version told: kusd.h; manifest: peload.c; every process, the programs' peload too)
+[[ -n ${NOT_WINVER:-} ]] && sed -i "2i export NOT_WINVER=$NOT_WINVER" "$work/run.sh"
+[[ -n ${APPENV:-} ]] && sed -i "2i export $APPENV" "$work/run.sh"   # (APPENV="A=1 B=2": the program's environment too (apps-check's appenv=, or its APPENV for one run): QT_QPA_PLATFORM, say)   # (the Windows version told: kusd.h; manifest: peload.c; every process, the programs' peload too)
 [[ -n ${NOT_WATCH:-} ]] && sed -i "s| not > /tmp/not.log| NOT_WATCH=$NOT_WATCH not > /tmp/not.log|" "$work/run.sh"   # (NOT_WATCH=hex: NOT's writes there logged)
 [[ -n ${NOT_DEBUG:-} ]] && sed -i "s| not > /tmp/not.log| NOT_DEBUG=$NOT_DEBUG not > /tmp/not.log|" "$work/run.sh"   # (NOT_DEBUG=all: every DbgPrint of ReactOS's DLLs)
 [[ -n ${NOT_V:-} ]] && sed -i "s| not > /tmp/not.log| not -v > /tmp/not.log|" "$work/run.sh"   # (NOT_V=1: NOT verbose, every call logged)

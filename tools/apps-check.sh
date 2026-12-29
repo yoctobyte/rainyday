@@ -54,7 +54,7 @@ for name in "${names[@]}"; do
   pre="${APPS_PRE:+$APPS_PRE && }mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/"
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
   [[ -n ${APPS_GFLAGS:-} ]] && pre+=" && export NOT_GFLAG32=$APPS_GFLAGS"   # (APPS_GFLAGS=0xF0: 32-bit ntdll's heap checks, its PEB's NtGlobalFlag)
-  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0 winver=     # (137: killed at the end, still running: a GUI program's)
+  status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0 winver= appenv=${APPENV:-}     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
     putty32)    app='putty.exe' title='PuTTY Configuration' ;;   # (the 32-bit build: WoW64, its DLLs syswow64's, 0203)
@@ -309,7 +309,7 @@ for name in "${names[@]}"; do
     app32=$dlls dlls=
   fi
   shot=${APPS_SHOT:-$cache/shot}/$name; rm -rf "$shot"; mkdir -p "$shot"
-  flock /tmp/rainyday-vm.lock nice -n 10 env ${winver:+NOT_WINVER=$winver} VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
+  flock /tmp/rainyday-vm.lock nice -n 10 env ${winver:+NOT_WINVER=$winver} APPENV="$appenv" VMMEM=$mem APPWINRT=1 APPREG=$reg APPEXTRA=$extra APPSTART=1 ROS_SYSTEM32="${ROS_SYSTEM32:-/scratch/rainyday/ros-iso/system32}" \
     APPSECS=$secs APPSHOT="$shot" APPDLLS="$dlls" APP32DLLS="$app32" APPLOG="$shot/not.log" \
     APPFILES="app.tar=$w/app.tar hello.txt=$here/../user/apps/hello.txt hello.pdf=$here/../user/apps/hello.pdf redblue.jxl=$here/../user/apps/redblue.jxl nethello.cs=$here/../user/apps/nethello.cs tone.mp3=$here/../user/apps/tone.mp3 pyhello.py=$here/../user/apps/pyhello.py pymath.py=$here/../user/apps/pymath.py nodehello.js=$here/../user/apps/nodehello.js cc-main.c=$here/../user/apps/cc/main.c cc-sum.c=$here/../user/apps/cc/sum.c cc-sum.h=$here/../user/apps/cc/sum.h cc-Makefile=$here/../user/apps/cc/Makefile tonecheck.sh=$here/../user/apps/tonecheck.sh hello2.txt=$here/../user/apps/hello2.txt redblue.com=$here/../user/apps/redblue.com$files" \
     APPPRE="$pre" APPPOST="$post" APP="../../apps/$name/$app" "$here/rulswtest.sh" "$kernel" "$bb" > "$shot/out" 2>&1
