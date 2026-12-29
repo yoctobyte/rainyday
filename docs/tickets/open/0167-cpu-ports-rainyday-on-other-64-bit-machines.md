@@ -609,3 +609,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   that machine has no message interrupts, which the test asks for, so perhaps the test's; usbhid there is not tried either.
   *Not run:* usbtest.sh and vfiotest.sh LIB=1 on x86-64 after these changes; the filter on riscv32, loongarch64, ppc64le, s390x, MIPS and i686 (not even built).
   *Next:* those, then land; then hotplug by ACPI's Generic Event Device on aarch64; KVM last.
+- 2026-12-29: the riscv64 case above: **the gate offered MSI-X on a machine that has no message interrupts**, the library took it and never tried the line. The gate now
+  tells such a machine's MSI and MSI-X as none (dev/vfio.c messages_work); vfiodev_test unmasks the line after each interrupt. vfiotest.sh ARCH=riscv64 LIB=1 ok on
+  all three interrupt controllers' machines, usbhid too (IOMMU=1); x86-64's vfiotest and usbtest (IOMMU=ir, as uid 150) ok.
+  New unit test user/confinetest.c (the drivers' system call filter): ok on the eight ports beside aarch64 and riscv64, where confine_test ran. QEMU only.
+  *Next:* hotplug by ACPI's Generic Event Device on aarch64; KVM last.

@@ -53,6 +53,7 @@ static int submit(struct queue *q, const uint32_t *c, uint32_t dstrd)
             uint64_t n;
             if (read(ev, &n, 8) != 8)
                 break;
+            vfiodev_irq_done(d, 0);     /* (the line: unmasked again) */
         }
     }
     return -1;

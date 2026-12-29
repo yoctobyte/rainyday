@@ -890,14 +890,30 @@ static int slot_set(struct gate *g, int i, struct file *ev)
     return 0;
 }
 
+/* a machine whose interrupt controller takes no messages (a PLIC alone): its
+   devices' MSI and MSI-X are not offered, so that an owner takes the line */
+static void no_message(void *arg) { (void)arg; }
+static int messages_work(void)
+{
+    static int yes;
+    if (!yes) {
+        int vec = msi_alloc_arg(no_message, 0);
+        if (vec >= 0) {
+            msi_free(vec);
+            yes = 1;
+        }
+    }
+    return yes;
+}
+
 static int irq_count(struct gate *g, int index)
 {
     if (index == IRQ_INTX)                      /* a pin, and a line the firmware gave it */
         return (pci_read32(&g->pci, 0x3C) >> 8 & 0xFF) && intx_gsi(g) ? 1 : 0;
     if (index == IRQ_MSI)
-        return g->msi_cap ? 1 : 0;
+        return g->msi_cap && messages_work() ? 1 : 0;
     if (index == IRQ_MSIX)              /* (0: no MSI-X, or one not within its BAR) */
-        return g->msix_n < MAXVEC ? g->msix_n : MAXVEC;
+        return !messages_work() ? 0 : g->msix_n < MAXVEC ? g->msix_n : MAXVEC;
     return 0;                           /* ERR, REQ: not offered */
 }
 

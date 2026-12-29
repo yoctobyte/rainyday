@@ -419,7 +419,9 @@ int main(int argc, char **argv)
     }
 
     struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
-    CHECK(ioctl(dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count >= 2 && (ii.flags & VFIO_IRQ_INFO_EVENTFD),
+    CHECK(ioctl(dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 &&
+          ((intx && ii.count == 0) ||        /* (a machine without message interrupts) */
+           (ii.count >= 2 && (ii.flags & VFIO_IRQ_INFO_EVENTFD))),
           "MSI-X irq info (count %u)", ii.count);
     ev_admin = eventfd(0, EFD_NONBLOCK);
     ev_io = eventfd(0, EFD_NONBLOCK);
