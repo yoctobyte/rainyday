@@ -179,6 +179,9 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imp
   fi
   [[ ${APPWINRT:-0} == 1 ]] && APPDLLS="${APPDLLS:-} ucrtbase.dll"
   APPDLLS="${APPDLLS:-} winmm.dll msacm32.dll msacm32.drv"      # (sound: winmm, its wave mapper; NOT's driver: 0101)
+  APPDLLS="${APPDLLS:-} ntdll_vista.dll kernel32_vista.dll advapi32_vista.dll user32_vista.dll gdi32_vista.dll shcore.dll combase.dll wintypes.dll dwmapi.dll uxtheme.dll powrprof.dll imm32.dll wtsapi32.dll dbghelp.dll"   # (where
+                                        #  impfix.h sends what a DLL lacks: imported by nothing, so not found above without
+                                        #  this: user32_vista's GetDpiForWindow, Qt 6's qwindows.dll, 0234; ntlate)
   [[ " ${APPBG:-} " == *" services.exe "* || ${APPSTART:-0} == 1 ]] && APPDLLS="${APPDLLS:-} $("$here/not-service-files.sh")"   # (its services' files: 0099)
   todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ntmarta.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
