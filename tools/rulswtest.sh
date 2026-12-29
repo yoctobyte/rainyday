@@ -82,6 +82,7 @@ for z in d: z:-Wl,--image-base,0x140000000; do   # (ntlate's DLL: at its own bas
   ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -shared -e DllMainCRTStartup ${z#*:} -o "$work/ntlate${z%%:*}.dll" "$here/../user/ntlated.c" -luser32 || exit 1
 done
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntlate.exe" "$here/../user/ntlate.c" -lkernel32 -luser32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntunwind.exe" "$here/../user/ntunwind.c" -lntdll -lkernel32 -luser32 || exit 1   # (0086: chained unwind info)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenutext.exe" "$here/../user/ntmenutext.c" || exit 1   # (0154: menu text set, read back)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntclip.exe" "$here/../user/ntclip.c" || exit 1   # (0152: the cursor's clip kept)
@@ -330,7 +331,7 @@ if [[ -n $ros ]]; then
     done
   fi
   m2+=("usr/lib/not/c/ReactOS/system32/vulkan-1.dll=$work/vulkan-1.dll")   # (not/drv/notvk.c: a program importing Vulkan loads; no driver)
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntfind.exe=$work/ntfind.exe" "bin/ntlate.exe=$work/ntlate.exe" "bin/ntlated.dll=$work/ntlated.dll" "bin/ntlatez.dll=$work/ntlatez.dll" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntmenutext.exe=$work/ntmenutext.exe" "bin/ntclip.exe=$work/ntclip.exe" "bin/ntdirwatch.exe=$work/ntdirwatch.exe" "bin/ntjob.exe=$work/ntjob.exe" "bin/ntwow64.exe=$work/ntwow64.exe" "bin/nttoolbar.exe=$work/nttoolbar.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntwasapi.exe=$work/ntwasapi.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntfind.exe=$work/ntfind.exe" "bin/ntlate.exe=$work/ntlate.exe" "bin/ntlated.dll=$work/ntlated.dll" "bin/ntlatez.dll=$work/ntlatez.dll" "bin/ntunwind.exe=$work/ntunwind.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntmenutext.exe=$work/ntmenutext.exe" "bin/ntclip.exe=$work/ntclip.exe" "bin/ntdirwatch.exe=$work/ntdirwatch.exe" "bin/ntjob.exe=$work/ntjob.exe" "bin/ntwow64.exe=$work/ntwow64.exe" "bin/nttoolbar.exe=$work/nttoolbar.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntpath.exe=$work/ntpath.exe" "bin/nthost.exe=$work/nthost.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench" "bin/ntaudio.exe=$work/ntaudio.exe" "bin/ntfonts.exe=$work/ntfonts.exe" "bin/ntgl.exe=$work/ntgl.exe" "bin/ntgpu.exe=$work/ntgpu.exe" "usr/lib/not/not-gpu=$work/notgpu-stub" "usr/lib/not/c/ReactOS/system32/notaud.drv=$work/notaud.drv" "usr/lib/not/c/ReactOS/system32/mmdevapi.dll=$work/mmdevapi.dll" "usr/lib/not/not-audio=$work/not-audio")
   [[ $tlstest == 1 ]] && m2+=("bin/nttls.exe=$work/nttls.exe" "bin/nttlsdll.dll=$work/nttlsdll.dll")   # (0128)
   [[ $https == 1 ]] && m2+=("usr/lib/not/c/ReactOS/system32/nthttps.exe=$work/nthttps.exe" "bin/https-srv=$work/https-srv" "etc/rainyday-https/ca.pem=$work/https/ca.pem"
     "etc/rainyday-https/srv.pem=$work/https/srv.pem" "etc/rainyday-https/srv.key=$work/https/srv.key"
@@ -663,6 +664,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   timeout 30 ntfind.exe > /tmp/find.out; echo "rulsw: ntfind status $?"; sed "s/^/rulsw: /" /tmp/find.out   # (a folder listed as Qt 6 lists one)
   timeout 30 ntlate.exe > /tmp/late.out; echo "rulsw: ntlate status $?"; sed "s/^/rulsw: /" /tmp/late.out   # (a DLL loaded late, its import from user32_vista; relocated too)
+  timeout 30 ntunwind.exe > /tmp/unw.out; echo "rulsw: ntunwind status $?"; sed "s/^/rulsw: /" /tmp/unw.out   # (a handler through chained unwind info, 0086)
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/not/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/not/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/not/machine.reg)"
   grep -F '"Note"=' /var/lib/not/machine.reg | sed 's/^/rulsw: saved: /'
   if [ -f /bin/p/kernel32.dll ]; then
@@ -826,7 +828,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntreg: $m\$"
   done
   need '^rulsw: ntreg status 0$'
-  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind: rename by handle: right (error 0); groups: right$'; need '^rulsw: ntfind status 0$'; need '^rulsw: ntlate: at base: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate: relocated: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate status 0$'
+  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind: rename by handle: right (error 0); groups: right$'; need '^rulsw: ntfind status 0$'; need '^rulsw: ntlate: at base: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate: relocated: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate status 0$'; need '^rulsw: ntunwind: entry chained, handler +80, rbx 1111, rip 2222: right$'; need '^rulsw: ntunwind status 0$'
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)
