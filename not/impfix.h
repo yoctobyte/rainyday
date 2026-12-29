@@ -6,8 +6,7 @@
    import descriptor of its own for that DLL, one entry long, aimed at the same IAT slot; the first descriptor's entry
    for it becomes an import of the DLL's first export by ordinal (resolvable; its slot then overwritten, the
    descriptors being snapped in order). The descriptors are copied into one page more at the image's end, read-only.
-   Nothing changes for an image whose imports all resolve and that is not bound, or one with an import found nowhere
-   (it fails as before). A bound image (bound to Windows' DLLs) is unbound: its descriptors snapped afresh.
+   Nothing changes for an image whose imports all resolve, or one with an import found nowhere (it fails as before).
    An import notext.dll overrides (its export ovr_DLL_NAME: ReactOS has it, but wrong for NOT) goes there the same
    way, whether the DLL has it or not (notext.dll itself: not changed, its callers' DLL its own).
    An API set's descriptor (api-ms-*, ext-ms-*) that no DLL of system32 is named after (ReactOS's loader maps only
@@ -257,12 +256,7 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
             snprintf(alts[nnew++], 64, "%s", alt);
         }
     }
-    int bound = *(uint32_t *)(dd - 4) > 11 && *(uint32_t *)(dd + 11 * 8 + 4);   /* (bound to another system's DLLs:
-                                           their forwarders in its IAT, which ReactOS's loader follows: Audacity 4's
-                                           Qt6Core, bound to Windows' icuuc (its functions icu.dll's): icu.ucnv_open) */
-    for (int i = 0; i < nd && !bound; i++)
-        bound = *(uint32_t *)(desc[i] + 4) != 0;
-    if (!nnew && !nren && !bound)
+    if (!nnew && !nren)
         return 0;
     uint32_t dsz = (uint32_t)(nd + nnew + 1) * 20, lo = (dsz + 15) & ~15u, no = lo + 16 * (uint32_t)nnew;
     uint32_t need = no + (nren ? sizeof "kernel32.dll" : 0);
@@ -284,7 +278,6 @@ static int imp_fix(int fd, uint8_t *h, size_t hn, const char *sys32, struct impf
     for (int i = 0; i < nd; i++) {
         memcpy(f->page + 20 * i, desc[i], 20);
         *(uint32_t *)(f->page + 20 * i + 4) = 0;            /* (not bound: snapped) */
-        *(uint32_t *)(f->page + 20 * i + 8) = 0;            /* (no forwarder chain) */
     }
     for (int j = 0; j < nnew; j++) {
         uint8_t *a = f->page + 20 * (nd + j);
