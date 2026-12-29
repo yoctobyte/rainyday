@@ -1,0 +1,86 @@
+/* A folder listed as Qt 6 lists one (KeePassXC's plugin folder): FindFirstFileExW with FindExInfoBasic and
+   FIND_FIRST_EX_LARGE_FETCH, then FindNextFileW to ERROR_NO_MORE_FILES; and FindExInfoStandard, as older programs
+   do. The folder made here holds one file, a.dll: each listing must give ".", ".." and a.dll (a file), each name
+   once, and end with ERROR_NO_MORE_FILES.
+     x86_64-w64-mingw32-gcc -O2 -nostdlib -e start -o ntfind.exe ntfind.c -lkernel32 */
+#include <windows.h>
+
+static HANDLE out;
+
+static void say(const char *s)
+{
+    DWORD n = 0, l = 0;
+    while (s[l])
+        l++;
+    WriteFile(out, s, l, &n, 0);
+}
+
+static void sayw(const WCHAR *w)
+{
+    char b[600];
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, b, sizeof b, 0, 0);
+    if (n <= 0)
+        b[0] = 0;
+    say(b);
+}
+
+static int eqw(const WCHAR *a, const WCHAR *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+/* one listing: 1 if right */
+static int list(const char *what, FINDEX_INFO_LEVELS lvl, DWORD flags)
+{
+    WIN32_FIND_DATAW fd;
+    int dot = 0, dotdot = 0, file = 0, other = 0, n = 0;
+    HANDLE h = FindFirstFileExW(L"C:\\ntfind\\*", lvl, &fd, FindExSearchNameMatch, 0, flags);
+    if (h == INVALID_HANDLE_VALUE) {
+        say("ntfind: ");
+        say(what);
+        say(": FindFirstFileExW failed\n");
+        return 0;
+    }
+    do {
+        n++;
+        say("ntfind: ");
+        say(what);
+        say(" entry \"");
+        sayw(fd.cFileName);
+        say(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? "\" directory\n" : "\" file\n");
+        if (eqw(fd.cFileName, L"."))
+            dot++;
+        else if (eqw(fd.cFileName, L".."))
+            dotdot++;
+        else if (eqw(fd.cFileName, L"a.dll") && !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            file++;
+        else
+            other++;
+    } while (n < 50 && FindNextFileW(h, &fd));
+    DWORD e = GetLastError();
+    FindClose(h);
+    int ok = dot == 1 && dotdot == 1 && file == 1 && !other && e == ERROR_NO_MORE_FILES;
+    say("ntfind: ");
+    say(what);
+    say(ok ? ": right\n" : ": WRONG\n");
+    return ok;
+}
+
+void start(void)
+{
+    out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CreateDirectoryW(L"C:\\ntfind", 0);
+    HANDLE f = CreateFileW(L"C:\\ntfind\\a.dll", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        say("ntfind: no file made\n");
+        ExitProcess(1);
+    }
+    DWORD n = 0;
+    WriteFile(f, "MZ", 2, &n, 0);
+    CloseHandle(f);
+    int ok = list("basic", FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH);
+    ok &= list("standard", FindExInfoStandard, 0);
+    ExitProcess(ok ? 0 : 2);
+}
