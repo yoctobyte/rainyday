@@ -77,7 +77,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.e
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -nostdlib -e start \
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -ladvapi32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
-${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntfind.exe" "$here/../user/ntfind.c" -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntfind.exe" "$here/../user/ntfind.c" -lkernel32 -luser32 || exit 1
 for z in d: z:-Wl,--image-base,0x140000000; do   # (ntlate's DLL: at its own base, and linked at the exe's: relocated, 0234)
   ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -shared -e DllMainCRTStartup ${z#*:} -o "$work/ntlate${z%%:*}.dll" "$here/../user/ntlated.c" -luser32 || exit 1
 done
@@ -826,7 +826,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntreg: $m\$"
   done
   need '^rulsw: ntreg status 0$'
-  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind status 0$'; need '^rulsw: ntlate: at base: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate: relocated: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate status 0$'
+  need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind: rename by handle: right (error 0); groups: right$'; need '^rulsw: ntfind status 0$'; need '^rulsw: ntlate: at base: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate: relocated: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate status 0$'
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)

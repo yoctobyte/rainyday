@@ -69,6 +69,32 @@ static int list(const char *what, FINDEX_INFO_LEVELS lvl, FINDEX_SEARCH_OPS op, 
     return ok;
 }
 
+/* a file renamed by its handle, as Qt 6's QSaveFile does (SetFileInformationByHandle, FileRenameInfo with a DOS path:
+   ReactOS's a stub, notext.dll's override, 0234), and GetProcessGroupAffinity's one group */
+static int renamed(void)
+{
+    DeleteFileW(L"C:\\ntfind\\r2.tmp");
+    HANDLE f = CreateFileW(L"C:\\ntfind\\r1.tmp", GENERIC_WRITE | DELETE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    static const WCHAR to[] = L"C:\\ntfind\\r2.tmp";
+    union { FILE_RENAME_INFO r; char b[sizeof(FILE_RENAME_INFO) + sizeof to]; } u;
+    memset(&u, 0, sizeof u);
+    u.r.ReplaceIfExists = TRUE;
+    u.r.FileNameLength = sizeof to - sizeof(WCHAR);
+    memcpy(u.r.FileName, to, sizeof to);
+    BOOL r = f != INVALID_HANDLE_VALUE && SetFileInformationByHandle(f, FileRenameInfo, &u, sizeof u);
+    DWORD e = r ? 0 : GetLastError();
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    int ok = r && GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES &&
+             GetFileAttributesW(L"C:\\ntfind\\r1.tmp") == INVALID_FILE_ATTRIBUTES;
+    USHORT cnt = 4, g[4] = { 9, 9, 9, 9 };
+    int gok = GetProcessGroupAffinity(GetCurrentProcess(), &cnt, g) && cnt == 1 && g[0] == 0;
+    char b[120];
+    wsprintfA(b, "ntfind: rename by handle: %s (error %lu); groups: %s\n", ok ? "right" : "wrong", e, gok ? "right" : "wrong");
+    say(b);
+    return ok && gok;
+}
+
 void start(void)
 {
     out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -85,5 +111,6 @@ void start(void)
     ok &= list("standard", FindExInfoStandard, FindExSearchNameMatch, 0);
     ok &= list("dirs hint", FindExInfoBasic, FindExSearchLimitToDirectories, FIND_FIRST_EX_LARGE_FETCH);   /* (a hint
                                            Windows' file systems ignore: the file too; Qt 6 passes it for files) */
+    ok &= renamed();
     ExitProcess(ok ? 0 : 2);
 }

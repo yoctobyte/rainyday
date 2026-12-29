@@ -11,6 +11,7 @@
 #include <ws2tcpip.h>
 #include <winternl.h>
 #include <string.h>
+#include <stddef.h>
 
 /* ---- kernel32 ---- */
 
@@ -1647,4 +1648,84 @@ int __cdecl notext__snwprintf_s(WCHAR *b, size_t n, size_t count, const WCHAR *f
         return -1;
     }
     return r;
+}
+
+/* SetFileInformationByHandle (an override: ovr_kernel32_SetFileInformationByHandle): ReactOS's kernel32 has it as a
+   stub, which raises 0x80000100 (Qt 6's QSaveFile and QTemporaryFile rename with it: KeePassXC, 0234). The classes
+   NtSetInformationFile has, the layouts the same; a rename's name a DOS path made an NT one, as Windows does. */
+
+BOOL WINAPI notext_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_CLASS cls, LPVOID info, DWORD size)
+{
+    static const struct { int win, nt; DWORD min; } map[] = {
+        { 0 /* FileBasicInfo */, 4, 40 }, { 4 /* FileDispositionInfo */, 13, 1 }, { 5 /* FileAllocationInfo */, 19, 8 },
+        { 6 /* FileEndOfFileInfo */, 20, 8 }, { 12 /* FileIoPriorityHintInfo */, 43, 4 },
+        { 21 /* FileDispositionInfoEx */, 64, 4 }, { 3 /* FileRenameInfo */, 10, sizeof(FILE_RENAME_INFO) }, { 22 /* FileRenameInfoEx */, 65, sizeof(FILE_RENAME_INFO) },
+    };
+    int nt = -1;
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (map[i].win == (int)cls && size >= map[i].min)
+            nt = map[i].nt;
+    if (nt < 0 || !info) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    IO_STATUS_BLOCK io;
+    NTSTATUS st;
+    if (nt == 10 || nt == 65) {         /* (a rename: FILE_RENAME_INFO is FILE_RENAME_INFORMATION; its name made NT's) */
+        FILE_RENAME_INFO *r = info;
+        UNICODE_STRING u = { 0, 0, 0 };
+        DWORD n = r->FileNameLength;
+        WCHAR *name = HeapAlloc(GetProcessHeap(), 0, n + sizeof(WCHAR));
+        if (!name || n > size - offsetof(FILE_RENAME_INFO, FileName)) {
+            HeapFree(GetProcessHeap(), 0, name);
+            SetLastError(name ? ERROR_INVALID_PARAMETER : ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        memcpy(name, r->FileName, n);
+        name[n / sizeof(WCHAR)] = 0;
+        int dos = !r->RootDirectory && n >= 4 && name[1] == L':';
+        if (dos && !RtlDosPathNameToNtPathName_U(name, &u, 0, 0)) {
+            HeapFree(GetProcessHeap(), 0, name);
+            SetLastError(ERROR_PATH_NOT_FOUND);
+            return FALSE;
+        }
+        const WCHAR *nn = dos ? u.Buffer : name;
+        DWORD nl = dos ? u.Length : n, tot = (DWORD)offsetof(FILE_RENAME_INFO, FileName) + nl + sizeof(WCHAR);
+        FILE_RENAME_INFO *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, tot);
+        if (t) {
+            memcpy(t, r, offsetof(FILE_RENAME_INFO, FileNameLength));   /* (the flags and the root) */
+            t->FileNameLength = nl;
+            memcpy(t->FileName, nn, nl);
+            st = NtSetInformationFile(h, &io, t, tot, (FILE_INFORMATION_CLASS)nt);
+            HeapFree(GetProcessHeap(), 0, t);
+        } else
+            st = STATUS_NO_MEMORY;
+        if (dos)
+            RtlFreeHeap(GetProcessHeap(), 0, u.Buffer);
+        HeapFree(GetProcessHeap(), 0, name);
+    } else
+        st = NtSetInformationFile(h, &io, info, size, (FILE_INFORMATION_CLASS)nt);
+    if (st < 0) {
+        SetLastError(RtlNtStatusToDosError(st));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* GetProcessGroupAffinity (an override: ReactOS's a stub, 0x80000100; Qt 6's QThread::idealThreadCount): one group, 0 */
+BOOL WINAPI notext_GetProcessGroupAffinity(HANDLE p, PUSHORT count, PUSHORT groups)
+{
+    (void)p;
+    if (!count) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (*count < 1 || !groups) {
+        *count = 1;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    *count = 1;
+    groups[0] = 0;
+    return TRUE;
 }
