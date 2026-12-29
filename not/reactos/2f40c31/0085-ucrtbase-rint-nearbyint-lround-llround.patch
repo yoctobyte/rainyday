@@ -1,0 +1,139 @@
+# ucrtbase exported rint, nearbyint, llrint, lround and llround (and the float ones) as stubs that returned nothing
+# (Qt 6 rounds its geometry with lround: KeePassXC's window drawn all black; 0234). round.c has them.
+diff --git a/dll/win32/ucrtbase/CMakeLists.txt b/dll/win32/ucrtbase/CMakeLists.txt
+index ed2a2a1d416..60d1cc7c412 100644
+--- a/dll/win32/ucrtbase/CMakeLists.txt
++++ b/dll/win32/ucrtbase/CMakeLists.txt
+@@ -24,6 +24,7 @@ add_library(ucrtbase SHARED
+     musl/expm1.c
+     musl/log1p.c
+     printf.c
++    round.c
+     stubs.c
+     ucrtbase_stubs.c
+     ucrtbase.def
+diff --git a/dll/win32/ucrtbase/round.c b/dll/win32/ucrtbase/round.c
+new file mode 100644
+index 00000000000..df31be0ed87
+--- /dev/null
++++ b/dll/win32/ucrtbase/round.c
+@@ -0,0 +1,66 @@
++/*
++ * PROJECT:     ReactOS UCRT
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
++ * PURPOSE:     C99's rint, nearbyint, llrint, lround and llround (and their float versions): ucrtbase exported them
++ *              as stubs that returned nothing (Qt 6 rounds its geometry with lround: a window drawn black)
++ */
++
++#include <math.h>
++#include <fenv.h>
++#include <limits.h>
++
++/* in the current rounding mode: 2^52 added and taken away leaves no fraction (larger: already whole, or inf, nan) */
++double __cdecl rint(double x)
++{
++    const double big = 4503599627370496.0;
++    if (!(fabs(x) < big))
++        return x;
++    volatile double t = x + (x < 0 ? -big : big);
++    double r = t - (x < 0 ? -big : big);
++    return r == 0 ? (x < 0 ? -0.0 : 0.0) : r;
++}
++
++float __cdecl rintf(float x) { return (float)rint(x); }
++
++double __cdecl nearbyint(double x)
++{
++    int inexact = fetestexcept(FE_INEXACT);
++    double r = rint(x);
++    if (!inexact)
++        feclearexcept(FE_INEXACT);
++    return r;
++}
++
++float __cdecl nearbyintf(float x) { return (float)nearbyint(x); }
++
++/* out of range or NaN: the "integer indefinite" Windows gives, FE_INVALID raised (0/0: ucrtbase has no feraiseexcept) */
++static void invalid(void)
++{
++    volatile double z = 0.0;
++    z = z / z;
++}
++
++static long long whole64(double r)
++{
++    if (!(r >= -9223372036854775808.0 && r < 9223372036854775808.0)) {
++        invalid();
++        return LLONG_MIN;
++    }
++    return (long long)r;
++}
++
++static long whole32(double r)
++{
++    if (!(r > -2147483649.0 && r < 2147483648.0)) {
++        invalid();
++        return LONG_MIN;
++    }
++    return (long)r;
++}
++
++long long __cdecl llrint(double x) { return whole64(rint(x)); }
++long long __cdecl llrintf(float x) { return whole64(rint(x)); }
++long __cdecl lround(double x) { return whole32(round(x)); }
++long __cdecl lroundf(float x) { return whole32(round(x)); }
++long long __cdecl llround(double x) { return whole64(round(x)); }
++long long __cdecl llroundf(float x) { return whole64(round(x)); }
+diff --git a/dll/win32/ucrtbase/ucrtbase.spec b/dll/win32/ucrtbase/ucrtbase.spec
+index 648fa4aafb4..8613ccd564f 100644
+--- a/dll/win32/ucrtbase/ucrtbase.spec
++++ b/dll/win32/ucrtbase/ucrtbase.spec
+@@ -2459,11 +2459,11 @@
+ @ cdecl lgammal(double) lgamma
+ @ cdecl -ret64 llabs(int64)
+ @ cdecl -norelay lldiv(int64 int64)
+-@ cdecl -stub -ret64 llrint(double)
+-@ cdecl -stub -ret64 llrintf(float)
++@ cdecl -ret64 llrint(double)
++@ cdecl -ret64 llrintf(float)
+ @ cdecl -ret64 llrintl(double) llrint
+-@ cdecl -stub -ret64 llround(double)
+-@ cdecl -stub -ret64 llroundf(float)
++@ cdecl -ret64 llround(double)
++@ cdecl -ret64 llroundf(float)
+ @ cdecl -ret64 llroundl(double) llround
+ @ cdecl localeconv()
+ @ cdecl log(double)
+@@ -2483,8 +2483,8 @@
+ @ cdecl lrint(double)
+ @ cdecl lrintf(float)
+ @ cdecl lrintl(double) lrint
+-@ cdecl -stub lround(double)
+-@ cdecl -stub lroundf(float)
++@ cdecl lround(double)
++@ cdecl lroundf(float)
+ @ cdecl lroundl(double) lround
+ @ cdecl malloc(long)
+ @ cdecl mblen(ptr long)
+@@ -2509,8 +2509,8 @@
+ @ cdecl -stub nan(str)
+ @ cdecl -stub nanf(str)
+ @ cdecl nanl(str) nan
+-@ cdecl -stub nearbyint(double)
+-@ cdecl -stub nearbyintf(float)
++@ cdecl nearbyint(double)
++@ cdecl nearbyintf(float)
+ @ cdecl nearbyintl(double) nearbyint
+ @ cdecl nextafter(double double)
+ @ cdecl nextafterf(float float)
+@@ -2545,8 +2545,8 @@
+ @ cdecl remquol(double double ptr) remquo
+ @ cdecl rename(str str)
+ @ cdecl rewind(ptr)
+-@ cdecl -stub rint(double)
+-@ cdecl -stub rintf(float)
++@ cdecl rint(double)
++@ cdecl rintf(float)
+ @ cdecl rintl(double) rint
+ @ cdecl round(double)
+ @ cdecl roundf(float)
