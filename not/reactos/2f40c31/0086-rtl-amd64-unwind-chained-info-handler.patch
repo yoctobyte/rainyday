@@ -1,0 +1,18 @@
+# RtlVirtualUnwind took the language handler from the first unwind info but checked the flags of the last one in a chain:
+# a chained info's handler slot holds a RUNTIME_FUNCTION, so the "handler" called was the chained part's start, mid-function
+# (Audacity 4: a C++ exception through Qt6Gui.dll jumped into QGuiApplicationPrivate::init; 0234). Wine reads the last one too.
+--- a/sdk/lib/rtl/amd64/unwind.c
++++ b/sdk/lib/rtl/amd64/unwind.c
+@@ -643,9 +643,11 @@
+ 
+ Exit:
+ 
+-    /* Check if we have a handler and return it */
++    /* Check if we have a handler and return it: the last unwind info's (chained info has a RUNTIME_FUNCTION where
++       the handler would be: calling that called the chained part's start, mid-function: Qt 6's Qt6Gui.dll) */
+     if (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)))
+     {
++        LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
+         *HandlerData = (LanguageHandler + 1);
+         return RVA(ImageBase, *LanguageHandler);
+     }
