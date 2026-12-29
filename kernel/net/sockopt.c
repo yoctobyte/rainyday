@@ -35,7 +35,7 @@ static const struct opt {
     { 1, 7, NOWHERE, A_ANY | A_FIXED, 0, 0, 65536 },        /* SO_SNDBUF, SO_RCVBUF: the buffers have one size, */
     { 1, 8, NOWHERE, A_ANY | A_FIXED, 0, 0, 65536 },        /* told as it is */
     { 1, 9, O(keepalive), A_ANY | A_BOOL, 0, 1, 0 },        /* SO_KEEPALIVE (tcp.c's timer) */
-    { 1, 10, O(oobinline), A_ANY | A_BOOL, 0, 1, 0 },       /* SO_OOBINLINE (urgent bytes always are) */
+    { 1, 10, O(oobinline), A_ANY | A_BOOL, 0, 1, 0 },       /* SO_OOBINLINE (a peer's urgent bytes always are; ours are refused) */
     { 1, 11, O(no_check), A_ANY | A_BOOL, 0, 1, 0 },        /* SO_NO_CHECK (a checksum is made all the same) */
     { 1, 12, O(priority), A_ANY, 0, 6, 0 },                 /* SO_PRIORITY (one queue: a hint) */
     { 1, 15, O(reuseport), A_ANY | A_BOOL, 0, 1, 0 },       /* SO_REUSEPORT (bind, listen, udp_rx, tcp.c's find) */

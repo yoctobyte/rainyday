@@ -1785,6 +1785,17 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
 #define MSG_PEEK     0x02
 #define MSG_WAITALL  0x100
 #define MSG_DONTWAIT 0x40
+#define MSG_OOB 0x1
+
+/* what a recv of urgent data answers: there is none. UDP's does not look at
+   the flag, as Linux's: 0. (A send of it is refused, EOPNOTSUPP: Linux's
+   answer but for TCP and UNIX streams, whose urgent data is not done here) */
+static int no_oob(const struct socket *s)
+{
+    if (s->type == SOCK_STREAM)
+        return -EINVAL;
+    return s->domain == AF_INET && s->type == SOCK_DGRAM ? 0 : -EOPNOTSUPP;
+}
 
 /* sendto and recvfrom go through a kernel buffer, as sendmsg and recvmsg
    do: the protocols' send and receive then work on kernel memory, and a
@@ -1849,6 +1860,10 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
+    if (addr && ((int32_t)alen < 0 || (int32_t)alen > 128))    /* (sockaddr_storage; a stream's too, as Linux) */
+        return -EINVAL;
+    if (flags & MSG_OOB)
+        return -EOPNOTSUPP;
     int stream = s->type == SOCK_STREAM;
     if (!stream && n > UBOUNCE)
         return -EMSGSIZE;
@@ -1900,6 +1915,8 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     /* (looked at before anything is taken off a queue; written by a copy) */
     if (!uvm_range_ok(current, buf, n) && n)
         return -EFAULT;
+    if ((flags & MSG_OOB) && (err = no_oob(s)))
+        return err;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
     struct dgram from;
     memset(&from, 0, sizeof from);     /* (a recv that ends early fills none of it: kernel stack otherwise) */
@@ -2026,6 +2043,10 @@ static long msghdr_in(struct msghdr_k *m, unsigned long msg)
     m->control = get_word(b + 4 * UWORD);
     m->controllen = get_word(b + MSGHDR_CONTROLLEN);
     memcpy(&m->flags, b + MSGHDR_FLAGS, 4);
+    if (m->name && (int32_t)m->namelen < 0)
+        return -EINVAL;
+    if (m->namelen > 128)
+        m->namelen = 128;               /* (sockaddr_storage, as Linux) */
     return 0;
 }
 
@@ -2379,8 +2400,9 @@ static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, c
 static long msg_one(long fd, unsigned long msg, int flags, int recv)
 {
     struct msghdr_k mh, *m = &mh;
-    if (msghdr_in(m, msg))
-        return -EFAULT;
+    long in = msghdr_in(m, msg);
+    if (in)
+        return in;
     if (m->iovlen > 1024)               /* UIO_MAXIOV */
         return -EMSGSIZE;
     uint64_t *iov = kmalloc(m->iovlen ? m->iovlen * 16 : 1);
@@ -2414,6 +2436,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             r = errq_recv(s, m, msg, iov, tmp, total);
             goto out;
         }
+        if ((flags & MSG_OOB) && (r = no_oob(s)))
+            goto out;
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
         struct dgram from;
         memset(&from, 0, sizeof from);
@@ -2551,6 +2575,10 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
     } else {
         int no;
         struct socket *ts = fd_sock(fd, &no);
+        if (ts && (flags & MSG_OOB)) {
+            r = -EOPNOTSUPP;
+            goto out;
+        }
         if (total && ts && sock_tcp(ts)) {      /* a TCP stream's: straight into its ring, all of it */
             r = tcp_send_user(ts, (const struct seg *)iov, (long)m->iovlen, asked < SEND_MOST ? asked : SEND_MOST,
                               nonblocking(fd) || (flags & MSG_DONTWAIT));

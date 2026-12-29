@@ -229,6 +229,41 @@ int main(void)
         want(w, f, c[i].one, 0);
         close(f);
     }
+    /* urgent data, and lengths of an address that are none */
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t tl = sizeof to;
+    char o[4] = "abc";
+    struct iovec ov = { o, 3 };
+    struct msghdr om = { .msg_iov = &ov, .msg_iovlen = 1, .msg_name = &to, .msg_namelen = sizeof to };
+    int d = socket(AF_INET, SOCK_DGRAM, 0), lo = socket(AF_INET, SOCK_STREAM, 0), k = socket(AF_INET, SOCK_STREAM, 0);
+    want("UDP: bound", bind(d, (void *)&to, tl) || getsockname(d, (void *)&to, &tl), 0, 0);
+    want("UDP: sendto MSG_OOB", sendto(d, o, 3, MSG_OOB, (void *)&to, sizeof to), EOPNOTSUPP, 0);
+    want("UDP: sendmsg MSG_OOB", sendmsg(d, &om, MSG_OOB), EOPNOTSUPP, 0);
+    want("UDP: recv MSG_OOB", recv(d, o, 3, MSG_OOB | MSG_DONTWAIT), EAGAIN, 0);
+    want("UDP: address of -1 bytes", sendto(d, o, 3, 0, (void *)&to, (socklen_t)-1), EINVAL, 0);
+    want("UDP: address of 129 bytes", sendto(d, o, 3, 0, (void *)&to, 129), EINVAL, 0);
+    om.msg_namelen = (socklen_t)-1;
+    want("UDP: sendmsg, address of -1 bytes", sendmsg(d, &om, 0), EINVAL, 0);
+    want("UDP: recvmsg, address of -1 bytes", recvmsg(d, &om, MSG_DONTWAIT), EINVAL, 0);
+    om.msg_namelen = 1000;
+    want("UDP: sendmsg, address of 1000 bytes", sendmsg(d, &om, 0), 0, 0);
+    close(d);
+    to.sin_port = 0;
+    want("TCP: connected", bind(lo, (void *)&to, tl) || listen(lo, 1) || getsockname(lo, (void *)&to, &tl) ||
+         connect(k, (void *)&to, tl), 0, 0);
+    int g = accept(lo, 0, 0);
+    want("TCP: address of -1 bytes", sendto(k, o, 3, 0, (void *)&to, (socklen_t)-1), EINVAL, 0);
+    want("TCP: recv MSG_OOB, none there", recv(g, o, 3, MSG_OOB), EINVAL, 0);
+    if (send(k, "u", 1, MSG_OOB) == 1) {        /* told as urgent, or refused: never sent as if it were not */
+        usleep(50000);
+        want("TCP: urgent data", recv(g, o, 1, MSG_OOB) == 1 && o[0] == 'u' ? 0 : -1, 0, 0);
+    } else {
+        want("TCP: urgent data refused", -1, EOPNOTSUPP, 0);
+    }
+    close(g), close(k), close(lo);
+    want("UNIX: a pair", socketpair(AF_UNIX, SOCK_STREAM, 0, p), 0, 0);
+    want("UNIX: recv MSG_OOB, none there", recv(p[0], o, 3, MSG_OOB | MSG_DONTWAIT), EINVAL, 0);
+    close(p[0]), close(p[1]);
     want("socketpair: nowhere to put them", socketpair(AF_UNIX, SOCK_STREAM, 0, nowhere), EFAULT, 0);
     if (!bad)
         printf("sockerrtest: ok\n");
