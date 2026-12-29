@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building it — Rainyday docs</title>
+  <meta name="description" content="This is the largest build in the project, because it needs a Windows userland from other projects. Expect to spend an afternoon, and to read scripts.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/windows/building/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="Building it — Rainyday docs">
+  <meta property="og:description" content="This is the largest build in the project, because it needs a Windows userland from other projects. Expect to spend an afternoon, and to read scripts.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/windows/building/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/swap/">Swap and sleep</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How Windows programs run</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/other-processors/">Other processors</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/first-change/">Your first kernel change</a></li>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="building-it">Building it</h1>
+<p>This is the largest build in the project, because it needs a Windows userland
+from other projects. Expect to spend an afternoon, and to read scripts.</p>
+<h2 id="the-kernels-part">The kernel's part</h2>
+<p><code>RULSW</code> is on in the <code>pc</code> profile. Nothing to do.</p>
+<h2 id="the-simplest-try">The simplest try</h2>
+<p>You need a ReactOS live CD for x64. The version that is known to work is in
+<a href="https://github.com/yoctobyte/rainyday/blob/main/not/upstream.conf"><code>not/upstream.conf</code></a>. Then:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span><span class="nv">NOT_PORTAL</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">NOT_PRINT_CUPS</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">ROS_ISO</span><span class="o">=</span>reactos-livecd-x64.iso<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>tools/rulswtest.sh<span class="w"> </span>kernel/build/gcc/rainyday.elf<span class="w"> </span>/usr/bin/busybox
+</pre></div>
+</code></pre>
+<p>This builds NOT, boots a virtual machine, and runs a series of small Windows
+programs on ReactOS's own libraries. It takes about four minutes. It needs
+<code>x86_64-w64-mingw32-gcc</code> for the programs, and <code>7z</code> to unpack the ISO. The two
+<code>NOT_</code> settings keep the test programs from opening dialogs and print jobs on
+your own desktop.</p>
+<p><strong>With the BusyBox of Ubuntu it ends with <code>FAILED</code>, and that is expected.</strong>
+Three lines are listed as <code>missing</code>, about <code>netstat</code> and <code>telnet</code>: those
+checks need a BusyBox with <code>tcpsvd</code>. Checks that need the patched libraries below
+are left out.</p>
+<h2 id="with-rainydays-patches">With Rainyday's patches</h2>
+<p>ReactOS's libraries with Rainyday's patches are built from source by one
+script:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>tools/not-onsite.sh<span class="w"> </span>fetch<span class="w"> </span><span class="nv">$HOME</span>/reactos-src
+<span class="nv">ROS_JOBS</span><span class="o">=</span><span class="m">6</span><span class="w"> </span>tools/not-onsite.sh<span class="w"> </span>build<span class="w"> </span><span class="nv">$HOME</span>/reactos-src<span class="w"> </span><span class="nv">$HOME</span>/reactos
+</pre></div>
+</code></pre>
+<p>The first lines of <a href="https://github.com/yoctobyte/rainyday/blob/main/tools/not-onsite.sh">the script</a> list what it needs:
+clang 21, mingw-w64, cmake, ninja, bison and flex among others. The build took
+35 minutes with 6 jobs, and 4 GB of disk. Then test with them:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span><span class="nv">NOT_PORTAL</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">NOT_PRINT_CUPS</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">ROS_PATCHED</span><span class="o">=</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">ROS_SYSTEM32</span><span class="o">=</span><span class="nv">$HOME</span>/reactos/reactos/system32<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>tools/rulswtest.sh<span class="w"> </span>kernel/build/gcc/rainyday.elf<span class="w"> </span>/usr/bin/busybox
+</pre></div>
+</code></pre>
+<p>With the BusyBox of Ubuntu, four lines are still missing, about <code>netstat</code>,
+<code>telnet</code> and <code>ftp</code>. Those checks need a BusyBox with <code>tcpsvd</code>, <code>ftpd</code> and
+<code>telnetd</code>.</p>
+<h2 id="the-whole-userland">The whole userland</h2>
+<table>
+<thead>
+<tr>
+<th>Script</th>
+<th>Makes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/not-onsite.sh"><code>tools/not-onsite.sh</code></a></td>
+<td>ReactOS's libraries with Rainyday's patches, as above</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/wine-build.sh"><code>tools/wine-build.sh</code></a></td>
+<td>Wine's Direct3D and runtime libraries</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/mesa-build.sh"><code>tools/mesa-build.sh</code></a></td>
+<td>Mesa's OpenGL for Windows programs</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/not-bundle.sh"><code>tools/not-bundle.sh</code></a></td>
+<td>A directory with NOT, the programs you name and every library they need</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/wow32-build.sh"><code>tools/wow32-build.sh</code></a></td>
+<td>Rainyday's own libraries for 32-bit programs</td>
+</tr>
+<tr>
+<td><a href="https://github.com/yoctobyte/rainyday/blob/main/tools/apps-fetch.sh"><code>tools/apps-fetch.sh</code></a></td>
+<td>The programs from the acceptance test</td>
+</tr>
+</tbody>
+</table>
+<p>Each script begins with a description of its settings. The defaults point at
+the developers' own directories, so set the paths yourself.</p>
+<p>For 32-bit programs, build ReactOS, Wine and Mesa a second time:
+<code>ROS_ARCH=i386</code>, <code>WINE_ARCH=i386</code> and <code>MESA_ARCH=i386</code> select that. Without
+them only 64-bit programs start.</p>
+<p>ReactOS is built with <code>clang-cl</code> on Linux. That compiler handles Windows'
+exceptions as Microsoft's does.</p>
+<h2 id="on-the-live-image">On the live image</h2>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span><span class="nv">NOT_PROGS</span><span class="o">=</span><span class="s2">"notepad.exe cmd.exe"</span><span class="w"> </span><span class="nv">ROS_PATCHED</span><span class="o">=</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="nv">ROS_SYSTEM32</span><span class="o">=</span><span class="nv">$HOME</span>/reactos/reactos/system32<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>tools/mklive.sh<span class="w"> </span>kernel/build/gcc/rainyday.elf<span class="w"> </span>userland<span class="w"> </span>live.iso
+</pre></div>
+</code></pre>
+<p>Building this needs the static libraries of <code>libxcb</code> as well. The image is
+about 100 MB larger.</p>
+<p>NOT does not start by itself. On the running system, start it, give it half a
+minute the first time, and run a program:</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>not<span class="w"> </span>&gt;<span class="w"> </span>/tmp/not.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="nb">cd</span><span class="w"> </span>/usr/lib/not/c/ReactOS/system32
+./cmd.exe<span class="w"> </span>/c<span class="w"> </span><span class="s2">"echo hello from cmd"</span>
+</pre></div>
+</code></pre>
+<p>A program that says <code>no NOT running</code> came before NOT was there.</p>
+<h2 id="licences">Licences</h2>
+<p>ReactOS is GPL and LGPL, Wine is LGPL. None of it is in Rainyday's
+repository. If you give an image with them to others, you owe them the
+sources too. NOT itself is MIT.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/windows/programs/">← What runs</a>
+    <a class="next" href="/rainyday/docs/platforms/">Platforms →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

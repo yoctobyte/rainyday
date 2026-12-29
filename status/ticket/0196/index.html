@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0196 Descriptor tables past 1024 — Rainyday</title>
+  <meta name="description" content="RLIMIT_NOFILE stops at 1024 (NFILE, a fixed array in each table); podman asks for 1048576 for every container">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0196/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0196 Descriptor tables past 1024 — Rainyday">
+  <meta property="og:description" content="RLIMIT_NOFILE stops at 1024 (NFILE, a fixed array in each table); podman asks for 1048576 for every container">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0196/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0196/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0196</span> Descriptor tables past 1024</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-23</span></p>
+  
+  
+  <blockquote><p>RLIMIT_NOFILE stops at 1024 (NFILE, a fixed array in each table); podman asks for 1048576 for every container</p></blockquote>
+  <p>A descriptor table is two arrays of NFILE (1024) in the process's files
+struct, and RLIMIT_NOFILE's ceiling is that. podman gives each container
+1048576 (or the hard limit of the host's service), and crun's setrlimit
+then fails; tools/netnscheck-guest.sh passes <code>--ulimit nofile=1024:1024</code>
+around it (<a href="/rainyday/status/ticket/0191/">0191</a>). Servers (nginx, databases) ask for more than 1024 too.</p>
+<p>A table that grows: allocated in steps, moved under the lock, the readers
+that look without it (if any by then: <a href="/rainyday/status/ticket/0192/">0192</a>) taken care of.</p>
+<p>Done when: ulimit -n 65536 works, a program opens 20000 files, fork and
+close_range on such a table are not slower than their number asks for, and
+podman runs without --ulimit.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-23: opened, from <a href="/rainyday/status/ticket/0191/">0191</a>'s podman check.</li>
+<li>2026-12-23: open -&gt; working. taken by rainyday-2, on branch night</li>
+<li>2026-12-23: built: a table starts with 64 entries and doubles as needed, up to 2^20 (1024 without an MMU); a hint where the lowest free one may be; what was 10 KiB for every process is 640 bytes for most. RLIMIT_NOFILE 1024 soft, 4096 hard at boot as Linux; fs.nr_open 1048576, to where root may raise it. poll takes as many as the limit, select a set as large as the table. /proc/PID/fd's inode numbers are wider (a pid and 20 bits). user/nfiletest.c (passes on Linux too): 20000 dups 9 ms, fork, marking them and exec 10 ms, close_range 2 ms. Units 151/151 (gcc, seven, 4 CPUs, f4ee7016); pxx 6/6. podman runs without --ulimit (tools/netnscheck-guest.sh).</li>
+<li>2026-12-23: working -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0196-descriptor-tables-past-1024.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

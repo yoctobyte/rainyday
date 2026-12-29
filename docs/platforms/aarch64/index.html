@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>64-bit ARM — Rainyday docs</title>
+  <meta name="description" content="Rainyday boots on QEMU&#39;s virt machine and runs Alpine Linux there from a disk. It has not run on a real board.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/platforms/aarch64/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="64-bit ARM — Rainyday docs">
+  <meta property="og:description" content="Rainyday boots on QEMU&#39;s virt machine and runs Alpine Linux there from a disk. It has not run on a real board.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/platforms/aarch64/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/swap/">Swap and sleep</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How Windows programs run</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/other-processors/">Other processors</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/first-change/">Your first kernel change</a></li>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="64-bit-arm-aarch64">64-bit ARM (aarch64)</h1>
+<p>Rainyday boots on QEMU's <code>virt</code> machine and runs Alpine Linux there from a
+disk. It has not run on a real board.</p>
+<h2 id="what-works">What works</h2>
+<ul>
+<li>Processors from the Cortex-A57 on, starting at either privilege level a
+loader may use.</li>
+<li>Several processors, and both generations of ARM's interrupt controller.</li>
+<li>Starting with a device tree, or by UEFI with ACPI.</li>
+<li>PCI: SATA, NVMe, virtio and e1000, with message interrupts.</li>
+<li>A screen that the firmware set up, with a console on it.</li>
+<li>Hibernation, and suspend to RAM.</li>
+<li>PCI cards put in and taken out while it runs.</li>
+<li>The IOMMU (SMMUv3), and behind it <a href="../../drivers/device-gate/">drivers as
+processes</a>: USB keyboards, mice and disks.</li>
+<li><a href="../../security/#side-channels">Protection against side channels</a>,
+where Arm lists the processor as affected.</li>
+</ul>
+<h2 id="built-by-pxx">Built by pxx</h2>
+<p>pxx builds this kernel as well. In QEMU it starts on all twelve machines that
+are tested, and passes all but a few unit tests, which miss a time limit: its
+code is slower than clang's. That was seen on 24 December 2026; it is not among
+the tests that run for every change.</p>
+<pre><code class="language-sh"><div class="highlight"><pre><span></span>make<span class="w"> </span>-C<span class="w"> </span>kernel<span class="w"> </span><span class="nv">PXX</span><span class="o">=</span><span class="nv">$HOME</span>/pxx/compiler/pascal26<span class="w"> </span><span class="nv">PROFILE</span><span class="o">=</span>aarch64<span class="w"> </span>-j4
+</pre></div>
+</code></pre>
+<h2 id="what-is-missing">What is missing</h2>
+<p>Graphics drivers, NetBSD's drivers, <code>/dev/kvm</code> and the Windows layer. IOMMUs
+older than SMMUv3. Real boards.</p>
+<h2 id="build-and-try">Build and try</h2>
+<p>As the <a href="../other-processors/#build-and-try">other processors</a>, with <code>aarch64</code>
+as the name. The kernel, <code>Image</code>, is in the format Linux uses, so any loader
+that starts an ARM Linux can start it.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/platforms/other-processors/">← Other processors</a>
+    <a class="next" href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3 →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

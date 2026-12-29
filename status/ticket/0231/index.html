@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0231 Neovim&#39;s LuaJIT crashes under NOT — Rainyday</title>
+  <meta name="description" content="Neovim 0.13: LuaJIT faults reading a stray address, then an exception nothing handles">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0231/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0231 Neovim&#39;s LuaJIT crashes under NOT — Rainyday">
+  <meta property="og:description" content="Neovim 0.13: LuaJIT faults reading a stray address, then an exception nothing handles">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0231/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0231/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0231</span> Neovim&#39;s LuaJIT crashes under NOT</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">bug · proc · priority 3 · opened 2026-12-28</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0083/">0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an OT personality with the ReactOS userland)</a></p>
+  
+  <blockquote><p>Neovim 0.13: LuaJIT faults reading a stray address, then an exception nothing handles</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-28: opened.</li>
+<li>2026-12-28: 12-28: apps-check neovim (Neovim 0.13 headless). Imports now resolve (impfix's API sets, not-winrt's dbgcore.dll) and libuv's pipes attach (FILE_SKIP_COMPLETION_PORT_ON_SUCCESS kept). Then lua51.dll+0x619ed reads a stray address (0x1c816c4c8, 0x7f22a1e96240: in no mapping; rdx 0x56107188d19b, hash-like), stack lua51+0x2d7c3, +0x4c322, +0x6030d, +0x60e6a, ucrtbase+0xb5748; next an exception 0xf3ed5b20 raised at kernel32+0x7309 (RaiseException) goes unhandled. LuaJIT on x64 Windows throws its errors as SEH exceptions and unwinds through its own frames' unwind data: suspect ReactOS's x64 unwinder (RtlUnwindEx/RtlVirtualUnwind) on LuaJIT's frames, or a value LuaJIT expects from the first fault's handling. Trace job 20261228-082619-34f8 (NOT_TRACE with the VM calls: nothing odd around it). Next: disassemble lua51.dll at 0x619ed and 0x2d7c3; a LuaJIT test program (pcall(error)) under NOT.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0231-neovim-s-luajit-crashes-under-not.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

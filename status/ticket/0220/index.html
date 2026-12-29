@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0220 otvdm&#39;s exit hangs now and then after a Win16 program started a 32-bit one — Rainyday</title>
+  <meta name="description" content="otvdm&#39;s call_exit thread&#39;s exit() and an exiting task thread holding the loader lock: otvdm sometimes never ends after a Win16 program WinExec&#39;d a 32-bit one (apps-check win16exec, 0218)">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0220/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0220 otvdm&#39;s exit hangs now and then after a Win16 program started a 32-bit one — Rainyday">
+  <meta property="og:description" content="otvdm&#39;s call_exit thread&#39;s exit() and an exiting task thread holding the loader lock: otvdm sometimes never ends after a Win16 program WinExec&#39;d a 32-bit one (apps-check win16exec, 0218)">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0220/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0220/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0220</span> otvdm&#39;s exit hangs now and then after a Win16 program started a 32-bit one</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-26</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>otvdm&#39;s call_exit thread&#39;s exit() and an exiting task thread holding the loader lock: otvdm sometimes never ends after a Win16 program WinExec&#39;d a 32-bit one (apps-check win16exec, 0218)</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-26: opened.</li>
+<li>2026-12-26: 12-26: cause found (job 00d7, NOT_TRACE locks): otvdm's own race, not NOT's. WINOLDAP's task (it watched the WinExec'd cmd.exe) takes the Win16 lock back (RestoreThunkLock) and calls ExitThread holding it, so its LdrShutdownThread waits for the loader lock; the Win16 program's task, exiting at the same moment, holds the loader lock in its DLL_THREAD_DETACH (TASK_ExitTask) and waits for the Win16 lock. Windows' loader holds its lock over thread-detach as well, so the race is there too. user/win16exec.c now waits 3 s after its child's file before it ends: 4 of 4 PASS (36dc 523a 3b0c 77bf); win16exec back in apps-check's default set. Upstream (winevdm winoldap.c: ReleaseThunkLock before ExitThread) would fix it for real.</li>
+<li>2026-12-26: open -&gt; done. otvdm's race; the test sidesteps it</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0220-otvdm-s-exit-hangs-now-and-then-after-a-win16.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

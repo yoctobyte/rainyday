@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0205 packet sockets: the mmap ring (TPACKET), so tcpdump runs — Rainyday</title>
+  <meta name="description" content="tcpdump stops at the mmap of its ring; plain recvfrom on packet sockets works">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0205/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0205 packet sockets: the mmap ring (TPACKET), so tcpdump runs — Rainyday">
+  <meta property="og:description" content="tcpdump stops at the mmap of its ring; plain recvfrom on packet sockets works">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0205/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0205/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0205</span> packet sockets: the mmap ring (TPACKET), so tcpdump runs</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · net · opened 2026-12-24</span></p>
+  
+  
+  <blockquote><p>tcpdump stops at the mmap of its ring; plain recvfrom on packet sockets works</p></blockquote>
+  <p>tcpdump (libpcap 1.10) stops at &quot;can't mmap rx ring: No such device&quot;:
+packet sockets work here with recvfrom, but libpcap wants
+PACKET_VERSION, PACKET_RX_RING and an mmap of the ring, and has no other
+way. (Before that it stopped at SIOCETHTOOL's ENOTTY; now EOPNOTSUPP.)</p>
+<p>Needed: TPACKET_V2 and V3 rings (libpcap tries V3 first), poll on them,
+PACKET_STATISTICS, and classic BPF filters on the socket
+(SO_ATTACH_FILTER: see whether packet sockets take them).</p>
+<p>Done when: <code>tcpdump -ni eth0 icmp</code> shows a ping in Alpine, and a test
+reads packets from a ring.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: done: TPACKET_V2 receive ring in net/packet.c (libpcap tries V3, then takes V2), PACKET_STATISTICS, RESERVE, IGNORE_OUTGOING, unknown options refused; lo's packets reach packet sockets; BPF's protocol load in host order. packettest; tcpdump 4.99.6 in Alpine captures on eth0, any and lo, and writes and reads a pcap file. Not there: TPACKET_V3, the send ring, fanout</li>
+<li>2026-12-24: open -&gt; done. packettest, tcpdump</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0205-packet-sockets-the-mmap-ring-tpacket-so-tcpdump.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0163 Audit Rainyday against other kernels&#39; exploits; Rainyday as a gate host (plan) — Rainyday</title>
+  <meta name="description" content="use other kernels&#39; exploits as audit questions for Rainyday&#39;s design (Dirty Wrap found a real GPU userptr hole, 0bb6ed2); long-term, Rainyday as the fleet&#39;s internet-facing gate">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0163/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0163 Audit Rainyday against other kernels&#39; exploits; Rainyday as a gate host (plan) — Rainyday">
+  <meta property="og:description" content="use other kernels&#39; exploits as audit questions for Rainyday&#39;s design (Dirty Wrap found a real GPU userptr hole, 0bb6ed2); long-term, Rainyday as the fleet&#39;s internet-facing gate">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0163/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0163/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0163</span> Audit Rainyday against other kernels&#39; exploits; Rainyday as a gate host (plan)</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">plan · security · priority 30 · opened 2026-12-18</span></p>
+  
+  
+  <blockquote><p>use other kernels&#39; exploits as audit questions for Rainyday&#39;s design (Dirty Wrap found a real GPU userptr hole, 0bb6ed2); long-term, Rainyday as the fleet&#39;s internet-facing gate</p></blockquote>
+  <p>A plan, not started: tokens were short on 2026-12-18. The aim is to fix bug classes in the design, not to get quick results.</p>
+<h2 id="lesson-2026-12-18">Lesson (2026-12-18)</h2>
+<p>Linux's Dirty Wrap (CVE-2026-145930, kTLS: a write through a page-cache page shared with a socket) is unrelated to Rainyday's code. Asking &quot;does our design have this class?&quot; still found a real hole. A read-only GPU userptr (<code>dribuf_userptr</code>) pinned any readable page, including a read-only file's cached page and the zero page, and the device could write it. Fixed and the rule written down in 0bb6ed2 (docs/design.md, &quot;file data is copied, never shared with pipes or sockets&quot;).</p>
+<p><strong>Practice:</strong> each notable Linux/BSD/Windows kernel CVE is a free threat model. For each one, name its class, check whether Rainyday's design allows it, and write down the rule that rules it out (docs/design.md), or fix the code and add a test.</p>
+<h2 id="part-1-backlog-of-classes-to-audit">Part 1: backlog of classes to audit</h2>
+<p>One finding each, here or in its own ticket:</p>
+<ul>
+<li>[x] page-cache writes through shared pages (Dirty Pipe / Copy Fail / Dirty Frag / Dirty Wrap): 0bb6ed2</li>
+<li>[x] use-after-free in reference counting (file, inode, mm, and the dri request lifetimes): 2026-12-22/23, the irqfd hook and static buffers fixed (39a6599, 42e1a70); the rest in order (see the log)</li>
+<li>[x] TOCTOU on user memory (double fetch in ioctl arguments, DRIHOST_ACCESS): 2026-12-22/23, no hole (see the log)</li>
+<li>[x] namespace/credential confusion (setuid, CAP_SYS_ADMIN gates, fd passing): no hole found, 2026-12-23 (see the log)</li>
+<li>[x] integer overflow in sizes and offsets (mmap, lseek, copy paths): <strong>a real hole</strong>, see the log of 2026-12-22</li>
+<li>[x] DMA/IOMMU: device-gated memory and VFIO (what a device can still reach): one ordering hole fixed, 2026-12-23 (see the log)</li>
+<li>[~] speculative execution / side channels: 2026-12-23, told as it is; mitigations wait on the owner's scope (see the log)</li>
+</ul>
+<h2 id="part-2-rainyday-on-the-gate-long-term">Part 2: Rainyday on the gate, long term</h2>
+<p>The gate host is a small ARM board that serves web apps and VPNs. Paths:</p>
+<ol>
+<li><strong>aarch64 port</strong> (docs/design.md <code>sbc</code> profile, never tried). Pi 5 caveat: Ethernet/USB/GPIO sit behind the RP1 on PCIe. Could start under QEMU <code>virt</code>.</li>
+<li><strong>x86 first, on the nuc</strong> (already a Rainyday test box): bring up the services one at a time. The present gate stays in use all along.</li>
+<li>A <strong>headless server config</strong> with <code>CONFIG_DRI</code> off (pc.mk builds it in unconditionally; <code>/dev/dri-host</code> appears even without a GPU).</li>
+</ol>
+<p>Done when: Part 1's backlog has a finding per class, and Part 2 has a chosen path with its first step done.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-18: created from the Dirty Wrap discussion (fleet-notes session).</li>
+<li>2026-12-22: integer overflow in sizes and offsets. <strong>Found a kernel write anywhere.</strong>
+<ul>
+<li><code>pwrite(fd, buf, 0x2000, -4096)</code> on a RAM file (tmpfs, /tmp) reached ramfs's <code>fs_write</code> with offset 0xFFFFFFFFFFFFF000. <code>pread</code>/<code>pwrite</code> never refused a negative offset, and <code>file_write</code> limited only by RLIMIT_FSIZE, which is unlimited by default.</li>
+<li><code>off + n</code> wrapped to 0x1000, so the page array was grown to one page and then indexed with page 2^52-1: an unprivileged write at an address the caller chooses. copy_file_range's offsets went the same way.</li>
+<li>Fixed as Linux does:
+<ul>
+<li><code>rw_user</code> refuses an offset past INT64_MAX (EINVAL; /proc/pid/mem exempt, its offsets are addresses) and an end past INT64_MAX (EINVAL, as <code>rw_verify_area</code>).</li>
+<li><code>file_write</code> trims to INT64_MAX.</li>
+<li>ramfs's <code>fs_write</code> refuses a wrapping sum itself.</li>
+<li>copy_file_range: EINVAL for a negative offset, EOVERFLOW for a wrapping end, trimmed at INT64_MAX.</li>
+<li>sendfile: EINVAL for a negative offset.</li>
+<li>lseek: overflow-checked (EINVAL).</li>
+<li>mmap: EOVERFLOW for a file range that wraps.</li>
+<li>DRIHOST_CONSOLE's memfd range: the same wrapping sum, now checked as <code>len &gt; size - off</code>.</li>
+</ul>
+</li>
+<li>Looked at and fine: fallocate (capped at 2^62), fs_read (bounded by size and npages), blkdev_file_rw, the device mmaps (fb, dribuf, vfio's bar_region, KVM's run pages), the DRI server's mmap answer (take_map).</li>
+<li>Test: user/lfsofftest.c (in units.sh), which also passes on Linux tmpfs (LFSDIR=/dev/shm).</li>
+<li><strong>Rule:</strong> an offset or size from user space is compared as <code>x &gt; limit || n &gt; limit - x</code>, never as <code>x + n &gt; limit</code>.</li>
+</ul>
+</li>
+<li>2026-12-22: use-after-free class, begun. Refcount overflow (the Linux f_count class): struct file's refs is an int; what a user can make of one file is bounded far below 2^31: descriptors NPROC (512) x NFILE (1024), mappings NPROC x MAX_MAP_COUNT (65530: about 33.5 million), SCM_RIGHTS in flight per uid by RLIMIT_NOFILE (root exempt, as Linux). epoll keeps no reference and a file's last close takes its entries out (epoll_forget), as Linux's eventpoll_release. Found and fixed with <a href="/rainyday/status/ticket/0166/">0166</a>'s irqchip (39a6599): the KVM irqfd hook, from an interrupt handler on another CPU, wrote into the irqfd slot while the VM could be going (now it only raises the deferred pass); the eventfd count updated without atomics from an interrupt handler (a signal lost or a read seeing a torn count); and two static ioctl buffers (KVM GET/SET_IRQCHIP, GSI routing) that a copy sleeping on a page fault left to another VM's ioctl: one VM could read back another's chip state. Rule: no static buffer across a user copy; an interrupt handler touches only what it holds.</li>
+<li>2026-12-22: the static-buffer rule swept over the kernel (every function-local static array or struct). Four more across a user copy, all KVM's, all cross-VM: KVM_GET_XSAVE (a guest's FPU and vector registers, where AES keys live, could be copied out to another VMM whose copy slept meanwhile), KVM_SET_XSAVE (another tenant could plant register state in a VM), KVM_GET_LAPIC and KVM_SET_LAPIC: now a buffer per call. The rest (network and nft messages built from kernel buffers with no sleep between, random_init's scratch, the kernel profile's report, mount_root's name) hold nothing of one user's across another's copy.</li>
+<li>2026-12-23: namespace/credential confusion. No hole found; why, per Linux's classes:
+<ul>
+<li>unprivileged user-namespace root (most of Linux's recent local root bugs: a namespace's CAP_SYS_ADMIN reaching mount, netfilter, or bpf code): ruled out by design. User namespaces are for the privileged only, map ids as they are, and no capability is gained in one (ns.c). New: the sysctls of <a href="/rainyday/status/ticket/0190/">0190</a> are global, and another network namespace's writes are EOPNOTSUPP (as forwarding).</li>
+<li>setuid exec: no gain under a tracer without CAP_SYS_PTRACE, under no_new_privs, or from a nosuid mount (cred_exec). The descriptor table and signal handlers are unshared at exec, so a CLONE_FILES sibling cannot read what the set-id program opens or plant descriptors in it. The other threads are ended, and the cred guard is held across the sleeps. Linux's LSM_UNSAFE_SHARE (a CLONE_FS sharer chdir/chroot-ing under it) cannot arise: cwd and root are per process (CLONE_FS copies; for threads a correctness gap, not a security one).</li>
+<li>fd/credential passing: SCM_CREDENTIALS are the sender's own ids, filled in by the kernel, never the message's. SO_PEERCRED is the connecter's. SCM_RIGHTS was checked with the refcount class.</li>
+<li>forged uevents (udev's CVE-2009-1185): a user-space send on NETLINK_KOBJECT_UEVENT needs CAP_NET_ADMIN and carries its own port, so it cannot pass as the kernel's (port 0). This matters for <a href="/rainyday/status/ticket/0190/">0190</a>'s hotplug helper: when it comes, it may run only for the kernel's own events.</li>
+</ul>
+</li>
+<li>2026-12-23: DMA/IOMMU. <strong>Fixed:</strong> VFIO_IOMMU_UNMAP_DMA (and a failed MAP_DMA's undo) unpinned each page before the IOTLB flush. A page its process had already unmapped (the DMA pin its last hold) went free while the device's IOTLB could still reach it, and the frame could be given out again before the flush. Now unmapped, flushed, then unpinned, 64 pages at a time (Linux's order). Checked and in order:
+<ul>
+<li>MAP_DMA takes the process's own pages only (no VMA_IO, PROT_WRITE for DMA_WRITE) and copies a shared private page first, then pins it (ticket <a href="/rainyday/status/ticket/0056/">0056</a>'s frame_pin: no copy on write after).</li>
+<li>RMRR ranges can't be mapped over or unmapped.</li>
+<li>A container's domain is freed only after its devices left. A released or killed driver's device loses bus mastering and interrupts, gets an FLR where it can, and a USB controller is halted, before its pages go.</li>
+<li>Without an IOMMU, a gated device needs CAP_SYS_RAWIO, and says that its DMA reaches all memory.</li>
+<li>DRI userptr pages a GPU driver maps take that driver's own MAP_DMA pin.
+Tests: vfiotest, dmaforktest, usbtest and usbstoragetest with IOMMU=1 (and invariants=20) ok; pxx builds.</li>
+</ul>
+</li>
+<li>2026-12-23: use-after-free, finished.
+<ul>
+<li>DRI requests (dev/dri.c): a request taken by the server is waited for killably. On SIGKILL it is marked abandoned, and its caller pointer and held mm go at once, so the server's DRIHOST_ACCESS can no longer reach the caller. Its answer frees it. A dying host fails every queued and taken request (fail(): freed if nobody waits, else ENODEV and woken). A client's close only queues a release; the host and client structures are refcounted (host_put).</li>
+<li>mm: /proc/PID/mem is bound at open to the memory the target has then (mm_hold, Linux's mem_open), checked once as the opener. A descriptor kept across an exec, or passed to a set-id program, reaches only the old image (mempodipper). A held mm cannot be confused with a new one at the same address.</li>
+<li>inodes: a forced ext2 unmount keeps its inodes allocated for the files still pointing at them (gone, read-only).</li>
+</ul>
+</li>
+<li>2026-12-23: TOCTOU/double fetch, finished. A sweep for functions that copy from the same user address twice found 23. Most are switch statements whose cases fetch once each (ioctl handlers, setsockopt). The rest, read one by one:
+<ul>
+<li>take_mnt_id_req: the size is read first, then the struct with its size again; the second size is never used.</li>
+<li>get_addr: an IPv6 address's family is read twice, and the address is taken as IPv6 either way.</li>
+<li>rulsw's CONTINUE/SETCTX: one fetch each, into a kernel buffer, and ctx_load forces CS/SS to the user selectors, masks RFLAGS as sigreturn does, and takes a user RIP only.</li>
+<li>vfio SET_IRQS and KVM: checked on 12-22.
+DRIHOST_ACCESS looks its request up again for every page (a copy may sleep) and holds its own reference on the client's mm. The client's proc is used only while it still has that mm (uvm_access checks t-&gt;mm == m after each fault; proc slots are static, and a held mm cannot be reused).</li>
+</ul>
+</li>
+<li>2026-12-23: side channels. Rainyday mitigates none: no KPTI, so on a Meltdown CPU any process reads all kernel memory, other processes' included, through the direct map; no retpolines or IBPB/STIBP, no MDS buffer clearing (VERW), no L1TF handling for KVM guests. Now told as it is: /sys/devices/system/cpu/vulnerabilities/{meltdown,spectre_v1,spectre_v2,spec_store_bypass,l1tf,mds} (Linux's files, read by lscpu and the checkers; on Intel by IA32_ARCH_CAPABILITIES' RDCL_NO/SSB_NO/MDS_NO, AMD/Hygon not affected by Meltdown/L1TF/MDS; another vendor: no files), and a boot line, &quot;CPU flaws not mitigated: ...&quot;. Seven's Xeon E5645: all six Vulnerable, as its Linux says (mitigated there).
+<strong>For the owner (morning):</strong> the scope. Default taken: told, not mitigated. The order I would do them in, if wanted: (1) KPTI on CPUs without RDCL_NO (the big one: any process reads the kernel; costs a CR3 switch per entry); (2) VERW on return to user where MDS applies (cheap); (3) IBPB on a switch between processes of different users, and retpolines (a compiler flag for gcc; pxx would need them too); (4) KVM's L1D flush on VM entry. The NUC's and ford's CPUs decide how much of it matters on our own boxes.</li>
+<li>2026-12-23: Part 2, a first step that serves any path: kernel/config/server.mk (<code>make PROFILE=server</code>): pc without DRI, FB, RULSW, USBFS and KVM; the screen console, input and usbhid stay. Builds with gcc (no warnings, 1.26 MB) and pxx; multinictest, tcptest, sysctltest and closetest pass on it. <strong>For the owner (morning):</strong> which path for the gate: 1 (aarch64: the ports session has it running on QEMU now), 2 (x86 on the NUC, a service at a time), or both with this profile. Not chosen: hardware and the gate's services are the owner's.</li>
+<li>2026-12-23: found under <a href="/rainyday/status/ticket/0158/">0158</a>: the pxx-built kernel calls another object's function through an 8-byte pointer pxx puts in .data (R_X86_64_64 on a slot, call *slot(%rip)): about 9800 writable code pointers (clock_ns's at 0xffffffff802bf018, for one), each a target for a kernel write primitive (overwrite, then any syscall reaching the call jumps there). The gcc-built kernel has none. Fix on pxx's side (direct call rel32: sent to the pxx session with <a href="/rainyday/status/ticket/0158/">0158</a>'s cases); a stopgap on ours if it lingers: the slots in a section of their own, read-only after boot as .rodata is. Not exploitable without a write bug, but it turns one into control of the kernel.</li>
+<li>2026-12-23: side channels, a plan with costs for the owner (no code yet).
+Our baseline: getppid 0.56 us (gcc kernel), 1.26 (pxx); a pipe round trip 6.7 / 14.4 us (<a href="/rainyday/status/ticket/0158/">0158</a>).
+<ol>
+<li><strong>KPTI</strong> (Meltdown; only CPUs without RDCL_NO: Intel before Cascade Lake/Ice Lake, so seven's Xeon E5645 and the NUC's Broadwell; not AMD, so not ford). User mode runs on page tables that map only the entry trampoline, the IDT/GDT/TSS and the per-CPU entry stack; every entry and exit switches CR3. With PCID (both Intel boxes have it), two tagged address spaces per process and no TLB flush on the switch: the published cost of a CR3 write is ~200-300 cycles, so ~0.1-0.2 us per syscall round trip (two writes) at these clocks: getppid +20-35% on gcc, +10-15% on pxx; interrupts and page faults pay it too. Without PCID: a TLB refill after every entry, several times that. Work: the trampoline (entry.S's syscall, interrupt and exception entries; the NMI and #DB/#MC paths on their own stacks are the hard part), the shadow user page tables kept in step with every user mapping change (one more top-level table per mm: user PML4 entries copied, kernel ones replaced), PCID management (ASIDs per mm per CPU), and switching it off on RDCL_NO CPUs and by rainyday.pti=off. About 2-3 days; the riskiest of these (every entry path).
+Step 0, before deciding: a boot-time measurement (1000 CR3 writes with and without PCID's no-flush bit, rdtsc) printed on seven and the NUC, so the cost is ours, not the literature's.</li>
+<li><strong>MDS/TAA buffer clearing</strong> (VERW on return to user and before entering a guest, where MD_CLEAR and the CPU's flaws say so): ~20-50 cycles per return, a few lines in the exit path. Cheap: worth doing with or without KPTI.</li>
+<li><strong>Spectre v2</strong>: IBPB at a switch between different users' processes (and into a KVM guest), STIBP where SMT is on; retpolines or eIBRS for the kernel's indirect calls (gcc: -mindirect-branch=thunk-extern plus thunks; pxx would need the same option, and its ~9800 call slots from <a href="/rainyday/status/ticket/0158/">0158</a> make it worse: every cross-object call is indirect). IBPB costs thousands of cycles but only on those switches.</li>
+<li><strong>Spectre v1</strong>: array_index_nospec at the user-controlled indexes found by the <a href="/rainyday/status/ticket/0163/">0163</a> sweep (syscall tables, fd tables, ioctl tables). Small, mechanical, nearly free.</li>
+<li><strong>SSB</strong>: prctl(PR_SET_SPECULATION_CTRL) per process (SSBD in SPEC_CTRL on switch), off by default as Linux's; seccomp processes on.</li>
+<li><strong>L1TF</strong> for KVM guests: L1D flush on VM entry (MSR 0x10B) on affected CPUs: only when guests run.
+Suggested order: 2 and 4 now (cheap, small); step 0 of 1, then 1 if the owner wants Intel boxes before Cascade Lake served as multi-user hosts; 3 with 1; 5 and 6 when asked. Each told in /sys/devices/system/cpu/vulnerabilities as it lands.</li>
+</ol>
+</li>
+<li>2026-12-23: the pxx kernel's call slots: since pxx 0ac8f7f876 no call reads them (9937 indirect calls -&gt; 0); they stay in .data until pxx drops the call-only ones (in progress), then only stored function addresses remain, as in gcc's .data.</li>
+<li>2026-12-23: pxx master 3ebdef6834 drops call-only slots: words in the kernel's .data holding a function's address 239 (0ac8f7f876) -&gt; 9 (gcc's kernel: 36, its tables of handlers); no indirect calls; 8 units pass. The writable-code-pointer finding is closed with the next frozen pxx.</li>
+<li>2026-12-23: decided (the owner let me decide this one, directly): side channels mitigated, in the order of the plan above. Now: (2) VERW on return to user and before a guest where MDS/TAA apply, and (4) array_index_nospec at the user-controlled table indexes. Then KPTI's step 0 (the CR3 cost measured on seven and the NUC), then (1) KPTI itself, on by default on CPUs without RDCL_NO, as Linux's default; with (3) IBPB/retpolines after it; (5) and (6) when asked. All behind Linux's boot switches (mitigations=off, nopti, ...), each told in /sys/devices/system/cpu/vulnerabilities as it lands. Why: the assurance goal is isolation, and on the NUC's and seven's CPUs any process now reads the kernel; the cheap ones first, the costly one measured before it lands. The gate-path question (Part 2) stays the owner's: not one of the questions handed to me.</li>
+<li>2026-12-23: (2) and (4) done. MDS/TAA: VERW (memory operand) on both ways back to user mode (entry.S's MDS_CLEAR: SYSRET and IRETQ to ring 3) and before each VM entry (vmx_entry.S), when the CPU has MDS and its microcode MD_CLEAR (CPUID 7 EDX 10); mds=off or mitigations=off leave it off, mds=force turns it on (a test: VERW is harmless without the microcode). The mds file then says 'Mitigation: Clear CPU buffers; SMT vulnerable', as Linux's. Seven's Xeon has no MD_CLEAR microcode, so there it stays off and 'Vulnerable'; with mds=force: 10 units (kvmtest, misctest's new mds check, closetest, tcptest, pipesztest, sigtest, ptracetest, smptest, sigbustest, fusetest) pass on the gcc and pxx kernels, pipe round trip 6.98 / 12.75 us against 7.00 / 13.73 without (in the noise). Spectre v1: kernel/nospec.h (Linux's generic array_index_nospec); the syscall number masked before dispatch's switch (every arch's numbers below 1024), the descriptor in fd_peek. Left of (4): the ioctl and other user-indexed tables of the sweep; spectre_v1 stays 'Vulnerable' until they are done. aarch64 and riscv64 build. Next: KPTI's step 0.</li>
+<li>2026-12-23: KPTI's step 0: cr3bench (a boot switch, cpu.c) on seven's Xeon E5645 under KVM (EPT), 3 boots: a CR3 write 233-268 cycles; with a flush, touching 64 pages after it costs 2579-2794 against 1099-1147 for the touches alone (the refill: ~23 cycles a page through EPT's two-level walk); PCID's no-flush write 202-206 cycles, + the touches 1162-1188 (no refill). So KPTI with PCID costs ~410 cycles per system call round trip (two writes), ~0.17 us at 2.4 GHz: getppid +30% (gcc, 0.56 us), a pipe round trip (four calls) ~+10%; without PCID each entry also refills what the call touches. Decided: KPTI with PCID, on by default where the CPU lacks RDCL_NO (seven, the NUC), nopti/mitigations=off to leave it off; without PCID still on (Linux's default). The NUC's own numbers when it is free (rainyday-userspace has it for <a href="/rainyday/status/ticket/0169/">0169</a> now).</li>
+<li>2026-12-23: (1) KPTI, first stage, pti=on (off by default until the soak and PCID): kernel/arch/x86_64/{entry.S,cpu.c,vm.c,boot.S,vmx_entry.S}. A process's top tables are a pair, 8 KiB aligned (frames_alloc_contig): the kernel's and, 4 KiB above, the user's, whose kernel half holds only entry.S's code, kpti_area (a page per CPU: syscall slots, kernel CR3, TSS, the entry stack TSS.rsp0 points at), the IDT and GDT (kpti_tables, page-exclusive) and the IST stacks. User-half PML4 entries are copied into the user's table as walk/walk_pd make them. Entry: SYSCALL loads the kernel CR3 from its CPU's slot with rsp as scratch; a trap from user mode switches, then moves its frame from the entry stack to the process's kernel stack. Exit (SYSRET and IRETQ to ring 3): on to this CPU's entry stack (the TR selector says which), CR3's bit 12 set, VERW, back. An NMI, #DF or #MC in the window between switch and return finds the user's tables: the kernel's again, and an NMI that returns (S3's parking) puts them back. boot_pml4 now 8 KiB aligned. meltdown says 'Mitigation: PTI'. seven: 15 units (misctest closetest tcptest pipesztest sigtest ptracetest smptest sigbustest fusetest kvmtest mmaptest proctabletest vdsotest syscall32test nxtest) pass with KPTI off on the gcc and pxx kernels, with pti=on on both at 1 CPU and on gcc at 4 CPUs; pxx at 4 CPUs: smptest's timing check failed once (seven busy: pxx's pipe round trip 22.8 us without KPTI, 21.2 with). Cost without PCID: gcc's pipe round trip 6.83 -&gt; 14.30 us. Next: PCID (kernel PCID 1, user 2, no-flush switches), then a soak, then on by default.</li>
+<li>2026-12-23: KPTI with PCID: the kernel's tables PCID 1, the user's 2; entering keeps both (no-flush), a process switch flushes 1 and has the next way out flush 2, and any invlpg or shootdown here marks 2 for a flush on the way out (kpti_user_flush). CR4.PCIDE per CPU at its first switch after KPTI is on (CR3's PCID still 0 then); S3 and new CPUs get it with CR4 while their CR3's PCID is 0. nopcid: without. seven: 21 units (the 15, plus cowwritetest zeropagetest mprottest thptest dmaforktest vmatest) pass on the gcc and pxx kernels with KPTI off, pti=on and pti=on nopcid, each at 1 and 4 CPUs, no panic. Pipe round trip, gcc: 7.99 us off, 9.21 with PCID (+15%), 11.48 without; pxx: 13.98, 18.13, 18.75 (a noisy run). Next: a soak with pti=on (kernelhost's stress), then on by default where Meltdown applies.</li>
+<li>2026-12-23: fix: the 8 KiB aligned .bss (for boot_pml4) made GNU ld skip a page in memory but not in the file, and a multiboot loader copies the file flat: .data a page off, the gcc kernel faulting before its first line. main booted only because the text happened to end where both agreed (it broke with the next change to the text). The .bss is 4 KiB aligned again; boot_pml4 may sit at any page, entry.S's kernel-mode check compares with its address (KPTI_BOOTCR3) instead of relying on bit 12. The gcc link now fails if the loaded segments are not flat in the file (arch.mk LINK_CHECK). seven: 18 units on gcc and pxx, KPTI off and pti=on, 1 and 4 CPUs.</li>
+<li>2026-12-23: soak (seven, KVM, gcc kernel at bf6f8d21 + the work tree then, pti=on with PCID, 4 CPUs): kernelhost's stress, 42 kernel builds on Rainyday with processes churning, 0 bad, no panic; MemFree 1784624 -&gt; 1783352 kB. Decision (auto-decide, 12-23): pti stays off by default until a boot on real hardware (the NUC, unreachable tonight; QEMU alone missed a ford boot regression before); then on by default where the CPU is Meltdown-affected (Intel without RDCL_NO), pti=off/nopti/mitigations=off to turn it off.</li>
+<li>2026-12-24: 12-24: (4) Spectre v1, the user-indexed tables of the sweep: array_index_nospec after each bound check at the signal actions (signal_send_info, kill, rt_sigaction), prlimit's resource, /dev/pts/N (pty_slave), KVM's memory slots (SET_USER_MEMORY_REGION, GET_DIRTY_LOG) and vCPU ids, set/get_thread_area's GDT slot, x86-64 PEEKUSER/POKEUSER (registers and debug registers), evdev's EVIOCGBIT/EVIOCGABS/EVIOCSABS and uinput's UI_SET_*BIT. 11 units (sigtest ptracetest kvmtest wow64test misctest inputtest ptyfulltest rlimittest sigiotest syscall32test smptest) pass on gcc and pxx at 1 and 4 CPUs, kmalloc.poison and uaccess.strict on. spectre_v1 still says Vulnerable: Linux's 'Mitigation: usercopy/swapgs barriers and __user pointer sanitization' also means an LFENCE after SWAPGS on entry from the kernel and user pointers masked in the copy routines; both left (next). The other ports' ptrace and TLS code is theirs (told).</li>
+<li>2026-12-24: 12-24: (4) Spectre v1 done on x86-64. uaccess.c masks the user pointer after its range check without a branch (user_mask, Linux's mask_user_address: 0 for an address past USER_TOP), in copy_from/to_user, strncpy_from_user, get_user_u32 and cmpxchg_user_u32: every user access goes through them. No SWAPGS anywhere in the kernel (its CPU from the TR), so the SWAPGS variant has nothing to fence. spectre_v1 now says Linux's 'Mitigation: usercopy/swapgs barriers and __user pointer sanitization' (cpu.c's cpu_mitigation: x86-64 only, so i686 stays Vulnerable). misctest checks the file and that kernel and past-the-top addresses are still EFAULT. 20 units pass on gcc and pxx, KPTI off and on, 1 and 4 CPUs. Left of the plan: (3) IBPB/retpolines for spectre_v2.</li>
+<li>2026-12-24: 12-24: (3) Spectre v2, stages 1 and 2. IBPB (CPUID 7 EDX 26, AMD's 0x80000008 EBX 12) at a switch to a process of another euid than the last on that CPU, or to or from one not dumpable, and when another vCPU's VMCS is loaded on a CPU (Linux's 'conditional', a user change counted too). Retpolines in the gcc build: -mindirect-branch=thunk-extern -mindirect-branch-register (clang: -mretpoline-external-thunk), retpoline.S's _<em>x86_indirect_thunk</em>* and RSB filling at each switch; 143 thunk calls, no jump tables; the plain indirect branches left are boot, S3 resume, EFI calls and AML's stack switch (none reachable by a program's training at run time). spectre_v2: gcc 'Mitigation: Retpolines; IBPB: conditional; RSB filling'; pxx (noretpoline.c: pxx cannot emit thunks) 'Vulnerable; IBPB: conditional'. spectre_v2=off, nospectre_v2, spectre_v2_user=off, mitigations=off as Linux. seven (Xeon E5645, -cpu host): 20 units pass on gcc and pxx, KPTI off and on, 1 and 4 CPUs; gcc's 1-byte pipe write+read 1108-1177 ns with spectre_v2=off, 1181-1182 with it (noise). Left: (3) stage 3, IBRS around kernel entry for the pxx kernel (or pxx learns retpolines: the pxx session's); STIBP not set (Linux's 'conditional' too).</li>
+<li>2026-12-24: 12-24: pxx took the retpoline option (-mindirect-branch=thunk-extern -mindirect-branch-register, no jump tables) into their x86 code generation lane; they say when it lands or is parked. Then arch.mk passes it for pxx and uses retpoline.S there too. IBRS on entry (stage 3) waits for that answer.</li>
+<li>2026-12-24 (ports): the user-copy masks of fd91d255 were not in the gcc build: after the range check the compiler knew the mask to be all ones and dropped it (all 5 functions; <code>and</code> with -1 was left). uaccess.c hides the address from the compiler first now, and check-units runs tools/nospec-check.sh, which counts the masks in the generated code (0 of 5 before, 5 now). The same source serves every port; on ARM a CSDB follows the mask, also in array_index_nospec. Code read for each port, 7 tests run on each and on x86-64 with gcc and pxx. The ports' /sys vulnerabilities files say nothing yet; Spectre v2 and Meltdown are not looked at there.</li>
+<li>2026-12-24: KPTI on i686 (kernel/arch/i686/{entry.S,cpu.c,vm.c}), pti=on, off by default as on x86-64 and for the same reason (no boot on real hardware yet). A program's top table has 4 entries, so its user copy is the next 4 in the same page: CR3 with bit 5 set is user mode's, and entry.S reads nothing from memory to know which one it is on. The two level-2 tables of the program's half are the same in both and there from the start: nothing to mirror. The kernel's half holds only entry.S's code, the GDT, IDT and task segments (cpu_tables) and a 4 KiB entry stack per CPU. A trap in the way out itself (a stale segment register) goes back to the user's tables after. No PCID on such CPUs: each way in and out empties the TLB (its cost is not measured). Looked at in QEMU's monitor while a program ran (<code>info mem</code>): with pti=off 1.5 GiB of kernel mappings, with pti=on 196 KiB. The unit list with 1 and 2 CPUs under KVM, archtest with pti=on on q35/max (2 CPUs) and a Pentium II.</li>
+<li>2026-12-24: <strong>ppc64le: Meltdown's cure.</strong> The L1 data cache is emptied as the last thing before each return to a program (entry.S's LEAVE), when the hypervisor says that the CPU needs it (H_GET_CPU_CHARACTERISTICS) and by the way it names (TRIG2, else ORI 30); no_rfi_flush leaves it off, rfi_flush=ori picks the second. On by default, as the hypervisor asks for it. Under QEMU both ways run (archtest power9-flush, power9-flush-ori), but an emulated CPU has no such cache: that it helps, and its cost, only a real POWER9 can tell. A hypervisor that asks but names no way: told as Vulnerable (Linux then reads through a buffer; not done).
+/sys/devices/system/cpu/vulnerabilities on ppc64le (from that call) and aarch64 (CSV2, CSV3 and Arm's list of older CPUs), Linux's texts; the other ports still have no files there.
+<em>Not done:</em> aarch64: KPTI for the few CPUs open to Meltdown (Cortex-A75), the firmware's call against Spectre v2 (Cortex-A57, A72, A73, A75 and others); ppc64le: Spectre v2, the store barrier, the flush at kernel entry and after user copies (CVE-2020-4788).</li>
+<li>2026-12-24: <strong>aarch64: KPTI, Spectre v2's call to the firmware, W^X.</strong> KPTI by pti=on, off by default as on the others until a boot on real hardware (Arm's own CPUs open to Meltdown: the Cortex-A75): a program runs with TTBR1 at kpti_pgd, which has one page of entry.S and nothing else, and with an ASID of its own (TCR_EL1.A1; half as many address spaces keep their number). The kernel's mappings are not global then: vm.c's kernel_tables changes them once at boot, on tables no CPU is using. In QEMU's monitor while a program runs, only that page of the kernel can be read. The unit list (2 CPUs), a Cortex-A72 in archtest, and Alpine from disk pass with it.
+Spectre v2: SMCCC_ARCH_WORKAROUND_1 at each change of address space, where the CPU has no CSV2 and the firmware offers the call (nospectre_v2: not). QEMU's firmware does not: tools/smccc-test.sh puts a stand-in under the kernel that does and shows that the call is made. <em>Not done:</em> the branch history variant (WORKAROUND_3, the loops of newer CPUs), a call when a program jumps to a kernel address.
+W^X always: code and constants read-only, the rest of the image's window and the direct map not for running (ktest=imagewx).</li>
+<li>2026-12-24: <strong>ppc64le: Spectre v2.</strong> At each change of address space the branch predictor's link stack and count cache are flushed (entry.S's flush_branches), where the hypervisor asks for it (H_CPU_BEHAV_FLUSH_COUNT_CACHE), with the CPU's help or entry by entry; nospectre_v2: not. Both ways run in archtest (power9-branches, power9-branches-sw); an emulated CPU predicts nothing, so what they do only a real POWER9 can tell. <em>Not done:</em> the store barrier, the L1 flush at kernel entry and after user copies.</li>
+<li>2026-12-24: <strong>s390x: W^X and Spectre v2.</strong> The image is mapped by pages from the first instruction with translation on (bootmap.c): code read-only and all that runs, constants read-only, data and the rest not for running; it has no second mapping (ktest=imagewx looks at each page). On a CPU with large pages (EDAT) the image's MiBs are by pages too; that has not run, QEMU's emulated CPUs have none.
+Spectre v2 as Linux without its trampolines: a CPU with etokens needs nothing; one with facility 82 only (z13, z14 with the microcode) runs the kernel with branch prediction limited (PPA 12 in, 13 out: entry.S), nobp=0 not, nobp=1 always. No emulated CPU has either facility: what ran is the path (nobp=1, where the instructions do nothing), not the effect. A program is not kept from another program's predictions there. The vulnerabilities files are there; none for spec_store_bypass, of which nothing is known here.</li>
+<li>2026-12-24: <strong>ppc64le: the rest that Linux does.</strong> A store barrier (eieio with its hint) first thing on every way in and last on every way out, always (spec_store_bypass). The L1 data cache flushed on each entry from a program and after each user copy (CVE-2020-4788), where the CPU has a flush and the hypervisor does not say it is not needed; no_entry_flush, no_uaccess_flush and mitigations=off: not. The unit list with every flush on, 2 CPUs: 138 of 139. sleeptest's means were over its limit on a loaded host, never a sleep too short; alone it failed there in the same way about as often with the flushes off. As before, an emulated CPU shows that the paths work, not that the leaks are closed, nor what the flushes cost.</li>
+<li>2026-12-24: <strong>aarch64: Spectre v2 by the branch history, and each CPU asked.</strong> On each entry from a program the history is overwritten by 8, 24 or 32 branches (Linux's counts), cleared by CLRBHB, or by the firmware (SMCCC_ARCH_WORKAROUND_3), as the CPU needs; one with ECBHB or CSV2 3 needs nothing; nospectre_bhb: not. Known CPUs are Arm's own: others open to it without CLRBHB (Ampere's first) are not recognised.
+<em>A mistake in last night's work, corrected:</em> only the boot CPU was asked about its flaws. On a chip with two kinds (a Cortex-A53 that boots, not affected, and A72s that are) nothing would have been done. Now each CPU adds what it has (cpu.c's cpu_flaws_here), the most is done on all, and the vulnerabilities files tell the worst. QEMU cannot mix two kinds in one machine, so that is unproven.
+tools/smccc-test.sh: eight cases, among them a stand-in firmware that calls the CPU a Cortex-A75. The unit list as a Cortex-A76 with pti=on, 2 CPUs: 138 of 139; sleeptest's means were over its limit on a loaded host. Alone, four runs each: 2275 us on average with everything on, 2171 with mitigations=off, and failures both ways.</li>
+<li>2026-12-24: <strong>ARMv7: Spectre v2 and the branch history</strong> (kernel/arch/arm/flaws.c), as Linux does it on 32-bit ARM, by Arm's list of its own CPUs, each CPU asked as it starts. The branch predictor is emptied at a change of address space and when a program was at a kernel address (BPIALL on a Cortex-A12, A17, A73, A75; ICIALLU on an A15, which does it only where the firmware has set ACTLR.IBE: else told as Vulnerable). Eight branches on each entry from a program on an A15, A57, A72; BPIALL on an A73, A75. nospectre_v2, nospectre_bhb, mitigations=off: not; spectre_v2=on: on any CPU, to run the paths. The vulnerabilities files are there, for ARMv6 too (its ARM1176 has none of these).
+Seven tests on a Cortex-A7 and on A15s with spectre_v2=on; an emulated CPU predicts nothing, so again: the paths work, that they help is not shown. <em>Not done:</em> an A57 or A72 in 32-bit mode needs the firmware's call (Vulnerable is said); the A75's Meltdown there. riscv, loongarch64 and MIPS have no files yet.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0163-audit-rainyday-against-other-kernels-exploits-and-a-gate-host-plan.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

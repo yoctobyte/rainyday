@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0206 Programs on cgroups: bpf(2) for devices and packets — Rainyday</title>
+  <meta name="description" content="runc (Docker), crun and systemd give a cgroup its device and address rules as eBPF programs; without bpf(2) no container of theirs starts, and systemd leaves the rules out">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0206/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0206 Programs on cgroups: bpf(2) for devices and packets — Rainyday">
+  <meta property="og:description" content="runc (Docker), crun and systemd give a cgroup its device and address rules as eBPF programs; without bpf(2) no container of theirs starts, and systemd leaves the rules out">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0206/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0206/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0206</span> Programs on cgroups: bpf(2) for devices and packets</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-24</span></p>
+  
+  
+  <blockquote><p>runc (Docker), crun and systemd give a cgroup its device and address rules as eBPF programs; without bpf(2) no container of theirs starts, and systemd leaves the rules out</p></blockquote>
+  <p>On cgroup v2 there is no devices controller: runc, crun and systemd
+(DeviceAllow=) load a small eBPF program and attach it to the cgroup, and
+the kernel runs it at every open and mknod of a device. Without bpf(2)
+runc gives up, so no Docker container started.</p>
+<p><code>kernel/bpfdev.c</code> (CONFIG_BPFDEV) takes programs of type
+BPF_PROG_TYPE_CGROUP_DEVICE alone, and of eBPF what those need: loads from
+the context, moves, arithmetic, jumps forward only (so each ends), exit.
+Anything else is refused at load. bpf(2): PROG_LOAD, PROG_ATTACH,
+PROG_DETACH, PROG_QUERY, PROG_GET_NEXT_ID, PROG_GET_FD_BY_ID,
+OBJ_GET_INFO_BY_FD. Asked at open, mknod and the mount of a block device,
+for the caller's cgroup and those above it: each must agree.</p>
+<p>Done when: <code>user/bpfdevtest.c</code> passes, and <code>docker run</code> works
+(<code>tools/dockercheck-guest.sh</code>).</p>
+<h2 id="packets">Packets</h2>
+<p>systemd (262) asks once whether packet programs (BPF_PROG_TYPE_CGROUP_SKB)
+load, and without them leaves every cgroup program out, its device rules
+too: <code>DevicePolicy=closed</code> did nothing here, and only one line in the
+journal said so (about the firewall). So packet programs, with what
+systemd's use:</p>
+<ul>
+<li>attached for a cgroup's packets out (no: EPERM to the sender) and in
+(no: dropped before the socket), IPv4 and IPv6, lo too. A socket belongs
+to the cgroup it was made in, an accepted one to its listener's, as on
+Linux; it holds that cgroup, and a cgroup its parent.</li>
+<li>maps: BPF_MAP_TYPE_ARRAY and LPM_TRIE (searched one by one: fine for
+systemd's lists, slow for thousands), 4 MiB each at most; helpers:
+map_lookup_elem, skb_load_bytes; the atomic add.</li>
+<li>of struct __sk_buff: len, mark, protocol, ingress_ifindex, ifindex. A
+program that reads another field loads (Linux would take it), and then
+says no to every packet.</li>
+</ul>
+<p><code>user/bpfskbtest.c</code>; with real systemd <code>tools/systemdlimits-guest.sh</code>.</p>
+<p>Not here: programs with BTF, global data and links (libbpf's skeletons),
+so systemd's RestrictNetworkInterfaces= and SocketBindDeny= stay without
+effect, as on any kernel without them; systemd does not say so.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: open -&gt; working. taken by rainyday-2 (branch night); found by Docker on Rainyday (<a href="/rainyday/status/ticket/0164/">0164</a>)</li>
+<li>2026-12-24: bpf(2) for device programs (kernel/bpfdev.c, bpfdevtest); Docker 29.9.3 in Alpine: all 35 checks of tools/dockercheck-guest.sh pass</li>
+<li>2026-12-24: working -&gt; done. Docker runs</li>
+<li>2026-12-24: <a href="/rainyday/status/ticket/0202/">0202</a> -&gt; <a href="/rainyday/status/ticket/0206/">0206</a> (main took the number); open again: systemd's device rules had no effect, for want of packet programs. Those are in, with maps; bpfskbtest, and under systemd 262 DevicePolicy=, DeviceAllow=, IPAddressAllow=/Deny= and IPAccounting= do what they say</li>
+<li>2026-12-24: working -&gt; done. with systemd 262 as it says: tools/systemdlimits-guest.sh passes</li>
+<li>2026-12-25: since these programs a device whose DeviceAllow=char-NAME is not named in /proc/devices is refused (logind's char-drm: GNOME had no GPU; fixed in 2e796674). tools/systemdlimits-guest.sh now checks that every major in /sys/dev is named there, that char-drm is let through, and that another major is refused; the first two fail before that fix.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0206-programs-on-cgroups-bpf-2-devices-and-packets.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

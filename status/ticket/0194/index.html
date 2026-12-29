@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0194 x86-64 kernel image W^X: code read-only, data and the direct map not executable — Rainyday</title>
+  <meta name="description" content="x86-64: the kernel image is mapped writable and executable as a whole (boot.S&#39;s kernel window), and so is its alias in the direct map: code can be overwritten, data run. Found by the ports session (doing the same for i686).">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0194/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0194 x86-64 kernel image W^X: code read-only, data and the direct map not executable — Rainyday">
+  <meta property="og:description" content="x86-64: the kernel image is mapped writable and executable as a whole (boot.S&#39;s kernel window), and so is its alias in the direct map: code can be overwritten, data run. Found by the ports session (doing the same for i686).">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0194/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0194/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0194</span> x86-64 kernel image W^X: code read-only, data and the direct map not executable</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">hardening · arch · opened 2026-12-24</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>x86-64: the kernel image is mapped writable and executable as a whole (boot.S&#39;s kernel window), and so is its alias in the direct map: code can be overwritten, data run. Found by the ports session (doing the same for i686).</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: 12-24: the main part. vm_protect_image (arch/x86_64/vm.c), once on the boot CPU before the others start: in the kernel window (4 KiB pages) the code and read-only data, from __executable_start to the page of kernel_delta, lose write; everything else there (data, bss, the rest of the 64 MiB) gets no-execute. The direct map's 0..4 GiB (boot.S's 2 MiB pages) gets no-execute, and the few 2 MiB pages over the image's code become 4 KiB ones whose code pages lose write. Nothing writes to kernel code at run time (the CPU and S3 trampoline is patched in its copy at 0x7000). The trampoline used to run through boot.S's first PD, the direct map's: it now has its own identity tables (the first 2 MiB executable, the rest of the first GiB not). pxx links without a script and has no symbol for the code's end: arch/x86_64/image-check.sh runs after every link (gcc and pxx) and fails it unless kernel_delta's page is the writable segment's first; the first pxx images had no post-link check at all. ktest=imagewx walks the tables as the CPU does. Tests: ktest=imagewx ok on gcc (1 and 4 CPUs) and pxx (4); gcc's quick list 148/148 at 4 CPUs; 9 units with pti=on; 15 on pxx; check-units. vdsotest failed once along the way, not because of this (5/5 with and without on its own): its 'bad clock' -100 is pid 12's thread clock, valid when the test is pid 12; now -1. Left: the direct map above 4 GiB (arch_direct_map) still runs code (nx_supported is known by then; to be done with the next look), and the trampoline's own tables map the first GiB writable.</li>
+<li>2026-12-24: open -&gt; done.</li>
+<li>2026-12-24: done -&gt; open.</li>
+<li>2026-12-24: 12-24: the direct map above 4 GiB (arch_direct_map, 1 GiB or 2 MiB pages) no longer runs code either (nx_supported is known by then: cpu_init in arch_init_early, before pmm_init); ktest=imagewx also looks at the first address past 4 GiB when it is mapped. ktest=imagewx ok with -m 6G on gcc and pxx; 8 units (oomtest, kvmtest, thptest, mmaptest ...) with -m 6G; i686 and x86-64 build. Left: the trampoline's own identity map keeps its first 2 MiB writable and executable (only the AP and S3 start run on it).</li>
+<li>2026-12-24: 12-24: the start-up map (vm_tramp_tables) runs code from one 4 KiB page now, the trampoline's at 0x7000, not the first 2 MiB: the rest of the first GiB is writable data. That page stays writable as well: the far jump to 64-bit code loads CS with paging on, and the CPU then sets the accessed bit in the trampoline's GDT (type 0x9A), on that page, with no fault handler yet. 8 CPUs online with ktest=imagewx ok (gcc). Nothing left of the ticket's findings.</li>
+<li>2026-12-24: open -&gt; done.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0194-x86-64-kernel-image-w-x-code-read-only-data-and.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0233 ltp syscalls against linux — Rainyday</title>
+  <meta name="description" content="The Linux Test Project&#39;s syscalls set on Rainyday against Linux in the same VMs: what differs, fixed in batches; what is too big, listed here.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0233/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0233 ltp syscalls against linux — Rainyday">
+  <meta property="og:description" content="The Linux Test Project&#39;s syscalls set on Rainyday against Linux in the same VMs: what differs, fixed in batches; what is too big, listed here.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0233/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0233/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0233</span> ltp syscalls against linux</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">task · compat · priority 50 · opened 2026-12-28</span></p>
+  
+  
+  <blockquote><p>The Linux Test Project&#39;s syscalls set on Rainyday against Linux in the same VMs: what differs, fixed in batches; what is too big, listed here.</p></blockquote>
+  <h2 id="how-it-is-run-kept-out-of-the-repo">How it is run (kept out of the repo)</h2>
+<p>LTP 20260930 (ltp-full tarball, sha256 checked), testcases/kernel/syscalls
+built static on seven, 1569 programs, 1552 runtest lines. Each chunk of
+100 runtest lines runs in one VM (busybox initramfs, the tests in it, 180 s
+a test, -m 2G -smp 2): &quot;LTPRES tag rc secs&quot; and the TFAIL/TBROK lines on
+the console. The same chunks on Alpine's linux-lts 6.18 in the same setup,
+then compared by result class (pass, conf, broken, fail). Three VMs at a
+time fit in a 16-20 GB seven job, six do not.</p>
+<h2 id="2026-12-28-runtest-lines-1-600-chunks-00-05">2026-12-28: runtest lines 1-600 (chunks 00-05)</h2>
+<p>Rainyday passed 338 of 600 before, 366 after batches 1-2 (Linux 389).
+Linux's &quot;broken&quot; are mostly modules
+and tools its initramfs lacks; Rainyday passes 18 that Linux breaks on.</p>
+<p>Fixed (two batches):</p>
+<ul>
+<li>a path with no NUL in PATH_MAX was EFAULT, not ENAMETOOLONG (the copy
+knew, user_string lost it): now carried to the 25 user_path callers and
+chroot (chroot03, fchmodat02)</li>
+<li>chroot: path, search permission, then the capability, as Linux (chroot04)</li>
+<li>an empty path against a descriptor that is not a directory: ENOENT</li>
+<li>F_GETLK reported the newest conflicting lock, not the first by offset
+(fcntl11, fcntl21)</li>
+<li>epoll_create(-1) succeeded (the int was read as 64 bits); epoll_pwait2
+took a negative timeout; epoll_ctl took /dev/null, /dev/zero and fsopen
+descriptors (no poll there on Linux); epoll_wait with more ready than
+maxevents always told the same ones: it rotates now (epoll_wait14)</li>
+<li>dup3 flags, faccessat2 mode, fstatat flags, adjtimex ADJ_ADJTIME alone,
+clock_nanosleep on a thread's CPU clock (EOPNOTSUPP), arch_prctl
+ARCH_GET/SET_CPUID (1, ENODEV: no CPUID faulting)</li>
+<li>getsockname/getpeername: negative length EINVAL, a null name with room
+EFAULT; getsockopt: negative optlen EINVAL</li>
+<li>fsync/fdatasync on what has no fsync on Linux (null, zero, random, ttys,
+the event files): EINVAL</li>
+<li>F_SETSIG/F_GETSIG (the signal O_ASYNC sends; sockets only, as SIGIO here)</li>
+<li>TCGETA (the old struct termio, read only)</li>
+<li>add_key: a keyring with a payload pointer and plen 0 is fine</li>
+<li>keys: KEYCTL_MOVE (and its capability bit), DESCRIBE and GET_SECURITY
+leave a too-small buffer alone, GET_SECURITY without view is ENOKEY,
+keyrings named from '.' cannot be joined (CVE-2016-9604)</li>
+<li>/proc/sys/kernel/tainted (0), /proc/sys/fs/pipe-max-size (read only: the
+ring is fixed), /proc/sys/kernel/keys/{maxkeys,maxbytes,root_*} (read
+only)</li>
+</ul>
+<h2 id="too-big-for-a-batch-or-a-decision">Too big for a batch, or a decision</h2>
+<ul>
+<li>bpf: hash maps (bpf_map01), and the programs LTP's bpf_prog01 loads
+(bpfdev.c has array and LPM maps and a small verifier: <a href="/rainyday/status/ticket/0206/">0206</a>)</li>
+<li>EPOLLEXCLUSIVE: one event wakes one of the waiters (epoll_wait16)</li>
+<li>request_key's negative keys (keyctl07)</li>
+<li>inotify12 (an event told twice)</li>
+<li>NS_GET_USERNS from a child user namespace (ioctl_ns06): <a href="/rainyday/status/ticket/0070/">0070</a>, no real
+user namespaces (owner's decision)</li>
+<li>/proc/sys/net/ipv4/conf/lo/tag (clone09)</li>
+<li>mq_notify's SIGEV_THREAD (the libc's netlink socket; mq_notify01, 03)</li>
+<li>process_vm_readv/writev's checks (process_vm_readv01, writev01)</li>
+<li>ptrace: PTRACE_POKEUSER of the debug registers, PTRACE_GETSIGINFO on a
+stopped child (ptrace08-11)</li>
+<li>mseal (mseal01), MAP_GROWSDOWN (mmap18), mincore of a child's locked
+pages (mincore04), MAP_LOCKED (mmap14), MADV_REMOVE (madvise02)</li>
+<li>prctl: PR_SET_TSC (prctl10), timer slack inherited (prctl08), the
+checks prctl02 makes</li>
+<li>name_to_handle_at/open_by_handle_at's argument checks (02 of each)</li>
+<li>KEYCTL_RESTRICT_KEYRING (keyctl22)</li>
+<li>writing read-only sysctls fails at close with EIO, Linux at the write
+(mq_open01, fcntl35, keyctl02): one change in procfs</li>
+<li>realpath01 (getcwd's search permission), mount08 (mounting a
+/proc/PID/fd link), nice05 (scheduler: nice shares on one CPU)</li>
+<li>tests TCONF here that pass on Linux: mostly a loop device and mkfs
+(access04, chmod06, chown04, creat06...): look at once the rest is done</li>
+</ul>
+<h2 id="2026-12-28-runtest-lines-601-1000-chunks-06-09-10-halted-at-reboot01">2026-12-28: runtest lines 601-1000 (chunks 06-09; 10 halted at reboot01)</h2>
+<p>Rainyday 252 pass, Linux 359 (Linux's 87 broken: modules, tools).
+Rainyday passes 14 Linux breaks on (mount, open_tree, move_mount ...).</p>
+<p>Fixed (batch 3):</p>
+<ul>
+<li>O_ASYNC and F_SETSIG on pipes: the read end's owner told of data, the
+write end's of room (fcntl31); FIONREAD on a pipe (pipe12)</li>
+<li>F_SETLKW that would close a circle of POSIX lock waiters: EDEADLK, ten
+steps followed, as Linux (fcntl17)</li>
+<li>msgctl/shmctl IPC_INFO, MSG_INFO, SHM_INFO wrote a whole msqid_ds or
+shmid_ds back over the caller's smaller struct (msgctl12 killed so)</li>
+<li>readv family: a length negative as ssize_t, or a sum that is, EINVAL
+(preadv02, pwritev02); readlink with bufsiz &lt;= 0 EINVAL (readlink03,
+readlinkat02); clock_nanosleep took a negative second (nanosleep04)</li>
+<li>mlock with RLIMIT_MEMLOCK 0 EPERM; mlockall past the limit ENOMEM;
+VmLck in /proc/PID/status (mlock02, mlock202, mlockall03, mlock201,
+mlock203, munlockall01)</li>
+<li>msync MS_INVALIDATE of locked pages EBUSY (msync03); mmap of length 0
+EINVAL before the file's mode (mmap06); a shared /dev/zero map from a
+read-only descriptor could be made writable by mprotect (mprotect01);
+MAP_SHARED_VALIDATE with an unknown flag EOPNOTSUPP (mmap20)</li>
+<li>landlock_create_ruleset with a size over a page E2BIG (landlock01)</li>
+<li>pidfd_send_signal takes an open /proc/PID (pidfd_send_signal01, 02)</li>
+<li>mq_notify checks the sigevent before the descriptor (mq_notify02)</li>
+<li>O_NOATIME on a file not one's own EPERM (open02); O_CREAT through a
+symlink to a directory EISDIR (open11)</li>
+<li>kcmp KCMP_FS tells CLONE_FS's sharing (kcmp03)</li>
+<li>/proc/sys/kernel/osrelease, version (newuname01); fs/pipe-user-pages-
+soft, -hard 0, no limit (pipe15)</li>
+<li>leases: F_SETLEASE, F_GETLEASE; an open for writing (or any, for a write
+lease) or a truncate tells the holder by SIGIO or F_SETSIG's signal and
+waits for it to let go or downgrade, or lease-break-time (45 s, root
+sets it); O_NONBLOCK opens EWOULDBLOCK; waiting openers count as opens,
+as Linux's (fcntl23-27, fcntl33; locktest)</li>
+<li>a namespace's first SysV IPC object is id 0, as Linux's (msgctl06 took
+a first id for an index)</li>
+</ul>
+<h2 id="2026-12-28-runtest-lines-1001-1552-chunks-10-15">2026-12-28: runtest lines 1001-1552 (chunks 10-15)</h2>
+<p>Rainyday 330 pass of 552, Linux 380 (Linux's 99 broken: modules,
+tools); Rainyday passes 24 Linux breaks on (rename, statfs, utime ...).
+Batch 3's tests rerun: 52 of the 60 pass.</p>
+<p>Fixed (batch 4):</p>
+<ul>
+<li>preadv, pwritev with a negative offset EINVAL (-1 is the file's own
+offset for the v2 calls only: preadv02, pwritev02)</li>
+<li>pidfd_send_signal on an open /proc/PID (its directory knew no pid)</li>
+<li>MAP_LOCKED: locked and brought in, as mlock (mmap14, msync03)</li>
+<li>F_SETOWN's process group (-pgid) read as an int (fcntl31)</li>
+<li>sched_getparam, setparam, setscheduler, getattr, setattr: NULL or a
+negative pid EINVAL before the copy (sched_getparam03 ...)</li>
+<li>tkill, tgkill with an id &lt;= 0 EINVAL; setpgid's negative group first,
+as an int; settimeofday before 1970 EINVAL; syslog's NULL buffer
+EINVAL; sync_file_range on a FIFO ESPIPE; wait4(INT_MIN) ESRCH;
+futex_waitv's NULL waiters EINVAL; select checks exceptfds' descriptors</li>
+<li>SA_RESETHAND resets the handler only, its flags stay (sigaction01)</li>
+<li>timer_create takes SIGEV_THREAD as a signal, as Linux (timer_create01)</li>
+<li>timerfd's absolute times by the clock as it reads now, not as ticks
+since boot (timerfd01)</li>
+<li>SHM_LOCK sets SHM_LOCKED in the mode (shmctl07); IPC times from the
+realtime clock with its part second (shmctl01)</li>
+<li>/proc/sysvipc/shm, msg, sem; /proc/sys/kernel/shmmax, shmmni, shmall,
+msgmax, msgmnb, msgmni, sem, read only (shmctl03, shmget03)</li>
+</ul>
+<p>Left to rainyday-2 (net/socket.c, theirs now): send on a never connected
+TCP socket EPIPE, shutdown of one ENOTCONN, socketpair01's errno.</p>
+<p>Too big or open: request_key's negative and revoked keys (request_key02,
+04, 06), SCHED_DEADLINE, setgroups past 32 groups, splice's checks
+(splice03, 06, 07), vmsplice (01, 04 time out), statx03, memfd_create01's
+reopen through /proc, unshare03 (nr_open), tgkill02 (the RT queue
+limit), timer_settime02, 03 (overrun), futex_cmp_requeue02, realpath01,
+unlinkat01, setxattr03 (FS_IOC_SETFLAGS immutable), /proc/sys/kernel/printk
+(syslog11).</p>
+<ul>
+<li>
+<p>(batch 4, after js73) select's nfds an int; setpgid to a group that
+is not there EPERM; settime checks the time before the capability;
+sync_file_range on a device ESPIPE; syslog's console level 1 to 8;
+POSIX timers' absolute times by the clock as it reads now, and
+timer_gettime, timerfd_gettime without the tick added for never early;
+/proc/sys/kernel/shmmax, shmmni, shmall, msgmax, msgmnb, msgmni
+written by root, per IPC namespace, taken (ENOSPC, EINVAL past them;
+ipctest). Checked on seven (js74): 4 arch builds, quick list 187/187,
+units 14/14, the batch's LTP tests pass but CPU-time timers firing
+early (timer_settime01) and timer_settime02, 03.</p>
+</li>
+<li>
+<p>(batch 5, written while the full run of 12-29 ran) timer_settime
+with no new value EINVAL (timer_settime02); overruns counted from an
+absolute time long past, at most INT_MAX (timer_settime03); CPU-time
+timers a tick later, never early (timer_settime01); timertest.</p>
+</li>
+<li>
+<p>checked on seven (js76): 4 arch builds, quick list 189/189, units
+15/15; timer_settime01-03, timer_gettime01 pass; with rainyday-2's
+bea65107 shutdown02 and socketpair01 pass, sendto01 and sendmsg01 have
+two cases left (invalid flags EOPNOTSUPP, a bad address length EINVAL:
+told rainyday-2); pselect02 times out (to look at).</p>
+</li>
+</ul>
+<h2 id="2026-12-29-all-1552-lines-after-batches-3-4-f5cd831d">2026-12-29: all 1552 lines after batches 3-4 (f5cd831d)</h2>
+<p>Rainyday 1001 pass, 318 conf, 173 broken, 47 fail; Linux 6.18 (its runs
+of 12-28, the same setup) 1063 pass, 169 conf, 302 broken, 5 fail.
+Rainyday passes 59 tests Linux breaks on or fails; 63 the other way.
+Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
+(Linux breaks on the same for want of modules).</p>
+<h2 id="next">Next</h2>
+<p>All 1552 lines once more on both kernels (once, the daily full run),
+then what is left: CPU-time timers, timer_settime02/03, and the list
+above.</p>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0233-ltp-syscalls-against-linux.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

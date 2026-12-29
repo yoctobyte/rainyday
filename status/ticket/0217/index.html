@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0217 a slow USB disk is not a failed one — Rainyday</title>
+  <meta name="description" content="usbhid gave a USB disk 5 s for a command&#39;s status, then an I/O error with no retry and no word why; and fsync never flushed an nbd&#39;s cache">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0217/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0217 a slow USB disk is not a failed one — Rainyday">
+  <meta property="og:description" content="usbhid gave a USB disk 5 s for a command&#39;s status, then an I/O error with no retry and no word why; and fsync never flushed an nbd&#39;s cache">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0217/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0217/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0217</span> a slow USB disk is not a failed one</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · dev · opened 2026-12-25</span></p>
+  
+  
+  <blockquote><p>usbhid gave a USB disk 5 s for a command&#39;s status, then an I/O error with no retry and no word why; and fsync never flushed an nbd&#39;s cache</p></blockquote>
+  <p>Nodisx's install onto a USB disk (QEMU, xHCI, usb-storage) failed once in
+three runs: &quot;nbd0: a write of 9 sectors at 16586 failed (5)&quot;, nothing from
+usbhid. The failing run shared its host with other VMs writing disk images;
+the two that passed did not.</p>
+<p>usbhid's storage.c waited 5 s for a command's status (Linux: 30 s), counted
+that in wakeups instead of time (any other device's reports shortened it),
+gave the write up at the first failure (Linux's sd tries again), and said
+nothing. One write held for 8 s by the host gives exactly that kernel line.</p>
+<p>Beside it: nbd.c never sent NBD_CMD_FLUSH, so fsync, sync and power off left
+a USB disk's volatile cache as it was; and storage.c ignored a failed flush.</p>
+<p>Done when: a disk that holds writes for seconds loses nothing, one that is
+stuck past 30 s is reset and asked again, and a failure says its stage.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-25: opened.</li>
+<li>2026-12-25: open -&gt; done. waits by the clock in xhci, ehci, ohci, uhci; 30 s a stage once the disk is online; a transport failure: reset and up to 5 tries; the stage and its time said; xHCI: a not halted endpoint configured anew when the device's toggle is reset; nbd sends flushes to a server that takes them, and their errors reach fsync. tools/usbslowtest.sh (new): both cases failed before (the same line as Nodisx's), pass now on xHCI, EHCI, OHCI, UHCI, and with pxx's usbhid on xHCI. usbstoragetest PASS (xhci, ehci, ohci, uhci, CARD=1, BSIZE=4096); nbdtest ok (gcc, pxx and clang kernels). Not proven: that Nodisx's run met such a stall (its log has no usbhid line; the next one will). Not tried on a real disk.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0217-a-slow-usb-disk-is-not-a-failed-one.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

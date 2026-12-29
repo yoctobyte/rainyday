@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0228 Git for Windows (MinGit) in 32 and 64 bits — Rainyday</title>
+  <meta name="description" content="MinGit (Git for Windows 2.47.1) in both bitnesses: init, add, commit, log">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0228/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0228 Git for Windows (MinGit) in 32 and 64 bits — Rainyday">
+  <meta property="og:description" content="MinGit (Git for Windows 2.47.1) in both bitnesses: init, add, commit, log">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0228/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0228/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0228</span> Git for Windows (MinGit) in 32 and 64 bits</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-27</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>MinGit (Git for Windows 2.47.1) in both bitnesses: init, add, commit, log</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-27: opened.</li>
+<li>2026-12-27: Three gaps found: (1) NtQuerySecurityObject missing, and (2) ntmarta.dll (advapi32 loads it by name for GetNamedSecurityInfo) not in the VM's system32s: Git's ownership check failed, 'dubious ownership'. Now every object's owner is the token's user, group None, DACL Everyone (ntm3 checks it), and ntmarta is in both closures. (3) NtOpenProcess opened only the caller itself: Git's waitpid for its maintenance child failed; now a process NOT started is opened by its id (ntjob checks it). Jobs 9187 (both PASS, no waitpid error), rulswtest default 6f20 PASS; WOW32 with wow32-ah pending.</li>
+<li>2026-12-27: rulswtest WOW32 with wow32-ah PASS (67be).</li>
+<li>2026-12-27: open -&gt; done. MinGit passes in both bitnesses; the suites pass</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0228-git-for-windows-mingit-in-32-and-64-bits.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

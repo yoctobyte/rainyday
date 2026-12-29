@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0224 VLC 3.0: the file never reaches the playlist (32-bit); the plugin scan stalls (64-bit) — Rainyday</title>
+  <meta name="description" content="VLC 3.0.21 starts on NOT and opens its window, but plays nothing yet">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0224/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0224 VLC 3.0: the file never reaches the playlist (32-bit); the plugin scan stalls (64-bit) — Rainyday">
+  <meta property="og:description" content="VLC 3.0.21 starts on NOT and opens its window, but plays nothing yet">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0224/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0224/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0224</span> VLC 3.0: the file never reaches the playlist (32-bit); the plugin scan stalls (64-bit)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-27</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>VLC 3.0.21 starts on NOT and opens its window, but plays nothing yet</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-27: opened.</li>
+<li>2026-12-27: 12-27: Fixed on the way: <a href="/rainyday/status/ticket/0072/">0072</a> (msvcrt's secure-CRT exports), <a href="/rainyday/status/ticket/0073/">0073</a> (no WaitOnAddress by name on kernel32: libvlccore's DllMain), <a href="/rainyday/status/ticket/0074/">0074</a> (SetThreadErrorMode: plugins load), NOT's new-thread FP state (Qt's thread died of 0xc0000090). Left: vlc32 opens its main window, then 'playlist is empty': tone.mp3 is never opened (the trace has no path of it), so the argument is lost between GetCommandLineW/CommandLineToArgvW and libvlc_new's GetFilenames; other 32-bit apps get theirs (7z32, npp32). vlc (64-bit), with the FP fix, stopped in the plugin scan after three plugins missing DLLs (srt, aribcam), seven at load 23: a hang or slowness, to see. Both asked by name only (apps-check's default list leaves them out).</li>
+<li>2026-12-27: 12-27: NOT's command line ruled out: ntpipe, run from the shell as VLC is (--opt-a C:/apps/x.mp3), has GetCommandLineW's tail and the CRT's argv right, 64- and 32-bit (the suite's new check). Left to look at: shell32's CommandLineToArgvW (vlc.exe's own split), and libvlc's GetFilenames. The full apps-check (two halves, APPS_PART) passes all else on sys-x.</li>
+<li>2026-12-27: 12-27: Both pass. vlc32's empty playlist was VLC's own: vlc_path2uri takes a drive path only with a backslash after C: (C:/apps/tone.mp3 dropped, silently); apps-check gives a file:/// URL. The 64-bit one only slower (its plugin scan, no plugins.dat, then the stream probe): 240 s.</li>
+<li>2026-12-27: open -&gt; done. VLC 3.0.21 plays tone.mp3, 64- and 32-bit (0072-0074, NOT's FP defaults; the test's path form)</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0224-vlc-3-0-the-file-never-reaches-the-playlist-32-bit.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

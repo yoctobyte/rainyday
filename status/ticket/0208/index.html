@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0208 cgroup memory controller: memory.max enforced, memory.current, memory.events — Rainyday</title>
+  <meta name="description" content="Docker --memory and systemd MemoryMax= do nothing: pids is the only cgroup controller">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0208/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0208 cgroup memory controller: memory.max enforced, memory.current, memory.events — Rainyday">
+  <meta property="og:description" content="Docker --memory and systemd MemoryMax= do nothing: pids is the only cgroup controller">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0208/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0208/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0208</span> cgroup memory controller: memory.max enforced, memory.current, memory.events</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-24</span></p>
+  
+  
+  <blockquote><p>Docker --memory and systemd MemoryMax= do nothing: pids is the only cgroup controller</p></blockquote>
+  <p>Our cgroups have one controller, pids. Docker drops <code>--memory</code> with a
+warning, containerd logs an error for each container (it watches
+<code>memory.events</code> for OOM kills), and systemd's MemoryMax= does nothing.</p>
+<p>Needed: pages charged to a cgroup when they become a process's (anonymous
+memory, tmpfs, page cache at least counted), <code>memory.current</code>, <code>.peak</code>,
+<code>.max</code> (at the limit: reclaim, then the OOM killer among the cgroup's
+own), <code>.events</code>, <code>.stat</code> in part, <code>memory.oom.group</code>. Offered in
+<code>cgroup.controllers</code> only once it is enforced (&quot;what is taken is enforced&quot;).</p>
+<p>Done when: a test shows a process past its cgroup's <code>memory.max</code> killed,
+others untouched, <code>oom_kill</code> counted in <code>memory.events</code>; and
+<code>docker run --memory 32m</code> holds.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: done: kernel/memcg.c (CONFIG_MEMCG, every config with cgroups in use): anon, page cache and tmpfs pages counted per frame; memory.max, current, peak, events, stat, oom.group; at the limit the cgroup's own clean cache goes first, then the OOM killer among its processes; pages left at rmdir go to the parent. memcgtest; docker --memory in tools/dockercheck-guest.sh (OOMKilled told). Not there: memory.high, low, min, reclaim, kernel memory; no swap</li>
+<li>2026-12-24: open -&gt; done. memcgtest, docker run --memory</li>
+<li>2026-12-24: the rest but swap: memory.high (past it a process gives back that cgroup's clean cache on its way back to user mode; still over, it sleeps as Linux's penalty: the overage squared times the pages since the last wait, none under 10 ms, at most 2 s), memory.low and memory.min (reclaim for a limit above, the machine or memory.reclaim passes cgroups at them by; below low only when that was not enough, memory.events' low; never below min), memory.reclaim (EAGAIN short of it); memory.events counts low and high. Reclaim marks the caller stalled for memory (<a href="/rainyday/status/ticket/0211/">0211</a>). memcgtest in Alpine on Rainyday (the units' initrd has no mke2fs, so there it skips ext2): under memory.high 4M a 16 MiB mapped read stays at 4096 kB (peak 4100), with memory.low 8M a cgroup keeps its 5120 kB of cache while its sibling reads 24 MiB under their parent's 12M, 0 kB without it. Note: ext2's page cache holds mapped pages only; read(2) goes by the block cache, which no cgroup is charged for.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0208-cgroup-memory-controller-memory-max-enforced.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

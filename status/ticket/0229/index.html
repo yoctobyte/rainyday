@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0229 Windows 10 version for Windows 10 manifests — Rainyday</title>
+  <meta name="description" content="Programs whose manifest supports Windows 10 told Windows 10, as Windows does: Far, Notepad++ fail then">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0229/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0229 Windows 10 version for Windows 10 manifests — Rainyday">
+  <meta property="og:description" content="Programs whose manifest supports Windows 10 told Windows 10, as Windows does: Far, Notepad++ fail then">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0229/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0229/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0229</span> Windows 10 version for Windows 10 manifests</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">bug · proc · priority 3 · opened 2026-12-28</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>Programs whose manifest supports Windows 10 told Windows 10, as Windows does: Far, Notepad++ fail then</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-28: opened.</li>
+<li>2026-12-28: peload.c says_windows10 (NOT_WINVER=manifest): the image's Windows 10 compatibility GUID -&gt; 10.0.19045. Default-on, the full apps-check (jobs a087/204c/f85e, sys-ab): notepad3 PASS, but far and far32 fail (its Windows 10 path: VT sequences OSC 7/9;9 and DA queries written raw, its viewer not drawn; SystemParametersInfo 0x59, csr server 2 call 552 not implemented), notepadpp and nppinst32 fail ('Exception On WM_CREATE'). So opt-in for now (apps-check winver=manifest: notepad3). To make it the default: Far's VT console mode (ENABLE_VIRTUAL_TERMINAL_PROCESSING + the queries' replies), Notepad++'s Windows 10 WM_CREATE path found.</li>
+<li>2026-12-28: <a href="/rainyday/status/ticket/0079/">0079</a> (shcore GetDpiForMonitor: was a spec stub, S_OK with x, y unwritten) on sys-ac: the stub warnings gone, Notepad++ still 'Unlisted exception' on WM_CREATE (job 77e8). Next suspect, <a href="/rainyday/status/ticket/0080/">0080</a>: uxtheme's named exports (<a href="/rainyday/status/ticket/0013/">0013</a>'s @ entries) were auto-numbered 98..114, so GetProcAddress(uxtheme, 104/106) - Windows 10's RefreshImmersiveColorPolicyState / GetIsImmersiveColorUsingHighContrast, which dark mode code fetches by ordinal on build &gt;= 17763 - returned GetBufferedPaintBits / GetBufferedPaintTargetDC; numbered from 200 now. Patch check note: not/reactos/<em>.patch and 2f40c31/</em>.patch merge by name (ros-system32.sh), check both.</li>
+<li>2026-12-28: 12-28: ReactOS <a href="/rainyday/status/ticket/0080/">0080</a> (uxtheme's named exports off Windows 10's ordinals 104/106) is not the cause: on sys-ad (through <a href="/rainyday/status/ticket/0080/">0080</a>) with NOT_WINVER=manifest Notepad++ still shows no window and Far's viewer is still not drawn (job 20261228-061552-4808). Windows 10 stays opt-in (manifest).</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0229-windows-10-version-for-windows-10-manifests.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

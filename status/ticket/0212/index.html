@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0212 cgroup io controller: io.max and io.stat — Rainyday</title>
+  <meta name="description" content="the cgroup io controller: io.max (rbps, wbps, riops, wiops by whole disk) holds a cgroup&#39;s transfers to its rates; io.stat counts them; no io.weight">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0212/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0212 cgroup io controller: io.max and io.stat — Rainyday">
+  <meta property="og:description" content="the cgroup io controller: io.max (rbps, wbps, riops, wiops by whole disk) holds a cgroup&#39;s transfers to its rates; io.stat counts them; no io.weight">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0212/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0212/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0212</span> cgroup io controller: io.max and io.stat</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-24</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0070/">0070 systemd and GNOME on Rainyday</a></p>
+  
+  <blockquote><p>the cgroup io controller: io.max (rbps, wbps, riops, wiops by whole disk) holds a cgroup&#39;s transfers to its rates; io.stat counts them; no io.weight</p></blockquote>
+  <p>Docker's --device-read-bps/--device-write-iops and systemd's IOReadBandwidthMax= write
+io.max; container tools and systemd-cgtop read io.stat. Until now the root offered no io
+controller at all.</p>
+<p>blk_io() counts every transfer of a whole disk in the cgroups (with io on) of the process
+that asks for it. A cgroup with a limit on that disk holds the asker before the transfer,
+uninterruptibly, until its budget allows it. The budget is a token bucket: each transfer
+moves the time it is spent up to by its bytes (or one operation) at the rate, and starts no
+earlier than 100 ms ago, so up to 100 ms of the rate may come at once. The block cache's
+writes and read-ahead are counted where they are made, as on Linux without writeback
+cgroups.</p>
+<p>Not done: io.weight and io.bfq.weight (the files are absent rather than taken and ignored),
+io.latency, io.cost, and partitions in io.max (ENODEV, as on Linux).</p>
+<p>Done when: io.max holds reads and writes to its rates, io.stat counts them, and systemd
+still boots with the controller there.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: done: kernel/cgroup.c (io_files, io_max, io_show, cgroup_io), blk_io's hook (only while some cgroup has io on). iotest, a loop disk on tmpfs: 4 MiB O_DIRECT read 0.01 s free, 1.90 s under rbps=2097152; 50 4 KiB writes 0.40 s under wiops=100; io.stat 7:0 rbytes=4194304 wios=50; limits lifted it is quick again. gcc and pxx, 2 CPUs; cgrouptest, looptest, blkcachetest, cpumaxtest, memcgtest, psitest ok; systemdtest PASS; i686, aarch64 build; check-units ok.</li>
+<li>2026-12-24: open -&gt; done. io.max and io.stat work</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0212-cgroup-io-controller-io-max-and-io-stat.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

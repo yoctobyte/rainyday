@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0211 Pressure stall information: /proc/pressure and the cgroups&#39; cpu, memory and io.pressure — Rainyday</title>
+  <meta name="description" content="/proc/pressure and cpu/memory/io.pressure, sampled at each tick, with avg10/60/300 as Linux&#39;s; a real /proc/loadavg">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0211/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0211 Pressure stall information: /proc/pressure and the cgroups&#39; cpu, memory and io.pressure — Rainyday">
+  <meta property="og:description" content="/proc/pressure and cpu/memory/io.pressure, sampled at each tick, with avg10/60/300 as Linux&#39;s; a real /proc/loadavg">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0211/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0211/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0211</span> Pressure stall information: /proc/pressure and the cgroups&#39; cpu, memory and io.pressure</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-24</span></p>
+  
+  
+  <blockquote><p>/proc/pressure and cpu/memory/io.pressure, sampled at each tick, with avg10/60/300 as Linux&#39;s; a real /proc/loadavg</p></blockquote>
+  <p>systemd-oomd decides by memory.pressure, systemd's resource accounting
+and monitoring tools (top's load, below, atop, Docker's stats where
+asked) read /proc/pressure and /proc/loadavg. Rainyday had no PSI files,
+and /proc/loadavg said 0.00 always.</p>
+<p>Sampled at each tick (psi.c): a thread runnable but not running waits for
+a CPU; one in reclaim or held at a memory.high stalls for memory; one in
+blk_io or the block cache's I/O wait stalls for a disk. &quot;some&quot; while one
+of a group's threads does, &quot;full&quot; while all its non-idle ones do (the
+machine's cpu full is 0, as Linux's). avg10/60/300 every 2 s with
+Linux's factors. The load average: every 5 s, programs running, runnable
+or in an uninterruptible sleep.</p>
+<p>Not here: triggers (a write to a pressure file: EOPNOTSUPP; systemd-oomd
+polls), cgroup.pressure, irq.pressure.</p>
+<p>Done when: psitest shows each of the three grow under its own load, for
+the machine and a cgroup, and systemd-oomd starts on Rainyday.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: psi.c: /proc/pressure/{cpu,memory,io}, cpu/memory/io.pressure in every cgroup (the root's the machine's), avg10/60/300 every 2 s, totals; writes (triggers) EOPNOTSUPP; /proc/loadavg real (programs running, runnable or in an uninterruptible sleep, every 5 s). Stalls: blk_io and the block cache's I/O wait (io), memcg reclaim, the OOM path's reclaim and memory.high's wait (memory). psitest: three busy on one CPU 3.0 s of cpu some in 3 s; a cgroup's process sharing its CPU 1.5 s some and full in 3; 64 pages over a memory.high of 1M 1.27 s memory some; load 0.24 after 6 s. gcc and pxx, 2 CPUs; i686, aarch64, MEMCG=n build. Left: systemd-oomd tried; triggers.</li>
+<li>2026-12-24: systemd-oomd runs on Rainyday: tools/systemdtest.sh with CMDLINE=systemd.wants=systemd-oomd.service (Arch's systemd) reaches multi-user, PASS, and the report's oomctl shows its default memory pressure limit (60% for 30 s) and the system's memory; the report prints oomctl when oomd is active. io pressure grew in the Alpine run (some total 100 ms after memcgtest's disk work); psitest itself covers cpu and memory.</li>
+<li>2026-12-24: open -&gt; done. done: the files, the averages, systemd-oomd starts</li>
+<li>2026-12-25: triggers (Linux's PSI monitor; GNOME's low-memory-monitor and Android's lmkd set them): 'some|full THRESHOLD_US WINDOW_US' written to /proc/pressure/X (now 0666, as Linux) or a cgroup's X.pressure; the window 500 ms to 10 s, whole 2 s without CAP_SYS_RESOURCE; one an open file (EBUSY); the last byte not read, as Linux; poll's POLLPRI when the stall in the sliding window (this window's growth plus the last one's for what is left of it) passed the threshold, once a window; POLLERR | POLLPRI with no trigger or the cgroup gone; gone with the file. psitest: a cgroup's 200 ms of 1 s told 0.40 s after its process began sharing its CPU, not while alone; malformed ones refused; unprivileged 1 s refused, 2 s taken. gcc and pxx.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0211-pressure-stall-information-proc-pressure-and-the.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

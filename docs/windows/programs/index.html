@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What runs — Rainyday docs</title>
+  <meta name="description" content="These programs are the acceptance test. Each is the maker&#39;s own download, unmodified. A script starts each one in a virtual machine and looks at what appears.…">
+  <link rel="canonical" href="https://pxxc.org/rainyday/docs/windows/programs/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="What runs — Rainyday docs">
+  <meta property="og:description" content="These programs are the acceptance test. Each is the maker&#39;s own download, unmodified. A script starts each one in a virtual machine and looks at what appears.…">
+  <meta property="og:url" content="https://pxxc.org/rainyday/docs/windows/programs/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="docs-layout">
+    
+<aside class="docs-nav">
+  <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-pages">All pages</button>
+  <ul id="docs-pages">
+    <li><a  href="/rainyday/docs/">Overview</a></li>
+    
+    <li>
+      <a  href="/rainyday/docs/getting-started/">Getting started</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/getting-started/build/">Build the kernel</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/run/">First boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/alpine/">Alpine Linux</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/live-image/">The live image</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/install/">Install it</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/netboot/">Network boot</a></li>
+        
+        <li><a  href="/rainyday/docs/getting-started/virtual-machines/">Other virtual machines</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/using/">Using it</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/using/consoles/">Consoles and the screen</a></li>
+        
+        <li><a  href="/rainyday/docs/using/filesystems/">Disks and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/using/swap/">Swap and sleep</a></li>
+        
+        <li><a  href="/rainyday/docs/using/network/">Network</a></li>
+        
+        <li><a  href="/rainyday/docs/using/usb/">USB</a></li>
+        
+        <li><a  href="/rainyday/docs/using/graphics/">Graphics and desktops</a></li>
+        
+        <li><a  href="/rainyday/docs/using/containers/">Containers and virtual machines</a></li>
+        
+        <li><a  href="/rainyday/docs/using/servers/">Servers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/architecture/">How it works</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/architecture/source-tree/">One tree, many machines</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/boot/">Boot</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/memory/">Memory</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/processes/">Processes and locking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/system-calls/">System calls and signals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/filesystems/">Files and filesystems</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/disks/">Disks</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/terminals/">Terminals</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/networking/">Networking</a></li>
+        
+        <li><a  href="/rainyday/docs/architecture/devices/">Devices, interrupts and ACPI</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/drivers/">Drivers</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/drivers/device-gate/">The device gate</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/netbsd/">NetBSD&#39;s drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/graphics/">Graphics drivers</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/removable-media/">Removable media</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/writing-a-driver/">Writing a driver</a></li>
+        
+        <li><a  href="/rainyday/docs/drivers/licences/">Licences of drivers</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/windows/">Windows programs</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/windows/how-it-works/">How Windows programs run</a></li>
+        
+        <li><a class="active" aria-current="page" href="/rainyday/docs/windows/programs/">What runs</a></li>
+        
+        <li><a  href="/rainyday/docs/windows/building/">Building it</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/platforms/">Platforms</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/platforms/x86-64/">PCs</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/other-processors/">Other processors</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/aarch64/">64-bit ARM</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/esp32-s3/">ESP32-S3</a></li>
+        
+        <li><a  href="/rainyday/docs/platforms/porting/">Porting</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/security/">Security</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/security/assurance/">How it is checked</a></li>
+        
+        <li><a  href="/rainyday/docs/security/reporting/">Reporting a hole</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/development/">Development</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/development/first-change/">Your first kernel change</a></li>
+        
+        <li><a  href="/rainyday/docs/development/testing/">Testing</a></li>
+        
+        <li><a  href="/rainyday/docs/development/debugging/">Debugging</a></li>
+        
+        <li><a  href="/rainyday/docs/development/tickets/">Tickets</a></li>
+        
+      </ul>
+      
+    </li>
+    
+    <li>
+      <a  href="/rainyday/docs/reference/">Reference</a>
+      
+      <ul>
+        
+        <li><a  href="/rainyday/docs/reference/boot-options/">Boot options</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/interfaces/">Device files, /proc and /sys</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/system-calls/">System calls</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/limits/">Limits</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/tools/">Tools</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/glossary/">Glossary</a></li>
+        
+        <li><a  href="/rainyday/docs/reference/history/">History</a></li>
+        
+      </ul>
+      
+    </li>
+    
+  </ul>
+</aside>
+<article class="docs-page">
+  <h1 id="what-runs">What runs</h1>
+<p>These programs are the acceptance test. Each is the maker's own download,
+unmodified. A script starts each one in a virtual machine and looks at what
+appears. None of them has been tried on a real computer.</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th>What is checked</th>
+<th>64-bit</th>
+<th>32-bit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7-Zip 25.01</td>
+<td>An archive it made and listed</td>
+<td>yes, also from its MSI</td>
+<td>yes, by its installer</td>
+</tr>
+<tr>
+<td>Notepad++ 8.7.5</td>
+<td>Its window, with a file open</td>
+<td>yes</td>
+<td>yes, by its installer</td>
+</tr>
+<tr>
+<td>Notepad3 7.26</td>
+<td>Its window, with a file open</td>
+<td>with a setting, below</td>
+<td>no: it <a href="/rainyday/status/ticket/0230/">crashes</a></td>
+</tr>
+<tr>
+<td>PuTTY 0.83</td>
+<td>Its window</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>VLC 3.0.21</td>
+<td>The sound it played</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Audacity 3.7.3</td>
+<td>Its window, with a sound file open</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>mpg123 1.33.7</td>
+<td>The sound it played</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Double Commander 1.2.13</td>
+<td>Its window</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Far Manager 3.0</td>
+<td>A file in its viewer, on a terminal</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Git for Windows 2.47.1</td>
+<td>A repository made, a commit, the log</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Python 3.12</td>
+<td>A script</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>DB Browser for SQLite 3.13.1</td>
+<td>Its window</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>PeaZip 11.5</td>
+<td>Its window, showing the drives</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>ImageMagick 7.1.2</td>
+<td>A picture drawn, and made smaller</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>DOSBox-X</td>
+<td>Its window, with its usual way of drawing</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Teeworlds 0.7.5</td>
+<td>Its first menu, through OpenGL</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Inno Setup 6.4.3</td>
+<td>It installed itself, and then made an installer</td>
+<td></td>
+<td>yes</td>
+</tr>
+<tr>
+<td>FFmpeg 9.1</td>
+<td>A film and a sound, encoded and read back</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>SumatraPDF 3.5.2</td>
+<td>A PDF on the screen, and printed</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>JPEGView 1.3.46</td>
+<td>A picture in the right colours</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>WinMerge 2.16.60</td>
+<td>Its window, comparing files</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>A .NET Windows Forms program</td>
+<td>Its window, through wine-mono</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>Node.js 16.20</td>
+<td>A script</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>Java: Temurin 21.0.5</td>
+<td>Threads, exceptions, a file, a network connection</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>w64devkit 2.12</td>
+<td>Its gcc compiling a C program</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>curl 8.24, aria2 1.37</td>
+<td>An HTTPS download</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>ripgrep 14.1.1 (Rust), fzf 0.57.0 (Go)</td>
+<td>A search</td>
+<td>yes</td>
+<td></td>
+</tr>
+<tr>
+<td>SQLite 3.47.2</td>
+<td>A database written by one process and read by the next</td>
+<td>yes</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>The whole list takes hours, so not every program is run again after every
+change. In the last week of December 2026 these passed: 7-Zip, Notepad++,
+Notepad3, VLC, Audacity, Far Manager, Git, Python, DB Browser, PeaZip,
+ImageMagick, FFmpeg, WinMerge, Node.js, the .NET program and Inno Setup. The
+others passed earlier in the month.</p>
+<p>The list with addresses and checksums is
+<a href="https://github.com/yoctobyte/rainyday/blob/main/tools/apps.list"><code>tools/apps.list</code></a>. ReactOS's own programs run too, such
+as its Notepad, its command prompt and its registry editor.</p>
+<h2 id="older-than-32-bits">Older than 32 bits</h2>
+<ul>
+<li><strong>DOS programs</strong> start in <a href="https://www.dosbox-staging.org/">DOSBox</a>, by
+themselves, when a Windows program or the command prompt runs one.</li>
+<li><strong>16-bit Windows programs</strong> run through
+<a href="https://github.com/otya128/winevdm">otvdm</a>. A program with a window has
+been tested, and one that starts a 32-bit program, as old installers do.</li>
+</ul>
+<p>These were small test programs, not real old software yet.</p>
+<h2 id="which-windows-it-says-it-is">Which Windows it says it is</h2>
+<p>Windows 7, with service pack 1. Some programs refuse to start on that, or
+switch to newer functions when they may. <code>NOT_WINVER=manifest</code> tells programs
+made for Windows 10 that this is Windows 10. Notepad3 wants that. Far Manager
+and Notepad++ fail with it, so it is not the default (<a href="/rainyday/status/ticket/0229/">ticket
+0229</a>).</p>
+<h2 id="what-does-not">What does not</h2>
+<ul>
+<li><strong>Firefox 153.</strong> It loads, and stops while its JavaScript engine starts
+(<a href="/rainyday/status/ticket/0232/">ticket 0232</a>). No browser runs yet.</li>
+<li><strong>Neovim 0.13.</strong> Its Lua compiler crashes (<a href="/rainyday/status/ticket/0231/">ticket
+0231</a>).</li>
+<li><strong>Other programs for Windows 10 and later</strong> that need its newer libraries. mpv
+and KeePassXC were tried and show no window.</li>
+<li><strong>Direct3D 12.</strong></li>
+<li><strong>Games with copy protection or anti-cheat drivers,</strong> and anything that
+brings a driver of its own.</li>
+</ul>
+<p>&quot;Its window appears&quot; is a modest test. Expect rough edges past it: missing
+labels, wrong colours, features that quietly do nothing. The <a href="/rainyday/status/tickets/">open
+tickets</a> name the known ones.</p>
+
+  <nav class="docs-near">
+    <a href="/rainyday/docs/windows/how-it-works/">← How Windows programs run</a>
+    <a class="next" href="/rainyday/docs/windows/building/">Building it →</a>
+  </nav>
+  <footer class="docs-footer">Rainyday changes daily; when a page and the source
+  disagree, the source is right.</footer>
+</article>
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

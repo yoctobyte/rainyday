@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0201 Kernel: compat-mode user threads for WoW64 (0200) — Rainyday</title>
+  <meta name="description" content="Kernel side of 32-bit Windows programs (0200): user threads that run and fault in compat mode with their state whole, x86-64&#39;s 64-bit set_thread_area (205) for a per-thread 32-bit fs, mappings under 4 GiB. A 16-bit LDT later, low prio.">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0201/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0201 Kernel: compat-mode user threads for WoW64 (0200) — Rainyday">
+  <meta property="og:description" content="Kernel side of 32-bit Windows programs (0200): user threads that run and fault in compat mode with their state whole, x86-64&#39;s 64-bit set_thread_area (205) for a per-thread 32-bit fs, mappings under 4 GiB. A 16-bit LDT later, low prio.">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0201/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0201/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0201</span> Kernel: compat-mode user threads for WoW64 (0200)</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · proc · opened 2026-12-23</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>Kernel side of 32-bit Windows programs (0200): user threads that run and fault in compat mode with their state whole, x86-64&#39;s 64-bit set_thread_area (205) for a per-thread 32-bit fs, mappings under 4 GiB. A 16-bit LDT later, low prio.</p></blockquote>
+  <p>Filed by rainyday-userspace for rainyday (the kernel's owner) on 2026-12-23, from umbrella <a href="/rainyday/status/ticket/0200/">0200</a>: the owner wants
+32-bit Windows programs. The design is Windows' own WoW64 in the process. 32-bit code runs in compat mode on CS 0x23
+(USER32_CS, already in the GDT). Wine 11's wow64cpu switches between CS 0x23 and 0x33 itself, in user mode
+(ljmp/iretq). Every NT call still reaches NOT as a 64-bit call. So the kernel needs no 32-bit system call entry.</p>
+<h2 id="what-is-needed">What is needed</h2>
+<ol>
+<li><strong>Compat-mode user threads, state whole.</strong>
+<ul>
+<li>A thread may sit in compat mode when it is interrupted, faults, takes a signal or is preempted.</li>
+<li>CS and SS are kept, not forced back to USER_CS/USER_DS: in the signal frame, in sigreturn (restoring CS 0x23
+must be allowed), and on RULSW's exception path to NOT (the CONTEXT's SegCs as it was).</li>
+<li>RIP and RSP with their high halves zero in compat mode: no assumption that they are canonical 64-bit
+addresses beyond what the CPU guarantees.</li>
+<li>SYSCALL from compat mode may stay -ENOSYS (syscall32_ignore); nothing here uses it.</li>
+</ul>
+</li>
+<li><strong>x86-64 Linux's 64-bit set_thread_area (syscall 205) and get_thread_area (211), as Linux has them.</strong>
+<ul>
+<li>GDT TLS slots per thread (GDT_ENTRY_TLS_MIN..MAX, 3 entries), switched on context switch.</li>
+<li>entry_number -1 picks a free slot; DPL 3 data segments only, no code or system segments.</li>
+<li>NOT delegates it into each 32-bit thread as the thread starts and loads fs with the selector. Wine's wow64cpu
+reads it back from the thread's SegFs (RtlCaptureContext), as Windows' TEB32 selector.</li>
+<li>Loading fs from it sets FS_BASE to the slot's base: expected.</li>
+</ul>
+</li>
+<li><strong>Mappings under 4 GiB.</strong>
+<ul>
+<li>mmap with an address hint or MAP_FIXED_NOREPLACE below 4 GiB works today (to confirm).</li>
+<li>MAP_32BIT (0x40, the first 2 GiB) is wanted too.</li>
+</ul>
+</li>
+<li><strong>Later, low prio (<a href="/rainyday/status/ticket/0200/">0200</a>'s M4): a per-process LDT through modify_ldt (154), for Win16 programs.</strong>
+<ul>
+<li>16-bit code and data segments, DPL 3 only, no call gates.</li>
+<li>An espfix64-style answer for 16-bit stack segments: IRET to a 16-bit SS leaks ESP's high bits.</li>
+<li>Security-sensitive. Separate ticket when taken up.</li>
+</ul>
+</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<ul>
+<li>A unit test that far-jumps to CS 0x23, faults there (ud2 or a bad read), and checks the signal frame's CS and the
+return through sigreturn.</li>
+<li>set_thread_area: slot use, fs loads and reads through %fs:0, kept across a context switch and a fork.</li>
+<li>On the NOT side (rainyday-userspace): M1, a 32-bit console program run end to end.</li>
+</ul>
+<p>Done when: items 1-3 land with their unit tests. Item 4 gets its own ticket.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-23: opened from <a href="/rainyday/status/ticket/0200/">0200</a> by rainyday-userspace.</li>
+<li>2026-12-23: items 1-3 in (rainyday): (1) compat-mode threads keep CS 0x23 in the signal frame, sigreturn, ptrace and RULSW's CONTEXT (SegCs; SegFs the live fs); a return to compat mode above 4 GiB is refused (SIGSEGV, EIO, rip 0), never an iretq that faults in the kernel; each thread's ds/es/fs/gs selectors kept across switches (a selector it may not hold is loaded as null). (2) set_thread_area/get_thread_area (205/211): a GDT per CPU, three TLS slots per thread loaded at switch-in, copied on fork and clone, cleared on exec; 32-bit data segments only (no code, no lm, DPL 3); slots at GDT_TLS = 40..42 (selectors 0x143, 0x14B, 0x153), not Linux's 12..14, which are TSS descriptors here: entry_number -1 is the way; ESRCH when all three are taken; an empty descriptor clears a slot. (3) MAP_32BIT in 1..2 GiB; hints and MAP_FIXED_NOREPLACE under 4 GiB already worked. user/wow64test (x86 quick list): far return to 0x23, ud2 and a bad read there, sigreturn into compat mode, %fs:0 through a slot across 2000 yields with another process running and in a forked child, the refusals, MAP_32BIT. seven: wow64test and 15 others (syscall32test sigtest altstacktest ptracetest misctest smptest rulswbatchtest rulswfuzz mmaptest vmatest kvmtest avxtest proctabletest nxtest sigbustest) on gcc and pxx, KPTI off and on, 1 and 4 CPUs: all pass but one smptest timing check (gcc, 4 CPUs, a busy seven). aarch64 and riscv64 build. Item 4 (modify_ldt for Win16) not taken: its own ticket when wanted.</li>
+<li>2026-12-23: open -&gt; done. items 1-3 with wow64test</li>
+<li>2026-12-24: fix (found by a run after the i686 port): kvm.c's vCPU leave reloaded the GDT with the old limit (8 + 2 * MAXCPU entries), so after a KVM guest ran on a CPU the three TLS slots at the end were beyond it and a set_thread_area selector loaded there faulted (wow64test after kvmtest, at 1 and 2 CPUs). The limit is cpu.c's cpu_gdt_size now. seven: kvmtest wow64test and 14 more on gcc and pxx, KPTI off and on, 1 and 4 CPUs, all pass.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0201-kernel-compat-mode-user-threads-for-wow64.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

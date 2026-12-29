@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0230 Notepad3 32-bit reads its file into a NULL buffer — Rainyday</title>
+  <meta name="description" content="Notepad3 7.26 32-bit (Windows 10 told): Error loading hello.txt, ERROR_NOACCESS: a 31-byte NtReadFile with a NULL buffer">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0230/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0230 Notepad3 32-bit reads its file into a NULL buffer — Rainyday">
+  <meta property="og:description" content="Notepad3 7.26 32-bit (Windows 10 told): Error loading hello.txt, ERROR_NOACCESS: a 31-byte NtReadFile with a NULL buffer">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0230/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0230/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0230</span> Notepad3 32-bit reads its file into a NULL buffer</h1>
+  <p><span class="badge ">open</span>
+  <span class="fg-soft">bug · proc · priority 3 · opened 2026-12-28</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>Notepad3 7.26 32-bit (Windows 10 told): Error loading hello.txt, ERROR_NOACCESS: a 31-byte NtReadFile with a NULL buffer</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-28: opened.</li>
+<li>2026-12-28: Jobs 9c5c, ce9f (sys-ab/sys32-y, wow32-ai, NOT_WINVER=manifest): after a FilePositionInformation seek (NtSetInformationFile class 0xe) on the file's handle, NtReadFile(h, 0,0,0 | iosb, buffer 0, len 0x1f = hello.txt's 31 bytes, 0) -&gt; c0000005; the 64-bit one the same sequence with a heap buffer, PASS. Wine's wow64_NtReadFile passes the 32-bit buffer through as it is and notext does not intercept NtReadFile: the program's own 32-bit code passed NULL. All of its 5862 NtAllocateVirtualMemory calls succeeded (no failed allocation behind it). Notepad3 master's FileJob.cpp _ReadFileData checks AllocMem's NULL before ReadFileXL and has no seek there, so the path is another (7.26.602.1's own; crypto's?). Next: the i386 caller's return address at that NtReadFile (a NOT_TRACE stack option), or the 32-bit binary disassembled around its ReadFile calls. Zero-length reads and writes now done without touching the buffer (nt_file.c), as Windows: not this.</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/open/0230-notepad3-32-bit-reads-its-file-into-a-null-buffer.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

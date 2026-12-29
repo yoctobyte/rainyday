@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0227 Double Commander toolbar icons missing — Rainyday</title>
+  <meta name="description" content="Double Commander&#39;s toolbar draws no icons (both bitnesses): its icon theme reads index.theme, checks icon-theme.zip, then never opens icon-theme.cache, lists a theme folder or opens a PNG">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0227/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0227 Double Commander toolbar icons missing — Rainyday">
+  <meta property="og:description" content="Double Commander&#39;s toolbar draws no icons (both bitnesses): its icon theme reads index.theme, checks icon-theme.zip, then never opens icon-theme.cache, lists a theme folder or opens a PNG">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0227/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0227/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0227</span> Double Commander toolbar icons missing</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-27</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>Double Commander&#39;s toolbar draws no icons (both bitnesses): its icon theme reads index.theme, checks icon-theme.zip, then never opens icon-theme.cache, lists a theme folder or opens a PNG</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-27: opened.</li>
+<li>2026-12-27: Found with NOT_TRACE=open (now logs opens, attribute queries and listings): pixmaps/dctheme exists, index.theme is read (TIniFileEx), FindFirst gives icon-theme.cache's and dctheme's times (1 entry each, status 0), icon-theme.zip is missing (as shipped). After that, the toolbar's names (cm_refresh...) are only checked as bare paths. Even with the folder's time set to the cache's (job 17c8), the cache is never opened. Source: src/platform/uicontheme.pas (v1.2.13 = master) lists each folder lazily in LookupIcon, so FDirectories looks empty or LookupIcon is never reached. Next: read uDCIconTheme.pas (TDCIconTheme, the zip check) and the rest of upixmapmanager.pas (LoadIconThemeBitmapLocked); or watch NtReadFile on index.theme (a short read would leave Directories empty).</li>
+<li>2026-12-27: Not a short read: index.theme (3873 bytes) is read in three growing reads into one buffer (+0x400, +0xC00: 1 KiB, 2 KiB, then the rest), the file closed, then icon-theme.zip checked (job 24a8).</li>
+<li>2026-12-27: Cause found: ReactOS's FindFirstFileExW refuses every flag but FIND_FIRST_EX_CASE_SENSITIVE; Double Commander passes FIND_FIRST_EX_LARGE_FETCH, so no folder lists at all: the icon theme's folders (no PNG is ever found) and the file panels too (C:\apps\doublecmd showed only [..]). ReactOS <a href="/rainyday/status/ticket/0077/">0077</a> takes LARGE_FETCH and ON_DISK_ENTRIES_ONLY as hints; trees sys-aa / sys32-x building (jobs 7aaa, cf0b).</li>
+<li>2026-12-27: Fixed by ReactOS <a href="/rainyday/status/ticket/0077/">0077</a> (job 5e2b, trees sys-aa / sys32-x): both bitnesses list their folders, 307 theme PNGs opened, the toolbar drawn with its icons, the panels with their files; rulswtest PASS on sys-aa (7650). sys-aa the default.</li>
+<li>2026-12-27: open -&gt; done. ReactOS <a href="/rainyday/status/ticket/0077/">0077</a>: FindFirstFileEx's hint flags accepted</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0227-double-commander-toolbar-icons-missing.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

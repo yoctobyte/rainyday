@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0209 Browser sandboxes without user namespaces: seccomp and Landlock as they need, maybe a sandbox-only namespace — Rainyday</title>
+  <meta name="description" content="Firefox&#39;s and Chromium&#39;s sandboxes on Rainyday without real user namespaces (0070&#39;s decision): seccomp and Landlock as complete as they need; if not enough, a sandbox-only namespace that only takes away">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0209/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0209 Browser sandboxes without user namespaces: seccomp and Landlock as they need, maybe a sandbox-only namespace — Rainyday">
+  <meta property="og:description" content="Firefox&#39;s and Chromium&#39;s sandboxes on Rainyday without real user namespaces (0070&#39;s decision): seccomp and Landlock as complete as they need; if not enough, a sandbox-only namespace that only takes away">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0209/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0209/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0209</span> Browser sandboxes without user namespaces: seccomp and Landlock as they need, maybe a sandbox-only namespace</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">feature · security · opened 2026-12-24</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0015/">0015 Security</a></p>
+  
+  <blockquote><p>Firefox&#39;s and Chromium&#39;s sandboxes on Rainyday without real user namespaces (0070&#39;s decision): seccomp and Landlock as complete as they need; if not enough, a sandbox-only namespace that only takes away</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<p>Owner's decision (<a href="/rainyday/status/ticket/0070/">0070</a>, 12-24): no real user namespaces. A user namespace
+makes a browser's sandbox stronger and the kernel's attack surface larger,
+and most exploits went through the second part. What a browser wants is
+only to take things away from itself, which needs no fake root.</p>
+<p>Plan:</p>
+<ol>
+<li>List what Firefox's and Chromium's sandboxes call on Linux without
+unprivileged user namespaces: seccomp-bpf filters (which actions, flags,
+SECCOMP_RET_TRAP/USER_NOTIF, TSYNC), Landlock (ABI version, file and
+network rules), prctl(PR_SET_NO_NEW_PRIVS), the setuid sandbox helper's
+needs (Chromium), and what each does when a call is refused.</li>
+<li>Check each against Rainyday's seccomp and Landlock; fill the gaps, each
+with a test that also passes on Linux.</li>
+<li>Run both browsers in the test VM with their sandboxes on and check
+that they report them active (about:support, chrome://sandbox).</li>
+<li>Only if a sandbox still falls short: a sandbox-only namespace, made
+unprivileged, that only takes away: an empty network namespace, a new
+pid namespace, chroot to an empty directory. No capabilities, no
+mounts, no netfilter, no device setup, no id translation.</li>
+</ol>
+<p>Done when: Firefox and Chromium run on Rainyday with their sandboxes
+reported active, without real user namespaces.</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-24: opened.</li>
+<li>2026-12-24: 12-24: step 4 first (the owner: implement it, opt-out-able): the sandbox-only user namespace (ns.c, CONFIG_SANDBOX_NS ?= y). Without CAP_SYS_ADMIN a process may make a user namespace, with pid, network and IPC ones beside it or inside it later, nothing else (mount, UTS, cgroup, time: EPERM); entering it sets no_new_privs for good; no capabilities; its creator writes its own uid and gid maps only (one line, its own id; gid after setgroups deny); chroot is allowed in it (fs/mount.c). Opt-out: CONFIG_SANDBOX_NS=n (none, as before; no sysctl file), or /proc/sys/user/max_user_namespaces 0 (ENOSPC, as Linux; default 1024). sandboxnstest (new): all of that as nobody, and the off switch; ok on gcc and pxx; with CONFIG_SANDBOX_NS=n it says skipped. credtest, misctest, landlocktest, seccomptest, ptracetest ok; i686 builds. A test that changes ids first must set PR_SET_DUMPABLE again, as on Linux, or its /proc/self files are root's.</li>
+<li>2026-12-24: 12-24: Landlock ABI 5 and 6 (landlock.c, ABI_VERSION 6). IOCTL_DEV: a char/block device opened where a layer handles it and no rule grants it takes no ioctl but FIOCLEX/FIONCLEX/FIONBIO/FIOASYNC (EACCES; recorded at open as f-&gt;ll_noioctl, as truncate). Scopes: the abstract unix socket scope (connect, sendto to an abstract name whose socket was made outside the domain: EPERM; the socket holds its creator's domain) and the signal scope (may_signal: outside the domain refused, its own thread group always). landlockscopetest (new) passes on Linux 7.0 and on Rainyday (gcc, pxx); landlocktest, sandboxnstest, seccomptest, the signal, unix and pty units ok; i686 builds.</li>
+<li>2026-12-24: 12-24, the browsers (Alpine 3.24 in QEMU on Rainyday, 4 CPUs, headless, as an ordinary user). Firefox: its sandbox on in full. Each content process has NoNewPrivs 1, Seccomp 2, its own user and network namespaces, and its root at /proc/N/fdinfo (its chroot helper); the headless screenshot works. Chromium: the namespace sandbox up (zygote and renderers: NoNewPrivs 1, Seccomp 2, their own user, pid and network namespaces). Its GPU process still dies in Chromium's own seccomp policy on musl's pwritev2(RWF_NOAPPEND), which that policy does not allow; open: whether Alpine's Chromium patches allow it on Linux, i.e. ours or theirs. What it took, in the kernel: seccomp's order (EFAULT for a null program before EACCES without no_new_privs: Firefox's probe); the full capability sets in a sandbox namespace, as Linux, counting for nothing (has_cap; ptrace and process_vm compare the real sets and reach their own namespace only; the bounding set and securebits may be dropped); a clone(CLONE_NEWUSER) child's sets and no_new_privs set after fork's copies (fork had undone them: no no_new_privs there was a hole); /proc/PID/task's link count 2 + threads (Chromium's single-thread check); /proc/PID/fd/N followed to the file for every kind, an anon inode for nameless ones (a chrooted zygote stats its descriptors), opened again: ENXIO; Groups:/FDSize: in status; /proc/sys/fs/inotify/max_user_watches, max_queued_events; pwritev2/preadv2's RWF_NOAPPEND and RWF_APPEND done (RWF_APPEND had been taken as a hint). Tests: sandboxnstest (clone path, the zygote's /proc sequence, nominal sets), seccomptest (the probe), rwftest (new; passes on Linux 7.0). gcc 9/9 and pxx units, i686 builds, CONFIG_SANDBOX_NS=n builds, check-units ok.</li>
+<li>2026-12-24: Chromium: on 7a59e0ad's kernel (RWF_NOAPPEND) headless --dump-dom runs to the end with its sandbox on; the GPU process's SIGSYS (musl's pwrite is pwritev2, which Alpine's patch allows the renderer only) is gone there; it is still seen under strace -f (timing). --in-process-gpu traps by itself (not ours to chase). The kernel's 'N of M passed descriptors given (control room 0)': a recvmsg with no control buffer, as Linux (MSG_CTRUNC), only a note.</li>
+<li>2026-12-24: open -&gt; done. done: Firefox and Chromium run with their sandboxes on</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0209-browser-sandboxes-without-user-namespaces-seccomp.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>

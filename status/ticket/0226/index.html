@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0226 Double Commander in 32 and 64 bits — Rainyday</title>
+  <meta name="description" content="Double Commander (FPC/LCL): main window in both bitnesses after ReactOS 0076; the 32-bit one dies later on a heap free list holding 0xc068">
+  <link rel="canonical" href="https://pxxc.org/rainyday/status/ticket/0226/">
+  <link rel="icon" href="/rainyday/static/rainyday.svg?v=1797964067" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rainyday">
+  <meta property="og:title" content="0226 Double Commander in 32 and 64 bits — Rainyday">
+  <meta property="og:description" content="Double Commander (FPC/LCL): main window in both bitnesses after ReactOS 0076; the 32-bit one dies later on a heap free list holding 0xc068">
+  <meta property="og:url" content="https://pxxc.org/rainyday/status/ticket/0226/">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/rainyday/static/css/site.css?v=1798448860">
+  <script>
+    (function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body class="project-site rainyday">
+  <header class="site-header">
+    <nav class="site-nav">
+      <a class="brand" href="/rainyday/" title="a small Linux-compatible kernel">Rainyday</a>
+      <a href="/rainyday/docs/" title="Building, running, how it works, drivers, reference">Documentation</a>
+      <a href="/rainyday/compatibility/" title="What runs on it: programs, hardware, virtual machines">Compatibility</a>
+      <a href="/rainyday/status/" title="Tickets: in progress, open, resolved">Status</a>
+      <a href="/rainyday/news/">News</a>
+      <a href="/rainyday/contribute/">Contribute</a>
+      <a class="external" href="https://github.com/yoctobyte/rainyday" title="Source code on GitHub (external)">Source</a>
+      <a class="site-back external" href="https://pxxc.org/" title="pxx, the compiler behind it">pxx</a>
+      <button id="theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </nav>
+  </header>
+  <main class="content">
+    
+<nav class="tabs">
+  
+  <a  href="/rainyday/status/">Dashboard</a>
+  
+  <a class="active" href="/rainyday/status/tickets/">Tickets</a>
+  
+  <a  href="/rainyday/status/resolved/">Resolved</a>
+  
+</nav>
+<p class="docs-note">A copy, made when these pages were built. The live
+board is at <a href="https://pxxc.org/rainyday/status/ticket/0226/">pxxc.org/rainyday/</a>.</p>
+
+<article class="docs-page">
+  <h1><span class="fg-soft">0226</span> Double Commander in 32 and 64 bits</h1>
+  <p><span class="badge badge-good">done</span>
+  <span class="fg-soft">bug · proc · opened 2026-12-27</span></p>
+  <p class="fg-soft">Part of <a href="/rainyday/status/ticket/0200/">0200 32-bit (and later 16-bit) Windows programs: WoW64 on NOT</a></p>
+  
+  <blockquote><p>Double Commander (FPC/LCL): main window in both bitnesses after ReactOS 0076; the 32-bit one dies later on a heap free list holding 0xc068</p></blockquote>
+  <p>What and why.</p>
+<p>Done when:</p>
+<h2 id="log">Log</h2>
+<ul>
+<li>2026-12-27: opened.</li>
+<li>2026-12-27: Started: crashed at once calling a nil SHGetKnownFolderPath (ReactOS exports it only from 0x600): patch <a href="/rainyday/status/ticket/0076/">0076</a> exports it and SHGetKnownFolderIDList. Now both show the main window (job 915a). 64-bit passes. 32-bit: status 139; first fault ntdll+0x1c2a4, the free-list unlink of block 0x7acbcea8 whose Flink is 0xc068 (an atom/registered message number), same block in every run. Also in 32-bit the drive buttons show '\' instead of 'c'. Tracing with NOT_WATCH (31485aec).</li>
+<li>2026-12-27: Cause found: NOT's NtUserBuildPropList took its size (bytes) for a count and answered the no-buffer query with a count, not bytes: user32's EnumProps allocated 'count' bytes and NOT wrote 16 a property into them, in 64-bit too (LCL enumerates window properties; 0xc068 = its atom WinControlDC). Now as ReactOS's win32k (sizes in bytes, system properties left out); the 32-bit overlay maps 8-byte items to 16. ntwin and ntwin32 check EnumProps (and HeapValidate). Job 5232: doublecmd and doublecmd32 PASS twice, no exceptions; rulswtest PASS default (cfc7) and WOW32 wow32-ag (141c). Left: 32-bit drive buttons show only '\\' (64-bit: c and two more).</li>
+<li>2026-12-27: Drive buttons: Wine's wow64 has no ProcessDeviceMap case, so ReactOS's 32-bit GetLogicalDrives had none; notext answers it (nthello32: drives ok). Job bf5b: doublecmd32 PASS with C: on its drive buttons; rulswtest WOW32 PASS (0de5). Seen in both bitnesses, not chased: the main toolbar's buttons are drawn without icons.</li>
+<li>2026-12-27: open -&gt; done. both bitnesses start, show their main window and drives, and pass apps-check without exceptions</li>
+</ul>
+
+  
+  <footer class="docs-footer"><a href="https://github.com/yoctobyte/rainyday/blob/main/docs/tickets/done/0226-double-commander-in-32-and-64-bits.md">This ticket's file</a></footer>
+</article>
+
+
+  </main>
+  <footer class="site-footer">
+    <p>Rainyday · <a href="/rainyday/license/">MIT licence</a> ·
+    <a href="/rainyday/credits/">Thanks to</a> ·
+    built by <a href="https://pxxc.org/">pxx</a> · <a href="https://pxxc.org/nodisx/">Nodisx</a></p>
+  </footer>
+  <script src="/rainyday/static/js/theme.js?v=1798448741"></script>
+  
+</body>
+</html>
