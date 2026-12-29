@@ -1449,6 +1449,7 @@ struct sa6 {
     uint32_t scope;
 };
 static struct sa6 ga6;                  /* get_addr's IPv6 address (GA_V6), read at once by its caller */
+static int ga_any6;                     /* its address of no host (ip 0) was written as IPv6's, :: */
 static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
 {
     if (s->v6) {
@@ -1469,10 +1470,12 @@ static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t
             uint32_t low = (uint32_t)x[12] << 24 | (uint32_t)x[13] << 16 | (uint32_t)x[14] << 8 | x[15];
             if (zero10 && !x[10] && !x[11] && !low) {
                 *ip = 0;
+                ga_any6 = 1;
                 return s->v6only ? GA_V6ONLY : 0;
             }
             if (zero10 && x[10] == 0xff && x[11] == 0xff && !s->v6only) {
                 *ip = low;
+                ga_any6 = 0;
                 return 0;
             }
             memcpy(ga6.a, x, 16);
@@ -1491,7 +1494,24 @@ static int get_addr(struct socket *s, unsigned long addr, uint64_t len, uint32_t
         return -EAFNOSUPPORT;
     *ip = ntohl(sa.addr);
     *port = ntohs(sa.port);
+    ga_any6 = 0;
     return 0;
+}
+
+/* the address to send or connect to: get_addr's, and no host's (0.0.0.0, ::)
+   is ourselves, as Linux: the address the socket is bound to, else
+   127.0.0.1; ::1 for ::, but of a socket bound to an IPv4 address */
+static int get_dest(struct socket *s, unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
+{
+    int r = get_addr(s, addr, len, ip, port);
+    if (r == GA_V6ONLY || (r == 0 && !*ip && ga_any6 && !(s->lip && !s->in6))) {
+        memset(&ga6, 0, sizeof ga6);
+        ga6.a[15] = 1;
+        return GA_V6;
+    }
+    if (r == 0 && !*ip)
+        *ip = !s->v6 && s->lip && (s->lip >> 28) != 14 ? s->lip : IP4(127, 0, 0, 1);
+    return r;
 }
 
 /* an AF_INET6 socket's name for ip: sockaddr_in6, ::ffff:a.b.c.d (:: for 0) */
@@ -1725,14 +1745,9 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return -EOPNOTSUPP;
     uint32_t ip;
     uint16_t port;
-    int r = get_addr(s, addr, len, &ip, &port);
+    int r = get_dest(s, addr, len, &ip, &port);
     if (r < 0)
         return r;
-    if (r == GA_V6ONLY) {               /* :: on an IPv6-only socket: ::1, as Linux */
-        memset(&ga6, 0, sizeof ga6);
-        ga6.a[15] = 1;
-        r = GA_V6;
-    }
     if (r == GA_V6) {
         struct sa6 a = ga6;
         if (in6_is_v4mapped(a.a) || (s->lip && !s->in6))
@@ -1755,8 +1770,6 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
     }
     if (s->ghost || s->in6)
         return -ENETUNREACH;            /* (an IPv6-only socket to an IPv4 address) */
-    if (ip == 0)
-        ip = IP4(127, 0, 0, 1);
     if (s->type == SOCK_STREAM && (r = landlock_net(LL_CONNECT_TCP, port)) < 0)
         return r;
     if (s->type == SOCK_STREAM)
@@ -1928,7 +1941,7 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
         if (!stream && addr && s->domain == AF_INET) {   /* (AF_INET6 too: v6) */
             uint32_t ip;
             uint16_t port;
-            r = get_addr(s, addr, alen, &ip, &port);
+            r = get_dest(s, addr, alen, &ip, &port);
             if (r == GA_V6)
                 r = send6(s, tmp, k, port);
             else if (r > 0 || s->ghost || s->in6)
@@ -2663,8 +2676,10 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         } else if (m->name && s->type != SOCK_STREAM) {
             uint32_t ip;
             uint16_t port;
-            r = get_addr(s, m->name, m->namelen, &ip, &port);
+            r = get_dest(s, m->name, m->namelen, &ip, &port);
+            struct sa6 a6 = ga6;        /* (tx_cmsg's copy may sleep, and another's send write ga6) */
             long c = r < 0 ? 0 : tx_cmsg(s, m);
+            ga6 = a6;
             if (c < 0)
                 r = c;
             else if (r == GA_V6)

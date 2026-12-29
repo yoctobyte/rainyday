@@ -4,6 +4,7 @@
    shutdown02, socketpair01). Each errno is Linux 6.18's, run there too.
    Prints "sockerrtest: ok". */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -106,6 +107,46 @@ static int room(int family, int backlog)
     close(l);
     unlink(un.sun_path);
     return took;
+}
+
+/* a connect and a datagram to no host's address (0.0.0.0, ::, as a server's
+   getsockname gives it) go to ourselves: from where the peer's are seen */
+static void anyhost(int f, int type, const char *from, const char *peer)
+{
+    struct sockaddr_storage a, b;
+    memset(&a, 0, sizeof a);
+    a.ss_family = (sa_family_t)f;
+    b = a;
+    socklen_t n = f == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in), k = n;
+    int l = socket(f, type, 0), c = socket(f, type, 0);
+    char w[80], t[64] = "";
+    snprintf(w, sizeof w, "to %s, %s, from %s", f == AF_INET6 ? "::" : "0.0.0.0", type == SOCK_STREAM ? "TCP" : "UDP", from ? from : "any");
+    if (from) {
+        inet_pton(f, from, f == AF_INET6 ? (void *)&((struct sockaddr_in6 *)&b)->sin6_addr
+                                         : (void *)&((struct sockaddr_in *)&b)->sin_addr);
+        want(w, bind(c, (void *)&b, n), 0, 0);
+    }
+    want(w, bind(l, (void *)&a, n) || (type == SOCK_STREAM && listen(l, 1)) || getsockname(l, (void *)&a, &k), 0, 0);
+    if (type == SOCK_DGRAM) {           /* sendto, then sendmsg, neither connected */
+        struct iovec v = { "x", 1 };
+        struct msghdr m = { .msg_name = &a, .msg_namelen = n, .msg_iov = &v, .msg_iovlen = 1 };
+        char x;
+        want(w, sendto(c, "x", 1, 0, (void *)&a, n), 0, 0);
+        want(w, recv(l, &x, 1, MSG_DONTWAIT), 0, 0);
+        want(w, sendmsg(c, &m, 0), 0, 0);
+        want(w, recv(l, &x, 1, MSG_DONTWAIT), 0, 0);
+    }
+    want(w, connect(c, (void *)&a, n), 0, 0);
+    k = sizeof b;
+    want(w, getpeername(c, (void *)&b, &k), 0, 0);
+    inet_ntop(f, f == AF_INET6 ? (void *)&((struct sockaddr_in6 *)&b)->sin6_addr : (void *)&((struct sockaddr_in *)&b)->sin_addr,
+              t, sizeof t);
+    if (strcmp(t, peer)) {
+        printf("sockerrtest: FAIL %s: the peer is %s, wanted %s\n", w, t, peer);
+        bad = 1;
+    }
+    close(c);
+    close(l);
 }
 
 int main(void)
@@ -228,6 +269,14 @@ int main(void)
         int f = socket(c[i].d, c[i].t, c[i].p);
         want(w, f, c[i].one, 0);
         close(f);
+    }
+    for (int k = 0; k < 2; k++) {
+        int ty = k ? SOCK_DGRAM : SOCK_STREAM;
+        anyhost(AF_INET, ty, 0, "127.0.0.1");
+        anyhost(AF_INET, ty, "127.0.0.5", "127.0.0.5");
+        anyhost(AF_INET6, ty, 0, "::1");
+        anyhost(AF_INET6, ty, "::1", "::1");
+        anyhost(AF_INET6, ty, "::ffff:127.0.0.1", "::ffff:127.0.0.1");
     }
     /* urgent data, and lengths of an address that are none */
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
