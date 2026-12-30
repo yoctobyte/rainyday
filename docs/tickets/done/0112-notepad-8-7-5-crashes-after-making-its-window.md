@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-11
-summary: 
+summary: Notepad++ 8.7.5 crashed after making its window: comctl32's GetWindowSubclass wrote a NULL ref, cascading faults; fixed (ReactOS 0016, shlwapi, GetUpdateRgn)
 ---
 
 # 0112 Notepad++ 8.7.5 crashes after making its window: messages recurse until the stack overflows (0106)

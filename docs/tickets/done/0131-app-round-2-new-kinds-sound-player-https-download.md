@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-12
-summary: 
+summary: App round 2: new kinds of program: a sound player (mpg123), HTTPS downloads (curl, aria2), printing (spooler, SumatraPDF to PDF)
 ---
 
 # 0131 App round 2: new kinds (sound player, HTTPS download, printing)

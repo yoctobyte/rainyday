@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-11
-summary: 
+summary: SumatraPDF 3.5.2 loaded its PDF but showed no window: advapi32 waited for RpcSs (no services ran); fixed with APPSTART services and DIB sections over the app's section
 ---
 
 # 0113 SumatraPDF 3.5.2 loads its PDF but never shows a window (0106)

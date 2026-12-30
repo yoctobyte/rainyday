@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-11
-summary: 
+summary: GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and DefWindowProc's WM_PRINT; SumatraPDF's and Notepad++'s black menu, tab and status bands
 ---
 
 # 0115 GDI paths (BeginPath, PolyDraw, EndPath, FillPath) and SumatraPDF's black menu band (0113)

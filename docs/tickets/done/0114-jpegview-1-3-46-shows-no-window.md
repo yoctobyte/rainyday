@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-11
-summary: 
+summary: JPEGView 1.3.46 showed no window: services, WS_VISIBLE set through SetWindowLong never reached the display, missing NT calls; fixed
 ---
 
 # 0114 JPEGView 1.3.46 shows no window; NtNotifyChangeDirectoryFile, NtFlushVirtualMemory, CallOneParam 0x40, csr 1029 missing (0106)

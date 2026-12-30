@@ -1,6 +1,6 @@
 ---
 id: 0152
-type: feature
+type: umbrella
 area: proc
 prio: 40
 parent: 0083

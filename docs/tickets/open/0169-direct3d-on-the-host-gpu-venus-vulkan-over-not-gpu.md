@@ -7,7 +7,7 @@ parent: 0083
 blocked-by:
 owner:
 created: 2026-12-22
-summary: 
+summary: Direct3D 9-11 on the host GPU through DXVK on venus (Mesa's Vulkan over not-gpu), virgl/softpipe kept as the fallback
 ---
 
 # 0169 Direct3D on the host GPU: venus (Vulkan over not-gpu) with DXVK

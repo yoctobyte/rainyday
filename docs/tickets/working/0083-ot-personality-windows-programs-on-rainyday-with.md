@@ -1,6 +1,6 @@
 ---
 id: 0083
-type: research
+type: umbrella
 area: proc
 prio: 50
 parent:
