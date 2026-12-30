@@ -183,6 +183,7 @@ struct socket {
     int auxdata;                /* PACKET_AUXDATA: a control message with each frame */
     struct sock_filter_k *filter;   /* SO_ATTACH_FILTER: classic BPF */
     int filter_len;
+    uint8_t filter_locked;      /* SO_LOCK_FILTER: the filter cannot be changed or taken off (nor the lock) */
     struct pring *pring;        /* PACKET_RX_RING: frames go into memory the program maps */
     int tp_reserve;             /* PACKET_RESERVE: bytes left free before each frame in it */
     int tp_ignore_out;          /* PACKET_IGNORE_OUTGOING */

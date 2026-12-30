@@ -125,6 +125,8 @@ long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len)
         return -EFAULT;
     }
     int r = bpf_check(f, n);
+    if (r >= 0 && s->filter_locked)
+        r = -EPERM;                     /* locked by another thread while the copy slept */
     if (r < 0) {
         kfree(f);
         return r;

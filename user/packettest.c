@@ -5,7 +5,7 @@
    the last is given back; a full ring drops and counts
    (PACKET_STATISTICS); a filter cuts; PACKET_RESERVE leaves room before
    the frame; bad ring sizes and unknown options refused; the mapping
-   outlives the socket. As root, on Linux too. Prints "packettest: ok". */
+   outlives the socket; SO_LOCK_FILTER locks the filter. As root, on Linux too. Prints "packettest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -213,6 +213,23 @@ int main(void)
         check(k ? "received on lo" : "sent on lo", got == 31 && !memcmp(b + 28, "lo!", 3) && from.sll_ifindex == 1 &&
               from.sll_hatype == 772 && from.sll_pkttype == (k ? PACKET_HOST : PACKET_OUTGOING));
     }
+    /* SO_LOCK_FILTER (dhcpcd's BPF sockets): set, told back; then the
+       filter cannot be changed or taken off, nor the lock undone */
+    v = 1;
+    check("SO_LOCK_FILTER", setsockopt(s, SOL_SOCKET, SO_LOCK_FILTER, &v, sizeof v) == 0);
+    v = 0, n = sizeof v;
+    check("SO_LOCK_FILTER told", getsockopt(s, SOL_SOCKET, SO_LOCK_FILTER, &v, &n) == 0 && v == 1);
+    check("a locked filter kept", setsockopt(s, SOL_SOCKET, SO_ATTACH_FILTER, &fp, sizeof fp) < 0 && errno == EPERM &&
+                                  setsockopt(s, SOL_SOCKET, SO_DETACH_FILTER, &v, sizeof v) < 0 && errno == EPERM);
+    v = 1;
+    check("locked again", setsockopt(s, SOL_SOCKET, SO_LOCK_FILTER, &v, sizeof v) == 0);
+    v = 0;
+    check("the lock kept", setsockopt(s, SOL_SOCKET, SO_LOCK_FILTER, &v, sizeof v) < 0 && errno == EPERM);
+    int s2 = socket(AF_PACKET, SOCK_DGRAM, 0);
+    v = 1;
+    check("locked without a filter: detach EPERM", setsockopt(s2, SOL_SOCKET, SO_LOCK_FILTER, &v, sizeof v) == 0 &&
+          setsockopt(s2, SOL_SOCKET, SO_DETACH_FILTER, &v, sizeof v) < 0 && errno == EPERM);
+    close(s2);
     close(s), close(u);
     if (!bad)
         printf("packettest: ok\n");

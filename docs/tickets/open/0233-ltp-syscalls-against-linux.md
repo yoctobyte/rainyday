@@ -228,3 +228,9 @@ against that count from the wrong base; the count reached 0 while other
 pipes held it, and it was freed under them (write after free). The
 pxx-built altstacktest faulted (on Linux too): its GS-base check moved GS
 under pxx's runtime, whose thread pointer is GS; skipped when GS is in use.
+
+2026-12-30 (from Nodisx on ford): dhcpcd 10.5.2's BPF sockets ask for
+SO_LOCK_FILTER and give up on ENOPROTOOPT (no lease). Now as Linux's: the
+lock set and told back; locked, a filter is neither replaced (also not by
+an attach whose copy slept meanwhile) nor taken off (EPERM, before ENOENT),
+and the lock is not undone. NETLINK_BROADCAST_ERROR accepted. packettest.

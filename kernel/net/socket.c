@@ -2883,6 +2883,16 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     }
     if (level == 41)
         return -ENOPROTOOPT;
+    if (level == SOL_SOCKET && opt == 44) {     /* SO_LOCK_FILTER: as Linux's, once set it stays (dhcpcd's BPF sockets) */
+        if (len < 4)
+            return -EINVAL;
+        if (s->filter_locked && !v)
+            return -EPERM;              /* (locking again is fine) */
+        s->filter_locked = v != 0;
+        return 0;
+    }
+    if (level == SOL_SOCKET && (opt == SO_ATTACH_FILTER || opt == SO_DETACH_FILTER) && s->filter_locked)
+        return -EPERM;
     if (level == SOL_SOCKET && opt == SO_ATTACH_FILTER)
         return sock_attach_filter(s, val, len);
     if (level == 270 && opt == 3 && s->domain == AF_NETLINK) {
@@ -2969,8 +2979,9 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->nl_strict = v != 0;          /* NETLINK_GET_STRICT_CHK */
         return 0;
     }
-    if (level == 270 && (opt == 5 || opt == 11) && s->domain == AF_NETLINK)
-        return 0;                       /* NETLINK_NO_ENOBUFS (none is told), NETLINK_EXT_ACK (no answer has more to say) */
+    if (level == 270 && (opt == 4 || opt == 5 || opt == 11) && s->domain == AF_NETLINK)
+        return 0;                       /* NETLINK_BROADCAST_ERROR (it changes only what the kernel's own sender
+                                           is told), NETLINK_NO_ENOBUFS (none is told), NETLINK_EXT_ACK (no answer has more to say) */
     if (level == 255 && opt == 1 && s->domain == AF_INET && s->type == SOCK_RAW && s->proto == IPPROTO_ICMP) {
         if (len < 4)
             return -EINVAL;
@@ -3104,6 +3115,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
             s->err = 0;
             break;
         case 16: v = s->passcred; break;            /* SO_PASSCRED */
+        case 44: v = s->filter_locked; break;       /* SO_LOCK_FILTER */
         default: return sockopt_get(s, level, opt, val, len, lenp);
         }
     } else if (level == IPPROTO_IP && opt == 14 && s->domain == AF_INET) {
