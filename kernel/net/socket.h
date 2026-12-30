@@ -193,6 +193,7 @@ struct socket {
     struct { uint32_t g; int index; } mc4[8];   /* IP_ADD_MEMBERSHIP's groups (g 0: free) */
     int mcif4;                  /* IP_MULTICAST_IF */
     uint32_t icmp_filter;       /* ICMP_FILTER: a set bit blocks that type (raw ICMP) */
+    int bound_port;             /* bind was asked for its port (else a disconnect gives it back) */
     int bound4;                 /* bind gave it an IPv4 address (a connect keeps it) */
     int64_t last_at[2];         /* AF_UNIX: when the message last read was sent (SO_TIMESTAMP) */
     uint64_t rcvtimeo, sndtimeo;    /* SO_RCVTIMEO, SO_SNDTIMEO: ticks (0: for ever) */

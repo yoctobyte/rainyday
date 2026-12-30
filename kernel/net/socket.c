@@ -1624,6 +1624,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         if (port && port < net_nif()->port_free && !capable(CAP_NET_BIND_SERVICE))
             return -EACCES;
         int any = in6_is_any(a.a);
+        s->bound_port = port != 0;
         if (port)
             for (struct socket *o = sockets; o; o = o->next) {
                 if (o == s || o->type != s->type || o->proto != s->proto || o->lport != port || o->net != s->net ||
@@ -1655,6 +1656,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         return -EADDRNOTAVAIL;
     if (s->lport)
         return -EINVAL;
+    s->bound_port = port != 0;
     if (port) {
         for (struct socket *o = sockets; o; o = o->next)
             if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
@@ -1731,6 +1733,22 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     return nfd;
 }
 
+/* connect to AF_UNSPEC: a datagram socket has no peer any more, nor an
+   address or port bind did not give it (Linux's __udp_disconnect; glibc's
+   getaddrinfo tries address after address with one socket so) */
+static void dgram_disconnect(struct socket *s)
+{
+    s->connected = 0;
+    s->rip = 0;
+    s->rport = 0;
+    memset(s->rip6, 0, 16);
+    s->in6 = !in6_is_any(s->lip6);
+    if (!s->in6)
+        s->scope6 = 0;
+    if (!s->bound_port)
+        s->lport = 0;
+}
+
 long sys_connect(long fd, uint64_t addr, uint64_t len)
 {
     int err;
@@ -1743,6 +1761,17 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return 0;                       /* to the kernel: the only peer */
     if (s->domain == AF_PACKET)
         return -EOPNOTSUPP;
+    if (s->type != SOCK_STREAM) {
+        uint16_t family;
+        if ((int32_t)len < 2 || (int32_t)len > 128)
+            return -EINVAL;
+        if (copy_from_user(&family, addr, 2))
+            return -EFAULT;
+        if (!family) {                  /* AF_UNSPEC */
+            dgram_disconnect(s);
+            return 0;
+        }
+    }
     uint32_t ip;
     uint16_t port;
     int r = get_dest(s, addr, len, &ip, &port);
