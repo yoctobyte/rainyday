@@ -14,6 +14,12 @@ EXPORTS
     K32GetModuleInformation = psapi.GetModuleInformation
     inet_pton = notext_inet_pton
     ovr_kernel32_HeapCreate = notext_HeapCreate
+    ovr_kernel32_GetApplicationRestartSettings = notext_GetApplicationRestartSettings
+    ovr_kernel32_UnregisterApplicationRestart = notext_UnregisterApplicationRestart
+    ovr_kernel32_QueryProcessCycleTime = notext_QueryProcessCycleTime
+    ovr_kernel32_QueryThreadCycleTime = notext_QueryThreadCycleTime
+    ovr_kernel32_GetNamedPipeServerProcessId = notext_GetNamedPipeServerProcessId
+    ovr_kernel32_CancelSynchronousIo = notext_CancelSynchronousIo
     ovr_kernel32_SetFileInformationByHandle = notext_SetFileInformationByHandle
     ovr_kernel32_GetProcessGroupAffinity = notext_GetProcessGroupAffinity
     DllGetActivationFactory = notext_DllGetActivationFactory

@@ -1431,6 +1431,41 @@ LONG WINAPI notext_RtlAddGrowableFunctionTable(PVOID *t, PVOID f, DWORD n, DWORD
     return (LONG)0xC00000BBu;           /* (x64's only) */
 }
 #endif
+/* kernel32's that ReactOS exports as stubs (they raise when called: Firefox's xul.dll calls
+   GetApplicationRestartSettings at its start, 0232): no restart registered, nothing to unregister; cycle times
+   from the CPU times (as a 3 GHz clock's); a pipe's server process not known (CancelSynchronousIo: above) */
+HRESULT WINAPI notext_GetApplicationRestartSettings(HANDLE p, PWSTR cmd, PDWORD size, PDWORD flags)
+{
+    (void)p; (void)cmd; (void)size; (void)flags;
+    return (HRESULT)0x80070490u;        /* HRESULT_FROM_WIN32(ERROR_NOT_FOUND) */
+}
+HRESULT WINAPI notext_UnregisterApplicationRestart(void) { return S_OK; }
+static ULONG64 notext_cycles(const FILETIME *k, const FILETIME *u)
+{
+    return ((((ULONG64)k->dwHighDateTime << 32) | k->dwLowDateTime) + (((ULONG64)u->dwHighDateTime << 32) | u->dwLowDateTime)) * 300;
+}
+BOOL WINAPI notext_QueryProcessCycleTime(HANDLE p, PULONG64 n)
+{
+    FILETIME c, e, k, u;
+    if (!n || !GetProcessTimes(p, &c, &e, &k, &u))
+        return FALSE;
+    *n = notext_cycles(&k, &u);
+    return TRUE;
+}
+BOOL WINAPI notext_QueryThreadCycleTime(HANDLE t, PULONG64 n)
+{
+    FILETIME c, e, k, u;
+    if (!n || !GetThreadTimes(t, &c, &e, &k, &u))
+        return FALSE;
+    *n = notext_cycles(&k, &u);
+    return TRUE;
+}
+BOOL WINAPI notext_GetNamedPipeServerProcessId(HANDLE h, PULONG id)
+{
+    (void)h; (void)id;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
 /* event tracing (ETW): no consumer, so writing is done at once; its provider traits not supported */
 ULONG WINAPI notext_EventWrite(ULONGLONG reg, const void *desc, ULONG n, PVOID data) { (void)reg; (void)desc; (void)n; (void)data; return 0; }
 ULONG WINAPI notext_EventSetInformation(ULONGLONG reg, int cls, PVOID info, ULONG size) { (void)reg; (void)cls; (void)info; (void)size; return ERROR_NOT_SUPPORTED; }
