@@ -220,6 +220,7 @@ for name in "${names[@]}"; do
                 pre+=" && { timeout -s KILL 240 ../../apps/$name/firefox.exe --headless --no-remote --profile C:/apps/fxp --screenshot C:/apps/fx.png --window-size=400,300 file:///C:/apps/hello.txt > /tmp/bg-fx.out 2>&1;"
                 pre+=" echo \"firefox status \$?\" >> /tmp/bg-fx.out; head -c 8 ../../apps/fx.png | od -An -c | tr -d ' ' >> /tmp/bg-fx.out; }"
                 app='firefox.exe --version' status=0 reg=0 secs=30 extra=300 mem=4G winver=manifest gl=1
+                dlls+=" dwrite.dll d2d1.dll d3d11.dll dxgi.dll"   # (loaded at run time, not imported: Wine's not staged, a NULL DirectWrite factory crashed it, 0232)
                 out=('rulsw: bg-fx.out> firefox status 0' 'rulsw: bg-fx.out> .*PNG') ;;
     neovim)     # (Neovim headless: libuv's loop, threads and pipes, LuaJIT; hello.txt's first line deleted, the rest written;
                 #  a Lua script's print)
