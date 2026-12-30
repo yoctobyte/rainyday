@@ -1,7 +1,7 @@
 ---
-id: 0234
-type: task
-area: compat
+id: 0238
+type: chore
+area: boot
 prio: 70
 parent:
 blocked-by:
@@ -9,6 +9,9 @@ owner: kernel session
 created: 2026-12-29
 summary: Debian 13's unmodified nocloud image on Rainyday: it reaches multi-user, but /boot/efi (vfat), name lookup, systemd-sysctl and growfs fail.
 ---
+
+(Numbered 0234 until 2026-12-30, as in the commits up to b8cec845: that number was
+already the KeePassXC ticket's.)
 
 ## What was seen (poke, 2026-12-29; faf3a1a5 with a timerfd clamp, q35, 2 CPUs)
 

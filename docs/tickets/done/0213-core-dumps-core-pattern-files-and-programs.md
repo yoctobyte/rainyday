@@ -1,7 +1,7 @@
 ---
 id: 0213
 type: feature
-area: kernel
+area: proc
 prio: 50
 parent: 
 blocked-by:

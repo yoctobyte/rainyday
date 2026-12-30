@@ -1,9 +1,9 @@
 ---
 id: 0222
 type: feature
-area: block
+area: fs
 prio: 50
-parent: 0216
+parent:
 blocked-by:
 owner: rainyday
 created: 2026-12-26

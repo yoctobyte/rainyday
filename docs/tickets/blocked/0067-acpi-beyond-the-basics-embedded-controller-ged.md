@@ -4,11 +4,13 @@ type: feature
 area: acpi
 prio: 3
 parent: 
-blocked-by: hardware (a laptop; S3/S4 on a real PC)
+blocked-by:
 owner:
 created: 2026-11-26
 summary: what 0012's interpreter does not drive yet: laptops' EC, hardware-reduced ACPI, hotplug, unset links, suspend
 ---
+
+Blocked on hardware: a laptop, and S3/S4 on a real PC (no ticket to wait for).
 
 # 0067 ACPI beyond the basics: embedded controller, GED, hotplug notify, _SRS, S3
 

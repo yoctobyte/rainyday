@@ -1,7 +1,7 @@
 ---
 id: 0166
 type: feature
-area: virt
+area: arch
 prio: 40
 parent: 0164
 blocked-by:

@@ -1,7 +1,7 @@
 ---
 id: 0233
-type: task
-area: compat
+type: chore
+area: proc
 prio: 50
 parent:
 blocked-by:

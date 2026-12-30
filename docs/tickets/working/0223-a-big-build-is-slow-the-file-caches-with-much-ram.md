@@ -5,7 +5,7 @@ area: fs
 prio: 75
 parent: 
 blocked-by:
-owner:
+owner: rainyday
 created: 2026-12-27
 summary: A gcc 14.3 build on a 24 GB, 4-CPU KVM guest did not end in 6 hours (1297a0c3, reported by the Nodisx session); 63 min on Linux.
 ---
