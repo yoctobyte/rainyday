@@ -1,0 +1,345 @@
+# ucrtbase: remainder, remquo, fdim, ilogb, logb, nan, lgamma, tgamma, modff and their float versions (math2.c),
+# and copysignl, all -stub before: Audacity 4 called remainder in a loop, each call a 'calling stub' line
+# (checked against glibc: 196 cases, within 1e-13; remquo exact)
+diff --git a/dll/win32/ucrtbase/CMakeLists.txt b/dll/win32/ucrtbase/CMakeLists.txt
+index 60d1cc7c412..0e8bc3eb526 100644
+--- a/dll/win32/ucrtbase/CMakeLists.txt
++++ b/dll/win32/ucrtbase/CMakeLists.txt
+@@ -25,6 +25,7 @@ add_library(ucrtbase SHARED
+     musl/log1p.c
+     printf.c
+     round.c
++    math2.c
+     stubs.c
+     ucrtbase_stubs.c
+     ucrtbase.def
+diff --git a/dll/win32/ucrtbase/math2.c b/dll/win32/ucrtbase/math2.c
+new file mode 100644
+index 00000000000..e39c39c54bd
+--- /dev/null
++++ b/dll/win32/ucrtbase/math2.c
+@@ -0,0 +1,226 @@
++/*
++ * PROJECT:     ReactOS UCRT
++ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
++ * PURPOSE:     C99's remainder, remquo, fdim, ilogb, logb, nan, lgamma, tgamma and modff (and their float
++ *              versions): ucrtbase exported them as stubs that returned nothing (Audacity 4 called remainder in
++ *              a loop, each call a "calling stub" line)
++ */
++
++#include <math.h>
++#include <float.h>
++#include <limits.h>
++#include <string.h>
++
++/* (not math.h's classification macros: they call _dclass and _dsign, which this DLL may not have for itself) */
++static int is_nan(double x) { return x != x; }
++static int is_inf(double x) { return x == HUGE_VAL || x == -HUGE_VAL; }
++static int sign_of(double x)
++{
++    unsigned long long u;
++    memcpy(&u, &x, sizeof u);
++    return (int)(u >> 63);
++}
++
++/* x - n*y, n the nearest whole number to x/y (ties to even), exactly; *quo: n's sign and its low 3 bits */
++double __cdecl remquo(double x, double y, int *quo)
++{
++    double ax = fabs(x), ay = fabs(y), r;
++    int q = 0, big = ay > DBL_MAX / 8;
++    *quo = 0;
++    if (is_nan(x) || is_nan(y))
++        return x + y;
++    if (is_inf(x) || y == 0)
++    {
++        volatile double z = 0.0;
++        return z / z;                   /* (invalid) */
++    }
++    if (is_inf(y))
++        return x;
++    r = ax;
++    if (ax >= ay)
++    {
++        if (!big)
++            r = fmod(ax, 8 * ay);       /* (exact: [0, 8 |y|)) */
++        if (big ? r * 0.25 >= ay : r >= 4 * ay)
++            r -= big ? ay * 4 : 4 * ay, q += 4;
++        if (big ? r * 0.5 >= ay : r >= 2 * ay)
++            r -= 2 * ay, q += 2;
++        if (r >= ay)
++            r -= ay, q += 1;
++    }
++    if (r > ay - r || (r == ay - r && (q & 1)))   /* (ay - r is exact when it matters) */
++        r -= ay, q += 1;
++    q &= 7;
++    *quo = sign_of(x) != sign_of(y) ? -q : q;
++    return sign_of(x) ? -r : r;
++}
++
++float __cdecl remquof(float x, float y, int *quo)
++{
++    return (float)remquo(x, y, quo);    /* (exact in double, and the answer a float) */
++}
++
++double __cdecl remainder(double x, double y)
++{
++    int q;
++    return remquo(x, y, &q);
++}
++
++float __cdecl remainderf(float x, float y)
++{
++    int q;
++    return (float)remquo(x, y, &q);
++}
++
++double __cdecl fdim(double x, double y)
++{
++    if (is_nan(x) || is_nan(y))
++        return x + y;
++    return x > y ? x - y : 0.0;
++}
++
++float __cdecl fdimf(float x, float y)
++{
++    return (float)fdim(x, y);
++}
++
++int __cdecl ilogb(double x)
++{
++    int e;
++    if (x == 0)
++        return INT_MIN;                 /* FP_ILOGB0 */
++    if (is_nan(x))
++        return INT_MAX;                 /* FP_ILOGBNAN */
++    if (is_inf(x))
++        return INT_MAX;
++    frexp(x, &e);
++    return e - 1;
++}
++
++int __cdecl ilogbf(float x)
++{
++    return ilogb(x);
++}
++
++double __cdecl logb(double x)
++{
++    if (x == 0)
++    {
++        volatile double z = 0.0;
++        return -1.0 / z;                /* (-inf, divide by zero) */
++    }
++    if (is_nan(x))
++        return x;
++    if (is_inf(x))
++        return fabs(x);
++    return (double)ilogb(x);
++}
++
++float __cdecl logbf(float x)
++{
++    return (float)logb(x);
++}
++
++double __cdecl nan(const char *tag)
++{
++    (void)tag;
++    volatile double z = 0.0;
++    return z / z;
++}
++
++float __cdecl nanf(const char *tag)
++{
++    (void)tag;
++    volatile double z = 0.0;
++    return z / z;
++}
++
++#if !defined(_M_IX86)
++float __cdecl modff(float x, float *ip)
++{
++    double i, f = modf(x, &i);
++    *ip = (float)i;
++    return (float)f;
++}
++#endif
++
++/* Stirling's series for x >= 15 (its next term under 2e-19), smaller x shifted up by the recurrence, below 0 the
++   reflection; whole numbers up to 23: the product, exact */
++static const double pi = 3.14159265358979323846;
++
++static double stirling(double x)        /* (lgamma, x >= 15) */
++{
++    double r = 1 / x, r2 = r * r;
++    double s = r * (1.0 / 12 + r2 * (-1.0 / 360 + r2 * (1.0 / 1260 + r2 * (-1.0 / 1680 + r2 * (1.0 / 1188 +
++               r2 * (-691.0 / 360360 + r2 * (1.0 / 156)))))));
++    return (x - 0.5) * log(x) - x + 0.91893853320467274 + s;
++}
++
++static double shifted(double x, double *p)  /* (lgamma of x + n, n making it 15 or more; *p: x (x+1) ... (x+n-1)) */
++{
++    *p = 1;
++    while (x < 15)
++        *p *= x, x += 1;
++    return stirling(x);
++}
++
++double __cdecl tgamma(double x)
++{
++    double p;
++    if (is_nan(x))
++        return x;
++    if (x == 0)
++        return 1.0 / x;                 /* (+-inf, the pole's sign) */
++    if (is_inf(x))
++    {
++        if (x > 0)
++            return x;
++        volatile double z = 0.0;
++        return z / z;
++    }
++    if (x < 0 && x == floor(x))
++    {
++        volatile double z = 0.0;
++        return z / z;                   /* (a negative whole number: invalid) */
++    }
++    if (x == floor(x) && x <= 23)
++    {
++        p = 1;
++        for (int i = 2; i < (int)x; i++)
++            p *= i;
++        return p;
++    }
++    if (x > 171.7)
++        return HUGE_VAL;
++    if (x < 0)
++        return pi / (sin(pi * x) * tgamma(1 - x));
++    double l = shifted(x, &p);
++    return exp(l) / p;
++}
++
++float __cdecl tgammaf(float x)
++{
++    return (float)tgamma(x);
++}
++
++double __cdecl lgamma(double x)
++{
++    double p;
++    if (is_nan(x))
++        return x;
++    if (is_inf(x))
++        return HUGE_VAL;
++    if (x <= 0 && x == floor(x))
++        return HUGE_VAL;                /* (the poles) */
++    if (x == 1 || x == 2)
++        return 0;
++    if (x < 0)
++        return log(pi / fabs(sin(pi * x))) - lgamma(1 - x);
++    double l = shifted(x, &p);
++    return l - log(p);
++}
++
++float __cdecl lgammaf(float x)
++{
++    return (float)lgamma(x);
++}
+diff --git a/dll/win32/ucrtbase/ucrtbase.spec b/dll/win32/ucrtbase/ucrtbase.spec
+index 8613ccd564f..93d2603d60d 100644
+--- a/dll/win32/ucrtbase/ucrtbase.spec
++++ b/dll/win32/ucrtbase/ucrtbase.spec
+@@ -2312,7 +2312,7 @@
+ @ stub conjl
+ @ cdecl copysign(double double)
+ @ cdecl copysignf(float float)
+-@ cdecl -stub copysignl(double double) copysign
++@ cdecl copysignl(double double) copysign
+ @ cdecl cos(double)
+ @ cdecl -arch=!i386 cosf(float)
+ @ cdecl cosh(double)
+@@ -2360,8 +2360,8 @@
+ @ cdecl fabs(double)
+ @ cdecl -stub -arch=arm,arm64 fabsf(float)
+ @ cdecl fclose(ptr)
+-@ cdecl -stub fdim(double double)
+-@ cdecl -stub fdimf(float float)
++@ cdecl fdim(double double)
++@ cdecl fdimf(float float)
+ @ cdecl fdiml(double double) fdim
+ @ cdecl feclearexcept(long)
+ @ cdecl fegetenv(ptr)
+@@ -2418,8 +2418,8 @@
+ @ cdecl getwc(ptr)
+ @ cdecl getwchar()
+ @ cdecl hypot(double double) _hypot
+-@ cdecl -stub ilogb(double)
+-@ cdecl -stub ilogbf(float)
++@ cdecl ilogb(double)
++@ cdecl ilogbf(float)
+ @ cdecl ilogbl(double) ilogb
+ @ cdecl -ret64 imaxabs(int64)
+ @ cdecl -ret64 imaxdiv(int64 int64)
+@@ -2454,8 +2454,8 @@
+ @ cdecl labs(long)
+ @ cdecl ldexp(double long)
+ @ cdecl -ret64 ldiv(long long)
+-@ cdecl -stub lgamma(double)
+-@ cdecl -stub lgammaf(float)
++@ cdecl lgamma(double)
++@ cdecl lgammaf(float)
+ @ cdecl lgammal(double) lgamma
+ @ cdecl -ret64 llabs(int64)
+ @ cdecl -norelay lldiv(int64 int64)
+@@ -2475,8 +2475,8 @@
+ @ cdecl log2(double)
+ @ cdecl log2f(float)
+ @ cdecl log2l(double) log2
+-@ cdecl -stub logb(double)
+-@ cdecl -stub logbf(float)
++@ cdecl logb(double)
++@ cdecl logbf(float)
+ @ cdecl logbl(double) logb
+ @ cdecl -arch=!i386 logf(float)
+ @ cdecl longjmp(ptr long)
+@@ -2505,9 +2505,9 @@
+ @ cdecl memmove_s(ptr long ptr long)
+ @ cdecl memset(ptr long long)
+ @ cdecl modf(double ptr)
+-@ cdecl -stub -arch=!i386 modff(float ptr)
+-@ cdecl -stub nan(str)
+-@ cdecl -stub nanf(str)
++@ cdecl -arch=!i386 modff(float ptr)
++@ cdecl nan(str)
++@ cdecl nanf(str)
+ @ cdecl nanl(str) nan
+ @ cdecl nearbyint(double)
+ @ cdecl nearbyintf(float)
+@@ -2536,12 +2536,12 @@
+ @ cdecl rand()
+ @ cdecl rand_s(ptr)
+ @ cdecl realloc(ptr long)
+-@ cdecl -stub remainder(double double)
+-@ cdecl -stub remainderf(float float)
++@ cdecl remainder(double double)
++@ cdecl remainderf(float float)
+ @ cdecl remainderl(double double) remainder
+ @ cdecl remove(str)
+-@ cdecl -stub remquo(double double ptr)
+-@ cdecl -stub remquof(float float ptr)
++@ cdecl remquo(double double ptr)
++@ cdecl remquof(float float ptr)
+ @ cdecl remquol(double double ptr) remquo
+ @ cdecl rename(str str)
+ @ cdecl rewind(ptr)
+@@ -2611,8 +2611,8 @@
+ @ cdecl tanh(double)
+ @ cdecl -arch=!i386 tanhf(float)
+ @ cdecl terminate()
+-@ cdecl -stub tgamma(double)
+-@ cdecl -stub tgammaf(float)
++@ cdecl tgamma(double)
++@ cdecl tgammaf(float)
+ @ cdecl tgammal(double) tgamma
+ @ cdecl tmpfile()
+ @ cdecl tmpfile_s(ptr)
