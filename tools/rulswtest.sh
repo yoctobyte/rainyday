@@ -161,7 +161,7 @@ ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf   
            SourceSansPro-Regular.ttf)                                              #  and ntfonts' own, staged apart too)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
-           user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
+           user32.dll user32_vista.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll rasadhlp.dll                     # (Winsock's provider, ws2_32 loads it by name)
