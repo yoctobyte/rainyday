@@ -637,3 +637,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-30: **riscv32: huge pages, of 4 MiB** (an entry of Sv32's top table): mm.h's HUGE_SIZE is the arch's now (ARCH_HUGE_SHIFT, 21 unless layout.h says
   otherwise), for the frame allocator's blocks, MAP_HUGETLB, meminfo and hpage_pmd_size too. thptest reads the size and runs on riscv32; there 256 MiB written
   costs 12 us a page instead of 56, munmap 0.1 instead of 4 (emulated). 18 memory and process tests ok there with 2 CPUs, thptest on x86-64, i686, riscv64, aarch64.
+- 2026-12-30: **riscv64: the IOMMU as a PCI function** ("riscv,pci-iommu" in the device tree, on PCI's first bus): registers in BAR 0, message registers its MSI-X
+  table. After a suspend its BAR and MSI-X are put back before the other functions' (iommu_resume comes first). QEMU's riscv-iommu-pci: vfiotest.sh IOMMU=pci
+  (messages and the line), archtest's imsic-iommu-pci, s4test and suspendtest (QEMU_EXTRA="-device riscv-iommu-pci,addr=1e.0"). QEMU only.
+  *Not there:* behind a bridge (said, not used, its devices let through), and with ACPI alone: no RIMT, so one that starts out refusing stays so.

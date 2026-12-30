@@ -14,7 +14,8 @@
 #   by the host. That press is not told to programs; one while awake is, before
 # WAKE=serial: input on the serial port, which the tree given says is a wakeup-source
 #   ARCH=aarch64 tools/suspendtest.sh IMAGE [BUSYBOX]    (MACHINE=, CPU=, SMP=n,
-#   MEM=MiB, ROUNDS=n, DEVS=pci|mmio; default 1 CPU, 2 rounds, pci)
+#   MEM=MiB, ROUNDS=n, DEVS=pci|mmio, QEMU_EXTRA="-device ...";
+#   default 1 CPU, 2 rounds, pci)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "${1:?usage: suspendtest.sh IMAGE [BUSYBOX]}")
@@ -177,6 +178,7 @@ o = 40 + len(rsv); h[1] = o + len(s) + len(st); h[2], h[3], h[4], h[8], h[9] = o
 open(sys.argv[1], 'wb').write(w(*h) + rsv + s + st)
 EOP
 fi
+common+=(${QEMU_EXTRA:-})                # (not in the tree above: QEMU adds what it has to say of them itself)
 # the host's part: seconds after each sleep began, the button or a key
 mkfifo "$work/in"; exec 3<> "$work/in"
 said() { grep -ac "$1" "$work/console" 2> /dev/null; }

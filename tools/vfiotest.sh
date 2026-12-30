@@ -9,7 +9,8 @@
 #   IOMMU=ir   the same with interrupt remapping (a forged interrupt refused)
 #   ARCH=aarch64  QEMU's virt; KERNEL its Image, BUSYBOX a static one of its own. IOMMU=1: SMMUv3, GICv3 with an ITS
 #              (each message checked for its sender), IOMMU=v2m: SMMUv3, GICv2 (they are not); UEFI=1: by firmware, with ACPI
-#   ARCH=riscv64  the same: IOMMU=1: the RISC-V IOMMU, a PLIC (no messages at all: ARGS=intx), IOMMU=imsic: with messages
+#   ARCH=riscv64  the same: IOMMU=1: the RISC-V IOMMU, a PLIC (no messages at all: ARGS=intx), IOMMU=imsic: with messages,
+#              IOMMU=pci: with messages, the IOMMU a PCI function
 #   ARGS=intx  vfiotest with the legacy interrupt line instead of MSI-X
 #   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
 #   CMDLINE=.. more for the kernel's command line (e.g. trace=vfiodev_test)
@@ -56,8 +57,12 @@ if [[ ${ARCH:-} == aarch64 ]]; then
 fi
 if [[ ${ARCH:-} == riscv64 ]]; then
   rmrr='' bars=88000000,bar,20000000 m=virt
-  [[ ${IOMMU:-} == imsic ]] && m=virt,aia=aplic-imsic
-  qemu=(qemu-system-riscv64 -machine "$m${IOMMU:+,iommu-sys=on}" -cpu rv64 -smp 2)
+  [[ ${IOMMU:-} == imsic || ${IOMMU:-} == pci ]] && m=virt,aia=aplic-imsic
+  if [[ ${IOMMU:-} == pci ]]; then
+    qemu=(qemu-system-riscv64 -machine "$m" -device riscv-iommu-pci,addr=1e.0 -cpu rv64 -smp 2)
+  else
+    qemu=(qemu-system-riscv64 -machine "$m${IOMMU:+,iommu-sys=on}" -cpu rv64 -smp 2)
+  fi
 fi
 timeout -k 5 "${TIMEOUT:-120}" nice "${qemu[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot \

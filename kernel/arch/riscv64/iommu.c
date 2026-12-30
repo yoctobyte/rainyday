@@ -1,7 +1,8 @@
 /* Rainyday riscv64: the RISC-V IOMMU (its architecture specification 1.0), the
-   arch's half of arch/common/iommu.h, where the device tree has one as a
-   device of the platform's ("riscv,iommu"; one that is a PCI function is not
-   looked for). The device directory (three levels, by the device's number)
+   arch's half of arch/common/iommu.h, where the device tree has one: a device
+   of the platform's ("riscv,iommu") or a function on PCI's first bus
+   ("riscv,pci-iommu"), whose registers are its BAR 0 and whose message
+   registers are its MSI-X table. The device directory (three levels, by the device's number)
    says what becomes of each device's DMA: through as it is, refused (no valid
    entry), or by a domain's page tables, the CPU's own format (first stage).
 
@@ -21,6 +22,7 @@
 #include "../../lib/fdt.h"
 #include "../../lib/string.h"
 #include "../../mm.h"
+#include "../../dev/pci.h"
 #include "../common/iommu.h"
 #include "riscv.h"
 
@@ -64,6 +66,9 @@ static struct iommu_unit {
     uint64_t root, mid, pass;           /* the top; the shared tables */
     uint64_t cq, fq;
     uint32_t tail, head;
+    int is_pci;                         /* a PCI function: which, and its BAR 0 */
+    struct pci_dev fn;
+    uint32_t bar[2];
 } units[IOMMU_UNITS];
 static int nunits, levels = 4;
 
@@ -242,8 +247,24 @@ static int bare(struct iommu_unit *u)
            (readl(u->regs + FCTL) & 3) != how ? -1 : 0;
 }
 
+/* a PCI function's configuration as it must be for all the rest: after a
+   suspend it comes before the other functions' (pci_resume_all) */
+static void function_on(struct iommu_unit *u)
+{
+    if (!u->is_pci)
+        return;
+    pci_write32(&u->fn, 0x10, u->bar[0]);
+    if ((u->bar[0] & 6) == 4)
+        pci_write32(&u->fn, 0x14, u->bar[1]);
+    pci_enable_mem_and_dma(&u->fn);
+    int cap = u->irq ? pci_cap(&u->fn, 0x11) : 0;
+    if (cap)                            /* MSI-X on, not masked as a whole */
+        pci_write32(&u->fn, (uint8_t)cap, (pci_read32(&u->fn, (uint8_t)cap) & ~(1u << 30)) | 1u << 31);
+}
+
 static int start(struct iommu_unit *u)
 {
+    function_on(u);
     if (bare(u) < 0)
         return -1;
     writeq(0, u->regs + ICVEC);         /* (all by the first) */
@@ -292,12 +313,44 @@ void iommu_hw_off(void)
         bare(&units[i]);
 }
 
+static void quiet(void *arg) { (void)arg; }     /* (its suspend and resume: iommu_shutdown, iommu_resume) */
+
+/* node's registers mapped, a PCI function's memory on; -1: none */
+static int find_regs(struct iommu_unit *u, int node)
+{
+    uint64_t at = 0, size;
+    int n;
+    const uint8_t *reg = fdt_prop(node, "reg", &n);
+    if (!fdt_is(node, "riscv,pci-iommu"))
+        return fdt_reg(node, 0, &at, &size) < 0 || !(u->regs = ioremap(at, PAGE_SIZE)) ? -1 : 0;
+    if (!reg || n < 4 || !pci_present())
+        return -1;
+    uint32_t rid = (uint32_t)fdt_cells(reg, 1) >> 8 & 0xFFFF;
+    for (int i = 0; !at; i++) {
+        if (pci_nth(i, &u->fn) < 0)
+            return -1;
+        if (((uint32_t)u->fn.bus << 8 | (uint32_t)u->fn.dev << 3 | u->fn.fn) == rid && !(at = pci_bar_addr(&u->fn, 0)))
+            return -1;
+    }
+    u->is_pci = 1;
+    u->bar[0] = pci_read32(&u->fn, 0x10);
+    u->bar[1] = pci_read32(&u->fn, 0x14);
+    pci_claim(&u->fn, "riscv-iommu");
+    pci_set_pm(&u->fn, quiet, quiet, 0);
+    function_on(u);
+    return (u->regs = ioremap(at, PAGE_SIZE)) ? 0 : -1;
+}
+
 static int unit_new(int node)
 {
     struct iommu_unit *u = &units[nunits];
-    uint64_t at, size;
-    if (fdt_reg(node, 0, &at, &size) < 0 || !(u->regs = ioremap(at, PAGE_SIZE)))
+    memset(u, 0, sizeof *u);
+    if (find_regs(u, node) < 0)
         return -1;
+    if (u->fn.bus) {                    /* (behind a bridge, which would have to be woken before it) */
+        kprintf("rainyday: iommu: a RISC-V IOMMU on PCI bus %d: not used\n", u->fn.bus);
+        return -1;
+    }
     uint64_t caps = readq(u->regs + CAPS);
     if (!(caps >> 9 & 3)) {
         kprintf("rainyday: iommu: a RISC-V IOMMU without Sv39 or Sv48: not used\n");
@@ -320,7 +373,7 @@ static int unit_new(int node)
         mid[i] = ENTRY(u->pass);
         pass[i] = i % (512 >> u->leaf_bits) == 0;       /* valid, and no translation */
     }
-    int igs = (int)(caps >> 28 & 3), level = 1, irq = fdt_irq(node, 0, &level);
+    int igs = (int)(caps >> 28 & 3), level = 1, irq = u->is_pci ? 0 : fdt_irq(node, 0, &level);
     if (igs != 0 && irq > 0) {
         u->by_line = 1;
         u->irq = irq;
@@ -338,12 +391,14 @@ static int unit_new(int node)
 static int refused;
 void iommu_hw_early(void)
 {
-    for (int n = -1; (n = fdt_find(n < 0 ? 0 : n, "riscv,iommu")) >= 0; ) {
+    static const char *const kinds[] = { "riscv,iommu", "riscv,pci-iommu" };
+    for (int k = 0, n = 0; k < 2; n < 0 ? (n = 0, k++) : 0) {
         struct iommu_unit other = { 0 }, *u = &other;
-        uint64_t at, size;
+        if ((n = fdt_find(n, kinds[k])) < 0)
+            continue;
         if (nunits < IOMMU_UNITS && unit_new(n) == 0)
             u = &units[nunits - 1];
-        else if (fdt_reg(n, 0, &at, &size) < 0 || !(other.regs = ioremap(at, PAGE_SIZE)))
+        else if (find_regs(u, n) < 0)
             continue;
         else
             refused = 1;
