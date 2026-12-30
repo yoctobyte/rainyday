@@ -152,3 +152,4 @@ yardstick, as with any Linux kernel?).
   ALLPXX=1) from recorded inputs (NetBSD 6e3f6e42f352, buildrump.sh
   6cccd46), its source bundle made from what the compiles read (gcc -MD),
   reproducible at a fixed build path (the path is in the binaries).
+- 2026-12-30: 12-30: landed 87d6cf76, with seven-run's default tree now sys-aj. Audacity 4 on sys-ak (0089): PASS, no stub calls left (remainder had flooded the log; once it even kept the window from appearing). Its splash draws (UpdateLayeredWindow). Its main window (1158x826) is one colour: Qt Quick's D3D11 RHI fails ('Failed to create RHI (backend 3)'), and Audacity's own GraphicsApiProvider ignores QT_QUICK_BACKEND. Audacity notes the failure in required_graphicsapi.dat and moves to opengl from the next start, so a two-start run is being tried (gl=1, Mesa).
