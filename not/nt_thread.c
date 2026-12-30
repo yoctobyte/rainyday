@@ -298,6 +298,21 @@ static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ct
             fnn[sizeof fnn - 1] = 0;
         fprintf(stderr, "; delay load of %s%s%s", dn[0] ? dn : "?", fnn[0] ? "!" : "", fnn);
     }
+    if (code == 0x80000003u) {          /* (a breakpoint: rax, and its text when it points at one: MOZ_CRASH's
+                                           reason is in rax at its int3, Firefox 0232) */
+        uint64_t rax = *(const uint64_t *)(ctx + 0x78);
+        char t[121] = "";
+        fprintf(stderr, "; rax %#llx", (unsigned long long)rax);
+        if (rax && !peek(c->q.pid, rax, t, sizeof t - 1)) {
+            int n = 0;
+            while (n < (int)sizeof t - 1 && t[n] >= 0x20 && t[n] < 0x7f)
+                n++;
+            if (n >= 4 && (n == (int)sizeof t - 1 || !t[n])) {
+                t[n] = 0;
+                fprintf(stderr, " \"%s\"", t);
+            }
+        }
+    }
     fprintf(stderr, "\n");
     int w = *(const uint16_t *)(ctx + CTX_SEGCS) == 0x23 ? 4 : 8;   /* (32-bit code's: esp, 4-byte slots; WoW64, 0200) */
     for (int i = 0, k = 0; rsp && i < 1024 && k < most; i++) {  /* (what looks like return addresses on its stack) */
