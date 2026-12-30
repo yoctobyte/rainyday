@@ -468,7 +468,8 @@ void nt_duplicate_object(struct call *c)
     if ((s->fd >= 0 && !fdk) ||
         (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE &&
          s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && s->kind != H_AFD && s->kind != H_KEY && !s->o) ||
-        (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) || (s->fd >= 0 && !proc_is_pending(tpid))))) {
+        (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) ||
+                         (s->fd >= 0 && !proc_is_pending(tpid) && !(s->kind == H_SECTION && s->x[5]))))) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -503,7 +504,10 @@ void nt_duplicate_object(struct call *c)
         job_handle_dup(h);
     if (h->kind == H_PROCESS || h->kind == H_THREAD)
         proc_handle_dup(h);
-    if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
+    if (s->fd >= 0 && tpid != pid && s->kind == H_SECTION && s->x[5] && !proc_is_pending(tpid)) {
+        h->x[3] = (uint64_t)-1, h->x[5] = 0;   /* (a pagefile section into a running process: its views there anonymous,
+                                                  as before memfds; passing the fd across: later) */
+    } else if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
         h->fd = s->fd, h->fd_pid = s->fd_pid ? s->fd_pid : pid;
     } else if (s->fd >= 0) {            /* (the fd duplicated in the process: the same open file, as NT's object) */
         c->v[5] = hv, c->v[6] = (uint64_t)s->fd;

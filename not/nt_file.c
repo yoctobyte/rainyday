@@ -924,6 +924,28 @@ static void section_fd(struct call *c, int64_t r)
     done(c, poke(c->q.pid, arg(c, 0), &c->v[5], 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
+/* a pagefile section's memfd made (else its views anonymous, as before), then sized */
+static void pagefile_sized(struct call *c, int64_t r)
+{
+    struct handle *h = handle_get(c->q.pid, c->v[5], H_SECTION);
+    if (r < 0 && r > -4096 && h) {      /* (not sized: anonymous views instead; its fd closed with the handle) */
+        h->x[3] = (uint64_t)-1, h->x[5] = 0;
+    }
+    done(c, poke(c->q.pid, arg(c, 0), &c->v[5], 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+static void pagefile_fd(struct call *c, int64_t r)
+{
+    struct handle *h = handle_get(c->q.pid, c->v[5], H_SECTION);
+    if (r < 0 && r > -4096) {           /* (no memfd: the views anonymous, as before) */
+        done(c, poke(c->q.pid, arg(c, 0), &c->v[5], 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return;
+    }
+    if (h)
+        h->fd = (int)r, h->x[3] = (uint64_t)r, h->x[5] = 1;
+    delegate(c, pagefile_sized, L_ftruncate, (uint64_t)r, (c->v[6] + 0xFFF) & ~0xFFFull, 0, 0, 0, 0);
+}
+
 void nt_create_section(struct call *c)
 {
     uint32_t attrs = (uint32_t)arg(c, 5), prot = (uint32_t)arg(c, 4);
@@ -1004,6 +1026,17 @@ void nt_create_section(struct call *c)
         c->v[5] = hv;
         delegate(c, section_fd, L_dup, (uint64_t)f->fd, 0, 0, 0, 0, 0);
         return;
+    }
+    if (!f) {                           /* (the pagefile's: a memfd of the process, so its views share their pages,
+                                           as NT's do: Firefox writes a string map through one view and reads it
+                                           through another, 0232; without one, each view its own anonymous memory) */
+        static const char nm[] = "not-section";
+        uint64_t n = scratch(c, 0, nm, sizeof nm);
+        if (n) {
+            c->v[5] = hv, c->v[6] = size;
+            delegate(c, pagefile_fd, L_memfd_create, n, 1 /* MFD_CLOEXEC */, 0, 0, 0, 0);
+            return;
+        }
     }
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }

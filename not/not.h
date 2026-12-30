@@ -48,7 +48,7 @@
 /* Linux x86-64 system call numbers NOT delegates */
 enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
        L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
-       L_dup = 32, L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_fsync = 74, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
+       L_dup = 32, L_memfd_create = 319, L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_fsync = 74, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
 
 /* a call in progress: NOT's state for it until its answer */
 struct call {
@@ -117,7 +117,8 @@ struct handle {
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
     int fd_pid;                                 /* (0: fd is the handle's process's; else that process's, till
                                                    its own: a handle duplicated into a process not started) */
-    uint64_t x[5];                              /* (H_SECTION: x[4] its data's start in its fd, 0 but for not-gpu's) */
+    uint64_t x[6];                              /* (H_SECTION: x[4] its data's start in its fd, 0 but for not-gpu's;
+                                                   x[5] 1: the pagefile's, a memfd of the process) */
     char *name;                                 /* its NT name (for names relative to it) */
     char *path;                                 /* its Linux path */
     struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
