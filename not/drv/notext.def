@@ -160,6 +160,8 @@ EXPORTS
     PowerClearRequest = notext_PowerClearRequest
     RtlQueryPerformanceCounter = notext_RtlQueryPerformanceCounter
     RtlAddGrowableFunctionTable = notext_RtlAddGrowableFunctionTable
+    RtlGrowFunctionTable = notext_RtlGrowFunctionTable
+    RtlDeleteGrowableFunctionTable = notext_RtlDeleteGrowableFunctionTable
     EventWrite = notext_EventWrite
     EventSetInformation = notext_EventSetInformation
     RegCreateKeyTransactedW = notext_RegCreateKeyTransactedW

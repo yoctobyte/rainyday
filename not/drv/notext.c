@@ -1376,14 +1376,61 @@ BOOL WINAPI notext_PowerSetRequest(HANDLE h, int type) { (void)type; return h !=
 BOOL WINAPI notext_PowerClearRequest(HANDLE h, int type) { (void)type; return h != 0 && h != INVALID_HANDLE_VALUE; }
 /* RtlQueryPerformanceCounter: QueryPerformanceCounter's */
 BOOLEAN WINAPI notext_RtlQueryPerformanceCounter(LARGE_INTEGER *c) { return (BOOLEAN)QueryPerformanceCounter(c); }
-/* RtlAddGrowableFunctionTable (a JIT's unwind data, SpiderMonkey's): not supported (its code then without unwind
-   data, as Firefox takes a failure) */
+/* RtlAddGrowableFunctionTable, RtlGrowFunctionTable, RtlDeleteGrowableFunctionTable (Windows 8: a JIT's unwind
+   data, SpiderMonkey's): over ReactOS's RtlInstallFunctionTableCallback, a callback that looks the program's entries
+   up (their addresses relative to the range's start). Refused, Firefox's InitializeJit failed and it stopped (0232) */
+#ifdef _WIN64
+struct notext_growtab { RUNTIME_FUNCTION *f; volatile DWORD n; DWORD max; ULONG_PTR lo; };
+static PRUNTIME_FUNCTION CALLBACK notext_grow_lookup(DWORD64 pc, PVOID ctx)
+{
+    struct notext_growtab *g = ctx;
+    DWORD64 off = pc - g->lo;
+    for (DWORD i = 0, n = g->n; i < n; i++)
+        if (off >= g->f[i].BeginAddress && off < g->f[i].EndAddress)
+            return &g->f[i];
+    return 0;
+}
+LONG WINAPI notext_RtlAddGrowableFunctionTable(PVOID *t, PVOID f, DWORD n, DWORD max, ULONG_PTR lo, ULONG_PTR hi)
+{
+    BOOLEAN (WINAPI *install)(DWORD64, DWORD64, DWORD, PGET_RUNTIME_FUNCTION_CALLBACK, PVOID, PCWSTR) =
+        (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlInstallFunctionTableCallback");
+    struct notext_growtab *g;
+    if (t) *t = 0;
+    if (!t || !f || n > max || hi <= lo || hi - lo > 0xFFFFFFFFu || !install)
+        return (LONG)0xC000000Du;       /* STATUS_INVALID_PARAMETER */
+    if (!(g = HeapAlloc(GetProcessHeap(), 0, sizeof *g)))
+        return (LONG)0xC0000017u;       /* STATUS_NO_MEMORY */
+    g->f = f; g->n = n; g->max = max; g->lo = lo;
+    if (!install((DWORD64)(ULONG_PTR)g | 3, lo, (DWORD)(hi - lo), notext_grow_lookup, g, 0)) {
+        HeapFree(GetProcessHeap(), 0, g);
+        return (LONG)0xC0000017u;
+    }
+    *t = g;
+    return 0;
+}
+void WINAPI notext_RtlGrowFunctionTable(PVOID t, DWORD n)
+{
+    struct notext_growtab *g = t;
+    if (g && n >= g->n && n <= g->max)
+        g->n = n;
+}
+void WINAPI notext_RtlDeleteGrowableFunctionTable(PVOID t)
+{
+    BOOLEAN (WINAPI *del)(PRUNTIME_FUNCTION) = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlDeleteFunctionTable");
+    if (!t)
+        return;
+    if (del)
+        del((PRUNTIME_FUNCTION)((ULONG_PTR)t | 3));
+    HeapFree(GetProcessHeap(), 0, t);
+}
+#else
 LONG WINAPI notext_RtlAddGrowableFunctionTable(PVOID *t, PVOID f, DWORD n, DWORD max, ULONG_PTR lo, ULONG_PTR hi)
 {
     (void)f; (void)n; (void)max; (void)lo; (void)hi;
     if (t) *t = 0;
-    return (LONG)0xC00000BBu;           /* STATUS_NOT_SUPPORTED */
+    return (LONG)0xC00000BBu;           /* (x64's only) */
 }
+#endif
 /* event tracing (ETW): no consumer, so writing is done at once; its provider traits not supported */
 ULONG WINAPI notext_EventWrite(ULONGLONG reg, const void *desc, ULONG n, PVOID data) { (void)reg; (void)desc; (void)n; (void)data; return 0; }
 ULONG WINAPI notext_EventSetInformation(ULONGLONG reg, int cls, PVOID info, ULONG size) { (void)reg; (void)cls; (void)info; (void)size; return ERROR_NOT_SUPPORTED; }
