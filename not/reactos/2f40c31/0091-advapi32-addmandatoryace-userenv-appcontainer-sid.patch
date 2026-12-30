@@ -1,0 +1,95 @@
+# 0091 (0232): AddMandatoryAce in advapi32 (a SYSTEM_MANDATORY_LABEL_ACE through RtlAddAce; ReactOS had none) and
+# DeriveAppContainerSidFromAppContainerName in userenv (E_NOTIMPL: no AppContainers). Firefox's firefox.exe delay-loads
+# both for its sandboxed children: the missing exports raised 0xc06d007f as it launched them.
+diff --git a/dll/win32/advapi32/advapi32.spec b/dll/win32/advapi32/advapi32.spec
+index 190fc75739b..82bab69a690 100644
+--- a/dll/win32/advapi32/advapi32.spec
++++ b/dll/win32/advapi32/advapi32.spec
+@@ -20,6 +20,7 @@
+ @ stdcall AccessCheckByTypeResultListAndAuditAlarmW(wstr ptr wstr wstr ptr long long long long ptr long ptr long ptr ptr ptr)
+ @ stdcall AddAccessAllowedAce(ptr long long ptr)
+ @ stdcall AddAccessAllowedAceEx(ptr long long long ptr)
++@ stdcall AddMandatoryAce(ptr long long long ptr)
+ @ stdcall AddAccessAllowedObjectAce(ptr long long long ptr ptr ptr)
+ @ stdcall AddAccessDeniedAce(ptr long long ptr)
+ @ stdcall AddAccessDeniedAceEx(ptr long long long ptr)
+diff --git a/dll/win32/advapi32/wine/security.c b/dll/win32/advapi32/wine/security.c
+index 4a2c0a926d6..19abe426468 100644
+--- a/dll/win32/advapi32/wine/security.c
++++ b/dll/win32/advapi32/wine/security.c
+@@ -1057,6 +1057,44 @@ AddAccessAllowedAce(PACL pAcl,
+     return TRUE;
+ }
+ 
++/*
++ * AddMandatoryAce (Vista): a SYSTEM_MANDATORY_LABEL_ACE (an integrity label: Firefox's sandbox launcher's, NOT)
++ */
++BOOL
++WINAPI
++AddMandatoryAce(PACL pAcl,
++                DWORD dwAceRevision,
++                DWORD AceFlags,
++                DWORD MandatoryPolicy,
++                PSID pLabelSid)
++{
++    UCHAR Buffer[sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + SECURITY_MAX_SID_SIZE];
++    PACE_HEADER Header = (PACE_HEADER)Buffer;
++    ULONG SidLength;
++    NTSTATUS Status;
++
++    if (!pLabelSid || !RtlValidSid(pLabelSid) ||
++        (SidLength = RtlLengthSid(pLabelSid)) > SECURITY_MAX_SID_SIZE ||
++        (MandatoryPolicy & ~0x7) || (AceFlags & ~VALID_INHERIT_FLAGS))
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    Header->AceType = 0x11; /* SYSTEM_MANDATORY_LABEL_ACE_TYPE */
++    Header->AceFlags = (UCHAR)AceFlags;
++    Header->AceSize = (USHORT)(sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + SidLength);
++    *(ACCESS_MASK *)(Header + 1) = MandatoryPolicy;
++    RtlCopyMemory((PUCHAR)(Header + 1) + sizeof(ACCESS_MASK), pLabelSid, SidLength);
++    Status = RtlAddAce(pAcl, dwAceRevision, MAXULONG, Header, Header->AceSize);
++    if (!NT_SUCCESS(Status))
++    {
++        SetLastError(RtlNtStatusToDosError(Status));
++        return FALSE;
++    }
++
++    return TRUE;
++}
++
+ /*
+  * @implemented
+  */
+diff --git a/dll/win32/userenv/sid.c b/dll/win32/userenv/sid.c
+index 27ec7831ea2..aaa637b2ad4 100644
+--- a/dll/win32/userenv/sid.c
++++ b/dll/win32/userenv/sid.c
+@@ -162,3 +162,17 @@ GetUserSidStringFromToken(HANDLE hToken,
+ 
+     return TRUE;
+ }
++
++/*
++ * DeriveAppContainerSidFromAppContainerName (Windows 8): no AppContainers here (NOT): E_NOTIMPL, as a sandbox that
++ * then goes without one takes it (Firefox's delay-loads it: a missing export failed its child launches)
++ */
++HRESULT
++WINAPI
++DeriveAppContainerSidFromAppContainerName(PCWSTR pszAppContainerName,
++                                          PSID *ppsidAppContainerSid)
++{
++    if (ppsidAppContainerSid)
++        *ppsidAppContainerSid = NULL;
++    return E_NOTIMPL;
++}
+diff --git a/dll/win32/userenv/userenv.spec b/dll/win32/userenv/userenv.spec
+index b8826bcfef9..84dd4185fba 100644
+--- a/dll/win32/userenv/userenv.spec
++++ b/dll/win32/userenv/userenv.spec
+@@ -121,3 +121,4 @@
+ 175 stub -noname CheckXForestLogon                                    #stdcall -noname CheckXForestLogon(4)
+ 200 stub -noname CreateURLFile                                        #stdcall -noname CreateURLFile(36)
+ 201 stub -noname DeleteURLFile                                        #stdcall -noname DeleteURLFile(16)
++@ stdcall DeriveAppContainerSidFromAppContainerName(wstr ptr)
