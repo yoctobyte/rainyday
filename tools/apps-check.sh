@@ -125,7 +125,8 @@ for name in "${names[@]}"; do
                      "rulsw: log: ros: [0-9]*: \(err:([^)]*) \)\{0,1\}the server's certificate refused: 800b0109"   # (CERT_E_UNTRUSTEDROOT, schannel's own check: 0029)
                      'rulsw: app https-srv: https-srv: 8444: TLSv1\.2, [^ ]*: $'           # (the rogue: no request sent)
                      'rulsw: app https-srv: https-srv: 8443: TLSv1\.[0-3], .*: GET / HTTP/1\.1$') ;;
-    notepad3|notepad3x86) app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' winver=manifest ;;   # (Scintilla's Direct2D/GDI editor, its own ini beside it)
+    notepad3)   app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' winver=manifest ;;
+    notepad3x86) app='Notepad3.exe C:/apps/hello.txt' title='*hello.txt*Notepad3*' winver=manifest gl=1 ;;   # (Mesa's i386 GL: its Direct2D's wined3d found ReactOS's old opengl32 without its extensions' entries, 0230)   # (Scintilla's Direct2D/GDI editor, its own ini beside it)
     notepadpp)  app='notepad++.exe C:/apps/hello.txt' title='*hello.txt - Notepad++*' ;;   # (its title: the file's whole path, and ' [Administrator]' from Windows 6 on)
     sumatrapdf) app='SumatraPDF-3.5.2-64.exe C:/apps/hello.pdf' title='hello.pdf - SumatraPDF' colours=red ;;
     sumatrapdf-print)   # (a program's printing, 0137: SumatraPDF prints hello.pdf to File Printer, C:\print.prn;
@@ -279,7 +280,7 @@ for name in "${names[@]}"; do
   [[ -n ${APPS_MAPS_AT:-} ]] && pre+=" && { (sleep ${APPS_MAPS_AT}; m=; n=0; for f in /proc/[0-9]*/maps; do c=\$(wc -l < \$f); [ \$c -gt \$n ] && n=\$c m=\$f; done 2>/dev/null; sed 's/^/rulsw: app maps /' \$m) & }"
    # (APPS_MAPS_AT=N: N s in, the biggest process's maps once, on its console: to place a sampled RIP, 0153)
   files=
-  if ((gl)) && [[ $name == *32 ]]; then   # (a 32-bit program: Mesa's i386 GL, WOW32's mesa/, beside it: system32 is
+  if ((gl)) && [[ $name == *32 || $name == *x86 ]]; then   # (NAME32, NAMEx86)   # (a 32-bit program: Mesa's i386 GL, WOW32's mesa/, beside it: system32 is
     mesa=${WOW32:-}/mesa                 #  syswow64 to it, 0200)
     [[ -f $mesa/opengl32.dll ]] || { echo "apps-check: $name: 32-bit GL needs WOW32 with mesa/ (tools/wow32-build.sh MESA32)"; failed+=("$name"); continue; }
     files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
