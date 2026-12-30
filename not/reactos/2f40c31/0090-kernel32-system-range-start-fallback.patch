@@ -1,0 +1,32 @@
+# kernel32: SystemRangeStart from SystemBasicInformation when SystemRangeStartInformation is not answered (Wine's wow64
+# has not got that class): it stayed 0 in 32-bit processes, and GlobalLock(a heap pointer) failed: Notepad3 32-bit
+# read its file into a NULL buffer (0230)
+diff --git a/dll/win32/kernel32/client/heapmem.c b/dll/win32/kernel32/client/heapmem.c
+index 12b775c3785..f84d64e48b3 100644
+--- a/dll/win32/kernel32/client/heapmem.c
++++ b/dll/win32/kernel32/client/heapmem.c
+@@ -29,10 +29,20 @@ BaseDllInitializeMemoryManager(VOID)
+     RtlInitializeHandleTable(0xFFFF,
+                              sizeof(BASE_HEAP_HANDLE_ENTRY),
+                              &BaseHeapHandleTable);
+-    NtQuerySystemInformation(SystemRangeStartInformation,
+-                             &SystemRangeStart,
+-                             sizeof(SystemRangeStart),
+-                             NULL);
++    if (!NT_SUCCESS(NtQuerySystemInformation(SystemRangeStartInformation,
++                                             &SystemRangeStart,
++                                             sizeof(SystemRangeStart),
++                                             NULL)) || !SystemRangeStart)
++    {
++        /* Not answered (a 32-bit process under Wine's wow64, which lacks this class): the highest user address's
++           next instead. Left 0, GlobalLock and its kin took every plain pointer for a kernel one */
++        SYSTEM_BASIC_INFORMATION BasicInfo;
++
++        if (NT_SUCCESS(NtQuerySystemInformation(SystemBasicInformation, &BasicInfo, sizeof(BasicInfo), NULL)))
++            SystemRangeStart = BasicInfo.MaximumUserModeAddress + 1;
++        if (!SystemRangeStart)
++            SystemRangeStart = (ULONG_PTR)1 << (sizeof(ULONG_PTR) * 8 - 1);
++    }
+ }
+ 
+ /* PUBLIC FUNCTIONS ***********************************************************/
