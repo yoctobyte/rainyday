@@ -223,7 +223,7 @@ for name in "${names[@]}"; do
                 #  a Lua script's print)
                 pre+=" && chmod +x ../../apps/$name/bin/*.exe && echo 'print(6 * 7, vim.fn.has([[win32]]))' > ../../apps/nvlua.lua"
                 pre+=" && { N=../../apps/$name/bin/nvim.exe; timeout -s KILL 90 \$N --headless -u NONE -i NONE -c 'normal ggdd' -c 'w! C:/apps/nv.txt' -c 'qa!' C:/apps/hello.txt > /tmp/bg-nv.out 2>&1;"
-                pre+=" echo \"nvim status \$?\" >> /tmp/bg-nv.out; cat ../../apps/nv.txt >> /tmp/bg-nv.out 2>&1;"
+                pre+=" s=\$?; echo >> /tmp/bg-nv.out; echo \"nvim status \$s\" >> /tmp/bg-nv.out; cat ../../apps/nv.txt >> /tmp/bg-nv.out 2>&1;"
                 pre+=" timeout -s KILL 60 \$N --headless -u NONE -i NONE -l C:/apps/nvlua.lua >> /tmp/bg-nv.out 2>&1; }"
                 app='bin/nvim.exe --version' status=0 reg=0 secs=30 extra=200 mem=2G
                 out=('rulsw: bg-nv.out> nvim status 0' 'rulsw: bg-nv.out> Second line.' 'rulsw: bg-nv.out> 42.1') ;;
