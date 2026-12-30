@@ -13,7 +13,7 @@
 #define PT_ENTRIES    1024
 #define PT_BITS       10
 #define PT_TOP_SHIFT  22
-#define PT_PD_SHIFT   22                /* (the top table itself; no huge pages: they would be of 4 MiB) */
+#define PT_PD_SHIFT   22                /* (the top table itself: huge pages of 4 MiB, ARCH_HUGE_SHIFT) */
 #define SATP_MODE     (1UL << 31)       /* Sv32 */
 #define PT_USER_SLOTS 512               /* of a program's top table */
 #define PT_KERNEL_LOW KERNEL_LOW

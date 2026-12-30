@@ -42,7 +42,7 @@ if [[ $arch != x86_64 ]]; then
   # (QEMU 10.2.1 ignores the no-execute bit before ARMv7: get_S1prot; no counter for a vDSO, no huge pages, no network)
   [[ $arch == armv6 ]] && quick=$(grep -vxE 'nxtest|vdsotest|thptest|inet6test' <<< "$quick")
   # (riscv32's vDSO has no clock; its huge pages would be of 4 MiB: none)
-  [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest|thptest' <<< "$quick")
+  [[ $arch == riscv32 ]] && quick=$(grep -vxE 'vdsotest' <<< "$quick")
   # (its emulated CPUs have no large pages)
   [[ $arch == s390x ]] && quick=$(grep -vxE 'thptest' <<< "$quick")
   # (a no-execute bit: UNIT_CPU='-cpu P5600')

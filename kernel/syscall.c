@@ -63,7 +63,6 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "mm/swap.h"
 
 
-#define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
 
 #define O_ACCMODE    3
 #define O_WRONLY     1

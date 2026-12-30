@@ -21,7 +21,7 @@
 
 #ifndef PT_BITS
 #define PT_BITS 9                       /* of an address, a level */
-#define PT_PD_SHIFT 21                  /* the level above the last; only with these two there are huge pages */
+#define PT_PD_SHIFT 21                  /* the level above the last; of HUGE_SIZE, or there are no huge pages */
 #endif
 #define PT_N (1 << PT_BITS)
 
@@ -218,7 +218,7 @@ uint64_t vm_create(void)
 }
 
 /* ---- transparent huge pages, as on x86-64 (arch/x86_64/vm.c, ticket 0107):
-   a block over 512 frames in a row, each with the reference a page entry
+   a block over the frames of a table in a row, each with the reference a page entry
    would hold; split into a table by whatever changes one page of it ---- */
 #define HUGE HUGE_SIZE
 #define SPLIT_RESERVE 16
@@ -237,7 +237,7 @@ static int reserve_fill(void)
     return nreserve;
 }
 
-/* a block made a table of 512 pages (the same frames and rights); -1: no
+/* a block made a table of pages (the same frames and rights); -1: no
    frame for it. A program on another CPU that touches it in the moment it
    is out faults, waits for the lock and finds it back */
 static int split(uint64_t pml4, pte_t *pde, uint64_t va)
@@ -247,7 +247,7 @@ static int split(uint64_t pml4, pte_t *pde, uint64_t va)
         return -1;
     page_tables++;
     pte_t e = *pde, *pt = P2V(t);
-    for (int i = 0; i < 512; i++)
+    for (int i = 0; i < PT_N; i++)
         pt[i] = pt_of_block(e, i);
     *pde = 0;
     tlb_tables(pml4, va & ~(HUGE - 1));
@@ -290,7 +290,7 @@ static pte_t *walk_pd(uint64_t pml4, uint64_t va, int create)
 
 int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
-    if (PT_PD_SHIFT != 21 || ((va | pa) & (HUGE - 1)) || !is_user(pml4, va))
+    if (PT_PD_SHIFT != ARCH_HUGE_SHIFT || ((va | pa) & (HUGE - 1)) || !is_user(pml4, va))
         return -1;
     if (reserve_fill() < SPLIT_RESERVE / 2)
         return -1;
@@ -300,7 +300,7 @@ int vm_map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     if (pt_there(*pde)) {
         uint64_t t = pt_pa(*pde);
         pte_t *pt = P2V(t);       /* a table left empty (after munmap): freed */
-        for (int i = 0; i < 512; i++)
+        for (int i = 0; i < PT_N; i++)
             if (pt[i])
                 return -1;
         *pde = 0;
@@ -614,7 +614,7 @@ static void free_table(uint64_t table, int shift, int n)
             continue;
         if (shift == 12)
             frame_free(pt_pa(t[i]));
-        else if (pt_is_block(t[i])) {   /* a huge page: its 512 frames' references */
+        else if (pt_is_block(t[i])) {   /* a huge page: its frames' references */
             frames_free_huge(pt_pa(t[i]));
             huge_pages--;
         } else

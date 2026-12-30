@@ -634,3 +634,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-30: before the release: the ten ports built from main (871b6755) and the unit tests touched since KVM run on each (QEMU): all pass but timertest where
   time_t has 32 bits (i686, ARMv7, ARMv6, MIPS), which was the test's INT64_MAX cut to -1: mended. aarch64 by pxx v457: 13 tests ok, kvmarmtest with them.
   A signal frame that cannot be written becomes a SIGSEGV for the program's handler on every port, as on x86-64 since 871b6755; sigtest checks it on all.
+- 2026-12-30: **riscv32: huge pages, of 4 MiB** (an entry of Sv32's top table): mm.h's HUGE_SIZE is the arch's now (ARCH_HUGE_SHIFT, 21 unless layout.h says
+  otherwise), for the frame allocator's blocks, MAP_HUGETLB, meminfo and hpage_pmd_size too. thptest reads the size and runs on riscv32; there 256 MiB written
+  costs 12 us a page instead of 56, munmap 0.1 instead of 4 (emulated). 18 memory and process tests ok there with 2 CPUs, thptest on x86-64, i686, riscv64, aarch64.

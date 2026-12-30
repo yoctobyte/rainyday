@@ -2373,7 +2373,7 @@ void sysfs_init(void)
         }
     }
     rw_file("kernel/mm/transparent_hugepage/defrag", 0644, thp_rw, 1);
-    text("kernel/mm/transparent_hugepage/hpage_pmd_size", "%lu\n", 2UL << 20);
+    text("kernel/mm/transparent_hugepage/hpage_pmd_size", "%lu\n", HUGE_SIZE);
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
     rw_file("power/resume", 0644, power_resume, 0);

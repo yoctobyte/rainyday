@@ -29,8 +29,8 @@ uint32_t colour_mask;
 #endif
 static uint64_t free_count;             /* all free frames: the list's and the pool's */
 
-#define BLOCK_FRAMES 512                /* 2 MiB */
-static uint16_t *blkfree;               /* each block's free frames (512: whole, in the pool) */
+#define BLOCK_FRAMES (HUGE_SIZE / PAGE_SIZE)    /* 2 MiB; riscv32: 4 */
+static uint16_t *blkfree;               /* each block's free frames (all: whole, in the pool) */
 static uint8_t *pooled;                 /* each block's: in the pool (its frames off the list) */
 static uint32_t *pool;                  /* the pool: block numbers, a stack */
 static uint64_t npool, nblocks;
@@ -66,9 +66,9 @@ static uint64_t nframes;
 static uint32_t refs_bss[RAM_SIZE / PAGE_SIZE];
 static uint16_t pins_bss[RAM_SIZE / PAGE_SIZE];
 static uint8_t ram_bss[RAM_SIZE / PAGE_SIZE / 8];
-static uint16_t blkfree_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
-static uint8_t pooled_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
-static uint32_t pool_bss[RAM_SIZE / PAGE_SIZE / 512 + 1];
+static uint16_t blkfree_bss[RAM_SIZE / PAGE_SIZE / BLOCK_FRAMES + 1];
+static uint8_t pooled_bss[RAM_SIZE / PAGE_SIZE / BLOCK_FRAMES + 1];
+static uint32_t pool_bss[RAM_SIZE / PAGE_SIZE / BLOCK_FRAMES + 1];
 #endif
 
 static uint64_t fi(uint64_t pa)         /* the frame's index */

@@ -77,7 +77,7 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     kmalloc_stats(&ks);
     APPEND("Slab:           %8llu kB\n", ks.slab_frames * 4);
     APPEND("PageTables:     %8llu kB\n", page_tables * 4);
-    APPEND("AnonHugePages:  %8llu kB\n", huge_pages * 2048);     /* (transparent huge pages: ticket 0107) */
+    APPEND("AnonHugePages:  %8llu kB\n", huge_pages * (HUGE_SIZE / 1024));     /* (transparent huge pages: ticket 0107) */
     APPEND("VmallocUsed:    %8llu kB\n", ks.vmalloc_pages * 4);
     APPEND("VmallocHigh:    %8llu kB\n", ks.vmalloc_used >> 10);
     APPEND("KmallocSmall:   %8llu\n", ks.small_live);
