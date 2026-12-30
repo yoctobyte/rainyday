@@ -214,11 +214,11 @@ for name in "${names[@]}"; do
                 pre+=" timeout -s KILL 60 \$F/ffprobe.exe -v error -show_entries stream=codec_name,sample_rate -of csv=p=0 C:/apps/t.mp3 >> /tmp/bg-ff.out 2>&1; echo \"ffmpeg status \$?\" >> /tmp/bg-ff.out; }"
                 app='bin/ffmpeg.exe -version' status=0 reg=0 secs=30 extra=240 mem=2G
                 out=('rulsw: bg-ff.out> h264,64,48,10' 'rulsw: bg-ff.out> mp3,44100' 'rulsw: bg-ff.out> ffmpeg status 0') ;;
-    firefox)    # (Firefox headless: its processes (content, GPU, sockets), a page rendered to a PNG; it wants Windows 10)
+    firefox)    # (Firefox headless: its processes (content, GPU, sockets), a page rendered to a PNG; it wants Windows 10; gl=1: its wined3d on Mesa, ReactOS's opengl32 has a NULL extension entry, 0232)
                 pre+=" && mkdir -p ../../apps/fxp"
                 pre+=" && { timeout -s KILL 240 ../../apps/$name/firefox.exe --headless --no-remote --profile C:/apps/fxp --screenshot C:/apps/fx.png --window-size=400,300 file:///C:/apps/hello.txt > /tmp/bg-fx.out 2>&1;"
                 pre+=" echo \"firefox status \$?\" >> /tmp/bg-fx.out; head -c 8 ../../apps/fx.png | od -An -c | tr -d ' ' >> /tmp/bg-fx.out; }"
-                app='firefox.exe --version' status=0 reg=0 secs=30 extra=300 mem=4G winver=manifest
+                app='firefox.exe --version' status=0 reg=0 secs=30 extra=300 mem=4G winver=manifest gl=1
                 out=('rulsw: bg-fx.out> firefox status 0' 'rulsw: bg-fx.out> .*PNG') ;;
     neovim)     # (Neovim headless: libuv's loop, threads and pipes, LuaJIT; hello.txt's first line deleted, the rest written;
                 #  a Lua script's print)
