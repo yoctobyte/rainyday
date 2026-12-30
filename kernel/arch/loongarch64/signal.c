@@ -93,7 +93,8 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         copy_to_user(at + sizeof h, &b, 32UL * w * 8 + 12) || copy_to_user(at + h.size, &end, sizeof end)) {
         if (kprintf_ratelimit())
             kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-        proc_kill_self(SIGSEGV);
+        p->sig_frame_failed = 1;        /* (signal_deliver makes it a SIGSEGV) */
+        return;
     }
     tf->pc = handler;
     tf->x[1] = restorer;

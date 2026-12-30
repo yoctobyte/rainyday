@@ -84,7 +84,8 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     if (copy_to_user(fsp, &f, sizeof f)) {
         if (kprintf_ratelimit())
             kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-        proc_kill_self(SIGSEGV);
+        p->sig_frame_failed = 1;        /* (signal_deliver makes it a SIGSEGV) */
+        return;
     }
     tf->mask = PSW_USER | (tf->mask & PSW_PER);
     tf->pc = handler;

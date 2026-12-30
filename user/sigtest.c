@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -45,6 +46,44 @@ static void spin_cpu(long ms)
         clock_gettime(CLOCK_MONOTONIC, &t1);
         clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
     } while ((c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000 < ms && t1.tv_sec - t0.tv_sec < 20);
+}
+
+/* the alternate stack read only, so that no frame can be written there: a
+   SIGHUP with its handler there becomes a SIGSEGV for the program's handler
+   on the normal stack (Linux's force_sigsegv), and the program goes on; one
+   whose SIGSEGV handler is there too (both) is killed. The wait status. */
+static volatile int segvs, hups;
+static void count_sig(int s)
+{
+    if (s == SIGSEGV)
+        segvs++;
+    else
+        hups++;
+}
+
+static int no_frame(int both)
+{
+    pid_t c = fork();
+    if (c == 0) {
+        size_t n = 65536;
+        stack_t ss = { .ss_size = n };
+        ss.ss_sp = mmap(0, n, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = count_sig;
+        sa.sa_flags = both ? SA_ONSTACK : 0;
+        if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, 0) || sigaction(SIGSEGV, &sa, 0))
+            _exit(100);
+        sa.sa_flags = SA_ONSTACK;
+        sigaction(SIGHUP, &sa, 0);
+        volatile double d = 123.456;
+        double in = d;
+        int r = kill(getpid(), SIGHUP);
+        _exit(r == 0 && segvs == 1 && hups == 0 && in == d ? 0 : 10 + segvs * 2 + hups);
+    }
+    int st = -1;
+    waitpid(c, &st, 0);
+    return st;
 }
 
 int main(void)
@@ -199,6 +238,13 @@ int main(void)
         return fail("zombie's status");
     if (kill(c, SIGKILL) != -1 || errno != ESRCH)
         return fail("kill the reaped");
+    if ((st = no_frame(0)) != 0) {
+        printf("sigtest: status %#x\n", st);
+        return fail("a frame that cannot be written: SIGSEGV to its handler");
+    }
+    st = no_frame(1);
+    if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGSEGV)
+        return fail("nor SIGSEGV's: killed");
     printf("sigtest: ok\n");
     return 0;
 }

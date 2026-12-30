@@ -631,3 +631,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   hibernation and one after. All of it emulated (QEMU's TCG): **no real CPU has run it**, so caches, errata and speed are not known.
   *Not there:* GICv2 (machines and guests), 32-bit guests, saving a running guest (no access to the controller's registers: QEMU refuses to migrate), huge pages in
   the second stage, dirty page logging (every page is said dirty, as on x86-64), SVE for guests, guest debugging, KVM on the other ports.
+- 2026-12-30: before the release: the ten ports built from main (871b6755) and the unit tests touched since KVM run on each (QEMU): all pass but timertest where
+  time_t has 32 bits (i686, ARMv7, ARMv6, MIPS), which was the test's INT64_MAX cut to -1: mended. aarch64 by pxx v457: 13 tests ok, kvmarmtest with them.
+  A signal frame that cannot be written becomes a SIGSEGV for the program's handler on every port, as on x86-64 since 871b6755; sigtest checks it on all.

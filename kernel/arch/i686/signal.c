@@ -110,12 +110,13 @@ void i387_in(uint8_t *fx, const uint32_t w[I387_WORDS])
 
 /* ---- the frame ---- */
 
-/* no room for the frame on the program's stack: as Linux, SIGSEGV */
-static void __attribute__((noreturn)) no_stack(struct proc *p, int sig)
+/* no room for the frame on the program's stack: told to signal_deliver,
+   which makes it a SIGSEGV; nothing of the thread's registers is changed yet */
+static void no_stack(struct proc *p, int sig)
 {
     if (kprintf_ratelimit())
         kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-    proc_kill_self(SIGSEGV);
+    p->sig_frame_failed = 1;
 }
 
 static void context_out(struct sigcontext_k *mc, const struct trapframe *tf, uint32_t fp, uint64_t back)
@@ -167,8 +168,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     }
     uint32_t sp = (uint32_t)sp64, fp, frame;
     fp = ((sp - FP_SIZE + FSAVE_SIZE) & ~63u) - FSAVE_SIZE;     /* (XSAVE's area 64-aligned) */
-    if (fp_out(p, fp))
+    if (fp_out(p, fp)) {
         no_stack(p, sig);
+        return;
+    }
     if (a->flags & 4) {                 /* SA_SIGINFO */
         struct rt_sigframe f;
         memset(&f, 0, sizeof f);
@@ -185,8 +188,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         context_out(&f.uc.mc, tf, fp, back);
         f.uc.sigmask[0] = (uint32_t)back;
         f.uc.sigmask[1] = (uint32_t)(back >> 32);
-        if (copy_to_user(frame, &f, sizeof f))
+        if (copy_to_user(frame, &f, sizeof f)) {
             no_stack(p, sig);
+            return;
+        }
         tf->edx = f.pinfo;
         tf->ecx = f.puc;
     } else {
@@ -197,8 +202,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         f.sig = (uint32_t)sig;
         context_out(&f.mc, tf, fp, back);
         f.extramask = (uint32_t)(back >> 32);
-        if (copy_to_user(frame, &f, sizeof f))
+        if (copy_to_user(frame, &f, sizeof f)) {
             no_stack(p, sig);
+            return;
+        }
         tf->edx = tf->ecx = 0;
     }
     tf->eax = (uint32_t)sig;            /* (for handlers that take it in registers) */

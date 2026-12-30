@@ -68,7 +68,8 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     if (copy_to_user(fsp, &f, sizeof f)) {
         if (kprintf_ratelimit())
             kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-        proc_kill_self(SIGSEGV);
+        p->sig_frame_failed = 1;        /* (signal_deliver makes it a SIGSEGV) */
+        return;
     }
     uint32_t code = fsp + (uint32_t)__builtin_offsetof(struct frame_k, code);
     uint64_t there = vdso_code_at(p, vdso_rt_sigreturn), pa = there ? 0 : vm_lookup(p->mm->pml4, code & ~4095u);

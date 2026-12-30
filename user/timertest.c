@@ -358,7 +358,7 @@ int main(void)
     {   /* absolute at INT64_MAX seconds (systemd's CANCEL_ON_SET timerfd): never due; the
            time left was an overflow once, the timer due at once, systemd in a loop */
         int tf = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK);
-        struct itimerspec far = { .it_value = { INT64_MAX, 0 } };
+        struct itimerspec far = { .it_value = { sizeof(time_t) == 8 ? (time_t)INT64_MAX : INT32_MAX, 0 } };
         check("timerfd at INT64_MAX s", tf >= 0 &&
               timerfd_settime(tf, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &far, 0) == 0);
         usleep(50000);

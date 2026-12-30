@@ -57,11 +57,13 @@ _Static_assert(__builtin_offsetof(struct ucontext_k, sigmask) == 40, "ucontext")
 _Static_assert(__builtin_offsetof(struct ucontext_k, mc) == 176, "ucontext");
 _Static_assert(sizeof(struct fpsimd_k) == 528, "fpsimd_context");
 
-static void __attribute__((noreturn)) no_stack(struct proc *p, int sig)
+/* no room for the frame on the program's stack: told to signal_deliver,
+   which makes it a SIGSEGV; nothing of the thread's registers is changed yet */
+static void no_stack(struct proc *p, int sig)
 {
     if (kprintf_ratelimit())
         kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-    proc_kill_self(SIGSEGV);
+    p->sig_frame_failed = 1;
 }
 
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
@@ -101,8 +103,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     if (copy_to_user(fsp, &f, sizeof f) || copy_to_user(fsp + RECORDS, &fp, sizeof fp) ||
         (fault ? copy_to_user(fsp + RECORDS + sizeof fp, e, sizeof e)
                : copy_to_user(fsp + RECORDS + sizeof fp, &e[1], sizeof e[1])) ||
-        copy_to_user(rec, record, sizeof record))
+        copy_to_user(rec, record, sizeof record)) {
         no_stack(p, sig);
+        return;
+    }
 
     tf->x[0] = (uint64_t)sig;
     tf->x[1] = fsp;                     /* its siginfo, its ucontext */
