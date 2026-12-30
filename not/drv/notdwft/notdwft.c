@@ -46,7 +46,11 @@ static int __cdecl stdio_vsprintf(unsigned __int64 opt, char *buf, size_t n, con
     (void)opt; (void)loc;
     return _vsnprintf(buf, n, fmt, a);
 }
-void *__imp___stdio_common_vsprintf = (void *)stdio_vsprintf;
+#ifdef _WIN64
+void *notdwft_imp_vsprintf __asm__("__imp___stdio_common_vsprintf") = (void *)stdio_vsprintf;
+#else
+void *notdwft_imp_vsprintf __asm__("__imp____stdio_common_vsprintf") = (void *)stdio_vsprintf;   /* (i386's C names: an underscore first) */
+#endif
 
 typedef long (*entry_t)(void *);
 extern const entry_t __wine_unix_call_funcs[];

@@ -333,7 +333,15 @@ static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args)
     }
     return NOTEXT_STATUS_NOT_SUPPORTED;
 }
-static ULONG notext_wine_syscall_dispatcher32, notext_wine_unix_call_dispatcher32;
+static ULONG notext_wine_syscall_dispatcher32;
+#ifdef _WIN64
+static ULONG notext_wine_unix_call_dispatcher32;   /* (wow64's to write, for the 32-bit side) */
+#else
+/* (the i386 notext.dll, a 32-bit program's: its Wine DLLs' dispatcher (32-bit dwrite's: notdwft.dll's, syswow64);
+   it was 0, so their first Unix call called address 0) */
+static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args);
+static ULONG notext_wine_unix_call_dispatcher32 = (ULONG)(ULONG_PTR)notext_no_unix_call;
+#endif
 static void *notext_wine_unix_call_dispatcher64 = (void *)notext_no_unix_call;
 static PVOID notext_wine_variable(PVOID base, PCSTR name, int is32)
 {
