@@ -244,6 +244,51 @@ void nt_duplicate_token(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtFilterToken(token, flags, sids_to_disable, privileges_to_delete, restricted_sids, handle*): CreateRestrictedToken's,
+   a sandbox's (Firefox's child processes, 0232): a primary token like NtDuplicateToken's, the privileges named (all
+   but SeChangeNotify with DISABLE_MAX_PRIVILEGE, 1) no longer enabled; the SIDs disabled or restricted taken and not
+   kept, as NOT enforces no ACLs (see the top) */
+void nt_filter_token(struct call *c)
+{
+    uint32_t st;
+    struct handle *s = token_of(c, arg(c, 0), &st);
+    if (!s) {
+        done(c, st);
+        return;
+    }
+    uint64_t en = *enabled_of(s), tp = arg(c, 3);
+    if ((uint32_t)arg(c, 1) & 1)
+        en &= 1ull << 23;                /* (DISABLE_MAX_PRIVILEGE: SeChangeNotifyPrivilege kept) */
+    uint32_t n = 0;
+    if (tp && peek(c->q.pid, tp, &n, 4)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    for (uint32_t i = 0; i < n && i < 64; i++) {
+        uint32_t luid = 0, hi = 0;
+        if (peek(c->q.pid, tp + 4 + 12 * (uint64_t)i, &luid, 4) || peek(c->q.pid, tp + 8 + 12 * (uint64_t)i, &hi, 4)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        if (!hi && luid < 64)
+            en &= ~(1ull << luid);
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_TOKEN, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = 1, h->x[1] = 0, h->x[2] = en, h->x[3] = 0;
+    h->access = s->access;
+    if (poke(c->q.pid, arg(c, 5), &hv, 8)) {
+        handle_free(c->q.pid, hv);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
 /* building an answer: out holds it, base the caller's address it goes to (its pointers point into it) */
 struct ans { uint8_t b[2048]; size_t n; uint64_t base; };
 

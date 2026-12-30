@@ -230,6 +230,41 @@ void nt_set_information_job_object(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtQueryInformationJobObject(job, class, info, len, retlen*): basic accounting (1: its processes' counts), the
+   basic (2) and extended (9) limits (their LimitFlags as set); other classes refused (Firefox's sandbox asks, 0232) */
+void nt_query_information_job_object(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_JOB);
+    struct job *j = h ? (struct job *)(uintptr_t)h->x[0] : 0;
+    uint8_t b[144];
+    uint32_t n, cls = (uint32_t)arg(c, 1);
+    if (!j) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    memset(b, 0, sizeof b);
+    if (cls == 1) {
+        uint32_t k = (uint32_t)j->n;
+        n = 48;
+        memcpy(b + 36, &k, 4), memcpy(b + 40, &k, 4);   /* (TotalProcesses, ActiveProcesses: those kept) */
+    } else if (cls == 2 || cls == 9) {
+        n = cls == 2 ? 64 : 144;
+        memcpy(b + 16, &j->flags, 4);
+    } else {
+        done(c, 0xC0000003u);           /* STATUS_INVALID_INFO_CLASS */
+        return;
+    }
+    if (arg(c, 4) && poke(c->q.pid, arg(c, 4), &n, 4)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if ((uint32_t)arg(c, 3) < n) {
+        done(c, 0xC0000004u);           /* STATUS_INFO_LENGTH_MISMATCH */
+        return;
+    }
+    done(c, poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 /* NtAssignProcessToJobObject(job, process): a process NOT made kept in it (others, the caller itself: taken) */
 void nt_assign_process_to_job_object(struct call *c)
 {

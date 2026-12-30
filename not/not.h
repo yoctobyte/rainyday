@@ -238,7 +238,7 @@ handler nt_flush_buffers_file, nt_cancel_io_file, nt_cancel_io_file_ex;
 handler nt_create_port, nt_listen_port, nt_accept_connect_port, nt_complete_connect_port, nt_request_port,
         nt_reply_port, nt_reply_wait_receive_port, nt_reply_wait_receive_port_ex;
 handler nt_query_information_process, nt_open_process, nt_open_thread, nt_create_job_object,
-    nt_set_information_job_object, nt_assign_process_to_job_object, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
+    nt_set_information_job_object, nt_query_information_job_object, nt_assign_process_to_job_object, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
         nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
         nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
         nt_query_install_ui_language;
@@ -343,7 +343,7 @@ handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_li
 /* nt_w32k.c: win32k's (M4) */
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
 /* access tokens (nt_token.c) */
-handler nt_open_process_token_ex, nt_duplicate_token, nt_query_information_token, nt_set_information_token,
+handler nt_open_process_token_ex, nt_duplicate_token, nt_filter_token, nt_query_information_token, nt_set_information_token,
     nt_adjust_privileges_token, nt_privilege_check, nt_access_check, nt_query_security_object, nt_set_security_object;
 const char *token_user_sid(void);
 void token_domain_sid(uint8_t *d);               /* S-1-5-21-...: the one user's SID */
