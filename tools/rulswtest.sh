@@ -297,6 +297,10 @@ if [[ -n $ros ]]; then
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
   dwft=${WINE_OUT-/scratch/rainyday/us/wine/out}/notdwft.dll   # (dwrite's Unix side, FreeType's glyphs: tools/notdwft-build.sh, 0236)
   [[ -f $dwft ]] && m2+=("usr/lib/not/c/ReactOS/system32/notdwft.dll=$dwft")
+  if [[ -z ${APP:-} && -f $dwft && -f ${dwft%/*}/dwrite.dll && -f $ros/ucrtbase.dll ]]; then   # (ntdwrite: Wine's dwrite and
+    m2+=("usr/lib/not/c/ReactOS/system32/dwrite.dll=${dwft%/*}/dwrite.dll" "usr/lib/not/c/ReactOS/system32/ucrtbase.dll=$ros/ucrtbase.dll")   #  its runtime; an APP's by its imports)
+    dwcheck=1
+  fi
   wowdir=${WINE_OUT:-/scratch/rainyday/us/wine/out}
   for f in wow64.dll wow64cpu.dll; do   # (Wine 11's WoW64 half, tools/wine-build.sh: 0200's ntwow64 case)
     [[ -f $wowdir/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$wowdir/$f")
@@ -679,6 +683,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntwinrt.exe > /tmp/winrt.out; echo "rulsw: ntwinrt status $?"; sed "s/^/rulsw: /" /tmp/winrt.out   # (WinRT UISettings: Qt 6's theme, 0234)
   timeout 30 ntsection.exe > /tmp/sect.out; echo "rulsw: ntsection status $?"; sed "s/^/rulsw: /" /tmp/sect.out   # (a pagefile section's views share, 0232)
   timeout 30 ntsandbox.exe > /tmp/sbx.out; echo "rulsw: ntsandbox status $?"; sed "s/^/rulsw: /" /tmp/sbx.out   # (a restricted token, a job's limits, 0232)
+  if [ -f /usr/lib/not/c/ReactOS/system32/dwrite.dll ]; then timeout 30 ntdwrite.exe > /tmp/dw.out; echo "rulsw: ntdwrite status $?"; sed "s/^/rulsw: /" /tmp/dw.out; fi   # (DirectWrite's fonts and glyphs, 0236)
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/not/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/not/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/not/machine.reg)"
   grep -F '"Note"=' /var/lib/not/machine.reg | sed 's/^/rulsw: saved: /'
   if [ -f /bin/p/kernel32.dll ]; then
@@ -844,6 +849,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   need '^rulsw: ntreg status 0$'
   need '^rulsw: ntfind: basic: right$'; need '^rulsw: ntfind: standard: right$'; need '^rulsw: ntfind: dirs hint: right$'; need '^rulsw: ntfind: rename by handle: right (error 0), long path: right (error 0); delete on close: right; groups: right$'; need '^rulsw: ntfind status 0$'; need '^rulsw: ntlate: at base: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate: relocated: dpi [0-9]* at .*: right$'; need '^rulsw: ntlate status 0$'; need '^rulsw: ntunwind: entry chained, handler +80, rbx 1111, rip 2222: right$'; need '^rulsw: ntunwind: growable: added 0, first found, second 0 then found, deleted gone: right$'; need '^rulsw: ntsection: second view 4e4f5453, duplicate.s 4e4f5453, written back 2a: right$'; need '^rulsw: ntsandbox: restricted token primary, job limits 2000: right$'; need '^rulsw: ntsandbox: thread token level 2, after revert 1008: right$'; need '^rulsw: ntunwind status 0$'; need '^rulsw: ntwinrt: factory 0, foreground ff000000, accent ff0078d7, window ffffffff: right$'; need '^rulsw: ntwinrt status 0$'; need '^rulsw: ntaddr: 20000 turns in [0-9]* ms, all 4 woken, timeout 1/1460, changed 1: right$'; need '^rulsw: ntaddr status 0$'; need '^rulsw: ntlayer: rect 40,40 64x48, left 0000ff, right 00ff00: right$'; need '^rulsw: ntlayer status 0$'
+  [[ ${dwcheck:-0} == 1 ]] && need '^rulsw: ntdwrite: families some, arial found, glyph some, advance some, ink some: right$'   # (0236)
   need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntmenutext status 0$'; need '^rulsw: ntmenutext: ok$'   # (0154)
