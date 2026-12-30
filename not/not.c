@@ -1157,7 +1157,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiGetGlyphOutline", nt_gdi_get_glyph_outline },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
-    { "NtOpenThreadTokenEx", nt_open_thread_token },
+    { "NtOpenThreadTokenEx", nt_open_thread_token_ex },
     { "NtQueryObject", nt_query_object },
     { "NtOpenProcess", nt_open_process },
     { "NtOpenThread", nt_open_thread },

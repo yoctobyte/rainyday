@@ -289,6 +289,102 @@ void nt_filter_token(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* threads' impersonation tokens (SetThreadToken, ImpersonateSelf: NtSetInformationThread's ThreadImpersonationToken),
+   by Linux thread id (global; a suspended child's main thread: its process's pid, as its handle's): the token's
+   level and privileges, given back by NtOpenThreadToken (Firefox's sandbox sets its child's initial token and
+   opens it again to check, 0232). As before, nothing is enforced: a thread that impersonates acts as the process */
+#define NIMP 128
+static struct { int tid; uint32_t level; uint64_t en; } imps[NIMP];
+
+static int thread_tid(struct call *c, uint64_t th)
+{
+    if (th == (uint64_t)-2)
+        return c->q.tid;
+    struct handle *x = handle_get(c->q.pid, th, H_THREAD);
+    return x ? (int)x->x[0] : 0;
+}
+
+static int imp_find(int tid)
+{
+    for (int i = 0; i < NIMP; i++)
+        if (imps[i].tid == tid)
+            return i;
+    return -1;
+}
+
+/* NtSetInformationThread(thread, ThreadImpersonationToken, &token, 8): 0 reverts */
+void thread_set_token(struct call *c)
+{
+    uint64_t tv = 0;
+    int tid = thread_tid(c, arg(c, 0));
+    if (!tid) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if ((uint32_t)arg(c, 3) < 4 || peek(c->q.pid, arg(c, 2), &tv, (uint32_t)arg(c, 3) >= 8 ? 8 : 4)) {
+        done(c, (uint32_t)arg(c, 3) < 4 ? 0xC0000004u : STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    int at = imp_find(tid);
+    if (!tv) {
+        if (at >= 0)
+            imps[at].tid = 0;
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    uint32_t st;
+    struct handle *t = token_of(c, tv, &st);
+    if (!t) {
+        done(c, st);
+        return;
+    }
+    if (t->x[0] != 2) {
+        done(c, 0xC00000A8u);           /* STATUS_BAD_TOKEN_TYPE: a primary token */
+        return;
+    }
+    for (int i = 0; at < 0 && i < NIMP; i++)
+        if (!imps[i].tid)
+            at = i;
+    if (at < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    imps[at].tid = tid, imps[at].level = (uint32_t)t->x[1], imps[at].en = *enabled_of(t);
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtOpenThreadToken(thread, access, as_self, handle*), NtOpenThreadTokenEx(thread, access, as_self, attributes,
+   handle*): the thread's impersonation token, else STATUS_NO_TOKEN (its process's token is the one) */
+static void open_thread_token(struct call *c, int ex)
+{
+    int tid = thread_tid(c, arg(c, 0)), at = tid ? imp_find(tid) : -1;
+    if (!tid) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (at < 0) {
+        done(c, 0xC000007Cu);           /* STATUS_NO_TOKEN */
+        return;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_TOKEN, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = 2, h->x[1] = imps[at].level, h->x[2] = imps[at].en, h->x[3] = 0;
+    h->access = (uint32_t)arg(c, 1);
+    if (poke(c->q.pid, arg(c, ex ? 4 : 3), &hv, 8)) {
+        handle_free(c->q.pid, hv);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+void nt_open_thread_token(struct call *c) { open_thread_token(c, 0); }
+void nt_open_thread_token_ex(struct call *c) { open_thread_token(c, 1); }
+
 /* building an answer: out holds it, base the caller's address it goes to (its pointers point into it) */
 struct ans { uint8_t b[2048]; size_t n; uint64_t base; };
 

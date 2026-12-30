@@ -1,6 +1,9 @@
 /* ntsandbox: what a sandbox launcher asks (Firefox's, 0232; NOT had neither): CreateRestrictedToken
    (NtFilterToken: DISABLE_MAX_PRIVILEGE, a primary token) and QueryInformationJobObject's extended limits (the
-   KILL_ON_JOB_CLOSE set). Prints "ntsandbox: restricted token primary, job limits 2000: right" (else wrong) */
+   KILL_ON_JOB_CLOSE set), and a thread's impersonation token (SetThreadToken, then OpenThreadToken to check it, as
+   Firefox's sandbox does with its child's thread; RevertToSelf: none again).
+   Prints "ntsandbox: restricted token primary, job limits 2000: right" and
+   "ntsandbox: thread token level 2, after revert 1008: right" (else wrong) */
 #include <windows.h>
 #include <stdio.h>
 
@@ -20,5 +23,17 @@ int main(void)
     int ok = got && ty == TokenPrimary && jq && q.BasicLimitInformation.LimitFlags == 0x2000;
     printf("ntsandbox: restricted token %s, job limits %lx: %s\n", !got ? "refused" : ty == TokenPrimary ? "primary" : "other",
            jq ? q.BasicLimitInformation.LimitFlags : 0xfffffffful, ok ? "right" : "wrong");
-    return !ok;
+    HANDLE imp = 0, back = 0;
+    SECURITY_IMPERSONATION_LEVEL lv = 9;
+    DWORD after = 0;
+    if (got && DuplicateTokenEx(r, TOKEN_ALL_ACCESS, 0, SecurityImpersonation, TokenImpersonation, &imp) &&
+        SetThreadToken(0, imp) && OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &back))
+        GetTokenInformation(back, TokenImpersonationLevel, &lv, sizeof lv, &n);
+    RevertToSelf();
+    HANDLE none = 0;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &none))
+        after = GetLastError();
+    int ok2 = back && lv == SecurityImpersonation && after == ERROR_NO_TOKEN;
+    printf("ntsandbox: thread token level %d, after revert %lu: %s\n", (int)lv, after, ok2 ? "right" : "wrong");
+    return !(ok && ok2);
 }

@@ -341,7 +341,8 @@ void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
 /* nt_w32k.c: win32k's (M4) */
-handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
+handler nt_set_information_file, nt_open_thread_token, nt_open_thread_token_ex, nt_open_process_token;
+void thread_set_token(struct call *c);
 /* access tokens (nt_token.c) */
 handler nt_open_process_token_ex, nt_duplicate_token, nt_filter_token, nt_query_information_token, nt_set_information_token,
     nt_adjust_privileges_token, nt_privilege_check, nt_access_check, nt_query_security_object, nt_set_security_object;

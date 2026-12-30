@@ -995,6 +995,10 @@ void nt_set_information_thread(struct call *c)
         done(c, wow_ctx(c, 1));
         return;
     }
+    if (arg(c, 1) == 5) {               /* ThreadImpersonationToken (nt_token.c) */
+        thread_set_token(c);
+        return;
+    }
     if (verbose)
         fprintf(stderr, "not: NtSetInformationThread: class %#llx accepted\n", (unsigned long long)arg(c, 1));
     done(c, STATUS_SUCCESS);
@@ -1197,11 +1201,6 @@ void nt_query_symbolic_link_object(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
-/* NtOpenThreadToken(Ex): no thread impersonates (its process's token is the one) */
-void nt_open_thread_token(struct call *c)
-{
-    done(c, 0xC000007Cu);               /* STATUS_NO_TOKEN */
-}
 
 /* NtApphelpCacheControl(service, data): the shim cache, empty (a lookup: not found; the rest: done) */
 void nt_apphelp_cache_control(struct call *c)
