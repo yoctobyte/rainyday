@@ -312,7 +312,27 @@ NTSTATUS WINAPI notext_D3DKMTEscape(const void *e) { (void)e; return NOTEXT_STAT
    reads the 64-bit one's __wine_unix_call_dispatcher: ReactOS's have none. Variables of ours instead, 0200: the
    system calls go through TEB32's WOW32Reserved, which wow64 sets too (peload's stub at SharedUserData's
    SystemCall); Unix calls fail) */
-static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args) { (void)h, (void)code, (void)args; return NOTEXT_STATUS_NOT_SUPPORTED; }
+/* (one Unix side there is, in a PE DLL: dwrite's, FreeType's glyphs, notdwft.dll (0236): its calls known by
+   where they come from, dwrite.dll; Wine's handle is 0 for every DLL here) */
+static NTSTATUS WINAPI notext_no_unix_call(ULONG64 h, ULONG code, void *args)
+{
+    static long (*dwft)(unsigned, void *);
+    static HMODULE dwrite;
+    HMODULE from = 0;
+    (void)h;
+    if (!dwrite)
+        dwrite = GetModuleHandleA("dwrite.dll");
+    if (dwrite && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     (LPCWSTR)__builtin_return_address(0), &from) && from == dwrite) {
+        if (!dwft) {
+            HMODULE m = LoadLibraryA("notdwft.dll");
+            dwft = m ? (void *)GetProcAddress(m, "notdwft_call") : 0;
+        }
+        if (dwft)
+            return dwft(code, args);
+    }
+    return NOTEXT_STATUS_NOT_SUPPORTED;
+}
 static ULONG notext_wine_syscall_dispatcher32, notext_wine_unix_call_dispatcher32;
 static void *notext_wine_unix_call_dispatcher64 = (void *)notext_no_unix_call;
 static PVOID notext_wine_variable(PVOID base, PCSTR name, int is32)

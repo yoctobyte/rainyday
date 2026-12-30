@@ -293,6 +293,8 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$wineout/$f")
   done
   m2+=("usr/lib/not/c/ReactOS/system32/notext.dll=$work/notext.dll")   # (0119: what impfix.h points missing imports at)
+  dwft=${WINE_OUT-/scratch/rainyday/us/wine/out}/notdwft.dll   # (dwrite's Unix side, FreeType's glyphs: tools/notdwft-build.sh, 0236)
+  [[ -f $dwft ]] && m2+=("usr/lib/not/c/ReactOS/system32/notdwft.dll=$dwft")
   wowdir=${WINE_OUT:-/scratch/rainyday/us/wine/out}
   for f in wow64.dll wow64cpu.dll; do   # (Wine 11's WoW64 half, tools/wine-build.sh: 0200's ntwow64 case)
     [[ -f $wowdir/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/$f=$wowdir/$f")
