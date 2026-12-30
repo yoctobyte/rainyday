@@ -15,6 +15,7 @@
    symbolic links but NOT's own CurrentControlSet (to ControlSet00N, as Select's Current says), change
    notifications (accepted, never signaled), transactions. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -563,6 +564,32 @@ static void winrt_classes(void)
     }
 }
 
+/* the installed fonts, as Windows lists them (HKLM ...\Windows NT\CurrentVersion\Fonts: "NAME (TrueType)" = its
+   file): the OpenType files of C:\ReactOS\Fonts, each start. DirectWrite (Wine's dwrite) builds its system font
+   collection from this key alone, and it was empty: Qt 6's default font engine found no font at all (0236) */
+static void fonts_key(void)
+{
+    static const char key[] = "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
+    const char *r = getenv("NOT_ROOT");
+    char dir[512], name[300], file[300];
+    snprintf(dir, sizeof dir, "%s/c/ReactOS/Fonts", r ? r : "/usr/lib/not");
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    struct rkey *k = walk(key, 2, 0, 0);
+    while (k && d && (e = readdir(d))) {
+        const char *x = strrchr(e->d_name, '.');
+        size_t n = x ? (size_t)(x - e->d_name) : 0;
+        if (!n || n > 200 || (strcasecmp(x, ".ttf") && strcasecmp(x, ".otf") && strcasecmp(x, ".ttc")))
+            continue;
+        snprintf(name, sizeof name, "%.*s (%s)", (int)n, e->d_name, strcasecmp(x, ".otf") ? "TrueType" : "OpenType");
+        snprintf(file, sizeof file, "C:\\ReactOS\\Fonts\\%s", e->d_name);
+        if (!value(k, name))
+            set_sz(key, name, file);
+    }
+    if (d)
+        closedir(d);
+}
+
 /* the machine's identity, from Linux, in volatile keys (never written:
    the host's, each start): its name (as NetBIOS: upper case, 15 at
    most) and DNS host and domain name */
@@ -1083,6 +1110,7 @@ void reg_init(void)
     identity();
     shell_dirs();
     winrt_classes();
+    fonts_key();
     pnp_init();                         /* (before the adapters: their devices) */
     adapters();
     hardware();
