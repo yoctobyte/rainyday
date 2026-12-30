@@ -54,6 +54,7 @@ for name in "${names[@]}"; do
   pre="mkdir -p ../../apps/$name && tar -C ../../apps/$name -xf /tmp/app.tar && { chmod +x ../../apps/$name/*.exe ../../apps/$name/*.EXE 2>/dev/null; true; } && cp /tmp/hello.txt /tmp/hello2.txt /tmp/hello.pdf /tmp/redblue.jxl /tmp/redblue.com ../../apps/${APPS_PRE:+ && $APPS_PRE}"   # (APPS_PRE after the program is unpacked: it may start it once)
   [[ ${APPS_TRACE:-0} == 2 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=2: from its own steps on)
   [[ -n ${APPS_GFLAGS:-} ]] && pre+=" && export NOT_GFLAG32=$APPS_GFLAGS"   # (APPS_GFLAGS=0xF0: 32-bit ntdll's heap checks, its PEB's NtGlobalFlag)
+  pre0=$pre                             # (the steps before the entry's own: gl's Mesa goes in after them, 0232)
   status=137 title= out=() secs=45 colours= mem=1G reg=1 extra=0 post=true print=0 gl=0 winver= appenv=     # (137: killed at the end, still running: a GUI program's)
   case $name in
     putty)      app='putty.exe' title='PuTTY Configuration' ;;
@@ -284,12 +285,12 @@ for name in "${names[@]}"; do
     mesa=${WOW32:-}/mesa                 #  syswow64 to it, 0200)
     [[ -f $mesa/opengl32.dll ]] || { echo "apps-check: $name: 32-bit GL needs WOW32 with mesa/ (tools/wow32-build.sh MESA32)"; failed+=("$name"); continue; }
     files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
-    pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ../../apps/$name/"
+    pre="$pre0 && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ../../apps/$name/${pre#"$pre0"}"   # (before the entry's own steps: Firefox runs in them)
   elif ((gl)); then
     mesa=${MESA_OUT:-${MESA_DIR:-/scratch/rainyday/us/mesa}/out}
     [[ -f $mesa/opengl32.dll ]] || "$here/mesa-build.sh" "$mesa" > /dev/null || exit 1
     files=" opengl32.dll=$mesa/opengl32.dll libgallium_wgl.dll=$mesa/libgallium_wgl.dll"
-    pre+=" && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll ."
+    pre="$pre0 && cp /tmp/opengl32.dll /tmp/libgallium_wgl.dll .${pre#"$pre0"}"   # (before the entry's own steps: Firefox runs in them)
   fi
   [[ ${APPS_TRACE:-0} == 1 ]] && pre+=" && kill -USR1 \$(pidof not)"   # (APPS_TRACE=1: NOT logs the program's calls)
   app32=
