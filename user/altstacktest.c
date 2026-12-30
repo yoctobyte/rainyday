@@ -261,7 +261,10 @@ int main(int argc, char **argv)
     }
 
 #ifdef __x86_64__
-    {   /* a thread's GS base (NT's TEB under NOT, set by arch_prctl) kept across a handler, as Linux keeps it */
+    unsigned long gs_now = 0;
+    syscall(SYS_arch_prctl, ARCH_GET_GS, &gs_now);
+    if (gs_now == 0) {  /* a thread's GS base (NT's TEB under NOT, set by arch_prctl) kept across a handler, as Linux keeps it
+                           (not when the C library has it: pxx's thread pointer is GS, its handler entry reads it) */
         static char gsarea[64];
         unsigned long before = (unsigned long)gsarea, in = 0, after = 0;
         struct sigaction sa;
