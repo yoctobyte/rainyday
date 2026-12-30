@@ -53,12 +53,15 @@ _Static_assert(sizeof(struct ucontext_k) == 304, "ucontext");
 _Static_assert(sizeof(struct siginfo_k) == 128, "siginfo");
 _Static_assert(sizeof(struct rt_sigframe) == 8 + 304 + 128, "rt_sigframe");
 
-/* no room for the frame on the program's stack: as Linux, SIGSEGV */
-static void __attribute__((noreturn)) no_stack(struct proc *p, int sig)
+/* no room for the frame on the program's stack: told to signal_deliver,
+   which makes it a SIGSEGV as Linux's force_sigsegv (to the program's
+   SIGSEGV handler, if it has one; signal06). Nothing of the thread's
+   registers or FPU has been changed yet. */
+static void no_stack(struct proc *p, int sig)
 {
     if (kprintf_ratelimit())
         kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-    proc_kill_self(SIGSEGV);
+    p->sig_frame_failed = 1;
 }
 
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
@@ -95,8 +98,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     f.uc.ss_flags = uss->flags;
     f.uc.sigmask = back;
     siginfo_out(sig, &p->siginfo[sig], &f.info);
-    if (copy_to_user(sp, &f, sizeof f))
+    if (copy_to_user(sp, &f, sizeof f)) {
         no_stack(p, sig);
+        return;
+    }
 
     /* the FPU area as saved (a switch while a copy sleeps saves the same
        state again), then FXSAVE's software bytes, Linux's _fpx_sw_bytes,
@@ -113,8 +118,10 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     uint32_t m2 = FP_XSTATE_MAGIC2;
     if (copy_to_user(fp, p->arch.fx, fpu_size) ||
         copy_to_user(fp + 464, sw, sizeof sw) ||
-        (fpu_xfeatures && put_user(m2, fp + fpu_size)))
+        (fpu_xfeatures && put_user(m2, fp + fpu_size))) {
         no_stack(p, sig);
+        return;
+    }
 
     tf->rdi = (uint64_t)sig;
     tf->rsi = sp + 8 + sizeof(struct ucontext_k);     /* &f.info, &f.uc as the program sees them */

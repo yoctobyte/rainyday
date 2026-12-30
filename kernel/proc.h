@@ -380,6 +380,7 @@ struct proc {
     uint64_t itv_interval[2];
     uint64_t xcpu_next;         /* (leader) RLIMIT_CPU: the CPU second of the next SIGXCPU */
     int has_saved_mask;
+    uint8_t sig_frame_failed;   /* arch_signal_frame could not write the frame: signal_deliver forces SIGSEGV */
     struct sighand *sighand;    /* signal actions, shared by threads */
 
     int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */

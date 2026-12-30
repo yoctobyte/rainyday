@@ -527,8 +527,27 @@ void signal_deliver(struct trapframe *tf)
         }
         /* after sigsuspend, the mask to go back to is the one it replaced */
         uint64_t back = p->has_saved_mask ? p->saved_mask : p->sig_blocked;
+        int had_saved = p->has_saved_mask;
+        uint64_t ss_sp = p->ss_sp, ss_size = p->ss_size;
+        int32_t ss_flags = p->ss_flags;
         p->has_saved_mask = 0;
+        p->sig_frame_failed = 0;
         arch_signal_frame(p, tf, sig, a, sp, &uss, back);
+        if (p->sig_frame_failed) {
+            /* the frame could not be written (the stack unmapped or read
+               only): as Linux's force_sigsegv, a SIGSEGV unblocked and
+               not ignored goes to the program's handler for it (on its own
+               stack), and a SIGSEGV whose frame failed kills */
+            p->sig_frame_failed = 0;
+            p->has_saved_mask = had_saved;
+            p->ss_sp = ss_sp; p->ss_size = ss_size; p->ss_flags = ss_flags;
+            struct k_sigaction *sa = &p->sighand->act[SIGSEGV];
+            if (sig == SIGSEGV || sa->handler == SIG_IGN)
+                sa->handler = SIG_DFL;
+            p->sig_blocked &= ~SIGBIT(SIGSEGV);
+            signal_send(p, SIGSEGV);
+            continue;
+        }
 
         p->sig_blocked |= a->mask;
         if (!(a->flags & SA_NODEFER))

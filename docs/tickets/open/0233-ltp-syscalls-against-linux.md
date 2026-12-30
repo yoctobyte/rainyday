@@ -217,3 +217,13 @@ Most of Rainyday's TCONFs are a loop device and mkfs the image lacks
 All 1552 lines once more on both kernels (once, the daily full run),
 then what is left: CPU-time timers, timer_settime02/03, and the list
 above.
+
+2026-12-30 (full run on 871e979b, pxx v457): 1006 pass / 55 fail against
+Linux's 1063 / 5. The ten timer tests "slept for too long" pass alone (3 VMs
+in parallel). Fixed: signal06, a frame that cannot be written (alternate
+stack read only) killed the process; now a SIGSEGV to its handler, as
+Linux's force_sigsegv (altstacktest). Found by nomemtest in the same run: a
+pipe made while its user's page count had no memory was later counted
+against that count from the wrong base; the count reached 0 while other
+pipes held it, and it was freed under them (write after free). Open: the
+pxx-built altstacktest (UNITCC=pxx) faults at start, before this change too.

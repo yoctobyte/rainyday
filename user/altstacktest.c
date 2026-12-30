@@ -3,7 +3,8 @@
    it; SS_AUTODISARM; uc_stack; a stack overflow caught there; a new thread
    has none, a forked child keeps it, exec drops it. The auxv: the ids,
    AT_SECURE (for a set-user-id copy of this program, as root), AT_HWCAP,
-   AT_PLATFORM, AT_CLKTCK, AT_MINSIGSTKSZ, AT_EXECFN. Prints "altstacktest: ok". */
+   AT_PLATFORM, AT_CLKTCK, AT_MINSIGSTKSZ, AT_EXECFN. A frame that cannot be
+   written gives SIGSEGV to its handler, the FPU kept. Prints "altstacktest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <asm/prctl.h>
 #include <sys/stat.h>
@@ -113,6 +115,15 @@ static void install(int sig, void (*f)(int, siginfo_t *, void *), int flags)
 }
 
 #ifdef __x86_64__
+static volatile int segvs, hups;
+static void count_sig(int s)
+{
+    if (s == SIGSEGV)
+        segvs++;
+    else
+        hups++;
+}
+
 static volatile unsigned long gs_in_handler;
 static void gs_handler(int s)
 {
@@ -265,6 +276,43 @@ int main(int argc, char **argv)
         check("GS base kept across a signal", in == before && after == before);
         if (in != before || after != before)
             printf("altstacktest: GS %#lx: in the handler %#lx, after %#lx\n", before, in, after);
+    }
+#endif
+
+#ifdef __x86_64__
+    {   /* the alternate stack read only: SIGHUP's frame cannot be written,
+           so a SIGSEGV goes to the program's handler for it (on the normal
+           stack), as Linux's force_sigsegv; the process lives on, and the
+           SSE registers are what they were (LTP's signal06) */
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *st = mmap(0, 4 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            stack_t ss = { .ss_sp = st, .ss_size = 4 * 4096, .ss_flags = 0 };
+            sigaltstack(&ss, 0);
+            struct sigaction sa;
+            memset(&sa, 0, sizeof sa);
+            sa.sa_handler = count_sig;
+            sigaction(SIGSEGV, &sa, 0);
+            sa.sa_flags = SA_ONSTACK;
+            sigaction(SIGHUP, &sa, 0);
+            mprotect(st, 4 * 4096, PROT_READ);
+            double in = 123.456, out = 0;
+            long tid = syscall(SYS_gettid);
+            long r;
+            __asm__ volatile ("movsd %[in], %%xmm7\n\t"
+                              "syscall\n\t"
+                              "movsd %%xmm7, %[out]"
+                              : "=a"(r), [out] "=m"(out)
+                              : "a"((long)SYS_tkill), "D"(tid), "S"((long)SIGHUP), [in] "m"(in)
+                              : "rcx", "r11", "xmm7", "memory");
+            _exit(segvs == 1 && hups == 0 && out == in ? 0 : 10 + segvs * 2 + hups);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        check("a frame that cannot be written: SIGSEGV to its handler, the FPU kept",
+              WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st))
+            printf("altstacktest: unwritable altstack: status %#x\n", st);
     }
 #endif
 

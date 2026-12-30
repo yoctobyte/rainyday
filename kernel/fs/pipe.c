@@ -84,6 +84,11 @@ static uint64_t pipe_account(struct pipe *pp, uint64_t old, uint64_t new)
 {
     struct pipe_user *u = pp->user;
     if (!u) {
+        /* not counted yet (none, or no memory for the count when it was
+           made): from nothing. (Taking old off a user's count it never
+           went on brought the count to 0 while other pipes still had it:
+           freed under them, nomemtest.) */
+        old = 0;
         uint32_t uid = current ? current->uid : 0;
         for (u = pipe_users; u && u->uid != uid; u = u->next)
             ;
