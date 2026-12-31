@@ -53,8 +53,12 @@ enum {
 #ifndef ARCH_TCP_BUF
 #define ARCH_TCP_BUF (256 * 1024)
 #endif
-#define SBUF ARCH_TCP_BUF               /* a ring: sent-unacked, then unsent */
-#define RBUF ARCH_TCP_BUF               /* a ring: received, not yet read */
+#define SBUF ARCH_TCP_BUF               /* a ring, at most: sent-unacked, then unsent */
+#define RBUF ARCH_TCP_BUF               /* a ring, at most: received, not yet read; the window we offer */
+#define RING_MIN (16 * 1024)            /* a ring's size at first; RING_STEP times as big when that is too small */
+#define RING_STEP 4
+#define RING_GROWS 2                    /* so many times at most */
+_Static_assert(RING_MIN * RING_STEP * RING_STEP >= ARCH_TCP_BUF && !(ARCH_TCP_BUF & (ARCH_TCP_BUF - 1)), "the rings");
 #define RCV_WSCALE 3                    /* RBUF >> 3 fits the 16-bit window field */
 _Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define MSS_DEFAULT 536
@@ -148,14 +152,15 @@ struct tcb {
     uint64_t cookie_step;               /* LISTEN: cookie_count() + 1 when it last sent a cookie (0: never) */
     uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent,
                                            a ring from shead; with rbuf, 0 while half-open */
-    uint32_t shead, slen;
+    uint32_t shead, slen, scap;         /* (scap, rcap: the ring's size, a power of two; ring_room) */
     uint8_t ws_offer;                   /* our SYN or SYN-ACK carries the window scale option */
     uint8_t snd_wscale, rcv_wscale;     /* the peer's windows << snd_wscale; ours >> rcv_wscale */
     uint32_t cwnd, ssthresh;            /* Reno's congestion window (0: not started) and threshold */
     int loss;                           /* being made good (NewReno, RFC 6582): LOSS_FAST, by duplicate ACKs; LOSS_TIMEOUT */
     uint32_t recover;                   /* ... until all sent when it was seen is acknowledged */
     uint8_t *rbuf;                      /* received, not yet read: a ring */
-    uint32_t rhead, rlen;
+    uint32_t rhead, rlen, rcap;
+    uint8_t *rold[RING_GROWS];          /* rbuf before it grew: who copies out of it still does (copy_end) */
     uint64_t taken;                     /* bytes read so far, and */
     int copying;                        /* who copies between a ring and a user now: the rings stay (tcp_recv_user, send_from) */
     int writing, writers;               /* one copies into sbuf; so many wait for it */
@@ -253,9 +258,75 @@ static uint32_t rbuf_free(struct tcb *t)
 /* n bytes of the send ring from off (bytes past snd_una) into dst */
 static void sbuf_get(struct tcb *t, uint32_t off, uint8_t *dst, uint32_t n)
 {
-    uint32_t at = (t->shead + off) % SBUF, k = SBUF - at < n ? SBUF - at : n;
+    uint32_t at = (t->shead + off) & (t->scap - 1), k = t->scap - at < n ? t->scap - at : n;
     memcpy(dst, t->sbuf + at, k);
     memcpy(dst + k, t->sbuf, n - k);
+}
+
+/* n bytes into a ring from at on */
+static void ring_put(uint8_t *ring, uint32_t cap, uint32_t at, const uint8_t *src, uint32_t n)
+{
+    uint32_t k;
+    at &= cap - 1;
+    k = cap - at < n ? cap - at : n;
+    memcpy(ring + at, src, k);
+    memcpy(ring, src + k, n - k);
+}
+
+/* A ring with room for need bytes (no more than max) from its head on, the
+   used ones there kept: a bigger one if this is too small. Both ends of a
+   connection start with small ones: most never need more, and 256 KiB each
+   way were 1 MiB a connection over lo, mapped page by page. The one before,
+   for the caller to free; or 0: as it is (without memory too: see cap) */
+static uint8_t *ring_room(uint8_t **ring, uint32_t *head, uint32_t *cap, uint32_t used, uint32_t need, uint32_t max)
+{
+    uint32_t size = *cap;
+    if (need <= size || !*ring)
+        return 0;
+    while (size < need)
+        size *= RING_STEP;
+    if (size > max)
+        size = max;
+    uint8_t *was = *ring, *now = kmalloc(size);
+    if (!now)
+        return 0;
+    uint32_t k = *cap - *head < used ? *cap - *head : used;
+    memcpy(now, was + *head, k);
+    memcpy(now + k, was, used - k);
+    *ring = now;
+    *head = 0;
+    *cap = size;
+    return was;
+}
+
+/* the same for what is received, up to need bytes past rhead: 1, or 0
+   without memory (what does not fit is dropped then: it is sent again) */
+static int rbuf_room(struct tcb *t, uint32_t need)
+{
+    uint32_t used = t->rlen;
+    if (t->nahead)
+        used += t->ahead[t->nahead - 1].to - t->rcv_nxt;
+    uint8_t *was = ring_room(&t->rbuf, &t->rhead, &t->rcap, used, need, RBUF);
+    if (was && t->copying) {            /* (a reader asleep in its copy: what it reads stays) */
+        int i = 0;
+        while (t->rold[i])
+            i++;
+        t->rold[i] = was;
+    } else {
+        kfree(was);
+    }
+    return need <= t->rcap;
+}
+
+/* one that slept over t's rings, or waited, is through */
+static void copy_end(struct tcb *t)
+{
+    if (--t->copying)
+        return;
+    for (int i = 0; i < RING_GROWS; i++) {
+        kfree(t->rold[i]);
+        t->rold[i] = 0;
+    }
 }
 
 /* from..to into v (n of them, sorted, apart), one with those it touches:
@@ -700,9 +771,9 @@ static void oow_ack(struct tcb *t)
 static int tcb_bufs(struct tcb *t)
 {
     if (!t->sbuf)
-        t->sbuf = kmalloc(SBUF);
+        t->sbuf = kmalloc(t->scap = RING_MIN);
     if (!t->rbuf)
-        t->rbuf = kmalloc(RBUF);
+        t->rbuf = kmalloc(t->rcap = RING_MIN);
     return t->sbuf && t->rbuf ? 0 : -1;
 }
 
@@ -835,6 +906,8 @@ static void tcb_free(struct tcb *t)
         }
     kfree(t->sbuf);
     kfree(t->rbuf);
+    for (int i = 0; i < RING_GROWS; i++)
+        kfree(t->rold[i]);
     if (!t->loose)
         net_put(t->net);
     cgroup_put(t->cg);
@@ -1245,6 +1318,8 @@ static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *
         (t->state != ESTABLISHED && t->state != FIN_WAIT_1 && t->state != FIN_WAIT_2))
         return 0;
     uint32_t n = room - off < dlen ? room - off : (uint32_t)dlen;
+    if (!rbuf_room(t, t->rlen + off + n))
+        return 1;
     for (int i = 0; i < t->nahead; i++) /* (what of it is here already: the first such part) */
         if (seq_lt(seq, t->ahead[i].to) && seq_lt(t->ahead[i].from, seq + n)) {
             came_twice(t, seq_lt(seq, t->ahead[i].from) ? t->ahead[i].from : seq,
@@ -1253,9 +1328,7 @@ static int keep_ahead(struct tcb *t, uint32_t seq, uint32_t ack, const uint8_t *
         }
     if (span_add(t->ahead, &t->nahead, AHEAD_MAX, seq, seq + n) < 0)
         return 1;                       /* (too many gaps: dropped, and told where we are) */
-    uint32_t at = (t->rhead + t->rlen + off) % RBUF, k = RBUF - at < n ? RBUF - at : n;
-    memcpy(t->rbuf + at, data, k);
-    memcpy(t->rbuf, data + k, n - k);
+    ring_put(t->rbuf, t->rcap, t->rhead + t->rlen + off, data, n);
     for (int m = 3; m > 0; m--)
         t->late[m] = t->late[m - 1];
     t->late[0] = seq;
@@ -1357,7 +1430,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure, uint32
         if (data > t->slen)
             data = t->slen;
         if (data) {
-            t->shead = (t->shead + data) % SBUF;
+            t->shead = (t->shead + data) & (t->scap - 1);
             t->slen -= data;
             t->bytes_acked += data;
         }
@@ -1798,9 +1871,9 @@ synchronized:
         uint32_t n = rbuf_free(t);
         if (n > dlen)
             n = (uint32_t)dlen;
-        uint32_t at = (t->rhead + t->rlen) % RBUF, k = RBUF - at < n ? RBUF - at : n;
-        memcpy(t->rbuf + at, data, k);
-        memcpy(t->rbuf, data + k, n - k);
+        if (!rbuf_room(t, t->rlen + n))
+            n = t->rcap - t->rlen;
+        ring_put(t->rbuf, t->rcap, t->rhead + t->rlen, data, n);
         t->rlen += n;
         t->rcv_nxt += n;
         t->bytes_in += n;
@@ -2389,7 +2462,7 @@ static long send_from(struct socket *s, const char *buf, const struct seg *v, lo
             t->writers++;
             t->copying++;               /* (t stays) */
             int w = sleep_on(t);
-            t->copying--;
+            copy_end(t);
             t->writers--;
             if (w < 0)
                 return done ? (long)done : -EINTR;
@@ -2406,7 +2479,10 @@ static long send_from(struct socket *s, const char *buf, const struct seg *v, lo
             sock_sigpipe();
             return done ? (long)done : -EPIPE;
         }
-        uint32_t room = SBUF - t->slen;
+        uint32_t room = SBUF - t->slen, want = n - done < room ? (uint32_t)(n - done) : room;
+        kfree(ring_room(&t->sbuf, &t->shead, &t->scap, t->slen, t->slen + want, SBUF));
+        if (room > t->scap - t->slen)   /* (nobody sleeps in a copy into it: writing is 0) */
+            room = t->scap - t->slen;
         if (!room) {
             output(t);                  /* (what is in the buffer goes before we wait for room) */
             if (nonblock)
@@ -2419,17 +2495,16 @@ static long send_from(struct socket *s, const char *buf, const struct seg *v, lo
         uint32_t k = n - done < room ? (uint32_t)(n - done) : room;
         if (k > SEND_PIECE)
             k = SEND_PIECE;
-        uint32_t at = (t->shead + t->slen) % SBUF, k1 = SBUF - at < k ? SBUF - at : k;
+        uint32_t at = (t->shead + t->slen) & (t->scap - 1), k1 = t->scap - at < k ? t->scap - at : k;
         if (buf) {                      /* (nothing sleeps from the look at the room on) */
-            memcpy(t->sbuf + at, buf + done, k1);
-            memcpy(t->sbuf, buf + done + k1, k - k1);
+            ring_put(t->sbuf, t->scap, at, (const uint8_t *)buf + done, k);
         } else {
             t->writing = 1;
             t->copying++;
             long e = seg_copy(v, cnt, done, (char *)t->sbuf + at, k1, 0);
             if (!e)
                 e = seg_copy(v, cnt, done + k1, (char *)t->sbuf, k - k1, 0);
-            t->copying--;
+            copy_end(t);
             t->writing = 0;
             if (t->writers)
                 wakeup(t);
@@ -2500,7 +2575,7 @@ static int rx_wait(struct socket *s, uint64_t n, int nonblock)
 static void rx_took(struct tcb *t, uint32_t k)
 {
     uint32_t before = t->adv_wnd - (t->rcv_nxt - t->acked_to);     /* (what of it is left) */
-    t->rhead = (t->rhead + k) % RBUF;
+    t->rhead = (t->rhead + k) & (t->rcap - 1);
     t->rlen -= k;
     t->taken += k;
     /* the window opened noticeably: tell the peer. Of the most it can
@@ -2520,7 +2595,7 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
         return w;
     struct tcb *t = s->tcb;
     uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
-    uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
+    uint32_t k1 = t->rcap - t->rhead < k ? t->rcap - t->rhead : k;
     memcpy(buf, t->rbuf + t->rhead, k1);
     memcpy(buf + k1, t->rbuf, k - k1);
     if (!peek)
@@ -2540,13 +2615,14 @@ long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at,
             return w;
         struct tcb *t = s->tcb;
         uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
-        uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
+        uint32_t k1 = t->rcap - t->rhead < k ? t->rcap - t->rhead : k;
         uint64_t was = t->taken;
+        char *ring = (char *)t->rbuf;   /* (it may grow meanwhile, and move: this one stays until copy_end) */
         t->copying++;
-        long e = seg_copy(v, cnt, at, (char *)t->rbuf + t->rhead, k1, 1);
+        long e = seg_copy(v, cnt, at, ring + t->rhead, k1, 1);
         if (!e)
-            e = seg_copy(v, cnt, at + k1, (char *)t->rbuf, k - k1, 1);
-        t->copying--;
+            e = seg_copy(v, cnt, at + k1, ring, k - k1, 1);
+        copy_end(t);
         if (t->taken != was)
             continue;
         if (e)

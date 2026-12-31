@@ -382,6 +382,25 @@ static void sleeping(void)
     check("reset meanwhile", r == 0 || r == 2);
     close(fd[1]);
 
+    /* the ring grows meanwhile (it starts with 16 KiB), twice where it may,
+       and what is being read lies around its end */
+    pair(fd);
+    put(fd[0], 0, 15000);
+    check("the ring's end", recv(fd[1], b, 15000, MSG_WAITALL) == 15000 && same(b, 15000, 0));
+    put(fd[0], 15000, 3000);
+    waits(fd[1], 3000);
+    c = sleeper(fd[1], fd[0], 6, 3000, 15000);
+    put(fd[0], 18000, 40000);
+    waits(fd[1], 43000);
+    int more = sizeof(long) == 8 ? 100000 : 10000;
+    put(fd[0], 58000, (size_t)more);
+    waits(fd[1], 43000 + more);
+    check("the ring grew", woken(c) == 0);
+    check("... and all is there", recv(fd[1], b, 40000 + (size_t)more, MSG_WAITALL) == 40000 + more &&
+                                  same(b, 40000 + (size_t)more, 18000));
+    close(fd[0]);
+    close(fd[1]);
+
     /* a write asleep in its copy (of zeros): what was sent before is read
        and acknowledged; another writer waits for its turn */
     pair(fd);

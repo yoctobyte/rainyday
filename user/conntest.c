@@ -2,8 +2,8 @@
    one after another, wait for no timer (each took 10 ms, the tick: the
    answer to a packet still being handled was left for it); and one from a
    port whose last connection is still in TIME_WAIT at the server is taken
-   (its SYN was dropped, and came again a second later). The same on
-   Linux. Prints "conntest: ok". */
+   (its SYN was dropped, and came again a second later); and idle ones take
+   little memory (1 MiB each, both ends' rings whole). The same on Linux. Prints "conntest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -60,6 +60,48 @@ static double one(struct sockaddr_in to, int port)
     return t;
 }
 
+static long free_kb(void)
+{
+    char l[100];
+    long kb = -1;
+    FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(l, sizeof l, f))
+        if (sscanf(l, "MemFree: %ld", &kb) == 1)
+            break;
+    if (f)
+        fclose(f);
+    return kb;
+}
+
+/* N connections open at once, nothing sent */
+#define N 100
+static void idle(void)
+{
+    static int c[N], d[N];
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t n = sizeof a;
+    int l = socket(AF_INET, SOCK_STREAM, 0), ok = bind(l, (void *)&a, n) == 0 && listen(l, 16) == 0 &&
+                                                 getsockname(l, (void *)&a, &n) == 0;
+    long was = free_kb();
+    double t = 0;
+    for (int i = 0; i < N; i++) {
+        c[i] = socket(AF_INET, SOCK_STREAM, 0);
+        double t0 = now();
+        ok &= connect(c[i], (void *)&a, sizeof a) == 0;
+        t += now() - t0;
+        ok &= (d[i] = accept(l, 0, 0)) >= 0;
+    }
+    long kb = (was - free_kb()) / N;
+    printf("conntest: (idle: %.0f us a connect, %ld KiB a connection)\n", t * 1e3 / N, kb);
+    if (!ok || kb > 300) {
+        printf("conntest: FAIL idle connections (ok %d, %ld KiB each)\n", ok, kb);
+        bad = 1;
+    }
+    for (int i = 0; i < N; i++)
+        close(c[i]), close(d[i]);
+    close(l);
+}
+
 int main(void)
 {
     int s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -78,6 +120,8 @@ int main(void)
         printf("conntest: FAIL listen (errno %d)\n", errno);
         return 1;
     }
+    idle();
+    fflush(stdout);
     pid_t p = fork();
     if (p == 0)
         server(l);
