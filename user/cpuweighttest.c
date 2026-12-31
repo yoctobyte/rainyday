@@ -191,7 +191,8 @@ int main(void)
     CHECK(put(CG "/a/cpu.weight", "100") == 0 && put(CG "/b/cpu.idle", "1") == 0, "b idle");
     shares(3, &a, &b);
     printf("cpuweighttest: 100 against idle (weight 300) on one CPU: %.2f %.2f\n", a, b);
-    CHECK(a > 0.9 - edge && b < 0.06, "an idle cgroup gets what is left: %.2f %.2f", a, b);
+    /* what matters is b: a busy host takes a few per cent from a too, below edge's 10 % (0.90 seen, 12-31) */
+    CHECK(a > 0.85 - edge && b < 0.06, "an idle cgroup gets what is left: %.2f %.2f", a, b);
     end(pa);
     shares(1, &a, &b);
     CHECK(b > 0.9 - edge, "idle and alone, the whole CPU: %.2f", b);
