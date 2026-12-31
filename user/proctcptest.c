@@ -14,6 +14,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* ::ffff:127.0.0.1: each 32-bit word printed as the CPU reads it, on Linux too */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define V4MAPPED_LO "00000000000000000000FFFF7F000001"
+#else
+#define V4MAPPED_LO "0000000000000000FFFF00000100007F"
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
@@ -131,7 +138,7 @@ int main(void)
           find(1, 7361, 0, 10, &a) && a.ino == ino(l) && !find(0, 7361, 0, 0, &a));
     c = client(7361, &p);
     check("IPv4 to it, not accepted: in tcp6 as ::ffff:127.0.0.1, inode 0", c >= 0 && comes(1, 7361, p, 1, &a) &&
-          a.ino == 0 && !strcmp(a.lip, "0000000000000000FFFF00000100007F") && !strcmp(a.rip, a.lip) && !find(0, 7361, p, 0, &a));
+          a.ino == 0 && !strcmp(a.lip, V4MAPPED_LO) && !strcmp(a.rip, a.lip) && !find(0, 7361, p, 0, &a));
     check("the client in tcp alone", find(0, p, 7361, 1, &a) && a.ino == ino(c) && !find(1, p, 7361, 0, &a));
     s = accept(l, 0, 0);
     close(s);
