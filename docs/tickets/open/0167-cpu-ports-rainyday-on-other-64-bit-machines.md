@@ -640,10 +640,15 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2026-12-30: **riscv64: the IOMMU as a PCI function** ("riscv,pci-iommu" in the device tree, on PCI's first bus): registers in BAR 0, message registers its MSI-X
   table. After a suspend its BAR and MSI-X are put back before the other functions' (iommu_resume comes first). QEMU's riscv-iommu-pci: vfiotest.sh IOMMU=pci
   (messages and the line), archtest's imsic-iommu-pci, s4test and suspendtest (QEMU_EXTRA="-device riscv-iommu-pci,addr=1e.0"). QEMU only.
-  *Not there:* behind a bridge (said, not used, its devices let through), and with ACPI alone: no RIMT, so one that starts out refusing stays so.
+  *Not there:* behind a bridge (said, not used, its devices let through); with ACPI alone (since: 2027-01-01, below).
 - 2027-01-01: **KVM on a machine with a GICv2** (as the Raspberry Pi 4's and 5's GIC-400 is): its guests have a GICv2 (KVM_DEV_TYPE_ARM_VGIC_V2, 8 CPUs at
   most), a GICv3 machine's a GICv3 as before. The distributor is emulated (vgic.c), messages kept by sender; the CPU interface is the hardware's (GICV), mapped
   into the guest; the list registers are memory (GICH), written and read by the kernel around the entry, hyp.S leaves the GICv3's alone. The distributor's and
   CPU interface's state can be set and read (QEMU does at each reset). Found by the device tree or ACPI's MADT. QEMU only: kvmarmtest on both versions, built
   by clang and by pxx, and by UEFI with ACPI; archkvm.sh MACHINE=virt,virtualization=on,gic-version=2 (Alpine's QEMU: Linux and Rainyday, 2 CPUs; Linux with 4).
   *Not there:* a GICv2 for guests of a GICv3 machine; no real board has run it.
+- 2027-01-01: **riscv64: the IOMMU by ACPI** (the RIMT, both kinds: in memory and a PCI function): efi_acpi.c writes it and the iommu-map into the tree. It is
+  opened after ACPI's namespace now (iommu_open, before the first driver): looked for earlier, an IOMMU on PCI had PCI's functions listed before their
+  interrupt lines were known, and the network card had none. QEMU 10.2.1: archtest's uefi-acpi-iommu and uefi-acpi-iommu-pci; vfiotest.sh ARCH=riscv64 UEFI=1
+  IOMMU=imsic, and IOMMU=pci with GATEAT=1f: QEMU's RIMT names only the functions after the IOMMU, one before it is refused by the gate. vfiotest.sh fails
+  now when there is an IOMMU and no device behind it: it said PASS. *Not there:* more than a first interrupt line (not tried: QEMU names none), segments but 0.

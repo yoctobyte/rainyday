@@ -46,6 +46,8 @@ void iommu_msi_address(const struct pci_dev *p, uint64_t *address);
    before the PCI drivers; then every message and I/O APIC entry is a
    handle into the IOMMU's table, which checks who sent it */
 void iommu_irq_init(void);
+/* before the first driver: one that starts out refusing all DMA lets it through */
+void iommu_open(void);
 /* vec's message from the PCI device sid (bus << 8 | dev << 3 | fn): -1 if
    interrupts are not remapped */
 int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data);
@@ -80,6 +82,7 @@ static inline void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64
 static inline int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d) { (void)p; (void)d; return 2; }
 static inline void iommu_msi_address(const struct pci_dev *p, uint64_t *address) { (void)p; (void)address; }
 static inline void iommu_irq_init(void) {}
+static inline void iommu_open(void) {}
 static inline int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
 { (void)vec; (void)sid; (void)address; (void)data; return -1; }
 static inline void iommu_irq_free(int vec) { (void)vec; }

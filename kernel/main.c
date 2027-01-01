@@ -445,6 +445,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     arch_init_devices();
     iommu_irq_init();                   /* interrupt remapping (VT-d), before the PCI drivers */
     acpi_aml_init();                    /* the firmware's namespace: PCI routing, the power button */
+    iommu_open();                       /* (it may be a PCI function: after the routing is known) */
     virtio_blk_init();
     virtio_input_init();
     ahci_init();

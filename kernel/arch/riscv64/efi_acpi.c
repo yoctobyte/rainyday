@@ -6,6 +6,7 @@
      MADT  the harts, the PLIC, or the APLIC and the IMSICs
      RHCT  the harts' extensions, the clock's frequency
      SPCR  the serial console            MCFG  PCI's configuration space
+     RIMT  the IOMMUs, and which of PCI's functions go through them (segment 0)
    Off and reset are the SBI's. The rest (virtio not on PCI, PCI's lines and
    ports) is arch/common/acpi_aml.c's, by the DSDT. One interrupt controller
    (the one whose lines ACPI counts from 0), the harts taken as alike. */
@@ -16,6 +17,7 @@ enum { RINTC = 0x18, IMSIC, APLIC, PLIC };
 #define INTC(k) (16 + (uint32_t)(k))    /* the phandle of the k-th hart's own controller */
 #define MAIN 1                          /* the lines' */
 #define MSGS 2                          /* the IMSICs' */
+#define IOMMU(k) (0x10000 + (uint32_t)(k))
 #define EXTERNAL 9                      /* the supervisor's external interrupt */
 
 /* a property whose words are written to t->p; then its length */
@@ -162,13 +164,65 @@ static int controllers(struct tree *t, const uint8_t *madt)
     return 0;
 }
 
+/* the RIMT's IOMMUs as nodes, and the functions behind them: the
+   iommu-map's cells into map; how many */
+#define NIOMMU 4
+#define NMAPS 8
+static int rimt_read(struct tree *t, const uint8_t *rimt, int aplic, uint32_t *map)
+{
+    uint32_t at[NIOMMU], len = U32(rimt, 4), n = 0;
+    int cells_n = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t o = U32(rimt, 40), i = U32(rimt, 36); i-- && o < len && len - o >= 20; o += U16(rimt, o + 2)) {
+            const uint8_t *e = rimt + o;
+            uint32_t size = U16(e, 2);
+            if (size < 20 || size > len - o)
+                break;
+            if (!pass && e[0] == 0 && size >= 40 && n < NIOMMU) {
+                int pci = U32(e, 24) & 1;
+                if (pci && U16(e, 32))
+                    continue;
+                node(t, "iommu");
+                text(t, "compatible", pci ? "riscv,pci-iommu" : "riscv,iommu");
+                cell(t, "phandle", IOMMU(n));
+                if (pci) {              /* (where it is among PCI's functions) */
+                    uint32_t r[5] = { (uint32_t)U16(e, 34) << 8 };
+                    cells(t, "reg", r, 5);
+                } else {
+                    uint64_t r[2] = { U64(e, 16), PG };
+                    uint32_t w = U16(e, 38);
+                    reg(t, r, 1);
+                    if (U16(e, 36) && w + 8 <= size) {  /* (its first line; none: by messages) */
+                        uint32_t line[2] = { U32(e, w), U32(e, w + 4) & 1 ? 4 : 1 };
+                        cells(t, "interrupts", line, aplic ? 2 : 1);
+                    }
+                }
+                end(t);
+                at[n++] = o;
+            }
+            if (!pass || e[0] != 1 || U16(e, 14))
+                continue;
+            uint32_t m = U16(e, 16), k = U16(e, 18);
+            for (; k-- && m + 20 <= size && cells_n < NMAPS * 4; m += 20)
+                for (uint32_t s = 0; s < n; s++)
+                    if (U32(e, m + 12) == at[s]) {
+                        map[cells_n++] = U32(e, m);
+                        map[cells_n++] = IOMMU(s);
+                        map[cells_n++] = U32(e, m + 8);
+                        map[cells_n++] = U32(e, m + 4) + 1;     /* (the last one's distance, as Linux and QEMU have it) */
+                    }
+        }
+    return cells_n;
+}
+
 const uint32_t *efi_acpi_tree(struct system_table *st)
 {
     const uint8_t *rsdp, *xsdt = find_xsdt(st, &rsdp);
     if (!xsdt)
         return 0;
     const uint8_t *madt = table(xsdt, SIG('A', 'P', 'I', 'C')), *rhct = table(xsdt, SIG('R', 'H', 'C', 'T')),
-                  *spcr = table(xsdt, SIG('S', 'P', 'C', 'R')), *mcfg = table(xsdt, SIG('M', 'C', 'F', 'G'));
+                  *spcr = table(xsdt, SIG('S', 'P', 'C', 'R')), *mcfg = table(xsdt, SIG('M', 'C', 'F', 'G')),
+                  *rimt = table(xsdt, SIG('R', 'I', 'M', 'T'));
     if (!madt || !rhct) {
         efi_say(st, "rainyday: ACPI without a MADT or an RHCT: not a machine this knows\n");
         return 0;
@@ -195,6 +249,8 @@ const uint32_t *efi_acpi_tree(struct system_table *st)
             cells(&t, "interrupts", line, entry(madt, 0, APLIC) ? 2 : 1);
         end(&t);
     }
-    pci_host_node(&t, mcfg, 0, 0);
+    uint32_t map[NMAPS * 4];
+    int n = rimt ? rimt_read(&t, rimt, entry(madt, 0, APLIC) != 0, map) : 0;
+    pci_host_node(&t, mcfg, map, n);
     return tree_end(&t);
 }

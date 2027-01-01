@@ -723,6 +723,8 @@ int iommu_irq_remapped(void)
     return ir;
 }
 
+void iommu_open(void) {}
+
 void iommu_irq_init(void)
 {
     if (!find_units())

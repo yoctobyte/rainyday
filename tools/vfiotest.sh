@@ -10,7 +10,8 @@
 #   ARCH=aarch64  QEMU's virt; KERNEL its Image, BUSYBOX a static one of its own. IOMMU=1: SMMUv3, GICv3 with an ITS
 #              (each message checked for its sender), IOMMU=v2m: SMMUv3, GICv2 (they are not); UEFI=1: by firmware, with ACPI
 #   ARCH=riscv64  the same: IOMMU=1: the RISC-V IOMMU, a PLIC (no messages at all: ARGS=intx), IOMMU=imsic: with messages,
-#              IOMMU=pci: with messages, the IOMMU a PCI function
+#              IOMMU=pci: with messages, the IOMMU a PCI function; UEFI=1 as above
+#              (IOMMU=pci UEFI=1 wants GATEAT=1f: QEMU 10.2's RIMT names only what comes after the IOMMU)
 #   ARGS=intx  vfiotest with the legacy interrupt line instead of MSI-X
 #   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
 #   CMDLINE=.. more for the kernel's command line (e.g. trace=vfiodev_test)
@@ -63,10 +64,11 @@ if [[ ${ARCH:-} == riscv64 ]]; then
   else
     qemu=(qemu-system-riscv64 -machine "$m${IOMMU:+,iommu-sys=on}" -cpu rv64 -smp 2)
   fi
+  [[ -n ${UEFI:-} ]] && qemu+=(-drive "if=pflash,unit=0,format=raw,readonly=on,file=${RISCV_EFI:-/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd}")
 fi
 timeout -k 5 "${TIMEOUT:-120}" nice "${qemu[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot \
-  -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
+  -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device "nvme,drive=g,serial=gate1${GATEAT:+,addr=$GATEAT}" \
   -device pci-bridge,chassis_nr=1 \
   -append "vfio-pci.ids=1b36:0010,1b36:0001 vfio.check_bar=$bars $rmrr ${CMDLINE:-}" </dev/null >/dev/null 2>&1
 grep -aE 'vfio|dmafork|iommu|refused|confine|VFIO-DONE|panic|trap' "$work/console"
@@ -79,6 +81,9 @@ if [[ $place != "$places" ]]; then
 fi
 if ! grep -aq '(1b36:0001) is not a device.s header (a bridge): refused' "$work/console"; then
   echo "vfiotest: FAIL a bridge was not refused"; exit 1
+fi
+if [[ -n ${IOMMU:-} && -z ${NOGATE:-} ]] && grep -aq 'ok (no device for the gate)' "$work/console"; then
+  echo "vfiotest: FAIL an IOMMU, and no device behind it"; exit 1
 fi
 ok=$(grep -acE '^(vfiotest|vfiodev_test|dmaforktest|confine_test): ok' "$work/console")
 if [[ $ok == "$want" ]]; then echo "vfiotest: PASS"; else echo "vfiotest: FAIL ($ok/$want ok)"; exit 1; fi

@@ -294,6 +294,9 @@ riscv64)
     run uefi-acpi-aplic 2 -machine virt,aia=aplic -cpu rv64 "${efi[@]}" "${pci[@]}" -device e1000,netdev=n0
     msi=imsic
     run uefi-acpi-imsic 4 -machine virt,aia=aplic-imsic -cpu rva23s64 "${efi[@]}" "${pci[@]}" -device e1000,netdev=n0
+    # the IOMMU by the RIMT (QEMU 10.2)
+    run uefi-acpi-iommu 2 -machine virt,aia=aplic-imsic,iommu-sys=on -cpu rv64 "${efi[@]}" "${pci[@]}" -device e1000,netdev=n0
+    run uefi-acpi-iommu-pci 2 -machine virt,aia=aplic-imsic -cpu rv64 "${efi[@]}" -device riscv-iommu-pci,addr=1e.0 "${pci[@]}" -device e1000,netdev=n0
   fi ;;
 riscv32)                        # (-cpu max takes about twice the time)
   disks=1 msi=none TIMEOUT=${TIMEOUT:-180}

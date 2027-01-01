@@ -34,7 +34,8 @@ int iommu_param(const char *s)
 
 int iommu_present(void) { return on; }
 uint64_t iommu_iova_limit(void) { return 1UL << iommu_hw_iova_bits(); }
-void iommu_irq_init(void) { iommu_hw_early(); }
+void iommu_irq_init(void) {}
+void iommu_open(void) { iommu_hw_early(); }
 
 /* (without messages at all a gated device has its line only) */
 int iommu_irq_remapped(void) { return on && (msi_checked() || !msi_doorbell()); }
