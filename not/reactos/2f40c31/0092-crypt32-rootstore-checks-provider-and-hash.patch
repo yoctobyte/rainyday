@@ -1,0 +1,55 @@
+# 0092: crypt32's root store import checks its crypto provider and hash (rainyday 0232): without rsaenh
+# registered, CryptAcquireContextW failed and the garbage hash handle crashed CryptHashData (Firefox).
+# Certificates are then imported without the cached-duplicate check.
+diff --git a/dll/win32/crypt32/rootstore.c b/dll/win32/crypt32/rootstore.c
+index cfddcc143ac..f5d0b6b0987 100644
+--- a/dll/win32/crypt32/rootstore.c
++++ b/dll/win32/crypt32/rootstore.c
+@@ -646,7 +646,13 @@ static void read_trusted_roots_from_known_locations(HCERTSTORE store, HCERTSTORE
+     while ((existing = CertEnumCertificatesInStore( cached, existing )))
+         ++cached_count;
+ 
+-    CryptAcquireContextW( &prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT );
++    if (!CryptAcquireContextW( &prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT ))
++    {
++        /* (rainyday: no provider (rsaenh not registered): the hash below was taken with a garbage handle, and
++           CryptHashData crashed. The hashes are only to skip certificates already cached) */
++        WARN( "no crypto provider (%08lx): roots imported without their hashes\n", GetLastError() );
++        prov = 0;
++    }
+     params.buffer = CryptMemAlloc( params.size );
+     while (!CRYPT32_CALL( enum_root_certs, &params ))
+     {
+@@ -657,12 +663,18 @@ static void read_trusted_roots_from_known_locations(HCERTSTORE store, HCERTSTORE
+             params.size = needed;
+             continue;
+         }
+-        CryptCreateHash( prov, CALG_SHA1, 0, 0, &hash );
+-        CryptHashData( hash, params.buffer, needed, 0 );
++        hash = 0;
+         hashlen = sizeof(hashval);
+-        CryptGetHashParam( hash, HP_HASHVAL, hashval, &hashlen, 0 );
+-        CryptDestroyHash( hash );
+-        if ((existing = CertFindCertificateInStore( cached, X509_ASN_ENCODING, 0,
++        if (prov && CryptCreateHash( prov, CALG_SHA1, 0, 0, &hash ))
++        {
++            if (!CryptHashData( hash, params.buffer, needed, 0 ) ||
++                !CryptGetHashParam( hash, HP_HASHVAL, hashval, &hashlen, 0 ))
++                hashlen = 0;
++            CryptDestroyHash( hash );
++        }
++        else
++            hashlen = 0;
++        if (hashlen == sizeof(hashval) && (existing = CertFindCertificateInStore( cached, X509_ASN_ENCODING, 0,
+                                                     CERT_FIND_SHA1_HASH, &hash_blob, NULL )))
+         {
+             /* Skip certificate which is already cached. CERT_FIRST_USER_PROP_ID is set once the cached cert
+@@ -685,7 +697,7 @@ static void read_trusted_roots_from_known_locations(HCERTSTORE store, HCERTSTORE
+         ++new_count;
+     }
+     CryptMemFree( params.buffer );
+-    CryptReleaseContext( prov, 0 );
++    if (prov) CryptReleaseContext( prov, 0 );
+ 
+     if (existing_count < cached_count)
+     {
