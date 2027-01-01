@@ -629,7 +629,7 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   user/kvmarmtest.c (in units.sh's list; skipped without /dev/kvm: MACHINE=virt,virtualization=on,gic-version=3) and tools/archkvm.sh: Alpine's QEMU 11 with
   accel=kvm boots Alpine's Linux 7.3 and Rainyday, two CPUs each, a PCI disk read by message interrupts, the timer, power off. s4test.sh KVM=1: a guest before
   hibernation and one after. All of it emulated (QEMU's TCG): **no real CPU has run it**, so caches, errata and speed are not known.
-  *Not there:* GICv2 (machines and guests), 32-bit guests, saving a running guest (no access to the controller's registers: QEMU refuses to migrate), huge pages in
+  *Not there:* GICv2 (since: 2027-01-01, below), 32-bit guests, saving a running guest (no access to the controller's registers: QEMU refuses to migrate), huge pages in
   the second stage, dirty page logging (every page is said dirty, as on x86-64), SVE for guests, guest debugging, KVM on the other ports.
 - 2026-12-30: before the release: the ten ports built from main (871b6755) and the unit tests touched since KVM run on each (QEMU): all pass but timertest where
   time_t has 32 bits (i686, ARMv7, ARMv6, MIPS), which was the test's INT64_MAX cut to -1: mended. aarch64 by pxx v457: 13 tests ok, kvmarmtest with them.
@@ -641,3 +641,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   table. After a suspend its BAR and MSI-X are put back before the other functions' (iommu_resume comes first). QEMU's riscv-iommu-pci: vfiotest.sh IOMMU=pci
   (messages and the line), archtest's imsic-iommu-pci, s4test and suspendtest (QEMU_EXTRA="-device riscv-iommu-pci,addr=1e.0"). QEMU only.
   *Not there:* behind a bridge (said, not used, its devices let through), and with ACPI alone: no RIMT, so one that starts out refusing stays so.
+- 2027-01-01: **KVM on a machine with a GICv2** (as the Raspberry Pi 4's and 5's GIC-400 is): its guests have a GICv2 (KVM_DEV_TYPE_ARM_VGIC_V2, 8 CPUs at
+  most), a GICv3 machine's a GICv3 as before. The distributor is emulated (vgic.c), messages kept by sender; the CPU interface is the hardware's (GICV), mapped
+  into the guest; the list registers are memory (GICH), written and read by the kernel around the entry, hyp.S leaves the GICv3's alone. The distributor's and
+  CPU interface's state can be set and read (QEMU does at each reset). Found by the device tree or ACPI's MADT. QEMU only: kvmarmtest on both versions, built
+  by clang and by pxx, and by UEFI with ACPI; archkvm.sh MACHINE=virt,virtualization=on,gic-version=2 (Alpine's QEMU: Linux and Rainyday, 2 CPUs; Linux with 4).
+  *Not there:* a GICv2 for guests of a GICv3 machine; no real board has run it.

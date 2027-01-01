@@ -31,8 +31,9 @@ static int fails;
 #define DEV   0x09000000UL              /* + 8 * n: report n; + 0x100: read; + 0x200: the ioeventfd */
 #define DIST  0x08000000UL
 #define REDIST 0x080A0000UL
+#define CPUIF 0x08010000UL              /* (a GICv2's) */
 
-/* x19 the device, x20 the distributor, x21 this CPU's redistributor */
+/* x19 the device, x20 the distributor, x21 this CPU's redistributor; x23 not 0: a GICv2, x24 its CPU interface */
 __asm__ (
 "        .pushsection .rodata\n"
 "        .balign 2048\n"
@@ -46,12 +47,20 @@ __asm__ (
 "        msr     elr_el1, x0\n"
 "        eret\n"
 "        .org    guest + 0x280\n"        /* an interrupt */
-"        mrs     x0, s3_0_c12_c12_0\n"   /* ICC_IAR1 */
+"        cbnz    x23, 3f\n"
+"        mrs     x25, s3_0_c12_c12_0\n"  /* ICC_IAR1 */
+"        b       4f\n"
+"3:      ldr     w25, [x24, #0xC]\n"     /* GICC_IAR: a message's with the CPU it is from */
+"4:      and     x0, x25, #0x3FF\n"
 "        cmp     x0, #27\n"
 "        b.ne    1f\n"
 "        msr     cntv_ctl_el0, xzr\n"
 "1:      str     x0, [x19, #8 * 2]\n"    /* (the VMM lowers its line here) */
-"        msr     s3_0_c12_c12_1, x0\n"   /* ICC_EOIR1 */
+"        cbnz    x23, 3f\n"
+"        msr     s3_0_c12_c12_1, x25\n"  /* ICC_EOIR1 */
+"        b       4f\n"
+"3:      str     w25, [x24, #0x10]\n"    /* GICC_EOIR */
+"4:\n"
 "        add     x22, x22, #1\n"
 "        eret\n"
 "        .org    guest + 0x800\n"
@@ -59,6 +68,8 @@ __asm__ (
 "        movz    x20, #0x0800, lsl #16\n"
 "        movz    x21, #0x080A, lsl #16\n"
 "        mov     x22, #0\n"
+"        movz    x24, #0x0801, lsl #16\n"
+"        ldr     w23, [x20, #0xFE8]\n"   /* a GICv2's PIDR2 is there; a GICv3 has nothing */
 "        adr     x0, guest\n"
 "        msr     vbar_el1, x0\n"
 "        mov     x0, #3 << 20\n"
@@ -91,12 +102,14 @@ __asm__ (
 "        hvc     #0\n"
 "        str     x0, [x19, #8 * 9]\n"
 /* the interrupt controller */
-"        mov     w0, #0x12\n"
+"        mov     w0, #0x13\n"
 "        str     w0, [x20]\n"            /* on */
 "        bl      cpu_on\n"
 "        mov     w0, #1 << 8\n"          /* SPI 40, a level's; 41, an edge's */
 "        orr     w0, w0, #1 << 9\n"
 "        str     w0, [x20, #0x104]\n"
+"        mov     w0, #0x0101\n"          /* ITARGETSR: both to this CPU (a GICv3: nothing there) */
+"        str     w0, [x20, #0x828]\n"
 "        mov     w0, #0x80000\n"         /* ICFGR2: 41 */
 "        str     w0, [x20, #0xC08]\n"
 /* its timer, waited for */
@@ -121,13 +134,18 @@ __asm__ (
 "        mov     x3, #0x77\n"
 "        hvc     #0\n"
 "        str     x0, [x19, #8 * 12]\n"
-"1:      ldr     w0, [x21, #0x18]\n"     /* (a look at nothing) */
+"1:      ldr     w0, [x20, #0x18]\n"     /* (a look at nothing) */
 "        adr     x1, flag\n"
 "        ldar    w0, [x1]\n"
 "        cbz     w0, 1b\n"
 "        mov     x0, #2\n"               /* SGI 0 to the CPU of affinity 1 */
 "        dsb     sy\n"
+"        cbnz    x23, 3f\n"
 "        msr     s3_0_c12_c11_5, x0\n"
+"        b       4f\n"
+"3:      lsl     w0, w0, #16\n"
+"        str     w0, [x20, #0xF00]\n"    /* GICD_SGIR */
+"4:\n"
 "        isb\n"
 "1:      wfi\n"
 "        b       1b\n"
@@ -141,17 +159,31 @@ __asm__ (
 "2:      msr     daifclr, #2\n"
 "        ret\n"
 "cpu_on: add     x2, x21, #0x10000\n"    /* its own interrupts: 27 and 0 */
+"        cbz     x23, 3f\n"
+"        mov     x2, x20\n"
+"3:\n"
 "        mov     w0, #1 << 27\n"
 "        str     w0, [x2, #0x100]\n"
 "        mov     x0, #0xF0\n"
+"        cbz     x23, 3f\n"
+"        str     w0, [x24, #4]\n"        /* GICC_PMR, GICC_CTLR */
+"        mov     w0, #1\n"
+"        str     w0, [x24]\n"
+"        b       4f\n"
+"3:\n"
 "        msr     s3_0_c4_c6_0, x0\n"     /* ICC_PMR */
 "        mov     x0, #1\n"
 "        msr     s3_0_c12_c12_7, x0\n"   /* ICC_IGRPEN1 */
+"4:\n"
 "        isb\n"
 "        msr     daifclr, #2\n"
 "        ret\n"
 "second: add     x21, x21, #0x20000\n"
+"        cbnz    x23, 3f\n"
 "        ldr     w0, [x21, #8]\n"        /* GICR_TYPER: its number, and that it is the last */
+"        b       4f\n"
+"3:      ldr     w0, [x20, #0x800]\n"    /* a GICv2: its own bit, four times */
+"4:\n"
 "        str     x0, [x19, #8 * 13]\n"
 "        bl      cpu_on\n"
 "        mov     w0, #1\n"
@@ -171,7 +203,7 @@ __asm__ (
 "        .popsection\n");
 extern const char guest[], guest_end[], guest_loop[];
 
-static int vm, irqev, ioev;
+static int vm, irqev, ioev, v2;
 static volatile int over;
 static int seen[32], irqs[1024];
 
@@ -232,13 +264,13 @@ static void report(int cpu, int n, uint64_t x)
     case 4: CHECK(x == 0x12345678, "the read-only slot: %#lx", (long)x); break;
     case 5: __asm__ volatile ("fmov d8, #3.0" ::: "d8"); break;
     case 6: CHECK(x == 0x3FF8000000000000, "its FP register: %#lx", (long)x); break;
-    case 7: CHECK((x & 0xFF) == 0x11 && (x >> 24 & 15) == 1 && !(x >> 32 & 15), "ID_AA64PFR0_EL1 %#lx", (long)x); break;
+    case 7: CHECK((x & 0xFF) == 0x11 && (x >> 24 & 15) == (v2 ? 0 : 1) && !(x >> 32 & 15), "ID_AA64PFR0_EL1 %#lx", (long)x); break;
     case 8: CHECK((x & 15) == 2, "ID_AA64MMFR0_EL1 %#lx", (long)x); break;
     case 9: CHECK(x == 0x10000, "PSCI's version: %#lx", (long)x); break;
     case 10: line(40, 1); break;
     case 11: { uint64_t one = 1; CHECK(write(irqev, &one, 8) == 8, "the irqfd"); break; }
     case 12: CHECK(x == 0, "CPU_ON: %ld", (long)x); break;
-    case 13: CHECK(cpu == 1 && x == (1 << 8 | 1 << 4), "GICR_TYPER %#lx", (long)x); break;
+    case 13: CHECK(cpu == 1 && x == (v2 ? 0x02020202 : 1 << 8 | 1 << 4), "who it is, to its GIC: %#lx", (long)x); break;
     default: CHECK(0, "report %d, %#lx", n, (long)x);
     }
 }
@@ -341,16 +373,37 @@ int main(void)
     }
 
     struct kvm_create_device d = { .type = KVM_DEV_TYPE_ARM_VGIC_V3 };
-    CHECK(ioctl(vm, KVM_CREATE_DEVICE, &d) == 0, "vGIC: %s", strerror(errno));
-    uint64_t at[2] = { DIST, REDIST };
+    int made = ioctl(vm, KVM_CREATE_DEVICE, &d);
+    if (made < 0 && errno == ENODEV) {  /* (the machine has a GICv2) */
+        d.type = KVM_DEV_TYPE_ARM_VGIC_V2;
+        made = ioctl(vm, KVM_CREATE_DEVICE, &d);
+        v2 = 1;
+    }
+    CHECK(made == 0, "vGIC: %s", strerror(errno));
+    uint64_t at[2] = { DIST, v2 ? CPUIF : REDIST };
     uint32_t n = 64;
     struct kvm_device_attr s[] = {
         { 0, KVM_DEV_ARM_VGIC_GRP_NR_IRQS, 0, (uintptr_t)&n },
-        { 0, KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_VGIC_V3_ADDR_TYPE_DIST, (uintptr_t)&at[0] },
-        { 0, KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_VGIC_V3_ADDR_TYPE_REDIST, (uintptr_t)&at[1] },
+        { 0, KVM_DEV_ARM_VGIC_GRP_ADDR, v2 ? KVM_VGIC_V2_ADDR_TYPE_DIST : KVM_VGIC_V3_ADDR_TYPE_DIST, (uintptr_t)&at[0] },
+        { 0, KVM_DEV_ARM_VGIC_GRP_ADDR, v2 ? KVM_VGIC_V2_ADDR_TYPE_CPU : KVM_VGIC_V3_ADDR_TYPE_REDIST, (uintptr_t)&at[1] },
         { 0, KVM_DEV_ARM_VGIC_GRP_CTRL, KVM_DEV_ARM_VGIC_CTRL_INIT, 0 } };
     for (int i = 0; i < 4; i++)
         CHECK(ioctl((int)d.fd, KVM_SET_DEVICE_ATTR, &s[i]) == 0, "vGIC setting %d: %s", i, strerror(errno));
+    for (int c = 0; v2 && c < 2; c++) { /* the state a VMM sets at a reset, and reads back */
+        static const struct { uint32_t group, reg, val; } r[] = {
+            { KVM_DEV_ARM_VGIC_GRP_DIST_REGS, 0x400, 0x50A0B0C0 }, { KVM_DEV_ARM_VGIC_GRP_DIST_REGS, 0xF20, 0x00000200 },
+            { KVM_DEV_ARM_VGIC_GRP_CPU_REGS, 0, 1 }, { KVM_DEV_ARM_VGIC_GRP_CPU_REGS, 4, 0x1E }, { KVM_DEV_ARM_VGIC_GRP_CPU_REGS, 8, 3 } };
+        for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++) {
+            uint32_t x = r[i].val;
+            struct kvm_device_attr t = { 0, r[i].group, (uint64_t)c << 32 | r[i].reg, (uintptr_t)&x };
+            CHECK(ioctl((int)d.fd, KVM_SET_DEVICE_ATTR, &t) == 0, "state %u %#x: %s", t.group, r[i].reg, strerror(errno));
+            x = 0;
+            CHECK(ioctl((int)d.fd, KVM_GET_DEVICE_ATTR, &t) == 0 && x == r[i].val, "state %u %#x read: %#x", t.group, r[i].reg, x);
+            x = r[i].reg == 0xF20 ? r[i].val : 0;       /* (as it was) */
+            t.attr = (uint64_t)c << 32 | (r[i].reg == 0xF20 ? 0xF10 : r[i].reg);
+            CHECK(ioctl((int)d.fd, KVM_SET_DEVICE_ATTR, &t) == 0, "state %u %#x put back", t.group, r[i].reg);
+        }
+    }
     irqev = eventfd(0, 0);
     struct kvm_irqfd q = { .fd = (unsigned)irqev, .gsi = 41 - 32 };
     CHECK(ioctl(vm, KVM_IRQFD, &q) == 0, "irqfd: %s", strerror(errno));

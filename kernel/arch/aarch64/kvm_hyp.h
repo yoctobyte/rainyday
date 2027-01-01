@@ -29,7 +29,7 @@
 #define HC_ICH_HCR 0x168
 #define HC_ICH_VMCR 0x170
 #define HC_NLR    0x178                 /* how many of lr[] */
-#define HC_NAP    0x180                 /* how many of ap1r[] there are: 1, 2, 4 */
+#define HC_NAP    0x180                 /* how many of ap1r[] there are: 1, 2, 4; 0: no GICv3, its registers not touched */
 #define HC_AP1R   0x188                 /* 4 */
 #define HC_LR     0x1A8                 /* 16 */
 #define HC_MISR   0x228

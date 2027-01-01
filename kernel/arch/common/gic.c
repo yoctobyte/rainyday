@@ -425,8 +425,9 @@ void irq_percpu_on(int irq)
 
 void irq_percpu_active(int irq, int on)
 {
-    if (version == 3) {
-        writel(1u << irq, redist[cpu_index()] + GICR_SGI + (on ? 0x300 : 0x380));       /* GICR_ISACTIVER0, ICACTIVER0 */
+    volatile uint8_t *r = version == 3 ? redist[cpu_index()] + GICR_SGI : dist;
+    if (version) {
+        writel(1u << irq, r + (on ? 0x300 : 0x380));    /* ISACTIVER0, ICACTIVER0 */
         dsb_sy();
     }
 }

@@ -4,7 +4,8 @@
    entry into a guest goes through hyp.S, which swaps EL1's registers.
 
    What a guest has: up to 16 CPUs (64-bit only), started by PSCI, 40 bits of
-   physical address, the generic timers, FP and SIMD, a GICv3 (vgic.c). Not:
+   physical address, the generic timers, FP and SIMD, a GIC of the
+   machine's own version, 3 or 2 (vgic.c; 2: 8 CPUs at most). Not:
    SVE, SME, pointer authentication, a PMU, breakpoints, EL2: its ID
    registers say so (id_reg), and what it tries of them is undefined to it.
 
@@ -25,6 +26,7 @@
 #include "../../lib/string.h"
 #include "../../lib/fdt.h"
 #include "asm/smp.h"
+#include "asm/io.h"
 #include "asm/clock.h"
 #include "asm/cpu.h"
 #include "arm64.h"
@@ -42,6 +44,8 @@ uint64_t clock_ns(void);
 extern char hyp_start[], hyp_end[];
 
 int kvm_nlr, kvm_nap;
+volatile uint8_t *kvm_gich;
+static uint64_t gicv_pa;                /* (a GICv2) the CPU interface the hardware has for guests */
 static const char *why = "not probed";  /* 0: guests can be run */
 static uint64_t hyp_pgd, hyp_tcr;
 static int vtimer_irq, maint_irq;
@@ -120,8 +124,14 @@ static void probe(void)
         why = "less than 40 bits of physical address";
         return;
     }
-    if (fdt_find(0, "arm,gic-v3") < 0) {        /* (it is not started yet) */
-        why = "the interrupt controller is not a GICv3";
+    static const char *const v2[] = { "arm,cortex-a15-gic", "arm,gic-400", "arm,cortex-a7-gic" };
+    int gic = fdt_find(0, "arm,gic-v3"), gic2 = gic < 0;        /* (it is not started yet) */
+    for (unsigned i = 0; i < sizeof v2 / sizeof v2[0] && gic < 0; i++)
+        gic = fdt_find(0, v2[i]);
+    uint64_t gich, size = 0, vsize = 0;
+    if (gic < 0 || (gic2 && (fdt_reg(gic, 2, &gich, &size) < 0 || fdt_reg(gic, 3, &gicv_pa, &vsize) < 0 ||
+                             size < 0x140 || vsize < GICV_SIZE || (gicv_pa & (PAGE_SIZE - 1))))) {
+        why = "the interrupt controller has nothing for guests";
         return;
     }
     if (!(hyp_pgd = frame_alloc())) {
@@ -138,16 +148,23 @@ static void probe(void)
         }
     uint64_t vtr = (uint64_t)hyp_init();        /* (ICH_VTR_EL2) */
     hyp_off();                          /* (on at the first guest: enter) */
-    kvm_nlr = (int)(vtr & 0x1F) + 1;
+    if (gic2) {
+        if (!(kvm_gich = ioremap(gich, size))) {
+            why = "no memory";
+            return;
+        }
+        vtr = readl(kvm_gich + 4) & 0x3F;       /* GICH_VTR */
+    }
+    kvm_nlr = (int)(vtr & (gic2 ? 0x3F : 0x1F)) + 1;
     if (kvm_nlr > 16)
         kvm_nlr = 16;
     int pre = (int)(vtr >> 26 & 7) + 1;
-    kvm_nap = pre <= 5 ? 1 : pre == 6 ? 2 : 4;
+    kvm_nap = gic2 ? 0 : pre <= 5 ? 1 : pre == 6 ? 2 : 4;
     int level;
     vtimer_irq = fdt_irq(fdt_find(0, "arm,armv8-timer"), 2, &level);
     if (vtimer_irq < 16 || vtimer_irq > 31)
         vtimer_irq = 27;
-    maint_irq = fdt_irq(fdt_find(0, "arm,gic-v3"), 0, &level);
+    maint_irq = fdt_irq(gic, 0, &level);
     if (maint_irq < 16 || maint_irq > 31)
         maint_irq = 25;                 /* (PPI 9, what the base architecture recommends) */
     irq_percpu(vtimer_irq, nothing);
@@ -162,6 +179,7 @@ static void probe(void)
 #define S2_READ  (1UL << 6)
 #define S2_WRITE (1UL << 7)
 #define S2_PAGE  (0x3UL | 0xF << 2 | 3UL << 8 | 1UL << 10)      /* write-back, inner shareable, accessed */
+#define S2_DEVICE (0x3UL | 1 << 2 | 1UL << 10 | 1UL << 54)      /* nGnRE, accessed, not executable */
 
 static uint64_t *s2_leaf(struct kvm_vm *vm, uint64_t gpa, int make)
 {
@@ -216,7 +234,8 @@ static void s2_drop(struct kvm_vm *vm, uint64_t *e)
     uint64_t pa = *e & PT_ADDR;
     *e = 0;
     vm->mapped--;
-    frame_unpin(pa);
+    if (frame_is_ram(pa))               /* (not: gicv_map's) */
+        frame_unpin(pa);
 }
 
 /* the walk below a table of n entries, each of 1 << s bytes: the pages in [lo, hi) let go; the tables too if all */
@@ -297,6 +316,28 @@ static int s2_map_one(struct kvm_vcpu *v, uint64_t gpa, int write)
     *e = pa | S2_PAGE | S2_READ | (w ? S2_WRITE : 0);
     dsb_ishst();
     return 0;
+}
+
+/* (a GICv2) is gpa the guest's CPU interface? The hardware's own then, mapped there: 1 */
+static int gicv_map(struct kvm_vcpu *v, uint64_t gpa)
+{
+    struct kvm_vm *vm = v->vm;
+    if (vm->vgic != 2 || !vm->vgic_ready || gpa < vm->redist_gpa || gpa - vm->redist_gpa >= GICV_SIZE)
+        return 0;
+    uint64_t *e = s2_leaf(vm, gpa, 1);
+    if (!e)
+        return -ENOMEM;
+    if (*e & S2_VALID) {
+        if ((*e & PT_ADDR) == gicv_pa + PAGE_ROUND_DOWN(gpa - vm->redist_gpa))
+            return 1;                   /* (another vCPU mapped it meanwhile) */
+        s2_stop(vm);
+        s2_drop(vm, e);
+        s2_forget(vm);
+    }
+    vm->mapped++;
+    *e = (gicv_pa + PAGE_ROUND_DOWN(gpa - vm->redist_gpa)) | S2_DEVICE | S2_READ | S2_WRITE;
+    dsb_ishst();
+    return 1;
 }
 
 /* and the rest of its aligned block of 16 pages, best-effort: a guest
@@ -428,7 +469,7 @@ static uint64_t id_full(int crm, int op2)
 static uint64_t id_reg(struct kvm_vm *vm, int crm, int op2)
 {
     uint64_t r = id_full(crm, op2) - vm->id_less[(crm - 1) * 8 + op2];
-    return crm == 4 && op2 == 0 && vm->vgic ? r | 1UL << 24 : r;
+    return crm == 4 && op2 == 0 && vm->vgic == 3 ? r | 1UL << 24 : r;
 }
 
 /* the VMM takes features away (as from another machine's guest), or writes
@@ -843,7 +884,10 @@ static int abort_exit(struct kvm_vcpu *v, uint64_t esr)
         no_memory(v, esr, v->c->far);
         return GO;
     }
-    int r = s2_fault(v, gpa, write);
+    int r = data && !walk ? gicv_map(v, gpa) : 0;
+    if (r)
+        return r < 0 ? r : GO;
+    r = s2_fault(v, gpa, write);
     if (r <= 0)
         return r;
     if (!data || walk) {                /* no program lies there, no table */
@@ -936,12 +980,16 @@ static int enter(struct kvm_vcpu *v)
     fpu_restore(&v->fp);
     v->in_guest = 1;
     bkl_unlock();
+    if (kvm_gich)
+        vgic_hw_in(c);
     while (hyp_call_el1(HYP_RUN, V2P(c), 0, 0) == HYP_COLD) {
         hyp_init();                     /* this CPU's first; or it was off since */
         irq_percpu_on(vtimer_irq);
         irq_percpu_on(maint_irq);
         irq_percpu_active(vtimer_irq, act);
     }
+    if (kvm_gich)
+        vgic_hw_out(c);
     v->in_guest = 0;
     fpu_save(&v->fp);
     fpu_restore(current->arch.fp);
@@ -1213,9 +1261,11 @@ static long give(int kind, void *obj, uint64_t device)   /* (off: which device's
     return fd;
 }
 
+static int most_vcpus(void) { return kvm_gich ? 8 : KVM_VCPUS; }        /* (a GICv2 knows 8 CPUs) */
+
 static long create_vcpu(struct kvm_vm *vm, uint64_t id)
 {
-    if (id >= KVM_VCPUS)
+    if (id >= (uint64_t)most_vcpus())
         return -EINVAL;
     id = array_index_nospec(id, KVM_VCPUS);
     if (vm->vcpu[id])
@@ -1321,6 +1371,7 @@ static long create_vm(uint64_t type)
 #define KVM_HAS_DEVICE_ATTR         KIOW(0xe3, 24)
 
 #define TARGET_GENERIC_V8 5
+#define DEV_VGIC_V2 5
 #define DEV_VGIC_V3 7
 #define DEV_ITS     8
 #define MP_RUNNABLE 0
@@ -1338,7 +1389,6 @@ static long check_extension(uint64_t cap)
     case 36:  /* IOEVENTFD */
     case 40:  /* INTERNAL_ERROR_DATA */
     case 70:  /* ONE_REG */
-    case 77:  /* SIGNAL_MSI */
     case 81:  /* READONLY_MEM */
     case 87:  /* ARM_PSCI */
     case 89:  /* DEVICE_CTRL */
@@ -1346,15 +1396,17 @@ static long check_extension(uint64_t cap)
     case 102: /* ARM_PSCI_0_2 */
     case 105: /* CHECK_EXTENSION_VM */
     case 122: /* IOEVENTFD_ANY_LENGTH */
-    case 131: /* MSI_DEVID */
     case 136: /* IMMEDIATE_EXIT */
         return 1;
+    case 77:  /* SIGNAL_MSI */
+    case 131: /* MSI_DEVID */
+        return !kvm_gich;               /* (the ITS's: a GICv3's) */
     case 25:  /* IRQ_ROUTING: how many GSIs */
         return KVM_GSIS;
     case 9:   /* NR_VCPUS */
     case 66:  /* MAX_VCPUS */
     case 128: /* MAX_VCPU_ID */
-        return KVM_VCPUS;
+        return most_vcpus();
     case 10:  /* NR_MEMSLOTS */
         return KVM_SLOTS;
     case 165: /* ARM_VM_IPA_SIZE */
@@ -1385,7 +1437,7 @@ static long device_attr(struct kvm_vm *vm, int which, int what, uint64_t arg)
         return -EFAULT;
     if (a.flags)
         return -EINVAL;
-    return which == DEV_VGIC_V3 ? vgic_attr(vm, what, a.group, a.attr, a.addr)
+    return which == DEV_VGIC_V3 || which == DEV_VGIC_V2 ? vgic_attr(vm, what, a.group, a.attr, a.addr)
          : which == DEV_ITS ? vits_attr(vm, what, a.group, a.attr, a.addr) : -ENXIO;
 }
 
@@ -1459,16 +1511,17 @@ static long vm_ioctl(struct file *f, uint64_t req, unsigned long arg)
         uint32_t d[3];
         if (copy_from_user(d, arg, sizeof d))
             return -EFAULT;
-        if (d[0] != DEV_VGIC_V3 && d[0] != DEV_ITS)
-            return -ENODEV;
+        uint32_t gic = kvm_gich ? DEV_VGIC_V2 : DEV_VGIC_V3;
+        if (d[0] != gic && (d[0] != DEV_ITS || kvm_gich))
+            return -ENODEV;             /* (the machine's own version alone) */
         if (d[2] & 1)                   /* (only asked) */
             return 0;
         if (d[0] == DEV_ITS && !vm->vgic)
             return -ENODEV;             /* (the interrupt controller first) */
-        long e = d[0] == DEV_ITS ? vits_create(vm) : vgic_create(vm);
+        long e = d[0] == DEV_ITS ? vits_create(vm) : vgic_create(vm, kvm_gich ? 2 : 3);
         if (e < 0)
             return e;
-        for (int i = 0; d[0] == DEV_VGIC_V3 && i < vm->nvcpu; i++)
+        for (int i = 0; d[0] == gic && i < vm->nvcpu; i++)
             if (vm->vcpu[i])
                 vgic_vcpu_reset(vm->vcpu[i]);
         vm->refs++;

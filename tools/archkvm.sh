@@ -19,6 +19,7 @@ if [[ ${1:-} == tree ]]; then
   echo "archkvm: $d/kvm is ready"
   exit 0
 fi
+gv=3; [[ ${MACHINE:-} == *gic-version=2* ]] && gv=2         # (the guests' is the machine's)
 kernel=${1:-$here/../kernel/build/gcc-aarch64/Image}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-archkvm.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
@@ -56,7 +57,7 @@ ls -l /dev/kvm
 for g in ${GUESTS:-linux rainyday}; do
   case \$g in linux) k=/boot/vmlinuz-virt ;; *) k=/rainyday ;; esac
   echo "RUN \$g"
-  timeout ${INNER_TIMEOUT:-400} qemu-system-aarch64 -machine virt,accel=kvm,gic-version=3${GMACHINE:-} -cpu host -smp 2 -m 256M -nodefaults -display none \
+  timeout ${INNER_TIMEOUT:-400} qemu-system-aarch64 -machine virt,accel=kvm,gic-version=$gv${GMACHINE:-} -cpu host -smp 2 -m 256M -nodefaults -display none \
     -serial stdio -no-reboot -kernel \$k -initrd /guest.cpio -append "console=ttyAMA0 panic=-1 ${GARGS:-quiet}" \
     -drive file=/guest.img,format=raw,if=none,id=d,readonly=on -device virtio-blk-${BUS:-pci},drive=d ${INNER:-} < /dev/null 2>&1
   echo "RAN \$g \$?"

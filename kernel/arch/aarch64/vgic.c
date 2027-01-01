@@ -1,9 +1,12 @@
-/* Rainyday aarch64: a guest's interrupt controller (kvm.c): a GICv3 as Linux's
-   KVM shows one (ARM IHI 0069). Its distributor and redistributors are
-   memory the guest traps on: emulated here. Its CPU interface is the
+/* Rainyday aarch64: a guest's interrupt controller (kvm.c), as Linux's KVM
+   shows one: a GICv3 (ARM IHI 0069), or on a machine with a GICv2 (IHI
+   0048) such a one. Its distributor and redistributors are memory the
+   guest traps on: emulated here. Its CPU interface is the
    hardware's, fed by list registers: each entry puts the interrupts due
    there, each exit takes back what became of them. Message interrupts
-   come by the ITS (vits.c); one security state, one group. Under the big lock. */
+   come by the ITS (vits.c); one security state, one group. Under the big
+   lock. struct hyp_ctx has the GICv3's form of the list registers for both:
+   vgic_hw_in and _out turn it into a GICv2's. */
 #include <stdint.h>
 #include "../../kvm.h"
 #include "../../errno.h"
@@ -12,11 +15,14 @@
 #include "../../uaccess.h"
 #include "../../lib/string.h"
 #include "asm/smp.h"
+#include "asm/io.h"
+#include "../../nospec.h"
 #include "arm64.h"
 #include "kvm_arm.h"
 
 #define DIST_SIZE   0x10000
 #define REDIST_SIZE 0x20000             /* each vCPU's: a frame for itself, one for its own interrupts */
+#define DIST2_SIZE  0x1000              /* a GICv2's */
 #define VTIMER 27
 #define PTIMER 30
 
@@ -26,7 +32,7 @@
 #define LR_GROUP1  (1UL << 60)
 #define LR_EOI     (1UL << 41)          /* (not HW) tell when it is done */
 
-int vgic_create(struct kvm_vm *vm)
+int vgic_create(struct kvm_vm *vm, int version)
 {
     if (vm->vgic)
         return -EEXIST;
@@ -34,7 +40,7 @@ int vgic_create(struct kvm_vm *vm)
         return -ENOMEM;
     for (int i = 0; i < VIRQS + NVLPI; i++)
         vm->spi[i].on = -1;
-    vm->vgic = 1;
+    vm->vgic = version;
     vm->nirqs = 256;
     vm->dist_gpa = vm->redist_gpa = ~0ULL;
     return 0;
@@ -54,6 +60,7 @@ void vgic_vcpu_reset(struct kvm_vcpu *v)
         v->priv[i].edge = i < 16;
         v->priv[i].enabled = i < 16;
     }
+    memset(v->sgi_src, 0, sizeof v->sgi_src);
     v->nlr_used = 0;
     v->lpis_on = 0;
     v->propbaser = v->pendbaser = 0;
@@ -72,10 +79,17 @@ static int pending(const struct virq *q) { return q->latch || (!q->edge && q->li
 
 static int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) { return b != ~0ULL && a < b + m && b < a + n; }
 
+static long state_attr(struct kvm_vm *vm, int what, int cpu_if, uint64_t attr, uint64_t arg);
+
 long vgic_attr(struct kvm_vm *vm, int what, uint32_t group, uint64_t attr, uint64_t arg)
 {
-    if (group == 0 && (attr == 2 || attr == 3)) {       /* where they lie: the distributor, the redistributors */
-        uint64_t a, *p = attr == 2 ? &vm->dist_gpa : &vm->redist_gpa;
+    int v2 = vm->vgic == 2;
+    if (v2 && (group == 1 || group == 2))
+        return state_attr(vm, what, group == 2, attr, arg);
+    uint64_t dsize = v2 ? DIST2_SIZE : DIST_SIZE, rsize = v2 ? GICV_SIZE : REDIST_SIZE, low = v2 ? 0xFFF : 0xFFFF;
+    if (group == 0 && attr - (v2 ? 0 : 2) < 2) {        /* where they lie: the distributor; the redistributors or the CPU interface */
+        int dist = !(attr & 1);
+        uint64_t a, *p = dist ? &vm->dist_gpa : &vm->redist_gpa;
         if (what == 2)
             return 0;
         if (what == 1)
@@ -84,9 +98,9 @@ long vgic_attr(struct kvm_vm *vm, int what, uint32_t group, uint64_t attr, uint6
             return -EFAULT;
         if (*p != ~0ULL)
             return -EEXIST;
-        if ((a & 0xFFFF) || a >> 40)
-            return a & 0xFFFF ? -EINVAL : -E2BIG;
-        if (attr == 2 ? overlap(a, DIST_SIZE, vm->redist_gpa, REDIST_SIZE) : overlap(a, REDIST_SIZE, vm->dist_gpa, DIST_SIZE))
+        if ((a & low) || a >> 40)
+            return a & low ? -EINVAL : -E2BIG;
+        if (dist ? overlap(a, dsize, vm->redist_gpa, rsize) : overlap(a, rsize, vm->dist_gpa, dsize))
             return -EINVAL;
         *p = a;
         return 0;
@@ -192,6 +206,8 @@ static void bits_put(struct kvm_vcpu *v, int first, int which, uint32_t val, int
         if (which == B_ENABLED) {
             q->enabled = (uint8_t)(irq < 16 || set);
         } else if (which == B_PENDING) {
+            if (v->vm->vgic == 2 && irq < 16)
+                continue;               /* (a message's are SPENDSGIR and CPENDSGIR) */
             q->latch = (uint8_t)set;
         } else {
             q->active = (uint8_t)set;
@@ -207,7 +223,7 @@ static uint32_t common_read(struct kvm_vcpu *v, uint32_t off)
 {
     int w = (int)(off & 0x7F) * 8;
     switch (off & ~0x7Fu) {
-    case 0x080: return 0xFFFFFFFF;      /* IGROUPR: group 1 */
+    case 0x080: return v->vm->vgic == 2 ? 0 : 0xFFFFFFFF;       /* IGROUPR: group 1; a GICv2: no groups */
     case 0x100: case 0x180: return bits_get(v, w, B_ENABLED);
     case 0x200: case 0x280: return bits_get(v, w, B_PENDING);
     case 0x300: case 0x380: return bits_get(v, w, B_ACTIVE);
@@ -269,14 +285,19 @@ static uint32_t dist_read(struct kvm_vcpu *v, uint32_t off)
     return off < 0xD00 ? common_read(v, off) : 0;
 }
 
+static void dist_switch(struct kvm_vm *vm, int on)
+{
+    vm->dist_on = on;
+    for (int i = 0; on && i < vm->nvcpu; i++)
+        if (vm->vcpu[i])
+            kvm_kick(vm->vcpu[i]);
+}
+
 static void dist_write(struct kvm_vcpu *v, uint32_t off, uint32_t val, uint32_t mask)
 {
     struct kvm_vm *vm = v->vm;
     if (off == 0) {
-        vm->dist_on = val >> 1 & 1;
-        for (int i = 0; vm->dist_on && i < vm->nvcpu; i++)
-            if (vm->vcpu[i])
-                kvm_kick(vm->vcpu[i]);
+        dist_switch(vm, val >> 1 & 1);
         return;
     }
     if (off >= 0x6000 && off < 0x8000) {
@@ -293,6 +314,110 @@ static void dist_write(struct kvm_vcpu *v, uint32_t off, uint32_t val, uint32_t 
         return;
     if (off < 0xD00)
         common_write(v, off, val, mask);
+}
+
+/* a GICv2's: each CPU's own interrupts at the same place, an SPI's CPUs as
+   a mask (it goes to the first of them), messages by GICD_SGIR */
+static uint32_t dist2_read(struct kvm_vcpu *v, uint32_t off)
+{
+    struct kvm_vm *vm = v->vm;
+    uint32_t r = 0;
+    switch (off) {
+    case 0x000: return (uint32_t)vm->dist_on;
+    case 0x004: return (uint32_t)(vm->nirqs / 32 - 1) | (uint32_t)(vm->nvcpu - 1) << 5;
+    case 0x008: return 0x4B00243B;      /* IIDR: KVM's */
+    case 0xFE8: return 0x2B;            /* PIDR2: architecture 2 */
+    }
+    if (off >= 0x800 && off < 0xC00) {
+        for (int i = 0, irq = (int)off - 0x800; i < 4 && irq + i < vm->nirqs; i++) {
+            int to = irq + i < 32 ? v->id : vm->spi[irq + i].target;
+            r |= (to < 8 ? 1u << to : 0) << (8 * i);
+        }
+        return r;
+    }
+    if (off >= 0xF10 && off < 0xF30) {
+        for (int i = 0; i < 4; i++)
+            r |= (uint32_t)v->sgi_src[(off & 0xF) + (uint32_t)i] << (8 * i);
+        return r;
+    }
+    return off >= 0x80 && off < 0xD00 ? common_read(v, off) : 0;
+}
+
+static void sgi2(struct kvm_vcpu *to, int irq, uint32_t from, int set)
+{
+    uint8_t *s = &to->sgi_src[irq];
+    *s = (uint8_t)(set ? *s | from : *s & ~from);
+    to->priv[irq].latch = *s != 0;
+    told(to->vm, to, irq);
+}
+
+static void dist2_write(struct kvm_vcpu *v, uint32_t off, uint32_t val, uint32_t mask)
+{
+    struct kvm_vm *vm = v->vm;
+    val &= mask;
+    if (off == 0) {
+        dist_switch(vm, (int)(val & 1));
+    } else if (off >= 0x800 && off < 0xC00) {
+        for (int i = 0, irq = (int)off - 0x800; i < 4 && irq + i < vm->nirqs; i++) {
+            uint32_t to = val >> (8 * i) & 0xFF;
+            if (irq + i < 32 || !(mask >> (8 * i) & 0xFF))
+                continue;
+            vm->spi[irq + i].target = to ? (uint8_t)__builtin_ctz(to) : 0xFF;   /* (0xFF: nobody) */
+            told(vm, 0, irq + i);
+        }
+    } else if (off == 0xF00) {          /* SGIR: to those of the list, all others, itself */
+        uint32_t how = val >> 24 & 3, list = how == 0 ? val >> 16 & 0xFF : how == 1 ? 0xFFu & ~(1u << v->id) : 1u << v->id;
+        for (int i = 0; how < 3 && i < 8; i++)
+            if ((list >> i & 1) && vm->vcpu[i])
+                sgi2(vm->vcpu[i], (int)(val & 15), 1u << v->id, 1);
+    } else if (off >= 0xF10 && off < 0xF30) {
+        for (int i = 0; i < 4; i++)
+            if (val >> (8 * i) & 0xFF)
+                sgi2(v, (int)(off & 0xF) + i, val >> (8 * i) & 0xFF, off >= 0xF20);
+    } else if (off >= 0x80 && off < 0xD00) {
+        common_write(v, off, val, mask);
+    }
+}
+
+/* (a GICv2) the state the VMM sets and takes, a word each: the
+   distributor's as a vCPU has it, or a CPU interface's, kept as
+   GICH_VMCR has it (the priority mask in its 5 bits, as Linux's KVM
+   answers) */
+static long state_attr(struct kvm_vm *vm, int what, int cpu_if, uint64_t attr, uint64_t arg)
+{
+    uint32_t off = (uint32_t)attr, x = 0;
+    uint64_t cpu = attr >> 32 & 0xFF;
+    if (cpu >= 8 || (off & 3) || off >= (cpu_if ? 0x100u : (uint32_t)DIST2_SIZE))
+        return -ENXIO;
+    if (what == 2)
+        return 0;
+    struct kvm_vcpu *v = vm->vcpu[array_index_nospec(cpu, 8)];
+    if (!v)
+        return -EINVAL;
+    for (int i = 0; i < vm->nvcpu; i++)
+        if (vm->vcpu[i] && vm->vcpu[i]->in_guest)
+            return -EBUSY;
+    if (what == 0 && copy_from_user(&x, arg, 4))
+        return -EFAULT;
+    if (!cpu_if) {
+        if (what == 0)
+            dist2_write(v, off, x, 0xFFFFFFFF);
+        else
+            x = dist2_read(v, off);
+    } else if (off == 0xD0) {           /* APR0: 32 priorities, one word */
+        if (what == 0)
+            v->c->ap1r[0] = x;
+        else
+            x = (uint32_t)v->c->ap1r[0];
+    } else {
+        int sh = off == 0 ? 0 : off == 4 ? 27 : off == 8 ? 21 : off == 0x1C ? 18 : -1;  /* CTLR, PMR, BPR, ABPR */
+        uint64_t m = off == 0 ? 0x21F : off == 4 ? 0x1F : 7;
+        if (sh >= 0 && what == 0)
+            v->c->ich_vmcr = (v->c->ich_vmcr & ~(m << sh)) | (x & m) << sh;
+        else if (sh >= 0)
+            x = (uint32_t)(v->c->ich_vmcr >> sh & m);
+    }
+    return what == 1 && copy_to_user(arg, &x, 4) ? -EFAULT : 0;
 }
 
 static uint32_t redist_read(struct kvm_vcpu *v, uint32_t off)
@@ -353,7 +478,9 @@ int vgic_mmio(struct kvm_vcpu *v, uint64_t gpa, int len, int write, uint64_t *va
         }
     }
     struct kvm_vcpu *who = v;
-    int dist = gpa >= vm->dist_gpa && off < DIST_SIZE;
+    int v2 = vm->vgic == 2, dist = gpa >= vm->dist_gpa && off < (uint64_t)(v2 ? DIST2_SIZE : DIST_SIZE);
+    if (!dist && v2)
+        return 0;                       /* (its CPU interface is the hardware's: gicv_map) */
     if (!dist) {
         off = gpa - vm->redist_gpa;
         if (gpa < vm->redist_gpa || off >= (uint64_t)vm->nvcpu * REDIST_SIZE)
@@ -371,12 +498,14 @@ int vgic_mmio(struct kvm_vcpu *v, uint64_t gpa, int len, int write, uint64_t *va
         o &= ~3u;
         if (write) {
             uint32_t x = (uint32_t)(*val >> (8 * at)) << sh;
-            if (dist)
+            if (v2)
+                dist2_write(who, o, x, mask);
+            else if (dist)
                 dist_write(who, o, x, mask);
             else
                 redist_write(who, o, x, mask);
         } else {
-            uint32_t x = dist ? dist_read(who, o) : redist_read(who, o);
+            uint32_t x = v2 ? dist2_read(who, o) : dist ? dist_read(who, o) : redist_read(who, o);
             *val |= (uint64_t)((x & mask) >> sh) << (8 * at);
         }
     }
@@ -477,7 +606,19 @@ void vgic_load(struct kvm_vcpu *v)
         uint64_t lr = (uint64_t)(best[k] < VIRQS ? best[k] : vits_intid(v->vm, best[k] - VIRQS)) | (uint64_t)q->prio << 48 | LR_GROUP1;
         if (q->active)
             lr |= LR_ACTIVE;
-        if (pending(q) && q->enabled && !(q->active && best[k] == VTIMER)) {
+        if (v->vm->vgic == 2 && best[k] < 16) { /* a GICv2's message says from whom: one at a time */
+            uint8_t *src = &v->sgi_src[best[k]];
+            int from = q->active ? v->sgi_on[best[k]] : *src ? __builtin_ctz(*src) : 0;
+            lr |= (uint64_t)from << 32;
+            if (!q->active && *src) {
+                lr |= LR_PENDING;
+                v->lr_latch[k] = 1;
+                *src &= (uint8_t)~(1u << from);
+                q->latch = *src != 0;
+            }
+            if (*src)
+                lr |= LR_EOI;           /* (then the next one's) */
+        } else if (pending(q) && q->enabled && !(q->active && best[k] == VTIMER)) {
             lr |= LR_PENDING;
             v->lr_latch[k] = q->latch;
             q->latch = 0;
@@ -485,7 +626,7 @@ void vgic_load(struct kvm_vcpu *v)
         if (best[k] == VTIMER) {
             lr |= LR_HW | (uint64_t)VTIMER << 32;       /* (never active and pending both: HW's rule) */
             v->vt_hw = 1;
-        } else if (!q->edge) {
+        } else if (!q->edge && best[k] >= 16) {
             lr |= LR_EOI;               /* (its line may still be up then: looked at again) */
         }
         c->lr[k] = lr;
@@ -504,8 +645,52 @@ void vgic_store(struct kvm_vcpu *v)
         q->on = q->active ? (int8_t)v->id : -1;
         if ((lr & LR_PENDING) && v->lr_latch[k])
             q->latch = 1;               /* (not taken yet; a level is pending by its line) */
+        if (v->vm->vgic == 2 && v->lr_irq[k] < 16) {
+            int from = (int)(lr >> 32 & 7);
+            v->sgi_on[v->lr_irq[k]] = (uint8_t)from;
+            if (lr & LR_PENDING)
+                v->sgi_src[v->lr_irq[k]] |= (uint8_t)(1u << from);
+        }
         if (v->lr_irq[k] >= 32)
             v->vm->hot[v->lr_irq[k] / 64] |= 1UL << v->lr_irq[k] % 64;
     }
     v->nlr_used = 0;
+}
+
+/* ---- a GICv2's registers for guests, each CPU its own at one address ---- */
+
+#define GICH_HCR  0x000
+#define GICH_VMCR 0x008
+#define GICH_APR  0x0F0
+#define GICH_LR   0x100
+
+/* a list register: the number, the real interrupt's (or from whom, and
+   "tell when done", at the same places), 5 bits of priority, the state, HW.
+   No groups: a guest sees none */
+static uint32_t lr2(uint64_t l)
+{
+    return (uint32_t)((l & 0x3FF) | (l >> 32 & 0x3FF) << 10 | (l >> 51 & 0x1F) << 23 | (l >> 62) << 28 | (l >> 61 & 1) << 31);
+}
+
+void vgic_hw_in(struct hyp_ctx *c)
+{
+    writel((uint32_t)c->ich_vmcr, kvm_gich + GICH_VMCR);
+    writel((uint32_t)c->ap1r[0], kvm_gich + GICH_APR);
+    for (int i = 0; i < kvm_nlr; i++)
+        writel(lr2(c->lr[i]), kvm_gich + GICH_LR + 4 * i);
+    writel((uint32_t)c->ich_hcr, kvm_gich + GICH_HCR);
+    dsb_sy();
+}
+
+void vgic_hw_out(struct hyp_ctx *c)
+{
+    c->ich_vmcr = readl(kvm_gich + GICH_VMCR);
+    c->ap1r[0] = readl(kvm_gich + GICH_APR);
+    for (int i = 0; i < kvm_nlr; i++) {         /* (the state alone is the hardware's to change) */
+        uint64_t l = readl(kvm_gich + GICH_LR + 4 * i);
+        c->lr[i] = (c->lr[i] & ~(LR_PENDING | LR_ACTIVE)) | (l >> 28 & 3) << 62;
+        writel(0, kvm_gich + GICH_LR + 4 * i);
+    }
+    writel(0, kvm_gich + GICH_HCR);
+    dsb_sy();
 }

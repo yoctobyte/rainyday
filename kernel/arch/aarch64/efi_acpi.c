@@ -49,7 +49,8 @@ static int gic(struct tree *t, const uint8_t *madt)
     const uint8_t *d = entry(madt, 0, GICD), *c = entry(madt, 0, GICC), *r = entry(madt, 0, GICR), *e;
     if (!d || !c)
         return -1;
-    uint64_t v[4] = { U64(d, 8), 0x10000, 0, 0 };
+    uint64_t v[8] = { U64(d, 8), 0x10000, 0, 0 };
+    int guests = 0;                     /* (a GICv2 with what a guest's CPU needs: KVM) */
     int v3 = r || d[20] >= 3;
     if (v3 && r) {
         v[2] = U64(r, 4);
@@ -73,6 +74,11 @@ static int gic(struct tree *t, const uint8_t *madt)
         v[3] = 0x2000;
         if (!v[2])
             return -1;
+        guests = c[1] >= 60 && U64(c, 40) && U64(c, 48);
+        v[4] = guests ? U64(c, 48) : 0;
+        v[5] = 0x1000;
+        v[6] = guests ? U64(c, 40) : 0;
+        v[7] = 0x2000;
     }
     node(t, "interrupt-controller");
     text(t, "compatible", v3 ? "arm,gic-v3" : "arm,gic-400");
@@ -80,7 +86,7 @@ static int gic(struct tree *t, const uint8_t *madt)
     cell(t, "#interrupt-cells", 3);
     cell(t, "#address-cells", 0);
     bytes(t, "interrupt-controller", "", 0);
-    reg(t, v, 2);
+    reg(t, v, guests ? 4 : 2);
     end(t);
     if ((e = entry(madt, 0, ITS))) {
         uint64_t its[2] = { U64(e, 8), 0x20000 };

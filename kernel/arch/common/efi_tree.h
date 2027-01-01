@@ -93,7 +93,7 @@ static void cell(struct tree *t, const char *name, uint32_t v)
 /* "reg" of n ranges, an address and a size each */
 static void reg(struct tree *t, const uint64_t *v, uint32_t n)
 {
-    uint32_t c[8];
+    uint32_t c[16];                     /* (4 ranges at most) */
     for (uint32_t i = 0; i < 2 * n; i++) {
         c[2 * i] = (uint32_t)(v[i] >> 32);
         c[2 * i + 1] = (uint32_t)v[i];

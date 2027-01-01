@@ -104,8 +104,11 @@ init:
         movk    x4, #(SCTLR_EL2_ON >> 16), lsl #16
         msr     sctlr_el2, x4
         isb
+        mrs     x4, id_aa64pfr0_el1
+        ubfx    x0, x4, #24, #4
+        cbz     x0, 1f                  /* (no GICv3 registers: 0) */
         mrs     x0, s3_4_c12_c11_1      /* ICH_VTR_EL2 */
-        eret
+1:      eret
 
 off:
         movz    x4, #0x0830             /* (boot.S's) */
@@ -168,10 +171,12 @@ run:
         bic     x4, x4, #2
         msr     cnthctl_el2, x4
 
-        /* the interrupts it is given (GICv3: ICH_VMCR, ICH_AP1R<n>, ICH_LR<n>, ICH_HCR) */
+        /* the interrupts it is given (GICv3: ICH_VMCR, ICH_AP1R<n>, ICH_LR<n>, ICH_HCR; a
+           GICv2's are memory, written before: vgic.c) */
+        ldr     x5, [x1, #HC_NAP]
+        cbz     x5, lr_loaded
         ldr     x4, [x1, #HC_ICH_VMCR]
         msr     s3_4_c12_c11_7, x4
-        ldr     x5, [x1, #HC_NAP]
         ldp     x6, x7, [x1, #HC_AP1R]
         ldp     x8, x9, [x1, #HC_AP1R + 16]
         msr     s3_4_c12_c9_0, x6
@@ -224,6 +229,7 @@ lr_load:
         msr     s3_4_c12_c12_0, x4
         ldr     x4, [x1, #HC_ICH_HCR]
         msr     s3_4_c12_c11_0, x4
+lr_loaded:
 
         adr     x4, guest_vectors
         msr     vbar_el2, x4
@@ -315,11 +321,12 @@ guest_out:
         msr     cnthctl_el2, x4
 
         dsb     sy
+        ldr     x5, [x1, #HC_NAP]
+        cbz     x5, lr_saved
         mrs     x4, s3_4_c12_c11_2      /* ICH_MISR */
         str     x4, [x1, #HC_MISR]
         mrs     x4, s3_4_c12_c11_7
         str     x4, [x1, #HC_ICH_VMCR]
-        ldr     x5, [x1, #HC_NAP]
         mrs     x6, s3_4_c12_c9_0
         str     x6, [x1, #HC_AP1R]
         cmp     x5, #2
@@ -373,6 +380,7 @@ lr_save:
         mrs     x4, s3_4_c12_c12_0
         str     x4, [x3, #0]
         msr     s3_4_c12_c11_0, xzr
+lr_saved:
 
         msr     vttbr_el2, xzr
         mrs     x4, midr_el1

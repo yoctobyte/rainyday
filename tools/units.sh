@@ -50,7 +50,7 @@ if [[ $arch != x86_64 ]]; then
   # (and there no shell: see unitinit.c)
   [[ $arch == mips && ${QEMU_CPU:-} == *P5600* ]] && quick=$(grep -vxE 'extpartest|fsperm|memcgtest|overlaytest' <<< "$quick")
   [[ $arch == mips ]] && quick+=" mipsfptest colourtest"
-  [[ $arch == aarch64 ]] && quick+=" simdkeeptest kvmarmtest"   # (kvmarmtest: skipped, but with MACHINE=virt,virtualization=on,gic-version=3)
+  [[ $arch == aarch64 ]] && quick+=" simdkeeptest kvmarmtest"   # (kvmarmtest: skipped, but with MACHINE=virt,virtualization=on,gic-version=3 or 2)
   [[ $arch == i686 ]] && quick+=" altstacktest avxtest i386test"
   BUSYBOX=${BUSYBOX:-$payload/busybox}
   export BUSYBOX_RUN=${BUSYBOX_RUN:-env -u QEMU_CPU qemu-$arch}

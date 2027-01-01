@@ -38,6 +38,7 @@ struct kvm_run {
 #define KVM_IRQFDS    64
 #define NVLPI         1024              /* and its message interrupts (vits.c) */
 #define KVM_GSIS      1024
+#define GICV_SIZE     0x2000             /* a GICv2's CPU interface */
 #define VIRQS         1024              /* a guest's interrupts: 16 messages, 16 of the CPU's own, the shared ones */
 
 struct kvm_slot { int used; uint32_t flags; uint64_t gpa, size, hva; };
@@ -67,8 +68,8 @@ struct kvm_vm {
     struct kvm_vcpu *vcpu[KVM_VCPUS];
     uint8_t last[MAXCPU];               /* which of them each real CPU ran last, plus 1 */
     /* the interrupt controller (vgic.c) */
-    int vgic, vgic_ready, nirqs, dist_on;
-    uint64_t dist_gpa, redist_gpa;      /* ~0: not said yet */
+    int vgic, vgic_ready, nirqs, dist_on;       /* vgic: its version */
+    uint64_t dist_gpa, redist_gpa;      /* ~0: not said yet; a GICv2's redist_gpa: its CPU interface */
     struct virq *spi;                   /* [VIRQS + NVLPI]: the shared ones from 32 on, then the LPIs */
     uint64_t hot[(VIRQS + NVLPI) / 64]; /* those of them to look at: pending or active, perhaps */
     struct kvm_its *its;
@@ -92,6 +93,7 @@ struct kvm_vcpu {
     uint64_t spsr_32[4];                /* (32-bit modes': kept, of no use) */
     uint8_t lr_latch[16];
     int lr_irq[16], nlr_used;           /* what was put in each list register */
+    uint8_t sgi_src[16], sgi_on[16];    /* (GICv2) each message: the vCPUs it waits from, a bit each; whose is active */
     int vt_hw;                          /* the timer's interrupt is active in the real GIC, for this guest */
 };
 
@@ -101,9 +103,10 @@ uint64_t kvm_mpidr(int id);
 int kvm_gpa_read(struct kvm_vcpu *v, uint64_t gpa, void *buf, uint64_t n);      /* the guest's memory; -1: none there */
 int kvm_timer_line(struct kvm_vcpu *v, int physical);   /* up: enabled, not masked, due */
 extern int kvm_nlr, kvm_nap;            /* what this machine's GIC has for guests */
+extern volatile uint8_t *kvm_gich;      /* a GICv2's registers for that; 0: a GICv3 (hyp.S) */
 
 /* vgic.c */
-int vgic_create(struct kvm_vm *vm);
+int vgic_create(struct kvm_vm *vm, int version);
 void vgic_free(struct kvm_vm *vm);
 void vgic_vcpu_reset(struct kvm_vcpu *v);
 long vgic_attr(struct kvm_vm *vm, int what, uint32_t group, uint64_t attr, uint64_t arg);      /* what: 0 set, 1 get, 2 has */
@@ -114,6 +117,8 @@ void vgic_sgi(struct kvm_vcpu *v, uint64_t sgi1r);
 int vgic_any(struct kvm_vcpu *v);       /* one it would take now */
 void vgic_load(struct kvm_vcpu *v);     /* before an entry: the list registers */
 void vgic_store(struct kvm_vcpu *v);    /* after it */
+void vgic_hw_in(struct hyp_ctx *c);     /* a GICv2: what hyp.S does for a GICv3, just around the entry */
+void vgic_hw_out(struct hyp_ctx *c);
 void vgic_told(struct kvm_vm *vm, int i);       /* spi[i] changed: whom it may concern, told */
 
 /* vits.c */

@@ -208,6 +208,7 @@ aarch64)
   run uefi-acpi-its 4 -machine virt,gic-version=3 -cpu neoverse-n1 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   msi=v2m
   run uefi-acpi-v2m 2 -machine virt -cpu cortex-a57 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
+  run uefi-acpi-el2-gicv2 2 -machine virt,virtualization=on,gic-version=2 -cpu cortex-a72 -bios "$uefi" "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   # its slots by ACPI: the Generic Event Device's Notify, _EJ0 (QEMU 10.1 on), not the ports' own
   run uefi-acpi-pcihp 2 -machine virt -cpu cortex-a57 -bios "$uefi" -global acpi-ged.acpi-pci-hotplug-with-bridge-support=on "${pci[@]}" -device virtio-net-pci,netdev=n0,bus=p3
   # what only the DSDT's code tells: virtio in memory; PCI's lines (no ITS)
