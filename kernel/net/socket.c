@@ -1641,7 +1641,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         if (any) {
             s->ghost = 1;               /* (::, IPv6 alone: no IPv4 port taken) */
         } else {
-            s->in6 = 1;
+            s->in6 = s->bound6 = 1;
             memcpy(s->lip6, a.a, 16);
             s->scope6 = a.scope;
         }
@@ -1733,11 +1733,21 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     return nfd;
 }
 
-/* connect to AF_UNSPEC: a datagram socket has no peer any more, nor an
-   address or port bind did not give it (Linux's __udp_disconnect; glibc's
-   getaddrinfo tries address after address with one socket so) */
-static void dgram_disconnect(struct socket *s)
+/* connect to AF_UNSPEC: the socket has no peer any more, nor an address or
+   port bind did not give it (Linux's __udp_disconnect; glibc's getaddrinfo
+   tries address after address with one socket so; tcp_disconnect). A
+   datagram socket's connect left its own address alone */
+static int disconnect(struct socket *s)
 {
+    if (s->type == SOCK_STREAM) {
+        int r = tcp_disconnect(s);
+        if (r < 0)
+            return r;
+        if (!s->bound4)
+            s->lip = 0;
+        if (!s->bound6)
+            memset(s->lip6, 0, 16);
+    }
     s->connected = 0;
     s->rip = 0;
     s->rport = 0;
@@ -1747,6 +1757,7 @@ static void dgram_disconnect(struct socket *s)
         s->scope6 = 0;
     if (!s->bound_port)
         s->lport = 0;
+    return 0;
 }
 
 long sys_connect(long fd, uint64_t addr, uint64_t len)
@@ -1761,17 +1772,13 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return 0;                       /* to the kernel: the only peer */
     if (s->domain == AF_PACKET)
         return -EOPNOTSUPP;
-    if (s->type != SOCK_STREAM) {
-        uint16_t family;
-        if ((int32_t)len < 2 || (int32_t)len > 128)
-            return -EINVAL;
-        if (copy_from_user(&family, addr, 2))
-            return -EFAULT;
-        if (!family) {                  /* AF_UNSPEC */
-            dgram_disconnect(s);
-            return 0;
-        }
-    }
+    uint16_t family;
+    if ((int32_t)len < 2 || (int32_t)len > 128)
+        return -EINVAL;
+    if (copy_from_user(&family, addr, 2))
+        return -EFAULT;
+    if (!family)                        /* AF_UNSPEC */
+        return disconnect(s);
     uint32_t ip;
     uint16_t port;
     int r = get_dest(s, addr, len, &ip, &port);

@@ -194,7 +194,7 @@ struct socket {
     int mcif4;                  /* IP_MULTICAST_IF */
     uint32_t icmp_filter;       /* ICMP_FILTER: a set bit blocks that type (raw ICMP) */
     int bound_port;             /* bind was asked for its port (else a disconnect gives it back) */
-    int bound4;                 /* bind gave it an IPv4 address (a connect keeps it) */
+    int bound4, bound6;         /* bind gave it an IPv4, an IPv6 address (a connect keeps it) */
     int64_t last_at[2];         /* AF_UNIX: when the message last read was sent (SO_TIMESTAMP) */
     uint64_t rcvtimeo, sndtimeo;    /* SO_RCVTIMEO, SO_SNDTIMEO: ticks (0: for ever) */
     int recverr, recverr6;      /* (IPV6_RECVERR's: ICMPv6's errors) */
@@ -269,6 +269,7 @@ void tcp_linger(struct socket *s);      /* close's wait (SO_LINGER) */
 #define TCP_INFO_SIZE 240
 void tcp_info(struct socket *s, void *out);
 int tcp_shutdown(struct socket *s, int how);
+int tcp_disconnect(struct socket *s);
 int tcp_poll(struct socket *s);
 int tcp_error(struct socket *s);    /* the pending error, cleared */
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport);

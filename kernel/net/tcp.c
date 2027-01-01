@@ -2171,6 +2171,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     t->rip = ip;
     t->rport = port;
     t->sock = s;
+    s->err = 0;                         /* (the last connection's: tcp_disconnect) */
     t->state = SYN_SENT;
     opts_from(t, s);
     t->stuck_since = ticks;
@@ -2250,6 +2251,7 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
     t->lport = s->lport;
     t->rport = port;
     t->sock = s;
+    s->err = 0;                         /* (the last connection's: tcp_disconnect) */
     t->state = SYN_SENT;
     opts_from(t, s);
     t->stuck_since = ticks;
@@ -2540,6 +2542,11 @@ long tcp_send_user(struct socket *s, const struct seg *v, long cnt, uint64_t n, 
 static int rx_wait(struct socket *s, uint64_t n, int nonblock)
 {
     struct tcb *t = s->tcb;
+    if (!t && s->err) {                 /* (tcp_disconnect's, once) */
+        int e = s->err;
+        s->err = 0;
+        return -e;
+    }
     if (!t || t->state == LISTEN)
         return !t && s->shut_rd ? 0 : -ENOTCONN;
     uint64_t until = 0;
@@ -2562,7 +2569,7 @@ static int rx_wait(struct socket *s, uint64_t n, int nonblock)
             return -EAGAIN;
         int w = sock_wait(s, t, &until, 0);
         if (s->tcb != t)                /* (another thread connected it anew, or it listens no more: t is freed) */
-            return w < 0 ? w : -ENOTCONN;
+            return w < 0 ? w : -EPIPE;  /* (EPIPE: as Linux after a disconnect) */
         if (w < 0 && t->rlen)
             break;
         if (w < 0)
@@ -2851,6 +2858,37 @@ void tcp_close(struct socket *s)
     net_loop_defer(0);
 }
 
+/* connect to AF_UNSPEC (Linux's tcp_disconnect): the connection is reset,
+   what it had is gone, and the socket may connect or listen anew (Linux
+   7.3 lets one that did the one not do the other any more; 6.18 does).
+   Those asleep in a read, write or connect of it are told. 0 or -errno */
+int tcp_disconnect(struct socket *s)
+{
+    struct tcb *t = s->tcb;
+    if (t && t->copying)
+        return -EBUSY;                  /* (a read or write is in the middle of its bytes: they stay) */
+    if (t && t->state == LISTEN) {
+        tcp_shutdown(s, 2);
+    } else if (t) {
+        net_loop_defer(1);
+        int was = t->state;
+        if (was == ESTABLISHED || was == CLOSE_WAIT || was == FIN_WAIT_1 || was == FIN_WAIT_2 || was == SYN_RCVD)
+            send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+        if (was != CLOSED && was != TIME_WAIT)
+            s->err = ECONNRESET;
+        wake(t);
+        t->sock = 0;
+        s->tcb = 0;
+        if (was == TIME_WAIT)
+            orphan_slim(t);             /* (it waits on, without us) */
+        else
+            to_closed(t);
+        net_loop_defer(0);
+    }
+    s->shut_rd = s->shut_wr = 0;
+    return 0;
+}
+
 int tcp_error(struct socket *s)
 {
     struct tcb *t = s->tcb;
@@ -2868,7 +2906,7 @@ int tcp_poll(struct socket *s)
     if (s->listening)
         return s->acceptq ? POLLIN : 0;
     if (!t)
-        return POLLOUT | POLLHUP;
+        return POLLOUT | POLLHUP | (s->err ? POLLERR : 0);
     uint32_t low = !s->o.rcvlowat ? 1 : s->o.rcvlowat < RBUF / 2 ? (uint32_t)s->o.rcvlowat : RBUF / 2;
     if (t->rlen >= low || t->fin_rcvd || s->shut_rd)
         ev |= POLLIN;
