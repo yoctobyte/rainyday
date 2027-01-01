@@ -335,6 +335,7 @@ static void unhandled(struct call *c, const uint8_t *rec, const uint8_t *ctx)
     fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid,
             *(const uint32_t *)rec, (unsigned long long)addr, m);
     exception_regs(c, rec, ctx, 16);
+    proc_exiting(c->q.pid, *(const uint32_t *)rec);    /* (its status whole, for who made it: exit_group's keeps 8 bits) */
     process_gone(c->q.pid);
     delegate(c, 0, L_exit_group, *(const uint32_t *)rec, 0, 0, 0, 0, 0);
 }
