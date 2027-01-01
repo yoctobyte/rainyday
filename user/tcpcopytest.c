@@ -172,6 +172,33 @@ static void addresses(void)
     close(fd[1]);
 }
 
+/* MSG_TRUNC: the bytes are thrown away, not copied; no buffer is needed */
+static void thrown(void)
+{
+    int fd[2];
+    unsigned char b[1000];
+    pair(fd);
+    put(fd[0], 0, 100000);
+    waits(fd[1], 100);
+    memset(b, 1, sizeof b);
+    check("peek, not copied", recv(fd[1], b, 50, MSG_PEEK | MSG_TRUNC) == 50 && b[0] == 1 && b[49] == 1);
+    check("50 thrown away", recv(fd[1], b, 50, MSG_TRUNC) == 50 && b[0] == 1 && b[49] == 1);
+    check("those after them", recv(fd[1], b, 50, MSG_WAITALL) == 50 && same(b, 50, 50));
+    check("without a buffer", recv(fd[1], 0, 60000, MSG_TRUNC | MSG_WAITALL) == 60000);
+    check("... those after", recv(fd[1], b, 1000, MSG_WAITALL) == 1000 && same(b, 1000, 60100));
+    struct iovec v[2] = { { b, 300 }, { b + 300, 300 } };
+    struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+    memset(b, 1, sizeof b);
+    check("recvmsg", recvmsg(fd[1], &m, MSG_TRUNC | MSG_WAITALL) == 600 && b[0] == 1 && b[599] == 1);
+    check("... those after", recv(fd[1], b, 1000, MSG_WAITALL) == 1000 && same(b, 1000, 61700));
+    waits(fd[1], 100000 - 62700);
+    check("no more than there is", recv(fd[1], 0, 1 << 20, MSG_TRUNC | MSG_DONTWAIT) == 100000 - 62700 &&
+                                       recv(fd[1], 0, 9, MSG_TRUNC | MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    close(fd[0]);
+    check("the end", recv(fd[1], 0, 9, MSG_TRUNC) == 0);
+    close(fd[1]);
+}
+
 /* ---- a file whose pages come when the test says so ---- */
 
 #define FILES 8
@@ -453,6 +480,7 @@ int main(void)
     close(s);
     ways();
     addresses();
+    thrown();
     struct utsname u;
     uname(&u);
     if (access("/proc/sys/debug/probe", F_OK) == 0 || strstr(u.version, "ainyday") || strstr(u.release, "ainyday"))

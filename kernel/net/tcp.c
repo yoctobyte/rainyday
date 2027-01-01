@@ -2614,7 +2614,7 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
    place in the ring meanwhile, whatever comes in; only another reader can
    take it: then what was copied is not ours, and it starts over. A bad
    address: nothing is taken */
-long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at, uint64_t n, int nonblock, int peek)
+long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at, uint64_t n, int nonblock, int flags)
 {
     for (;;) {
         int w = rx_wait(s, n, nonblock);
@@ -2622,6 +2622,11 @@ long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at,
             return w;
         struct tcb *t = s->tcb;
         uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
+        if (flags & MSG_TRUNC) {        /* (wanted gone, not copied: as Linux's tcp(7)) */
+            if (!(flags & MSG_PEEK))
+                rx_took(t, k);
+            return (long)k;
+        }
         uint32_t k1 = t->rcap - t->rhead < k ? t->rcap - t->rhead : k;
         uint64_t was = t->taken;
         char *ring = (char *)t->rbuf;   /* (it may grow meanwhile, and move: this one stays until copy_end) */
@@ -2634,7 +2639,7 @@ long tcp_recv_user(struct socket *s, const struct seg *v, long cnt, uint64_t at,
             continue;
         if (e)
             return e;
-        if (!peek)
+        if (!(flags & MSG_PEEK))
             rx_took(t, k);
         return (long)k;
     }

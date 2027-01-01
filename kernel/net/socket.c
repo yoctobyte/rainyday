@@ -932,7 +932,6 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     return (long)n;
 }
 
-#define MSG_TRUNC 0x20
 
 /* peek: MSG_PEEK and/or MSG_TRUNC (then the whole length is returned) */
 /* until a datagram waits: 0, or what ends the wait (0 with none: shut down) */
@@ -1873,7 +1872,6 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
     return put_addr(s, addr, lenp, lip, s->lport);
 }
 
-#define MSG_PEEK     0x02
 #define MSG_WAITALL  0x100
 #define MSG_DONTWAIT 0x40
 #define MSG_OOB 0x1
@@ -2003,8 +2001,9 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
-    /* (looked at before anything is taken off a queue; written by a copy) */
-    if (!uvm_range_ok(current, buf, n) && n)
+    /* (looked at before anything is taken off a queue; written by a copy.
+       A TCP stream's bytes thrown away need no place) */
+    if (n && !((flags & MSG_TRUNC) && sock_tcp(s)) && !uvm_range_ok(current, buf, n))
         return -EFAULT;
     if ((flags & MSG_OOB) && (err = no_oob(s)))
         return err;
@@ -2031,10 +2030,10 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     }
     if (n && sock_tcp(s)) {             /* a TCP stream's: straight from its ring */
         struct seg v = { buf, n };
-        r = tcp_recv_user(s, &v, 1, 0, n, nb, flags & MSG_PEEK);
+        r = tcp_recv_user(s, &v, 1, 0, n, nb, flags & (MSG_PEEK | MSG_TRUNC));
         if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && !nb)
             while (r > 0 && (uint64_t)r < n) {
-                long more = tcp_recv_user(s, &v, 1, (uint64_t)r, n - (uint64_t)r, 0, 0);
+                long more = tcp_recv_user(s, &v, 1, (uint64_t)r, n - (uint64_t)r, 0, flags & MSG_TRUNC);
                 if (more <= 0)
                     break;
                 r += more;
@@ -2540,7 +2539,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (s->domain == AF_UNIX)
             r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights);  /* (cut: msg_flags says) */
         else if (s->type == SOCK_STREAM)        /* (straight from its ring) */
-            r = tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen, 0, total, nb, flags & MSG_PEEK);
+            r = tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen, 0, total, nb,
+                              flags & (MSG_PEEK | MSG_TRUNC));
         else if (!(flags & MSG_PEEK)) {
             /* a datagram: scattered to the user straight from its queue
                entry, taken off first (ours then: the copies may sleep) */
@@ -2556,7 +2556,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             while (r > 0 && (uint64_t)r < total && !rights) {
                 long more = s->domain == AF_UNIX ? unix_recvmsg(s, tmp + r, total - (uint64_t)r, 0, 0, &rights)
                                                  : tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen,
-                                                                 (uint64_t)r, total - (uint64_t)r, 0, 0);
+                                                                 (uint64_t)r, total - (uint64_t)r, 0, flags & MSG_TRUNC);
                 if (more <= 0)
                     break;
                 r += more;
