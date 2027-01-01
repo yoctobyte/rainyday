@@ -367,12 +367,28 @@ static void fault_saved(struct call *c, int64_t r)
     case 4: code = 0xC0000095; break;                   /* STATUS_INTEGER_OVERFLOW */
     case 5: code = 0xC000008C; break;                   /* STATUS_ARRAY_BOUNDS_EXCEEDED */
     case 6: code = 0xC000001D; break;                   /* STATUS_ILLEGAL_INSTRUCTION */
-    case 13:                                            /* #GP: an access violation, address unknown */
+    case 13: {                                          /* #GP: an access violation, address unknown */
+        uint8_t ib[2] = { 0 };
+        static uint8_t fctx[CTX_SIZE];
+        if (!peek(c->q.pid, rip, ib, 2) && ib[0] == 0xCD && ib[1] == 0x29 && !peek(c->q.pid, f, fctx, sizeof fctx)) {
+            /* int 0x29: __fastfail(rcx), as Windows 8's: no handler runs, the process ends with
+               STATUS_STACK_BUFFER_OVERRUN (Rust's abort, Firefox's crashhelper.exe: it was told as an access
+               violation and its handlers ran) */
+            *(uint32_t *)(rec + 0) = 0xC0000409u;
+            *(uint32_t *)(rec + 4) = 1;     /* EXCEPTION_NONCONTINUABLE */
+            *(uint64_t *)(rec + 0x10) = rip;
+            *(uint32_t *)(rec + 0x18) = 1;
+            info[0] = *(const uint64_t *)(fctx + CTX_RCX);  /* (the fail code) */
+            fprintf(stderr, "not: %d/%d: __fastfail(%llu)\n", c->q.pid, c->q.tid, (unsigned long long)info[0]);
+            unhandled(c, rec, fctx);
+            return;
+        }
         code = 0xC0000005;
         info[0] = 0;
         info[1] = ~0ull;
         np = 2;
         break;
+    }
     case 14:
         code = 0xC0000005;                              /* STATUS_ACCESS_VIOLATION: read 0, write 1, execute 8 */
         info[0] = c->v[1] & 0x10 ? 8 : c->v[1] & 2 ? 1 : 0;
