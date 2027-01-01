@@ -193,6 +193,8 @@ static int frame(int id, int type)
         int t = f[12] << 8 | f[13], v = 0;
         if (t == 0x8100 || t == 0x88A8)
             v = (f[14] & 15) << 8 | f[15], at = 16, t = f[16] << 8 | f[17];
+        if (t == 0x86DD && f[at + 2 + 6] == 58)
+            continue;                   /* the kernel's own ICMPv6 (router solicitations...), at any time */
         if (v == id && t == type && (at == 16) == (id != 0))
             return n;
     }

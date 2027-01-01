@@ -196,7 +196,7 @@ int main(void)
     CHECK((ev & POLLPRI) && after > 0.2 && after < 1.5, "told once g's process waits: %#x after %.2f s", ev, after);
     CHECK(!(told(gf, 300) & POLLPRI), "told once a window, not again at once");
     nap(3);
-    long long s = total(CG "/g/cpu.pressure", "some", 0), f = total(CG "/g/cpu.pressure", "full", 0);
+    long long f = total(CG "/g/cpu.pressure", "full", 0), s = total(CG "/g/cpu.pressure", "some", 0);   /* (full first: a tick between the two adds to some) */
     printf("psitest: shared CPU: g's cpu some %lld us, full %lld us in 3 s\n", s, f);
     CHECK(s > 800000 && s < 2600000 && f > 800000 && f <= s, "about half, some and full: %lld %lld", s, f);
     end(in);
