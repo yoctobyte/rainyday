@@ -40,6 +40,8 @@ struct rgn {
     struct rgn *next;
     uint64_t base, size;
     uint8_t *data;                      /* (0 till written: zeros) */
+    uint32_t prot;                      /* (its PAGE_* protection: the child maps it so) */
+    int patch;                          /* (1: bytes written into what the child will have: its image, ntdll (0237)) */
 };
 struct nproc {
     struct nproc *next;
@@ -62,6 +64,7 @@ static struct nproc *procs;
 /* what the child is told: the parameters' file, the descriptors it takes (process, its fd, the child's) */
 struct go {
     char params[96];
+    char mem[96];                       /* (its memory file: what it was given and written, 0237; "" none) */
     int n;
     struct fdmove f[NGO];
 };
@@ -350,6 +353,8 @@ static void child_wait(int rfd, const char *image, int dos)
     if (dos)
         dos_exec(image, g.params);
     setenv("PELOAD_PARAMS", g.params, 1);
+    if (g.mem[0])
+        setenv("PELOAD_MEM", g.mem, 1);
     char *argv[] = { (char *)image, 0 };
     execv(image, argv);
     /* (an image without its x bit, as a program writes one and starts it (Inno Setup's .tmp): Windows asks for
@@ -399,6 +404,23 @@ static void create(struct call *c, int inherit)
     p->wow = wow_process(c);
     p->win16 = s->x[0] == 3;
     peb->base = PEB_AT, peb->size = p->wow ? 0x2000 : 0x1000;
+    {                                   /* ImageBaseAddress: where peload will map it, its base (0237: a sandbox
+                                           reads it, to find the child's image) */
+        uint8_t h[0x200];
+        int fd = open(p->image, O_RDONLY | O_CLOEXEC);
+        ssize_t got = fd < 0 ? -1 : pread(fd, h, sizeof h, 0);
+        if (fd >= 0)
+            close(fd);
+        uint32_t pe = got >= 0x40 ? *(uint32_t *)(h + 0x3C) : 0;
+        if (pe && pe + 0x38 <= (uint32_t)got && !memcmp(h + pe, "PE\0\0", 4) && (peb->data = calloc(1, peb->size))) {
+            int is32 = *(uint16_t *)(h + pe + 24) == 0x10B;
+            uint64_t want = is32 ? *(uint32_t *)(h + pe + 24 + 28) : *(uint64_t *)(h + pe + 24 + 24);
+            if (p->wow && is32)
+                *(uint32_t *)(peb->data + 0x1000 + 0x08) = (uint32_t)want;
+            else if (!is32)
+                *(uint64_t *)(peb->data + 0x10) = want;
+        }
+    }
     p->mem = peb;
     p->next = procs;
     procs = p;
@@ -432,16 +454,46 @@ void nt_create_process(struct call *c) { create(c, (uint8_t)arg(c, 4) != 0); }
 static struct rgn *rgn_at(struct nproc *p, uint64_t a, uint64_t n)
 {
     for (struct rgn *r = p->mem; r; r = r->next)
-        if (a >= r->base && a - r->base <= r->size && n <= r->size - (a - r->base))
+        if (!r->patch && a >= r->base && a - r->base <= r->size && n <= r->size - (a - r->base))
             return r;
     return 0;
+}
+
+/* what the child will have beyond its given regions (0237): its image and ntdll, at their bases as its parent's
+   (peload maps each at its own base, so one address in every process, as Windows' one base per boot). Read from
+   the parent's copy with what was written over it; written: a patch, put in by peload before the child runs */
+static void patches_over(struct nproc *p, uint64_t a, uint8_t *buf, uint64_t n)
+{
+    struct rgn *v[256];
+    int k = 0;
+    for (struct rgn *r = p->mem; r && k < 256; r = r->next)
+        if (r->patch && r->base < a + n && a < r->base + r->size)
+            v[k++] = r;
+    while (k-- > 0) {                   /* (oldest first: the list is newest first) */
+        struct rgn *r = v[k];
+        uint64_t lo = r->base > a ? r->base : a, hi = r->base + r->size < a + n ? r->base + r->size : a + n;
+        memcpy(buf + (lo - a), r->data + (lo - r->base), hi - lo);
+    }
+}
+
+static int parents_has(struct nproc *p, uint64_t a, uint64_t n)
+{
+    uint8_t b;
+    return n && !peek(p->parent, a, &b, 1) && !peek(p->parent, a + n - 1, &b, 1);
 }
 
 static int mem_write(struct nproc *p, uint64_t a, const void *buf, uint64_t n)
 {
     struct rgn *r = rgn_at(p, a, n);
-    if (!r)
-        return -1;
+    if (!r) {
+        if (!parents_has(p, a, n) || n > 0x100000 || !(r = calloc(1, sizeof *r)) || !(r->data = malloc(n))) {
+            free(r);
+            return -1;
+        }
+        memcpy(r->data, buf, n);
+        r->base = a, r->size = n, r->patch = 1, r->next = p->mem, p->mem = r;
+        return 0;
+    }
     if (!r->data && !(r->data = calloc(1, r->size)))
         return -1;
     memcpy(r->data + (a - r->base), buf, n);
@@ -451,8 +503,12 @@ static int mem_write(struct nproc *p, uint64_t a, const void *buf, uint64_t n)
 static int mem_read(struct nproc *p, uint64_t a, void *buf, uint64_t n)
 {
     struct rgn *r = rgn_at(p, a, n);
-    if (!r)
-        return -1;
+    if (!r) {
+        if (!parents_has(p, a, n) || peek(p->parent, a, buf, n))
+            return -1;
+        patches_over(p, a, buf, n);
+        return 0;
+    }
     if (r->data)
         memcpy(buf, r->data + (a - r->base), n);
     else
@@ -493,7 +549,7 @@ int proc_mem(struct call *c, int op)
                     done(c, STATUS_NO_MEMORY);
                     return 1;
                 }
-                r->base = b, r->size = size, r->next = p->mem, p->mem = r;
+                r->base = b, r->size = size, r->prot = (uint32_t)arg(c, 5), r->next = p->mem, p->mem = r;
             }
             base = b;
         } else {
@@ -502,7 +558,7 @@ int proc_mem(struct call *c, int op)
                 done(c, STATUS_NO_MEMORY);
                 return 1;
             }
-            r->base = p->next_at, r->size = size, r->next = p->mem, p->mem = r;
+            r->base = p->next_at, r->size = size, r->prot = (uint32_t)arg(c, 5), r->next = p->mem, p->mem = r;
             base = r->base;
             p->next_at = (p->next_at + size + 0xFFFF) & ~0xFFFFull;
         }
@@ -515,7 +571,7 @@ int proc_mem(struct call *c, int op)
     }
     if (op == 1) {                      /* free: its region dropped, if it is one */
         for (struct rgn **pp = &p->mem; *pp; pp = &(*pp)->next)
-            if ((*pp)->base == base && base != PEB_AT) {
+            if (!(*pp)->patch && (*pp)->base == base && base != PEB_AT) {
                 struct rgn *r = *pp;
                 *pp = r->next;
                 free(r->data);
@@ -525,10 +581,19 @@ int proc_mem(struct call *c, int op)
         done(c, STATUS_SUCCESS);
         return 1;
     }
-    if (op == 2) {                      /* protect: as asked; it was read-write */
-        uint32_t old = 4;               /* PAGE_READWRITE */
-        done(c, !rgn_at(p, base, 1) ? 0xC0000045u /* STATUS_INVALID_PAGE_PROTECTION */
-                : arg(c, 4) && poke(c->q.pid, arg(c, 4), &old, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    if (op == 2) {                      /* protect: as asked (kept: the child maps it so) */
+        struct rgn *r = rgn_at(p, base, 1);
+        uint32_t old = r && r->prot ? r->prot : 4;      /* (PAGE_READWRITE) */
+        if (!r && parents_has(p, base, 1))
+            old = 0x20;                 /* (its image's or ntdll's, 0237: PAGE_EXECUTE_READ; peload keeps the
+                                           section's own protection around a patch) */
+        else if (!r) {
+            done(c, 0xC0000045u /* STATUS_INVALID_PAGE_PROTECTION */);
+            return 1;
+        }
+        if (r)
+            r->prot = (uint32_t)arg(c, 3);
+        done(c, arg(c, 4) && poke(c->q.pid, arg(c, 4), &old, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
         return 1;
     }
     done(c, STATUS_NOT_IMPLEMENTED);    /* (query) */
@@ -734,6 +799,45 @@ static uint32_t params_file(struct nproc *p, char *path, size_t n)
     return 0;
 }
 
+/* what it was given beyond its parameters and environment (0237: a sandbox's VirtualAllocEx and its writes, and
+   what it wrote over its image and ntdll): a file peload puts in before the program runs. "NOTMEM1", then each
+   (oldest first): base, size (8 bytes each), PAGE_* protection, kind (4 each: 1 a region, 2 a patch), its bytes.
+   Regions never written are left out, and the parameters' and environment's (in the parameters' file) */
+static uint32_t mem_file(struct nproc *p, char *path, size_t n)
+{
+    uint64_t pa = 0, ea = 0;
+    if (!(p->wow ? mem_read(p, PEB32_AT + 0x10, &pa, 4) : mem_read(p, PEB_AT + 0x20, &pa, 8)) && pa)
+        mem_read(p, pa + (p->wow ? 0x48 : 0x80), &ea, p->wow ? 4 : 8);
+    struct rgn *v[512];
+    int k = 0;
+    for (struct rgn *r = p->mem; r && k < 512; r = r->next)
+        if (r->data && r->base != PEB_AT && (r->patch || !((pa && pa - r->base < r->size) || (ea && ea - r->base < r->size))))
+            v[k++] = r;
+    path[0] = 0;
+    if (!k)
+        return 0;
+    static unsigned seq;
+    snprintf(path, n, "/tmp/not-mem-%d-%u", (int)getpid(), ++seq);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int bad = fd < 0 || write(fd, "NOTMEM1", 8) != 8;
+    while (!bad && k-- > 0) {
+        struct rgn *r = v[k];
+        uint64_t h[2] = { r->base, r->size };
+        uint32_t w[2] = { r->prot, r->patch ? 2u : 1u };
+        bad = write(fd, h, 16) != 16 || write(fd, w, 8) != 8 || write(fd, r->data, r->size) != (ssize_t)r->size;
+    }
+    if (fd >= 0)
+        close(fd);
+    if (bad) {
+        unlink(path);
+        path[0] = 0;
+        return STATUS_NO_MEMORY;
+    }
+    if (verbose)
+        fprintf(stderr, "not: process %d given its memory (%s)\n", p->pid, path);
+    return 0;
+}
+
 /* NtResumeThread on a waiting process's first thread: it starts (1: answered) */
 int proc_resume(struct call *c)
 {
@@ -746,6 +850,8 @@ int proc_resume(struct call *c)
         struct go g;
         memset(&g, 0, sizeof g);
         uint32_t st = params_file(p, g.params, sizeof g.params);
+        if (!st && (st = mem_file(p, g.mem, sizeof g.mem)))
+            unlink(g.params);
         if (st) {
             done(c, st);
             return 1;
@@ -755,6 +861,8 @@ int proc_resume(struct call *c)
         handles_take_fds(p->pid, g.f, &g.n, NGO);   /* (its handles' files: the processes' they came from) */
         if (write(p->go, &g, sizeof g) != (ssize_t)sizeof g) {
             unlink(g.params);
+            if (g.mem[0])
+                unlink(g.mem);
             done(c, STATUS_NO_MEMORY);
             return 1;
         }

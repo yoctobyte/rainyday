@@ -560,6 +560,92 @@ static void wow64_syscall_page(void)
     mprotect(sc, 0x1000, PROT_READ | PROT_EXEC);
 }
 
+/* what the process was given while it waited (0237, PELOAD_MEM: nt_spawn.c's mem_file): a sandbox's regions, at their
+   addresses, before anything else is mapped (0); its writes over the image and ntdll, once both are mapped, the
+   pages' own protection kept (1). A write into a DLL not mapped yet is dropped (told) */
+static int linux_prot(uint32_t w)
+{
+    switch (w & 0xFF) {
+    case 0x01: return PROT_NONE;
+    case 0x02: return PROT_READ;
+    case 0x10: return PROT_EXEC;
+    case 0x20: return PROT_READ | PROT_EXEC;
+    case 0x40: case 0x80: return PROT_READ | PROT_WRITE | PROT_EXEC;
+    default: return PROT_READ | PROT_WRITE;
+    }
+}
+
+static int prot_at(uint64_t a)          /* (its page's, from /proc/self/maps; -1 not mapped) */
+{
+    FILE *f = fopen("/proc/self/maps", "re");
+    char l[512];
+    int prot = -1;
+    while (f && prot < 0 && fgets(l, sizeof l, f)) {
+        unsigned long lo, hi;
+        char pr[8];
+        if (sscanf(l, "%lx-%lx %7s", &lo, &hi, pr) == 3 && a >= lo && a < hi)
+            prot = (pr[0] == 'r' ? PROT_READ : 0) | (pr[1] == 'w' ? PROT_WRITE : 0) | (pr[2] == 'x' ? PROT_EXEC : 0);
+    }
+    if (f)
+        fclose(f);
+    return prot;
+}
+
+static void carry_mem(int patches)
+{
+    static uint8_t *m;
+    static off_t len;
+    const char *path = getenv("PELOAD_MEM");
+    if (!m) {
+        if (!path || !*path)
+            return;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 8 || !(m = malloc((size_t)st.st_size)) ||
+            read(fd, m, (size_t)st.st_size) != st.st_size || memcmp(m, "NOTMEM1", 8))
+            die(path, "its memory: unreadable");
+        close(fd);
+        len = st.st_size;
+    }
+    for (off_t at = 8; at + 24 <= len;) {
+        uint64_t base = u64(m + at), size = u64(m + at + 8);
+        uint32_t prot = u32(m + at + 16), kind = u32(m + at + 20);
+        const uint8_t *d = m + at + 24;
+        if (size > (uint64_t)(len - at - 24))
+            die(path, "its memory: short");
+        at += 24 + (off_t)size;
+        if (!patches && kind == 1) {
+            uint64_t lo = base & ~0xFFFull, hi = (base + size + 0xFFF) & ~0xFFFull;
+            void *r = mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (r != (void *)lo) {
+                fprintf(stderr, "peload: a region given at %#llx: no room, dropped\n", (unsigned long long)base);
+                if (r != MAP_FAILED)
+                    munmap(r, hi - lo);
+                continue;
+            }
+            memcpy((void *)base, d, size);
+            mprotect((void *)lo, hi - lo, linux_prot(prot));
+        } else if (patches && kind == 2) {
+            uint64_t lo = base & ~0xFFFull, hi = (base + size + 0xFFF) & ~0xFFFull;
+            int was = prot_at(base), last = prot_at(base + size - 1);
+            if (was < 0 || last < 0) {
+                fprintf(stderr, "peload: a write at %#llx before its DLL is mapped: dropped\n", (unsigned long long)base);
+                continue;
+            }
+            if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE) < 0)
+                die("its memory: a patch's pages", strerror(errno));
+            memcpy((void *)base, d, size);
+            mprotect((void *)lo, hi - lo, was);  /* (a patch over two sections: the first one's protection) */
+        }
+    }
+    if (patches) {
+        unlink(path);
+        unsetenv("PELOAD_MEM");
+        free(m);
+        m = 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     {                                   /* (the names before 2026-12-08, NNT_*: as NOT_*, unless those are set) */
@@ -601,6 +687,7 @@ int main(int argc, char **argv)
         if (top != (void *)0x7FFF0000)
             die("WoW64: 0x7FFF0000..0x80000000", "taken");
     }
+    carry_mem(0);                       /* (a sandbox's regions, 0237) */
     int full = has_imports(&exe) || wow;
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
@@ -638,6 +725,7 @@ int main(int argc, char **argv)
     struct image ntdll;
     map_image(path, &ntdll, 0);
     uint64_t thunk = export(&ntdll, "LdrInitializeThunk");
+    carry_mem(1);                       /* (its writes over the image and ntdll, 0237) */
     if (!thunk)
         die(path, "no LdrInitializeThunk");
     shared_user_data();
