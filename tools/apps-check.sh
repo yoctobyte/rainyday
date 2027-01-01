@@ -216,12 +216,13 @@ for name in "${names[@]}"; do
                 app='bin/ffmpeg.exe -version' status=0 reg=0 secs=30 extra=240 mem=2G
                 out=('rulsw: bg-ff.out> h264,64,48,10' 'rulsw: bg-ff.out> mp3,44100' 'rulsw: bg-ff.out> ffmpeg status 0') ;;
     firefox)    # (Firefox headless: its processes (content, GPU, sockets), a page rendered to a PNG; it wants Windows 10; gl=1: its wined3d on Mesa, ReactOS's opengl32 has a NULL extension entry, 0232)
+                pre+=" && { timeout -s KILL 60 ./regsvr32.exe /s rsaenh.dll; echo \"rsaenh registered \$?\"; } > /tmp/bg-pre.out 2>&1"   # (crypt32's root store import hashes through rsaenh; unregistered, ReactOS's crypt32 went on with a failed context's garbage hash handle: CryptHashData crashed, 0232)
                 pre+=" && mkdir -p ../../apps/fxp"
                 pre+=" && { timeout -s KILL 240 ../../apps/$name/firefox.exe --headless --no-remote --profile C:/apps/fxp --screenshot C:/apps/fx.png --window-size=400,300 file:///C:/apps/hello.txt > /tmp/bg-fx.out 2>&1;"
                 pre+=" echo \"firefox status \$?\" >> /tmp/bg-fx.out; head -c 8 ../../apps/fx.png | od -An -c | tr -d ' ' >> /tmp/bg-fx.out; }"
                 app='firefox.exe --version' status=0 reg=0 secs=30 extra=300 mem=4G winver=manifest gl=1
-                dlls+=" dwrite.dll d2d1.dll d3d11.dll dxgi.dll"   # (loaded at run time, not imported: Wine's not staged, a NULL DirectWrite factory crashed it, 0232)
-                out=('rulsw: bg-fx.out> firefox status 0' 'rulsw: bg-fx.out> .*PNG') ;;
+                dlls+=" dwrite.dll d2d1.dll d3d11.dll dxgi.dll regsvr32.exe rsaenh.dll"   # (loaded at run time, not imported: Wine's not staged, a NULL DirectWrite factory crashed it, 0232)
+                out=('rulsw: bg-pre.out> rsaenh registered 0' 'rulsw: bg-fx.out> firefox status 0' 'rulsw: bg-fx.out> .*PNG') ;;
     neovim)     # (Neovim headless: libuv's loop, threads and pipes, LuaJIT; hello.txt's first line deleted, the rest written;
                 #  a Lua script's print)
                 pre+=" && chmod +x ../../apps/$name/bin/*.exe && echo 'print(6 * 7, vim.fn.has([[win32]]))' > ../../apps/nvlua.lua"
