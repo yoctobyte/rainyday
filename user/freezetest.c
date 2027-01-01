@@ -1,6 +1,7 @@
 /* cgroup v2's freezer (cgroup.freeze): a frozen cgroup's threads stop (a
    busy one stops counting), cgroup.events says frozen 1 once all have,
-   a blocked read is not failed by it (it runs again once thawed), a
+   a blocked read is not failed by it (it runs again once thawed), nor
+   a poll by a freeze thawed at once, a
    signal waits for the thaw but SIGKILL kills, nothing is told to the
    parent's waitpid, a process moved in stops and one moved out goes on,
    a child cgroup is frozen with its parent. As root; on Linux the same.
@@ -8,6 +9,8 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,7 +69,7 @@ static int frozen(const char *cg, int want, double secs)
     return 0;
 }
 
-static volatile unsigned long *shared;  /* [0] the busy child's count, [1] SIGUSR1 seen, [2] the reader's result */
+static volatile unsigned long *shared;  /* [0] the busy child's count, [1] SIGUSR1 seen, [2] the reader's result, [3] the poller's */
 
 static void on_usr1(int s)
 {
@@ -102,6 +105,23 @@ static void reading(void)
     char b[8];
     ssize_t n = read(rfd[0], b, sizeof b);
     shared[2] = n == 5 && !memcmp(b, "hello", 5) ? 1 : n < 0 ? 100 + (unsigned long)errno : 2;
+}
+
+/* poll (never restarted by SA_RESTART, so a leaked EINTR shows) */
+static void polling(void)
+{
+    /* on the parent's CPU and below it, so that it may run only after the
+       thaw (the scheduler's wakeup preemption may still let it in first:
+       the old kernel passed this too, 6 runs of 6) */
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    sched_setaffinity(0, sizeof one, &one);
+    struct sched_param sp = { 0 };
+    sched_setscheduler(0, SCHED_IDLE, &sp);
+    struct pollfd pf = { rfd[0], POLLIN, 0 };
+    int n = poll(&pf, 1, -1);
+    shared[3] = n == 1 ? 1 : n < 0 ? 100 + (unsigned long)errno : 2;
 }
 
 static void move(const char *cg, pid_t p)
@@ -182,6 +202,31 @@ int main(void)
     put(CG "/g/cgroup.freeze", "0");
     CHECK(waitpid(c, &st, 0) == c && WIFEXITED(st), "the reader finished");
     CHECK(shared[2] == 1, "its read ran again and got it, no EINTR (%lu)", shared[2]);
+
+    /* frozen and thawed at once, again and again: the freeze may break
+       the poll and be gone before the poller looks; the poll still runs
+       on (Linux's freezer never makes a call fail) */
+    if (pipe(rfd))
+        return 1;
+    shared[3] = 0;
+    c = child_in("g", polling);
+    nap(0.1);
+    cpu_set_t all, one;
+    sched_getaffinity(0, sizeof all, &all);
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    sched_setaffinity(0, sizeof one, &one);
+    for (int i = 0; i < 300 && !shared[3]; i++) {
+        put(CG "/g/cgroup.freeze", "1");
+        put(CG "/g/cgroup.freeze", "0");
+        if (i % 10 == 9)
+            nap(0.002);
+    }
+    sched_setaffinity(0, sizeof all, &all);
+    CHECK(shared[3] == 0, "the poller waits through freezes and thaws (%lu)", shared[3]);
+    CHECK(write(rfd[1], "x", 1) == 1, "written to the poller");
+    CHECK(waitpid(c, &st, 0) == c && WIFEXITED(st), "the poller finished");
+    CHECK(shared[3] == 1, "its poll saw the data, no EINTR (%lu)", shared[3]);
 
     rmdir(CG "/g"), rmdir(CG "/o");
     umount(CG);

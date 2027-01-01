@@ -1184,11 +1184,15 @@ static void freeze_set(struct cgroup *cg, int on)
 void cgroup_freeze_wait(struct trapframe *tf)
 {
     struct proc *p = current;
+    int kicked = p->freeze_kick;
     p->freeze_kick = 0;
+    /* the freeze broke the call: it runs again after, or at once when the
+       cgroup was thawed before this thread got here (the EINTR went out
+       to the program before: Linux's freezer never fails a call) */
+    if ((kicked || frozen_eff(cg_of(p))) && tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && !signal_pending(p))
+        tf_syscall_again(tf, p->sys_nr);
     if (!p->mm || !frozen_eff(cg_of(p)))
         return;
-    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && !signal_pending(p))
-        tf_syscall_again(tf, p->sys_nr);        /* (the freeze broke it: it runs again after) */
     p->frozen = 1;
     frozen_tell(cg_of(p));
     while (frozen_eff(cg_of(p)) && !(p->sig_pending & SIGBIT(SIGKILL)))
