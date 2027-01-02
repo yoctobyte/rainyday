@@ -30,6 +30,7 @@
 #include "../cgroup.h"
 #include "../proc.h"
 #include "../fs.h"
+#include "../mm.h"
 #include "../errno.h"
 #include "asm/layout.h"
 #include "../kmalloc.h"
@@ -925,21 +926,23 @@ void tcp_ns_gone(struct ns *n)
 }
 
 /* gone to CLOSED: free it if nobody holds it */
-#define MAX_ORPHANS 256
+#define MIN_ORPHANS 256
 #define ORPHAN_TIME (120 * HZ)
 
-/* connections their programs closed that are still finishing */
-/* closed connections still holding data to send (what MAX_ORPHANS
-   bounds: a peer that never opens its window keeps their buffers); one in
+/* no room for one more closed connection that still has data to send: a
+   peer that never opens its window keeps its buffer, up to ORPHAN_TIME.
+   Past MIN_ORPHANS of them, one for each 256 KiB of memory and an eighth of
+   it in buffers (as Linux's tcp_max_orphans goes by memory; 256 on any
+   machine, and a busy server's last answers were thrown away). One in
    TIME_WAIT, or waiting for the peer's FIN with all its data acked, holds
-   nothing, and is not counted (as Linux's tcp_max_orphans leaves
-   TIME_WAIT out), so a busy server's closes stay FINs */
-static int orphans(void)
+   nothing, and is not counted */
+static int orphans_full(void)
 {
-    int n = 0;
+    uint64_t n = 0, held = 0, pages = frames_total();
     for (struct tcb *c = tcbs; c; c = c->next)
-        n += !c->sock && !c->listener && c->state != CLOSED && c->state != TIME_WAIT && c->slen > 0;
-    return n;
+        if (!c->sock && !c->listener && c->state != CLOSED && c->state != TIME_WAIT && c->slen > 0)
+            n++, held += c->scap;
+    return n >= MIN_ORPHANS && (n >= pages / 64 || held >= pages * 4096 / 8);
 }
 
 static void to_closed(struct tcb *t)
@@ -1735,8 +1738,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             return;
         }
         /* (as Linux's tcp_reset: in CLOSE_WAIT the peer had said it was done:
-           EPIPE, the next send's SIGPIPE too) */
-        t->err = t->state == CLOSE_WAIT ? EPIPE : t->state == ESTABLISHED ? ECONNRESET : 0;
+           EPIPE, the next send's SIGPIPE too. Our own FIN sent and its answer
+           still to come is an error as well: it read as the answer's end) */
+        t->err = t->state == CLOSE_WAIT ? EPIPE : t->state == TIME_WAIT ? 0 : ECONNRESET;
         to_closed(t);
         return;
     }
@@ -2828,8 +2832,8 @@ static void tcp_close_held(struct socket *s)
         return;
     case ESTABLISHED:
     case CLOSE_WAIT:
-        if (t->rlen || orphans() >= MAX_ORPHANS) {
-            /* unread data: abort, as Linux does; and past MAX_ORPHANS
+        if (t->rlen || (t->slen && orphans_full())) {
+            /* unread data: abort, as Linux does; and with too many such
                (Linux's tcp_max_orphans): a remote peer advertising a
                zero window, taking a byte a probe, kept every closed
                connection's 128 KiB for ever (the second audit) */
