@@ -2767,6 +2767,23 @@ static uint64_t to_hint(int flags, uint64_t new_addr)
 
 /* mremap: shrink, grow in place, or move: the pages themselves move to the
    new place (their frames are relinked, not copied) */
+static long sys_mprotect(uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    uint64_t end;
+    long e = user_range(a0, a1, &end);
+    if (e < 0)
+        return e;
+    if (a1 == 0)
+        return 0;
+    if (uvm_sealed(current, a0, end))
+        return -EPERM;
+    int prot = (int)a2 & 7;
+    if ((prot & PROT_READ) && (proc_leader(current)->personality & READ_IMPLIES_EXEC))
+        prot |= PROT_EXEC;
+    int r = uvm_protect(current, a0, end, prot);
+    return r == -3 ? -EACCES : r < 0 ? -ENOMEM : 0;
+}
+
 static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int flags,
                        uint64_t new_addr)
 {
@@ -2780,14 +2797,15 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
         return -EINVAL;                 /* (an old_size that wrapped got past the region check) */
     old_size = old_end - old;
     new_size = PAGE_ROUND_UP(new_size);
+    if (uvm_sealed(p, old, old + old_size) ||
+        ((flags & MREMAP_FIXED) && uvm_sealed(p, PAGE_ROUND_DOWN(new_addr), new_addr + new_size)))
+        return -EPERM;                  /* (first, as Linux: a sealed page inside splits the
+                                           region, and its range across regions would be EFAULT) */
     struct vma *v = uvm_find(p, old);
     if (!v || old_size == 0 || old + old_size > v->end || v == p->mm->heap)
         return -EFAULT;
     if ((v->flags & VMA_IO) && new_size > old_size)
         return -EFAULT;                 /* (device memory has the size it has; Linux: VM_DONTEXPAND) */
-    if (uvm_sealed(p, old, old + old_size) ||
-        ((flags & MREMAP_FIXED) && uvm_sealed(p, PAGE_ROUND_DOWN(new_addr), new_addr + new_size)))
-        return -EPERM;
     if (!(flags & MREMAP_FIXED)) {
         if (new_size <= old_size) {
             if (new_size < old_size)
@@ -7232,21 +7250,15 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_mremap:             return sys_mremap(a0, a1, a2, (int)a3, a4);
     case __NR_msync:              return sys_msync(a0, a1, (int)a2);
     case __NR_mincore:            return sys_mincore(a0, a1, a2);
-    case __NR_mprotect:           {
-        uint64_t end;
-        long e = user_range(a0, a1, &end);
-        if (e < 0)
-            return e;
-        if (a1 == 0)
-            return 0;
-        if (uvm_sealed(current, a0, end))
-            return -EPERM;
-        int prot = (int)a2 & 7;
-        if ((prot & PROT_READ) && (proc_leader(current)->personality & READ_IMPLIES_EXEC))
-            prot |= PROT_EXEC;
-        int r = uvm_protect(current, a0, end, prot);
-        return r == -3 ? -EACCES : r < 0 ? -ENOMEM : 0;
-    }
+    case __NR_mprotect:           return sys_mprotect(a0, a1, a2);
+#ifdef __NR_pkey_alloc
+    /* memory protection keys: none to give (as Linux on a CPU without
+       them, whose one key is the default): pkey_alloc ENOSPC, pkey_free
+       EINVAL, pkey_mprotect with -1 (no key) an mprotect */
+    case __NR_pkey_alloc:         return a0 || (a1 & ~3ul) ? -EINVAL : -ENOSPC;
+    case __NR_pkey_free:          return -EINVAL;
+    case __NR_pkey_mprotect:      return (int)a3 != -1 ? -EINVAL : sys_mprotect(a0, a1, a2);
+#endif
     case __NR_getrlimit:          return sys_getrlimit((int)a0, a1);
     case __NR_prlimit64:          return sys_prlimit((int)a0, (int)a1, a2, a3);
     case __NR_uname:              return sys_uname(a0);

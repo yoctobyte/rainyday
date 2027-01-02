@@ -256,3 +256,8 @@ keyctl22: KEYCTL_RESTRICT_KEYRING with no type and no restriction makes a
 keyring reject every new link (link, add_key, move: EPERM; twice: EEXIST);
 a restriction by a key type is EOPNOTSUPP (no asymmetric keys here); the
 capability bit is told (keystest).
+mseal01: mremap of a range with a sealed page inside (the region split in
+three) was EFAULT before the seal was looked at; EPERM first, as Linux.
+pkey_alloc, pkey_free, pkey_mprotect were ENOSYS: now as Linux on a CPU
+without protection keys (ENOSPC; EINVAL; with key -1 an mprotect), so
+LTP's pkey check skips (madvtest).

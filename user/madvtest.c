@@ -188,7 +188,30 @@ int main(void)
     check("sealed mremap", mremap(s + P, P, 2 * P, MREMAP_MAYMOVE) == MAP_FAILED && errno == EPERM);
     check("sealed fixed", mmap(s, 2 * P, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) ==
                           MAP_FAILED && errno == EPERM);
+    {                                   /* (the old range across the sealed page's split regions:
+                                           EPERM, not EFAULT; LTP's mseal01) */
+        char *to = anon(8 * P, PROT_READ);
+        check("sealed mremap across regions", mremap(s, 3 * P, 2 * P, MREMAP_MAYMOVE | MREMAP_FIXED, to) ==
+                                              MAP_FAILED && errno == EPERM);
+        munmap(to, 8 * P);
+    }
     check("sealed dontneed rw", madvise(s + P, P, MADV_DONTNEED) == 0);
+#ifdef SYS_pkey_alloc
+    /* protection keys: none to give (pkey_alloc ENOSPC, as Linux without
+       PKU; LTP's check then skips), pkey_mprotect with -1 an mprotect: of a
+       sealed page EPERM too */
+    errno = 0;
+    check("pkey_alloc: ENOSPC", syscall(SYS_pkey_alloc, 0, 0) == -1 && errno == ENOSPC);
+    errno = 0;
+    check("pkey_alloc flags: EINVAL", syscall(SYS_pkey_alloc, 1, 0) == -1 && errno == EINVAL);
+    errno = 0;
+    check("pkey_free: EINVAL", syscall(SYS_pkey_free, 5) == -1 && errno == EINVAL);
+    errno = 0;
+    check("pkey_mprotect sealed: EPERM", syscall(SYS_pkey_mprotect, s + P, P, PROT_READ, -1) == -1 && errno == EPERM);
+    errno = 0;
+    check("pkey_mprotect key 1: EINVAL", syscall(SYS_pkey_mprotect, s + 2 * P, P, PROT_READ, 1) == -1 && errno == EINVAL);
+    check("pkey_mprotect -1", syscall(SYS_pkey_mprotect, s + 2 * P, P, PROT_READ | PROT_WRITE, -1) == 0);
+#endif
     check("beside the seal", munmap(s, P) == 0 && mprotect(s + 2 * P, P, PROT_READ) == 0);
     char *sr = anon(P, PROT_READ);
     check("seal ro", syscall(SYS_mseal, sr, P, 0) == 0);
