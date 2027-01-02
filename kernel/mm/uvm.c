@@ -271,6 +271,8 @@ static int fault(struct proc *p, uint64_t va, int write, int force)
     int tries = 0;
 again:;
     struct vma *v = uvm_find(p, va);
+    if (!v && uvm_grow_down(p, va))
+        v = uvm_find(p, va);
     if (!v || (v->prot == 0 && !force) || (write && !(v->prot & PROT_WRITE)))
         return -1;
     va = PAGE_ROUND_DOWN(va);

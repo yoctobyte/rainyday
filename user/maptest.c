@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int bad;
@@ -123,6 +125,37 @@ int main(void)
     }
     int after = regions();
     check("small maps merged", after - before < 20);
+
+    /* MAP_GROWSDOWN: a fault just below takes the region down (a thread's
+       stack, LTP's mmap18), not within 256 pages of a mapping below it
+       (SIGSEGV); shared: EOPNOTSUPP */
+    for (int blocked = 0; blocked < 2; blocked++) {
+        pid_t c = fork();
+        if (c == 0) {
+            long P = 4096;
+            size_t res = (256 + 64) * P;
+            char *r = anon(0, res);
+            munmap(r, res);
+            char *top = r + res;
+            char *g = mmap(top - P, P, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_GROWSDOWN, -1, 0);
+            if (g == MAP_FAILED)
+                _exit(2);
+            if (blocked && mmap(top - 64 * P, P, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+                _exit(3);
+            for (char *x = top - P; x >= top - 32 * P; x -= P)
+                *(volatile char *)x = 1;        /* (down a page at a time, as a stack goes) */
+            _exit(0);
+        }
+        int st;
+        waitpid(c, &st, 0);
+        if (!blocked)
+            check("MAP_GROWSDOWN grows", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        else
+            check("MAP_GROWSDOWN stops 256 pages above the next", WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+    }
+    errno = 0;
+    check("MAP_GROWSDOWN shared: EOPNOTSUPP", mmap(0, 4096, PROT_READ, MAP_SHARED | MAP_ANONYMOUS | MAP_GROWSDOWN, -1, 0) ==
+                                              MAP_FAILED && errno == EOPNOTSUPP);
 
     if (!bad)
         printf("maptest: ok\n");

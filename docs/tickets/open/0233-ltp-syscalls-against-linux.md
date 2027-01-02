@@ -261,3 +261,8 @@ three) was EFAULT before the seal was looked at; EPERM first, as Linux.
 pkey_alloc, pkey_free, pkey_mprotect were ENOSYS: now as Linux on a CPU
 without protection keys (ENOSPC; EINVAL; with key -1 an mprotect), so
 LTP's pkey check skips (madvtest).
+mmap18: MAP_GROWSDOWN was taken and ignored. A private anonymous region
+made with it now grows down on a fault just below it, within RLIMIT_STACK
+and not within 256 pages (stack_guard_gap) of a usable region below
+(SIGSEGV then), as Linux's expand_downwards; shared or file-backed:
+EOPNOTSUPP (maptest).

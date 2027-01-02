@@ -77,6 +77,7 @@ struct vma {
 #define VMA_HUGE     256        /* madvise(MADV_HUGEPAGE): 2 MiB pages wanted (also with thp "madvise") */
 #define VMA_NOHUGE   512        /* madvise(MADV_NOHUGEPAGE): 4 KiB pages only */
 #define VMA_LOCKED  1024        /* mlock: its pages never put out to swap (mm/swap.c) */
+#define VMA_GROWSDOWN 2048      /* MAP_GROWSDOWN: a fault just below takes it down (uvm_grow_down) */
 #define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
                                    they are kernel memory, and ways to hold a page (ticket 0018) */
 extern int max_map_count;       /* /proc/sys/vm/max_map_count (root sets it; Debian's systemd: 1048576) */
@@ -445,6 +446,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /*
 void uvm_merge(struct proc *p, struct vma *v);    /* joined with a neighbour like it (anonymous, private) */
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
+int uvm_grow_down(struct proc *p, uint64_t va);     /* MAP_GROWSDOWN's growth on a fault below */
 uint64_t uvm_page_flags(const struct vma *v);   /* a page of its own in v: PTE_U, PTE_W, PTE_NX, as v's rights are now */
 struct vma *uvm_overlap(struct proc *p, uint64_t lo, uint64_t hi);  /* the lowest region meeting [lo, hi) */
 void uvm_resized(struct proc *p, struct vma *v);    /* its end changed in place (brk, mremap) */

@@ -2614,6 +2614,8 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
 {
     if (len == 0 || len > USER_TOP)
         return -EINVAL;
+    if ((flags & MAP_GROWSDOWN) && (ip || (flags & MAP_SHARED)))
+        return -EOPNOTSUPP;             /* (a growing stack of private anonymous memory only) */
     len = PAGE_ROUND_UP(len);
     struct proc *p = current;
     /* RLIMIT_AS and RLIMIT_DATA: what it adds (a fixed map over regions
@@ -2671,6 +2673,8 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
             return -ENOMEM;
         }
     } else {
+        if (flags & MAP_GROWSDOWN)
+            v->flags |= VMA_GROWSDOWN;  /* (kept apart from its neighbours by the flag) */
         uvm_merge(p, v);                /* (v may be gone: joined to a neighbour) */
     }
     return (long)va;

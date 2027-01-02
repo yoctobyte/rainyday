@@ -439,6 +439,31 @@ int uvm_may_grow(struct proc *p, uint64_t n, int data)
     return 1;
 }
 
+/* MAP_GROWSDOWN (Linux's expand_downwards): a fault below such a region,
+   none under it, takes it down to that page, while it stays within
+   RLIMIT_STACK and 256 pages (stack_guard_gap) above the region below, if
+   that one is usable and not a stack itself; 1: it did */
+int uvm_grow_down(struct proc *p, uint64_t va)
+{
+    struct vma *v = above(p->mm, va);
+    uint64_t lo = PAGE_ROUND_DOWN(va);
+    if (!v || !(v->flags & VMA_GROWSDOWN) || v->ip || v->shared || lo >= v->start)
+        return 0;
+    uint64_t lim = p->rlim[3].cur;      /* RLIMIT_STACK */
+    if (lim != ~0ULL && v->end - lo > lim)
+        return 0;
+    struct vma *b = at_or_below(p->mm, lo);
+    if (b && b->end > lo)
+        return 0;
+    if (b && b->prot && !(b->flags & VMA_GROWSDOWN) && lo - b->end < 256 * PAGE_SIZE)
+        return 0;
+    if (!uvm_may_grow(p, v->start - lo, (v->prot & PROT_WRITE) != 0))
+        return 0;
+    v->start = lo;                      /* (the tree's order holds: nothing lies between) */
+    uvm_resized(p, v);
+    return 1;
+}
+
 struct vma *uvm_find(struct proc *p, uint64_t va)
 {
     struct vma *v = at_or_below(p->mm, va);
