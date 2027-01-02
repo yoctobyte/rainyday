@@ -76,6 +76,22 @@ static int in_stack_line(unsigned long addr)
     return ok;
 }
 
+/* where the heap begins ([heap] in maps). Not sbrk(0), its end: glibc on
+   aarch64 rounds that up to 2 MiB before main, which leaves 16 places of
+   8192, and three runs alike once in some 250 (seen: 1 in 50, 2 in 1500) */
+static unsigned long heap_start(void)
+{
+    FILE *f = fopen("/proc/self/maps", "r");    /* (its buffer: malloc's, so there is a heap) */
+    char line[256];
+    unsigned long at = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (!at && strstr(line, "[heap]"))
+            sscanf(line, "%lx-", &at);
+    if (f)
+        fclose(f);
+    return at ? at : (unsigned long)sbrk(0);
+}
+
 static int set_va_space(const char *v)
 {
     int fd = open("/proc/sys/kernel/randomize_va_space", O_WRONLY);
@@ -91,7 +107,7 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "show") == 0) {
         int local;
         void *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        printf("%lx %lx %lx %lx\n", (unsigned long)&local, (unsigned long)sbrk(0),
+        printf("%lx %lx %lx %lx\n", (unsigned long)&local, heap_start(),
                (unsigned long)m, (unsigned long)(uintptr_t)&main);
         return 0;
     }

@@ -678,3 +678,5 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   down too), the network's timers stood still: TCP_USER_TIMEOUT, keepalive and resending never happened, closed connections kept their memory (armv6's machine
   has no network card). sockopttest makes that state itself now. (3) /proc/meminfo's Shmem was always 0, sysinfo's sharedram too: the pages RAM files hold (tmpfs, memfd, shared
   memory), also part of Cached, not of MemAvailable; shmemtest (the same test on Linux agrees on Shmem and Cached). (4) coretest on s390x: the CPU tells a fault's page, not its address.
+- 2027-01-02: **aslrtest's "heap at the same address in three runs" on aarch64 (2026-12-23) explained: the test's own.** It read the heap's end, which glibc there rounds up to
+  2 MiB (for huge pages) before main: 16 places are left of 8192. 1500 runs gave it twice, at 0x1e00000 and 0xe00000. It reads the heap's start from maps now.
