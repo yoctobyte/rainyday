@@ -38,6 +38,7 @@
 #include <time.h>
 #include <utime.h>
 #include <termios.h>
+#include <sys/epoll.h>
 
 static int bad;
 
@@ -413,14 +414,48 @@ static void own_numbers(void)
         check("... a bad address", ioctl(t, tcgeta, 8L) == -1 && errno == EFAULT);
         close(t);
     }
-    /* a word at an odd address where nothing is: SIGSEGV, not SIGBUS */
     int st;
     fflush(stdout);
+    /* a child that exited and is not waited for still has its scheduling */
     pid_t c = fork();
+    if (c == 0)
+        _exit(0);
+    siginfo_t si;
+    struct sched_param sp = { .sched_priority = 9 };
+    check("an exited child's scheduler", waitid(P_PID, (id_t)c, &si, WEXITED | WNOWAIT) == 0 && sched_getscheduler(c) == SCHED_OTHER &&
+          sched_getparam(c, &sp) == 0 && sp.sched_priority == 0);
+    waitpid(c, 0, 0);
+    /* epoll_pwait2's time: on 32 bits what follows tv_nsec is padding */
+#ifdef SYS_epoll_pwait2
+    int ep = epoll_create1(0);
+    struct epoll_event ev;
+    union { int64_t v[2]; uint32_t w[4]; } ts = { { 0, 1000000 } };
+    if (sizeof(long) == 4)
+        ts.w[__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 2 : 3] = 0x5A5A5A5A;
+    check("epoll_pwait2", syscall(SYS_epoll_pwait2, ep, &ev, 1, &ts, 0L, 8L) == 0);
+    close(ep);
+#endif
+#if defined __arm__ || defined __aarch64__ || defined __i386__
+    /* a handler without sa_restorer: the kernel's code takes it back */
+    for (int info = 0; info < 2; info++) {
+        struct { void (*h)(int); unsigned long flags; void *restorer; uint32_t mask[2]; } ka = { on_usr2, info ? SA_SIGINFO : 0, 0, { 0, 0 } };
+        usr2s = 0;
+        check("rt_sigaction, no restorer", syscall(SYS_rt_sigaction, SIGUSR2, &ka, 0L, 8L) == 0 && raise(SIGUSR2) == 0 &&
+              raise(SIGUSR2) == 0 && usr2s == 2);
+    }
+    usr2s = 0;
+    signal(SIGUSR2, SIG_DFL);
+#endif
+    /* a word at an odd address where nothing is: SIGSEGV, not SIGBUS */
+    fflush(stdout);
+    c = fork();
     if (c == 0) {
         signal(SIGSEGV, SIG_DFL);
         signal(SIGBUS, SIG_DFL);
         volatile int *volatile bad = (volatile int *)5;
+#ifdef __arm__                          /* (one that must be aligned: a plain load need not be) */
+        __asm__ volatile("ldrd r2, r3, [%0]" : : "r"(bad) : "r2", "r3", "memory");
+#endif
         _exit(*bad ? 1 : 2);
     }
     check("a misaligned read of nothing: SIGSEGV", waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);

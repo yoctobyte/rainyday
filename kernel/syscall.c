@@ -5020,7 +5020,7 @@ static struct proc *sched_target(int pid, int change, long *err)
         return 0;
     }
     struct proc *q = pid ? proc_find_user(pid) : current;
-    if (!q || q->state == P_ZOMBIE) {
+    if (!q) {                           /* (one that exited and is not waited for is there, as Linux) */
         *err = -ESRCH;
         return 0;
     }
@@ -7083,6 +7083,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
         int64_t ts[2];
         if (a3 && copy_from_user(ts, a3, sizeof ts))
             return -EFAULT;
+        if (a3 && UWORD == 4)           /* (its nsec is a long; what follows it is padding) */
+            ts[1] = (int32_t)ts[1];
         if (a3 && (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000))
             return -EINVAL;
         return sys_epoll_pwait((int)a0, a1, (int)a2, timespec_ticks(a3 ? ts : 0), a4, a5);

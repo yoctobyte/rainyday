@@ -3,8 +3,8 @@
    registers and signal mask, and in its room for coprocessors the VFP
    registers. For a handler without SA_SIGINFO Linux leaves the siginfo out, and
    the C libraries' restorer for it calls sigreturn, not rt_sigreturn. The
-   handler returns to sa_restorer (glibc and musl give one on
-   ARM); without one the signal kills. */
+   handler returns to sa_restorer (glibc and musl give one on ARM), or
+   without one to the kernel's own code (kuser.S), as Linux. */
 #include <stdint.h>
 #include "asm/fpu.h"
 #include "asm/trap.h"
@@ -52,11 +52,6 @@ _Static_assert(sizeof(struct frame_k) == 128 + 744 + 16, "rt_sigframe");
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
                        uint64_t sp, const struct sig_stack *uss, uint64_t back)
 {
-    if (!(a->flags & SA_RESTORER)) {
-        if (kprintf_ratelimit())
-            kprintf("rainyday: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
-        proc_kill_self(sig);
-    }
     uint32_t handler = (uint32_t)a->handler, fsp = ((uint32_t)sp - sizeof(struct frame_k)) & ~7u;
     struct frame_k f;
     memset(&f, 0, sizeof f);
@@ -97,7 +92,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
         tf->r[1] = fsp;                 /* its siginfo, its ucontext */
         tf->r[2] = fsp + sizeof f.info;
     }
-    tf->lr = (uint32_t)a->restorer;
+    tf->lr = a->flags & SA_RESTORER ? (uint32_t)a->restorer : SIGRETURN_CODE + (skip ? 0 : 8);
     tf->sp = fsp;
     tf->pc = handler & ~1u;
     tf->cpsr = PSR_USR | (tf->cpsr & PSR_USER & ~(PSR_IT | PSR_T | 0x200)) | (handler & 1 ? PSR_T : 0);

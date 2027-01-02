@@ -100,6 +100,8 @@ static int fault_signal(const struct trapframe *tf, int *code)
     *code = 1;
     if (tf->vector == VEC_UNDEF)
         return is_breakpoint(tf) ? SIGTRAP : SIGILL;    /* TRAP_BRKPT; ILL_ILLOPC */
+    if (is_abort(tf) && KIND(tf) == ABORT_ALIGN && !uvm_find(current, tf->far))
+        return SIGSEGV;                 /* (nothing there at all: Linux, doing the access itself, says so) */
     if (!is_abort(tf) || KIND(tf) == ABORT_ALIGN)
         return SIGBUS;                  /* BUS_ADRALN */
     if (is_fetch(tf) && KIND(tf) == ABORT_DEBUG)

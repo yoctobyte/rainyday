@@ -56,5 +56,7 @@ extern unsigned long long ram_base;
 unsigned long long arch_hwcap2(void);
 #endif
 #define ARCH_HWCAP2 arch_hwcap2()
+#define ARCH_SIGRETURN_TRAMPOLINE            /* a handler without sa_restorer returns to SIGRETURN_CODE (signal.c) */
+#define SIGRETURN_CODE 0xFFFF0500u           /* (in kuser.S's page) */
 
 #endif

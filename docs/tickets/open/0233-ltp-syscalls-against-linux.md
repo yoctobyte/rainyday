@@ -349,4 +349,19 @@ Left there: Linux has 128 signals on mips, here 64: signals 65 to 127 are
 EINVAL (some 50 tests warn of it, rt_sigaction01 and 02, sighold02, ptrace05
 fail). sync_file_range01 passes 64-bit numbers as one word: the test's fault.
 
+The whole list on ppc64le and armv7 (2027-01-02): 1552 and 1549 run, no panic,
+1084 and 1133 pass, 365 and 307 skipped. What they showed:
+- 32-bit arm killed a program whose signal handler has no sa_restorer; the
+  kernel's own return code is there now, at 0xFFFF0500 (rt_sigaction01,
+  rt_sigprocmask01, rt_sigsuspend01)
+- epoll_pwait2 took the padding after a 32-bit program's tv_nsec for part of
+  it: EINVAL by chance (epoll_pwait03)
+- the sched_* calls did not know a child that exited and is not waited for
+  (every arch; sched_setscheduler04, by timing)
+- arm: SIGBUS for a misaligned access where nothing is mapped (SIGSEGV)
+getrlimit03 on ppc64le: Linux has no such call on 64 bits, here it answers.
+The "slept for too long" failures under emulation are the emulation's: on
+QEMU's simulated clock (-icount shift=3,sleep=off; nanosleep01, poll02,
+futex_wait05 on mips) every sleep is 0.12 ms late at any length, and they pass.
+
 Open: getrusage tells no memory use (ru_maxrss 0: getrusage03).

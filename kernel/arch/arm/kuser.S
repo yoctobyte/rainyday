@@ -47,3 +47,13 @@ barrier:                                /* 0xFFFF0FA0 */
         .org    kuser_code + 0x9C
         .word   5                       /* 0xFFFF0FFC: how many of these there are */
 kuser_code_end:
+        /* where a handler without sa_restorer returns to (signal.c), at
+           SIGRETURN_CODE: after one of sigaction's first form, of
+           SA_SIGINFO's. The instructions are what gdb knows a frame by */
+        .globl  sigreturn_code, sigreturn_code_end
+sigreturn_code:
+        mov     r7, #119                /* sigreturn */
+        svc     #0
+        mov     r7, #173                /* rt_sigreturn */
+        svc     #0
+sigreturn_code_end:

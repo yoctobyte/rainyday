@@ -80,11 +80,12 @@ uint64_t arch_initial_ctx(struct trapframe *tf)
    kernel's half, its one page a program may read and run */
 void kuser_init(void)
 {
-    extern const char kuser_code[], kuser_code_end[];
+    extern const char kuser_code[], kuser_code_end[], sigreturn_code[], sigreturn_code_end[];
     uint64_t pa = frame_alloc(), n = (uint64_t)(kuser_code_end - kuser_code);
     if (!pa)
         return;
     memcpy((uint8_t *)P2V(pa) + 4096 - n, kuser_code, n);
+    memcpy((uint8_t *)P2V(pa) + (SIGRETURN_CODE & 4095), sigreturn_code, (size_t)(sigreturn_code_end - sigreturn_code));
     sync_code(pa, 4096);
     vm_map(vm_kernel_pml4(), 0xFFFF0000, pa, PTE_U);
 }
