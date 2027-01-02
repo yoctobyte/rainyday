@@ -13,8 +13,8 @@
    groups (01:80:c2:00:00:0X: STP, LACP, 802.1X) are never forwarded.
    A port or a bridge down: nothing in or out by it.
 
-   Not here: STP (a bridge's stp_state is taken and ignored: a loop of
-   bridges is the admin's to avoid), VLAN filtering, the bridge's
+   Not here: STP (a bridge's stp_state is taken, as libvirt's networks need,
+   with a line in the log: a loop of bridges is the admin's to avoid), VLAN filtering, the bridge's
    netfilter family, IGMP snooping (groups flood), a bridge a port of a
    bridge. The bridge's MAC is random until it has ports, then the lowest
    of theirs unless one was set, as Linux. */
@@ -26,6 +26,7 @@
 #include "../proc.h"
 #include "../errno.h"
 #include "../kmalloc.h"
+#include "../kprintf.h"
 #include "../random.h"
 #include "../lib/string.h"
 
@@ -50,7 +51,18 @@ const char *const br_attr_names[BR_ATTRS] = {
 static const uint64_t attr_default[BR_ATTRS] = { 1500, 200, 2000, 30000, 0, 32768, 0, 1, 0, 0 };
 
 /* a bridge's setting (sysfs: libvirt sets forward_delay and stp_state
-   there); kept and told back, none acted on (no STP) */
+   there); kept and told back, none acted on (no STP): one that would
+   change what is forwarded is refused, STP alone taken and logged */
+int br_attr_ok(int which, uint64_t v)
+{
+    if (!v || which < 4 || which == 5 || which == 7)
+        return 0;
+    if (which != 4)
+        return -EOPNOTSUPP;             /* (vlan_filtering, group_fwd_mask, nf_call_iptables) */
+    kprintf("rainyday: bridge: stp_state 1 taken, but there is no STP here: no loops between bridges, please\n");
+    return 0;
+}
+
 uint64_t *br_attr(int index, int which)
 {
     struct netdev *d = netdev_by_index(index);

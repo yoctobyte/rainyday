@@ -73,6 +73,7 @@ struct dgram {
     struct socket *from;        /* AF_UNIX: the sender */
     uint8_t mac[6];             /* AF_PACKET: the sender's address, */
     uint8_t pkttype, ifindex;   /* for whom the frame was, the interface */
+    uint8_t namelen;            /* AF_UNIX: the sender's name, after the data (0: it has none) */
     uint8_t is6;                /* UDP over IPv6: src6 the sender (scope: its interface) */
     uint8_t src6[16];
     uint32_t scope6;
@@ -162,8 +163,6 @@ struct socket {
     struct socket *peer;        /* the other end; for datagrams, where send goes */
     int peer_gone;              /* the peer closed or stopped writing */
     int peer_pid, owner_pid;    /* SO_PEERCRED; who listens */
-    int last_pid;               /* AF_UNIX: the sender of the message last read (SCM_CREDENTIALS) */
-    uint32_t last_uid, last_gid;
     uint32_t peer_uid, peer_gid, owner_uid, owner_gid;
     int peer_ngroups, owner_ngroups;    /* (unix) their supplementary groups then: SO_PEERGROUPS */
     uint32_t peer_groups[32], owner_groups[32];
@@ -205,7 +204,6 @@ struct socket {
     uint32_t icmp_filter;       /* ICMP_FILTER: a set bit blocks that type (raw ICMP) */
     int bound_port;             /* bind was asked for its port (else a disconnect gives it back) */
     int bound4, bound6;         /* bind gave it an IPv4, an IPv6 address (a connect keeps it) */
-    int64_t last_at[2];         /* AF_UNIX: when the message last read was sent (SO_TIMESTAMP) */
     uint64_t rcvtimeo, sndtimeo;    /* SO_RCVTIMEO, SO_SNDTIMEO: ticks (0: for ever) */
     int recverr, recverr6;      /* (IPV6_RECVERR's: ICMPv6's errors) */
     struct errq *eq_head, *eq_tail;
@@ -308,15 +306,27 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len, int nonblock);
 struct socket *unix_accept(struct socket *s, int nonblock, int *err);
 long unix_socketpair(int type, struct socket **a, struct socket **b);
 long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer);
-uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room);   /* recvfrom/recvmsg: the peer's name; 0: none */
+/* who sent what one read took: the call's own, not the socket's (two
+   threads may read one socket, and each answers its own message) */
+struct unix_cred { int pid; uint32_t uid, gid; };    /* a message's sender, as SCM_CREDENTIALS said it (pid global) */
+struct unix_from {
+    int known;                  /* (pid, uid, gid, at are set; a stream's: only with a mark) */
+    int pid;
+    uint32_t uid, gid;
+    int64_t at_sec, at_ns;
+    uint32_t namelen;           /* 0: the sender has no name */
+    char name[108];
+};
+uint32_t unix_sender(const struct unix_from *fr, unsigned long uaddr, uint32_t room);   /* recvfrom/recvmsg: its name; 0: none */
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen);
-long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
+long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct unix_from *fr);
 /* the same, with descriptors (sendmsg/recvmsg): send takes r (0: none) in
    every case; recv gives what came with the bytes read (*r, or 0) */
 long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
-                  uint64_t alen, struct urights *r);
-long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **r);
+                  uint64_t alen, struct urights *r, const struct unix_cred *cr);    /* (cr 0: the caller's own) */
+long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **r,
+                  struct unix_from *fr);        /* (fr: 0 if not asked) */
 void urights_free(struct urights *r);
 long urights_charge(struct urights *r);  /* the per-user limit (-ETOOMANYREFS); collects cycles first */
 int unix_poll(struct socket *s);
@@ -325,6 +335,8 @@ void unix_shutdown(struct socket *s, int how);
 /* netlink (netlink.c) */
 long nl_send(struct socket *s, const char *buf, uint64_t n);
 long net_ioctl(uint64_t req, unsigned long arg);
+#define SIOCADDRT     0x890B
+#define SIOCDELRT     0x890C
 #define SIOCSIFADDR   0x8916
 #define SIOCDIFADDR   0x8936
 long net_ioctl6(uint64_t req, unsigned long arg);      /* those two on an AF_INET6 socket: a struct in6_ifreq */

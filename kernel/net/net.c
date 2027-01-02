@@ -1266,7 +1266,9 @@ static void ip_forward(uint8_t *p, size_t total, int iif)
     net_tx_mark = mark_was;
     net_fl = fl_was;
     if (!d || !d->up || d->master) {
-        icmp_error_from(p, total, 3, 0, 0, 1);
+        int e = d ? -ENETUNREACH : net_noroute();
+        if (e != -EINVAL)               /* (a blackhole says nothing) */
+            icmp_error_from(p, total, 3, e == -EACCES ? 13 : e == -EHOSTUNREACH, 0, 1);
         return;
     }
     size_t mtu = (size_t)route_mtu(d);

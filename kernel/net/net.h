@@ -205,6 +205,7 @@ void br_timer(void);
 #define BR_ATTRS 10
 extern const char *const br_attr_names[BR_ATTRS];
 uint64_t *br_attr(int index, int which);
+int br_attr_ok(int which, uint64_t v);      /* may it be set so: 0, -EOPNOTSUPP */
 void netdev_free(struct netdev *d);
 /* of the namespace at hand (netdev_any: of any) */
 struct netdev *netdev_any(int index);
@@ -311,6 +312,7 @@ static inline size_t eth_max(const uint8_t *frame, int mtu)
 #define NETDEV_MTU(d) ((d) && (d)->mtu ? (d)->mtu : ETH_MTU)   /* (a VPN's is less: wg 1420, tailscale 1280) */
 /* the source address the last net_route's route names (its own, or its
    subnet's address), or 0 */
+int net_noroute(void);          /* the error of a lookup that gave none: an unreachable, prohibit or blackhole route's, else ENETUNREACH */
 extern uint32_t net_route_src;
 extern int net_route_mtu, net_route_advmss, net_route_hops;     /* the last route looked up (IPv4 or IPv6): its metrics, or 0 */
 int route_mtu(const struct netdev *d);  /* d's MTU, or that route's if less */

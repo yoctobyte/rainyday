@@ -326,6 +326,51 @@ static void stream_creds(void)
     close(sv[1]);
 }
 
+/* SCM_CREDENTIALS said by the sender: another's pid with the capability
+   (systemd-notify's: the receiver was told the sender's own), EPERM
+   without, ESRCH for a pid nobody has; datagrams and streams */
+static int send_cred(int fd, pid_t pid, uid_t uid, gid_t gid, int type)
+{
+    char cb[CMSG_SPACE(sizeof(struct ucred))];
+    memset(cb, 0, sizeof cb);
+    struct iovec io = { "m", 1 };
+    struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb };
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    struct ucred u = { pid, uid, gid };
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = type;
+    c->cmsg_len = CMSG_LEN(sizeof u);
+    memcpy(CMSG_DATA(c), &u, sizeof u);
+    return sendmsg(fd, &m, 0) == 1 ? 0 : errno;
+}
+
+static void said_creds(int type)
+{
+    int sv[2], one = 1, n, st;
+    char b[4];
+    check("said_creds: pair", socketpair(AF_UNIX, type, 0, sv) == 0 &&
+          setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0);
+    check("said_creds: our own", send_cred(sv[1], getpid(), getuid(), getgid(), SCM_CREDENTIALS) == 0 &&
+          read_cred(sv[0], b, 1, &n) == getpid());
+    check("said_creds: pid 1's", send_cred(sv[1], 1, 0, 0, SCM_CREDENTIALS) == 0 && read_cred(sv[0], b, 1, &n) == 1);
+    check("said_creds: nobody's pid: ESRCH", send_cred(sv[1], 4000000, 0, 0, SCM_CREDENTIALS) == ESRCH);
+    check("said_creds: another control message: EINVAL", send_cred(sv[1], getpid(), 0, 0, 77) == EINVAL);
+    pid_t k = fork();
+    if (k == 0) {
+        if (setgid(1000) || setuid(1000))
+            _exit(9);
+        _exit((send_cred(sv[1], 1, 1000, 1000, SCM_CREDENTIALS) != EPERM) |
+              (send_cred(sv[1], getpid(), 0, 1000, SCM_CREDENTIALS) != EPERM) << 1 |
+              (send_cred(sv[1], getpid(), 1000, 0, SCM_CREDENTIALS) != EPERM) << 2 |
+              (send_cred(sv[1], getpid(), 1000, 1000, SCM_CREDENTIALS) != 0) << 3);
+    }
+    waitpid(k, &st, 0);
+    check("said_creds: not root: its own ids alone", st == 0);
+    check("said_creds: only that one came", read_cred(sv[0], b, 1, &n) == k && recv(sv[0], b, 1, MSG_DONTWAIT) == -1);
+    close(sv[0]);
+    close(sv[1]);
+}
+
 /* one byte from a new process (a writer change each), not waiting: 0 ok */
 static int write_from_child(int fd)
 {
@@ -629,6 +674,8 @@ int main(void)
     limits();
     may_send();
     stream_creds();
+    said_creds(SOCK_STREAM);
+    said_creds(SOCK_DGRAM);
     stream_marks();
     stream_fd_ends();
     autobind();

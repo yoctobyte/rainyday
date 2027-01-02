@@ -2180,7 +2180,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     net_tx_mark = 0;
     net_fl = (struct net_flow){ 0 };
     if ((ip >> 28) == 14 || ((ip >> 24) == 127 ? !loopback_ok() : !src))
-        return -ENETUNREACH;
+        return (ip >> 28) == 14 || (ip >> 24) == 127 ? -ENETUNREACH : net_noroute();
     if (s->bound4)
         src = s->lip;                   /* (bind's address: it was the route's, whatever bind had said) */
     if (!s->lport)

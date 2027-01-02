@@ -206,27 +206,27 @@ static void drop_queue(struct socket *s)
 /* a stream's bytes are marked with their writer where it changes (as
    Linux's skbs carry theirs): the connection's own creds were given for
    all, whoever had the descriptor since (the second audit's low list).
-   0, or -EAGAIN: MAXCMARKS changes not yet read (the writer waits) */
+   0, or -EAGAIN: MAXCMARKS changes not yet read (the writer waits); -ENOMEM */
 #define MAXCMARKS 32
-static int cred_mark(struct socket *p)
+static int cred_mark(struct socket *p, const struct unix_cred *cr)
 {
     if (!p->passcred)
         return 0;                       /* (marks are read only with SO_PASSCRED: else its peer's) */
     struct credmark *last = p->cmarks;
     while (last && last->next)
         last = last->next;
-    if (last && last->pid == current->tgid && last->uid == current->uid && last->gid == current->gid)
+    if (last && last->pid == cr->pid && last->uid == cr->uid && last->gid == cr->gid)
         return 0;
     if (p->ncmarks >= MAXCMARKS)
         return -EAGAIN;
     struct credmark *m = kmalloc(sizeof *m);
     if (!m)
-        return -EAGAIN;
+        return -ENOMEM;                 /* (not a wait: with nothing unread no reader ends it) */
     m->next = 0;
     m->at = p->rtail;
-    m->pid = current->tgid;
-    m->uid = current->uid;
-    m->gid = current->gid;
+    m->pid = cr->pid;
+    m->uid = cr->uid;
+    m->gid = cr->gid;
     if (last)
         last->next = m;
     else
@@ -595,6 +595,9 @@ long unix_listen(struct socket *s, int backlog)
 {
     if (s->type == SOCK_DGRAM)
         return -EOPNOTSUPP;
+    if (!s->unamelen || s->connected)
+        return -EINVAL;                 /* (no name to connect to, or an end of a connection) */
+    wakeup(&room_chan);                 /* (the backlog may be more now) */
     s->listening = 1;
     s->owner_pid = current->tgid;
     s->owner_uid = current->euid;
@@ -640,6 +643,8 @@ again:
     }
     if (s->connected)
         return -EISCONN;
+    if (s->listening)
+        return -EINVAL;
     if (!t->listening || t->shut_rd)
         return -ECONNREFUSED;
     if (t->nq > t->backlog) {           /* (one more than listen said, as Linux) */
@@ -725,21 +730,20 @@ long unix_socketpair(int type, struct socket **a, struct socket **b)
     return 0;
 }
 
-/* recvfrom's and recvmsg's sender, as Linux's unix_copy_addr: a connected
-   socket's peer's bound name; none (length 0) for an unnamed peer (a
-   socketpair: systemd's dhcp6 tests tell it by namelen 0) or a datagram
-   on an unconnected socket (its sender is not kept with it here; most
-   senders are unbound). At most room bytes to uaddr; the full length. */
-uint32_t unix_sender(struct socket *s, unsigned long uaddr, uint32_t room)
+/* recvfrom's and recvmsg's sender, as Linux's unix_copy_addr: the name of
+   the socket that sent it, gone since or not (a server answers a bound
+   client's datagram by it: wpa_supplicant's control socket); none (length
+   0) for an unnamed one (a socketpair: systemd's dhcp6 tests tell it by
+   namelen 0). At most room bytes to uaddr; the full length. */
+uint32_t unix_sender(const struct unix_from *p, unsigned long uaddr, uint32_t room)
 {
-    struct socket *p = s->peer;
-    if (!uaddr || !p || s->peer_gone || !p->unamelen)
+    if (!uaddr || !p->namelen)
         return 0;
     struct sockaddr_un_k sa;
     memset(&sa, 0, sizeof sa);
     sa.family = AF_UNIX;
-    memcpy(sa.path, p->uname, p->unamelen);
-    uint32_t full = 2 + p->unamelen + (p->uname[0] ? 1 : 0);
+    memcpy(sa.path, p->name, p->namelen);
+    uint32_t full = 2 + p->namelen + (p->name[0] ? 1 : 0);
     uint32_t k = room < full ? room : full;
     if (k > sizeof sa)
         k = sizeof sa;
@@ -768,7 +772,8 @@ long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
    the peer goes, a signal comes or SO_SNDTIMEO passes, as Linux's (it
    stopped at a full ring before: bytes lost by programs that trust it).
    r, or 0: descriptors that go with the first byte; let go if none went */
-static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock, struct urights *r)
+static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock, struct urights *r,
+                        const struct unix_cred *cr)
 {
     uint64_t done = 0, until = 0;
     long e = 0;
@@ -781,7 +786,12 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
             break;
         }
         uint64_t room = URING - (p->rtail - p->rhead);
-        if (room == 0 || cred_mark(p) < 0) {    /* (or too many writers' changes unread: as a full ring) */
+        int mark = room ? cred_mark(p, cr) : 0;
+        if (mark == -ENOMEM) {
+            e = mark;
+            break;
+        }
+        if (room == 0 || mark < 0) {    /* (or too many writers' changes unread: as a full ring) */
             if (nonblock)
                 break;
             if ((e = sock_wait(s, p, &until, 1)) < 0)
@@ -818,7 +828,7 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
    of bytes sent with others (as Linux's does); a plain read (rp 0) drops
    those it passes */
 static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
-                        struct urights **rp)
+                        struct urights **rp, struct unix_from *fr)
 {
     uint64_t until = 0;
     if (!s->connected)
@@ -850,11 +860,19 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
     cred_pass(s);
     struct credmark *cm = s->cmarks;
     if (cm && cm->at <= s->rhead) {     /* the first byte's writer, for SCM_CREDENTIALS */
-        s->last_pid = cm->pid;
-        s->last_uid = cm->uid;
-        s->last_gid = cm->gid;
+        if (fr) {
+            fr->known = 1;
+            fr->at_sec = fr->at_ns = 0;
+            fr->pid = cm->pid;
+            fr->uid = cm->uid;
+            fr->gid = cm->gid;
+        }
         if (s->passcred && cm->next && cm->next->at - s->rhead < k)
             k = cm->next->at - s->rhead;    /* (as Linux: one writer's bytes a read) */
+    }
+    if (fr) {
+        fr->namelen = s->peer ? s->peer->unamelen : s->gone_len;
+        memcpy(fr->name, s->peer ? s->peer->uname : s->gone_name, fr->namelen);
     }
     uint64_t at = s->rhead % URING, k1 = k < URING - at ? k : URING - at;
     memcpy(buf, s->ring + at, k1);
@@ -878,37 +896,40 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
 }
 
 static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint64_t n,
-                      int nonblock, struct urights *r);
+                      int nonblock, struct urights *r, const struct unix_cred *cr);
 
 /* (r goes with the datagram, or is let go) */
 static long msg_send(struct socket *s, struct socket *to, const char *buf, uint64_t n,
-                     int nonblock, struct urights *r)
+                     int nonblock, struct urights *r, const struct unix_cred *cr)
 {
-    long e = msg_queue(s, to, buf, n, nonblock, r);
+    long e = msg_queue(s, to, buf, n, nonblock, r, cr);
     if (e < 0)
         urights_free(r);
     return e;
 }
 
 static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint64_t n,
-                      int nonblock, struct urights *r)
+                      int nonblock, struct urights *r, const struct unix_cred *cr)
 {
     if (n > 65535)                      /* (d->len's most: one byte more was lost in silence) */
         return -EMSGSIZE;
     /* the datagram made first: the read of the user's bytes may sleep, and
        the destination go meanwhile (ticket 0023) */
-    struct dgram *d = kmalloc(sizeof *d + n);
+    uint32_t nlen = s->unamelen;
+    struct dgram *d = kmalloc(sizeof *d + n + nlen);
     if (!d)
         return -ENOMEM;
+    memcpy(d->data + n, s->uname, nlen);
+    d->namelen = (uint8_t)nlen;
     d->next = 0;
     d->src = 0;
     d->sport = 0;
     d->len = (uint16_t)n;
     d->from = s;
-    d->cr_pid = current->tgid;          /* (SCM_CREDENTIALS, for a reader with SO_PASSCRED) */
-    d->cr_uid = current->uid;
+    d->cr_pid = cr->pid;          /* (SCM_CREDENTIALS, for a reader with SO_PASSCRED) */
+    d->cr_uid = cr->uid;
     realtime_now(&d->at_sec, &d->at_ns);
-    d->cr_gid = current->gid;
+    d->cr_gid = cr->gid;
     uint64_t serial0 = to ? to->serial : 0;
     int connected0 = to && to == s->peer;
     memcpy(d->data, buf, d->len);
@@ -970,8 +991,23 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     return (long)n;
 }
 
+/* who sent d, for recvfrom, recvmsg */
+static void sent_by(const struct dgram *d, struct unix_from *fr)
+{
+    if (!fr)
+        return;
+    fr->known = 1;
+    fr->pid = d->cr_pid;
+    fr->uid = d->cr_uid;
+    fr->gid = d->cr_gid;
+    fr->at_sec = d->at_sec;
+    fr->at_ns = d->at_ns;
+    fr->namelen = d->namelen;
+    memcpy(fr->name, d->data + d->len, d->namelen);
+}
+
 static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
-                     struct urights **rp)
+                     struct urights **rp, struct unix_from *fr)
 {
     uint64_t until = 0;
     if (!s->connected && s->type != SOCK_DGRAM)
@@ -990,6 +1026,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     /* the copy to the user may sleep, and another reader take d meanwhile:
        taken off first; a peek copies it (ticket 0023) */
     long full = (peek & 0x20) ? (long)d->len : (long)k;     /* MSG_TRUNC: the message's own length */
+    sent_by(d, fr);
     if (peek & 0x02) {
         char *c = kmalloc(k ? k : 1);
         if (!c)
@@ -1020,10 +1057,6 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         kfree(c);
         if (rp)
             *rp = copy;
-        s->last_pid = d->cr_pid;        /* (a peek's credentials are its message's, not the last read's) */
-        s->last_uid = d->cr_uid;
-        s->last_gid = d->cr_gid;
-        s->last_at[0] = d->at_sec, s->last_at[1] = d->at_ns;
         return full;
     }
     s->rq_head = d->next;
@@ -1032,10 +1065,6 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     s->rq_count--;
     poke(s);
     memcpy(buf, d->data, k);
-    s->last_pid = d->cr_pid;
-    s->last_uid = d->cr_uid;
-    s->last_gid = d->cr_gid;
-    s->last_at[0] = d->at_sec, s->last_at[1] = d->at_ns;
     if (rp)
         *rp = d->rights;
     else
@@ -1048,18 +1077,21 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen)
 {
-    return unix_sendmsg(s, buf, n, nonblock, addr, alen, 0);
+    return unix_sendmsg(s, buf, n, nonblock, addr, alen, 0, 0);
 }
 
 long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
-                  uint64_t alen, struct urights *rights)
+                  uint64_t alen, struct urights *rights, const struct unix_cred *cr)
 {
+    struct unix_cred own = { current->tgid, current->uid, current->gid };
+    if (!cr)
+        cr = &own;
     if (is_stream(s)) {
         if (!s->connected) {
             urights_free(rights);
             return -ENOTCONN;
         }
-        return stream_send(s, buf, n, nonblock, rights);
+        return stream_send(s, buf, n, nonblock, rights, cr);
     }
     struct socket *to = s->peer;
     if (addr && s->type == SOCK_DGRAM) {
@@ -1084,22 +1116,23 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
         urights_free(rights);
         return s->type == SOCK_DGRAM ? -EDESTADDRREQ : -ENOTCONN;
     }
-    return msg_send(s, to, buf, n, nonblock, rights);
+    return msg_send(s, to, buf, n, nonblock, rights, cr);
 }
 
 /* peek: MSG_PEEK and/or MSG_TRUNC, as dgram_recv's */
-long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct unix_from *fr)
 {
-    return unix_recvmsg(s, buf, n, nonblock, peek, 0);
+    return unix_recvmsg(s, buf, n, nonblock, peek, 0, fr);
 }
 
-long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **rp)
+long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **rp,
+                  struct unix_from *fr)
 {
     if (rp)
         *rp = 0;
     if (is_stream(s))
-        return stream_recv(s, buf, n, nonblock, peek & 0x02, rp);
-    return msg_recv(s, buf, n, nonblock, peek, rp);
+        return stream_recv(s, buf, n, nonblock, peek & 0x02, rp, fr);
+    return msg_recv(s, buf, n, nonblock, peek, rp, fr);
 }
 
 int unix_poll(struct socket *s)

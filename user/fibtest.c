@@ -16,6 +16,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
@@ -80,6 +81,43 @@ static int route(int type, uint32_t table, const char *dst, int plen, int oif, i
     if (oif)
         a32(RTA_OIF, (uint32_t)oif);
     return send_req();
+}
+
+/* by ioctl, as busybox's route (only a default route was done, and "done"
+   said of any other). gw, dev: 0 for none; metric as route's */
+static int rt_ioctl(unsigned long req, const char *dst, const char *mask, const char *gw, const char *dev, int flags, int metric)
+{
+    struct rtentry rt;
+    memset(&rt, 0, sizeof rt);
+    struct sockaddr_in *d = (void *)&rt.rt_dst, *m = (void *)&rt.rt_genmask, *g = (void *)&rt.rt_gateway;
+    d->sin_family = m->sin_family = AF_INET;
+    inet_aton(dst, &d->sin_addr);
+    inet_aton(mask, &m->sin_addr);
+    if (gw) {
+        g->sin_family = AF_INET;
+        inet_aton(gw, &g->sin_addr);
+        flags |= RTF_GATEWAY;
+    }
+    rt.rt_flags = (unsigned short)(RTF_UP | flags);
+    rt.rt_metric = (short)(metric ? metric + 1 : 0);
+    rt.rt_dev = (char *)dev;
+    int s = socket(AF_INET, SOCK_DGRAM, 0), r = ioctl(s, req, &rt) ? -errno : 0;
+    close(s);
+    return r;
+}
+
+static int rt_ioctl6(unsigned long req, const char *dst, int plen, int oif, int metric)
+{
+    struct in6_rtmsg rt;
+    memset(&rt, 0, sizeof rt);
+    inet_pton(AF_INET6, dst, &rt.rtmsg_dst);
+    rt.rtmsg_dst_len = (uint16_t)plen;
+    rt.rtmsg_flags = RTF_UP;
+    rt.rtmsg_metric = (uint32_t)metric;
+    rt.rtmsg_ifindex = oif;
+    int s = socket(AF_INET6, SOCK_DGRAM, 0), r = ioctl(s, req, &rt) ? -errno : 0;
+    close(s);
+    return r;
 }
 
 static int rule(int type, uint32_t prio, uint32_t table, uint32_t mark, uint32_t mask, int suppress)
@@ -230,6 +268,43 @@ int main(void)
     CHECK(w0 == ENETUNREACH || w0 == -1, "neither TUN at first (%d)", w0);
     CHECK(route(RTM_NEWROUTE, 254, 0, 0, ia, RTN_UNICAST) == 0, "main: default dev fa0");
     CHECK(where("100.100.1.1", 0) == 'a', "by main's default");
+    /* host routes: each its own (a shift by 32 made them all 0.0.0.0/32) */
+    CHECK(route(RTM_NEWROUTE, 254, "100.100.1.2", 32, ib, RTN_UNICAST) == 0 &&
+          route(RTM_NEWROUTE, 254, "100.100.1.3", 32, ib, RTN_UNICAST) == 0, "two host routes dev fb0");
+    CHECK(where("100.100.1.2", 0) == 'b' && where("100.100.1.3", 0) == 'b' && where("100.100.1.1", 0) == 'a',
+          "those two hosts by fb0, others not");
+    CHECK(route(RTM_DELROUTE, 254, "100.100.1.2", 32, ib, RTN_UNICAST) == 0, "one deleted");
+    CHECK(where("100.100.1.2", 0) == 'a' && where("100.100.1.3", 0) == 'b', "... that one alone");
+    CHECK(route(RTM_DELROUTE, 254, "100.100.1.3", 32, ib, RTN_UNICAST) == 0, "the other deleted");
+    /* the same by ioctl */
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == 0 && where("100.100.1.2", 0) == 'b' &&
+          where("100.100.1.3", 0) == 'a', "ioctl: a host route");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == -EEXIST, "ioctl: again: EEXIST");
+    CHECK(rt_ioctl(SIOCDELRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == 0 && where("100.100.1.2", 0) == 'a',
+          "ioctl: deleted");
+    CHECK(rt_ioctl(SIOCDELRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == -ESRCH, "ioctl: not twice");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.0.0", "255.255.0.0", "10.61.0.9", 0, 0, 7) == 0 && where("100.100.1.2", 0) == 'b',
+          "ioctl: a net by a gateway alone, with a metric");
+    CHECK(rt_ioctl(SIOCDELRT, "100.100.0.0", "255.255.0.0", 0, 0, 0, 7) == 0 && where("100.100.1.2", 0) == 'a',
+          "ioctl: that deleted");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.1.2", "255.255.0.0", 0, "fb0", 0, 0) == -EINVAL, "ioctl: bits past the mask");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.0.0", "255.0.255.0", 0, "fb0", 0, 0) == -EINVAL, "ioctl: a mask with holes");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.0.0", "255.255.0.0", 0, "nosuch0", 0, 0) == -ENODEV, "ioctl: no such interface");
+    CHECK(rt_ioctl(SIOCADDRT, "100.100.0.0", "255.255.0.0", 0, 0, RTF_REJECT, 0) == 0 &&
+          where("100.100.1.2", 0) == EHOSTUNREACH, "ioctl: a reject route");
+    CHECK(rt_ioctl(SIOCDELRT, "100.100.0.0", "255.255.0.0", 0, 0, RTF_REJECT, 0) == 0, "ioctl: that deleted");
+    static const struct { int type, err; } say[] = { { RTN_UNREACHABLE, EHOSTUNREACH }, { RTN_PROHIBIT, EACCES }, { RTN_BLACKHOLE, EINVAL } };
+    for (int i = 0; i < 3; i++) {
+        CHECK(route(RTM_NEWROUTE, 254, "100.100.0.0", 16, 0, say[i].type) == 0, "a route of type %d", say[i].type);
+        int w = where("100.100.1.2", 0), t = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = inet_addr("100.100.1.2") };
+        int c = connect(t, (void *)&to, sizeof to) ? errno : 0;
+        close(t);
+        CHECK(w == say[i].err && c == say[i].err, "type %d's errno: udp %d, tcp %d, not %d", say[i].type, w, c, say[i].err);
+        CHECK(route(RTM_DELROUTE, 254, "100.100.0.0", 16, 0, say[i].type) == 0, "type %d deleted", say[i].type);
+    }
+    CHECK(where("100.100.1.2", 0) == 'a', "and by main's default again");
+    CHECK(route(RTM_NEWROUTE, 254, "100.100.1.2", 24, ib, RTN_UNICAST) == -EINVAL, "bits past the prefix: EINVAL");
     CHECK(route(RTM_NEWROUTE, 52, "100.64.0.0", 10, ib, RTN_UNICAST) == 0, "table 52: 100.64/10 dev fb0");
     CHECK(where("100.100.1.1", 0) == 'a', "table 52 unused without a rule");
     CHECK(rule(RTM_NEWRULE, 5270, 52, 0, 0, -1) == 0, "rule 5270 lookup 52");
@@ -285,6 +360,10 @@ int main(void)
     CHECK(addr6(ia, "2001:db8:a::1", 64) == 0, "fa0: 2001:db8:a::1/64");
     CHECK(route6(RTM_NEWROUTE, 254, 0, 0, ia, RTN_UNICAST) == 0, "IPv6 main: default dev fa0");
     CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 by main's default");
+    CHECK(rt_ioctl6(SIOCADDRT, "2001:db8:ff::1", 128, ib, 1) == 0 && where6("2001:db8:ff::1", 0) == 'b' &&
+          where6("2001:db8:ff::2", 0) == 'a', "IPv6 by ioctl: a host route");
+    CHECK(rt_ioctl6(SIOCDELRT, "2001:db8:ff::1", 128, ib, 0) == 0 && where6("2001:db8:ff::1", 0) == 'a',
+          "IPv6 by ioctl: deleted");
     CHECK(route6(RTM_NEWROUTE, 52, 0, 0, ib, RTN_UNICAST) == 0, "IPv6 table 52: default dev fb0");
     CHECK(where6("2001:db8:ff::1", 0) == 'a', "IPv6 table 52 unused without a rule");
     CHECK(rule6(RTM_NEWRULE, 5270, 52, 0, 0) == 0, "IPv6 rule 5270: lookup 52");

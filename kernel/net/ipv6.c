@@ -283,7 +283,7 @@ struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err)
         if (r && r->type == RTN_THROW)
             continue;
         if (r && r->type != RTN_UNICAST) {
-            *err = r->type == RTN_PROHIBIT ? -EACCES : r->type == RTN_BLACKHOLE ? -EINVAL : -ENETUNREACH;
+            *err = r->type == RTN_PROHIBIT ? -EACCES : r->type == RTN_BLACKHOLE ? -EINVAL : -EHOSTUNREACH;
             return 0;
         }
         if (!d)

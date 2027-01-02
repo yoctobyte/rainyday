@@ -272,6 +272,9 @@ static long br_attr_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, in
         x = x * 10 + (uint64_t)(in[k++] - '0');
     if (k == 0 || (k < n && in[k] != '\n' && in[k] != ' '))
         return -EINVAL;
+    int e = br_attr_ok((int)(ip->arg % 32), x);
+    if (e < 0)
+        return e;
     *v = x;
     return (long)n;
 }

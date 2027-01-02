@@ -356,6 +356,7 @@ int main(void)
     is("from, second subnet", from("10.2.7.7"), "10.2.0.1");
     is("from, to our own", from("10.1.0.3"), "10.1.0.1");
     CHECK(route(RTM_NEWROUTE, EXCL, 0, 0, "10.2.0.254", 0, 0) == 0, "default by the second subnet's gateway");
+    CHECK(route(RTM_NEWROUTE, EXCL, 0, 0, "10.2.0.254", 0, 0) == -EEXIST, "a second default: EEXIST (it took the first's place)");
     is("from, by the gateway", from("8.8.8.8"), "10.2.0.1");
     CHECK(route(RTM_NEWROUTE, REPL, 0, 0, "10.2.0.254", "10.1.0.3", 0) == 0, "default with a source");
     is("from, a route's source", from("8.8.8.8"), "10.1.0.3");

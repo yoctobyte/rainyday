@@ -3,7 +3,9 @@
    socketpair, stream or datagram; systemd's test-dhcp6-client tells its
    fake network by that) and from an unbound sender to an unconnected
    datagram socket; a connected socket's peer's bound name, its full
-   length (2 + path + NUL). Ticket 0070. Passes on Linux. */
+   length (2 + path + NUL). Ticket 0070. And a bound sender's name to an
+   unconnected datagram socket, which can answer by it, also once the
+   sender has closed: it was always none. Passes on Linux. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,6 +102,30 @@ int main(void)
     check("sendto", sendto(u, "a", 1, 0, (struct sockaddr *)&a, sizeof a) == 1);
     check("dgram from unbound: 0", from_from(d, &sa) == 0);
     close(u);
+
+    /* bound ones, by a path and by an abstract name: two messages waiting, each its own sender */
+    struct sockaddr_un b = a, x = { .sun_family = AF_UNIX, .sun_path = "\0unixfrom" };
+    strcat(b.sun_path, ".b");
+    socklen_t xl = 2 + 9;
+    int p = socket(AF_UNIX, SOCK_DGRAM, 0), q = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check("binds", bind(p, (struct sockaddr *)&b, sizeof b) == 0 && bind(q, (struct sockaddr *)&x, xl) == 0);
+    check("sends", sendto(p, "p", 1, 0, (struct sockaddr *)&a, sizeof a) == 1 &&
+                   sendto(q, "q", 1, 0, (struct sockaddr *)&a, sizeof a) == 1 &&
+                   sendto(p, "p", 1, 0, (struct sockaddr *)&a, sizeof a) == 1);
+    char c1;
+    n = sizeof sa;
+    check("peek: the path", recvfrom(d, &c1, 1, MSG_PEEK, (struct sockaddr *)&sa, &n) == 1 &&
+                            n == 2 + strlen(b.sun_path) + 1 && !strcmp(sa.sun_path, b.sun_path));
+    n = from_from(d, &sa);
+    check("recvfrom: the path", n == 2 + strlen(b.sun_path) + 1 && !strcmp(sa.sun_path, b.sun_path));
+    check("an answer to it", sendto(d, "r", 1, 0, (struct sockaddr *)&sa, n) == 1 && read(p, &c1, 1) == 1 && c1 == 'r');
+    n = from_msg(d, &sa);
+    check("recvmsg: the abstract name", n == xl && !memcmp(sa.sun_path, x.sun_path, 9));
+    close(p);
+    n = from_msg(d, &sa);
+    check("a sender gone: its name", n == 2 + strlen(b.sun_path) + 1 && !strcmp(sa.sun_path, b.sun_path));
+    close(q);
+    unlink(b.sun_path);
     close(d);
     unlink(path);
 

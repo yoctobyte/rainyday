@@ -143,6 +143,7 @@ static void un(int type, const char *name)
     listen(s, 1);
     sees(T("listening"), s, 0);
     gives(T("read, listening"), read(s, &c, 1), -1, stream ? EINVAL : ENOTCONN);
+    gives(T("connect of a listener"), connect(s, (struct sockaddr *)&at, sizeof at), -1, EINVAL);
     shutdown(s, SHUT_RD);
     sees(T("listening, SHUT_RD"), s, IN | RDH);
     gives(T("accept, shut"), accept(s, 0, 0), -1, EINVAL);
@@ -151,7 +152,11 @@ static void un(int type, const char *name)
     close(k);
     close(s);
 
+    s = socket(AF_UNIX, type, 0);
+    gives(T("listen without a name"), listen(s, 1), -1, EINVAL);
+    close(s);
     socketpair(AF_UNIX, type, 0, f);
+    gives(T("listen, connected"), listen(f[0], 1), -1, EINVAL);
     sees(T("connected"), f[0], OUT);
     shutdown(f[0], SHUT_RD);
     sees(T("own SHUT_RD"), f[0], IN | OUT | RDH);

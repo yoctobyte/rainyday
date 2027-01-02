@@ -28,6 +28,14 @@
 #define T_DEFAULT 253
 
 uint32_t net_route_src;
+static int route_err = -ENETUNREACH;    /* why the last lookup found no way */
+
+int net_noroute(void)
+{
+    int e = route_err;
+    route_err = -ENETUNREACH;
+    return e;
+}
 int net_route_mtu, net_route_advmss, net_route_hops;
 
 int route_mtu(const struct netdev *d)
@@ -178,6 +186,7 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
 {
     uint8_t to[16] = { (uint8_t)(dst >> 24), (uint8_t)(dst >> 16), (uint8_t)(dst >> 8), (uint8_t)dst };
     net_route_src = 0;
+    route_err = -ENETUNREACH;
     net_route_mtu = net_route_advmss = net_route_hops = 0;
     for (;;) {
         /* the rules by priority (an array kept sorted: fib_rule_add) */
@@ -187,8 +196,10 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
                 break;
             if (!fib_rule_match(u, to, 0, net_tx_opt.oif))
                 continue;
-            if (u->action == FR_UNREACHABLE || u->action == FR_BLACKHOLE || u->action == FR_PROHIBIT)
+            if (u->action == FR_UNREACHABLE || u->action == FR_BLACKHOLE || u->action == FR_PROHIBIT) {
+                route_err = u->action == FR_PROHIBIT ? -EACCES : u->action == FR_BLACKHOLE ? -EINVAL : -ENETUNREACH;
                 return 0;
+            }
             if (u->table == T_LOCAL)
                 continue;               /* (ours: to_us decides, before a route is asked for) */
             struct fib_route r;
@@ -197,8 +208,10 @@ struct netdev *fib_lookup(uint32_t dst, uint32_t *hop)
                 continue;
             if (r.type == RTN_THROW)
                 continue;
-            if (r.type != RTN_UNICAST)
-                return 0;               /* unreachable, blackhole, prohibit */
+            if (r.type != RTN_UNICAST) {
+                route_err = r.type == RTN_PROHIBIT ? -EACCES : r.type == RTN_BLACKHOLE ? -EINVAL : -EHOSTUNREACH;
+                return 0;
+            }
             struct netdev *d = netdev_by_index(r.oif);
             if (!d || !d->up)
                 continue;

@@ -1284,6 +1284,34 @@ static int veth_new(const struct nlmsghdr *h, struct ns *net, const char *name, 
     return 0;
 }
 
+/* ip link add|set X type bridge SETTING...: d's settings; d 0: only looked
+   at, before one is made. One not done here is refused (br_attr_ok), not
+   said yes to: vlan_filtering 1 kept nobody apart */
+static int br_settings(const struct nlmsghdr *h, struct netdev *d)
+{
+    static const struct { uint8_t type, len, which; } map[] = {     /* IFLA_BR_*, its bytes, br_attr_names' place */
+        { 1, 4, 0 }, { 2, 4, 1 }, { 3, 4, 2 }, { 4, 4, 3 }, { 5, 4, 4 }, { 6, 2, 5 }, { 7, 1, 6 }, { 23, 1, 7 }, { 9, 2, 8 }, { 36, 1, 9 },
+    };
+    const struct rtattr *li = find_attr(h, sizeof(struct ifinfomsg), 18 /* IFLA_LINKINFO */, 0);
+    const struct rtattr *data = li ? attr_at(li - 1, sizeof *li, 2 /* IFLA_INFO_DATA */, 0) : 0;
+    for (unsigned k = 0; data && k < sizeof map / sizeof map[0]; k++) {
+        const struct rtattr *a = attr_at(data, sizeof *data, map[k].type, map[k].len);
+        if (!a)
+            continue;
+        uint32_t v = 0;
+        memcpy((uint8_t *)&v + (CPU_BIG_ENDIAN ? 4 - map[k].len : 0), a + 1, map[k].len);
+        if (!d && map[k].which == 4)
+            continue;                   /* (STP: taken, its line in the log said once) */
+        int e = br_attr_ok(map[k].which, v);
+        if (e < 0)
+            return e;
+        uint64_t *at = d ? br_attr(d->index, map[k].which) : 0;
+        if (at)
+            *at = v;
+    }
+    return 0;
+}
+
 /* ip link add link D name X type vlan id N */
 static int vlan_new(const struct nlmsghdr *h, const char *name, struct netdev **out)
 {
@@ -1590,6 +1618,9 @@ static int change_here(const struct nlmsghdr *h)
         int got = ifname_attr(h, sizeof *i, want);
         if (got < 0)
             return got;
+        int bridge = link_kind_is(h, sizeof *i, "bridge"), bre = bridge ? br_settings(h, 0) : 0;
+        if (bre < 0)
+            return bre;
         struct ns *to = 0;
         int nsr = link_ns(find_attr(h, sizeof *i, 19 /* IFLA_NET_NS_PID */, 4),
                           find_attr(h, sizeof *i, 28 /* IFLA_NET_NS_FD */, 4), &to);
@@ -1692,6 +1723,8 @@ static int change_here(const struct nlmsghdr *h)
         struct netdev *d = nl_dev(i->index);
         if (!d)
             return -ENODEV;
+        if (bridge && d->bridge)
+            br_settings(h, d);
         const uint32_t *master = find_attr(h, sizeof *i, 10 /* IFLA_MASTER */, 4);
         if (master) {                   /* ip link set X master BR / nomaster */
             struct netdev *br = *master ? nl_dev((int)*master) : 0;
@@ -1920,7 +1953,9 @@ static int change_here(const struct nlmsghdr *h)
             struct fib_route f;
             memset(&f, 0, sizeof f);
             f.plen = r->dst_len;
-            f.dst = dst ? ntohl(*dst) & (r->dst_len ? ~(0xFFFFFFFFu >> r->dst_len) : 0) : 0;
+            f.dst = dst ? ntohl(*dst) : 0;
+            if (f.dst & ~ip4_mask(f.plen))
+                return -EINVAL;         /* (bits past the prefix: as Linux) */
             f.gw = gw ? ntohl(*gw) : 0;
             f.prefsrc = src ? ntohl(*src) : 0;
             f.table = table;
@@ -1968,6 +2003,15 @@ static int change_here(const struct nlmsghdr *h)
             net_nif()->gw = 0;
             net_nif()->gw_index = 0;
             return 0;
+        }
+        if (h->flags & 0x200) {         /* NLM_F_EXCL: one there already */
+            int there = net_nif()->gw != 0;
+            for (int i = 0; i < 256; i++) {
+                const struct fib_route *f = fib_route_at(i);
+                there |= f && f->table == 254 && !f->plen && !f->metric;
+            }
+            if (there)
+                return -EEXIST;
         }
         int e = set_gateway(ntohl(*gw), oif ? (int)*oif : 0);
         if (!e)
@@ -2242,6 +2286,8 @@ static int route_get(struct out *o, const struct nlmsghdr *h)
         struct netdev *d = six ? ip6_route(dst, oif ? (int)*oif : 0, hop, &err) : net_route(ip, &gw);
         net_tx_mark = was;
         net_fl = (struct net_flow){ 0 };
+        if (!d && !six)
+            err = net_noroute();
         if (!d || (oif && *oif && *oif != (uint32_t)d->index))
             return err;
         dev = d->index;
@@ -2474,8 +2520,6 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
 
 /* ---- the interface ioctls (ifconfig, route) ---- */
 
-#define SIOCADDRT     0x890B
-#define SIOCDELRT     0x890C
 #define SIOCGIFNAME   0x8910
 #define SIOCGIFCONF   0x8912
 #define SIOCGIFFLAGS  0x8913
@@ -2506,12 +2550,164 @@ struct ifreq_k {
     } u;
 };
 
-/* struct rtentry, the parts route uses */
+static int if_index(const char *name);
+
+/* struct rtentry */
 struct rtentry_k {
     uint8_t pad1[UWORD];
     struct sockaddr_in_k dst, gateway, genmask;
-    uint16_t flags;
+    uint16_t flags, pad2;
+    uint8_t pad3[UWORD == 8 ? 20 : 8];  /* (to a word, a long and a pointer) */
+    uint8_t metric[UWORD], dev[UWORD], mtu[UWORD], window[UWORD], irtt[UWORD];
 };
+#define RTF_GATEWAY 0x0002
+#define RTF_HOST    0x0004
+#define RTF_MTU     0x0040
+#define RTF_WINDOW  0x0080
+#define RTF_IRTT    0x0100
+#define RTF_REJECT  0x0200
+
+/* a route request made here, as a program's netlink one */
+struct route_req {
+    struct nlmsghdr h;
+    struct rtmsg r;
+    uint32_t room[32];
+};
+
+static void req_attr(struct route_req *q, uint16_t type, const void *v, uint32_t n)
+{
+    struct rtattr *a = (struct rtattr *)((uint8_t *)q + q->h.len);
+    a->len = (uint16_t)(sizeof *a + n);
+    a->type = type;
+    memcpy(a + 1, v, n);
+    q->h.len += ALIGN4(a->len);
+}
+
+static long route_req_do(struct route_req *q)
+{
+    int e = change(&q->h);
+    if (!e)
+        notice_route(&q->h, q->h.type);
+    return e;
+}
+
+static void route_req_init(struct route_req *q, uint64_t req, int family)
+{
+    memset(q, 0, sizeof *q);
+    q->h.len = sizeof q->h + sizeof q->r;
+    q->h.type = req == SIOCADDRT ? RTM_NEWROUTE : RTM_DELROUTE;
+    q->h.flags = req == SIOCADDRT ? 0x600 : 0;      /* NLM_F_CREATE | NLM_F_EXCL */
+    q->r.family = (uint8_t)family;
+    q->r.type = RTN_UNICAST;
+    q->r.protocol = 3;                              /* RTPROT_BOOT */
+}
+
+/* SIOCADDRT, SIOCDELRT (route add, route del; busybox's too): as netlink's,
+   read as Linux's rtentry_to_fib_config. Only a default route was done;
+   any other was said to be, and was not */
+static long route_ioctl(uint64_t req, unsigned long arg)
+{
+    struct rtentry_k rt;
+    struct route_req q;
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    if (copy_from_user(&rt, arg, sizeof rt))
+        return -EFAULT;
+    if (rt.dst.family != AF_INET)
+        return -EAFNOSUPPORT;
+    uint32_t mask = 0xFFFFFFFFu, dst = ntohl(rt.dst.addr);
+    if (!(rt.flags & RTF_HOST)) {
+        mask = ntohl(rt.genmask.addr);
+        if (rt.genmask.family != AF_INET && (mask || rt.genmask.family))
+            return -EAFNOSUPPORT;
+        if ((~mask & (~mask + 1)) || (dst & ~mask))
+            return -EINVAL;             /* (a mask with holes, or bits past it) */
+    }
+    route_req_init(&q, req, AF_INET);
+    q.r.dst_len = (uint8_t)ip4_plen(mask);
+    if (q.r.dst_len)
+        req_attr(&q, RTA_DST, &rt.dst.addr, 4);
+    int16_t metric;
+    memcpy(&metric, rt.metric, 2);
+    if (metric) {
+        uint32_t m = (uint32_t)(metric - 1);
+        req_attr(&q, RTA_PRIORITY, &m, 4);
+    }
+    if (rt.flags & RTF_REJECT) {
+        q.r.type = RTN_UNREACHABLE;
+        q.r.scope = 254;
+        return route_req_do(&q);
+    }
+    if (get_word(rt.dev)) {
+        char name[16];
+        long n = strncpy_from_user(name, get_word(rt.dev), sizeof name);
+        if (n < 0)
+            return n;
+        name[15] = 0;
+        for (int i = 0; name[i]; i++)
+            if (name[i] == ':')
+                name[i] = 0;            /* (an alias: its interface) */
+        uint32_t oif = (uint32_t)if_index(name);
+        if (!oif)
+            return -ENODEV;
+        req_attr(&q, RTA_OIF, &oif, 4);
+    }
+    int gw = rt.gateway.family == AF_INET && rt.gateway.addr;
+    if (gw)
+        req_attr(&q, RTA_GATEWAY, &rt.gateway.addr, 4);
+    if (req == SIOCADDRT) {
+        if ((rt.flags & RTF_GATEWAY) && !gw)
+            return -EINVAL;
+        if (rt.flags & (RTF_WINDOW | RTF_IRTT))
+            return -EOPNOTSUPP;
+        if (rt.flags & RTF_MTU) {
+            struct rtattr m[2] = { { 0, 0 }, { 0, 0 } };
+            uint32_t v = (uint32_t)get_word(rt.mtu);
+            m[0].len = 8;
+            m[0].type = RTAX_MTU;
+            memcpy(&m[1], &v, 4);
+            req_attr(&q, RTA_METRICS, m, 8);
+        }
+        q.r.scope = gw && (rt.flags & RTF_GATEWAY) ? 0 : 253;       /* (universe, link) */
+    }
+    return route_req_do(&q);
+}
+
+/* the same of an AF_INET6 socket: struct in6_rtmsg */
+static long route_ioctl6(uint64_t req, unsigned long arg)
+{
+    struct {
+        uint8_t dst[16], src[16], gw[16];
+        uint32_t type;
+        uint16_t dst_len, src_len;
+        uint32_t metric;
+        uint8_t info[UWORD == 8 ? 12 : 4];      /* (to a word, a long) */
+        uint32_t flags;
+        int32_t index;
+    } rt;
+    struct route_req q;
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    if (copy_from_user(&rt, arg, sizeof rt))
+        return -EFAULT;
+    if (rt.dst_len > 128 || rt.src_len > 128)
+        return -EINVAL;
+    if (rt.src_len)
+        return -EOPNOTSUPP;
+    route_req_init(&q, req, AF_INET6_);
+    q.r.dst_len = (uint8_t)rt.dst_len;
+    if (rt.dst_len)
+        req_attr(&q, RTA_DST, rt.dst, 16);
+    if (rt.metric)
+        req_attr(&q, RTA_PRIORITY, &rt.metric, 4);
+    if (rt.index)
+        req_attr(&q, RTA_OIF, &rt.index, 4);
+    if (rt.flags & RTF_GATEWAY)
+        req_attr(&q, RTA_GATEWAY, rt.gw, 16);
+    if (rt.flags & RTF_REJECT)
+        q.r.type = RTN_UNREACHABLE;
+    return route_req_do(&q);
+}
 
 static int if_index(const char *name)
 {
@@ -2573,6 +2769,8 @@ static int ioctl_addr4(int idx, struct ip4a *old, uint64_t req, uint32_t v, cons
    read as a struct ifreq, the address's bytes as the name */
 long net_ioctl6(uint64_t req, unsigned long arg)
 {
+    if (req == SIOCADDRT || req == SIOCDELRT)
+        return route_ioctl6(req, arg);
     struct { uint8_t a[16]; uint32_t plen; int32_t index; } r;
     if (!capable(CAP_NET_ADMIN))
         return -EPERM;
@@ -2638,19 +2836,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
         return put_user(c.len, arg);
     }
     if (req == SIOCADDRT || req == SIOCDELRT) {
-        struct rtentry_k rt;
-        if (copy_from_user(&rt, arg, sizeof rt))
-            return -EFAULT;
-        if (!capable(CAP_NET_ADMIN))
-            return -EPERM;
-        if (rt.dst.addr != 0)
-            return 0;                   /* only the default route is kept */
-        if (req == SIOCDELRT) {
-            net_nif()->gw = 0;
-            net_nif()->gw_index = 0;
-            return 0;
-        }
-        return set_gateway(ntohl(rt.gateway.addr), 0);
+        return route_ioctl(req, arg);
     }
     if (req == 0x89a0 || req == 0x89a1) {   /* SIOCBRADDBR, SIOCBRDELBR: brctl addbr/delbr NAME */
         char name[16];

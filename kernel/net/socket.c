@@ -220,7 +220,8 @@ void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint3
    joined or sent to, are CAP_NET_ADMIN's (Linux's USERSOCK has no
    NONROOT flags). systemd's test-resolved-link opens one (as a netlink of
    family AF_INET, 2). */
-static long usersock_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen)
+static long usersock_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen,
+                          const struct unix_cred *cr)
 {
     uint32_t sa[3];
     if (!addr || alen < 12 || copy_from_user(sa, addr, sizeof sa))
@@ -232,8 +233,8 @@ static long usersock_send(struct socket *s, const char *b, uint64_t n, uint64_t 
     struct dgram meta;
     memset(&meta, 0, sizeof meta);
     meta.nl_port = s->lip;
-    meta.cr_pid = current->tgid;
-    meta.cr_uid = current->uid;
+    meta.cr_pid = cr->pid;
+    meta.cr_uid = cr->uid;
     meta.cr_gid = current->gid;
     int found = 0;
     for (struct socket *o = sockets; o; o = o->next) {
@@ -255,7 +256,8 @@ static long usersock_send(struct socket *s, const char *b, uint64_t n, uint64_t 
    kernel's): to the groups its address names, or to one socket by its
    port (udevd's manager hands a worker its event so: refused before, each
    handoff had killed the worker and forked another), root's only */
-static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen)
+static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen,
+                        const struct unix_cred *cr)
 {
     uint32_t sa[3];
     if (!addr || alen < 12 || copy_from_user(sa, addr, sizeof sa))
@@ -271,8 +273,8 @@ static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t ad
                 struct dgram meta;
                 memset(&meta, 0, sizeof meta);
                 meta.nl_port = s->lip;  /* (who sent it: the worker trusts only its manager) */
-                meta.cr_pid = current->tgid;
-                meta.cr_uid = current->uid;
+                meta.cr_pid = cr->pid;
+                meta.cr_uid = cr->uid;
                 meta.cr_gid = current->gid;
                 dgram_deliver(o, &meta, (const uint8_t *)b, n);
                 return (long)n;
@@ -930,7 +932,7 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     own_end(own, was);
     tx_end();
     if (sent < 0)
-        return sent == IP_FILTERED ? -EPERM : sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;  /* (filtered: EPERM, as Linux) */
+        return sent == IP_FILTERED ? -EPERM : sent == -EMSGSIZE ? -EMSGSIZE : net_noroute();  /* (filtered: EPERM, as Linux) */
     return (long)n;
 }
 
@@ -981,7 +983,7 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     if (sent == IP_FILTERED)
         return -EPERM;
     if (sent < 0)
-        return sent == -EMSGSIZE ? -EMSGSIZE : -ENETUNREACH;
+        return sent == -EMSGSIZE ? -EMSGSIZE : net_noroute();
     return (long)n;
 }
 
@@ -1071,7 +1073,7 @@ int sock_tcp(const struct socket *s)    /* (over IPv6 too: domain is AF_INET, v6
 long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock)
 {
     if (s->domain == AF_UNIX)
-        return unix_recv(s, buf, n, nonblock, 0);
+        return unix_recv(s, buf, n, nonblock, 0, 0);
     if (s->type == SOCK_STREAM)
         return tcp_recv(s, buf, n, nonblock, 0);
     return dgram_recv(s, buf, n, nonblock, 0, 0);
@@ -1878,7 +1880,7 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         struct netdev *d = net_route(ip, &hop);
         sock_tx_end();
         if (!d)
-            return -ENETUNREACH;
+            return net_noroute();
     }
     if (s->proto == IPPROTO_UDP && autoport(s) < 0)
         return -EAGAIN;
@@ -1960,9 +1962,10 @@ static long send_k(struct socket *s, const char *b, uint64_t n, int nb, uint64_t
 {
     if (s->domain == AF_UNIX)
         return unix_send(s, b, n, nb, addr, alen);
+    struct unix_cred own = { current->tgid, current->uid, current->gid };
     if (s->domain == AF_NETLINK)
-        return s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, b, n, addr, alen) :
-               s->proto == NETLINK_USERSOCK ? usersock_send(s, b, n, addr, alen) : nl_send(s, b, n);
+        return s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, b, n, addr, alen, &own) :
+               s->proto == NETLINK_USERSOCK ? usersock_send(s, b, n, addr, alen, &own) : nl_send(s, b, n);
     if (s->domain == AF_PACKET)
         return packet_send(s, b, n, addr, alen);
     return send_to(s, b, n, nb, has_dst, ip, port);
@@ -2083,6 +2086,8 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
     struct dgram from;
     memset(&from, 0, sizeof from);     /* (a recv that ends early fills none of it: kernel stack otherwise) */
+    struct unix_from ufrom;
+    ufrom.known = 0, ufrom.namelen = 0;
     long r;
     char *tmp = 0;
     uint64_t room = n < UBOUNCE ? n : UBOUNCE;
@@ -2117,7 +2122,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     if (!tmp)
         return -ENOMEM;
     if (s->domain == AF_UNIX)
-        r = unix_recv(s, tmp, room, nb, flags & (MSG_PEEK | MSG_TRUNC));
+        r = unix_recv(s, tmp, room, nb, flags & (MSG_PEEK | MSG_TRUNC), &ufrom);
     else if (s->type == SOCK_STREAM)
         r = tcp_recv(s, tmp, room, nb, flags & MSG_PEEK);
     else
@@ -2127,7 +2132,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && s->type == SOCK_STREAM && !nb)
         while (r > 0 && (uint64_t)r < n) {      /* until all of it is there, the stream ends or a signal comes */
             uint64_t k = n - (uint64_t)r < room ? n - (uint64_t)r : room;
-            long more = s->domain == AF_UNIX ? unix_recv(s, tmp, k, 0, 0) : tcp_recv(s, tmp, k, 0, 0);
+            long more = s->domain == AF_UNIX ? unix_recv(s, tmp, k, 0, 0, 0) : tcp_recv(s, tmp, k, 0, 0);
             if (more <= 0)
                 break;
             if (copy_to_user(buf + (uint64_t)r, tmp, (uint64_t)more))
@@ -2140,9 +2145,9 @@ got:
     if (r < 0 || !addr)
         return r;
     if (s->domain == AF_UNIX) {
-        uint32_t len;                   /* (unix.c: the peer's name, or none) */
+        uint32_t len;                   /* (unix.c: the sender's name, or none) */
         if (get_user(len, lenp) == 0) {
-            len = unix_sender(s, addr, len);
+            len = unix_sender(&ufrom, addr, len);
             put_user(len, lenp);
         }
     } else if (s->type == SOCK_STREAM) {
@@ -2238,8 +2243,6 @@ static void cmsg_out(struct msghdr_k *m, uint64_t room, int level, int type, con
    where to and by what interface, its TTL and TOS */
 static void rx_cmsgs(struct socket *s, struct msghdr_k *m, uint64_t room, struct dgram *d)
 {
-    if (s->domain == AF_UNIX)
-        d->at_sec = s->last_at[0], d->at_ns = s->last_at[1];
     if (s->o.stamp && d->at_sec) {
         int64_t frac = s->o.stamp == 35 || s->o.stamp == 64 ? d->at_ns : d->at_ns / 1000;
         uint8_t b[16];
@@ -2360,12 +2363,32 @@ bad:
     return -EINVAL;
 }
 
-/* sendmsg's control messages: the descriptors of an SCM_RIGHTS, held
-   (*out; 0: none); others are ignored. Copied in whole before any
-   descriptor is looked at */
-static long take_rights(const struct msghdr_k *m, struct urights **out)
+/* may the caller say a message is from c (its pid as it sees it)? Its own
+   ids, or with the capability another's (systemd-notify: its parent's).
+   0, c's pid global then; as Linux's scm_check_creds */
+static long scm_creds_ok(struct unix_cred *c)
+{
+    const struct proc *p = current;
+    if ((c->pid != pid_vnr(p->tgid) && !capable(CAP_SYS_ADMIN)) ||
+        (c->uid != p->uid && c->uid != p->euid && c->uid != p->suid && !capable(CAP_SETUID)) ||
+        (c->gid != p->gid && c->gid != p->egid && c->gid != p->sgid && !capable(CAP_SETGID)))
+        return -EPERM;
+    if (c->pid <= 0 || !(c->pid = pid_global(c->pid)) || !proc_find(c->pid))
+        return -ESRCH;
+    return 0;
+}
+
+/* sendmsg's control messages, of AF_UNIX and netlink: the descriptors of
+   an SCM_RIGHTS, held (*out; 0: none), and an SCM_CREDENTIALS (cr; the
+   caller's own without one). Another SOL_SOCKET one is refused, other
+   levels' are ignored, as Linux. Copied in whole before any descriptor is
+   looked at */
+static long take_rights(const struct msghdr_k *m, struct urights **out, struct unix_cred *cr)
 {
     *out = 0;
+    cr->pid = current->tgid;
+    cr->uid = current->uid;
+    cr->gid = current->gid;
     if (!m->control || m->controllen < CMSG_HDR)
         return 0;
     if (m->controllen > 4096)
@@ -2422,6 +2445,17 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
                 break;
             }
             *out = r;
+        } else if (level == SOL_SOCKET_K && type == 2) {        /* SCM_CREDENTIALS */
+            if (len != CMSG_HDR + 12) {
+                e = -EINVAL;
+                break;
+            }
+            memcpy(cr, c + at + CMSG_HDR, 12);
+            if ((e = scm_creds_ok(cr)) < 0)
+                break;
+        } else if (level == SOL_SOCKET_K) {
+            e = -EINVAL;
+            break;
         }
         at += (len + UWORD - 1) & ~(uint64_t)(UWORD - 1);
     }
@@ -2612,11 +2646,13 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         memset(&from, 0, sizeof from);
         from.src = s->rip;
         from.sport = s->rport;
+        struct unix_from ufrom;
+        ufrom.known = 0, ufrom.namelen = 0;
         struct urights *rights = 0;
         struct dgram *took = 0;
         const char *data = tmp;
         if (s->domain == AF_UNIX)
-            r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights);  /* (cut: msg_flags says) */
+            r = unix_recvmsg(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &rights, &ufrom);  /* (cut: msg_flags says) */
         else if (s->type == SOCK_STREAM)        /* (straight from its ring) */
             r = tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen, 0, total, nb,
                               flags & (MSG_PEEK | MSG_TRUNC));
@@ -2647,7 +2683,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             r = -EFAULT;
         while (waitall && s->domain == AF_UNIX && r > 0 && (uint64_t)r < asked && !rights) {
             uint64_t k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
-            long more = unix_recvmsg(s, tmp, k, 0, 0, &rights);
+            long more = unix_recvmsg(s, tmp, k, 0, 0, &rights, 0);
             if (more <= 0)
                 break;
             r = seg_copy((const struct seg *)iov, (long)m->iovlen, (uint64_t)r, tmp, (uint64_t)more, 1) ? -EFAULT
@@ -2659,7 +2695,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         took = 0;
         int named = r >= 0 && m->name;
         if (named && s->domain == AF_UNIX) {
-            m->namelen = unix_sender(s, m->name, m->namelen);
+            m->namelen = unix_sender(&ufrom, m->name, m->namelen);
         } else if (named && s->domain == AF_NETLINK) {
             uint32_t sa[3] = { NL_FAMILY, from.nl_port, from.nl_groups };
             copy_to_user(m->name, sa, m->namelen < 12 ? m->namelen : 12);
@@ -2702,10 +2738,9 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (r >= 0 && s->domain == AF_UNIX && s->passcred) {
             /* a datagram's sender; a stream's bytes' writer (marked where it
                changed, as Linux's pieces each carry theirs); else its peer */
-            int dg = s->type != SOCK_STREAM || s->cmarks;
-            from.cr_pid = pid_vnr(dg ? s->last_pid : s->peer_pid);
-            from.cr_uid = dg ? s->last_uid : s->peer_uid;
-            from.cr_gid = dg ? s->last_gid : s->peer_gid;
+            from.cr_pid = pid_vnr(ufrom.known ? ufrom.pid : s->peer_pid);
+            from.cr_uid = ufrom.known ? ufrom.uid : s->peer_uid;
+            from.cr_gid = ufrom.known ? ufrom.gid : s->peer_gid;
         }
         if (r >= 0 && (s->domain == AF_NETLINK || s->domain == AF_UNIX) && s->passcred && m->control) {
             /* SCM_CREDENTIALS: struct cmsghdr, then struct ucred (pid, uid,
@@ -2721,6 +2756,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
                 g++;                                    /* (one bit: its number) */
             cmsg_out(m, room, 270, 3, &g, sizeof g);    /* SOL_NETLINK, NETLINK_PKTINFO */
         }
+        if (ufrom.known)
+            from.at_sec = ufrom.at_sec, from.at_ns = ufrom.at_ns;
         if (r >= 0 && m->control && s->type != SOCK_STREAM)
             rx_cmsgs(s, m, room, &from);
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
@@ -2770,25 +2807,31 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
         struct urights *rights = 0;
-        if (s->domain == AF_UNIX && (r = take_rights(m, &rights)) < 0)
+        struct unix_cred cr;
+        if ((s->domain == AF_UNIX || s->domain == AF_NETLINK) && (r = take_rights(m, &rights, &cr)) < 0)
             goto out;
+        if (rights && s->domain != AF_UNIX) {
+            urights_free(rights);       /* (descriptors go over AF_UNIX alone) */
+            r = -EINVAL;
+            goto out;
+        }
         if (s->domain == AF_UNIX) {
-            r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
+            r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights, &cr);
             /* a stream's rest: until one is not sent whole (the descriptors went with the first) */
             for (int whole = r > 0 && (uint64_t)r == total; whole && (uint64_t)r < asked;) {
                 uint64_t k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
                 if (seg_copy((const struct seg *)iov, (long)m->iovlen, (uint64_t)r, tmp, k, 0))
                     break;
                 current->nosigpipe = 1;
-                long more = unix_send(s, tmp, k, nb, 0, 0);
+                long more = unix_sendmsg(s, tmp, k, nb, 0, 0, 0, &cr);
                 if (more <= 0)
                     break;
                 r += more;
                 whole = (uint64_t)more == k;
             }
         } else if (s->domain == AF_NETLINK) {
-            r = s->proto == NETLINK_USERSOCK ? usersock_send(s, tmp, total, m->name, m->namelen) :
-                s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen)
+            r = s->proto == NETLINK_USERSOCK ? usersock_send(s, tmp, total, m->name, m->namelen, &cr) :
+                s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen, &cr)
                                                     : nl_send(s, tmp, total);
         } else if (s->domain == AF_PACKET) {
             r = packet_send(s, tmp, total, m->name, m->namelen);

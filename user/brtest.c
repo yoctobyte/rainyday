@@ -51,6 +51,9 @@ static int add(char *b, int at, int type, const void *data, int len)
     return at + RTA_ALIGN(a->rta_len);
 }
 
+static int br_type, br_len;             /* link_req: a bridge's setting with it (br_len 0: none) */
+static uint32_t br_val;
+
 /* a link request: name, an optional kind, master (-1: none given), up; its ack's error */
 static int link_req(int type, int flags, const char *name, const char *kind, int master, int up)
 {
@@ -68,6 +71,13 @@ static int link_req(int type, int flags, const char *name, const char *kind, int
         int start = at;
         at = add(b, at, IFLA_LINKINFO | NLA_F_NESTED, "", 0);
         at = add(b, at, IFLA_INFO_KIND, kind, (int)strlen(kind));
+        if (br_len) {                   /* (one setting of the bridge's) */
+            struct rtattr *da = (struct rtattr *)(b + at);
+            int ds = at;
+            at = add(b, at, IFLA_INFO_DATA | NLA_F_NESTED, "", 0);
+            at = add(b, at, br_type, &br_val, br_len);
+            da->rta_len = (unsigned short)(at - ds);
+        }
         li->rta_len = (unsigned short)(at - start);
     }
     if (master >= 0) {
@@ -201,6 +211,24 @@ int main(void)
         mkdir("/sys", 0755);
         mount("sysfs", "/sys", "sysfs", 0, 0);
     }
+    /* a setting by netlink is told by sysfs; one not done here is refused
+       (Linux does them: these two lines are ours) */
+    char sv0[16] = "";
+    br_type = IFLA_BR_FORWARD_DELAY, br_len = 4, br_val = 400;
+    check("forward_delay by netlink", link_req(RTM_NEWLINK, 0, "br0", "bridge", -1, -1) == 0);
+    int s0 = open("/sys/class/net/br0/bridge/forward_delay", O_RDONLY);
+    check("... sysfs tells it", read(s0, sv0, sizeof sv0 - 1) == 4 && !strcmp(sv0, "400\n"));
+    close(s0);
+    uint8_t on = 1;
+    br_type = IFLA_BR_VLAN_FILTERING, br_len = 1;
+    memcpy(&br_val, &on, 1);
+    check("vlan_filtering 1 refused", link_req(RTM_NEWLINK, 0, "br0", "bridge", -1, -1) == -EOPNOTSUPP);
+    check("... and no bridge made with it", link_req(RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL, "br9", "bridge", -1, -1) == -EOPNOTSUPP &&
+          access("/sys/class/net/br9", F_OK) != 0);
+    br_len = 0;
+    s0 = open("/sys/class/net/br0/bridge/vlan_filtering", O_WRONLY);
+    check("... by sysfs too", write(s0, "1\n", 2) == -1 && errno == EOPNOTSUPP);
+    close(s0);
     int sf = open("/sys/class/net/br0/bridge/forward_delay", O_RDWR);
     char sv[16] = "";
     check("sysfs forward_delay written", sf >= 0 && write(sf, "0\n", 2) == 2);
