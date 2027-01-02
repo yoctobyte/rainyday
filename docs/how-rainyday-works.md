@@ -673,7 +673,12 @@ Honest notes for whoever reads further:
   Socket options that are not here (TCP_FASTOPEN, UDP segmentation, zero
   copy) are refused, not taken in silence.
 - **ext3/ext4 journals are not used**: a crash can leave an ext4
-  filesystem needing `fsck`, as ext2 would.
+  filesystem needing `fsck`, as ext2 would. It is marked "not clean"
+  while mounted and stays so until `e2fsck` has looked, so the boot's
+  check runs: the root starts read-only, `e2fsck -p` runs (Debian's
+  systemd-fsck-root; the installed system's `rc.rainyday`), then
+  `remount,rw`. What was `fsync`'d survives a power cut
+  (`tools/powercuttest.sh`).
 - **Disk drivers do one request at a time** (AHCI: plus one write or
   read ahead left in flight).
 - **Fixed tables**: processes as the profile says (4096 on the PC) and 32

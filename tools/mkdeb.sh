@@ -279,7 +279,7 @@ for k in $(ls -r /boot/rainyday-*.elf 2>/dev/null); do
   echo "Found Rainyday: $k" >&2
   echo "menuentry 'Rainyday $v' --class rainyday --id rainyday-$v {"
   prepare_grub_to_access_device "$(${grub_probe} --target=device "$k")" | sed 's/^/\t/'
-  printf '\tmultiboot2 %s root=UUID=%s rw %s\n' "$(make_system_path_relative_to_its_root "$k")" "${GRUB_DEVICE_UUID}" "${GRUB_CMDLINE_RAINYDAY:-}"
+  printf '\tmultiboot2 %s root=UUID=%s ro %s\n' "$(make_system_path_relative_to_its_root "$k")" "${GRUB_DEVICE_UUID}" "${GRUB_CMDLINE_RAINYDAY:-}"
   echo "}"
 done
 EOF

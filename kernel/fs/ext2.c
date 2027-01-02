@@ -169,7 +169,9 @@ struct ext2_fs {
     uint32_t itable_blocks;             /* a group's inode table */
     int complained;                     /* a damaged structure was logged */
     int unread;                         /* a block could not be read since this was cleared: see no_space */
-    int has_filetype, readonly;
+    int has_filetype, readonly, was_unclean;
+    uint16_t mount_state;               /* s_state as found (Linux's s_mount_state): written back at unmount */
+    const char *ro_why;                 /* why it may not be made writable (0: it may) */
     int extents, csum, gdt_csum, sparse, huge_file;
     uint32_t seed;                      /* metadata_csum: crc32c of the uuid (or stored) */
     uint8_t uuid[16];
@@ -3923,6 +3925,16 @@ static struct fs_ops ext2_ops = {
 
 /* ---- mounting ---- */
 
+/* written to while not cleanly unmounted (a crash, a power cut) or with
+   errors: as Linux, said, and mounted all the same (e2fsck before a
+   writable mount is the boot's job: the root is mounted read-only first) */
+static void unclean_said(struct ext2_fs *fs)
+{
+    if (fs->was_unclean)
+        kprintf("%s on %s: not cleanly unmounted or has errors; running e2fsck is recommended\n", fs->kind,
+                fs->bdev->name);
+}
+
 static void sb_state(struct ext2_fs *fs, uint16_t state)
 {
     if (fs->readonly)
@@ -3930,7 +3942,9 @@ static void sb_state(struct ext2_fs *fs, uint16_t state)
     struct buf *b = fsread(fs, fs->sb_block);
     if (!b)
         return;
-    *(dle16 *)sb_field(fs, b, 58) = dsk16(state);
+    /* mounted: not valid (an error mark kept); unmounted: as it was found,
+       so a disk that was not clean stays so till e2fsck has looked */
+    *(dle16 *)sb_field(fs, b, 58) = dsk16(state ? fs->mount_state : (uint16_t)(fs->mount_state & ~1u));
     if (state == 0)                     /* mounted: count it, stamp it */
         *(dle16 *)sb_field(fs, b, 52) = dsk16(ld16(*(dle16 *)sb_field(fs, b, 52)) + 1);
     extern uint64_t boot_epoch;
@@ -4500,7 +4514,12 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
         why = "features";
     else if (incompat & INCOMPAT_RECOVER)
         why = "the journal needs recovery";
-    f->readonly = readonly || d->readonly || why;
+    if (!why && d->readonly)
+        why = "the disk is read-only";
+    f->ro_why = why;
+    f->readonly = readonly || why;
+    f->mount_state = ld16(*(dle16 *)(sb + 0x3A));
+    f->was_unclean = !(f->mount_state & 1) || (f->mount_state & 2);
     if (f->csum)
         f->seed = (incompat & INCOMPAT_CSUM_SEED) ? ld32(*(dle32 *)(sb + 0x270))
                                                  : crc32c(0xFFFFFFFFu, f->uuid, 16);
@@ -4540,6 +4559,8 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
         return r;
     }
     f->root = ip;
+    if (!f->readonly)
+        unclean_said(f);
     sb_state(f, 0);
     bsync_dev(d);
     if (why && !readonly)
@@ -4587,6 +4608,48 @@ void ext2_discard_commit_all(void)
 int ext2_readonly(struct ext2_fs *fs)
 {
     return fs->readonly;
+}
+
+/* mount -o remount,rw / remount,ro (the filesystem, not one mount): made
+   writable unless it may not be (a journal to replay, features, a
+   read-only disk: EROFS, said); made read-only once nothing is open on it
+   for writing (EBUSY), its writes out first and it marked clean. The
+   caller has synced. */
+int ext2_set_rw(struct ext2_fs *fs, int rw)
+{
+    if (fs->gone)
+        return -EINVAL;
+    if (rw == !fs->readonly)
+        return 0;
+    if (rw) {
+        if (fs->ro_why) {
+            kprintf("%s on %s: stays read-only (%s)\n", fs->kind, fs->bdev->name, fs->ro_why);
+            return -EROFS;
+        }
+        struct buf *b = fsread(fs, fs->sb_block);      /* (e2fsck may have run meanwhile: its state now) */
+        if (!b)
+            return -EIO;
+        uint16_t st = ld16(*(dle16 *)sb_field(fs, b, 58));
+        brelse(b);
+        fs->mount_state = st;
+        fs->was_unclean = !(st & 1) || (st & 2);
+        fs->readonly = 0;
+        unclean_said(fs);
+        sb_state(fs, 0);
+        int r = bsync_dev(fs->bdev);
+        return r < 0 ? r : 0;
+    }
+    for (uint32_t i = 0; i < fs->icap; i++)
+        if (fs->icache[i] && fs->icache[i]->writers)
+            return -EBUSY;
+    discard_commit(fs);
+    int r = bsync_dev(fs->bdev);
+    if (r < 0)
+        return r;
+    sb_state(fs, 1);                    /* (as an unmount leaves it) */
+    r = bsync_dev(fs->bdev);
+    fs->readonly = 1;
+    return r < 0 ? r : 0;
 }
 
 struct blkdev *ext2_bdev(struct ext2_fs *fs)

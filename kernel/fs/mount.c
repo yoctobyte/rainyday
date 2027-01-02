@@ -59,6 +59,7 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
 int ext2_umount(struct ext2_fs *fs, int force);
 const char *ext2_kind(struct ext2_fs *fs);
 int ext2_readonly(struct ext2_fs *fs);
+int ext2_set_rw(struct ext2_fs *fs, int rw);
 int ext2_set_discard(struct ext2_fs *fs, int on);
 int ext2_discard(struct ext2_fs *fs);
 void ext2_discard_commit_all(void);
@@ -1231,8 +1232,19 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
         int f = mnt_flags(flags);
         if (!(flags & (MS_NOATIME | MS_NODIRATIME | MS_RELATIME | MS_STRICTATIME)))
             f = (f & ~MNT_ATIME) | (m->flags & MNT_ATIME);
-        if (!(flags & MS_BIND) && ext2_of(m) && ext2_readonly(ext2_of(m)))
-            f |= MNT_RDONLY;            /* (the disk is read-only) */
+        if (!(flags & MS_BIND) && ext2_of(m)) {     /* (the filesystem itself too, as Linux: root's
+                                           remount,rw after the boot's e2fsck) */
+            if (!(f & MNT_RDONLY) && ext2_readonly(ext2_of(m))) {
+                int r = ext2_set_rw(ext2_of(m), 1);
+                if (r < 0)
+                    return r;
+            } else if ((f & MNT_RDONLY) && !ext2_readonly(ext2_of(m))) {
+                sys_sync();
+                int r = ext2_set_rw(ext2_of(m), 0);
+                if (r < 0)
+                    return r;
+            }
+        }
         m->flags = f;
         changed(&mount_changes);
         return 0;
@@ -1916,10 +1928,16 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
             return -EINVAL;
         if (c->phase != CTX_PICKED)
             return -EBUSY;
-        /* the filesystem's own options: none here change, but "ro" on a
-           disk mounted writable cannot be had */
-        if (c->pick && !c->ro && ext2_of(c->pick) && ext2_readonly(ext2_of(c->pick)))
-            return -EROFS;
+        /* the filesystem's own options: of them, only "ro" and "rw" change
+           anything: a disk filesystem made writable (the root, after the
+           boot's e2fsck: mount(8) takes this way) or read-only */
+        if (c->pick && ext2_of(c->pick) && !c->ro != !ext2_readonly(ext2_of(c->pick))) {
+            if (c->ro)
+                sys_sync();
+            int r = ext2_set_rw(ext2_of(c->pick), !c->ro);
+            if (r < 0)
+                return r;
+        }
         uint32_t dev = c->pick ? (c->pick->root->sb ? 0 : c->pick->root->dev) : c->made_dev;
         if (c->ro && dev && types[c->type].kind == K_TMPFS) {
             /* a RAM filesystem made read-only (systemd's credentials, once

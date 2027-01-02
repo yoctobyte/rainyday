@@ -102,6 +102,18 @@ cat > /mnt/etc/rc.rainyday <<'EOF'
 #!/bin/sh
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# the root came up read-only: e2fsck first (after a crash or a power cut it
+# repairs; a clean one it passes in a moment), then writable, as Linux's boot
+dev=$(findfs "$(awk '$2 == "/" {print $1}' /etc/fstab)" 2>/dev/null)
+if [ -b "$dev" ] && [ -x /sbin/e2fsck ]; then
+    e2fsck -p "$dev"; r=$?
+    if [ $((r & 2)) != 0 ]; then
+        echo "rc.rainyday: e2fsck repaired the root: restarting"; sleep 2; reboot -f
+    elif [ $r -ge 4 ]; then
+        echo "rc.rainyday: e2fsck cannot repair $dev by itself (exit $r). A shell: run e2fsck $dev, then exit to restart."
+        sh; reboot -f
+    fi
+fi
 mount -o remount,rw /
 mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
@@ -130,7 +142,7 @@ if [ "${RAINYDAY_INSTALL_PASSWORD:-}" != keep ]; then
     chroot /mnt passwd root
 fi
 
-initrd= root="root=UUID=$uuid"
+initrd= root="root=UUID=$uuid ro"
 if [ -n "$usb" ]; then
     echo "== the USB disk's initramfs"
     initrd="module2 /boot/initrd-usb initrd" root=      # (root= is a disk the kernel itself has)
@@ -161,7 +173,7 @@ mount -t sysfs sysfs /sys
 $start
 n=0
 while [ \$n -lt 60 ]; do
-    d=\$(findfs UUID=$uuid 2> /dev/null) && [ -b "\$d" ] && mount -t ext4 "\$d" /mnt 2> /dev/null && break
+    d=\$(findfs UUID=$uuid 2> /dev/null) && [ -b "\$d" ] && mount -t ext4 -o ro "\$d" /mnt 2> /dev/null && break
     n=\$((n + 1)); sleep 1
 done
 if [ ! -x /mnt/sbin/init ]; then
