@@ -2145,6 +2145,21 @@ static long file_trim(struct inode *ip, unsigned long arg)
     return copy_to_user(arg, r, sizeof r) < 0 ? -EFAULT : 0;
 }
 
+/* EXT4_IOC_RESIZE_FS (resize2fs, systemd-growfs): the new size in the
+   filesystem's blocks; CAP_SYS_RESOURCE, as Linux */
+#define EXT4_IOC_RESIZE_FS 0x40086610u
+static long file_resize(struct inode *ip, unsigned long arg)
+{
+    if (!capable(CAP_SYS_RESOURCE))
+        return -EPERM;
+    if (!ip->ops || !ip->ops->resize)
+        return -ENOTTY;
+    uint64_t n;
+    if (copy_from_user(&n, arg, sizeof n) < 0)
+        return -EFAULT;
+    return ip->ops->resize(ip, n);
+}
+
 static long file_fiemap(struct inode *ip, uint64_t req, unsigned long arg)
 {
     if (req == FIBMAP)
@@ -2286,6 +2301,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return file_fiemap(f->inode, req, arg);
     if (f->kind == FILE_INODE && req == 0xC0185879u)    /* FITRIM: struct fstrim_range { start, len, minlen } */
         return file_trim(f->inode, arg);
+    if (f->kind == FILE_INODE && req == EXT4_IOC_RESIZE_FS)
+        return file_resize(f->inode, arg);
     if (f->kind == FILE_SOCKET)
         current->net_use = f->sock->net;    /* (its namespace's interfaces) */
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)

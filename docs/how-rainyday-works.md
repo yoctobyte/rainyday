@@ -686,7 +686,7 @@ Honest notes for whoever reads further:
   and stop at a signal themselves.
 - **`vfork` is a full fork** with an MMU (correct, slower); the exit
   signal of `clone` is always SIGCHLD.
-- **cgroup v2 has three controllers** (cpu, with `cpu.max` but no `cpu.weight`; memory; pids; no io);
+- **cgroup v2 has five controllers** (cpu with `cpu.max` and `cpu.weight`, cpuset, io with `io.max`, memory, pids; no hugetlb, rdma or misc);
   **user namespaces** map ids only one to one and are made by the
   privileged only.
 - **No io_uring; eBPF for cgroups' device and packet rules only.**

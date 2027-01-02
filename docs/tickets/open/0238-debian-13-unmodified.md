@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner: kernel session
 created: 2026-12-29
-summary: Debian 13's unmodified nocloud image on Rainyday: it reaches multi-user, but /boot/efi (vfat), name lookup, systemd-sysctl and growfs fail.
+summary: Debian 13's unmodified nocloud image on Rainyday: it reaches multi-user with no failed unit (growfs and /sys/firmware/efi since 01-02); left /boot/efi (vfat), interface names, networkd BPF.
 ---
 
 (Numbered 0234 until 2026-12-30, as in the commits up to b8cec845: that number was
@@ -157,3 +157,15 @@ yardstick, as with any Linux kernel?).
   reproducible at a fixed build path (the path is in the binaries).
 - 2026-12-30: 12-30: landed 87d6cf76, with seven-run's default tree now sys-aj. Audacity 4 on sys-ak (0089): PASS, no stub calls left (remainder had flooded the log; once it even kept the window from appearing). Its splash draws (UpdateLayeredWindow). Its main window (1158x826) is one colour: Qt Quick's D3D11 RHI fails ('Failed to create RHI (backend 3)'), and Audacity's own GraphicsApiProvider ignores QT_QUICK_BACKEND. Audacity notes the failure in required_graphicsapi.dat and moves to opengl from the next start, so a two-start run is being tried (gl=1, Mesa).
 - 2026-12-30: 12-30: Audacity 4's main window draws with QSG_RHI_BACKEND=opengl (Mesa softpipe; Audacity's own provider leaves the choice to Qt while it is 'default'): its layout, toolbar shapes, timeline (with its painted labels), meter and the Getting started dialog. Qt Quick's Text items and its icon font are still blank, with QT_QPA_PLATFORM=windows:fontengine=gdi as well and with QT_QUICK_DEFAULT_TEXT_RENDER_TYPE=CurveRendering. The log has no font errors, only 'Unable to assign [undefined] to QFont' in AppMenuBar.qml and AppTitleBar.qml (its theme's fonts undefined). Next: the theme's font loading (QFontDatabase::addApplicationFont from resources, i.e. AddFontMemResourceEx under GDI), then the D3D11 RHI. Also seen: NtUserFlashWindowEx is not implemented (harmless).
+- 2027-01-02: growfs-root: ext4's online resize (EXT4_IOC_RESIZE_FS) is in
+  (ext2.c ext2_resize): growing only, as Linux, with the reserved descriptor
+  blocks of the resize inode taken when the groups need another block, as
+  Linux's add_new_gdb; no reserved block left (or no resize inode): EOPNOTSUPP
+  (Linux converts to meta_bg, which we do not mount). tools/resizetest.sh:
+  five kinds (ext4 1 KiB blocks across four new descriptor blocks, Debian's
+  feature set, no resize inode, ext2, ext4 to 9 GiB), each grown and filled,
+  e2fsck -fn clean; both kernels. Debian 13 on a 6 GiB disk: no failed unit.
+  /sys/firmware/efi: there when UEFI started the kernel (fw_platform_size;
+  efivars/ empty, efivarfs not offered: the runtime services are not used);
+  efifwtest by BIOS and by UEFI (GRUB, OVMF). Left: /boot/efi (the owner
+  question above), the interface names and networkd's BPF EINVAL.

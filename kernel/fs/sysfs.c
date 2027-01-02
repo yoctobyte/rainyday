@@ -1149,6 +1149,20 @@ static void dmi_string(const uint8_t *t, uint32_t tlen, int type, uint32_t k, ch
     }
 }
 
+/* /sys/firmware/efi: there when UEFI started the kernel, as Linux's (what
+   systemd, grub-install, bootctl and os-prober test to tell UEFI from BIOS).
+   fw_platform_size, and efivars/ empty: the firmware's runtime services
+   are not used, so efivarfs is not offered (its mount: ENODEV) and no
+   variable can be read or written (grub-install: "EFI variables are not
+   supported on this system", a warning; efibootmgr fails) */
+static void efi_files(void)
+{
+    if (!boot.efi)
+        return;
+    mkdirs("firmware/efi/efivars");
+    text("firmware/efi/fw_platform_size", "%d\n", boot.efi);
+}
+
 /* /sys/firmware/dmi/tables and /sys/class/dmi/id: the identity strings anyone may read (Linux's: the
    serial numbers and the UUID root's only, left out here) */
 static void dmi_files(void)
@@ -2381,6 +2395,7 @@ void sysfs_init(void)
     rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
     acpi_tables();
     dmi_files();
+    efi_files();
 
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);

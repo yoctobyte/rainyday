@@ -70,6 +70,8 @@ struct fs_ops {
        [start, start + len), in free runs of at least minlen bytes, told to
        its disk; the bytes told (or -EOPNOTSUPP, -EROFS ...) */
     long (*trim)(struct inode *ip, uint64_t start, uint64_t len, uint64_t minlen);
+    /* EXT4_IOC_RESIZE_FS: grow the filesystem to blocks (of its own size) */
+    long (*resize)(struct inode *ip, uint64_t blocks);
 };
 
 #define MAGIC_TEXT 1

@@ -3894,6 +3894,8 @@ static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_ran
     return r;
 }
 
+static long ext2_resize(struct inode *ip, uint64_t want);
+
 static struct fs_ops ext2_ops = {
     .tmpfile = 1,
     .create = ext2_create,
@@ -3912,6 +3914,7 @@ static struct fs_ops ext2_ops = {
     .seek_data = ext2_seek_data,
     .fiemap = ext2_fiemap,
     .trim = ext2_trim,
+    .resize = ext2_resize,
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,
@@ -4109,6 +4112,337 @@ static void keeper_start(void)
         frames_low = frames_total() / 16;
 }
 
+/* the system zone from the descriptors (mount, and after a resize): a new
+   array, put in place whole (a reader of the old one never sleeps in it) */
+static int zones_build(struct ext2_fs *f)
+{
+    struct zone *zs;
+    if ((uint64_t)f->ngroups * 4 * sizeof *zs > 64ull << 20 || !(zs = kmalloc((uint64_t)f->ngroups * 4 * sizeof *zs)))
+        return -ENOMEM;
+    uint32_t gdt = (f->ngroups * f->desc_size + f->bsize - 1) / f->bsize, n = 0;
+    for (uint32_t g = 0; g < f->ngroups; g++) {
+        struct ext2_gd *gd;
+        struct buf *gb = gd_get(f, g, &gd);
+        if (!gb) {
+            kfree(zs);
+            return f->complained ? -EUCLEAN : -EIO;
+        }
+        uint32_t first = f->first_data_block + g * f->bpg;
+        if (has_super(f, g))
+            zs[n++] = (struct zone){ g ? first : 0, first + 1 + gdt + f->reserved_gdt };
+        zs[n++] = (struct zone){ ld32(gd->block_bitmap), ld32(gd->block_bitmap) + 1 };
+        zs[n++] = (struct zone){ ld32(gd->inode_bitmap), ld32(gd->inode_bitmap) + 1 };
+        zs[n++] = (struct zone){ ld32(gd->inode_table), ld32(gd->inode_table) + f->itable_blocks };
+        brelse(gb);
+    }
+    struct zone *old = f->zones;
+    f->zones = zs;
+    f->nzones = n;
+    zones_sort(f);
+    kfree(old);
+    return 0;
+}
+
+/* ---- online resize: EXT4_IOC_RESIZE_FS (resize2fs, systemd-growfs) ----
+   Growing only, as Linux (shrinking is resize2fs's, unmounted). Under the
+   allocation lock: nothing is handed out meanwhile. In this order, each
+   step on the disk before the next (a power cut in between leaves the old
+   filesystem whole; e2fsck finds at worst unused blocks past its end):
+   1. the last group's new blocks, then each new group: its bitmaps (and
+      inode table zeroed, for ext2/3 without uninit_bg), its descriptor;
+      with a superblock copy, the copy's reserved descriptor blocks, listed
+      in the resize inode (7) as mke2fs lists them;
+   2. a descriptor block more: the first reserved one becomes it (and its
+      copies in each group with a superblock), as Linux's add_new_gdb;
+   3. the superblock's counts, then every copy of it and the descriptors.
+   A new group's metadata is at its own start (flex_bg allows anywhere).
+   What we do not do is refused: no reserved descriptor block left, or none
+   at all (Linux converts to meta_bg then, which we do not mount): EOPNOTSUPP;
+   2^32 blocks or more: EFBIG. */
+#define COMPAT_RESIZE_INODE 0x0010
+#define RESIZE_INO          7
+
+static void bit_set(uint8_t *m, uint32_t i) { m[i / 8] |= (uint8_t)(1 << (i % 8)); }
+
+/* the resize inode's i_blocks (512-byte units): its double indirect block,
+   each reserved descriptor block (an indirect block for its copies) and the
+   copies in every group with a superblock after group 0 */
+static int resize_inode_fix(struct ext2_fs *fs, uint32_t ngroups, uint32_t reserved, uint32_t drop_at)
+{
+    uint32_t blk, off, copies = 0;
+    for (uint32_t g = 1; g < ngroups; g++)
+        copies += has_super(fs, g);
+    if (inode_loc(fs, RESIZE_INO, &blk, &off) < 0)
+        return -EIO;
+    struct buf *b = fsread(fs, blk);
+    if (!b)
+        return -EIO;
+    struct ext2_inode *r = (struct ext2_inode *)(b->data + off);
+    uint32_t dind = ld32(r->block[13]);
+    if (drop_at != ~0u) {               /* the reserved block that became a descriptor block: out of the list */
+        struct buf *db = dind && block_ok(fs, dind) ? fsread(fs, dind) : 0;
+        if (!db) {
+            brelse(b);
+            return corrupt(fs, RESIZE_INO, "resize inode");
+        }
+        ((dle32 *)db->data)[drop_at % (fs->bsize / 4)] = dsk32(0);
+        bdirty(db);
+        brelse(db);
+    }
+    uint64_t n = ((uint64_t)(dind != 0) + (uint64_t)reserved * (1 + copies)) * (fs->bsize / 512);
+    r->blocks = to_le32((uint32_t)n);
+    *(dle16 *)(r->osd2 + OSD2_BLOCKS_HI) = dsk16((uint32_t)(n >> 32));
+    inode_csum(fs, RESIZE_INO, b->data + off);
+    bdirty(b);
+    brelse(b);
+    return 0;
+}
+
+static long ext2_resize(struct inode *ip, uint64_t want)
+{
+    struct ext2_fs *fs = ip->sb;
+    if (fs->readonly || fs->gone)
+        return -EROFS;
+    if (want < fs->blocks_count) {
+        kprintf("%s: can't shrink a mounted filesystem (%u to %llu blocks)\n", fs->kind, fs->blocks_count,
+                (unsigned long long)want);
+        return -EINVAL;
+    }
+    if (want >= 0xFFFFFFFFull)
+        return -EFBIG;
+    if (want * (fs->bsize / 512) > fs->bdev->sectors)
+        return -ENOSPC;                 /* (past the device's end: Linux can't read the last block) */
+    elock(&fs->alloc);
+    uint32_t bs = fs->bsize, per = bs / fs->desc_size, fdb = fs->first_data_block;
+    uint32_t oldn = fs->blocks_count, oldg = fs->ngroups, newn = (uint32_t)want;
+    uint32_t gdt_old = (oldg + per - 1) / per;
+    uint32_t newg = (newn - fdb + fs->bpg - 1) / fs->bpg;
+    long err = 0;
+    /* a last group too small for its own metadata and some data: left out */
+    for (;;) {
+        if (newg <= oldg)
+            break;
+        uint32_t gdt = (newg + per - 1) / per, last = newn - fdb - (newg - 1) * fs->bpg;
+        uint32_t over = (has_super(fs, newg - 1) ? 1 + gdt + fs->reserved_gdt - (gdt - gdt_old) : 0) + 2 + fs->itable_blocks;
+        if (last >= over + 50)
+            break;
+        newg--;
+        newn = fdb + newg * fs->bpg;
+    }
+    if (newg < oldg || newn <= oldn) {  /* (the old last group's room, not more) */
+        newg = oldg;
+        uint32_t room = fdb + oldg * fs->bpg;
+        newn = (uint32_t)want < room ? (uint32_t)want : room;
+    }
+    if (newn == oldn) {
+        eunlock(&fs->alloc);
+        return 0;
+    }
+    uint32_t gdt_new = (newg + per - 1) / per, more = gdt_new - gdt_old;
+    struct buf *sbb = fsread(fs, fs->sb_block);
+    if (!sbb) {
+        eunlock(&fs->alloc);
+        return -EIO;
+    }
+    int rinode = (ld32(*(dle32 *)sb_field(fs, sbb, 0x5C)) & COMPAT_RESIZE_INODE) && fs->reserved_gdt;
+    brelse(sbb);
+    if (more && (!rinode || more > fs->reserved_gdt)) {
+        eunlock(&fs->alloc);
+        kprintf("%s: no reserved descriptor blocks left to grow past %u groups (meta_bg not supported)\n",
+                fs->kind, gdt_old * per);
+        return -EOPNOTSUPP;
+    }
+    uint32_t resv_new = fs->reserved_gdt - more;
+    uint64_t added = 0;
+    /* 1a. the old last group: up to its new end */
+    {
+        uint32_t g = oldg - 1, first = fdb + g * fs->bpg;
+        uint32_t was = oldn - first, now = (newn - first < fs->bpg ? newn - first : fs->bpg);
+        if (now > was) {
+            struct ext2_gd *gd;
+            struct buf *gb = gd_get(fs, g, &gd);
+            if (!gb) {
+                err = -EIO;
+                goto out;
+            }
+            if (!(ld16(gd->flags) & BG_BLOCK_UNINIT)) {
+                struct buf *bm = fsread(fs, ld32(gd->block_bitmap));
+                if (!bm) {
+                    brelse(gb);
+                    err = -EIO;
+                    goto out;
+                }
+                for (uint32_t i = was; i < now; i++)
+                    bm->data[i / 8] &= (uint8_t)~(1 << (i % 8));
+                bitmap_csum(fs, gd, bm, 0);
+                bdirty(bm);
+                brelse(bm);
+            }
+            gd->free_blocks = dsk16(ld16(gd->free_blocks) + (now - was));
+            gd_dirty(fs, gb, g, gd);
+            brelse(gb);
+            added += now - was;
+        }
+    }
+    /* 1b. the new groups: their descriptors go in the primary descriptor
+       blocks, a new block of them in what was the first reserved one */
+    for (uint32_t k = gdt_old; k < gdt_new; k++) {
+        struct buf *nb = fszero(fs, fs->gdt_block + k);
+        if (!nb) {
+            err = -EIO;
+            goto out;
+        }
+        bdirty(nb);
+        brelse(nb);
+    }
+    fs->ngroups = newg;                 /* (gd_get takes them now; nothing allocates: the lock is held) */
+    for (uint32_t g = oldg; g < newg && !err; g++) {
+        uint32_t first = fdb + g * fs->bpg, n = (g == newg - 1) ? newn - first : fs->bpg;
+        uint32_t meta = has_super(fs, g) ? 1 + gdt_new + resv_new : 0;
+        uint32_t bb = first + meta, ib = bb + 1, it = ib + 1, used = meta + 2 + fs->itable_blocks;
+        struct buf *bm = fszero(fs, bb), *im = fszero(fs, ib);
+        if (!bm || !im) {
+            if (bm) brelse(bm);
+            if (im) brelse(im);
+            err = -EIO;
+            break;
+        }
+        for (uint32_t i = 0; i < used; i++)
+            bit_set(bm->data, i);
+        for (uint32_t i = n; i < bs * 8; i++)
+            bit_set(bm->data, i);
+        for (uint32_t i = fs->ipg; i < bs * 8; i++)
+            bit_set(im->data, i);
+        int lazy = fs->csum || fs->gdt_csum;
+        if (!lazy)
+            for (uint32_t i = 0; i < fs->itable_blocks && !err; i++) {
+                struct buf *z = fszero(fs, it + i);
+                if (!z)
+                    err = -EIO;
+                else {
+                    bdirty(z);
+                    brelse(z);
+                }
+            }
+        uint32_t per_blk = bs / fs->desc_size;
+        struct buf *gb = fsread(fs, fs->gdt_block + g / per_blk);
+        if (!gb || err) {
+            if (gb) brelse(gb);
+            brelse(bm);
+            brelse(im);
+            err = err ? err : -EIO;
+            break;
+        }
+        struct ext2_gd *gd = (struct ext2_gd *)(gb->data + (g % per_blk) * fs->desc_size);
+        memset(gd, 0, fs->desc_size);
+        gd->block_bitmap = dsk32(bb);
+        gd->inode_bitmap = dsk32(ib);
+        gd->inode_table = dsk32(it);
+        gd->free_blocks = dsk16(n - used);
+        gd->free_inodes = dsk16(fs->ipg);
+        gd->flags = dsk16(lazy ? BG_INODE_UNINIT : 0);    /* (no flags without uninit_bg, as mke2fs) */
+        if (lazy)
+            gd->itable_unused = dsk16(fs->ipg);
+        bitmap_csum(fs, gd, bm, 0);
+        bitmap_csum(fs, gd, im, 1);
+        bdirty(bm);
+        bdirty(im);
+        brelse(bm);
+        brelse(im);
+        gd_dirty(fs, gb, g, gd);
+        brelse(gb);
+        /* a superblock copy here: its reserved descriptor blocks, listed in
+           each primary reserved block (their indirect block), as mke2fs */
+        if (meta && rinode) {
+            uint32_t idx = 0;
+            for (uint32_t j = 1; j < g; j++)
+                idx += has_super(fs, j);
+            for (uint32_t i = 0; i < resv_new && !err; i++) {
+                uint32_t pblk = fs->gdt_block + gdt_new + i;
+                struct buf *z = fszero(fs, first + 1 + gdt_new + i), *ind = fsread(fs, pblk);
+                if (!z || !ind)
+                    err = -EIO;
+                else if (idx < bs / 4)
+                    ((dle32 *)ind->data)[idx] = dsk32(first + 1 + gdt_new + i);
+                if (z) { bdirty(z); brelse(z); }
+                if (ind) { bdirty(ind); brelse(ind); }
+            }
+        }
+        added += n - used;
+    }
+    if (!err)
+        err = bsync_dev(fs->bdev);
+    if (err) {
+        fs->ngroups = oldg;             /* (the superblock still says the old size: the new groups are not there) */
+        goto out;
+    }
+    /* 2. the reserved blocks that became descriptor blocks: out of the resize inode */
+    if (rinode)
+        for (uint32_t k = gdt_old; k < gdt_new && !err; k++)
+            err = resize_inode_fix(fs, newg, fs->reserved_gdt - (k - gdt_old) - 1, k);
+    if (rinode && !err)
+        err = resize_inode_fix(fs, newg, resv_new, ~0u);
+    /* 3. the superblock */
+    sbb = err ? 0 : fsread(fs, fs->sb_block);
+    if (!sbb) {
+        err = err ? err : -EIO;
+        fs->ngroups = oldg;
+        goto out;
+    }
+    uint32_t addi = (newg - oldg) * fs->ipg;
+    uint64_t rb = ld32(*(dle32 *)sb_field(fs, sbb, 8));
+    *(dle32 *)sb_field(fs, sbb, 0) = dsk32(fs->inodes_count + addi);
+    *(dle32 *)sb_field(fs, sbb, 4) = dsk32(newn);
+    *(dle32 *)sb_field(fs, sbb, 8) = dsk32((uint32_t)(rb * newn / oldn));
+    *(dle32 *)sb_field(fs, sbb, 12) = dsk32(ld32(*(dle32 *)sb_field(fs, sbb, 12)) + (uint32_t)added);
+    *(dle32 *)sb_field(fs, sbb, 16) = dsk32(ld32(*(dle32 *)sb_field(fs, sbb, 16)) + addi);
+    *(dle16 *)sb_field(fs, sbb, 0xCE) = dsk16(resv_new);
+    sb_dirty(fs, sbb);
+    fs->blocks_count = newn;
+    fs->inodes_count += addi;
+    fs->reserved_gdt = resv_new;
+    fs->meta_end = fs->gdt_block + gdt_new;
+    /* the copies: superblock (its group's number in it) and descriptors */
+    for (uint32_t g = 1; g < newg && !err; g++) {
+        if (!has_super(fs, g))
+            continue;
+        uint32_t first = fdb + g * fs->bpg;
+        struct buf *c = fszero(fs, first);
+        if (!c) {
+            err = -EIO;
+            break;
+        }
+        memcpy(c->data, sb_field(fs, sbb, 0), 1024);
+        *(dle16 *)(c->data + 0x5A) = dsk16(g);
+        if (fs->csum)
+            *(dle32 *)(c->data + 0x3FC) = dsk32(crc32c(0xFFFFFFFFu, c->data, 0x3FC));
+        bdirty(c);
+        brelse(c);
+        for (uint32_t k = 0; k < gdt_new && !err; k++) {
+            struct buf *src = fsread(fs, fs->gdt_block + k), *dst = src ? fszero(fs, first + 1 + k) : 0;
+            if (!dst)
+                err = -EIO;
+            else {
+                memcpy(dst->data, src->data, bs);
+                bdirty(dst);
+                brelse(dst);
+            }
+            if (src)
+                brelse(src);
+        }
+    }
+    brelse(sbb);
+    if (!err)
+        err = zones_build(fs);
+    int e2 = bsync_dev(fs->bdev);
+    err = err ? err : e2;
+    if (!err)
+        kprintf("%s: %s resized: %u to %u blocks (%u groups)\n", fs->kind, fs->bdev->name, oldn, newn, newg);
+out:
+    eunlock(&fs->alloc);
+    return err;
+}
+
 int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inode **root)
 {
     uint8_t *sb = kmalloc(1024);
@@ -4193,32 +4527,11 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
         kfree(f);
         return r;
     }
-    if ((uint64_t)f->ngroups * 4 * sizeof *f->zones > 64ull << 20 ||
-        !(f->zones = kmalloc((uint64_t)f->ngroups * 4 * sizeof *f->zones))) {
+    r = zones_build(f);
+    if (r < 0) {
         kfree(f);
-        return -ENOMEM;
+        return r;
     }
-    uint32_t gdt = (f->ngroups * f->desc_size + f->bsize - 1) / f->bsize;
-    for (uint32_t g = 0; g < f->ngroups; g++) {
-        struct ext2_gd *gd;
-        struct buf *gb = gd_get(f, g, &gd);
-        if (!gb) {
-            r = f->complained ? -EUCLEAN : -EIO;
-            kfree(f->zones);
-            kfree(f);
-            return r;
-        }
-        struct zone *z = f->zones + f->nzones;
-        uint32_t first = f->first_data_block + g * f->bpg;
-        if (has_super(f, g))
-            *z++ = (struct zone){ g ? first : 0, first + 1 + gdt + f->reserved_gdt };
-        *z++ = (struct zone){ ld32(gd->block_bitmap), ld32(gd->block_bitmap) + 1 };
-        *z++ = (struct zone){ ld32(gd->inode_bitmap), ld32(gd->inode_bitmap) + 1 };
-        *z++ = (struct zone){ ld32(gd->inode_table), ld32(gd->inode_table) + f->itable_blocks };
-        f->nzones = (uint32_t)(z - f->zones);
-        brelse(gb);
-    }
-    zones_sort(f);
     struct inode *ip = iget_err(f, ROOT_INO, &r);
     if (!ip || (ip->mode & S_IFMT) != S_IFDIR) {
         if (ip)

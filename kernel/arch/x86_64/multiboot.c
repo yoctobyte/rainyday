@@ -109,6 +109,12 @@ static int read_v2(const uint8_t *info)
                 boot.fb_bsize = t[37];
             }
             break;
+        case 11:                        /* the EFI system table: GRUB started us under UEFI */
+            boot.efi = boot.efi ? boot.efi : 32;
+            break;
+        case 12:
+            boot.efi = 64;
+            break;
         case 14:                        /* the ACPI 1.0 root pointer, copied */
         case 15:                        /* ACPI 2.0 and later (preferred) */
             if (type == 15 || !boot.rsdp_len) {
@@ -160,6 +166,7 @@ static int read_pvh(const uint8_t *si)
    screen as the stub left it, the ACPI root pointer */
 static int take_efi(void)
 {
+    boot.efi = 64;
     if (efi_info.nmmap) {
         memcpy(boot.mmap, efi_info.mmap, sizeof boot.mmap);
         boot.nmmap = efi_info.nmmap;

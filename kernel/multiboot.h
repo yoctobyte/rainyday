@@ -67,6 +67,7 @@ struct bootinfo {
     struct { uint32_t width, height; } modes[BOOT_MODES];
     uint32_t edid_len;              /* the monitor's EDID: base block and one extension */
     uint8_t edid[256];
+    int efi;                        /* started by UEFI (boot services used, then ended): its word size, 64 or 32; 0: not (BIOS, PVH, DT) */
 };
 
 extern struct bootinfo boot;
