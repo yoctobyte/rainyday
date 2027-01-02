@@ -306,6 +306,7 @@ struct proc {
     uint8_t frozen;             /* stopped there, in cgroup_freeze_wait */
     int ioprio;                 /* ioprio_set's value, kept and reported */
     int sched_skip;             /* turns given up so far (a positive nice) */
+    unsigned sched_turn;        /* turns had: nice's parts of a turn by it */
     int slice_left;             /* ticks left in this turn (a negative nice) */
     int policy;                 /* SCHED_OTHER 0, FIFO 1, RR 2, BATCH 3, IDLE 5 */
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */

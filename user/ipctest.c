@@ -137,8 +137,11 @@ static void test_shm(void)
     check("occupied", shmat(id, want, 0) == (void *)-1 && errno == EINVAL);
     check("unaligned", shmat(id, want + 4097, 0) == (void *)-1 && errno == EINVAL);
     shmdt(at);
-    at = shmat(id, want + 4097, SHM_RND);       /* (down to a page, or on MIPS to what its cache asks for) */
-    check("SHM_RND", at == want + 4096 || at == want);
+    at = shmat(id, want + 4097, SHM_RND);       /* (down to SHMLBA: a page, or 256 KiB on MIPS) */
+    check("SHM_RND", at == (char *)(((unsigned long)want + 4097) / SHMLBA * SHMLBA));
+    shmdt(at);
+    at = shmat(id, want + SHMLBA + SHMLBA / 2 + 1, SHM_RND);
+    check("SHM_RND to SHMLBA", at == want + SHMLBA);
     shmdt(at);
     shmctl(id, IPC_RMID, 0);
 

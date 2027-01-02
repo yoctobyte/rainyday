@@ -382,10 +382,17 @@ long sys_shmat(int id, uint64_t addr, int flag)
         return -EINVAL;
     if (!allowed(&s->p, (flag & SHM_RDONLY) ? 4 : 6))
         return -EACCES;
-    if (addr & (PAGE_SIZE - 1)) {
+#ifdef ARCH_SHMLBA
+    uint64_t lba = ARCH_SHMLBA;
+#else
+    uint64_t lba = PAGE_SIZE;
+#endif
+    if (lba < (colour_mask + 1ULL) * PAGE_SIZE)
+        lba = (colour_mask + 1ULL) * PAGE_SIZE;         /* (where a file's first page may be: mm.h) */
+    if (addr & (lba - 1)) {
         if (!(flag & SHM_RND))
             return -EINVAL;
-        addr &= ~((colour_mask + 1ULL) * PAGE_SIZE - 1);       /* (where a file's first page may be: mm.h) */
+        addr &= ~(lba - 1);
     }
     int prot = PROT_READ | ((flag & SHM_RDONLY) ? 0 : PROT_WRITE) | ((flag & SHM_EXEC) ? PROT_EXEC : 0);
     int mflags = MAP_SHARED;

@@ -3565,6 +3565,14 @@ static long sys_socketcall(struct trapframe *tf, unsigned which, uint64_t args)
         return -EFAULT;
     for (int i = 0; i < calls[which].n; i++)
         a[i] = get_word(b + i * UWORD);
+#ifdef ARCH_OWN_NUMBERS                 /* (mips's flags, types and options, in memory here) */
+    uint32_t w[6];
+    for (int i = 0; i < 6; i++)
+        w[i] = (uint32_t)a[i];
+    arch_args_in(calls[which].nr, w, 0);
+    for (int i = 0; i < 6; i++)
+        a[i] = w[i];
+#endif
     long r = dispatch_args(tf, calls[which].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
     if (which == 3)
         current->no_restart = 1;        /* (connect: never made twice; signal.c) */

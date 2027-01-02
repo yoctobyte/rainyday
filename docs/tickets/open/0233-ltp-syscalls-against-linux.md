@@ -335,4 +335,18 @@ by its errno.
 Not a fault: kill11 timed out on x86-64 only, for its initramfs's busybox sh
 ignores SIGQUIT, and the test's children inherit that.
 
+The whole list on mips (24Kf, 256 MiB, 2027-01-02): 1552 run, no panic, 991
+pass, 336 skipped. What only mips did wrong:
+- socketcall took its arguments untranslated: a datagram socket was asked for
+  as a stream one, accept4's flags and the options were others
+- MAP_LOCKED was ignored (powerpc too), MAP_SHARED_VALIDATE let any flag
+  through (powerpc too); shmat kept to pages, not to SHMLBA (256 KiB)
+- a misaligned access where nothing is mapped: SIGBUS, Linux's is SIGSEGV
+- TCGETA: ENOTTY (powerpc too)
+And on every arch: nice counted in steps of 4 or 5 (-1 and -2 had the same
+share of the CPU, nice05 passed by chance); each step tells now.
+Left there: Linux has 128 signals on mips, here 64: signals 65 to 127 are
+EINVAL (some 50 tests warn of it, rt_sigaction01 and 02, sighold02, ptrace05
+fail). sync_file_range01 passes 64-bit numbers as one word: the test's fault.
+
 Open: getrusage tells no memory use (ru_maxrss 0: getrusage03).

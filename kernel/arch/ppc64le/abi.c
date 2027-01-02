@@ -14,6 +14,7 @@ static const struct { uint32_t its, common; } own[] = {
     { 0x2000741D, 0x5409 }, { 0x2000741E, 0x540A }, { 0x2000741F, TCFLSH },    /* TCSBRK, TCXONC */
     { 0x80087467, TIOCSWINSZ }, { 0x40087468, TIOCGWINSZ }, { 0x40047473, TIOCOUTQ },
     { 0x80047476, TIOCSPGRP }, { 0x40047477, TIOCGPGRP }, { 0x20005441, TIOCGPTPEER },
+    { 0x40147417, 0x5405 }, { 0x5405, 0xFFFFFFFFu },     /* TCGETA; that number: nothing here */
 };
 
 uint64_t arch_ioctl(uint64_t r)

@@ -110,15 +110,9 @@ static uint32_t fcntl_cmd(uint32_t c)
     return c;
 }
 
-void args_in(struct trapframe *tf)
+/* call nr's numbers made the common ones, in place (args_in, and socketcall's from memory) */
+void arch_args_in(uint32_t nr, uint32_t *a, uint32_t sp)
 {
-    uint32_t nr = tf->x[2], *a = tf->arg;
-    a[0] = tf->x[4];
-    a[1] = tf->x[5];
-    a[2] = tf->x[6];
-    a[3] = tf->orig_a3;
-    a[4] = a[5] = a[6] = 0;
-    copy_from_user(&a[4], (uint64_t)tf->x[29] + 16, 12);        /* (no stack there: a call that has so many fails by itself) */
     for (unsigned i = 0; i < sizeof args / sizeof args[0]; i++) {
         if (args[i].nr != nr)
             continue;
@@ -142,11 +136,23 @@ void args_in(struct trapframe *tf)
             }
             break;
         case PIPE:                      /* the two descriptors come back in registers: by way of the stack below its end */
-            *v = (tf->x[29] - 64) & ~7u;
+            *v = (sp - 64) & ~7u;
             break;
         }
         return;
     }
+}
+
+void args_in(struct trapframe *tf)
+{
+    uint32_t nr = tf->x[2], *a = tf->arg;
+    a[0] = tf->x[4];
+    a[1] = tf->x[5];
+    a[2] = tf->x[6];
+    a[3] = tf->orig_a3;
+    a[4] = a[5] = a[6] = 0;
+    copy_from_user(&a[4], (uint64_t)tf->x[29] + 16, 12);        /* (no stack there: a call that has so many fails by itself) */
+    arch_args_in(nr, a, tf->x[29]);
 }
 
 uint64_t tf_arg_raw(const struct trapframe *tf, int i)
@@ -190,7 +196,7 @@ void syscall_result(struct trapframe *tf, uint32_t v)
 /* 'T' and what is not made of parts: numbers of its own, whole */
 static const struct { uint32_t its, common; } own[] = {
     { 0x6601, FIOCLEX }, { 0x6602, FIONCLEX }, { 0x667D, FIOASYNC }, { 0x667E, FIONBIO }, { 0x467F, FIONREAD },
-    { 0x5405, 0x5409 }, { 0x5406, 0x540A }, { 0x5407, TCFLSH }, { 0x5486, 0x5425 },             /* TCSBRK, TCXONC; TCSBRKP */
+    { 0x5401, 0x5405 }, { 0x5405, 0x5409 }, { 0x5406, 0x540A }, { 0x5407, TCFLSH }, { 0x5486, 0x5425 },             /* TCSBRK, TCXONC; TCSBRKP */
     { 0x540D, TCGETS }, { 0x540E, TCSETS }, { 0x540F, TCSETSW }, { 0x5410, TCSETSF },
     { 0x740D, 0x540C }, { 0x740E, 0x540D }, { 0x7472, TIOCOUTQ }, { 0x5472, 0x5412 }, { 0x5470, 0x5420 },
     { 0x741D, 0x5415 }, { 0x741B, 0x5416 }, { 0x741C, 0x5417 }, { 0x741A, 0x5418 },             /* TIOCMGET, MBIS, MBIC, MSET */

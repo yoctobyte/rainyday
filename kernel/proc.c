@@ -695,18 +695,19 @@ void scheduler(void)
             }
         }
         /* round robin, in the queue's order; a process with a positive
-           nice passes up to nice / 5 turns (nice 19: it runs one turn in
-           five) while another can run */
+           nice passes up nice / 3 turns, on average (each step of it
+           tells), while another can run: nice 19 runs about one in 7 */
         for (struct proc *q = rq_head; !p && q; q = q->rq_next) {
             if ((q->cpus_allowed && !(q->cpus_allowed & me)) || __atomic_load_n(&q->on_cpu, __ATOMIC_ACQUIRE))
                 continue;
             if (!first)
                 first = q;
-            if (q->nice > 0 && q->sched_skip < q->nice / 5 + 1) {
+            if (q->nice > 0 && q->sched_skip < (q->nice + (int)(q->sched_turn % 3)) / 3) {
                 q->sched_skip++;
                 continue;
             }
             q->sched_skip = 0;
+            q->sched_turn++;
             p = q;
         }
         if (!p)
@@ -743,7 +744,7 @@ void scheduler(void)
         spin_unlock(&sched_lock);
         c->cur = p;
         c->need_resched = 0;
-        p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
+        p->slice_left = p->nice < 0 ? 1 + (-p->nice + (int)(p->sched_turn % 4)) / 4 : 1;     /* -20: 6 ticks, -1: 5 in 4 turns */
         if (p->rt_prio)                 /* FIFO: until it blocks; RR: 100 ms */
             p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
         uvm_switch(p->mm);

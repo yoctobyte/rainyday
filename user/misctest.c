@@ -37,6 +37,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <utime.h>
+#include <termios.h>
 
 static int bad;
 
@@ -366,8 +367,68 @@ static void on_usr2(int sig)
 }
 
 /* the argument checks Linux makes that LTP found missing (0233) */
+static long status_kb(const char *name)
+{
+    char l[200];
+    long v = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(l, sizeof l, f))
+        if (strncmp(l, name, strlen(name)) == 0)
+            v = atol(l + strlen(name));
+    if (f)
+        fclose(f);
+    return v;
+}
+
+/* numbers that are an arch's own: a flag or call that the port took for
+   another, or for nothing (LTP on mips) */
+static void own_numbers(void)
+{
+    long pg = sysconf(_SC_PAGESIZE);
+    /* MAP_LOCKED locks (mips and powerpc: ignored), and a flag nobody has is told */
+    long had = status_kb("VmLck:");
+    char *p = mmap(0, (size_t)(4 * pg), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_LOCKED, -1, 0);
+    check("MAP_LOCKED", p != MAP_FAILED && status_kb("VmLck:") - had == 4 * pg / 1024);
+    munmap(p, (size_t)(4 * pg));
+    int m = (int)syscall(SYS_memfd_create, "own", 0);
+    errno = 0;
+    check("MAP_SHARED_VALIDATE with an unknown flag", ftruncate(m, pg) == 0 &&
+          mmap(0, (size_t)pg, PROT_READ, 3 | 0x800000, m, 0) == MAP_FAILED && errno == EOPNOTSUPP);
+    close(m);
+    /* TCGETA, the old struct termio */
+#ifdef __powerpc__
+    unsigned long tcgeta = 0x40147417;
+#else
+    unsigned long tcgeta = TCGETA;
+#endif
+    int t = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+    if (t >= 0) {
+        struct { unsigned short i, o, c, l; unsigned char line, cc[31]; } o;
+        struct termios n;
+        memset(&o, 0xFF, sizeof o);
+        check("TCGETA", ioctl(t, tcgeta, &o) == 0 && tcgetattr(t, &n) == 0 && o.i == (unsigned short)n.c_iflag &&
+              o.o == (unsigned short)n.c_oflag && o.l == (unsigned short)n.c_lflag && o.cc[0] == n.c_cc[0] &&
+              o.cc[1] == n.c_cc[1] && o.cc[3] == n.c_cc[3]);
+        errno = 0;
+        check("... a bad address", ioctl(t, tcgeta, 8L) == -1 && errno == EFAULT);
+        close(t);
+    }
+    /* a word at an odd address where nothing is: SIGSEGV, not SIGBUS */
+    int st;
+    fflush(stdout);
+    pid_t c = fork();
+    if (c == 0) {
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
+        volatile int *volatile bad = (volatile int *)5;
+        _exit(*bad ? 1 : 2);
+    }
+    check("a misaligned read of nothing: SIGSEGV", waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+}
+
 static void ltp_checks(const char *dir)
 {
+    own_numbers();
     char path[300];
     snprintf(path, sizeof path, "%s/ltpchk.%d", dir, getpid());
     long pg = sysconf(_SC_PAGESIZE);

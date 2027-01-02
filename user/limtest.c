@@ -44,6 +44,44 @@ static long spin(int ms)
            ru.ru_stime.tv_usec / 1000;
 }
 
+/* CPU time of one at nice a and one at nice b, both on CPU 0 for ms: does
+   the first get more? Each step of nice tells (-1 and -2 were the same) */
+static int more(int a, int b, int ms)
+{
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    int go[2], r[2][2];
+    long cpu[2] = { -1, -1 };
+    if (pipe(go) < 0)
+        return 0;
+    for (int k = 0; k < 2; k++) {
+        if (pipe(r[k]) < 0)
+            return 0;
+        if (fork() == 0) {
+            char c;
+            close(go[1]);
+            if (setpriority(PRIO_PROCESS, 0, k ? b : a) || sched_setaffinity(0, sizeof one, &one) || read(go[0], &c, 1))
+                _exit(1);
+            long t = spin(ms);
+            _exit(write(r[k][1], &t, sizeof t) != sizeof t);
+        }
+        close(r[k][1]);
+    }
+    close(go[0]);
+    close(go[1]);
+    for (int k = 0; k < 2; k++) {
+        if (read(r[k][0], &cpu[k], sizeof cpu[k]) != sizeof cpu[k])
+            cpu[k] = -1;
+        close(r[k][0]);
+        wait(0);
+    }
+    if (cpu[1] > 0 && cpu[0] > cpu[1] + cpu[1] / 20)
+        return 1;
+    printf("limtest: nice %d got %ld ms, nice %d got %ld ms\n", a, cpu[0], b, cpu[1]);
+    return 0;
+}
+
 int main(void)
 {
     struct rlimit rl;
@@ -140,6 +178,9 @@ int main(void)
         printf("limtest: nice 0 got %ld ms, nice 19 got %ld ms\n", cpu[0], cpu[1]);
         check("nice 19 gets less CPU", 0);
     }
+    check("nice -2 gets more than -1", more(-2, -1, 2000));
+    check("nice 0 gets more than 1", more(0, 1, 2000));
+    check("nice 1 gets more than 2", more(1, 2, 2000));
     if (!bad)
         printf("limtest: ok\n");
     return bad;

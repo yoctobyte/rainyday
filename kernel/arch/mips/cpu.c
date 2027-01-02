@@ -115,6 +115,10 @@ static int fault_signal(const struct trapframe *tf, int *code)
     case EXC_ADEL: case EXC_ADES:
         if (tf->addr >= USER_TOP)       /* (the kernel's half: no such page to a program) */
             return SIGSEGV;
+        if (!uvm_find(current, tf->addr)) {     /* (insn_emulate met no page there: Linux's SIGSEGV too) */
+            *code = 1;
+            return SIGSEGV;
+        }
         return SIGBUS;                  /* BUS_ADRALN */
     case EXC_MOD: case EXC_TLBL: case EXC_TLBS: case EXC_NO_EXEC:
         *code = uvm_find(current, tf->addr) ? 2 : 1;    /* SEGV_ACCERR, SEGV_MAPERR */

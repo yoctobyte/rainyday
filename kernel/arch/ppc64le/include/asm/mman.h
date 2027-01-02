@@ -10,5 +10,9 @@
 #define MAP_GROWSDOWN       0x100       /* (a stack: a fault just below it takes it down) */
 #define MAP_HUGETLB         0x40000
 #define MAP_FIXED_NOREPLACE 0x100000
+#define MAP_LOCKED          0x80
+/* what MAP_SHARED_VALIDATE (3) knows (aarch64's says more) */
+#define MAP_KNOWN           (0x03 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x800 | 0x1000 | 0x8000 | 0x10000 | 0x20000 | \
+                             0x40000 | 0x100000 | 0x4000000 | 0xFC000000u)
 
 #endif

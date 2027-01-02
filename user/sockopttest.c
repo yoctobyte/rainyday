@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <sys/syscall.h>
 #include <fcntl.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -741,9 +742,40 @@ static void strict(void)
     close(s);
 }
 
+/* the same through socketcall, its arguments in memory: the types, flags and
+   options there are the arch's own too (mips's were taken as everybody's) */
+static void bycall(void)
+{
+#ifdef SYS_socketcall
+    long a[5] = { AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0 };
+    int t = 0;
+    socklen_t k = sizeof t;
+    int s = (int)syscall(SYS_socketcall, 1, a);
+    CHECK(s >= 0 && getsockopt(s, SOL_SOCKET, SO_TYPE, &t, &k) == 0 && t == SOCK_DGRAM, "socketcall: a datagram socket");
+    CHECK((fcntl(s, F_GETFL) & O_NONBLOCK) && fcntl(s, F_GETFD) == FD_CLOEXEC, "socketcall: its flags");
+    t = 0, k = sizeof t;
+    long o[5] = { s, SOL_SOCKET, SO_TYPE, (long)&t, (long)&k };
+    CHECK(syscall(SYS_socketcall, 15, o) == 0 && t == SOCK_DGRAM, "socketcall: getsockopt");
+    close(s);
+    struct sockaddr_un u = { .sun_family = AF_UNIX };   /* (a name of the kernel's choosing) */
+    k = sizeof u;
+    s = socket(AF_UNIX, SOCK_STREAM, 0);
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(bind(s, (struct sockaddr *)&u, 2) == 0 && listen(s, 1) == 0 && getsockname(s, (struct sockaddr *)&u, &k) == 0 &&
+          connect(c, (struct sockaddr *)&u, k) == 0, "a connection");
+    long p[5] = { s, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC };
+    int f = (int)syscall(SYS_socketcall, 18, p);
+    CHECK(f >= 0 && (fcntl(f, F_GETFL) & O_NONBLOCK) && fcntl(f, F_GETFD) == FD_CLOEXEC, "socketcall: accept4's flags");
+    close(f);
+    close(c);
+    close(s);
+#endif
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
+    bycall();
     alarm(60);
     lo(1);
     numbers();

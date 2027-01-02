@@ -1192,16 +1192,27 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (!master)
             return -ENOTTY;
         return host_alias(t, arg);
-#ifndef ARCH_OWN_ABI
-    case 0x5405: {                      /* TCGETA: the old struct termio (shorts, 8 c_cc): read only */
+    case 0x5405: {                      /* TCGETA: the old struct termio (shorts, 8 c_cc; powerpc's 10): read only */
+#ifdef ARCH_PPC_ABI
+        struct { uint16_t i, o, c, l; uint8_t line, cc[10]; } __attribute__((packed)) o;
+#else
         struct { uint16_t i, o, c, l; uint8_t line, cc[8]; } __attribute__((packed)) o;
-        o.i = (uint16_t)t->tio.c_iflag, o.o = (uint16_t)t->tio.c_oflag;
-        o.c = (uint16_t)t->tio.c_cflag, o.l = (uint16_t)t->tio.c_lflag;
-        o.line = t->tio.c_line;
-        memcpy(o.cc, t->tio.c_cc, 8);
+#endif
+        struct ktermios k = t->tio;
+#ifdef ARCH_OWN_ABI
+        arch_termios_out(&k);
+#endif
+        o.i = (uint16_t)k.c_iflag, o.o = (uint16_t)k.c_oflag;
+        o.c = (uint16_t)k.c_cflag, o.l = (uint16_t)k.c_lflag;
+#ifdef ARCH_PPC_ABI                     /* (its struct termios has c_cc first, c_line after) */
+        memcpy(o.cc, &k.c_line, sizeof o.cc);
+        o.line = (&k.c_line)[19];
+#else
+        o.line = k.c_line;
+        memcpy(o.cc, k.c_cc, sizeof o.cc);
+#endif
         return copy_to_user(arg, &o, sizeof o) ? -EFAULT : 0;
     }
-#endif
     case TCGETS: case TCGETS2: {
         struct { struct ktermios tio; uint8_t pad[ARCH_TERMIOS_PAD]; uint32_t ispeed, ospeed; } out;
         memset(&out, 0, sizeof out);

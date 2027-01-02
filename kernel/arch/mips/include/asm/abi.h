@@ -18,6 +18,7 @@ int errno_out(int e);                   /* the kernel's positive error as a prog
 int errno_in(int e);
 static inline int socktype_out(int t) { return t == 1 ? 2 : t == 2 ? 1 : t; }
 uint32_t oflags_in(uint32_t f);         /* open(2)'s flags */
+void arch_args_in(uint32_t nr, uint32_t *a, uint32_t sp);    /* a call's flags, types and options, in place */
 uint32_t oflags_out(uint32_t f);
 
 #endif
