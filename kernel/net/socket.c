@@ -99,19 +99,30 @@ static int autoport(struct socket *s)
     return s->lport ? 0 : -EAGAIN;
 }
 
+/* one sleep of a loop that looks at what it waits for: 0 to look again,
+   -EAGAIN after the socket's time, -EINTR with a signal pending before the
+   sleep. One that ends the sleep is 0 at first: what came with it is found
+   by the look, as Linux's loops do; with nothing there, the next call says
+   -EINTR */
 int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends)
 {
     uint64_t t = sends ? s->sndtimeo : s->rcvtimeo;
-    if (!t)
-        return sleep_on(chan) < 0 ? -EINTR : 0;
+    if (!t) {
+        if (signal_pending(current))
+            return -EINTR;
+        sleep_on(chan);
+        return 0;
+    }
     if (!*until)
         *until = ticks + t + 1;         /* (the tick that runs is not a whole one) */
     if (ticks >= *until)
         return -EAGAIN;
-    if (sleep_until(chan, *until) == 0)
-        return 0;
-    current->no_restart = 1;            /* (EINTR whatever the handler's SA_RESTART, as Linux: the time would start over) */
-    return -EINTR;
+    if (signal_pending(current)) {
+        current->no_restart = 1;        /* (EINTR whatever the handler's SA_RESTART, as Linux: the time would start over) */
+        return -EINTR;
+    }
+    sleep_until(chan, *until);
+    return 0;
 }
 
 /* ---- datagrams ---- */
@@ -145,8 +156,6 @@ static void rq_took(struct socket *s, const struct dgram *d)
 
 void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len)
 {
-    if (s->shut_rd)
-        return;
     int nl = s->domain == AF_NETLINK;
     struct dgram *d = !s->nl_answer && ((nl && s->nl_lost) || rq_full(s, len)) ? 0 : kmalloc(sizeof *d + len);
     if (!d) {
@@ -988,13 +997,13 @@ static long dgram_wait(struct socket *s, int nonblock)
         return -e;
     }
     while (!s->rq_head) {
-        if (s->shut_rd)
-            return 0;
         if (s->err && s->domain != AF_PACKET) { /* (an ICMP error for it: once, as Linux's sock_error) */
             int e = s->err;
             s->err = 0;
             return -e;
         }
+        if (s->shut_rd)                 /* (what comes after the shutdown is still read, as on Linux) */
+            return 0;
         if (nonblock)
             return -EAGAIN;
         int w = sock_wait(s, s, &until, 0);
@@ -1076,6 +1085,8 @@ static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
     if (!has_dst) {
         if (!s->connected)
             return -EDESTADDRREQ;
+        if (s->shut_wr)
+            return -EPIPE;
         if (s->in6)
             return s->proto == IPPROTO_ICMPV6 ? icmp6_send(s, s->rip6, s->scope6, buf, n)
                    : s->type == SOCK_RAW      ? raw6_send(s, s->rip6, s->scope6, buf, n)
@@ -1083,6 +1094,8 @@ static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
         dst = s->rip;
         dport = s->rport;
     }
+    if (s->shut_wr)
+        return -EPIPE;                  /* (no SIGPIPE, as Linux's datagrams) */
     if (s->proto == IPPROTO_ICMPV6)
         return -EAFNOSUPPORT;           /* (to an IPv4 address) */
     if (s->proto == IPPROTO_ICMP && !s->hdrincl)
@@ -1131,7 +1144,8 @@ int sock_poll(struct socket *s)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
         return tcp_poll(s);
-    return (s->rq_head || (s->domain == AF_PACKET && packet_ring_poll(s)) ? POLLIN : 0) | POLLOUT | (s->err || s->eq_head ? POLLERR : 0);
+    return (s->rq_head || (s->domain == AF_PACKET && packet_ring_poll(s)) ? POLLIN : 0) | POLLOUT | (s->err || s->eq_head ? POLLERR : 0) |
+           (s->shut_rd ? POLLIN | SK_RDHUP : 0) | (s->shut_rd && s->shut_wr ? POLLHUP : 0);
 }
 
 /* ---- /proc/net/tcp and /proc/net/udp ---- */
@@ -1980,6 +1994,8 @@ static long send6(struct socket *s, const char *b, uint64_t n, uint16_t port)
     struct sa6 a = ga6;
     if (in6_is_v4mapped(a.a) || (s->lip && !s->in6))
         return -ENETUNREACH;
+    if (s->shut_wr)
+        return -EPIPE;
     if (s->proto == IPPROTO_ICMPV6)
         return icmp6_send(s, a.a, a.scope, b, n);
     if (s->type == SOCK_RAW)
@@ -2823,7 +2839,10 @@ long sys_shutdown(long fd, int how)
     } else {
         if (how != 1)
             s->shut_rd = 1;
+        if (how != 0)
+            s->shut_wr = 1;
         wakeup(s);
+        sock_poll_wake(s);
         return s->connected ? 0 : -ENOTCONN;    /* (a sleeping reader is told all the same, as on Linux) */
     }
     return 0;

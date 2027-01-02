@@ -108,6 +108,7 @@ int sock_shares(const struct socket *a, const struct socket *b);
    on s: 0 (look again), -EINTR, or -EAGAIN: SO_RCVTIMEO's or SO_SNDTIMEO's
    time is over. *until: 0 when the call began */
 struct socket;
+#define SK_RDHUP 0x2000                 /* POLLRDHUP, EPOLLRDHUP: no more comes (shut down here, or by the peer) */
 int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends);
 
 struct socket {

@@ -2125,6 +2125,26 @@ uint16_t ephemeral_port(int type)
     return 0;
 }
 
+/* t is freed: a shutdown or a connect to AF_UNSPEC called the connect off
+   (ECONNRESET, told here), or it failed and another thread tried anew */
+static int connect_lost(struct socket *s)
+{
+    int e = s->tcb || !s->err ? ECONNREFUSED : s->err;
+    if (!s->tcb)
+        s->err = 0;
+    return -e;
+}
+
+/* a waited-for connect failed: the socket is as new, as Linux's (poll says POLLOUT and POLLHUP) */
+static int connect_failed(struct socket *s)
+{
+    struct tcb *t = s->tcb;
+    int e = t->err ? t->err : ECONNREFUSED;
+    t->err = 0;
+    tcp_disconnect(s);
+    return -e;
+}
+
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
 {
     if (s->tcb) {
@@ -2196,13 +2216,10 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
         if (s->tcb != t)
-            return -ECONNREFUSED;       /* (it failed, and another thread tried anew: t is freed) */
+            return connect_lost(s);
     }
-    if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
-        int e = t->err ? t->err : ECONNREFUSED;
-        t->err = 0;
-        return -e;
-    }
+    if (t->state != ESTABLISHED && t->state != CLOSE_WAIT)
+        return connect_failed(s);
     s->connected = 1;
     return 0;
 }
@@ -2278,13 +2295,10 @@ int tcp_connect6(struct socket *s, const uint8_t *a6, uint32_t scope, uint16_t p
         if (w < 0)
             return w == -EAGAIN ? -EINPROGRESS : w;     /* (it goes on, as Linux's) */
         if (s->tcb != t)
-            return -ECONNREFUSED;       /* (it failed, and another thread tried anew: t is freed) */
+            return connect_lost(s);
     }
-    if (t->state != ESTABLISHED && t->state != CLOSE_WAIT) {
-        int e = t->err ? t->err : ECONNREFUSED;
-        t->err = 0;
-        return -e;
-    }
+    if (t->state != ESTABLISHED && t->state != CLOSE_WAIT)
+        return connect_failed(s);
     s->connected = 1;
     return 0;
 }
@@ -2669,16 +2683,21 @@ int tcp_shutdown(struct socket *s, int how)
         net_loop_defer(0);
         return 0;
     }
+    if (t && t->state == SYN_SENT)
+        return tcp_disconnect(s);       /* (the connect is called off; who waits for it has ECONNRESET, as on Linux) */
     int none = !t || t->state == CLOSED || t->state == TIME_WAIT;
     if (how == 0 || how == 2)
         s->shut_rd = 1;
     if ((how == 1 || how == 2) && t && !t->fin_wanted) {
-        s->shut_wr = 1;
         t->fin_wanted = 1;
         output(t);
     }
+    if (how == 1 || how == 2)
+        s->shut_wr = 1;
     if (t)
         wake(t);
+    else
+        sock_poll_wake(s);
     return none ? -ENOTCONN : 0;
 }
 
@@ -2915,18 +2934,19 @@ int tcp_poll(struct socket *s)
     if (s->listening)
         return s->acceptq ? POLLIN : 0;
     if (!t)
-        return POLLOUT | POLLHUP | (s->err ? POLLERR : 0);
+        return POLLOUT | POLLHUP | (s->err ? POLLERR : 0) | (s->shut_rd ? POLLIN | SK_RDHUP : 0);
+    int over = t->state == CLOSED, rd = t->fin_rcvd || s->shut_rd || over, wr = s->shut_wr || over;
     uint32_t low = !s->o.rcvlowat ? 1 : s->o.rcvlowat < RBUF / 2 ? (uint32_t)s->o.rcvlowat : RBUF / 2;
-    if (t->rlen >= low || t->fin_rcvd || s->shut_rd)
+    if (t->rlen >= low)
         ev |= POLLIN;
-    if (t->fin_rcvd)
-        ev |= 0x2000;                   /* POLLRDHUP */
+    if (rd)
+        ev |= POLLIN | SK_RDHUP;
+    if (rd && wr)
+        ev |= POLLHUP;
     if (t->err)
         ev |= POLLERR;
-    if (t->state == CLOSED)
-        ev |= POLLHUP | POLLIN;
-    if ((t->state == ESTABLISHED || t->state == CLOSE_WAIT) && t->slen < SBUF)
-        ev |= POLLOUT;
+    if (wr || ((t->state == ESTABLISHED || t->state == CLOSE_WAIT) && t->slen < SBUF))
+        ev |= POLLOUT;                  /* (shut down: a write says EPIPE at once) */
     return ev;
 }
 

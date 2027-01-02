@@ -785,8 +785,6 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
                     : file_poll(it->file);
         uint32_t want = (it->events & 0xFFFF) | EPOLLERR | EPOLLHUP;
         uint32_t r = (uint32_t)ev & want;
-        if (ev & POLLHUP)
-            r |= it->events & EPOLLRDHUP;
         if (ci && (it->events & EPOLLET)) {
             /* edge-triggered (the file is always readable, as Linux's): news
                is a change or a bit that rose, told once with what is ready

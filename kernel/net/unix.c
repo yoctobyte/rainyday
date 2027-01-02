@@ -640,7 +640,7 @@ again:
     }
     if (s->connected)
         return -EISCONN;
-    if (!t->listening)
+    if (!t->listening || t->shut_rd)
         return -ECONNREFUSED;
     if (t->nq > t->backlog) {           /* (one more than listen said, as Linux) */
         if (nonblock)
@@ -686,6 +686,10 @@ struct socket *unix_accept(struct socket *s, int nonblock, int *err)
     }
     uint64_t until = 0;
     while (!s->acc_head) {
+        if (s->shut_rd) {               /* (shut down, by another thread as may be: none comes) */
+            *err = -EINVAL;
+            return 0;
+        }
         if (nonblock) {
             *err = -EAGAIN;
             return 0;
@@ -817,6 +821,8 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
                         struct urights **rp)
 {
     uint64_t until = 0;
+    if (!s->connected)
+        return -EINVAL;                 /* (never connected, or a listener) */
     while (s->rhead == s->rtail) {
         if (s->peer_gone || s->shut_rd || !s->peer)
             return 0;
@@ -924,6 +930,10 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
             e = -EPIPE;
             break;
         }
+        if (s->shut_wr) {
+            e = -EPIPE;
+            break;
+        }
         if (to->shut_rd) {
             e = s->type == SOCK_DGRAM ? -ECONNREFUSED : -EPIPE;
             break;
@@ -964,6 +974,8 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
                      struct urights **rp)
 {
     uint64_t until = 0;
+    if (!s->connected && s->type != SOCK_DGRAM)
+        return -ENOTCONN;
     while (!s->rq_head) {
         if (s->shut_rd || (s->type != SOCK_DGRAM && (s->peer_gone || !s->peer)))
             return 0;
@@ -1098,7 +1110,8 @@ int unix_poll(struct socket *s)
         poll_key(s->peer);
     }
     if (s->listening)
-        return s->acc_head ? POLLIN : 0;
+        return (s->acc_head ? POLLIN : 0) | (s->shut_rd ? POLLIN | SK_RDHUP : 0) |
+               (s->shut_rd && s->shut_wr ? POLLHUP : 0);
     if (is_stream(s)) {
         if (s->rhead != s->rtail)
             ev |= POLLIN;
@@ -1112,15 +1125,21 @@ int unix_poll(struct socket *s)
         if (!to || to->rq_count < UQ_MAX)
             ev |= POLLOUT;
     }
-    if (s->connected && s->type != SOCK_DGRAM) {
-        if (!s->peer || (s->peer_gone && s->shut_wr))
-            ev |= POLLIN | POLLHUP;
-        else if (s->peer_gone)          /* (it writes no more, but still reads: no hangup, as Linux; dockerd
-                                           takes one for a client that left) */
-            ev |= POLLIN | 0x2000 /* POLLRDHUP */;
+    /* a hangup is both directions shut, by whichever side (one alone is
+       none: dockerd takes it for a client that left) */
+    int rd = s->shut_rd, wr = s->shut_wr;
+    if (s->type != SOCK_DGRAM) {
+        if (!s->connected)
+            return ev | POLLOUT | POLLHUP | (rd ? POLLIN | SK_RDHUP : 0);
+        rd |= s->peer_gone || !s->peer;
+        wr |= !s->peer || s->peer->shut_rd;
     }
-    if (s->shut_rd)
-        ev |= POLLIN;
+    if (rd)
+        ev |= POLLIN | SK_RDHUP;
+    if (wr)
+        ev |= POLLOUT;                  /* (a write says EPIPE at once) */
+    if (rd && wr)
+        ev |= POLLHUP;
     return ev;
 }
 
@@ -1130,10 +1149,12 @@ void unix_shutdown(struct socket *s, int how)
         s->shut_rd = 1;
     if (how != 0) {
         s->shut_wr = 1;
-        if (s->peer)
+        if (s->peer && s->type != SOCK_DGRAM)
             s->peer->peer_gone = 1;     /* the peer reads to the end, then EOF */
     }
     poke(s);
+    if (s->listening)
+        wakeup(&room_chan);             /* (who waits for room in its queue) */
     if (s->peer)
         poke(s->peer);
 }
