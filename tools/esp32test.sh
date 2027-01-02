@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-esp32test.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
 cp kernel/fs/ramfs.c "$work/ramfs.txt"
-export UNTIL='rainyday: halted|panic|pid 1 exited'
+export UNTIL='rainyday: halted|panic|pid 1 exited|fit in partition'   # (the last: an image too big for the app partition, esp32run.sh's ESP_PARTS)
 secs=$([ "${TOOLCHAIN:-gcc}" = pxx ] && echo 60 || echo 30)
 pass=0 fail=0
 run() {   # NAME, then esp32-exec.sh's arguments
