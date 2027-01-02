@@ -1,6 +1,6 @@
 /* futexstress (0192): many threads on contended pthread mutexes, condition
    variables and a futex_waitv, long enough that a lost wakeup shows as a
-   hang (alarm: FAIL) and a double one as a wrong count. glibc's mutexes
+   hang (nothing done for a minute: FAIL; a slow machine only takes long) and a double one as a wrong count. glibc's mutexes
    and condvars wake with FUTEX_WAKE_PRIVATE: with CONFIG_BIGLOCK=n those
    run without the big lock, against waiters that sleep under it. */
 #define _GNU_SOURCE
@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -56,6 +57,7 @@ static void *ringer(void *a)
 
 /* raw futex ping-pong: a word flipped between two threads, each waking the other */
 static volatile uint32_t word;
+static volatile long pongs;
 
 static long fx(volatile uint32_t *w, int op, uint32_t v)
 {
@@ -70,6 +72,7 @@ static void *ponger(void *a)
             fx(&word, FUTEX_WAIT_PRIVATE, mine ^ 1);
         __atomic_store_n(&word, mine ^ 1, __ATOMIC_RELEASE);
         fx(&word, FUTEX_WAKE_PRIVATE, 1);
+        __atomic_fetch_add(&pongs, 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -77,15 +80,26 @@ static void *ponger(void *a)
 static void on_alarm(int s)
 {
     (void)s;
-    static const char m[] = "futexstress: FAIL a hang (a lost wakeup?)\n";
-    if (write(1, m, sizeof m - 1) < 0) {}
-    _exit(1);
+    static long was = -1;
+    long c = __atomic_load_n(&counter, __ATOMIC_RELAXED), now = c + __atomic_load_n(&passes, __ATOMIC_RELAXED) + pongs;
+    if (now != was) {
+        was = now;
+        alarm(60);
+        return;
+    }
+    static const char m[3][64] = { "futexstress: FAIL a hang (a lost wakeup?) in the mutex\n",
+                                   "futexstress: FAIL a hang (a lost wakeup?) in the condvar\n",
+                                   "futexstress: FAIL a hang (a lost wakeup?) in the ping-pong\n" };
+    const char *w = m[pongs ? 2 : c == (long)nthreads * ROUNDS ? 1 : 0];
+    if (pongs == 0 && passes == nthreads * (ROUNDS / 4))
+        w = m[2];
+    _exit(write(1, w, strlen(w)) > 0 ? 1 : 2);
 }
 
 int main(void)
 {
     signal(SIGALRM, on_alarm);
-    alarm(240);
+    alarm(60);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     nthreads = (int)(ncpu < 2 ? 4 : 2 * ncpu);
     if (nthreads > 32)
