@@ -314,6 +314,25 @@ static void exception_regs(struct call *c, const uint8_t *rec, const uint8_t *ct
         }
     }
     fprintf(stderr, "\n");
+    if (code == 0x80000003u && traced("exmem")) {   /* (NOT_TRACE=exmem: a breakpoint's rcx object, the texts its
+                                           first 0x140 bytes point at, each with the next 8 bytes: a Chromium CHECK's
+                                           LogMessage keeps its file there, the line after, Firefox 0232) */
+        uint64_t rcx = *(const uint64_t *)(ctx + 0x80), q[40];
+        for (int i = 0, shown = 0; rcx && !peek(c->q.pid, rcx, q, sizeof q) && i < 40 && shown < 8; i++) {
+            char t[241];
+            if (q[i] < 0x10000 || peek(c->q.pid, q[i], t, sizeof t - 1))
+                continue;
+            int n = 0;
+            while (n < (int)sizeof t - 1 && t[n] >= 0x20 && t[n] < 0x7f)
+                n++;
+            if (n < 6 || (n < (int)sizeof t - 1 && t[n]))
+                continue;
+            t[n] = 0;
+            fprintf(stderr, "not:   rcx+%#x -> \"%s\", then %#llx\n", i * 8, n > 100 ? t + n - 100 : t,
+                    (unsigned long long)(i + 1 < 40 ? q[i + 1] : 0));
+            shown++;
+        }
+    }
     int w = *(const uint16_t *)(ctx + CTX_SEGCS) == 0x23 ? 4 : 8;   /* (32-bit code's: esp, 4-byte slots; WoW64, 0200) */
     for (int i = 0, k = 0; rsp && i < 1024 && k < most; i++) {  /* (what looks like return addresses on its stack) */
         uint64_t v = 0;
