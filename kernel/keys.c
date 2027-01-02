@@ -16,7 +16,8 @@
    besides the user's, group's or other's.
 
    Not here: request_key's upcall (/sbin/request-key: a key not found is
-   ENOKEY), the instantiation calls, the asymmetric, encrypted, trusted
+   ENOKEY; asked with callout info, a negative key is left for 60 s, as
+   Linux's when that program fails), the instantiation calls, the asymmetric, encrypted, trusted
    and big_key types, persistent keyrings, the group keyring, /proc/keys,
    key watches, restrictions. Keyrings are never linked into a cycle
    (EDEADLK), so a key's last reference lets it go, and what it linked,
@@ -44,6 +45,7 @@
 
 #define KF_REVOKED 1
 #define KF_INVALID 2
+#define KF_NEGATIVE 4                  /* request_key's for one not found: ENOKEY to its users till it expires */
 
 #define KP_VIEW    0x01
 #define KP_READ    0x02
@@ -638,7 +640,8 @@ long sys_add_key(uint64_t utype, uint64_t udesc, uint64_t upayload, uint64_t ple
     /* one of that type and description already there, writable: updated */
     struct key **l = (struct key **)ring->data;
     for (uint32_t i = 0; type != KT_KEYRING && i < ring->len; i++)
-        if (l[i]->type == type && strcmp(l[i]->desc, d) == 0 && !usable(l[i]) && check(l[i], KP_WRITE) == 0) {
+        if (l[i]->type == type && strcmp(l[i]->desc, d) == 0 && !usable(l[i]) && !(l[i]->flags & KF_NEGATIVE) &&
+            check(l[i], KP_WRITE) == 0) {
             if ((err = set_payload(l[i], data, (uint32_t)plen)) == 0) {
                 data = 0;
                 err = l[i]->serial;
@@ -675,8 +678,8 @@ static struct key *search_in(struct key *ring, int type, const char *d, int dept
     struct key **l = (struct key **)ring->data;
     for (uint32_t i = 0; i < ring->len; i++) {
         struct key *k = l[i];
-        if (k->type == type && strcmp(k->desc, d) == 0 && !(k->flags & KF_INVALID) && !usable(k) &&
-            (rights(k, 1) & KP_SEARCH)) {
+        if (k->type == type && strcmp(k->desc, d) == 0 && !(k->flags & KF_INVALID) &&
+            !usable(k) && (rights(k, 1) & KP_SEARCH)) {    /* (a negative one too: its finder is told ENOKEY) */
             key_get(k);
             return k;
         }
@@ -722,12 +725,51 @@ long sys_request_key(uint64_t utype, uint64_t udesc, uint64_t callout, int32_t d
     for (int i = 0; i < n; i++) {
         struct key *k = search_in(rings[i], type, d, 0);
         if (k) {
-            long v = link_found(k, destid);
+            long v = (k->flags & KF_NEGATIVE) ? -ENOKEY : link_found(k, destid);
             key_put(k);
             return v;
         }
     }
-    return -ENOKEY;
+    if (!callout || type == KT_KEYRING)
+        return -ENOKEY;                 /* (nothing to make one with: none made, as Linux) */
+    /* Linux would run /sbin/request-key here; there is no upcall, so it
+       fails as Linux's does when that program cannot make the key: a
+       negative key, linked into the destination (or the default ring)
+       for 60 s (key_negative_timeout), so asking again is ENOKEY at once
+       and reading it ENOKEY */
+    int err;
+    struct key *dest = 0;
+    if (destid)
+        dest = lookup(destid, 1, &err);
+    else {
+        struct keyset *ks = keyset_of(current, 0);
+        int def = ks ? ks->reqkey_def : 0;
+        if (def >= 1 && def <= 5)
+            dest = lookup(-def, 1, &err);       /* (KEY_REQKEY_DEFL_THREAD..USER_SESSION: KEY_SPEC_-n) */
+        else if (n)
+            key_get(dest = rings[0]);   /* (the thread's, else the process's, else the session's) */
+        else
+            dest = lookup(-5, 1, &err);
+    }
+    if (!dest)
+        return err;
+    if (dest->type != KT_KEYRING || (err = check(dest, KP_WRITE)) < 0 || (err = usable(dest)) < 0) {
+        key_put(dest);
+        return dest->type != KT_KEYRING ? -ENOTDIR : err;
+    }
+    struct proc *p = current;
+    struct key *k = key_new(type, d, p->fsuid, p->fsgid,
+                            POS(KP_VIEW | KP_SEARCH | KP_LINK | KP_SETATTR | KP_WRITE) | USR(KP_VIEW), &err);
+    if (!k) {
+        key_put(dest);
+        return err;
+    }
+    k->flags |= KF_NEGATIVE;
+    k->expiry = ticks + 60 * (uint64_t)HZ;
+    err = ring_link(dest, k);
+    key_put(k);
+    key_put(dest);
+    return err < 0 ? err : -ENOKEY;
 }
 
 /* out to user memory: the whole length, the copy cut to len */
@@ -784,6 +826,8 @@ static long kc_read(struct key *k, uint64_t ubuf, uint64_t len)
     long err;
     if ((err = usable(k)) < 0)
         return err;
+    if (k->flags & KF_NEGATIVE)
+        return -ENOKEY;                 /* (Linux: the key's reject error, ENOKEY unless told another) */
     int pos = possessed(k);
     uint32_t r = rights(k, pos);
     if (!(r & KP_READ) && !(pos && (r & KP_SEARCH)))    /* (possessed and searchable: as Linux) */
@@ -844,8 +888,13 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
                 r = -EOPNOTSUPP;
             else if (!a4)
                 r = -EINVAL;
-            else if ((r = set_payload(k, data, (uint32_t)a4)) == 0)
+            else if ((r = set_payload(k, data, (uint32_t)a4)) == 0) {
                 data = 0;
+                if (k->flags & KF_NEGATIVE) {
+                    k->flags &= ~KF_NEGATIVE;   /* (instantiated by it, as Linux's key_update) */
+                    k->expiry = 0;
+                }
+            }
         }
         kfree(data);
         break;
@@ -949,7 +998,7 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
             r = -ENOKEY;
             break;
         }
-        r = link_found(k, (int32_t)a5);
+        r = (k->flags & KF_NEGATIVE) ? -ENOKEY : link_found(k, (int32_t)a5);
         break;
     }
     case 11:                            /* KEYCTL_READ (id, buf, len) */
@@ -1136,7 +1185,7 @@ long keys_proc_keys(char *buf, size_t n)
         char tpad[10] = "         ";
         tpad[9 - strlen(t)] = 0;
         PUT("%08x %c%c%c%c%c%c%c %5d %s%s %08x %5d %5d %s%s %s",
-            (unsigned)k->serial, 'I', k->flags & KF_REVOKED ? 'R' : '-', '-', 'Q', '-', '-',
+            (unsigned)k->serial, 'I', k->flags & KF_REVOKED ? 'R' : '-', '-', 'Q', '-', k->flags & KF_NEGATIVE ? 'N' : '-',
             k->flags & KF_INVALID ? 'i' : '-', k->refs, pad, tmo, (unsigned)k->perm,
             (int)k->uid, (int)k->gid, t, tpad, k->desc);
         if (k->type == KT_KEYRING) {

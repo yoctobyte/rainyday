@@ -247,3 +247,8 @@ EIO at the write or the close: mq_open01, fcntl35, keyctl02; sysctltest).
 Not a fault: EPOLLEXCLUSIVE (epoll_wait16) wakes every waiter here; Linux's
 contract is "one or more", so this is a herd, not a wrong answer; kept for
 throughput later.
+keyctl07: request_key with callout info and nothing to make the key (no
+upcall here) leaves a negative key in the destination for 60 s, as Linux's
+when /sbin/request-key fails: reading, finding and searching it ENOKEY,
+KEYCTL_UPDATE instantiates it, add_key replaces it, /proc/keys shows N
+(keystest).

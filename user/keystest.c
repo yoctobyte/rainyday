@@ -222,6 +222,44 @@ int main(void)
         CHECK(st == 0, "another uid: root's key, quota (%d)", st);
     }
 
+    /* with callout info and no way to make it (no /sbin/request-key here):
+       ENOKEY, and a negative key left in the destination: reading it,
+       finding it, searching for it ENOKEY (LTP's keyctl07); none made
+       without callout info */
+    {
+        errno = 0;
+        long r = syscall(SYS_request_key, "user", "kt:neg", "callout", KEY_SPEC_SESSION_KEYRING);
+        CHECK(r < 0 && (errno == ENOKEY || errno == ENOENT), "request_key with callout: %ld", r);
+        int32_t ids[64];
+        long n = kc(KEYCTL_READ, ses, (long)ids, sizeof ids, 0);
+        int32_t neg = 0;
+        char desc[128];
+        for (long i = 0; i < n / 4 && i < 64; i++)
+            if (kc(KEYCTL_DESCRIBE, ids[i], (long)desc, sizeof desc, 0) > 0 && strstr(desc, ";kt:neg"))
+                neg = ids[i];
+        CHECK(neg > 0, "the negative key linked in the session keyring");
+        char b[16];
+        errno = 0;
+        CHECK(neg <= 0 || (kc(KEYCTL_READ, neg, (long)b, sizeof b, 0) < 0 && errno == ENOKEY), "reading a negative key: ENOKEY");
+        errno = 0;
+        CHECK(request_key("user", "kt:neg", 0) < 0 && errno == ENOKEY, "finding a negative key: ENOKEY");
+        errno = 0;
+        CHECK(kc(KEYCTL_SEARCH, ses, (long)"user", (long)"kt:neg", 0) < 0 && errno == ENOKEY, "searching: ENOKEY");
+        CHECK(add_key("user", "kt:neg", "v", 1, KEY_SPEC_SESSION_KEYRING) > 0 && request_key("user", "kt:neg", 0) > 0,
+              "add_key replaces a negative key");
+        n = kc(KEYCTL_READ, ses, (long)ids, sizeof ids, 0);
+        int none = 1;
+        for (long i = 0; i < n / 4 && i < 64; i++)
+            if (kc(KEYCTL_DESCRIBE, ids[i], (long)desc, sizeof desc, 0) > 0 && strstr(desc, ";kt:nocall"))
+                none = 0;
+        request_key("user", "kt:nocall", 0);
+        n = kc(KEYCTL_READ, ses, (long)ids, sizeof ids, 0);
+        for (long i = 0; i < n / 4 && i < 64; i++)
+            if (kc(KEYCTL_DESCRIBE, ids[i], (long)desc, sizeof desc, 0) > 0 && strstr(desc, ";kt:nocall"))
+                none = 0;
+        CHECK(none, "no callout info: no negative key made");
+    }
+
     CHECK(kc(KEYCTL_CLEAR, ses, 0, 0, 0) == 0, "clear");
     CHECK(kc(KEYCTL_READ, ses, 0, 0, 0) == 0, "cleared");
     if (!fails)
