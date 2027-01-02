@@ -352,6 +352,7 @@ int main(int argc, char **argv)
     } else {
         printf("overlaytest: no ext2 on a loop device here: tmpfs only\n");
     }
+    unlink("/tmp/ovl.img");             /* (24 MiB of RAM: too much for the tests after it on a small machine) */
     if (!bad)
         printf("overlaytest: ok\n");
     return bad;
