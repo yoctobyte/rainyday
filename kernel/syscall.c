@@ -328,6 +328,8 @@ static long open_found(struct path at, int flags, int created)
     if (type == S_IFREG && !created &&
         (r = lease_break(ip, (flags & O_ACCMODE) != 0 || (flags & O_TRUNC), (flags & O_NONBLOCK) != 0)) < 0)
         return r;                       /* (a lease's holder told first, as Linux's break_lease) */
+    if ((flags & O_ACCMODE) != 0 && !ip->ops && (ip->gen || ip->rw) && procfs_sysctl_ro(ip))
+        return -EACCES;
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
         if (!created)
             file_kill_privs(ip, 0);

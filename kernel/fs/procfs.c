@@ -41,6 +41,8 @@ extern uint64_t boot_epoch;
             len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
     } while (0)
 
+static struct inode *sysdir;            /* /proc/sys */
+
 static struct inode *mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip = 0;
@@ -2371,6 +2373,7 @@ void procfs_init(void)
     mkgen("self", S_IFLNK | 0777, gen_self, 0);
     mkgen("thread-self", S_IFLNK | 0777, gen_thread_self, 0);
     fs_create(fs_ipath(mount_procroot()), "sys", S_IFDIR | 0555, &ip);
+    sysdir = ip;
     fs_create(fs_ipath(mount_procroot()), "sys/kernel", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
     mkgen("sys/kernel/overflowuid", S_IFREG | 0444, gen_overflow, 0);
@@ -2566,6 +2569,19 @@ static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int w
    program, or kept across the process's exec of one, reaches only that
    memory: never the new image's (mempodipper). */
 static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
+
+/* a sysctl (a file under /proc/sys) with no write permission: opened for
+   writing, EACCES, root's open too (Linux's sysctl_perm: the mode, not the
+   capabilities, decides; it was EIO at the write, or at the close) */
+int procfs_sysctl_ro(struct inode *ip)
+{
+    if (!sysdir || (ip->mode & S_IFMT) != S_IFREG || (ip->mode & 0222) || ip->ops)
+        return 0;
+    for (struct inode *d = ip->dparent; d; d = d->parent == d ? 0 : d->parent)
+        if (d == sysdir)
+            return 1;
+    return 0;
+}
 
 int procfs_open(struct file *f)
 {

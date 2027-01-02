@@ -355,6 +355,31 @@ int main(int argc, char **argv)
             if (put("fs/mqueue/msg_max", "0") != EINVAL)
                 fail("fs.mqueue.msg_max = 0 not EINVAL");
         }
+        /* a read-only sysctl is not opened for writing, by root either: EACCES at
+           the open, as Linux's sysctl_perm (it was EIO at the write or close);
+           another read-only /proc file is (root's), and its write EIO */
+        {
+            errno = 0;
+            int fd = open("/proc/sys/kernel/osrelease", O_WRONLY);
+            if (fd >= 0 || errno != EACCES)
+                fail("kernel.osrelease opened for writing (not EACCES)");
+            if (fd >= 0)
+                close(fd);
+            fd = open("/proc/sys/kernel/osrelease", O_RDONLY);
+            if (fd < 0)
+                fail("kernel.osrelease for reading");
+            else
+                close(fd);
+            fd = open("/proc/version", O_WRONLY);
+            if (fd < 0)
+                fail("/proc/version: root's open for writing");
+            else {
+                errno = 0;
+                if (write(fd, "x", 1) != -1 || errno != EIO)
+                    fail("/proc/version: a write not EIO");
+                close(fd);
+            }
+        }
         /* vm.max_map_count: there (it was not, till 01-02: no /proc/sys/vm), Linux's
            65530, taken (Debian's systemd sets 1048576), and kept to: a child under a
            limit of 200 gets ENOMEM from mmap before 300 regions */

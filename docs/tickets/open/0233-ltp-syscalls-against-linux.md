@@ -234,3 +234,16 @@ SO_LOCK_FILTER and give up on ENOPROTOOPT (no lease). Now as Linux's: the
 lock set and told back; locked, a filter is neither replaced (also not by
 an attach whose copy slept meanwhile) nor taken off (EPERM, before ENOENT),
 and the lock is not undone. NETLINK_BROADCAST_ERROR accepted. packettest.
+
+2027-01-02: the "too big" list split: the ports session takes splice03/07,
+vmsplice01/04, process_vm_readv/writev's checks, name_to_handle_at/
+open_by_handle_at's checks, futex_cmp_requeue02, memfd_create01, unshare03,
+statx03, mincore04, madvise02, prctl02/08 (and fadvise's s390x numbers,
+sysinfo's loads, found on s390x); the kernel session the rest. Fixed:
+inotify12, IN_EXCL_UNLINK was taken and ignored (a child written after its
+unlink was told to such a watch; inotest). A read-only sysctl opened for
+writing is EACCES at the open, root's too, as Linux's sysctl_perm (it was
+EIO at the write or the close: mq_open01, fcntl35, keyctl02; sysctltest).
+Not a fault: EPOLLEXCLUSIVE (epoll_wait16) wakes every waiter here; Linux's
+contract is "one or more", so this is a herd, not a wrong answer; kept for
+throughput later.
