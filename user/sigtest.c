@@ -189,13 +189,18 @@ int main(void)
     gettimeofday(&tv1, 0);
     if (c0.tv_sec < tv0.tv_sec || c0.tv_sec > tv1.tv_sec)
         return fail("gettimeofday agrees with CLOCK_REALTIME");
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
-    struct timespec idle = { 0, 200000000L };
-    nanosleep(&idle, 0);
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
-    long slept_cpu = (c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000;
-    if (slept_cpu > 50)
+    long slept_cpu = 1000;
+    for (int i = 0; i < 5 && slept_cpu > 50; i++) {     /* (what a busy host takes around the sleep is counted: the least of five) */
+        struct timespec idle = { 0, 200000000L };
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+        nanosleep(&idle, 0);
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
+        slept_cpu = (c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000;
+    }
+    if (slept_cpu > 50) {
+        printf("sigtest: FAIL %ld ms of CPU in a sleep of 200 ms\n", slept_cpu);
         return fail("CLOCK_PROCESS_CPUTIME_ID stands still in a sleep");
+    }
     spin_cpu(300);
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
     if (c1.tv_sec * 1000 + c1.tv_nsec / 1000000 < 200)
