@@ -169,6 +169,8 @@ long arch_pokeuser(struct proc *q, uint64_t off, uint64_t v)
             return -EIO;                /* no hardware breakpoints here */
         if (i == 4 || i == 5)
             return -EIO;
+        if (i < 4 && v >= USER_TOP - 8)
+            return -EINVAL;             /* a breakpoint on a kernel address (Linux's TASK_SIZE_MAX check) */
         q->pt_dr[i] = v;
         return 0;
     }

@@ -634,6 +634,7 @@ void ptimer_tick(void);
 #define PT_STEP      4
 #define PT_INTERRUPT 8
 #define PT_LISTEN    16
+#define PT_TRAPPING  32          /* attached in a group stop: into a ptrace-stop when it wakes */
 #define PTS_SIGNAL         1
 #define PTS_GROUP          2
 #define PTS_SYSCALL_ENTRY  3

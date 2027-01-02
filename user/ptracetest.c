@@ -691,6 +691,35 @@ int main(int argc, char **argv)
        not testable as root; attach to oneself is */
     check("attach self", ptrace(PTRACE_ATTACH, getpid(), 0, 0) == -1 && errno == EPERM);
 
+    /* an attach to a child stopped already (a group stop): it is in a
+       ptrace-stop when the attach returns, so PEEKUSER works at once, not
+       ESRCH (LTP's ptrace08, 10); a debug register twice, a kernel
+       address EINVAL */
+    {
+        pid_t c = fork();
+        if (c == 0) {
+            raise(SIGSTOP);
+            _exit(0);
+        }
+        int st;
+        waitpid(c, &st, WUNTRACED);
+        check("attach stopped", ptrace(PTRACE_ATTACH, c, 0, 0) == 0);
+        errno = 0;
+        ptrace(PTRACE_PEEKUSER, c, 0, 0);
+        check("peek after attach to stopped", errno == 0);
+#ifdef __x86_64__
+        long dr0 = offsetof(struct user, u_debugreg[0]);
+        check("dr0 once", ptrace(PTRACE_POKEUSER, c, dr0, 1) == 0);
+        check("dr0 twice", ptrace(PTRACE_POKEUSER, c, dr0, 2) == 0 && ptrace(PTRACE_PEEKUSER, c, dr0, 0) == 2);
+        errno = 0;
+        check("dr0 kernel address EINVAL", ptrace(PTRACE_POKEUSER, c, dr0, 0xffff800000000000UL) == -1 && errno == EINVAL);
+#endif
+        check("detach", ptrace(PTRACE_DETACH, c, 0, 0) == 0);
+        kill(c, SIGCONT);
+        waitpid(c, &st, 0);
+        check("stopped child ends", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
     if (!bad)
         printf("ptracetest: ok\n");
     return bad;

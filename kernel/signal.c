@@ -490,7 +490,12 @@ void signal_deliver(struct trapframe *tf)
                 p->stop_sig = sig;
                 p->state = P_STOPPED;
                 job_notify(p, JOB_STOPPED);
-                sched();                /* until SIGCONT or SIGKILL */
+                sched();                /* until SIGCONT or SIGKILL, or a tracer's attach */
+                if (p->tracer && (p->pt_flags & PT_TRAPPING) && !(p->sig_pending & SIGBIT(SIGKILL))) {
+                    p->pt_flags &= ~PT_TRAPPING;    /* (stopped still, now for the tracer: Linux's
+                                           JOBCTL_TRAP_STOP on an attach to a stopped task) */
+                    ptrace_group_stop(sig);
+                }
                 continue;
             }
             proc_kill_self(sig);

@@ -266,3 +266,10 @@ made with it now grows down on a fault just below it, within RLIMIT_STACK
 and not within 256 pages (stack_guard_gap) of a usable region below
 (SIGSEGV then), as Linux's expand_downwards; shared or file-backed:
 EOPNOTSUPP (maptest).
+ptrace08, 10, 11: an attach to a child already in a group stop left it
+stopped outside a ptrace-stop, so PEEKUSER/POKEUSER right after gave
+ESRCH; it now enters a ptrace-stop before the attach returns, as Linux.
+A debug address register set to a kernel address is EINVAL; root may
+attach to init (as Linux), a thread of one's own process stays EPERM.
+Hardware breakpoints themselves (DR7 enabling one) stay EIO: refused,
+not taken (ptrace08's and 09's later steps).

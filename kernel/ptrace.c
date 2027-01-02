@@ -351,13 +351,22 @@ static long attach(int pid, int seize, uint64_t opts)
         return -ESRCH;
     if (seize && (opts & ~(uint64_t)PTRACE_O_MASK))
         return -EINVAL;
-    if (q->tracer || !ptrace_may_attach(q) || q->pid == 1)
-        return -EPERM;
+    if (q->tracer || !ptrace_may_attach(q) || proc_leader(q) == proc_leader(current))
+        return -EPERM;                  /* (init too, as Linux: root's, ptrace_may_attach says) */
     q->tracer = current->pid;
     q->pt_opts = seize ? (uint32_t)opts : 0;
     q->pt_flags = seize ? PT_SEIZED : 0;
     if (!seize)
         signal_send(q, SIGSTOP);
+    if (q->state == P_STOPPED) {
+        /* stopped already (a group stop): a ptrace-stop before the
+           attach returns, as Linux's, so the tracer may look at it at
+           once (PEEKUSER, GETREGS: not ESRCH) */
+        q->pt_flags |= PT_TRAPPING;
+        proc_runnable(q);
+        for (int i = 0; i < 100 && !q->pt_stopped && q->state != P_ZOMBIE && q->state != P_UNUSED; i++)
+            sleep_nointr_until(&q->pt_resume, ticks + 1);
+    }
     return 0;
 }
 
