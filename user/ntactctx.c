@@ -4,7 +4,7 @@
    (MEM_IMAGE), as the process's first view is kernel32's image on Windows and Firefox's DLL blocklist hook reads
    it so (ReactOS 0095; a data view: its export name out of the view, the child's fault).
    Prints "ntactctx: from a PE file: created, its view MEM_IMAGE (1000000): right" (else wrong); the exit status
-   only the creation's (a tree without 0095 maps a data view) */
+   only the creation's (a tree without 0095 maps a data view); "skipped" with the 11-byte stubs before 0093 */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +30,10 @@ int main(void)
     BYTE *f = (BYTE *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtMapViewOfSection"), save[12];
     BYTE *t = VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     DWORD old;
+    if (f && f[0] == 0xb8 && !memcmp(f + 5, "\x49\x89\xca\x0f\x05\xc3", 6)) {
+        printf("ntactctx: 11-byte syscall stubs (a tree without 0093): skipped\n");    /* (no room for the jump) */
+        return 0;
+    }
     if (!f || !t || memcmp(f, "\x4c\x8b\xd1\xb8", 4) || !VirtualProtect(f, 12, PAGE_EXECUTE_READWRITE, &old)) {
         printf("ntactctx: NtMapViewOfSection's stub not hooked\n");
         return 1;

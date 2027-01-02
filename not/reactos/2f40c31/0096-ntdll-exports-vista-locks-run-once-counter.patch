@@ -1,0 +1,176 @@
+# ntdll exports its SRW locks, condition variables, run-once and RtlQueryPerformanceCounter/Frequency, as Windows
+# since Vista/7 (ReactOS: -version=0x600+, in ntdll_vista.dll only; ntdll links rtl_vista and inits the keyed event
+# already). ntdll_vista forwards those names to ntdll: one copy, a condition variable's keyed event one.
+# Why: firefox.exe imports 9 of them from ntdll; NOT's import fix (not/impfix.h) points each at ntdll_vista with the
+# ntdll entry made ordinal 1, and Firefox's launcher treats the program's ntdll imports as ntdll's own in its
+# content processes: their RtlRunOnceExecuteOnce called PropertyLengthAsVariant, ole32's stub (0x80000100, 0232).
+diff --git a/dll/ntdll/def/ntdll.spec b/dll/ntdll/def/ntdll.spec
+index 97a4f75d165..31f0263a0c3 100644
+--- a/dll/ntdll/def/ntdll.spec
++++ b/dll/ntdll/def/ntdll.spec
+@@ -615,8 +615,8 @@
+ @ stdcall RtlAcquirePrivilege(ptr long long ptr)
+ @ stdcall RtlAcquireResourceExclusive(ptr long)
+ @ stdcall RtlAcquireResourceShared(ptr long)
+-@ stdcall -version=0x600+ RtlAcquireSRWLockExclusive(ptr)
+-@ stdcall -version=0x600+ RtlAcquireSRWLockShared(ptr)
++@ stdcall RtlAcquireSRWLockExclusive(ptr)
++@ stdcall RtlAcquireSRWLockShared(ptr)
+ @ stdcall RtlActivateActivationContext(long ptr ptr)
+ @ stdcall RtlActivateActivationContextEx(long ptr ptr ptr)
+ @ stdcall -arch=x86_64,arm RtlActivateActivationContextUnsafeFast(ptr ptr)
+@@ -951,7 +951,7 @@
+ @ stdcall RtlInitUnicodeStringEx(ptr wstr)
+ @ stdcall -stub RtlInitializeAtomPackage(ptr)
+ @ stdcall RtlInitializeBitMap(ptr long long)
+-@ stdcall -version=0x600+ RtlInitializeConditionVariable(ptr)
++@ stdcall RtlInitializeConditionVariable(ptr)
+ @ stdcall RtlInitializeContext(ptr ptr ptr ptr ptr)
+ @ stdcall RtlInitializeCriticalSection(ptr)
+ @ stdcall RtlInitializeCriticalSectionAndSpinCount(ptr long)
+@@ -964,7 +964,7 @@
+ @ stdcall RtlInitializeRXact(ptr long ptr)
+ @ stdcall RtlInitializeResource(ptr)
+ @ stdcall RtlInitializeSListHead(ptr)
+-@ stdcall -version=0x600+ RtlInitializeSRWLock(ptr)
++@ stdcall RtlInitializeSRWLock(ptr)
+ @ stdcall RtlInitializeSid(ptr ptr long)
+ @ stdcall RtlInsertElementGenericTable(ptr ptr long ptr)
+ @ stdcall RtlInsertElementGenericTableAvl(ptr ptr long ptr)
+@@ -1100,6 +1100,8 @@
+ @ stdcall RtlQueryInterfaceMemoryStream(ptr ptr ptr)
+ @ stdcall -stub -version=0x600+ RtlQueryModuleInformation(ptr long ptr)
+ @ stdcall -stub RtlQueryProcessBackTraceInformation(ptr)
++@ stdcall RtlQueryPerformanceCounter(ptr)
++@ stdcall RtlQueryPerformanceFrequency(ptr)
+ @ stdcall RtlQueryProcessDebugInformation(long long ptr)
+ @ stdcall RtlQueryProcessHeapInformation(ptr)
+ @ stdcall -stub RtlQueryProcessLockInformation(ptr)
+@@ -1127,8 +1129,8 @@
+ @ stdcall RtlReleasePrivilege(ptr)
+ @ stdcall RtlReleaseRelativeName(ptr)
+ @ stdcall RtlReleaseResource(ptr)
+-@ stdcall -version=0x600+ RtlReleaseSRWLockExclusive(ptr)
+-@ stdcall -version=0x600+ RtlReleaseSRWLockShared(ptr)
++@ stdcall RtlReleaseSRWLockExclusive(ptr)
++@ stdcall RtlReleaseSRWLockShared(ptr)
+ @ stdcall RtlRemoteCall(ptr ptr ptr long ptr long long)
+ @ stdcall -version=0x600+ RtlRemovePrivileges(ptr ptr long)
+ @ stdcall RtlRemoveVectoredContinueHandler(ptr)
+@@ -1143,10 +1145,10 @@
+ @ stdcall RtlRevertMemoryStream(ptr)
+ @ stdcall RtlRunDecodeUnicodeString(long ptr)
+ @ stdcall RtlRunEncodeUnicodeString(long ptr)
+-@ stdcall -version=0x600+ RtlRunOnceBeginInitialize(ptr long ptr)
+-@ stdcall -version=0x600+ RtlRunOnceComplete(ptr long ptr)
+-@ stdcall -version=0x600+ RtlRunOnceExecuteOnce(ptr ptr ptr ptr)
+-@ stdcall -version=0x600+ RtlRunOnceInitialize(ptr)
++@ stdcall RtlRunOnceBeginInitialize(ptr long ptr)
++@ stdcall RtlRunOnceComplete(ptr long ptr)
++@ stdcall RtlRunOnceExecuteOnce(ptr ptr ptr ptr)
++@ stdcall RtlRunOnceInitialize(ptr)
+ @ stdcall RtlSecondsSince1970ToTime(long ptr)
+ @ stdcall RtlSecondsSince1980ToTime(long ptr)
+ @ stdcall RtlSeekMemoryStream(ptr int64 long ptr)
+@@ -1197,8 +1199,8 @@
+ @ stdcall -stub -version=0x600+ RtlSidHashLookup(long ptr)
+ @ stdcall -stub -version=0x600+ RtlSidIsHigherLevel(long long ptr)
+ @ stdcall RtlSizeHeap(long long ptr)
+-@ stdcall -version=0x600+ RtlSleepConditionVariableCS(ptr ptr ptr)
+-@ stdcall -version=0x600+ RtlSleepConditionVariableSRW(ptr ptr ptr long)
++@ stdcall RtlSleepConditionVariableCS(ptr ptr ptr)
++@ stdcall RtlSleepConditionVariableSRW(ptr ptr ptr long)
+ @ stdcall RtlSplay(ptr)
+ @ stdcall RtlStartRXact(ptr)
+ @ stdcall RtlStatMemoryStream(ptr ptr long)
+@@ -1223,7 +1225,7 @@
+ @ stdcall RtlTraceDatabaseUnlock(ptr)
+ @ stdcall RtlTraceDatabaseValidate(ptr)
+ @ stdcall -stub -version=0x600+ RtlTryAcquirePebLock()
+-@ stdcall -version=0x601+ RtlTryAcquireSRWLockExclusive(ptr)
++@ stdcall RtlTryAcquireSRWLockExclusive(ptr)
+ @ stdcall -version=0x601+ RtlTryAcquireSRWLockShared(ptr)
+ @ stdcall RtlTryEnterCriticalSection(ptr)
+ @ stdcall -version=0x601+ RtlUTF8ToUnicodeN(ptr long ptr ptr long)
+@@ -1274,8 +1276,8 @@
+ @ stdcall RtlValidateUnicodeString(long ptr)
+ @ stdcall RtlVerifyVersionInfo(ptr long double)
+ @ stdcall -arch=x86_64 RtlVirtualUnwind(long int64 int64 ptr ptr ptr ptr ptr)
+-@ stdcall -version=0x600+ RtlWakeAllConditionVariable(ptr)
+-@ stdcall -version=0x600+ RtlWakeConditionVariable(ptr)
++@ stdcall RtlWakeAllConditionVariable(ptr)
++@ stdcall RtlWakeConditionVariable(ptr)
+ @ stdcall RtlWalkFrameChain(ptr long long)
+ @ stdcall RtlWalkHeap(long ptr)
+ @ stdcall -stub -version=0x600+ RtlWerpReportException(long long ptr long long ptr)
+diff --git a/dll/ntdll/nt_0600/ntdll_vista.spec b/dll/ntdll/nt_0600/ntdll_vista.spec
+index 678d7baae2a..69bafc25c38 100644
+--- a/dll/ntdll/nt_0600/ntdll_vista.spec
++++ b/dll/ntdll/nt_0600/ntdll_vista.spec
+@@ -6,24 +6,24 @@
+ @ stdcall NtInitializeNlsFiles(ptr ptr ptr ptr)
+ 
+ @ stdcall RtlGetProductInfo(long long long long ptr)
+-@ stdcall RtlInitializeConditionVariable(ptr)
+-@ stdcall RtlWakeConditionVariable(ptr)
+-@ stdcall RtlWakeAllConditionVariable(ptr)
+-@ stdcall RtlSleepConditionVariableCS(ptr ptr ptr)
+-@ stdcall RtlSleepConditionVariableSRW(ptr ptr ptr long)
+-@ stdcall RtlInitializeSRWLock(ptr)
+-@ stdcall RtlAcquireSRWLockShared(ptr)
+-@ stdcall RtlReleaseSRWLockShared(ptr)
+-@ stdcall RtlAcquireSRWLockExclusive(ptr)
+-@ stdcall RtlReleaseSRWLockExclusive(ptr)
+-@ stdcall RtlTryAcquireSRWLockExclusive(ptr)
++@ stdcall RtlInitializeConditionVariable(ptr) ntdll.RtlInitializeConditionVariable
++@ stdcall RtlWakeConditionVariable(ptr) ntdll.RtlWakeConditionVariable
++@ stdcall RtlWakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
++@ stdcall RtlSleepConditionVariableCS(ptr ptr ptr) ntdll.RtlSleepConditionVariableCS
++@ stdcall RtlSleepConditionVariableSRW(ptr ptr ptr long) ntdll.RtlSleepConditionVariableSRW
++@ stdcall RtlInitializeSRWLock(ptr) ntdll.RtlInitializeSRWLock
++@ stdcall RtlAcquireSRWLockShared(ptr) ntdll.RtlAcquireSRWLockShared
++@ stdcall RtlReleaseSRWLockShared(ptr) ntdll.RtlReleaseSRWLockShared
++@ stdcall RtlAcquireSRWLockExclusive(ptr) ntdll.RtlAcquireSRWLockExclusive
++@ stdcall RtlReleaseSRWLockExclusive(ptr) ntdll.RtlReleaseSRWLockExclusive
++@ stdcall RtlTryAcquireSRWLockExclusive(ptr) ntdll.RtlTryAcquireSRWLockExclusive
+ @ stdcall RtlWaitOnAddress(ptr ptr long ptr)
+ @ stdcall RtlWakeAddressAll(ptr)
+ @ stdcall RtlWakeAddressSingle(ptr)
+-@ stdcall RtlRunOnceInitialize(ptr)
+-@ stdcall RtlRunOnceBeginInitialize(ptr long ptr)
+-@ stdcall RtlRunOnceComplete(ptr long ptr)
+-@ stdcall RtlRunOnceExecuteOnce(ptr ptr ptr ptr)
++@ stdcall RtlRunOnceInitialize(ptr) ntdll.RtlRunOnceInitialize
++@ stdcall RtlRunOnceBeginInitialize(ptr long ptr) ntdll.RtlRunOnceBeginInitialize
++@ stdcall RtlRunOnceComplete(ptr long ptr) ntdll.RtlRunOnceComplete
++@ stdcall RtlRunOnceExecuteOnce(ptr ptr ptr ptr) ntdll.RtlRunOnceExecuteOnce
+ @ stdcall RtlWow64GetProcessMachines(ptr ptr ptr)
+ @ stdcall RtlInitializeNtUserPfn(wstr long ptr long wstr ptr)
+ @ stdcall RtlRetrieveNtUserPfn(ptr ptr ptr)
+diff --git a/dll/ntdll/rtl/libsupp.c b/dll/ntdll/rtl/libsupp.c
+index 79b39240c1b..68be367a8ef 100644
+--- a/dll/ntdll/rtl/libsupp.c
++++ b/dll/ntdll/rtl/libsupp.c
+@@ -1360,3 +1360,22 @@ RtlGetNativeSystemInformation(
+ }
+ 
+ /* EOF */
++
++/* rainyday NOT: RtlQueryPerformanceCounter / RtlQueryPerformanceFrequency, as ntdll exports them since Windows 7
++   (Firefox imports the counter from ntdll: its launcher treats the program's ntdll imports as ntdll's own, 0232) */
++BOOLEAN
++NTAPI
++RtlQueryPerformanceCounter(OUT PLARGE_INTEGER PerformanceCounter)
++{
++    NtQueryPerformanceCounter(PerformanceCounter, NULL);
++    return TRUE;
++}
++
++BOOLEAN
++NTAPI
++RtlQueryPerformanceFrequency(OUT PLARGE_INTEGER PerformanceFrequency)
++{
++    LARGE_INTEGER Counter;
++    NtQueryPerformanceCounter(&Counter, PerformanceFrequency);
++    return TRUE;
++}

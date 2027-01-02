@@ -5,9 +5,73 @@
    Prints "ntsandbox: restricted token primary, job limits 2000: right" and
    "ntsandbox: thread token level 2, after revert 1008: right" (else wrong); and ntdll's NtOpenKeyEx, by name as
    Chromium's sandbox resolves each call it hooks (ReactOS 0094), opening HKLM\\Software: "ntsandbox: NtOpenKeyEx
-   found, status 0: right" (not in the exit status: a tree without 0094 lacks it) */
+   found, status 0: right" (not in the exit status: a tree without 0094 lacks it); and the Vista calls firefox.exe
+   imports from ntdll (0096): "ntsandbox: ntdll's Vista calls: 9 found, run once 1, woken 1 (0), counter rising: right"
+   (not in the exit status either) */
 #include <windows.h>
 #include <stdio.h>
+
+/* ntdll's own Vista and 7 calls that firefox.exe imports (ReactOS 0096: they were ntdll_vista's only), by name: a
+   run-once's function called once, an SRW lock exclusive then shared, a condition variable's wait woken by another
+   thread, the performance counter */
+static void *nt(const char *n) { return (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), n); }
+static void (WINAPI *acq_x)(SRWLOCK *), (WINAPI *rel_x)(SRWLOCK *), (WINAPI *wake_all)(CONDITION_VARIABLE *);
+static LONG (WINAPI *sleep_srw)(CONDITION_VARIABLE *, SRWLOCK *, LARGE_INTEGER *, ULONG);
+static SRWLOCK lk;
+static CONDITION_VARIABLE cv;
+static volatile LONG flag, runs;
+static DWORD WINAPI waker(void *a)
+{
+    Sleep(100);
+    acq_x(&lk);
+    flag = 1;
+    rel_x(&lk);
+    wake_all(&cv);
+    return 0;
+}
+static ULONG WINAPI once_fn(RTL_RUN_ONCE *o, void *p, void **c)
+{
+    InterlockedIncrement(&runs);
+    return 1;
+}
+static void vista_calls(void)
+{
+    static const char *names[] = { "RtlAcquireSRWLockExclusive", "RtlAcquireSRWLockShared", "RtlQueryPerformanceCounter",
+        "RtlReleaseSRWLockExclusive", "RtlReleaseSRWLockShared", "RtlRunOnceExecuteOnce", "RtlRunOnceInitialize",
+        "RtlSleepConditionVariableSRW", "RtlWakeAllConditionVariable" };
+    int found = 0;
+    for (int i = 0; i < 9; i++)
+        found += nt(names[i]) != 0;
+    if (found < 9) {
+        printf("ntsandbox: ntdll's Vista calls: %d of 9 found: wrong\n", found);
+        return;
+    }
+    void (WINAPI *once_init)(RTL_RUN_ONCE *) = nt("RtlRunOnceInitialize");
+    ULONG (WINAPI *once)(RTL_RUN_ONCE *, void *, void *, void **) = nt("RtlRunOnceExecuteOnce");
+    void (WINAPI *acq_s)(SRWLOCK *) = nt("RtlAcquireSRWLockShared"), (WINAPI *rel_s)(SRWLOCK *) = nt("RtlReleaseSRWLockShared");
+    BOOLEAN (WINAPI *qpc)(LARGE_INTEGER *) = nt("RtlQueryPerformanceCounter");
+    acq_x = nt("RtlAcquireSRWLockExclusive"), rel_x = nt("RtlReleaseSRWLockExclusive");
+    wake_all = nt("RtlWakeAllConditionVariable"), sleep_srw = nt("RtlSleepConditionVariableSRW");
+    RTL_RUN_ONCE o;
+    once_init(&o);
+    ULONG r1 = once(&o, (void *)once_fn, 0, 0), r2 = once(&o, (void *)once_fn, 0, 0);
+    acq_x(&lk); rel_x(&lk); acq_s(&lk); rel_s(&lk);
+    HANDLE t = CreateThread(0, 0, waker, 0, 0, 0);
+    LARGE_INTEGER to = { .QuadPart = -50000000LL };     /* (5 s) */
+    LONG w = 0;
+    acq_x(&lk);
+    while (!flag && w == 0)
+        w = sleep_srw(&cv, &lk, &to, 0);
+    rel_x(&lk);
+    WaitForSingleObject(t, 5000);
+    LARGE_INTEGER a = { 0 }, b = { 0 };
+    BOOLEAN q = qpc(&a);
+    Sleep(1);
+    qpc(&b);
+    int ok = r1 == 0 && r2 == 0 && runs == 1 && flag && w == 0 && q && b.QuadPart > a.QuadPart;
+    printf("ntsandbox: ntdll's Vista calls: 9 found, run once %ld, woken %ld (%lx), counter %s: %s\n", (long)runs,
+           (long)flag, (unsigned long)w, q && b.QuadPart > a.QuadPart ? "rising" : "still", ok ? "right" : "wrong");
+}
 
 int main(void)
 {
@@ -50,5 +114,6 @@ int main(void)
            openex && st == 0 ? "right" : "wrong");
     if (k)
         CloseHandle(k);
+    vista_calls();
     return !(ok && ok2);
 }
