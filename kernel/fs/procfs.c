@@ -2380,6 +2380,7 @@ void procfs_init(void)
     mkgen("sys/kernel/random/urandom_min_reseed_secs", S_IFREG | 0444, gen_random, 4);
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
+    fs_create(fs_ipath(mount_procroot()), "sys/vm", S_IFDIR | 0555, &ip);   /* (its files were not made without it, till 01-02) */
     if (fs_create(fs_ipath(mount_procroot()), "sys/vm/max_map_count", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_max_map_count;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/pid_max", S_IFREG | 0644, &ip) == 0)

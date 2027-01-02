@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -354,9 +355,33 @@ int main(int argc, char **argv)
             if (put("fs/mqueue/msg_max", "0") != EINVAL)
                 fail("fs.mqueue.msg_max = 0 not EINVAL");
         }
-        if (get("vm/max_map_count", old, sizeof old) >= 0) {   /* (Debian's systemd sets 1048576) */
+        /* vm.max_map_count: there (it was not, till 01-02: no /proc/sys/vm), Linux's
+           65530, taken (Debian's systemd sets 1048576), and kept to: a child under a
+           limit of 200 gets ENOMEM from mmap before 300 regions */
+        if (get("vm/max_map_count", old, sizeof old) < 0 || atoi(old) != 65530) {
+            fail("vm.max_map_count there, 65530");
+        } else {
             if (put("vm/max_map_count", "1048576") || get("vm/max_map_count", now, sizeof now) < 0 || atoi(now) != 1048576)
                 fail("vm.max_map_count = 1048576");
+            if (put("vm/max_map_count", "200"))
+                fail("vm.max_map_count = 200");
+            pid_t c = fork();
+            if (c == 0) {
+                int k = 0;
+                for (; k < 300; k++) {  /* (PROT_NONE between: each its own region) */
+                    void *a = mmap(0, 8192, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (a == MAP_FAILED)
+                        _exit(errno == ENOMEM && k < 200 ? 0 : 2);
+                    mprotect((char *)a + 4096, 4096, PROT_NONE);
+                }
+                _exit(1);
+            }
+            int st = 0;
+            waitpid(c, &st, 0);
+            if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+                errno = 0;
+                fail("vm.max_map_count = 200 kept to (mmap ENOMEM before 200 regions)");
+            }
             put("vm/max_map_count", old);
         }
     }
