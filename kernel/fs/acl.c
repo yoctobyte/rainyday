@@ -284,6 +284,13 @@ int acl_permission(struct inode *ip, int mask)
    asked, with S_UMASK) unless dir has a default ACL */
 uint32_t acl_new_mode(struct inode *dir, uint32_t mode)
 {
+    /* set-gid and group-executable in a set-gid directory, whose group the
+       file gets, by one not of that group: not set-gid (before the umask,
+       which may take the group's x), as Linux's mode_strip_sgid. Anyone who
+       may write there made himself a program of that group */
+    if (current && dir && (mode & (S_ISGID | 010)) == (S_ISGID | 010) && (mode & S_IFMT) != S_IFDIR &&
+        (dir->mode & S_ISGID) && !in_group(dir->gid) && !capable(CAP_FSETID))
+        mode &= ~(uint32_t)S_ISGID;
     if (!(mode & S_UMASK))
         return mode;
     mode &= ~(uint32_t)S_UMASK;

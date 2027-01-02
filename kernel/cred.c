@@ -565,6 +565,7 @@ int cred_exec(struct proc *p, struct inode *ip, int nosuid)
     p->cap_perm = perm | p->cap_amb;
     p->cap_eff = effective ? p->cap_perm : p->cap_amb;
     p->securebits &= ~(uint32_t)SECBIT_KEEP_CAPS;
+    proc_leader(p)->execed = 1;
     int gained = (p->cap_perm & ~old_perm) != 0;
     if (setid || gained)
         p->pdeathsig = 0, p->dumpable = 0;

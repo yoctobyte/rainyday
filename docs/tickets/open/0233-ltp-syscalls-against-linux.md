@@ -282,3 +282,57 @@ own SIGEV_THREAD running the function).
 keyctl02: /proc/sys/kernel/keys/{maxkeys,maxbytes,root_maxkeys,root_maxbytes}
 were read-only; they are root's sysctls now (0644, not below 0) and
 hold, root's quota too (keystest).
+
+2027-01-02, from the whole list on s390x (1022 pass, 58 fail; no panic).
+Fixed, each with a line in misctest or splicetest (which pass on Linux too):
+- vmsplice ignored SPLICE_F_NONBLOCK and waited until all was in the pipe: a
+  program that reads it afterwards hung. Now what there is room for, as
+  Linux (vmsplice01, 04)
+- splice from an empty pipe to what takes no splice (an epoll, an eventfd, a
+  directory) waited for ever: EINVAL at once; to an O_APPEND file EINVAL
+  (splice03, 07)
+- process_vm_readv, writev with lengths of ~0 copied on past both buffers:
+  EINVAL (process_vm_readv01, writev01)
+- madvise: locked pages are not dropped (MADV_DONTNEED, FREE, REMOVE: EINVAL);
+  MADV_MERGEABLE and UNMERGEABLE EINVAL, as a Linux without KSM (madvise02)
+- mlock and mlockall bring a private writable region's own pages in, not the
+  zero page or the file's (a later first write still took a fault and memory)
+- mincore tells of a file's pages in the page cache (only to who may write or
+  owns the file). mincore04 still fails on tmpfs: a hole read through a
+  private mapping takes no page here
+- an open with O_TRUNC says when the truncation failed (a memfd sealed
+  against shrinking EPERM, a disk's error): it was ignored (memfd_create01)
+- name_to_handle_at, open_by_handle_at, statx, futex requeue, prctl's argument
+  checks; PR_SET_TIMERSLACK 0 goes back to the creating thread's (prctl08);
+  unshare(CLONE_FILES) past fs.nr_open EMFILE (unshare03)
+- sysinfo's loads were always 0 (sysinfo01; it passed when the load was 0 too)
+- s390x: POSIX_FADV_DONTNEED and NOREUSE are 6 and 7 there (posix_fadvise01, 03)
+- waitpid gave EINTR when the signal that woke it was the exiting child's own:
+  it looks once more first (clone301)
+- children of a process that ignores SIGCHLD, or said SA_NOCLDWAIT, stayed
+  zombies until it exited itself (a server that does so filled the process
+  table): gone at once now, and a wait ends with ECHILD (getrusage03 waited
+  for one for 400 s)
+- clone's exit signal was always SIGCHLD; now the one asked for, or none;
+  plain waits leave such children to __WCLONE and __WALL, as Linux (clone301)
+- a file made set-gid and group-executable in a set-gid directory by one not
+  of its group kept the bit: a program of that group for anyone who may write
+  there. Now as Linux's mode_strip_sgid (creat09, openat04)
+- O_NOATIME, noatime, nodiratime and strictatime did nothing: each read moved
+  the access time by relatime's rule (open12, openat02)
+- setpgid of a child in another session or by a session's leader EPERM, of one
+  that has exec'ed EACCES, and for all threads (setpgid03)
+- getdents of a directory removed while open ENOENT (getdents02); unlinkat's
+  unknown flags EINVAL (unlinkat01); sysinfo's uptime in a time namespace
+  (sysinfo03)
+
+103 tests never ran on Rainyday: LTP wants the kernel's .config for them (and
+says TBROK). KCONFIG_SKIP_CHECK=1 runs them. On x86-64, 2027-01-02: no panic,
+no hang; what fails is not there (modules, acct, KEYCTL_DH_COMPUTE, MSG_COPY,
+F_NOTIFY, LOOP_CHANGE_FD, PR_SET_TSC, msg_next_id, clone3's set_tid) and said so
+by its errno.
+
+Not a fault: kill11 timed out on x86-64 only, for its initramfs's busybox sh
+ignores SIGQUIT, and the test's children inherit that.
+
+Open: getrusage tells no memory use (ru_maxrss 0: getrusage03).

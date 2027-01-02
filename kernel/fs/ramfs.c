@@ -78,13 +78,13 @@ void fs_stamp(struct inode *ip, int what)
 
 /* a read: the access time moves when it is not after the last change
    or is a day old (Linux's relatime, its default), so reads seldom
-   write anything */
-void fs_atime(struct inode *ip)
+   write anything; strict (a strictatime mount): always */
+void fs_atime(struct inode *ip, int strict)
 {
     int64_t s, ns;
     realtime_now(&s, &ns);
     int64_t a = (int64_t)ip->atime;
-    if (a <= (int64_t)ip->mtime || a <= (int64_t)ip->ctime || s - a >= 24 * 3600)
+    if (strict || a <= (int64_t)ip->mtime || a <= (int64_t)ip->ctime || s - a >= 24 * 3600)
         ip->atime = (uint64_t)s, ip->atime_ns = (uint32_t)ns;
 }
 

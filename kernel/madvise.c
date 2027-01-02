@@ -45,8 +45,11 @@
 
 #define UIO_MAXIOV 1024
 
+/* (MERGEABLE, UNMERGEABLE: EINVAL, as a Linux without KSM: none here) */
 static int known(int advice)
 {
+    if (advice == MADV_MERGEABLE || advice == MADV_UNMERGEABLE)
+        return 0;
     return (advice >= MADV_NORMAL && advice <= MADV_DONTNEED) ||
            (advice >= MADV_FREE && advice <= MADV_COLLAPSE);
 }
@@ -108,6 +111,8 @@ static void discard(struct proc *p, uint64_t lo, uint64_t hi)
 /* one region's part, [lo, hi), of the advice */
 static long advise_region(struct proc *p, struct vma *v, uint64_t lo, uint64_t hi, int advice)
 {
+    if ((v->flags & VMA_LOCKED) && (advice == MADV_DONTNEED || advice == MADV_FREE || advice == MADV_REMOVE))
+        return -EINVAL;                 /* (mlock's pages stay, but for MADV_DONTNEED_LOCKED) */
     switch (advice) {
     case MADV_DONTNEED:
     case MADV_DONTNEED_LOCKED:

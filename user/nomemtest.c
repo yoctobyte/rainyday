@@ -289,7 +289,12 @@ static int k_processes(void)
         WRONG(v != 7);
     } else
         line = __LINE__;
-    p = (pid_t)syscall(SYS_clone, SIGCHLD | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID, 0, 0, 0, 0);
+    long ns = SIGCHLD | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID;
+#ifdef __s390x__                        /* (the stack first there) */
+    p = (pid_t)syscall(SYS_clone, 0L, ns, 0L, 0L, 0L);
+#else
+    p = (pid_t)syscall(SYS_clone, ns, 0L, 0L, 0L, 0L);
+#endif
     if (p == 0)
         _exit(4);
     if (p < 0)

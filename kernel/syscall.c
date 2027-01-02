@@ -333,7 +333,8 @@ static long open_found(struct path at, int flags, int created)
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
         if (!created)
             file_kill_privs(ip, 0);
-        fs_truncate(ip, 0);
+        if ((r = fs_truncate(ip, 0)) < 0)
+            return r;                   /* (a memfd sealed against shrinking; the disk's error) */
         if (!created)
             fsn_inode(ip, FSN_MODIFY);
     }
@@ -610,7 +611,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
             f->pagemap ? procfs_pagemap_rw(f, *off, (void *)buf, n, 0) : fs_read(f->inode, *off, (void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
-        fsn_inode(f->inode, FSN_ACCESS);
+        fsn_read(f);
     }
     return r;
 }
@@ -1343,6 +1344,12 @@ static long sys_name_to_handle_at(long dirfd, unsigned long path, unsigned long 
         return -EFAULT;
     if (want > 128)
         return -EINVAL;                 /* (MAX_HANDLE_SZ) */
+    /* the mount's id first: it is told with EOVERFLOW too, and a bad place
+       for it is EFAULT whatever else is wrong, as Linux */
+    int root, id = mount_id_of(at, &root);
+    uint64_t uid64 = (uint64_t)id;
+    if (flags & AT_HANDLE_MNT_ID_UNIQUE ? copy_to_user(mnt_out, &uid64, 8) : copy_to_user(mnt_out, &id, 4))
+        return -EFAULT;
     uint32_t hb = on_cgroupfs(at.ip) ? 8 : HANDLE_BYTES;
     if (want < hb) {
         if (copy_to_user(handle, &hb, 4) < 0)
@@ -1356,14 +1363,7 @@ static long sys_name_to_handle_at(long dirfd, unsigned long path, unsigned long 
     memcpy(h + 4, &type, 4);
     memcpy(h + 8, &ino, 8);
     memcpy(h + 16, &dev, 8);
-    int root, id = mount_id_of(at, &root);
-    if (copy_to_user(handle, h, 8 + hb) < 0)
-        return -EFAULT;
-    if (flags & AT_HANDLE_MNT_ID_UNIQUE) {
-        uint64_t u = (uint64_t)id;
-        return copy_to_user(mnt_out, &u, 8) < 0 ? -EFAULT : 0;
-    }
-    return copy_to_user(mnt_out, &id, 4) < 0 ? -EFAULT : 0;
+    return copy_to_user(handle, h, 8 + hb) < 0 ? -EFAULT : 0;
 }
 
 static struct inode *find_ino(struct inode *dir, uint64_t ino, uint32_t dev, int depth)
@@ -1399,7 +1399,7 @@ static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags
     memcpy(&type, h + 4, 4);
     int kernfs = hb == 8 && type == HANDLE_KERNFS;
     if (!kernfs && (hb != HANDLE_BYTES || type != HANDLE_TYPE))
-        return hb > 128 ? -EINVAL : -ESTALE;
+        return hb > 128 || hb == 0 ? -EINVAL : -ESTALE;
     if (copy_from_user(h + 8, handle + 8, hb) < 0)
         return -EFAULT;
     uint64_t ino, dev = 0;
@@ -1443,8 +1443,12 @@ static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags
 }
 
 /* statx: the same facts as stat, in struct statx (256 bytes) */
-static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long out)
+static long sys_statx(long dirfd, unsigned long path, int flags, uint32_t mask, unsigned long out)
 {
+    /* (AT_NO_AUTOMOUNT 0x800, AT_STATX_FORCE_SYNC 0x2000 or DONT_SYNC
+       0x4000, not both; the mask's top bit is reserved) */
+    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | 0x6800)) || (flags & 0x6000) == 0x6000 || mask >> 31)
+        return -EINVAL;
     if (!(path = user_path(path, 0)))
         return upath_err();
     struct linux_stat st;
@@ -1646,6 +1650,8 @@ static long getdents_k(struct file *f, char *buf, uint64_t n)
     struct inode *dir = f->inode;
     if (dir->dyn_list || dir->dyn_next)
         return getdents_dyn(f, buf, n);
+    if (dir->nlink == 0)
+        return -ENOENT;                 /* (removed while open: nothing, not even "." and "..") */
     struct dentry *d = dir->children;
     uint64_t pos = 0;
     char vname[16];
@@ -1747,6 +1753,8 @@ static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
 
 static long sys_unlinkat(long dirfd, unsigned long path, int flags)
 {
+    if (flags & ~AT_REMOVEDIR)
+        return -EINVAL;
     if (!(path = user_path(path, 0)))
         return upath_err();
     struct path dir;
@@ -2725,6 +2733,26 @@ static long sys_msync(uint64_t addr, uint64_t len, int flags)
     return 0;
 }
 
+/* a byte per page of [lo, hi): a file's page not mapped here but in the page
+   cache is in memory too (another process read it). Only to who may write
+   the file or owns it (what others read is no business of the rest: 1 for
+   all, as Linux since 5.2) */
+static void file_resident(struct proc *p, uint64_t lo, uint64_t hi, uint8_t *k)
+{
+    for (uint64_t va = lo; va < hi;) {
+        struct vma *v = uvm_find(p, va);
+        uint64_t end = v && v->end < hi ? v->end : hi;
+        struct inode *ip = v ? v->ip : 0;
+        int told = ip && (current->fsuid == ip->uid || capable(CAP_FOWNER) || may(ip, 2) == 0);
+        for (struct inode *b; ip && (b = fs_backing(ip));)
+            ip = b;
+        for (; va < end; va += PAGE_SIZE) {
+            uint64_t at = ip ? (v->off + (va - v->start)) / PAGE_SIZE : 0;
+            k[(va - lo) / PAGE_SIZE] = ip && (!told || (at < ip->npages && ip->pages[at]));
+        }
+    }
+}
+
 /* mincore: a byte per page, 1 if it is in memory */
 static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
 {
@@ -2744,7 +2772,7 @@ static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
     for (uint64_t i = 0; i < len / PAGE_SIZE; i += sizeof k) {
         uint64_t m = len / PAGE_SIZE - i < sizeof k ? len / PAGE_SIZE - i : sizeof k;
         uint64_t lo = addr + i * PAGE_SIZE, hi = lo + m * PAGE_SIZE;
-        memset(k, 0, m);
+        file_resident(p, lo, hi, k);
         for (uint64_t va = uvm_next(p, lo, hi); va < hi; va = uvm_next(p, va + PAGE_SIZE, hi))
             k[(va - lo) / PAGE_SIZE] = 1;
         if (copy_to_user(vec + i, k, m))
@@ -3968,7 +3996,13 @@ static long sys_sysinfo(unsigned long out)
 {
     uint8_t b[SYSINFO_SIZE];
     memset(b, 0, SYSINFO_SIZE);
-    put_word(b, ticks / HZ);                        /* uptime */
+    int64_t up = (int64_t)(ticks / HZ), upns = (int64_t)(ticks % HZ * (1000000000 / HZ));
+    timens_apply(7, &up, &upns, 1);     /* (the caller's time namespace's, as /proc/uptime's) */
+    put_word(b, (uint64_t)up + (upns > 0));         /* uptime, a part of a second counted as one, as Linux */
+    unsigned long a[3];
+    psi_loadavg(&a[0], &a[1], &a[2]);
+    for (int i = 0; i < 3; i++)
+        put_word(b + (1 + i) * UWORD, a[i] << 5);   /* loads (16 bits of fraction, the average has 11) */
     put_word(b + 4 * UWORD, frames_total() * PAGE_SIZE);   /* totalram */
     put_word(b + 5 * UWORD, frames_free() * PAGE_SIZE);    /* freeram */
     put_word(b + 6 * UWORD, fs_shmem * PAGE_SIZE);         /* sharedram */
@@ -4002,8 +4036,18 @@ static long sys_setpgid(long pid_, long pgid_)
     struct proc *p = pid ? proc_find_user((int)pid) : current;
     if (!p || p->state == P_ZOMBIE)
         return -ESRCH;
-    if (p != current && p->parent != current)
-        return -ESRCH;
+    p = proc_leader(p);
+    struct proc *me = proc_leader(current);
+    if (p != me) {                      /* a child: in this session, before its exec (Linux's EPERM, EACCES) */
+        if (!p->parent || proc_leader(p->parent) != me)
+            return -ESRCH;
+        if (p->sid != me->sid)
+            return -EPERM;
+        if (p->execed)
+            return -EACCES;
+    }
+    if (p->sid == p->pid)
+        return -EPERM;                  /* (a session's leader) */
     int g = pgid ? pid_global((int)pgid) : p->pid;
     if (!g)
         return -EPERM;                  /* (no such group to join here) */
@@ -4015,7 +4059,9 @@ static long sys_setpgid(long pid_, long pgid_)
         if (!found)
             return -EPERM;
     }
-    p->pgid = g;
+    for (int i = 0; i < proc_hi; i++)   /* (all its threads) */
+        if (procs[i].state != P_UNUSED && procs[i].tgid == p->tgid)
+            procs[i].pgid = g;
     return 0;
 }
 
@@ -5134,6 +5180,14 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
     return va;
 }
 
+/* does a lock bring a region's pages in as writes? A private writable one's,
+   as Linux: its own pages now, not the zero page or the file's, and no
+   fault (and no memory needed) at the first write later */
+static int lock_write(const struct vma *v)
+{
+    return !v->shared && (v->prot & PROT_WRITE);
+}
+
 static long lock_range(struct proc *p, uint64_t start, uint64_t end, int lock, int populate)
 {
     if (start == end)
@@ -5148,7 +5202,7 @@ static long lock_range(struct proc *p, uint64_t start, uint64_t end, int lock, i
         v->flags = lock ? v->flags | VMA_LOCKED : v->flags & ~VMA_LOCKED;
         if (populate && lock && v->prot && !(v->flags & VMA_IO))
             for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-                if (uvm_fault_wait(p, va, 0) == -ENOMEM)
+                if (uvm_fault_wait(p, va, lock_write(v)) == -ENOMEM)
                     return -ENOMEM;
     }
     return 0;
@@ -5205,7 +5259,7 @@ static long sys_mlockall(int flags)
             v->flags |= VMA_LOCKED;
             if (!(flags & 4) && v->prot && !(v->flags & VMA_IO) && !v->shared)
                 for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-                    if (uvm_fault_wait(p, va, 0) == -ENOMEM)
+                    if (uvm_fault_wait(p, va, lock_write(v)) == -ENOMEM)
                         return -ENOMEM;
         }
     return 0;
@@ -5286,6 +5340,21 @@ static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int fl
    buffer. From a pipe, only what was written onward leaves the pipe. */
 #define SPLICE_F_NONBLOCK 2
 
+/* what splice reads and writes but pipes: files, disks, sockets, terminals
+   and the memory devices; the rest (a directory, the event files) EINVAL
+   at once. (It waited for the pipe's data first, for ever when none came.) */
+static int spliceable(const struct file *f)
+{
+    switch (f->kind) {
+    case FILE_INODE:
+        return f->inode && (f->inode->mode & S_IFMT) == S_IFREG;
+    case FILE_PIPE: case FILE_BLOCK: case FILE_SOCKET: case FILE_CONSOLE: case FILE_PTM:
+    case FILE_NULL: case FILE_ZERO: case FILE_RANDOM: case FILE_FUSE:
+        return 1;
+    }
+    return 0;
+}
+
 static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned long off_out, uint64_t len,
                        unsigned flags)
 {
@@ -5306,7 +5375,7 @@ static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned l
     if ((off_in && in->kind != FILE_INODE && in->kind != FILE_BLOCK) ||
         (off_out && out->kind != FILE_INODE && out->kind != FILE_BLOCK))
         return -ESPIPE;
-    if (off_out && (out->flags & O_APPEND))
+    if (!spliceable(in) || !spliceable(out) || (!pout && (out->flags & O_APPEND)))
         return -EINVAL;
     uint64_t pos_in = 0, pos_out = 0;
     if ((off_in && get_user(pos_in, off_in)) || (off_out && get_user(pos_out, off_out)))
@@ -5366,6 +5435,30 @@ static long sys_tee(long fd_in, long fd_out, uint64_t len, unsigned flags)
     return pipe_tee(in->pipe, out->pipe, len, (flags & SPLICE_F_NONBLOCK) != 0);
 }
 
+/* user memory into a pipe: what there is room for, waiting only while it is
+   full (it waited until all was in: a program that reads the pipe itself
+   afterwards never got there) */
+static long vmsplice_in(struct pipe *pp, const struct seg *v, long cnt, uint64_t total, int nb)
+{
+    uint64_t done = 0;
+    char *buf = kmalloc(total < 65536 ? total : 65536);
+    if (!buf)
+        return -ENOMEM;
+    long r;
+    do {
+        r = pipe_wait_room(pp, nb);
+        uint64_t most = r > 0 && (uint64_t)r < total ? (uint64_t)r : total;
+        while (r > 0 && done < most) {
+            uint64_t n = most - done < 65536 ? most - done : 65536;
+            r = seg_copy(v, cnt, done, buf, n, 0) ? -EFAULT : pipe_write(pp, buf, n, 1);
+            if (r > 0)
+                done += (uint64_t)r;
+        }
+    } while (r == -EAGAIN && !done && !nb);     /* (another writer took the room) */
+    kfree(buf);
+    return done ? (long)done : r;
+}
+
 /* vmsplice: user memory into a pipe (its write end), or out of it */
 static long sys_vmsplice(long fd, uint64_t iov, uint64_t count, unsigned flags)
 {
@@ -5376,7 +5469,22 @@ static long sys_vmsplice(long fd, uint64_t iov, uint64_t count, unsigned flags)
         return -EBADF;
     if (f->kind != FILE_PIPE)
         return -EBADF;
-    return sys_rwv(fd, iov, (long)count, (f->flags & O_ACCMODE) != 0);
+    long r;
+    struct seg *v = iov_segs(iov, (long)count, &r);
+    if (!v)
+        return r;
+    uint64_t total = 0;
+    for (uint64_t i = 0; i < count; i++)
+        total += v[i].len;
+    int nb = (flags & SPLICE_F_NONBLOCK) || (f->flags & O_NONBLOCK);
+    if (total == 0)
+        r = 0;
+    else if ((f->flags & O_ACCMODE) != 0)
+        r = vmsplice_in(f->pipe, v, (long)count, total, nb);
+    else if ((r = pipe_wait_data(f->pipe, nb)) > 0)
+        r = rw_user(f, v, (long)count, &f->off, 0);
+    kfree(v);
+    return r;
 }
 
 /* get_robust_list: one's own, or another's one could trace */
@@ -5610,6 +5718,10 @@ static long sys_getdents_old(long fd, unsigned long buf, uint64_t n)
     return do_getdents(fd, buf, n, 1);
 }
 
+#ifndef ARCH_FADV_LAST2
+#define ARCH_FADV_LAST2 4               /* POSIX_FADV_DONTNEED, and NOREUSE after it */
+#endif
+
 /* readahead (advice -1) and fadvise64: hints, checked and taken */
 static long sys_advise(long fd, int64_t off, int64_t len, int advice)
 {
@@ -5624,7 +5736,7 @@ static long sys_advise(long fd, int64_t off, int64_t len, int advice)
     }
     if (f->kind == FILE_PIPE)
         return -ESPIPE;
-    if (advice > 5 || len < 0)
+    if ((advice > 3 && advice != ARCH_FADV_LAST2 && advice != ARCH_FADV_LAST2 + 1) || len < 0)
         return -EINVAL;
     (void)off;
     return 0;
@@ -5840,7 +5952,7 @@ static long sys_copy_file_range(long in_fd, unsigned long in_offp, long out_fd, 
             break;
     }
     if (done > 0) {
-        fsn_inode(in->inode, FSN_ACCESS);
+        fsn_read(in);
         fsn_inode(out->inode, FSN_MODIFY);
     }
     kfree(buf);
@@ -7031,7 +7143,7 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
             return -EINVAL;             /* (it halted the machine) */
         kprintf("rainyday: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
-    case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
+    case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, (uint32_t)a3, a4);
     case __NR_name_to_handle_at:  return sys_name_to_handle_at((long)(int)a0, a1, a2, a3, (int)a4);
     case __NR_open_by_handle_at:  return sys_open_by_handle_at((long)(int)a0, a1, (int)a2);
     case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);

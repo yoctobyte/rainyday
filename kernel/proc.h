@@ -137,6 +137,7 @@ struct k_sigaction {
 #define SIGSYS   31
 
 #define SA_NOCLDSTOP 0x00000001
+#define SA_NOCLDWAIT 0x00000002
 #define SA_SIGINFO   0x00000004
 #define SA_RESTORER  0x04000000
 #endif
@@ -327,6 +328,8 @@ struct proc {
     uint32_t securebits;
     /* prctl (prctl.c) */
     int pdeathsig;              /* sent when the parent goes */
+    int exit_signal;            /* what its exit sends its parent: clone's low byte, 0 none; SIGCHLD after an exec */
+    int execed;                 /* it exec'ed since its fork (setpgid by its parent: EACCES) */
     int child_subreaper;        /* orphaned descendants come here, not to init */
     int no_new_privs;
     uint8_t rwf;                /* this call's RWF_APPEND / RWF_NOAPPEND (preadv2, pwritev2): file_write */           /* exec grants nothing (set-uid, capabilities) */
@@ -337,6 +340,7 @@ struct proc {
     uint64_t auxv_va;           /* the new image's auxiliary vector, during exec */
     uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
     uint64_t timerslack;
+    uint64_t timerslack_def;    /* what PR_SET_TIMERSLACK 0 goes back to: the creating thread's */
     int16_t oom_score_adj;      /* /proc/<pid>/oom_score_adj (the leader's is the process's); no OOM killer reads it yet */
     int16_t oom_score_adj_min;  /* how low it may go without CAP_SYS_RESOURCE */
     int thp_disable;

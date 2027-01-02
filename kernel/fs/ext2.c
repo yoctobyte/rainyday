@@ -3830,15 +3830,15 @@ static long ext2_fiemap(struct inode *ip, uint64_t start, uint64_t len, struct f
     return k;
 }
 
-/* a read: relatime's atime, written back when it moved */
-static void ext2_accessed(struct inode *ip)
+/* a read: the atime, written back when it moved */
+static void ext2_accessed(struct inode *ip, int strict)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
         return;
     uint64_t a = ip->atime;
     uint32_t an = ip->atime_ns;
-    fs_atime(ip);
+    fs_atime(ip, strict);
     if (ip->atime != a || ip->atime_ns != an)
         inode_flush(ip);
 }

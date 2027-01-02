@@ -8,9 +8,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <net/if.h>
+#include <sys/sysinfo.h>
 #include <linux/rtnetlink.h>
 #include <linux/netlink.h>
 #include <poll.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <linux/kcmp.h>
 #include <linux/openat2.h>
@@ -26,10 +28,14 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <sched.h>
+#include <grp.h>
 #include <unistd.h>
+#include <time.h>
 #include <utime.h>
 
 static int bad;
@@ -345,6 +351,360 @@ static void proc_devices_test(void)
     check("/proc/devices: 254 virtblk", blk && strstr(blk, "\n254 virtblk\n") != 0);
 }
 
+static volatile int chlds, usr2s;
+
+static void on_chld(int sig)
+{
+    (void)sig;
+    chlds++;
+}
+
+static void on_usr2(int sig)
+{
+    (void)sig;
+    usr2s++;
+}
+
+/* the argument checks Linux makes that LTP found missing (0233) */
+static void ltp_checks(const char *dir)
+{
+    char path[300];
+    snprintf(path, sizeof path, "%s/ltpchk.%d", dir, getpid());
+    long pg = sysconf(_SC_PAGESIZE);
+
+    /* process_vm_readv: lengths negative as ssize_t (copied on past both) */
+    char a[64] = "from", b[64] = "";
+    struct iovec l = { b, (size_t)-1 }, r = { a, (size_t)-1 };
+    errno = 0;
+    check("process_vm_readv of ~0: EINVAL", process_vm_readv(getpid(), &l, 1, &r, 1, 0) == -1 && errno == EINVAL);
+    errno = 0;
+    check("process_vm_writev of ~0: EINVAL", process_vm_writev(getpid(), &r, 1, &l, 1, 0) == -1 && errno == EINVAL);
+    l.iov_len = r.iov_len = sizeof a;
+    check("process_vm_readv", process_vm_readv(getpid(), &l, 1, &r, 1, 0) == sizeof a && !strcmp(b, "from"));
+
+    /* file handles */
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600), mnt = -1;
+    union { struct file_handle h; char room[sizeof(struct file_handle) + 128]; } h;
+    memset(&h, 0, sizeof h);
+    errno = 0;
+    check("no room for a handle: EOVERFLOW, and the mount told",
+          name_to_handle_at(AT_FDCWD, path, &h.h, &mnt, 0) == -1 && errno == EOVERFLOW && mnt >= 0 &&
+          h.h.handle_bytes > 0);
+    h.h.handle_bytes = 0;
+    errno = 0;
+    check("a bad place for the mount's id: EFAULT",
+          syscall(SYS_name_to_handle_at, AT_FDCWD, path, &h.h, 8L, 0) == -1 && errno == EFAULT);
+    if (geteuid() == 0) {
+        memset(&h, 0, sizeof h);
+        errno = 0;
+        check("a handle of 0 bytes: EINVAL", open_by_handle_at(AT_FDCWD, &h.h, O_RDONLY) == -1 && errno == EINVAL);
+    }
+
+    /* statx */
+    struct statx sx;
+    errno = 0;
+    check("statx, unknown flags: EINVAL", statx(AT_FDCWD, path, 1, 0x7ff, &sx) == -1 && errno == EINVAL);
+    errno = 0;
+    check("statx, both syncs: EINVAL", statx(AT_FDCWD, path, 0x6000, 0x7ff, &sx) == -1 && errno == EINVAL);
+    errno = 0;
+    check("statx, the reserved mask bit: EINVAL", statx(AT_FDCWD, path, 0, 1u << 31, &sx) == -1 && errno == EINVAL);
+    check("statx, its good flags", statx(AT_FDCWD, path, 0x2800 | AT_SYMLINK_NOFOLLOW, 0x7ff, &sx) == 0);
+
+    /* futex requeue: negative counts, before the value */
+    uint32_t f[2] = { 1, 2 };
+    errno = 0;
+    check("requeue -1: EINVAL", syscall(SYS_futex, f, 4, 1, -1L, f + 1, 1) == -1 && errno == EINVAL);
+    errno = 0;
+    check("wake -1: EINVAL", syscall(SYS_futex, f, 4, -1, 1L, f + 1, 9) == -1 && errno == EINVAL);
+    check("requeue nobody", syscall(SYS_futex, f, 4, 1, 1L, f + 1, 1) == 0);
+
+    /* a memfd sealed against shrinking: opened again with O_TRUNC EPERM
+       (the open did, the file kept its size) */
+    int m = memfd_create("ltpchk", MFD_ALLOW_SEALING);
+    char pf[64];
+    snprintf(pf, sizeof pf, "/proc/self/fd/%d", m);
+    check("seal", ftruncate(m, pg) == 0 && fcntl(m, F_ADD_SEALS, F_SEAL_SHRINK) == 0);
+    errno = 0;
+    check("a sealed memfd truncated by open: EPERM", open(pf, O_RDWR | O_TRUNC) == -1 && errno == EPERM);
+    check("... not by a plain open", close(open(pf, O_RDWR)) == 0);
+    close(m);
+
+    /* mincore: a page another mapping read in is in memory for this one */
+    char *fill = calloc(2, (size_t)pg), v[2] = "";
+    check("fill", fill && write(fd, fill, (size_t)pg * 2) == pg * 2);
+    free(fill);
+    char *q = mmap(0, (size_t)pg * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    check("mincore sees the page cache", q != MAP_FAILED && mincore(q, (size_t)pg * 2, (void *)v) == 0 &&
+                                         (v[0] & 1) && (v[1] & 1));
+
+    /* madvise: locked pages stay; KSM there is none */
+    check("mlock", mlock(q, (size_t)pg) == 0);
+    q[0] = 'x';
+    errno = 0;
+    check("MADV_DONTNEED of locked pages: EINVAL", madvise(q, (size_t)pg, MADV_DONTNEED) == -1 && errno == EINVAL);
+    check("... their bytes kept", q[0] == 'x');
+    check("MADV_DONTNEED_LOCKED", madvise(q, (size_t)pg, 24) == 0 && q[0] == 0);
+    check("munlock", munlock(q, (size_t)pg) == 0 && madvise(q, (size_t)pg, MADV_DONTNEED) == 0);
+    if (access("/sys/kernel/mm/ksm", F_OK) < 0) {
+        errno = 0;
+        check("MADV_MERGEABLE: EINVAL", madvise(q, (size_t)pg, MADV_MERGEABLE) == -1 && errno == EINVAL);
+    }
+    munmap(q, (size_t)pg * 2);
+
+    /* prctl */
+    errno = 0;
+    check("PR_GET_SPECULATION_CTRL's rest: EINVAL", prctl(52, 0L, 1L, 0L, 0L) == -1 && errno == EINVAL);
+    pid_t c = fork();
+    if (c == 0) {
+        prctl(PR_SET_TIMERSLACK, 70000L);
+        pid_t g = fork();
+        if (g == 0) {
+            int ok = prctl(PR_GET_TIMERSLACK) == 70000;
+            prctl(PR_SET_TIMERSLACK, 1L);
+            prctl(PR_SET_TIMERSLACK, 0L);
+            _exit(ok && prctl(PR_GET_TIMERSLACK) == 70000 ? 0 : 1);
+        }
+        int st = 1;
+        waitpid(g, &st, 0);
+        _exit(st ? 1 : 0);
+    }
+    int st = 1;
+    waitpid(c, &st, 0);
+    check("a child's timer slack goes back to its parent's", st == 0);
+
+    /* waitpid finds the child whose exit's signal woke it (no SA_RESTART:
+       it was EINTR, the child a zombie already) */
+    struct sigaction sa, was_chld;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_chld;
+    sigaction(SIGCHLD, &sa, &was_chld);
+    int eintr = 0;
+    for (int i = 0; i < 100; i++) {
+        if ((c = fork()) == 0) {
+            usleep(200);
+            _exit(0);
+        }
+        while (waitpid(c, &st, 0) < 0 && errno == EINTR)
+            eintr++;
+    }
+    sigaction(SIGCHLD, &was_chld, 0);
+    check("waitpid, the child's own SIGCHLD: not EINTR", eintr == 0);
+
+    fflush(stdout);
+    /* SIGCHLD ignored, or SA_NOCLDWAIT: children leave nothing behind
+       (they stayed zombies till their parent's exit) */
+    if ((c = fork()) == 0) {
+        pid_t k[20];
+        int ok = 1;
+        for (int round = 0; round < 2; round++) {
+            memset(&sa, 0, sizeof sa);
+            sa.sa_handler = round ? on_chld : SIG_IGN;
+            sa.sa_flags = round ? SA_NOCLDWAIT | SA_RESTART : 0;
+            sigaction(SIGCHLD, &sa, 0);
+            chlds = 0;
+            for (int i = 0; i < 20; i++)
+                if ((k[i] = fork()) == 0)
+                    _exit(3);
+            int e, w;
+            while ((w = waitpid(-1, 0, 0)) < 0 && errno == EINTR)
+                ;
+            e = errno;
+            if (w != -1 || e != ECHILD)
+                printf("misctest: SIGCHLD %s: waitpid %d, errno %d\n", round ? "NOCLDWAIT" : "ignored", w, e), ok = 0;
+            for (int i = 0; i < 20; i++)
+                if (kill(k[i], 0) == 0)
+                    printf("misctest: SIGCHLD %s: %d still there\n", round ? "NOCLDWAIT" : "ignored", k[i]), ok = 0;
+            if (round && !chlds)
+                printf("misctest: NOCLDWAIT: no signal\n"), ok = 0;
+        }
+        fflush(stdout);
+        _exit(ok ? 0 : 1);
+    }
+    waitpid(c, &st, 0);
+    check("children of who ignores SIGCHLD", st == 0);
+
+    /* clone's own exit signal; who sends another than SIGCHLD is for
+       __WCLONE and __WALL to wait for */
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_usr2;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGUSR2, &sa, 0);
+#ifdef __s390x__
+    c = syscall(SYS_clone, 0L, (long)SIGUSR2, 0L, 0L, 0L);
+#else
+    c = syscall(SYS_clone, (long)SIGUSR2, 0L, 0L, 0L, 0L);
+#endif
+    if (c == 0)
+        _exit(5);
+    errno = 0;
+    check("waitpid of a clone that sends SIGUSR2: ECHILD", waitpid(c, &st, 0) == -1 && errno == ECHILD);
+    check("... __WALL", waitpid(c, &st, 0x40000000) == c && WEXITSTATUS(st) == 5);
+    check("... which sent it", usr2s == 1);
+    signal(SIGUSR2, SIG_DFL);
+
+    /* sysinfo's uptime is the time namespace's, as /proc/uptime's */
+    if (geteuid() == 0 && (c = fork()) == 0) {
+        struct sysinfo si;
+        int o = unshare(0x80) == 0 ? open("/proc/self/timens_offsets", O_WRONLY) : -1;
+        if (o < 0 || write(o, "boottime 100000 0", 17) != 17)
+            _exit(0);                   /* (no time namespaces here) */
+        pid_t g = fork();
+        if (g == 0)
+            _exit(sysinfo(&si) == 0 && si.uptime >= 100000 ? 0 : 1);
+        waitpid(g, &st, 0);
+        _exit(st ? 1 : 0);
+    } else if (geteuid() == 0) {
+        waitpid(c, &st, 0);
+        check("sysinfo's uptime in a time namespace", st == 0);
+    }
+
+    /* unlinkat's flags */
+    errno = 0;
+    check("unlinkat, unknown flags: EINVAL", unlinkat(AT_FDCWD, path, 9999) == -1 && errno == EINVAL);
+
+    /* a directory removed while open lists nothing: ENOENT */
+    char dp[320];
+    snprintf(dp, sizeof dp, "%s.d", path);
+    check("mkdir", mkdir(dp, 0700) == 0);
+    int dd = open(dp, O_RDONLY | O_DIRECTORY);
+    char de[1024] __attribute__((aligned(8)));
+    check("rmdir", rmdir(dp) == 0);
+    errno = 0;
+    check("getdents of a removed directory: ENOENT",
+          syscall(SYS_getdents64, dd, de, sizeof de) == -1 && errno == ENOENT);
+    close(dd);
+
+    /* setpgid: a child of another session, a session's leader EPERM; a
+       child after its exec EACCES */
+    int up[2], down[2];
+    char ch;
+    check("pipes", pipe(up) == 0 && pipe(down) == 0);
+    if ((c = fork()) == 0) {
+        setsid();
+        errno = 0;
+        int ok = setpgid(0, 0) == -1 && errno == EPERM;
+        if (write(up[1], ok ? "y" : "n", 1) != 1 || read(down[0], &ch, 1) != 1)
+            _exit(1);
+        _exit(0);
+    }
+    check("setpgid by a session's leader: EPERM", read(up[0], &ch, 1) == 1 && ch == 'y');
+    errno = 0;
+    check("setpgid of another session's child: EPERM", setpgid(c, getpgrp()) == -1 && errno == EPERM);
+    check("go", write(down[1], "x", 1) == 1);
+    waitpid(c, &st, 0);
+    int gone[2];
+    check("pipe", pipe2(gone, O_CLOEXEC) == 0);
+    if ((c = fork()) == 0) {
+        dup2(down[0], 0);
+        execl("/proc/self/exe", "misctest", "--wait", (char *)0);
+        _exit(1);
+    }
+    close(gone[1]);
+    check("its exec", read(gone[0], &ch, 1) == 0);      /* (the pipe's other end closed by it) */
+    errno = 0;
+    check("setpgid of a child after its exec: EACCES", setpgid(c, c) == -1 && errno == EACCES);
+    check("go", write(down[1], "x", 1) == 1);
+    waitpid(c, &st, 0);
+    close(gone[0]), close(up[0]), close(up[1]), close(down[0]), close(down[1]);
+
+    /* O_NOATIME: the access time stays; without it (relatime, and it is
+       older than the last write) it moves */
+    struct stat s0, s1, s2;
+    struct timespec old[2] = { { 1000000, 0 }, { 2000000, 0 } };
+    check("utimensat", utimensat(AT_FDCWD, path, old, 0) == 0 && stat(path, &s0) == 0);
+    int na = open(path, O_RDONLY | O_NOATIME);
+    check("a read, O_NOATIME", read(na, &ch, 1) == 1 && stat(path, &s1) == 0 && s1.st_atime == s0.st_atime);
+    close(na);
+    na = open(path, O_RDONLY);
+    struct statvfs sv;
+    check("a read", read(na, &ch, 1) == 1 && stat(path, &s2) == 0);
+    if (statvfs(path, &sv) == 0 && !(sv.f_flag & ST_NOATIME))
+        check("... moves the access time", s2.st_atime > s0.st_atime);
+    close(na);
+
+    /* a set-gid program made in a set-gid directory by one not of its group:
+       not set-gid (the file gets the group; also when the umask takes the x) */
+    if (geteuid() == 0) {
+        check("a set-gid directory", mkdir(dp, 0777) == 0 && chown(dp, 65534, 4321) == 0 && chmod(dp, 02777) == 0);
+        if ((c = fork()) == 0) {
+            char g[340];
+            snprintf(g, sizeof g, "%s/f", dp);
+            int ok = setgroups(0, 0) == 0 && setgid(65534) == 0 && setuid(65534) == 0;
+            umask(010);
+            int gf = open(g, O_CREAT | O_RDWR, 02777);
+            ok = ok && gf >= 0 && fstat(gf, &s1) == 0 && s1.st_gid == 4321 && !(s1.st_mode & S_ISGID);
+            unlink(g);
+            umask(0);
+            gf = open(g, O_CREAT | O_RDWR, 02767);      /* (no group x: no program, mandatory locking's mark) */
+            ok = ok && gf >= 0 && fstat(gf, &s1) == 0 && (s1.st_mode & 07777) == 02767;
+            unlink(g);
+            _exit(ok ? 0 : 1);
+        }
+        st = 1;
+        waitpid(c, &st, 0);
+        check("a set-gid file by one not of the group: not set-gid", st == 0);
+        rmdir(dp);
+    }
+
+    /* unshare(CLONE_FILES) with a descriptor past a lowered fs.nr_open */
+    FILE *no = geteuid() == 0 ? fopen("/proc/sys/fs/nr_open", "r+") : 0;
+    long was = 0;
+    if (no && fscanf(no, "%ld", &was) == 1 && dup2(fd, 65) == 65) {
+        c = syscall(SYS_clone,
+#ifdef __s390x__
+                    0L, CLONE_FILES | SIGCHLD,
+#else
+                    CLONE_FILES | SIGCHLD, 0L,
+#endif
+                    0L, 0L, 0L);
+        if (c == 0) {
+            rewind(no);
+            if (fprintf(no, "64") != 2 || fflush(no))
+                _exit(2);
+            errno = 0;
+            int e = unshare(CLONE_FILES) == -1 ? errno : 0;
+            rewind(no);
+            fprintf(no, "%ld", was);
+            fflush(no);
+            _exit(e == EMFILE ? 0 : 1);
+        }
+        st = 1;
+        waitpid(c, &st, 0);
+        check("unshare past fs.nr_open: EMFILE", st == 0);
+        close(65);
+    }
+    if (no)
+        fclose(no);
+    close(fd);
+    unlink(path);
+}
+
+/* sysinfo's loads (16 bits of fraction) are /proc/loadavg's: busy until the
+   average, taken every 5 s, is not 0 (twice more if one fell in between) */
+static int loads(void)
+{
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int tries = 0; tries < 3; ) {
+        double a = 0;
+        struct sysinfo si;
+        FILE *f = fopen("/proc/loadavg", "r");
+        if (!f || fscanf(f, "%lf", &a) != 1 || sysinfo(&si) < 0)
+            return 0;
+        fclose(f);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (a > 0) {
+            double d = si.loads[0] / 65536.0 - a;
+            if (d > -0.011 && d < 0.011)
+                return 1;
+            printf("misctest: loadavg %.2f, sysinfo %.3f\n", a, si.loads[0] / 65536.0);
+            tries++;
+        } else if (t.tv_sec - t0.tv_sec > 60)
+            return 0;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     owners();
@@ -352,6 +712,10 @@ int main(int argc, char **argv)
     lengths(SOCK_DGRAM);
     half_closed();
     route_asked();
+    if (argc > 1 && !strcmp(argv[1], "--wait")) {       /* (ltp_checks: a child after its exec) */
+        char c;
+        return read(0, &c, 1) != 1;
+    }
     if (argc > 1 && !strcmp(argv[1], "--environ"))
         return environ_child();
     environ_test();
@@ -488,11 +852,19 @@ int main(int argc, char **argv)
     check("readahead", readahead(fd, 0, 4096) == 0);
     check("fadvise", posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL) == 0);
     check("fadvise bad", posix_fadvise(fd, 0, 0, 99) == EINVAL);
+    /* (their numbers are s390's own there: 6 and 7, and 4 and 5 are none) */
+    check("fadvise DONTNEED", posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0);
+    check("fadvise NOREUSE", posix_fadvise(fd, 0, 0, POSIX_FADV_NOREUSE) == 0);
+    check("fadvise other", posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED == 4 ? 6 : 4) == EINVAL);
     check("sync_file_range", sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE) == 0);
     check("syncfs", syscall(SYS_syncfs, fd) == 0);
     check("syncfs bad", syscall(SYS_syncfs, -1) == -1 && errno == EBADF);
     check("sync_file_range bad", sync_file_range(fd, 0, 0, 8) == -1 && errno == EINVAL);
     close(fd);
+
+    check("sysinfo loads", loads());
+
+    ltp_checks(dir);
 
     /* the old getdents */
     char buf[1024] __attribute__((aligned(8)));

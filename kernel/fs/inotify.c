@@ -223,6 +223,21 @@ void fsn_child(struct inode *dir, uint32_t mask, const char *name, size_t len, s
         report(dir, mask | isdir(child), cookie, name, len);
 }
 
+/* f was read: its access time by how its mount was made and it was opened
+   (noatime, O_NOATIME: it stays), then the watchers */
+void fsn_read(struct file *f)
+{
+    struct inode *ip = f->inode;
+    int fl = f->mnt ? mount_flags(f->mnt) : MNT_RELATIME, dir = isdir(ip) != 0;
+    if (!(f->flags & 01000000) && !(fl & MNT_NOATIME) && !(dir && (fl & MNT_NODIRATIME))) {
+        if (!ip->ops)
+            fs_atime(ip, !(fl & MNT_RELATIME));
+        else if (ip->ops->accessed)
+            ip->ops->accessed(ip, !(fl & MNT_RELATIME));
+    }
+    fsn_inode(ip, FSN_ACCESS);
+}
+
 /* something happened to ip itself: to it, and to its directory by name */
 void fsn_inode(struct inode *ip, uint32_t mask)
 {
@@ -231,10 +246,6 @@ void fsn_inode(struct inode *ip, uint32_t mask)
             fs_stamp(ip, FS_MTIME | FS_CTIME);
         else if (mask & FSN_ATTRIB)
             fs_stamp(ip, FS_CTIME);
-        else if (mask & FSN_ACCESS)
-            fs_atime(ip);
-    } else if (ip && (mask & FSN_ACCESS) && ip->ops->accessed) {
-        ip->ops->accessed(ip);
     }
     if (!nwatches || !ip)
         return;

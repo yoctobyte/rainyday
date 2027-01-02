@@ -116,7 +116,7 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
     case PR_GET_TIMERSLACK:
         return (long)p->timerslack;
     case PR_SET_TIMERSLACK:
-        p->timerslack = a2 ? a2 : 50000;
+        p->timerslack = a2 ? a2 : p->timerslack_def;     /* (0: as it began) */
         return 0;
     case PR_TASK_PERF_EVENTS_DISABLE:
     case PR_TASK_PERF_EVENTS_ENABLE:
@@ -155,8 +155,12 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
             return -EINVAL;
         return p->thp_disable;
     case PR_GET_SPECULATION_CTRL:
+        if (a3 || a4 || a5)
+            return -EINVAL;
         return a2 <= 2 ? 0 : -ENODEV;   /* PR_SPEC_NOT_AFFECTED */
     case PR_SET_SPECULATION_CTRL:
+        if (a4 || a5)
+            return -EINVAL;
         return -ENXIO;
     case PR_SET_PTRACER:
     case PR_SET_VMA:

@@ -89,7 +89,11 @@ static int sandbox(void)
     check("a network namespace alone: refused", unshare(CLONE_NEWNET) == -1 && errno == EPERM);
     check("no no_new_privs yet", prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 0);
     /* clone's way in (Firefox's): the child has the full sets there */
+#ifdef __s390x__                        /* (the stack first there) */
+    pid_t cl = (pid_t)syscall(SYS_clone, 0, CLONE_NEWUSER | SIGCHLD, 0, 0, 0);
+#else
     pid_t cl = (pid_t)syscall(SYS_clone, CLONE_NEWUSER | SIGCHLD, 0, 0, 0, 0);
+#endif
     if (cl == 0)
         _exit(caps_full() && prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 ? 0 : 1);
     int cls;

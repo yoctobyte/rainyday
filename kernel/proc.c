@@ -475,6 +475,16 @@ static struct fdtable *fdt_copy(struct fdtable *src)
     return t;
 }
 
+/* open descriptors past what fs.nr_open allows now (Linux's tables grow by
+   64): a copy of the table is EMFILE */
+static int fdt_over(struct fdtable *t)
+{
+    for (int i = (sysctl_nr_open + 63) / 64 * 64; i < t->max; i++)
+        if (t->files[i])
+            return 1;
+    return 0;
+}
+
 void fdt_put(struct fdtable *t)
 {
     if (!t || --t->refs > 0)
@@ -528,6 +538,16 @@ static int group_alive(int tgid, struct proc *except)
         if (&procs[i] != except && procs[i].tgid == tgid && live(&procs[i]))
             n++;
     return n;
+}
+
+/* does child q's exit leave nothing to wait for? Its parent ignores SIGCHLD
+   or said SA_NOCLDWAIT. (They stayed zombies until the parent's own exit: a
+   server that ignores it filled the process table.) */
+static int unwaited(struct proc *q)
+{
+    struct sighand *h = q->parent ? q->parent->sighand : 0;
+    return h && q->exit_signal == SIGCHLD &&
+           (h->act[SIGCHLD].handler == SIG_IGN || (h->act[SIGCHLD].flags & SA_NOCLDWAIT));
 }
 
 static void vfork_release(struct proc *p)
@@ -1467,6 +1487,12 @@ static void do_exit(int wstatus, int group)
                 struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0, 0, 0, 0 };
                 signal_send_process_info(&procs[i], procs[i].pdeathsig, &k);
             }
+            procs[i].exit_signal = SIGCHLD;     /* (what the new parent knows, as Linux) */
+            if (procs[i].state == P_ZOMBIE && !procs[i].tracer && unwaited(&procs[i]) &&
+                !group_alive(procs[i].tgid, &procs[i])) {
+                proc_free(&procs[i]);
+                continue;
+            }
             if (procs[i].state == P_ZOMBIE)
                 orphan_zombie = 1;
             /* a stopped job nobody can continue any more: hang it up
@@ -1488,8 +1514,17 @@ static void do_exit(int wstatus, int group)
         int sig = l->exit_status & 0x7F;
         struct ksiginfo k = { !sig ? 1 : (l->exit_status & 0x80) ? 3 : 2, l->tgid, (int32_t)l->uid,
                               !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0, 0, 0, 0 };
-        signal_send_process_info(l->parent, SIGCHLD, &k);   /* CLD_EXITED, KILLED, DUMPED */
-        wakeup(l->parent);
+        struct proc *par = l->parent;
+        if (l->exit_signal)
+            signal_send_process_info(par, l->exit_signal, &k);   /* CLD_EXITED, KILLED, DUMPED */
+        if (!l->tracer && unwaited(l)) {
+            l->parent = 0;
+            if (l == p)
+                l->reap_self = 1;       /* (freed once off its stack) */
+            else
+                proc_free(l);
+        }
+        wakeup(par);                    /* (also then: a wait ends with ECHILD) */
     }
     sched();
     panic("a zombie ran");
@@ -1618,7 +1653,7 @@ static void ru_of(void *ru, struct proc *q)
 static long do_wait(int pid, int options, struct waited *w, void *ru)
 {
     struct proc *me = current, *p = proc_leader(current);
-    for (;;) {
+    for (int intr = 0;;) {
         int have = 0;
         for (int i = 0; i < proc_hi; i++) {
             struct proc *q = &procs[i];
@@ -1646,7 +1681,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                     ru_of(ru, q);
                     if (!(options & WNOWAIT)) {
                         q->tracer = 0;
-                        if (!q->parent)
+                        if (!q->parent || unwaited(q))
                             proc_free(q);       /* a thread: the tracer reaps it */
                         else
                             wakeup(q->parent);  /* now its parent may */
@@ -1655,6 +1690,10 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                 }
             }
             if (q->parent != p)
+                continue;
+            /* __WALL: any; else __WCLONE: those whose exit sends something
+               else than SIGCHLD, and without it the others only */
+            if (!(options & 0x40000000) && !mine && (q->exit_signal != SIGCHLD) != (options < 0))
                 continue;
             have = 1;
             w->uid = q->uid;
@@ -1701,10 +1740,11 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
             w->pid = 0;
             return 0;
         }
-        if (sleep_on(p) < 0)
+        /* a signal: one more look, for the child whose exit sent it (EINTR
+           only if the wait was for nothing, as Linux: LTP's clone301) */
+        if (intr)
             return -EINTR;
-        if (me != p && signal_pending(me))
-            return -EINTR;
+        intr = sleep_on(p) < 0 || (me != p && signal_pending(me));
     }
 }
 
@@ -1957,12 +1997,16 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     keys_fork(c, p, (flags & CLONE_THREAD) != 0);
     cgroup_fork(c, p);
     c->pdeathsig = 0;
+    c->execed = 0;
+    c->exit_signal = (flags & CLONE_THREAD) ? 0 : (flags & CLONE_PARENT) ? l->exit_signal : (int)(flags & 0xFF);
+    if (c->exit_signal > NSIG)
+        c->exit_signal = 0;
     c->child_subreaper = 0;
     c->no_new_privs = p->no_new_privs;
     ns_fork_caps(c, flags);             /* (after the copies: in a sandbox user namespace no_new_privs,
                                            a new one's full sets; 0209) */
     c->dumpable = p->dumpable;
-    c->timerslack = p->timerslack;
+    c->timerslack = c->timerslack_def = p->timerslack;
     c->oom_score_adj = proc_leader(p)->oom_score_adj;
     c->oom_score_adj_min = proc_leader(p)->oom_score_adj_min;
     c->mpol = p->mpol;
@@ -2124,6 +2168,8 @@ long proc_unshare(uint64_t flags)
             ((flags & CLONE_SIGHAND) && p->sighand->refs > 1))
             return -EINVAL;
     }
+    if ((flags & CLONE_FILES) && p->fdt->refs > 1 && fdt_over(p->fdt))
+        return -EMFILE;
     if ((nr = ns_unshare(flags)) < 0)
         return nr;
     if (flags & (CLONE_FS | ns_flag(NS_MNT) | ns_flag(NS_USER)))
@@ -2419,6 +2465,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
     rulsw_exec(p);                      /* (an NT process exec'ing: a Linux one again) */
+    p->exit_signal = SIGCHLD;
     int secure = cred_exec(p, ip, nosuid);
     if (p->exec_gains & EXEC_UNREAD)
         p->dumpable = 0;                /* (Linux's would_dump) */
@@ -2622,7 +2669,8 @@ void hotplug_event(const char *ev, size_t len)
     e->buf[len] = 0;
     cred_init(p);
     p->dumpable = 1;
-    p->timerslack = 50000;
+    p->timerslack = p->timerslack_def = 50000;
+    p->exit_signal = SIGCHLD;
     p->parent = initproc;               /* (init reaps it: SIGCHLD at its exit) */
     p->pgid = p->sid = p->pid;
     p->hotplug = 1;
@@ -2710,7 +2758,8 @@ int user_helper(char *const argv[], struct file *in, int pidfd)
     h->pidfd = pidfd;
     cred_init(p);
     p->dumpable = 1;
-    p->timerslack = 50000;
+    p->timerslack = p->timerslack_def = 50000;
+    p->exit_signal = SIGCHLD;
     p->parent = initproc;
     p->pgid = p->sid = p->pid;
     p->rlim[4].cur = 1;                 /* (it leaves no core of its own to a program: Linux's mark) */
@@ -2737,7 +2786,7 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     initproc = p;
     cred_init(p);
     p->dumpable = 1;
-    p->timerslack = 50000;
+    p->timerslack = p->timerslack_def = 50000;
     p->pgid = p->sid = p->pid;
     p->fdt = fdt_copy(0);
     p->sighand = sighand_copy(0);

@@ -35,6 +35,7 @@
 #define SIGXFSZ   31
 
 #define SA_NOCLDSTOP 0x00000001
+#define SA_NOCLDWAIT 0x00010000
 #define SA_SIGINFO   0x00000008
 #define SA_RESTORER  0                  /* (there is none) */
 

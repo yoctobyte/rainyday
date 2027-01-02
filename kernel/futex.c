@@ -362,6 +362,8 @@ static long do_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset
 
 static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int private)
 {
+    if (n < 0 || n2 < 0)
+        return -EINVAL;
     struct futex_q k1, k2;
     int r;
     if ((r = key_of(current, uaddr, private, &k1)) < 0 || (r = key_of(current, uaddr2, private, &k2)) < 0)
@@ -615,6 +617,8 @@ long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t 
     }
     case FUTEX_CMP_REQUEUE: {
         uint32_t v;
+        if ((int)val < 0 || (int)a3 < 0)
+            return -EINVAL;             /* (counts, before the value: CVE-2018-6927) */
         if (get(uaddr, &v) < 0)
             return -EFAULT;
         if (v != val3)
@@ -746,7 +750,7 @@ long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2)
     if (copy_from_user(w, uw, sizeof w))
         return -EFAULT;
     if (!flags2_ok(w[0].flags) || !flags2_ok(w[1].flags) || w[0].reserved || w[1].reserved ||
-        (w[0].flags & FUTEX2_PRIVATE) != (w[1].flags & FUTEX2_PRIVATE))
+        (w[0].flags & FUTEX2_PRIVATE) != (w[1].flags & FUTEX2_PRIVATE) || n < 0 || n2 < 0)
         return -EINVAL;
     uint32_t v;
     if (get(w[0].uaddr, &v) < 0)

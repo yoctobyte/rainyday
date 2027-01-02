@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
@@ -147,6 +149,65 @@ int main(int argc, char **argv)
             close(f);
         check("sendfile into a slow socket: every byte, in order",
               c > 0 && n == SN && !memcmp(got, want, SN) && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    /* what cannot be spliced says so at once, its pipe empty or not; only
+       an end that could waits (LTP's splice03, 07). An alarm ends the wait
+       of a kernel that waits all the same */
+    {
+        int e[2], ep = epoll_create1(0), d = open(dir, O_RDONLY | O_DIRECTORY);
+        int ap = open(path, O_RDWR | O_CREAT | O_APPEND, 0600);
+        int ev = eventfd(0, 0);
+        check("pipe", pipe(e) == 0);
+        alarm(60);
+        errno = 0;
+        check("empty pipe to an epoll: EINVAL", splice(e[0], 0, ep, 0, 1, 0) == -1 && errno == EINVAL);
+        errno = 0;
+        check("epoll to a pipe: EINVAL", splice(ep, 0, e[1], 0, 1, 0) == -1 && errno == EINVAL);
+        errno = 0;
+        check("eventfd to a pipe: EINVAL", splice(ev, 0, e[1], 0, 8, 0) == -1 && errno == EINVAL);
+        errno = 0;
+        check("directory to a pipe: EINVAL", splice(d, 0, e[1], 0, 1, 0) == -1 && errno == EINVAL);
+        errno = 0;
+        check("pipe to an O_APPEND file: EINVAL", splice(e[0], 0, ap, 0, 1, 0) == -1 && errno == EINVAL);
+
+        /* vmsplice: as much as there is room for, EAGAIN when full and
+           asked not to wait, waiting when not (LTP's vmsplice01, 04) */
+        int cap = fcntl(e[1], F_GETPIPE_SZ);
+        long pg = sysconf(_SC_PAGESIZE);
+        char *big = aligned_alloc((size_t)pg, (size_t)cap * 2), *back = malloc((size_t)cap * 2);
+        for (int i = 0; i < cap * 2; i++)
+            big[i] = (char)(i * 7 + i / 4096);
+        struct iovec two[2] = { { big, (size_t)pg }, { big + pg, (size_t)(cap * 2 - pg) } };   /* (whole pages: Linux's pipe holds so many) */
+        errno = 0;
+        check("vmsplice out of an empty pipe, not waiting: EAGAIN",
+              vmsplice(e[0], two, 2, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN);
+        check("vmsplice of two pipes' worth: one", vmsplice(e[1], two, 2, 0) == cap);
+        errno = 0;
+        check("vmsplice into a full pipe, not waiting: EAGAIN",
+              vmsplice(e[1], two, 2, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN);
+        pid_t c = fork();
+        if (c == 0) {
+            struct iovec one = { big + cap, 5 };
+            _exit(vmsplice(e[1], &one, 1, 0) == 5 ? 0 : 1);
+        }
+        usleep(200000);
+        int st = -1;
+        check("vmsplice into a full pipe waits", waitpid(c, &st, WNOHANG) == 0);
+        long n = 0, r;
+        while (n < cap + 5 && (r = read(e[0], back + n, (size_t)(cap + 5 - n))) > 0)
+            n += r;
+        check("... until there is room", waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        check("every byte of both, in order", n == cap + 5 && !memcmp(back, big, (size_t)n));
+        alarm(0);
+        free(big);
+        free(back);
+        close(e[0]);
+        close(e[1]);
+        close(ep);
+        close(ev);
+        close(d);
+        close(ap);
     }
 
     unlink(path);

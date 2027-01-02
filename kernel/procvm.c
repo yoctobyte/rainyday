@@ -138,6 +138,14 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
     }
     IOVECS_WIDEN(l, lcnt);
     IOVECS_WIDEN(r, rcnt);
+    /* a length negative as a ssize_t: EINVAL, before anything is copied
+       (two of ~0 copied on, past both buffers, until a page was missing) */
+    uint64_t top = UWORD == 4 ? 0x7FFFFFFFull : 0x7FFFFFFFFFFFFFFFull;
+    for (uint64_t i = 0; i < lcnt + rcnt; i++)
+        if (l[i * 2 + 1] > top) {
+            kfree(l);
+            return -EINVAL;
+        }
     long total = process_vm_iov(pid, l, lcnt, r, rcnt, write);
     kfree(l);
     return total;

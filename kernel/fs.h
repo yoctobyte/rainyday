@@ -48,7 +48,7 @@ struct fs_ops {
     void (*released)(struct inode *ip); /* the last open file closed */
     int (*opened)(struct inode *ip, int write); /* open(2) of a regular file (fuse: the server opens it then) */
     void (*refresh)(struct inode *ip);  /* stat: the attributes brought up to date (fuse: from the server) */
-    void (*accessed)(struct inode *ip); /* read: the atime (relatime), kept on the disk */
+    void (*accessed)(struct inode *ip, int strict); /* read: the atime (relatime), kept on the disk */
     int (*fsync)(struct inode *ip, int datasync); /* fsync(2), after the writeback (fuse: FSYNC to the server) */
     /* the frame holding page index of the file (cached; 0 past the end) */
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
@@ -641,7 +641,7 @@ void inotify_defaults(void);
 #define FS_CTIME 4
 void fs_stamp(struct inode *ip, int what);
 int64_t fs_seek_data(struct inode *ip, uint64_t off, int hole);    /* SEEK_DATA (0), SEEK_HOLE (1); -ENXIO */
-void fs_atime(struct inode *ip);        /* a read: relatime's rule */
+void fs_atime(struct inode *ip, int strict);        /* a read: relatime's rule */
 #define FSN_ACCESS      0x001
 #define FSN_MODIFY      0x002
 #define FSN_ATTRIB      0x004
@@ -655,6 +655,7 @@ void fs_atime(struct inode *ip);        /* a read: relatime's rule */
 void fsn_child(struct inode *dir, uint32_t mask, const char *name, size_t len, struct inode *child,
                uint32_t cookie);
 void fsn_inode(struct inode *ip, uint32_t mask);
+void fsn_read(struct file *f);                   /* f was read: its access time, FSN_ACCESS */
 void fsn_self(struct inode *ip, uint32_t mask);    /* MOVE_SELF, DELETE_SELF (its watches end) */
 void fsn_close(struct file *f);
 uint32_t fsn_cookie(void);
