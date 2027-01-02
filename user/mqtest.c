@@ -15,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <linux/netlink.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -38,6 +41,63 @@ static void on_usr(int sig, siginfo_t *si, void *uc)
     got_sig = sig;
     got_code = si->si_code;
     got_val = si->si_value.sival_int;
+}
+
+static volatile int thread_ran;
+static void on_msg(union sigval v)
+{
+    thread_ran = v.sival_int;
+}
+
+/* SIGEV_THREAD: the cookie to the netlink socket named, its last byte 1
+   when a message comes, 2 when the registration goes (what the C
+   library's thread reads); then the library's own SIGEV_THREAD runs the
+   function (LTP's mq_notify01, 03) */
+static void thread_notify(void)
+{
+    char nm[64], buf[64];
+    snprintf(nm, sizeof nm, "/mqt3.%d", getpid());
+    struct mq_attr a = { 0, 4, 64, 0 };
+    mqd_t q = mq_open(nm, O_CREAT | O_EXCL | O_RDWR, 0600, &a);
+    int nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0);
+    check("thread: queue and socket", q != (mqd_t)-1 && nl >= 0);
+    unsigned char cookie[32], got[64];
+    memset(cookie, 0x5a, sizeof cookie);
+    struct sigevent sev;
+    memset(&sev, 0, sizeof sev);
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_signo = nl;
+    sev.sigev_value.sival_ptr = cookie;
+    check("thread: register", syscall(SYS_mq_notify, q, &sev) == 0);
+    check("thread: busy", syscall(SYS_mq_notify, q, &sev) == -1 && errno == EBUSY);
+    check("thread: send", mq_send(q, "x", 1, 0) == 0);
+    ssize_t n = recv(nl, got, sizeof got, MSG_DONTWAIT);
+    check("thread: woken cookie", n == 32 && got[31] == 1 && got[0] == 0x5a && got[30] == 0x5a);
+    check("thread: once", recv(nl, got, sizeof got, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    mq_receive(q, buf, sizeof buf, 0);
+    check("thread: again", syscall(SYS_mq_notify, q, &sev) == 0);
+    check("thread: remove", syscall(SYS_mq_notify, q, 0) == 0);
+    n = recv(nl, got, sizeof got, MSG_DONTWAIT);
+    check("thread: removed cookie", n == 32 && got[31] == 2);
+    int tcp = socket(AF_INET, SOCK_STREAM, 0);
+    sev.sigev_signo = tcp;
+    check("thread: not netlink ENOTSOCK", syscall(SYS_mq_notify, q, &sev) == -1 && errno == ENOTSOCK);
+    sev.sigev_signo = 999;
+    check("thread: bad socket EBADF", syscall(SYS_mq_notify, q, &sev) == -1 && errno == EBADF);
+    close(tcp);
+    close(nl);
+
+    memset(&sev, 0, sizeof sev);       /* the C library's own */
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_notify_function = on_msg;
+    sev.sigev_value.sival_int = 7;
+    check("thread: libc register", mq_notify(q, &sev) == 0);
+    check("thread: libc send", mq_send(q, "y", 1, 0) == 0);
+    for (int i = 0; i < 200 && !thread_ran; i++)
+        usleep(10000);
+    check("thread: libc function ran", thread_ran == 7);
+    mq_close(q);
+    mq_unlink(nm);
 }
 
 int main(void)
@@ -171,6 +231,7 @@ int main(void)
     check("umount", umount(dir) == 0);
     rmdir(dir);
     mq_close(q);
+    thread_notify();
     if (!bad)
         printf("mqtest: ok\n");
     return bad;

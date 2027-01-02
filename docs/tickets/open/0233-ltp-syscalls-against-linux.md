@@ -273,3 +273,9 @@ A debug address register set to a kernel address is EINVAL; root may
 attach to init (as Linux), a thread of one's own process stays EPERM.
 Hardware breakpoints themselves (DR7 enabling one) stay EIO: refused,
 not taken (ptrace08's and 09's later steps).
+mq_notify01, 03: SIGEV_THREAD was EINVAL. It now takes the C library's
+32-byte cookie and netlink socket (sigev_signo), holds the socket while
+registered and writes the cookie to it, last byte 1 on a message, 2 when
+the registration goes (mq_notify(NULL), the close, a dead owner's
+replaced), as Linux; a socket not netlink ENOTSOCK (mqtest, also glibc's
+own SIGEV_THREAD running the function).

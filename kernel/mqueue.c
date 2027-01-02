@@ -3,10 +3,11 @@
    contents read as Linux's status line; mq_open gives a descriptor on it.
    Messages wait by priority, highest first, in order within one.
    mq_notify: a signal (or nothing) when a message arrives in an empty
-   queue that no one is waiting on.
-
-   Not here: SIGEV_THREAD notification (glibc's needs a netlink socket the
-   kernel writes to); mq_notify refuses it. */
+   queue that no one is waiting on; or, for SIGEV_THREAD, the C library's
+   32-byte cookie written to a netlink socket of its own (sigev_signo),
+   its last byte 1 (NOTIFY_WOKENUP), or 2 (NOTIFY_REMOVED) when the
+   registration goes, as Linux: the library's thread reads it and runs
+   the function. */
 #include <stdint.h>
 #include "proc.h"
 #include "cred.h"
@@ -20,6 +21,7 @@
 #include "uaccess.h"
 #include "uabi.h"
 #include "ownabi.h"
+#include "net/socket.h"
 
 #define O_RDONLY   0
 #define O_WRONLY   1
@@ -45,6 +47,7 @@ static int mq_lim[5] = { 10, 8192, 256, 10, 8192 };
 
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE   1
+#define SIGEV_THREAD 2
 #ifndef SI_MESGQ
 #define SI_MESGQ     (-3)
 #endif
@@ -64,9 +67,13 @@ struct mqueue {
     int notify_tgid;                    /* 0: nobody */
     int notify_how, notify_sig;
     uint64_t notify_value;
+    struct file *notify_file;           /* SIGEV_THREAD: the netlink socket (held) */
+    uint8_t cookie[32];                 /* and what goes to it */
     int *count;                         /* its namespace's count of queues */
     struct mqueue *all_next;            /* every queue (all_queues) */
 };
+
+static void unnotify(struct mqueue *q, int how);
 
 /* every queue, named or not yet gone: a namespace that ends redirects the
    count of those that outlive it (open, or unlinked and open) */
@@ -204,6 +211,7 @@ static void gone(struct inode *ip)
         nx = m->next;
         kfree(m);
     }
+    unnotify(q, 0);
     (*q->count)--;
     for (struct mqueue **pp = &all_queues; *pp; pp = &(*pp)->all_next)
         if (*pp == q) {
@@ -357,10 +365,32 @@ static long wait(struct file *f, uint64_t deadline, int has_timeout)
     return 0;
 }
 
+/* the registration gone: a SIGEV_THREAD's socket told (how: 2
+   NOTIFY_REMOVED, 1 NOTIFY_WOKENUP, 0 nothing) and let go */
+static void unnotify(struct mqueue *q, int how)
+{
+    struct file *f = q->notify_file;
+    q->notify_tgid = 0;
+    q->notify_file = 0;
+    if (!f)
+        return;
+    if (how && f->sock) {
+        struct dgram meta;
+        memset(&meta, 0, sizeof meta);  /* (from the kernel: port 0) */
+        q->cookie[31] = (uint8_t)how;
+        dgram_deliver(f->sock, &meta, q->cookie, sizeof q->cookie);
+    }
+    file_put(f);
+}
+
 static void notify(struct mqueue *q)
 {
     if (!q->notify_tgid || q->receivers)
         return;
+    if (q->notify_how == SIGEV_THREAD) {
+        unnotify(q, 1);                 /* (once) */
+        return;
+    }
     struct proc *t = proc_find(q->notify_tgid);
     if (t && t->state != P_UNUSED && t->state != P_ZOMBIE && q->notify_how == SIGEV_SIGNAL) {
         struct ksiginfo k = { SI_MESGQ, current->tgid, (int32_t)current->uid, 0, q->notify_value, 0,
@@ -460,10 +490,21 @@ long sys_mq_notify(int fd, unsigned long usev)
         value = get_word(sev);
         memcpy(&signo, sev + UWORD, 4);
         memcpy(&how, sev + UWORD + 4, 4);
-        if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
-            return -EINVAL;             /* (SIGEV_THREAD's netlink socket: not here) */
+        if (how != SIGEV_SIGNAL && how != SIGEV_NONE && how != SIGEV_THREAD)
+            return -EINVAL;
         if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
             return -EINVAL;
+    }
+    uint8_t cookie[32];
+    struct file *sf = 0;
+    if (usev && how == SIGEV_THREAD) {  /* (the cookie, then the socket, as Linux) */
+        if (copy_from_user(cookie, value, sizeof cookie))
+            return -EFAULT;
+        sf = fd_get(signo);
+        if (!sf)
+            return -EBADF;
+        if (sf->kind != FILE_SOCKET || !sf->sock || sf->sock->domain != AF_NETLINK)
+            return -ENOTSOCK;
     }
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
@@ -472,13 +513,19 @@ long sys_mq_notify(int fd, unsigned long usev)
     int me = current->tgid;
     if (!usev) {
         if (q->notify_tgid == me)
-            q->notify_tgid = 0;
+            unnotify(q, 2);
         return 0;
     }
     if (q->notify_tgid) {
         struct proc *t = proc_find(q->notify_tgid);
         if (t && t->state != P_UNUSED && t->state != P_ZOMBIE)
             return -EBUSY;
+        unnotify(q, 2);                 /* (a dead process's) */
+    }
+    if (sf) {
+        sf->refs++;                     /* (held while registered: a close leaves the socket) */
+        q->notify_file = sf;
+        memcpy(q->cookie, cookie, sizeof cookie);
     }
     q->notify_tgid = me;
     q->notify_how = how;
@@ -531,7 +578,7 @@ void mqueue_close(struct file *f)
 {
     struct mqueue *q = mq_of(f->inode);
     if (q && q->notify_tgid == current->tgid)
-        q->notify_tgid = 0;
+        unnotify(q, 2);
     inode_drop(f->inode);
     f->inode = 0;
 }
