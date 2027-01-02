@@ -851,6 +851,8 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
                 return r;               /* (EINVAL: another reader took it, and the next is bigger) */
         }
     }
+    if (write && f->kind == FILE_SOCKET && total > room && f->sock->type != SOCK_STREAM)
+        return -EMSGSIZE;               /* (a datagram goes whole or not at all: it went as several) */
     char *k = kmalloc(room ? room : 1);
     if (!k)
         return -ENOMEM;
@@ -875,11 +877,13 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
         done += (uint64_t)r;
         if ((uint64_t)r < want || done >= total || (!write && !read_on))
             break;
+        current->nosigpipe = f->kind == FILE_SOCKET;   /* (part of it is sent: if the peer goes now, that is the answer) */
         int sb = syscall_break();      /* (a long one: others run; a signal ends /dev/zero's and
                                            urandom's with what was done, a file's only SIGKILL, as Linux) */
         if (sb == 2 || (sb && (f->kind == FILE_ZERO || f->kind == FILE_RANDOM)))
             break;
     }
+    current->nosigpipe = 0;
     kfree(k);
     return done ? (long)done : r;
 #endif

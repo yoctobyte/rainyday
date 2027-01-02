@@ -1990,6 +1990,7 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
         done += (uint64_t)r;
         if ((uint64_t)r < k)
             break;                      /* (a stream: what fitted) */
+        current->nosigpipe = 1;         /* (part of it is sent: if the peer goes now, that is the answer) */
     } while (done < n);
     kfree(tmp);
     return done ? (long)done : r;
@@ -2506,10 +2507,15 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
     uint64_t total = 0;
     for (uint64_t i = 0; i < m->iovlen; i++)
         total += iov[i * 2 + 1];
+    if (total > SEND_MOST)
+        total = SEND_MOST;
     uint64_t asked = total;
-    if (total > 65536)
-        total = 65536;
-    char *tmp = kmalloc(total ? total : 1);
+    int no;
+    struct socket *ts = fd_sock(fd, &no);
+    int tcp = ts && sock_tcp(ts) && !(recv && (flags & 0x2000));    /* (to and from its ring, no buffer) */
+    if (!tcp && total > UBOUNCE)
+        total = UBOUNCE;                /* (a stream's in pieces of this) */
+    char *tmp = kmalloc(total && !tcp ? total : 1);
     if (!tmp) {
         kfree(iov);
         return -ENOMEM;
@@ -2552,28 +2558,30 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             }
         } else
             r = dgram_recv(s, tmp, total, nb, (flags & MSG_PEEK) | MSG_TRUNC, &from);
-        if ((flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && s->type == SOCK_STREAM && !nb)
-            while (r > 0 && (uint64_t)r < total && !rights) {
-                long more = s->domain == AF_UNIX ? unix_recvmsg(s, tmp + r, total - (uint64_t)r, 0, 0, &rights)
-                                                 : tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen,
-                                                                 (uint64_t)r, total - (uint64_t)r, 0, flags & MSG_TRUNC);
+        int waitall = (flags & (MSG_WAITALL | MSG_PEEK)) == MSG_WAITALL && s->type == SOCK_STREAM && !nb;
+        if (waitall && s->domain != AF_UNIX)
+            while (r > 0 && (uint64_t)r < total) {
+                long more = tcp_recv_user(s, (const struct seg *)iov, (long)m->iovlen, (uint64_t)r,
+                                          total - (uint64_t)r, 0, flags & MSG_TRUNC);
                 if (more <= 0)
                     break;
                 r += more;
             }
         uint32_t src = from.src;
         uint16_t sport = from.sport;
-        uint64_t off = 0, got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
-        for (uint64_t i = 0; !sock_tcp(s) && i < m->iovlen && off < got; i++) {
-            uint64_t k = iov[i * 2 + 1];
-            if (k > got - off)
-                k = got - off;
-            if (copy_to_user(iov[i * 2], data + off, k)) {
-                r = -EFAULT;
+        uint64_t got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
+        if (got && !tcp && seg_copy((const struct seg *)iov, (long)m->iovlen, 0, (char *)data, got, 1))
+            r = -EFAULT;
+        while (waitall && s->domain == AF_UNIX && r > 0 && (uint64_t)r < asked && !rights) {
+            uint64_t k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
+            long more = unix_recvmsg(s, tmp, k, 0, 0, &rights);
+            if (more <= 0)
                 break;
-            }
-            off += k;
+            r = seg_copy((const struct seg *)iov, (long)m->iovlen, (uint64_t)r, tmp, (uint64_t)more, 1) ? -EFAULT
+                                                                                                        : r + more;
         }
+        if (waitall)
+            total = asked;              /* (a stream is never cut) */
         kfree(took);
         took = 0;
         int named = r >= 0 && m->name;
@@ -2664,27 +2672,17 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (r > 0 && (uint64_t)r > total && !(flags & MSG_TRUNC))
             r = (long)total;            /* (what was read, unless the whole length is asked) */
     } else {
-        int no;
-        struct socket *ts = fd_sock(fd, &no);
         if (ts && (flags & MSG_OOB)) {
             r = -EOPNOTSUPP;
             goto out;
         }
-        if (total && ts && sock_tcp(ts)) {      /* a TCP stream's: straight into its ring, all of it */
-            r = tcp_send_user(ts, (const struct seg *)iov, (long)m->iovlen, asked < SEND_MOST ? asked : SEND_MOST,
-                              nonblocking(fd) || (flags & MSG_DONTWAIT));
+        if (total && tcp) {             /* a TCP stream's: straight into its ring, all of it */
+            r = tcp_send_user(ts, (const struct seg *)iov, (long)m->iovlen, total, nonblocking(fd) || (flags & MSG_DONTWAIT));
             goto out;
         }
-        uint64_t off = 0;
-        for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
-            uint64_t k = iov[i * 2 + 1];
-            if (k > total - off)
-                k = total - off;
-            if (copy_from_user(tmp + off, iov[i * 2], k)) {
-                r = -EFAULT;
-                goto out;
-            }
-            off += k;
+        if (total && seg_copy((const struct seg *)iov, (long)m->iovlen, 0, tmp, total, 0)) {
+            r = -EFAULT;
+            goto out;
         }
         /* tmp is kernel memory, as the protocols' send wants */
         int err;
@@ -2703,6 +2701,19 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
             goto out;
         if (s->domain == AF_UNIX) {
             r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
+            /* a stream's rest: until one is not sent whole (the descriptors went with the first) */
+            for (uint64_t k = total; r > 0 && (uint64_t)r < asked && k == total;) {
+                k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
+                if (seg_copy((const struct seg *)iov, (long)m->iovlen, (uint64_t)r, tmp, k, 0))
+                    break;
+                current->nosigpipe = 1;
+                long more = unix_send(s, tmp, k, nb, 0, 0);
+                if (more <= 0)
+                    break;
+                r += more;
+                if ((uint64_t)more < k)
+                    break;
+            }
         } else if (s->domain == AF_NETLINK) {
             r = s->proto == NETLINK_USERSOCK ? usersock_send(s, tmp, total, m->name, m->namelen) :
                 s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen)

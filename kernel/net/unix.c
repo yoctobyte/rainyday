@@ -262,7 +262,6 @@ static void cred_pass(struct socket *s)
 #define GC_LIVE   4
 
 static int gc_running, closing;
-static uint64_t gc_freed;               /* collections that let something go */
 
 static struct socket *unix_of(struct file *f)
 {
@@ -361,8 +360,6 @@ static void unix_gc(void)
             for (struct socket *c = o->acc_head; c; c = c->acc_next)
                 gc_take(c, &dead);
         }
-    if (dead)
-        gc_freed++;
     urights_free(dead);                 /* (the cycle's sockets close here) */
     gc_running = 0;
 }
@@ -763,58 +760,54 @@ long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
 
 /* ---- data ---- */
 
-static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
+/* a blocking one returns when all is sent, or with the part that was when
+   the peer goes, a signal comes or SO_SNDTIMEO passes, as Linux's (it
+   stopped at a full ring before: bytes lost by programs that trust it).
+   r, or 0: descriptors that go with the first byte; let go if none went */
+static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock, struct urights *r)
 {
     uint64_t done = 0, until = 0;
+    long e = 0;
     while (done < n) {
         struct socket *p = s->peer;
         if (!p || s->shut_wr || p->shut_rd) {
-            if (done)
-                break;
-            sock_sigpipe();
-            return -EPIPE;
+            if (!done)
+                sock_sigpipe();
+            e = -EPIPE;
+            break;
         }
         uint64_t room = URING - (p->rtail - p->rhead);
-        if (room == 0) {
-            if (done || nonblock)
+        if (room == 0 || cred_mark(p) < 0) {    /* (or too many writers' changes unread: as a full ring) */
+            if (nonblock)
                 break;
-            int w = sock_wait(s, p, &until, 1);
-            if (w < 0)
-                return w;
-            continue;
-        }
-        /* the user's bytes into the kernel first: the read may sleep, and
-           the peer close (its ring freed) or another sender fill it
-           meanwhile; then looked at again (ticket 0023) */
-        char tmp[512];
-        uint64_t k = n - done < room ? n - done : room;
-        if (k > sizeof tmp)
-            k = sizeof tmp;
-        memcpy(tmp, buf + done, k);
-        if (s->peer != p || p->shut_rd || URING - (p->rtail - p->rhead) < k)
-            continue;
-        if (cred_mark(p) < 0) {         /* (too many writers' changes unread: as a full ring) */
-            if (done || nonblock)
+            if ((e = sock_wait(s, p, &until, 1)) < 0)
                 break;
-            int w = sock_wait(s, p, &until, 1);
-            if (w < 0)
-                return w;
             continue;
         }
         if (!p->ring && !(p->ring = kmalloc(URING))) {
-            if (done)
-                break;
-            return -ENOMEM;
+            e = -ENOMEM;
+            break;
         }
-        for (uint64_t i = 0; i < k; i++)
-            p->ring[(p->rtail + i) % URING] = tmp[i];
+        uint64_t k = n - done < room ? n - done : room, at = p->rtail % URING;
+        uint64_t k1 = k < URING - at ? k : URING - at;
+        memcpy(p->ring + at, buf + done, k1);
+        memcpy(p->ring, buf + done + k1, k - k1);
+        if (r) {                        /* (queued with their first byte, not before a sleep: another's may come first) */
+            r->at = p->rtail;
+            r->end = p->rtail + k;
+            r->next = 0;
+            struct urights **pp = &p->rights;
+            while (*pp)
+                pp = &(*pp)->next;
+            *pp = r;
+            r = 0;
+        }
         p->rtail += k;
         done += k;
         poke(p);
     }
-    if (done == 0 && n)
-        return -EAGAIN;
-    return (long)done;
+    urights_free(r);
+    return done || !n ? (long)done : e < 0 ? e : -EAGAIN;
 }
 
 /* a read gives the descriptors sent with its first byte, and stops short
@@ -857,8 +850,9 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
         if (s->passcred && cm->next && cm->next->at - s->rhead < k)
             k = cm->next->at - s->rhead;    /* (as Linux: one writer's bytes a read) */
     }
-    for (uint64_t i = 0; i < k; i++)
-        buf[i] = s->ring[(s->rhead + i) % URING];
+    uint64_t at = s->rhead % URING, k1 = k < URING - at ? k : URING - at;
+    memcpy(buf, s->ring + at, k1);
+    memcpy(buf + k1, s->ring, k - k1);
     if (!peek) {
         s->rhead += k;
         cred_pass(s);
@@ -893,7 +887,7 @@ static long msg_send(struct socket *s, struct socket *to, const char *buf, uint6
 static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint64_t n,
                       int nonblock, struct urights *r)
 {
-    if (n > 65536)
+    if (n > 65535)                      /* (d->len's most: one byte more was lost in silence) */
         return -EMSGSIZE;
     /* the datagram made first: the read of the user's bytes may sleep, and
        the destination go meanwhile (ticket 0023) */
@@ -903,7 +897,7 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     d->next = 0;
     d->src = 0;
     d->sport = 0;
-    d->len = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
+    d->len = (uint16_t)n;
     d->from = s;
     d->cr_pid = current->tgid;          /* (SCM_CREDENTIALS, for a reader with SO_PASSCRED) */
     d->cr_uid = current->uid;
@@ -1038,43 +1032,6 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     return full;
 }
 
-/* a stream: the descriptors queued where these bytes will start, before
-   any of them can be read; nothing sent, they go again */
-static long stream_send_rights(struct socket *s, const char *buf, uint64_t n, int nonblock,
-                               struct urights *r)
-{
-    struct socket *p = s->peer;
-    if (!p || !n) {
-        urights_free(r);
-        return p ? 0 : stream_send(s, buf, n, nonblock);
-    }
-    r->at = p->rtail;
-    r->end = p->rtail + n;              /* (cut to what was sent, below) */
-    r->next = 0;
-    struct urights **pp = &p->rights;
-    while (*pp)
-        pp = &(*pp)->next;
-    *pp = r;
-    uint64_t freed0 = gc_freed;
-    long done = stream_send(s, buf, n, nonblock);
-    /* (a collection while it slept may have let r go with p's queue: then
-       it is not looked for, its memory perhaps another's now) */
-    if ((uint64_t)(done > 0 ? done : 0) < n && s->peer == p && gc_freed == freed0) {
-        for (pp = &p->rights; *pp; pp = &(*pp)->next)
-            if (*pp == r) {
-                if (done > 0) {         /* (a part sent: the rest, sent again, is another send) */
-                    r->end = r->at + (uint64_t)done;
-                    break;
-                }
-                *pp = r->next;
-                r->next = 0;
-                urights_free(r);
-                break;
-            }
-    }
-    return done;
-}
-
 /* send to the connected peer, or (datagrams) to the named socket */
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen)
@@ -1090,9 +1047,7 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
             urights_free(rights);
             return -ENOTCONN;
         }
-        if (rights)
-            return stream_send_rights(s, buf, n, nonblock, rights);
-        return stream_send(s, buf, n, nonblock);
+        return stream_send(s, buf, n, nonblock, rights);
     }
     struct socket *to = s->peer;
     if (addr && s->type == SOCK_DGRAM) {
