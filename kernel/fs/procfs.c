@@ -1964,6 +1964,9 @@ static const struct {
     { "sys/net/ipv6/conf/default/accept_source_route", &sc_no, 1 },
     { "sys/net/ipv6/conf/all/use_tempaddr", &sc_no, 1 },        /* (no temporary addresses: RFC 8981 not done) */
     { "sys/net/ipv6/conf/default/use_tempaddr", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/proxy_ndp", &sc_no, 1 },
+    { "sys/net/ipv6/conf/default/proxy_ndp", &sc_no, 1 },
+    { "sys/net/ipv6/conf/all/addr_gen_mode", &sc_no, 1 },
     { "sys/kernel/panic", &opt_panic, ~0u },
     { "sys/kernel/unprivileged_bpf_disabled", &sc_bpf_off, 6 },    /* (no bpf(2) at all: disabled is true) */
 };
@@ -2048,7 +2051,8 @@ static const struct {
       { "accept_source_route", -1, 0 }, { "promote_secondaries", NC_PROMOTE, 1 } },
     { { "forwarding", -1, 0 }, { "disable_ipv6", NC_DISABLE6, 1 }, { "accept_ra", NC_ACCEPT_RA, 1 },
       { "autoconf", NC_AUTOCONF, 1 }, { "accept_dad", NC_ACCEPT_DAD, 1 }, { "accept_redirects", -1, 0 },
-      { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 }, { "hop_limit", NC_HOP_LIMIT, 255 } },
+      { "accept_source_route", -1, 0 }, { "use_tempaddr", -1, 0 }, { "hop_limit", NC_HOP_LIMIT, 255 },
+      { "proxy_ndp", -1, 0 }, { "addr_gen_mode", NC_ADDR_GEN, 1 } },
 };
 
 static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
@@ -2069,10 +2073,14 @@ static long dev_conf_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         return r;
     if (c == NC_HOP_LIMIT && (v < 1 || v > 255))
         return -EINVAL;
+    if (c == NC_ADDR_GEN && (v < 0 || v > 3))
+        return -EINVAL;                 /* (2, 3: secret addresses, RFC 7217 and random: not done) */
     if (v < 0 || v > dev_conf[six][k].max)
         return -EOPNOTSUPP;             /* (what is taken is done) */
     if (c == NC_DISABLE6)
         ip6_disable(d, v);
+    else if (c == NC_ADDR_GEN)
+        ip6_addr_gen(d, v);
     else if (c >= 0)
         d->conf[c] = (uint8_t)v;
     return r;
@@ -2207,6 +2215,7 @@ static const struct {
     { "sys/net/ipv6/conf/all/hop_limit", __builtin_offsetof(struct netif, hlim6[0]), 1, 255 },
     { "sys/net/ipv6/conf/default/hop_limit", __builtin_offsetof(struct netif, hlim6[1]), 1, 255 },
     { "sys/net/ipv6/conf/lo/hop_limit", __builtin_offsetof(struct netif, hlim6[2]), 1, 255 },
+    { "sys/net/ipv6/conf/default/addr_gen_mode", __builtin_offsetof(struct netif, addr_gen6), 0, 1 },
     { "sys/net/core/somaxconn", __builtin_offsetof(struct netif, somaxconn), 1, SOMAXCONN_MAX },
 };
 
@@ -2218,7 +2227,7 @@ static long sysctl_net_int(struct inode *ip, uint64_t off, void *buf, uint64_t n
     long r = sysctl_int(&v, off, buf, n, write);
     if (r < 0 || !write)
         return r;
-    if (at == &f->somaxconn && v > net_ints[i].hi)
+    if ((at == &f->somaxconn && v > net_ints[i].hi) || (at == &f->addr_gen6 && (v == 2 || v == 3)))
         return -EOPNOTSUPP;             /* (Linux takes more: not done here) */
     if (v < net_ints[i].lo || v > net_ints[i].hi || (at == &f->port_free && v > f->port_lo))
         return -EINVAL;

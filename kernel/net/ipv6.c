@@ -113,6 +113,11 @@ static struct a6 *addr_find(int index, const uint8_t *a)
     return 0;
 }
 
+int ip6_addr_on(int index, const uint8_t *a)
+{
+    return addr_find(index, a) != 0;
+}
+
 static void dad_send(struct netdev *d, const uint8_t *a);
 
 /* what x is now, or that it goes, told to rtnetlink's listeners */
@@ -1149,13 +1154,23 @@ static void loop6(const uint8_t *pkt, size_t len)
 
 /* ---- the timer ---- */
 
+/* an interface's link-local address, and with it the routers asked for;
+   addr_gen_mode 1: not one of ours, but the one a program gives it */
 static void ll_make(struct netdev *d, int slot)
 {
-    uint8_t a[16];
-    memset(a, 0, 16);
-    a[0] = 0xFE, a[1] = 0x80;
-    eui64(d->mac, a + 8);
-    ip6_addr_add(d->index, a, 64, 0x80 /* permanent */, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    if (d->conf[NC_ADDR_GEN]) {
+        int there = 0;
+        for (int i = 0; i < A6_MAX; i++)
+            there |= addrs[i].used && addrs[i].index == d->index && in6_is_ll(addrs[i].a) && usable(&addrs[i]);
+        if (!there)
+            return;
+    } else {
+        uint8_t a[16];
+        memset(a, 0, 16);
+        a[0] = 0xFE, a[1] = 0x80;
+        eui64(d->mac, a + 8);
+        ip6_addr_add(d->index, a, 64, 0x80 /* permanent */, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    }
     ll_done[slot] = 1;
     rs_left[slot] = d->noarp ? 0 : 3;                  /* router solicitations: three, 4 s apart (RFC 4861) */
     rs_next[slot] = ticks;
@@ -1277,4 +1292,13 @@ void ip6_disable(struct netdev *d, int off)
         return;
     d->conf[NC_DISABLE6] = (uint8_t)off;
     ip6_dev_gone(d->index);
+}
+
+/* addr_gen_mode: from 1 to 0 an interface gets its link-local address (by
+   the timer, when it is up); to 1 what it has stays, as on Linux */
+void ip6_addr_gen(struct netdev *d, int mode)
+{
+    if (!mode && d->conf[NC_ADDR_GEN])
+        ll_done[d->index - NETDEV_INDEX0] = 0;
+    d->conf[NC_ADDR_GEN] = (uint8_t)mode;
 }

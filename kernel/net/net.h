@@ -49,6 +49,7 @@ enum {
     NC_AUTOCONF,                /* 0: no addresses from their prefixes */
     NC_ACCEPT_DAD,              /* 0: a new address is usable at once */
     NC_DISABLE6,                /* 1: no IPv6 on it: no addresses, nothing received (ip6_disable) */
+    NC_ADDR_GEN,                /* addr_gen_mode: 1: no link-local address of its own; conf/default's at first */
     NC_HOP_LIMIT,               /* IPv6's hop limit out of it, 1..255: conf/default's, a router's, or written */
     NC_N
 };
@@ -124,6 +125,7 @@ struct netif {
     int port_free;               /* net.ipv4.ip_unprivileged_port_start: below it CAP_NET_BIND_SERVICE */
     int keepalive[3];            /* net.ipv4.tcp_keepalive_{time,intvl,probes}: a socket's that sets none */
     int somaxconn;               /* net.core.somaxconn: the most listen's backlog may be */
+    int addr_gen6;               /* net.ipv6.conf.default.addr_gen_mode: a new interface's */
     int hlim6[3];                /* net.ipv6.conf.{all,default,lo}.hop_limit: a socket's with no route, a new interface's, lo's */
     struct fib_rule *rules[2];   /* its rules, IPv4's and IPv6's, once changed; 0: Linux's defaults (net/fib.c) */
     struct nft_net *nft;         /* its packet filter, once it has one (net/nft.c) */
@@ -440,6 +442,7 @@ void nl_route6_notice(const struct ip6_route_info *r, int gone);
 int ip6_addr_at(int i, struct ip6_addr_info *out);     /* -1 past the end, 0 unused, 1 */
 int ip6_addr_add(int index, const uint8_t *a, int plen, int flags, uint32_t valid, uint32_t pref);
 int ip6_addr_del(int index, const uint8_t *a, int plen);        /* plen -1: any */
+int ip6_addr_on(int index, const uint8_t *a);   /* interface index has it */
 int ip6_is_ours(const uint8_t *a);
 int ip6_src_for(const uint8_t *dst, int oif, uint8_t *src);     /* 1: found */
 struct netdev *ip6_route(const uint8_t *dst, int oif, uint8_t *hop, int *err);
@@ -458,6 +461,7 @@ void ip6_timer(void);
 void ip6_dev_gone(int index);
 int ip6_hops(const uint8_t *dst, int oif);       /* the hop limit a packet to dst gets (:: : no route, conf/all's) */
 void ip6_disable(struct netdev *d, int off);    /* disable_ipv6 written */
+void ip6_addr_gen(struct netdev *d, int mode);  /* addr_gen_mode written */
 /* net.c's, for ipv6.c: a frame out (mac 0 on an l3 interface), the loop queue */
 int net_eth_send(struct netdev *d, const uint8_t *mac, uint16_t type, const void *payload, size_t len);
 int net_loop_send(const uint8_t *pkt, size_t len);

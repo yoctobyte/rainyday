@@ -79,6 +79,7 @@ static void conf_init(struct netdev *d)
     d->conf[NC_RP_FILTER] = d->conf[NC_PROMOTE] = 0xFF;
     d->conf[NC_ACCEPT_RA] = d->conf[NC_AUTOCONF] = d->conf[NC_ACCEPT_DAD] = 1;
     d->conf[NC_HOP_LIMIT] = (uint8_t)net_nif_of(d->net)->hlim6[1];
+    d->conf[NC_ADDR_GEN] = (uint8_t)net_nif_of(d->net)->addr_gen6;
 }
 
 struct netdev *netdev_new_in(struct ns *net, const char *prefix)

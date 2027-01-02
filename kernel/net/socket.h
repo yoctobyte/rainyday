@@ -324,6 +324,9 @@ void unix_shutdown(struct socket *s, int how);
 /* netlink (netlink.c) */
 long nl_send(struct socket *s, const char *buf, uint64_t n);
 long net_ioctl(uint64_t req, unsigned long arg);
+#define SIOCSIFADDR   0x8916
+#define SIOCDIFADDR   0x8936
+long net_ioctl6(uint64_t req, unsigned long arg);      /* those two on an AF_INET6 socket: a struct in6_ifreq */
 long sock_ioctl(struct socket *s, uint64_t req, unsigned long arg);   /* FIONREAD, TIOCOUTQ */
 long tcp_queued(struct socket *s, int out);
 long net_proc_dev(char *buf, size_t n);

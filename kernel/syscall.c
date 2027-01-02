@@ -2306,7 +2306,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
     if (f->kind == FILE_SOCKET)
         current->net_use = f->sock->net;    /* (its namespace's interfaces) */
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
-        return net_ioctl(req, arg);     /* the interface and route ioctls */
+        return f->sock->v6 && (req == SIOCSIFADDR || req == SIOCDIFADDR) ? net_ioctl6(req, arg)
+                                                                         : net_ioctl(req, arg);     /* the interface and route ioctls */
     if (f->kind == FILE_SOCKET)
         return sock_ioctl(f->sock, req, arg);
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)

@@ -1736,6 +1736,8 @@ static int change_here(const struct nlmsghdr *h)
                 return -ENODEV;
             if (h->type == RTM_DELADDR)
                 return ip6_addr_del((int)a->index, v6, a->prefixlen ? a->prefixlen : -1);
+            if ((h->flags & 0x200 /* NLM_F_EXCL */) && ip6_addr_on((int)a->index, v6))
+                return -EEXIST;         /* (ip addr add of one that is there: as IPv4's) */
             const uint32_t *ci = find_attr(h, sizeof *a, 6, 16);     /* IFA_CACHEINFO: preferred, valid */
             const uint32_t *fl = find_attr(h, sizeof *a, 8, 4);      /* IFA_FLAGS */
             int nodad = (fl ? *fl : a->flags) & 0x02;                /* IFA_F_NODAD */
@@ -2476,7 +2478,6 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
 #define SIOCGIFFLAGS  0x8913
 #define SIOCSIFFLAGS  0x8914
 #define SIOCGIFADDR   0x8915
-#define SIOCSIFADDR   0x8916
 #define SIOCGIFBRDADDR 0x8919
 #define SIOCSIFBRDADDR 0x891A
 #define SIOCGIFNETMASK 0x891B
@@ -2564,6 +2565,26 @@ static int ioctl_addr4(int idx, struct ip4a *old, uint64_t req, uint32_t v, cons
         ip4_del(idx, old);
     a.boot = 0;
     return a.ip ? ip4_add(idx, &a, 1, 0) : 0;
+}
+
+/* an IPv6 address to or from an interface (ifconfig NAME add ADDR/LEN); they were
+   read as a struct ifreq, the address's bytes as the name */
+long net_ioctl6(uint64_t req, unsigned long arg)
+{
+    struct { uint8_t a[16]; uint32_t plen; int32_t index; } r;
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    if (copy_from_user(&r, arg, sizeof r))
+        return -EFAULT;
+    if (r.plen > 128)
+        return -EINVAL;
+    if (r.index == LO_INDEX)
+        return req == SIOCSIFADDR && in6_eq(r.a, in6_loopback) ? -EEXIST : -EOPNOTSUPP;
+    if (!nl_dev(r.index))
+        return -ENODEV;
+    if (req == SIOCDIFADDR)
+        return ip6_addr_del(r.index, r.a, (int)r.plen);
+    return ip6_addr_on(r.index, r.a) ? -EEXIST : ip6_addr_add(r.index, r.a, (int)r.plen, 0x80, 0xFFFFFFFFu, 0xFFFFFFFFu);
 }
 
 long net_ioctl(uint64_t req, unsigned long arg)
