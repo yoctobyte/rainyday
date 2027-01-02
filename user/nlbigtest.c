@@ -288,6 +288,22 @@ static void group(int quiet, int force)
     close(a), close(b);
 }
 
+/* a message of 70000 bytes to a group: refused, or there; never "sent" and lost */
+static void wide(int proto)
+{
+    int a = socket(AF_NETLINK, SOCK_RAW, proto), b = socket(AF_NETLINK, SOCK_RAW, proto);
+    struct sockaddr_nl g = { .nl_family = AF_NETLINK, .nl_groups = 2 };
+    static char m[70000], got[70000];
+    memset(m, 'w', sizeof m);
+    if (b >= 0 && !bind(a, (void *)&g, sizeof g)) {
+        ssize_t r = sendto(b, m, sizeof m, 0, (void *)&g, sizeof g);
+        int e = errno;
+        ssize_t n = recv(a, got, sizeof got, MSG_DONTWAIT);
+        check("70000 bytes to a group: refused or there", r < 0 ? e == EMSGSIZE && n < 0 : n == r && !memcmp(m, got, sizeof m), r);
+    }
+    close(a), close(b);
+}
+
 /* how many datagrams of size wait on a UDP socket */
 static int udp_waits(int size, int room)
 {
@@ -332,6 +348,8 @@ int main(void)
     group(0, 0);
     group(1, 0);
     group(0, 1);
+    wide(NETLINK_USERSOCK);
+    wide(NETLINK_KOBJECT_UEVENT);
     ruleset();
     printf("nlbigtest: %s\n", bad ? "FAILED" : "ok");
     return bad;

@@ -253,9 +253,9 @@ static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t ad
         return -ECONNREFUSED;           /* (to the kernel: it takes none) */
     if (!capable(CAP_NET_ADMIN))
         return -EPERM;
+    if (n > 0xFFFF)
+        return -EMSGSIZE;               /* (a datagram's most here; to a group it was lost, and said to be sent) */
     if (sa[1] && !sa[2]) {              /* unicast to a process's socket (udevd's manager to a worker) */
-        if (n > 0xFFFF)
-            return -EMSGSIZE;
         for (struct socket *o = sockets; o; o = o->next)
             if (o->domain == AF_NETLINK && o->proto == NETLINK_KOBJECT_UEVENT && o->lip == sa[1] &&
                 o->net == net_now()) {
