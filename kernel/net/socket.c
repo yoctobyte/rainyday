@@ -116,13 +116,44 @@ int sock_wait(struct socket *s, void *chan, uint64_t *until, int sends)
 
 /* ---- datagrams ---- */
 
+/* by bytes: many small ones fit, as on Linux; RQ_MAX of any size unless the program set SO_RCVBUF */
+int rq_full(const struct socket *s, size_t len)
+{
+    return s->rq_count && s->rq_bytes + len + RQ_COST > (s->rcvbuf ? s->rcvbuf : RQ_BYTES) &&
+           (s->rcvbuf || s->rq_count >= RQ_MAX);
+}
+
+/* a netlink message lost: the next read says ENOBUFS, once, and the program
+   asks again (udevd, networkd, tailscaled do); before, nothing told it */
+static void nl_overrun(struct socket *s)
+{
+    if ((!s->nl_lost || s->nl_answer) && !s->nl_quiet) {
+        s->err = ENOBUFS;
+        wakeup(s);
+        sock_poll_wake(s);
+    }
+    s->nl_lost = !s->nl_quiet;
+}
+
+static void rq_took(struct socket *s, const struct dgram *d)
+{
+    s->rq_count--;
+    s->rq_bytes -= (uint64_t)d->len + RQ_COST;
+    if (!s->rq_count)
+        s->nl_lost = 0;
+}
+
 void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len)
 {
-    if (s->rq_count >= RQ_MAX || s->shut_rd)
+    if (s->shut_rd)
         return;
-    struct dgram *d = kmalloc(sizeof *d + len);
-    if (!d)
+    int nl = s->domain == AF_NETLINK;
+    struct dgram *d = !s->nl_answer && ((nl && s->nl_lost) || rq_full(s, len)) ? 0 : kmalloc(sizeof *d + len);
+    if (!d) {
+        if (nl)
+            nl_overrun(s);
         return;
+    }
     memcpy(d, meta, sizeof *d);
     d->next = 0;
     d->len = (uint16_t)len;
@@ -146,6 +177,7 @@ void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *da
         s->rq_head = d;
     s->rq_tail = d;
     s->rq_count++;
+    s->rq_bytes += (uint64_t)d->len + RQ_COST;
     wakeup(s);
     sock_poll_wake(s);
 }
@@ -242,6 +274,18 @@ static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t ad
         return -ECONNREFUSED;
     nl_broadcast(NETLINK_KOBJECT_UEVENT, sa[2], b, n, s->lip, current->tgid, current->uid, current->gid);
     return (long)n;
+}
+
+/* (whole, however long and whatever is queued: cut at the queue's size, a
+   dump had no end, and its reader waited for it for ever. A program that
+   goes on asking and does not read is refused: nl_send, NL_UNREAD) */
+void nl_answer(struct socket *s, const uint8_t *data, size_t len)
+{
+    struct dgram meta;
+    memset(&meta, 0, sizeof meta);
+    s->nl_answer = 1;
+    dgram_deliver(s, &meta, data, len);
+    s->nl_answer = 0;
 }
 
 void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len)
@@ -938,10 +982,15 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
 static long dgram_wait(struct socket *s, int nonblock)
 {
     uint64_t until = 0;
+    if (s->err && s->domain == AF_NETLINK) {    /* (lost messages told before those that are there) */
+        int e = s->err;
+        s->err = 0;
+        return -e;
+    }
     while (!s->rq_head) {
         if (s->shut_rd)
             return 0;
-        if (s->err && s->domain == AF_INET) {   /* (an ICMP error for it: once, as Linux's sock_error) */
+        if (s->err && s->domain != AF_PACKET) { /* (an ICMP error for it: once, as Linux's sock_error) */
             int e = s->err;
             s->err = 0;
             return -e;
@@ -967,7 +1016,7 @@ static long dgram_take(struct socket *s, int nonblock, struct dgram **out)
     s->rq_head = d->next;
     if (!s->rq_head)
         s->rq_tail = 0;
-    s->rq_count--;
+    rq_took(s, d);
     *out = d;
     return 0;
 }
@@ -997,7 +1046,7 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
     s->rq_head = d->next;
     if (!s->rq_head)
         s->rq_tail = 0;
-    s->rq_count--;
+    rq_took(s, d);
     memcpy(buf, d->data, k);
     kfree(d);
     return r;
@@ -1916,6 +1965,12 @@ void sock_sigpipe(void)
         signal_send(current, SIGPIPE);
 }
 
+/* the kernel buffer a send goes through: a stream's in pieces of it, a datagram's whole */
+static uint64_t piece_of(const struct socket *s)
+{
+    return s->domain != AF_NETLINK ? UBOUNCE : capable(CAP_NET_ADMIN) ? NL_MOST : RQ_BYTES - 32;
+}
+
 #define SEND_MOST 0x7ffff000u           /* a call's most, as Linux's MAX_RW_COUNT */
 static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
 
@@ -1954,20 +2009,21 @@ static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64
     if (flags & MSG_OOB)
         return -EOPNOTSUPP;
     int stream = s->type == SOCK_STREAM;
-    if (!stream && n > UBOUNCE)
+    uint64_t most = piece_of(s);
+    if (!stream && n > most)
         return -EMSGSIZE;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
     if (n && sock_tcp(s)) {             /* a TCP stream's: straight into its ring */
         struct seg v = { buf, n < SEND_MOST ? n : SEND_MOST };
         return tcp_send_user(s, &v, 1, v.len, nb);
     }
-    char *tmp = kmalloc(n < UBOUNCE ? (n ? n : 1) : UBOUNCE);
+    char *tmp = kmalloc(n < most ? (n ? n : 1) : most);
     if (!tmp)
         return -ENOMEM;
     uint64_t done = 0;
     long r;
     do {
-        uint64_t k = n - done < UBOUNCE ? n - done : UBOUNCE;
+        uint64_t k = n - done < most ? n - done : most;
         if (copy_from_user(tmp, buf + done, k)) {
             r = -EFAULT;
             break;
@@ -2513,8 +2569,9 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
     int no;
     struct socket *ts = fd_sock(fd, &no);
     int tcp = ts && sock_tcp(ts) && !(recv && (flags & 0x2000));    /* (to and from its ring, no buffer) */
-    if (!tcp && total > UBOUNCE)
-        total = UBOUNCE;                /* (a stream's in pieces of this) */
+    uint64_t most = ts && !recv ? piece_of(ts) : UBOUNCE;
+    if (!tcp && total > most)
+        total = most;                   /* (a stream's in pieces of this) */
     char *tmp = kmalloc(total && !tcp ? total : 1);
     if (!tmp) {
         kfree(iov);
@@ -2702,8 +2759,8 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         if (s->domain == AF_UNIX) {
             r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
             /* a stream's rest: until one is not sent whole (the descriptors went with the first) */
-            for (uint64_t k = total; r > 0 && (uint64_t)r < asked && k == total;) {
-                k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
+            for (int whole = r > 0 && (uint64_t)r == total; whole && (uint64_t)r < asked;) {
+                uint64_t k = asked - (uint64_t)r < total ? asked - (uint64_t)r : total;
                 if (seg_copy((const struct seg *)iov, (long)m->iovlen, (uint64_t)r, tmp, k, 0))
                     break;
                 current->nosigpipe = 1;
@@ -2711,8 +2768,7 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
                 if (more <= 0)
                     break;
                 r += more;
-                if ((uint64_t)more < k)
-                    break;
+                whole = (uint64_t)more == k;
             }
         } else if (s->domain == AF_NETLINK) {
             r = s->proto == NETLINK_USERSOCK ? usersock_send(s, tmp, total, m->name, m->namelen) :
@@ -3026,9 +3082,15 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->nl_strict = v != 0;          /* NETLINK_GET_STRICT_CHK */
         return 0;
     }
-    if (level == 270 && (opt == 4 || opt == 5 || opt == 11) && s->domain == AF_NETLINK)
+    if (level == 270 && opt == 5 && s->domain == AF_NETLINK) {
+        if (len < 4)
+            return -EINVAL;
+        s->nl_quiet = v != 0;           /* NETLINK_NO_ENOBUFS */
+        return 0;
+    }
+    if (level == 270 && (opt == 4 || opt == 11) && s->domain == AF_NETLINK)
         return 0;                       /* NETLINK_BROADCAST_ERROR (it changes only what the kernel's own sender
-                                           is told), NETLINK_NO_ENOBUFS (none is told), NETLINK_EXT_ACK (no answer has more to say) */
+                                           is told), NETLINK_EXT_ACK (no answer has more to say) */
     if (level == 255 && opt == 1 && s->domain == AF_INET && s->type == SOCK_RAW && s->proto == IPPROTO_ICMP) {
         if (len < 4)
             return -EINVAL;

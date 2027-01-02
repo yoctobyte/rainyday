@@ -2202,7 +2202,7 @@ struct msg {
 static void flush(struct out *o)
 {
     if (o->len)
-        udp_deliver(o->s, 0, 0, o->buf, o->len);
+        nl_answer(o->s, o->buf, o->len);
     o->len = 0;
 }
 
@@ -2476,6 +2476,12 @@ static void elems_msgs(struct out *o, struct set *s, uint32_t seq, uint32_t pid)
 
 struct batch {
     struct table *t;                    /* the copy */
+    /* rules one after the other, as nft sends them: how many there are
+       (-1: to be counted), and the last one of the chain appended to, so
+       that thousands do not each walk all before them */
+    int nrules;
+    struct chain *tail_of;
+    struct rule *tail;
     int family;                         /* the message's */
     uint16_t flags;
     uint64_t last;                      /* the handle of what the message made */
@@ -3561,7 +3567,9 @@ static int new_rule(struct batch *b, const struct nla **tb)
     uint32_t rawlen = nla_len(tb[RA_EXPRESSIONS]);
     if (rawlen > RAW_MAX)
         return -E2BIG;
-    if (count_rules(b->t) >= RULES_MAX)
+    if (b->nrules < 0)
+        b->nrules = count_rules(b->t);
+    if (b->nrules >= RULES_MAX)
         return -ENOSPC;
     struct expr *ex = kmalloc(EXPRS_MAX * sizeof *ex);  /* (too much for a kernel stack) */
     if (!ex)
@@ -3624,6 +3632,8 @@ static int new_rule(struct batch *b, const struct nla **tb)
             if (b->flags & NLM_F_APPEND)
                 at = &(*at)->next;
         } else if (b->flags & NLM_F_APPEND) {
+            if (b->tail_of == c)
+                at = &b->tail->next;
             while (*at)
                 at = &(*at)->next;
         }
@@ -3631,7 +3641,11 @@ static int new_rule(struct batch *b, const struct nla **tb)
         r->next = *at;
         *at = r;
     }
-    if (!table_valid(t)) {              /* a loop, or deeper than 16 jumps: undone */
+    b->tail_of = 0;
+    int jumps = 0;
+    for (int i = 0; i < n; i++)
+        jumps |= r->e[i].kind == E_IMM && r->e[i].to;
+    if (jumps && !table_valid(t)) {     /* a loop, or deeper than 16 jumps: undone */
         if (old) {
             *at = old;
         } else {
@@ -3642,6 +3656,10 @@ static int new_rule(struct batch *b, const struct nla **tb)
     }
     if (old)
         rule_free(old);
+    else
+        b->nrules++;
+    if (!r->next)
+        b->tail_of = c, b->tail = r;
     b->last = r->handle;
     return 0;
 }
@@ -3983,6 +4001,8 @@ static int apply(struct batch *b, const struct nlh *h)
     b->family = *(const uint8_t *)(h + 1);
     b->flags = h->flags;
     b->last = 0;
+    if ((h->type & 0xFF) != M_NEWRULE)
+        b->nrules = -1, b->tail_of = 0;
     const struct nla *tb[24];
     int err;
     switch (h->type & 0xFF) {
@@ -4212,7 +4232,6 @@ told:                                   /* one object told: an ack after it, if 
 }
 
 /* a batch, BATCH_BEGIN .. BATCH_END; returns where it ended */
-#define BATCH_MSGS 1024
 static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t n)
 {
     const struct nlh *begin = (const struct nlh *)(buf + off);
@@ -4234,12 +4253,26 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     int err = 0;
     struct batch b;
     memset(&b, 0, sizeof b);
+    b.nrules = -1;
     b.t = copy_all(nn()->tables, &err);
     if (err) {
         ack(o, begin, err);
         return n;
     }
-    static struct { const struct nlh *h; int err; uint64_t made; } res_[BATCH_MSGS];
+    /* a place for each message's result (more than 1024 asking for an ACK were refused, and not told) */
+    uint64_t most = 1;
+    for (uint64_t k = at; k + sizeof(struct nlh) <= n; most++) {
+        const struct nlh *h = (const struct nlh *)(buf + k);
+        if (h->len < sizeof *h || k + h->len > n || h->type == BATCH_END)
+            break;
+        k += NLA_ALIGN(h->len);
+    }
+    struct { const struct nlh *h; int err; uint64_t made; } *res_ = kmalloc(most * sizeof *res_);
+    if (!res_) {
+        all_free(b.t);
+        ack(o, begin, -ENOMEM);
+        return n;
+    }
     int nres = 0, failed = 0, ended = 0;
     const struct nlh *last = 0;
     while (at + sizeof(struct nlh) <= n) {
@@ -4257,13 +4290,11 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
         if (r)
             failed = 1;
         last = h;
-        if ((r || (h->flags & (NLM_F_ACK | NLM_F_ECHO))) && nres < BATCH_MSGS) {
+        if (r || (h->flags & (NLM_F_ACK | NLM_F_ECHO))) {
             res_[nres].h = h;
             res_[nres].err = r;
             res_[nres].made = r ? 0 : b.last;
             nres++;
-        } else if (nres >= BATCH_MSGS) {
-            failed = 1;
         }
     }
     if (!ended)
@@ -4274,7 +4305,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
         int i = 0;
         while (i < nres && res_[i].h != last)
             i++;
-        if (i == nres && nres < BATCH_MSGS)
+        if (i == nres)
             res_[nres++].h = last;
         if (i < nres)
             res_[i].err = nerr;
@@ -4309,6 +4340,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
     for (int i = 0; i < nres; i++)
         if (res_[i].err || (res_[i].h->flags & NLM_F_ACK))
             ack(o, res_[i].h, res_[i].err);
+    kfree(res_);
     return at;
 }
 

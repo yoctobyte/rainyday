@@ -32,7 +32,7 @@ static const struct opt {
 } opts[] = {
     /* SOL_SOCKET */
     { 1, 1, O(debug), A_ANY | A_BOOL, 0, 1, 0 },            /* SO_DEBUG (nothing listens to it, nor on Linux) */
-    { 1, 7, NOWHERE, A_ANY | A_FIXED, 0, 0, 65536 },        /* SO_SNDBUF, SO_RCVBUF: the buffers have one size, */
+    { 1, 7, NOWHERE, A_ANY | A_FIXED, 0, 0, 65536 },        /* SO_SNDBUF, a stream's SO_RCVBUF: the buffers have one size, */
     { 1, 8, NOWHERE, A_ANY | A_FIXED, 0, 0, 65536 },        /* told as it is */
     { 1, 9, O(keepalive), A_ANY | A_BOOL, 0, 1, 0 },        /* SO_KEEPALIVE (tcp.c's timer) */
     { 1, 10, O(oobinline), A_ANY | A_BOOL, 0, 1, 0 },       /* SO_OOBINLINE (a peer's urgent bytes always are; ours are refused) */
@@ -200,6 +200,12 @@ static long mc4_opt(struct socket *s, int opt, uint64_t val, uint64_t len)
     return 0;
 }
 
+/* its datagrams wait in a queue SO_RCVBUF gives the size of (rq_full); a stream's ring has its own */
+static int queues(const struct socket *s)
+{
+    return s->type != SOCK_STREAM && s->domain != AF_UNIX;
+}
+
 long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t len)
 {
     long e;
@@ -269,8 +275,19 @@ long sockopt_set(struct socket *s, int level, int opt, uint64_t val, uint64_t le
         s->o.stamp = v ? opt : 0;
         return 0;
     }
-    if (level == 1 && (opt == 32 || opt == 33))     /* SO_SNDBUFFORCE, SO_RCVBUFFORCE */
-        return capable(CAP_NET_ADMIN) ? 0 : -EPERM;
+    if (level == 1 && (opt == 32 || opt == 33) && !capable(CAP_NET_ADMIN))      /* SO_SNDBUFFORCE, SO_RCVBUFFORCE */
+        return -EPERM;
+    if (level == 1 && (opt == 8 || opt == 33) && queues(s)) {   /* (doubled, its most and least: as Linux's) */
+        if (len < 4)
+            return -EINVAL;
+        if (get_user(v, val))
+            return -EFAULT;
+        uint32_t u = opt == 33 ? (v < 0 ? 0 : (uint32_t)v) : (uint32_t)v < RQ_BYTES ? (uint32_t)v : RQ_BYTES;
+        s->rcvbuf = u > 0x3FFFFFFF ? 0x7FFFFFFE : u < 1152 ? 2304 : 2 * u;
+        return 0;
+    }
+    if (level == 1 && (opt == 32 || opt == 33))
+        return 0;
     if (level == 6 && opt == 13 && s->domain == AF_INET && s->type == SOCK_STREAM) {    /* TCP_CONGESTION: Reno */
         char n[17];
         memset(n, 0, sizeof n);
@@ -323,6 +340,8 @@ long sockopt_get(struct socket *s, int level, int opt, uint64_t val, uint32_t le
         v[0] = (int32_t)htonl(a);
     } else if ((level == 0 && opt == 50 && s->domain == AF_INET) || (level == 41 && opt == 76 && s->v6)) {
         v[0] = (int32_t)htonl((uint32_t)(level ? s->o.ucif6 : s->o.ucif4));
+    } else if (level == 1 && opt == 8 && queues(s)) {
+        v[0] = (int32_t)(s->rcvbuf ? s->rcvbuf : RQ_BYTES);
     } else if (level == 1 && opt == 62) {
         v[0] = s->o.bindif;
     } else if ((level == 1 && opt == 25) || (level == 6 && opt == 13 && s->domain == AF_INET && s->type == SOCK_STREAM)) {

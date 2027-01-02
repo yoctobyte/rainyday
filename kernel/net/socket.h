@@ -47,7 +47,11 @@ struct credmark {                /* a stream's bytes from offset at on: written 
     uint32_t uid, gid;
 };
 
-#define RQ_MAX 64                /* datagrams a socket keeps waiting */
+#define RQ_MAX 64                /* datagrams a socket keeps waiting, more if they are small (rq_full), SO_RCVBUF's worth if it was set */
+#define RQ_BYTES 212992          /* net.core.rmem_default and rmem_max, Linux's */
+#define NL_UNREAD (1u << 20)     /* answers unread past this: no more requests taken (ENOBUFS) */
+#define NL_MOST  (4u << 20)      /* a netlink message: a ruleset of thousands is one; 212960 without CAP_NET_ADMIN */
+#define RQ_COST  512             /* what a datagram counts besides its bytes (Linux's skb: as much or more) */
 
 /* the options that are one number each (sockopt.c's table: what 0 stands for, and who heeds them) */
 struct sockopts {
@@ -143,6 +147,11 @@ struct socket {
     /* datagrams (UDP, ICMP) */
     struct dgram *rq_head, *rq_tail;
     int rq_count;
+    uint64_t rq_bytes;          /* (each with RQ_COST) */
+    uint32_t rcvbuf;            /* SO_RCVBUF as Linux keeps it, doubled (0: not set) */
+    uint8_t nl_quiet;           /* NETLINK_NO_ENOBUFS */
+    uint8_t nl_lost;            /* AF_NETLINK: a message did not fit; none is queued until the queue is read (Linux's congested) */
+    uint8_t nl_answer;          /* what is delivered is an answer to its request (nl_answer) */
     /* stream */
     struct tcb *tcb;            /* the connection */
     int listening, backlog, nq;
@@ -226,6 +235,8 @@ int sock_poll(struct socket *s);
 void sock_poll_wake(struct socket *s);     /* wake the pollers, if one looked at s */
 void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len);
 void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len);
+int rq_full(const struct socket *s, size_t len);       /* no room for a datagram of len */
+void nl_answer(struct socket *s, const uint8_t *data, size_t len);     /* a part of the answer to s's request */
 struct socket *sock_first(void);    /* every AF_INET, AF_NETLINK and AF_PACKET socket */
 
 /* AF_PACKET, raw IP and socket filters (packet.c) */

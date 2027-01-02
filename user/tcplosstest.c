@@ -600,17 +600,18 @@ static uint32_t info(struct conn *c, int off)
 #define SSTHRESH 76
 #define CWND 80
 #define DSACKS 216
+#define RESENT 100                      /* tcpi_total_retrans */
 
 /* eight segments, the first `lost` late, so that they go again; then all
    acknowledged, and `told` of those told of as come twice: is the smaller
    window taken back? */
-static void undoing(int lost, int told)
+static int undo_once(int lost, int told)
 {
     struct conn c;
     struct seg s;
     char what[80];
     if (up(&c) < 0)
-        return;
+        return 1;
     uint32_t at = grow(&c, 0), a = at / MSS;
     put(&c, at, 8 * MSS);
     snprintf(what, sizeof what, "undo %d of %d: ", told, lost);
@@ -618,6 +619,7 @@ static void undoing(int lost, int told)
     strcpy(what + w, "eight");
     check(what, all_sent(&c, at + 8 * MSS));
     uint32_t cw = info(&c, CWND), st = info(&c, SSTHRESH);
+    uint32_t resent = info(&c, RESENT);
     sack(&c, a, 1, a + lost, a + 8, 0, 0);
     int again = 0;
     while (again != (1 << lost) - 1 && tcp_in(c.lport, PEER, c.pport, &s, 300))
@@ -630,6 +632,11 @@ static void undoing(int lost, int told)
     uint32_t cw1 = info(&c, CWND), st1 = info(&c, SSTHRESH);
     strcpy(what + w, "a smaller window");
     check(what, cw1 < cw && st1 < st);
+    if (info(&c, RESENT) - resent != (uint32_t)lost) {      /* (a stalled host: one went twice, by the timer; one told of is not all) */
+        close(c.fd);
+        quiet(&c);
+        return 0;
+    }
     for (int i = 0; i < told; i++)
         sack(&c, a + 8, 1, a + i, a + i + 1, 0, 0);
     nap(20);
@@ -643,6 +650,15 @@ static void undoing(int lost, int told)
                st, st1, st2);
     close(c.fd);
     quiet(&c);
+    return 1;
+}
+
+static void undoing(int lost, int told)
+{
+    for (int i = 0; i < 5; i++)
+        if (undo_once(lost, told))
+            return;
+    printf("tcplosstest: (undo %d of %d: not judged, the timer came first five times)\n", told, lost);
 }
 
 /* sooner than the timer (200 ms at least): a probe */

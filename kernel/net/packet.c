@@ -485,7 +485,7 @@ static void tap(int index, const uint8_t *own, struct ns *net, const uint8_t *fr
             ring_rx(s, &from, p, keep, (uint32_t)n);
             continue;
         }
-        if (s->rq_count >= RQ_MAX)
+        if (rq_full(s, keep < 65535 ? keep : 65535))
             s->tp_drops++;
         struct dgram meta;
         memset(&meta, 0, sizeof meta);

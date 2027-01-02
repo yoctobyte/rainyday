@@ -177,7 +177,7 @@ struct out {
 static void flush(struct out *o)
 {
     if (o->len && o->s)
-        udp_deliver(o->s, 0, 0, o->buf, o->len);
+        nl_answer(o->s, o->buf, o->len);
     else if (o->len)
         nl_broadcast(NETLINK_ROUTE, o->groups, o->buf, o->len, 0, 0, 0, 0);
     o->len = 0;
@@ -2325,6 +2325,8 @@ static int dump_filter(struct out *o, const struct nlmsghdr *h)
 
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
+    if (s->rq_bytes > NL_UNREAD)
+        return -ENOBUFS;
     if (s->proto == NETLINK_NETFILTER && nft_on())
         return nft_send(s, buf, n);     /* (the unit NFTABLES; else, below: empty, refusing) */
     struct out *o = kmalloc(sizeof *o);

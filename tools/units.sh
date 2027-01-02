@@ -12,6 +12,7 @@
 #                 which this machine's CPU lacks: every stray user access then shows)
 # UNITENV="A=1 B=2"  variables the tests get (DURATION=3600 tcpstresstest: a soak)
 # MEM=1           what /proc/meminfo says after each test (a leak: a test asked for twice)
+# MEMWAIT=S       ... S seconds after it (connections still to time out hold some)
 # TIMEOUT=...     seconds for the whole run (default 900: the full list takes
 #                 7 minutes on a loaded machine; TCG wants more)
 # BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
@@ -30,7 +31,7 @@ kernel=$(realpath "$1"); shift
 quick="timextest oldcalltest pollwaketest cowwritetest zeropagetest kproftest ttyhosttest pivottest mntwatchtest mqtest seccomptest confinetest captest ptracetest misctest splicetest pidtest sigbustest tcpretrytest unixfromtest devnumtest usersocktest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
-fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest extpartest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest vfioplattest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest proctcptest conntest socktimeotest sockopttest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest bpfskbtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest cpumaxtest cpuweighttest psitest iotest cpusettest freezetest swaptest swapprottest discardtest smapstest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest addr4test ruletest nexthoptest vlantest coretest interptest routemtutest tcplosstest tcpcopytest sockerrtest unicastiftest udpspeedtest udpdisctest tcpdisctest bigmsgtest tcpfuzztest stealtest dirpostest goneplacetest nomemtest wow64test"
+fcaptest acltest nstest exemnttest netnstest mnttest looptest blkcachetest partscantest fiemaptest extpartest rulswbatchtest privfuzz rulswfuzz nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest vfioplattest bigmemtest sealtest shmsharetest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest proctcptest conntest socktimeotest sockopttest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest devhosttest fusetest kindrwtest rlimittest nfiletest overlaytest bpfdevtest bpfskbtest dotnametest epollnesttest epolledgetest cgrouptest memcgtest cpumaxtest cpuweighttest psitest iotest cpusettest freezetest swaptest swapprottest discardtest smapstest tcpclosetest syscall32test genltest seccompnotif landlocktest cmdlinetest pagemaptest handletest autofstest sigpipetest pipesztest mapsbigtest threadnametest ueventtest keystest listmounttest nfttest fstimetest tmpfiletest kmsgtest proptest unixqtest rtsigtest rtnltest unixdiagtest vdsotest oomtest thptest sleeptest ptyfulltest bwraptest sigiotest tunvnettest tunpersisttest inet6test unixgonetest fibtest brtest packettest futexstress kvmtest asidtest lfsofftest srtest sysctltest addr4test ruletest nexthoptest vlantest coretest interptest routemtutest tcplosstest tcpcopytest sockerrtest unicastiftest udpspeedtest udpdisctest tcpdisctest bigmsgtest nlbigtest tcpfuzztest stealtest dirpostest goneplacetest nomemtest wow64test"
 arch=${ARCH:-x86_64}
 extra=()
 # (speedtest: minutes under emulation; name it to run it)
@@ -106,7 +107,7 @@ EOF
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
-  [[ ${MEM:-} == 1 ]] && printf "awk -v t=%s '/^(MemFree|MemAvailable|Slab|SwapFree)/{s=s\" \"\$1\$2} END{print \"mem after test\", t s}' /proc/meminfo\n" "$t" >> "$work/run.sh"
+  [[ ${MEM:-} == 1 ]] && printf "sleep ${MEMWAIT:-0}; awk -v t=%s '/^(MemFree|MemAvailable|Slab|SwapFree)/{s=s\" \"\$1\$2} END{print \"mem after test\", t s}' /proc/meminfo\n" "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
 if [[ " ${tests[*]} " == *" swaptest "* ]] && PATH=$PATH:/sbin:/usr/sbin command -v mke2fs >/dev/null; then
