@@ -349,6 +349,9 @@ static void link_msg(struct out *o, int index, uint16_t flags)
         st[3] = d->tx_bytes;
         st[6] = d->rx_dropped;
         st[7] = d->tx_dropped;
+    } else {
+        st[0] = st[1] = net_nif()->lo_packets;
+        st[2] = st[3] = net_nif()->lo_bytes;
     }
     attr(o, IFLA_STATS64, st, sizeof st);
     uint32_t st32[24];
@@ -2989,8 +2992,9 @@ long net_proc_dev(char *buf, size_t n)
                      "bytes    packets errs drop fifo colls carrier compressed\n");
     if (len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len,
-                         "    lo: %7d %7d    0    0    0     0          0         0 "
-                         "%8d %7d    0    0    0     0       0          0\n", 0, 0, 0, 0);
+                         "    lo: %7llu %7llu    0    0    0     0          0         0 "
+                         "%8llu %7llu    0    0    0     0       0          0\n", net_nif()->lo_bytes, net_nif()->lo_packets,
+                         net_nif()->lo_bytes, net_nif()->lo_packets);
     for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
         struct netdev *d = &netdevs[i];
         if (!nl_used(i))
@@ -3042,6 +3046,21 @@ long net_proc_route(char *buf, size_t n)
                 len += ksnprintf(buf + len, n - (size_t)len,
                                  "%s\t%08X\t00000000\t0001\t0\t0\t%u\t%08X\t0\t0\t0\n",
                                  d->name, htonl(a->peer & a->mask), a->metric, htonl(a->mask));
+    }
+    /* main's routes of the tables (networkd's default route is one: a program
+       that looks for the default interface here found none) */
+    for (int i = 0; i < 256 && len < (long)n; i++) {
+        const struct fib_route *f = fib_route_at(i);
+        if (!f || f->table != 254 || f->type == RTN_THROW)
+            continue;
+        struct netdev *d = f->type == RTN_UNICAST ? nl_dev(f->oif) : 0;
+        if (f->type == RTN_UNICAST && (!d || !d->up))
+            continue;
+        len += ksnprintf(buf + len, n - (size_t)len, "%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t%d\t0\t0\n",
+                         d ? d->name : "*", htonl(f->dst), htonl(f->gw),
+                         1 | (f->gw ? RTF_GATEWAY : 0) | (f->plen == 32 ? RTF_HOST : 0) |
+                             (f->type == RTN_UNREACHABLE || f->type == RTN_PROHIBIT ? RTF_REJECT : 0),
+                         f->metric, htonl(ip4_mask(f->plen)), f->advmss ? f->advmss + 40 : 0);
     }
     return len < (long)n ? len : (long)n;
 }

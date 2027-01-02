@@ -111,6 +111,7 @@ struct netif {
     /* lo, as on Linux: down and without an address until init brings it
        up; up, it gets 127.0.0.1/8 unless it has an address */
     int lo_up, lo_addr;
+    uint64_t lo_packets, lo_bytes;      /* sent over lo, and so received */
     int ip_forwarding;           /* /proc/sys/net/ipv4/ip_forward: IPv4 routed between its interfaces */
     int ip_rp_filter[2];         /* net.ipv4.conf.{all,default}.rp_filter: 0 off, 1 strict, 2 loose */
     int ip_promote[2];           /* net.ipv4.conf.{all,default}.promote_secondaries */

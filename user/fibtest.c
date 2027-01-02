@@ -106,6 +106,51 @@ static int rt_ioctl(unsigned long req, const char *dst, const char *mask, const 
     return r;
 }
 
+/* /proc/net/route has a line with this start and these flags */
+static int proc_route(const char *start, unsigned flags)
+{
+    char l[256], dev[32];
+    unsigned d, g, f;
+    int there = 0;
+    FILE *p = fopen("/proc/net/route", "r");
+    while (p && fgets(l, sizeof l, p))
+        if (!strncmp(l, start, strlen(start)) && sscanf(l, "%31s %x %x %x", dev, &d, &g, &f) == 4)
+            there |= f == flags;
+    if (p)
+        fclose(p);
+    return there;
+}
+
+/* lo's bytes and packets, in and out (they stood at 0) */
+static void lo_counts(void)
+{
+    unsigned long long was[4] = { 0 }, now[4] = { 0 };
+    int a = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t l = sizeof to;
+    struct ifreq r = { .ifr_name = "lo" };
+    ioctl(a, SIOCGIFFLAGS, &r);
+    r.ifr_flags |= IFF_UP;
+    ioctl(a, SIOCSIFFLAGS, &r);
+    bind(a, (void *)&to, sizeof to);
+    getsockname(a, (void *)&to, &l);
+    for (int k = 0; k < 2; k++) {
+        unsigned long long *c = k ? now : was;
+        char s[256];
+        FILE *p = fopen("/proc/net/dev", "r");
+        while (p && fgets(s, sizeof s, p))
+            sscanf(s, " lo: %llu %llu %*u %*u %*u %*u %*u %*u %llu %llu", &c[0], &c[1], &c[2], &c[3]);
+        if (p)
+            fclose(p);
+        for (int i = 0; !k && i < 5; i++)
+            sendto(a, s, 100, 0, (void *)&to, sizeof to);
+    }
+    close(a);
+    CHECK(now[0] - was[0] == 640 && now[1] - was[1] == 5 && now[2] - was[2] == 640 && now[3] - was[3] == 5,
+          "lo's counters: 5 packets, 640 bytes each way (%llu %llu %llu %llu)", now[0] - was[0], now[1] - was[1],
+          now[2] - was[2], now[3] - was[3]);
+}
+
 static int rt_ioctl6(unsigned long req, const char *dst, int plen, int oif, int metric)
 {
     struct in6_rtmsg rt;
@@ -262,6 +307,7 @@ int main(void)
     fa = tun("fa0", 0x0a3c0001);
     fb = tun("fb0", 0x0a3d0001);
     CHECK(nl >= 0 && fa >= 0 && fb >= 0, "netlink and two TUNs");
+    lo_counts();
     int ia = (int)if_nametoindex("fa0"), ib = (int)if_nametoindex("fb0");
 
     int w0 = where("100.100.1.1", 0);   /* (out of eth0 by its DHCP default route, if the VM has a NIC) */
@@ -279,6 +325,10 @@ int main(void)
     /* the same by ioctl */
     CHECK(rt_ioctl(SIOCADDRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == 0 && where("100.100.1.2", 0) == 'b' &&
           where("100.100.1.3", 0) == 'a', "ioctl: a host route");
+    char line[64];
+    snprintf(line, sizeof line, "fb0\t%08X\t00000000\t", inet_addr("100.100.1.2"));
+    CHECK(proc_route(line, RTF_UP | RTF_HOST), "/proc/net/route tells it");
+    CHECK(proc_route("fa0\t00000000\t00000000\t", RTF_UP), "/proc/net/route tells the default by fa0");
     CHECK(rt_ioctl(SIOCADDRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == -EEXIST, "ioctl: again: EEXIST");
     CHECK(rt_ioctl(SIOCDELRT, "100.100.1.2", "0.0.0.0", 0, "fb0", RTF_HOST, 0) == 0 && where("100.100.1.2", 0) == 'a',
           "ioctl: deleted");
@@ -564,7 +614,8 @@ int main(void)
 
     close(fb);
     CHECK(route(RTM_DELROUTE, 52, "100.64.0.0", 10, 0, RTN_UNICAST) == -ESRCH, "fb0's route gone with it");
-    CHECK(route6(RTM_DELROUTE, 52, 0, 0, 0, RTN_UNICAST) == -ESRCH, "fb0's IPv6 route gone with it");
+    int gone6 = route6(RTM_DELROUTE, 52, 0, 0, 0, RTN_UNICAST);
+    CHECK(gone6 == -ESRCH || gone6 == -ENOENT /* (Linux, for a default) */, "fb0's IPv6 route gone with it (%d)", gone6);
     int m = 0x80000;
     int u = socket(AF_INET, SOCK_DGRAM, 0);
     socklen_t ml = sizeof m;

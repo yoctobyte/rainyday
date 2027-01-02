@@ -333,6 +333,8 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
             uint64_t all[6] = { d->rx_bytes, d->tx_bytes, d->rx_packets, d->tx_packets,
                                 d->rx_dropped, d->tx_dropped };
             v = all[which - NA_RX_BYTES];
+        } else if (which < NA_RX_BYTES + 4) {   /* lo: out is in */
+            v = which < NA_RX_BYTES + 2 ? netif.lo_bytes : netif.lo_packets;
         }
         return put(buf, n, "%llu\n", v);
     }

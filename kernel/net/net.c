@@ -866,6 +866,8 @@ static int loop_put(struct ns *net, struct netdev *dev, const uint8_t *pkt, size
 static int loop_send(const uint8_t *pkt, size_t len)
 {
     packet_lo(pkt, len, (pkt[0] >> 4) == 6 ? 0x86DD : ETH_P_IP);
+    net_nif()->lo_packets++;
+    net_nif()->lo_bytes += len;
     return loop_put(net_now(), 0, pkt, len);
 }
 
