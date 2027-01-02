@@ -655,3 +655,11 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
 - 2027-01-02: riscv32's panic with Smstateen and an IMSIC (2026-12-24, above) is QEMU's: in 10.2.1 `write_mstateen0h` (target/riscv/csr.c) does not
   take the bits SVSLCT, AIA and IMSIC, which `write_mstateen0` takes on 64 bits, so the firmware's permission is dropped without a word. Found by
   reading its source; nothing to do here, archtest.sh goes on leaving the extension off.
+- 2027-01-02: **memory short, on every CPU** (found by a new soak test on i686; x86-64 had them too). (1) System calls failed at random (pipe2's ENFILE, fork's ENOMEM)
+  with swap nearly empty: only a program's page fault reclaims, and faults could take the last frame. The kernel keeps 1/32 of the RAM (16 MiB at most) that
+  programs' pages do not get (pmm.c, frame_alloc_user). (2) execve failed with E2BIG: uvm_access (exec, ptrace, /proc/PID/mem, core dumps) gave up where a fault
+  makes room. (3) Huge pages never went to swap, so a machine full of them killed a program: split now, once small pages are not enough. reservetest.
+  user/soaktest.c, started by tools/soak.sh: files on ext4, more memory than RAM, processes, TCP and threads at once, every byte checked, e2fsck after.
+  Two minutes pass on x86-64 and i686 with 1 and 4 CPUs (KVM). *Not yet:* longer, and the other ports.
+- 2027-01-02: io.max's wait and the time left of an interrupted sleep could wrap to centuries (found by reading; neither seen happening).
+  *Open:* loongarch64 stood still once in a full run, at or in iotest, after cpuweighttest, one CPU, on a busy host: cause not known, being hunted.

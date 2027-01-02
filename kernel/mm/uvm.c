@@ -98,7 +98,7 @@ static int shared_frame(uint64_t pa)
    the cgroup at its limit (the oom_kill() to follow knows which) */
 static uint64_t user_frame(struct proc *p, uint64_t va)
 {
-    uint64_t pa = frame_alloc_at(va);
+    uint64_t pa = frame_alloc_user(va);
     if (!pa) {
         if (current)
             memcg_forget(current);
@@ -190,7 +190,7 @@ static void huge_or_page(struct proc *p, struct vma *v, uint64_t va)
 {
     if (huge_fault(p, v, va) == 0)
         return;
-    uint64_t pa = frame_alloc_at(va);   /* (none: the access faults again, and is told) */
+    uint64_t pa = frame_alloc_user(va); /* (none: the access faults again, and is told) */
     if (pa && vm_map(p->mm->pml4, va, pa, PTE_U | PTE_W | nx(v)) < 0)
         frame_free(pa);
 }
@@ -434,7 +434,18 @@ again:;
     return 0;
 }
 
-/* Another process's memory (ptrace, process_vm_readv): n bytes at va, to or
+/* uvm_access found no memory for a page of t's: room made as the trap makes
+   it (the page cache, then swap, then somebody killed), and 1: again. Another
+   process's page only a few times: its cgroup's limit is not ours to wait for */
+static int make_room(struct proc *t, int *tries)
+{
+    if (!current || oom_victim(current->tgid) || (t != current && ++*tries > 16) || !oom_kill() || oom_victim(current->tgid))
+        return 0;
+    yield();
+    return 1;
+}
+
+/* Another process's memory (ptrace, process_vm_readv; exec's new image): n bytes at va, to or
    from the kernel buffer buf. Pages come in as its own faults would bring
    them. force (ptrace's POKETEXT) writes a private page the region does
    not allow writing, as a copy of its own, read-only still. m: t's memory
@@ -461,15 +472,19 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
         if (!(e & PTE_P) || (write && may_write && !(e & PTE_W))) {
             /* (it may sleep: then the region, even t, may have changed;
                all looked at again) */
-            if (fault(t, a, write && may_write, 1) < 0 || ++tries > 16)
+            int r = fault(t, a, write && may_write, 1);
+            if (r == -ENOMEM ? !make_room(t, &tries) : r < 0 || ++tries > 16)
                 break;
             continue;
         }
         uint64_t pa = PTE_ADDR(e);
         if (write && !may_write && (shared_frame(pa) || v->ip)) {
             uint64_t npa = user_frame(t, page);   /* the debugger's own copy of the page */
-            if (!npa)
+            if (!npa) {
+                if (make_room(t, &tries))
+                    continue;           /* (all looked at again) */
                 break;
+            }
             memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
             vm_unmap(t->mm->pml4, page);
             frame_free(pa);

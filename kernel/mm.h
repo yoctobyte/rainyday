@@ -48,6 +48,7 @@ static inline uint64_t image_phys(const void *p)
    modules (pmm_release gives them later). */
 void pmm_init(uint64_t first_free);             /* the RAM in boot.mmap */
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
+uint64_t frame_alloc_user(uint64_t va);  /* the same for a program's own page: 0 also where only the kernel's reserve is left */
 uint64_t frame_alloc_at(uint64_t va);   /* the same, of the colour of va (a file's page: its offset) */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed; 0: none */
 /* the huge page's size, and the frame allocator's block's: what an entry a

@@ -500,7 +500,7 @@ long dribuf_userptr(struct proc *t, struct mm *m, uint64_t addr, uint64_t len, i
            the cached copy of a file t may only read (Linux's Dirty
            Pipe/Dirty Wrap class; design rule, docs/design.md) */
         if (v && (v->prot & PROT_READ) && (v->prot & PROT_WRITE) && !(v->flags & VMA_IO) &&
-            uvm_fault(t, va, 1) == 0 && t->mm == m &&
+            uvm_fault_wait(t, va, 1) == 0 && t->mm == m &&
             (pa = PAGE_ROUND_DOWN(uvm_lookup(t, va))) && frame_is_ram(pa)) {
             frame_pin(pa);              /* (unpinned when the file goes: fs_inode_free) */
             ip->pages[o / PAGE_SIZE] = pa;

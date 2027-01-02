@@ -35,6 +35,13 @@ static uint8_t *pooled;                 /* each block's: in the pool (its frames
 static uint32_t *pool;                  /* the pool: block numbers, a stack */
 static uint64_t npool, nblocks;
 static uint64_t total_count;
+/* The last frames are the kernel's own: what it allocates in a system call
+   (a pipe, a stack, page tables) does not reclaim and would fail, while a
+   program's page that is refused has its fault reclaim (oom_kill: the page
+   cache, then swap) and try again. 1/32 of the RAM, 16 MiB at most; none on a
+   machine under 64 MiB, whose RAM is its programs' */
+static uint64_t kernel_reserve;
+
 uint64_t frames_low;                    /* below it the page cache gives back (ext2.c; 0: it is left alone) */
 
 /* users of each frame: a frame shared between a file and the programs
@@ -193,7 +200,7 @@ static void take_free(uint64_t pa)
    one by one like any other); 0 if the pool is empty (no compaction) */
 uint64_t frame_alloc_huge(void)
 {
-    if (!npool)
+    if (!npool || free_count < kernel_reserve + BLOCK_FRAMES)
         return 0;
     uint64_t b = pool[--npool];
     pooled[b] = 0;
@@ -395,6 +402,11 @@ uint64_t frame_alloc(void)
         if (nlist[i] > nlist[c])
             c = i;
     return alloc(c);
+}
+
+uint64_t frame_alloc_user(uint64_t va)
+{
+    return free_count <= kernel_reserve ? 0 : alloc(colour(va));
 }
 
 uint64_t frame_alloc_at(uint64_t va)
@@ -728,4 +740,6 @@ void pmm_init(uint64_t first_free)
                     give(pa - PAGE_SIZE);
         }
     total_count = free_count;
+    if (total_count * PAGE_SIZE >= 64ull << 20)
+        kernel_reserve = total_count / 32 < (16ull << 20) / PAGE_SIZE ? total_count / 32 : (16ull << 20) / PAGE_SIZE;
 }

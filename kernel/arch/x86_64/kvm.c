@@ -497,7 +497,7 @@ static int ept_map_one(struct kvm_vcpu *v, uint64_t gpa, int write)
     int w = (a->prot & PROT_WRITE) && !(a->flags & VMA_NOWRITE) && !(s->flags & KVM_MEM_READONLY);
     if (write && !w)
         return -EFAULT;                 /* (a slot over memory the VMM may only read: as Linux's) */
-    if (uvm_fault(current, hva, w) != 0)        /* (may sleep: the slot looked up again below) */
+    if (uvm_fault_wait(current, hva, w) != 0)        /* (may sleep: the slot looked up again below) */
         return -EFAULT;
     s = slot_of(vm, gpa);
     if (!s || s->hva + (PAGE_ROUND_DOWN(gpa) - s->gpa) != hva || current->mm != vm->mm)

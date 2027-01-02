@@ -14,9 +14,10 @@
    fork's child names the same entries (counted); munmap, exit, mremap and
    the rest let go of or move them.
 
-   Not taken: shared mappings (their file keeps them), device memory, huge
-   pages, pages a device pinned (DMA, KVM's guests), copy-on-write pages
-   still shared after a fork, and mlock's (VMA_LOCKED).
+   Not taken: shared mappings (their file keeps them), device memory, pages
+   a device pinned (DMA, KVM's guests), copy-on-write pages still shared
+   after a fork, and mlock's (VMA_LOCKED). A huge page is split and goes page
+   by page, once the small ones are not enough.
 
    Which pages: a clock over each address space, the accessed bit asked
    and cleared (vm_young): a page used since the last look is passed over
@@ -604,7 +605,7 @@ int swap_in(struct proc *p, uint64_t va, uint64_t sv)
     struct zent *e = ent_of(sv, &a);
     if (!e)
         return -EIO;
-    uint64_t pa = frame_alloc_at(va);
+    uint64_t pa = frame_alloc_user(va);
     if (!pa)
         return -ENOMEM;
     if (memcg_charge(p, pa, 1, MEMCG_ANON, MEMCG_WAIT) < 0) {
@@ -663,8 +664,9 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
 {
     uint64_t pml4 = p->mm->pml4;
     uint64_t e = vm_entry(pml4, va);
-    if (!(e & PTE_P) || vm_is_huge(pml4, va))
-        return 0;
+    int huge = vm_is_huge(pml4, va);
+    if (!(e & PTE_P) || (huge && pass == 0))
+        return 0;                       /* (a huge page only if the small ones were not enough) */
     uint64_t pa = PTE_ADDR(e);
     if (pa == frame_kept || !frame_is_ram(pa) || frame_refs(pa) != 1 || frame_pins(pa))
         return 0;
@@ -674,6 +676,12 @@ static int page_out(struct proc *p, struct vma *v, uint64_t va, struct memcg *of
         return 0;
     if (vm_young(pml4, va) && pass == 0)
         return 0;                       /* (used lately: another chance) */
+    if (huge) {                         /* split (its rights as they are), then page by page as any */
+        vm_protect(pml4, va, e & (PTE_U | PTE_W | PTE_NX));
+        if (vm_is_huge(pml4, va))
+            return 0;                   /* (no frame for the table) */
+        e = vm_entry(pml4, va);
+    }
     (void)v;
     struct area *a;
     uint64_t sv = slot_alloc(&a);
@@ -1302,6 +1310,8 @@ static int bring_back(int a)
                 continue;
             }
             int r = swap_in(p, va, sv);
+            if (r == -ENOMEM && ext2_reclaim(256, 0))
+                goto again;             /* (the page cache's clean pages first) */
             if (r < 0)
                 return r;               /* (-ENOMEM: no room for it: swapoff says so) */
             if (p->mm != mm)

@@ -1919,7 +1919,7 @@ static long map_dma(struct vcont *c, unsigned long arg)
         long r = -EFAULT;
         uint64_t pa = 0;
         if (v && (v->prot & PROT_READ) && (!write || (v->prot & PROT_WRITE)) && !(v->flags & VMA_IO) &&
-            uvm_fault(current, va, write || (!v->shared && (v->prot & PROT_WRITE))) == 0 &&
+            uvm_fault_wait(current, va, write || (!v->shared && (v->prot & PROT_WRITE))) == 0 &&
             (pa = PAGE_ROUND_DOWN(uvm_lookup(current, va)))) {
             frame_pin(pa);              /* held while the device may reach it */
             r = iommu_map(c->dom, m.iova + o, pa, write ? IOMMU_WRITE : 0);
