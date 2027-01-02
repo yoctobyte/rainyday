@@ -19,7 +19,7 @@
    ENOKEY; asked with callout info, a negative key is left for 60 s, as
    Linux's when that program fails), the instantiation calls, the asymmetric, encrypted, trusted
    and big_key types, persistent keyrings, the group keyring, /proc/keys,
-   key watches, restrictions. Keyrings are never linked into a cycle
+   key watches, restrictions by a key type (reject-all is). Keyrings are never linked into a cycle
    (EDEADLK), so a key's last reference lets it go, and what it linked,
    without recursion (a list of the dead). Quotas as Linux's defaults:
    200 keys and 20000 bytes a uid but root's; 8192 keys in all.
@@ -45,6 +45,7 @@
 
 #define KF_REVOKED 1
 #define KF_INVALID 2
+#define KF_REJECT_ALL 8                /* KEYCTL_RESTRICT_KEYRING's reject-all: no more links into it */
 #define KF_NEGATIVE 4                  /* request_key's for one not found: ENOKEY to its users till it expires */
 
 #define KP_VIEW    0x01
@@ -348,6 +349,8 @@ static int ring_link(struct key *ring, struct key *k)
 {
     if (ring->type != KT_KEYRING)
         return -ENOTDIR;
+    if (ring->flags & KF_REJECT_ALL)
+        return -EPERM;
     if (k->type == KT_KEYRING) {
         /* (any path from k down to ring: a cycle; looked for without the
            permission test, through everything k holds) */
@@ -1122,9 +1125,27 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
         key_put(from);
         break;
     }
+    case 29: {                          /* KEYCTL_RESTRICT_KEYRING (id, type, restriction) */
+        if (!(ring = lookup((int32_t)a2, 0, &err)))
+            return err;
+        if (ring->type != KT_KEYRING)
+            r = -ENOTDIR;
+        else if ((r = check(ring, KP_SETATTR)) < 0 || (r = usable(ring)) < 0)
+            ;
+        else if (a3 || a4)
+            r = a3 ? -EOPNOTSUPP : -EINVAL;     /* (a restriction by a key type: the asymmetric
+                                                   type is not here; a restriction without one: EINVAL) */
+        else if (ring->flags & KF_REJECT_ALL)
+            r = -EEXIST;
+        else {
+            ring->flags |= KF_REJECT_ALL;       /* (no type, no restriction: reject every link, as Linux) */
+            r = 0;
+        }
+        break;
+    }
     case 31: {                          /* KEYCTL_CAPABILITIES (buf, len) */
-        uint8_t caps[2] = { 0x01 | 0x02 | 0x20 | 0x80, 0 };   /* KEYCTL_CAPS0_CAPABILITIES, _PERSISTENT_KEYRINGS,
-                                                                 _INVALIDATE, _MOVE */
+        uint8_t caps[2] = { 0x01 | 0x02 | 0x20 | 0x40 | 0x80, 0 };     /* KEYCTL_CAPS0_CAPABILITIES,
+                                                   _PERSISTENT_KEYRINGS, _INVALIDATE, _RESTRICT_KEYRING, _MOVE */
         return give(a2, a3, caps, sizeof caps);
     }
     default:                            /* (instantiation, DH, public keys, persistent, watches...) */

@@ -252,3 +252,7 @@ upcall here) leaves a negative key in the destination for 60 s, as Linux's
 when /sbin/request-key fails: reading, finding and searching it ENOKEY,
 KEYCTL_UPDATE instantiates it, add_key replaces it, /proc/keys shows N
 (keystest).
+keyctl22: KEYCTL_RESTRICT_KEYRING with no type and no restriction makes a
+keyring reject every new link (link, add_key, move: EPERM; twice: EEXIST);
+a restriction by a key type is EOPNOTSUPP (no asymmetric keys here); the
+capability bit is told (keystest).

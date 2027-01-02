@@ -260,6 +260,28 @@ int main(void)
         CHECK(none, "no callout info: no negative key made");
     }
 
+    /* KEYCTL_RESTRICT_KEYRING with no type: reject all links from now on
+       (LTP's keyctl22); twice: EEXIST; by a key type: not offered */
+    {
+        long rr = add_key("keyring", "kt:rej", 0, 0, KEY_SPEC_SESSION_KEYRING);
+        long uk = add_key("user", "kt:forrej", "p", 1, KEY_SPEC_SESSION_KEYRING);
+        CHECK(rr > 0 && uk > 0, "restrict: setup");
+        long before = add_key("user", "kt:in", "p", 1, rr);
+        CHECK(kc(29, rr, 0, 0, 0) == 0, "KEYCTL_RESTRICT_KEYRING reject-all");
+        errno = 0;
+        CHECK(kc(29, rr, 0, 0, 0) == -1 && errno == EEXIST, "restricted twice: EEXIST");
+        errno = 0;
+        CHECK(kc(KEYCTL_LINK, uk, rr, 0, 0) == -1 && errno == EPERM, "link into it: EPERM");
+        errno = 0;
+        CHECK(add_key("user", "kt:new", "p", 1, rr) == -1 && errno == EPERM, "add_key into it: EPERM");
+        CHECK(add_key("user", "kt:in", "q", 1, rr) == before, "a key in it still updated");
+        errno = 0;
+        CHECK(kc(29, uk, 0, 0, 0) == -1 && errno == ENOTDIR, "restricting a user key: ENOTDIR");
+        errno = 0;
+        CHECK(kc(29, ses, (long)"asymmetric", (long)"builtin_trusted", 0) == -1 && errno == EOPNOTSUPP,
+              "a restriction by key type: EOPNOTSUPP");
+    }
+
     CHECK(kc(KEYCTL_CLEAR, ses, 0, 0, 0) == 0, "clear");
     CHECK(kc(KEYCTL_READ, ses, 0, 0, 0) == 0, "cleared");
     if (!fails)
