@@ -595,9 +595,10 @@ static void fib_rule_msg(struct out *o, const struct fib_rule *u, uint16_t flags
     f[4] = u->table < 256 ? (uint8_t)u->table : 252;
     f[7] = u->action;
     f[1] = u->dst_len, f[2] = u->src_len, f[3] = u->tos;
-    f[8] = (uint8_t)((u->invert ? 2 : 0) |      /* FIB_RULE_INVERT, _IIF_DETACHED, _OIF_DETACHED: no such interface now */
-                     (u->iif[0] && strcmp(u->iif, "lo") != 0 && !nl_dev_name(u->iif) ? 8 : 0) |
-                     (u->oif[0] && strcmp(u->oif, "lo") != 0 && !nl_dev_name(u->oif) ? 16 : 0));
+    uint32_t fl = (u->invert ? 2u : 0) |        /* FIB_RULE_INVERT, _IIF_DETACHED, _OIF_DETACHED: no such interface now */
+                  (u->iif[0] && strcmp(u->iif, "lo") != 0 && !nl_dev_name(u->iif) ? 8u : 0) |
+                  (u->oif[0] && strcmp(u->oif, "lo") != 0 && !nl_dev_name(u->oif) ? 16u : 0);
+    memcpy(f + 8, &fl, 4);              /* (in the CPU's byte order) */
     if (u->dst_len)
         attr(o, FRA_DST, u->dst, six ? 16 : 4);
     if (u->src_len)
@@ -1778,7 +1779,9 @@ static int change_here(const struct nlmsghdr *h)
         u.action = fh[7];
         u.protocol = proto ? *proto : 0;
         u.table = tab ? *tab : fh[4];
-        u.invert = (fh[8] & 2) != 0;
+        uint32_t rule_fl;
+        memcpy(&rule_fl, fh + 8, 4);
+        u.invert = (rule_fl & 2) != 0;
         u.fwmark = mark ? *mark : 0;
         u.fwmask = mask ? *mask : mark ? 0xFFFFFFFFu : 0;
         u.suppress_plen = sup ? (int)*sup : -1;
