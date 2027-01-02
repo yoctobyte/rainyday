@@ -1,6 +1,27 @@
 # 0093: x64 user-mode syscall stubs as Windows 10's, byte for byte, 32 bytes apart (rainyday 0232): Chromium's
 # sandbox (Firefox 153) checks ntdll's stubs for Windows' patterns and patches 12 bytes over one; ReactOS's
-# 11-byte packed stubs gave SBOX_ERROR_CANNOT_SETUP_INTERCEPTION_THUNK (40).
+# 11-byte packed stubs gave SBOX_ERROR_CANNOT_SETUP_INTERCEPTION_THUNK (40). The .S files that include
+# syscalls.inc get a comment line: the build does not track the include, and an incremental build kept the old stubs.
+diff --git a/ntoskrnl/ntdll.S b/ntoskrnl/ntdll.S
+index c14e9743515..8b172518b81 100644
+--- a/ntoskrnl/ntdll.S
++++ b/ntoskrnl/ntdll.S
+@@ -1,4 +1,5 @@
+ 
++/* (rainyday 0093: the stubs' shape is syscalls.inc's; this line makes an incremental build redo this file) */
+ #include <syscalls.inc>
+ 
+ /* This file only has the NT5 syscalls */
+diff --git a/ntoskrnl/ntdll_nt6.S b/ntoskrnl/ntdll_nt6.S
+index d4af15396b2..79cb0c03f2a 100644
+--- a/ntoskrnl/ntdll_nt6.S
++++ b/ntoskrnl/ntdll_nt6.S
+@@ -1,4 +1,5 @@
+ 
++/* (rainyday 0093: the stubs' shape is syscalls.inc's; this line makes an incremental build redo this file) */
+ #include <syscalls.inc>
+ 
+ /* Skip NT5 syscalls, so we get the right IDs for the NT6 ones */
 diff --git a/sdk/include/asm/syscalls.inc b/sdk/include/asm/syscalls.inc
 index a59cee00e6b..289a926bd0e 100644
 --- a/sdk/include/asm/syscalls.inc
@@ -38,3 +59,13 @@ index a59cee00e6b..289a926bd0e 100644
      MAKE_LABEL Zw&Name, %ArgCount * 4
      START_PROC Nt&Name, %ArgCount * 4
      STUBCODE_U Name, SyscallId, %ArgCount
+diff --git a/win32ss/sys-stubs.S b/win32ss/sys-stubs.S
+index a5924ff7e8c..415342f6e32 100644
+--- a/win32ss/sys-stubs.S
++++ b/win32ss/sys-stubs.S
+@@ -1,4 +1,5 @@
+ 
++/* (rainyday 0093: the stubs' shape is syscalls.inc's; this line makes an incremental build redo this file) */
+ #include <syscalls.inc>
+ 
+ #ifdef _M_ARM
