@@ -61,14 +61,10 @@ static void uevent_out(const char *b, size_t len)
     hotplug_event(b, len);
 }
 
-/* fixed text, made at boot: ip->arg indexes it */
-#define NTEXT 320                      /* (full: a text silently not made; the CPU flaws added 6) */
-static char *texts[NTEXT];
-static int ntexts;
-
+/* fixed text: the file's own, in its fsdata, which goes with it */
 static long gen_text(struct inode *ip, char *buf, size_t n)
 {
-    const char *t = ip->arg >= 0 && ip->arg < ntexts ? texts[ip->arg] : "";
+    const char *t = ip->fsdata ? ip->fsdata : "";
     size_t k = strlen(t);
     if (k > n)
         k = n;
@@ -108,11 +104,13 @@ static struct inode *gen_file(const char *path, long (*gen)(struct inode *, char
     size_t len = strlen(path);
     if (len > 7 && strcmp(path + len - 7, "/uevent") == 0 && !ip->priv) {
         /* a device's uevent: written, it sends the device's event again
-           (udevadm trigger's coldplug). priv: the device's directory */
+           (udevadm trigger's coldplug). priv: the device's directory; it
+           goes with the file (fsdata: once a partition was scanned and
+           dropped, its path stayed) */
         char *dir = kstrdup(path);
         if (dir) {
             dir[len - 7] = 0;
-            ip->priv = dir;
+            ip->priv = ip->fsdata = dir;
             ip->rw = uevent_rw;
             ip->mode = S_IFREG | 0644;
         }
@@ -124,8 +122,6 @@ static void text(const char *path, const char *fmt, ...) __attribute__((format(p
 
 static void text(const char *path, const char *fmt, ...)
 {
-    if (ntexts >= NTEXT)
-        return;
     char tmp[256];
     va_list ap;
     va_start(ap, fmt);
@@ -137,8 +133,14 @@ static void text(const char *path, const char *fmt, ...)
     if (!t)
         return;
     memcpy(t, tmp, (size_t)len + 1);
-    texts[ntexts] = t;
-    gen_file(path, gen_text, ntexts++);
+    struct inode *ip = gen_file(path, gen_text, 0);
+    if (!ip) {
+        kfree(t);
+        return;
+    }
+    if (ip->fsdata != ip->priv)         /* (made again: the text before; a uevent's directory stays) */
+        kfree(ip->fsdata);
+    ip->fsdata = t;
 }
 
 static void mklink(const char *path, const char *target)

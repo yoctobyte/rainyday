@@ -667,3 +667,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   did 328 iotests without a stop (the old one 36, so that alone says little).
   Timing tests on a busy host: QEMU's `-icount shift=3,sleep=off` (one CPU, no KVM) ties the guest's clock to its instructions. cpuweighttest, conntest, cpumaxtest,
   cputimetest, psitest, futextest, sleeptest and iotest pass that way on eight ports (not tried on armv6); mips's conntest after its limit followed the CPU's speed.
+- 2027-01-02: **found by the full lists of the eight other ports** (1cb7c569). (1) Big-endian (mips, s390x): "ip rule not from ..." was taken as "from ...", the
+  rule's flags read and written as one byte. (2) Every partition scanned and every network interface made left its uevent's path behind when it went, one small
+  block each, on every CPU; and sysfs's fixed texts had one table of 320 that only filled up (two for each new disk): both are the file's own now and go with it.
+  keeptest: loop devices, partitions, BLKPG, TUN, 100 rounds each, nothing left. (3) futextest waited for ever for a thread it had not woken when the first came late.
+  Free memory after each test of the whole list (units.sh MEM=1, i686): what goes is taken once and used again (the block cache, an eighth of the RAM; tables).
