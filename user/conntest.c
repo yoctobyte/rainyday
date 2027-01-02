@@ -75,7 +75,7 @@ static long free_kb(void)
 
 /* N connections open at once, nothing sent */
 #define N 100
-static void idle(void)
+static double idle(void)     /* ms a connect */
 {
     static int c[N], d[N];
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
@@ -93,6 +93,7 @@ static void idle(void)
     }
     long kb = (was - free_kb()) / N;
     printf("conntest: (idle: %.0f us a connect, %ld KiB a connection)\n", t * 1e3 / N, kb);
+    t /= N;
     if (!ok || kb > 300) {
         printf("conntest: FAIL idle connections (ok %d, %ld KiB each)\n", ok, kb);
         bad = 1;
@@ -100,6 +101,7 @@ static void idle(void)
     for (int i = 0; i < N; i++)
         close(c[i]), close(d[i]);
     close(l);
+    return t;
 }
 
 int main(void)
@@ -120,16 +122,22 @@ int main(void)
         printf("conntest: FAIL listen (errno %d)\n", errno);
         return 1;
     }
-    idle();
+    double most = 5 + 2 * idle();       /* (a slow CPU's own time; a wait for the tick is about 10 ms) */
     fflush(stdout);
     pid_t p = fork();
     if (p == 0)
         server(l);
     int quick = 0;
-    for (int i = 0; i < 200; i++)
-        quick += one(a, 0) < 5;
+    double best = 1e9, sum = 0;
+    for (int i = 0; i < 200; i++) {
+        double t = one(a, 0);
+        quick += t < most;
+        sum += t;
+        best = t < best ? t : best;
+    }
+    printf("conntest: (%.2f ms a round, %.2f the quickest)\n", sum / 200, best);
     if (quick < 100) {                  /* (none, when each waited for a 10 ms tick; an emulated CPU misses some) */
-        printf("conntest: FAIL %d of 200 made within 5 ms\n", quick);
+        printf("conntest: FAIL %d of 200 made within %.1f ms\n", quick, most);
         bad = 1;
     }
     for (int i = 0; i < 5; i++) {

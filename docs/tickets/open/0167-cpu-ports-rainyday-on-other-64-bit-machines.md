@@ -662,4 +662,8 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   user/soaktest.c, started by tools/soak.sh: files on ext4, more memory than RAM, processes, TCP and threads at once, every byte checked, e2fsck after.
   Two minutes pass on x86-64 and i686 with 1 and 4 CPUs (KVM). *Not yet:* longer, and the other ports.
 - 2027-01-02: io.max's wait and the time left of an interrupted sleep could wrap to centuries (found by reading; neither seen happening).
-  *Open:* loongarch64 stood still once in a full run, at or in iotest, after cpuweighttest, one CPU, on a busy host: cause not known, being hunted.
+  loongarch64 stood still once in a full run, in iotest before its first line, one CPU, on a busy host: very probably io.max's wait. With the CPU held up
+  for 12 ms between the two clock reads (put in by hand) the kernel of that run stands still at the same place, and the one with the fix goes on. The fixed one
+  did 328 iotests without a stop (the old one 36, so that alone says little).
+  Timing tests on a busy host: QEMU's `-icount shift=3,sleep=off` (one CPU, no KVM) ties the guest's clock to its instructions. cpuweighttest, conntest, cpumaxtest,
+  cputimetest, psitest, futextest, sleeptest and iotest pass that way on eight ports (not tried on armv6); mips's conntest after its limit followed the CPU's speed.
