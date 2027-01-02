@@ -107,7 +107,7 @@ EOF
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
-  [[ ${MEM:-} == 1 ]] && printf "sleep ${MEMWAIT:-0}; awk -v t=%s '/^(MemFree|MemAvailable|Slab|SwapFree)/{s=s\" \"\$1\$2} END{print \"mem after test\", t s}' /proc/meminfo\n" "$t" >> "$work/run.sh"
+  [[ ${MEM:-} == 1 ]] && printf "sleep ${MEMWAIT:-0}; awk -v t=%s '/^(MemFree|MemAvailable|Shmem|Slab|SwapFree)/{s=s\" \"\$1\$2} END{print \"mem after test\", t s}' /proc/meminfo\n" "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
 if [[ " ${tests[*]} " == *" swaptest "* ]] && PATH=$PATH:/sbin:/usr/sbin command -v mke2fs >/dev/null; then

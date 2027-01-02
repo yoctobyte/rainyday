@@ -4,7 +4,9 @@
    dead owner of a robust one); the PI calls' errors; futex_waitv and the
    futex2 calls. Prints "futextest: ok". */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/futex.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -56,9 +58,47 @@ static void *waiter(void *arg)
     return (void *)r;
 }
 
+/* all asleep: this process's other threads, or a child; a busy host may
+   take them long (without /proc: a while) */
+static int asleep(const char *stat)
+{
+    char b[300];
+    int fd = open(stat, O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    b[n > 0 ? n : 0] = 0;
+    char *e = strrchr(b, ')');
+    return !e || e[2] == 'S';           /* (gone: nothing to wait for) */
+}
+
+static void wait_asleep(pid_t child)
+{
+    usleep(50000);
+    if (access("/proc/self/task", F_OK) < 0)
+        usleep(300000);
+    for (int i = 0, in_row = 0; i < 1000 && in_row < 2; i++) {
+        char f[64];
+        int all = 1;
+        snprintf(f, sizeof f, "/proc/%d/stat", (int)child);
+        if (child)
+            all = asleep(f);
+        DIR *d = child ? 0 : opendir("/proc/self/task");
+        for (struct dirent *t; d && (t = readdir(d)); )
+            if (t->d_name[0] != '.' && atoi(t->d_name) != (int)gettid()) {
+                snprintf(f, sizeof f, "/proc/self/task/%.20s/stat", t->d_name);
+                all &= asleep(f);
+            }
+        if (d)
+            closedir(d);
+        in_row = all ? in_row + 1 : 0;
+        usleep(5000);
+    }
+}
+
 static void wait_sleepers(void)
 {
-    usleep(50000);                      /* (enough for them to be asleep) */
+    wait_asleep(0);
 }
 
 static pthread_mutex_t pim;
@@ -105,6 +145,15 @@ static void *waitv_thread(void *arg)
     return 0;
 }
 
+/* n of them on their way out, and a moment for one too many; on a busy
+   host the first alone may take long */
+static void woke(int n)
+{
+    for (int i = 0; i < 500 && __atomic_load_n(&done, __ATOMIC_ACQUIRE) < n; i++)
+        usleep(10000);
+    usleep(10000);
+}
+
 int main(void)
 {
     /* the basics */
@@ -128,7 +177,7 @@ int main(void)
     pthread_create(&b, 0, waiter, &f1);
     wait_sleepers();
     check("wake one", fx(&f1, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) == 1);
-    usleep(10000);
+    woke(1);
     check("one woke", done == 1);
     check("wake rest", fx(&f1, FUTEX_WAKE_PRIVATE, 10, 0, 0, 0) == 1);
     pthread_join(a, 0);
@@ -143,9 +192,10 @@ int main(void)
     check("cmp_requeue eagain", fx(&f1, FUTEX_CMP_REQUEUE_PRIVATE, 1, (void *)1L, &f2, 7) == -1 &&
                                 errno == EAGAIN);
     check("cmp_requeue", fx(&f1, FUTEX_CMP_REQUEUE_PRIVATE, 1, (void *)1L, &f2, 0) == 2);
-    usleep(10000);
-    check("requeued", done == 1 && fx(&f1, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) == 0 &&
-                      fx(&f2, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) == 1);
+    woke(1);
+    check("one of them woke", done == 1);
+    long on1 = fx(&f1, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0), on2 = fx(&f2, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
+    check("requeued", on1 == 0 && on2 == 1);
     pthread_join(a, 0);
     pthread_join(b, 0);
 
@@ -181,11 +231,11 @@ int main(void)
     *m1 = 0;
     pid_t pid = fork();
     if (pid == 0) {
-        struct timespec lim = { 2, 0 };
+        struct timespec lim = { 20, 0 };
         long r = fx(m1, FUTEX_WAIT, 0, &lim, 0, 0);
         _exit(r == 0 ? 0 : 1);
     }
-    wait_sleepers();
+    wait_asleep(pid);
     uint32_t *m2 = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
     check("second mapping", m2 != MAP_FAILED && m2 != m1);
     *m2 = 1;
