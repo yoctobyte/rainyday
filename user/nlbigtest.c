@@ -288,7 +288,8 @@ static void group(int quiet, int force)
     close(a), close(b);
 }
 
-/* a message of 70000 bytes to a group: refused, or there; never "sent" and lost */
+/* a message of 70000 bytes to a group: refused, or there; never "sent" and
+   lost (ECONNREFUSED: the group has it, the kernel, port 0, takes none) */
 static void wide(int proto)
 {
     int a = socket(AF_NETLINK, SOCK_RAW, proto), b = socket(AF_NETLINK, SOCK_RAW, proto);
@@ -299,7 +300,8 @@ static void wide(int proto)
         ssize_t r = sendto(b, m, sizeof m, 0, (void *)&g, sizeof g);
         int e = errno;
         ssize_t n = recv(a, got, sizeof got, MSG_DONTWAIT);
-        check("70000 bytes to a group: refused or there", r < 0 ? e == EMSGSIZE && n < 0 : n == r && !memcmp(m, got, sizeof m), r);
+        check("70000 bytes to a group: refused or there", r < 0 && e == EMSGSIZE ? n < 0
+              : (r == sizeof m || e == ECONNREFUSED) && n == sizeof m && !memcmp(m, got, sizeof m), n);
     }
     close(a), close(b);
 }
