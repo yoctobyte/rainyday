@@ -85,6 +85,51 @@ static long now_ms(clockid_t c)
     return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* a timed sleep's end comes when it says, a busy process beside it or
+   not: the sleeper runs at once, not when the busy one's slice is used up
+   (it overslept a whole tick, 10 ms, on one CPU: LTP's clock_nanosleep02
+   and epoll_wait02 under load, K2) */
+static volatile int spin_stop;
+static void *spinner(void *a)
+{
+    (void)a;
+    while (!spin_stop)
+        ;
+    return 0;
+}
+
+static long long mono_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static int cmp_ll(const void *a, const void *b)
+{
+    long long x = *(const long long *)a, y = *(const long long *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void sleep_beside_busy(void)
+{
+    pthread_t th;
+    check("spinner", pthread_create(&th, 0, spinner, 0) == 0);
+    long long over[40];
+    for (int i = 0; i < 40; i++) {
+        struct timespec r = { 0, 1000000 };
+        long long t0 = mono_us();
+        clock_nanosleep(CLOCK_MONOTONIC, 0, &r, 0);
+        over[i] = mono_us() - t0 - 1000;
+    }
+    spin_stop = 1;
+    pthread_join(th, 0);
+    qsort(over, 40, sizeof over[0], cmp_ll);
+    if (over[20] >= 3000)
+        printf("timertest: 1 ms sleeps beside a busy thread: median %lld us over\n", over[20]);
+    check("sleep beside a busy thread ends on time", over[20] < 3000);
+}
+
 int main(void)
 {
     struct sigaction sa;
@@ -387,6 +432,7 @@ int main(void)
         check("ppoll negative timeout", ppoll(0, 0, &neg, 0) == -1 && errno == EINVAL);
     }
 
+    sleep_beside_busy();
     if (!bad)
         printf("timertest: ok\n");
     return bad;

@@ -206,8 +206,10 @@ static void hr_expire(void)
     for (struct proc *p = tl_head; p; p = p->tl_next) {
         if (!p->wake_ns)
             continue;
-        if (p->state == P_SLEEPING && now >= p->wake_ns)
+        if (p->state == P_SLEEPING && now >= p->wake_ns) {
             proc_wake_sleeper(p);       /* (looked at again under sched_lock: with n a lock-free waker may have woken it, and it runs) */
+            this_cpu->need_resched = 1; /* (it runs now, not after what runs here used up its slice: K2) */
+        }
         else if (p->state == P_SLEEPING && p->wake_ns < next_ns)
             next_ns = p->wake_ns;
     }
@@ -1204,8 +1206,10 @@ static void ticks_work(uint64_t n)
         struct proc *nx;
         for (struct proc *p = tl_head; p; p = nx) {
             nx = p->tl_next;
-            if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
+            if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick) {
                 proc_wake_sleeper(p);   /* (the same) */
+                this_cpu->need_resched = 1;
+            }
             if (p->alarm_tick && ticks >= p->alarm_tick) {
                 p->alarm_tick = p->alarm_interval ? ticks + p->alarm_interval : 0;
                 if (live(p))
