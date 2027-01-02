@@ -1,0 +1,69 @@
+# rtl actctx: a PE file's manifest read from an image view (SEC_IMAGE), a data view only when that is refused.
+# ReactOS builds a process's activation context in the process itself (Windows: in its creator), so a private
+# assembly's DLL is mapped while the new process starts, before kernel32; a sandbox's NtMapViewOfSection hook
+# (Firefox's DLL blocklist) takes that first view for kernel32's image and reads its export name at the image's
+# RVA: out of a data view, the content process's fault (0232). Test: user/ntactctx.c.
+diff --git a/sdk/lib/rtl/wine/actctx.c b/sdk/lib/rtl/wine/actctx.c
+index fa245c26388..76cc74e0581 100644
+--- a/sdk/lib/rtl/wine/actctx.c
++++ b/sdk/lib/rtl/wine/actctx.c
+@@ -3163,6 +3163,9 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
+     void               *base;
+     WCHAR resnameBuf[20];
+     LPCWSTR resptr = resname;
++#ifdef __REACTOS__
++    int image;
++#endif
+ 
+     if ((!((ULONG_PTR)resname >> 16)))
+     {
+@@ -3179,6 +3182,33 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
+     attr.SecurityDescriptor       = NULL;
+     attr.SecurityQualityOfService = NULL;
+ 
++#ifdef __REACTOS__
++    /* rainyday: an image view first, a data view only when that is refused (a 32-bit DLL in a 64-bit process, a
++       file no image). This runs in the new process itself, before kernel32 is mapped (Windows builds a process's
++       activation context in its creator), and a program's NtMapViewOfSection hook may take that first view for
++       kernel32's image: Firefox's DLL blocklist reads the export name at its RVA, out of a data view */
++    for (image = 1; ; image = 0)
++    {
++        size.QuadPart = 0;
++        status = NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ,
++                                  &attr, &size, PAGE_READONLY, image ? SEC_IMAGE : SEC_COMMIT, file );
++        if (status != STATUS_SUCCESS)
++        {
++            if (image) continue;
++            return status;
++        }
++        offset.QuadPart = 0;
++        count = 0;
++        base = NULL;
++        status = NtMapViewOfSection( mapping, GetCurrentProcess(), &base, 0, 0, &offset,
++                                     &count, ViewShare, 0, PAGE_READONLY );
++        NtClose( mapping );
++        if (image && NT_SUCCESS(status)) break;     /* (STATUS_IMAGE_NOT_AT_BASE too) */
++        if (image) continue;
++        if (status != STATUS_SUCCESS) return status;
++        break;
++    }
++#else
+     size.QuadPart = 0;
+     status = NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ,
+                               &attr, &size, PAGE_READONLY, SEC_COMMIT, file );
+@@ -3191,10 +3221,15 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
+                                  &count, ViewShare, 0, PAGE_READONLY );
+     NtClose( mapping );
+     if (status != STATUS_SUCCESS) return status;
++#endif
+ 
+     if (RtlImageNtHeader(base)) /* we got a PE file */
+     {
++#ifdef __REACTOS__
++        HANDLE module = image ? (HMODULE)base : (HMODULE)((ULONG_PTR)base | 1);  /* (a data view: a LOAD_LIBRARY_AS_DATAFILE handle) */
++#else
+         HANDLE module = (HMODULE)((ULONG_PTR)base | 1);  /* make it a LOAD_LIBRARY_AS_DATAFILE handle */
++#endif
+         if (resname)
+             status = get_manifest_in_module( acl, ai, filename, directory, shared, module, resname, lang );
+         else
