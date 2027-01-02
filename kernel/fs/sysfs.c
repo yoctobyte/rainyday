@@ -233,12 +233,14 @@ static void platform_device(const char *name)
 enum { NA_ADDRESS, NA_BROADCAST, NA_MTU, NA_IFINDEX, NA_IFLINK, NA_TYPE, NA_ADDR_LEN, NA_TXQLEN,
        NA_UEVENT, NA_OPERSTATE, NA_CARRIER, NA_FLAGS,
        NA_RX_BYTES, NA_TX_BYTES, NA_RX_PACKETS, NA_TX_PACKETS, NA_RX_DROPPED, NA_TX_DROPPED,
+       NA_ADDR_ASSIGN, NA_NAME_ASSIGN, NA_DEV_ID, NA_DEV_PORT,
        NA_TUN /* a TUN or TAP alone: tun_flags, owner, group */, NA_FILES = NA_TUN + 3 };
 static const char *const net_files[NA_FILES] = {
     "address", "broadcast", "mtu", "ifindex", "iflink", "type", "addr_len", "tx_queue_len",
     "uevent", "operstate", "carrier", "flags",
     "statistics/rx_bytes", "statistics/tx_bytes", "statistics/rx_packets", "statistics/tx_packets",
     "statistics/rx_dropped", "statistics/tx_dropped",
+    "addr_assign_type", "name_assign_type", "dev_id", "dev_port",
     "tun_flags", "owner", "group",
 };
 #define LO_INDEX 1
@@ -298,6 +300,14 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
     case NA_TYPE:     return put(buf, n, "%llu\n", lo ? 772 : d->l3 ? 65534 : 1);
     case NA_ADDR_LEN: return put(buf, n, "%llu\n", lo || !d->l3 ? 6 : 0);
     case NA_TXQLEN:   return put(buf, n, "%llu\n", 1000);
+    /* what udev's net_id reads to name a card by where it is (enp0s2; 99-default.link):
+       a card's MAC is its own (NET_ADDR_PERM 0), the others' made up (NET_ADDR_RANDOM 1);
+       a card's name the kernel's eth%d (NET_NAME_ENUM 1: udev may rename it), lo's
+       predictable (2), the rest a user's (NET_NAME_USER 3: kept). One port a card */
+    case NA_ADDR_ASSIGN: return put(buf, n, "%llu\n", lo || d->slot[0] ? 0 : 1);
+    case NA_NAME_ASSIGN: return put(buf, n, "%llu\n", lo ? 2 : d->slot[0] ? 1 : 3);
+    case NA_DEV_ID:      return put(buf, n, "0x%llx\n", 0);
+    case NA_DEV_PORT:    return put(buf, n, "%llu\n", 0);
     case NA_UEVENT:
         k = ksnprintf(buf, n, "INTERFACE=%s\nIFINDEX=%d\n", lo ? "lo" : d->name, index);
         break;
