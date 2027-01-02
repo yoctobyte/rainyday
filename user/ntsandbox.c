@@ -3,7 +3,9 @@
    KILL_ON_JOB_CLOSE set), and a thread's impersonation token (SetThreadToken, then OpenThreadToken to check it, as
    Firefox's sandbox does with its child's thread; RevertToSelf: none again).
    Prints "ntsandbox: restricted token primary, job limits 2000: right" and
-   "ntsandbox: thread token level 2, after revert 1008: right" (else wrong) */
+   "ntsandbox: thread token level 2, after revert 1008: right" (else wrong); and ntdll's NtOpenKeyEx, by name as
+   Chromium's sandbox resolves each call it hooks (ReactOS 0094), opening HKLM\\Software: "ntsandbox: NtOpenKeyEx
+   found, status 0: right" (not in the exit status: a tree without 0094 lacks it) */
 #include <windows.h>
 #include <stdio.h>
 
@@ -35,5 +37,18 @@ int main(void)
         after = GetLastError();
     int ok2 = back && lv == SecurityImpersonation && after == ERROR_NO_TOKEN;
     printf("ntsandbox: thread token level %d, after revert %lu: %s\n", (int)lv, after, ok2 ? "right" : "wrong");
+    typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } US;
+    typedef struct { ULONG Length; HANDLE RootDirectory; US *ObjectName; ULONG Attributes; PVOID sd, qos; } OA;
+    LONG (NTAPI *openex)(HANDLE *, ACCESS_MASK, OA *, ULONG) =
+        (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtOpenKeyEx");
+    static WCHAR kn[] = L"\\Registry\\Machine\\Software";
+    US name = { sizeof kn - 2, sizeof kn, kn };
+    OA oa = { sizeof oa, 0, &name, 0x40 /* OBJ_CASE_INSENSITIVE */, 0, 0 };
+    HANDLE k = 0;
+    LONG st = openex ? openex(&k, KEY_READ, &oa, 0) : -1;
+    printf("ntsandbox: NtOpenKeyEx %s, status %lx: %s\n", openex ? "found" : "missing", (unsigned long)st,
+           openex && st == 0 ? "right" : "wrong");
+    if (k)
+        CloseHandle(k);
     return !(ok && ok2);
 }

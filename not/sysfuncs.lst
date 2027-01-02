@@ -1,7 +1,9 @@
 # ReactOS's NT system calls in number order (the line, from 0) and their argument counts:
 # ntoskrnl/sysfuncs.lst of https://github.com/reactos/reactos (master, fetched 2026-12-06);
 # checked against the x64 ntdll.dll of ReactOS 0.4.17-dev-1354 (NtClose 0x1b, NtWriteFile 0x11c).
-# Then 296-300, NT 6 calls ReactOS added before 2f40c31 (its SYSFUNCS_NT6 part, 0149: nt_nls.c).
+# Then 296-300, NT 6 calls ReactOS added before 2f40c31 (its SYSFUNCS_NT6 part, 0149: nt_nls.c); 301 NOT's own
+# (NtWow64Call, 0200); 302 NtOpenKeyEx, our ReactOS 0094's (Firefox's sandbox hooks it: without the export, its
+# broker's CHECK failed, 0232).
 NtAcceptConnectPort 6
 NtAccessCheck 8
 NtAccessCheckAndAuditAlarm 11
@@ -304,3 +306,4 @@ NtGetNextThread 6
 NtInitializeNlsFiles 4
 NtGetNlsSectionPtr 5
 NtWow64Call 2
+NtOpenKeyEx 4

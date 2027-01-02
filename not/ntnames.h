@@ -302,8 +302,9 @@ static const struct { const char *name; int nargs; } nt_calls[] = {
     { "NtInitializeNlsFiles", 4 },
     { "NtGetNlsSectionPtr", 5 },
     { "NtWow64Call", 2 },
+    { "NtOpenKeyEx", 4 },
 };
-#define NT_NCALLS 302
+#define NT_NCALLS 303
 #define NR_NtAddBootEntry 9
 #define NR_NtClose 27
 #define NR_NtReadFile 191
