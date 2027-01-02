@@ -543,7 +543,13 @@ int proc_mem(struct call *c, int op)
         }
         if (base) {
             uint64_t b = base & ~0xFFFull;
-            if (!rgn_at(p, b, size)) {
+            struct rgn *have = rgn_at(p, b, size);
+            if (have && (arg(c, 4) & 0x1000))   /* (MEM_COMMIT into a reserved region: its protection the commit's:
+                                                   Chromium's sandbox reserves its thunks PAGE_NOACCESS, commits them
+                                                   PAGE_EXECUTE_READWRITE, then writes; kept NOACCESS, WriteProcessMemory
+                                                   refused the write, SpawnTarget's ResultCode 40, 0232) */
+                have->prot = (uint32_t)arg(c, 5);
+            if (!have) {
                 struct rgn *r = calloc(1, sizeof *r);
                 if (!r) {
                     done(c, STATUS_NO_MEMORY);

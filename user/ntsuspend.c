@@ -49,6 +49,13 @@ int main(int argc, char **argv)
     if (!r || !WriteProcessMemory(pi.hProcess, r, "NOTSUSPEND", 11, &got) ||
         !WriteProcessMemory(pi.hProcess, (void *)&slot, &ra, sizeof ra, &got))
         printf("ntsuspend: region (%lu)\n", GetLastError()), bad = 1;
+    /* reserved PAGE_NOACCESS, a page committed PAGE_EXECUTE_READWRITE, written (Chromium's sandbox's thunks,
+       0232: WriteProcessMemory asks the old protection; NOACCESS, it refuses) */
+    BYTE *t = VirtualAllocEx(pi.hProcess, 0, 0x2000, MEM_RESERVE, PAGE_NOACCESS), tb[5];
+    if (!t || VirtualAllocEx(pi.hProcess, t, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != t ||
+        !WriteProcessMemory(pi.hProcess, t, "THUNK", 5, &got) ||
+        !ReadProcessMemory(pi.hProcess, t, tb, 5, &got) || memcmp(tb, "THUNK", 5))
+        printf("ntsuspend: committed thunk (%lu)\n", GetLastError()), bad = 1;
     /* its code, patched: probe returns 2 (mov eax, 2; ret) */
     static const BYTE two[] = { 0xB8, 2, 0, 0, 0, 0xC3 };
     DWORD old = 0, old2 = 0;
