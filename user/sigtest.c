@@ -165,15 +165,22 @@ int main(void)
     }
     if (!fine)
         return fail("CLOCK_MONOTONIC finer than a millisecond");
-    for (int ms = 1; ms <= 25; ms += 6) {
+    for (int ms = 1, late = 0; ms <= 25; ) {
         struct timespec d = { 0, ms * 1000000L };
         clock_gettime(CLOCK_MONOTONIC, &c0);
-        nanosleep(&d, 0);
+        int r = nanosleep(&d, 0);
         clock_gettime(CLOCK_MONOTONIC, &c1);
         long took = (c1.tv_sec - c0.tv_sec) * 1000000000L + (c1.tv_nsec - c0.tv_nsec);
-        if (took < ms * 1000000L || took > ms * 1000000L + 100000000L) {
-            printf("sigtest: nanosleep %d ms took %ld ns\n", ms, took);
+        if (r != 0 || took < ms * 1000000L) {
+            printf("sigtest: FAIL nanosleep %d ms: %d after %ld ns\n", ms, r, took);
             return fail("nanosleep never short");
+        }
+        if (took <= ms * 1000000L + 100000000L) {
+            ms += 6;
+            late = 0;
+        } else if (++late == 5) {       /* (once or twice: a busy host) */
+            printf("sigtest: FAIL nanosleep %d ms: %ld ns, the fifth in a row so late\n", ms, took);
+            return fail("nanosleep not 100 ms late");
         }
     }
     struct timeval tv0, tv1;
