@@ -667,9 +667,10 @@ Honest notes for whoever reads further:
 - **One big kernel lock**, and the kernel is not preemptible: correct, but
   kernel work does not run in parallel.
 - **ACPI tables above 4 GiB are skipped** (the boot direct map is 4 GiB).
-- **TCP without SACK**; NAT for IPv4 only. Socket options that are not here
-  (TCP_FASTOPEN, UDP segmentation, zero copy) are refused, not taken in
-  silence.
+- **TCP without timestamps, RACK or urgent data**; NAT for IPv4 only, in
+  nftables' `ip` tables (a NAT rule in an `ip6` or `inet` table is refused).
+  Socket options that are not here (TCP_FASTOPEN, UDP segmentation, zero
+  copy) are refused, not taken in silence.
 - **ext3/ext4 journals are not used**: a crash can leave an ext4
   filesystem needing `fsck`, as ext2 would.
 - **Disk drivers do one request at a time** (AHCI: plus one write or

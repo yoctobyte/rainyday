@@ -4,8 +4,8 @@
    Addresses: per interface, a link-local one from its MAC (EUI-64) once it
    is up (not on a TUN: no link layer, as Linux's), ::1 on lo when lo is up,
    static ones (ip -6 addr add) and SLAAC's from a router's prefix.
-   Duplicate address detection is not done (an address is usable at once,
-   as Linux's with accept_dad=0).
+   Duplicate address detection on an Ethernet link (one solicitation, a
+   second's wait; accept_dad=0 or IFA_F_NODAD: none).
 
    Routes: every address's prefix is on its link; the table (ip -6 route)
    adds routes by gateway or device, and a router's advertisement a

@@ -10,6 +10,8 @@
 #                 memory outside uaccess; smaptest gets its probe)
 # QEMU_CPU=...    (default "-enable-kvm -cpu host"; "-accel tcg -cpu max" emulates SMAP,
 #                 which this machine's CPU lacks: every stray user access then shows)
+# UNITENV="A=1 B=2"  variables the tests get (DURATION=3600 tcpstresstest: a soak)
+# MEM=1           what /proc/meminfo says after each test (a leak: a test asked for twice)
 # TIMEOUT=...     seconds for the whole run (default 900: the full list takes
 #                 7 minutes on a loaded machine; TCG wants more)
 # BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
@@ -80,6 +82,7 @@ tests=("$@")
 work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
+[[ -n ${UNITENV:-} ]] && printf 'export %s\n' $UNITENV >> "$work/run.sh"
 [[ $arch == armv6 ]] && echo "date -s @$(date +%s) >/dev/null" >> "$work/run.sh"      # (a Raspberry Pi has no clock)
 small=; [[ $arch == armv[67] || $arch == i686 || $arch == mips || $arch == riscv32 ]] && small="-D_FILE_OFFSET_BITS=64 -include $here/ilp32-tests.h"     # (a 32-bit arch)
 for t in "${tests[@]}"; do
@@ -103,6 +106,7 @@ EOF
     gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   fi
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
+  [[ ${MEM:-} == 1 ]] && printf "awk -v t=%s '/^(MemFree|MemAvailable|Slab|SwapFree)/{s=s\" \"\$1\$2} END{print \"mem after test\", t s}' /proc/meminfo\n" "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
 if [[ " ${tests[*]} " == *" swaptest "* ]] && PATH=$PATH:/sbin:/usr/sbin command -v mke2fs >/dev/null; then
