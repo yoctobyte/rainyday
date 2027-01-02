@@ -6,7 +6,11 @@
 struct inode;
 struct proc;
 
-#define NGROUPS 32
+#define NGROUPS 65536           /* (Linux's NGROUPS_MAX) */
+uint32_t *groups_new(int n);    /* room for n, not yet anyone's (0: no memory) */
+void groups_hold(uint32_t *g);
+void groups_drop(uint32_t *g);
+void groups_install(struct proc *p, uint32_t *g, int n);    /* (taken over; the old one dropped) */
 #define S_ISUID 04000
 #define S_ISGID 02000
 #define S_ISVTX 01000

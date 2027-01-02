@@ -362,7 +362,7 @@ struct proc {
     uint8_t cg_in;              /* counted in its cgroup */
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
-    uint32_t groups[32];
+    uint32_t *groups;           /* its supplementary groups: shared, counted (cred.c's groups_*), 0 for none */
     uint32_t umask;
     uint64_t fs_group;          /* those sharing cwd, root and umask (CLONE_FS: threads) have the same number;
                                    each keeps its copy, a change goes to all (fs_set_*) */

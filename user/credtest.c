@@ -159,6 +159,47 @@ int main(int argc, char **argv)
         printf("credtest: FAIL setfsuid(-1) changed the id\n");
         bad = 1;
     }
+    /* many supplementary groups (K10: 32 at most before; Linux 65536):
+       the last of 1000 still lets one in, a fork's child sets its own
+       without changing its parent's, 65537 is EINVAL */
+    {
+        pid_t c = fork();
+        if (c == 0) {
+            static gid_t g[65537], back[1000];
+            for (int i = 0; i < 65537; i++)
+                g[i] = 3000 + i;
+            if (setgroups(65537, g) != -1 || errno != EINVAL)
+                _exit(2);
+            if (setgroups(65536, g) != 0 || getgroups(0, 0) != 65536)
+                _exit(3);
+            if (setgroups(1000, g) != 0 || getgroups(1000, back) != 1000 || back[999] != 3999 ||
+                getgroups(999, back) != -1)
+                _exit(4);
+            make("grp1000", 0040);
+            if (chown(at("grp1000"), 0, 3999) != 0)
+                _exit(5);
+            pid_t k = fork();
+            if (k == 0) {
+                gid_t one = 7;
+                _exit(setgroups(1, &one) == 0 && getgroups(0, 0) == 1 ? 0 : 1);
+            }
+            int ks;
+            waitpid(k, &ks, 0);
+            if (!WIFEXITED(ks) || WEXITSTATUS(ks) != 0 || getgroups(0, 0) != 1000)
+                _exit(6);
+            if (setgid(1000) != 0 || setuid(1000) != 0)
+                _exit(7);
+            int fd = open(at("grp1000"), O_RDONLY);
+            _exit(fd >= 0 ? 0 : 8);
+        }
+        int st;
+        waitpid(c, &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            printf("credtest: FAIL many groups (%d)\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+            bad = 1;
+        }
+        unlink(at("grp1000"));
+    }
     if (!bad)
         printf("credtest: ok\n");
     return bad;

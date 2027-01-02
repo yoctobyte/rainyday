@@ -10,6 +10,7 @@
 #include "../../cred.h"
 #include "../../errno.h"
 #include "../../fs.h"
+#include "../../kmalloc.h"
 #include "../../lib/string.h"
 #include "../../ns.h"
 #include "../../proc.h"
@@ -53,29 +54,44 @@ static long action(struct trapframe *tf, uint64_t sig, const uint32_t *act, uint
 static long groups(int set, int n, uint64_t list)
 {
     struct proc *p = current;
-    uint16_t g[NGROUPS];
     if (!set) {
         int ng = p->ngroups;
         if (n == 0)
             return ng;
         if (n < ng)
             return -EINVAL;
+        uint16_t *g = kmalloc((size_t)(ng ? ng : 1) * 2);
+        if (!g)
+            return -ENOMEM;
         for (int i = 0; i < ng; i++)
             g[i] = narrow(userns_show(1, p->groups[i]));
-        return copy_to_user(list, g, (uint64_t)ng * 2) ? -EFAULT : ng;
+        long r = copy_to_user(list, g, (uint64_t)ng * 2) ? -EFAULT : ng;
+        kfree(g);
+        return r;
     }
     if (!has_cap(p, CAP_SETGID) || !userns_may_setgroups(p))
         return -EPERM;
     if (n < 0 || n > NGROUPS)
         return -EINVAL;
-    if (copy_from_user(g, list, (uint64_t)n * 2))
-        return -EFAULT;
-    for (int i = 0; i < n; i++)
-        if (!userns_id_mapped(p, 1, wide(g[i])))
-            return -EINVAL;
-    for (int i = 0; i < n; i++)
-        p->groups[i] = wide(g[i]);
-    p->ngroups = n;
+    uint16_t *g = kmalloc((size_t)(n ? n : 1) * 2);
+    uint32_t *w = groups_new(n);
+    if (!g || !w) {
+        kfree(g);
+        groups_drop(w);
+        return -ENOMEM;
+    }
+    long r = copy_from_user(g, list, (uint64_t)n * 2) ? -EFAULT : 0;
+    for (int i = 0; i < n && !r; i++) {
+        w[i] = wide(g[i]);
+        if (!userns_id_mapped(p, 1, w[i]))
+            r = -EINVAL;
+    }
+    kfree(g);
+    if (r) {
+        groups_drop(w);
+        return r;
+    }
+    groups_install(p, w, n);
     return 0;
 }
 

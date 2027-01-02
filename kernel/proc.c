@@ -575,6 +575,9 @@ static void proc_free(struct proc *p)
     ns_exit(p);
     sighand_put(p->sighand);
     p->sighand = 0;
+    groups_drop(p->groups);
+    p->groups = 0;
+    p->ngroups = 0;
     signal_drop_queued(p, ~0ull);
     kfree(p->kstack);
     p->kstack = 0;
@@ -1988,7 +1991,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->uid = p->uid, c->euid = p->euid, c->suid = p->suid, c->fsuid = p->fsuid;
     c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
     c->ngroups = p->ngroups;
-    memcpy(c->groups, p->groups, sizeof c->groups);
+    groups_hold(p->groups);
+    c->groups = p->groups;              /* (shared until either sets its own) */
     cred_fork(c, p);
     c->dumpable = p->dumpable;
     procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */

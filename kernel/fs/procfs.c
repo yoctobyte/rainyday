@@ -535,7 +535,7 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     APPEND("Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n", p->uid, p->euid, p->suid, p->fsuid,
            p->gid, p->egid, p->sgid, p->fsgid);
     APPEND("FDSize:\t%d\nGroups:\t", 64);    /* (crashpad wants Groups:, 0209; each id then a space, as Linux) */
-    for (int g = 0; g < p->ngroups && g < 32; g++)
+    for (int g = 0; g < p->ngroups && g < 1024; g++)    /* (Linux: all; the file's page holds these) */
         APPEND("%u ", p->groups[g]);
     APPEND("\n");
     uint64_t lck = 0;                   /* (mlock's: LTP reads VmLck) */

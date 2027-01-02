@@ -11,6 +11,7 @@
 #include "ns.h"
 #include "fs.h"
 #include "errno.h"
+#include "kmalloc.h"
 #include "lib/string.h"
 #include "uaccess.h"
 
@@ -108,6 +109,46 @@ static void cap_fix_setuid(struct proc *p, uint32_t ruid, uint32_t euid, uint32_
         p->cap_eff &= ~CAP_FS_MASK;
     if (fsuid != 0 && p->fsuid == 0)
         p->cap_eff |= p->cap_perm & CAP_FS_MASK;
+}
+
+/* supplementary groups: an array with a count in front, shared by a
+   fork's child until either sets its own (setgroups makes a new one) */
+struct gset {
+    int refs;
+    int pad;
+    uint32_t g[];
+};
+#define GSET(a) ((struct gset *)((char *)(a) - __builtin_offsetof(struct gset, g)))
+
+uint32_t *groups_new(int n)
+{
+    struct gset *s = kmalloc(sizeof *s + (size_t)(n ? n : 1) * 4);
+    if (!s)
+        return 0;
+    s->refs = 1;
+    return s->g;
+}
+
+void groups_hold(uint32_t *g)
+{
+    if (g)
+        __atomic_add_fetch(&GSET(g)->refs, 1, __ATOMIC_RELAXED);
+}
+
+void groups_drop(uint32_t *g)
+{
+    if (g && __atomic_sub_fetch(&GSET(g)->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(GSET(g));
+}
+
+void groups_install(struct proc *p, uint32_t *g, int n)
+{
+    uint32_t *old = p->groups;
+    p->groups = n ? g : 0;
+    p->ngroups = n;
+    if (!n)
+        groups_drop(g);
+    groups_drop(old);
 }
 
 int in_group(uint32_t gid)
@@ -428,12 +469,14 @@ long sys_getgroups(int n, unsigned long list)
     if (n < p->ngroups)
         return -EINVAL;
     int ng = p->ngroups;
-    uint32_t g[NGROUPS];
+    uint32_t *g = kmalloc((size_t)(ng ? ng : 1) * 4);
+    if (!g)
+        return -ENOMEM;
     for (int i = 0; i < ng; i++)
         g[i] = userns_show(1, p->groups[i]);
-    if (copy_to_user(list, g, (uint64_t)ng * 4))
-        return -EFAULT;
-    return ng;
+    long r = copy_to_user(list, g, (uint64_t)ng * 4) ? -EFAULT : ng;
+    kfree(g);
+    return r;
 }
 
 long sys_setgroups(int n, unsigned long list)
@@ -443,14 +486,19 @@ long sys_setgroups(int n, unsigned long list)
         return -EPERM;
     if (n < 0 || n > NGROUPS)
         return -EINVAL;
-    uint32_t g[NGROUPS];                /* (all or nothing) */
-    if (copy_from_user(g, list, (uint64_t)n * 4))
+    uint32_t *g = groups_new(n);        /* (all or nothing) */
+    if (!g)
+        return -ENOMEM;
+    if (copy_from_user(g, list, (uint64_t)n * 4)) {
+        groups_drop(g);
         return -EFAULT;
+    }
     for (int i = 0; i < n; i++)
-        if (!userns_id_mapped(p, 1, g[i]))
+        if (!userns_id_mapped(p, 1, g[i])) {
+            groups_drop(g);
             return -EINVAL;
-    memcpy(p->groups, g, (size_t)n * 4);
-    p->ngroups = n;
+        }
+    groups_install(p, g, n);
     return 0;
 }
 
