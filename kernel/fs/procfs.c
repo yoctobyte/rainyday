@@ -207,10 +207,19 @@ static long gen_key_users(struct inode *ip, char *buf, size_t n)
 }
 
 /* /proc/sys/kernel/keys/maxkeys, maxbytes, root_maxkeys, root_maxbytes:
-   the quotas keys.c keeps (fixed: read only) */
-static long gen_key_limit(struct inode *ip, char *buf, size_t n)
+   the quotas keys.c keeps and enforces (root's 0644; not below 0) */
+static long sysctl_key_limit(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    return ksnprintf(buf, n, "%ld\n", keys_limit((int)ip->arg));
+    int *lim = keys_limit_ptr((int)ip->arg), v = lim ? *lim : 0;
+    if (!lim)
+        return -EIO;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (write && r > 0) {
+        if (v < 0)
+            return -EINVAL;
+        *lim = v;
+    }
+    return r;
 }
 
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
@@ -2464,7 +2473,10 @@ void procfs_init(void)
         static const char *const kl[4] = { "sys/kernel/keys/maxkeys", "sys/kernel/keys/maxbytes",
                                            "sys/kernel/keys/root_maxkeys", "sys/kernel/keys/root_maxbytes" };
         for (int i = 0; i < 4; i++)
-            mkgen(kl[i], S_IFREG | 0444, gen_key_limit, i);
+            if (fs_create(fs_ipath(mount_procroot()), kl[i], S_IFREG | 0644, &ip) == 0) {
+                ip->rw = sysctl_key_limit;
+                ip->arg = i;
+            }
     }
     if (selftest_probe && fs_create(fs_ipath(mount_procroot()), "sys/debug", S_IFDIR | 0555, &ip) == 0 &&
         fs_create(fs_ipath(mount_procroot()), "sys/debug/probe", S_IFREG | 0200, &ip) == 0)

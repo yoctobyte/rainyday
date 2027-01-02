@@ -222,6 +222,42 @@ int main(void)
         CHECK(st == 0, "another uid: root's key, quota (%d)", st);
     }
 
+    /* the quotas are sysctls root sets, and they hold (LTP's keyctl02
+       raises root_maxkeys): maxkeys 20, a uid stops there */
+    if (getuid() == 0) {
+        FILE *f = fopen("/proc/sys/kernel/keys/maxkeys", "r+");
+        int old = 0;
+        CHECK(f && fscanf(f, "%d", &old) == 1 && old == 200, "maxkeys readable (%d)", old);
+        if (f)
+            fclose(f);
+        f = fopen("/proc/sys/kernel/keys/maxkeys", "w");
+        CHECK(f && fprintf(f, "20\n") > 0 && fclose(f) == 0, "maxkeys set");
+        f = fopen("/proc/sys/kernel/keys/root_maxkeys", "w");
+        CHECK(f && fprintf(f, "2000000\n") > 0 && fclose(f) == 0, "root_maxkeys set");
+        pid = fork();
+        if (pid == 0) {
+            if (setgid(65533) < 0 || setuid(65533) < 0)
+                _exit(1);
+            if (kc(KEYCTL_JOIN_SESSION_KEYRING, 0, 0, 0, 0) < 0)
+                _exit(2);
+            int i;
+            for (i = 0; i < 50; i++) {
+                char d[32];
+                snprintf(d, sizeof d, "m%d", i);
+                if (add_key("user", d, "x", 1, KEY_SPEC_SESSION_KEYRING) < 0)
+                    break;
+            }
+            _exit(i < 20 && i > 10 && errno == EDQUOT ? 0 : 4);
+        }
+        st = status(pid);
+        CHECK(st == 0, "maxkeys 20 holds (%d)", st);
+        f = fopen("/proc/sys/kernel/keys/maxkeys", "w");
+        CHECK(f && fprintf(f, "200\n") > 0 && fclose(f) == 0, "maxkeys back");
+        f = fopen("/proc/sys/kernel/keys/root_maxkeys", "w");
+        fprintf(f, "1000000\n");
+        fclose(f);
+    }
+
     /* with callout info and no way to make it (no /sbin/request-key here):
        ENOKEY, and a negative key left in the destination: reading it,
        finding it, searching for it ENOKEY (LTP's keyctl07); none made

@@ -63,8 +63,11 @@
 #define RING_MAX     256                /* links in one keyring (more: ENFILE) */
 #define SEARCH_DEPTH 6                  /* keyrings nested, as Linux's KEYRING_SEARCH_MAX_DEPTH */
 #define KEYS_MAX     8192
-#define USER_KEYS    200                /* a uid's, but root's (Linux's maxkeys, maxbytes) */
-#define USER_BYTES   20000
+/* the quotas: a uid's keys and bytes, root's (/proc/sys/kernel/keys:
+   maxkeys, maxbytes, root_maxkeys, root_maxbytes; root sets them) */
+static int key_lim[4] = { 200, 20000, 1000000, 25000000 };
+#define LIM_KEYS(uid)  key_lim[(uid) ? 0 : 2]
+#define LIM_BYTES(uid) key_lim[(uid) ? 1 : 3]
 
 struct key {
     struct key *next;                   /* all keys */
@@ -128,7 +131,7 @@ static int quota_take(uint32_t uid, uint32_t n)
         return -ENOMEM;
     if (nkeys_all >= KEYS_MAX)
         return -EDQUOT;
-    if (uid != 0 && (u->nkeys + 1 > USER_KEYS || u->nbytes + n > USER_BYTES))
+    if (u->nkeys + 1 > LIM_KEYS(uid) || u->nbytes + n > (uint64_t)LIM_BYTES(uid))
         return -EDQUOT;
     u->nkeys++;
     u->nbytes += n;
@@ -565,7 +568,7 @@ static int set_payload(struct key *k, uint8_t *data, uint32_t len)
 {
     uint32_t old = k->len;
     struct kuser *u = kuser_of(k->uid, 0);
-    if (u && k->uid != 0 && u->nbytes - old + len > USER_BYTES)
+    if (u && u->nbytes - old + len > (uint64_t)LIM_BYTES(k->uid))
         return -EDQUOT;
     if (u)
         u->nbytes = u->nbytes - old + len;
@@ -1224,15 +1227,19 @@ long keys_proc_keys(char *buf, size_t n)
 /* each uid holding keys: uid, usage, keys/instantiated, keys/quota, bytes/quota */
 long keys_limit(int which)
 {
-    static const long l[4] = { USER_KEYS, USER_BYTES, 1000000, 25000000 };   /* (root's: as in /proc/key-users) */
-    return which >= 0 && which < 4 ? l[which] : 0;
+    return which >= 0 && which < 4 ? key_lim[which] : 0;
+}
+
+int *keys_limit_ptr(int which)
+{
+    return which >= 0 && which < 4 ? &key_lim[which] : 0;
 }
 
 long keys_proc_users(char *buf, size_t n)
 {
     long len = 0;
     for (struct kuser *u = kusers; u; u = u->next) {
-        uint32_t maxk = u->uid ? USER_KEYS : 1000000, maxb = u->uid ? USER_BYTES : 25000000;
+        uint32_t maxk = (uint32_t)LIM_KEYS(u->uid), maxb = (uint32_t)LIM_BYTES(u->uid);
         PUT("%5u: %5d %d/%d %d/%u %u/%u\n", (unsigned)u->uid, 1, u->nkeys, u->nkeys,
             u->nkeys, (unsigned)maxk, (unsigned)u->nbytes, (unsigned)maxb);
     }

@@ -279,3 +279,6 @@ registered and writes the cookie to it, last byte 1 on a message, 2 when
 the registration goes (mq_notify(NULL), the close, a dead owner's
 replaced), as Linux; a socket not netlink ENOTSOCK (mqtest, also glibc's
 own SIGEV_THREAD running the function).
+keyctl02: /proc/sys/kernel/keys/{maxkeys,maxbytes,root_maxkeys,root_maxbytes}
+were read-only; they are root's sysctls now (0644, not below 0) and
+hold, root's quota too (keystest).
