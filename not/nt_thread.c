@@ -994,9 +994,13 @@ static void teb_mapped(struct call *c, int64_t r)
                 (unsigned long long)*(uint64_t *)(ctx + CTX_RSP), (unsigned long long)it[3], (unsigned long long)it[2]);
     uint64_t peb = peb_of(c), thunk = ntdll_sym(c, "LdrInitializeThunk"), apc = ntdll_sym(c, "KiUserApcDispatcher"),
              testalert = ntdll_sym(c, "NtTestAlert"), nbase = ntdll_base(c);
-    uint8_t stub[10] = { 0 };
-    if (!thunk || !apc || !testalert || peek(c->q.pid, testalert, stub, sizeof stub) || stub[8] != 0x0F ||
-        stub[9] != 0x05) {
+    uint8_t stub[32] = { 0 };
+    int sc = -1;                        /* (its syscall's offset: 8 in ReactOS's stub, 0x12 in Windows 10's, 0093) */
+    if (thunk && apc && testalert && !peek(c->q.pid, testalert, stub, sizeof stub))
+        for (int k = 0; k + 1 < (int)sizeof stub && sc < 0; k++)
+            if (stub[k] == 0x0F && stub[k + 1] == 0x05)
+                sc = k;
+    if (sc < 0) {
         fprintf(stderr, "not: NtCreateThread: ntdll's thread start not found\n");
         free(ctx);
         ct_done(c, STATUS_UNSUCCESSFUL);
@@ -1065,7 +1069,7 @@ static void teb_mapped(struct call *c, int64_t r)
     *(uint32_t *)(p + CTX_EFLAGS) = 0x202;
     *(uint64_t *)(p + CTX_RAX) = RULSW_NR_THREAD_START;
     *(uint64_t *)(p + CTX_RSP) = f;
-    *(uint64_t *)(p + CTX_RIP) = testalert + 8;
+    *(uint64_t *)(p + CTX_RIP) = testalert + (uint64_t)sc;
     uint64_t pa = (f - CTX_SIZE) & ~15ull;
     bad |= poke(c->q.pid, pa, p, sizeof p);
     if (bad) {
