@@ -652,3 +652,6 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   interrupt lines were known, and the network card had none. QEMU 10.2.1: archtest's uefi-acpi-iommu and uefi-acpi-iommu-pci; vfiotest.sh ARCH=riscv64 UEFI=1
   IOMMU=imsic, and IOMMU=pci with GATEAT=1f: QEMU's RIMT names only the functions after the IOMMU, one before it is refused by the gate. vfiotest.sh fails
   now when there is an IOMMU and no device behind it: it said PASS. *Not there:* more than a first interrupt line (not tried: QEMU names none), segments but 0.
+- 2027-01-02: riscv32's panic with Smstateen and an IMSIC (2026-12-24, above) is QEMU's: in 10.2.1 `write_mstateen0h` (target/riscv/csr.c) does not
+  take the bits SVSLCT, AIA and IMSIC, which `write_mstateen0` takes on 64 bits, so the firmware's permission is dropped without a word. Found by
+  reading its source; nothing to do here, archtest.sh goes on leaving the extension off.
