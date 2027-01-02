@@ -69,6 +69,7 @@ static int pair(int tcp, int *p)
 struct side {
     int fd, writes;                     /* (writes 2: and then the end) */
     size_t most, did;
+    int alarm;                          /* SIGALRM 200 ms after its last byte */
 };
 
 static void *other(void *arg)
@@ -88,6 +89,10 @@ static void *other(void *arg)
         k = k * 3 + 7 > 50000 ? 1000 : k * 3 + 7;
         if (k < 8000)
             nap(1);
+    }
+    if (s->alarm) {
+        struct itimerval it = { .it_value = { 0, 200000 } };
+        setitimer(ITIMER_REAL, &it, 0);
     }
     if (s->writes == 2)
         shutdown(s->fd, SHUT_WR);
@@ -130,7 +135,7 @@ static void family(int tcp)
             check(who, "a pair", 0, 0);
             return;
         }
-        struct side s = { p[1], 0, BIG, 0 };
+        struct side s = { p[1], 0, BIG, 0, 0 };
         memset(in, 0, sizeof in);
         pthread_create(&t, 0, other, &s);
         r = send_by(how, p[0], BIG);
@@ -154,11 +159,9 @@ static void family(int tcp)
         }
         /* a signal: what was sent (a full buffer, part of it read again) */
         fcntl(p[0], F_SETFL, 0);
-        struct itimerval it = { .it_value = { 0, 200000 } };
-        struct side a = { p[1], 0, 300000 < r ? 300000 : (size_t)r, 0 };
-        pthread_create(&t, 0, other, &a);
+        struct side a = { p[1], 0, 300000 < r ? 300000 : (size_t)r, 0, 1 };     /* (the alarm once there is room, however slow the host) */
         alarms = 0;
-        setitimer(ITIMER_REAL, &it, 0);
+        pthread_create(&t, 0, other, &a);
         long k = send_by(how, p[0], BIG);
         check(who, "a signal: the part sent", alarms == 1 && k > 0 && k < BIG, k);
         pthread_join(t, 0);
@@ -175,7 +178,7 @@ static void family(int tcp)
         /* the reader goes */
         if (!tcp) {
             pair(0, p);
-            struct side g = { p[1], 0, 300000, 0 };
+            struct side g = { p[1], 0, 300000, 0, 0 };
             pipes = 0;
             int pid = fork();
             if (!pid) {
@@ -199,7 +202,7 @@ static void family(int tcp)
         unsigned fl = 0;
         if (pair(tcp, p) < 0)
             return;
-        struct side s = { p[1], 1, BIG, 0 };
+        struct side s = { p[1], 1, BIG, 0, 0 };
         memset(in, 0, sizeof in);
         pthread_create(&t, 0, other, &s);
         r = recv_by(how, p[0], BIG, &fl);
@@ -211,7 +214,7 @@ static void family(int tcp)
             close(p[1]);
             continue;
         }
-        s = (struct side){ p[1], 2, 200001, 0 };
+        s = (struct side){ p[1], 2, 200001, 0, 0 };
         memset(in, 0, sizeof in);
         pthread_create(&t, 0, other, &s);
         r = recv_by(how, p[0], BIG, &fl);

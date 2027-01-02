@@ -613,13 +613,13 @@ static int undo_once(int lost, int told)
     if (up(&c) < 0)
         return 1;
     uint32_t at = grow(&c, 0), a = at / MSS;
+    uint32_t resent = info(&c, RESENT);     /* (before they go: on a slow host a probe has gone by the time all are seen) */
     put(&c, at, 8 * MSS);
     snprintf(what, sizeof what, "undo %d of %d: ", told, lost);
     size_t w = strlen(what);
     strcpy(what + w, "eight");
     check(what, all_sent(&c, at + 8 * MSS));
     uint32_t cw = info(&c, CWND), st = info(&c, SSTHRESH);
-    uint32_t resent = info(&c, RESENT);
     sack(&c, a, 1, a + lost, a + 8, 0, 0);
     int again = 0;
     while (again != (1 << lost) - 1 && tcp_in(c.lport, PEER, c.pport, &s, 300))
