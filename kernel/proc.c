@@ -257,6 +257,8 @@ void proc_deadline(struct proc *p)
 }
 
 int threads_max = NPROC;
+unsigned long forks;                    /* processes and threads made since boot (/proc/stat's "processes") */
+int last_pid;                           /* the pid given last (/proc/loadavg's last field, as Linux's) */
 int pid_max = 32768;                    /* (Linux's default for a few CPUs; systemd raises it) */
 
 /* the next pid: counting up to pid_max, then from 300 again (Linux's
@@ -315,7 +317,8 @@ static struct proc *proc_alloc(void)
     /* the first switch to p "returns" into fork_trampoline, which leaves
        the kernel through p->tf */
     p->ctx = arch_initial_ctx(p->tf);
-    p->pid = pid_next();
+    p->pid = last_pid = pid_next();
+    forks++;
     p->pid_next = pid_hash[(unsigned)p->pid % PID_HASH];
     pid_hash[(unsigned)p->pid % PID_HASH] = p;
     p->umask = 022;

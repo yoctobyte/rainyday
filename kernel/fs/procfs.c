@@ -117,19 +117,22 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
     return len;
 }
 
+static int blocked;                     /* count_procs's: in uninterruptible sleep */
+
 static int count_procs(int *running, int *last)
 {
     int n = 0;
     *running = 0;
-    *last = 0;
+    blocked = 0;
+    *last = last_pid;                   /* (the pid given last, as Linux: not the highest, which stays put once pids wrap) */
     for (int i = 0; i < proc_hi; i++) {
         if (procs[i].state == P_UNUSED || procs[i].state == P_EMBRYO)
             continue;
         n++;
         if (procs[i].state == P_RUNNING || procs[i].state == P_RUNNABLE)
             (*running)++;
-        if (procs[i].pid > *last)
-            *last = procs[i].pid;
+        else if (procs[i].state == P_SLEEPING && procs[i].nointr)
+            blocked++;
     }
     return n;
 }
@@ -371,9 +374,9 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
             cpu_times(c, &user, &sys, &idle, &steal);
             APPEND("cpu%d %llu 0 %llu %llu 0 0 0 %llu 0 0\n", c, user / tick, sys / tick, idle / tick, steal / tick);
         }
-    APPEND("intr %llu\nctxt 0\nbtime %llu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
-           irq_total(), boot_epoch, last, running);
-    (void)all;
+    APPEND("intr %llu\nctxt 0\nbtime %llu\nprocesses %lu\nprocs_running %d\nprocs_blocked %d\n",
+           irq_total(), boot_epoch, forks, running, blocked);
+    (void)all, (void)last;
     return len;
 }
 

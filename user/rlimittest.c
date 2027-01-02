@@ -314,10 +314,32 @@ static int pm_rw(int v)                 /* v < 0: read */
     return r;
 }
 
+/* /proc/loadavg's last field (the pid given last) and /proc/stat's
+   "processes" (forks since boot) */
+static long proc_num(const char *path, const char *key)
+{
+    char b[4096];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    b[n] = 0;
+    if (!key) {                         /* (loadavg: the last word) */
+        char *sp = strrchr(b, ' ');
+        return sp ? atol(sp + 1) : -1;
+    }
+    char *at = strstr(b, key);
+    return at ? atol(at + strlen(key)) : -1;
+}
+
 static int wrap_forks(pid_t keep, int top, int never)
 {
     int wrapped = 0;
     pid_t last = 0;
+    long forks0 = never ? 0 : proc_num("/proc/stat", "\nprocesses "), nforks = 0;
     for (int i = 0, after = 0; i < 700 && after < 20; i++) {
         after += wrapped;
         pid_t c = fork();
@@ -331,7 +353,12 @@ static int wrap_forks(pid_t keep, int top, int never)
         if (c < last)
             wrapped = 1;
         last = c;
+        nforks++;
+        if (!never && proc_num("/proc/loadavg", 0) != c)      /* (not in a namespace: the host's pids) */
+            return 4;
     }
+    if (!never && proc_num("/proc/stat", "\nprocesses ") < forks0 + nforks)
+        return 5;
     return wrapped ? 0 : 3;
 }
 
@@ -364,7 +391,7 @@ static void pid_wrap(void)
     kill(keep, SIGKILL);
     waitpid(keep, 0, 0);
     if (r)
-        FAIL("pid_max 400: forks %d (1 failed, 2 past it or onto one alive, 3 no wrap)", r);
+        FAIL("pid_max 400: forks %d (1 failed, 2 past it or onto one alive, 3 no wrap, 4 /proc/loadavg's last pid not the one made, 5 /proc/stat's processes did not count them)", r);
     if (rn)
         FAIL("pid_max 400 in a pid namespace: %d", rn);
     if (pm_rw(-1) != was)
