@@ -182,12 +182,13 @@ static void unwatch(struct iwatch *w)
     kfree(w);
 }
 
-/* an event for the watches on ip; name: the child it is about */
-static void report(struct inode *ip, uint32_t mask, uint32_t cookie, const char *name, size_t nlen)
+/* an event for the watches on ip; name: the child it is about (gone: that
+   child is no longer in ip, which IN_EXCL_UNLINK watches are not told of) */
+static void report_as(struct inode *ip, uint32_t mask, uint32_t cookie, const char *name, size_t nlen, int gone)
 {
     for (struct iwatch *w = chain(ip), *nx; w; w = nx) {
         nx = w->next;
-        if (w->ip != ip || !(w->mask & mask & IN_ALL_EVENTS))
+        if (w->ip != ip || !(w->mask & mask & IN_ALL_EVENTS) || (gone && (w->mask & IN_EXCL_UNLINK)))
             continue;
         queue(w->in, w->wd, mask, cookie, name, nlen);
         if (w->mask & IN_ONESHOT) {
@@ -195,6 +196,11 @@ static void report(struct inode *ip, uint32_t mask, uint32_t cookie, const char 
             unwatch(w);
         }
     }
+}
+
+static void report(struct inode *ip, uint32_t mask, uint32_t cookie, const char *name, size_t nlen)
+{
+    report_as(ip, mask, cookie, name, nlen, 0);
 }
 
 static uint32_t isdir(struct inode *ip)
@@ -239,16 +245,19 @@ void fsn_inode(struct inode *ip, uint32_t mask)
         return;
     }
     const char *name = 0;
-    if (!dir->ops)                      /* ramfs: the entry that names it */
+    int gone = ip->nlink == 0 && (ip->mode & S_IFMT) != S_IFDIR;     /* (unlinked, still open) */
+    if (!dir->ops) {                    /* ramfs: the entry that names it */
         for (struct dentry *d = dir->children; d; d = d->next)
             if (d->inode == ip) {
                 name = d->name;
                 break;
             }
+        gone |= !name;                  /* (its links all elsewhere now) */
+    }
     if (!name)
         name = ip->dname;
     if (name)
-        report(dir, mask, 0, name, strlen(name));
+        report_as(dir, mask, 0, name, strlen(name), gone);
     report(ip, mask, 0, 0, 0);
 }
 

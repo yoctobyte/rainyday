@@ -306,6 +306,32 @@ int main(int argc, char **argv)
     snprintf(want, sizeof want, "%d:100:a %d:8000: ", one, one);
     check("oneshot once", has(want) && !strstr(got, ":100:b"));
 
+    /* IN_EXCL_UNLINK: a child written after its unlink, still open, is not
+       told to such a watch (a plain one is told) */
+    int in2 = inotify_init1(IN_NONBLOCK);
+    int ex = inotify_add_watch(in, dir, IN_MODIFY | IN_EXCL_UNLINK);
+    int pl = inotify_add_watch(in2, dir, IN_MODIFY);
+    int wf = open(f2, O_WRONLY);
+    check("excl_unlink setup", ex > 0 && pl > 0 && wf >= 0 && write(wf, "y", 1) == 1);
+    char m1[32];
+    snprintf(m1, sizeof m1, "%d:2:b ", pl);
+    drain(in2);                         /* (read now: a like event queued next is merged into it) */
+    check("plain watch: told before the unlink", strstr(got, m1) != 0);
+    unlink(f2);
+    check("write after unlink", write(wf, "z", 1) == 1);
+    close(wf);
+    snprintf(m1, sizeof m1, "%d:2:b ", ex);
+    drain(in);
+    char *at = strstr(got, m1);
+    check("excl_unlink: told before the unlink", at != 0);
+    check("excl_unlink: not after it", !at || !strstr(at + 1, m1));
+    snprintf(m1, sizeof m1, "%d:2:b ", pl);
+    drain(in2);
+    check("plain watch: told after the unlink", strstr(got, m1) != 0);
+    inotify_rm_watch(in, ex);
+    close(in2);
+    drain(in);
+
     /* poll: ready when there is something */
     int w2 = inotify_add_watch(in, dir, IN_DELETE);
     struct pollfd p = { in, POLLIN, 0 };
