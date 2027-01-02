@@ -1,0 +1,40 @@
+# 0093: x64 user-mode syscall stubs as Windows 10's, byte for byte, 32 bytes apart (rainyday 0232): Chromium's
+# sandbox (Firefox 153) checks ntdll's stubs for Windows' patterns and patches 12 bytes over one; ReactOS's
+# 11-byte packed stubs gave SBOX_ERROR_CANNOT_SETUP_INTERCEPTION_THUNK (40).
+diff --git a/sdk/include/asm/syscalls.inc b/sdk/include/asm/syscalls.inc
+index a59cee00e6b..289a926bd0e 100644
+--- a/sdk/include/asm/syscalls.inc
++++ b/sdk/include/asm/syscalls.inc
+@@ -74,12 +74,19 @@ MACRO(STUBCODE_K, Name, SyscallId, ArgCount)
+     ret StackBytes
+ ENDM
+ #elif defined(_M_AMD64)
++/* (rainyday: Windows 10's stub, byte for byte, 32 bytes apart: mov r10, rcx (4C 8B D1); mov eax, id;
++   test byte ptr [7FFE0308h], 1; jne over the syscall; syscall; ret; int 2Eh; ret. Chromium's sandbox (Firefox's)
++   recognises only Windows' stubs and patches 12 bytes over one: ReactOS's were 11 bytes, one after another) */
+ MACRO(STUBCODE_U, Name, SyscallId, ArgCount)
+     .ENDPROLOG
++    .byte HEX(4C), HEX(8B), HEX(D1)
+     mov eax, SyscallId
+-    mov r10, rcx
+-    syscall
+-    ret
++    .byte HEX(F6), HEX(04), HEX(25), HEX(08), HEX(03), HEX(FE), HEX(7F), HEX(01)
++    .byte HEX(75), HEX(03)
++    .byte HEX(0F), HEX(05)
++    .byte HEX(C3)
++    .byte HEX(CD), HEX(2E)
++    .byte HEX(C3)
+ ENDM
+ MACRO(STUBCODE_K, Name, SyscallId, ArgCount)
+     .ENDPROLOG
+@@ -137,6 +144,9 @@ ENDM
+ #endif
+ 
+ MACRO(STUB_U, Name, ArgCount)
++#ifdef _M_AMD64
++    ALIGN 32
++#endif
+     MAKE_LABEL Zw&Name, %ArgCount * 4
+     START_PROC Nt&Name, %ArgCount * 4
+     STUBCODE_U Name, SyscallId, %ArgCount
