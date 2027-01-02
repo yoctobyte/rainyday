@@ -53,7 +53,7 @@ def udp():
 threading.Thread(target=tcp, daemon=True).start(); threading.Thread(target=udp, daemon=True).start()
 sys.stdin.read()' < <(sleep 300) &
 srv=$!
-QEMU_EXTRA="-nic user,model=open_eth" run net init=tests/xtensa/net.c
+CMDLINE="ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off" QEMU_EXTRA="-nic user,model=open_eth" run net init=tests/xtensa/net.c
 kill $srv 2>/dev/null
 bb=${BB_S3:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/esp32/busybox/busybox-hush-6ee4}
 if [ -f "$bb" ]; then

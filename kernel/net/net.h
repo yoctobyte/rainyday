@@ -64,7 +64,6 @@ struct ip4a {
     uint8_t scope, proto;               /* RT_SCOPE_*, IFAPROT_* */
     uint8_t secondary;                  /* its subnet has a primary before it */
     uint8_t noprefix, noroute;          /* no route to its subnet: so asked, or the route deleted since */
-    uint8_t boot;                       /* net_init's own, until one is given */
     char label[16];                     /* "eth0:1"; "": the interface's name */
 };
 
@@ -107,7 +106,7 @@ struct nft_net;
 /* what is a network namespace's, but no interface's own (the first's:
    netif; another's made with it, net_ns_new) */
 struct netif {
-    uint32_t gw, dns;            /* the default route's gateway, by interface gw_index (host order) */
+    uint32_t gw;            /* the default route's gateway, by interface gw_index (host order) */
     int gw_index;
     /* lo, as on Linux: down and without an address until init brings it
        up; up, it gets 127.0.0.1/8 unless it has an address */
@@ -356,6 +355,7 @@ static inline int e1000_init(void) { return -1; }   /* (no such card) */
 
 /* the stack (net.c) */
 void net_init(void);
+void net_ip_param(const char *v);          /* ip=V on the command line, for net_init */
 struct ns;
 void net_loop_defer(int on);           /* 1: loopback delivery waits; 0: and now runs (nested) */
 int net_is_broadcast(uint32_t dst);     /* 255.255.255.255 or an interface's broadcast */

@@ -85,7 +85,7 @@ cp -a "$t" "$work/tree"; cp "$work/run.sh" "$work/tree/run.sh"; cp "$work/init" 
 [[ $linux == 1 ]] && { mkdir -p "$work/tree/lib/modules"; cp -a "$l/lib/modules/$v" "$work/tree/lib/modules/"; }
 fakeroot sh -c 'chown -R 0:0 "$1"; mke2fs -q -t ext4 -d "$1" "$2" "$3"' - "$work/tree" "$work/disk" "$(($(du -sm "$work/tree" | cut -f1) + 300))M" || exit 1
 rm -rf -- "$work/tree"
-timeout -k 5 "${TIMEOUT:-600}" nice "qemu-system-$qemu" -machine "$machine" "${more[@]}" -m "${MEM:-1G}" -smp "${SMP:-2}" -kernel "$kernel" -append "root=/dev/vda rw init=/init ${con:+$con quiet loglevel=1 panic=-1} ${KARGS:-}" \
+timeout -k 5 "${TIMEOUT:-600}" nice "qemu-system-$qemu" -machine "$machine" "${more[@]}" -m "${MEM:-1G}" -smp "${SMP:-2}" -kernel "$kernel" -append "root=/dev/vda rw init=/init ${con:+$con quiet loglevel=1 panic=-1} $([[ $linux == 1 ]] || echo ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off) ${KARGS:-}" \
   -drive "file=$work/disk,format=raw,if=none,id=d0,cache=unsafe" -device "virtio-blk-$bus,drive=d0" -netdev user,id=n0 -device "virtio-net-$bus,netdev=n0" \
   -serial "file:$work/console" -display none -no-reboot < /dev/null > "$work/err" 2>&1
 grep -aq '^# TOOLS-DONE' "$work/console" || { echo "archtools: it did not get to the end" >&2; head -3 "$work/err" >&2; tail -"${TAIL:-5}" "$work/console" >&2; }

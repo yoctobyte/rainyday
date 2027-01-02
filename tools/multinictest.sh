@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Several network interfaces: three cards on three QEMU user-mode networks,
-# virtio-net (eth0, 10.0.2.0/24, its address set by the kernel), e1000e
+# virtio-net (eth0, 10.0.2.0/24, by ip=), e1000e
 # (eth1, 10.0.3.0/24) and igb (eth2, 10.0.4.0/24), those two configured by
 # DHCP (busybox udhcpc: a packet socket on that interface). Then a file is
 # fetched from the host through each interface's own gateway (.2 on each),
@@ -47,7 +47,7 @@ poweroff -f
 EOF
 chmod 755 "$work/run.sh" "$work/dhcp.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" >/dev/null
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 512M -kernel "$kernel" \
+timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 512M -kernel "$kernel" -append "ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
   -netdev user,id=n1,net=10.0.3.0/24 -device e1000e,netdev=n1 \

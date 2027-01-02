@@ -2563,7 +2563,6 @@ static int ioctl_addr4(int idx, struct ip4a *old, uint64_t req, uint32_t v, cons
     }
     if (old)
         ip4_del(idx, old);
-    a.boot = 0;
     return a.ip ? ip4_add(idx, &a, 1, 0) : 0;
 }
 

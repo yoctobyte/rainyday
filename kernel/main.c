@@ -154,6 +154,8 @@ static void parse_cmdline(char *s)
         }
         else if (memcmp(w, "ktest=", 6) == 0)
             ktest_param(w + 6);
+        else if (memcmp(w, "ip=", 3) == 0)
+            net_ip_param(w + 3);
         else if (strcmp(w, "ro") == 0)
             opt_ro = 1;
         else if (strcmp(w, "rw") == 0)

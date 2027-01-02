@@ -26,7 +26,7 @@ accel=()
 timeout 180 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18768-:22 -device virtio-net-pci,netdev=n0 \
-  -initrd "$work/root.cpio" ${APPEND:+-append "$APPEND"} < /dev/null > "$work/console" 2>&1 &
+  -initrd "$work/root.cpio" -append "ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off ${APPEND:-}" < /dev/null > "$work/console" 2>&1 &
 qemu=$!
 for i in $(seq 1 60); do grep -q SSHD-STARTED "$work/console" 2>/dev/null && break; sleep 1; done
 if ! grep -q SSHD-STARTED "$work/console" 2>/dev/null; then

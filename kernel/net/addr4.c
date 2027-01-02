@@ -211,14 +211,6 @@ int ip4_add(int index, const struct ip4a *n, int excl, int replace)
     if (!list)
         return -ENODEV;
     int secondary = 0, count = 0;
-    /* the address the kernel gave itself at boot (net_init) goes with the
-       first one given: it was only for want of one */
-    if (*list && (*list)->boot) {
-        if ((*list)->ip == n->ip && (*list)->mask == n->mask)
-            excl = 0, replace = 1;
-        else
-            ip4_del(index, *list);
-    }
     for (struct ip4a *a = *list; a; a = a->next, count++) {
         if (!same_subnet(a, n))
             continue;
@@ -228,7 +220,7 @@ int ip4_add(int index, const struct ip4a *n, int excl, int replace)
             a->valid = n->valid;
             a->pref = n->pref;
             a->noprefix = n->noprefix;
-            a->noroute = a->boot = 0;
+            a->noroute = 0;
             a->metric = n->metric;
             a->proto = n->proto;
             expiry_at(a->valid);

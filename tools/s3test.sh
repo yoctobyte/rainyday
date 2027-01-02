@@ -251,7 +251,7 @@ fi
 timeout 180 "qemu-system-${arch/i686/i386}" -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
   -display none -no-reboot "${nic[@]}" "${drive[@]}" \
-  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${GATE:+vfio-pci.ids=1b36:0010 }${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${NIC:+ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off }${GATE:+vfio-pci.ids=1b36:0010 }${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" "$rounds" "${WAKE:-qmp}" <<'EOP' > "$work/qmp.log"
 import socket, sys, time, json

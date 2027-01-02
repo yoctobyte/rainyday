@@ -118,6 +118,7 @@ VirtualBox's larger ACPI tables is why.)
 5. the frame allocator, then the kernel's own page tables (the identity
    map dropped);
 6. the command line: `root=`, `init=`, `ro`, `vfio-pci.ids=`,
+   `ip=ADDRESS::GATEWAY:NETMASK::DEVICE:off` (without it no interface has an address),
    `intel_iommu=`, `acpi=noaml`, `pci=off`, `panic=`, `reboot=` and a few more; words with a dot
    (`rainyday.run=`) are left for userland, as Linux does;
 7. the initramfs (a `newc` cpio) is unpacked into the root filesystem and

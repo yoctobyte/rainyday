@@ -167,6 +167,8 @@ s_devices() {
     # no -c; netlink and packet sockets bind since 89ec512880)
     timeout 200 nice tools/multinictest.sh "$(kname "$k")" "$BB" > "$work/m.log" 2>&1
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
+    timeout 300 nice tools/ipparamtest.sh "$(kname "$k")" "$BB" > "$work/i.log" 2>&1
+    check "ip= on the command line; no address without it $k" "$work/i.log" '^ipparamtest: ok'
     NIC=igb timeout 200 nice tools/carriertest.sh "$(kname "$k")" "$BB" > "$work/c.log" 2>&1
     check "the link pulled and back: carrier apart from up $k" "$work/c.log" 'carriertest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" "$BB" > "$work/t.log" 2>&1

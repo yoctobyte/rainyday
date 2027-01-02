@@ -1585,21 +1585,91 @@ int net_ns_new(struct ns *n)
     return 0;
 }
 
+/* ip=CLIENT:SERVER:GATEWAY:NETMASK:HOST:DEVICE:AUTOCONF on the command line,
+   as Linux (its static form): an address before the first program. Without
+   it no interface has one, nor is up. */
+static const char *ip_param;
+
+void net_ip_param(const char *v)
+{
+    ip_param = v;
+}
+
+/* a.b.c.d, the n bytes at s; 0: no such */
+static int ip4_text(const char *s, size_t n, uint32_t *v)
+{
+    uint32_t a = 0;
+    size_t k = 0;
+    for (int i = 0; i < 4; i++) {
+        uint32_t b = 0;
+        size_t from = k;
+        while (k < n && k - from < 3 && s[k] >= '0' && s[k] <= '9')
+            b = b * 10 + (uint32_t)(s[k++] - '0');
+        if (k == from || b > 255 || (i < 3 && (k >= n || s[k++] != '.')))
+            return 0;
+        a = a << 8 | b;
+    }
+    *v = a;
+    return k == n;
+}
+
+static const char *ip_configure(void)
+{
+    enum { CLIENT, SERVER, GATEWAY, NETMASK, HOST, DEVICE, AUTOCONF, FIELDS };
+    const char *f[FIELDS];
+    size_t l[FIELDS];
+    const char *s = ip_param;
+    if (!strcmp(s, "off") || !strcmp(s, "none"))
+        return 0;
+    for (int i = 0; i < FIELDS; i++) {
+        f[i] = s;
+        while (*s && *s != ':')
+            s++;
+        l[i] = (size_t)(s - f[i]);
+        if (*s)
+            s++;
+    }
+    if (*s || l[SERVER] || l[HOST])
+        return "a server, a host name and DNS servers are not done";
+    if (l[AUTOCONF] && !(l[AUTOCONF] == 3 && !memcmp(f[AUTOCONF], "off", 3)) && !(l[AUTOCONF] == 4 && !memcmp(f[AUTOCONF], "none", 4)))
+        return "no DHCP here";
+    struct ip4a a = { 0 };
+    uint32_t gw = 0;
+    if (!ip4_text(f[CLIENT], l[CLIENT], &a.ip))
+        return "an address, ip=ADDRESS::GATEWAY:NETMASK::DEVICE:off (no DHCP here)";
+    if (!a.ip || a.ip >> 24 == 127 || a.ip >> 28 >= 14)
+        return "not an interface's address";
+    a.mask = a.ip >> 31 == 0 ? 0xFF000000u : a.ip >> 30 == 2 ? 0xFFFF0000u : 0xFFFFFF00u;
+    if (l[NETMASK] && (!ip4_text(f[NETMASK], l[NETMASK], &a.mask) || !a.mask || (~a.mask & (~a.mask + 1))))
+        return "not a netmask";
+    if (l[GATEWAY] && (!ip4_text(f[GATEWAY], l[GATEWAY], &gw) || ((gw ^ a.ip) & a.mask) || gw == a.ip))
+        return "the gateway is not on its network";
+    struct netdev *d = 0;
+    for (int i = 0; i < NETDEV_MAX && !d; i++)
+        if (netdevs[i].used && (!l[DEVICE] || (strlen(netdevs[i].name) == l[DEVICE] && !memcmp(netdevs[i].name, f[DEVICE], l[DEVICE]))))
+            d = &netdevs[i];
+    if (!d)
+        return "no such interface (yet)";
+    a.peer = a.ip;
+    a.bcast = a.mask < 0xFFFFFFFEu ? a.ip | ~a.mask : 0;
+    if (ip4_add(d->index, &a, 1, 0) < 0)
+        return "no memory";
+    d->up = 1;
+    if (gw) {
+        netif.gw = gw;
+        netif.gw_index = d->index;
+    }
+    kprintf("rainyday: net %s %u.%u.%u.%u by ip=\n", d->name, a.ip >> 24, a.ip >> 16 & 255, a.ip >> 8 & 255, a.ip & 255);
+    return 0;
+}
+
 void net_init(void)
 {
     virtio_net_init();
     e1000_init();
-    struct netdev *d = netdev_by_index(NETDEV_INDEX0);
-    if (!d)
-        return;
-    /* eth0 on QEMU's user-mode network: we are 10.0.2.15, the host is
-       10.0.2.2 (the others: no address until one is given) */
-    struct ip4a a = { .ip = IP4(10, 0, 2, 15), .peer = IP4(10, 0, 2, 15), .mask = IP4(255, 255, 255, 0), .boot = 1 };
-    ip4_add(d->index, &a, 1, 0);
-    d->up = 1;
-    netif.gw = IP4(10, 0, 2, 2);
-    netif.gw_index = d->index;
-    netif.dns = IP4(10, 0, 2, 3);
-    kprintf("rainyday: net %s 10.0.2.15/24 via 10.0.2.2 (%d interface%s)\n", d->name, netdev_count(),
-            netdev_count() == 1 ? "" : "s");
+    if (netdev_count())
+        kprintf("rainyday: net %d interface%s\n", netdev_count(), netdev_count() == 1 ? "" : "s");
+    const char *bad = ip_param ? ip_configure() : 0;
+    if (bad)
+        kprintf("rainyday: cannot use 'ip=%s': %s\n", ip_param, bad);
 }

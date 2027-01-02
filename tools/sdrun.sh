@@ -130,7 +130,7 @@ mon=$(mktemp -u /tmp/sdrun-mon.XXXXXX)   # (a unix socket path: 108 bytes at mos
 timeout "${WAIT:-1800}" nice qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m "${MEM:-3G}" -smp 2 -kernel "$kernel" \
   -drive file="$img",format=raw,if=virtio -serial "file:$work/console" -display none -no-reboot \
   -nic user,model=virtio-net-pci "${gpuargs[@]}" -monitor "unix:$mon,server,nowait" \
-  -append "root=/dev/vda rw init=/usr/lib/systemd/systemd systemd.show_status=0 ${gpuids:+vfio-pci.ids=$gpuids} ${CMDLINE:-}" \
+  -append "root=/dev/vda rw init=/usr/lib/systemd/systemd systemd.show_status=0 ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off ${gpuids:+vfio-pci.ids=$gpuids} ${CMDLINE:-}" \
   </dev/null >/dev/null 2>&1 &
 q=$!
 shots=${SHOTS:-$work} n=0

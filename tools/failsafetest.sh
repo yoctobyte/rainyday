@@ -9,7 +9,7 @@
 #   /dev/input
 #   a USB stick through usbhid and nbd: its file read, by md5
 #   virtio-net, e1000e and e1000 built in: an address on each (virtio's set
-#   by the kernel, the others by udhcpc) and a file fetched through each
+#   by ip=, the others by udhcpc) and a file fetched through each
 #   tools/failsafetest.sh KERNEL.elf BUSYBOX     (make -C drivers first)
 #   GRUB_DIR=.../x86_64-efi  GRUB's UEFI modules, where none are installed
 #   BOOT=multiboot  QEMU's -kernel (no screen) instead of a GRUB ISO under OVMF
@@ -76,7 +76,7 @@ poweroff -f
 EOF
 chmod 755 "$work/run.sh" "$work/dhcp.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" "bin/usbhid=$drv" >/dev/null
-cmdline="rainyday.graphics=safe vfio-pci.ids=1b36:000d"
+cmdline="rainyday.graphics=safe vfio-pci.ids=1b36:000d ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off"
 if [[ ${BOOT:-uefi} == uefi ]]; then        # (as the failsafe entry boots: a UEFI loader's framebuffer)
   [[ -n ${GRUB_DIR:-} || -e /usr/lib/grub/x86_64-efi/moddep.lst ]] ||
     { echo "failsafetest: no GRUB for UEFI here (grub-efi-amd64-bin; or GRUB_DIR=.../x86_64-efi)"; exit 1; }

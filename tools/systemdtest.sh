@@ -53,7 +53,7 @@ chmod -R u+rwX "$tree"; rm -rf -- "$tree"
 timeout "${WAIT:-240}" qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 2G -smp 2 -kernel "$kernel" \
   -drive file="$work/disk.img",format=raw,if=virtio -serial "file:$work/console" -display none -no-reboot \
   -nic user,model=virtio-net-pci \
-  -append "root=/dev/vda rw init=/usr/lib/systemd/systemd systemd.unit=${TARGET:-multi-user.target} systemd.show_status=1 systemd.log_target=console ${CMDLINE:-}" \
+  -append "root=/dev/vda rw init=/usr/lib/systemd/systemd systemd.unit=${TARGET:-multi-user.target} systemd.show_status=1 systemd.log_target=console ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off ${CMDLINE:-}" \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" | sed 's/\x1b\[[0-9;]*m//g' > "$work/out"
 grep -a 'FAILED\|Reached target\|^sd: \|panic\|Freezing\|Assertion' "$work/out" | head -80

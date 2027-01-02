@@ -147,6 +147,7 @@ if [[ ${BARE:-} == 1 || ${QEMU_CPU:-} == *P5600* ]]; then       # (no busybox th
 fi
 "$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$init" "${extra[@]}" >/dev/null
 cl=${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}
+[[ $arch == armv6 ]] || cl="ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off $cl"   # (QEMU's network, as the tests know it)
 if [[ ${ISO:-} == 1 || ${UEFI:-} == 1 ]]; then   # booted by GRUB: a framebuffer, the screen's console
   "$here/mkiso.sh" "$kernel" "$work/u.cpio" "$work/u.iso" "$cl" >/dev/null || exit 1
   boot=(-cdrom "$work/u.iso")

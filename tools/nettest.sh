@@ -30,7 +30,7 @@ accel=()
 timeout 120 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18767-:8080 -device virtio-net-pci,netdev=n0 \
-  -initrd "$work/root.cpio" < /dev/null > "$work/console" 2>&1
+  -initrd "$work/root.cpio" -append "ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off" < /dev/null > "$work/console" 2>&1
 rc=$?
 wait $dialer
 tr -d '\r' < "$work/console" | tail -25

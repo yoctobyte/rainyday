@@ -40,7 +40,7 @@ EOF
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" >/dev/null
 qmp=$work/qmp.sock
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine "${MACHINE:-q35}" -m 256M -kernel "$kernel" \
+timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine "${MACHINE:-q35}" -m 256M -kernel "$kernel" -append "ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
   -netdev user,id=n0 -device "${NIC:-e1000},netdev=n0,id=nic0" -qmp "unix:$qmp,server=on,wait=off" \
   </dev/null >/dev/null 2>&1 &
