@@ -785,6 +785,25 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
     return (long)n;
 }
 
+/* the pages RAM files hold, counted as they get and lose them; the file
+   counts its own too: pages put in an inode by others (a driver's buffer,
+   another process's memory) are not counted, and not taken off */
+uint64_t fs_shmem;
+
+static void shmem_page(struct inode *ip)
+{
+    fs_shmem++;
+    ip->nshmem++;
+}
+
+static void shmem_gone(struct inode *ip)
+{
+    if (ip->nshmem) {
+        fs_shmem--;
+        ip->nshmem--;
+    }
+}
+
 /* a file whose pages are read-only memory (fs_rom_pages) gets RAM copies
    of them before its first change; -ENOMEM: none (the pages copied so far
    stay copied) */
@@ -803,6 +822,7 @@ static int unrom(struct inode *ip)
                        ip->size > i * PAGE_SIZE ? ip->size - i * PAGE_SIZE : 0;
         memcpy(P2V(f), P2V(old), end);  /* (past the end: the next file's bytes; zeros here) */
         ip->pages[i] = f;
+        shmem_page(ip);
     }
     ip->rom = 0;
     return 0;
@@ -838,6 +858,7 @@ int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size)
         if (frame_adopt(pa + i * PAGE_SIZE) < 0)
             break;
         ip->pages[i] = pa + i * PAGE_SIZE;
+        shmem_page(ip);
     }
     for (; i < n; i++) {                /* (the tail; or the rest, if a page was not the module's) */
         uint64_t f = frame_alloc_at(i * PAGE_SIZE);
@@ -846,6 +867,7 @@ int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size)
         uint64_t k = size - i * PAGE_SIZE < PAGE_SIZE ? size - i * PAGE_SIZE : PAGE_SIZE;
         memcpy(P2V(f), (const char *)data + i * PAGE_SIZE, k);
         ip->pages[i] = f;
+        shmem_page(ip);
     }
     ip->size = size;
     return 0;
@@ -888,6 +910,7 @@ int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
         return -ENOMEM;
     }
     *pa = ip->pages[index] = f;
+    shmem_page(ip);
     return 0;
 }
 
@@ -1009,6 +1032,7 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
             if (!ip->pages[page])
                 return done ? (long)done : -ENOMEM;
             memcg_charge(current, ip->pages[page], 1, MEMCG_SHMEM, MEMCG_FORCE);
+            shmem_page(ip);
         }
         memcpy((char *)P2V(ip->pages[page]) + in, src + done, chunk);
         done += chunk;
@@ -1029,6 +1053,7 @@ static void drop_pages(struct inode *ip, uint64_t keep)
                 frame_unpin(pa);
             else
                 frame_free(pa);
+            shmem_gone(ip);
         }
         ip->pages[i] = 0;
     }
@@ -1093,6 +1118,7 @@ int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
         if (lo == 0 && hi == PAGE_SIZE) {
             frame_free(ip->pages[pg]);  /* (a program mapping it keeps its own) */
             ip->pages[pg] = 0;
+            shmem_gone(ip);
         } else {
             memset((char *)P2V(ip->pages[pg]) + lo, 0, hi - lo);
         }

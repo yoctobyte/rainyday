@@ -92,6 +92,7 @@ struct inode {
        on a disk filesystem, the pages read so far (the page cache) */
     uint64_t *pages;
     uint64_t npages, cap;
+    uint64_t nshmem;            /* a RAM file's: how many of them are counted in fs_shmem */
     /* pages a shared writable mapping wrote since bdflush last wrote them
        (a bit each; mdirty_all: the table could not grow, all of them) */
     uint8_t *mdirty;
@@ -575,6 +576,7 @@ int ext2_on_disk(struct blkdev *disk, struct blkdev *d);   /* one mounted from a
 struct memcg;
 uint64_t ext2_reclaim(uint64_t want, struct memcg *of);  /* out of memory: clean cached pages given back (of: a cgroup's alone) */
 extern uint64_t ext2_cached;                    /* pages in ext2's page cache */
+extern uint64_t fs_shmem;                       /* pages RAM files hold: tmpfs, memfd, shared memory (/proc/meminfo's Shmem) */
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);

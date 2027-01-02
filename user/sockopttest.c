@@ -13,6 +13,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -52,6 +53,57 @@ static int lo(int up)
     int r = ioctl(c, SIOCSIFFLAGS, &q);
     close(c);
     return r;
+}
+
+/* Every other interface down (0), and up again those that were (1), the IPv4
+   default route with them. On Rainyday only: a Linux's network is not ours. */
+static void others(int up)
+{
+    static struct ifreq was[16];
+    static int n;
+    static struct rtentry gw;
+    static char gwdev[IFNAMSIZ];
+    struct utsname u;
+    uname(&u);
+    if (!strstr(u.version, "Rainyday") && !strstr(u.release, "rainyday"))
+        return;
+    int c = socket(AF_INET, SOCK_DGRAM, 0);
+    if (!up) {
+        n = 0, gwdev[0] = 0;
+        char line[256], dev[IFNAMSIZ];
+        unsigned dst, via, flags;
+        FILE *f = fopen("/proc/net/route", "r");
+        while (f && fgets(line, sizeof line, f))
+            if (sscanf(line, "%15s %x %x %x", dev, &dst, &via, &flags) == 4 && !dst && (flags & RTF_GATEWAY) && !gwdev[0]) {
+                struct sockaddr_in a = { .sin_family = AF_INET };
+                memcpy(&gw.rt_dst, &a, sizeof a), memcpy(&gw.rt_genmask, &a, sizeof a);
+                a.sin_addr.s_addr = via;
+                memcpy(&gw.rt_gateway, &a, sizeof a);
+                gw.rt_flags = RTF_UP | RTF_GATEWAY;
+                strcpy(gwdev, dev), gw.rt_dev = gwdev;
+            }
+        if (f)
+            fclose(f);
+        struct if_nameindex *all = if_nameindex();
+        for (struct if_nameindex *i = all; i && i->if_index && n < 16; i++) {
+            struct ifreq *q = &was[n];
+            memset(q, 0, sizeof *q);
+            snprintf(q->ifr_name, sizeof q->ifr_name, "%s", i->if_name);
+            if (!strcmp(q->ifr_name, "lo") || ioctl(c, SIOCGIFFLAGS, q) || !(q->ifr_flags & IFF_UP))
+                continue;
+            struct ifreq d = *q;
+            d.ifr_flags &= ~IFF_UP;
+            if (ioctl(c, SIOCSIFFLAGS, &d) == 0)
+                n++;
+        }
+        if_freenameindex(all);
+    } else {
+        while (n > 0)
+            ioctl(c, SIOCSIFFLAGS, &was[--n]);
+        if (gwdev[0] && ioctl(c, SIOCADDRT, &gw) && errno != EEXIST)
+            printf("sockopttest: the default route did not come back (errno %d)\n", errno), bad = 1;
+    }
+    close(c);
 }
 
 static struct sockaddr_in at(const char *ip, int port)
@@ -598,6 +650,7 @@ static void ends(void)
         printf("sockopttest: lo is not ours to take down: dead peers not looked at\n");
         return;
     }
+    others(0);                          /* (nothing up at all: the timers stood still then) */
     double t = now();
     send(c2, "lost", 4, MSG_NOSIGNAL);
     CHECK(ready(c2, 8000) == 1, "TCP_USER_TIMEOUT: told");
@@ -612,6 +665,27 @@ static void ends(void)
         printf("sockopttest: user timeout %.1f s, error %d; keepalive %.1f s, error %d\n", d2, e2, d, e);
     lo(1);
     close(c), close(s), close(c2), close(s2);
+
+    /* lo alone up: a closed connection goes from TIME_WAIT (Rainyday: after 2 s) */
+    pair(&c, &s);
+    int port = port_of(c), left = 1;
+    close(c), usleep(50000), close(s);
+    struct utsname u;
+    uname(&u);
+    if (strstr(u.version, "Rainyday") || strstr(u.release, "rainyday")) {
+        for (int i = 0; i < 100 && left; i++) {
+            char line[256];
+            unsigned p, st;
+            usleep(100000), left = 0;
+            FILE *f = fopen("/proc/net/tcp", "r");
+            while (f && fgets(line, sizeof line, f))
+                left |= sscanf(line, " %*d: %*8x:%x %*8x:%*x %x", &p, &st) == 2 && (int)p == port;
+            if (f)
+                fclose(f);
+        }
+        CHECK(!left, "TIME_WAIT over, lo alone up");
+    }
+    others(1);
 }
 
 /* a dump of type, its header h: how many messages, those whose 32-bit word

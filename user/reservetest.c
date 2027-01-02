@@ -25,6 +25,7 @@
 
 #define HOGS 3
 #define PIPES 24
+#define CROWD 48
 
 static int fails;
 static void fail(const char *what, int n)
@@ -62,8 +63,43 @@ static int make_swap(long long bytes)
     return swapon("/dev/zram0", 0);
 }
 
-int main(void)
+/* many processes at one time, and half of them exec: each needs tables of its
+   own, on some machines several frames in a row (ppc64le's top table is 64 KiB:
+   fork and exec failed with megabytes free) */
+static void crowd(int n)
 {
+    int go[2], left = 0;
+    pid_t c[CROWD];
+    if (pipe2(go, O_CLOEXEC)) {
+        fail("pipe2", n);
+        return;
+    }
+    for (int i = 0; i < CROWD; i++) {
+        if ((c[i] = fork()) == 0) {
+            char b;
+            close(go[1]);
+            if (read(go[0], &b, 1))     /* (until all are there) */
+                _exit(8);
+            if (i & 1)
+                execl("/proc/self/exe", "reservetest", "child", (char *)0);
+            _exit(i & 1 ? 9 : 7);
+        }
+        if (c[i] < 0)
+            fail("fork of a crowd", n);
+    }
+    close(go[0]), close(go[1]);
+    for (int i = 0, st; i < CROWD; i++)
+        if (c[i] > 0 && (waitpid(c[i], &st, 0) != c[i] || !WIFEXITED(st) || WEXITSTATUS(st) != 7))
+            left++;
+    if (left)
+        errno = 0, fail("a crowd's end (exec?)", n);
+}
+
+int main(int argc, char **argv)
+{
+    (void)argv;
+    if (argc > 1)
+        return 7;
     setvbuf(stdout, 0, _IOLBF, 0);
     mkdir("/sys", 0755);                /* (a busybox without mount) */
     if (access("/sys/block", F_OK))
@@ -122,6 +158,8 @@ int main(void)
         for (int i = 0, st; i < 4; i++)
             if (c[i] > 0 && (waitpid(c[i], &st, 0) != c[i] || !WIFEXITED(st) || WEXITSTATUS(st) != 7))
                 errno = 0, fail("a child's end", n);
+        if (n % 8 == 0)
+            crowd(n);
         while (made--)
             close(p[made][0]), close(p[made][1]);
         long f = mem_kb("MemFree:");

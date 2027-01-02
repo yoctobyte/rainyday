@@ -672,3 +672,9 @@ Pi Zero? (yes) - RAM past about 768 MiB unused on 32 bits? (yes) - i686 wanted a
   block each, on every CPU; and sysfs's fixed texts had one table of 320 that only filled up (two for each new disk): both are the file's own now and go with it.
   keeptest: loop devices, partitions, BLKPG, TUN, 100 rounds each, nothing left. (3) futextest waited for ever for a thread it had not woken when the first came late.
   Free memory after each test of the whole list (units.sh MEM=1, i686): what goes is taken once and used again (the block cache, an eighth of the RAM; tables).
+- 2027-01-02: **found by an hour of soaktest on ppc64le and by the full lists of armv6 and s390x.** (1) ppc64le: fork and exec gave ENOMEM with 7-9 MB free. A process's top table
+  (64 KiB in a row) came only out of a whole 2 MiB block, and that allocator keeps to the reserve that programs' pages may not have. Now 64 KiB by itself when there is no
+  block. reservetest has a crowd of 48 processes, half of them exec: it fails at once on the old kernel. (2) Every architecture: with no interface up at all but lo (or lo
+  down too), the network's timers stood still: TCP_USER_TIMEOUT, keepalive and resending never happened, closed connections kept their memory (armv6's machine
+  has no network card). sockopttest makes that state itself now. (3) /proc/meminfo's Shmem was always 0, sysinfo's sharedram too: the pages RAM files hold (tmpfs, memfd, shared
+  memory), also part of Cached, not of MemAvailable; shmemtest (the same test on Linux agrees on Shmem and Cached). (4) coretest on s390x: the CPU tells a fault's page, not its address.

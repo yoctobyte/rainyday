@@ -3947,6 +3947,7 @@ static long sys_sysinfo(unsigned long out)
     put_word(b, ticks / HZ);                        /* uptime */
     put_word(b + 4 * UWORD, frames_total() * PAGE_SIZE);   /* totalram */
     put_word(b + 5 * UWORD, frames_free() * PAGE_SIZE);    /* freeram */
+    put_word(b + 6 * UWORD, fs_shmem * PAGE_SIZE);         /* sharedram */
     uint64_t st, sf;
     swap_totals(&st, &sf);
     put_word(b + 8 * UWORD, st * 1024);             /* totalswap */

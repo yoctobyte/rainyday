@@ -66,10 +66,20 @@ void sync_code(uint64_t pa, uint64_t n)
     tlb_code_changed();
 }
 
-/* ---- top tables: 64 KiB, of which a program's half is the first 2 KiB: 32 to a 2 MiB block ---- */
+/* ---- top tables: 64 KiB, of which a program's half is the first 2 KiB: 32 to a 2 MiB block,
+   or, with memory short (a block then is not to be had: pmm.c's reserve), 64 KiB by itself ---- */
 
 #define CHUNKS 256
+#define ROOT_FRAMES 16
 static struct { uint64_t pa; uint32_t used; } chunk[CHUNKS];
+
+static uint64_t root_alone(void)
+{
+    uint64_t pa = frames_alloc_contig(ROOT_FRAMES, ROOT_FRAMES * PAGE_SIZE);    /* (zeroed) */
+    if (pa)
+        page_tables += ROOT_FRAMES;
+    return pa;
+}
 
 uint64_t pt_root_alloc(void)
 {
@@ -84,11 +94,11 @@ uint64_t pt_root_alloc(void)
         }
     }
     if (empty < 0)
-        return 0;
+        return root_alone();
     if (!chunk[empty].pa) {
         uint64_t pa = frame_alloc_huge();
         if (!pa)
-            return 0;
+            return root_alone();
         memset(P2V(pa), 0, HUGE_SIZE);
         chunk[empty].pa = pa;
         chunk[empty].used = 0;
@@ -114,6 +124,9 @@ void pt_root_free(uint64_t pa)
         }
         return;
     }
+    for (int i = 0; i < ROOT_FRAMES; i++)
+        frame_free(pa + (uint64_t)i * PAGE_SIZE);
+    page_tables -= ROOT_FRAMES;
 }
 
 /* ---- */

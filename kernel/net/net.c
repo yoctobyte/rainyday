@@ -264,11 +264,11 @@ int netdev_count(void)
     return n;
 }
 
-/* an interface is up: in the namespace at hand, or (all) in any */
-static int any_up(int all)
+/* an interface is up in the namespace at hand */
+static int any_up(void)
 {
     for (int i = 0; i < NETDEV_MAX; i++)
-        if (netdevs[i].used && netdevs[i].up && (all || netdevs[i].net == net_now()))
+        if (netdevs[i].used && netdevs[i].up && netdevs[i].net == net_now())
             return 1;
     return 0;
 }
@@ -946,7 +946,7 @@ static __attribute__((noinline)) int ip_send_now(uint32_t src, uint32_t dst, uin
     uint8_t s4[4];
     put32(s4, src);
     net_flow_of(s4, 0, proto, net_tx_opt.tos, payload, len);
-    if ((!local && net_tx_opt.oif != 1 && !any_up(0)) || len + sizeof(struct ip_hdr) > 65535)
+    if ((!local && net_tx_opt.oif != 1 && !any_up()) || len + sizeof(struct ip_hdr) > 65535)
         return len + sizeof(struct ip_hdr) > 65535 ? -EMSGSIZE : -1;
     uint32_t hop;
     struct netdev *od = local ? 0 : net_route(dst, &hop);
@@ -996,7 +996,7 @@ static int send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     net_fl.nosrc = 0;
     net_flow_of(h->src, 0, h->proto, h->tos, pkt + hl, len - hl);
     int local = to_us(dst);
-    if ((!local && !any_up(0)) || ((dst >> 24) == 127 && !loopback_ok()))
+    if ((!local && !any_up()) || ((dst >> 24) == 127 && !loopback_ok()))
         return -1;
     if (!get32(h->src))
         put32(h->src, net_src_for(dst));
@@ -1472,8 +1472,7 @@ void net_timer(void)
 {
     loop_run();                         /* (what answers to ourselves left for later) */
     ip4_timer();
-    if (!any_up(1))
-        return;
+    /* (with every interface down too: TCP's timeouts end connections then, and free closed ones) */
     /* parked packets older than three seconds: give up (IPv6's neighbours
        are asked and given up by ip6_timer: here, later, only what one that
        was pushed out of its table left). From the start again after each:

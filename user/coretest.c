@@ -27,6 +27,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __s390x__                       /* (the CPU tells the page only; Linux's si_addr there is its start) */
+#define FAULT_ADDR ((void *)0)
+#else
+#define FAULT_ADDR ((void *)16)
+#endif
+
 static int bad;
 #ifndef NT_SIGINFO                      /* (pxx's elf.h) */
 #define NT_SIGINFO 0x53494749
@@ -170,7 +176,7 @@ static void look(const char *path, pid_t pid, int sig, int threads)
             const siginfo_t *s = (const void *)d;
             CHECK(h->n_descsz == sizeof *s && s->si_signo == sig, "siginfo: signal %d", s->si_signo);
             if (sig == SIGSEGV)
-                CHECK(s->si_addr == (void *)16 && s->si_code == SEGV_MAPERR, "siginfo: address %p, code %d", s->si_addr, s->si_code);
+                CHECK(s->si_addr == FAULT_ADDR && s->si_code == SEGV_MAPERR, "siginfo: address %p, code %d", s->si_addr, s->si_code);
             info++;
         } else if (h->n_type == NT_AUXV) {
             for (const ElfW(auxv_t) *a = (const void *)d; (const char *)a < d + h->n_descsz; a++)

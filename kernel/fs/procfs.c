@@ -62,9 +62,9 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("MemFree:        %8llu kB\n", free_kb);
     APPEND("MemAvailable:   %8llu kB\n", free_kb + (unsigned long long)ext2_cached * 4);
     APPEND("Buffers:        %8lu kB\n", 0UL);
-    APPEND("Cached:         %8lu kB\n", (unsigned long)(ext2_cached * 4));
+    APPEND("Cached:         %8lu kB\n", (unsigned long)((ext2_cached + fs_shmem) * 4));      /* (shared memory in it, as Linux; not in MemAvailable: it cannot go) */
     APPEND("SwapCached:     %8lu kB\n", 0UL);
-    APPEND("Shmem:          %8lu kB\n", 0UL);
+    APPEND("Shmem:          %8lu kB\n", (unsigned long)(fs_shmem * 4));
     uint64_t swt, swf;
     swap_totals(&swt, &swf);
     APPEND("SwapTotal:      %8llu kB\n", swt);
