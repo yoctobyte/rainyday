@@ -78,7 +78,13 @@ static double xfer(const char *cg, const char *dev, int write, int n, int bs)
     }
     close(pfd[0]), close(pfd[1]);
     int st = 1;
-    waitpid(c, &st, 0);
+    while (waitpid(c, &st, WNOHANG) == 0) {
+        if (now() - t0 > 60) {          /* (not to be killed: it waits in the transfer) */
+            printf("iotest: FAIL a transfer of %s's stands still\n", cg);
+            exit(1);
+        }
+        usleep(2000);
+    }
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? now() - t0 : -WEXITSTATUS(st);
 }
 
@@ -152,6 +158,14 @@ int main(void)
     CHECK(rb >= 4ULL * MB, "io.stat rbytes %llu", rb);
     CHECK(wio >= 50, "io.stat wios %llu", wio);
     CHECK(stat_of("free", "rbytes=", mm) >= 4ULL * MB, "the other cgroup counted apart");
+
+    /* many short waits, a little over the millisecond that is let through: the
+       kernel read its clock twice, and a CPU held up for some 11 ms in
+       between (a busy host's) would have slept for ever */
+    snprintf(w, sizeof w, "%swiops=900", mm);
+    CHECK(put(CG "/lim/io.max", w) == 0, "wiops=900");
+    double te = xfer("lim", dev, 1, 1500, 4096);
+    CHECK(te >= 1.4 && te < 30, "1500 writes at 900/s: %.2f s", te);
 
     snprintf(w, sizeof w, "%srbps=max wiops=max", mm);
     CHECK(put(CG "/lim/io.max", w) == 0, "limits lifted");

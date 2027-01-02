@@ -3579,7 +3579,7 @@ static long sleep_ticks(uint64_t deadline, unsigned long rem)
     while (!deadline_passed(deadline)) {
         if (sleep_until(&sleeper, deadline) < 0) {
             if (rem) {
-                uint64_t left = deadline - ticks;
+                uint64_t left = deadline > ticks ? deadline - ticks : 0;     /* (it may have passed since) */
                 int64_t t[2] = { (int64_t)(left / HZ), (int64_t)(left % HZ) * (1000000000 / HZ) };
                 if (copy_to_user(rem, t, sizeof t))
                     return -EFAULT;     /* (as Linux) */

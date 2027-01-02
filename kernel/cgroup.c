@@ -1421,9 +1421,10 @@ void cgroup_io(uint32_t rdev, uint64_t bytes, int write)
                 until = d->next[k];
         }
     }
-    while (until > clock_ns() + 1000000) {      /* (a millisecond or less: let through) */
-        uint64_t left = until - clock_ns();
+    while (until > now + 1000000) {     /* (a millisecond or less: let through) */
+        uint64_t left = until - now;    /* (the clock read once: a CPU held up for long between two reads had it wrap, a sleep for ever) */
         sleep_nointr_until(&cgroup_io_on, ticks + (left + 1000000000ULL / HZ - 1) / (1000000000ULL / HZ));
+        now = clock_ns();
     }
 }
 
